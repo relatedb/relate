@@ -3,9 +3,11 @@
 //! with its non-finite slow route), so ordinary float lists match
 //! bit for bit where a divided sum is one ulp off —
 //! `avg([0.1, 0.2, 0.3])` is 0.2, not 0.20000000000000004. All-integer
-//! samples keep the exact divided integer sum; the pinned
-//! opposite-max-double pair keeps its 0.0 (the one recorded divergence
-//! from the reference engine's ±Infinity there).
+//! samples keep the exact divided integer sum. When a finite pair's
+//! difference overflows, rescaling the operands before they meet keeps
+//! the finite mean — both `[±max, ∓max]` (0.0) and
+//! `[1e308, 1e308, -1e308]` (`3.3333333333333337e307`) follow this rule
+//! rather than overflowing to ±Infinity.
 
 use crate::common;
 
@@ -71,11 +73,10 @@ fn avg_over_infinities_and_nan_follows_the_slow_route() {
     }
 }
 
-/// The pinned large-float pins stay: equal max-doubles average to the
-/// max double (the incremental step never sums), and the opposite
-/// max-double pair keeps its pinned 0.0 — the one recorded divergence,
-/// the reference engine's own incremental difference answering
-/// ±Infinity there.
+/// The large-float pins stay: equal max-doubles average to the max
+/// double (the incremental step never sums), and the opposite
+/// max-double pair keeps its finite 0.0 through the same rescaled
+/// finite-pair difference rule that preserves `[1e308, 1e308, -1e308]`.
 #[test]
 fn avg_over_large_floats_keeps_its_pinned_answers() {
     let mut c = connection();
@@ -99,6 +100,35 @@ fn avg_over_large_floats_keeps_its_pinned_answers() {
         (
             "UNWIND [4.9E-324, 4.9E-324] AS i RETURN avg(i) AS x",
             5e-324,
+        ),
+    ] {
+        assert_avg(&mut c, query, expected);
+    }
+}
+
+/// A finite pair whose difference overflows keeps the finite mean the
+/// reference engine answers: `[1e308, 1e308, -1e308]` is
+/// 3.3333333333333337E307, not -Infinity, in both signs.
+#[test]
+fn avg_of_huge_opposite_floats_keeps_the_finite_mean() {
+    let mut c = connection();
+    for (query, expected) in [
+        (
+            "UNWIND [1e308, 1e308, -1e308] AS x RETURN avg(x) AS a",
+            3.3333333333333337e307,
+        ),
+        (
+            "UNWIND [-1e308, -1e308, 1e308] AS x RETURN avg(x) AS a",
+            -3.3333333333333337e307,
+        ),
+        (
+            "UNWIND [1e308, -1e308, 1e308] AS x RETURN avg(x) AS a",
+            3.333333333333333e307,
+        ),
+        ("UNWIND [1e308, 1e308] AS x RETURN avg(x) AS a", 1e308),
+        (
+            "UNWIND [1e307, 1e307, -1e307] AS x RETURN avg(x) AS a",
+            3.333333333333334e306,
         ),
     ] {
         assert_avg(&mut c, query, expected);

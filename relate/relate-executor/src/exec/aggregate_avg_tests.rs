@@ -70,20 +70,20 @@ fn merged_avg(values: &[Value], split: usize) -> Value {
 /// avg() is a running mean, not a divided sum: an overflowing `f64` sum
 /// would turn two max-double values into infinity, and a wrapped i64 sum
 /// would turn the large-integer cases negative (the pinned large-float
-/// and over-long-range integer averages). The mean is the reference
-/// engine's own incremental average (`incremental_average`), its
-/// non-finite slow route included — the last float row keeps the
-/// overflow the slow route also keeps.
+/// and over-long-range integer averages). The mean is the incremental
+/// average (`incremental_average`), with its non-finite slow route for
+/// infinite/NaN operands and the rescaled finite-pair shift when two
+/// finite operands' difference overflows — so the last float row
+/// answers the finite mean (`3.3333333333333337e307`) instead of
+/// overflowing to `-Infinity`.
 #[test]
 fn avg_does_not_overflow_through_an_accumulated_sum() {
     const DBL_MAX: f64 = f64::MAX;
     const MAX: i64 = i64::MAX;
     const MIN: i64 = i64::MIN;
-    // The last float row is a finite pair whose difference overflows:
-    // the overflow is kept (`[1e308, 1e308, -1e308]` is -Infinity, not
-    // the finite 3.33e307 the algebra suggests and not the divided
-    // sum's +Infinity — the mean stands when both it and the sum are
-    // non-finite).
+    // The `[1e308, 1e308, -1e308]` row is a finite pair whose
+    // difference (-2e308) overflows: the shift is formed from the
+    // pre-divided operands, so the mean the pair implies survives.
     let cases: [(&[Value], f64); 10] = [
         (&[Value::Float(DBL_MAX), Value::Float(DBL_MAX)], DBL_MAX),
         (&[Value::Float(-DBL_MAX), Value::Float(-DBL_MAX)], -DBL_MAX),
@@ -98,7 +98,7 @@ fn avg_does_not_overflow_through_an_accumulated_sum() {
                 Value::Float(1e308),
                 Value::Float(-1e308),
             ],
-            f64::NEG_INFINITY,
+            3.3333333333333337e307,
         ),
         (&[Value::Int(MAX), Value::Int(MAX)], 9.223372036854776e18),
         (
@@ -111,6 +111,27 @@ fn avg_does_not_overflow_through_an_accumulated_sum() {
     ];
     for (row, (values, expected)) in cases.iter().enumerate() {
         assert_avg(row, values, *expected);
+    }
+}
+
+/// A finite pair whose difference overflows no longer turns the mean
+/// into ±Infinity: the reference engine's finite answers, in both signs
+/// and at the double range's edge, with ordinary lists unmoved.
+#[test]
+fn avg_of_huge_opposite_floats_keeps_the_finite_mean() {
+    const DBL_MAX: f64 = f64::MAX;
+    let cases: [(&[f64], f64); 8] = [
+        (&[1e308, 1e308, -1e308], 3.3333333333333337e307),
+        (&[-1e308, -1e308, 1e308], -3.3333333333333337e307),
+        (&[1e308, -1e308, 1e308], 3.333333333333333e307),
+        (&[-1e308, 1e308, 1e308], 3.333333333333333e307),
+        (&[DBL_MAX, DBL_MAX, -DBL_MAX], 5.992310449541052e307),
+        (&[-DBL_MAX, -DBL_MAX, DBL_MAX], -5.992310449541052e307),
+        (&[1e308, 1e308], 1e308),
+        (&[1e307, 1e307, -1e307], 3.333333333333334e306),
+    ];
+    for (row, (values, expected)) in cases.iter().enumerate() {
+        assert_avg(row, &float_values(values), *expected);
     }
 }
 
@@ -211,11 +232,12 @@ fn avg_of_the_zero_row_group_is_null() {
 
 /// The morsel merge's one mean policy: two partial accumulators over a
 /// split sample answer what the same values in order answer — the
-/// single-division shift on ordinary floats, and the overflow kept when
-/// huge-opposite partial means' difference overflows, as the sequential
-/// recurrence keeps it. The opposite-max-double pair answers through
-/// the same divergence the sequential fold takes (a -Infinity mean
-/// deferring to the divided sum's 0.0).
+/// single-division shift on ordinary floats, and the count-weighted mean
+/// of the pre-divided partials when huge-opposite partial means'
+/// difference overflows — finite and within an ulp of the sequential
+/// answer (`3.3333333333333337E307`), the order sensitivity a merged
+/// float sum already carries. The opposite-max-double pair answers 0.0
+/// as the sequential fold does.
 #[test]
 fn merged_partial_means_answer_the_sequential_recurrence() {
     for (row, (values, split, expected)) in [
@@ -223,7 +245,15 @@ fn merged_partial_means_answer_the_sequential_recurrence() {
         (&[2.5, 2.5, 7.5][..], 1, 4.166666666666667),
         (&[0.1, 0.2, 0.3][..], 1, 0.2),
         (&[0.1, 0.2, 0.3][..], 2, 0.2),
-        (&[1e308, 1e308, -1e308][..], 2, f64::NEG_INFINITY),
+        (&[1e308, 1e308, -1e308][..], 2, 3.333333333333333e307),
+        (&[1e308, 1e308, -1e308][..], 1, 3.3333333333333337e307),
+        (&[-1e308, -1e308, 1e308][..], 2, -3.333333333333333e307),
+        (&[-1e308, -1e308, 1e308][..], 1, -3.3333333333333337e307),
+        (
+            &[f64::MAX, f64::MAX, -f64::MAX][..],
+            2,
+            5.992310449541053e307,
+        ),
         (&[f64::MAX, -f64::MAX][..], 1, 0.0),
         (&[f64::INFINITY, 1.0][..], 1, f64::INFINITY),
         (&[f64::INFINITY, f64::NEG_INFINITY][..], 1, f64::NAN),

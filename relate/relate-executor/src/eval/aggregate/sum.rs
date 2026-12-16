@@ -3,8 +3,8 @@
 //! incremental average that answers avg(), and the pairwise combine the
 //! morsel merge reduces it with. Nulls are skipped, numbers accumulate
 //! through the one [`NumSum`] encoding (both aggregates read the
-//! numeric payload — avg()'s answer ladder needs the sum beside the
-//! running mean), and a duration sample carries only the payload its
+//! numeric payload — sum() and avg()'s exact integer arm read the sum,
+//! avg() of floats the running mean), and a duration sample carries only the payload its
 //! aggregate reads: the component-wise sum for `sum()`, the four
 //! component running averages ([`DurationAverages`]) for `avg()`,
 //! selected at construction where the aggregate kind is already known.
@@ -45,9 +45,8 @@ enum SumState {
         /// can answer it directly: ordinary float lists then match the
         /// reference engine bit for bit, where a divided sum differs by
         /// an ulp (`[0.1, 0.2, 0.3]` is 0.2 against the sum's
-        /// 0.20000000000000004). [`mean_answer`] owns the answer ladder
-        /// — the one recorded divergence included — and
-        /// [`combine_means`] the merged form.
+        /// 0.20000000000000004). [`combine_means`] owns the merged
+        /// form.
         mean: f64,
         /// Non-null numeric values seen (avg needs the divisor);
         /// non-zero by construction — `Num` seeds at one and only
@@ -180,8 +179,7 @@ impl SumAcc {
     }
 
     /// offer()'s numeric arm: the shared `Num` payload — both aggregates
-    /// read it (sum() answers the sum, avg() the mean with the sum as
-    /// its divergence ladder's fallback).
+    /// read it (sum() answers the sum, avg() the mean).
     fn offer_number(&mut self, seed: NumSum, name: &str) -> Result<()> {
         let value = seed.as_float();
         match &mut self.state {
@@ -285,13 +283,9 @@ impl SumAcc {
     /// all-`INTEGER` sample keeps the exact divided integer sum — integer
     /// averages stay exact-when-exact. Once a float has entered the
     /// sample (or the integer sum has left the `i64` range) the running
-    /// [`SumState::Num`]'s mean — the reference engine's own incremental
-    /// average — is the answer. The one divergence: a non-finite mean
-    /// defers to the divided sum while that is finite (the pinned
-    /// `[±max, ∓max] → 0.0` form, see the mean's field docs) and
-    /// otherwise stands, ±Infinity and NaN included —
-    /// `[1e308, 1e308, -1e308]` is -Infinity, as in the reference
-    /// engine.
+    /// [`SumState::Num`]'s mean is the answer — the reference engine's
+    /// own incremental average, ±Infinity and NaN included when the
+    /// inputs carry them.
     pub(crate) fn finish_avg(self) -> Result<Value> {
         match self.state {
             SumState::DurAvg { avg, .. } => Ok(Value::temporal(temporal::average_duration(avg)?)),
@@ -305,13 +299,10 @@ impl SumAcc {
                 ..
             } => Ok(Value::Float(sum.as_float() / n.get() as f64)),
             SumState::Num {
-                sum: folded @ NumSum::Folded { .. },
+                sum: NumSum::Folded { .. },
                 mean,
-                n,
-            } => Ok(Value::Float(mean_answer(
-                mean,
-                folded.as_float() / n.get() as f64,
-            ))),
+                ..
+            } => Ok(Value::Float(mean)),
             // A sum() accumulator never reaches here, for the symmetric
             // reason of finish_sum's guard: its state carries no running
             // averages.
@@ -403,29 +394,19 @@ impl SumAcc {
 }
 
 /// The one keep-or-slow rule the fold and the merge share: the eagerly
-/// computed candidate stands when it is finite, or when both operands
-/// are finite — a finite pair's overflow is the answer, the overflow
-/// the reference engine's slow route also keeps — and anything else
-/// answers through [`incremental_average_slow_route`].
-fn keep_or_slow(computed: f64, lhs: f64, rhs: f64) -> f64 {
-    if computed.is_finite() || (lhs.is_finite() && rhs.is_finite()) {
+/// computed candidate stands when it is finite; a finite pair whose
+/// difference overflowed answers the `rescaled` form, which scales the
+/// operands before they meet so the mean the pair implies survives
+/// (`[1e308, 1e308, -1e308]` is 3.3333333333333337E307, the reference
+/// engine's answer); anything else answers through
+/// [`incremental_average_slow_route`].
+fn keep_or_slow(computed: f64, lhs: f64, rhs: f64, rescaled: impl FnOnce() -> f64) -> f64 {
+    if computed.is_finite() {
         computed
+    } else if lhs.is_finite() && rhs.is_finite() {
+        rescaled()
     } else {
         incremental_average_slow_route(lhs, rhs)
-    }
-}
-
-/// avg()'s answer among its two candidates: the running mean, unless
-/// it is non-finite while the divided average is finite — the one
-/// recorded divergence (the pinned `[±1.7976931348623157E308, ∓…] →
-/// 0.0` form; the reference engine's own unguarded difference answers
-/// ±Infinity there); with both non-finite the mean stands, ±Infinity
-/// and NaN included.
-fn mean_answer(mean: f64, sum_avg: f64) -> f64 {
-    if mean.is_finite() || !sum_avg.is_finite() {
-        mean
-    } else {
-        sum_avg
     }
 }
 
@@ -433,13 +414,17 @@ fn mean_answer(mean: f64, sum_avg: f64) -> f64 {
 /// (`org.neo4j.values.utils.ValueMath.incrementalAverage`) — the
 /// cumulative moving average `mean + (value - mean) / count` behind its
 /// `avg()`, with the reference engine's own slow route for a NaN or
-/// ±Infinity result. A finite result returns as computed, and so does a
-/// finite pair's non-finite one: the overflow is exactly what the
-/// reference engine's slow route keeps (its recompute is this same
-/// expression), so `[1e308, 1e308, -1e308]` averages to -Infinity
-/// there, not to the finite value the algebra suggests.
+/// ±Infinity result. A finite result returns as computed. When a finite
+/// pair's difference overflows (`mean` and `value` huge and opposite),
+/// the shift is formed from the pre-divided operands instead,
+/// `mean + (value / count - mean / count)`, which cannot overflow for
+/// a count of two or more: `[1e308, 1e308, -1e308]` averages to
+/// 3.3333333333333337E307, and `[±max, ∓max]` to 0.0.
 fn incremental_average(mean: f64, value: f64, count: NonZeroUsize) -> f64 {
-    keep_or_slow(mean + (value - mean) / count.get() as f64, mean, value)
+    let count = count.get() as f64;
+    keep_or_slow(mean + (value - mean) / count, mean, value, || {
+        mean + (value / count - mean / count)
+    })
 }
 
 /// The NaN/±Infinity arm of [`incremental_average`], reached only when
@@ -470,18 +455,16 @@ fn incremental_average_slow_route(mean: f64, value: f64) -> f64 {
 /// weight would put a common merge one ulp off the sequential
 /// recurrence — `[2.5, 2.5] + [7.5]` merging to 4.166666666666666
 /// against its 4.166666666666667), the shared [`keep_or_slow`] rule
-/// for an overflowed difference, and [`incremental_average_slow_route`]
-/// for a non-finite partial mean (see [`incremental_average`] for the
-/// policy those share). The merged mean can still differ from the
-/// sequential recurrence — in the last ulp of the finite range, and
-/// where partial means saturated in opposite directions, an order no
-/// pairwise combine reproduces — the same order sensitivity a merged
-/// float sum already carries.
+/// for an overflowed difference — there the count-weighted mean of the
+/// pre-divided partials, which cannot overflow — and
+/// [`incremental_average_slow_route`] for a non-finite partial mean
+/// (see [`incremental_average`] for the policy those share). The merged
+/// mean can still differ from the sequential recurrence in the last
+/// ulp, the same order sensitivity a merged float sum already carries.
 fn combine_means(mean: f64, other_mean: f64, other_n: NonZeroUsize, total: NonZeroUsize) -> f64 {
+    let (other_n, total) = (other_n.get() as f64, total.get() as f64);
     let diff = other_mean - mean;
-    keep_or_slow(
-        mean + diff / total.get() as f64 * other_n.get() as f64,
-        mean,
-        other_mean,
-    )
+    keep_or_slow(mean + diff / total * other_n, mean, other_mean, || {
+        mean / total * (total - other_n) + other_mean / total * other_n
+    })
 }
