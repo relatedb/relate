@@ -1,7 +1,7 @@
 use relate_core::{integer_args, ErrorKind};
 use relate_names::FunctionName;
 
-use super::super::render_scalar;
+use super::super::convert::bi_tostring;
 use super::*;
 use crate::graph::Graph;
 use relate_model::VectorCoords;
@@ -42,6 +42,63 @@ fn string_interp_concatenates_every_coerced_part() {
     assert!(interp(vec![s("a"), Value::List(vec![Value::Int(1)].into())]).is_err());
 }
 
+/// ADR-0936: an interpolated FLOAT, and a POINT's coordinates, read the
+/// same Java `Double.toString` text `toString()` gives.
+#[test]
+fn string_interp_renders_floats_and_points_as_to_string_does() {
+    use relate_core::PointValue;
+    let g = Graph::default();
+    let graph = ExecGraph::read(&g);
+    let interp = |vals: Vec<Value>| bi_string_interp(&graph, "string.interp", vals);
+    let to_string = |v: Value| bi_tostring(&graph, "toString", vec![v]).unwrap();
+    let s = |v: &str| Value::String(v.into());
+
+    for (f, expected) in [
+        (1.0e7, "1.0E7"),
+        (1.0e20, "1.0E20"),
+        (1.0e-5, "1.0E-5"),
+        (1.0e-4, "1.0E-4"),
+        (-1.0e7, "-1.0E7"),
+        (9_999_999.0, "9999999.0"),
+        (0.001, "0.001"),
+        (-0.0, "-0.0"),
+        (0.0, "0.0"),
+        (f64::NAN, "NaN"),
+        (f64::INFINITY, "Infinity"),
+        (f64::NEG_INFINITY, "-Infinity"),
+    ] {
+        assert_eq!(interp(vec![Value::Float(f)]).unwrap(), s(expected), "{f}");
+        assert_eq!(
+            interp(vec![s("<"), Value::Float(f), s(">")]).unwrap(),
+            s(&format!("<{expected}>"))
+        );
+        assert_eq!(to_string(Value::Float(f)), s(expected));
+    }
+
+    for (point, expected) in [
+        (
+            PointValue::cartesian_2d(1.0, 1.0e20),
+            "point({x: 1.0, y: 1.0E20, crs: 'cartesian'})",
+        ),
+        (
+            PointValue::cartesian_3d(-1.0e7, 2.0, 1.0e-5),
+            "point({x: -1.0E7, y: 2.0, z: 1.0E-5, crs: 'cartesian-3d'})",
+        ),
+        (
+            PointValue::wgs84_2d(1.0e-5, 2.5),
+            "point({x: 1.0E-5, y: 2.5, crs: 'wgs-84'})",
+        ),
+        (
+            PointValue::wgs84_3d(1.5, 2.5, 1.0e7),
+            "point({x: 1.5, y: 2.5, z: 1.0E7, crs: 'wgs-84-3d'})",
+        ),
+    ] {
+        let v = Value::point(point);
+        assert_eq!(interp(vec![v.clone()]).unwrap(), s(expected));
+        assert_eq!(to_string(v), s(expected));
+    }
+}
+
 #[test]
 fn string_interp_renders_every_scalar_kind_in_order() {
     use relate_core::{PointValue, Temporal, VectorCoordKind};
@@ -72,14 +129,9 @@ fn string_interp_renders_every_scalar_kind_in_order() {
         s("|"),
         vector.clone(),
     ];
-    let expected = format!(
-        "-42|0.5|false|ñ|{}|{}|{}|{}",
-        render_scalar(&uuid).unwrap(),
-        render_scalar(&date).unwrap(),
-        render_scalar(&point).unwrap(),
-        vector.to_display_string(),
-    );
-    assert_eq!(interp(parts).unwrap(), s(&expected));
+    let expected = "-42|0.5|false|ñ|01234567-89ab-cdef-0123-456789abcdef|2024-02-29|\
+                    point({x: 1.5, y: -2.0, crs: 'cartesian'})|vector([1, 2], 2, INTEGER64)";
+    assert_eq!(interp(parts).unwrap(), s(expected));
     assert_eq!(
         interp(vec![uuid.clone()]).unwrap(),
         s("01234567-89ab-cdef-0123-456789abcdef")

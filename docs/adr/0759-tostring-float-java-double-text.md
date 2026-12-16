@@ -95,3 +95,9 @@ the two forms already agree (`1000000.0`, `0.001`, `3.25`).
 - [ADR-0743](./0743-one-typed-value-decoder.md) item 5's "never
   scientific notation" stays true of `float_text` and every surface
   reading it; its Later references note points here.
+
+## Later references
+
+[ADR-0936](./0936-string-interpolation-java-double-text.md) brings string
+interpolation (`s"{…}"`) onto the same scalar renderer, so an
+interpolated float or point reads the Java form too.

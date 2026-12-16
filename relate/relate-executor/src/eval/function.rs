@@ -5,8 +5,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use relate_core::{Error, Result, Value};
+use relate_core::{point_to_string_text, Error, Result, Value};
 use relate_ir::Expr;
+use relate_model::value::java_double_text;
 use relate_names::FunctionName;
 
 use crate::overlay::ExecGraph;
@@ -242,48 +243,45 @@ fn eval_args(
     eval_arguments(args, |arg| eval(graph, row, arg, params))
 }
 
-/// The accepted scalar set's rendering, stated once: a STRING passes
-/// through as the same shared payload (no copy); every other accepted
-/// scalar renders through [`Value::to_display_string`] (the one display
-/// policy, temporals at full precision per ADR-0448). Both
-/// [`render_scalar`] and `toString`'s exhaustive scalar tail call this,
-/// so the rendering policy has one spelling; each caller still spells the
-/// ACCEPTANCE set itself, because that is what makes a new `Value`
-/// variant fail compilation at every routing site.
-pub(crate) fn render_accepted_scalar(v: &Value) -> Arc<str> {
-    match v {
-        // A STRING passes through as the same shared payload (no copy).
-        Value::String(s) => Arc::clone(s),
-        // Every other caller-verified accepted scalar renders through the
-        // one display policy (temporals at full precision, ADR-0448).
-        _ => v.to_display_string().into(),
-    }
+/// How a value reads as text under the Cypher string-rendering policy of
+/// `toString()` and string interpolation (ADR-0759, ADR-0936): the one
+/// classification [`classify_value_text`] returns, so each caller matches
+/// every outcome by name.
+pub(crate) enum ValueText {
+    /// An accepted scalar and its text. A STRING is the same shared
+    /// payload (no copy).
+    Scalar(Arc<str>),
+    /// A container or graph value — LIST, MAP, NODE, RELATIONSHIP, PATH —
+    /// which each caller routes on its own (`toString()` renders the
+    /// display form, interpolation rejects it).
+    Container,
+    Null,
+    Bytes,
 }
 
-fn render_scalar(v: &Value) -> Option<Arc<str>> {
+/// The one exhaustive match over `Value` for string rendering (no `_`: a
+/// new variant fails compilation here). A STRING passes through shared; a
+/// FLOAT, and a POINT's coordinates, take Java's `Double.toString` form;
+/// every other accepted scalar — a VECTOR included, whose display form is
+/// its one rendering — renders through [`Value::to_display_string`]
+/// (temporals at full precision, ADR-0448).
+pub(crate) fn classify_value_text(v: &Value) -> ValueText {
     match v {
-        // A STRING passes through as the same shared payload (no copy).
-        Value::String(_)
-        // Every other accepted scalar renders through the one display
-        // policy (temporals at full precision, ADR-0448) — a VECTOR
-        // included: its display form is the same one rendering, not a
-        // per-caller special case.
-        | Value::Bool(_)
+        Value::String(s) => ValueText::Scalar(Arc::clone(s)),
+        Value::Float(f) => ValueText::Scalar(java_double_text(*f).into()),
+        Value::Point(p) => ValueText::Scalar(point_to_string_text(p).into()),
+        Value::Bool(_)
         | Value::Int(_)
-        | Value::Float(_)
         | Value::Temporal(_)
-        | Value::Point(_)
         | Value::Uuid(_)
-        | Value::Vector { .. } => Some(render_accepted_scalar(v)),
-        // The declined vocabulary, spelled: NULL, BYTES, the containers and
-        // the graph values, each caller routing them on its own.
-        Value::Null
-        | Value::Bytes(_)
-        | Value::List(_)
+        | Value::Vector { .. } => ValueText::Scalar(v.to_display_string().into()),
+        Value::List(_)
         | Value::Map(_)
         | Value::Node(_)
         | Value::Relationship(_)
-        | Value::Path(_) => None,
+        | Value::Path(_) => ValueText::Container,
+        Value::Null => ValueText::Null,
+        Value::Bytes(_) => ValueText::Bytes,
     }
 }
 
@@ -450,7 +448,10 @@ mod tests {
         let input = Value::String(Arc::clone(&payload));
         let shared = |out: Value| matches!(out, Value::String(s) if Arc::ptr_eq(&s, &payload));
 
-        assert!(Arc::ptr_eq(&render_scalar(&input).unwrap(), &payload));
+        let ValueText::Scalar(text) = classify_value_text(&input) else {
+            panic!("a STRING classifies as a scalar");
+        };
+        assert!(Arc::ptr_eq(&text, &payload));
         assert!(shared(
             bi_tostring(&graph, "toString", vec![input.clone()]).unwrap()
         ));

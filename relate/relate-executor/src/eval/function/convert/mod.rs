@@ -8,9 +8,9 @@
 
 use std::borrow::Cow;
 
-use relate_core::{point_to_string_text, Error, Result, Value};
-use relate_model::value::java_double_text;
+use relate_core::{Error, Result, Value};
 
+use super::{classify_value_text, ValueText};
 use crate::eval::numeric::float_to_i64;
 use crate::overlay::ExecGraph;
 
@@ -187,33 +187,14 @@ fn to_string_value(v: Option<&Value>) -> Result<Value> {
     let Some(v) = v else {
         return Ok(Value::Null);
     };
-    // The routing match is exhaustive over `Value`: a new variant fails
-    // compilation here instead of being deferred to a renderer's `Option`.
-    match v {
-        Value::Null => Ok(Value::Null),
-        Value::Bytes(_) => Err(tostring_type_error()),
-        // One arm for the container and graph-value vocabulary — a VECTOR
-        // included, whose literal and display forms are the same text
-        // (both render through the one `vector_text`): every one renders
-        // in display form — a temporal nested in any container renders at
-        // full precision (ADR-0448) — so the vocabulary has one spelling.
-        Value::List(_)
-        | Value::Map(_)
-        | Value::Node(_)
-        | Value::Relationship(_)
-        | Value::Path(_)
-        | Value::Vector { .. } => Ok(Value::String(v.to_display_string().into())),
-        // A FLOAT, and a POINT's coordinates, take Java's
-        // `Double.toString` form — Neo4j's `toString()` text — not the
-        // display form (ADR-0759).
-        Value::Float(f) => Ok(Value::String(java_double_text(*f).into())),
-        Value::Point(p) => Ok(Value::String(point_to_string_text(p).into())),
-        // Every other accepted scalar — a STRING included, shared payload
-        // and all — renders through the one policy (temporals at full
-        // precision, ADR-0448).
-        Value::Bool(_) | Value::Int(_) | Value::String(_) | Value::Temporal(_) | Value::Uuid(_) => {
-            Ok(Value::String(super::render_accepted_scalar(v)))
-        }
+    match classify_value_text(v) {
+        ValueText::Scalar(text) => Ok(Value::String(text)),
+        // The container and graph-value vocabulary renders in display
+        // form — a temporal nested in any of them at full precision
+        // (ADR-0448) — so the vocabulary has one spelling.
+        ValueText::Container => Ok(Value::String(v.to_display_string().into())),
+        ValueText::Null => Ok(Value::Null),
+        ValueText::Bytes => Err(tostring_type_error()),
     }
 }
 

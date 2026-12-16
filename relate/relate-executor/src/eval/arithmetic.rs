@@ -41,7 +41,7 @@ fn concat_scalar_string(
 /// forms too and are equally outside the set). `is_concat_scalar` is the one
 /// spelling of that set — both mirror arms of [`add`] guard on it, so
 /// `'a' + x` and `x + 'a'` can never disagree about what concatenates. The
-/// match is exhaustive with no `_`, the shape `render_scalar`'s set in
+/// match is exhaustive with no `_`, the shape `classify_value_text`'s set in
 /// `eval/function.rs` spells: a new `Value` variant fails compilation
 /// here, so its accept/reject decision is made at this site, not
 /// inherited from a wildcard.

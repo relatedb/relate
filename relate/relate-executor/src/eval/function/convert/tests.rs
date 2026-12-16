@@ -419,6 +419,9 @@ fn to_string_of_a_float_is_the_java_double_text() {
         (0.001, "0.001"),
         (3.25, "3.25"),
         (f64::NAN, "NaN"),
+        (-0.0, "-0.0"),
+        (f64::INFINITY, "Infinity"),
+        (f64::NEG_INFINITY, "-Infinity"),
     ] {
         let input = vec![Value::Float(value)];
         assert_eq!(
