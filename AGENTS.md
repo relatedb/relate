@@ -701,7 +701,9 @@ Process, not code shape:
   driver smokes, corpus, feature bundles, loadtest gates,
   clients, WASM/site) runs only when ready. **A clean fast gate is the
   agent's own flip signal: mark the PR ready then** — the flip starts the
-  full matrix and authorizes nothing beyond it
+  full matrix and authorizes nothing beyond it (which workflows
+  trigger on a PR and how each treats drafts:
+  [`docs/testing/pr-checks.md`](docs/testing/pr-checks.md))
 - **Catch findings locally first** — local gates are cheaper and faster
   than any CI round. Run the stellar round through its one entry point,
   `.github/scripts/stellar-prep.sh local [--quick] [PR_NUMBER]` (no PR →

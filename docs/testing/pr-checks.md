@@ -1,0 +1,69 @@
+# PR checks: what runs on a pull request
+
+Which GitHub Actions workflows a pull request triggers, and what changes
+between a draft and a ready PR. The policy is in `AGENTS.md` ("Branching
+and pull requests": open as draft, the fast gate, the flip). This page is
+the map. The lanes inside `ci.yml` are described in
+[`ci-lanes.md`](ci-lanes.md); each workflow file's header comment is the
+source of truth for its own trigger, and this table is maintained by hand,
+so re-check it against the files when it matters.
+
+## Draft against ready
+
+- **Draft PR:** the fast gate. `ci.yml` runs with `full_ci=false`: change
+  detection, changelog placement, ADR numbers, link check, fail-fast
+  replay, `Draft smoke (light unit lane)` (fmt and clippy plus the light
+  crates' unit suites) and `Jepsen harness sanity` (compose config only).
+  The three opencode reviews, `pr-classify` and `pr-review-map` run too.
+- **Ready PR:** the full matrix on top: lint, the sharded tests, OS sweeps,
+  feature bundles, Bolt and client smokes, corpus, memory, loadtest gates,
+  `Merge compiles (the tree that lands)`, plus `load-perf` and
+  `spec-harness`.
+- **The flip** (`ready_for_review`) starts the full matrix. Run groups carry
+  a `-draft` suffix while a PR is a draft, so the flip does not cancel the
+  draft run still in flight; a new push in the same state cancels its
+  predecessor.
+- **Doc-only changes** skip the code lanes in `ci.yml` (`code=false`) at any
+  state.
+
+## Workflows with a `pull_request` trigger
+
+| Workflow | Types | Paths | On a draft |
+| --- | --- | --- | --- |
+| `ci.yml` | opened, synchronize, reopened, ready_for_review; base `main` | all | Fast gate only (above) |
+| `opencode-review-stellar.yml`, `-security.yml`, `-rust.yml` | opened, synchronize, reopened, ready_for_review | all | Run |
+| `pr-classify.yml` | opened, synchronize, ready_for_review, reopened, edited | all | Runs; sets the `changelog:`, `risk:` and `complexity:` labels |
+| `pr-review-map.yml` | opened, synchronize, reopened | all | Runs |
+| `load-perf.yml` | opened, synchronize, reopened, ready_for_review; base `main` | everything but its ignore list | Skipped |
+| `spec-harness.yml` | opened, synchronize, reopened, ready_for_review; base `main` | all | Skipped (the job gates on non-draft) |
+| `sqlite-gate.yml` | labeled, synchronize; base `main` | everything but its ignore list | Skipped; needs the `sqlite-gate` label |
+| `android.yml` | default; base `main` | Android scripts, `clients/java/**`, `surfaces/relate-ffi/**` | Runs (natives legs, AAR smoke) |
+| `dotnet.yml` | opened, synchronize, reopened, ready_for_review; base `main` | `clients/dotnet/**`, `relate/**`, the FFI surface, the Cargo manifests | One host; ready runs all three |
+| `mixpanel-probe.yml` | opened, synchronize, reopened, ready_for_review; base `main` | `surfaces/relate-feedback/**`, CLI telemetry | Runs (live network write) |
+| `review-scripts-test.yml` | default | `scripts/**`, `.github/scripts/**` and related | Runs |
+| `third-party-licenses.yml` | default | lockfile, `deny.toml`, `about.toml`, notices | Runs |
+| `vortex-lab.yml` | default | `testing/relate-vortex-lab/**` | Runs |
+| `cancel-on-merge.yml` | closed | all | Cancels the PR's in-flight runs on merge, which turns pending checks into failures |
+
+"Default" types are opened, synchronize and reopened. A path-filtered
+workflow does not run, and shows no check, when the PR touches none of its
+paths. CodeQL's "Analyze" checks come from the repository's code-scanning
+settings, not from a workflow file here.
+
+## Seeing it in GitHub
+
+- **PR page, Checks tab:** every run for the head commit, grouped by
+  workflow. A draft shows the full-matrix jobs as skipped.
+- **Actions tab:** the filters (Event, Branch, Status, Actor) apply to runs
+  that already happened. `Event = pull_request` plus a branch shows one PR's
+  runs. There is no draft filter, and the workflow sidebar cannot be
+  filtered by trigger, so the table above is the only trigger map.
+- **CLI:** `gh run list --event pull_request --branch <branch>`;
+  `gh pr checks <PR>`.
+
+## Keeping this current
+
+A new or changed PR-triggered workflow updates the table in the same
+change. List the current triggers with:
+
+    grep -lE '^\s*pull_request' .github/workflows/*.yml
