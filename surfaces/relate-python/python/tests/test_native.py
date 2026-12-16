@@ -268,10 +268,29 @@ def test_preview_keyword_survives_reset(monkeypatch):
     assert _preview_rows(db) == ["relate.preview.ontology"]
 
 
-def test_preview_keyword_rejects_an_unknown_name(monkeypatch):
+def test_preview_unknown_name_warns_and_keeps_valid_features(monkeypatch, tmp_path, capfd):
     monkeypatch.delenv("RELATE_PREVIEW", raising=False)
-    with pytest.raises(Exception, match="unknown preview feature 'nope'"):
-        Database(":memory:", preview="nope")
+    db = Database(":memory:", preview="ontology,nope")
+    err = capfd.readouterr().err
+    assert _preview_rows(db) == ["relate.preview.ontology"]
+    assert "warning:" in err and "unknown preview feature 'nope'" in err
+
+    monkeypatch.setenv("RELATE_PREVIEW", "ontology,env_nope")
+    env_db = Database(":memory:")
+    err = capfd.readouterr().err
+    assert _preview_rows(env_db) == ["relate.preview.ontology"]
+    assert "warning:" in err and "unknown preview feature 'env_nope'" in err
+    assert "RELATE_PREVIEW" in err
+
+    monkeypatch.delenv("RELATE_PREVIEW", raising=False)
+    store = tmp_path / "cfg_store"
+    store.mkdir()
+    (store / "relate.yaml").write_text("version: 1\npreview:\n  - ontology\n  - cfg_nope\n")
+    cfg_db = Database(str(store))
+    err = capfd.readouterr().err
+    assert _preview_rows(cfg_db) == ["relate.preview.ontology"]
+    assert err.count("unknown preview feature 'cfg_nope'") == 1
+    assert "relate.yaml" in err
 
 
 def test_connect_forwards_the_preview_keyword(monkeypatch):

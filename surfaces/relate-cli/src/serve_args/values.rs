@@ -93,18 +93,6 @@ pub(super) fn parse_snapshot_format(
         .map_err(|e| expects(flag, "a snapshot format", value, e).into())
 }
 
-// ADR-0719: the preview opt-in's one grammar, the same the query
-// session's `--preview` parses — resolved here, once, into the typed set;
-// the engine's reason names the known features, so this wrapper only
-// names the flag and the value.
-pub(super) fn parse_preview(
-    flag: &str,
-    value: &str,
-) -> Result<relate::PreviewFeatures, ParseError> {
-    relate::PreviewFeatures::parse_named(flag, value)
-        .map_err(|e| expects(flag, "preview feature names", value, e).into())
-}
-
 // Live only through a surface feature (the `--http`/`--bolt` port flags
 // and mcp's keyword/port split); a serve-only build knows no port flag
 // (LABS-638).

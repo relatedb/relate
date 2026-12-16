@@ -378,9 +378,30 @@ fn a_repeated_preview_flag_accumulates() {
     ]))
     .unwrap();
     assert_eq!(
-        cmd.preview,
-        relate::PreviewFeatures::parse("ontology,local-callables").unwrap()
+        cmd.preview.features(),
+        relate::PreviewFeatures::parse("ontology,local-callables").features()
     );
+    assert!(cmd.preview.warnings().is_empty());
+
+    let with_unknown = parse_serve_args(&args(&[
+        "--database",
+        "db",
+        surface,
+        "7474",
+        "--preview",
+        "ontology,bogus",
+        "--preview",
+        "bogus",
+    ]))
+    .unwrap();
+    assert!(with_unknown
+        .preview
+        .features()
+        .enabled(relate::PreviewFeature::Ontology));
+    assert_eq!(with_unknown.preview.warnings().len(), 1);
+    let rendered = with_unknown.preview.warnings()[0].to_string();
+    assert!(rendered.contains("unknown preview feature 'bogus'"));
+    assert!(rendered.contains("--preview"));
 }
 
 #[cfg(feature = "surface")]

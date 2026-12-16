@@ -131,7 +131,7 @@ fn write_before_call_in_transactions_names_clause_remedy_and_position() {
 #[test]
 fn write_procedure_before_call_in_transactions_is_located() {
     let opts = relate::OpenOptions {
-        preview: relate::PreviewFeatures::parse("ontology").unwrap(),
+        preview: relate::PreviewFeatures::parse("ontology").features(),
         ..relate::OpenOptions::default()
     };
     let db = relate::Database::open_with(":memory:", opts).unwrap();

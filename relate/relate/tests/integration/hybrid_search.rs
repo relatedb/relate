@@ -425,7 +425,7 @@ fn the_hybrid_search_opt_in_name_enables_combine() {
     let db = common::env_seam::open(
         ":memory:",
         OpenOptions {
-            preview: PreviewFeatures::parse("hybrid-search").unwrap(),
+            preview: PreviewFeatures::parse("hybrid-search").features(),
             ..Default::default()
         },
     );

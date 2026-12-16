@@ -184,11 +184,12 @@ const result = JSON.parse(wireJson);
 `new RelateDb(readOnly?, preview?, options?)` — opens `:memory:` and takes one
 `Connection`. `readOnly` true loads once and refuses writes (ADR-0136);
 omitting it, or passing false, stays writable, so `new RelateDb()` is
-unchanged. A read-only handle is a frozen snapshot: it loads once and does not see commits a writer makes afterwards, and this client has no live (follow) mode — only the Rust engine and the CLI do. A long-lived reader reopens for a fresh view, or queries a `relate serve --read-only=live` process, which tails the writer's WAL. `preview` is the typed preview opt-in (ADR-0719) — a
+unchanged. A read-only handle is a frozen snapshot: it loads once and does not see commits a writer makes afterwards, and this client has no live (follow) mode — only the Rust engine and the CLI do. A long-lived reader reopens for a fresh view, or queries a `relate serve --read-only=live` process, which tails the writer's WAL. `preview` is the typed preview opt-in (ADR-0719, ADR-0931) — a
 comma-separated feature-name list, the same grammar as the CLI's
 `--preview`; wasm has no process environment, so this parameter and the
 store's own `relate.yaml` are the only preview sources a page has,
-unioned once at the open. A bad name throws. The opt-in survives
+unioned once at the open. An unknown preview feature name logs a warning via
+`console.warn` and is ignored while valid names still take effect. The opt-in survives
 `reset()`. Throws a JS `Error` if the underlying open fails.
 
 `options` (both entry points) is a plain object of the engine knobs that

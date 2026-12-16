@@ -223,7 +223,7 @@ fn unbootstrapped_vault_with_committed_ontology_loads_schema_in_readonly_and_eph
             ];
             for (phase, preview_spec, check) in checks {
                 let preview = match preview_spec {
-                    Some(spec) => PreviewFeatures::parse_named("test", spec).unwrap(),
+                    Some(spec) => PreviewFeatures::parse_named("test", spec).features(),
                     None => PreviewFeatures::default(),
                 };
                 let db = Database::open_with(

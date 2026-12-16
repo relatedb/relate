@@ -32,7 +32,7 @@ fn plain_opts() -> OpenOptions {
 /// integration binary's process with its siblings.
 fn opts() -> OpenOptions {
     OpenOptions {
-        preview: PreviewFeatures::parse_named("test", "ontology").unwrap(),
+        preview: PreviewFeatures::parse_named("test", "ontology").features(),
         ..plain_opts()
     }
 }

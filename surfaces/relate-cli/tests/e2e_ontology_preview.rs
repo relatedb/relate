@@ -344,29 +344,75 @@ fn reopening_the_same_store_respects_the_gate() {
     assert_eq!(returned_ontology(&stdout), expected);
 }
 
+fn assert_unknown_preview_warns_once(
+    args: &[&str],
+    envs: &[(&str, &str)],
+    source_marker: &str,
+    unknown: &str,
+    enabled: &str,
+) {
+    let (status, stdout, stderr) = run_cli(CliRunOptions::new(args).with_envs(envs));
+    assert!(status.success(), "{source_marker} stderr: {stderr}");
+    assert!(
+        stdout.contains(&format!("relate.preview.{enabled}")),
+        "{source_marker} stdout: {stdout}"
+    );
+    assert_eq!(
+        stderr
+            .matches(&format!("unknown preview feature '{unknown}'"))
+            .count(),
+        1,
+        "{source_marker} stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("warning:")
+            && stderr.contains(source_marker)
+            && stderr.contains("known features:")
+            && stderr.contains(enabled),
+        "{source_marker} stderr: {stderr}"
+    );
+}
+
 #[test]
-fn unknown_preview_feature_fails_open_naming_the_known_features() {
-    // The unknown name is rejected in `Database::open`'s preflight, before
-    // any store is leased, so the default in-memory store is enough here.
-    let (status, _stdout, stderr) = run_cli(
-        CliRunOptions::new(&[
+fn unknown_preview_feature_warns_and_runs_for_env_flag_and_config() {
+    let query = "SHOW SETTINGS YIELD name WHERE name = 'relate.preview.ontology' RETURN name";
+    assert_unknown_preview_warns_once(
+        &["query", query, "--mode", "jsonl", "-d", ":memory:"],
+        &[("RELATE_PREVIEW", "ontology,bogus")],
+        "RELATE_PREVIEW",
+        "bogus",
+        "ontology",
+    );
+    assert_unknown_preview_warns_once(
+        &[
             "query",
-            "RETURN 1 AS n",
+            query,
             "--mode",
             "jsonl",
             "-d",
             ":memory:",
-        ])
-        .with_envs(&[("RELATE_PREVIEW", "bogus")]),
+            "--preview",
+            "ontology,bogus",
+        ],
+        &[],
+        "--preview",
+        "bogus",
+        "ontology",
     );
-    assert_eq!(status.code(), Some(1), "stderr: {stderr}");
-    assert!(
-        stderr.contains("unknown preview feature 'bogus'"),
-        "expected the unknown-name error on stderr, got: {stderr}"
-    );
-    assert!(
-        stderr.contains("known features:") && stderr.contains("ontology"),
-        "expected the known-features list to name `ontology`, got: {stderr}"
+
+    let (_dir, db) = fresh_store();
+    std::fs::create_dir_all(&db).unwrap();
+    std::fs::write(
+        std::path::Path::new(&db).join("relate.yaml"),
+        "version: 1\npreview:\n  - ontology\n  - bogus\n",
+    )
+    .unwrap();
+    assert_unknown_preview_warns_once(
+        &["query", query, "--mode", "jsonl", "-d", db.as_str()],
+        &[],
+        "relate.yaml",
+        "bogus",
+        "ontology",
     );
 }
 

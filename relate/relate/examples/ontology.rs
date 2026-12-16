@@ -37,7 +37,7 @@ fn main() -> relate::Result<()> {
     // (ADR-0719): the process owner sets RELATE_PREVIEW=ontology before
     // open, or the caller itself passes the typed opt-in —
     // `OpenOptions { preview: PreviewFeatures::parse_named("my opt-in",
-    // "ontology")?, ..Default::default() }` — the same grammar, unioned
+    // "ontology").features(), ..Default::default() }` — the same grammar, unioned
     // with the variable and the store's relate.yaml. The
     // variable is read once, at open, so it must be set before the call
     // below; the preview_opt_in example drives the typed form.

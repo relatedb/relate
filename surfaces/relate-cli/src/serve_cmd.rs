@@ -419,7 +419,7 @@ fn store_options(cmd: &ServeCmd) -> Result<relate::OpenOptions, i32> {
     // list onto the one open the served surfaces share, unioned there
     // with the variable and the store's `relate.yaml` declaration. An
     // absent flag is the empty set, which adds nothing to that union.
-    options.preview = cmd.preview;
+    options.preview = cmd.preview.features();
     Ok(options)
 }
 
@@ -557,7 +557,7 @@ fn setup(cmd: &ServeCmd) -> Result<Ready, i32> {
     // Declared before `db` so any post-open refusal drops `db` first (releasing
     // file locks) and then rolls back a durable `--load` target automatically.
     let mut created_target = crate::load::CreatedTarget::arm(&cmd.database, cmd.load.is_some());
-    let db = relate::Database::open_with(&store_path, options).map_err(|e| {
+    let db = crate::open_cli_database(&store_path, options, Some(&cmd.preview)).map_err(|e| {
         crate::print_error(format_args!("Error: Failed to open Relate: {e}"));
         1
     })?;

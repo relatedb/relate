@@ -14,10 +14,10 @@
 //! The file deserializes into one typed raw model ([`RawConfig`]) —
 //! the model's fields are the format's key vocabulary, and serde's
 //! `deny_unknown_fields` refuses any other key at either level, naming
-//! the known ones. Every refusal names the file through [`file_error`]:
-//! an unknown format version, an unknown key, a wrong value type, a
-//! preview name outside the one registry, a locator that escapes the
-//! root.
+//! the known ones. Structural refusals name the file through [`file_error`]:
+//! an unknown format version, an unknown key, a wrong value type, or a
+//! locator that escapes the root; unknown preview feature names are ignored
+//! with warnings carried on [`StoreConfig::preview`] (ADR-0931).
 //!
 //! The `folder.codec` key names the folder codec the store opens with —
 //! a name, or a name with a version requirement and a SHA-256 pin
@@ -35,7 +35,7 @@
 //! shape validates on every store, so a typo refuses on any codec, never
 //! silently no-ops.
 
-use relate_core::{PreviewFeatures, STORE_CONFIG_FILE};
+use relate_core::{ParsedPreview, PreviewFeatures, PreviewSource, STORE_CONFIG_FILE};
 use relate_model::folder_codec::{is_codec_name, CodecPin};
 use serde::Deserialize;
 
@@ -46,19 +46,15 @@ use crate::{Error, Result, SnapshotCodecKind, StoreTarget};
 /// the file format's own forward compatibility, never an engine pin.
 const FORMAT_VERSION: u64 = 1;
 
-/// The store's client contract as the file declared it (ADR-0719):
-/// the preview features the store asks its clients to admit, the
-/// committed ontology file's locator (ADR-0837 §2), and the paths a
-/// folder store's walk never admits (ADR-0804, ADR-0877). Every preview name was validated
-/// against the one registry, and the locator and every exclude
-/// pattern canonicalized, before this value exists — the fields are
-/// private so no value can skip either step, and consumers union and
-/// probe, never re-validate. A root carrying no `relate.yaml` reads
-/// as [`Default`]: no preview features, no locator, no exclusions —
-/// absent and empty declare the same contract.
+/// The store's client contract as the file declared it (ADR-0719, ADR-0931):
+/// the preview declaration (enabled listed features plus any unknown-name
+/// warnings), the committed ontology file's locator (ADR-0837 §2), and the
+/// paths a folder store's walk never admits (ADR-0804, ADR-0877). The
+/// fields are private so consumers union and probe without re-validating.
+/// A root carrying no `relate.yaml` reads as [`Default`].
 #[derive(Debug, Default)]
 pub struct StoreConfig {
-    preview: PreviewFeatures,
+    preview: ParsedPreview,
     ontology: Option<String>,
     /// The paths a folder store's walk never admits (ADR-0804, ADR-0877:
     /// `folder.exclude`, or its `markdown.exclude` alias) —
@@ -99,11 +95,10 @@ impl DeclaredCodec {
 }
 
 impl StoreConfig {
-    /// The store's declared preview features — the facade unions them
-    /// into the open's resolved set (ADR-0719 decision 3). Empty when
-    /// the key is absent or the list empty.
-    pub fn preview(&self) -> PreviewFeatures {
-        self.preview
+    /// The store's parsed preview declaration — enabled listed features plus any
+    /// unknown-name warnings (ADR-0719, ADR-0931). Empty when absent or empty.
+    pub fn preview(&self) -> &ParsedPreview {
+        &self.preview
     }
 
     /// The committed-ontology locator (ADR-0837 §2: `folder.ontology`,
@@ -512,16 +507,16 @@ fn declared(bytes: &[u8], file: &str) -> Result<Option<serde_json::Value>> {
 }
 
 /// The declared document as the store's contract: the raw model, then
-/// its three typed values (the preview set, the ontology locator, the
-/// exclusion patterns) — one error protocol across all three: the
-/// module's canonical [`named_file_error`] takes any refusal by
-/// `Display` (the registry's typed error, a canonicalization reason),
-/// so the struct literal carries three identical `map_err` chains and
-/// no per-field adapter.
+/// its typed values (the leniently parsed preview declaration plus the
+/// fail-closed ontology locator, exclusion patterns, and folder codec).
 fn config_of(document: serde_json::Value, file: &str) -> Result<StoreConfig> {
     let raw = raw_config(document, file)?;
     Ok(StoreConfig {
-        preview: preview_of(&raw.preview).map_err(|e| named_file_error(file, e))?,
+        preview: PreviewFeatures::from_names(
+            PreviewSource::Config,
+            file,
+            raw.preview.iter().map(String::as_str),
+        ),
         ontology: ontology_locator(&raw).map_err(|reason| named_file_error(file, reason))?,
         exclude: exclude_patterns(&raw).map_err(|reason| named_file_error(file, reason))?,
         codec: declared_codec(&raw).map_err(|reason| named_file_error(file, reason))?,
@@ -658,20 +653,6 @@ fn raw_config(value: serde_json::Value, file: &str) -> Result<RawConfig> {
         ));
     }
     Ok(raw)
-}
-
-/// The declared preview list, each item one name resolved against the
-/// registry — a typed list never round-trips through the comma grammar,
-/// so an item carrying a comma is one unknown name, not two features.
-/// Returns the registry's own typed refusal; [`config_of`] wraps it
-/// through [`named_file_error`] by `Display`, the same chain as its two
-/// siblings — whatever class the registry raises becomes the file's
-/// named refusal, never a panic on the store's untrusted config path.
-fn preview_of(names: &[String]) -> Result<PreviewFeatures> {
-    PreviewFeatures::from_names(
-        &format!("{STORE_CONFIG_FILE} preview"),
-        names.iter().map(String::as_str),
-    )
 }
 
 /// The one canonicalization shell both folder-store keys share — the

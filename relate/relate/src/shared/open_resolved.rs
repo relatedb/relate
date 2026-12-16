@@ -33,6 +33,7 @@ pub(crate) struct OpenResolved {
     /// of silently dropping it while the banner still claims it. The
     /// feature fork lives in `open::attach_resolved_store`, the one reader.
     pub(crate) vortex_store: bool,
+    pub(crate) preview: relate_core::ResolvedPreview,
     /// Peak-token admission (ADR-0452). On when a positive concurrent
     /// logical-workspace limit was set. Off, reservations do not refuse.
     pub(crate) budget: Arc<token_budget::TokenBudget>,

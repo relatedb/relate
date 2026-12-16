@@ -589,9 +589,7 @@ fn snapshot_format_parses_codecs() {
 
 #[test]
 fn a_repeated_preview_flag_accumulates() {
-    // ADR-0719: the flag is a set, additive like the other preview
-    // sources — a repeat adds, whatever the argv order.
-    let expected = relate::PreviewFeatures::parse("ontology,local-callables").unwrap();
+    let expected = relate::PreviewFeatures::parse("ontology,local-callables").features();
     for args in [
         argv(&[
             "--preview",
@@ -609,8 +607,25 @@ fn a_repeated_preview_flag_accumulates() {
         ]),
         argv(&["--preview", "ontology,local-callables", "RETURN 1"]),
     ] {
-        assert_eq!(parse(&args).preview, expected, "{args:?}");
+        let parsed = parse(&args);
+        assert_eq!(parsed.preview.features(), expected, "{args:?}");
+        assert!(parsed.preview.warnings().is_empty(), "{args:?}");
     }
+    let unknown = parse(&argv(&[
+        "--preview",
+        "ontology,bogus",
+        "--preview",
+        "bogus",
+        "RETURN 1",
+    ]));
+    assert!(unknown
+        .preview
+        .features()
+        .enabled(relate::PreviewFeature::Ontology));
+    assert_eq!(unknown.preview.warnings().len(), 1);
+    let rendered = unknown.preview.warnings()[0].to_string();
+    assert!(rendered.contains("unknown preview feature 'bogus'"));
+    assert!(rendered.contains("--preview"));
 }
 
 #[test]

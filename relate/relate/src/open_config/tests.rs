@@ -22,25 +22,31 @@ fn non_utf8_preview_setting_fails_open_naming_the_variable() {
 
 #[test]
 fn preview_setting_keeps_unset_empty_and_unknown_contract() {
-    assert_eq!(
-        preview_features_from_setting(Err(std::env::VarError::NotPresent)).unwrap(),
-        PreviewFeatures::none(),
-    );
-    assert_eq!(
-        preview_features_from_setting(Ok(String::new())).unwrap(),
-        PreviewFeatures::none(),
-    );
-    assert_eq!(
-        preview_features_from_setting(Ok("   ".to_string())).unwrap(),
-        PreviewFeatures::none(),
-    );
+    let unset = preview_features_from_setting(Err(std::env::VarError::NotPresent)).unwrap();
+    assert_eq!(unset.features(), PreviewFeatures::none());
+    assert!(unset.warnings().is_empty());
+
+    let empty = preview_features_from_setting(Ok(String::new())).unwrap();
+    assert_eq!(empty.features(), PreviewFeatures::none());
+    assert!(empty.warnings().is_empty());
+
+    let blank = preview_features_from_setting(Ok("   ".to_string())).unwrap();
+    assert_eq!(blank.features(), PreviewFeatures::none());
+    assert!(blank.warnings().is_empty());
+
     let enabled = preview_features_from_setting(Ok("ontology".to_string())).unwrap();
-    assert!(enabled.enabled(PreviewFeature::Ontology));
-    let err = preview_features_from_setting(Ok("bogus".to_string())).unwrap_err();
+    assert!(enabled.features().enabled(PreviewFeature::Ontology));
+    assert!(enabled.warnings().is_empty());
+
+    let mixed = preview_features_from_setting(Ok("ontology,bogus".to_string())).unwrap();
+    assert!(mixed.features().enabled(PreviewFeature::Ontology));
+    assert_eq!(mixed.warnings().len(), 1);
+    let rendered = mixed.warnings()[0].to_string();
     assert!(
-        err.to_string().contains("unknown preview feature 'bogus'"),
-        "{err}"
+        rendered.contains("unknown preview feature 'bogus'"),
+        "{rendered}"
     );
+    assert!(rendered.contains("RELATE_PREVIEW"), "{rendered}");
 }
 
 #[test]

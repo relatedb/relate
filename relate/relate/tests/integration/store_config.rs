@@ -70,15 +70,8 @@ fn the_sources_union_additively() {
 fn an_invalid_config_refuses_the_open_naming_the_file() {
     let dir = tempfile::tempdir().unwrap();
     for (config, needle) in [
-        (
-            "version: 1\npreview: [nope]\n",
-            "unknown preview feature 'nope'",
-        ),
         ("version: 2\n", "format version 2"),
         ("version: 1\nextra: 1\n", "unknown field `extra`"),
-        // ADR-0804: inert is scoped to known keys — a pattern the
-        // segment policy refuses fails the open on any codec, this
-        // native store included.
         (
             "version: 1\nmarkdown:\n  exclude:\n    - '../up/**'\n",
             "the markdown.exclude pattern",
@@ -99,6 +92,20 @@ fn an_invalid_config_refuses_the_open_naming_the_file() {
     assert!(
         preview_rows(&db).is_empty(),
         "a fixed file opens with nothing declared"
+    );
+}
+
+#[test]
+fn unknown_preview_in_store_config_warns_and_keeps_valid_features() {
+    let dir = tempfile::tempdir().unwrap();
+    write_store_config(dir.path(), "version: 1\npreview: [ontology, nope]\n");
+    let db = open(dir.path(), OpenOptions::default()).unwrap();
+    assert_eq!(preview_rows(&db), ["relate.preview.ontology"]);
+    assert_eq!(db.preview_warnings().len(), 1);
+    let rendered = db.preview_warnings()[0].to_string();
+    assert!(
+        rendered.contains("unknown preview feature 'nope'") && rendered.contains("relate.yaml"),
+        "{rendered}"
     );
 }
 
@@ -167,23 +174,17 @@ fn a_created_bundle_is_born_with_its_sidecar() {
 #[test]
 fn a_refused_sidecar_creates_no_bundle() {
     let dir = tempfile::tempdir().unwrap();
-    write_store_config(dir.path(), "version: 1\npreview: [nope]\n");
+    write_store_config(dir.path(), "version: 1\nbogus_key: 1\n");
     let bundle = dir.path().join("fresh.rl");
     let refused = open(&bundle, OpenOptions::default())
         .err()
         .expect("an invalid sidecar refuses the open")
         .to_string();
-    assert!(
-        refused.contains("unknown preview feature 'nope'"),
-        "{refused}"
-    );
+    assert!(refused.contains("unknown field `bogus_key`"), "{refused}");
     assert!(!bundle.exists(), "no bundle was created");
     assert!(dir.path().join(relate_core::STORE_CONFIG_FILE).exists());
 }
 
-/// An empty sidecar clears the bundle's copy; an invalid one refuses
-/// the open naming the host file and changes nothing; a read-only open
-/// leaves a pending sidecar for the next writable one.
 #[test]
 fn a_bundle_sidecar_clears_refuses_and_waits_for_a_writer() {
     let dir = tempfile::tempdir().unwrap();
@@ -191,8 +192,7 @@ fn a_bundle_sidecar_clears_refuses_and_waits_for_a_writer() {
     write_store_config(dir.path(), "version: 1\npreview:\n  - ontology\n");
     drop(open(&bundle, OpenOptions::default()).unwrap());
 
-    // Invalid: refused, the sidecar stays, the in-band copy stands.
-    write_store_config(dir.path(), "version: 1\npreview: [nope]\n");
+    write_store_config(dir.path(), "version: 1\nbogus_key: 1\n");
     let sidecar = dir.path().join(relate_core::STORE_CONFIG_FILE);
     let refused = open(&bundle, OpenOptions::default())
         .err()
@@ -200,7 +200,7 @@ fn a_bundle_sidecar_clears_refuses_and_waits_for_a_writer() {
         .to_string();
     assert!(
         refused.contains(&format!("store config file {}:", sidecar.display()))
-            && refused.contains("unknown preview feature 'nope'"),
+            && refused.contains("unknown field `bogus_key`"),
         "{refused}"
     );
     assert!(sidecar.exists(), "a refused import keeps the sidecar");

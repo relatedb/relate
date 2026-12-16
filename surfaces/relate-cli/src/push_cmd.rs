@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use crate::parse_error::ParseError;
-use relate::Database;
+use relate::OpenOptions;
 use relate_formatter::{text_grid_lines, ColumnAlign};
 use relate_load::{
     parse_key_spec, parse_updated_at_spec, push as push_load, EntityReport, PolicySpec, PushOpts,
@@ -242,8 +242,8 @@ fn run_inner(cmd: &PushCmd) -> Result<(), relate_load::LoadError> {
     // `--to`'s URI-vs-env-file split is owned by Credentials (the one
     // spelling; the CLI adds no second).
     let credentials = relate_load::Credentials::from_flag_value(&cmd.to, "push --to")?;
-    let database =
-        Database::open(&cmd.database).map_err(|e| relate_load::LoadError::Engine(e.to_string()))?;
+    let database = crate::open_cli_database(&cmd.database, OpenOptions::default(), None)
+        .map_err(|e| relate_load::LoadError::Engine(e.to_string()))?;
     let opts = PushOpts {
         credentials,
         scope: cmd.scope.clone(),

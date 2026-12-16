@@ -833,12 +833,15 @@ client contract — any directory store, or in-band inside a `.rl` bundle:
 every publish/clone carries the file's exact bytes into the destination
 it creates, and a writable open imports a `relate.yaml` beside the
 bundle in-band and renames it `relate.loaded.yaml` (an empty one
-clears); the engine never edits the file, and an unknown key, name,
-or format version refuses the open naming the file), and the typed
+clears); the engine never edits the file; an unknown key or format
+version refuses the open naming the file, while an unknown preview
+feature name warns and is ignored (ADR-0931)), and the typed
 `OpenOptions.preview` field, carried as the CLI `--preview NAME[,NAME]`
 flag, the Python `preview=` kwarg and the wasm open parameter (the only
 source a wasm host has). Unset, empty, or
-absent disables all; unknown name = loud fail-closed open error; no
+absent disables all; an unknown preview feature name warns and is
+ignored across all sources (ADR-0931; valid names in the same list still
+take effect); no
 runtime surface reads or writes the set afterwards (`SHOW SETTINGS`
 reports the resolved rows, each preview row's description naming the
 sources that enabled it); a gated feature invoked while disabled

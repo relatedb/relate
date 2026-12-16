@@ -322,7 +322,7 @@ mod tests {
     fn the_ontology_capability_row_lists_only_under_the_opt_in() {
         let mut enabled = Graph::default();
         enabled.configure_preview(relate_core::PreviewSources {
-            env: PreviewFeatures::parse("ontology").unwrap(),
+            env: PreviewFeatures::parse("ontology").features(),
             ..relate_core::PreviewSources::default()
         });
         let rows = rows(&enabled, "dbms.listCapabilities");

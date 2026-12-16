@@ -236,6 +236,14 @@ fn ensure_codec_provider() {
     REGISTERED.call_once(|| relate_codec_host::register(|_| None));
 }
 
+fn opened_db(result: relate::Result<Database>) -> Result<Database, RenderedError> {
+    let db = result.map_err(|e| engine_error_json(&e))?;
+    for warning in db.preview_warnings() {
+        eprintln!("{warning}");
+    }
+    Ok(db)
+}
+
 /// # Safety
 /// Pointer arguments must be null or valid for this call, matching the C header.
 unsafe fn database_open(
@@ -249,7 +257,7 @@ unsafe fn database_open(
         // contract; the one decode idiom, like every other boundary read.
         let uri = unsafe { read_cstr(uri) }.map_err(|m| boundary_error_json(&m))?;
         ensure_codec_provider();
-        Database::open_with(&uri, OpenOptions::with_mode(mode)).map_err(|e| engine_error_json(&e))
+        opened_db(Database::open_with(&uri, OpenOptions::with_mode(mode)))
     };
     // SAFETY: forwarded contract; `open_into` checks `out`.
     unsafe { open_into(out, open) }
@@ -341,14 +349,13 @@ pub unsafe extern "C" fn relate_database_open_with_create(
         // contract; the one decode idiom, like every other boundary read.
         let uri = unsafe { read_cstr(uri) }.map_err(|m| boundary_error_json(&m))?;
         ensure_codec_provider();
-        Database::open_with(
+        opened_db(Database::open_with(
             &uri,
             OpenOptions {
                 create,
                 ..Default::default()
             },
-        )
-        .map_err(|e| engine_error_json(&e))
+        ))
     };
     // SAFETY: `open_into` checks `out`.
     let result = unsafe { open_into(out, open) };
@@ -378,8 +385,7 @@ pub unsafe extern "C" fn relate_database_open_bytes(
         // trusted-length contract.
         let bytes =
             unsafe { read_bytes(ptr, len, "pointer") }.map_err(|m| boundary_error_json(&m))?;
-        Database::open_bundle_bytes(bytes, OpenOptions::default())
-            .map_err(|e| engine_error_json(&e))
+        opened_db(Database::open_bundle_bytes(bytes, OpenOptions::default()))
     };
     // SAFETY: forwarded contract; `open_into` checks `out`.
     let result = unsafe { open_into(out, open) };

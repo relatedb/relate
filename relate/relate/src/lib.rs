@@ -124,8 +124,10 @@ pub use relate_core::{
     MAX_TRAVERSAL_DEPTH_CEILING,
 };
 pub use relate_core::{ExecutionReceipt, TokenEstimate, TokenOutcome};
+pub use relate_core::{
+    ParsedPreview, PreviewFeature, PreviewFeatures, PreviewSource, PreviewWarning,
+};
 pub use relate_core::{Position, Span};
-pub use relate_core::{PreviewFeature, PreviewFeatures};
 /// The engine's one error classification (ADR-0502 §2): the Neo4j status
 /// code, the GQLSTATUS, the compile/runtime/internal stage (ADR-0319) and
 /// the drivers' transient test for a query-engine [`Error`] — the single
@@ -487,15 +489,15 @@ pub struct OpenOptions {
     /// the opt-in on any other build fails the open closed naming the
     /// feature, never silently ignored.
     pub vortex_store: bool,
-    /// The typed preview-feature opt-in (ADR-0719): an already-resolved
-    /// set — each surface parses its own spelling once, at its own
-    /// boundary, with [`PreviewFeatures::parse_named`] (the CLI's
-    /// `--preview`, the wasm and Python parameters), so a bad name
-    /// refuses where it was written. Unioned at open with the
-    /// `RELATE_PREVIEW` variable and the store-committed `relate.yaml`
-    /// `preview:` list — additive only, never a removal. The embedder's
-    /// choice, and the only source a wasm host has. The default,
-    /// [`PreviewFeatures::none`], opts into nothing.
+    /// The typed preview-feature opt-in (ADR-0719, ADR-0931): an already-resolved
+    /// set — each surface parses its own spelling once, at its own boundary,
+    /// with [`PreviewFeatures::parse_named`] (returning [`ParsedPreview`], where
+    /// unrecognized names warn naming the source and known features and are
+    /// ignored while valid names still take effect). Unioned at open with
+    /// `RELATE_PREVIEW` and the store-committed `relate.yaml` `preview:` list —
+    /// additive only, never a removal. The embedder's choice, and the only
+    /// source a wasm host has. The default, [`PreviewFeatures::none`], opts
+    /// into nothing.
     pub preview: PreviewFeatures,
     /// Snapshot codec for an empty URI (ADR-0050). `None` uses
     /// `RELATE_SNAPSHOT_FORMAT` or the build's default,
@@ -814,7 +816,12 @@ impl Database {
     /// assert!(db.preview_features().enabled(PreviewFeature::Ontology));
     /// ```
     pub fn preview_features(&self) -> PreviewFeatures {
-        self.inner.system.preview()
+        self.inner.resolved.preview.features()
+    }
+
+    /// Warnings recorded for unrecognized preview feature names from `RELATE_PREVIEW` and `relate.yaml` (ADR-0931).
+    pub fn preview_warnings(&self) -> &[PreviewWarning] {
+        self.inner.resolved.preview.warnings()
     }
 
     /// Whether a [`FollowGapPolicy::Yield`] follower has hit a gap or a torn

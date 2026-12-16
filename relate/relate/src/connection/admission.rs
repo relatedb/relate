@@ -244,7 +244,7 @@ impl Connection {
         // fails closed with the authored disabled-feature error here,
         // before anything of it plans or executes. Frozen on `Shared` at open,
         // so admission reads it directly without acquiring a publication read guard.
-        let preview = self.inner.preview;
+        let preview = self.inner.resolved.preview.features();
         // ADR-0503: the lookup decides only the uncached tail's seed —
         // every variant named, so a variant added later fails to compile
         // here instead of silently falling into a catch-all. A hit stages

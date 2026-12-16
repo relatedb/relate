@@ -447,12 +447,15 @@ fn aggregation_and_order_by_with_chronological_comparisons() {
 /// resolved preview surface carries no row for it.
 #[test]
 fn the_graduated_name_resolves_through_no_preview_source() {
-    let error = PreviewFeatures::parse("chronological-comparisons").unwrap_err();
+    let parsed = PreviewFeatures::parse("chronological-comparisons");
+    assert_eq!(parsed.features(), PreviewFeatures::none());
+    assert_eq!(parsed.warnings().len(), 1);
     assert!(
-        error
+        parsed.warnings()[0]
             .to_string()
             .contains("unknown preview feature 'chronological-comparisons'"),
-        "{error}"
+        "{}",
+        parsed.warnings()[0]
     );
     let db = common::env_seam::open(":memory:", OpenOptions::default());
     assert!(

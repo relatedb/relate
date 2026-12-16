@@ -110,9 +110,10 @@ pub use plan_sample::{
 };
 pub use presence_bits::PresenceBits;
 pub use preview::{
-    preview_feature_disabled_text, DetectorKind, GateOwner, GateSite, ParseOption, PreviewFeature,
-    PreviewFeatures, PreviewSource, PreviewSources, ONTOLOGY_JSON_FILE, ONTOLOGY_YAML_FILE,
-    PREVIEW_ENV_VAR, PREVIEW_FEATURES, STORE_CONFIG_FILE,
+    preview_feature_disabled_text, DetectorKind, GateOwner, GateSite, ParseOption, ParsedPreview,
+    PreviewFeature, PreviewFeatures, PreviewSource, PreviewSources, PreviewWarning,
+    ResolvedPreview, ONTOLOGY_JSON_FILE, ONTOLOGY_YAML_FILE, PREVIEW_ENV_VAR, PREVIEW_FEATURES,
+    STORE_CONFIG_FILE,
 };
 pub use query_threads::{resolve_query_threads, with_query_threads, QUERY_THREADS_ENV};
 /// The source span an [`Error::Located`] carries (ADR-0800), and its

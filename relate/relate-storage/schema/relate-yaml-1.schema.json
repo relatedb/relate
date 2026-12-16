@@ -2,7 +2,7 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://raw.githubusercontent.com/relatedb/relate/main/relate/relate-storage/schema/relate-yaml-1.schema.json",
     "title": "Relate store config (relate.yaml, format version 1)",
-    "description": "The store's client-facing contract (ADR-0719): the dialect surface the store asks its clients to admit, and the folder stores' keys — the folder codec the store opens with, the committed ontology's locator (ADR-0837) and the walk's exclusions (ADR-0804, ADR-0877). Committed beside the store's data (or carried in-band inside a .rl bundle); the engine reads the file and never writes it; every refusal names the file. Additive with the RELATE_PREVIEW environment variable and the typed OpenOptions.preview opt-in, resolved once at open. This schema pins the file's shape — its keys, their value types, the closed vocabulary at every level. Preview feature names and the locator's path bound are the engine's alone: the registry moves with engine versions, and the engine's refusals name the known features and the file, which no static pattern here could do.",
+    "description": "The store's client-facing contract (ADR-0719, ADR-0931): the dialect surface the store asks its clients to admit, and the folder stores' keys — the folder codec the store opens with, the committed ontology's locator (ADR-0837) and the walk's exclusions (ADR-0804, ADR-0877). Committed beside the store's data (or carried in-band inside a .rl bundle); the engine reads the file and never writes it; every refusal names the file. Additive with the RELATE_PREVIEW environment variable and the typed OpenOptions.preview opt-in, resolved once at open. This schema pins the file's shape — its keys, their value types, the closed vocabulary at every level. Preview feature names and the locator's path bound are the engine's alone: the registry moves with engine versions, unknown preview names warn and are ignored naming the known features, and structural refusals name the file.",
     "type": "object",
     "additionalProperties": false,
     "required": ["version"],
@@ -15,7 +15,7 @@
         },
         "preview": {
             "type": "array",
-            "description": "The store's declared dialect surface: registered preview feature names, the same vocabulary as RELATE_PREVIEW. Unioned once at open with the variable and the typed opt-in — additive, none removes. Each item is one name; an unknown name fails the open naming the known features.",
+            "description": "The store's declared dialect surface: registered preview feature names, the same vocabulary as RELATE_PREVIEW. Unioned once at open with the variable and the typed opt-in — additive, none removes. Each item is one name; an unknown name warns naming the known features and is ignored (ADR-0931).",
             "items": {
                 "type": "string",
                 "description": "One registered preview feature name, kebab-case."

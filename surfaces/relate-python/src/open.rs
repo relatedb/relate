@@ -144,19 +144,21 @@ impl Database {
 
     /// The one open-construction path both public constructors share —
     /// `new` (a path open) and `open_bytes` (the bundle-bytes open,
-    /// ADR-0835): the request arrives resolved ([`OpenOptions`], built at
-    /// the Python boundary from the mode, `create=` and `preview=`), the
-    /// open runs off the GIL, and the handle assembly — origin, owner
-    /// thread — has one home. The create intent is construction-only:
+    /// ADR-0835): parses `preview=`, applies it to [`OpenOptions`], runs
+    /// the open off the GIL, emits preview warnings to `stderr`, and
+    /// assembles the handle. The create intent is construction-only:
     /// the reopen request `reset()` carries drops it, so a
     /// `must_not_exist` handle reopens the store it created instead of
     /// refusing it.
     pub(super) fn open_constructed(
         py: Python<'_>,
-        options: OpenOptions,
+        mut options: OpenOptions,
+        preview: Option<String>,
         namespace: &str,
         source: OpenSource,
     ) -> PyResult<Self> {
+        let parsed_preview = relate::PreviewFeatures::parse_optional("preview", preview.as_deref());
+        options.preview = parsed_preview.features();
         let open_options = options.clone();
         let origin = source.origin(options.reopen_request());
         let engine = Self::open_handles_off_gil(
@@ -164,6 +166,13 @@ impl Database {
             move || source.open(open_options),
             |db: &RelateDatabase| db.connect_namespace(namespace),
         )?;
+        for warning in parsed_preview
+            .warnings()
+            .iter()
+            .chain(engine.db.preview_warnings())
+        {
+            eprintln!("{warning}");
+        }
         Ok(Self::assemble(engine, origin))
     }
 

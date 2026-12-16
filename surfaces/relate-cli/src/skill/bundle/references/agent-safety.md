@@ -35,8 +35,8 @@ transaction. `--read-only` is the fence for that.
   (the same grammar), or the store-committed `relate.yaml` `preview:`
   list — additive, resolved once at open. Unset and absent means the
   pinned dialect floor, no preview syntax; an unknown feature name
-  fails closed naming the known features instead of being silently
-  ignored — the known-features listing is the complete set of togglable
+  emits a warning on stderr naming the known features and is ignored
+  while valid names still take effect (ADR-0931) — the known-features listing is the complete set of togglable
   scopes, because a registry row may also be hidden (ADR-0756): its
   constructs fail closed with plain not-supported errors and no preview
   source names it; `SHOW SETTINGS` reports the resolved rows

@@ -64,10 +64,12 @@ enum Backing {
 impl RelateDb {
     /// `readOnly` loads once and refuses writes (ADR-0136). Omit it, or pass
     /// false, to keep the writable open. `new RelateDb()` stays writable.
-    /// `preview` is the typed preview opt-in (ADR-0719) — a comma-separated
+    /// `preview` is the typed preview opt-in (ADR-0719, ADR-0931) — a comma-separated
     /// feature-name list, the same grammar as the CLI's `--preview`; the
     /// only opt-in source a wasm host has, unioned at the open with the
-    /// store's own `relate.yaml`. A bad name fails the construction.
+    /// store's own `relate.yaml`. An unrecognized preview feature name is
+    /// ignored with a `console.warn` naming the known features while valid
+    /// names in the same list still take effect.
     /// `options` is a plain object of the engine knobs that are environment
     /// variables elsewhere (`maxTraversalDepth`, `expressionMemoryLimit`,
     /// `expressionMemoBudget`, `logicalGraphSizeLimit`,
@@ -79,14 +81,9 @@ impl RelateDb {
         preview: Option<String>,
         options: Option<JsValue>,
     ) -> Result<RelateDb, JsError> {
-        let options = open_options(read_only, preview, options)?;
-        let (conn, db) = memory_db(options.clone())?;
-        Ok(RelateDb {
-            conn,
-            db,
-            backing: Backing::Memory,
-            options,
-        })
+        let request = open_options(read_only, preview, options)?;
+        let opened = memory_db(request.options.clone())?;
+        Ok(Self::from_opened(opened, Backing::Memory, request))
     }
 
     /// Open `opfs://<name>` in a dedicated worker (ADR-0145).
@@ -94,7 +91,7 @@ impl RelateDb {
     /// `<name>` is one segment of 1–64 characters from `[A-Za-z0-9_-]`.
     /// On the page thread this rejects before touching OPFS. `readOnly`
     /// loads once and refuses writes (ADR-0136); omit it to stay writable.
-    /// `preview` is the typed preview opt-in (ADR-0719) — the same grammar
+    /// `preview` is the typed preview opt-in (ADR-0719, ADR-0931) — the same grammar
     /// as the constructor's, the only opt-in source a wasm host has,
     /// unioned at the open with the store's own `relate.yaml`. `options` is
     /// the constructor's engine-knob object.
@@ -104,14 +101,9 @@ impl RelateDb {
         preview: Option<String>,
         options: Option<JsValue>,
     ) -> Result<RelateDb, JsError> {
-        let (options, vfs) = prepared_opfs(uri, read_only, preview, options).await?;
-        let (conn, db) = opfs_db(&vfs, options.clone()).map_err(to_js_err)?;
-        Ok(RelateDb {
-            conn,
-            db,
-            backing: Backing::Opfs(vfs),
-            options,
-        })
+        let (request, vfs) = prepared_opfs(uri, read_only, preview, options).await?;
+        let opened = opfs_db(&vfs, request.options.clone()).map_err(to_js_err)?;
+        Ok(Self::from_opened(opened, Backing::Opfs(vfs), request))
     }
 
     /// Open the store a `.rl` bundle's bytes carry, as an ephemeral
@@ -132,14 +124,9 @@ impl RelateDb {
         preview: Option<String>,
         options: Option<JsValue>,
     ) -> Result<RelateDb, JsError> {
-        let options = open_options(None, preview, options)?;
-        let (conn, db) = bundle_db(bytes, options.clone())?;
-        Ok(RelateDb {
-            conn,
-            db,
-            backing: Backing::Memory,
-            options,
-        })
+        let request = open_options(None, preview, options)?;
+        let opened = bundle_db(bytes, request.options.clone())?;
+        Ok(Self::from_opened(opened, Backing::Memory, request))
     }
 
     /// Clone the store a `.rl` bundle's bytes carry into a writable OPFS
@@ -160,8 +147,8 @@ impl RelateDb {
         preview: Option<String>,
         options: Option<JsValue>,
     ) -> Result<RelateDb, JsError> {
-        let (options, vfs) = prepared_opfs(uri, None, preview, options).await?;
-        Self::clone_into_prepared(bytes, &vfs, options)
+        let (request, vfs) = prepared_opfs(uri, None, preview, options).await?;
+        Self::clone_into_prepared(bytes, &vfs, request)
     }
 
     /// Run one statement (`relate::execute_wire_with_options`, ADR-0816):
@@ -390,6 +377,22 @@ impl RelateDb {
         Ok(())
     }
 
+    /// Assemble a `RelateDb` handle from an opened `(Connection, Database)` pair and emit all preview warnings.
+    fn from_opened(
+        (conn, db): (Connection, Database),
+        backing: Backing,
+        request: OpenRequest,
+    ) -> RelateDb {
+        emit_preview_warnings(&request.preview_warnings);
+        emit_preview_warnings(db.preview_warnings());
+        RelateDb {
+            conn,
+            db,
+            backing,
+            options: request.options,
+        }
+    }
+
     /// The clone's post-prepare tail (ADR-0836): bytes into the prepared
     /// pool, and the engine's returned pair — the store opened in the
     /// codec the clone published with its one connection, every failed
@@ -399,21 +402,20 @@ impl RelateDb {
     fn clone_into_prepared(
         bytes: &[u8],
         vfs: &Arc<OpfsVfs>,
-        options: OpenOptions,
+        request: OpenRequest,
     ) -> Result<RelateDb, JsError> {
-        let (conn, db) = Database::clone_from_bytes_into_vfs(
+        let opened = Database::clone_from_bytes_into_vfs(
             bytes,
             Arc::clone(vfs) as Arc<dyn Vfs>,
-            options.clone(),
+            request.options.clone(),
             CloneOptions::default(),
         )
         .map_err(to_js_err)?;
-        Ok(RelateDb {
-            conn,
-            db,
-            backing: Backing::Opfs(Arc::clone(vfs)),
-            options,
-        })
+        Ok(Self::from_opened(
+            opened,
+            Backing::Opfs(Arc::clone(vfs)),
+            request,
+        ))
     }
 }
 
@@ -462,21 +464,50 @@ fn open_mode(read_only: bool) -> OpenMode {
     }
 }
 
-/// The page's open request, built once at the JS boundary: `readOnly`
-/// absent or false stays writable, and the preview parameter resolves
-/// with the one grammar (ADR-0719) — a bad name throws here, naming the
-/// known features; absent opts into nothing.
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console, js_name = warn)]
+    fn console_warn(s: &str);
+}
+
+fn emit_preview_warnings(warnings: &[relate::PreviewWarning]) {
+    for warning in warnings {
+        console_warn(&warning.to_string());
+    }
+}
+
+struct OpenRequest {
+    options: OpenOptions,
+    preview_warnings: Vec<relate::PreviewWarning>,
+}
+
+#[cfg(test)]
+impl OpenRequest {
+    fn from_options(options: OpenOptions) -> Self {
+        Self {
+            options,
+            preview_warnings: Vec::new(),
+        }
+    }
+}
+
 fn open_options(
     read_only: Option<bool>,
     preview: Option<String>,
     knobs: Option<JsValue>,
-) -> Result<OpenOptions, JsError> {
-    let preview =
-        PreviewFeatures::parse_optional("preview", preview.as_deref()).map_err(to_js_err)?;
+) -> Result<OpenRequest, JsError> {
+    let parsed_preview = PreviewFeatures::parse_optional("preview", preview.as_deref());
     let knobs = json_text_from_js(knobs, "RelateDb options").map_err(to_js_err)?;
-    Ok(JsOpenOptions::parse(knobs.as_deref())
+    let options = JsOpenOptions::parse(knobs.as_deref())
         .map_err(to_js_err)?
-        .into_options(open_mode(read_only.unwrap_or(false)), preview))
+        .into_options(
+            open_mode(read_only.unwrap_or(false)),
+            parsed_preview.features(),
+        );
+    Ok(OpenRequest {
+        options,
+        preview_warnings: parsed_preview.warnings().to_vec(),
+    })
 }
 
 /// A statement string's text at the one seam the exported statement
@@ -555,18 +586,19 @@ fn opfs_db(vfs: &Arc<OpfsVfs>, options: OpenOptions) -> relate::Result<(Connecti
 }
 
 /// The prepare head every OPFS-opening verb shares: the page's request
-/// resolved first (a bad option or preview name refuses before OPFS is
-/// touched), the `opfs://name` URI validated, then the pool prepared.
+/// resolved first (a bad option refuses before OPFS is touched, while an
+/// unrecognized preview name warns via `console.warn` and is ignored),
+/// the `opfs://name` URI validated, then the pool prepared.
 async fn prepared_opfs(
     uri: &str,
     read_only: Option<bool>,
     preview: Option<String>,
     options: Option<JsValue>,
-) -> Result<(OpenOptions, Arc<OpfsVfs>), JsError> {
-    let options = open_options(read_only, preview, options)?;
+) -> Result<(OpenRequest, Arc<OpfsVfs>), JsError> {
+    let request = open_options(read_only, preview, options)?;
     let name = opfs_name(uri)?;
     let vfs = OpfsVfs::prepare(&name).await.map_err(to_js_err)?;
-    Ok((options, vfs))
+    Ok((request, vfs))
 }
 
 fn opfs_name(uri: &str) -> Result<String, JsError> {

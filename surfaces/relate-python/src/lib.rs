@@ -96,10 +96,13 @@ use vector_values::Vector;
 /// other name fails with the ordinary `Graph not found` rejection.
 ///
 /// The keyword-only `preview` argument is the typed preview opt-in
-/// (ADR-0719): a comma-separated feature-name list, the same grammar as
-/// `RELATE_PREVIEW`, unioned at the open with the variable and the store's
-/// `relate.yaml` declaration. A bad name fails the construction with the
-/// engine's own fail-closed error. The opt-in survives `reset()`.
+/// (ADR-0719, ADR-0931): a comma-separated feature-name list, the same
+/// grammar as `RELATE_PREVIEW`, unioned at the open with the variable and
+/// the store's `relate.yaml` declaration. An unknown preview feature name
+/// emits `warning: unknown preview feature '<name>' in preview; ignoring
+/// (known features: ...)` on `stderr` and the open proceeds with the valid
+/// names; only a non-UTF-8 `RELATE_PREVIEW` remains a hard open error. The
+/// opt-in survives `reset()`.
 ///
 /// The keyword-only `create` argument (ADR-0890) selects whether the open
 /// may create the store: `"if_missing"` (the default) adopts an existing
@@ -397,11 +400,9 @@ impl Database {
                 OpenMode::Writable
             },
             create: create_mode_from_py(py, &create)?,
-            preview: relate::PreviewFeatures::parse_optional("preview", preview.as_deref())
-                .map_err(|e| relate_err_to_py(py, &e))?,
             ..Default::default()
         };
-        Self::open_constructed(py, options, &namespace, OpenSource::Path(path))
+        Self::open_constructed(py, options, preview, &namespace, OpenSource::Path(path))
     }
 
     /// Open the store a `.rl` bundle's bytes carry as an ephemeral
@@ -429,15 +430,13 @@ impl Database {
         preview: Option<String>,
     ) -> PyResult<Self> {
         let bytes = bundle_bytes_from_py(data)?;
-        // The bytes grammar is ephemeral and read-only by the engine
-        // primitive (`Database::open_bundle_bytes` sets the mode itself);
-        // the record carries only the preview opt-in.
-        let options = OpenOptions {
-            preview: relate::PreviewFeatures::parse_optional("preview", preview.as_deref())
-                .map_err(|e| relate_err_to_py(py, &e))?,
-            ..Default::default()
-        };
-        Self::open_constructed(py, options, &namespace, OpenSource::BundleBytes(bytes))
+        Self::open_constructed(
+            py,
+            OpenOptions::default(),
+            preview,
+            &namespace,
+            OpenSource::BundleBytes(bytes),
+        )
     }
 
     /// Copy the database a `.rl` bundle's bytes carry into a new store

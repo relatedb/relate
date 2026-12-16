@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use relate_core::{
-    with_load_scope, Error, LoadThreads, OpenTransientTracker, PreviewFeatures, PreviewSources,
+    with_load_scope, Error, LoadThreads, OpenTransientTracker, PreviewFeatures, ResolvedPreview,
     Result,
 };
 use relate_executor::{CsvPolicy, Graph, PatternEngine};
@@ -127,43 +127,32 @@ fn resolve_vortex(opts: &OpenOptions, preview: PreviewFeatures) -> Result<bool> 
 /// bundle's imported in-band copy is visible.
 fn install_vortex_codec_if_requested(
     opts: &OpenOptions,
-    preflight: PreflightPreview,
+    preflight: &PreflightPreview,
     declared: &relate_storage::StoreConfig,
 ) -> Result<()> {
-    if resolve_vortex(opts, preflight.complete(declared.preview()).union())? {
+    if resolve_vortex(opts, preflight.union_with(declared))? {
         #[cfg(feature = "vortex-store")]
         relate_storage::install_vortex_shard_codec();
     }
     Ok(())
 }
 
-/// The open's preview-dependent decisions, made once over the full
-/// union (ADR-0719 decision 3) by [`resolve_loaded_preview`].
 struct LoadedPreview {
-    /// The complete sources — the store's declaration joined.
-    sources: PreviewSources,
-    /// ADR-0703's storage-representation decision, proven buildable.
+    resolved: ResolvedPreview,
     vortex_store: bool,
-    /// The committed schema with its document half decided.
     committed: Option<crate::committed::ResolvedCommitted>,
 }
 
-/// The post-load preview step: the store-committed declaration completes
-/// the sources the preflight saw — built once, here, where the store's
-/// config is known — and every decision that reads the full union is
-/// made here: the vortex row (a feature-less build asked for it only by
-/// the store's config still refuses — after the read-only load, before
-/// any write) and the committed document half.
 fn resolve_loaded_preview(
     preflight: PreflightPreview,
     config: &relate_storage::StoreConfig,
     opts: &OpenOptions,
     committed: Option<relate_storage::CommittedSchema>,
 ) -> Result<LoadedPreview> {
-    let sources = preflight.complete(config.preview());
-    let union = sources.union();
+    let resolved = preflight.complete(config);
+    let union = resolved.features();
     Ok(LoadedPreview {
-        sources,
+        resolved,
         vortex_store: resolve_vortex(opts, union)?,
         committed: committed.map(|committed| crate::committed::resolve(committed, union)),
     })
@@ -343,8 +332,8 @@ impl Database {
     /// (ADR-0041, ADR-0042), and the create-mode choice of ADR-0890 on
     /// [`OpenOptions::create`].
     pub fn open_with(uri: &str, opts: OpenOptions) -> Result<Self> {
-        // Reject an invalid LOAD CSV policy, memory limit, preview
-        // feature list, and markdown body-property spec before
+        // Reject an invalid LOAD CSV policy, memory limit, non-UTF-8
+        // RELATE_PREVIEW, and markdown body-property spec before
         // parse_uri_opening leases a directory. A failed open must not
         // leave that directory behind.
         let mut knobs = Self::open_preflight(&opts)?;
@@ -363,7 +352,7 @@ impl Database {
             return Err(Error::StoreNotFound { detail: None });
         }
         let declared = relate_storage::peek_directory_config(uri)?;
-        install_vortex_codec_if_requested(&opts, knobs.preview, &declared)?;
+        install_vortex_codec_if_requested(&opts, &knobs.preview, &declared)?;
         knobs.name_store_codec(&opts, &declared, || {
             relate_storage::peek_directory_codec_name(uri)
         })?;
@@ -498,7 +487,7 @@ impl Database {
     ) -> Result<(OpenKnobs, relate_storage::StoreConfig)> {
         let knobs = Self::open_preflight(opts)?;
         let declared = relate_storage::peek_vfs_config(vfs)?;
-        install_vortex_codec_if_requested(opts, knobs.preview, &declared)?;
+        install_vortex_codec_if_requested(opts, &knobs.preview, &declared)?;
         Ok((knobs, declared))
     }
 
@@ -623,14 +612,11 @@ impl Database {
         // ADR-0657: the shared memo budget rides the same bundle.
         graph.configure_expression_memo_budget(expression_memo_budget);
         let LoadedPreview {
-            sources,
+            resolved: resolved_preview,
             vortex_store,
-            committed,
+            committed: resolved_committed,
         } = resolve_loaded_preview(preview, &config, &opts, committed)?;
-        // ADR-0378: the store's resolved preview set lives on the same
-        // store-level `StoreServices` bundle as the CSV policy, so every
-        // namespace and session of the store gates (and lists) alike.
-        graph.configure_preview(sources);
+        graph.configure_preview(resolved_preview.sources());
         // ADR-0804: the markdown vault's resolved exclusion list rides
         // the same pre-share bundle, so every namespace's `SHOW
         // SETTINGS` reports it — the one codec gate
@@ -661,7 +647,7 @@ impl Database {
         // derived from it (ADR-0229 §3) — but it still must parse: open
         // surfaces a corrupt or hand-crafted record here instead of
         // deferring the failure to the first procedure that touches it.
-        let ontology = crate::committed::installed_document(committed.as_ref(), ontology);
+        let ontology = crate::committed::installed_document(resolved_committed.as_ref(), ontology);
         wal.set_ontology_held(ontology.is_some());
         let budget = token_budget::TokenBudget::new(token_limits);
         // The knob cluster, stated once: the open path resolves every knob
@@ -673,6 +659,7 @@ impl Database {
             max_traversal_depth,
             safe_mode: opts.safe_mode,
             vortex_store,
+            preview: resolved_preview,
             budget,
             bulk_batch_threshold,
             bulk_batch_budget,
@@ -711,7 +698,7 @@ impl Database {
         let lease: InstalledLease = writer_lease;
         #[cfg(target_arch = "wasm32")]
         let lease: InstalledLease = ();
-        finish_open(&shared, committed, folder_keys.as_ref(), lease)?;
+        finish_open(&shared, resolved_committed, folder_keys.as_ref(), lease)?;
         Ok(Self { inner: shared })
     }
 }

@@ -18,7 +18,7 @@ use relate_storage::Vfs;
 use wasm_bindgen::JsError;
 use wasm_bindgen_test::wasm_bindgen_test;
 
-use super::{js_error_message, Backing, RelateDb};
+use super::{js_error_message, Backing, OpenRequest, RelateDb};
 use crate::opfs::fake::Pool;
 use crate::opfs::OpfsVfs;
 
@@ -173,7 +173,7 @@ fn a_parquet_checkpoint_bundle_refuses_the_clone_with_the_codec_error() {
         parquet_refusal_message(RelateDb::clone_into_prepared(
             FIXTURE_PARQUET,
             &vfs,
-            OpenOptions::default()
+            OpenRequest::from_options(OpenOptions::default()),
         )),
         PARQUET_REFUSAL,
     );
@@ -191,8 +191,12 @@ fn a_parquet_checkpoint_bundle_refuses_the_clone_with_the_codec_error() {
 fn a_clone_bundle_materializes_a_writable_store_and_refuses_an_occupied_pool() {
     let pool = Pool::new(8);
     let vfs = Arc::new(pool.open());
-    let mut handle = RelateDb::clone_into_prepared(FIXTURE, &vfs, OpenOptions::default())
-        .expect("the clone lands");
+    let mut handle = RelateDb::clone_into_prepared(
+        FIXTURE,
+        &vfs,
+        OpenRequest::from_options(OpenOptions::default()),
+    )
+    .expect("the clone lands");
     let found = handle.execute(
         JsString::from("MATCH (n:Tracked) RETURN count(n) AS c"),
         None,
@@ -213,7 +217,11 @@ fn a_clone_bundle_materializes_a_writable_store_and_refuses_an_occupied_pool() {
         "the cloned store is writable: {kept}"
     );
     refusal_names(
-        RelateDb::clone_into_prepared(FIXTURE, &vfs, OpenOptions::default()),
+        RelateDb::clone_into_prepared(
+            FIXTURE,
+            &vfs,
+            OpenRequest::from_options(OpenOptions::default()),
+        ),
         "clone destination already exists",
     );
 }
@@ -230,7 +238,11 @@ fn a_failed_clone_empties_the_pool_it_was_creating() {
     let vfs = Arc::new(pool.open());
     pool.fail_all_flushes();
     refusal_names(
-        RelateDb::clone_into_prepared(FIXTURE, &vfs, OpenOptions::default()),
+        RelateDb::clone_into_prepared(
+            FIXTURE,
+            &vfs,
+            OpenRequest::from_options(OpenOptions::default()),
+        ),
         "flush failed",
     );
     assert!(
@@ -238,8 +250,12 @@ fn a_failed_clone_empties_the_pool_it_was_creating() {
         "the failure emptied the pool"
     );
     pool.heal_all_flushes();
-    RelateDb::clone_into_prepared(FIXTURE, &vfs, OpenOptions::default())
-        .expect("the emptied pool is reusable");
+    RelateDb::clone_into_prepared(
+        FIXTURE,
+        &vfs,
+        OpenRequest::from_options(OpenOptions::default()),
+    )
+    .expect("the emptied pool is reusable");
 }
 
 #[wasm_bindgen_test]

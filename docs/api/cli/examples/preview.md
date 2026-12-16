@@ -22,15 +22,16 @@ case "$output" in
 esac
 ```
 
-The three sources are additive (ADR-0719): the `RELATE_PREVIEW`
+The three sources are additive (ADR-0719, ADR-0931): the `RELATE_PREVIEW`
 variable (the machine's local extra), this `--preview NAME[,NAME]`
-flag (the same grammar, validated at parse time — a bad name is a
-usage error naming the known features), and a `relate.yaml` with a
+flag (the same grammar — an unknown name warns on stderr and is ignored
+while valid names still take effect), and a `relate.yaml` with a
 `preview:` list committed at the store's root (the store's declared
 client contract — every run against that store resolves it, no
-environment or flag involved; the engine never edits the file, and an
-unknown key, name, or format version fails the open naming the
-file; its `folder.ontology` key, alias `markdown.ontology`, locates
+environment or flag involved; the engine never edits the file; an
+unknown key or format version fails the open naming the file, while an
+unknown preview feature name warns on stderr and is ignored; its
+`folder.ontology` key, alias `markdown.ontology`, locates
 the committed ontology a markdown vault or folder store reads, ADR-0837).
 The open resolves the union once; no runtime surface
 reads or writes it afterwards, and `serve` carries the same flag for

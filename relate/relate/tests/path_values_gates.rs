@@ -359,7 +359,7 @@ fn each_listed_opt_in_name_enables_only_its_own_scope_and_shows_in_settings() {
         ),
     ] {
         let mut conn = common::fixtures::connection_with(OpenOptions {
-            preview: PreviewFeatures::parse(name).expect("listed preview scope"),
+            preview: PreviewFeatures::parse(name).features(),
             ..Default::default()
         });
         run(&mut conn, SEED);

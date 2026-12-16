@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use relate_core::{
     parse_expression_memory_limit, parse_memory_limit, parse_positive_memory_limit,
-    require_positive_memory_limit, require_traversal_depth, PreviewFeatures, PreviewSources,
-    MAX_TRAVERSAL_DEPTH,
+    require_positive_memory_limit, require_traversal_depth, ParsedPreview, PreviewFeatures,
+    PreviewSources, ResolvedPreview, MAX_TRAVERSAL_DEPTH,
 };
 use relate_executor::PatternEngine;
 use relate_storage::{CodecOpenConfig, SnapshotCodecKind};
@@ -530,52 +530,34 @@ pub(crate) fn resolve_token_limits(opts: &OpenOptions) -> Result<crate::token_bu
     Ok(crate::token_budget::TokenLimits { capacity })
 }
 
-/// The preview-feature opt-in from an already-read `RELATE_PREVIEW`
-/// value (ADR-0371). Unset or empty enables nothing; an unknown feature
-/// name fails open with a loud usage error naming the known names, the
-/// same fail-closed contract as the bulk-batch knobs. A value present but
-/// not valid UTF-8 also fails open naming the variable: the documented
-/// contract is that an invalid value is never silently ignored, and
-/// [`env_setting`] would fold `VarError::NotUnicode` into unset. Pure in
-/// the raw value, so tests never touch the process environment.
 pub(crate) fn preview_features_from_setting(
     raw: std::result::Result<String, std::env::VarError>,
-) -> Result<PreviewFeatures> {
-    // Unset and blank both enable nothing: the one optional opt-in rule.
-    PreviewFeatures::parse_optional(
-        relate_core::PREVIEW_ENV_VAR,
+) -> Result<ParsedPreview> {
+    Ok(PreviewFeatures::parse_env(
         present_env_value(relate_core::PREVIEW_ENV_VAR, raw)?.as_deref(),
-    )
+    ))
 }
 
-/// The preview sources the preflight can see (ADR-0371, ADR-0719): the
-/// `RELATE_PREVIEW` variable and the typed `OpenOptions.preview` field,
-/// known before the store exists. The store-committed part is not a
-/// field — a [`PreviewSources`] exists only once [`Self::complete`]
-/// joins the loaded store's declaration, so no value carries a
-/// stand-in for it.
-#[derive(Clone, Copy)]
 pub(crate) struct PreflightPreview {
-    env: PreviewFeatures,
+    env: ParsedPreview,
     option: PreviewFeatures,
 }
 
 impl PreflightPreview {
-    /// The complete sources, the store's declaration joined (ADR-0719
-    /// decision 3) — the one construction of the open's resolved set.
-    pub(crate) fn complete(self, config: PreviewFeatures) -> PreviewSources {
-        PreviewSources {
-            env: self.env,
-            config,
-            option: self.option,
-        }
+    pub(crate) fn union_with(&self, config: &relate_storage::StoreConfig) -> PreviewFeatures {
+        PreviewSources::new(
+            self.env.features(),
+            config.preview().features(),
+            self.option,
+        )
+        .union()
+    }
+
+    pub(crate) fn complete(self, config: &relate_storage::StoreConfig) -> ResolvedPreview {
+        ResolvedPreview::new(&self.env, config.preview(), self.option)
     }
 }
 
-/// Resolve the preflight's preview sources. The typed field arrives
-/// already resolved (each surface parses its own spelling once, at its
-/// own boundary); the variable parses here — see
-/// [`preview_features_from_setting`] for its contract.
 pub(crate) fn resolve_preflight_preview(opts: &OpenOptions) -> Result<PreflightPreview> {
     Ok(PreflightPreview {
         env: preview_features_from_setting(std::env::var(relate_core::PREVIEW_ENV_VAR))?,
@@ -583,13 +565,12 @@ pub(crate) fn resolve_preflight_preview(opts: &OpenOptions) -> Result<PreflightP
     })
 }
 
-/// Pre-open preview features known before opening `uri` (ADR-0371, ADR-0719):
-/// resolves `RELATE_PREVIEW` (failing loud on unknown names or non-UTF-8
-/// values), joins `opts.preview`, and peeks any directory-store `relate.yaml`
-/// through [`relate_storage::peek_preflight_config`]. Returns `Ok(None)` when
-/// `uri` names a `.rl` bundle or a remote scheme (both may carry store config
-/// that only open reads), and `Ok(Some(features))` for existing directory
-/// stores, memory URIs, or nonexistent local paths.
+/// Pre-open preview features known before opening `uri` (ADR-0371, ADR-0719, ADR-0931):
+/// resolves `RELATE_PREVIEW` (failing loud only on non-UTF-8), joins `opts.preview`,
+/// and peeks any directory-store `relate.yaml` through [`relate_storage::peek_preflight_config`].
+/// Returns `Ok(None)` when `uri` names a `.rl` bundle or a remote scheme (both may carry store
+/// config that only open reads), and `Ok(Some(features))` for existing directory stores,
+/// memory URIs, or nonexistent local paths.
 #[doc(hidden)]
 pub fn preflight_preview_features(
     uri: &str,
@@ -599,7 +580,7 @@ pub fn preflight_preview_features(
     let Some(declared) = relate_storage::peek_preflight_config(uri)? else {
         return Ok(None);
     };
-    Ok(Some(preflight.complete(declared.preview()).union()))
+    Ok(Some(preflight.union_with(&declared)))
 }
 
 /// The diagnostic pattern-engine switch (ADR-0519) from an already-read

@@ -28,7 +28,7 @@ fn an_absent_file_is_none_and_a_minimal_file_parses() {
     let config = read_vfs(&root_with("version: 1\n"))
         .unwrap()
         .expect("a present file parses");
-    assert_eq!(config.preview(), PreviewFeatures::none());
+    assert_eq!(config.preview().features(), PreviewFeatures::none());
     assert_eq!(config.ontology(), None);
     assert!(config.exclude().is_empty());
 }
@@ -41,9 +41,10 @@ fn the_v1_keys_parse_to_their_fields() {
     .unwrap()
     .expect("a present file parses");
     assert_eq!(
-        config.preview(),
-        PreviewFeatures::parse("ontology").unwrap()
+        config.preview().features(),
+        PreviewFeatures::parse("ontology").features()
     );
+    assert!(config.preview().warnings().is_empty());
     assert_eq!(config.ontology(), Some("schema/onto.yaml"));
     assert!(config.exclude().is_empty());
 }
@@ -126,10 +127,6 @@ fn every_invalid_shape_fails_closed_naming_the_file() {
         ("version: 1\nmarkdown: 7\n", "invalid type"),
         ("version: 1\nmarkdown:\n  ontology: 7\n", "invalid type"),
         ("- a\n- list\n", "invalid type"),
-        (
-            "version: 1\npreview: [nope]\n",
-            "unknown preview feature 'nope'",
-        ),
     ] {
         let error = refused(config);
         assert!(error.contains(needle), "{config:?}: {error}");
@@ -153,20 +150,41 @@ fn a_content_free_file_declares_the_default_contract() {
         let config = read_vfs(&root_with(config))
             .unwrap()
             .expect("a present file parses");
-        assert_eq!(config.preview(), PreviewFeatures::none());
+        assert_eq!(config.preview().features(), PreviewFeatures::none());
         assert_eq!(config.ontology(), None);
     }
 }
 
 #[test]
 fn a_preview_item_is_one_name_never_a_comma_list() {
-    // The typed list resolves item by item: a comma inside an item is
-    // one unknown name, and an empty item refuses rather than vanishing.
-    assert!(refused("version: 1\npreview: ['ontology,gql-value']\n")
+    let comma = read_vfs(&root_with("version: 1\npreview: ['ontology,gql-value']\n"))
+        .unwrap()
+        .expect("parses with warning");
+    assert_eq!(comma.preview().features(), PreviewFeatures::none());
+    assert!(comma.preview().warnings()[0]
+        .to_string()
         .contains("unknown preview feature 'ontology,gql-value'"));
-    assert!(refused("version: 1\npreview: ['']\n").contains("unknown preview feature ''"));
-    // The known-names list rides the refusal.
-    assert!(refused("version: 1\npreview: [ontology, bogus]\n").contains("known features:"));
+
+    let empty_item = read_vfs(&root_with("version: 1\npreview: ['']\n"))
+        .unwrap()
+        .expect("parses with warning");
+    assert_eq!(empty_item.preview().features(), PreviewFeatures::none());
+    assert!(empty_item.preview().warnings()[0]
+        .to_string()
+        .contains("unknown preview feature ''"));
+
+    let mixed = read_vfs(&root_with("version: 1\npreview: [ontology, bogus]\n"))
+        .unwrap()
+        .expect("parses with warning");
+    assert_eq!(
+        mixed.preview().features(),
+        PreviewFeatures::parse("ontology").features()
+    );
+    assert_eq!(mixed.preview().warnings().len(), 1);
+    let rendered = mixed.preview().warnings()[0].to_string();
+    assert!(rendered.contains("unknown preview feature 'bogus'"));
+    assert!(rendered.contains(STORE_CONFIG_FILE));
+    assert!(rendered.contains("known features:"));
 }
 
 #[test]
@@ -306,7 +324,7 @@ fn the_folder_keys_are_unknown_at_the_top_level() {
 fn an_absent_file_reads_as_the_default_contract() {
     let target = crate::memory_store_with_codec(crate::SnapshotCodecKind::Json).unwrap();
     let config = read(&target).unwrap();
-    assert_eq!(config.preview(), PreviewFeatures::none());
+    assert_eq!(config.preview().features(), PreviewFeatures::none());
     assert_eq!(config.ontology(), None);
 }
 
@@ -419,7 +437,7 @@ mod sidecar {
         crate::atomic_write(&bundle, STORE_CONFIG_FILE, b"version: 1\n").unwrap();
         std::fs::write(
             dir.path().join(STORE_CONFIG_FILE),
-            "version: 1\npreview: [nope]\n",
+            "version: 1\nbogus_key: 1\n",
         )
         .unwrap();
         let error = import_bundle_sidecar(&dir.path().join("db.rl"), &bundle)
@@ -430,13 +448,34 @@ mod sidecar {
             error.contains(&format!("store config file {sidecar}:")),
             "{error}"
         );
-        assert!(error.contains("unknown preview feature 'nope'"), "{error}");
+        assert!(error.contains("unknown field `bogus_key`"), "{error}");
         assert_eq!(in_band(&bundle).as_deref(), Some(&b"version: 1\n"[..]));
         assert!(
             dir.path().join(STORE_CONFIG_FILE).exists(),
             "the sidecar stays"
         );
         assert!(!dir.path().join(LOADED_STORE_CONFIG_FILE).exists());
+    }
+
+    #[test]
+    fn a_sidecar_with_unknown_preview_imports_and_keeps_valid_features() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = bundle_beside(dir.path(), None);
+        let body = "version: 1\npreview: [ontology, nope]\n";
+        std::fs::write(dir.path().join(STORE_CONFIG_FILE), body).unwrap();
+        import_bundle_sidecar(&dir.path().join("db.rl"), &bundle).unwrap();
+        assert_eq!(in_band(&bundle).as_deref(), Some(body.as_bytes()));
+        assert!(!dir.path().join(STORE_CONFIG_FILE).exists());
+        assert!(dir.path().join(LOADED_STORE_CONFIG_FILE).exists());
+        let loaded = peek_vfs_config(&bundle).unwrap();
+        assert_eq!(
+            loaded.preview().features(),
+            PreviewFeatures::parse("ontology").features()
+        );
+        assert_eq!(loaded.preview().warnings().len(), 1);
+        assert!(loaded.preview().warnings()[0]
+            .to_string()
+            .contains("unknown preview feature 'nope'"));
     }
 
     #[test]

@@ -389,10 +389,7 @@ fn main() {
     // ADR-0703: the experimental store's opt-in (the flag exists
     // only in feature builds; `false` carries nothing).
     open.vortex_store = vortex_store;
-    // ADR-0719: the typed preview opt-in — the validated
-    // `--preview` list, unioned at the open with the variable
-    // and the store's `relate.yaml` declaration.
-    open.preview = preview;
+    open.preview = preview.features();
     knobs.apply(&mut open);
     let db_path = resolve_store(
         &db_path,
@@ -444,6 +441,7 @@ fn main() {
         // ADR-0773: the `query` verb's plan-only classification run.
         classify,
         open,
+        preview: &preview,
         namespace,
         telemetry: &mut telemetry,
         query_ctx: QueryContext {
@@ -665,6 +663,23 @@ pub(crate) fn print_advisory_note(note: Option<&str>) {
     if let Some(note) = note {
         print_notice(note);
     }
+}
+
+pub(crate) fn open_cli_database(
+    uri: &str,
+    options: relate::OpenOptions,
+    parsed_preview: Option<&relate::ParsedPreview>,
+) -> relate::Result<relate::Database> {
+    let db = relate::Database::open_with(uri, options)?;
+    if let Some(parsed) = parsed_preview {
+        for warning in parsed.warnings() {
+            print_notice(warning);
+        }
+    }
+    for warning in db.preview_warnings() {
+        print_notice(warning);
+    }
+    Ok(db)
 }
 
 /// [`print_error`]'s writer form: the one sanitized rendering of a

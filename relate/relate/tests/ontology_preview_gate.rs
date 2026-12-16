@@ -229,7 +229,7 @@ fn system_ontologies_is_hidden_with_the_gate_closed() {
 #[test]
 fn system_ontologies_is_hidden_under_the_typed_opt_in() {
     let opts = OpenOptions {
-        preview: PreviewFeatures::parse_named("OpenOptions.preview", "ontology").unwrap(),
+        preview: PreviewFeatures::parse_named("OpenOptions.preview", "ontology").features(),
         ..OpenOptions::default()
     };
     let db = Database::open_with(":memory:", opts).unwrap();

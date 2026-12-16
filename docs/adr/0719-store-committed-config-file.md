@@ -25,6 +25,7 @@ REFERENCES:
   - "[[adr/0703-vortex-store-preview-gate]]"
   - "[[adr/0837-folder-codec-commit-gate-and-ontology]]"
   - "[[adr/0896-a-store-names-its-folder-codec]]"
+  - "[[adr/0931-warn-on-unknown-preview-features]]"
 ---
 
 # 0719: A store-committed config file
@@ -320,3 +321,9 @@ env var is, and per-store the way nothing today is.
   [ADR-0896](./0896-a-store-names-its-folder-codec.md) adds
   `folder.codec`, the folder codec the store names, with no `markdown:`
   alias.
+- [ADR-0931](./0931-warn-on-unknown-preview-features.md) revises decisions
+  2, 4, and 5 for unknown preview feature names: an unrecognized name in
+  `relate.yaml`, `RELATE_PREVIEW`, or a surface's typed opt-in now emits
+  a warning and is ignored instead of refusing the open, while unknown
+  YAML keys, wrong format versions, wrong value types, and uncompiled
+  cargo-feature rows remain fail-closed.

@@ -27,6 +27,9 @@ pub(crate) mod env;
 // the `env`/`snapshot_format` extraction precedent, keeping this loop
 // under the file budget while the family grows.
 mod load_csv;
+mod preview;
+#[cfg(feature = "serve")]
+pub(crate) use preview::PreviewFlag;
 
 // The --snapshot-format value: the grammar and the accepted-value list
 // (ADR-0163).
@@ -120,7 +123,7 @@ pub(crate) struct Flags {
     /// time with the flag named as the source; the open unions it with
     /// the variable and the store's `relate.yaml` declaration. A repeat
     /// accumulates; empty opts into nothing.
-    pub preview: relate::PreviewFeatures,
+    pub preview: relate::ParsedPreview,
     /// `--max-rows`; `None` when absent (the default policy is resolved in
     /// `row_cap`, after help/version/lifecycle exits).
     pub max_rows: Option<usize>,
@@ -190,7 +193,7 @@ impl Default for Flags {
             assignments: IndexMap::new(),
             snapshot_format: None,
             markdown_body_properties: None,
-            preview: relate::PreviewFeatures::none(),
+            preview: relate::ParsedPreview::default(),
             wal_dir: None,
             checkpoint_interval_secs: None,
             knobs: env::OpenKnobFlags::default(),
@@ -607,17 +610,6 @@ fn apply_session_flag(
             }));
             true
         }
-        "--preview" => {
-            let value = take_value(args, i, arg, scope, crate::parse_error::PREVIEW_HINT);
-            // Resolved here, once, at argv-parse time, with the flag
-            // named as the source (ADR-0719) — a bad name is the usage
-            // error every other bad flag value is (exit 2), never a
-            // failed open. The flag is a set, additive like the other
-            // preview sources, so a repeat accumulates (`serve` agrees).
-            let named = parse_value(arg, value, |v| relate::PreviewFeatures::parse_named(arg, v));
-            state.preview = state.preview.union(named);
-            true
-        }
         // ADR-0239: `--format` is the documented alias of `--mode` (the
         // neo4j-cli spelling); `-mode` is the legacy single-dash form.
         "-mode" | "--mode" | "--format" => {
@@ -716,6 +708,7 @@ pub(crate) fn parse(args: &[String]) -> Flags {
     let mut scope = HelpScope::TopLevel;
 
     let mut end_of_options = false;
+    let mut preview_flag = preview::PreviewFlag::default();
     let mut i = 1;
     let mut positional_count = 0;
     while i < args.len() {
@@ -730,7 +723,9 @@ pub(crate) fn parse(args: &[String]) -> Flags {
         }
 
         if !end_of_options && arg.starts_with('-') && arg != "-" {
-            if apply_session_flag(arg.as_str(), args, &mut i, &mut state, scope) {
+            if preview_flag.apply(arg.as_str(), args, &mut i, scope)
+                || apply_session_flag(arg.as_str(), args, &mut i, &mut state, scope)
+            {
                 if state.show_help {
                     // Help wins instantly: stop parsing (later args are
                     // never validated) and let the shared telemetry handle
@@ -846,6 +841,7 @@ pub(crate) fn parse(args: &[String]) -> Flags {
         }
     }
 
+    state.preview = preview_flag.finish();
     state
 }
 

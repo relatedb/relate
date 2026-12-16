@@ -4,8 +4,8 @@
 //! not yet part of the pinned dialect floor (the openCypher TCK pin).
 //! `RELATE_PREVIEW` is the global opt-in: a comma-separated list of
 //! kebab-case feature names, read once at `Database::open`. Unset or empty
-//! means no preview features; an unknown name fails open with a loud usage
-//! error naming the known names — never a silent ignore.
+//! means no preview features; an unknown name warns naming the known names
+//! and is ignored while valid names still take effect (ADR-0931).
 //!
 //! Only syntax-extending features gate: a purely additive function name
 //! never needs the opt-in, so it never lands in this registry. Three
@@ -40,9 +40,9 @@
 //! its syntax; nothing else names the feature.
 //!
 //! A row may declare itself hidden (ADR-0756): its name resolves through
-//! no preview source — an opt-in naming it fails closed as an unknown
-//! feature, and the known-names list renders listed rows only — while
-//! its variant, name and gate sites stay, so the gate keeps failing
+//! no preview source — an opt-in naming it warns as an unknown feature and
+//! is ignored (ADR-0931), and the known-names list renders listed rows only
+//! — while its variant, name and gate sites stay, so the gate keeps failing
 //! closed and un-hiding the row is the reopening. A hidden row's gated
 //! construct fails with the row's own authored sentence, never the
 //! opt-in error: a scope that must not be seen cannot be named in an
@@ -51,7 +51,6 @@
 //! edits, and no surface outside this registry enumerates it.
 
 use crate::error_kinds::TckErrorClass;
-
 use crate::Error;
 
 /// One declaration list per closed payload vocabulary: the macro emits
@@ -101,6 +100,12 @@ closed_vocabulary!(
         SimplePathMode,
     ]
 );
+
+mod opt_in;
+pub use opt_in::{
+    ParsedPreview, PreviewFeatures, PreviewSource, PreviewSources, PreviewWarning, ResolvedPreview,
+    ONTOLOGY_JSON_FILE, ONTOLOGY_YAML_FILE, PREVIEW_ENV_VAR, STORE_CONFIG_FILE,
+};
 
 /// Where in the pipeline a preview feature's gate is checked, for the
 /// sites whose consumers a test can read. A feature gated where this
@@ -550,232 +555,6 @@ preview_feature_registry! {
         [GateSite::GatedElsewhere],
         loads_ontology_document(true)
     ),
-}
-
-/// The registered feature names, comma-separated, for the fail-closed
-/// unknown-name error. The table's order, the registry's order — listed
-/// rows only (ADR-0756): the one listing a user may read teaches the
-/// names a user may enable, never a hidden scope's.
-fn known_feature_names() -> String {
-    PreviewFeature::iter_listed()
-        .map(|feature| feature.kebab_name())
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// The set of preview features enabled by `RELATE_PREVIEW` for one
-/// open store. Empty ([`PreviewFeatures::none`]) disables every gated
-/// feature.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PreviewFeatures(u32);
-
-/// The fail-closed empty set: the value a store-level service bundle
-/// carries until open installs the resolved `RELATE_PREVIEW` set
-/// (ADR-0371, ADR-0378), so an executor-only `Graph::default()` gates every
-/// preview feature closed.
-impl Default for PreviewFeatures {
-    fn default() -> Self {
-        Self::none()
-    }
-}
-
-impl PreviewFeatures {
-    /// No preview features: every gate fails closed.
-    pub fn none() -> Self {
-        Self(0)
-    }
-
-    /// Whether any enabled feature requires installing a store's committed
-    /// ontology document at open / follow-reload (ADR-0719, ADR-0912).
-    pub fn loads_ontology_document(self) -> bool {
-        PREVIEW_FEATURES
-            .iter()
-            .any(|&feature| self.enabled(feature) && feature.loads_ontology_document())
-    }
-
-    /// Parse one opt-in value — the single grammar every preview
-    /// source shares (ADR-0719): the `RELATE_PREVIEW` environment
-    /// variable, the store-committed `relate.yaml` `preview:` list,
-    /// and the typed `OpenOptions.preview` field all resolve through
-    /// here, each naming its own `source` in a failure. A
-    /// comma-separated list of kebab-case feature names, whitespace
-    /// tolerated around each name. An empty or blank value enables
-    /// nothing. An unknown name (including an empty list segment) is a
-    /// loud usage error naming the known names — fail-closed, never
-    /// silently ignored.
-    pub fn parse_named(source: &str, raw: &str) -> Result<Self, Error> {
-        if raw.trim().is_empty() {
-            return Ok(Self::none());
-        }
-        Self::from_names(source, raw.split(',').map(str::trim))
-    }
-
-    /// Resolve already-separated feature names — the per-name half of
-    /// the one grammar, for a source whose names arrive as a typed list
-    /// (the store-committed `relate.yaml` `preview:` sequence, ADR-0719)
-    /// rather than one comma string. Every name resolves against the
-    /// registry or the whole call fails naming `source` and the known
-    /// names; an empty name is an unknown name, never a silent skip. No
-    /// names enables nothing.
-    pub fn from_names<'a>(
-        source: &str,
-        names: impl IntoIterator<Item = &'a str>,
-    ) -> Result<Self, Error> {
-        names.into_iter().try_fold(Self::none(), |enabled, name| {
-            let feature = PreviewFeature::from_kebab_name(name).ok_or_else(|| {
-                Error::semantic(format!(
-                    "{}: invalid {source} value: unknown preview feature \
-                     '{name}' (known features: {})",
-                    TckErrorClass::SemanticError.as_str(),
-                    known_feature_names(),
-                ))
-            })?;
-            Ok(enabled.with_feature(feature))
-        })
-    }
-
-    /// An optional surface parameter — absent opts into nothing, present
-    /// parses with [`Self::parse_named`]. The one statement of the
-    /// "optional opt-in" rule the binding surfaces (the wasm and Python
-    /// parameters) share; each keeps only its own error mapping.
-    pub fn parse_optional(source: &str, raw: Option<&str>) -> Result<Self, Error> {
-        raw.map_or(Ok(Self::none()), |raw| Self::parse_named(source, raw))
-    }
-
-    /// Parse one `RELATE_PREVIEW` value: a comma-separated list of
-    /// kebab-case feature names, whitespace tolerated around each name.
-    /// An empty or blank value enables nothing. An unknown name (including
-    /// an empty list segment) is a loud usage error naming the known
-    /// names — fail-closed, never silently ignored.
-    pub fn parse(raw: &str) -> Result<Self, Error> {
-        Self::parse_named(PREVIEW_ENV_VAR, raw)
-    }
-
-    /// Whether `feature` is enabled for this store — the typed gate
-    /// predicate a gated feature checks where it would otherwise be parsed
-    /// or dispatched.
-    pub fn enabled(self, feature: PreviewFeature) -> bool {
-        self.0 & (1 << (feature as u32)) != 0
-    }
-
-    /// The set enabling every feature one by one, over an existing value:
-    /// the fixture constructor the gate tests build from the tables that own
-    /// the rows, so a new gated name is added in one place.
-    pub fn with_feature(self, feature: PreviewFeature) -> Self {
-        Self(self.0 | (1 << (feature as u32)))
-    }
-
-    /// The union of two resolved sets (ADR-0719): every preview source
-    /// is additive — the environment variable, the store-committed
-    /// config and the typed open option stack through here, and none
-    /// removes. Order is irrelevant.
-    pub fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    /// The gate check: `Ok(())` when `feature` is enabled, otherwise the
-    /// authored fail-closed error of [`preview_feature_disabled`].
-    pub fn require(self, feature: PreviewFeature) -> Result<(), Error> {
-        if self.enabled(feature) {
-            Ok(())
-        } else {
-            Err(preview_feature_disabled(feature))
-        }
-    }
-}
-
-/// The preview opt-in's environment variable (ADR-0371) — the one
-/// spelling of its name: the open reads it, and its parse failure cites
-/// it.
-pub const PREVIEW_ENV_VAR: &str = "RELATE_PREVIEW";
-
-/// The store-committed config file's one spelling (ADR-0719 decision 1:
-/// no JSON twin, no second name) — the store-committed preview carrier's
-/// name, here beside the variable's so every layer that names a carrier
-/// (the storage reader, the `SHOW SETTINGS` provenance) reads one fact.
-pub const STORE_CONFIG_FILE: &str = "relate.yaml";
-
-/// The committed ontology file's YAML spelling at a directory store's
-/// root (ADR-0649) — beside the store config, the other store-owned file
-/// every layer that names one reads.
-pub const ONTOLOGY_YAML_FILE: &str = "ontology.yaml";
-
-/// The committed ontology file's JSON spelling at a directory store's
-/// root (ADR-0649).
-pub const ONTOLOGY_JSON_FILE: &str = "ontology.json";
-
-/// One of the preview opt-in's three additive carriers (ADR-0719
-/// decision 3) — the typed vocabulary of [`PreviewSources`]. It carries
-/// no display text: each layer that names a carrier (a parse failure, the
-/// `SHOW SETTINGS` provenance) spells it where that text belongs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PreviewSource {
-    /// The `RELATE_PREVIEW` environment variable — the machine's local
-    /// extra, where an environment exists.
-    Env,
-    /// The store-committed `relate.yaml` `preview:` list — the store's
-    /// declared contract.
-    Config,
-    /// The typed `OpenOptions.preview` field — the embedder's choice,
-    /// each surface's own opt-in spelling (the CLI's `--preview`, the
-    /// wasm parameter, the Python keyword).
-    Option,
-}
-
-/// The preview opt-in's resolved sources (ADR-0719 decision 3): the
-/// three additive carriers, kept per-set so the resolved surface can
-/// report which source enabled each feature. The union is derived —
-/// never stored beside its parts — so the parts and the whole cannot
-/// drift: every gate reads [`Self::union`], and `SHOW SETTINGS`
-/// (ADR-0719 decision 6) reads [`Self::carriers`] for the provenance it
-/// reports.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PreviewSources {
-    /// [`PreviewSource::Env`]'s set.
-    pub env: PreviewFeatures,
-    /// [`PreviewSource::Config`]'s set.
-    pub config: PreviewFeatures,
-    /// [`PreviewSource::Option`]'s set.
-    pub option: PreviewFeatures,
-}
-
-impl PreviewSources {
-    /// Every carrier with its set, in the fixed order the provenance
-    /// reports them — the one table [`Self::union`] and
-    /// [`Self::carriers`] read. Built by an exhaustive destructure, so a
-    /// new carrier field is a compile error here, never a source silently
-    /// left out of the union.
-    fn parts(&self) -> [(PreviewSource, PreviewFeatures); 3] {
-        let Self {
-            env,
-            config,
-            option,
-        } = *self;
-        [
-            (PreviewSource::Env, env),
-            (PreviewSource::Config, config),
-            (PreviewSource::Option, option),
-        ]
-    }
-
-    /// The three sources' additive union (ADR-0719 decision 3) — the
-    /// resolved set every gate reads, derived here so it is never
-    /// stored beside the parts it comes from.
-    pub fn union(&self) -> PreviewFeatures {
-        self.parts()
-            .into_iter()
-            .fold(PreviewFeatures::none(), |set, (_, part)| set.union(part))
-    }
-
-    /// The carriers that enabled `feature`, in [`Self::parts`]' order —
-    /// the provenance `SHOW SETTINGS` reports. Empty exactly when the
-    /// union has the feature off.
-    pub fn carriers(&self, feature: PreviewFeature) -> impl Iterator<Item = PreviewSource> {
-        self.parts()
-            .into_iter()
-            .filter(move |(_, part)| part.enabled(feature))
-            .map(|(source, _)| source)
-    }
 }
 
 /// The authored fail-closed gate text for a preview feature invoked while

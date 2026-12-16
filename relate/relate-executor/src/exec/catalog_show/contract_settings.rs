@@ -217,12 +217,13 @@ mod tests {
         // option as an already-resolved set — and the name-resolved
         // carriers carry listed rows only (ADR-0756).
         stacked.configure_preview(relate_core::PreviewSources {
-            env: relate_core::PreviewFeatures::parse("ontology").unwrap(),
+            env: relate_core::PreviewFeatures::parse("ontology").features(),
             config: relate_core::PreviewFeatures::from_names(
+                relate_core::PreviewSource::Config,
                 relate_core::STORE_CONFIG_FILE,
                 ["mixed-label-syntax"],
             )
-            .unwrap(),
+            .features(),
             option: relate_core::PreviewFeatures::none()
                 .with_feature(relate_core::PreviewFeature::Ontology),
         });

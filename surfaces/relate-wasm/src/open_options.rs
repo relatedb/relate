@@ -94,7 +94,7 @@ mod tests {
 
     #[test]
     fn the_constructor_mode_and_preview_survive() {
-        let preview = PreviewFeatures::parse_named("preview", "ontology").unwrap();
+        let preview = PreviewFeatures::parse_named("preview", "ontology").features();
         let o = JsOpenOptions::parse(Some(&json!({"maxTraversalDepth": 9}).to_string()))
             .unwrap()
             .into_options(OpenMode::ReadOnly, preview);

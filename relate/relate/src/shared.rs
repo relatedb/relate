@@ -103,9 +103,6 @@ pub(crate) struct Shared {
     /// the recovery reload, which `read_guard`'s health check would refuse,
     /// can still reach the bundle.
     pub(crate) system: LiveQuery,
-    /// The store's resolved preview set (ADR-0371, ADR-0378), frozen at open.
-    /// Immutable for the store's whole life: reads need no publication read guard.
-    pub(crate) preview: relate_core::PreviewFeatures,
     /// The resolved open-time knobs.
     pub(crate) resolved: OpenResolved,
     /// The live writable/follower fact (ADR-0440). Starts at
@@ -297,7 +294,6 @@ impl Shared {
         let mut system = engines::in_memory(Graph::default());
         system.set_namespace(Namespace::System);
         system.share_services_from(&graph);
-        let preview = graph.preview();
         let writable = !open.resolved.mode.is_read_only();
         let safe_lsn = wal.lsn;
         let safe_ts = graph.commit_ts();
@@ -309,7 +305,6 @@ impl Shared {
         Ok(Self {
             graph: GraphCell::new(graph),
             system,
-            preview,
             resolved: open.resolved,
             writable: AtomicBool::new(writable),
             draining: AtomicBool::new(false),

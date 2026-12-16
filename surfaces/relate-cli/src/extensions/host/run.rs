@@ -1,7 +1,7 @@
 //! The run lifecycle (ADR-0430 §7): the host-owned store, the MCP session,
 //! the summary rendering, and the interactive handoff/checkpoint.
 
-use relate::{Database, Namespace};
+use relate::{Namespace, OpenOptions};
 use relate_formatter::sanitize_error_text;
 
 use crate::extensions::protocol::Caps;
@@ -118,7 +118,7 @@ pub(crate) fn run_action(
     // one absent→default resolution `flags` states, never a spelling of
     // the host's own.
     let db_path = crate::flags::resolve_db_target(run.db.as_deref());
-    let db = match Database::open(db_path) {
+    let db = match crate::open_cli_database(db_path, OpenOptions::default(), None) {
         Ok(db) => db,
         Err(e) => return fail(format!("Failed to open Relate: {e}")),
     };

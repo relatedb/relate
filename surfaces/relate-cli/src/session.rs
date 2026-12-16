@@ -216,6 +216,7 @@ pub(crate) struct RunOpts<'a> {
     /// The engine open configuration, bundled as the type
     /// `Database::open_with` takes rather than carried field-by-field.
     pub(crate) open: relate::OpenOptions,
+    pub(crate) preview: &'a relate::ParsedPreview,
     pub(crate) namespace: Option<relate::Namespace>,
     pub(crate) telemetry: &'a mut telemetry::Telemetry,
     pub(crate) query_ctx: QueryContext,
@@ -344,23 +345,14 @@ impl Exec<'_> {
 
 pub(crate) fn run_relate(opts: RunOpts<'_>) -> ! {
     let telemetry = opts.telemetry;
-    // LABS-903: the open mode this run opens with — the key the post-open
-    // release rule below reads (`OpenOptions` itself moves into the open).
     let open_mode = opts.open.mode;
-    let db = match relate::Database::open_with(opts.db_path, opts.open) {
+    let db = match crate::open_cli_database(opts.db_path, opts.open, Some(opts.preview)) {
         Ok(d) => d,
         Err(e) => {
             let code = errors::report_open_error("Failed to open Relate: ", &e, &opts.mode);
             exit_flushed(telemetry, code);
         }
     };
-    // LABS-903: an ephemeral open — the `--load` memory turn-into —
-    // releases the source after loading it, so a remote download's scratch
-    // copy is unreferenced the moment the open returns — remove it then
-    // instead of at exit. (The engine closed the host handle, so this
-    // succeeds on Windows too.) The rule is `load`'s one statement, keyed
-    // on the mode this run opened with — the same key `serve`'s post-open
-    // site uses.
     crate::load::release_source_after_open(open_mode);
     // ADR-0703 §4: an open that attached the experimental vortex store
     // says so — stderr, so the row streams (jsonl, timings) stay pure.

@@ -58,11 +58,12 @@ fn every_declared_payload_less_site_is_enumerated() {
 
 #[test]
 fn parse_empty_and_unset_value_enable_nothing() {
-    assert_eq!(PreviewFeatures::parse("").unwrap(), PreviewFeatures::none());
-    assert_eq!(
-        PreviewFeatures::parse("   ").unwrap(),
-        PreviewFeatures::none()
-    );
+    let empty = PreviewFeatures::parse("");
+    assert_eq!(empty.features(), PreviewFeatures::none());
+    assert!(empty.warnings().is_empty());
+    let blank = PreviewFeatures::parse("   ");
+    assert_eq!(blank.features(), PreviewFeatures::none());
+    assert!(blank.warnings().is_empty());
     for feature in PREVIEW_FEATURES {
         assert!(!PreviewFeatures::none().enabled(*feature));
     }
@@ -70,93 +71,103 @@ fn parse_empty_and_unset_value_enable_nothing() {
 
 #[test]
 fn parse_comma_lists_and_whitespace() {
-    let features =
-        PreviewFeatures::parse(" ontology,local-callables , mixed-label-syntax ").unwrap();
+    let parsed = PreviewFeatures::parse(" ontology,local-callables , mixed-label-syntax ");
+    assert!(parsed.warnings().is_empty());
     assert_eq!(
-        features,
+        parsed.features(),
         PreviewFeatures::none()
             .with_feature(PreviewFeature::Ontology)
             .with_feature(PreviewFeature::LocalCallables)
             .with_feature(PreviewFeature::MixedLabelSyntax)
     );
-    // A repeated name stays a plain enable, not an error.
     assert_eq!(
-        PreviewFeatures::parse("ontology, ontology").unwrap(),
-        PreviewFeatures::parse("ontology").unwrap(),
+        PreviewFeatures::parse("ontology, ontology").features(),
+        PreviewFeatures::parse("ontology").features(),
     );
 }
 
 #[test]
-fn parse_unknown_name_fails_closed_naming_known_names() {
-    let error = PreviewFeatures::parse("ontology,bogus").unwrap_err();
-    assert!(matches!(error, Error::Semantic(_)), "{error}");
-    let display = error.to_string();
-    assert!(
-        display.contains("unknown preview feature 'bogus'"),
-        "{display}"
+fn parse_unknown_name_warns_and_keeps_valid_features() {
+    let parsed = PreviewFeatures::parse("ontology,bogus,bogus");
+    assert_eq!(
+        parsed.features(),
+        PreviewFeatures::none().with_feature(PreviewFeature::Ontology)
     );
+    assert_eq!(parsed.warnings().len(), 1);
+    assert_eq!(parsed.warnings()[0].name(), "bogus");
+    assert_eq!(parsed.warnings()[0].source(), PreviewSource::Env);
+    assert_eq!(parsed.warnings()[0].label(), PREVIEW_ENV_VAR);
+    let warning = parsed.warnings()[0].to_string();
+    assert!(warning.starts_with("warning: "), "{warning}");
+    assert!(
+        warning.contains("unknown preview feature 'bogus'"),
+        "{warning}"
+    );
+    assert!(warning.contains(PREVIEW_ENV_VAR), "{warning}");
     for feature in PREVIEW_FEATURES {
         let name = feature.kebab_name();
-        // The one listing a user may read teaches listed names only
-        // (ADR-0756): a hidden scope's name must not appear in it.
         if feature.is_hidden() {
             assert!(
-                !display.contains(name),
-                "{display} teaches the hidden name {name}"
+                !warning.contains(name),
+                "{warning} teaches the hidden name {name}"
             );
         } else {
-            assert!(display.contains(name), "{display} misses {name}");
+            assert!(warning.contains(name), "{warning} misses {name}");
         }
     }
-    // An empty segment is an unknown name, not a silent skip.
-    let error = PreviewFeatures::parse("ontology,,local-callables").unwrap_err();
+    let with_empty = PreviewFeatures::parse("ontology,,local-callables");
+    assert_eq!(
+        with_empty.features(),
+        PreviewFeatures::none()
+            .with_feature(PreviewFeature::Ontology)
+            .with_feature(PreviewFeature::LocalCallables)
+    );
+    assert_eq!(with_empty.warnings().len(), 1);
+    assert_eq!(with_empty.warnings()[0].name(), "");
     assert!(
-        error.to_string().contains("unknown preview feature ''"),
+        with_empty.warnings()[0]
+            .to_string()
+            .contains("unknown preview feature ''"),
         "{}",
-        error
+        with_empty.warnings()[0]
     );
 }
 
 #[test]
 fn hidden_names_resolve_through_no_source() {
-    // ADR-0756: every hidden row's kebab name is unknown to the one
-    // grammar all three carriers resolve through — the environment
-    // variable, the store-committed list and the typed-surface
-    // spellings alike — so no opt-in can enable the row. The refusal
-    // echoes the name the caller wrote, as any unknown-name refusal
-    // does, and never lists it among the known features.
     for feature in PreviewFeature::iter_hidden() {
         let name = feature.kebab_name();
-        let error = PreviewFeatures::parse(name).unwrap_err();
-        let display = error.to_string();
+        let parsed = PreviewFeatures::parse(name);
+        assert_eq!(parsed.features(), PreviewFeatures::none(), "{name}");
+        assert_eq!(parsed.warnings().len(), 1, "{name}");
+        assert_eq!(parsed.warnings()[0].name(), name);
         assert!(
-            display.contains(&format!("unknown preview feature '{name}'")),
-            "{name}: {display}"
+            parsed.warnings()[0]
+                .to_string()
+                .contains(&format!("unknown preview feature '{name}'")),
+            "{name}: {}",
+            parsed.warnings()[0]
         );
-        // The known-names list itself stays the sibling test's subject:
-        // parse_unknown_name_fails_closed_naming_known_names pins every
-        // listed name present and every hidden name absent over the whole
-        // display — no weaker re-split here.
-        let error = PreviewFeatures::from_names(STORE_CONFIG_FILE, [name]).unwrap_err();
+        let from_config =
+            PreviewFeatures::from_names(PreviewSource::Config, STORE_CONFIG_FILE, [name]);
+        assert_eq!(from_config.features(), PreviewFeatures::none(), "{name}");
+        assert_eq!(from_config.warnings().len(), 1, "{name}");
         assert!(
-            error.to_string().contains("unknown preview feature"),
-            "{name}: {error}"
+            from_config.warnings()[0]
+                .to_string()
+                .contains("unknown preview feature"),
+            "{name}: {}",
+            from_config.warnings()[0]
         );
     }
 }
 
 #[test]
 fn parse_each_listed_name_enables_exactly_that_feature() {
-    // Table-driven over the one registry: every listed row's name
-    // parses to a set with exactly that row enabled, so a new row is
-    // covered without a new test. (The `ontology` row is ADR-0378's
-    // procedure-family exception to ADR-0371's syntax-only scope
-    // policy; it needs no special case. Hidden rows are the
-    // complement — their names parse to nothing, the test above.)
     for feature in PreviewFeature::iter_listed() {
-        let enabled = PreviewFeatures::parse(feature.kebab_name()).unwrap();
-        // Exactly that row, as set equality over the whole registry: the
-        // enabled set's names are this row's name and nothing else's.
+        let parsed = PreviewFeatures::parse(feature.kebab_name());
+        assert!(parsed.warnings().is_empty(), "{}", feature.kebab_name());
+        let enabled = parsed.features();
         let enabled_names: Vec<&str> = PREVIEW_FEATURES
             .iter()
             .filter(|other| enabled.enabled(**other))
@@ -168,12 +179,8 @@ fn parse_each_listed_name_enables_exactly_that_feature() {
 
 #[test]
 fn require_gates_with_the_authored_disabled_error() {
-    let features = PreviewFeatures::parse("local-callables").unwrap();
+    let features = PreviewFeatures::parse("local-callables").features();
     assert!(features.require(PreviewFeature::LocalCallables).is_ok());
-    // A hidden row's gated construct fails closed with the row's own
-    // sentence — naming the construct, never the scope or the opt-in
-    // spelling (ADR-0756). The full rendered error is pinned for every
-    // hidden row, exactly as a client reads it: one row, one oracle.
     for feature in PreviewFeature::iter_hidden() {
         let rendered = features.require(feature).unwrap_err().to_string();
         assert_eq!(
@@ -185,7 +192,6 @@ fn require_gates_with_the_authored_disabled_error() {
         assert!(!rendered.contains("RELATE_PREVIEW"), "{rendered}");
         assert!(!rendered.contains(feature.kebab_name()), "{rendered}");
     }
-    // The listed rows' disabled text is stable and teaches the opt-in.
     for feature in PreviewFeature::iter_listed() {
         let name = feature.kebab_name();
         let error = preview_feature_disabled(feature);
@@ -201,22 +207,13 @@ fn require_gates_with_the_authored_disabled_error() {
 
 #[test]
 fn the_sources_union_derives_additively_from_its_parts() {
-    // ADR-0719: the parts are the stored fact and the union
-    // derives — one feature per source stacks, and a part's
-    // removal narrows the derived union the same open would
-    // otherwise resolve. Each part is built in its own carrier's
-    // shape: the variable parses its comma grammar, the
-    // store-committed list arrives as names, the typed option as
-    // an already-resolved set.
     let sources = PreviewSources {
-        env: PreviewFeatures::parse("mixed-label-syntax").unwrap(),
-        config: PreviewFeatures::from_names(STORE_CONFIG_FILE, ["ontology"]).unwrap(),
+        env: PreviewFeatures::parse("mixed-label-syntax").features(),
+        config: PreviewFeatures::from_names(PreviewSource::Config, STORE_CONFIG_FILE, ["ontology"])
+            .features(),
         option: PreviewFeatures::none().with_feature(PreviewFeature::LocalCallables),
     };
     let union = sources.union();
-    // The union is exactly the parts' additive join, asserted over the
-    // whole registry — never a hand-written subset of the features the
-    // parts happen to carry.
     for feature in PREVIEW_FEATURES {
         assert_eq!(
             union.enabled(*feature),
@@ -227,11 +224,8 @@ fn the_sources_union_derives_additively_from_its_parts() {
             feature.kebab_name()
         );
     }
-    // A feature no source carries is off, and an empty set of
-    // sources derives nothing.
     assert!(!union.enabled(PreviewFeature::Float16CoordinateTypes));
     assert_eq!(PreviewSources::default().union(), PreviewFeatures::none());
-    // The parts stay separable: each source reports only its own.
     assert!(sources.env.enabled(PreviewFeature::MixedLabelSyntax));
     assert!(!sources.env.enabled(PreviewFeature::Ontology));
     assert!(sources.config.enabled(PreviewFeature::Ontology));
@@ -239,10 +233,8 @@ fn the_sources_union_derives_additively_from_its_parts() {
 
 #[test]
 fn the_carriers_report_every_enabling_source_in_order() {
-    // ADR-0719 decision 6: the provenance names exactly the enabling
-    // carriers, in order — and none for a feature no source carries.
     let stacked = PreviewSources {
-        env: PreviewFeatures::parse("ontology").unwrap(),
+        env: PreviewFeatures::parse("ontology").features(),
         option: PreviewFeatures::none().with_feature(PreviewFeature::Ontology),
         ..PreviewSources::default()
     };
@@ -260,24 +252,66 @@ fn the_carriers_report_every_enabling_source_in_order() {
 
 #[test]
 fn from_names_resolves_each_name_without_the_comma_grammar() {
-    // A list item is one name: a comma inside it is an unknown name,
-    // never two features (ADR-0719 — the config's typed list).
-    let error = PreviewFeatures::from_names("src", ["ontology,mixed-label-syntax"]).unwrap_err();
+    let comma = PreviewFeatures::from_names(
+        PreviewSource::Option,
+        "src",
+        ["ontology,mixed-label-syntax"],
+    );
+    assert_eq!(comma.features(), PreviewFeatures::none());
+    assert_eq!(comma.warnings().len(), 1);
     assert!(
-        error
+        comma.warnings()[0]
             .to_string()
             .contains("unknown preview feature 'ontology,mixed-label-syntax'"),
-        "{error}"
+        "{}",
+        comma.warnings()[0]
     );
-    // An empty name is unknown, not skipped; no names enable nothing.
-    assert!(PreviewFeatures::from_names("src", [""]).is_err());
-    assert_eq!(
-        PreviewFeatures::from_names("src", []).unwrap(),
-        PreviewFeatures::none()
-    );
+    let empty_item = PreviewFeatures::from_names(PreviewSource::Option, "src", [""]);
+    assert_eq!(empty_item.features(), PreviewFeatures::none());
+    assert_eq!(empty_item.warnings().len(), 1);
     assert!(
-        PreviewFeatures::from_names("src", ["ontology", "mixed-label-syntax"])
-            .unwrap()
-            .enabled(PreviewFeature::MixedLabelSyntax)
+        empty_item.warnings()[0]
+            .to_string()
+            .contains("unknown preview feature ''"),
+        "{}",
+        empty_item.warnings()[0]
+    );
+    let none = PreviewFeatures::from_names(PreviewSource::Option, "src", []);
+    assert_eq!(none.features(), PreviewFeatures::none());
+    assert!(none.warnings().is_empty());
+    let mixed = PreviewFeatures::from_names(
+        PreviewSource::Option,
+        "src",
+        ["ontology", "bogus", "mixed-label-syntax"],
+    );
+    assert!(mixed.features().enabled(PreviewFeature::Ontology));
+    assert!(mixed.features().enabled(PreviewFeature::MixedLabelSyntax));
+    assert_eq!(mixed.warnings().len(), 1);
+    assert_eq!(mixed.warnings()[0].name(), "bogus");
+}
+
+#[test]
+fn parse_named_all_unions_features_and_deduplicates_warnings() {
+    let parsed = PreviewFeatures::parse_named_all(
+        "--preview",
+        ["", "ontology,bogus", "local-callables,bogus,other"],
+    );
+    assert!(parsed.features().enabled(PreviewFeature::Ontology));
+    assert!(parsed.features().enabled(PreviewFeature::LocalCallables));
+    assert_eq!(parsed.warnings().len(), 2);
+    assert_eq!(parsed.warnings()[0].name(), "bogus");
+    assert_eq!(parsed.warnings()[1].name(), "other");
+}
+
+#[test]
+fn unknown_preview_warning_escapes_control_and_quote_characters() {
+    let parsed = PreviewFeatures::parse("bad'x\\y\x1b[31m\nname");
+    assert_eq!(parsed.warnings().len(), 1);
+    let warning = parsed.warnings()[0].to_string();
+    assert!(!warning.contains('\x1b'), "{warning:?}");
+    assert!(!warning.contains('\n'), "{warning:?}");
+    assert!(
+        warning.contains("'bad\\'x\\\\y\\u{1b}[31m\\nname'"),
+        "{warning}"
     );
 }

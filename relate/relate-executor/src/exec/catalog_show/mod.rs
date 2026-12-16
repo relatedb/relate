@@ -324,7 +324,7 @@ mod tests {
     fn hidden_namespaces_are_never_listed() {
         let mut graph = Graph::default();
         graph.configure_preview(relate_core::PreviewSources {
-            env: relate_core::PreviewFeatures::parse("ontology").unwrap(),
+            env: relate_core::PreviewFeatures::parse("ontology").features(),
             ..relate_core::PreviewSources::default()
         });
         let rows = crate::exec::test_support::show_catalog_rows(&graph, "SHOW DATABASES");

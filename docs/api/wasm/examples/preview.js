@@ -32,13 +32,19 @@ if (!JSON.stringify(refused).includes("preview feature 'ontology' is not enabled
   throw new Error("expected the preview gate: " + JSON.stringify(refused));
 }
 
-// An unknown name fails the construction.
-let threw = false;
+// An unknown name warns via console.warn and is ignored while valid names still apply.
+const warnings = [];
+const origWarn = console.warn;
+console.warn = (...args) => warnings.push(args.join(" "));
+let mixed;
 try {
-  new RelateDb(false, "nope");
-} catch (err) {
-  threw = String(err).includes("unknown preview feature 'nope'");
+  mixed = new RelateDb(false, "ontology,nope");
+} finally {
+  console.warn = origWarn;
 }
-if (!threw) {
-  throw new Error("expected an unknown-name refusal");
+if (JSON.stringify(rows(mixed)) !== JSON.stringify(["relate.preview.ontology"])) {
+  throw new Error("expected valid ontology row alongside unknown name: " + JSON.stringify(rows(mixed)));
+}
+if (!warnings.some((w) => w.includes("unknown preview feature 'nope'"))) {
+  throw new Error("expected an unknown-name warning, got: " + JSON.stringify(warnings));
 }

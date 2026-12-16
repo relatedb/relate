@@ -51,12 +51,13 @@ by the read); `create="must_not_exist"` creates only (`kind
 opens exactly one wins). Default `"if_missing"` keeps the
 adopt-or-create behavior; an unknown value is a `ProgrammingError`.
 
-Preview opt-in (keyword-only, ADR-0719): `relate.connect(path,
+Preview opt-in (keyword-only, ADR-0719, ADR-0931): `relate.connect(path,
 preview="ontology")` / `relate.Database(path, preview="ontology")` —
 a comma-separated feature-name list, the same grammar as
 `RELATE_PREVIEW`, unioned once at the open with the variable and the
-store's `relate.yaml` `preview:` list; a bad name fails the
-construction; the opt-in survives `reset()`.
+store's `relate.yaml` `preview:` list; an unknown preview feature name
+warns on stderr and is ignored while valid names still take effect;
+the opt-in survives `reset()`.
 
 `.rl` bundle bytes (ADR-0835): `relate.Database.open_bytes(data)` —
 `bytes`/`bytearray`, the exact contents of a `.rl` file — is the

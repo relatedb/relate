@@ -21,6 +21,7 @@ REFERENCES:
   - "[[adr/0873-graduate-gql-stddev-spellings]]"
   - "[[adr/0881-graduate-collection-functions]]"
   - "[[adr/0922-graduate-chronological-comparisons]]"
+  - "[[adr/0931-warn-on-unknown-preview-features]]"
 ---
 
 # ADR-0371: Preview Cypher feature gating via CYPHERLITE_PREVIEW
@@ -184,3 +185,8 @@ removes; the presence of a committed ontology file implies nothing.
   `chronological-comparisons` row: Cypher 25's four temporal comparison
   operators are default dialect, and the row and its AST detector are
   deleted.
+- [ADR-0931](./0931-warn-on-unknown-preview-features.md) revises unknown
+  preview feature handling across all carriers: unrecognized names now
+  emit a warning and are ignored instead of failing the open, while
+  valid names still take effect and disabled-feature gates remain
+  fail-closed.

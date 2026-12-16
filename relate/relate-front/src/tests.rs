@@ -152,7 +152,7 @@ fn hybrid_search_gate_fails_closed_without_the_opt_in() {
 
 #[test]
 fn hybrid_search_gate_admits_the_opt_in() {
-    let enabled = relate_core::PreviewFeatures::parse("hybrid-search").unwrap();
+    let enabled = relate_core::PreviewFeatures::parse("hybrid-search").features();
     let lowered = parse_and_lower_statement_with_preview(COMBINE_QUERY, enabled)
         .expect("the gated entry lowers a COMBINE under the opt-in");
     assert_eq!(lowered.preamble, relate_parser::PreambleMode::Execute);
@@ -183,7 +183,7 @@ fn local_callables_gate_fails_closed_without_the_opt_in() {
 
 #[test]
 fn local_callables_gate_admits_the_opt_in() {
-    let enabled = relate_core::PreviewFeatures::parse("local-callables").unwrap();
+    let enabled = relate_core::PreviewFeatures::parse("local-callables").features();
     let lowered = parse_and_lower_statement_with_preview(LOCAL_CALLABLES_QUERY, enabled)
         .expect("the gated entry lowers a local callable under the opt-in");
     assert_eq!(lowered.preamble, relate_parser::PreambleMode::Execute);
@@ -209,7 +209,7 @@ fn both_entries_lex_parse_measure_the_same_span() {
         "MATCH (n:Person) WHERE n.name = 'a' RETURN n.name",
         LOCAL_CALLABLES_QUERY,
     ] {
-        let enabled = relate_core::PreviewFeatures::parse("local-callables").unwrap();
+        let enabled = relate_core::PreviewFeatures::parse("local-callables").features();
         // Min of three per entry: the first call through a cold path
         // pays warmup the second entry does not, and min-of-same-work
         // is the stable estimator of the span itself.
@@ -249,7 +249,7 @@ fn parse_stages_partition_the_entry_window() {
         LOCAL_CALLABLES_QUERY,
     ];
     for src in samples {
-        let enabled = relate_core::PreviewFeatures::parse("local-callables").unwrap();
+        let enabled = relate_core::PreviewFeatures::parse("local-callables").features();
         let started = Instant::now();
         let lowered = parse_and_lower_statement_with_preview(src, enabled)
             .expect("the sample statement lowers");
@@ -323,8 +323,7 @@ fn path_construction_gate_fails_closed_without_the_opt_in() {
 
 #[test]
 fn path_construction_gate_admits_the_opt_in() {
-    let enabled = relate_core::PreviewFeatures::parse("path-construction")
-        .expect("path-construction is a listed preview feature");
+    let enabled = relate_core::PreviewFeatures::parse("path-construction").features();
     let lowered = parse_and_lower_statement_with_preview(PATH_CONSTRUCT_QUERY, enabled)
         .expect("the gated entry lowers a path constructor under the opt-in");
     let Clause::Return { items, .. } = &lowered.query.parts[0].clauses[1] else {
@@ -357,11 +356,15 @@ fn complex_search_patterns_lower_under_the_default_dialect() {
     else {
         panic!("expected a MATCH with a SEARCH clause");
     };
-    let graduated = relate_core::PreviewFeatures::parse("complex-search-patterns")
-        .expect_err("the graduated preview name is gone from the registry");
+    let graduated = relate_core::PreviewFeatures::parse("complex-search-patterns");
+    assert_eq!(graduated.features(), relate_core::PreviewFeatures::none());
+    assert_eq!(graduated.warnings().len(), 1);
     assert!(
-        graduated.to_string().contains("unknown preview feature"),
-        "{graduated}"
+        graduated.warnings()[0]
+            .to_string()
+            .contains("unknown preview feature"),
+        "{}",
+        graduated.warnings()[0]
     );
 }
 
@@ -417,7 +420,7 @@ fn gql_value_gate_fails_closed_without_the_opt_in() {
 
 #[test]
 fn gql_value_gate_admits_the_opt_in() {
-    let enabled = relate_core::PreviewFeatures::parse("gql-value").unwrap();
+    let enabled = relate_core::PreviewFeatures::parse("gql-value").features();
     let lowered = parse_and_lower_statement_with_preview(GQL_VALUE_QUERY, enabled)
         .expect("the gated entry lowers VALUE under the opt-in");
     assert_eq!(lowered.query.value_defs.len(), 1);
@@ -439,7 +442,7 @@ fn gql_value_gate_detects_nested_value_definitions() {
 
 #[test]
 fn gql_value_local_callables_resolve_and_lower() {
-    let enabled = relate_core::PreviewFeatures::parse("local-callables,gql-value").unwrap();
+    let enabled = relate_core::PreviewFeatures::parse("local-callables,gql-value").features();
     for query in [
         "DEFINE FUNCTION func(a) = a + 1 VALUE x = 1 VALUE y = func(x) RETURN y",
         "DEFINE FUNCTION func(a) { RETURN a + 1 AS b LIMIT 1 } VALUE x = 1 VALUE y = func(x) RETURN y",

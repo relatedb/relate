@@ -65,7 +65,7 @@ fn a_value_definition_operand_points_at_the_operand() {
     // gates the clause walk runs, so its rejection carries the same
     // located contract (ADR-0800): the span is the offending operand,
     // here the `1` of a string||integer concatenation.
-    let enabled = relate_core::PreviewFeatures::parse("gql-value").unwrap();
+    let enabled = relate_core::PreviewFeatures::parse("gql-value").features();
     let src = "VALUE x = 'a' || 1 RETURN x";
     let err = match crate::parse_and_lower_statement_with_preview(src, enabled) {
         Ok(_) => panic!("`{src}` must be rejected"),

@@ -10,14 +10,15 @@
 use relate::{Database, OpenOptions, PreviewFeatures, Value};
 
 fn main() -> relate::Result<()> {
-    // The typed opt-in: the embedder parses its own spelling once, with
-    // the one grammar, naming its own source in a failure — a bad name
-    // refuses here, naming the known features, before any open.
+    let parsed = PreviewFeatures::parse_named("example preview", "ontology");
     let opts = OpenOptions {
-        preview: PreviewFeatures::parse_named("example preview", "ontology")?,
+        preview: parsed.features(),
         ..OpenOptions::default()
     };
     let db = Database::open_with(":memory:", opts)?;
+    for warning in parsed.warnings().iter().chain(db.preview_warnings()) {
+        eprintln!("{warning}");
+    }
     let mut conn = db.connect()?;
 
     // The resolved union is visible: `SHOW SETTINGS` — a read-only

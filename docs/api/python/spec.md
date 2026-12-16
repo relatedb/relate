@@ -25,8 +25,8 @@ same grammar as `RELATE_PREVIEW`, unioned once at the open with the
 variable and the store-committed `relate.yaml` `preview:` list (for a
 `.rl` bundle, its in-band copy: a writable open imports a `relate.yaml`
 beside the bundle and renames it `relate.loaded.yaml`; `read_only=True`
-ignores it); a bad name fails the construction with the engine's
-fail-closed error, and the opt-in survives `reset()`. `SHOW SETTINGS` reports the resolved
+ignores it); an unknown preview feature name emits a warning on stderr and is
+ignored while valid names still take effect (ADR-0931), and the opt-in survives `reset()`. `SHOW SETTINGS` reports the resolved
 rows (`relate.preview.<name>`, enabled features only).
 
 Pass `create="if_missing" | "must_exist" | "must_not_exist"` (`connect`,
