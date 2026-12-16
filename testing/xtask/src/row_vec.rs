@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
+use crate::committed_list;
 use crate::{slash_path, walk_files};
 
 /// Executor sources scanned, relative to the workspace root.
@@ -275,48 +276,50 @@ fn scan(root: &Path) -> Result<BTreeSet<String>, String> {
     Ok(sites)
 }
 
-/// Allowlisted sites: lines of `<file>::<fn> # <reason>`; `#` lines and blanks skipped.
-pub fn parse_allowlist(text: &str) -> Result<BTreeSet<String>, String> {
-    let mut sites = BTreeSet::new();
-    for line in text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-    {
-        let (site, reason) = line
-            .split_once(" # ")
-            .ok_or_else(|| format!("allowlist line lacks ` # <reason>`: {line}"))?;
-        if reason.trim().is_empty() {
-            return Err(format!("allowlist line has an empty reason: {line}"));
-        }
-        sites.insert(site.trim().to_string());
+fn parse_allowlist_line(line: &str) -> Result<String, String> {
+    let (site, reason) = line.split_once('#').unwrap_or((line, ""));
+    let site = site.trim();
+    if site.is_empty() || reason.trim().is_empty() {
+        return Err(format!("allowlist line lacks `<site> # <reason>`: {line}"));
     }
-    Ok(sites)
+    Ok(site.to_string())
 }
 
-/// Violations: found-but-unlisted and listed-but-missing sites.
-pub fn diff(found: &BTreeSet<String>, allowed: &BTreeSet<String>) -> Vec<String> {
-    let new = found.difference(allowed).map(|s| {
-        format!(
-            "{s}: materializes rows proportional to its output (a Vec<Row> return or a \
-             RowStream::held container) and is not in {ALLOWLIST} (ADR-0555, ADR-0660)"
-        )
-    });
-    let stale = allowed
-        .difference(found)
-        .map(|s| format!("{s}: allowlisted in {ALLOWLIST} but no longer exists; remove it"));
-    new.chain(stale).collect()
+fn on_added(site: &str) -> String {
+    format!(
+        "{site}: materializes rows proportional to its output (a Vec<Row> return or a \
+         RowStream::held container) and is not in {ALLOWLIST} (ADR-0555, ADR-0660)"
+    )
+}
+
+fn on_removed(site: &str) -> String {
+    format!("{site}: allowlisted in {ALLOWLIST} but no longer exists; remove it")
 }
 
 /// Run the guard against the workspace at `root`.
 pub fn check(root: &Path) -> Result<Vec<String>, String> {
-    let list = fs::read_to_string(root.join(ALLOWLIST)).map_err(|e| format!("{ALLOWLIST}: {e}"))?;
-    Ok(diff(&scan(root)?, &parse_allowlist(&list)?))
+    committed_list::check_file(
+        root,
+        ALLOWLIST,
+        parse_allowlist_line,
+        || scan(root),
+        on_added,
+        on_removed,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::string_set as set;
+
+    fn parse_allowlist(text: &str) -> Result<BTreeSet<String>, String> {
+        committed_list::parse_entries(text, ALLOWLIST, parse_allowlist_line)
+    }
+
+    fn diff(found: &BTreeSet<String>, allowed: &BTreeSet<String>) -> Vec<String> {
+        committed_list::diff_sets(found, allowed, on_added, on_removed)
+    }
 
     const SRC: &str = "
 fn ok() -> usize { 1 }
@@ -324,10 +327,6 @@ fn listed(a: u8) -> Result<Vec<Row>> { todo!() }
 #[cfg(test)]
 mod tests { fn helper() -> Vec<Row> { vec![] } }
 ";
-
-    fn set(items: &[&str]) -> BTreeSet<String> {
-        items.iter().map(|s| s.to_string()).collect()
-    }
 
     #[test]
     fn allowlisted_fns_pass_and_test_fns_are_ignored() {
@@ -444,6 +443,8 @@ fn fine() -> Vec<RowId> where T: Row { todo!() }
     #[test]
     fn allowlist_requires_reason() {
         assert!(parse_allowlist("a.rs::f\n").is_err());
+        assert!(parse_allowlist("a.rs::f #   \n").is_err());
+        assert!(parse_allowlist("a.rs::f #\n").is_err());
         assert_eq!(
             parse_allowlist("# c\na.rs::f # why\n").unwrap(),
             set(["a.rs::f"].as_slice())

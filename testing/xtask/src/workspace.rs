@@ -2,20 +2,52 @@
 //! command reads: the cargo runner every invocation goes through, the
 //! one non-zero-exit judge (`expect_success`), `cargo metadata` loaded
 //! and parsed into the member packages (`Package`, `Dep`, `DepKind`),
-//! and the load+parse composition (`workspace_graph`) callers invoke
-//! instead of re-spelling it.
+//! the load+parse composition (`workspace_graph`), and a generic
+//! dependency-closure traversal (`closure`) over workspace-relative dirs.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// The published facade crate (`relate::Database`) and its workspace dir.
+pub(crate) const FACADE: &str = "relate";
+pub(crate) const FACADE_DIR: &str = "relate/relate";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum DepKind {
     Normal,
     Dev,
     Build,
+}
+
+impl DepKind {
+    #[cfg(test)]
+    pub(crate) const ALL: [DepKind; 3] = [DepKind::Normal, DepKind::Dev, DepKind::Build];
+
+    /// Normal and build dependencies ship in a published crate's manifest and
+    /// participate in runtime/compile-time boundary rules; dev dependencies do not.
+    pub(crate) fn is_publish_edge(self) -> bool {
+        matches!(self, DepKind::Normal | DepKind::Build)
+    }
+
+    pub(crate) fn is_dev(self) -> bool {
+        !self.is_publish_edge()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for DepKind {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        match Option::<String>::deserialize(deserializer)?.as_deref() {
+            None => Ok(DepKind::Normal),
+            Some("dev") => Ok(DepKind::Dev),
+            Some("build") => Ok(DepKind::Build),
+            Some(other) => Err(serde::de::Error::unknown_variant(other, &["dev", "build"])),
+        }
+    }
 }
 
 impl fmt::Display for DepKind {
@@ -28,10 +60,52 @@ impl fmt::Display for DepKind {
     }
 }
 
+/// Where a declared dependency resolves from in `cargo metadata`:
+/// a filesystem path (workspace-relative for members, or a path outside
+/// the workspace) or a registry crate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DepTarget {
+    Path(String),
+    Registry,
+}
+
+/// Outcome of resolving a path [`Dep`] against the workspace's member index.
+pub(crate) enum PathDep<'a> {
+    Member(&'a Package),
+    External(&'a str),
+}
+
+impl<'a> PathDep<'a> {
+    pub(crate) fn dir(&self) -> &'a str {
+        match self {
+            PathDep::Member(package) => package.dir.as_str(),
+            PathDep::External(dir) => dir,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Dep {
+    pub(crate) name: String,
     pub(crate) kind: DepKind,
-    pub(crate) path: Option<String>,
+    pub(crate) target: DepTarget,
+}
+
+impl Dep {
+    /// Resolve a path dependency against `by_dir` into a workspace member
+    /// or an out-of-workspace path; returns `None` for a registry crate.
+    pub(crate) fn path_dep<'a>(
+        &'a self,
+        by_dir: &BTreeMap<&str, &'a Package>,
+    ) -> Option<PathDep<'a>> {
+        match &self.target {
+            DepTarget::Path(dir) => Some(match by_dir.get(dir.as_str()) {
+                Some(member) => PathDep::Member(member),
+                None => PathDep::External(dir.as_str()),
+            }),
+            DepTarget::Registry => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,10 +139,11 @@ struct MetadataPackage {
 
 #[derive(Debug, serde::Deserialize)]
 struct MetadataDependency {
+    name: String,
     /// `null` is a normal dependency; `"dev"` and `"build"` are the
     /// other two. An unknown string is a schema breach, refused by
     /// serde — never folded into a default.
-    kind: Option<DepKind>,
+    kind: DepKind,
     /// Absent for a registry dependency; a workspace path otherwise.
     path: Option<PathBuf>,
 }
@@ -104,11 +179,12 @@ fn parse_metadata(metadata: &Metadata) -> Result<Vec<Package>, String> {
             .dependencies
             .iter()
             .map(|dep| Dep {
-                kind: dep.kind.unwrap_or(DepKind::Normal),
-                path: dep
-                    .path
-                    .as_deref()
-                    .map(|path| relative(&metadata.workspace_root, path)),
+                name: dep.name.clone(),
+                kind: dep.kind,
+                target: match dep.path.as_deref() {
+                    Some(path) => DepTarget::Path(relative(&metadata.workspace_root, path)),
+                    None => DepTarget::Registry,
+                },
             })
             .collect();
         out.push(Package {
@@ -220,6 +296,54 @@ pub(crate) fn workspace_graph(root: &Path) -> Result<Vec<Package>, String> {
     load_metadata(root).and_then(|m| parse_metadata(&m))
 }
 
+/// Index workspace members by their workspace-relative directory.
+pub(crate) fn package_index(packages: &[Package]) -> BTreeMap<&str, &Package> {
+    packages.iter().map(|p| (p.dir.as_str(), p)).collect()
+}
+
+/// Workspace members reachable from `root_dir` via path dependencies whose
+/// kind satisfies `follow`, including the root package, sorted by name.
+/// Keyed strictly by workspace-relative directory; fails closed if
+/// `root_dir` is absent or if a followed path dependency targets a
+/// directory outside the workspace members.
+pub(crate) fn closure<'a>(
+    packages: &'a [Package],
+    root_dir: &str,
+    follow: impl Fn(DepKind) -> bool,
+) -> Result<Vec<&'a Package>, String> {
+    let by_dir = package_index(packages);
+    let root = by_dir
+        .get(root_dir)
+        .copied()
+        .ok_or_else(|| format!("workspace has no package at '{root_dir}'"))?;
+
+    let mut seen: BTreeMap<&str, &Package> = BTreeMap::new();
+    let mut stack: Vec<&Package> = vec![root];
+    while let Some(pkg) = stack.pop() {
+        if seen.insert(pkg.dir.as_str(), pkg).is_some() {
+            continue;
+        }
+        for dep in &pkg.deps {
+            if !follow(dep.kind) {
+                continue;
+            }
+            match dep.path_dep(&by_dir) {
+                Some(PathDep::Member(target)) => stack.push(target),
+                Some(PathDep::External(dir)) => {
+                    return Err(format!(
+                        "package '{}' has {} path dependency '{}' ('{}') outside workspace members",
+                        pkg.name, dep.kind, dep.name, dir
+                    ));
+                }
+                None => {}
+            }
+        }
+    }
+    let mut out: Vec<&Package> = seen.into_values().collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,11 +401,24 @@ mod tests {
         assert_eq!(packages[0].id, "path+file:///ws/relate/a#0.1.0");
         assert_eq!(packages[0].dir, "relate/a");
         assert_eq!(
-            packages[0].deps[0],
-            Dep {
-                kind: DepKind::Normal,
-                path: Some("surfaces/b".to_string())
-            }
+            packages[0].deps,
+            vec![
+                Dep {
+                    name: "b".to_string(),
+                    kind: DepKind::Normal,
+                    target: DepTarget::Path("surfaces/b".to_string()),
+                },
+                Dep {
+                    name: "serde_json".to_string(),
+                    kind: DepKind::Normal,
+                    target: DepTarget::Registry,
+                },
+                Dep {
+                    name: "b".to_string(),
+                    kind: DepKind::Dev,
+                    target: DepTarget::Path("surfaces/b".to_string()),
+                },
+            ]
         );
     }
 
@@ -347,5 +484,47 @@ mod tests {
         .unwrap();
         let error = parse_metadata(&metadata).unwrap_err();
         assert!(error.contains("unparented manifest_path"), "{error}");
+    }
+
+    #[test]
+    fn closure_follows_selected_edges_and_terminates_on_cycles() {
+        let packages = vec![
+            Package::fixture(
+                "relate/a",
+                &[
+                    ("relate/b", DepKind::Normal),
+                    ("testing/dev-only", DepKind::Dev),
+                ],
+            )
+            .with_registry_dep("serde", DepKind::Normal),
+            Package::fixture("relate/b", &[("relate/a", DepKind::Build)]),
+            Package::fixture("testing/dev-only", &[]),
+        ];
+        let reached: Vec<&str> = closure(&packages, "relate/a", DepKind::is_publish_edge)
+            .expect("closure")
+            .into_iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(reached, ["a", "b"]);
+    }
+
+    #[test]
+    fn closure_errors_when_root_dir_is_missing() {
+        let packages = vec![Package::fixture("relate/relate-core", &[])];
+        let err = closure(&packages, FACADE_DIR, DepKind::is_publish_edge)
+            .expect_err("missing root must error");
+        assert!(err.contains(FACADE_DIR), "{err}");
+    }
+
+    #[test]
+    fn closure_errors_on_followed_path_dependency_outside_workspace() {
+        let packages = vec![Package::fixture(
+            "relate/relate",
+            &[("vendor/external-crate", DepKind::Normal)],
+        )];
+        let err = closure(&packages, FACADE_DIR, DepKind::is_publish_edge)
+            .expect_err("unresolved path dep must error");
+        assert!(err.contains("vendor/external-crate"), "{err}");
+        assert!(err.contains("outside workspace members"), "{err}");
     }
 }

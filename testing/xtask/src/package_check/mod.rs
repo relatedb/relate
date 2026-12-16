@@ -54,7 +54,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::workspace::{cargo_arg, expect_success, run_cargo, workspace_graph, Package};
+use crate::workspace::{cargo_arg, expect_success, run_cargo, workspace_graph, Package, FACADE};
 use crate::Outcome;
 
 use evidence::{build_diagnostics, parse_build_evidence, verify_workspace_sources};
@@ -71,8 +71,6 @@ fn said(outcome: Outcome, message: String) -> Outcome {
     outcome
 }
 
-/// The facade crate the check packages (`relate::Database`).
-pub(super) const FACADE: &str = "relate";
 /// The facade's manifest, relative to the workspace root.
 const FACADE_MANIFEST: &str = "relate/relate/Cargo.toml";
 

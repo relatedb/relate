@@ -78,14 +78,13 @@ pub(super) fn write_patched_manifest(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::package_check::fixtures::pkg;
     use crate::scratch_dir;
 
     #[test]
     fn patch_manifest_maps_every_closure_member_to_its_workspace_path() {
         let root = Path::new("/ws");
-        let core = pkg("relate-core", "relate/relate-core", &[]);
-        let model = pkg("relate-model", "relate/relate-model", &[]);
+        let core = Package::fixture("relate/relate-core", &[]);
+        let model = Package::fixture("relate/relate-model", &[]);
         let closure = vec![&core, &model];
         let manifest = patch_manifest(root, &closure).unwrap();
         for (name, dir) in [

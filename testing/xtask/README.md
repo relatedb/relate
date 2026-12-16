@@ -71,8 +71,8 @@ check-boundaries: 28 packages, 77 edges checked: 2 violations
 | Exit status | Meaning |
 | --- | --- |
 | 0 | No violations |
-| 1 | One or more violations, each printed as `<from-pkg> -> <to-pkg> (<dep-kind>): <rule id>` or `<pkg> (<dir>): R5` |
-| 2 | Usage error or `cargo metadata` failure |
+| 1 | One or more violations, each printed as `<from-pkg> -> <to-pkg> (<dep-kind>): <rule id>`, `<pkg> (<dir>): R5`, or `<subject>: <reason>` |
+| 2 | Usage error, `cargo metadata` failure, or unreadable/malformed guard input |
 
 ### Executor `Vec<Row>` guard (ADR-0555)
 
@@ -103,6 +103,18 @@ from `npm/README.md`) must be listed in
 subpath must point at a `files` entry too. A disagreement prints as
 `<path>: <reason>`, exit 1; an unreadable or unparsable template or `js/`
 tree, or a missing `npm/README.md` the build copies, exits 2.
+
+### Publish closure guard (REL8-3628)
+
+`check-boundaries` also fails when the `relate` facade's transitive
+normal+build workspace closure from `cargo metadata` disagrees with the
+committed list of crates.io-bootstrapped crates in
+[`publish_closure.txt`](publish_closure.txt) (one crate name per line;
+blank lines and `#` comments ignored). Adding a crate to the closure
+without bootstrapping it on crates.io and configuring Trusted Publishing
+(per `docs/PUBLISHING.md`), or leaving a removed crate in the list, prints
+as `<crate>: <reason>`, exit 1; an unreadable or malformed list, duplicate
+entry, missing `relate` package, or unresolved local path dependency exits 2.
 
 ## `check-package`
 

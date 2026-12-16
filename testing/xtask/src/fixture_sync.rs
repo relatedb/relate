@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use crate::{slash_path, walk_files};
 
 /// The published crate's copy, relative to the workspace root.
-const FACADE: &str = "relate/relate/tests/fixtures/pre_adr0084_default_wal";
+const FIXTURE_TREE: &str = "relate/relate/tests/fixtures/pre_adr0084_default_wal";
 /// The tree that owns the bytes, relative to the workspace root.
 const SOURCE: &str = "relate/relate-storage/tests/fixtures/pre_adr0084_default_wal";
 
@@ -38,18 +38,18 @@ fn tree(root: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>, String> {
 /// side of the pair. Paths render through [`slash_path`], the crate's one
 /// spelling.
 pub fn check(root: &Path) -> Result<Vec<String>, String> {
-    let facade = tree(&root.join(FACADE))?;
+    let facade = tree(&root.join(FIXTURE_TREE))?;
     let source = tree(&root.join(SOURCE))?;
     let mut violations = Vec::new();
     for (rel, source_bytes) in &source {
         match facade.get(rel) {
             Some(facade_bytes) if facade_bytes == source_bytes => {}
             Some(_) => violations.push(format!(
-                "{FACADE}/{}: drifted from {SOURCE} — recopy it",
+                "{FIXTURE_TREE}/{}: drifted from {SOURCE} — recopy it",
                 slash_path(rel)
             )),
             None => violations.push(format!(
-                "{FACADE}/{}: missing from the copy — recopy it",
+                "{FIXTURE_TREE}/{}: missing from the copy — recopy it",
                 slash_path(rel)
             )),
         }
@@ -57,7 +57,7 @@ pub fn check(root: &Path) -> Result<Vec<String>, String> {
     for rel in facade.keys() {
         if !source.contains_key(rel) {
             violations.push(format!(
-                "{FACADE}/{}: not in {SOURCE} — stale file in the copy",
+                "{FIXTURE_TREE}/{}: not in {SOURCE} — stale file in the copy",
                 slash_path(rel)
             ));
         }
@@ -81,7 +81,7 @@ mod tests {
     fn both_trees() -> tempfile::TempDir {
         let root = temp_root();
         build(&root.path().join(SOURCE));
-        build(&root.path().join(FACADE));
+        build(&root.path().join(FIXTURE_TREE));
         root
     }
 
@@ -108,7 +108,11 @@ mod tests {
     #[test]
     fn drifted_byte_is_a_violation() {
         let root = both_trees();
-        put(&root.path().join(FACADE), "manifest.json", b"manifest!");
+        put(
+            &root.path().join(FIXTURE_TREE),
+            "manifest.json",
+            b"manifest!",
+        );
         let violations = check(root.path()).expect("both trees readable");
         assert_eq!(violations.len(), 1, "{violations:?}");
         assert!(
@@ -120,7 +124,7 @@ mod tests {
     #[test]
     fn file_missing_from_the_copy_is_a_violation() {
         let root = both_trees();
-        fs::remove_file(root.path().join(FACADE).join("wal/00000001.log"))
+        fs::remove_file(root.path().join(FIXTURE_TREE).join("wal/00000001.log"))
             .expect("remove copy file");
         let violations = check(root.path()).expect("both trees readable");
         assert_eq!(violations.len(), 1, "{violations:?}");
@@ -133,7 +137,11 @@ mod tests {
     #[test]
     fn stale_extra_file_in_the_copy_is_a_violation() {
         let root = both_trees();
-        put(&root.path().join(FACADE), "wal/00000002.log", b"stale");
+        put(
+            &root.path().join(FIXTURE_TREE),
+            "wal/00000002.log",
+            b"stale",
+        );
         let violations = check(root.path()).expect("both trees readable");
         assert_eq!(violations.len(), 1, "{violations:?}");
         assert!(
@@ -145,7 +153,7 @@ mod tests {
     #[test]
     fn a_missing_source_tree_is_an_error_not_clean() {
         let root = temp_root();
-        build(&root.path().join(FACADE));
+        build(&root.path().join(FIXTURE_TREE));
         assert!(check(root.path()).is_err());
     }
 }

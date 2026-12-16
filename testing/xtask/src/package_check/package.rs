@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::FACADE;
+use crate::workspace::FACADE;
 
 /// One directory listing into paths, per-entry errors surfaced — the
 /// shape every reader in this check shares.

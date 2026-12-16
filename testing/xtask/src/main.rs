@@ -1,12 +1,16 @@
 mod boundaries;
+mod committed_list;
 mod fixture_sync;
 mod package_check;
+mod publish_closure;
 mod row_vec;
+#[cfg(test)]
+mod test_fixtures;
 mod wasm_pkg;
 mod workspace;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const HELP: &str = "\
@@ -22,17 +26,8 @@ Options:
   -h, --help  Print help
 ";
 
-const CHECK_BOUNDARIES_HELP: &str = "\
-Check workspace dependency edges against ADR-0103 rules R1-R5, the
-extensions-group placement rules R7 (ADR-0431 §11), the write/query
-engine split R8, and the built-in folder codec rule R9 (a codec crate
-links relate-core, relate-model and relate-markdown only).
-
-Reads `cargo metadata --format-version 1 --no-deps` (using $CARGO if set,
-else `cargo`), classifies every workspace member by its directory
-(relate/<pkg>, surfaces/<pkg>, testing/<pkg>, extensions/<pkg>) and
-checks every workspace-internal dependency edge by kind (normal, dev,
-build).
+const CHECK_BOUNDARIES_USAGE: &str = "\
+Run workspace boundary checks and repository invariant guards.
 
 Usage: cargo xtask check-boundaries [OPTIONS]
 
@@ -42,33 +37,9 @@ Options:
 Exit status:
   0  no violations
   1  one or more violations, each printed as
-     `<from-pkg> -> <to-pkg> (<dep-kind>): <rule id>` or
-     `<pkg> (<dir>): R5`
-  2  usage error or `cargo metadata` failure
-
-Also runs the executor `Vec<Row>` guard (ADR-0555): a non-test fn under
-relate/relate-executor/src returning `Vec<Row>` or `Result<Vec<Row>>` must
-be listed, with a reason, in testing/xtask/row_vec_allowlist.txt; a listed
-fn that no longer exists fails too. Violations print as
-`<file>::<fn>: <reason>` and exit 1.
-
-Also runs the facade fixture-copy guard (LABS-1414): the crate-local tree
-at relate/relate/tests/fixtures/pre_adr0084_default_wal/ must be
-byte-identical, file for file, to the tree relate-storage owns at
-relate/relate-storage/tests/fixtures/pre_adr0084_default_wal/. A file
-missing, extra, or drifted on either side prints as
-`<tree>/<rel-path>: <reason>` and exits 1; an unreadable tree exits 2.
-
-Also runs the wasm-package guard (REL8-1234): the wasm bundle's npm
-manifest and the files its build produces must agree — every file the
-build emits (the js/ directory the build script copies wholesale, the
-wasm-bindgen output, snippets/, the package README stamped from
-npm/README.md) must be listed in
-surfaces/relate-wasm/npm/package.json.template's `files` array, every
-`files` entry must name something the build produces, and every
-`exports` subpath must point at a `files` entry. A disagreement prints
-as `<path>: <reason>` and exits 1; an unreadable or unparsable template
-or js/ tree, or a missing npm/README.md the build copies, exits 2.
+     `<from-pkg> -> <to-pkg> (<dep-kind>): <rule id>`,
+     `<pkg> (<dir>): R5`, or `<subject>: <reason>`
+  2  usage error, `cargo metadata` failure, or unreadable/malformed guard input
 ";
 
 const CHECK_PACKAGE_HELP: &str = "\
@@ -114,7 +85,7 @@ fn main() -> ExitCode {
             print!("{HELP}");
             ExitCode::SUCCESS
         }
-        Some("check-boundaries") => subcommand(&args, CHECK_BOUNDARIES_HELP, check_boundaries),
+        Some("check-boundaries") => subcommand(&args, &check_boundaries_help(), check_boundaries),
         Some("check-package") => subcommand(&args, CHECK_PACKAGE_HELP, check_package),
         Some(other) => usage_error(&format!("unknown command '{other}'")),
         None => usage_error("missing command"),
@@ -147,6 +118,20 @@ struct Verdict {
     opening: String,
 }
 
+/// Shared inputs loaded once for every check in `BOUNDARY_CHECKS`.
+struct CheckContext {
+    root: PathBuf,
+    graph: Result<Vec<workspace::Package>, String>,
+}
+
+/// One `check-boundaries` check: its label, help paragraph, and runner,
+/// declared once so execution and `--help` cannot drift.
+struct BoundaryCheck {
+    label: &'static str,
+    help: &'static str,
+    run: fn(&str, &CheckContext) -> Result<Verdict, String>,
+}
+
 /// A guard's verdict from a guard module's violations: the opening names
 /// the guard. The one adapter every guard row goes through, so a guard
 /// module stays a pure `root -> violations` fn.
@@ -159,17 +144,29 @@ fn guard_verdict(label: &str, result: Result<Vec<String>, String>) -> Result<Ver
     })
 }
 
+/// A graph-backed guard's verdict: shares the preloaded workspace graph
+/// and routes errors through [`guard_verdict`].
+fn graph_verdict(
+    label: &str,
+    ctx: &CheckContext,
+    check: fn(&Path, &[workspace::Package]) -> Result<Vec<String>, String>,
+) -> Result<Verdict, String> {
+    let result = ctx
+        .graph
+        .as_deref()
+        .map_err(Clone::clone)
+        .and_then(|packages| check(&ctx.root, packages));
+    guard_verdict(label, result)
+}
+
 /// The dependency-edge check as a `Verdict`: its opening carries the
 /// counts it read.
-fn dependency_edges(root: &Path) -> Result<Verdict, String> {
-    // The identity the failure path needs; the counts only exist once
-    // the graph is read.
-    let subject = "check-boundaries: dependency edges";
-    let packages = workspace::workspace_graph(root).map_err(|e| format!("{subject}: {e}"))?;
-    let report = boundaries::check(&packages);
-    // The bundle's protocol is plain strings, the shape the guard
-    // modules already return; the typed violations render the same way
-    // the check used to print them.
+fn dependency_edges(label: &str, ctx: &CheckContext) -> Result<Verdict, String> {
+    let packages = ctx
+        .graph
+        .as_deref()
+        .map_err(|e| format!("check-boundaries: {label}: {e}"))?;
+    let report = boundaries::check(packages);
     let violations: Vec<String> = report.violations.iter().map(ToString::to_string).collect();
     Ok(Verdict {
         opening: format!(
@@ -180,23 +177,91 @@ fn dependency_edges(root: &Path) -> Result<Verdict, String> {
     })
 }
 
-/// The checks `check-boundaries` runs, in one list: every entry returns
-/// the same `Verdict`, so a new guard is one row here and no dispatch
-/// shape sits outside the roster.
+const BOUNDARY_CHECKS: &[BoundaryCheck] = &[
+    BoundaryCheck {
+        label: "dependency edges",
+        help: "\
+Dependency edges (ADR-0103 rules R1-R5, R7-R9): reads `cargo metadata
+--format-version 1 --no-deps` (using $CARGO if set, else `cargo`),
+classifies every workspace member by its directory (relate/<pkg>,
+surfaces/<pkg>, testing/<pkg>, extensions/<pkg>) and checks every
+workspace-internal dependency edge by kind (normal, dev, build).",
+        run: dependency_edges,
+    },
+    BoundaryCheck {
+        label: "executor Vec<Row> guard",
+        help: "\
+Executor `Vec<Row>` guard (ADR-0555): a non-test fn under
+relate/relate-executor/src returning `Vec<Row>` or `Result<Vec<Row>>` must
+be listed, with a reason, in testing/xtask/row_vec_allowlist.txt; a listed
+fn that no longer exists fails too. Violations print as
+`<file>::<fn>: <reason>` and exit 1.",
+        run: |label, ctx| guard_verdict(label, row_vec::check(&ctx.root)),
+    },
+    BoundaryCheck {
+        label: "fixture copy guard",
+        help: "\
+Facade fixture-copy guard (LABS-1414): the crate-local tree at
+relate/relate/tests/fixtures/pre_adr0084_default_wal/ must be
+byte-identical, file for file, to the tree relate-storage owns at
+relate/relate-storage/tests/fixtures/pre_adr0084_default_wal/. A file
+missing, extra, or drifted on either side prints as
+`<tree>/<rel-path>: <reason>` and exits 1; an unreadable tree exits 2.",
+        run: |label, ctx| guard_verdict(label, fixture_sync::check(&ctx.root)),
+    },
+    BoundaryCheck {
+        label: "wasm package guard",
+        help: "\
+WASM package guard (REL8-1234): the wasm bundle's npm manifest and the
+files its build produces must agree — every file the build emits (the js/
+directory the build script copies wholesale, the wasm-bindgen output,
+snippets/, the package README stamped from npm/README.md) must be listed
+in surfaces/relate-wasm/npm/package.json.template's `files` array, every
+`files` entry must name something the build produces, and every `exports`
+subpath must point at a `files` entry. A disagreement prints as
+`<path>: <reason>` and exits 1; an unreadable or unparsable template or
+js/ tree, or a missing npm/README.md the build copies, exits 2.",
+        run: |label, ctx| guard_verdict(label, wasm_pkg::check(&ctx.root)),
+    },
+    BoundaryCheck {
+        label: "publish closure guard",
+        help: "\
+Publish-closure guard (REL8-3628, ADR-0560): the `relate` facade's
+transitive normal+build workspace closure from `cargo metadata` must match
+the crates.io-bootstrapped list in testing/xtask/publish_closure.txt. An
+added or removed crate prints as `<crate>: <reason>` and exits 1; an
+unreadable or malformed list, missing `relate` package, or unresolved
+local path dependency exits 2.",
+        run: |label, ctx| graph_verdict(label, ctx, publish_closure::check),
+    },
+];
+
+fn check_boundaries_help() -> String {
+    let mut out = String::from(CHECK_BOUNDARIES_USAGE);
+    for entry in BOUNDARY_CHECKS {
+        out.push('\n');
+        out.push_str(entry.help);
+        out.push('\n');
+    }
+    out
+}
+
+/// The checks `check-boundaries` runs, in one table: every entry returns
+/// the same `Verdict`, so a new guard is one row in [`BOUNDARY_CHECKS`]
+/// and no dispatch shape sits outside the roster.
 fn check_boundaries() -> ExitCode {
     let root = workspace_root();
+    let ctx = CheckContext {
+        graph: workspace::workspace_graph(&root),
+        root,
+    };
     // All checks always run and print; exit 2 (I/O or metadata failure)
     // outranks a plain violation failure.
-    [
-        dependency_edges(&root),
-        guard_verdict("executor Vec<Row> guard", row_vec::check(&root)),
-        guard_verdict("fixture copy guard", fixture_sync::check(&root)),
-        guard_verdict("wasm package guard", wasm_pkg::check(&root)),
-    ]
-    .into_iter()
-    .map(report)
-    .max()
-    .map_or(ExitCode::SUCCESS, Outcome::exit_code)
+    BOUNDARY_CHECKS
+        .iter()
+        .map(|entry| report((entry.run)(entry.label, &ctx)))
+        .max()
+        .map_or(ExitCode::SUCCESS, Outcome::exit_code)
 }
 
 /// What one maintenance command concluded — the binary's one verdict

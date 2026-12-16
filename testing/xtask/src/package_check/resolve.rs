@@ -5,9 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use crate::workspace::{cargo_arg, expect_success, host_triple, run_cargo, DepKind, Package};
-
-use super::FACADE;
+use crate::workspace::{
+    cargo_arg, expect_success, host_triple, run_cargo, DepKind, Package, FACADE,
+};
 
 /// The typed slice of a full `cargo metadata` resolution the closure
 /// reads: each node's dependency edges and the package names their ids
@@ -15,31 +15,31 @@ use super::FACADE;
 /// deserialize error, never an empty graph.
 #[derive(Debug, serde::Deserialize)]
 pub(super) struct ResolvedMetadata {
-    pub(super) packages: Vec<ResolvedPackage>,
-    pub(super) resolve: ResolvedGraph,
+    packages: Vec<ResolvedPackage>,
+    resolve: ResolvedGraph,
 }
 
 #[derive(Debug, serde::Deserialize)]
-pub(super) struct ResolvedPackage {
-    pub(super) id: String,
-    pub(super) name: String,
+struct ResolvedPackage {
+    id: String,
+    name: String,
 }
 
 #[derive(Debug, serde::Deserialize)]
-pub(super) struct ResolvedGraph {
-    pub(super) root: String,
-    pub(super) nodes: Vec<ResolvedNode>,
+struct ResolvedGraph {
+    root: String,
+    nodes: Vec<ResolvedNode>,
 }
 
 #[derive(Debug, serde::Deserialize)]
-pub(super) struct ResolvedNode {
-    pub(super) id: String,
-    pub(super) deps: Vec<ResolvedEdge>,
+struct ResolvedNode {
+    id: String,
+    deps: Vec<ResolvedEdge>,
 }
 
 #[derive(Debug, serde::Deserialize)]
-pub(super) struct ResolvedEdge {
-    pub(super) pkg: String,
+struct ResolvedEdge {
+    pkg: String,
     dep_kinds: Vec<ResolvedDepKind>,
 }
 
@@ -48,7 +48,7 @@ struct ResolvedDepKind {
     /// `null` is a normal dependency; `"dev"` and `"build"` are the
     /// other two. The vocabulary is the workspace graph's `DepKind`, so
     /// the check never carries a second kind table.
-    kind: Option<DepKind>,
+    kind: DepKind,
 }
 
 /// Resolve the patched extracted package and read its graph for the
@@ -120,11 +120,7 @@ pub(super) fn resolved_closure<'a>(
                     edge.pkg
                 ));
             }
-            if edge
-                .dep_kinds
-                .iter()
-                .all(|kind| matches!(kind.kind, Some(DepKind::Dev)))
-            {
+            if edge.dep_kinds.iter().all(|kind| kind.kind.is_dev()) {
                 continue;
             }
             stack.push(edge.pkg.as_str());
@@ -167,22 +163,100 @@ pub(super) fn resolved_closure<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::package_check::fixtures::{fixture_resolved, fixture_workspace};
+    use crate::package_check::fixtures::verification_closure;
+    use crate::test_fixtures::{facade_publish_members, facade_workspace, fixture_id, registry_id};
+    use crate::workspace::{package_index, PathDep, FACADE_DIR};
+
+    /// The facade workspace paired with its `--filter-platform` resolution,
+    /// shaped like cargo's: the publish closure's members carry their full
+    /// edges, and any leaf target they name (dev-only members and registry
+    /// crates) appears as an empty node so `packages` and `nodes` stay closed
+    /// under `deps`; unrelated workspace members are absent.
+    fn fixture_resolved() -> (Vec<Package>, ResolvedMetadata) {
+        let workspace = facade_workspace();
+        let by_dir = package_index(&workspace);
+        let mut entries: BTreeMap<String, (String, Vec<ResolvedEdge>)> = BTreeMap::new();
+
+        for package in facade_publish_members(&workspace) {
+            let mut deps = Vec::new();
+            for dep in &package.deps {
+                let (pkg_id, pkg_name) = match dep.path_dep(&by_dir) {
+                    Some(PathDep::Member(member)) => (member.id.clone(), member.name.as_str()),
+                    Some(PathDep::External(dir)) => {
+                        panic!("fixture path dep '{dir}' targets no workspace member")
+                    }
+                    None => (registry_id(&dep.name), dep.name.as_str()),
+                };
+                entries
+                    .entry(pkg_id.clone())
+                    .or_insert_with(|| (pkg_name.to_string(), Vec::new()));
+                deps.push(ResolvedEdge {
+                    pkg: pkg_id,
+                    dep_kinds: vec![ResolvedDepKind { kind: dep.kind }],
+                });
+            }
+            entries.insert(package.id.clone(), (package.name.clone(), deps));
+        }
+
+        let (packages, nodes) = entries
+            .into_iter()
+            .map(|(id, (name, deps))| {
+                (
+                    ResolvedPackage {
+                        id: id.clone(),
+                        name,
+                    },
+                    ResolvedNode { id, deps },
+                )
+            })
+            .unzip();
+
+        let root = by_dir
+            .get(FACADE_DIR)
+            .expect("fixture workspace carries the facade")
+            .id
+            .clone();
+        let resolved = ResolvedMetadata {
+            packages,
+            resolve: ResolvedGraph { root, nodes },
+        };
+        (workspace, resolved)
+    }
+
+    fn replace_id(resolved: &mut ResolvedMetadata, old: &str, new: &str) {
+        let rewrite = |slot: &mut String| {
+            if slot == old {
+                *slot = new.to_string();
+            }
+        };
+        for package in &mut resolved.packages {
+            rewrite(&mut package.id);
+        }
+        for node in &mut resolved.resolve.nodes {
+            rewrite(&mut node.id);
+            for edge in &mut node.deps {
+                rewrite(&mut edge.pkg);
+            }
+        }
+    }
+
+    fn drop_edge(resolved: &mut ResolvedMetadata, from: &str, pkg: &str) {
+        let node = resolved
+            .resolve
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == from)
+            .unwrap_or_else(|| panic!("fixture resolve has no node '{from}'"));
+        node.deps.retain(|edge| edge.pkg != pkg);
+    }
 
     #[test]
     fn closure_follows_normal_and_build_edges_from_the_facade() {
-        let packages = fixture_workspace();
-        let closure = resolved_closure(&fixture_resolved(), &packages).unwrap();
+        let (packages, resolved) = fixture_resolved();
+        let closure = resolved_closure(&resolved, &packages).unwrap();
         let names: Vec<&str> = closure.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "relate-core",
-                "relate-executor",
-                "relate-markdown",
-                "relate-model"
-            ]
-        );
+        let expected: Vec<String> = verification_closure().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, expected);
     }
 
     #[test]
@@ -190,17 +264,10 @@ mod tests {
         // The build did not resolve the build-dependency (an inactive
         // optional member, say): the closure must not demand its
         // artifact, even though the manifests declare it.
-        let packages = fixture_workspace();
-        let mut resolved = fixture_resolved();
+        let (packages, mut resolved) = fixture_resolved();
         let root = resolved.resolve.root.clone();
-        resolved
-            .resolve
-            .nodes
-            .iter_mut()
-            .find(|node| node.id == root)
-            .unwrap()
-            .deps
-            .retain(|edge| edge.pkg != "path+file:///ws/relate-model#1.0.0");
+        let model_id = fixture_id("relate/relate-model");
+        drop_edge(&mut resolved, &root, &model_id);
         let closure = resolved_closure(&resolved, &packages).unwrap();
         assert!(!closure.iter().any(|p| p.name == "relate-model"));
         assert!(closure.iter().any(|p| p.name == "relate-executor"));
@@ -210,26 +277,12 @@ mod tests {
     fn a_resolved_workspace_member_with_a_different_id_is_an_error() {
         // The same name at a different path is drift, not an external
         // dependency: it must never silently leave the check green.
-        let old = "path+file:///ws/relate-model#1.0.0";
-        let new = "path+file:///ws/elsewhere/relate-model#1.0.0";
-        let mut resolved = fixture_resolved();
-        for package in &mut resolved.packages {
-            if package.id == old {
-                package.id = new.to_string();
-            }
-        }
-        for node in &mut resolved.resolve.nodes {
-            if node.id == old {
-                node.id = new.to_string();
-            }
-            for edge in &mut node.deps {
-                if edge.pkg == old {
-                    edge.pkg = new.to_string();
-                }
-            }
-        }
-        let error = resolved_closure(&resolved, &fixture_workspace()).unwrap_err();
+        let old = fixture_id("relate/relate-model");
+        let new = fixture_id("elsewhere/relate-model");
+        let (packages, mut resolved) = fixture_resolved();
+        replace_id(&mut resolved, &old, &new);
+        let error = resolved_closure(&resolved, &packages).unwrap_err();
         assert!(error.contains("expected"), "{error}");
-        assert!(error.contains(new), "{error}");
+        assert!(error.contains(&new), "{error}");
     }
 }
