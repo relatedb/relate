@@ -756,3 +756,19 @@ fn right_bound_mixed_fixed_and_var_length_chains_reverse_to_bound_endpoint() {
         );
     }
 }
+
+#[test]
+fn shortest_path_waits_for_comma_separated_endpoint_patterns() {
+    for query in [
+        "MATCH (a:Person {id: 1}), (b:Person {id: 2}), p = shortestPath((a)-[:KNOWS*]-(b)) RETURN p",
+        "MATCH p = shortestPath((a)-[:KNOWS*]-(b)), (a:Person {id: 1}), (b:Person {id: 2}) RETURN p",
+        "MATCH (a:Person {id: 1}), (b:Person {id: 2}), p = allShortestPaths((a)-[:KNOWS*]-(b)) RETURN p",
+    ] {
+        let patterns = patterns_of(query, &NoPatternStats);
+        assert_eq!(patterns.len(), 3, "{query}");
+        assert!(
+            patterns[2].is_shortest_path_function,
+            "expected shortest-path pattern to run after both endpoint patterns in {query}, got {patterns:?}"
+        );
+    }
+}

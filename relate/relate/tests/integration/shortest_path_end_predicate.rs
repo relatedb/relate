@@ -121,3 +121,34 @@ fn shortest_1_outer_where_is_post_selection_and_inner_where_matches_min_length()
     assert_eq!(pre_reduce, Value::Int(16));
     assert_eq!(pre_reduce, min_reduce);
 }
+
+/// REL8-3646: comma-separated endpoint patterns in the same `MATCH` clause must
+/// bind both endpoints before `shortestPath` / `allShortestPaths` / `SHORTEST`
+/// runs, so distinct endpoints do not falsely trigger `ShortestPathCommonEndNodes`
+/// while genuine same-node endpoints still reject.
+#[test]
+fn comma_separated_endpoints_bind_before_shortest_path() {
+    let mut c = connection();
+    common::rows::run(
+        &mut c,
+        "CREATE (a:Person {id: 1})-[:KNOWS]->(b:Person {id: 2})-[:WORKS_AT]->(:Company {name: 'Acme'})",
+    );
+
+    for q in [
+        "MATCH (a:Person {id: 1}), (b:Person {id: 2}), p = shortestPath((a)-[:KNOWS*]-(b)) RETURN length(p)",
+        "MATCH p = shortestPath((a)-[:KNOWS*]-(b)), (a:Person {id: 1}), (b:Person {id: 2}) RETURN length(p)",
+        "MATCH (a:Person {id: 1}), (b:Person {id: 2}), p = allShortestPaths((a)-[:KNOWS*]-(b)) RETURN length(p)",
+        "MATCH (a:Person {id: 1}), p = shortestPath((a)-[:KNOWS*]-(b)), (b)-[:WORKS_AT]->(:Company {name: 'Acme'}) RETURN length(p)",
+    ] {
+        assert_eq!(scalar(&mut c, q), Value::Int(1), "{q}");
+    }
+
+    // Genuine same-node endpoints in a comma-separated MATCH must still raise 51N23.
+    let err = common::rows::err_text(c.query(
+        "MATCH (a:Person {id: 1}), (b:Person {id: 1}), p = shortestPath((a)-[:KNOWS*]-(b)) RETURN p",
+    ));
+    assert!(
+        err.contains("ShortestPathCommonEndNodes"),
+        "expected ShortestPathCommonEndNodes for same-node endpoints, got: {err}"
+    );
+}
