@@ -7,7 +7,7 @@ use relate_core::{NodeId, Result, Value};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::BATCH_ROWS;
-use crate::exec::candidates::{enumerated_node_prop, index_population, TopWindow};
+use crate::exec::candidates::{enumerated_node_prop, for_each_relationship_population, TopWindow};
 use crate::exec::morsel_zero_hop_kit::ZeroHopScan;
 use crate::exec::parallel::{run_chunks_parallel, run_stream_parallel, BatchSource, ChunkSource};
 use crate::exec::parallel_budget::{stream_estimated_len, vector_scan_budget};
@@ -149,11 +149,12 @@ fn merge_window_rows(acc: &mut TopWindow, rows: Vec<(i64, f64)>) -> Result<()> {
     Ok(())
 }
 
-/// The relationship population's exact scan: one sweep over the records the
-/// base exposes (no per-type postings), each carrying its properties in hand.
-/// Serial by design (ADR-0879) — a record sweep, not an id slice — but the
-/// same window shape and the same chunked cancellation charge as the node
-/// arm, so both arms of `value_window` are one policy.
+/// The relationship population's exact scan: one streaming sweep over bounded
+/// relationship id chunks (no per-type postings, no up-front population
+/// collection), checking cancellation before reading each candidate's
+/// properties. Serial by design (ADR-0879) — a record sweep, not an id slice —
+/// with the same window shape and chunked cancellation charge as the node arm,
+/// so both arms of `value_window` share one policy.
 pub(super) fn relationship_window(
     graph: &ExecGraph<'_>,
     detail: &IndexDetailSpec,
@@ -164,14 +165,19 @@ pub(super) fn relationship_window(
     filters: &[PreparedSearchFilter<'_>],
 ) -> Result<TopWindow> {
     let mut top = TopWindow::vector_window(limit);
-    for (row, (id, properties)) in index_population(graph, detail).into_iter().enumerate() {
-        charge_cancel_ticks(graph, row)?;
-        if let Some(score) = score_candidate(metric, prepared, properties.get(property)) {
-            top.push_if_passes(score, id, || {
-                search_filter_passes(graph, id, &properties, filters)
-            })?;
-        }
-    }
+    for_each_relationship_population(
+        graph,
+        detail,
+        |row| charge_cancel_ticks(graph, row),
+        |id, properties| {
+            if let Some(score) = score_candidate(metric, prepared, properties.get(property)) {
+                top.push_if_passes(score, id, || {
+                    search_filter_passes(graph, id, &properties, filters)
+                })?;
+            }
+            Ok(())
+        },
+    )?;
     Ok(top)
 }
 

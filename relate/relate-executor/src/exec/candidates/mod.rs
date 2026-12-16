@@ -14,6 +14,7 @@
 use std::cmp::Ordering as CmpOrdering;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use relate_core::{Error, Node, NodeId, PropertyMap, RelId, Relationship, Result, Value};
@@ -22,6 +23,7 @@ use relate_model::EntityKind;
 use relate_names::{NamedToken, PropKeyId, SmallName, Token};
 
 use crate::eval::{eval_bound, label_expr_matches};
+use crate::graph::{NodeScanRange, DEFAULT_SCAN_CHUNK};
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::{
     id_fn_conversion, pattern_match_props, static_rel_type_ok, IdConversion,
@@ -318,23 +320,68 @@ pub(crate) fn node_population_ids(graph: &ExecGraph<'_>, detail: &IndexDetailSpe
 /// [`expect_enumerated_candidate`] — the type read included — so a miss
 /// anywhere is a catalog/visibility invariant violation, never a silently
 /// dropped candidate.
+/// Stream every relationship matching `detail.labels` in bounded id chunks
+/// without collecting the full population into memory first (ADR-0555).
+///
+/// `before_rel` runs once per visited live relationship before its type check
+/// or property read, passing the 0-based visited count so callers can charge
+/// cancellation ticks across non-matching types too and abort before scanning
+/// the whole graph.
+///
+/// Both the type read and the relationship lookup go through
+/// [`expect_enumerated_candidate`], so a miss is a catalog/visibility
+/// invariant violation, never a silently dropped candidate.
+pub(crate) fn for_each_relationship_population(
+    graph: &ExecGraph<'_>,
+    detail: &IndexDetailSpec,
+    mut before_rel: impl FnMut(usize) -> Result<()>,
+    mut on_candidate: impl FnMut(i64, Arc<PropertyMap>) -> Result<()>,
+) -> Result<()> {
+    if detail.labels.is_empty() {
+        return Ok(());
+    }
+    let range = NodeScanRange {
+        start: 0,
+        end: graph.base().rel_scan_span(),
+        include_overflow: true,
+    };
+    let mut visited = 0usize;
+    graph.for_each_rel_chunk_in_range(range, DEFAULT_SCAN_CHUNK, None, false, |chunk| {
+        for &id in chunk {
+            before_rel(visited)?;
+            visited += 1;
+            let rel_type = expect_enumerated_candidate(graph.rel_type_shared(id), id);
+            if !detail
+                .labels
+                .iter()
+                .any(|label| label.as_str() == rel_type.as_ref())
+            {
+                continue;
+            }
+            let rel = expect_enumerated_candidate(graph.rel(id), id);
+            on_candidate(id, Arc::clone(rel.properties_arc()))?;
+        }
+        Ok(ControlFlow::Continue(()))
+    })
+}
+
 pub(crate) fn index_population(
     graph: &ExecGraph<'_>,
     detail: &IndexDetailSpec,
 ) -> Vec<(i64, Arc<PropertyMap>)> {
     if detail.relationship {
-        graph
-            .all_rel_ids()
-            .into_iter()
-            .filter_map(|id| {
-                let rel_type = expect_enumerated_candidate(graph.rel_type(id), id);
-                if !detail.labels.iter().any(|label| label == &rel_type) {
-                    return None;
-                }
-                let rel = expect_enumerated_candidate(graph.rel(id), id);
-                Some((id, Arc::clone(rel.properties_arc())))
-            })
-            .collect()
+        let mut out = Vec::new();
+        for_each_relationship_population(
+            graph,
+            detail,
+            |_| Ok(()),
+            |id, props| {
+                out.push((id, props));
+                Ok(())
+            },
+        )
+        .expect("infallible relationship population collector");
+        out
     } else {
         node_population_ids(graph, detail)
             .into_iter()

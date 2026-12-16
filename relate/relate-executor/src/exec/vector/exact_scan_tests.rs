@@ -221,3 +221,121 @@ fn a_cancelled_exact_scan_stops_serially_and_in_parallel() {
         relate_core::Error::cancelled()
     );
 }
+
+/// Build a deterministic relationship exact-scan fixture with `non_matching`
+/// `:OTHER` relationships followed by `matching` relationships of `rel_type`
+/// carrying 4-d embeddings.
+fn exact_rel_scan_graph(
+    rel_type: &str,
+    non_matching: usize,
+    matching: usize,
+    seed: u64,
+) -> crate::graph::Graph {
+    use crate::exec::test_support::exec_autocommit;
+    let g = crate::graph::Graph::default();
+    exec_autocommit(
+        &g,
+        &format!(
+            "CREATE VECTOR INDEX vidx FOR ()-[r:{rel_type}]-() ON (r.emb) \
+                 OPTIONS {{indexConfig: {{`vector.dimensions`: 4, \
+                 `vector.quantization.type`: 'none'}}}}"
+        ),
+    )
+    .unwrap();
+    g.begin_write().unwrap();
+    let a = g.create_node(vec![], BTreeMap::new()).unwrap();
+    let b = g.create_node(vec![], BTreeMap::new()).unwrap();
+    for _ in 0..non_matching {
+        g.create_rel(a, b, "OTHER".into(), BTreeMap::new()).unwrap();
+    }
+    let mut rng = Rng(seed);
+    for _ in 0..matching {
+        let coords: Vec<Value> = (0..4).map(|_| Value::Float(rng.below(5) as f64)).collect();
+        g.create_rel(
+            a,
+            b,
+            rel_type.into(),
+            BTreeMap::from([("emb".into(), Value::List(coords.into()))]),
+        )
+        .unwrap();
+    }
+    g.commit_write();
+    g
+}
+
+/// REL8-3581: the relationship exact scan streams bounded id chunks and polls
+/// cancellation inside the sweep rather than collecting the full relationship
+/// population before the first cancel check.
+#[test]
+fn a_cancelled_relationship_exact_scan_stops_before_scanning_the_population() {
+    use relate_core::CancelToken;
+
+    use super::rerank::charge_cancel_ticks;
+    use crate::exec::candidates::for_each_relationship_population;
+
+    let g = exact_rel_scan_graph("REL_VEC", 1_200, 1_200, 7);
+    let query = [1.0, 0.0, 0.0, 0.0];
+
+    // Uncancelled baseline returns the requested top-k relationships.
+    let hits = run_scan(&g, None, &query, 5, &[]).unwrap();
+    assert_eq!(hits.len(), 5);
+    assert!(hits
+        .iter()
+        .all(|(v, _)| matches!(v, Value::Relationship(_))));
+
+    // Pre-cancelled relationship exact scan returns Cancelled.
+    let pre_cancelled = CancelToken::new();
+    pre_cancelled.cancel();
+    assert_eq!(
+        run_scan(&g, Some(&pre_cancelled), &query, 5, &[]).unwrap_err(),
+        relate_core::Error::cancelled()
+    );
+
+    // Pre-cancelled streaming population stops on the very first relationship
+    // (before any property read or subsequent chunk), even when leading
+    // relationships have a non-matching type.
+    let view = ExecGraph::read(&g).with_cancel(Some(&pre_cancelled));
+    let scan = resolve_vector_index(&view, "vidx", &query).unwrap();
+    let mut visited = 0usize;
+    let mut matched = 0usize;
+    let err = for_each_relationship_population(
+        &view,
+        &scan.detail,
+        |row| {
+            visited += 1;
+            charge_cancel_ticks(&view, row)
+        },
+        |_id, _props| {
+            matched += 1;
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err, relate_core::Error::cancelled());
+    assert_eq!(visited, 1, "must abort at the first cancel poll");
+    assert_eq!(matched, 0, "must not read any candidate after abort");
+
+    // Mid-scan cancellation stops at the next chunk boundary without visiting
+    // the full 2,400-relationship population.
+    let mid_cancel = CancelToken::new();
+    let mid_view = ExecGraph::read(&g).with_cancel(Some(&mid_cancel));
+    let mut mid_visited = 0usize;
+    let err = for_each_relationship_population(
+        &mid_view,
+        &scan.detail,
+        |row| {
+            mid_visited += 1;
+            if row == 100 {
+                mid_cancel.cancel();
+            }
+            charge_cancel_ticks(&mid_view, row)
+        },
+        |_id, _props| Ok(()),
+    )
+    .unwrap_err();
+    assert_eq!(err, relate_core::Error::cancelled());
+    assert_eq!(
+        mid_visited, 1_025,
+        "must stop at the next 1024-row cancel boundary, not after all 2,400 rels"
+    );
+}
