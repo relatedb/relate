@@ -449,8 +449,20 @@ pub(crate) fn props_all_match(
     want: &[(NamedToken<PropKeyId>, Value)],
     mut read: impl FnMut(&NamedToken<PropKeyId>) -> Option<Value>,
 ) -> bool {
-    want.iter()
-        .all(|(key, v)| read(key).is_some_and(|stored| stored.eq_non_null(v)))
+    props_all_eq(want, |key, v| {
+        read(key).is_some_and(|stored| stored.eq_non_null(v))
+    })
+}
+
+/// [`props_all_match`] with the per-entry equality supplied whole, for a
+/// reader that compares in place and builds no owned value: `eq(key, v)`
+/// answers whether the element's `key` is `eq_non_null` to `v` (`false`
+/// for a missing key).
+pub(crate) fn props_all_eq(
+    want: &[(NamedToken<PropKeyId>, Value)],
+    mut eq: impl FnMut(&NamedToken<PropKeyId>, &Value) -> bool,
+) -> bool {
+    want.iter().all(|(key, v)| eq(key, v))
 }
 
 #[cfg(test)]

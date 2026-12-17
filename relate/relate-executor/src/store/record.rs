@@ -22,6 +22,7 @@
 mod civil;
 mod encode;
 mod gather;
+mod slot_const;
 mod view;
 
 #[cfg(test)]
@@ -31,7 +32,8 @@ mod tests;
 
 pub(crate) use encode::encode;
 pub(crate) use gather::{gather, Fixed, Gathered};
-pub(crate) use view::{RecordView, Slot, ValueRef};
+pub(crate) use slot_const::StrConst;
+pub(crate) use view::{RecordView, Slot, StrRef, ValueRef};
 
 /// The count byte that announces a `u32` little-endian count (a record of
 /// 255 or more properties).

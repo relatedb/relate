@@ -4,8 +4,6 @@
 //! by WCOJ (`exec/join/intersect`), `MorselPipeline` (`exec/morsel_cross_filter`
 //! + `exec/kernels/matcher`), and `ms_bfs::distinct_fold`.
 
-use std::borrow::Cow;
-
 use relate_core::{CancelToken, NodeId, Result, Value};
 use relate_ir::{var_prop_named, BinaryOp, Expr, UnaryOp};
 use relate_names::{NamedToken, PropKeyId, SmallName, Token};
@@ -13,6 +11,7 @@ use relate_names::{NamedToken, PropKeyId, SmallName, Token};
 use crate::eval::{binary_pure, unary_plain_call};
 use crate::graph::NodeReadGuard;
 use crate::overlay::ExecGraph;
+use crate::store::ValueRef;
 
 /// The 6 comparison operators supported by cross-slot node predicates.
 /// Non-comparison operators (`IN`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`,
@@ -287,7 +286,13 @@ impl SlotPred {
         let Some(rhs) = read_operand_guarded(nodes, ts, b, &self.rhs) else {
             return Ok(false);
         };
-        eval_value_cmp(cancel, self.op, lhs.as_ref(), rhs.as_ref())
+        // Integers and strings compare on the borrowed record data; any
+        // other pair decodes and takes the general comparison.
+        match (&lhs, &rhs) {
+            (ValueRef::Int(x), ValueRef::Int(y)) => Ok(self.op.matches_ord(x.cmp(y))),
+            (ValueRef::Str(x), ValueRef::Str(y)) => Ok(self.op.matches_ord((**x).cmp(&**y))),
+            _ => eval_value_cmp(cancel, self.op, &lhs.to_owned(), &rhs.to_owned()),
+        }
     }
 
     /// Overlay-aware evaluation through `ExecGraph`.
@@ -333,11 +338,11 @@ fn read_operand_guarded<'g>(
     ts: u64,
     id: NodeId,
     op: &SlotOperand,
-) -> Option<Cow<'g, Value>> {
+) -> Option<ValueRef<'g>> {
     match op {
-        SlotOperand::Prop((_, Token::Id(tid))) => nodes.prop_at(id, *tid, ts).map(Cow::Owned),
+        SlotOperand::Prop((_, Token::Id(tid))) => nodes.value_at_hinted(id, *tid, ts, &mut 0),
         SlotOperand::Prop((_, Token::Absent | Token::Unresolved)) => None,
-        SlotOperand::Id => Some(Cow::Owned(Value::Int(id))),
+        SlotOperand::Id => Some(ValueRef::Int(id)),
         SlotOperand::Node | SlotOperand::ElementId => None,
     }
 }
@@ -409,6 +414,32 @@ mod tests {
                     .any(|r| matches!(r.kernel, Some(crate::metrics::KernelRung::Walker))),
                 "expected non-Walker PROFILE plan for: {q}"
             );
+        }
+    }
+
+    /// Cross-slot comparisons read both sides in place from the records:
+    /// strings of every storage form (plain, date and datetime packs,
+    /// non-ASCII), integers, floats and values of different types answer as
+    /// the walker does.
+    #[test]
+    fn cross_slot_comparisons_over_borrowed_values_agree_with_the_walker() {
+        let g = Graph::default();
+        exec_autocommit(
+            &g,
+            "CREATE (a:P {s: 'b', i: 2, f: 1.5, d: '2010-04-03 12:11:00'})-[:K]->(:P {s: 'a', i: 3, f: 1.5, d: '2010-04-03 12:11:01'}),
+                    (a)-[:K]->(:P {s: 'ñ', i: 2, f: 2.5, d: '2010-04-03 12:11:00'}),
+                    (a)-[:K]->(:P {s: 'b', i: 2.0, d: '2011-01-01'}),
+                    (a)-[:K]->(:P {s: 7, i: 'x', f: 1.5})",
+        )
+        .unwrap();
+        for op in ["<", "<=", "=", "<>", ">", ">="] {
+            for key in ["s", "i", "f", "d"] {
+                let q =
+                    format!("MATCH (a:P)-[:K]->(b:P) WHERE a.{key} {op} b.{key} RETURN count(*)");
+                let fast = exec_cypher(&g, &q);
+                let walk = with_kernels_disabled(|| exec_cypher(&g, &q));
+                assert_eq!(fast.rows, walk.rows, "parity mismatch for: {q}");
+            }
         }
     }
 }

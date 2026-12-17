@@ -28,7 +28,7 @@ use crate::overlay::ExecGraph;
 use crate::pattern_walk::{
     id_fn_conversion, pattern_match_props, static_rel_type_ok, IdConversion,
 };
-use crate::props::props_all_match;
+use crate::props::props_all_eq;
 use crate::redo::{IndexDetailSpec, IndexKindSpec};
 use crate::row::Row;
 use crate::store::RelTypes;
@@ -655,7 +655,7 @@ pub(crate) fn node_props_ok(
         return true;
     }
     let view = ReadView::of(graph, np, row, id);
-    props_all_match(want, |key| view.prop(graph, id, key))
+    props_all_eq(want, |key, v| view.prop_eq(graph, id, key, v))
 }
 
 /// The part of [`node_ok`] that is decidable before a stop's own bindings
@@ -757,6 +757,23 @@ impl<'a> ReadView<'a> {
         match self {
             Self::Tombstone(_) => true,
             Self::Store => graph.node_exists(id),
+        }
+    }
+
+    /// Whether the candidate's `key` is `eq_non_null` to `want`: the
+    /// tombstone's own map, or the store's in-place read.
+    fn prop_eq(
+        &self,
+        graph: &ExecGraph<'_>,
+        id: NodeId,
+        key: &NamedToken<PropKeyId>,
+        want: &Value,
+    ) -> bool {
+        match self {
+            Self::Tombstone(_) => self
+                .prop(graph, id, key)
+                .is_some_and(|stored| stored.eq_non_null(want)),
+            Self::Store => graph.node_prop_eq(id, key, want),
         }
     }
 

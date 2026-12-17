@@ -68,4 +68,41 @@ proptest! {
         let back: Vec<(u32, Value)> = view.iter().map(|(k, v)| (k, v.to_owned())).collect();
         prop_assert_eq!(back, map);
     }
+
+    /// A constant encoded once equals a stored slot exactly when the two
+    /// strings are equal, across plain, civil-pack and non-ASCII forms, and
+    /// agrees with `Value::eq_non_null` for every pair.
+    #[test]
+    fn an_encoded_string_constant_equals_a_slot_exactly_when_the_strings_are(
+        stored in civil_like(),
+        probe in civil_like(),
+    ) {
+        let bytes = encode_one(&stored);
+        let view = RecordView::new(&bytes);
+        let mut hint = 0;
+        let slot = view.slot_hinted(1, &mut hint).unwrap();
+        prop_assert!(slot.is_string());
+        for text in [stored.as_str(), probe.as_str()] {
+            let want = Value::String(text.into());
+            let expect = text == stored;
+            prop_assert_eq!(slot.eq_str_const(&StrConst::new(text)), expect);
+            prop_assert_eq!(slot.value().eq_non_null(&want), expect);
+        }
+    }
+}
+
+#[test]
+fn a_constant_of_another_type_never_equals_a_string_slot() {
+    let bytes = encode_one("2010-03-13");
+    let view = RecordView::new(&bytes);
+    let slot = view.slot_hinted(1, &mut 0).unwrap();
+    for other in [Value::Int(2010), Value::Bool(true), Value::Float(1.5)] {
+        assert!(!slot.value().eq_non_null(&other));
+    }
+    let int = encode([(1, &Value::Int(7))]).unwrap();
+    let slot = RecordView::new(&int).slot_hinted(1, &mut 0).unwrap();
+    assert!(!slot.is_string());
+    assert!(slot.value().eq_non_null(&Value::Int(7)));
+    assert!(slot.value().eq_non_null(&Value::Float(7.0)));
+    assert!(!slot.value().eq_non_null(&Value::String("7".into())));
 }

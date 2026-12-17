@@ -25,7 +25,7 @@ use crate::eval::ValueScope;
 use crate::eval::{binary_pure, eval, flip_cmp, left_decides};
 use crate::eval::{predicate_value_holds, unary};
 use crate::graph::ViewScratch;
-use crate::store::{Gathered, ValueRef};
+use crate::store::{Gathered, StrConst, ValueRef};
 
 /// Maximum instruction count admitted by a single compiled node predicate.
 /// Expressions exceeding this budget decline cleanly to the general walker.
@@ -86,6 +86,9 @@ pub(crate) struct PreparedBytecode<'a> {
     prop_buffers: Vec<Vec<Option<Value>>>,
     /// Record views one batch's property reads share; empty between batches.
     views: Box<ViewScratch>,
+    /// The string constant a single-comparison program last tested, encoded
+    /// once into record form beside its constant index.
+    encoded: Option<Box<(u16, StrConst)>>,
 }
 
 enum Operand<'e> {
@@ -264,6 +267,7 @@ impl NodeBytecode {
             stack,
             prop_buffers,
             views,
+            encoded: None,
         }
     }
 
@@ -564,7 +568,13 @@ impl PreparedBytecode<'_> {
                     return Ok(());
                 }
                 let lit = lit.clone();
-                if let Some(misses) = gather_compare(ctx, ids, key, *bin_op, &lit, mask) {
+                if let Value::String(text) = &lit {
+                    if self.encoded.as_ref().map(|e| e.0) != Some(*c) {
+                        self.encoded = Some(Box::new((*c, StrConst::new(text))));
+                    }
+                }
+                let encoded = self.encoded.as_deref().map(|e| &e.1);
+                if let Some(misses) = gather_compare(ctx, ids, key, *bin_op, &lit, encoded, mask) {
                     for idx in misses {
                         let passed = Self::eval_program(
                             ctx,
@@ -724,16 +734,35 @@ fn string_compare(
     key: &NamedToken<PropKeyId>,
     op: BinaryOp,
     lit: &str,
+    encoded: &StrConst,
     mask: &mut SelectionMask,
 ) -> Option<Vec<usize>> {
+    let mut misses = Vec::new();
+    // `=` and `<>` compare the slot's bytes with the literal encoded once
+    // into record form: nothing is decoded, packed timestamps included.
+    if matches!(op, BinaryOp::Eq | BinaryOp::Neq) {
+        let want = matches!(op, BinaryOp::Eq);
+        ctx.graph.node_prop_visit(ids, key, |idx, slot| {
+            if !mask.is_set(idx) {
+                return;
+            }
+            if slot.is_string() {
+                if slot.eq_str_const(encoded) != want {
+                    mask.clear(idx);
+                }
+            } else if slot.is_null() {
+                mask.clear(idx);
+            } else {
+                misses.push(idx);
+            }
+        })?;
+        return Some(misses);
+    }
     let holds: fn(&str, &str) -> bool = match op {
-        BinaryOp::Eq => |a, b| a == b,
-        BinaryOp::Neq => |a, b| a != b,
         BinaryOp::StartsWith => |a, b| a.starts_with(b),
         BinaryOp::Contains => |a, b| a.contains(b),
         _ => return None,
     };
-    let mut misses = Vec::new();
     ctx.graph.node_prop_visit(ids, key, |idx, slot| {
         if !mask.is_set(idx) {
             return;
@@ -756,10 +785,11 @@ fn gather_compare(
     key: &NamedToken<PropKeyId>,
     op: BinaryOp,
     lit: &Value,
+    encoded: Option<&StrConst>,
     mask: &mut SelectionMask,
 ) -> Option<Vec<usize>> {
-    if let Value::String(lit) = lit {
-        return string_compare(ctx, ids, key, op, lit, mask);
+    if let (Value::String(lit), Some(encoded)) = (lit, encoded) {
+        return string_compare(ctx, ids, key, op, lit, encoded, mask);
     }
     let op = ColumnCmp::of(op).filter(|cmp| cmp.admits(lit))?;
     let len = ids.len();

@@ -22,11 +22,14 @@ use relate_names::{NamedToken, PropKeyId, SmallName};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::BATCH_ROWS;
-use crate::eval::{eval, is_agg_expr, Aggregate, Extreme, SumAcc};
+use crate::eval::{
+    char_range, eval, is_agg_expr, named_call, substring_call, Aggregate, Extreme, SumAcc,
+};
 use crate::group_key::GroupKey;
 use crate::overlay::{ExecGraph, RetainedTotal, SeatShape};
 use crate::pattern_walk::bind_node_stub;
 use crate::row::Row;
+use crate::store::{StrRef, ValueRef};
 
 use super::agg_fold::{finish_folded_rows, FoldOutput, FoldedReturn, Rank};
 use super::morsel_agg::sync_group_charge;
@@ -42,6 +45,17 @@ enum ZeroHopOperand<'a> {
     /// from `NodeId` without materializing `Arc<Node>` or a `Row` (REL8-3252).
     NodeId,
     Prop(NamedToken<PropKeyId>),
+    /// `substring(var.prop, start[, length])` with non-negative integer
+    /// literals: the guarded fold slices the record's string in place and
+    /// probes the group index by the slice. `expr` is the same call for the
+    /// general evaluator.
+    Substring {
+        prop: NamedToken<PropKeyId>,
+        start: usize,
+        /// `None` for the two-argument spelling (to the end of the text).
+        len: Option<usize>,
+        expr: &'a Expr,
+    },
     Expr(&'a Expr),
 }
 
@@ -54,7 +68,7 @@ impl ZeroHopOperand<'_> {
     }
 
     fn needs_row(&self) -> bool {
-        matches!(self, Self::Expr(_))
+        matches!(self, Self::Expr(_) | Self::Substring { .. })
     }
 }
 
@@ -106,8 +120,37 @@ fn classify_operand<'a>(expr: &'a Expr, var: Option<&SmallName>) -> ZeroHopOpera
                 return ZeroHopOperand::Prop(prop);
             }
         }
+        if let Some((prop, start, len)) = literal_substring(expr, v) {
+            return ZeroHopOperand::Substring {
+                prop,
+                start,
+                len,
+                expr,
+            };
+        }
     }
     ZeroHopOperand::Expr(expr)
+}
+
+/// `substring(var.prop, start[, length])` over `var` with integer literal
+/// bounds the builtin accepts (`0..=i32::MAX`); anything else is the
+/// general evaluator's, including its range errors.
+fn literal_substring(
+    expr: &Expr,
+    var: &SmallName,
+) -> Option<(NamedToken<PropKeyId>, usize, Option<usize>)> {
+    let args = named_call(expr, "substring", 3).or_else(|| named_call(expr, "substring", 2))?;
+    let (owner, prop) = var_prop_named(&args[0])?;
+    let bound = |e: &Expr| match e {
+        Expr::Int(n) if (0..=i64::from(i32::MAX)).contains(n) => usize::try_from(*n).ok(),
+        _ => None,
+    };
+    let start = bound(&args[1])?;
+    let len = match args.get(2) {
+        Some(e) => Some(bound(e)?),
+        None => None,
+    };
+    (owner == var).then_some((prop, start, len))
 }
 
 fn classify_zero_hop_agg<'a>(expr: &'a Expr, var: Option<&SmallName>) -> Option<ZeroHopAgg<'a>> {
@@ -409,7 +452,9 @@ fn slot_for_row<'t>(
                     ZeroHopOperand::Prop(_) => scratch.key_buf(k_idx)[row_idx]
                         .take()
                         .unwrap_or(Value::Null),
-                    ZeroHopOperand::Expr(expr) => eval(graph, &scratch.row, expr, params)?,
+                    ZeroHopOperand::Expr(expr) | ZeroHopOperand::Substring { expr, .. } => {
+                        eval(graph, &scratch.row, expr, params)?
+                    }
                     ZeroHopOperand::Star => unreachable!("keys never hold Star"),
                 };
                 scratch.key_vals.push(val);
@@ -454,6 +499,33 @@ fn slot_for_row<'t>(
     }
 }
 
+/// [`slot_for_borrowed_single`] for a key read in place from a record: a
+/// group already in the index is found by probing with the borrowed value,
+/// and an owned [`Value`] is built only for a group the index lacks.
+#[inline]
+fn slot_for_ref<'t>(
+    graph: &ExecGraph<'_>,
+    val: &ValueRef<'_>,
+    aggs: &[ZeroHopAgg<'_>],
+    scratch: &mut WorkerScratch,
+    storage: &'t mut TableStorage,
+    retained: &mut RetainedTotal,
+) -> Result<&'t mut [AggAccum]> {
+    let hit = match &*storage {
+        TableStorage::Grouped {
+            scalar_idx: Some(sidx),
+            ..
+        } => sidx.get_ref(val),
+        _ => None,
+    };
+    match (hit, storage) {
+        (Some(idx), TableStorage::Grouped { groups, .. }) => Ok(groups[idx].1.as_mut_slice()),
+        (_, storage) => {
+            slot_for_borrowed_single(graph, &val.to_owned(), aggs, scratch, storage, retained)
+        }
+    }
+}
+
 /// Zero-copy guarded batch evaluation for clean MVCC snapshots when every key
 /// and aggregate operand is a direct node property, `id(n)`, or `*` (no
 /// `Expr`/`Node` re-entering store locks). Acquires [`NodeReadGuard`] once per
@@ -469,7 +541,6 @@ fn try_eval_surviving_batch_guarded(
 ) -> Result<bool> {
     if !graph.has_no_pending_writes()
         || graph.base().serving_store(graph.snapshot_ts()).is_some()
-        || scratch.needs_row
         || keys.len() > 1
     {
         return Ok(false);
@@ -477,16 +548,31 @@ fn try_eval_surviving_batch_guarded(
     let key_is_guarded = |op: &ZeroHopOperand<'_>| {
         matches!(
             op,
+            ZeroHopOperand::Star
+                | ZeroHopOperand::NodeId
+                | ZeroHopOperand::Prop(_)
+                | ZeroHopOperand::Substring { .. }
+        )
+    };
+    let agg_is_guarded = |op: &ZeroHopOperand<'_>| {
+        matches!(
+            op,
             ZeroHopOperand::Star | ZeroHopOperand::NodeId | ZeroHopOperand::Prop(_)
         )
     };
-    if !keys.iter().all(key_is_guarded) || !aggs.iter().all(|a| key_is_guarded(&a.operand)) {
+    if !keys.iter().all(key_is_guarded) || !aggs.iter().all(|a| agg_is_guarded(&a.operand)) {
         return Ok(false);
     }
     let resolve_prop = |(name, tok): &NamedToken<PropKeyId>| -> Option<relate_names::PropKeyId> {
         name.with_str(|text| graph.prop_key_id_resolved(text, *tok))
     };
-    let key_kid = keys.first().and_then(|k| k.prop_token()).map(resolve_prop);
+    let key_kid = keys
+        .first()
+        .and_then(|k| match k {
+            ZeroHopOperand::Substring { prop, .. } => Some(prop),
+            other => other.prop_token(),
+        })
+        .map(resolve_prop);
     let agg_kids: Vec<Option<relate_names::PropKeyId>> = aggs
         .iter()
         .map(|a| a.operand.prop_token().and_then(resolve_prop))
@@ -516,9 +602,9 @@ fn try_eval_surviving_batch_guarded(
             Some(ZeroHopOperand::Prop(_)) => {
                 let val = key_kid
                     .flatten()
-                    .and_then(|kid| nodes.prop_at_hinted(id, kid, ts, &mut key_hint))
-                    .unwrap_or(Value::Null);
-                slot_for_borrowed_single(
+                    .and_then(|kid| nodes.value_at_hinted(id, kid, ts, &mut key_hint))
+                    .unwrap_or(ValueRef::Null);
+                slot_for_ref(
                     graph,
                     &val,
                     aggs,
@@ -526,6 +612,54 @@ fn try_eval_surviving_batch_guarded(
                     &mut table.storage,
                     &mut table.retained,
                 )?
+            }
+            Some(ZeroHopOperand::Substring { start, len, .. }) => {
+                let read = key_kid
+                    .flatten()
+                    .and_then(|kid| nodes.value_at_hinted(id, kid, ts, &mut key_hint));
+                match read {
+                    None | Some(ValueRef::Null) => slot_for_ref(
+                        graph,
+                        &ValueRef::Null,
+                        aggs,
+                        scratch,
+                        &mut table.storage,
+                        &mut table.retained,
+                    )?,
+                    Some(ValueRef::Str(text)) => {
+                        let part = char_range(
+                            &text,
+                            *start..len.map_or(usize::MAX, |l| start.saturating_add(l)),
+                        );
+                        slot_for_ref(
+                            graph,
+                            &ValueRef::Str(StrRef::Record(part)),
+                            aggs,
+                            scratch,
+                            &mut table.storage,
+                            &mut table.retained,
+                        )?
+                    }
+                    // Any other type is the builtin's to answer (its type
+                    // error), not a borrowed read.
+                    Some(other) => {
+                        let mut args = vec![other.to_owned(), Value::Int(*start as i64)];
+                        if let Some(l) = len {
+                            args.push(Value::Int(
+                                i64::try_from(*l).expect("literal bound is at most i32::MAX"),
+                            ));
+                        }
+                        let val = substring_call(graph, args)?;
+                        slot_for_borrowed_single(
+                            graph,
+                            &val,
+                            aggs,
+                            scratch,
+                            &mut table.storage,
+                            &mut table.retained,
+                        )?
+                    }
+                }
             }
             Some(_) => unreachable!("guarded check admits only NodeId/Prop keys"),
         };
@@ -615,7 +749,7 @@ fn eval_surviving_batch(
                     let val = scratch.agg_buf(a_idx)[i].take().unwrap_or(Value::Null);
                     accs[a_idx].offer_val(graph, &val, &mut table.retained)?;
                 }
-                ZeroHopOperand::Expr(expr) => {
+                ZeroHopOperand::Expr(expr) | ZeroHopOperand::Substring { expr, .. } => {
                     let val = eval(graph, &scratch.row, expr, params)?;
                     accs[a_idx].offer_val(graph, &val, &mut table.retained)?;
                 }

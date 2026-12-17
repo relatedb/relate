@@ -806,6 +806,27 @@ impl Graph {
         prop_row_of(&nodes, id, ts, kid)
     }
 
+    /// [`Value::eq_non_null`] of the value of `kid` on `id` at `ts` against
+    /// `want`, read in place from the compact record: a missing node or key
+    /// is `false`. `None` when the attached store carries `kid` (its values
+    /// are not in the records), so the caller reads through the store.
+    pub(crate) fn node_prop_eq_row(
+        &self,
+        store: Option<&dyn PropStore>,
+        id: NodeId,
+        ts: u64,
+        kid: PropKeyId,
+        want: &Value,
+    ) -> Option<bool> {
+        if !record_serves(store, kid) {
+            return None;
+        }
+        let nodes = self.nodes.read_guard();
+        let mut hint = 0;
+        let slot = slot_of(&nodes, id, ts, kid, &mut hint);
+        Some(!slot.is_null() && slot.value().eq_non_null(want))
+    }
+
     /// The store's `=` / `IN` arm for the executor's equality serves. `cap`
     /// is the capped serve's stop (`cap + 1`); `None` answers in full. `None`
     /// leaves the lookup to the index route.

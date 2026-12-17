@@ -184,6 +184,19 @@ impl<'a> ValueRef<'a> {
         }
     }
 
+    /// [`Value::eq_non_null`] of this value against `other`, read in place:
+    /// a string, integer, boolean or float pair compares without building
+    /// an owned value; any other pair decodes.
+    pub(crate) fn eq_non_null(&self, other: &Value) -> bool {
+        match (self, other) {
+            (ValueRef::Str(a), Value::String(b)) => **a == **b,
+            (ValueRef::Int(a), Value::Int(b)) => a == b,
+            (ValueRef::Bool(a), Value::Bool(b)) => a == b,
+            (ValueRef::Float(a), Value::Float(b)) => a == b,
+            _ => self.to_owned().eq_non_null(other),
+        }
+    }
+
     pub(crate) fn to_owned(&self) -> Value {
         match self {
             ValueRef::Null => Value::Null,

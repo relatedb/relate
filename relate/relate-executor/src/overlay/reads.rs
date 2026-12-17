@@ -349,6 +349,38 @@ impl ExecGraph<'_> {
         })
     }
 
+    /// [`Self::node_prop_resolved`] compared with `want` under
+    /// [`Value::eq_non_null`], without building an owned value on the
+    /// snapshot arm: `false` for a missing node or key. The one admission
+    /// read of a property-map match.
+    pub(crate) fn node_prop_eq(
+        &self,
+        id: NodeId,
+        key: &relate_names::NamedToken<PropKeyId>,
+        want: &Value,
+    ) -> bool {
+        let (name, token) = key;
+        name.with_str(|text| {
+            self.node_prologue(id, |n| {
+                n.properties()
+                    .get(text)
+                    .is_some_and(|v| v.eq_non_null(want))
+            })
+            .resolve(false, || {
+                let Some(kid) = self.prop_key_id_resolved(text, *token) else {
+                    return false;
+                };
+                let store = self.resolved_store().map(|store| store.as_ref());
+                self.base
+                    .node_prop_eq_row(store, id, self.snapshot_ts(), kid, want)
+                    .unwrap_or_else(|| {
+                        self.node_prop_snapshot(id, kid)
+                            .is_some_and(|stored| stored.eq_non_null(want))
+                    })
+            })
+        })
+    }
+
     /// One snapshot property read through the statement-resolved store
     /// (ADR-0665 A/B): the store handle resolves once per statement, so a
     /// read pays one `carries` check and one `point` dispatch — the

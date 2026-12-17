@@ -13,6 +13,7 @@ use crate::eval::{expr_vars, extreme_offer, Aggregate, Extreme, SumAcc};
 use crate::hash_seed::{seeded_map, SeededMap};
 use crate::overlay::{ExecGraph, RetainedTotal};
 use crate::row::Row;
+use crate::store::ValueRef;
 
 use super::agg_fold::{project_ranked_row, Rank};
 use super::kernels::matcher::Chain;
@@ -725,14 +726,23 @@ impl Default for SingleScalarIndex {
 impl SingleScalarIndex {
     #[inline]
     pub(super) fn get(&self, val: &Value) -> Option<usize> {
+        self.get_ref(&ValueRef::from(val))
+    }
+
+    /// The slot for a value read in place from a record: no owned
+    /// [`Value`] built (a string probes by its `&str`). The one
+    /// implementation of the scalar-equivalence policy; [`Self::get`]
+    /// delegates here.
+    #[inline]
+    pub(super) fn get_ref(&self, val: &ValueRef<'_>) -> Option<usize> {
         match val {
-            Value::Null => self.null_slot,
-            Value::Bool(b) => self.bools[usize::from(*b)],
-            Value::Int(i) => self.ints.get(i).copied(),
-            Value::Float(f) if !f.is_nan() => {
+            ValueRef::Null => self.null_slot,
+            ValueRef::Bool(b) => self.bools[usize::from(*b)],
+            ValueRef::Int(i) => self.ints.get(i).copied(),
+            ValueRef::Float(f) if !f.is_nan() => {
                 f64_exact_i64(*f).and_then(|i| self.ints.get(&i).copied())
             }
-            Value::String(s) => self.strings.get(s.as_ref()).copied(),
+            ValueRef::Str(s) => self.strings.get(&**s).copied(),
             _ => None,
         }
     }

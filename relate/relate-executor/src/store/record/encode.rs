@@ -10,7 +10,7 @@ use super::{
 use crate::adjacency::bitpack::zigzag;
 use crate::props::is_stored_property;
 
-fn put_varint(out: &mut Vec<u8>, mut n: u64) {
+pub(super) fn put_varint(out: &mut Vec<u8>, mut n: u64) {
     while n >= 0x80 {
         out.push((n & 0x7f) as u8 | 0x80);
         n >>= 7;

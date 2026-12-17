@@ -35,6 +35,13 @@ use implementation::{BuiltinImplementation, Form};
 use registry::{arity_rejection, lookup_builtin, BuiltinRow};
 pub(crate) use registry::{is_row_unstable_node, reads_entity_state, unwrap_case_fold_expr};
 
+/// `substring(vals[0], vals[1], vals[2])` through the builtin itself: the
+/// borrowed string reads call it only for a value that is not a string, so
+/// the type error (or null) stays the builtin's one answer.
+pub(crate) fn substring_call(graph: &ExecGraph<'_>, vals: Vec<Value>) -> Result<Value> {
+    string::bi_substring(graph, "substring", vals)
+}
+
 /// The one resolution of a call against the builtin table, shared by both
 /// call spellings — the scalar [`function`] dispatcher and the UNWIND
 /// [`lazy_range`] — so lazy_range's resolves-exactly-as promise holds by

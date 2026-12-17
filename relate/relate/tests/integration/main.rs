@@ -30,6 +30,7 @@ mod batch_consumer;
 mod boolean_operand_types;
 mod boolean_position_derived_types;
 mod boolean_short_circuit;
+mod borrowed_string_reads;
 mod builtin_static_argument_template_hits;
 mod builtin_static_argument_types;
 mod bundle_bytes_clone;

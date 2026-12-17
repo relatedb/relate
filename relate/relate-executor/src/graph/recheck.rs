@@ -143,7 +143,7 @@ fn raw_node_matches_kvs(
                         .props
                         .view()
                         .get(*kid)
-                        .is_some_and(|have| have.to_owned().eq_non_null(v))
+                        .is_some_and(|have| have.eq_non_null(v))
                 })
         })
     })

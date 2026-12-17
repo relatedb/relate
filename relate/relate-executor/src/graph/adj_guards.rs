@@ -105,27 +105,24 @@ impl NodeReadGuard<'_> {
                 .any(|&(_, lid)| lid.is_some_and(|l| v.live.has_label(self.interner, l)))
     }
 
-    /// Read an interned property value on `id` visible at `ts` under the held
-    /// per-morsel node read guard (zero per-node lock acquisition). The value
-    /// is decoded out of the packed record (ADR-0909), so a string or
-    /// container allocates; a scalar does not.
-    ///
-    /// Callers must only use this when `Graph::serving_store(ts).is_none()`
-    /// (live MVCC records hold the authoritative properties).
+    /// [`Self::prop_at_hinted`] borrowed: the value read in place from the
+    /// record, nothing allocated. `None` when the node, version or key is missing.
     #[inline]
-    pub(crate) fn prop_at(
+    pub(crate) fn value_at_hinted(
         &self,
         id: NodeId,
         kid: PropKeyId,
         ts: u64,
-    ) -> Option<relate_core::Value> {
+        hint: &mut usize,
+    ) -> Option<crate::store::ValueRef<'_>> {
         self.nodes
             .get(&id)
             .and_then(|vers| visible_version(vers, ts))
-            .and_then(|v| v.live.props.view().get_owned(kid))
+            .and_then(|v| v.live.props.view().slot_hinted(kid, hint))
+            .map(|slot| slot.value())
     }
 
-    /// [`Self::prop_at`] trying record position `*hint` first and leaving
+    /// A property read trying record position `*hint` first and leaving
     /// the position it found there: a morsel's records mostly lay their
     /// keys out alike, so the key is searched once and then confirmed per
     /// node.

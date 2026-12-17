@@ -178,6 +178,7 @@ pub(crate) use function::eval_function_with;
 use function::function;
 pub(crate) use function::is_row_unstable_node;
 pub(crate) use function::reads_entity_state;
+pub(crate) use function::substring_call;
 pub(crate) use predicates::plain_where_holds;
 #[cfg(test)]
 pub(crate) use predicates::take_candidate_passes;
@@ -187,6 +188,7 @@ pub(crate) use predicates::{
 };
 use quantifier::{eval_all_reduce, eval_quantifier, eval_reduce};
 pub(crate) use quantifier::{AllReduceFold, AllReduceStep};
+pub(crate) use string::char_range;
 use string::is_normalized;
 pub(crate) use typematch::value_matches_type;
 
