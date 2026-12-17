@@ -190,7 +190,14 @@ impl Executed {
             // The no-rows construction (`&[]`): every column stamps `ANY`
             // (ADR-0224), through the same one construction as every other
             // result.
-            header: ResultHeader::new(columns, &[], stamp.qtype, stamp.namespace.into(), timing),
+            header: ResultHeader::new(
+                columns,
+                &[],
+                stamp.qtype,
+                stamp.write_route,
+                stamp.namespace.into(),
+                timing,
+            ),
             error,
         })
     }

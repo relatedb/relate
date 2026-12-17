@@ -178,7 +178,7 @@ const result = JSON.parse(wireJson);
 // result.elapsed_ms: number                // engine-reported statement ms (ADR-0221)
 // result.error: string | null              // null on success
 // result.line / result.column / result.offset: number // ADR-0824; present only on a located error
-// (classify's envelope adds result.queryType: "r" | "w" | "rw" | "s" — ADR-0773)
+// (classify's envelope adds result.queryType: "r" | "w" | "rw" | "s" and result.writeRouted: boolean — ADR-0773, ADR-0937)
 ```
 
 `new RelateDb(readOnly?, preview?, options?)` — opens `:memory:` and takes one

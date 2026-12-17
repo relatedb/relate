@@ -293,3 +293,68 @@ fn set_emits_all_tool_lint_warnings_without_rejecting_valid_document() {
         .iter()
         .any(|n| n.kind() == NotificationKind::OntologyToolInvalidQuery));
 }
+
+#[test]
+fn ontology_tool_lint_flags_write_routed_read_queries() {
+    let db = open_with_ontology_preview();
+    let mut conn = db.connect().unwrap();
+
+    let doc = r#"{
+        "schema": "https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json",
+        "id": "items",
+        "version": "1",
+        "nodes": {
+            "Item": {
+                "label": "Item",
+                "extensions": {
+                    "tools": {
+                        "plain_read": {
+                            "type": "CANONICAL_READ_QUERY",
+                            "name": "Plain read",
+                            "description": "Pure read",
+                            "query": "MATCH (n:Item) RETURN n"
+                        },
+                        "dead_write_read": {
+                            "type": "CANONICAL_READ_QUERY",
+                            "name": "Dead write",
+                            "description": "Constant-false write in read tool",
+                            "query": "MATCH (n) WHERE false CREATE (:Zed)"
+                        },
+                        "load_csv_read": {
+                            "type": "CANONICAL_READ_QUERY",
+                            "name": "Load CSV",
+                            "description": "LOAD CSV in read tool",
+                            "query": "LOAD CSV FROM 'file:///x.csv' AS r RETURN r"
+                        }
+                    }
+                }
+            }
+        }
+    }"#;
+
+    let res = set_ontology(&mut conn, doc).unwrap();
+    let mutating: Vec<&str> = res
+        .notifications()
+        .iter()
+        .filter(|n| n.kind() == NotificationKind::OntologyToolReadQueryMutates)
+        .map(|n| n.description())
+        .collect();
+    assert_eq!(
+        mutating.len(),
+        2,
+        "notifications: {:?}",
+        res.notifications()
+    );
+    assert!(
+        mutating.iter().any(|d| d.contains("Item__dead_write_read")),
+        "{mutating:?}"
+    );
+    assert!(
+        mutating.iter().any(|d| d.contains("Item__load_csv_read")),
+        "{mutating:?}"
+    );
+    assert!(
+        !mutating.iter().any(|d| d.contains("Item__plain_read")),
+        "{mutating:?}"
+    );
+}

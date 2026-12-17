@@ -78,6 +78,12 @@ pub struct ResultHeader {
     /// timing it explains; read publicly through
     /// [`QueryResult::plan_cache`].
     pub(crate) plan_cache: crate::PlanCacheOutcome,
+    /// Whether the statement is write-routed: the conservative gate
+    /// classification ([`ResultStamp::write_route`](crate::gate)) — `true`
+    /// for any write clause (a dead write included), `LOAD CSV`, schema DDL
+    /// or a writing procedure. Read publicly through
+    /// [`QueryResult::is_write_routed`].
+    pub(crate) write_route: bool,
 }
 
 impl ResultHeader {
@@ -99,6 +105,7 @@ impl ResultHeader {
         columns: Vec<String>,
         rows: &[Vec<Value>],
         query_type: QueryType,
+        write_route: bool,
         namespace: Namespace,
         timing: impl FnOnce() -> TimingStamp,
     ) -> Self {
@@ -112,6 +119,7 @@ impl ResultHeader {
             elapsed: timing.elapsed,
             phases: timing.phases,
             plan_cache: timing.plan_cache,
+            write_route,
         }
     }
 }
@@ -255,9 +263,17 @@ impl QueryResult {
         r: ExecResult,
         namespace: Namespace,
         query_type: QueryType,
+        write_route: bool,
         timing: impl FnOnce() -> TimingStamp,
     ) -> Self {
-        let header = ResultHeader::new(r.columns, &r.rows, query_type, namespace, timing);
+        let header = ResultHeader::new(
+            r.columns,
+            &r.rows,
+            query_type,
+            write_route,
+            namespace,
+            timing,
+        );
         Self {
             header,
             rows: r.rows,
@@ -439,6 +455,36 @@ impl QueryResult {
     pub fn plan_cache(&self) -> PlanCacheOutcome {
         self.header.plan_cache
     }
+
+    /// Whether the statement is write-routed: the engine's conservative
+    /// write classification, the one the access-mode gate and the write
+    /// route use. `true` for any write clause — including a data write
+    /// behind a constant-false predicate — `LOAD CSV`, schema DDL or a
+    /// writing procedure; `false` for a pure read.
+    ///
+    /// It is distinct from [`ResultHeader::query_type`], the Neo4j
+    /// `queryType` metadata, which reports `r` for a dead write and for a
+    /// read-only `LOAD CSV` (ADR-0937). A surface that gates READ access on
+    /// the classification checks both: `query_type == Read` and
+    /// `!is_write_routed()`.
+    ///
+    /// ```
+    /// # use std::collections::BTreeMap;
+    /// # use relate::{Database, QueryType};
+    /// let db = Database::open(":memory:").unwrap();
+    /// let mut conn = db.connect().unwrap();
+    /// let read = conn.classify("MATCH (n) RETURN n", BTreeMap::new()).unwrap();
+    /// assert!(!read.is_write_routed());
+    /// // Reports `r`, yet stays write-routed.
+    /// let dead = conn
+    ///     .classify("MATCH (n) WHERE false CREATE (:Zed)", BTreeMap::new())
+    ///     .unwrap();
+    /// assert_eq!(dead.header.query_type, QueryType::Read);
+    /// assert!(dead.is_write_routed());
+    /// ```
+    pub fn is_write_routed(&self) -> bool {
+        self.header.write_route
+    }
 }
 
 /// The ADR-0224 per-column stamp behind [`ResultHeader::new`] — the one
@@ -496,6 +542,7 @@ mod tests {
                 vec!["a".to_owned(), "b".to_owned()],
                 &ragged,
                 QueryType::Read,
+                false,
                 Namespace::Neo4j,
                 || {
                     taken.set(true);

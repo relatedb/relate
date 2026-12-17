@@ -67,6 +67,7 @@ static int classify_write(relate_connection conn) {
     const char *type = relate_result_query_type(result);
     int ok = !result_failed(result)
         && holds(type != NULL && strcmp(type, "w") == 0, "PROFILE write classifies w")
+        && holds(relate_result_is_write_routed(result) == 1, "PROFILE write is write-routed")
         && holds(relate_result_plan_json(result) != NULL, "the plan rides the result")
         && holds(relate_row_count(result) == 0, "classification returns no rows");
     relate_destroy_result(result);

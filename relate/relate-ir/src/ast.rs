@@ -507,6 +507,15 @@ pub fn is_pred_op(op: BinaryOp) -> bool {
     )
 }
 
+/// What a pass-through projection item carries ([`Projection::pass_through`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassThrough<'a> {
+    /// `*`: the whole scope.
+    Star,
+    /// A variable kept under its own name.
+    Variable(&'a SmallName),
+}
+
 impl Projection {
     /// Column name of this projection item.
     ///
@@ -536,6 +545,21 @@ impl Projection {
             return src.clone();
         }
         format!("column_{idx}")
+    }
+
+    /// How the item passes its scope entry through unchanged, or `None`
+    /// when it computes, renames or aliases something: `*`, or a bare
+    /// variable kept under its own name (no alias, or an alias equal to
+    /// the variable).
+    pub fn pass_through(&self) -> Option<PassThrough<'_>> {
+        match (&self.expr, &self.alias) {
+            (Expr::Star, None) => Some(PassThrough::Star),
+            (Expr::Variable(name), None) => Some(PassThrough::Variable(name)),
+            (Expr::Variable(name), Some(alias)) if name == alias => {
+                Some(PassThrough::Variable(name))
+            }
+            _ => None,
+        }
     }
 
     /// The name this item imports from the enclosing scope, when it is a

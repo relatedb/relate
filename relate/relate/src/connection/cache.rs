@@ -383,11 +383,9 @@ impl Connection {
                 } else {
                     crate::stats::ValuePricing::FromValues
                 };
-                let (replanned, key_stats_epoch) =
-                    self.plan_stamped_under_guard((*query).clone(), effective_ref, pricing)?;
+                let (replanned, key_stats_epoch, stamp, gate_facts) =
+                    self.plan_and_classify_under_guard((*query).clone(), effective_ref, pricing)?;
                 let replanned = Arc::new(replanned);
-                let (stamp, gate_facts) =
-                    self.gates_classify_compiling_under_guard(&replanned, effective_ref)?;
                 let footprint =
                     Arc::new(self.footprint_under_guard(&replanned, effective_ref, pricing));
                 has_absent_tokens = footprint.absent;
@@ -547,16 +545,11 @@ impl Connection {
         // statistics stamp comes out of the same planning call, read under
         // that guard before the plan is built.
         let stamps = crate::plan_coherence::PlanStamps::read_under_guard(&self.inner, &read);
-        let Ok((plan, key_stats_epoch)) = self.plan_stamped_under_guard(
+        let Ok((plan, key_stats_epoch, stamp, gate_facts)) = self.plan_and_classify_under_guard(
             parsed.query.clone(),
             effective_ref,
             crate::stats::ValuePricing::FromValues,
         ) else {
-            return Ok(None);
-        };
-        let Ok((stamp, gate_facts)) =
-            self.gates_classify_compiling_under_guard(&plan, effective_ref)
-        else {
             return Ok(None);
         };
         // ADR-0687: the footprint is captured under the same guard the

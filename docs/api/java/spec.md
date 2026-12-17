@@ -463,6 +463,11 @@ native result is alive (`relate_result_query_type` /
   type without executing it, so `EXPLAIN CREATE (n)` returns `"w"` and
   creates nothing. Any other value from the ABI is a contract violation: a
   `RelateException` reading `ABI contract violated: query type ...`.
+- `Result.isWriteRouted()` (`boolean`) — conservative write-routing flag
+  (ADR-0937): `true` whenever the statement routes through the write engine,
+  including constant-false dead writes and read-only `LOAD CSV` statements
+  whose `getQueryType()` is `QueryType.READ`. Check alongside `getQueryType()`
+  when enforcing read-only gates.
 - `Result.getNamespace()` — the statement's *resolved* namespace: exactly
   `"neo4j"` or `"system"`. This is the `USE` target
   when the statement carries a `USE` clause, otherwise the session

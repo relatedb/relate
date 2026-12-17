@@ -361,6 +361,35 @@ pub fn clause_mutates_store(clause: &relate_ir::Clause) -> bool {
     )
 }
 
+/// Whether `clause` is a data write that runs once per incoming row and
+/// does nothing on an empty row stream: `CREATE`, `SET`, `REMOVE`,
+/// `DELETE`. Exhaustive over the IR, so a new clause must pick a side.
+/// `MERGE` and `FOREACH` can produce rows or run bodies of their own,
+/// `LOAD CSV` and `UNWIND` produce rows from nothing, and catalog and
+/// schema writes act regardless of rows, so none of them is droppable.
+pub(crate) fn clause_is_droppable_data_write(clause: &relate_ir::Clause) -> bool {
+    use relate_ir::Clause as Ir;
+    match clause {
+        Ir::Create { .. } | Ir::Set { .. } | Ir::Remove { .. } | Ir::Delete { .. } => true,
+        Ir::Catalog(_)
+        | Ir::Match { .. }
+        | Ir::Merge { .. }
+        | Ir::Call { .. }
+        | Ir::With { .. }
+        | Ir::Unwind { .. }
+        | Ir::Return { .. }
+        | Ir::CreateIndex { .. }
+        | Ir::DropIndex { .. }
+        | Ir::ShowIndexes
+        | Ir::Finish
+        | Ir::LoadCsv { .. }
+        | Ir::CallSubquery { .. }
+        | Ir::Conditional { .. }
+        | Ir::Foreach { .. }
+        | Ir::Use { .. } => false,
+    }
+}
+
 /// Whether `clause` mutates the store as the composition rules and the
 /// executor read it: the clause table's answer ([`clause_mutates_store`])
 /// minus `LOAD CSV`, which only reads a file — the table classes it `Write`

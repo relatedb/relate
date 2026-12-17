@@ -18,6 +18,8 @@ const classConn = classDb.connect();
 for (const src of ["CREATE (n:Person)", "PROFILE CREATE (n:Person)"]) {
   const classified = classConn.classify(src);
   assert.strictEqual(classified.queryType, "w", src);
+  assert.strictEqual(classified.writeRouted, true, src);
+  assert.strictEqual(classified.consume().writeRouted, true, src);
   assert.ok(classified.plan, "the plan rides the result");
   assert.deepStrictEqual(classified.rows, []);
 }
@@ -25,6 +27,18 @@ assert.strictEqual(classConn.query("MATCH (n:Person) RETURN count(n) AS c").rows
 // A read classifies "r" and carries the plan-time notifications.
 const classifiedRead = classConn.classify("MATCH (a:Person), (b:City) RETURN a, b");
 assert.strictEqual(classifiedRead.queryType, "r");
+assert.strictEqual(classifiedRead.writeRouted, false);
+// ADR-0937: dead writes and read-only LOAD CSV report queryType "r" while
+// staying writeRouted.
+for (const src of [
+  "MATCH (n) WHERE false CREATE (:Zed)",
+  "LOAD CSV FROM 'file:///x.csv' AS r RETURN r",
+]) {
+  const classified = classConn.classify(src);
+  assert.strictEqual(classified.queryType, "r", src);
+  assert.strictEqual(classified.writeRouted, true, src);
+  assert.strictEqual(classified.consume().writeRouted, true, src);
+}
 assert.ok(
   classifiedRead.notifications.some((n) => n.code === "Neo.ClientNotification.Statement.CartesianProduct"),
   "the cartesian MATCH warns at plan time"

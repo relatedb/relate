@@ -251,6 +251,14 @@ PROFILE output](#explain-and-profile-output-adr-03440345)): the plan table
 in `table` mode, and the plan object carrying the classification under
 `queryType` in the `json` / `jsonl` / `envelope` / `toon` modes.
 
+The type follows Neo4j's: a `LOAD CSV` is a read (`LOAD CSV … RETURN row` is
+`r`; `LOAD CSV … CREATE …` stays `w` / `rw`), and a `CREATE` / `SET` /
+`REMOVE` / `DELETE` whose input is provably empty after a constant-false
+filter is no write (`MATCH (n) WHERE false CREATE (:Z)` is `r`, ADR-0937).
+`WITH n LIMIT 0 CREATE`, `UNWIND [] AS i CREATE`, `MERGE`, `FOREACH` and an
+`OPTIONAL MATCH … WHERE false CREATE` stay `w`. Running such a statement
+still takes the write route, and a READ-mode connection still refuses it.
+
 ```bash
 relate query --classify "RETURN 2"
 relate query --classify --mode envelope "PROFILE CREATE (n)"
@@ -387,9 +395,10 @@ counters — both are wrong for real statements:
   `ALTER DATABASE … SET DEFAULT LANGUAGE …`, `CREATE GRAPH TYPE …` and the
   preview-gated `CALL db.ontology.set(…)` / `CALL db.ontology.drop()` are
   writes that applied a change and print nothing;
-- a **read-only statement the planner conservatively classifies `w` / `rw`** —
-  a `CALL { … } IN TRANSACTIONS` with a read-only body, or a bare `LOAD CSV …
-  RETURN` — ran no mutation operator, so it prints nothing too (and a
+- a **read-only statement the write route still takes** —
+  a `CALL { … } IN TRANSACTIONS` with a read-only body, a bare `LOAD CSV …
+  RETURN`, or a write after a constant-false filter (`MATCH (n) WHERE false
+  CREATE (:Z)`) — ran no mutation operator, so it prints nothing too (and a
   transaction holding only such statements prints no summary).
 
 The positive case is the row pipeline feeding a write nothing: `MATCH

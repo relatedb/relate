@@ -34,7 +34,9 @@ Console.WriteLine(answer.Scalar<long>()); // 42
 - Dispose databases, connections and transactions. Uncommitted transactions
   roll back. A connection serializes calls; use one per parallel worker.
 - Results are materialized; bound large answers with Cypher `LIMIT`.
-  `Namespace` and `QueryType` describe the statement, not the session default.
+  `Namespace`, `QueryType` and `WriteRouted` (ADR-0937: conservative
+  write-routing flag; `true` for writes, schema, dead writes and read-only
+  `LOAD CSV`) describe the statement, not the session default.
 - Bind values as parameters. Embedded NUL is rejected in C-string inputs,
   including query text and parameter keys, but preserved in string values.
   Lone UTF-16 surrogates are rejected everywhere with `ArgumentException`

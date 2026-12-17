@@ -22,7 +22,7 @@ use std::collections::HashSet;
 
 use relate_ir::{
     clause_patterns, clause_read_var_names, pattern_anchor_variables, Clause, Expr, MatchMode,
-    PathPattern,
+    PassThrough, PathPattern,
 };
 use relate_names::SmallName;
 
@@ -84,14 +84,9 @@ fn passthrough_with_vars(clause: &Clause) -> Option<HashSet<SmallName>> {
     }
     let mut kept = HashSet::with_capacity(items.len());
     for item in items {
-        let Expr::Variable(v) = &item.expr else {
+        let Some(PassThrough::Variable(v)) = item.pass_through() else {
             return None;
         };
-        if let Some(alias) = &item.alias {
-            if alias != v {
-                return None;
-            }
-        }
         kept.insert(v.clone());
     }
     Some(kept)

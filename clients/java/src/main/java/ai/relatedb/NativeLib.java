@@ -81,6 +81,7 @@ final class NativeLib {
         long relate_row_count(Pointer result);
         String relate_column_name(Pointer result, long col);
         String relate_result_query_type(Pointer result);
+        byte relate_result_is_write_routed(Pointer result);
         String relate_result_namespace(Pointer result);
         String relate_result_notifications(Pointer result);
         String relate_result_plan_json(Pointer result);

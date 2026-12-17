@@ -52,7 +52,7 @@ fn read_only_call_in_expression_subqueries_classifies_as_read() {
 #[test]
 fn nested_queries_recurse_through_one_predicate() {
     // WHEN branches, ELSE bodies and NEXT tails are all recursed into
-    // by `is_write`'s shared fold (`access::plan_access`), so the one
+    // by `is_write`'s shared fold (`access::plan_access_for`), so the one
     // clause classification classifies them.
     assert!(is_write(&plan_of("WHEN true THEN { CREATE (n) }")));
     assert!(!is_write(&plan_of(

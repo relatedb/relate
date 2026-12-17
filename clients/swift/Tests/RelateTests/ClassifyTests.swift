@@ -14,10 +14,24 @@ import Testing
         for src in ["CREATE (n:Person)", "PROFILE CREATE (n:Person)"] {
             let classified = try conn.classify(src)
             #expect(classified.queryType == .write)
+            #expect(classified.writeRouted)
             #expect(classified.plan != nil, "the plan rides the result")
             #expect(classified.rows.isEmpty, "classification returns no rows")
         }
         #expect(try countNodes("Person", in: conn) == 0, "classification executed nothing")
+        // ADR-0937: dead writes and read-only LOAD CSV report .read with
+        // writeRouted == true; pure reads keep writeRouted == false.
+        for src in [
+            "MATCH (n) WHERE false CREATE (:Zed)",
+            "LOAD CSV FROM 'file:///x.csv' AS r RETURN r",
+        ] {
+            let classified = try conn.classify(src)
+            #expect(classified.queryType == .read)
+            #expect(classified.writeRouted)
+        }
+        let pureRead = try conn.classify("MATCH (n) RETURN n")
+        #expect(pureRead.queryType == .read)
+        #expect(!pureRead.writeRouted)
     }
 
     @Test func syntaxErrorEchoesTheStatementAsSent() throws {

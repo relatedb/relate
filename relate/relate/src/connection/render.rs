@@ -39,6 +39,8 @@ pub(super) struct RenderFacts<'a> {
     /// The stamp's plan-derived query type (ADR-0162), for the render's
     /// header.
     pub(super) qtype: crate::QueryType,
+    /// The stamp's write route, for the render's header.
+    pub(super) write_route: bool,
     /// The preamble keyword the statement echo strips (ADR-0359): the
     /// admission's parsed preamble, so a bare statement keeps its text
     /// whole and a caller-typed `EXPLAIN`/`PROFILE` strips its own
@@ -58,6 +60,7 @@ impl<'a> From<&'a AdmittedFacts> for RenderFacts<'a> {
             started: facts.started,
             timing: facts.timing,
             qtype: facts.stamp.qtype,
+            write_route: facts.stamp.write_route,
             echo: facts.preamble,
             pre_rewrite_notices: &facts.pre_rewrite_notices,
         }
@@ -129,6 +132,7 @@ impl Connection {
             facts.logical,
             facts.namespace.into(),
             facts.qtype,
+            facts.write_route,
             timing,
             &stats,
             explain::statement_echo(cypher, facts.echo),

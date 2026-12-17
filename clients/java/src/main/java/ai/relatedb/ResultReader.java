@@ -38,6 +38,7 @@ final class ResultReader {
             // copies them during marshalling, and the copies are
             // decoded below while the handle is still alive.
             QueryType queryType = decodeQueryType(NativeLib.lib().relate_result_query_type(result));
+            boolean writeRouted = NativeLib.lib().relate_result_is_write_routed(result) != 0;
             Namespace namespace = decodeNamespace(NativeLib.lib().relate_result_namespace(result));
             String bookmark = NativeLib.lib().relate_result_bookmark(result);
             // Notifications (ADR-0363): the C ABI always returns a JSON
@@ -51,7 +52,7 @@ final class ResultReader {
                 columns.add(NativeLib.lib().relate_column_name(result, i));
             }
             return new Database.Result(columns, decodeRows(result, cols, rowsN),
-                    queryType, namespace, bookmark, decodeNotifications(notificationsJson),
+                    queryType, writeRouted, namespace, bookmark, decodeNotifications(notificationsJson),
                     decodePlan(planJson));
         } finally {
             NativeLib.lib().relate_destroy_result(result);

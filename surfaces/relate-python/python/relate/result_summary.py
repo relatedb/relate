@@ -32,6 +32,7 @@ def _summary_of(result: Any) -> "ResultSummary":
         counters=stats,
         namespace=result.namespace,
         query_type=result.query_type,
+        write_routed=result.write_routed,
         elapsed_ms=result.elapsed_ms,
         parse_ms=result.parse_ms,
         plan_ms=result.plan_ms,
@@ -72,6 +73,7 @@ class ResultSummary:
         "_counters",
         "_namespace",
         "_query_type",
+        "_write_routed",
         "_elapsed_ms",
         "_parse_ms",
         "_plan_ms",
@@ -96,10 +98,12 @@ class ResultSummary:
         plan: Optional[Dict[str, Any]] = None,
         bookmark: Optional[str] = None,
         plan_cache: str = "bypassed",
+        write_routed: bool = False,
     ):
         self._counters = counters
         self._namespace = namespace
         self._query_type = query_type
+        self._write_routed = write_routed
         self._elapsed_ms = elapsed_ms
         self._parse_ms = parse_ms
         self._plan_ms = plan_ms
@@ -123,6 +127,17 @@ class ResultSummary:
     def query_type(self):
         """The plan-time classification: ``r`` / ``w`` / ``rw`` / ``s``."""
         return self._query_type
+
+    @property
+    def write_routed(self) -> bool:
+        """Whether the statement routes through the write engine (ADR-0937).
+
+        ``True`` for writes, schema statements, constant-false dead writes, and
+        read-only ``LOAD CSV`` statements (even when :attr:`query_type` is
+        ``"r"``). Check alongside :attr:`query_type` when enforcing read-only
+        gates.
+        """
+        return self._write_routed
 
     @property
     def elapsed_ms(self):

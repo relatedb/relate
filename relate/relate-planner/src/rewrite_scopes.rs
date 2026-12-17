@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use relate_ir::{CallArgs, CallScope, ChildScope, Clause, Expr, Query};
+use relate_ir::{CallArgs, CallScope, ChildScope, Clause, Expr, PassThrough, Query};
 use relate_names::SmallName;
 
 use crate::rewrite::{flatten_into, rewrite_part_with_outer};
@@ -99,42 +99,20 @@ fn passthrough_with_vars(clause: &Clause) -> Option<(bool, HashSet<String>)> {
 }
 
 fn passthrough_with_projection(clause: &Clause) -> Option<PassthroughWith> {
-    let Clause::With {
-        distinct: false,
-        group_by: None,
-        items,
-        order,
-        skip: None,
-        limit: None,
-        where_clause,
-        ..
-    } = clause
-    else {
-        return None;
-    };
-    if !order.is_empty() {
-        return None;
-    }
+    let body = clause.pass_through_with()?;
     let mut has_wildcard = false;
     let mut names = HashSet::new();
-    for item in items {
-        match &item.expr {
-            Expr::Star => {
-                has_wildcard = true;
-            }
-            Expr::Variable(var) => {
-                if let Some(alias) = &item.alias {
-                    if alias != var {
-                        return None;
-                    }
-                }
+    for item in body.items {
+        match item.pass_through() {
+            Some(PassThrough::Star) => has_wildcard = true,
+            Some(PassThrough::Variable(var)) => {
                 names.insert(var.to_string());
             }
-            _ => return None,
+            None => return None,
         }
     }
     Some(PassthroughWith {
-        has_where: where_clause.is_some(),
+        has_where: body.where_clause.is_some(),
         has_wildcard,
         names,
     })

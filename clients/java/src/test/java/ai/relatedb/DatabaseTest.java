@@ -172,11 +172,24 @@ public class DatabaseTest {
         for (String src : List.of("CREATE (n:Person)", "PROFILE CREATE (n:Person)")) {
             Database.Result classified = conn.classify(src);
             assertEquals(QueryType.WRITE, classified.getQueryType(), src);
+            assertTrue(classified.isWriteRouted(), src);
             assertNotNull(classified.getPlan(), "the plan rides the result");
             assertTrue(classified.rows().isEmpty(), "classification returns no rows");
         }
         assertEquals(0, ((Number) conn.query("MATCH (n:Person) RETURN count(n) AS c")
                 .rows().get(0).get(0)).intValue());
+        // ADR-0937: dead writes and read-only LOAD CSV report READ with
+        // isWriteRouted() true; pure reads keep isWriteRouted() false.
+        for (String src : List.of(
+                "MATCH (n) WHERE false CREATE (:Zed)",
+                "LOAD CSV FROM 'file:///x.csv' AS r RETURN r")) {
+            Database.Result classified = conn.classify(src);
+            assertEquals(QueryType.READ, classified.getQueryType(), src);
+            assertTrue(classified.isWriteRouted(), src);
+        }
+        Database.Result pureRead = conn.classify("MATCH (n) RETURN n");
+        assertEquals(QueryType.READ, pureRead.getQueryType());
+        assertFalse(pureRead.isWriteRouted());
     }
 
     @Test

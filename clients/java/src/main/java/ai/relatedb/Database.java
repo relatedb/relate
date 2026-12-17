@@ -463,6 +463,7 @@ public class Database implements AutoCloseable {
         private final List<String> columns;
         private final List<List<Object>> rows;
         private final QueryType queryType;
+        private final boolean writeRouted;
         private final Namespace namespace;
         private final String bookmark;
         private final List<Notification> notifications;
@@ -471,18 +472,18 @@ public class Database implements AutoCloseable {
         /**
          * The one constructor, bookmark included. Package-private: the
          * only builder is {@link ResultReader}, which reads the handle —
-         * results come from query calls, never from user code. The seven
-         * positional parameters (three adjacent same-typed metadata
-         * Strings among them) are the accepted trade-off of a single
+         * results come from query calls, never from user code. The
+         * positional parameters are the accepted trade-off of a single
          * caller passing named locals; a second builder would force a
          * key-addressed form.
          */
         Result(List<String> columns, List<List<Object>> rows, QueryType queryType,
-               Namespace namespace, String bookmark, List<Notification> notifications,
-               PlanDocument plan) {
+               boolean writeRouted, Namespace namespace, String bookmark,
+               List<Notification> notifications, PlanDocument plan) {
             this.columns = columns;
             this.rows = rows;
             this.queryType = queryType;
+            this.writeRouted = writeRouted;
             this.namespace = namespace;
             this.bookmark = bookmark;
             this.notifications = notifications;
@@ -499,6 +500,14 @@ public class Database implements AutoCloseable {
          * type.
          */
         public QueryType getQueryType() { return queryType; }
+        /**
+         * Whether the statement routes through the write engine (ADR-0937):
+         * {@code true} for writes, schema statements, constant-false dead
+         * writes and read-only {@code LOAD CSV} statements (even when
+         * {@link #getQueryType()} is {@code READ}). Check alongside
+         * {@link #getQueryType()} when enforcing read-only gates.
+         */
+        public boolean isWriteRouted() { return writeRouted; }
         /**
          * The statement's resolved namespace (ADR-0117, ADR-0285):
          * {@code NEO4J} or {@code SYSTEM}. This is the USE target

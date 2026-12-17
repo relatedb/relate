@@ -439,6 +439,15 @@ const char *relate_column_name(relate_query_result result, long long col);
 const char *relate_result_query_type(relate_query_result result);
 
 /*
+ * Whether the statement routes through the write engine (ADR-0937): 1 when
+ * it does (including constant-false dead writes and read-only LOAD CSV whose
+ * relate_result_query_type() is "r"), 0 otherwise, on an error result, or
+ * when result is NULL. Use this alongside relate_result_query_type() when
+ * enforcing read-only gates.
+ */
+uint8_t relate_result_is_write_routed(relate_query_result result);
+
+/*
  * The statement's plan-cache stage (ADR-0503, ADR-0687, ADR-0700): exactly
  * "hit-template", "hit-raw-fastpath", "replan", "miss" or "bypassed".
  *

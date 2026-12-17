@@ -93,6 +93,9 @@ depth); an unsupported Java type throws `IllegalArgumentException`.
 
 - `getQueryType()` — `QueryType` enum `READ`, `WRITE`, `READ_WRITE` or `SCHEMA` (plan-time; `EXPLAIN`
   reports the wrapped statement's type without running it).
+- `isWriteRouted()` — `boolean` conservative write-routing flag (ADR-0937: `true` for writes, schema
+  statements, constant-false dead writes and read-only `LOAD CSV`). Check alongside `getQueryType()`
+  when enforcing read-only gates.
 - `getNamespace()` — the resolved namespace: `Namespace` enum `NEO4J` or `SYSTEM`.
 - `getBookmark()` — `"relate:<n>"` after an auto-commit write, `null`
   when the statement committed nothing. Order bookmarks by the numeric

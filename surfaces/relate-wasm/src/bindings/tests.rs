@@ -363,6 +363,7 @@ fn classify_answers_the_type_as_sent_and_executes_nothing() {
     let mut handle = memory_handle(OpenOptions::default());
     let envelope = envelope_of(&handle.classify(JsString::from("PROFILE CREATE (n:Person)"), None));
     assert_eq!(envelope["queryType"], "w");
+    assert_eq!(envelope["writeRouted"], true);
     assert!(envelope["plan"].is_object(), "the plan rides: {envelope}");
     assert!(envelope["rows"]
         .as_array()
@@ -374,6 +375,21 @@ fn classify_answers_the_type_as_sent_and_executes_nothing() {
         None,
     );
     assert!(count.contains("\"c\":0"), "nothing executed: {count}");
+    // ADR-0937: dead writes and read-only LOAD CSV report queryType "r" with
+    // writeRouted true, while a pure read has writeRouted false.
+    let dead =
+        envelope_of(&handle.classify(JsString::from("MATCH (n) WHERE false CREATE (:Zed)"), None));
+    assert_eq!(dead["queryType"], "r");
+    assert_eq!(dead["writeRouted"], true);
+    let load_csv = envelope_of(&handle.classify(
+        JsString::from("LOAD CSV FROM 'file:///x.csv' AS r RETURN r"),
+        None,
+    ));
+    assert_eq!(load_csv["queryType"], "r");
+    assert_eq!(load_csv["writeRouted"], true);
+    let read = envelope_of(&handle.classify(JsString::from("MATCH (n) RETURN n"), None));
+    assert_eq!(read["queryType"], "r");
+    assert_eq!(read["writeRouted"], false);
 }
 
 #[wasm_bindgen_test]

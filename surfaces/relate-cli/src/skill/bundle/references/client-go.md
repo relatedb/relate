@@ -30,6 +30,7 @@ n := res.Rows[0][0].(relate.Node)           // typed values, never JSON
 n.ElementID                                     // elementId(n)
 n.ID                                            // id(n) — deprecated (ADR-0506)
 res.QueryType                                   // typed QueryType — "r" | "w" | "rw" | "s" (ADR-0162)
+res.WriteRouted                                 // bool — true when write-routed (ADR-0937: writes, schema, dead writes, read-only LOAD CSV)
 res.Namespace                                   // typed Namespace — resolved (ADR-0117)
 res.Bookmark                                    // "relate:<n>" after a write
 res.Stats                                       // typed Stats — the 11 mutation counters, zeros included (ADR-0216)

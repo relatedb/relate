@@ -319,6 +319,9 @@ func TestClassifyAnswersTheTypeAsSentAndExecutesNothing(t *testing.T) {
 		if res.QueryType != relate.QueryTypeWrite {
 			t.Fatalf("%s QueryType: got %q, want %q", src, res.QueryType, relate.QueryTypeWrite)
 		}
+		if !res.WriteRouted {
+			t.Fatalf("%s WriteRouted: got false, want true", src)
+		}
 		if res.Plan == nil {
 			t.Fatalf("%s: the plan rides the result", src)
 		}
@@ -332,6 +335,27 @@ func TestClassifyAnswersTheTypeAsSentAndExecutesNothing(t *testing.T) {
 	}
 	if check.Rows[0][0] != int64(0) {
 		t.Fatalf("classification executed nothing: got %v", check.Rows[0][0])
+	}
+	// ADR-0937: dead writes and read-only LOAD CSV report QueryTypeRead
+	// while keeping WriteRouted true; pure reads keep WriteRouted false.
+	for _, src := range []string{
+		"MATCH (n) WHERE false CREATE (:Zed)",
+		"LOAD CSV FROM 'file:///x.csv' AS r RETURN r",
+	} {
+		res, err := conn.Classify(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.QueryType != relate.QueryTypeRead || !res.WriteRouted {
+			t.Fatalf("%s: got QueryType=%q WriteRouted=%v, want r / true", src, res.QueryType, res.WriteRouted)
+		}
+	}
+	pureRead, err := conn.Classify("MATCH (n) RETURN n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pureRead.QueryType != relate.QueryTypeRead || pureRead.WriteRouted {
+		t.Fatalf("pure read: got QueryType=%q WriteRouted=%v, want r / false", pureRead.QueryType, pureRead.WriteRouted)
 	}
 }
 

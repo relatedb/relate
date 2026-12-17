@@ -19,7 +19,8 @@ use relate_ir::{Clause, Query};
 use relate_planner::{
     admin_command_heads_statement, composed_show_current_user, composed_show_databases,
     composed_system_offence, is_database_admin_command, is_write, plan_with_tokens, query_type,
-    unsupported_system_clause_names, LogicalPlan, QueryType, SystemComposition,
+    query_type_under_guard, unsupported_system_clause_names, LogicalPlan, QueryType,
+    SystemComposition,
 };
 
 /// A statement's transaction-mixing class (ADR-0667) — the one
@@ -72,8 +73,10 @@ pub(crate) struct ResultStamp {
 
 /// Plan-intrinsic gate facts captured once when a cached plan passes
 /// `gates_classify_compiling_under_guard` (and refreshed on re-plan).
-/// Modeled as two variants so illegal combinations (a call-free plan without
-/// a static `QueryType`) are unrepresentable.
+/// The variant encodes which plan-wide walks a cache hit may skip. The
+/// query type is never stored: it depends on the statement's own literals
+/// (a constant-false predicate), so a hit stamps `Read` when the plan has
+/// no data write and derives it from the run's params otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CachedGateFacts {
     /// Plan contains at least one `CALL` procedure: cache hits must run the
@@ -85,7 +88,6 @@ pub(crate) enum CachedGateFacts {
     CallFree {
         has_in_transactions: bool,
         statement_writes: bool,
-        qtype: QueryType,
     },
 }
 
@@ -95,7 +97,6 @@ impl CachedGateFacts {
         Self::CallFree {
             has_in_transactions: false,
             statement_writes: false,
-            qtype: QueryType::Read,
         }
     }
 }
@@ -175,8 +176,11 @@ impl Connection {
     ) -> Result<(crate::plan_coherence::AdmittedPlan, ResultStamp)> {
         let read = self.inner.read_guard()?;
         let stamps = crate::plan_coherence::PlanStamps::read_under_guard(&self.inner, &read);
-        let logical = self.plan_under_guard(query, params)?;
-        let stamp = self.gates_classify_under_guard(&logical, params)?;
+        let (logical, _, stamp, _) = self.plan_and_classify_under_guard(
+            query,
+            params,
+            crate::stats::ValuePricing::FromValues,
+        )?;
         let has_absent_tokens = crate::plan_footprint::plan_has_absent_tokens(&logical);
         Ok((
             crate::plan_coherence::AdmittedPlan::new(
@@ -188,6 +192,23 @@ impl Connection {
             ),
             stamp,
         ))
+    }
+
+    /// Plan and classify under one [`relate_core::AutoLiteralGuard`] so
+    /// `$__AUTO_*__` parameters are installed and cloned at most once across
+    /// both phases.
+    pub(crate) fn plan_and_classify_under_guard(
+        &self,
+        query: Query,
+        params: &BTreeMap<String, Value>,
+        pricing: crate::stats::ValuePricing,
+    ) -> Result<(LogicalPlan, Option<u64>, ResultStamp, CachedGateFacts)> {
+        let _auto = relate_core::AutoLiteralGuard::install(params);
+        let (logical, key_stats_epoch) =
+            self.plan_stamped_with_active_auto_literals(query, params, pricing)?;
+        let (stamp, facts) =
+            self.gates_classify_compiling_with_active_auto_literals(&logical, params)?;
+        Ok((logical, key_stats_epoch, stamp, facts))
     }
 
     /// The planning half of [`Self::plan_gate_classify`], under the
@@ -218,12 +239,21 @@ impl Connection {
         params: &BTreeMap<String, Value>,
         pricing: crate::stats::ValuePricing,
     ) -> Result<(LogicalPlan, Option<u64>)> {
-        let mut is_write_proc = |name: &str| call_is_write(&self.inner.graph, name);
-        let stats =
-            crate::stats::GraphPatternStats::new(&self.inner.graph, params).with_pricing(pricing);
         // Same bound-literal window the parameterized parse uses, so a
         // float slice bound fails here the way the original literal does.
         let _auto = relate_core::AutoLiteralGuard::install(params);
+        self.plan_stamped_with_active_auto_literals(query, params, pricing)
+    }
+
+    fn plan_stamped_with_active_auto_literals(
+        &self,
+        query: Query,
+        params: &BTreeMap<String, Value>,
+        pricing: crate::stats::ValuePricing,
+    ) -> Result<(LogicalPlan, Option<u64>)> {
+        let mut is_write_proc = |name: &str| call_is_write(&self.inner.graph, name);
+        let stats =
+            crate::stats::GraphPatternStats::new(&self.inner.graph, params).with_pricing(pricing);
         // Deref-coerced down to the store's `Graph`, the token resolver.
         let graph: &relate_executor::Graph = &self.inner.graph;
         let epoch = graph.key_stats_epoch();
@@ -290,6 +320,15 @@ impl Connection {
         logical: &LogicalPlan,
         params: &BTreeMap<String, Value>,
     ) -> Result<(ResultStamp, CachedGateFacts)> {
+        let _auto = relate_core::AutoLiteralGuard::install(params);
+        self.gates_classify_compiling_with_active_auto_literals(logical, params)
+    }
+
+    fn gates_classify_compiling_with_active_auto_literals(
+        &self,
+        logical: &LogicalPlan,
+        params: &BTreeMap<String, Value>,
+    ) -> Result<(ResultStamp, CachedGateFacts)> {
         // The one call-name collection every gate below reads: each derives
         // its view from it instead of re-walking the plan for `CALL`s.
         let call_names = plan_call_names(logical);
@@ -329,7 +368,7 @@ impl Connection {
         // procedure re-classifies a cached plan's statement on its next
         // run — the metadata is per statement, never cached.
         let mut is_write_proc = |name: &str| call_is_write(&self.inner.graph, name);
-        let qtype = query_type(logical, &mut is_write_proc);
+        let qtype = query_type_under_guard(logical, &mut is_write_proc);
         let ontology_schema_update = call_names
             .ontology
             .iter()
@@ -349,7 +388,6 @@ impl Connection {
             CachedGateFacts::CallFree {
                 has_in_transactions: relate_planner::plan_contains_in_transactions(logical),
                 statement_writes,
-                qtype,
             }
         };
         Ok((stamp, facts))
@@ -373,7 +411,6 @@ impl Connection {
         let CachedGateFacts::CallFree {
             has_in_transactions,
             statement_writes,
-            qtype,
         } = facts
         else {
             return self.gates_classify_under_guard(logical, params);
@@ -383,6 +420,17 @@ impl Connection {
             return Err(ce_messages::call_in_transactions_implicit_only());
         }
         self.run_namespace_gates(logical, namespace)?;
+        // `cache_insert_eligible` admits only `qtype == Read && !write_route`,
+        // so every production hit has `!statement_writes` and stamps `Read`
+        // without walking the plan. The `statement_writes` arm covers direct
+        // callers and any future write caching: a literal-dependent dead
+        // write is typed from this run's params, never its template's.
+        let qtype = if statement_writes {
+            let mut is_write_proc = |name: &str| call_is_write(&self.inner.graph, name);
+            query_type(logical, params, &mut is_write_proc)
+        } else {
+            QueryType::Read
+        };
         self.finish_access_and_mixing_gates(
             logical,
             namespace,
@@ -791,15 +839,44 @@ mod tests {
     fn compile_plan(
         conn: &Connection,
         cypher: &str,
+        params: &BTreeMap<String, Value>,
     ) -> (LogicalPlan, ResultStamp, CachedGateFacts) {
         let query = relate_front::parse_and_lower(cypher).unwrap();
-        let params = BTreeMap::new();
         let _read = conn.inner.read_guard().unwrap();
-        let plan = conn.plan_under_guard(query, &params).unwrap();
+        let plan = conn.plan_under_guard(query, params).unwrap();
         let (stamp, facts) = conn
-            .gates_classify_compiling_under_guard(&plan, &params)
+            .gates_classify_compiling_under_guard(&plan, params)
             .unwrap();
         (plan, stamp, facts)
+    }
+
+    /// The cached facts carry no query type: one compiled plan of a
+    /// template classifies by the literals each run supplies.
+    #[test]
+    fn a_cached_plan_types_each_run_by_its_own_literals() {
+        let (_db, conn) = test_conn();
+        let literals = |a: i64, b: i64| {
+            BTreeMap::from([
+                ("__AUTO_INT_0__".to_string(), Value::Int(a)),
+                ("__AUTO_INT_1__".to_string(), Value::Int(b)),
+            ])
+        };
+        let (plan, stamp, facts) = compile_plan(
+            &conn,
+            "MATCH (n) WHERE $__AUTO_INT_0__ = $__AUTO_INT_1__ CREATE (:Z)",
+            &literals(1, 2),
+        );
+        assert_eq!(stamp.qtype, QueryType::Read);
+        for (a, b, want) in [
+            (2, 2, QueryType::Write),
+            (1, 2, QueryType::Read),
+            (3, 3, QueryType::Write),
+        ] {
+            let stamp = conn
+                .gates_classify_cached_under_guard(&plan, &literals(a, b), facts)
+                .unwrap();
+            assert_eq!(stamp.qtype, want, "{a} = {b}");
+        }
     }
 
     #[test]
@@ -808,13 +885,13 @@ mod tests {
         let params = BTreeMap::new();
 
         // 1. Read query
-        let (read_plan, read_stamp, read_facts) = compile_plan(&conn, "MATCH (n) RETURN n");
+        let (read_plan, read_stamp, read_facts) =
+            compile_plan(&conn, "MATCH (n) RETURN n", &BTreeMap::new());
         assert_eq!(
             read_facts,
             CachedGateFacts::CallFree {
                 has_in_transactions: false,
                 statement_writes: false,
-                qtype: QueryType::Read,
             }
         );
         let cached_read_stamp = conn
@@ -826,13 +903,13 @@ mod tests {
         assert_eq!(cached_read_stamp.mix_class, MixClass::None);
 
         // 2. Write query
-        let (write_plan, write_stamp, write_facts) = compile_plan(&conn, "CREATE (n:Test {x: 1})");
+        let (write_plan, write_stamp, write_facts) =
+            compile_plan(&conn, "CREATE (n:Test {x: 1})", &BTreeMap::new());
         assert_eq!(
             write_facts,
             CachedGateFacts::CallFree {
                 has_in_transactions: false,
                 statement_writes: true,
-                qtype: QueryType::Write,
             }
         );
         let cached_write_stamp = conn
@@ -844,7 +921,8 @@ mod tests {
         assert_eq!(cached_write_stamp.mix_class, MixClass::Data);
 
         // 3. USE namespace
-        let (use_plan, use_stamp, use_facts) = compile_plan(&conn, "USE system SHOW DATABASES");
+        let (use_plan, use_stamp, use_facts) =
+            compile_plan(&conn, "USE system SHOW DATABASES", &BTreeMap::new());
         assert!(matches!(use_facts, CachedGateFacts::CallFree { .. }));
         let cached_use_stamp = conn
             .gates_classify_cached_under_guard(&use_plan, &params, use_facts)
@@ -889,8 +967,11 @@ mod tests {
         let params = BTreeMap::new();
 
         // Compile a query calling built-in read-only procedure `db.labels`
-        let (plan, stamp1, facts) =
-            compile_plan(&conn, "CALL db.labels() YIELD label RETURN label");
+        let (plan, stamp1, facts) = compile_plan(
+            &conn,
+            "CALL db.labels() YIELD label RETURN label",
+            &BTreeMap::new(),
+        );
         assert_eq!(facts, CachedGateFacts::HasCalls);
         assert_eq!(stamp1.qtype, QueryType::Read);
 

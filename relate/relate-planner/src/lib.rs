@@ -42,6 +42,7 @@ mod binding;
 mod clause_kind;
 mod comma_chain_merge;
 mod const_with;
+mod dead_write;
 mod expr_check;
 mod expr_text;
 mod hit_veto;
@@ -114,7 +115,7 @@ pub use crate::plan::{
     query_any_clause, try_walk_plan_exprs, walk_plan, walk_plan_clauses, walk_plan_parts,
     walk_query_parts, LogicalPlan, MatchStrategyMap, PlanPart, WcojPlanMap,
 };
-pub use crate::query_type::{query_type, QueryType};
+pub use crate::query_type::{query_type, query_type_under_guard, QueryType};
 pub use crate::stats::{
     distinct_after_filter, group_count, projection_rows, ContainsCount, DegreeDir, DegreeMoments,
     DirectionalDegreeStats, HeavyValue, KeyStats, NoPatternStats, PatternStats, ProjectionEstimate,
@@ -133,6 +134,18 @@ pub(crate) fn plan_of(cypher: &str) -> LogicalPlan {
     let ast =
         relate_front::parse_cypher(cypher).unwrap_or_else(|error| panic!("{cypher}: {error}"));
     plan(ast, &mut |_| false).unwrap_or_else(|error| panic!("{cypher}: {error}"))
+}
+
+/// Test helper: the [`QueryType`] of `cypher` planned with [`plan_of`], no
+/// parameters bound and no write procedures registered. Shared by the
+/// `query_type` and GQL `VALUE` test modules.
+#[cfg(test)]
+pub(crate) fn type_of(cypher: &str) -> QueryType {
+    query_type(
+        &plan_of(cypher),
+        &std::collections::BTreeMap::new(),
+        &mut |_| false,
+    )
 }
 
 /// Test helper: the part-scoped sibling of [`rejection`] — run the

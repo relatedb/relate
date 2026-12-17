@@ -133,3 +133,7 @@ validation, so its output names always derive.
   `surfaces/cypherlite-bolt/tests/compat/scripts/protocol/query-type.bolt`.
 - The openCypher TCK is unaffected: query type is engine result
   metadata, never a TCK assertion.
+
+## Later references
+
+- [ADR-0937](./0937-query-type-dead-writes-and-load-csv-reads.md): a `LOAD CSV` no longer counts as a write for the reported type, and a data write on a provably empty row stream contributes none; the returned-columns split is unchanged.

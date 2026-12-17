@@ -27,6 +27,7 @@ const {
   row_count,
   column_name,
   result_query_type,
+  result_is_write_routed,
   result_namespace,
   result_stats,
   result_notifications,
@@ -109,6 +110,7 @@ function putterRefusal(errOut) {
 /// no call site can reorder it away.
 function materialize(result) {
   const queryType = decodeQueryType(result_query_type(result));
+  const writeRouted = result_is_write_routed(result) !== 0;
   const namespace = decodeNamespace(result_namespace(result));
   const stats = JSON.parse(result_stats(result));
   // The always-present notification list (ADR-0363): `[]` on a plain run,
@@ -155,6 +157,7 @@ function materialize(result) {
     notifications,
     plan,
     queryType,
+    writeRouted,
     namespace,
     elapsedMs,
     parseMs,
@@ -243,6 +246,7 @@ class ResultSummary {
     stats,
     namespace,
     queryType,
+    writeRouted = false,
     elapsedMs,
     parseMs,
     planMs,
@@ -254,6 +258,7 @@ class ResultSummary {
     this.counters = stats;
     this.namespace = namespace;
     this.queryType = queryType;
+    this.writeRouted = writeRouted;
     this.elapsedMs = elapsedMs;
     this.parseMs = parseMs;
     this.planMs = planMs;
@@ -288,6 +293,10 @@ class Result {
 
   get queryType() {
     return this._summary.queryType;
+  }
+
+  get writeRouted() {
+    return this._summary.writeRouted;
   }
 
   get namespace() {

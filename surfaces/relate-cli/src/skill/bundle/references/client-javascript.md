@@ -143,14 +143,16 @@ shared (acyclic) reference binds at each place it appears.
 - **Classification without execution (ADR-0773)** —
   `conn.classify(cypher, params?)` (tag form and `classifyAsync` too)
   plans the statement **as sent** and never executes it: the resolved
-  `Result` carries `queryType`, `plan` and `notifications`, no rows.
+  `Result` carries `queryType`, `writeRouted` (ADR-0937: `true` for writes,
+  schema statements, constant-false dead writes and read-only `LOAD CSV`),
+  `plan` and `notifications`, no rows.
   `classify("PROFILE CREATE (n)")` answers `"w"` and creates nothing; a
   syntax error throws the same text `query` reports (no `EXPLAIN`
   prefix). Same refusal contract as `query`/`queryAsync`.
 - **Result ergonomics (ADR-0216)** — rows are column-keyed objects;
   `result.stats` carries the 11 mutation counters (snake_case, zeros
   included; Neo4j's counting: labels per node, every property write); `single()` throws `ResultNotSingleError` on zero or >1 rows;
-  `consume()` returns `{ counters, namespace, queryType, elapsedMs,
+  `consume()` returns `{ counters, namespace, queryType, writeRouted, elapsedMs,
   parseMs, planMs, executeMs, bookmark }` (`elapsedMs` is engine-reported — parse,
   plan and run, ADR-0221; `parseMs`/`planMs`/`executeMs` are its phase
   split, ADR-0491 — three disjoint windows whose sum never exceeds the

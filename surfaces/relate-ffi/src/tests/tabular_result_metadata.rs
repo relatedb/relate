@@ -135,6 +135,7 @@ fn ffi_result_metadata_accessors_null_safe() {
     // SAFETY: passing NULL exercises the documented null contract.
     unsafe {
         assert!(relate_result_query_type(ptr::null_mut()).is_null());
+        assert_eq!(relate_result_is_write_routed(ptr::null_mut()), 0);
         assert!(relate_result_plan_cache(ptr::null_mut()).is_null());
         assert!(relate_result_namespace(ptr::null_mut()).is_null());
         assert!(relate_result_notifications(ptr::null_mut()).is_null());

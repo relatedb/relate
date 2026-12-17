@@ -44,6 +44,7 @@ fn ffi_classify_profile_write_answers_write_and_creates_nothing() {
                 "w",
                 "{src} classifies as the write it is"
             );
+            assert_eq!(relate_result_is_write_routed(result), 1, "{src}");
             // The EXPLAIN run's shape: a plan, no columns, no rows.
             assert!(!relate_result_plan_json(result).is_null());
             assert_eq!(relate_row_count(result), 0);
@@ -138,6 +139,7 @@ fn ffi_classify_binds_parameters() {
 
         let classified = run_classify(conn, "MATCH (n:Person {name: $name}) RETURN n", params);
         assert_eq!(text(relate_result_query_type(classified)), "r");
+        assert_eq!(relate_result_is_write_routed(classified), 0);
         let classified_plan =
             maybe_text(relate_result_plan_json(classified)).expect("the plan rides the result");
         relate_destroy_result(classified);
@@ -181,5 +183,32 @@ fn ffi_classify_refuses_a_null_out_pointer() {
         ));
         let shape = take_error_json(error_json);
         assert_eq!(shape["message"], "null out pointer");
+    }
+}
+
+/// Dead writes and read-only `LOAD CSV` report `query_type == "r"` (ADR-0937)
+/// while keeping `relate_result_is_write_routed == 1` so callers enforcing
+/// read-only gates can distinguish them from pure reads.
+#[test]
+fn ffi_classify_reports_write_routed_for_dead_writes_and_load_csv() {
+    // SAFETY: test drives the FFI with handles, strings and out-params it owns.
+    unsafe {
+        let session = Session::open();
+        let (_, conn) = session.handles();
+
+        for src in [
+            "MATCH (n) WHERE false CREATE (:Zed)",
+            "LOAD CSV FROM 'file:///x.csv' AS r RETURN r",
+        ] {
+            let result = run_classify(conn, src, ptr::null());
+            assert_eq!(text(relate_result_query_type(result)), "r", "{src}");
+            assert_eq!(relate_result_is_write_routed(result), 1, "{src}");
+            relate_destroy_result(result);
+        }
+
+        let pure_read = run_classify(conn, "MATCH (n) RETURN n", ptr::null());
+        assert_eq!(text(relate_result_query_type(pure_read)), "r");
+        assert_eq!(relate_result_is_write_routed(pure_read), 0);
+        relate_destroy_result(pure_read);
     }
 }

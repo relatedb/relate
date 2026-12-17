@@ -471,9 +471,11 @@ fn test_preview_gated_catalog_writes_are_not_reported() {
 }
 
 /// ADR-0402 Decision 2: the plan-derived query type is conservative, so a
-/// read-only `CALL { … } IN TRANSACTIONS` body and `LOAD CSV` are write-routed while mutating
-/// nothing. The engine's effect record says so: neither reports, and a
-/// transaction holding only them prints no commit summary.
+/// read-only `CALL { … } IN TRANSACTIONS` body is write-routed while mutating
+/// nothing, and a bare `LOAD CSV` runs through the write route too (ADR-0937
+/// reports it `r`; the route stays conservative). The engine's effect record
+/// says so: neither reports, and a transaction holding only them prints no
+/// commit summary.
 #[test]
 fn test_read_only_statements_classified_as_writes_are_silent() {
     let dir = tempdir();
@@ -490,7 +492,7 @@ fn test_read_only_statements_classified_as_writes_are_silent() {
         );
     }
 
-    // LOAD CSV is on the planner's write list; the bare read form must be
+    // LOAD CSV is on the write route's list; the bare read form must be
     // silent too.
     let csv = tempdir();
     std::fs::write(csv.path().join("names.csv"), "Ada\n").unwrap();

@@ -29,6 +29,7 @@ try (Database db = Database.open(":memory:");          // or "./mydata" / "./tas
     // result.columns(): List<String>        // ["n"]
     // result.rows(): List<List<Object>>     // [[1L]] — positional, typed values
     // result.getQueryType(): QueryType READ | WRITE | READ_WRITE | SCHEMA (ADR-0162)
+    // result.isWriteRouted(): boolean — true when write-routed (ADR-0937: writes, schema, dead writes, read-only LOAD CSV)
     // result.getNamespace(): Namespace NEO4J | SYSTEM (resolved)
     // result.getBookmark(): "relate:<n>" after an auto-commit write, else null
     // result.getNotifications(): List<Notification> — [] on a plain run

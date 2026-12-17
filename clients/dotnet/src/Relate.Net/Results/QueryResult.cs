@@ -16,6 +16,7 @@ public sealed class QueryResult : IReadOnlyList<RelateRecord>
         IReadOnlyList<string> columns,
         RelateRecord[] records,
         QueryType queryType,
+        bool writeRouted,
         string @namespace,
         QueryCounters counters,
         IReadOnlyList<Notification> notifications,
@@ -26,6 +27,7 @@ public sealed class QueryResult : IReadOnlyList<RelateRecord>
         Columns = columns;
         _records = records;
         QueryType = queryType;
+        WriteRouted = writeRouted;
         Namespace = @namespace;
         Counters = counters;
         Notifications = notifications;
@@ -45,6 +47,14 @@ public sealed class QueryResult : IReadOnlyList<RelateRecord>
 
     /// <summary>The statement type (read, write, read-write or schema).</summary>
     public QueryType QueryType { get; }
+
+    /// <summary>
+    /// Whether the statement routes through the write engine (ADR-0937): <see langword="true"/> for
+    /// writes, schema statements, constant-false dead writes and read-only <c>LOAD CSV</c> (even
+    /// when <see cref="QueryType"/> is <see cref="QueryType.Read"/>). Check alongside
+    /// <see cref="QueryType"/> when enforcing read-only gates.
+    /// </summary>
+    public bool WriteRouted { get; }
 
     /// <summary>The namespace the statement ran in (its <c>USE</c> target or the session namespace).</summary>
     public string Namespace { get; }

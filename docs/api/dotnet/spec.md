@@ -191,7 +191,10 @@ query serialization.
 ## Metadata, bookmarks and errors
 
 `QueryResult.Namespace` is the resolved statement namespace. `QueryType` maps
-`r/w/rw/s` to Read/Write/ReadWrite/Schema; the ABI guarantees exactly those
+`r/w/rw/s` to Read/Write/ReadWrite/Schema, and `WriteRouted` reports the
+conservative write-routing flag (ADR-0937: `true` for writes, schema
+statements, constant-false dead writes and read-only `LOAD CSV`, even when
+`QueryType` is `Read`); the ABI guarantees exactly those four
 codes on a good result, so an unrecognized code is contract drift and throws a
 `FormatException`. `Counters` contains NodesCreated/Deleted, RelationshipsCreated/Deleted,
 PropertiesSet, LabelsAdded/Removed, IndexesAdded/Removed,

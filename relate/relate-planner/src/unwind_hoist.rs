@@ -127,7 +127,7 @@ pub(crate) fn hoist_unwind_generators(clauses: &mut Vec<Clause>) {
         // out: the rewrite skips it instead (an itemless `WITH` is not a
         // shape to synthesize). The predicate is false for non-`With`
         // clauses, so the one check covers both.
-        if !clauses[i].with_has_no_modifiers() {
+        if clauses[i].modifier_free_with_items().is_none() {
             i += 1;
             continue;
         }

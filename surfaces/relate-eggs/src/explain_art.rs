@@ -323,6 +323,7 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, _args: &[&str]) -> Result<(), Refusal> {
     // EXPLAIN executes nothing, and reports the wrapped statement's type.
     let planned = ctx.conn.query(&format!("EXPLAIN {stmt}")).map_err(engine)?;
     let kind = match planned.header.query_type {
+        relate::QueryType::Read if planned.is_write_routed() => Some("write"),
         relate::QueryType::Read => None,
         relate::QueryType::Write => Some("write"),
         relate::QueryType::ReadWrite => Some("read-write"),
@@ -334,7 +335,10 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, _args: &[&str]) -> Result<(), Refusal> {
              statements; refusing a {kind} statement"
         )));
     }
-    let profiled = ctx.conn.query(&format!("PROFILE {stmt}")).map_err(engine)?;
+    let profiled = ctx
+        .conn
+        .with_read_only(|c| c.query(&format!("PROFILE {stmt}")))
+        .map_err(engine)?;
     let root = profiled
         .plan_root()
         .ok_or_else(|| Refusal::Declined("the engine returned no plan tree".into()))?;
@@ -526,7 +530,12 @@ mod tests {
     #[test]
     fn refuses_writes_without_running_them() {
         let (db, mut conn) = session();
-        for q in ["CREATE (:X)", "CREATE (n:X) RETURN n"] {
+        for q in [
+            "CREATE (:X)",
+            "CREATE (n:X) RETURN n",
+            "MATCH (n) WHERE false CREATE (:Zed)",
+            "LOAD CSV FROM 'file:///x.csv' AS r RETURN r",
+        ] {
             let (r, out) = drive(&mut conn, &db, q);
             assert!(matches!(r, Err(Refusal::Declined(_))), "{q}: {r:?}");
             assert!(out.is_empty());

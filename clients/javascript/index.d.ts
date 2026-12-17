@@ -352,6 +352,13 @@ export class ResultSummary {
   readonly namespace: Namespace;
   /** The plan-time classification. */
   readonly queryType: QueryType;
+  /**
+   * Whether the statement routes through the write engine (ADR-0937): `true`
+   * for writes, schema statements, constant-false dead writes, and read-only
+   * `LOAD CSV` (even when `queryType` is `"r"`). Check alongside `queryType`
+   * when enforcing read-only gates.
+   */
+  readonly writeRouted: boolean;
   /** Engine-reported wall-clock milliseconds for the statement (ADR-0221): parse, plan and run. */
   readonly elapsedMs: number;
   /** The phase split of `elapsedMs` (ADR-0491): parse and lowering window. */
@@ -410,6 +417,8 @@ export class Result {
   /** The 11 mutation counters. */
   readonly stats: Stats;
   readonly queryType: QueryType;
+  /** Whether the statement routes through the write engine (ADR-0937; see ResultSummary). */
+  readonly writeRouted: boolean;
   readonly namespace: Namespace;
   /** The statement's auto-commit bookmark, or `null` (see ResultSummary). */
   readonly bookmark: string | null;

@@ -152,6 +152,9 @@ internal static unsafe partial class NativeMethods
     internal static partial nint relate_result_query_type(nint result);
 
     [LibraryImport(LibraryName)]
+    internal static partial byte relate_result_is_write_routed(nint result);
+
+    [LibraryImport(LibraryName)]
     internal static partial nint relate_result_plan_cache(nint result);
 
     [LibraryImport(LibraryName)]

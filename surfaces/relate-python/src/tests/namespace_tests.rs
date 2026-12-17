@@ -80,11 +80,25 @@ fn explain_create_reports_write_type_without_executing() {
         // (ADR-0162) without running it.
         let explained = db.execute(py, "EXPLAIN CREATE (n)", None, false).unwrap();
         assert_eq!(explained.query_type, "w");
+        assert!(explained.write_routed);
         assert_eq!(explained.namespace, "neo4j");
         // The CREATE never executed: the graph is still empty.
         let after = db.execute(py, "MATCH (n) RETURN n", None, false).unwrap();
         assert!(after.data.bind(py).is_empty());
         assert_eq!(after.query_type, "r");
+        assert!(!after.write_routed);
+        // ADR-0937: dead writes and read-only LOAD CSV report query_type "r"
+        // while staying write_routed.
+        let dead_write = db
+            .classify(py, "MATCH (n) WHERE false CREATE (:Zed)", None)
+            .unwrap();
+        assert_eq!(dead_write.query_type, "r");
+        assert!(dead_write.write_routed);
+        let load_csv = db
+            .classify(py, "LOAD CSV FROM 'file:///x.csv' AS r RETURN r", None)
+            .unwrap();
+        assert_eq!(load_csv.query_type, "r");
+        assert!(load_csv.write_routed);
         assert_eq!(db.node_count(py).unwrap(), 0);
     });
 }

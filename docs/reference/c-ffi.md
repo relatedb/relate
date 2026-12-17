@@ -108,7 +108,7 @@ refusal conventions is
   `relate_row_count`, `relate_column_name`,
   `relate_result_is_error`, `relate_result_error_json`,
   `relate_result_bookmark`, `relate_result_query_type`,
-  `relate_result_namespace`, `relate_result_stats`,
+  `relate_result_is_write_routed`, `relate_result_namespace`, `relate_result_stats`,
   `relate_result_notifications`, `relate_result_plan_json`,
   `relate_result_elapsed_ms` / `_parse_ms` / `_plan_ms` / `_execute_ms`
 - **Value walker** — `relate_value_at`, `relate_value_kind`

@@ -32,10 +32,13 @@ public final class Transaction {
         func check(_ result: QueryResult) throws(RelateError) {
             // The statement ran, but only in this transaction's overlay,
             // which a read always rolls back. Refusing here is what tells
-            // the caller the write was never going to land.
-            if isReadOnly, result.queryType != .read {
+            // the caller the write was never going to land. Also refuse
+            // write-routed statements whose `queryType` is `.read` (ADR-0937:
+            // constant-false dead writes and read-only `LOAD CSV`).
+            if isReadOnly, result.queryType != .read || result.writeRouted {
+                let kind = result.queryType == .read ? "write" : "\(result.queryType)"
                 throw RelateError.misuse(
-                    "a \(result.queryType) statement ran in a read; nothing it changed is kept — use a write")
+                    "a \(kind) statement ran in a read; nothing it changed is kept — use a write")
             }
         }
     }

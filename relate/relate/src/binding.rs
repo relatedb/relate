@@ -255,8 +255,13 @@ pub fn execute_wire(
 /// // A PROFILE-wrapped write classifies `w` and never executes.
 /// let envelope = classify_wire(&mut conn, "PROFILE CREATE (n:Person)", None);
 /// assert_eq!(envelope["queryType"], "w");
+/// assert_eq!(envelope["writeRouted"], true);
 /// assert!(envelope["plan"].is_object());
 /// assert_eq!(execute_wire(&mut conn, "MATCH (n:Person) RETURN count(n) AS c", None)["rows"][0]["c"], 0);
+/// // A dead write reports queryType `r` (ADR-0937) while staying writeRouted.
+/// let dead = classify_wire(&mut conn, "MATCH (n) WHERE false CREATE (:Zed)", None);
+/// assert_eq!(dead["queryType"], "r");
+/// assert_eq!(dead["writeRouted"], true);
 /// // A syntax error echoes the caller's own statement — no EXPLAIN wrap.
 /// let envelope = classify_wire(&mut conn, "MATCH (n RETURN n", None);
 /// let error = envelope["error"].as_str().unwrap();
@@ -272,17 +277,19 @@ pub fn classify_wire(
         Ok(params) => params,
         Err(envelope) => return envelope,
     };
-    // The statement_envelope shape, extended with the one fact
-    // classification exists to report: the plan-derived query type (the
-    // envelope carries no query type on a run — a run's type is its
-    // outcome, not its gate).
+    // The statement_envelope shape, extended with the two facts
+    // classification exists to report: the plan-derived query type and the
+    // conservative write-routing flag (ADR-0937; the envelope carries neither
+    // on a plain run — a run's type is its outcome, not its gate).
     match conn.classify(query, params).and_then(|result| {
         let query_type = result.header.query_type.as_str();
+        let write_routed = result.is_write_routed();
         query_result_to_wire(&result).map(|mut envelope| {
-            envelope
+            let obj = envelope
                 .as_object_mut()
-                .expect("the canonical envelope is an object")
-                .insert("queryType".into(), query_type.into());
+                .expect("the canonical envelope is an object");
+            obj.insert("queryType".into(), query_type.into());
+            obj.insert("writeRouted".into(), write_routed.into());
             envelope
         })
     }) {

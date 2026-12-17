@@ -164,10 +164,10 @@ fn gather_store(conn: &mut Connection) -> Result<GraphData, Refusal> {
 /// is refused before it can run.
 fn gather_query(conn: &mut Connection, query: &str) -> Result<GraphData, Refusal> {
     let plan = conn.query(&format!("EXPLAIN {query}")).map_err(io_err)?;
-    if plan.header.query_type != QueryType::Read {
+    if plan.header.query_type != QueryType::Read || plan.is_write_routed() {
         return Err(io_err(".graph only draws read-only queries"));
     }
-    let result = conn.query(query).map_err(io_err)?;
+    let result = conn.with_read_only(|c| c.query(query)).map_err(io_err)?;
     let mut c = Collector::default();
     for row in result.rows.iter().take(MAX_ROWS) {
         row.iter().for_each(|v| c.value(v, 0));
@@ -322,6 +322,17 @@ mod tests {
         assert!(!out.contains('z'));
         let (r, _) = run_in(&mut c, &db, "MATCH (n) DETACH DELETE n");
         assert!(r.is_err());
+        // Dead writes and LOAD CSV report QueryType::Read (ADR-0937) but stay
+        // write-routed; .graph must refuse them too.
+        let (r, _) = run_in(&mut c, &db, "MATCH (n) WHERE false CREATE (:Zed)");
+        assert!(r.is_err());
+        let (r, _) = run_in(
+            &mut c,
+            &db,
+            "MATCH (n) LOAD CSV FROM 'file:///x.csv' AS r RETURN r",
+        );
+        assert!(r.is_err());
+        assert!(gather_query(&mut c, "LOAD CSV FROM 'file:///x.csv' AS r RETURN r").is_err());
         let (_, rows) = (0, c.query("MATCH (n) RETURN count(n)").unwrap().rows);
         assert_eq!(rows[0][0], Value::Int(3));
     }

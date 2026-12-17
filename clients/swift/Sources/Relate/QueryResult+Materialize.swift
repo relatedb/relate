@@ -28,6 +28,7 @@ extension QueryResult {
         }
         let queryTypeName = try required(relate_result_query_type(result), "query type")
         let queryType = try QueryType.decode(queryTypeName)
+        let writeRouted = relate_result_is_write_routed(result) != 0
         let namespaceName = try required(relate_result_namespace(result), "namespace")
         let namespace = try DatabaseNamespace.decode(namespaceName)
         var plan: PlanDocument? = nil
@@ -44,6 +45,7 @@ extension QueryResult {
             rows: rows,
             bookmark: bookmark,
             queryType: queryType,
+            writeRouted: writeRouted,
             namespace: namespace,
             stats: try decodeMetadata(
                 QueryStats.self, try required(relate_result_stats(result), "stats"), what: "stats"),

@@ -24,6 +24,30 @@ fn a_registry_defaults_to_the_adr_0435_limits_and_takes_configured_ones() {
     assert_eq!(TxRegistry::with_limits(configured).limits(), configured);
 }
 
+/// `queryType` reports `r` for a read-only `LOAD CSV` and a dead write
+/// (ADR-0937); a READ transaction still refuses both, as write-routed.
+#[test]
+fn a_read_tx_refuses_load_csv_and_dead_writes() {
+    let db = db();
+    let txs = TxRegistry::new();
+    for statement in [
+        "LOAD CSV FROM 'file:///x.csv' AS r RETURN r",
+        "MATCH (n) WHERE false CREATE (:Zed)",
+    ] {
+        let body = json!({"accessMode": "READ", "statement": statement}).to_string();
+        let reply = dispatch(&db, &tx_post("/db/neo4j/query/v2/tx", &body), OPEN, &txs);
+        assert_eq!(reply.status, 400, "{statement}");
+        let body = body_json(&reply);
+        assert!(
+            body["errors"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("READ transaction"),
+            "{statement}: {body}"
+        );
+    }
+}
+
 /// The READ guard classifies the statement as sent
 /// (`Connection::classify`): a syntactically bad begin statement is the
 /// 400 envelope quoting the caller's own text — never the

@@ -489,6 +489,12 @@ the wrapped statement's type, a caller can route read-only from writing
 statements from `EXPLAIN` without executing anything; over Bolt the same
 code rides the `type` key of the SUCCESS that ends the result, which Neo4j
 drivers read as the summary's query type (ADR-0309).
+`QueryResult::is_write_routed()` reports the engine's conservative write
+classification beside it: `true` for any write clause (a dead write behind a
+constant-false predicate included), `LOAD CSV`, schema DDL or a writing
+procedure. `queryType` follows Neo4j and reports `r` for a dead write and a
+read-only `LOAD CSV` (ADR-0937); a READ gate checks both, so neither slips
+past it.
 A surface that gates statement access — the MCP tools' read/write split,
 the HTTP `READ` transaction guard — classifies through
 `Connection::classify`: the `EXPLAIN` run's result shape (query type, plan

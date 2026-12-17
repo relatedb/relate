@@ -504,6 +504,11 @@ them during marshalling):
   returned columns) or `"s"` (schema), the split per ADR-0332; any other value
   is an `ABI contract violated: query type ...` error. EXPLAIN
   and PROFILE report the wrapped statement's type without executing it.
+- `result.writeRouted` / `result.consume().writeRouted` (`boolean`) —
+  conservative write-routing flag (ADR-0937): `true` whenever the statement
+  routes through the write engine, including constant-false dead writes and
+  read-only `LOAD CSV` statements whose `queryType` is `"r"`. Check alongside
+  `queryType` when enforcing read-only gates.
 - `result.consume().elapsedMs` (`number`) — the engine-reported statement
   elapsed in wall-clock milliseconds (ADR-0221): parse, plan and run,
   measured once in the engine, excluding client-side marshalling.

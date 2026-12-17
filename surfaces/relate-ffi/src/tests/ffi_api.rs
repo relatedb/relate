@@ -2,9 +2,9 @@ use super::*;
 use crate::abi::relate_status;
 use crate::result::{
     relate_column_count, relate_destroy_result, relate_result_elapsed_ms, relate_result_error_json,
-    relate_result_is_error, relate_result_namespace, relate_result_notifications,
-    relate_result_plan_cache, relate_result_plan_json, relate_result_query_type,
-    relate_result_stats, relate_row_count, relate_value_at,
+    relate_result_is_error, relate_result_is_write_routed, relate_result_namespace,
+    relate_result_notifications, relate_result_plan_cache, relate_result_plan_json,
+    relate_result_query_type, relate_result_stats, relate_row_count, relate_value_at,
 };
 use crate::support::{
     cell, int_of, open_memory, result_error_shape, run, take_error_json, Session,
@@ -72,6 +72,7 @@ fn ffi_statement_failure_rides_the_result_with_the_engine_classification() {
         assert_eq!(relate_column_count(result), 0);
         assert_eq!(relate_row_count(result), 0);
         assert!(relate_result_query_type(result).is_null());
+        assert_eq!(relate_result_is_write_routed(result), 0);
         assert!(relate_result_plan_cache(result).is_null());
         assert!(relate_result_namespace(result).is_null());
         assert!(relate_result_stats(result).is_null());

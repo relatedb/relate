@@ -55,7 +55,9 @@ transaction. After a failed statement the transaction stays failed until
 the read access mode; a write comes back as an `error` envelope and the
 data is untouched. `db.classify(query, paramsJson)` plans the statement and
 never executes it: the envelope carries `queryType` (`"r"`, `"w"`, `"rw"`,
-`"s"`) and the plan, with no rows.
+`"s"`), `writeRouted` (`boolean`, ADR-0937: `true` for writes, schema
+statements, constant-false dead writes and read-only `LOAD CSV`), and the plan,
+with no rows.
 
 ## Storage
 

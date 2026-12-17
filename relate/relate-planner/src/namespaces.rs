@@ -19,7 +19,7 @@ use crate::clause_kind::ir_clause_keyword;
 use crate::LogicalPlan;
 
 /// The write classifier is a projection of the one shared clause fold
-/// ([`crate::access::plan_access`]): each part's TOP-LEVEL clauses (plus
+/// ([`crate::access::plan_access_for`]): each part's TOP-LEVEL clauses (plus
 /// `NEXT` stages, `WHEN`/`ELSE` branch bodies and `CALL { … }` bodies,
 /// ADR-0820) — it deliberately does NOT descend into expression
 /// subqueries, because a read-only `CALL { … }` nested in an
@@ -27,7 +27,7 @@ use crate::LogicalPlan;
 /// as a write. Schema (index/constraint DDL) counts as a write here; see
 /// [`crate::access::Access::is_write`].
 pub fn is_write(plan: &LogicalPlan) -> bool {
-    crate::access::plan_access(plan, &mut |_| false).is_write()
+    crate::access::plan_access_for(plan, crate::access::AccessView::Gate, &mut |_| false).is_write()
 }
 
 /// Whether any `CALL` of a write procedure appears anywhere in the plan.

@@ -150,3 +150,26 @@ fn classify_is_a_query_verb_flag_only() {
         "the top-level help documents no flag the bare form rejects: {stdout}"
     );
 }
+
+#[test]
+fn classify_reports_dead_writes_and_load_csv_reads_as_r() {
+    for (statement, expected) in [
+        ("MATCH (n) WHERE false CREATE (:Zed)", "r"),
+        ("MATCH (n) WHERE 1 = 2 SET n.a = 1", "r"),
+        ("LOAD CSV FROM 'file:///x.csv' AS r RETURN r", "r"),
+        ("MATCH (n) WITH n LIMIT 0 CREATE (:Zed)", "w"),
+        ("UNWIND [] AS i CREATE (:Zed)", "w"),
+        ("MATCH (n) WHERE 1 = 2 MERGE (:Zed)", "w"),
+        ("CREATE (:Zed)", "w"),
+    ] {
+        let (status, stdout, stderr) = run_cli(Opts::new(&[
+            "query",
+            "--classify",
+            "--mode",
+            "json",
+            statement,
+        ]));
+        assert!(status.success(), "{statement}: {stderr}");
+        assert_eq!(json_of(&stdout)["queryType"], expected, "{statement}");
+    }
+}

@@ -247,15 +247,23 @@ impl Gate {
         }
     }
 
-    /// The one access decision, exhaustive over the gate and the plan's
-    /// query type.
-    fn check(self, query_type: QueryType) -> Result<(), ToolError> {
+    /// The one access decision, exhaustive over the gate, the plan's query
+    /// type and its write route. `queryType` follows Neo4j (`r` for a dead
+    /// write and a read-only `LOAD CSV`, ADR-0937); the write route is the
+    /// engine's conservative classification, so a read refuses anything
+    /// write-routed and a write admits it.
+    fn check(self, classified: &QueryResult) -> Result<(), ToolError> {
+        let query_type = classified.header.query_type;
+        let write_routed = classified.is_write_routed();
         let allowed = match self {
-            Self::Read => matches!(query_type, QueryType::Read),
-            Self::Write => matches!(
-                query_type,
-                QueryType::Write | QueryType::ReadWrite | QueryType::Schema
-            ),
+            Self::Read => matches!(query_type, QueryType::Read) && !write_routed,
+            Self::Write => {
+                write_routed
+                    || matches!(
+                        query_type,
+                        QueryType::Write | QueryType::ReadWrite | QueryType::Schema
+                    )
+            }
             Self::Schema => matches!(query_type, QueryType::Schema),
         };
         if allowed {
@@ -445,10 +453,15 @@ impl<'a> Tools<'a> {
         gate: Gate,
     ) -> Result<QueryOutcome, ToolError> {
         let classified = self.gate(statement, params.clone(), gate)?;
-        let result = self
-            .conn
-            .query_with_params(statement, params)
-            .map_err(|e| engine_error(&e))?;
+        // A read runs armed read-only: were the classification ever to
+        // drift, the engine's access mode still refuses a mutation.
+        let result = if gate == Gate::Read {
+            self.conn
+                .with_read_only(|conn| conn.query_with_params(statement, params))
+        } else {
+            self.conn.query_with_params(statement, params)
+        }
+        .map_err(|e| engine_error(&e))?;
         Ok(QueryOutcome { result, classified })
     }
 
@@ -468,7 +481,7 @@ impl<'a> Tools<'a> {
             .conn
             .classify(statement, params)
             .map_err(|e| engine_error(&e))?;
-        gate.check(classified.header.query_type)?;
+        gate.check(&classified)?;
         Ok(classified)
     }
 

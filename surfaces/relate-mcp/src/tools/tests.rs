@@ -71,6 +71,45 @@ fn read_cypher_returns_the_rows_and_refuses_a_write() {
     );
 }
 
+/// `queryType` reports `r` for a read-only `LOAD CSV` and a dead write
+/// (ADR-0937), but both stay write-routed: the read tool refuses them (no
+/// host file read, no reliance on the constant fold) and the write tool
+/// admits the dead write.
+#[test]
+fn read_cypher_refuses_load_csv_and_dead_writes_and_write_cypher_admits_them() {
+    let (_db, mut conn) = store();
+    for statement in [
+        "LOAD CSV FROM 'file:///x.csv' AS r RETURN r",
+        "MATCH (n) WHERE false CREATE (:Zed)",
+    ] {
+        let err = Tools::new(&mut conn, Limits::shipped())
+            .call(
+                READ_CYPHER,
+                serde_json::json!({"statement": statement})
+                    .as_object()
+                    .unwrap(),
+            )
+            .unwrap_err();
+        assert_eq!(err, ToolError::ReadOnly, "{statement}");
+    }
+    let count = conn.query("MATCH (n:Zed) RETURN count(n) AS c").unwrap();
+    assert_eq!(count.rows[0][0], relate::Value::Int(0));
+
+    let classified = conn
+        .classify("MATCH (n) WHERE false CREATE (:Zed)", BTreeMap::new())
+        .unwrap();
+    assert_eq!(classified.header.query_type, QueryType::Read);
+    assert!(classified.is_write_routed());
+    Tools::new(&mut conn, Limits::shipped())
+        .call(
+            WRITE_CYPHER,
+            serde_json::json!({"statement": "MATCH (n) WHERE false CREATE (:Zed)"})
+                .as_object()
+                .unwrap(),
+        )
+        .expect("the write tool admits a dead write");
+}
+
 /// The gate classifies the statement as sent (`Connection::classify`), so
 /// the preambles a wrapped `EXPLAIN` could never parse now classify: a
 /// PROFILEd read is served, a PROFILEd write is refused as the write it

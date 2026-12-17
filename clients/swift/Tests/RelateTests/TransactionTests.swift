@@ -58,6 +58,13 @@ import Testing
         }
         #expect(message.contains("schema statement ran in a read"))
         #expect(try conn.query("SHOW INDEXES").count == indexes)
+        // ADR-0937: dead writes report queryType == .read but remain writeRouted;
+        // a read transaction still refuses them.
+        message = try misuseMessage {
+            _ = try conn.read { tx in try tx.query("MATCH (n) WHERE false CREATE (:Sneaky)") }
+        }
+        #expect(message.contains("write statement ran in a read"))
+        #expect(try countNodes("Sneaky", in: conn) == 0)
         // The connection is back in auto-commit: a new transaction begins.
         try conn.transaction { tx in try tx.query("CREATE (:Kept)") }
         #expect(try countNodes("Kept", in: conn) == 1)

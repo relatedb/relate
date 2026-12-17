@@ -137,6 +137,7 @@ impl Connection {
                     result,
                     facts.stamp.namespace.into(),
                     facts.stamp.qtype,
+                    facts.stamp.write_route,
                     stamp_tail,
                 )
                 .with_commit_sequence(commit_sequence),

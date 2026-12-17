@@ -151,7 +151,7 @@ convert to networkx/igraph without a bridge dependency (see
 `relate.Database` is the thin native handle under `connect()` — use it
 for `execute_arrow()` (Arrow IPC stream bytes), engine lifecycle
 (`flush`, explicit transactions), or its `QueryResult` (dict rows
-plus `namespace` / `query_type` / `bookmark` / `column_types` /
+plus `namespace` / `query_type` / `write_routed` / `bookmark` / `column_types` /
 `notifications` / `plan`).
 Everything ergonomic lives on the DB-API side; see
 `references/native-api.md` for the comparison.
@@ -160,7 +160,9 @@ Everything ergonomic lives on the DB-API side; see
 
 `conn.classify(statement, parameters=None)` plans a statement **as
 sent** — parameters bound, nothing executed — and returns a
-`ResultSummary` carrying the plan-derived `query_type`, the structured
+`ResultSummary` carrying the plan-derived `query_type`, the conservative
+`write_routed` flag (ADR-0937: `True` for writes, schema statements,
+constant-false dead writes and read-only `LOAD CSV`), the structured
 `plan` and the plan-time `notifications`: the access gate's classifier.
 `classify("PROFILE CREATE (n)")` answers `"w"` and creates nothing; a
 syntax error raises the same mapped exception text `execute` reports (the

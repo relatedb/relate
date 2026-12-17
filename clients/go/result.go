@@ -78,6 +78,11 @@ type Result struct {
 	// or QueryTypeSchema, the split per ADR-0332. EXPLAIN and PROFILE
 	// report the wrapped statement's type.
 	QueryType QueryType
+	// WriteRouted reports whether the statement routes through the write
+	// engine (ADR-0937), including constant-false dead writes and read-only
+	// LOAD CSV whose QueryType is QueryTypeRead. Check alongside QueryType
+	// when enforcing read-only gates.
+	WriteRouted bool
 	// Namespace is the statement's resolved namespace (ADR-0117) as a
 	// typed Namespace: NamespaceNeo4j or NamespaceSystem. It is the USE
 	// target when the statement carries a USE clause, otherwise the
@@ -286,6 +291,7 @@ func readResult(res C.relate_query_result) (*Result, error) {
 	}
 	out := &Result{Columns: make([]string, cols), Rows: make([][]any, rowsN)}
 	out.QueryType = queryType
+	out.WriteRouted = C.relate_result_is_write_routed(res) != 0
 	out.Namespace = namespace
 	out.Bookmark = C.GoString(C.relate_result_bookmark(res))
 	// The stats JSON is result-owned too (NULL only on an error result,

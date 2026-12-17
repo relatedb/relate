@@ -147,7 +147,8 @@ fn run_tx_statement(
         // own success status.
         return Ok(bookmarks_only_reply(success_status, media_type));
     };
-    if matches!(entry.mode, AccessMode::Read) {
+    let read = matches!(entry.mode, AccessMode::Read);
+    if read {
         // Classified with the statement's own parameters bound — the one
         // gate policy both READ-gating surfaces share (the MCP tools bind
         // the call's params the same way), so the plan is exactly the
@@ -160,21 +161,31 @@ fn run_tx_statement(
             Ok(classified) => classified,
             Err(e) => return Err(run_error(&e)),
         };
-        if classified.header.query_type != relate::QueryType::Read {
+        if classified.header.query_type != relate::QueryType::Read || classified.is_write_routed() {
             return Err(crate::reply::bad_request(
                 "writing is not allowed in a READ transaction",
             ));
         }
     }
-    run_on(
-        &mut entry.conn,
-        &statement,
-        parameters,
-        include_counters,
-        media_type,
-        dialect,
-        success_status,
-    )
+    // A READ transaction's statement runs armed read-only: were the
+    // classification ever to drift, the engine's access mode still refuses
+    // a mutation (and the prior mode is restored for the next classify).
+    let run = |conn: &mut relate::Connection| {
+        run_on(
+            conn,
+            &statement,
+            parameters,
+            include_counters,
+            media_type,
+            dialect,
+            success_status,
+        )
+    };
+    if read {
+        entry.conn.with_read_only(run)
+    } else {
+        run(&mut entry.conn)
+    }
 }
 
 /// `POST /db/{db}/query/v2/tx`: open an explicit transaction (the engine's

@@ -8,7 +8,8 @@ use relate_core::{Error, PreviewFeatures, Result};
 use relate_model::wire::{Notification, NotificationKind};
 use relate_ontology::{GraphModel, OntologyToolCatalog, ResolvedTool};
 use relate_planner::{
-    plan, plan_missing_parameters_where, plan_parameter_names, query_type, LogicalPlan, QueryType,
+    is_write, plan, plan_missing_parameters_where, plan_parameter_names, query_type, LogicalPlan,
+    QueryType,
 };
 
 use crate::graph::Graph;
@@ -68,15 +69,27 @@ fn lint_tool(graph: &ExecGraph<'_>, tool: &ResolvedTool, preview: PreviewFeature
             return;
         }
     };
-    let qtype = query_type(&logical, &mut is_write_proc);
-    if tool.is_read_only() && qtype != QueryType::Read {
+    let qtype = query_type(
+        &logical,
+        &std::collections::BTreeMap::new(),
+        &mut is_write_proc,
+    );
+    // Conservative check alongside `query_type` (ADR-0937): `query_type`
+    // classifies dead writes and read-only `LOAD CSV` as `Read` to match
+    // Neo4j, while `is_write` keeps the conservative write-route view, and
+    // `query_type` covers write procedures that `is_write` ignores.
+    if tool.is_read_only() && (qtype != QueryType::Read || is_write(&logical)) {
+        let classification = if qtype != QueryType::Read {
+            qtype.as_str()
+        } else {
+            "write-routed"
+        };
         push_lint(
             graph,
             NotificationKind::OntologyToolReadQueryMutates,
             format!(
                 "ontology tool '{}' is declared CANONICAL_READ_QUERY but classifies as '{}'",
-                tool.name,
-                qtype.as_str()
+                tool.name, classification
             ),
         );
     }

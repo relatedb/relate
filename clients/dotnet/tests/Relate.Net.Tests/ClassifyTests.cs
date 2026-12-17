@@ -14,10 +14,22 @@ public class ClassifyTests
         {
             var classified = t.Connection.Classify(src);
             Assert.Equal(QueryType.Write, classified.QueryType);
+            Assert.True(classified.WriteRouted);
             Assert.NotNull(classified.PlanJson);
             Assert.Empty(classified);
         }
         Assert.Equal(0L, t.Connection.Query("MATCH (n:Person) RETURN count(n) AS c").Scalar<long>());
+        // ADR-0937: dead writes and read-only LOAD CSV report QueryType.Read
+        // with WriteRouted == true; pure reads keep WriteRouted == false.
+        foreach (var src in new[] { "MATCH (n) WHERE false CREATE (:Zed)", "LOAD CSV FROM 'file:///x.csv' AS r RETURN r" })
+        {
+            var classified = t.Connection.Classify(src);
+            Assert.Equal(QueryType.Read, classified.QueryType);
+            Assert.True(classified.WriteRouted);
+        }
+        var pureRead = t.Connection.Classify("MATCH (n) RETURN n");
+        Assert.Equal(QueryType.Read, pureRead.QueryType);
+        Assert.False(pureRead.WriteRouted);
     }
 
     [Fact]

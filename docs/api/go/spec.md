@@ -245,6 +245,11 @@ alive:
   other value as an ABI contract violation. EXPLAIN and PROFILE report the
   wrapped statement's type without executing it, so `EXPLAIN CREATE (n)`
   reports `QueryTypeWrite` and creates nothing.
+- `Result.WriteRouted` (`bool`) — conservative write-routing flag (ADR-0937):
+  `true` whenever the statement routes through the write engine, including
+  constant-false dead writes and read-only `LOAD CSV` statements whose
+  `QueryType` is `QueryTypeRead`. Check alongside `QueryType` when enforcing
+  read-only gates.
 - `Result.Namespace` — the statement's *resolved* namespace (ADR-0117 §7)
   as the typed `Namespace` vocabulary: exactly `NamespaceNeo4j`
   (`"neo4j"`) or `NamespaceSystem` (`"system"`); the decoder refuses

@@ -370,6 +370,7 @@ class TestConsume:
         summary = db.execute("CREATE (n:P {name: 'b'})").consume()
         assert summary.counters["nodes_created"] == 1
         assert summary.query_type == "w"
+        assert summary.write_routed is True
         assert summary.namespace == "neo4j"
         assert summary.elapsed_ms >= 0.0
         # ADR-0491: the phase split is engine-stamped and partitions the

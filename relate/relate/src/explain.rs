@@ -97,10 +97,12 @@ fn merged_notifications(
 /// render, this path's execute-equivalent stage. It is taken lazily, at
 /// the header construction below the render, so the render's cost is
 /// measured into that EXECUTE arm and the total.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn explain_result(
     plan: &LogicalPlan,
     namespace: Namespace,
     query_type: QueryType,
+    write_route: bool,
     timing: impl FnOnce() -> TimingStamp,
     stats: &crate::stats::GraphPatternStats,
     statement_echo: String,
@@ -125,6 +127,7 @@ pub(crate) fn explain_result(
         Vec::new(),
         &[],
         query_type,
+        write_route,
         namespace,
         timing,
     ))

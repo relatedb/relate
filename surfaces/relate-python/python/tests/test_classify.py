@@ -25,6 +25,7 @@ def test_classify_profile_write_answers_write_and_creates_nothing(db):
     for statement in ("CREATE (n:Person)", "PROFILE CREATE (n:Person)"):
         summary = db.classify(statement)
         assert summary.query_type == "w", statement
+        assert summary.write_routed is True, statement
         assert summary.plan is not None, "the plan rides the summary"
         assert summary.counters["nodes_created"] == 0
     cursor = db.execute("MATCH (n:Person) RETURN count(n) AS c")
@@ -34,10 +35,22 @@ def test_classify_profile_write_answers_write_and_creates_nothing(db):
 def test_classify_read_carries_type_plan_and_notifications(db):
     summary = db.classify("MATCH (a:Person), (b:City) RETURN a, b")
     assert summary.query_type == "r"
+    assert summary.write_routed is False
     assert summary.plan["schema"] == "relate.plan/v1"
     assert summary.plan["profiled"] is False
     codes = [n["code"] for n in summary.notifications]
     assert "Neo.ClientNotification.Statement.CartesianProduct" in codes
+
+
+def test_classify_write_routed_dead_write_and_load_csv(db):
+    """ADR-0937: dead writes and read-only LOAD CSV report 'r' with write_routed=True."""
+    for statement in (
+        "MATCH (n) WHERE false CREATE (:Zed)",
+        "LOAD CSV FROM 'file:///x.csv' AS r RETURN r",
+    ):
+        summary = db.classify(statement)
+        assert summary.query_type == "r", statement
+        assert summary.write_routed is True, statement
 
 
 def test_classify_syntax_error_echoes_the_statement_as_sent(db):
@@ -73,6 +86,7 @@ def test_native_classify_mirrors_execute(native_db):
     """The native entry point, same shape as ``Database.execute``."""
     result = native_db.classify("PROFILE CREATE (n:Person)")
     assert result.query_type == "w"
+    assert result.write_routed is True
     assert result.plan is not None
     assert list(result.columns) == [] and list(result.data) == []
     count = native_db.execute("MATCH (n:Person) RETURN count(n) AS c")

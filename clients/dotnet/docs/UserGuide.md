@@ -271,6 +271,7 @@ Anything else throws `InvalidCastException`.
 | Member | Description |
 |---|---|
 | `QueryType` | `Read`, `Write`, `ReadWrite` or `Schema`. |
+| `WriteRouted` | `true` when the statement routes through the write engine (ADR-0937), including dead writes and read-only `LOAD CSV` whose `QueryType` is `Read`. |
 | `Counters` | `QueryCounters`: `NodesCreated`, `RelationshipsDeleted`, `PropertiesSet`, `IndexesAdded`, … and `ContainsUpdates`. |
 | `Bookmark` | The bookmark of an auto-commit write, otherwise `null` (see [section 11](#11-bookmarks)). |
 | `Namespace` | The namespace the statement ran in. |

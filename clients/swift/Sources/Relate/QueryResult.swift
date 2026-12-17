@@ -21,6 +21,11 @@ public struct QueryResult: Sendable, Equatable {
     /// return is the bookmark) or an error result.
     public let bookmark: String?
     public let queryType: QueryType
+    /// Whether the statement routes through the write engine (ADR-0937): `true`
+    /// for writes, schema statements, constant-false dead writes and read-only
+    /// `LOAD CSV` (even when `queryType == .read`). Check alongside `queryType`
+    /// when enforcing read-only gates.
+    public let writeRouted: Bool
     /// The resolved namespace (ADR-0117): the `USE` target, else the session's.
     public let namespace: DatabaseNamespace
     public let stats: QueryStats

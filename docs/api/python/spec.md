@@ -478,6 +478,11 @@ are stamped at the end of execution):
   write with no returned columns), `"rw"` (a write with returned columns)
   or `"s"` (schema), the split per ADR-0332. EXPLAIN and PROFILE report
   the wrapped statement's type without executing it.
+- `QueryResult.write_routed` (`bool`) — conservative write-routing flag
+  (ADR-0937): `True` whenever the statement routes through the write engine,
+  including constant-false dead writes and read-only `LOAD CSV` statements
+  whose `query_type` is `"r"`. Check alongside `query_type` when enforcing
+  read-only gates.
 - `QueryResult.bookmark` (`str | None`) — the statement's bookmark
   (ADR-0502 §7): an auto-commit write's position in the engine's commit
   sequence, spelled `relate:<n>` (ADR-0310), with `n` monotonic per
@@ -714,6 +719,7 @@ See [`examples/result_graph.py`](examples/result_graph.py).
 `.stats`, with Neo4j's counting, ADR-0309: labels per node, one
 `properties_set` per property write, schema DDL in the index and
 constraint counters), `namespace` (resolved, ADR-0285), `query_type` (`r`/`w`/`rw`/`s`),
+`write_routed` (`bool`, ADR-0937: conservative write-routing flag, `True` for writes, schema statements, constant-false dead writes, and read-only `LOAD CSV`),
 `plan_cache` (LABS-1120: `"hit-template"`, `"hit-raw-fastpath"`, `"replan"`,
 `"miss"`, or `"bypassed"`), `elapsed_ms` — the engine-reported wall-clock milliseconds for the
 statement (ADR-0221): parse, plan and run, stamped once in the engine and

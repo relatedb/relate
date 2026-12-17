@@ -322,4 +322,5 @@ byte-for-byte stable. The policy forks below were agreed with the maintainer on
 
 ## Later references
 
+- [ADR-0937](./0937-query-type-dead-writes-and-load-csv-reads.md): `queryType` now reports a `LOAD CSV` as a read and a data write on a provably empty row stream as no write, so a bare `LOAD CSV … RETURN` is `r` and a write after a constant-false filter reports `r`; the conservative classification this record describes remains in the namespace gate.
 - [ADR-0820](./0820-call-subquery-classified-by-body.md): a top-level `CALL { … }` is now classified by its body (read-only body → `r`; `IN TRANSACTIONS` stays a write), superseding the outright write classification this record describes.

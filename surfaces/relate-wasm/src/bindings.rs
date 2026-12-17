@@ -204,8 +204,9 @@ impl RelateDb {
     /// Classify one statement without executing it (`relate::classify_wire`,
     /// ADR-0773): the wire envelope of the statement **as sent** — no
     /// columns or rows, the structured plan and the plan-time
-    /// notifications, plus `queryType`, the plan-derived classification
-    /// the envelope carries only here. A caller-typed `PROFILE`
+    /// notifications, plus `queryType` (the plan-derived classification) and
+    /// `writeRouted` (the conservative write-routing flag, ADR-0937) that the
+    /// envelope carries only here. A caller-typed `PROFILE`
     /// classifies as the statement it wraps and never runs; a syntax
     /// error echoes the caller's own statement, caret included, exactly
     /// as `execute` reports it. `query` and `paramsJson` follow the

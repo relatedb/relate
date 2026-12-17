@@ -73,6 +73,7 @@ module.exports = {
   row_count: lib.func("int64 relate_row_count(void *r)"),
   column_name: lib.func("str relate_column_name(void *r, int64 col)"),
   result_query_type: lib.func("str relate_result_query_type(void *r)"),
+  result_is_write_routed: lib.func("uint8_t relate_result_is_write_routed(void *r)"),
   result_namespace: lib.func("str relate_result_namespace(void *r)"),
   result_stats: lib.func("str relate_result_stats(void *r)"),
   // The statement's query notifications (ADR-0363) as a JSON array string in

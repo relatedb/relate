@@ -44,6 +44,7 @@ internal static unsafe class ResultReader
                 schema.Columns,
                 records,
                 ResultMetadataReader.ReadQueryType(Native.PtrToString(relate_result_query_type(result))),
+                relate_result_is_write_routed(result) != 0,
                 Native.RequiredString(relate_result_namespace(result)),
                 ResultMetadataReader.ReadCounters(Native.PtrToString(relate_result_stats(result))),
                 ResultMetadataReader.ReadNotifications(Native.PtrToString(relate_result_notifications(result))),

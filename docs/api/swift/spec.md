@@ -88,6 +88,7 @@ public struct QueryResult: Sendable {
                                                  // nil for a read, an empty write pipeline, EXPLAIN, a statement
                                                  // inside an explicit transaction, or an error result
     public let queryType: QueryType              // ADR-0162: .read "r" | .write "w" | .readWrite "rw" | .schema "s"
+    public let writeRouted: Bool                 // ADR-0937: true when write-routed (writes, schema, dead writes, read-only LOAD CSV)
     public let namespace: DatabaseNamespace      // ADR-0117: .neo4j | .system (USE target, else session)
     public let stats: QueryStats                 // ADR-0216: the canonical 11 counters
     public let notifications: [QueryNotification] // ADR-0363: [] on a plain run

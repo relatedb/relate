@@ -196,6 +196,7 @@ result has no cells).
 | `relate_result_error_json(result)` | `const char *` | the error shape on an error result, NULL on a good result |
 | `relate_result_bookmark(result)` | `const char *` | the auto-commit bookmark (see Bookmarks) |
 | `relate_result_query_type(result)` | `const char *` | the query type (ADR-0162): exactly `"r"`, `"w"`, `"rw"` or `"s"`, classified from the plan; EXPLAIN/PROFILE report the wrapped statement's type |
+| `relate_result_is_write_routed(result)` | `uint8_t` | conservative write-routing flag (ADR-0937): `1` when the statement routes through the write engine (including constant-false dead writes and read-only `LOAD CSV` whose query type is `"r"`), `0` otherwise, on an error result, or on NULL |
 | `relate_result_plan_cache(result)` | `const char *` | the plan-cache stage (ADR-0503, ADR-0687, ADR-0700): exactly `"hit-template"`, `"hit-raw-fastpath"`, `"replan"`, `"miss"` or `"bypassed"` |
 | `relate_result_namespace(result)` | `const char *` | the resolved namespace (ADR-0117): exactly `"neo4j"` or `"system"` — the `USE` target when the statement carries one, otherwise the session namespace |
 | `relate_result_stats(result)` | `const char *` | the mutation counters as a JSON object string (ADR-0216): the canonical 11, snake_case, zeros included |

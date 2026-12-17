@@ -64,8 +64,11 @@ by default — is where statements without a `USE` clause run.
 Every good result carries metadata (ADR-0285), readable while the result
 lives (result-owned; freed by `relate_destroy_result`):
 `relate_result_query_type` is the statement's plan-time classification —
-`"r"`, `"w"`, `"rw"` or `"s"` (ADR-0162) — so a client can tell reads from
-writes without parsing Cypher. `relate_result_plan_cache` reports which
+`"r"`, `"w"`, `"rw"` or `"s"` (ADR-0162) — and `relate_result_is_write_routed`
+reports the conservative write-routing flag (ADR-0937, `1` for writes, schema
+statements, constant-false dead writes and read-only `LOAD CSV`), so a client
+can tell reads from writes without parsing Cypher and enforce read-only gates
+safely. `relate_result_plan_cache` reports which
 plan-cache stage (ADR-0503, ADR-0687, ADR-0700) served the plan —
 `"hit-template"`, `"hit-raw-fastpath"`, `"replan"`, `"miss"` or `"bypassed"`.
 `relate_classify_params` (ADR-0773) goes

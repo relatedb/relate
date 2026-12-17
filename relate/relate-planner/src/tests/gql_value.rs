@@ -8,7 +8,7 @@ use relate_names::{PropKeyId, Token, TokenResolver};
 
 use crate::{
     is_write, plan, plan_is_create_only, plan_of, plan_output_names_expect, plan_parameter_names,
-    plan_with_tokens, query_type, rejection, NoPatternStats, QueryType,
+    plan_with_tokens, rejection, type_of, NoPatternStats, QueryType,
 };
 
 fn raw_query(value_defs: Vec<ValueClause>, parts: Vec<SingleQuery>) -> Query {
@@ -475,25 +475,17 @@ fn value_statements_classify_by_query_type() {
         "{ VALUE x = 1 RETURN x } UNION { VALUE x = 1 RETURN x }",
         "VALUE x = EXISTS { CALL { RETURN 1 AS a } RETURN a } RETURN x",
     ] {
-        let lp = plan_of(read_cypher);
-        assert!(!is_write(&lp), "must not classify as write: {read_cypher}");
-        assert_eq!(
-            query_type(&lp, &mut |_| false),
-            QueryType::Read,
-            "{read_cypher}"
+        assert!(
+            !is_write(&plan_of(read_cypher)),
+            "must not classify as write: {read_cypher}"
         );
+        assert_eq!(type_of(read_cypher), QueryType::Read, "{read_cypher}");
     }
 
     assert!(is_write(&plan_of("VALUE x = 1 CREATE (:N {v: x})")));
+    assert_eq!(type_of("VALUE x = 1 CREATE (:N {v: x})"), QueryType::Write);
     assert_eq!(
-        query_type(&plan_of("VALUE x = 1 CREATE (:N {v: x})"), &mut |_| false),
-        QueryType::Write
-    );
-    assert_eq!(
-        query_type(
-            &plan_of("VALUE x = 1 CREATE (:N {v: x}) RETURN x"),
-            &mut |_| false
-        ),
+        type_of("VALUE x = 1 CREATE (:N {v: x}) RETURN x"),
         QueryType::ReadWrite
     );
 }

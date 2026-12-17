@@ -52,6 +52,7 @@ Read cells through the typed value walker (`relate_value_at` +
 an auto-commit write, `relate_conn_commit`'s `bookmark_out` for an
 explicit transaction — `"relate:<n>"`, the engine's commit sequence.
 Result metadata: `relate_result_query_type` (`"r"`, `"w"`, `"rw"`, `"s"`),
+`relate_result_is_write_routed` (`uint8_t`, ADR-0937: `1` for writes, schema, dead writes, and read-only `LOAD CSV`),
 `relate_result_plan_cache` (`"hit-template"`, `"hit-raw-fastpath"`,
 `"replan"`, `"miss"`, `"bypassed"`), `relate_result_namespace`,
 `relate_result_stats`, `relate_result_notifications`, `relate_result_plan_json`,

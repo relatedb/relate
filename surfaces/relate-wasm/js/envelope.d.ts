@@ -40,6 +40,10 @@ export interface SuccessEnvelope extends EnvelopeBase {
   plan_cache?: string;
   /** The `relate.plan/v1` document (typed by the plan spec, not here). */
   plan?: JsonValue;
+  /** Plan-derived classification (`"r"` / `"w"` / `"rw"` / `"s"`), carried by `classify()`. */
+  queryType?: string;
+  /** Conservative write-routing signal (ADR-0937), carried by `classify()`. */
+  writeRouted?: boolean;
   [key: string]: JsonValue | undefined;
 }
 

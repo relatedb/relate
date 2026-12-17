@@ -95,6 +95,10 @@ struct Rows {
     /// write with returned columns) or `"s"` (schema), the split per
     /// ADR-0332.
     query_type: &'static CStr,
+    /// Conservative write-routing signal (ADR-0937): `true` whenever the
+    /// statement routes through the write engine, including constant-false
+    /// dead writes and read-only `LOAD CSV` whose `query_type` is `"r"`.
+    write_routed: bool,
     /// The statement's plan-cache outcome (ADR-0503, ADR-0687, ADR-0700),
     /// stamped at construction: `"hit-template"`, `"hit-raw-fastpath"`,
     /// `"replan"`, `"miss"` or `"bypassed"`.
@@ -212,6 +216,7 @@ pub(crate) fn pack_result(r: QueryResult) -> *mut relate_query_result {
         .collect();
     let namespace = namespace_to_cstr(r.header.namespace);
     let query_type = query_type_to_cstr(r.header.query_type);
+    let write_routed = r.is_write_routed();
     let plan_cache = plan_cache_to_cstr(r.plan_cache());
     // The agent-native plan document (LABS-370): projected here, at the
     // one result-construction boundary, from the engine's plan tree through
@@ -254,6 +259,7 @@ pub(crate) fn pack_result(r: QueryResult) -> *mut relate_query_result {
             cells,
             namespace,
             query_type,
+            write_routed,
             plan_cache,
             stats,
             stats_json,
@@ -360,6 +366,18 @@ pub unsafe extern "C" fn relate_result_query_type(
     result: *mut relate_query_result,
 ) -> *const c_char {
     unsafe { guard_rows(result, ptr::null(), |r| r.query_type.as_ptr()) }
+}
+
+/// Whether the statement routes through the write engine (ADR-0937): `1` when
+/// it does (including constant-false dead writes and read-only `LOAD CSV`
+/// whose [`relate_result_query_type`] is `"r"`), `0` otherwise, on an error
+/// result, or when `result` is NULL.
+///
+/// # Safety
+/// Pointer arguments must be null or valid for this call, matching the C header.
+#[no_mangle]
+pub unsafe extern "C" fn relate_result_is_write_routed(result: *mut relate_query_result) -> u8 {
+    unsafe { guard_rows(result, 0, |r| u8::from(r.write_routed)) }
 }
 
 /// The statement's plan-cache stage (ADR-0503, ADR-0687, ADR-0700): exactly

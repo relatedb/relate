@@ -173,3 +173,135 @@ fn classify_reports_a_syntax_error_against_the_statement_as_sent() {
         .unwrap_or_else(|| panic!("the echo carries a caret line: {text}"));
     assert_eq!(caret, &format!("  {}^", " ".repeat(19)), "{text}");
 }
+
+/// A data write on a provably empty row stream is a dead write and a
+/// `LOAD CSV` only reads its file: both classify `r`, as the reference
+/// engine reports them. Every write a row can still reach stays `w`/`rw`.
+#[test]
+fn classify_reports_dead_writes_and_load_csv_reads_as_reads() {
+    let mut conn = connection();
+    for (src, expected) in [
+        ("MATCH (n) WHERE false CREATE (:Zed)", QueryType::Read),
+        ("MATCH (n) WHERE 1 = 2 SET n.a = 1", QueryType::Read),
+        ("MATCH (n) FILTER false DELETE n", QueryType::Read),
+        (
+            "MATCH (n) WITH n WHERE false CREATE (:Zed)",
+            QueryType::Read,
+        ),
+        (
+            "LOAD CSV FROM 'file:///x.csv' AS r RETURN r",
+            QueryType::Read,
+        ),
+        ("MATCH (n) WITH n LIMIT 0 CREATE (:Zed)", QueryType::Write),
+        ("UNWIND [] AS i CREATE (:Zed)", QueryType::Write),
+        ("MATCH (n) WHERE 1 = 2 MERGE (:Zed)", QueryType::Write),
+        ("CREATE (:Zed)", QueryType::Write),
+        (
+            "OPTIONAL MATCH (n) WHERE false CREATE (:Zed)",
+            QueryType::Write,
+        ),
+        (
+            "LOAD CSV FROM 'file:///x.csv' AS r CREATE (:Zed {x: r[0]})",
+            QueryType::Write,
+        ),
+        (
+            "LOAD CSV FROM 'file:///x.csv' AS r CREATE (:Zed) RETURN r",
+            QueryType::ReadWrite,
+        ),
+    ] {
+        let result = conn.classify(src, BTreeMap::new()).unwrap();
+        assert_eq!(result.header.query_type, expected, "{src}");
+    }
+}
+
+/// The classification never weakens enforcement: the dead write still
+/// runs (writing nothing) on a writable connection, and READ mode still
+/// refuses it — access mode keys on the write attempt, not the type.
+#[test]
+fn a_dead_write_runs_and_changes_nothing_and_read_mode_still_refuses_it() {
+    use relate::AccessMode;
+    let mut conn = connection();
+    conn.query("CREATE (:Keep)").unwrap();
+    let result = conn.query("MATCH (n) WHERE false CREATE (:Zed)").unwrap();
+    assert_eq!(result.header.query_type, QueryType::Read);
+    assert_eq!(
+        scalar_one(&mut conn, "MATCH (n:Zed) RETURN count(n) AS c"),
+        Value::Int(0)
+    );
+    conn.set_access_mode(AccessMode::Read);
+    let err = conn
+        .query("MATCH (n) WHERE false CREATE (:Zed)")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("Writing in read access mode not allowed"),
+        "{err}"
+    );
+    conn.set_access_mode(AccessMode::Write);
+}
+
+/// A constant-false predicate spelled with integer literals is
+/// auto-parameterized by the plan cache. The type must not depend on
+/// whether the plan was compiled or served from the cache, nor on the
+/// literals' values.
+#[test]
+fn a_dead_write_keeps_its_type_across_plan_cache_hits_and_other_literals() {
+    let mut conn = connection();
+    for run in 0..3 {
+        let result = conn.query("MATCH (n) WHERE 1 = 2 CREATE (:Zed)").unwrap();
+        assert_eq!(result.header.query_type, QueryType::Read, "query run {run}");
+        let result = conn
+            .classify("MATCH (n) WHERE 1 = 2 CREATE (:Zed)", BTreeMap::new())
+            .unwrap();
+        assert_eq!(result.header.query_type, QueryType::Read, "classify {run}");
+    }
+    for src in [
+        "MATCH (n) WHERE 1 + 1 = 3 SET n.a = 1",
+        "MATCH (n) WHERE 5 < 3 AND n.k = 7 DELETE n",
+        "MATCH (n) WHERE NOT (4 >= 3) CREATE (:Zed)",
+    ] {
+        for run in 0..2 {
+            let result = conn.query(src).unwrap();
+            assert_eq!(result.header.query_type, QueryType::Read, "{src} run {run}");
+        }
+    }
+    // Same shape, literals that make the predicate true: never dead.
+    let result = conn.query("MATCH (n) WHERE 2 = 2 CREATE (:Zed)").unwrap();
+    assert_eq!(result.header.query_type, QueryType::Write);
+    let result = conn.query("MATCH (n) WHERE 1 = 2 CREATE (:Zed)").unwrap();
+    assert_eq!(result.header.query_type, QueryType::Read);
+}
+
+/// The type is the statement's own literals' answer, never its template's:
+/// two statements of one template (`MATCH (n) WHERE <int> = <int> CREATE …`)
+/// run on one connection in both orders, and the type follows each run's
+/// literals. A dead write is write-routed, so the plan cache never keeps
+/// its plan and every run compiles; the cache outcome is asserted, so a
+/// future admission change that caches writes shows up here (the cached
+/// path re-derives the type per run, pinned by the gate's unit test).
+#[test]
+fn one_template_types_each_run_by_its_own_literals() {
+    use relate::PlanCacheOutcome;
+    let dead = "MATCH (n) WHERE 1 = 2 CREATE (:Zed)";
+    let live = "MATCH (n) WHERE 1 = 1 CREATE (:Zed)";
+    let (dead, live) = ((dead, QueryType::Read), (live, QueryType::Write));
+    for order in [[dead, live], [live, dead]] {
+        let mut conn = connection();
+        for run in 0..2 {
+            for (src, want) in order {
+                let result = conn.query(src).unwrap();
+                assert_eq!(result.header.query_type, want, "{src} run {run}");
+                assert!(
+                    matches!(
+                        result.plan_cache(),
+                        PlanCacheOutcome::Miss | PlanCacheOutcome::Bypassed
+                    ),
+                    "{src} run {run}: a write-routed plan is never cached, got {:?}",
+                    result.plan_cache()
+                );
+                let classified = conn.classify(src, BTreeMap::new()).unwrap();
+                assert_eq!(classified.header.query_type, want, "classify {src} {run}");
+            }
+        }
+    }
+}
