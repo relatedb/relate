@@ -2,7 +2,9 @@ use std::time::Instant;
 
 use super::*;
 use crate::testkit::{codec_child_as, codec_manifest, codec_with_script, install_package, load};
-use relate::folder_codec::{CodecGraph, CodecSettings, EncodeGraph, FolderPatch, RefusalPoint};
+use relate::folder_codec::{
+    CodecError, CodecGraph, CodecSettings, EncodeGraph, FolderPatch, RefusalPoint,
+};
 
 /// One decode call through the bridge, its graph.
 fn decode(
@@ -230,11 +232,10 @@ fn an_opted_in_codec_receives_the_ontology_on_the_wire() {
 
 /// Wait for the store's session child to exit after its one call.
 fn wait_until_child_exits(bridge: &CodecBridge) {
-    let started = Instant::now();
-    while bridge.session_usable() {
-        assert!(started.elapsed() < FAST, "the child exits after one call");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    crate::testkit::wait_until(
+        || !bridge.session_usable(),
+        "the child exits after one call",
+    );
 }
 
 #[test]

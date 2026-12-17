@@ -82,3 +82,14 @@ pub(crate) fn codec_with_script(script: &str) -> (tempfile::TempDir, CodecEntry)
     let entry = load(&tmp).codec("names").unwrap().clone();
     (tmp, entry)
 }
+
+pub(crate) fn wait_until(mut ready: impl FnMut() -> bool, reason: &str) {
+    let started = std::time::Instant::now();
+    while !ready() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "{reason}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}

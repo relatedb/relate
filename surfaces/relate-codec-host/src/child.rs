@@ -10,10 +10,12 @@ use std::io::BufReader;
 use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use relate_wire::read_cap::{drain_stderr, write_line};
 use serde_json::{Map, Value};
+
+const EXIT_POLL: Duration = Duration::from_millis(5);
 
 /// A failed extension child (ADR-0430 §2, §4, §5), whatever protocol it
 /// speaks.
@@ -186,6 +188,50 @@ pub(crate) fn reap_exited(child: &mut Child) -> bool {
     }
 }
 
+/// Unreaped child handle; once reaped, `Reaped` drops `Child` so no later
+/// `kill_group` can target a reused process group id.
+pub(crate) enum ChildProcess {
+    Running(Child),
+    Reaped,
+}
+
+impl ChildProcess {
+    pub(crate) fn poll_exit(&mut self) -> bool {
+        match self {
+            Self::Running(child) => {
+                if reap_exited(child) {
+                    *self = Self::Reaped;
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::Reaped => true,
+        }
+    }
+
+    pub(crate) fn kill(self) {
+        match self {
+            Self::Running(mut child) => {
+                kill_group(&child);
+                kill_and_reap(&mut child);
+            }
+            Self::Reaped => {}
+        }
+    }
+
+    pub(crate) fn reap_within(mut self, grace: Duration) {
+        let until = Instant::now() + grace;
+        while !self.poll_exit() {
+            if Instant::now() >= until {
+                self.kill();
+                return;
+            }
+            std::thread::sleep(EXIT_POLL);
+        }
+    }
+}
+
 /// The environment variables an isolated child keeps: everything a
 /// program needs to start and find its temp directory and locale, none of
 /// the host's secrets.
@@ -354,6 +400,15 @@ pub enum Unjoined {
     Died,
 }
 
+impl std::fmt::Display for Unjoined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Running => f.write_str("did not finish within grace"),
+            Self::Died => f.write_str("failed"),
+        }
+    }
+}
+
 impl<T: Send + 'static> Worker<T> {
     /// Run `work` on its own thread.
     pub fn spawn(work: impl FnOnce() -> T + Send + 'static) -> Self {
@@ -513,5 +568,19 @@ mod tests {
         }
         // Already reaped: a second look neither waits nor kills again.
         assert!(reap_exited(&mut child));
+    }
+
+    #[test]
+    fn reap_within_kills_a_child_that_outlasts_its_grace() {
+        let dir = tempfile::tempdir().unwrap();
+        let child = isolated_sh("sleep 30", dir.path()).spawn().unwrap();
+        let pid = libc::pid_t::try_from(child.id()).unwrap();
+        let mut process = ChildProcess::Running(child);
+        assert!(!process.poll_exit());
+        assert!(exists(pid));
+        let started = Instant::now();
+        process.reap_within(Duration::from_millis(20));
+        assert!(started.elapsed() < FAST);
+        assert!(!exists(pid), "child {pid} outlived its grace");
     }
 }

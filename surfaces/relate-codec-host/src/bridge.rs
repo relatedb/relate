@@ -40,46 +40,34 @@
 //! never a host path; what the child says on stderr goes to the host's
 //! own stderr, sanitized, never into an error a remote client reads.
 
+mod session;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
-use std::sync::{mpsc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use relate::folder_codec::{
-    check_view_file_name, CheckAnswer, CodecError, CodecInfo, CodecOntology, CodecRel,
-    CodecSettings, CodecState, DecodeInput, Decoded, EncodeInput, Encoded, FolderCodec,
-    FolderCodecError, FolderFile, GraphDelta,
+    check_view_file_name, CheckAnswer, CodecInfo, CodecOntology, CodecRel, CodecSettings,
+    CodecState, DecodeInput, Decoded, EncodeInput, Encoded, FolderCodec, FolderCodecError,
+    FolderFile, GraphDelta,
 };
 use relate_formatter::sanitize_error_text;
 use relate_wire::codec::{
-    decode_response, CodecMethod, CodecRequest, CodecWireError, DecodeResult, EncodeResult,
-    ImplicitKeysResult, InitializeResult, LegacyRelIdentitiesResult, SelectResult,
-    MAX_CODEC_MESSAGE_BYTES,
+    CodecRequest, DecodeResult, EncodeResult, ImplicitKeysResult, InitializeResult,
+    LegacyRelIdentitiesResult, SelectResult,
 };
-use relate_wire::mcp::{RpcError, METHOD_NOT_FOUND};
-use relate_wire::read_cap::{write_line, DeadlineReader, LineArrival};
 use serde::de::DeserializeOwned;
 
-use crate::child::{self, ChildError, Drain, PipedChild, Worker};
+#[cfg(test)]
+use self::session::stderr_report;
+use self::session::{CallError, Session, Slot, SlotError, RESPAWN_BUDGET, RESPAWN_WINDOW};
+use crate::child;
 use crate::registry::CodecEntry;
 
 /// How long one codec call may take, from request to answer.
 pub const CODEC_DEADLINE: Duration = Duration::from_secs(120);
-
-/// How many fresh sessions a store's bridge may start within
-/// [`RESPAWN_WINDOW`] before it latches failed.
-pub(crate) const RESPAWN_BUDGET: usize = 3;
-
-/// The window [`RESPAWN_BUDGET`] counts respawns in.
-pub(crate) const RESPAWN_WINDOW: Duration = Duration::from_secs(60);
-
-const STDERR_GRACE: Duration = Duration::from_secs(1);
-
-/// How often a closing session looks for its child's exit: std has no
-/// bounded wait on a child.
-const EXIT_POLL: Duration = Duration::from_millis(5);
 
 /// An installed codec child as a [`FolderCodec`]: its [`CodecInfo`] is
 /// the validated handshake's, named by the manifest's `format` — the
@@ -88,29 +76,6 @@ pub struct CodecBridge {
     launcher: Launcher,
     info: CodecInfo,
     slot: Mutex<Slot>,
-}
-
-/// The store's session, the respawns it started within the window, and
-/// whether the budget latched the bridge failed.
-struct Slot {
-    session: Option<Session>,
-    respawns: Vec<Instant>,
-    latched: bool,
-}
-
-impl Slot {
-    /// Count one respawn against the budget; `false` once the window
-    /// already holds [`RESPAWN_BUDGET`] of them, latching the slot.
-    fn admit_respawn(&mut self, now: Instant) -> bool {
-        self.respawns
-            .retain(|at| now.duration_since(*at) < RESPAWN_WINDOW);
-        if self.respawns.len() >= RESPAWN_BUDGET {
-            self.latched = true;
-            return false;
-        }
-        self.respawns.push(now);
-        true
-    }
 }
 
 impl fmt::Debug for CodecBridge {
@@ -152,17 +117,6 @@ fn describe(info: &CodecInfo) -> String {
         text.push_str(", its loaded graph unchecked");
     }
     text
-}
-
-/// Why a codec exchange failed: the codec refused (its session stays),
-/// the request could not be sent (its session stays), the child does not
-/// serve an optional method (its session stays), or the session broke —
-/// its child killed and reaped.
-enum CallError {
-    Refused(CodecError),
-    Unsent(String),
-    Unserved,
-    Broken(String),
 }
 
 /// Why an installed codec could not be started.
@@ -209,11 +163,7 @@ impl CodecBridge {
                 name: entry.manifest.format.clone(),
                 ..declared
             },
-            slot: Mutex::new(Slot {
-                session: Some(session),
-                respawns: Vec::new(),
-                latched: false,
-            }),
+            slot: Mutex::new(Slot::new(session)),
         })
     }
 
@@ -229,62 +179,49 @@ impl CodecBridge {
         self.slot
             .lock()
             .expect("the codec session is not poisoned")
-            .session
-            .as_mut()
-            .is_some_and(Session::usable)
+            .is_live()
     }
 
     /// One call on the store's session — a fresh one, whose handshake
     /// must answer the recorded facts, when the last broke or its child
     /// exited, within the respawn budget. A codec refusal stays typed and
     /// keeps the session, as does a request the bridge cannot send; a
-    /// broken session is dropped and its failure is the transport's.
-    fn call<T: DeserializeOwned>(&self, request: CodecRequest<'_>) -> Result<T, FolderCodecError> {
-        self.call_optional(request)?.ok_or_else(|| {
-            FolderCodecError::Transport("the codec does not serve a required method".into())
-        })
+    /// broken session is dropped and its failure is the transport's; a
+    /// poisoned session mutex refuses until the store is reopened.
+    fn run_call<R>(
+        &self,
+        call: impl FnOnce(&mut Session) -> Result<R, CallError>,
+    ) -> Result<R, FolderCodecError> {
+        let mut slot = self.slot.lock().map_err(|_| {
+            FolderCodecError::Transport(format!(
+                "{}: the codec session is poisoned; it serves no more calls until the store is \
+                 reopened",
+                self.launcher.label()
+            ))
+        })?;
+        slot.run(Instant::now(), || self.respawn(), call)
+            .map_err(|error| match error {
+                SlotError::Latched => FolderCodecError::Transport(self.latched_message()),
+                SlotError::Respawn(message) => FolderCodecError::Transport(message),
+                SlotError::Call(CallError::Refused(refusal)) => FolderCodecError::Codec(refusal),
+                SlotError::Call(CallError::Unsent(message) | CallError::Broken(message)) => {
+                    FolderCodecError::Transport(message)
+                }
+            })
     }
 
-    /// [`Self::call`] for an optional method too: `None` when the child
-    /// does not serve it.
+    /// Run a required codec method on the store's session.
+    fn call<T: DeserializeOwned>(&self, request: CodecRequest<'_>) -> Result<T, FolderCodecError> {
+        self.run_call(|session| session.exchange(&request, self.launcher.deadline))
+    }
+
+    /// Run an optional codec method on the store's session: `None` when the
+    /// child does not serve it.
     fn call_optional<T: DeserializeOwned>(
         &self,
         request: CodecRequest<'_>,
     ) -> Result<Option<T>, FolderCodecError> {
-        let mut slot = self
-            .slot
-            .lock()
-            .map_err(|_| FolderCodecError::Transport("the codec session is poisoned".into()))?;
-        if slot.latched {
-            return Err(FolderCodecError::Transport(self.latched_message()));
-        }
-        // A dead session is dropped here, so its teardown runs before its
-        // replacement spawns.
-        let live = slot
-            .session
-            .take()
-            .and_then(|mut session| session.usable().then_some(session));
-        let session = match live {
-            Some(session) => session,
-            None if slot.admit_respawn(Instant::now()) => {
-                self.respawn().map_err(FolderCodecError::Transport)?
-            }
-            None => return Err(FolderCodecError::Transport(self.latched_message())),
-        };
-        let session = slot.session.insert(session);
-        match session.exchange(&request, self.launcher.deadline) {
-            Ok(answer) => Ok(Some(answer)),
-            Err(CallError::Unserved) => Ok(None),
-            Err(CallError::Refused(refusal)) => Err(FolderCodecError::Codec(CodecError {
-                kind: refusal.kind,
-                message: sanitize_error_text(&refusal.message),
-            })),
-            Err(CallError::Unsent(message)) => Err(FolderCodecError::Transport(message)),
-            Err(CallError::Broken(message)) => {
-                slot.session = None;
-                Err(FolderCodecError::Transport(message))
-            }
-        }
+        self.run_call(|session| session.exchange_optional(&request, self.launcher.deadline))
     }
 
     /// Why a latched bridge refuses every call.
@@ -306,11 +243,12 @@ impl CodecBridge {
             ..self.info.clone()
         };
         if declared != opened {
-            return Err(session.fail(format!(
+            session.kill();
+            return Err(format!(
                 "the restarted codec declared {}, but the store opened with {}",
                 describe(&declared),
                 describe(&opened)
-            )));
+            ));
         }
         Ok(session)
     }
@@ -374,14 +312,6 @@ impl FolderCodec for CodecBridge {
     }
 }
 
-/// One request as its wire line — the one place the bridge frames a
-/// request, under the wire's message cap.
-fn request_line(request: &CodecRequest<'_>, id: u64) -> Result<String, String> {
-    request
-        .to_line(id)
-        .map_err(|e| format!("the codec '{}' request: {e}", request.method().as_str()))
-}
-
 /// How an installed codec's sessions start: the package identity its
 /// handshake must answer, its directory and its executable (relative to
 /// it) and the digest it must have, the settings its handshake carries
@@ -422,19 +352,17 @@ impl Launcher {
             self.label(),
         )
         .map_err(|error| self.refusal(error))?;
-        let answered = match session
+        let handshake = session
             .exchange::<InitializeResult>(&CodecRequest::initialize(&self.settings), self.deadline)
-        {
-            Ok(result) => result.into_info().map_err(|e| e.to_string()),
-            Err(CallError::Refused(refusal)) => Err(CodecWireError::Codec(refusal).to_string()),
-            Err(CallError::Unserved) => Err("the codec does not serve 'initialize'".to_string()),
-            Err(CallError::Unsent(message) | CallError::Broken(message)) => {
-                return Err(ConnectError::Failed(message))
-            }
-        };
-        match answered.and_then(|info| self.validate(info)) {
+            .map_err(CallError::into_message)
+            .and_then(|result| result.into_info().map_err(|e| e.to_string()))
+            .and_then(|info| self.validate(info));
+        match handshake {
             Ok(facts) => Ok((session, facts)),
-            Err(message) => Err(ConnectError::Failed(session.fail(message))),
+            Err(message) => {
+                session.kill();
+                Err(ConnectError::Failed(message))
+            }
         }
     }
 
@@ -568,237 +496,6 @@ fn file_sha256(path: &Path) -> std::io::Result<String> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect())
-}
-
-/// The host's stderr line reporting what a failed child said on its
-/// stderr, sanitized; `None` when it said nothing.
-fn stderr_report(label: &str, stderr: &str) -> Option<String> {
-    (!stderr.is_empty()).then(|| {
-        format!(
-            "relate: {label} wrote on stderr: {}",
-            sanitize_error_text(stderr)
-        )
-    })
-}
-
-/// One spawned codec child serving many calls: its input fed line by
-/// line through a writer thread, its answers read under the cap. Every
-/// session ends through its one teardown ([`Self::shut_down`]): a failed
-/// one kills the child at once and reports its stderr ([`Self::fail`]),
-/// a dropped one closes the child's input and gives it a grace to exit.
-struct Session {
-    child: Child,
-    /// Whether the child has been reaped — its process group killed just
-    /// before, while it was unreaped: no later kill may name the group.
-    exited: bool,
-    /// The package, as the host's stderr report names it.
-    label: String,
-    answers: DeadlineReader,
-    next_id: u64,
-    /// The child's input and stderr, held until the teardown takes them —
-    /// `None` exactly when the session has been torn down.
-    pipes: Option<Pipes>,
-}
-
-/// The parts of a session its teardown ends: the request sender (the
-/// child's input, through the writer thread that owns its stdin), the
-/// writer, and the stderr drain.
-struct Pipes {
-    requests: mpsc::Sender<String>,
-    writer: Worker<std::io::Result<()>>,
-    drain: Drain,
-}
-
-/// How a session's teardown treats its child.
-#[derive(Clone, Copy)]
-enum Shutdown {
-    /// Close its input and give it [`STDERR_GRACE`] to exit before it is
-    /// killed: the store is done with it.
-    Close,
-    /// Kill it now: the session broke.
-    Kill,
-}
-
-impl Session {
-    fn spawn(command: Command, label: String) -> Result<Self, String> {
-        let PipedChild {
-            child,
-            mut stdin,
-            stdout,
-            stderr_drain,
-        } = child::spawn_command(command).map_err(|error| match error {
-            ChildError::NotExecutable { .. } => "its executable is not executable".to_string(),
-            error => error.to_string(),
-        })?;
-        // The writer owns stdin and drops it — the child's end of input —
-        // once the session drops its sender.
-        let (requests, lines) = mpsc::channel::<String>();
-        let writer = Worker::spawn(move || {
-            lines
-                .iter()
-                .try_for_each(|line| child::tolerate_closed_pipe(write_line(&mut stdin, &line)))
-        });
-        Ok(Self {
-            child,
-            exited: false,
-            label,
-            answers: DeadlineReader::spawn(stdout, MAX_CODEC_MESSAGE_BYTES),
-            next_id: 1,
-            pipes: Some(Pipes {
-                requests,
-                writer,
-                drain: stderr_drain,
-            }),
-        })
-    }
-
-    /// Whether the session can serve another call: not torn down, and
-    /// its child still running — the one usability predicate.
-    fn usable(&mut self) -> bool {
-        self.pipes.is_some() && !self.reap_if_exited()
-    }
-
-    /// Whether the child has exited, reaping it — its process group
-    /// killed before the reap, while the group's id is still the child's
-    /// ([`child::reap_exited`]).
-    fn reap_if_exited(&mut self) -> bool {
-        if !self.exited && child::reap_exited(&mut self.child) {
-            self.exited = true;
-        }
-        self.exited
-    }
-
-    /// Kill the child's process group (unless the child was already
-    /// reaped: only an unreaped child's id is still its group's) and the
-    /// child, and reap it.
-    fn kill(&mut self) {
-        if !self.exited {
-            child::kill_group(&self.child);
-            self.exited = true;
-        }
-        child::kill_and_reap(&mut self.child);
-    }
-
-    /// Reap a child asked to exit, killing it if it still runs after
-    /// `grace`.
-    fn reap_within(&mut self, grace: Duration) {
-        let until = Instant::now() + grace;
-        while !self.reap_if_exited() {
-            if Instant::now() >= until {
-                return self.kill();
-            }
-            std::thread::sleep(EXIT_POLL);
-        }
-    }
-
-    /// Send one request and read its answer within `budget`. A request
-    /// the wire cannot carry is refused before it is numbered or sent,
-    /// the session kept; a codec refusal keeps the session; every other
-    /// failure kills and reaps the child.
-    fn exchange<T: DeserializeOwned>(
-        &mut self,
-        request: &CodecRequest<'_>,
-        budget: Duration,
-    ) -> Result<T, CallError> {
-        let line = request_line(request, self.next_id).map_err(CallError::Unsent)?;
-        let id = self.next_id;
-        self.next_id += 1;
-        match self.round_trip(request.method(), line, id, budget) {
-            Err(CallError::Broken(message)) => Err(CallError::Broken(self.fail(message))),
-            outcome => outcome,
-        }
-    }
-
-    /// One sent line and its answer: the answer, the codec's refusal, an
-    /// optional method the child does not serve, or why the session broke
-    /// (before the child is killed).
-    fn round_trip<T: DeserializeOwned>(
-        &mut self,
-        method: CodecMethod,
-        line: String,
-        id: u64,
-        budget: Duration,
-    ) -> Result<T, CallError> {
-        let optional = method.is_optional();
-        let method = method.as_str();
-        let sent = self
-            .pipes
-            .as_ref()
-            .is_some_and(|pipes| pipes.requests.send(line).is_ok());
-        if !sent {
-            return Err(CallError::Broken(format!(
-                "the codec closed its input before '{method}'"
-            )));
-        }
-        match self.answers.next(budget) {
-            Some(LineArrival::Line(line)) => match decode_response(line.trim_ascii_end(), id) {
-                Ok(answer) => Ok(answer),
-                Err(CodecWireError::Codec(refusal)) => Err(CallError::Refused(refusal)),
-                Err(CodecWireError::Rpc(RpcError {
-                    code: METHOD_NOT_FOUND,
-                    ..
-                })) if optional => Err(CallError::Unserved),
-                Err(error) => Err(CallError::Broken(error.to_string())),
-            },
-            Some(LineArrival::Exceeded) => Err(CallError::Broken(format!(
-                "the codec's '{method}' answer exceeds the {MAX_CODEC_MESSAGE_BYTES}-byte message cap"
-            ))),
-            Some(LineArrival::Eof) => Err(CallError::Broken(format!(
-                "the codec ended before answering '{method}'"
-            ))),
-            Some(LineArrival::Failed(error)) => Err(CallError::Broken(format!(
-                "reading the codec's '{method}' answer failed: {error}"
-            ))),
-            None => Err(CallError::Broken(format!(
-                "the codec did not answer '{method}' within {budget:?}"
-            ))),
-        }
-    }
-
-    /// Tear the session down with its child killed, and hand `message`
-    /// back unchanged: whatever the child said on stderr goes to the
-    /// host's stderr, sanitized, never into the error text.
-    fn fail(&mut self, message: String) -> String {
-        if let Some(drain) = self.shut_down(Shutdown::Kill) {
-            if let Some(report) = drain
-                .join_within(STDERR_GRACE)
-                .ok()
-                .and_then(|stderr| stderr_report(&self.label, &stderr))
-            {
-                eprintln!("{report}");
-            }
-        }
-        message
-    }
-
-    /// The session's one teardown: close the child's input, then — per
-    /// `how` — give it the grace to exit or kill it at once; reap it, and
-    /// join the writer (whose outcome nobody hears: a dead child broke its
-    /// input pipe, and a failed session reports its own message). The
-    /// stderr drain comes back for the caller to read or detach; `None`
-    /// when the session was already torn down.
-    fn shut_down(&mut self, how: Shutdown) -> Option<Drain> {
-        let Pipes {
-            requests,
-            writer,
-            drain,
-        } = self.pipes.take()?;
-        drop(requests);
-        match how {
-            Shutdown::Close => self.reap_within(STDERR_GRACE),
-            Shutdown::Kill => self.kill(),
-        }
-        let _ = writer.join_within(STDERR_GRACE);
-        Some(drain)
-    }
-}
-
-impl Drop for Session {
-    /// Closed input is the child's cue to exit; the drain detaches — the
-    /// outcome is nobody's to hear.
-    fn drop(&mut self) {
-        drop(self.shut_down(Shutdown::Close));
-    }
 }
 
 #[cfg(test)]
