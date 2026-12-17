@@ -95,7 +95,7 @@ fn reuse_error_kind(new_type: VarType) -> ErrorKind {
 /// constraints walk's kind-tagged scope (the paren-entity gate's carrier)
 /// reads it per clause — a name absent from that carrier is a value, a
 /// name holding one of the three entity kinds is an entity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum VarType {
     Node,
     Relationship,

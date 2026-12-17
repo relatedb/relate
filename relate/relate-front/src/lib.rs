@@ -12,6 +12,8 @@ mod preview_gate;
 pub mod show_columns;
 #[cfg(test)]
 mod test_gates;
+#[cfg(test)]
+mod test_support;
 pub mod validate;
 
 use std::time::Duration;

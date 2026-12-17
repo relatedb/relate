@@ -3867,6 +3867,7 @@ dependencies = [
 name = "relate-front"
 version = "1.7.1"
 dependencies = [
+ "kla",
  "relate-core",
  "relate-error",
  "relate-ir",
