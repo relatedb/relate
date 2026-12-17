@@ -16,7 +16,7 @@ mod vector;
 #[cfg(test)]
 mod vector_tests;
 
-pub use crate::offset::parse_numeric_offset;
+pub use crate::offset::{format_numeric_offset, parse_numeric_offset};
 pub use decode::{
     try_json_entries_to_props_legacy, try_json_entries_to_props_v2, try_json_to_cypher_value,
     try_json_to_cypher_value_legacy, try_json_to_cypher_value_v2, try_json_to_param_value,

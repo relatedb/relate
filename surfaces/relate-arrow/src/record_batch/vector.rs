@@ -13,6 +13,7 @@ use arrow_array::types::{
 };
 use arrow_array::{FixedSizeListArray, PrimitiveArray};
 use arrow_schema::Field;
+use indexmap::IndexMap;
 use relate_model::canonical_key::eq_i64_f64;
 use relate_model::{Coord, CypherValue, VectorCoordKind};
 
@@ -23,7 +24,7 @@ pub(super) fn build_vector_array(
     name: &str,
     coord: VectorCoordKind,
     dim: usize,
-    vals: &[CypherValue],
+    rows: &[IndexMap<String, CypherValue>],
     row_offset: usize,
 ) -> Result<ArrayRef, ArrowError> {
     let size = i32::try_from(dim).map_err(|_| {
@@ -40,7 +41,7 @@ pub(super) fn build_vector_array(
             name,
             coord,
             dim,
-            vals,
+            rows,
             row_offset,
             narrow::<i8>,
         )?),
@@ -48,7 +49,7 @@ pub(super) fn build_vector_array(
             name,
             coord,
             dim,
-            vals,
+            rows,
             row_offset,
             narrow::<i16>,
         )?),
@@ -56,7 +57,7 @@ pub(super) fn build_vector_array(
             name,
             coord,
             dim,
-            vals,
+            rows,
             row_offset,
             narrow::<i32>,
         )?),
@@ -64,7 +65,7 @@ pub(super) fn build_vector_array(
             name,
             coord,
             dim,
-            vals,
+            rows,
             row_offset,
             narrow::<i64>,
         )?),
@@ -72,7 +73,7 @@ pub(super) fn build_vector_array(
         // narrower float exists; the arms are spelled separately only for the
         // match's exhaustiveness, and the membership predicate lives on the kind.
         VectorCoordKind::Float16 | VectorCoordKind::BFloat16 | VectorCoordKind::Float32 => boxed(
-            build_child::<Float32Type>(name, coord, dim, vals, row_offset, |c| {
+            build_child::<Float32Type>(name, coord, dim, rows, row_offset, |c| {
                 as_float_exact(coord, c).map(|f| f as f32)
             })?,
         ),
@@ -80,7 +81,7 @@ pub(super) fn build_vector_array(
             name,
             coord,
             dim,
-            vals,
+            rows,
             row_offset,
             |c| as_float_exact(coord, c),
         )?),
@@ -103,7 +104,7 @@ fn build_child<T>(
     name: &str,
     coord: VectorCoordKind,
     dim: usize,
-    vals: &[CypherValue],
+    rows: &[IndexMap<String, CypherValue>],
     row_offset: usize,
     convert: impl Fn(Coord) -> Option<T::Native>,
 ) -> Result<(PrimitiveArray<T>, Vec<bool>), ArrowError>
@@ -112,28 +113,52 @@ where
     T::Native: Default,
 {
     let mut b = PrimitiveBuilder::<T>::new();
-    let mut valid = Vec::with_capacity(vals.len());
-    for (row, v) in vals.iter().enumerate() {
-        match v {
-            CypherValue::Vector { coord: c, coords } if *c == coord && coords.len() == dim => {
+    let mut valid = Vec::with_capacity(rows.len());
+    for (row, r) in rows.iter().enumerate() {
+        match r.get(name) {
+            Some(CypherValue::Vector { coord: c, coords }) => {
+                if *c != coord {
+                    return Err(crate::row_err(
+                        name,
+                        row_offset,
+                        row,
+                        format!("vector coordinate kind {c:?} does not match {coord:?}"),
+                    ));
+                }
+                if coords.len() != dim {
+                    return Err(crate::row_err(
+                        name,
+                        row_offset,
+                        row,
+                        format!("vector dimension {} does not match {dim}", coords.len()),
+                    ));
+                }
                 valid.push(true);
                 for (idx, e) in coords.iter().enumerate() {
-                    let converted = convert(e).ok_or_else(|| ArrowError::InvalidArgumentError(
-                         format!("column '{name}' row {} vector coordinate {idx} has wrong type, is out of range for, or loses precision in {coord:?}", row_offset + row)))?;
+                    let converted = convert(e).ok_or_else(|| {
+                        crate::row_err(
+                            name,
+                            row_offset,
+                            row,
+                            format!("vector coordinate {idx} has wrong type, is out of range for, or loses precision in {coord:?}"),
+                        )
+                    })?;
                     b.append_value(converted);
                 }
             }
-            CypherValue::Null => {
+            None | Some(CypherValue::Null) => {
                 valid.push(false);
                 for _ in 0..dim {
                     b.append_value(T::Native::default());
                 }
             }
             _ => {
-                return Err(ArrowError::InvalidArgumentError(format!(
-                    "column '{name}' row {} vector does not match {coord:?} dimension {dim}",
-                    row_offset + row
-                )))
+                return Err(crate::row_err(
+                    name,
+                    row_offset,
+                    row,
+                    format!("expected Vector cell of {coord:?} dimension {dim}"),
+                ))
             }
         }
     }

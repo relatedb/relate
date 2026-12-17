@@ -50,6 +50,15 @@ pub fn parse_numeric_offset(s: &str) -> Option<FixedOffset> {
 /// Render a minute-aligned fixed offset in the parser's own `±HH:MM`
 /// form (`+00:00` for zero) — the writer half of this module's one
 /// grammar, the inverse of [`parse_numeric_offset`].
+///
+/// ```
+/// use chrono::FixedOffset;
+/// use relate_model::serde_value::format_numeric_offset;
+///
+/// assert_eq!(format_numeric_offset(&FixedOffset::east_opt(9_000).unwrap()), "+02:30");
+/// assert_eq!(format_numeric_offset(&FixedOffset::west_opt(18_000).unwrap()), "-05:00");
+/// assert_eq!(format_numeric_offset(&FixedOffset::east_opt(0).unwrap()), "+00:00");
+/// ```
 pub fn format_numeric_offset(offset: &FixedOffset) -> String {
     let secs = offset.local_minus_utc();
     let sign = if secs < 0 { '-' } else { '+' };

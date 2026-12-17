@@ -325,7 +325,10 @@ form with valid minutes and a chrono-representable offset. It returns `Some`
 for `+02:30` and `None` for malformed input such as `+00:60`, multibyte text,
 or `Z`, without panicking. Persistence `Time` decoding uses this parser and
 reports malformed tagged offsets as decode errors; no database handle is
-needed to call the helper. The
+needed to call the helper, and its inverse
+`relate_model::serde_value::format_numeric_offset(&chrono::FixedOffset) ->
+String` formats a minute-aligned offset back into `[+-]HH:MM` form (`+00:00`
+for zero). The
 [CI-run numeric-offset doctest](examples/decoder_formats.md) demonstrates
 both outcomes.
 
