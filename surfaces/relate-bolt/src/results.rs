@@ -7,26 +7,39 @@
 
 use std::time::Duration;
 
-use relate::QueryResult;
+use relate::{QueryResult, Value};
 
 use crate::fields::NotificationConfig;
-use crate::stream::{StreamBody, StreamHandle};
 
-/// Where an open result's rows stand.
+/// Where an open transaction result's rows stand.
 pub(crate) enum Body {
-    /// Buffered rows (ADR-0110); `cursor` is the next row to send. Boxed so
-    /// the buffered result does not dominate the enum's size beside the
-    /// small failure arm (clippy's `large_enum_variant`).
+    /// Buffered rows (ADR-0110); `cursor` is the next row to send.
     Rows {
         result: Box<QueryResult>,
         cursor: usize,
     },
-    /// A statement streaming from its worker (ADR-0682): holds at most one
-    /// batch, never the result.
-    Stream(Box<StreamBody>),
     /// An execution failure, reported at the first PULL or DISCARD
     /// (ADR-0319).
     Failed(relate::Error),
+}
+
+/// Check whether `statement` plus `rows` fit inside `limit` with `used` bytes
+/// already reserved (`limit == 0` disables the cap and returns `Ok(0)`).
+pub(crate) fn check_result_cap(
+    statement: &str,
+    rows: &[Vec<Value>],
+    used: u64,
+    limit: u64,
+) -> Result<u64, OverCap> {
+    if limit == 0 {
+        return Ok(0);
+    }
+    let budget = limit.saturating_sub(used);
+    let statement_bytes = statement.len() as u64;
+    let rows_budget = budget.checked_sub(statement_bytes).ok_or(OverCap)?;
+    let held =
+        relate_core::logical_bytes_within(rows.iter().flatten(), rows_budget).ok_or(OverCap)?;
+    Ok(statement_bytes + held)
 }
 
 /// One RUN's result, open until its ending SUCCESS or its FAILURE is sent.
@@ -48,15 +61,9 @@ pub(crate) struct OpenResult {
 }
 
 /// A result that does not fit the connection's `--max-result-bytes` budget
-/// (ADR-0110): the store is left untouched and the refused body comes back
-/// to the caller (a streamed one holds the session's connection).
-pub(crate) struct OverCap(pub(crate) Body);
-
-impl std::fmt::Debug for OverCap {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("OverCap")
-    }
-}
+/// (ADR-0110): the store is left untouched.
+#[derive(Debug)]
+pub(crate) struct OverCap;
 
 /// The session's open results (ADR-0311): one per RUN in an explicit
 /// transaction, at most one in auto-commit. Cleared by COMMIT, ROLLBACK,
@@ -68,12 +75,27 @@ pub(crate) struct OpenResults {
     next_qid: i64,
 }
 
+/// Whether a PULL/DISCARD request targeting `requested` (`-1` = most recent)
+/// addresses `candidate_qid` given the store's `latest_qid`.
+pub(crate) fn matches_qid(requested: i64, candidate_qid: i64, latest_qid: Option<i64>) -> bool {
+    let resolved = if requested == -1 {
+        let Some(latest) = latest_qid else {
+            return false;
+        };
+        latest
+    } else {
+        requested
+    };
+    candidate_qid == resolved
+}
+
 impl OpenResults {
     pub(crate) fn is_empty(&self) -> bool {
         self.open.is_empty()
     }
 
     /// Drop every open result and restart qids at 0.
+    #[cfg(test)]
     pub(crate) fn clear(&mut self) {
         *self = Self::default();
     }
@@ -99,48 +121,11 @@ impl OpenResults {
         statement: String,
         notification_config: NotificationConfig,
     ) -> Result<i64, OverCap> {
-        let budget = if limit == 0 {
-            u64::MAX
-        } else {
-            limit.saturating_sub(self.bytes())
+        let rows: &[Vec<Value>] = match &body {
+            Body::Rows { result, .. } => &result.rows,
+            Body::Failed(_) => &[],
         };
-        // The RUN's statement text is counted against the cap like the rows
-        // are (ADR-0357 §5): the ending summary's plan pair derives its
-        // echo from that text (the tree carries it, ADR-0359), so the text
-        // is bounded here even though only the tree's echo is retained past
-        // the call — a transaction full of huge statements cannot park
-        // unbounded text outside the cap. The rows get what remains:
-        // checked, so a statement alone over the budget is the same
-        // failure, stated once.
-        let statement_bytes = statement.len() as u64;
-        let Some(rows_budget) = budget.checked_sub(statement_bytes) else {
-            return Err(OverCap(body));
-        };
-        // The rows the body holds now: the whole buffered result, or the
-        // first batch of a streamed one (later batches are held to the same
-        // cap as they arrive). When limit == 0 (the cap is disabled),
-        // walking rows with logical_bytes_within is skipped.
-        let held = if limit == 0 {
-            Some(0)
-        } else {
-            match &body {
-                Body::Rows { result, .. } => {
-                    relate_core::logical_bytes_within(result.rows.iter().flatten(), rows_budget)
-                }
-                Body::Stream(stream) => {
-                    relate_core::logical_bytes_within(stream.rows.iter().flatten(), rows_budget)
-                }
-                Body::Failed(_) => Some(0),
-            }
-        };
-        let Some(held) = held else {
-            return Err(OverCap(body));
-        };
-        let bytes = if limit == 0 {
-            0
-        } else {
-            statement_bytes + held
-        };
+        let bytes = check_result_cap(&statement, rows, self.bytes(), limit)?;
         let qid = self.next_qid;
         self.next_qid += 1;
         self.open.push(OpenResult {
@@ -156,15 +141,10 @@ impl OpenResults {
     /// The index of the result `qid` addresses (`-1`: the most recent
     /// RUN's), if it is still open.
     fn find(&self, qid: i64) -> Option<usize> {
-        // `-1` derives the most recent qid from the counter: every qid
-        // below `next_qid` was handed out by `open`, and `clear` restarts
-        // both at 0.
-        let qid = if qid == -1 {
-            self.next_qid.checked_sub(1)?
-        } else {
-            qid
-        };
-        self.open.iter().position(|open| open.qid == qid)
+        let latest = self.next_qid.checked_sub(1);
+        self.open
+            .iter()
+            .position(|open| matches_qid(qid, open.qid, latest))
     }
 
     /// Take the result `qid` addresses out of the store (`None` when it is
@@ -172,15 +152,6 @@ impl OpenResults {
     pub(crate) fn take(&mut self, qid: i64) -> Option<OpenResult> {
         let index = self.find(qid)?;
         Some(self.open.remove(index))
-    }
-
-    /// Take the live worker of the streamed result out of the store, for
-    /// the session to stop it and get its connection back (ADR-0682).
-    pub(crate) fn take_stream_handle(&mut self) -> Option<StreamHandle> {
-        self.open.iter_mut().find_map(|open| match &mut open.body {
-            Body::Stream(body) => body.handle.take(),
-            _ => None,
-        })
     }
 
     /// Put a taken result back, still open.

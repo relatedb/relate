@@ -207,3 +207,52 @@ fn a_spent_statement_budget_ends_a_statement_parked_on_its_consumer() {
         "{failure:?}"
     );
 }
+
+#[test]
+fn pipelined_pull_then_two_runs_finishes_the_active_stream_first() {
+    use std::io::Write;
+    let db = small_pool_db();
+    let mut client = connected_client_with(Arc::clone(&db), ConnConfig::default());
+    send_run(&mut client, "UNWIND range(1, 5) AS i RETURN i");
+    success_map(read_msg(&mut client));
+
+    let pull_all = || {
+        crate::packstream::struct_msg(
+            Message::Pull.signature(),
+            vec![crate::testutil::map(vec![("n", Pack::Int(-1))])],
+        )
+    };
+    let run_stmt = |cypher: &str| {
+        crate::packstream::struct_msg(
+            Message::Run.signature(),
+            vec![
+                Pack::String(cypher.into()),
+                crate::testutil::map(vec![]),
+                crate::testutil::map(vec![]),
+            ],
+        )
+    };
+    let queued = [
+        pull_all(),
+        run_stmt("CREATE (:P1)"),
+        pull_all(),
+        run_stmt("CREATE (:P2)"),
+        pull_all(),
+    ];
+    let pipelined: Vec<u8> = queued.iter().flatten().copied().collect();
+    client.write_all(&pipelined).unwrap();
+
+    let (records, ending) = read_records(&mut client);
+    assert_eq!(int_column(&records), vec![1, 2, 3, 4, 5]);
+    assert!(!has_more(&Pack::Map(success_map(ending))));
+    for _ in 1..queued.len() {
+        success_map(read_msg(&mut client));
+    }
+
+    let count = db
+        .connect()
+        .unwrap()
+        .query("MATCH (n) WHERE n:P1 OR n:P2 RETURN count(n) AS c")
+        .unwrap();
+    assert_eq!(count.rows, vec![vec![relate::Value::Int(2)]]);
+}

@@ -243,11 +243,16 @@ impl ConsumeRequest {
         Ok(Self { qid, cap })
     }
 
+    /// Clamp `remaining` rows to `cap` (`None` drains all remaining).
+    pub(crate) fn clamp(cap: Option<usize>, remaining: usize) -> usize {
+        cap.map_or(remaining, |n| n.min(remaining))
+    }
+
     /// The rows this request takes out of `remaining`: the cap when
     /// present, the whole remainder when absent. The one home of the
     /// clamp, shared by the session's PULL/DISCARD step and its tests.
     pub(crate) fn take(&self, remaining: usize) -> usize {
-        self.cap.map_or(remaining, |n| n.min(remaining))
+        Self::clamp(self.cap, remaining)
     }
 }
 

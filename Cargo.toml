@@ -126,6 +126,9 @@ relate-codec-yaml = { path = "extensions/relate-codec-yaml", version = "1.7.1" }
 # Property-testing harness (ADR-0268): dev-only, never compiled into the
 # library or the released artifact; one version workspace-wide.
 proptest = "1.11"
+# Pure-Rust TLA+ model checker for exhaustive FSM verification: dev-only,
+# never compiled into the library or any released artifact.
+kla = "0.4"
 
 # Data types
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde", "wasmbind"] }

@@ -246,8 +246,9 @@ pub fn handle_conn<S: Read + Write + SocketTimeouts>(
             }
             Err(_) => break,
         };
-        if let Flow::Close = session.serve_batch(&mut stream, batch, &config)? {
-            break;
+        match session.serve_batch(&mut stream, batch, &config)? {
+            Flow::Continue(next) => session = next,
+            Flow::Close => break,
         }
     }
     Ok(())

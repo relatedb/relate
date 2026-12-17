@@ -367,5 +367,18 @@ pub fn engine_error(cypher: &str) -> String {
         .unwrap_err()
 }
 
+/// Assert that a `kla` model reaches a state satisfying `found`, returning the
+/// shortest witness trace.
+pub(crate) fn assert_witness<M: kla::Explore + std::fmt::Debug>(
+    init: &M,
+    label: &str,
+    found: impl Fn(&M) -> bool,
+) -> kla::Trace<M> {
+    kla::checker(init.clone())
+        .find(|s, _| found(s))
+        .unwrap()
+        .unwrap_or_else(|| panic!("missing reachability witness: {label}"))
+}
+
 mod wire;
 pub(crate) use wire::*;

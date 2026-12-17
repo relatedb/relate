@@ -12,7 +12,7 @@ use crate::version::BoltVersion;
 /// The Bolt request messages (ADR-0315; the 5.x additions per
 /// ADR-0484): the one vocabulary the signature table and Neo4j's message
 /// class names derive from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Message {
     Hello,
     Goodbye,
@@ -78,7 +78,7 @@ impl Message {
     /// at every version, the 5.x additions (ADR-0484) only through the
     /// version's named derivation [`BoltVersion::speaks_5x`] — the one
     /// table a new spoken version extends, never a second equality here.
-    fn spoken_at(self, version: BoltVersion) -> bool {
+    pub(crate) fn spoken_at(self, version: BoltVersion) -> bool {
         match self {
             Message::Logon | Message::Logoff | Message::Telemetry => version.speaks_5x(),
             Message::Hello

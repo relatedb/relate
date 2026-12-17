@@ -300,3 +300,23 @@ fn only_logon_is_answered_while_awaiting_logon() {
         assert_breach(&mut client, message, fields, "AUTHENTICATION");
     }
 }
+
+#[test]
+fn logoff_and_logon_preserve_an_open_transaction_and_its_result() {
+    let mut client = connected_client_at(BoltVersion::V5_4);
+    crate::testutil::send_begin(&mut client, vec![]);
+    success_map(read_msg(&mut client));
+    send_run(&mut client, "RETURN 42 AS answer");
+    success_map(read_msg(&mut client));
+
+    send_logoff(&mut client);
+    assert_eq!(success_map(read_msg(&mut client)), vec![]);
+    send_logon(&mut client, vec![("scheme", Pack::String("none".into()))]);
+    assert_eq!(success_map(read_msg(&mut client)), vec![]);
+
+    let (records, ending) = crate::testutil::drain_all(&mut client, Message::Pull);
+    assert_eq!(crate::testutil::int_column(&records), vec![42]);
+    assert_eq!(ending.get("type"), Some(&Pack::String("r".into())));
+    crate::testutil::send_commit(&mut client);
+    success_map(read_msg(&mut client));
+}

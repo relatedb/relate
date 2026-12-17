@@ -45,5 +45,6 @@ clap = { workspace = true }
 
 [dev-dependencies]
 relate-test-support = { workspace = true, features = ["bolt", "durability"] }
+kla = { workspace = true }
 rcgen = "0.14"
 tempfile = { workspace = true }

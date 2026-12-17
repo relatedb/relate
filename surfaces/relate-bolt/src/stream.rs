@@ -43,7 +43,7 @@ pub(crate) enum Wait {
 /// How a streamed statement ended.
 pub(crate) struct Finished {
     /// The engine connection, returned to the session.
-    pub(crate) conn: Connection,
+    pub(crate) conn: Box<Connection>,
     /// How the statement ended.
     pub(crate) ending: Ending,
 }
@@ -73,20 +73,50 @@ impl std::fmt::Display for WorkerPanicked {
 impl std::error::Error for WorkerPanicked {}
 
 /// What the session thread tells a worker waiting after a batch.
-enum Demand {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Demand {
     /// Produce the next batch.
     Resume,
     /// Run the rest of the statement without delivering rows (DISCARD).
     Skip,
 }
 
+/// Lifecycle of a stream worker thread and its demand channel: either both are
+/// live ([`WorkerState::Running`]) or the demand channel is closed and the
+/// thread has been joined ([`WorkerState::Joined`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum WorkerState<D = Sender<Demand>, W = JoinHandle<()>> {
+    Running { demand: D, worker: W },
+    Joined,
+}
+
+impl<D, W> WorkerState<D, W> {
+    pub(crate) fn demand(&self) -> Option<&D> {
+        match self {
+            Self::Running { demand, .. } => Some(demand),
+            Self::Joined => None,
+        }
+    }
+
+    pub(crate) fn take_running(&mut self) -> Option<(D, W)> {
+        match std::mem::replace(self, Self::Joined) {
+            Self::Running { demand, worker } => Some((demand, worker)),
+            Self::Joined => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_running(&self) -> bool {
+        matches!(self, Self::Running { .. })
+    }
+}
+
 /// The session's end of one streamed statement. Dropping it stops the
 /// statement and joins the worker.
 pub(crate) struct StreamHandle {
     events: Receiver<Event>,
-    demand: Option<Sender<Demand>>,
     token: CancelToken,
-    worker: Option<JoinHandle<()>>,
+    state: WorkerState,
     /// The columns the worker announced ahead of its first batch.
     columns: Vec<String>,
 }
@@ -99,78 +129,54 @@ impl StreamHandle {
     /// A consumer that waits longer than `idle` for a demand stops the
     /// statement (`None` waits indefinitely).
     ///
-    /// The connection moves out of `lent` for the statement's lifetime; a
-    /// failed worker spawn puts it back, so the session never loses it to
-    /// a thread it could not start.
+    /// On a thread-spawn failure `conn` is returned intact beside the I/O
+    /// error so the session never loses ownership of it.
     pub(crate) fn start(
-        lent: &mut Option<Connection>,
+        conn: Box<Connection>,
         cypher: String,
         params: BTreeMap<String, Value>,
         idle: Option<Duration>,
-    ) -> std::io::Result<Self> {
-        let conn = lent
-            .take()
-            .expect("the session owns its connection when a statement starts");
-        // The slot keeps the connection reachable from here until the
-        // worker thread runs: a closure that never starts drops with it.
+    ) -> Result<Self, (Box<Connection>, std::io::Error)> {
         let slot = Arc::new(Mutex::new(Some(conn)));
-        let worker_slot = Arc::clone(&slot);
         let (events_tx, events) = channel::<Event>();
         let (demand, demand_rx) = channel::<Demand>();
         let token = CancelToken::new();
-        let worker_token = token.clone();
-        let parked_token = token.clone();
+        let worker_job = WorkerJob {
+            slot: Arc::clone(&slot),
+            events_tx,
+            demand_rx,
+            token: token.clone(),
+            cypher,
+            params,
+            idle,
+        };
         let worker = std::thread::Builder::new()
             .name("relate-bolt-stream".into())
-            // The statement runs on this thread: it needs the engine's
-            // query-worker stack, not the platform default (the engine
-            // asserts it, and deep expressions recurse on it).
             .stack_size(relate::QUERY_WORKER_STACK_BYTES)
-            .spawn(move || {
-                run_worker(
-                    &worker_slot,
-                    events_tx,
-                    demand_rx,
-                    parked_token,
-                    worker_token,
-                    cypher,
-                    params,
-                    idle,
-                );
-            });
+            .spawn(move || run_worker(worker_job));
         let worker = match worker {
             Ok(worker) => worker,
             Err(e) => {
-                *lent = slot
+                let conn = slot
                     .lock()
                     .expect("the connection slot is never poisoned: no holder panics")
-                    .take();
-                return Err(e);
+                    .take()
+                    .expect("a failed spawn never ran the worker closure");
+                return Err((conn, e));
             }
         };
         Ok(Self {
             events,
-            demand: Some(demand),
             token,
-            worker: Some(worker),
+            state: WorkerState::Running { demand, worker },
             columns: Vec::new(),
         })
     }
 
-    /// Let the worker produce the next batch.
-    pub(crate) fn resume(&self) {
-        self.send(Demand::Resume);
-    }
-
-    /// Let the worker run the statement to its end without delivering rows.
-    pub(crate) fn skip(&self) {
-        self.send(Demand::Skip);
-    }
-
-    fn send(&self, demand: Demand) {
-        if let Some(demand_tx) = &self.demand {
-            // A worker that already ended (idle timeout, failure) has no
-            // receiver; its `Done` is the next event.
+    /// Send `demand` to a live worker (`Resume` for next batch, `Skip` to run
+    /// to completion without delivering rows).
+    pub(crate) fn demand(&self, demand: Demand) {
+        if let Some(demand_tx) = self.state.demand() {
             let _ = demand_tx.send(demand);
         }
     }
@@ -181,16 +187,17 @@ impl StreamHandle {
     }
 
     /// The next batch or the end, ticking a NOOP onto `out` each
-    /// `keep_alive` the worker is still busy (ADR-0312). The statement's
-    /// deadline is the engine's (ADR-0692): it answers its typed timeout as
-    /// the `Done` result. The wait that returns `Done` also joins the
-    /// worker.
+    /// `keep_alive` the worker is still busy (ADR-0312). The wait that returns
+    /// `Done` drops the demand channel and joins the worker atomically.
     pub(crate) fn wait<W: Write>(
         &mut self,
         out: &mut W,
         keep_alive: Duration,
     ) -> std::io::Result<Wait> {
         require_interval(keep_alive)?;
+        if matches!(self.state, WorkerState::Joined) {
+            return Err(std::io::Error::other("stream worker already joined"));
+        }
         let mut last_noop = Instant::now();
         loop {
             match self.events.recv_timeout(keep_alive) {
@@ -207,44 +214,59 @@ impl StreamHandle {
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {
+                    self.join().map_err(std::io::Error::other)?;
                     return Err(std::io::Error::other(
                         "stream worker ended without a result",
-                    ))
+                    ));
                 }
             }
         }
     }
 
     /// Stop the statement and take the connection back: cancel it, drop the
-    /// demand end (a waiting consumer stops), drain to the worker's `Done`.
-    /// `None` when the worker died without one (an engine panic): the
-    /// connection died with it.
-    pub(crate) fn abandon(mut self) -> Option<Connection> {
+    /// demand end, drain to the worker's `Done`, and join the thread.
+    pub(crate) fn abandon(mut self) -> Result<Box<Connection>, WorkerPanicked> {
         self.token.cancel();
-        self.demand = None;
-        loop {
+        let worker = self.state.take_running().map(|(demand, worker)| {
+            drop(demand);
+            worker
+        });
+        let conn = loop {
             match self.events.recv() {
-                Ok(Event::Done(finished)) => {
-                    // The connection came back with `Done`; a panic after
-                    // it cannot cost it.
-                    let _ = self.join();
-                    return Some(finished.conn);
-                }
+                Ok(Event::Done(finished)) => break Some(finished.conn),
                 Ok(Event::Columns(_) | Event::Batch(_)) => {}
-                Err(_) => {
-                    let _ = self.join();
-                    return None;
-                }
+                Err(_) => break None,
+            }
+        };
+        let joined = match worker {
+            Some(worker) => worker.join().map_err(|_| WorkerPanicked),
+            None => Ok(()),
+        };
+        match conn {
+            Some(conn) => Ok(conn),
+            None => {
+                joined?;
+                Err(WorkerPanicked)
             }
         }
     }
 
-    /// Reap the worker. A worker that panicked is reported as the typed
-    /// [`WorkerPanicked`], never re-raised: `join` also runs in `Drop`,
-    /// where a second panic would abort the process.
+    /// Reclaim the lent connection from a live worker; panics only if an
+    /// engine panic killed the worker thread and took the connection with it.
+    pub(crate) fn reclaim(self) -> Box<Connection> {
+        self.abandon().expect(
+            "an engine panic on a streamed statement's worker took the session's connection",
+        )
+    }
+
+    /// Reap the worker, closing the demand channel first so a parked worker
+    /// wakes immediately.
     fn join(&mut self) -> Result<(), WorkerPanicked> {
-        match self.worker.take() {
-            Some(worker) => worker.join().map_err(|_| WorkerPanicked),
+        match self.state.take_running() {
+            Some((demand, worker)) => {
+                drop(demand);
+                worker.join().map_err(|_| WorkerPanicked)
+            }
             None => Ok(()),
         }
     }
@@ -294,20 +316,30 @@ fn park_on_consumer(
     }
 }
 
-/// The worker thread's body: take the connection from its slot, run the
-/// statement streaming each batch to the session and parking on the
-/// consumer after it, then hand the connection back with the typed ending.
-#[allow(clippy::too_many_arguments)]
-fn run_worker(
-    slot: &Mutex<Option<Connection>>,
+struct WorkerJob {
+    slot: Arc<Mutex<Option<Box<Connection>>>>,
     events_tx: Sender<Event>,
     demand_rx: Receiver<Demand>,
-    parked_token: CancelToken,
-    worker_token: CancelToken,
+    token: CancelToken,
     cypher: String,
     params: BTreeMap<String, Value>,
     idle: Option<Duration>,
-) {
+}
+
+/// The worker thread's body: take the connection from its slot, run the
+/// statement streaming each batch to the session and parking on the
+/// consumer after it, then hand the connection back with the typed ending.
+fn run_worker(job: WorkerJob) {
+    let WorkerJob {
+        slot,
+        events_tx,
+        demand_rx,
+        token,
+        cypher,
+        params,
+        idle,
+    } = job;
+    let parked_token = token.clone();
     let mut conn = slot
         .lock()
         .expect("the connection slot is never poisoned: no holder panics")
@@ -317,7 +349,7 @@ fn run_worker(
     let consumer_stalled = Arc::clone(&stalled);
     let mut skipping = false;
     let batches = events_tx.clone();
-    let result = conn.query_streaming_staged(&cypher, params, worker_token, move |event| {
+    let result = conn.query_streaming_staged(&cypher, params, token, move |event| {
         let rows = match event {
             StreamEvent::Columns(columns) => {
                 return Ok(if batches.send(Event::Columns(columns)).is_ok() {
@@ -360,12 +392,7 @@ fn run_worker(
 
 impl Drop for StreamHandle {
     fn drop(&mut self) {
-        // The session is going away with the statement unfinished: stop it
-        // and reap the worker; its connection drops with the final event.
         self.token.cancel();
-        self.demand = None;
-        // A panicked worker already surfaced through its closed channel;
-        // `Drop` has nowhere to report it.
         let _ = self.join();
     }
 }
@@ -382,17 +409,35 @@ pub(crate) fn require_interval(keep_alive: Duration) -> std::io::Result<()> {
     Ok(())
 }
 
-/// One streamed result's open state (ADR-0682): the batch the session is
-/// serving PULLs from and the worker still producing the rest.
-pub(crate) struct StreamBody {
-    /// The live worker; `None` once the statement ended and its connection
-    /// is back with the session.
-    pub(crate) handle: Option<StreamHandle>,
-    /// The batch being served, and the next row of it to send.
-    pub(crate) rows: Vec<Vec<Value>>,
-    pub(crate) cursor: usize,
-    /// The namespace the rows encode under (ADR-0484).
-    pub(crate) namespace: relate::Namespace,
-    /// The statement summary, once the worker ended successfully.
-    pub(crate) finished: Option<Box<relate::QueryResult>>,
+/// One streamed result's explicit phase (ADR-0682): either a live worker with
+/// its buffered batch and cursor, or a completed statement carrying its
+/// reclaimed connection and ending summary.
+pub(crate) enum StreamBody {
+    Active {
+        handle: StreamHandle,
+        rows: Vec<Vec<Value>>,
+        cursor: usize,
+        namespace: relate::Namespace,
+    },
+    Finished {
+        conn: Box<Connection>,
+        result: Box<relate::QueryResult>,
+        namespace: relate::Namespace,
+    },
+}
+
+impl StreamBody {
+    pub(crate) fn into_conn(self) -> Box<Connection> {
+        match self {
+            Self::Active { handle, .. } => handle.reclaim(),
+            Self::Finished { conn, .. } => conn,
+        }
+    }
+
+    pub(crate) fn conn_mut(&mut self) -> Option<&mut Connection> {
+        match self {
+            Self::Active { .. } => None,
+            Self::Finished { conn, .. } => Some(conn),
+        }
+    }
 }

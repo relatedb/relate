@@ -18,7 +18,7 @@ use std::net::TcpListener;
 use crate::auth;
 use crate::cli_args::Args;
 use crate::protocol::{ConnConfig, ConnLimits};
-use crate::tls::{bind_is_loopback, load_tls_config, startup_plaintext_policy, StartupAction};
+use crate::tls::{bind_is_loopback, load_tls_config, startup_plaintext_policy, PlaintextPolicy};
 use crate::transport::{serve_conn, Transport};
 
 /// The connection thread's stack (ADR-0233): the engine query worker's
@@ -154,24 +154,27 @@ pub fn serve_on(
         args.tls_client_ca.as_deref(),
     )?;
     let bind_loopback = bind_is_loopback(&args.bind)?;
-    let policy = startup_plaintext_policy(bind_loopback, tls.is_some(), args.allow_plaintext);
-
-    match policy.action {
-        StartupAction::Refuse => {
+    let plaintext_allowed = match startup_plaintext_policy(
+        bind_loopback,
+        tls.is_some(),
+        args.allow_plaintext,
+    ) {
+        PlaintextPolicy::Refuse => {
             return Err(format!(
-                "refusing to serve plaintext Bolt on non-loopback bind {}: configure --tls-cert and --tls-key, or pass --allow-plaintext to accept the risk",
-                args.bind
-            )
-            .into());
+                    "refusing to serve plaintext Bolt on non-loopback bind {}: configure --tls-cert and --tls-key, or pass --allow-plaintext to accept the risk",
+                    args.bind
+                )
+                .into());
         }
-        StartupAction::WarnAndServe => {
+        PlaintextPolicy::WarnAndServePlaintext => {
             eprintln!(
-                "WARNING: serving plaintext Bolt on non-loopback bind {}; traffic is unencrypted (--allow-plaintext)",
-                args.bind
-            );
+                    "WARNING: serving plaintext Bolt on non-loopback bind {}; traffic is unencrypted (--allow-plaintext)",
+                    args.bind
+                );
+            true
         }
-        StartupAction::Serve => {}
-    }
+        PlaintextPolicy::Serve { plaintext_allowed } => plaintext_allowed,
+    };
     // The ADR-0333 unlimited-cap warning — the shared policy beside
     // `relate_serve::resolve_connection_cap` (round 2, F-2-1), its
     // one canonical line named with this server's bind description
@@ -203,7 +206,7 @@ pub fn serve_on(
         args.open_options(Some(advertised)),
     )?);
     let transport = Transport {
-        plaintext_allowed: policy.plaintext_allowed,
+        plaintext_allowed,
         websocket: args.ws_policy(auth_config.is_enabled()),
         tls,
     };

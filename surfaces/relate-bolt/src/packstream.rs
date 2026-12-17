@@ -217,11 +217,6 @@ impl DecodeError {
             DecodeError::Malformed(_) => DecodeClass::Fatal,
         }
     }
-
-    /// Whether the error ends the connection, derived from [`Self::class`].
-    pub(crate) fn is_fatal(&self) -> bool {
-        matches!(self.class(), DecodeClass::Fatal)
-    }
 }
 
 impl std::fmt::Display for DecodeError {

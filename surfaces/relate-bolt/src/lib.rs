@@ -37,6 +37,16 @@ mod version;
 pub mod websocket;
 
 #[cfg(test)]
+mod fsm_policy_dialect_model_tests;
+#[cfg(test)]
+mod fsm_scan_model_tests;
+#[cfg(test)]
+mod fsm_session_model_tests;
+#[cfg(test)]
+mod fsm_stream_model_tests;
+#[cfg(test)]
+mod fsm_ws_model_tests;
+#[cfg(test)]
 pub mod testutil;
 
 pub use server::{serve, serve_listener, serve_listener_with_cap, serve_on};
