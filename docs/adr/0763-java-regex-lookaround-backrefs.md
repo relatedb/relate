@@ -11,6 +11,7 @@ tags:
 title: Java regex lookaround and backreferences via a bounded backtracking engine, \R and \Q..\E via dialect translation
 REFERENCES:
   - "[[adr/0463-expression-allocation-budget]]"
+  - "[[adr/0943-java-regex-unicode-flags-and-syntax]]"
 ---
 
 # ADR-0763: Java regex lookaround and backreferences via a bounded backtracking engine, \R and \Q..\E via dialect translation
@@ -153,3 +154,12 @@ cache.
 - The 1 000 000-backtrack bound is a policy constant in the cache, not
   an open-time knob; a workload that legitimately needs more is a new
   finding with its own evidence.
+
+## Later references
+
+- [ADR-0943](./0943-java-regex-unicode-flags-and-syntax.md) accepts
+  atomic groups (routed to the second engine), retiring that entry from
+  the remaining boundaries above, and corrects the walk's `\b`: Java's
+  default word boundary is ASCII, not Unicode-aware. It also brings
+  Java's ASCII-default case folding and class semantics with `(?u)` and
+  `(?U)`, and the remaining Java escapes and property names.

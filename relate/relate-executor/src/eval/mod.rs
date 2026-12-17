@@ -47,6 +47,7 @@ mod predicates;
 mod quantifier;
 mod regex_cache;
 mod regex_dialect;
+mod regex_engine;
 pub(crate) mod slot_pred;
 mod string;
 mod temporal;

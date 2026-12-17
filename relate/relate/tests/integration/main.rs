@@ -259,6 +259,7 @@ mod read_only;
 mod recovery_fails_closed;
 mod reduce_list_append;
 mod regex_dot_line_terminators;
+mod regex_java_semantics;
 mod regex_non_string_subject;
 mod rel8_2030_value_ordering;
 mod rel8_2076_row_bound_rel_fold;

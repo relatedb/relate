@@ -214,34 +214,6 @@ fn a_posix_bracket_class_is_the_literal_set_java_reads() {
     assert!(!regex_is_match("A", "[:alpha:]").unwrap());
 }
 
-#[test]
-fn everything_outside_the_rewrite_keeps_its_unicode_behavior() {
-    // Java's `.`, negated classes and `\p{…}` are Unicode-aware, and
-    // non-ASCII literals match themselves — none of it is rewritten.
-    assert!(regex_is_match("é", ".").unwrap());
-    assert!(regex_is_match("é", "[^a]").unwrap());
-    assert!(regex_is_match("é", r"\p{L}").unwrap());
-    assert!(regex_is_match("é", "é").unwrap());
-    assert!(regex_is_match("日本語", "日本語").unwrap());
-    assert!(!regex_is_match("é", "[^é]").unwrap());
-    // Java's `\b` is Unicode-aware even beside the ASCII class
-    // escapes, so it is left exactly as the engines spell it.
-    assert!(regex_is_match("é", r"\bé\b").unwrap());
-    assert!(regex_is_match("aé", r"a\Bé").unwrap());
-    assert!(!regex_is_match("aé", r"a\bé").unwrap());
-    // Inline flags and groups keep working.
-    assert!(regex_is_match("a", "(?i)A").unwrap());
-    assert!(regex_is_match("a", "(?<n>a)").unwrap());
-    assert!(!regex_is_match("ab", "a|b").unwrap());
-    // An escaped backslash is a literal `\`, so the `w` after it is an
-    // ordinary character, never a class escape.
-    assert!(regex_is_match(r"\w", r"\\w").unwrap());
-    assert!(!regex_is_match("a", r"\\w").unwrap());
-    // The ASCII sets survive an inline `(?x)`, which strips literal
-    // whitespace from a pattern.
-    assert!(regex_is_match(" ", r"(?x)\s").unwrap());
-}
-
 /// Lookaround on the backtracking engine: every answer below is
 /// `java.util.regex.Pattern`'s, including the whole-string reading
 /// of `=~` — a lookbehind at position 0 fails exactly as the
@@ -356,26 +328,6 @@ fn q_e_is_javas_literal_quote() {
     assert!(regex_is_match("ab", r"a\Eb").is_err());
 }
 
-/// The ADR-0763 boundary, pinned: constructs the reference engine
-/// accepts and neither engine below does stay errors — a change in
-/// either engine's answer here is a finding, not noise.
-#[test]
-fn the_reference_engines_laxer_spellings_stay_refused() {
-    // A backreference to a group the pattern never defines: Java
-    // compiles a never-matching pattern, both engines reject.
-    assert!(regex_is_match("a", r"a\1").is_err());
-    // A two-digit backreference past the group count: Java reads it
-    // as `\1` then a literal `2`, the backtracking engine rejects.
-    assert!(regex_is_match("aa2", r"(a)\12").is_err());
-    // A quantified lookaround: Java accepts, the backtracking engine
-    // rejects. An atomic group: Java accepts, neither engine does.
-    // (Possessive quantifiers are a different story — the automata
-    // engine reads `a++` as the nested repetition `(a+)+`, a
-    // pre-existing reading, not a rejection.)
-    assert!(regex_is_match("a", r"(?=a)*a").is_err());
-    assert!(regex_is_match("aa", "(?>a)a").is_err());
-}
-
 /// The backtracking budget's refusal: the pattern is valid, the
 /// answer is an execution error naming the bound — never the
 /// invalid-pattern error (ADR-0763).
@@ -426,4 +378,17 @@ fn the_table_stays_bounded_under_distinct_patterns() {
     COMPILED.with(|c| assert_eq!(c.borrow().0.len(), CACHED_PATTERNS));
     // The first pattern was evicted and still answers correctly.
     assert!(regex_is_match("a", "a|b0").unwrap());
+}
+
+#[test]
+fn with_program_releases_cache_borrow_before_callback() {
+    // Prime a cached hit, then re-enter `with_program` from inside the
+    // callback: no `RefMut` borrow is held across `use_program`.
+    assert!(regex_is_match("a", "reentrant_outer").is_ok());
+    let matched = with_program("reentrant_outer", Mode::Anchored, |outer| {
+        let inner = regex_is_match("b", "reentrant_inner")?;
+        Ok(outer.is_match("reentrant_outer")? && !inner)
+    })
+    .unwrap();
+    assert!(matched);
 }

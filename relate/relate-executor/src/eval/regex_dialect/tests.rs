@@ -1,22 +1,23 @@
 //! The Java-dialect walk's tests, in the module's sibling file so
 //! the production module stays the one walk alone.
 
+use super::sets::{JAVA_DOT, LINEBREAK};
 use super::*;
 
 /// The shorthand for the routing half of the walk's findings.
 fn engine(pattern: &str) -> Engine {
-    java_defaults(pattern).unwrap().engine
+    Dialect::read(pattern, Mode::Search).unwrap().engine
 }
 
 /// The shorthand for the rewriting half: the pattern's translated
 /// source.
 fn source(pattern: &str) -> Cow<'_, str> {
-    java_defaults(pattern).unwrap().source
+    Dialect::read(pattern, Mode::Search).unwrap().source
 }
 
 /// The shorthand for the walk's rejection of a class spelling.
-fn err(pattern: &str) -> ClassEscape {
-    java_defaults(pattern).unwrap_err()
+fn err(pattern: &str) -> JavaRefusal {
+    Dialect::read(pattern, Mode::Search).unwrap_err()
 }
 
 #[test]
@@ -51,10 +52,9 @@ fn each_class_escape_becomes_its_java_ascii_set() {
 
 #[test]
 fn an_escape_that_is_not_a_class_escape_is_left_alone() {
-    // `\b`, `\p{…}` and an escaped backslash all pass through; in
+    // `\p{L}` and an escaped backslash pass through; in
     // `\\w` the escape consumes both characters, so the `w` after it
     // is never read as `\w`.
-    assert_eq!(source(r"\b"), r"\b");
     assert_eq!(source(r"\p{L}"), r"\p{L}");
     assert_eq!(source(r"\\w"), r"\\w");
     assert_eq!(source(r"\\\w"), r"\\[0-9A-Za-z_]");
@@ -73,21 +73,16 @@ fn an_escape_that_is_not_a_class_escape_is_left_alone() {
 }
 
 #[test]
-fn the_colon_of_a_bracket_pair_is_escaped() {
-    assert_eq!(source("[[:alpha:]]"), r"[[\:alpha:]]");
-    assert_eq!(source("[:alpha:]"), r"[\:alpha:]");
-    // Only the `[:` pair is touched: a later colon, and a `[` that no
-    // colon follows, stay as written.
-    assert_eq!(source("[a:b]"), "[a:b]");
+fn every_colon_inside_a_class_is_escaped() {
+    assert_eq!(source("[[:alpha:]]"), r"[[\:alpha\:]]");
+    assert_eq!(source("[:alpha:]"), r"[\:alpha\:]");
+    assert_eq!(source("[a:b]"), r"[a\:b]");
+    assert_eq!(source("[9-:]"), r"[9-\:]");
+    assert_eq!(source("[:-@]"), r"[\:-@]");
     assert_eq!(source("[abc]"), "[abc]");
-    // The pair is decided in the rewritten text: an empty `\Q\E`
-    // between the two brackets leaves the pair intact — translated
-    // away, the colon would otherwise sit beside a raw `[` and the
-    // engines would read the POSIX class Java does not have.
-    assert_eq!(source(r"[[\Q\E:alpha:]]"), r"[[\:alpha:]]");
-    // A colon that follows a quoted span is an ordinary member: no
-    // bracket precedes it in the rewritten text.
-    assert_eq!(source(r"[\Qa\E:]"), r"[a:]");
+    assert_eq!(source("a:b"), "a:b");
+    assert_eq!(source(r"[[\Q\E:alpha:]]"), r"[[\:alpha\:]]");
+    assert_eq!(source(r"[\Qa\E:]"), r"[a\:]");
 }
 
 #[test]
@@ -99,8 +94,8 @@ fn r_becomes_javas_linebreak_alternation() {
     assert_eq!(source(r"a|\R"), format!("a|{LINEBREAK}"));
     assert_eq!(source(r"a\Rb"), format!("a{LINEBREAK}b"));
     // In a class Java refuses the escape, and so does the dialect.
-    assert_eq!(err(r"[\R]"), ClassEscape::Linebreak);
-    assert_eq!(err(r"[a\R]"), ClassEscape::Linebreak);
+    assert_eq!(err(r"[\R]"), JavaRefusal::InClass('R'));
+    assert_eq!(err(r"[a\R]"), JavaRefusal::InClass('R'));
 }
 
 #[test]
@@ -108,10 +103,10 @@ fn a_digit_or_named_backreference_in_a_class_is_rejected() {
     // Java reports "Illegal/unsupported escape sequence" for both
     // inside a class; the rejection keeps every engine on that
     // answer.
-    assert_eq!(err(r"[\1]"), ClassEscape::Backref);
-    assert_eq!(err(r"[a\9]"), ClassEscape::Backref);
-    assert_eq!(err(r"[\k<n>]"), ClassEscape::NamedBackref);
-    assert_eq!(err(r"[a\k]"), ClassEscape::NamedBackref);
+    assert_eq!(err(r"[\1]"), JavaRefusal::InClass('1'));
+    assert_eq!(err(r"[a\9]"), JavaRefusal::InClass('9'));
+    assert_eq!(err(r"[\k<n>]"), JavaRefusal::InClass('k'));
+    assert_eq!(err(r"[a\k]"), JavaRefusal::InClass('k'));
     // Outside a class both stay verbatim, routed to the
     // backtracking engine.
     assert_eq!(source(r"(a)\12"), r"(a)\12");
@@ -169,16 +164,13 @@ fn an_unterminated_quote_runs_to_the_end() {
 fn quoted_whitespace_is_spelled_in_hex() {
     // An inline `(?x)` strips literal whitespace — inside a
     // character class too — so every whitespace character of a
-    // quoted span is spelled the one way that survives it:
-    // two-digit hex up to U+00FF, braced hex above.
-    assert_eq!(source(r"\Q a\E"), r"\x20a");
-    assert_eq!(source(r"\Qa b\E"), r"a\x20b");
-    assert_eq!(source("\\Qa\tb\\E"), r"a\x09b");
-    // A quoted newline and vertical tab are two-digit hex.
-    assert_eq!(source("\\Q\n\x0B\\E"), r"\x0A\x0B");
-    // U+0085 sits under the two-digit ceiling, U+2028 and U+2029
-    // above it.
-    assert_eq!(source("\\Q\u{85}\\E"), r"\x85");
+    // quoted span is spelled as braced hex via `push_hex`, which
+    // survives free-spacing mode on both engines.
+    assert_eq!(source(r"\Q a\E"), r"\x{20}a");
+    assert_eq!(source(r"\Qa b\E"), r"a\x{20}b");
+    assert_eq!(source("\\Qa\tb\\E"), r"a\x{9}b");
+    assert_eq!(source("\\Q\n\x0B\\E"), r"\x{A}\x{B}");
+    assert_eq!(source("\\Q\u{85}\\E"), r"\x{85}");
     assert_eq!(source("\\Q\u{2028}\u{2029}\\E"), r"\x{2028}\x{2029}");
 }
 
@@ -218,7 +210,7 @@ fn a_quoted_span_inside_a_class_escapes_only_class_syntax() {
 fn the_rewrites_compose_across_one_pattern() {
     assert_eq!(
         source(r"\w[[:alpha:]]\s"),
-        r"[0-9A-Za-z_][[\:alpha:]][\x20\t\n\x0B\f\r]"
+        r"[0-9A-Za-z_][[\:alpha\:]][\x20\t\n\x0B\f\r]"
     );
     assert_eq!(source(r"\Qab\E\R\w"), format!(r"ab{LINEBREAK}[0-9A-Za-z_]"));
     // Non-ASCII text around a rewrite is copied verbatim, byte ranges
@@ -297,8 +289,8 @@ fn a_group_open_inside_a_class_is_a_member_not_syntax() {
     assert!(matches!(engine(r"\\1"), Engine::Automata));
     // A class-internal backreference never routes: the dialect
     // rejects it before any engine sees the pattern.
-    assert_eq!(err(r"[\1]x"), ClassEscape::Backref);
-    assert_eq!(err(r"[\k<n>]x"), ClassEscape::NamedBackref);
+    assert_eq!(err(r"[\1]x"), JavaRefusal::InClass('1'));
+    assert_eq!(err(r"[\k<n>]x"), JavaRefusal::InClass('k'));
 }
 
 #[test]
@@ -319,13 +311,16 @@ fn a_bare_dot_excludes_javas_line_terminators() {
 #[test]
 fn dot_all_keeps_the_bare_dot() {
     assert_eq!(source("(?s)a.c"), "(?s)a.c");
-    assert_eq!(source("(?is)a.c"), "(?is)a.c");
-    assert_eq!(source("(?s-i)a.c"), "(?s-i)a.c");
+    // Java's ASCII `(?i)` is the rewrite's: the letters fold, the
+    // engine's flag stays off.
+    assert_eq!(source("(?is)a.c"), "(?s)[aA].[cC]");
+    assert_eq!(source("(?s-i)a.c"), "(?s)a.c");
     // `(?-s)` turns it back off for the rest of the group.
     assert_eq!(source("(?s).(?-s)."), format!("(?s).(?-s){JAVA_DOT}"));
-    assert_eq!(source("(?i-s)."), format!("(?i-s){JAVA_DOT}"));
+    assert_eq!(source("(?i-s)."), format!("(?-s){JAVA_DOT}"));
     // A flag that is not `s` leaves the dot alone.
-    assert_eq!(source("(?i)."), format!("(?i){JAVA_DOT}"));
+    assert_eq!(source("(?i)."), JAVA_DOT);
+    assert_eq!(source("(?iu)."), format!("(?i){JAVA_DOT}"));
 }
 
 #[test]
@@ -373,4 +368,261 @@ fn the_dot_rewrite_matches_on_both_engines() {
     }
     assert!(regex_is_match("a\u{b}b", "a.b").unwrap());
     assert!(regex_is_match("a\u{c}b", "a.b").unwrap());
+}
+
+#[test]
+fn backtracking_only_java_constructs_route_to_the_backtracking_engine() {
+    assert!(matches!(engine("(?>a)b"), Engine::Backtrack));
+    assert!(matches!(engine(r"\Ga"), Engine::Backtrack));
+    assert!(matches!(engine(r"a\Z"), Engine::Backtrack));
+    assert!(matches!(engine(r"\X"), Engine::Backtrack));
+    // The rest of the Java syntax stays on the automata engine.
+    for pattern in [
+        r"\h",
+        r"[\v]",
+        r"\0101",
+        r"\cA",
+        "(?x)a # c",
+        r"\p{InGreek}",
+        r"\p{javaLowerCase}",
+        r"a\b",
+        "(?i)a",
+        "(?U)\\w",
+    ] {
+        assert!(matches!(engine(pattern), Engine::Automata), "{pattern}");
+    }
+}
+
+#[test]
+fn the_ascii_boundary_is_spelled_for_the_engine_the_pattern_needs() {
+    assert_eq!(source(r"a\b"), r"a(?-u:\b)");
+    assert_eq!(source(r"(?U)a\b"), r"a\b");
+    // A backtracking pattern cannot carry the automata engine's
+    // inline ASCII mode, so its boundary is lookaround — including when
+    // the boundary precedes the backtracking construct.
+    for pattern in [r"(?=a)a\b", r"\b(?=a)a", r"\B(?=a)a"] {
+        let backtracking = source(pattern);
+        assert!(!backtracking.contains("(?-u"), "{pattern}: {backtracking}");
+        assert!(
+            backtracking.contains("(?<=[0-9A-Za-z_])"),
+            "{pattern}: {backtracking}"
+        );
+    }
+}
+
+#[test]
+fn class_range_tracking_distinguishes_literal_dashes_from_range_operators() {
+    // An escaped `-` or a leading `-` is a literal member, never a range
+    // operator, so a following `\v` stays Java's vertical-whitespace set.
+    assert_eq!(source(r"[\-\v]"), r"[\-[\n\x0B\f\r\x{85}\x{2028}\x{2029}]]");
+    assert_eq!(source(r"[-\v]"), r"[-[\n\x0B\f\r\x{85}\x{2028}\x{2029}]]");
+    assert_eq!(source(r"[^-\v]"), r"[^-[\n\x0B\f\r\x{85}\x{2028}\x{2029}]]");
+    assert_eq!(
+        source(r"[a-z-\v]"),
+        r"[a-z-[\n\x0B\f\r\x{85}\x{2028}\x{2029}]]"
+    );
+    // An unescaped `-` after a member IS a range operator, so `\v`
+    // becomes VT (`\x0B`).
+    assert_eq!(source(r"[\x01-\v]"), r"[\x01-\x0B]");
+    assert_eq!(source(r"[a-\v]"), r"[a-\x0B]");
+    assert_eq!(source(r"[\v-\x0D]"), r"[\x0B-\x0D]");
+    assert_eq!(source(r"[\v-\v]"), r"[\x0B-\x0B]");
+    // When `-` is not followed by a class member (closing bracket, nested
+    // class, or set escape), `\v` stays Java's vertical-whitespace set.
+    assert_eq!(source(r"[\v-]"), r"[[\n\x0B\f\r\x{85}\x{2028}\x{2029}]-]");
+    assert_eq!(
+        source(r"[\v-[a]]"),
+        r"[[\n\x0B\f\r\x{85}\x{2028}\x{2029}]-[a]]"
+    );
+    assert_eq!(
+        source(r"[\v-\d]"),
+        r"[[\n\x0B\f\r\x{85}\x{2028}\x{2029}]-[0-9]]"
+    );
+}
+
+#[test]
+fn the_dialects_own_flags_never_reach_an_engine() {
+    assert_eq!(source("(?u)a"), "a");
+    assert_eq!(source("(?U)a"), "a");
+    assert_eq!(source("(?x)a b"), "ab");
+    assert_eq!(source("(?iu)a"), "(?i)a");
+    assert_eq!(source("(?i)a"), "[aA]");
+    assert_eq!(source("(?iu)a(?-u)b"), "(?i)a(?-i)[bB]");
+    assert_eq!(source("(?m)a"), "(?m)a");
+    assert_eq!(source("(?U:a)"), "(?:a)");
+    assert_eq!(source("(?iu:a)b"), "(?i:a)b");
+}
+
+#[test]
+fn ascii_case_folds_class_members_and_ranges() {
+    assert_eq!(source("(?i)[a]"), "[aA]");
+    assert_eq!(source("(?i)[a-c]"), r"[\x{61}-\x{63}\x{41}-\x{43}]");
+    assert_eq!(source("(?i)[0-9]"), "[0-9]");
+    assert_eq!(source("(?iu)[a]"), "(?i)[a]");
+}
+
+#[test]
+fn single_character_escapes_java_reads_differently_are_hex() {
+    assert_eq!(source(r"\0101"), r"\x{41}");
+    assert_eq!(source(r"\0400"), r"\x{20}0");
+    assert_eq!(source(r"\cA"), r"\x{1}");
+    assert_eq!(source(r"\e"), r"\x{1B}");
+    assert_eq!(source(r"[\0101]"), r"[\x{41}]");
+    assert_eq!(source(r"\x41"), r"\x41");
+}
+
+#[test]
+fn spellings_java_refuses_are_typed_rejections() {
+    assert_eq!(err(r"\0"), JavaRefusal::Octal);
+    assert_eq!(err(r"\08"), JavaRefusal::Octal);
+    assert_eq!(err(r"a\c"), JavaRefusal::Control);
+    assert_eq!(err(r"\p{alpha}"), JavaRefusal::Property);
+    assert_eq!(err(r"\p{Greek}"), JavaRefusal::Property);
+    assert_eq!(err(r"\p{InNoSuchBlock}"), JavaRefusal::Property);
+    assert_eq!(err(r"\p{L"), JavaRefusal::Property);
+    for escape in ['b', 'B', 'A', 'z', 'Z', 'G', 'X'] {
+        let pattern = format!(r"[\{escape}]");
+        assert_eq!(err(&pattern), JavaRefusal::InClass(escape), "{pattern}");
+    }
+}
+
+#[test]
+fn free_spacing_comments_end_at_any_line_terminator() {
+    for terminator in ["\n", "\r", "\u{85}", "\u{2028}", "\u{2029}"] {
+        let pattern = format!("(?x)a#c{terminator}b");
+        assert_eq!(source(&pattern), "ab", "{terminator:?}");
+    }
+    assert_eq!(source("(?x)a#c"), "a");
+    assert_eq!(source(r"(?x)a\ b\#"), r"a\ b\#");
+    assert_eq!(source("(?x)[a b#c\n]"), "[ab]");
+    assert_eq!(source("(?x)\\Q a\\E"), r"\x{20}a");
+    assert_eq!(source("(?xi)[a - c]"), r"[\x{61}-\x{63}\x{41}-\x{43}]");
+    assert_eq!(
+        source("(?xi)[a # comment\n - c]"),
+        r"[\x{61}-\x{63}\x{41}-\x{43}]"
+    );
+    assert_eq!(source("(?x)[ ^ a ]"), r"[\^a]");
+    assert_eq!(source("(?xi)[ ^-a]"), r"[\x{5E}-\x{61}\x{41}-\x{41}]");
+    assert_eq!(source("(?xi)[^-a]"), "[^-aA]");
+}
+
+#[test]
+fn anchored_mode_wraps_rewritten_source_in_non_capturing_anchors() {
+    let plain = Dialect::read("a|b", Mode::Anchored).unwrap();
+    assert_eq!(plain.source, "^(?:a|b)$");
+    assert_eq!(plain.engine, Engine::Automata);
+
+    let backtracking = Dialect::read(r"(a)\1", Mode::Anchored).unwrap();
+    assert_eq!(backtracking.source, r"^(?:(a)\1)$");
+    assert_eq!(backtracking.engine, Engine::Backtrack);
+
+    let rewritten = Dialect::read(r"\w", Mode::Anchored).unwrap();
+    assert_eq!(rewritten.source, "^(?:[0-9A-Za-z_])$");
+    assert_eq!(rewritten.engine, Engine::Automata);
+
+    // Anchoring fuses with boundary splicing in one buffer too.
+    let boundary = Dialect::read(r"a\b", Mode::Anchored).unwrap();
+    assert_eq!(boundary.source, r"^(?:a(?-u:\b))$");
+    assert_eq!(boundary.engine, Engine::Automata);
+}
+
+#[test]
+fn rewrite_amplification_is_capped_before_allocating() {
+    let repeated_grapheme = r"\X".repeat(5_000);
+    let backtrack_boundaries_prefix = format!("(?=a){}", r"\b".repeat(20_000));
+    let backtrack_boundaries_suffix = format!("{}(?=a)", r"\b".repeat(20_000));
+    let oversized_quote = format!(r"\Q{}\E", " ".repeat(300_000));
+    let oversized_plain = "a".repeat(MAX_REWRITTEN_PATTERN_BYTES + 1);
+    for mode in Mode::ALL {
+        assert_eq!(
+            Dialect::read(&repeated_grapheme, mode).unwrap_err(),
+            JavaRefusal::PatternTooLarge,
+            "grapheme amplification in {mode:?}"
+        );
+        assert_eq!(
+            Dialect::read(&backtrack_boundaries_prefix, mode).unwrap_err(),
+            JavaRefusal::PatternTooLarge,
+            "backtrack boundary amplification (prefix) in {mode:?}"
+        );
+        assert_eq!(
+            Dialect::read(&backtrack_boundaries_suffix, mode).unwrap_err(),
+            JavaRefusal::PatternTooLarge,
+            "backtrack boundary amplification (suffix) in {mode:?}"
+        );
+        assert_eq!(
+            Dialect::read(&oversized_quote, mode).unwrap_err(),
+            JavaRefusal::PatternTooLarge,
+            "quoted whitespace amplification in {mode:?}"
+        );
+        let oversized_class_quote = format!(r"[\Q{}\E]", " ".repeat(300_000));
+        assert_eq!(
+            Dialect::read(&oversized_class_quote, mode).unwrap_err(),
+            JavaRefusal::PatternTooLarge,
+            "in-class quoted whitespace amplification in {mode:?}"
+        );
+        assert_eq!(
+            Dialect::read(&oversized_plain, mode).unwrap_err(),
+            JavaRefusal::PatternTooLarge,
+            "plain pattern over cap in {mode:?}"
+        );
+        // An ordinary pattern well under the cap still succeeds.
+        assert!(Dialect::read(r"(?=a)\X\b", mode).is_ok());
+    }
+    // Just over the cap only once anchored (`^(?:` + `)$` adds 6 bytes).
+    let near_cap = "a".repeat(MAX_REWRITTEN_PATTERN_BYTES - 2);
+    assert!(Dialect::read(&near_cap, Mode::Search).is_ok());
+    assert_eq!(
+        Dialect::read(&near_cap, Mode::Anchored).unwrap_err(),
+        JavaRefusal::PatternTooLarge
+    );
+}
+
+#[test]
+fn quoted_and_escaped_class_members_fold_ranges_honestly() {
+    // Quoted class members abutting `-` under `(?i)` fold as true ranges
+    // rather than expanding to two bare letters before `-`.
+    assert_eq!(source(r"(?i)[\Qb\E-c]"), r"[\x{62}-\x{63}\x{42}-\x{43}]");
+    assert_eq!(source(r"(?i)[a-\Qb\E]"), r"[\x{61}-\x{62}\x{41}-\x{42}]");
+    assert_eq!(
+        source(r"(?i)[\Qb\E-\Qc\E]"),
+        r"[\x{62}-\x{63}\x{42}-\x{43}]"
+    );
+    assert_eq!(source(r"(?i)[\Qab\E-z]"), r"[aA\x{62}-\x{7A}\x{42}-\x{5A}]");
+    assert_eq!(source(r"(?i)[a-\Qcd\E]"), r"[\x{61}-\x{63}\x{41}-\x{43}dD]");
+    assert_eq!(
+        source(r"(?i)[a-\Qcd\E-e]"),
+        r"[\x{61}-\x{63}\x{41}-\x{43}\x{64}-\x{65}\x{44}-\x{45}]"
+    );
+    assert_eq!(source(r"(?i)[a\Q-\Ec]"), r"[aA\-cC]");
+    assert_eq!(source(r"(?i)[\Qa-\Ec]"), r"[aA\-cC]");
+    assert_eq!(source(r"(?i)[a\Q\E-c]"), r"[\x{61}-\x{63}\x{41}-\x{43}]");
+    assert_eq!(source(r"(?i)[a-\Q\Ec]"), r"[\x{61}-\x{63}\x{41}-\x{43}]");
+    assert_eq!(source(r"(?i)[\Qz\E-a]"), r"[\x{7A}-\x{61}]");
+    // Escaped ASCII punctuation, `\v`, and a leading literal `-` as range endpoints.
+    assert_eq!(source(r"(?i)[A-\[]"), r"[\x{41}-\x{5B}\x{61}-\x{7A}]");
+    assert_eq!(source(r"(?i)[a-\~]"), r"[\x{61}-\x{7E}\x{41}-\x{5A}]");
+    assert_eq!(source(r"(?i)[a-\]]"), r"[\x{61}-\x{5D}]");
+    assert_eq!(source(r"(?i)[\v-C]"), r"[\x{B}-\x{43}\x{61}-\x{63}]");
+    assert_eq!(source(r"(?i)[--B]"), r"[\x{2D}-\x{42}\x{61}-\x{62}]");
+    // Quoted `:` inside a nested class is escaped; empty `\Q\E` preserves leading `^` negation.
+    assert_eq!(source(r"[[\Q:\Ealpha\Q:\E]]"), r"[[\:alpha\:]]");
+    assert_eq!(source(r"[\Q\E^a]"), "[^a]");
+    assert_eq!(source(r"(?i)[\Q\E^-a]"), "[^-aA]");
+}
+
+#[test]
+fn unterminated_name_and_hex_openers_walk_in_linear_time() {
+    // Repeated unterminated `(?<`, `(?P<`, `(?'`, `\k<`, and `\x{` must
+    // stop at the first non-name / non-hex byte rather than scanning to
+    // the end of the pattern on each opener (quadratic DoS guard).
+    for opener in ["(?<", "(?P<", "(?'", r"\k<", r"\x{"] {
+        let repeated = opener.repeat(20_000);
+        let start = std::time::Instant::now();
+        assert_eq!(source(&repeated), repeated);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "quadratic scan suspected for repeated {opener:?}: {:?}",
+            start.elapsed()
+        );
+    }
 }

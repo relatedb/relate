@@ -19,7 +19,7 @@
 //! whose group table validates references, so the grammar reads one
 //! concept and never an engine.
 
-use crate::eval::regex_cache::{EngineCaptures, Program};
+use crate::eval::regex_engine::{EngineCaptures, Program};
 use crate::overlay::ExecGraph;
 
 use relate_core::{Error, Result};
