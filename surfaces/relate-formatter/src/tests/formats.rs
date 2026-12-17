@@ -552,34 +552,22 @@ fn json_mode_emits_the_structured_plan_object() {
 fn machine_modes_render_the_bundles_own_query_type() {
     let header = vec!["Query: CREATE (n)".to_string(), "Plan:".to_string()];
     let fixture = plan_fixture();
-    let presentation = notified_presentation_roles(
-        &fixture.value,
-        &fixture.value,
-        &header,
-        &[],
-        false,
-        relate::QueryType::Write,
-    );
+    let make_kind = || {
+        notified_presentation_roles(
+            &fixture.value,
+            &fixture.value,
+            &header,
+            &[],
+            false,
+            relate::QueryType::Write,
+        )
+    };
     let cols: &[String] = &[];
     let rows: &[Vec<CypherValue>] = &[];
-    let json = render_with_meta(
-        Formatter::new(Mode::Json),
-        cols,
-        rows,
-        Some(&presentation),
-        None,
-        None,
-    );
+    let json = render_with_meta(Formatter::new(Mode::Json), cols, rows, make_kind(), None);
     let json: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(json["queryType"], "w", "{json}");
-    let toon = render_with_meta(
-        Formatter::new(Mode::Toon),
-        cols,
-        rows,
-        Some(&presentation),
-        None,
-        None,
-    );
+    let toon = render_with_meta(Formatter::new(Mode::Toon), cols, rows, make_kind(), None);
     assert!(toon.contains("queryType:\n  w\n"), "{toon}");
 }
 

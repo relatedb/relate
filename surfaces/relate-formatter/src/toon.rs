@@ -7,7 +7,7 @@ use indexmap::IndexMap;
 use relate_model::wire;
 use relate_model::CypherValue;
 
-use crate::{cell, Formatter, StatementMeta};
+use crate::{cell, Formatter, PlanMember, StatementMeta};
 
 impl Formatter {
     /// TOON tabular-array rendering (ADR-0239): one header line
@@ -48,38 +48,27 @@ impl Formatter {
                 writeln!(w, "  {}", vals.join(","))?;
             }
         }
-        if let Some(view) = meta.plan {
-            entry(w, crate::PLAN_KEY, toon_value(&view.wire))?;
+        if let Some(view) = meta.plan() {
+            for (key, member) in view.members() {
+                let value = match member {
+                    PlanMember::Plan(wire) => toon_value(wire),
+                    PlanMember::Notifications(notes) => {
+                        serde_json::to_string(&wire::notifications_to_wire_json(notes))
+                            .map_err(io::Error::other)
+                    }
+                    PlanMember::QueryType(qt) => toon_token(qt),
+                };
+                entry(w, key, value)?;
+            }
+        } else if !meta.notifications().is_empty() {
             entry(
                 w,
                 wire::notification_keys::NOTIFICATIONS,
-                serde_json::to_string(&wire::notifications_to_wire_json(view.notifications))
-                    .map_err(io::Error::other),
-            )?;
-            // REL8-2806: the plan-derived query type (ADR-0162's wire
-            // string) as one bare-token entry — a `--classify` run's
-            // classification — beside the tree, like the json family's
-            // `queryType` key.
-            entry(
-                w,
-                crate::QUERY_TYPE_KEY,
-                toon_token(view.query_type.as_str()),
-            )?;
-        }
-        // ADR-0876: a plain run's schema notes, the plan arm's entry.
-        let plain_notes = meta.plain_run_notifications();
-        if !plain_notes.is_empty() {
-            entry(
-                w,
-                wire::notification_keys::NOTIFICATIONS,
-                serde_json::to_string(&wire::notifications_to_wire_json(plain_notes))
+                serde_json::to_string(&wire::notifications_to_wire_json(meta.notifications()))
                     .map_err(io::Error::other),
             )?;
         }
-        // ADR-0403: the cut's terminal entry — `rowCap:` with the counts
-        // as one inline compact JSON value, TOON's nested-value rule, so
-        // a capped result never reads as complete.
-        if let Some(cap) = meta.row_cap {
+        if let Some(cap) = meta.row_cap() {
             entry(
                 w,
                 relate_model::wire::ROW_CAP_KEY,

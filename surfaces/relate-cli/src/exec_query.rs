@@ -17,7 +17,7 @@ use std::io;
 
 use indexmap::IndexMap;
 use relate::StatementEffect;
-use relate_formatter::{Formatter, PlanPresentation, StatementMeta};
+use relate_formatter::{Formatter, RowCap, StatementKind, StatementMeta};
 use relate_model::CypherValue;
 
 use crate::{errors, progress, row_cap, write_error, write_report};
@@ -124,6 +124,117 @@ pub(crate) fn exec_relate_query(
     run
 }
 
+/// Project rows for rendering under `max_rows` / `max_bytes`, returning the
+/// kept rows and any cap record while writing the truncation warning to
+/// `diagnostics`.
+fn rows_for_render(
+    r: &relate::QueryResult,
+    max_rows: Option<usize>,
+    max_bytes: Option<usize>,
+    diagnostics: &mut dyn io::Write,
+) -> (Vec<IndexMap<String, CypherValue>>, Option<RowCap>) {
+    let (kept, mut cut) = row_cap::truncation(r.rows.len(), max_rows);
+    let mut rows: Vec<IndexMap<String, CypherValue>> = r
+        .rows
+        .iter()
+        .take(kept)
+        .map(|vals| {
+            assert!(
+                vals.len() == r.header.columns.len(),
+                "engine rows are rectangular: one value per column"
+            );
+            r.header
+                .columns
+                .iter()
+                .zip(vals.iter())
+                .map(|(col, v)| (col.clone(), relate::value_to_cypher(v)))
+                .collect()
+        })
+        .collect();
+    if let Some(budget) = max_bytes {
+        cut =
+            row_cap::cut_to_byte_budget(&mut rows, &r.header.columns, budget, r.rows.len()).or(cut);
+    }
+    if let Some(cut) = &cut {
+        write_error(diagnostics, row_cap::truncation_warning(*cut, rows.len()));
+    }
+    (rows, cut)
+}
+
+/// Render a successful `QueryResult`, returning exit code `1` on a refused
+/// plan document (ADR-0628) or render error while preserving `r.effect`.
+fn render_ok_run(
+    r: &relate::QueryResult,
+    formatter: &Formatter,
+    opts: RenderOpts,
+    out: &mut dyn io::Write,
+    diagnostics: &mut dyn io::Write,
+) -> StatementRun {
+    let (rows, kind, ok_code) = match StatementKind::of(r) {
+        Ok(kind @ StatementKind::Explain(_)) => (Vec::new(), kind, 0),
+        Ok(StatementKind::Plain { notifications, .. }) => {
+            let (rows, row_cap) = rows_for_render(r, opts.max_rows, opts.max_bytes, diagnostics);
+            (
+                rows,
+                StatementKind::Plain {
+                    row_cap,
+                    notifications,
+                },
+                0,
+            )
+        }
+        Ok(StatementKind::Profile { plan, .. }) => {
+            let (rows, row_cap) = rows_for_render(r, opts.max_rows, opts.max_bytes, diagnostics);
+            (rows, StatementKind::Profile { plan, row_cap }, 0)
+        }
+        Err(e) => {
+            let (rows, row_cap) = rows_for_render(r, opts.max_rows, opts.max_bytes, diagnostics);
+            write_error(diagnostics, e);
+            (
+                rows,
+                StatementKind::Plain {
+                    row_cap,
+                    notifications: r.notifications(),
+                },
+                1,
+            )
+        }
+    };
+    let plan_produced = kind.has_plan();
+    if let Err(e) = formatter.format_with(
+        out,
+        diagnostics,
+        &r.header.columns,
+        &rows,
+        StatementMeta {
+            column_types: &r.header.column_types,
+            kind,
+            timings: Some(relate::timing_stamp_ms(r)),
+        },
+    ) {
+        write_error(diagnostics, e);
+        return StatementRun {
+            code: 1,
+            effect: r.effect,
+            plan_produced,
+            hint_code: None,
+        };
+    }
+
+    if opts.timer {
+        write_report(
+            out,
+            timer_line(r.elapsed_ms(), r.parse_ms(), r.plan_ms(), r.execute_ms()),
+        );
+    }
+    StatementRun {
+        hint_code: None,
+        code: ok_code,
+        effect: r.effect,
+        plan_produced,
+    }
+}
+
 /// [`exec_relate_query`] with its output and diagnostic writers passed
 /// in: production binds the process streams, and the render-failure test
 /// supplies a closed one — the only way the formatter's `Err` arm is reached,
@@ -140,181 +251,32 @@ fn exec_relate_query_to(
     out: &mut dyn io::Write,
     diagnostics: &mut dyn io::Write,
 ) -> StatementRun {
-    let RenderOpts {
-        max_rows,
-        max_bytes,
-        timeout,
-        progress,
-        timer,
-        classify,
-    } = opts;
-    // ADR-0241, ADR-0692: the statement deadline is the engine's — the
-    // connection carries the budget and answers `Error::TimedOut`, the
-    // structural classification (no token-state guessing here).
-    conn.set_statement_timeout(timeout.filter(|limit| !limit.is_zero()));
-    // ADR-0773: a classify run plans the statement as typed and never
-    // executes it; the result is the EXPLAIN run's shape (no columns or
-    // rows, the plan-derived query type, the plan tree and the plan-time
-    // notifications), so everything below — the plan presentation, the
-    // formatter modes, the error report — is the plain run's own path.
+    conn.set_statement_timeout(opts.timeout.filter(|limit| !limit.is_zero()));
     let params = params.clone();
-    let result = if classify {
+    let result = if opts.classify {
         conn.classify(query, params)
     } else {
         conn.query_with_params(query, params)
     };
-    if let (Err(relate::Error::TimedOut { .. }), Some(limit)) =
-        (result.as_ref().map_err(relate::Error::unlocated), timeout)
-    {
+    if let (Err(relate::Error::TimedOut { .. }), Some(limit)) = (
+        result.as_ref().map_err(relate::Error::unlocated),
+        opts.timeout,
+    ) {
         return StatementRun::failed_with_code(
             Some(errors::timeout_code_name()),
-            errors::report_timeout_to(&formatter.mode, limit, progress, out, diagnostics),
+            errors::report_timeout_to(&formatter.mode, limit, opts.progress, out, diagnostics),
         );
     }
     match result {
-        Ok(r) => {
-            // The cap is decided from the row count, before any row is
-            // converted, so it bounds the conversion work too (ADR-0195).
-            // The cap decision, one derivation (ADR-0196/0403): the rows to
-            // render and the cut's record.
-            let (kept, mut cut) = row_cap::truncation(r.rows.len(), max_rows);
-            let mut rows: Vec<IndexMap<String, CypherValue>> = r
-                .rows
-                .iter()
-                .take(kept)
-                .map(|vals| {
-                    // The engine returns rectangular rows — one value per
-                    // column, in column order — so a short row is a contract
-                    // break, not a column to skip. Zip pairs them, and the
-                    // assert keeps the contract loud.
-                    assert!(
-                        vals.len() == r.header.columns.len(),
-                        "engine rows are rectangular: one value per column"
-                    );
-                    r.header
-                        .columns
-                        .iter()
-                        .zip(vals.iter())
-                        .map(|(col, v)| (col.clone(), relate::value_to_cypher(v)))
-                        .collect()
-                })
-                .collect();
-            // The byte budget (ADR-0880) cuts the already row-capped prefix
-            // further; the record's `by` says which bound made the cut.
-            if let Some(budget) = max_bytes {
-                cut =
-                    row_cap::cut_to_byte_budget(&mut rows, &r.header.columns, budget, r.rows.len())
-                        .or(cut);
-            }
-            if let Some(cut) = &cut {
-                write_error(diagnostics, row_cap::truncation_warning(*cut, rows.len()));
-            }
-            // The plan presentation (ADR-0345, ADR-0357): built once as one
-            // owned bundle. On the HUMAN table mode the plan goes to the
-            // diagnostic writer (LABS-373, Oskar's suggestion): the output
-            // stream stays the result — the data table the mode promises,
-            // pipeable to `jq` or a file — while the plan table is a
-            // diagnostic the terminal shows. The machine modes carry the plan
-            // inside their own payload (json's `{"data":…,"plan":…}`), where
-            // an agent reads it structurally. The view owns the
-            // engine-derived notification list too (ADR-0363): the engine
-            // derives it with the tree, so a plain run's absent plan is also
-            // the absent list. The formatter is the one table-plan routing
-            // owner: `format_with` sends the table mode's plan table (and the
-            // notification block that follows it) to the diagnostic writer,
-            // while every other mode ignores that writer and keeps its
-            // payload on the output stream.
-            let mut plan_refused = false;
-            let presentation = match PlanPresentation::of(&r) {
-                Ok(some) => some,
-                // ADR-0628's plan-wire budget: the statement executed; only
-                // its plan document is refused — the typed error goes to the
-                // diagnostic writer and the data rows still render, the
-                // effect stays, and the run exits 1: for an EXPLAIN the plan
-                // IS the payload, so a script reading the exit status can
-                // tell a refused plan from a rendered one (the
-                // render-failure arm's contract below).
-                Err(e) => {
-                    write_error(diagnostics, e);
-                    plan_refused = true;
-                    None
-                }
-            };
-            // One read of the plan fact for both `StatementRun` arms below.
-            let plan_produced = presentation.is_some();
-            let plan = presentation.as_ref();
-            if let Err(e) = formatter.format_with(
-                out,
-                diagnostics,
-                &r.header.columns,
-                &rows,
-                StatementMeta {
-                    column_types: &r.header.column_types,
-                    row_cap: cut,
-                    plan,
-                    // ADR-0581: the stamp always rides — the jsonl
-                    // terminal line's opt-in is the formatter's own
-                    // run-level `render_timings` setting (set once per
-                    // run from the flag), never a per-statement fact;
-                    // every other mode's rider and the always-on
-                    // measurement (ADR-0540 decision 2) are unchanged.
-                    timings: Some(relate::timing_stamp_ms(&r)),
-                    run_notifications: r.notifications(),
-                },
-            ) {
-                write_error(diagnostics, e);
-                // The statement executed and its change is already in the
-                // transaction (or the autocommit store): the effect is the
-                // execution's fact, not the render's. Dropping it here would
-                // let a later `.commit` report "changed nothing" over a write
-                // it persists (ADR-0402 Decision 4).
-                return StatementRun {
-                    code: 1,
-                    effect: r.effect,
-                    plan_produced,
-                    hint_code: None,
-                };
-            }
-
-            if timer {
-                write_report(
-                    out,
-                    timer_line(r.elapsed_ms(), r.parse_ms(), r.plan_ms(), r.execute_ms()),
-                );
-            }
-            // The engine's ADR-0402 write effect — a mutation operator
-            // reached execution, a change was applied — carried on every
-            // successful run, plus whether the result carries a plan
-            // artifact. The plan fact suppresses only this statement's note
-            // (Decision 2): `EXPLAIN` never executed, and `PROFILE` executed
-            // and keeps its effect for the transaction ledger while its plan
-            // table is the run's own report.
-            StatementRun {
-                hint_code: None,
-                // Exit 1 when the render failed OR the plan was refused
-                // (ADR-0628: for an EXPLAIN the plan IS the payload) — the
-                // effect is the execution's fact either way and still
-                // rides below.
-                code: if plan_refused { 1 } else { 0 },
-                effect: r.effect,
-                plan_produced,
-            }
-        }
-        // ADR-0230: strictly a fallback after the failed parse — the
-        // suggestion line renders only for a syntax error whose first word
-        // is a near-miss of a command; the envelope is unchanged.
+        Ok(r) => render_ok_run(&r, formatter, opts, out, diagnostics),
         Err(e) => StatementRun::failed_with_code(
-            // The hint's prefill fact: this error's classified code name
-            // (the exit table's own). The injected-writer report below
-            // never writes the hint — the process-stderr wrapper above
-            // does, once this arm has returned, with this code.
             Some(errors::classified_code_name(&e)),
             errors::report_query_error_to(
                 "",
                 &e,
                 &formatter.mode,
                 errors::ReportCtx {
-                    progress,
+                    progress: opts.progress,
                     suggestion: crate::suggest::command_suggestion_line(&e, query),
                 },
                 out,

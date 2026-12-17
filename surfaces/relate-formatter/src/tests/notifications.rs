@@ -108,7 +108,13 @@ fn envelope_keeps_the_empty_notification_array_on_a_plain_run() {
 #[test]
 fn a_non_empty_list_cannot_ride_a_plain_run() {
     let plain = StatementMeta::default();
-    assert!(plain.plan.is_none());
+    assert!(matches!(
+        plain.kind,
+        StatementKind::Plain {
+            row_cap: None,
+            notifications: []
+        }
+    ));
     assert!(plain.notifications().is_empty());
 
     let cols = vec!["a".to_string()];
@@ -194,7 +200,7 @@ fn table_routes_the_plan_and_its_block_to_the_diagnostic_writer() {
     let plan = profile_fixture();
     let notifications = notifications_fixture();
     let header = explain_header();
-    let presentation = notified_presentation(&plan.value, &header, &notifications, plan.profiled);
+    let kind = notified_presentation(&plan.value, &header, &notifications, plan.profiled);
     let mut data = Vec::new();
     let mut diagnostics = Vec::new();
     Formatter::new(Mode::Table)
@@ -205,10 +211,8 @@ fn table_routes_the_plan_and_its_block_to_the_diagnostic_writer() {
             &ordered_rows(&cols, &rows),
             StatementMeta {
                 column_types: &[],
-                row_cap: None,
-                plan: Some(&presentation),
+                kind,
                 timings: None,
-                run_notifications: &[],
             },
         )
         .unwrap();
@@ -263,10 +267,8 @@ fn non_table_modes_never_touch_the_diagnostic_writer() {
                 &ordered_rows(&cols, &rows),
                 StatementMeta {
                     column_types: &column_types,
-                    row_cap: None,
-                    plan: None,
+                    kind: StatementKind::default(),
                     timings: None,
-                    run_notifications: &[],
                 },
             )
             .unwrap();
@@ -437,7 +439,10 @@ fn render_plain_with_notes(mode: Mode, notes: &[Notification]) -> String {
             &[],
             &[],
             StatementMeta {
-                run_notifications: notes,
+                kind: StatementKind::Plain {
+                    row_cap: None,
+                    notifications: notes,
+                },
                 ..Default::default()
             },
         )

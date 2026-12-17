@@ -12,7 +12,7 @@ use relate_model::wire::{plan_node_wire, PlanNodeWire};
 use relate_model::CypherValue;
 use serde_json::{json, Value};
 
-use crate::{Formatter, StatementMeta};
+use crate::{Formatter, StatementKind, StatementMeta};
 
 /// The speedscope file-format schema URL, the one speedscope.app itself
 /// stamps on its own exports — single-sourced here so the document and
@@ -53,10 +53,15 @@ impl Formatter {
         _rows: &[IndexMap<String, CypherValue>],
         meta: StatementMeta<'_>,
     ) -> io::Result<()> {
-        let plan = meta
-            .plan
-            .map(|view| &view.tree)
-            .ok_or_else(|| no_profile_times("the statement carries no plan tree"))?;
+        let plan = match &meta.kind {
+            StatementKind::Plain { .. } => {
+                return Err(no_profile_times("the statement carries no plan tree"));
+            }
+            StatementKind::Explain(_) => {
+                return Err(no_profile_times("an operator carries no PROFILE metrics"));
+            }
+            StatementKind::Profile { plan, .. } => &plan.tree,
+        };
         let doc = speedscope_document(plan)?;
         // Compact one-line JSON, like `jsonl`/`envelope`: the document is
         // machine-consumed (imported into speedscope), not read at a

@@ -5,9 +5,11 @@
 //! (`table_layout`), `.mode cypher` emission (`cypher_mode`), terminal escape /
 //! control-char hardening (`escape`), the JSON/JSONL rendering pins
 //! (`json_pin`), cross-mode value rendering pins (`mode_pins`), the
-//! speedscope evented-profile export pins (`speedscope`), the plan-text
-//! rendering pins over real engine plan trees (`plan_text`, ADR-0359), and
-//! the per-mode notification rendering (`notifications`, ADR-0363).
+//! speedscope evented-profile export pins (`speedscope`), end-to-end
+//! `StatementKind` classification over an in-memory database
+//! (`statement_kind`, ADR-0359/0628), the plan-text rendering pins over real
+//! engine plan trees (`plan_text`, ADR-0359), and the per-mode notification
+//! rendering (`notifications`, ADR-0363).
 
 use super::*;
 use relate_model::wire;
@@ -24,8 +26,17 @@ mod notifications;
 mod plan_table;
 mod plan_text;
 mod speedscope;
+mod statement_kind;
 mod table_layout;
 mod timings;
+
+/// A fresh in-memory connection shared by the engine-backed formatter suites.
+fn conn() -> relate::Connection {
+    relate::Database::open(":memory:")
+        .unwrap()
+        .connect()
+        .unwrap()
+}
 
 /// The one render scaffold for the whole suite: run `f` over a single
 /// column-ordered fixture and return the output as a `String`. `plan` is
@@ -40,24 +51,13 @@ fn render_with_plan(
     plan: Option<&PlanFixture>,
     header: &[String],
 ) -> String {
-    // The fixtures carry one plan value in both roles: the engine's own
-    // form and the Neo4j-facing form coincide here, so the typed walk
-    // and the serializing modes see the same fixture — the degenerate
-    // form of [`render_with_plan_roles`], built through the one
-    // degenerate-bundle constructor (`notified_presentation`). The plan-less
-    // fixtures carry no notifications, matching the engine's rule that
-    // the list derives with the tree.
-    let plan =
-        plan.map(|fixture| notified_presentation(&fixture.value, header, &[], fixture.profiled));
-    render_with_meta(f, cols, rows, plan.as_ref(), None, None)
+    let kind = match plan {
+        None => StatementKind::default(),
+        Some(fixture) => notified_presentation(&fixture.value, header, &[], fixture.profiled),
+    };
+    render_with_meta(f, cols, rows, kind, None)
 }
 
-/// The roles form of the scaffold: run `f` over a single column-ordered
-/// fixture carrying the plan value in its two distinct roles (ADR-0357)
-/// — `wire`, the Neo4j-facing decorated value the serializing modes emit,
-/// and `tree`, the engine's own wire form the typed table/speedscope
-/// walk reads. [`render_with_plan`] is the single-value degenerate form
-/// every other fixture uses.
 fn render_with_plan_roles(
     f: Formatter,
     cols: &[String],
@@ -66,7 +66,7 @@ fn render_with_plan_roles(
     fixture: &PlanFixture,
     header: &[String],
 ) -> String {
-    let plan = notified_presentation_roles(
+    let kind = notified_presentation_roles(
         wire,
         &fixture.value,
         header,
@@ -74,25 +74,17 @@ fn render_with_plan_roles(
         fixture.profiled,
         relate::QueryType::Read,
     );
-    render_with_meta(f, cols, rows, Some(&plan), None, None)
+    render_with_meta(f, cols, rows, kind, None)
 }
 
-/// The common core of the scaffolds: run `f` over a single column-ordered
-/// fixture, carrying the plan bundle (with its notification list) and the
-/// LABS-1120 timing stamp.
 fn render_with_meta(
     f: Formatter,
     cols: &[String],
     rows: &[Vec<CypherValue>],
-    plan: Option<&PlanPresentation<'_>>,
-    row_cap: Option<RowCap>,
+    kind: StatementKind<'_>,
     timings: Option<wire::TimingStampMs>,
 ) -> String {
     let rows = ordered_rows(cols, rows);
-    // The fixtures see the `columnTypes` the engine would stamp, derived
-    // via the one canonical mapping (ADR-0224): the first row's value
-    // names the type; a missing first row or a missing cell stamps ANY
-    // (Null's name), so no separate no-rows arm is needed.
     let column_types: Vec<String> = cols
         .iter()
         .map(|c| {
@@ -111,20 +103,25 @@ fn render_with_meta(
         &rows,
         StatementMeta {
             column_types: &column_types,
-            row_cap,
-            plan,
+            kind,
             timings,
-            run_notifications: &[],
         },
     )
     .unwrap();
     String::from_utf8(out).unwrap()
 }
 
-/// Render `rows` under `mode` with a row-cap cut (ADR-0403): the caller
-/// states both counts — the fixture's `rows` are the kept ones.
 fn render_cap(mode: Mode, cols: &[String], rows: &[Vec<CypherValue>], cap: RowCap) -> String {
-    render_with_meta(Formatter::new(mode), cols, rows, None, Some(cap), None)
+    render_with_meta(
+        Formatter::new(mode),
+        cols,
+        rows,
+        StatementKind::Plain {
+            row_cap: Some(cap),
+            notifications: &[],
+        },
+        None,
+    )
 }
 
 fn render_with(f: Formatter, cols: &[String], rows: &[Vec<CypherValue>]) -> String {
@@ -242,13 +239,13 @@ fn profile_fixture() -> PlanFixture {
 /// both roles (the engine form and the Neo4j-facing form coincide), the
 /// table header, and the engine-derived notification list — the test kit's
 /// one constructor, so the six-field inventory is spelled once (production
-/// construction is `PlanPresentation::of`'s alone).
+/// construction is `StatementKind::of`'s alone).
 fn notified_presentation<'a>(
     plan: &CypherValue,
     header: &[String],
     notifications: &'a [wire::Notification],
     profiled: bool,
-) -> PlanPresentation<'a> {
+) -> StatementKind<'a> {
     notified_presentation_roles(
         plan,
         plan,
@@ -271,21 +268,24 @@ fn notified_presentation_roles<'a>(
     notifications: &'a [wire::Notification],
     profiled: bool,
     query_type: relate::QueryType,
-) -> PlanPresentation<'a> {
-    PlanPresentation {
+) -> StatementKind<'a> {
+    let bundle = Box::new(PlanPresentation {
         wire: wire.clone(),
         tree: tree.clone(),
         header: header.to_vec(),
         notifications,
-        profiled,
         query_type,
+    });
+    if profiled {
+        StatementKind::Profile {
+            plan: bundle,
+            row_cap: None,
+        }
+    } else {
+        StatementKind::Explain(bundle)
     }
 }
 
-/// Render `rows` under `mode` carrying a structured plan and its
-/// engine-derived notification list (ADR-0363) — the EXPLAIN/PROFILE
-/// shape with notifications, `header` the plan table's own header lines
-/// (`plan_header_lines`).
 fn render_plan_notified(
     mode: Mode,
     cols: &[String],
@@ -294,8 +294,8 @@ fn render_plan_notified(
     header: &[String],
     notifications: &[wire::Notification],
 ) -> String {
-    let plan = notified_presentation(&plan.value, header, notifications, plan.profiled);
-    render_with_meta(Formatter::new(mode), cols, rows, Some(&plan), None, None)
+    let kind = notified_presentation(&plan.value, header, notifications, plan.profiled);
+    render_with_meta(Formatter::new(mode), cols, rows, kind, None)
 }
 
 /// CSV output for a single-column fixture: `header` is the column name and

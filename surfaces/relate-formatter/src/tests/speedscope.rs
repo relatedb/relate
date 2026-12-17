@@ -228,18 +228,18 @@ fn speedscope_error(plan: Option<&PlanFixture>) -> String {
     let f = Formatter::new(Mode::Speedscope);
     let rows: Vec<IndexMap<String, CypherValue>> = Vec::new();
     let mut out = Vec::new();
-    let plan =
-        plan.map(|fixture| notified_presentation(&fixture.value, &[], &[], fixture.profiled));
+    let kind = match plan {
+        None => StatementKind::default(),
+        Some(fixture) => notified_presentation(&fixture.value, &[], &[], fixture.profiled),
+    };
     match f.format(
         &mut out,
         &["plan".to_string()],
         &rows,
         StatementMeta {
             column_types: &[],
-            row_cap: None,
-            plan: plan.as_ref(),
+            kind,
             timings: None,
-            run_notifications: &[],
         },
     ) {
         Err(e) => e.to_string(),

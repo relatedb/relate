@@ -34,8 +34,7 @@ fn render_timings(mode: Mode) -> String {
         Formatter::new(mode),
         &["a".to_string()],
         &[vec![CypherValue::Int(1)]],
-        None,
-        None,
+        StatementKind::default(),
         Some(fixture_stamp()),
     )
 }
@@ -115,8 +114,7 @@ fn jsonl_timings_off_suppresses_the_terminal_line() {
         formatter,
         &["a".to_string()],
         &[vec![CypherValue::Int(1)]],
-        None,
-        None,
+        StatementKind::default(),
         Some(fixture_stamp()),
     );
     // Pure rows: the row line is the whole stream.

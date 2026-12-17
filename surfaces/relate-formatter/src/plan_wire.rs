@@ -7,7 +7,7 @@
 //! composition over it. Bolt reads the engine `Value` form through
 //! [`plan_presentation`] (its packer is its own, not the model bridge,
 //! ADR-0628); every CypherValue consumer — this crate's
-//! [`crate::PlanPresentation::of`], the HTTP Query API v2 plan field —
+//! [`crate::StatementKind::of`], the HTTP Query API v2 plan field —
 //! reads [`plan_wire_forms`], and a text-only consumer reads
 //! [`plan_text_of`].
 //!

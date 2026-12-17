@@ -13,14 +13,6 @@ use super::*;
 use relate::PlanWarning;
 use relate_model::wire::plan_keys;
 
-/// A fresh in-memory connection — the one fixture entry these tests need.
-fn conn() -> relate::Connection {
-    relate::Database::open(":memory:")
-        .unwrap()
-        .connect()
-        .unwrap()
-}
-
 /// The plan text lines of `statement` — the canonical producer pipeline the
 /// CLI, Bolt and the HTTP Query API all run: the engine's own wire form,
 /// then the formatter's one layout.
@@ -598,7 +590,7 @@ fn the_kernel_rung_marks_the_clause_it_served() {
 /// ADR-0628: a plan tree deeper than the ADR-0462 data-value cap — the
 /// 251-clause CREATE chain (~502 container levels, the shared `deep_plan`
 /// fixture the engine's plan-wire test also pins) — crosses through
-/// `PlanPresentation::of` in both its forms (the decorated `wire` value
+/// `StatementKind::of` in both its forms (the decorated `wire` value
 /// and the engine `tree` form) and renders through the one layout without
 /// panicking. The count is the fixture's published CREATE total, asserted
 /// exactly on both forms — every clause renders its own row and the
@@ -614,9 +606,11 @@ fn a_past_cap_plan_tree_renders_through_the_presentation() {
 
     let result = conn.query(&statement).unwrap();
     let tree = result.plan_root().expect("EXPLAIN stamps the plan");
-    let presentation = PlanPresentation::of(&result)
-        .expect("the chain sits far under the budget")
-        .expect("EXPLAIN stamps the plan");
+    let StatementKind::Explain(presentation) =
+        StatementKind::of(&result).expect("the chain sits far under the budget")
+    else {
+        panic!("EXPLAIN stamps an Explain presentation");
+    };
     let lines = plan_text_lines(&presentation.tree, tree.statement_echo());
 
     assert!(

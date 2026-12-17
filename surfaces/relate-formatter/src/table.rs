@@ -21,47 +21,19 @@ impl Formatter {
         rows: &[IndexMap<String, CypherValue>],
         meta: StatementMeta<'_>,
     ) -> std::io::Result<()> {
-        // The plan presentation ACCOMPANIES the data (LABS-373): a PROFILE
-        // result keeps the wrapped statement's own rows, so the data table
-        // prints first and the plan table follows it, separated by a blank
-        // line. EXPLAIN carries no rows (ADR-0359), so its plan table
-        // prints alone — and a zero-column PROFILE (bare CREATE/SET/DELETE)
-        // shows its plan without an empty data table.
-        // This is the one owner of table-mode plan routing: the data table
-        // goes to `w`, the plan table and its notification block go to the
-        // caller's diagnostic writer (or `w` itself when there is none).
-        match meta.plan {
-            Some(view) => {
-                if !columns.is_empty() {
-                    self.write_data_table(w, columns, rows)?;
-                    // The separator belongs to the shared stream only; a
-                    // separate diagnostic writer starts with its own plan
-                    // table.
-                    if diagnostics.is_none() {
-                        writeln!(w)?;
-                    }
-                }
-                let plan_w: &mut dyn Write = match diagnostics {
-                    Some(diagnostics) => diagnostics,
-                    None => w,
-                };
-                write_plan_presentation(plan_w, view, self.width)
+        if !columns.is_empty() {
+            self.write_data_table(w, columns, rows)?;
+            if meta.kind.has_plan() && diagnostics.is_none() {
+                writeln!(w)?;
             }
-            None => {
-                if !columns.is_empty() {
-                    self.write_data_table(w, columns, rows)?;
-                }
-                // A plain run carries no plan tree, so its list is empty
-                // except for the schema notes of ADR-0876
-                // (`StatementMeta::notifications`); the same block the plan
-                // path writes follows, on the diagnostic writer when there
-                // is one.
-                let note_w: &mut dyn Write = match diagnostics {
-                    Some(diagnostics) => diagnostics,
-                    None => w,
-                };
-                format_notifications(note_w, meta.notifications())
-            }
+        }
+        let sink: &mut dyn Write = match diagnostics {
+            Some(diagnostics) => diagnostics,
+            None => w,
+        };
+        match meta.plan() {
+            Some(view) => write_plan_presentation(sink, view, self.width),
+            None => format_notifications(sink, meta.notifications()),
         }
     }
 
@@ -140,7 +112,7 @@ impl Formatter {
         // CLI's stderr warning, the surface that owns the flag — never a
         // spelling in this shared crate (http/bolt/wasm/load have no such
         // flag to name).
-        if let Some(cap) = meta.row_cap {
+        if let Some(cap) = meta.row_cap() {
             writeln!(w, "> truncated: {} of {} rows shown", rows.len(), cap.total)?;
         }
         Ok(())

@@ -2472,8 +2472,9 @@ The formatter's composed table-mode presentation — the bundle's tree
 rendered through the one plan layout, followed by the `Notifications:`
 block — is what `Formatter::format_with(data, diagnostics, columns, rows,
 meta)` writes: the data table goes to `data`, the plan table and its block
-go to `diagnostics`, so the block follows the table it annotates. `meta`
-carries the borrowed `PlanPresentation` the surface already owns
+go to `diagnostics`, so the block follows the table it annotates. `meta.kind`
+(`StatementKind::Plain`, `Explain`, or `Profile`, built via
+`StatementKind::of`) owns the `PlanPresentation`
 (Neo4j-facing wire
 value, engine-form tree, prebuilt header lines, notification list, the
 result header's plan-derived query type), so the

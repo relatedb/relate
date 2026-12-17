@@ -8,6 +8,7 @@
 //! in `relate-model`. Reached only through [`crate::table`]'s
 //! `format_plan` — one entry point, its helpers private to this module.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 
 use relate_model::wire::{
@@ -57,15 +58,7 @@ pub(crate) fn format_plan(
     // Neo4j-facing `wire` value's float `EstimatedRows` never reaches
     // `plan_node_wire`'s engine-form contract.
     walk.push_node_at(tree, "", true, &totals);
-    // LABS-449: the flag bundle, folded per node during the one walk
-    // above — the header assembly, the cell assembly and the footer
-    // check read it once the walk is done, never a re-walk or a second
-    // derivation.
-    let flags = walk.flags;
-    // Escape every header and cell exactly once (the table path's
-    // boundary, applied to the plan table's own materialized strings);
-    // layout measures the escaped strings.
-    let headers: Vec<String> = plan_columns(flags)
+    let headers: Vec<String> = plan_columns(&walk.flags)
         .into_iter()
         .map(|h| escape_control(h, false))
         .collect();
@@ -81,7 +74,7 @@ pub(crate) fn format_plan(
         write_row_lines(w, &row, &widths)?;
         writeln!(w, "{separator}")?;
     }
-    if flags.warnings {
+    if walk.flags.warnings {
         // The footer embeds the same warning texts as the `Warnings` cells —
         // `LabelDisjunctionScan` carries catalog index text — so it passes the same
         // one escaping boundary: a control character in an index label must
@@ -98,7 +91,7 @@ pub(crate) fn format_plan(
 /// cell assembly walks the same filtered list — never a parallel
 /// `len()`, a group-membership arithmetic, or a second gated
 /// push-spelling that can drift from the header.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum PlanColumn {
     /// The operator cell, already carrying its tree-glyph prefix.
     Operator,
@@ -211,7 +204,6 @@ impl PlanColumn {
     fn renders(self, flags: &PlanColumnFlags) -> bool {
         match self {
             Self::Operator | Self::Id | Self::Details => true,
-            Self::Executed => flags.executed,
             Self::EstimatedRows => flags.estimate,
             Self::Rows
             | Self::TimeMs
@@ -219,11 +211,15 @@ impl PlanColumn {
             | Self::DbHits
             | Self::MemoryBytes
             | Self::ExpressionBuiltBytes => flags.metrics.is_some(),
-            Self::Nodes => flags.metrics.is_some_and(|k| k.nodes),
-            Self::Rels => flags.metrics.is_some_and(|k| k.rels),
-            Self::Degree => flags.metrics.is_some_and(|k| k.degree),
-            Self::PeakWorkingSetBytes => flags.metrics.is_some_and(|k| k.peak_working_set),
-            Self::Memo => flags.metrics.is_some_and(|k| k.memo),
+            Self::Executed
+            | Self::Nodes
+            | Self::Rels
+            | Self::Degree
+            | Self::PeakWorkingSetBytes
+            | Self::Memo => flags
+                .metrics
+                .as_ref()
+                .is_some_and(|cols| cols.contains(&self)),
             Self::Ratio => flags.metrics.is_some() && flags.estimate,
             Self::Warnings => flags.warnings,
         }
@@ -584,8 +580,8 @@ const GLYPH_INDENT: &str = "| ";
 /// assembly every renderer reads, so the column order cannot drift
 /// between them, and the cell assembly provably matches it (it walks
 /// the same filtered list).
-pub(crate) fn plan_columns(flags: PlanColumnFlags) -> Vec<&'static str> {
-    rendered(&flags).map(PlanColumn::name).collect()
+pub(crate) fn plan_columns(flags: &PlanColumnFlags) -> Vec<&'static str> {
+    rendered(flags).map(PlanColumn::name).collect()
 }
 
 /// The one filtered descriptor list (LABS-449): the render order gated by
@@ -605,88 +601,40 @@ fn rendered<'a>(flags: &'a PlanColumnFlags) -> impl Iterator<Item = PlanColumn> 
 /// the same gates — each column's cell from the column's own cell policy
 /// — so the cells cannot drift from the headers in count, order, or
 /// content.
-pub(crate) fn plan_row_cells(row: &PlanRow, flags: PlanColumnFlags) -> Vec<String> {
-    rendered(&flags).map(|column| column.cell(row)).collect()
+pub(crate) fn plan_row_cells(row: &PlanRow, flags: &PlanColumnFlags) -> Vec<String> {
+    rendered(flags).map(|column| column.cell(row)).collect()
 }
 
-/// The plan table's column flags (LABS-449): the metric group's presence
-/// carries its kind gates — a kind without the metric set is
-/// unrepresentable, so [`PlanColumn::renders`] reads the nesting directly,
-/// never a defensive conjunction.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub(crate) struct PlanColumnFlags {
-    /// The estimate column renders (any node carries an estimate).
     pub(crate) estimate: bool,
-    /// The metric columns render (a PROFILE tree) — and when they do, the
-    /// kinds that render with them.
-    pub(crate) metrics: Option<MetricKinds>,
-    /// The warnings column renders (any node carries a typed warning).
+    pub(crate) metrics: Option<BTreeSet<PlanColumn>>,
     pub(crate) warnings: bool,
-    /// The executed column renders (any operator was never executed) —
-    /// LABS-343: one at-a-glance run/never-ran cell instead of reading the
-    /// marker out of every metric cell.
-    pub(crate) executed: bool,
-}
-
-/// The read-kind columns that render with the metric group (ADR-0397):
-/// each gates on some operator's nonzero count of that kind, folded
-/// under the metric set that carries it.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct MetricKinds {
-    /// `Nodes` — node-store reads, a scan/label-match/index-seek
-    /// candidate each.
-    pub(crate) nodes: bool,
-    /// `Rels` — relationships followed to their other endpoint (the
-    /// wire's `hops` kind).
-    pub(crate) rels: bool,
-    /// `Degree` — adjacency enumerations, one per neighbor a walk read
-    /// (the wire's `neighbor_walks` kind).
-    pub(crate) degree: bool,
-    /// `Memo` — some operator or the root carries the expression-memo
-    /// group (ADR-0654), so the column is never an always-empty one.
-    pub(crate) memo: bool,
-    /// `Peak Working Set (Bytes)` — some operator reported a nonzero
-    /// working-set peak (ADR-0871).
-    pub(crate) peak_working_set: bool,
-}
-
-impl MetricKinds {
-    fn merge(&mut self, other: Self) {
-        self.nodes |= other.nodes;
-        self.rels |= other.rels;
-        self.degree |= other.degree;
-        self.memo |= other.memo;
-        self.peak_working_set |= other.peak_working_set;
-    }
 }
 
 impl PlanColumnFlags {
-    /// Fold one walked node's bundle into the flags (LABS-449): the walk
-    /// calls this per node as it collects — the one derivation over the
-    /// rows the walk already builds, through the one per-node contract
-    /// the cell assembly reads, never a second traversal of the tree or
-    /// a re-split into positionals.
     pub(crate) fn fold_row(&mut self, row: &PlanRow) {
         self.estimate |= row.estimated.is_some();
         if let Some(metrics) = row.metrics.as_ref() {
-            let kinds = MetricKinds {
-                nodes: metrics.metrics.reads.node_reads > 0,
-                rels: metrics.metrics.reads.hops > 0,
-                degree: metrics.metrics.reads.neighbor_walks > 0,
-                memo: metrics.metrics.memo.is_some(),
-                peak_working_set: metrics.metrics.nonzero_peak_working_set_bytes().is_some(),
-            };
-            // The kinds fold into the group the first metrics-carrying
-            // node opened — a kind cannot exist without the metric set
-            // that carries it.
-            self.metrics = Some(match self.metrics {
-                None => kinds,
-                Some(mut k) => {
-                    k.merge(kinds);
-                    k
+            let cols = self.metrics.get_or_insert_default();
+            for (col, present) in [
+                (
+                    PlanColumn::Executed,
+                    never_executed_metrics(&metrics.metrics, row.input_rows, row.is_root),
+                ),
+                (PlanColumn::Nodes, metrics.metrics.reads.node_reads > 0),
+                (PlanColumn::Rels, metrics.metrics.reads.hops > 0),
+                (PlanColumn::Degree, metrics.metrics.reads.neighbor_walks > 0),
+                (PlanColumn::Memo, metrics.metrics.memo.is_some()),
+                (
+                    PlanColumn::PeakWorkingSetBytes,
+                    metrics.metrics.nonzero_peak_working_set_bytes().is_some(),
+                ),
+            ] {
+                if present {
+                    cols.insert(col);
                 }
-            });
-            self.executed |= never_executed_metrics(&metrics.metrics, row.input_rows, row.is_root);
+            }
         }
         self.warnings |= !row.warnings.is_empty();
     }
@@ -806,7 +754,7 @@ impl PlanWalk {
     fn shape(&self) -> Vec<Vec<String>> {
         self.rows
             .iter()
-            .map(|row| plan_row_cells(row, self.flags))
+            .map(|row| plan_row_cells(row, &self.flags))
             .collect()
     }
 }
@@ -825,7 +773,7 @@ pub fn plan_text_lines(tree: &CypherValue, echo: &str) -> Vec<String> {
 
 /// The one composed writer behind the table renderer's plan arm: the plan
 /// table, then the filtered `Notifications:` block, both read from the one
-/// [`PlanPresentation`] bundle.
+/// [`PlanPresentation`].
 pub(crate) fn write_plan_presentation(
     w: &mut dyn Write,
     view: &PlanPresentation<'_>,
