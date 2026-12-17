@@ -14,7 +14,7 @@ use relate_names::{LabelId, NamedToken, PropKeyId, RelTypeId, SmallName};
 
 use super::label_expr::{DisjunctionArms, LabelExpr};
 use super::quantification::RelQuantification;
-use super::{Clause, Expr};
+use super::Expr;
 
 /// The entry of `name` in a [`NamedToken`] list (a pattern's labels, types
 /// or `prop_keys`); a name the list does not spell reads by name
@@ -290,60 +290,6 @@ impl PathPattern {
             path_variable: self.variable.as_ref(),
             force_scan: node.force_scan,
         })
-    }
-}
-
-/// A plain `MATCH` clause ([`Clause::plain_match_with_where`]): its patterns,
-/// optional `WHERE`, and whether it carries `USING INDEX` / `USING JOIN` hints
-/// (a facet: the executor's recognizers ignore hints, the scan-order rewrite
-/// refuses them).
-#[derive(Debug, Clone, Copy)]
-pub struct PlainMatch<'a> {
-    pub patterns: &'a [PathPattern],
-    pub where_clause: Option<&'a Expr>,
-    pub hinted: bool,
-}
-
-impl<'a> PlainMatch<'a> {
-    /// The clause's `WHERE` as a 0- or 1-element slice.
-    pub fn where_slice(&self) -> &'a [Expr] {
-        match self.where_clause {
-            Some(expr) => std::slice::from_ref(expr),
-            None => &[],
-        }
-    }
-}
-
-impl Clause {
-    /// The clause-level plain-`MATCH` gate, admitting an optional `WHERE`:
-    /// a non-optional `MATCH` in the default relationship mode, no `SEARCH`.
-    /// The pattern-level gates stay with each caller.
-    pub fn plain_match_with_where(&self) -> Option<PlainMatch<'_>> {
-        let Clause::Match {
-            optional: false,
-            match_mode: MatchMode::DifferentRelationships,
-            patterns,
-            where_clause,
-            search: None,
-            using_index,
-            using_join,
-        } = self
-        else {
-            return None;
-        };
-        Some(PlainMatch {
-            patterns,
-            where_clause: where_clause.as_ref(),
-            hinted: !using_index.is_empty() || !using_join.is_empty(),
-        })
-    }
-
-    /// The clause-level plain-`MATCH` gate: a non-optional `MATCH` in the
-    /// default relationship mode, no `WHERE`, no `SEARCH`. The pattern-level
-    /// gates stay with each caller.
-    pub fn plain_match(&self) -> Option<PlainMatch<'_>> {
-        self.plain_match_with_where()
-            .filter(|p| p.where_clause.is_none())
     }
 }
 

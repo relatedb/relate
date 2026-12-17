@@ -1,5 +1,6 @@
 //! MATCH limit pushdown caps (DISTINCT/ORDERED), one-hop aggregate
-//! folding (ADR-0036), residual predicates, and liveness trimming.
+//! folding (ADR-0036), residual predicates, ordered-index property bound
+//! parsing ([`parse_property_bound`]), and liveness trimming.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};

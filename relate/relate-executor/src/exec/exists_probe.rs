@@ -494,7 +494,7 @@ fn endpoint_rung(
     plain: &PlainMatch<'_>,
     params: &BTreeMap<String, Value>,
 ) -> Result<Option<bool>> {
-    if !plain.where_slice().is_empty() {
+    if plain.where_clause.is_some() {
         return Ok(None);
     }
     let [pattern] = plain.patterns else {
