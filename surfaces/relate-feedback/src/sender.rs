@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::client::{self, Client, Reply, DEFAULT_ENDPOINT};
-use crate::outcome::Reason;
+use crate::outcome::{AttemptFailure, SendFailure};
 use crate::report::Payload;
 use crate::submit::Sender;
 
@@ -79,16 +79,16 @@ impl FeedbackSender {
 }
 
 impl Sender for FeedbackSender {
-    fn send(&self, endpoint: &str, payload: &Payload) -> Reason {
+    fn send(&self, endpoint: &str, payload: &Payload) -> Result<(), SendFailure> {
         if !endpoint_allowed(endpoint) {
-            return Reason::NotConfigured;
+            return Err(SendFailure::NotConfigured);
         }
         match Client::new(endpoint).post(&[envelope(payload, &self.token)]) {
-            Reply::Accepted => Reason::Sent,
-            Reply::Rejected => Reason::ServerRejected,
-            Reply::ServerError => Reason::ServerError,
-            Reply::Unreachable => Reason::Unreachable,
-            Reply::TimedOut => Reason::Timeout,
+            Reply::Accepted => Ok(()),
+            Reply::Rejected => Err(SendFailure::Attempt(AttemptFailure::ServerRejected)),
+            Reply::ServerError => Err(SendFailure::Attempt(AttemptFailure::ServerError)),
+            Reply::Unreachable => Err(SendFailure::Attempt(AttemptFailure::Unreachable)),
+            Reply::TimedOut => Err(SendFailure::Attempt(AttemptFailure::Timeout)),
         }
     }
 }
@@ -224,10 +224,10 @@ mod tests {
     #[test]
     fn a_sender_without_a_destination_reports_not_configured() {
         let sender = FeedbackSender::from_env(&env_of(&[]));
-        assert_eq!(sender.send("", &payload()), Reason::NotConfigured);
+        assert_eq!(sender.send("", &payload()), Err(SendFailure::NotConfigured));
         assert_eq!(
             sender.send("https://sink.example/track", &payload()),
-            Reason::NotConfigured,
+            Err(SendFailure::NotConfigured),
             "an endpoint outside the policy is not a destination"
         );
     }
@@ -241,10 +241,16 @@ mod tests {
             relate_test_support::loopback::spawn_capture_server("400 Bad Request", "");
         let sender = FeedbackSender::from_env(&env_of(&[("RELATE_FEEDBACK_TOKEN", "t")]));
         let endpoint = format!("http://127.0.0.1:{port}/track");
-        assert_eq!(sender.send(&endpoint, &payload()), Reason::ServerRejected);
+        assert_eq!(
+            sender.send(&endpoint, &payload()),
+            Err(SendFailure::Attempt(AttemptFailure::ServerRejected))
+        );
         assert_eq!(sink.bodies().len(), 1, "the batch reached the mock");
         drop(sink);
-        assert_eq!(sender.send(&endpoint, &payload()), Reason::Unreachable);
+        assert_eq!(
+            sender.send(&endpoint, &payload()),
+            Err(SendFailure::Attempt(AttemptFailure::Unreachable))
+        );
     }
 
     #[test]
@@ -252,7 +258,7 @@ mod tests {
         let (sink, port) = relate_test_support::loopback::spawn_capture_server("200 OK", "1");
         let sender = FeedbackSender::from_env(&env_of(&[("RELATE_FEEDBACK_TOKEN", "t")]));
         let endpoint = format!("http://127.0.0.1:{port}/track");
-        assert_eq!(sender.send(&endpoint, &payload()), Reason::Sent);
+        assert_eq!(sender.send(&endpoint, &payload()), Ok(()));
         assert_eq!(sink.bodies().len(), 1);
     }
 

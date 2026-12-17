@@ -60,7 +60,7 @@ fn prompt_grant(
     if crate::prompt::answer_is_yes(&answer) {
         record.authorize(now, endpoint.to_string());
     } else {
-        record.declined = true;
+        record.decline();
     }
     Some(())
 }
@@ -140,7 +140,6 @@ pub(crate) fn ask_first_run(
         record,
         |stamp, record, now| {
             stamp.feedback_ask_last.is_none()
-                && !record.declined
                 && matches!(record.authorization(now), Authorization::Missing)
         },
     )
@@ -245,7 +244,7 @@ mod tests {
                 &mut input,
             )
             .unwrap();
-            assert!(record.declined, "{answer:?} declines");
+            assert_eq!(record, FeedbackConsent::Declined, "{answer:?} declines");
         }
         // An unread answer spends nothing.
         let mut record = FeedbackConsent::default();
@@ -267,8 +266,9 @@ mod tests {
         let dir = tmp.path();
         let mut record = FeedbackConsent::load(dir);
         ask_first_run(dir, &endpoint_env(), true, &mut record, &mut &b"n\n"[..]).unwrap();
-        assert!(
-            FeedbackConsent::load(dir).declined,
+        assert_eq!(
+            FeedbackConsent::load(dir),
+            FeedbackConsent::Declined,
             "an explicit no declines"
         );
         assert!(
@@ -282,8 +282,9 @@ mod tests {
         // The first-run ask itself never repeats.
         let mut fresh = FeedbackConsent::load(dir);
         ask_first_run(dir, &endpoint_env(), true, &mut fresh, &mut &b"y\n"[..]).unwrap();
-        assert!(
-            fresh.authorization(Utc::now()) == Authorization::Missing,
+        assert_eq!(
+            fresh.authorization(Utc::now()),
+            Authorization::Declined,
             "an answered install is never asked again"
         );
     }
@@ -297,11 +298,7 @@ mod tests {
     fn the_windowed_ask_within_the_window_reads_nothing() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        let declined = FeedbackConsent {
-            declined: true,
-            ..Default::default()
-        };
-        declined.save(dir).unwrap();
+        FeedbackConsent::Declined.save(dir).unwrap();
         let (mut stamp, _) = state::load_or_create_state(dir);
         stamp.feedback_ask_last = Some(Utc::now());
         state::save_state(dir, &stamp).unwrap();
@@ -311,8 +308,9 @@ mod tests {
             input, b"\n",
             "the windowed ask within the window reads nothing"
         );
-        assert!(
-            FeedbackConsent::load(dir).declined,
+        assert_eq!(
+            FeedbackConsent::load(dir),
+            FeedbackConsent::Declined,
             "the window holds the decline"
         );
     }
@@ -330,16 +328,15 @@ mod tests {
             granted.authorization(Utc::now()),
             Authorization::Authorized { .. }
         ));
-        // Aged stamp, revoked grant: the ask returns, and declines.
-        // A revoke is the default record saved over the grant.
-        FeedbackConsent::default().save(dir).unwrap();
+        FeedbackConsent::Unset.save(dir).unwrap();
         let (mut aged, _) = state::load_or_create_state(dir);
         aged.feedback_ask_last =
             Some(Utc::now() - chrono::Duration::days(DEFAULT_AUTHORIZATION_DAYS + 1));
         state::save_state(dir, &aged).unwrap();
         ask_grant_windowed(dir, &endpoint_env(), true, &mut &b"n\n"[..]);
-        assert!(
-            FeedbackConsent::load(dir).declined,
+        assert_eq!(
+            FeedbackConsent::load(dir),
+            FeedbackConsent::Declined,
             "the resurfaced ask declines"
         );
     }

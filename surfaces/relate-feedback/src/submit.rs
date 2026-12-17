@@ -7,6 +7,7 @@
 //! calls, which is what proves a rejected or unauthorized report is never
 //! sent.
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::time::Instant;
 
@@ -15,16 +16,19 @@ use serde::{Serialize, Serializer};
 
 use crate::authorization::{Authorization, FeedbackConsent};
 use crate::ids;
-use crate::outcome::{Outcome, Reason};
+use crate::outcome::{
+    LocalRejectionReason, Outcome, OutcomeDetail, Reason, ReceiptStatus, ReceiptedDetail,
+    SendFailure, SkipReason,
+};
 use crate::policy;
-use crate::receipt::{self, Receipt};
+use crate::receipt::{self, ReceiptEntry};
 use crate::report::{Context, Input, Payload};
 
 /// The one send seam: the CLI's Mixpanel client, or a test mock.
 pub trait Sender {
     /// POST one validated payload to `endpoint`, the destination the
-    /// consent record names; returns why the attempt ended as it did.
-    fn send(&self, endpoint: &str, payload: &Payload) -> Reason;
+    /// consent record names; returns `Ok(())` when confirmed or why it failed.
+    fn send(&self, endpoint: &str, payload: &Payload) -> Result<(), SendFailure>;
 }
 
 /// Everything one submit needs that the caller owns.
@@ -37,68 +41,33 @@ pub struct Request<'a> {
 }
 
 /// The submit result document, serialized to stdout by the command.
-/// `outcome` and `report_id` are
-/// never stored: the one construction path starts every per-arm field at its
-/// absent value, and both the wire document and the receipt emit them derived
-/// from `reason` and `request_id`.
 #[derive(Debug, Clone)]
 pub struct OutcomeDoc {
-    pub reason: Reason,
-    pub request_id: String,
-    pub elapsed_ms: u64,
-    pub violations: Vec<policy::Violation>,
-    pub dropped_fields: Vec<&'static str>,
-    /// The transmitted payload, only when the outcome is `sent`.
-    pub payload: Option<Payload>,
-    pub receipt_path: Option<String>,
+    pub(crate) request_id: String,
+    pub(crate) elapsed_ms: u64,
+    pub(crate) dropped_fields: Vec<&'static str>,
+    pub(crate) receipt: ReceiptStatus,
+    pub(crate) detail: OutcomeDetail,
 }
 
 impl OutcomeDoc {
-    /// The one constructor: everything a decision does not set starts absent.
-    fn new(reason: Reason, request_id: String, elapsed_ms: u64) -> Self {
-        Self {
-            reason,
-            request_id,
-            elapsed_ms,
-            violations: Vec::new(),
-            dropped_fields: Vec::new(),
-            payload: None,
-            receipt_path: None,
-        }
+    /// The flat wire reason, derived from [`Self::detail`].
+    pub fn reason(&self) -> Reason {
+        self.detail.reason()
     }
 
-    /// The coarse outcome, derived from `reason` — never stored beside it.
+    /// The coarse outcome, derived from [`Self::reason`].
     pub fn outcome(&self) -> Outcome {
-        self.reason.outcome()
+        self.reason().outcome()
     }
 
-    /// The report's id on the wire: a report exists only when it was sent, so
-    /// `report_id` is the request id exactly for [`Reason::Sent`] — derived
-    /// from the two neighbours, never stored.
-    fn report_id(&self) -> Option<&str> {
-        (self.reason == Reason::Sent).then_some(self.request_id.as_str())
-    }
-
-    /// Append the receipt this outcome implies and record its path; a failed
-    /// write leaves `receipt_path` absent and the command carries on.
-    fn write_receipt(&mut self, dir: &Path, destination: &str, transmitted: Option<&Payload>) {
-        self.receipt_path = receipt::append(
-            dir,
-            &Receipt {
-                reason: self.reason,
-                request_id: &self.request_id,
-                report_id: self.report_id(),
-                destination: Some(destination),
-                elapsed_ms: self.elapsed_ms,
-                payload: transmitted,
-            },
-        )
-        .ok()
-        .map(|path| path.to_string_lossy().into_owned());
+    /// The receipt write error, if recording the local receipt failed.
+    pub fn receipt_error(&self) -> Option<&str> {
+        self.receipt.error()
     }
 }
 
-/// The wire document: `outcome` and `report_id` are emitted from `reason`, so
+/// The wire document: `outcome` and `report_id` are emitted from `detail`, so
 /// the serialized pair cannot disagree.
 impl Serialize for OutcomeDoc {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -113,32 +82,30 @@ impl Serialize for OutcomeDoc {
             violations: &'a [policy::Violation],
             dropped_fields: &'a [&'static str],
             payload: Option<&'a Payload>,
-            receipt_path: Option<&'a str>,
+            receipt_path: Option<Cow<'a, str>>,
         }
+        let reason = self.reason();
         Wire {
-            outcome: self.reason.outcome(),
-            reason: self.reason,
-            message: self.reason.message(),
+            outcome: reason.outcome(),
+            reason,
+            message: reason.message(),
             request_id: &self.request_id,
-            report_id: self.report_id(),
+            report_id: self.detail.report_id(),
             elapsed_ms: self.elapsed_ms,
-            violations: &self.violations,
+            violations: self.detail.violations(),
             dropped_fields: &self.dropped_fields,
-            payload: self.payload.as_ref(),
-            receipt_path: self.receipt_path.as_deref(),
+            payload: self.detail.confirmed_payload(),
+            receipt_path: self.receipt.path().map(Path::to_string_lossy),
         }
         .serialize(serializer)
     }
 }
 
-/// The one grant verdict → send-or-refuse mapping: the endpoint the person
-/// consented to, or the reason no send may start. The CLI's refusal line reads
-/// the same mapping, so the two can never disagree.
-pub fn grant_endpoint(authorization: Authorization) -> Result<String, Reason> {
+fn grant_endpoint(authorization: Authorization) -> Result<String, SkipReason> {
     match authorization {
         Authorization::Authorized { endpoint, .. } => Ok(endpoint),
-        Authorization::Expired => Err(Reason::AuthorizationExpired),
-        Authorization::Missing => Err(Reason::NotEnabled),
+        Authorization::Expired => Err(SkipReason::AuthorizationExpired),
+        Authorization::Missing | Authorization::Declined => Err(SkipReason::NotEnabled),
     }
 }
 
@@ -146,50 +113,102 @@ pub fn grant_endpoint(authorization: Authorization) -> Result<String, Reason> {
 /// [`Sender::send`], and only a validated, authorized report reaches it.
 pub fn submit(request: &Request<'_>, sender: &dyn Sender) -> OutcomeDoc {
     let started = Instant::now();
-    // The destination is the endpoint the person consented to, not whatever
-    // the environment says at submit time (ADR-0588 §3).
     let endpoint =
         match grant_endpoint(FeedbackConsent::load(request.dir).authorization(request.now)) {
             Ok(endpoint) => endpoint,
-            Err(reason) => return skipped(reason, started),
+            Err(reason) => {
+                return finished(
+                    ids::uuid_v4(),
+                    elapsed_ms(started),
+                    Vec::new(),
+                    ReceiptStatus::NotWritten,
+                    OutcomeDetail::Skipped(reason),
+                );
+            }
         };
 
     let checked = policy::check(request.input, request.context);
     let policy_hit = checked.is_policy_violation();
-    match checked.result {
+    let (request_id, detail) = match checked.result {
         Ok(payload) => {
-            let reason = sender.send(&endpoint, &payload);
-            let sent = reason.outcome() == Outcome::Sent;
-            // Measured after the send, so the document and the receipt carry
-            // the submission's elapsed time including the network attempt.
-            let mut doc = OutcomeDoc::new(reason, payload.request_id.clone(), elapsed_ms(started));
-            doc.dropped_fields = checked.dropped;
-            // A send attempt's receipt records what it transmitted, whether or
-            // not the sink confirmed it; a run with no configured destination
-            // attempted nothing, so its receipt carries no payload. The
-            // document keeps it only when sent.
-            let transmitted = (reason != Reason::NotConfigured).then_some(&payload);
-            doc.write_receipt(request.dir, &endpoint, transmitted);
-            doc.payload = sent.then_some(payload);
-            doc
+            let request_id = payload.request_id.clone();
+            let detail = match sender.send(&endpoint, &payload) {
+                Ok(()) => ReceiptedDetail::Sent {
+                    payload: Box::new(payload),
+                },
+                Err(SendFailure::NotConfigured) => ReceiptedDetail::NotConfigured,
+                Err(SendFailure::Attempt(reason)) => ReceiptedDetail::AttemptFailed {
+                    reason,
+                    payload: Box::new(payload),
+                },
+            };
+            (request_id, detail)
         }
         Err(violations) => {
             let reason = if policy_hit {
-                Reason::PolicyViolation
+                LocalRejectionReason::PolicyViolation
             } else {
-                Reason::InvalidInput
+                LocalRejectionReason::InvalidInput
             };
-            let mut doc = OutcomeDoc::new(reason, checked.request_id, elapsed_ms(started));
-            doc.violations = violations;
-            doc.dropped_fields = checked.dropped;
-            doc.write_receipt(request.dir, &endpoint, None);
-            doc
+            (
+                checked.request_id,
+                ReceiptedDetail::Rejected { reason, violations },
+            )
         }
-    }
+    };
+    receipted(
+        request.dir,
+        request.now,
+        &endpoint,
+        request_id,
+        elapsed_ms(started),
+        checked.dropped,
+        detail,
+    )
 }
 
-fn skipped(reason: Reason, started: Instant) -> OutcomeDoc {
-    OutcomeDoc::new(reason, ids::uuid_v4(), elapsed_ms(started))
+fn receipted(
+    dir: &Path,
+    time: DateTime<Utc>,
+    destination: &str,
+    request_id: String,
+    elapsed_ms: u64,
+    dropped_fields: Vec<&'static str>,
+    detail: ReceiptedDetail,
+) -> OutcomeDoc {
+    let receipt = receipt::append(
+        dir,
+        &ReceiptEntry {
+            time,
+            request_id: &request_id,
+            destination,
+            elapsed_ms,
+            detail: &detail,
+        },
+    );
+    finished(
+        request_id,
+        elapsed_ms,
+        dropped_fields,
+        receipt,
+        OutcomeDetail::Receipted(detail),
+    )
+}
+
+fn finished(
+    request_id: String,
+    elapsed_ms: u64,
+    dropped_fields: Vec<&'static str>,
+    receipt: ReceiptStatus,
+    detail: OutcomeDetail,
+) -> OutcomeDoc {
+    OutcomeDoc {
+        request_id,
+        elapsed_ms,
+        dropped_fields,
+        receipt,
+        detail,
+    }
 }
 
 fn elapsed_ms(started: Instant) -> u64 {
@@ -203,8 +222,9 @@ mod tests {
 
     use super::*;
     use crate::authorization::MAX_AUTHORIZATION_DAYS;
+    use crate::outcome::AttemptFailure;
     use crate::report::MAX_TEXT_BYTES;
-    use crate::test_support::{context, MockSender};
+    use crate::test_support::{context, receipt_lines, MockSender};
 
     const ENDPOINT: &str = "https://api.mixpanel.com/track";
 
@@ -217,7 +237,6 @@ mod tests {
         }
     }
 
-    /// Grant the one authorization a test needs, for `endpoint`.
     fn authorize(dir: &Path, now: DateTime<Utc>, endpoint: &str) {
         let mut record = FeedbackConsent::default();
         record.authorize(now, endpoint.to_string());
@@ -242,11 +261,9 @@ mod tests {
         )
     }
 
-    /// The full contract of a consent skip: its reason, no send, and no
-    /// receipt written.
-    fn assert_skipped(doc: &OutcomeDoc, reason: Reason, dir: &Path, sender: &MockSender) {
+    fn assert_skipped(doc: &OutcomeDoc, reason: SkipReason, dir: &Path, sender: &MockSender) {
         assert_eq!(doc.outcome(), Outcome::Skipped, "{reason:?}");
-        assert_eq!(doc.reason, reason);
+        assert_eq!(doc.reason(), Reason::Skipped(reason));
         assert_eq!(sender.calls(), 0, "zero client calls");
         assert!(
             !receipt::receipts_path(dir).exists(),
@@ -257,9 +274,9 @@ mod tests {
     #[test]
     fn a_report_without_recorded_consent_is_never_sent() {
         let tmp = tempfile::tempdir().unwrap();
-        let sender = MockSender::new(Reason::Sent);
+        let sender = MockSender::new(Ok(()));
         let doc = run(tmp.path(), &input(), Utc::now(), &sender);
-        assert_skipped(&doc, Reason::NotEnabled, tmp.path(), &sender);
+        assert_skipped(&doc, SkipReason::NotEnabled, tmp.path(), &sender);
     }
 
     #[test]
@@ -271,89 +288,133 @@ mod tests {
             now - chrono::Duration::days(MAX_AUTHORIZATION_DAYS + 1),
             ENDPOINT,
         );
-        let sender = MockSender::new(Reason::Sent);
+        let sender = MockSender::new(Ok(()));
         let doc = run(tmp.path(), &input(), now, &sender);
-        assert_eq!(doc.reason, Reason::AuthorizationExpired);
-        assert_eq!(sender.calls(), 0);
+        assert_skipped(&doc, SkipReason::AuthorizationExpired, tmp.path(), &sender);
     }
 
-    /// One row per rejection rule: the report is refused, the named detector
-    /// fired, and no send is attempted.
     #[test]
     fn every_validation_rule_rejects_before_a_send() {
+        struct ValidationCase {
+            input: Input,
+            reason: LocalRejectionReason,
+            detector: policy::Detector,
+        }
+        fn case(
+            category: &str,
+            expected: &str,
+            observed: &str,
+            reason: LocalRejectionReason,
+            detector: policy::Detector,
+        ) -> ValidationCase {
+            ValidationCase {
+                input: Input {
+                    category: category.to_string(),
+                    expected: expected.to_string(),
+                    observed: observed.to_string(),
+                    ..input()
+                },
+                reason,
+                detector,
+            }
+        }
         let tmp = tempfile::tempdir().unwrap();
         let now = Utc::now();
         authorize(tmp.path(), now, ENDPOINT);
-        let cases: [(&str, &str, policy::Detector); 9] = [
-            (
+        let base = input();
+        let over_long = "x".repeat(MAX_TEXT_BYTES + 1);
+        let cases = [
+            case(
                 "bogus_category",
+                &base.expected,
                 "plain expected text",
+                LocalRejectionReason::InvalidInput,
                 policy::Detector::InvalidInput,
             ),
-            ("friction", "mail dev@example.com", policy::Detector::Email),
-            (
+            case(
                 "friction",
+                &base.expected,
+                "mail dev@example.com",
+                LocalRejectionReason::PolicyViolation,
+                policy::Detector::Email,
+            ),
+            case(
+                "friction",
+                &base.expected,
                 "see https://evil.example/x",
+                LocalRejectionReason::PolicyViolation,
                 policy::Detector::Url,
             ),
-            (
+            case(
                 "friction",
+                &base.expected,
                 "connect db.example:5432",
+                LocalRejectionReason::PolicyViolation,
                 policy::Detector::HostPort,
             ),
-            ("friction", "server 10.0.0.1", policy::Detector::IpAddress),
-            ("friction", "read /etc/passwd", policy::Detector::FilePath),
-            (
+            case(
                 "friction",
+                &base.expected,
+                "server 10.0.0.1",
+                LocalRejectionReason::PolicyViolation,
+                policy::Detector::IpAddress,
+            ),
+            case(
+                "friction",
+                &base.expected,
+                "read /etc/passwd",
+                LocalRejectionReason::PolicyViolation,
+                policy::Detector::FilePath,
+            ),
+            case(
+                "friction",
+                &base.expected,
                 "imported users.csv",
+                LocalRejectionReason::PolicyViolation,
                 policy::Detector::DataFilename,
             ),
-            ("friction", "token=abc123", policy::Detector::Secret),
-            (
+            case(
                 "friction",
+                &base.expected,
+                "token=abc123",
+                LocalRejectionReason::PolicyViolation,
+                policy::Detector::Secret,
+            ),
+            case(
+                "friction",
+                &base.expected,
                 "MATCH (n:Person) RETURN n",
+                LocalRejectionReason::PolicyViolation,
                 policy::Detector::Cypher,
             ),
+            case(
+                &base.category,
+                &over_long,
+                &base.observed,
+                LocalRejectionReason::InvalidInput,
+                policy::Detector::TooLong,
+            ),
+            case(
+                &base.category,
+                &base.expected,
+                &over_long,
+                LocalRejectionReason::InvalidInput,
+                policy::Detector::TooLong,
+            ),
         ];
-        for (category, observed, detector) in cases {
-            let mut input = input();
-            input.category = category.to_string();
-            input.observed = observed.to_string();
-            let sender = MockSender::new(Reason::Sent);
-            let doc = run(tmp.path(), &input, now, &sender);
+
+        for item in cases {
+            let sender = MockSender::new(Ok(()));
+            let doc = run(tmp.path(), &item.input, now, &sender);
+            assert_eq!(doc.outcome(), Outcome::Rejected, "{:?}", item.detector);
             assert_eq!(
-                doc.outcome(),
-                Outcome::Rejected,
-                "{category} / {observed:?} must be rejected"
+                doc.reason(),
+                Reason::Rejected(item.reason),
+                "{:?}",
+                item.detector
             );
-            assert_eq!(
-                doc.violations[0].detector, detector,
-                "{observed:?} names its detector"
-            );
-            assert_eq!(doc.violations.len(), 1, "{observed:?} has one violation");
-            assert_eq!(
-                sender.calls(),
-                0,
-                "{category} / {observed:?} must not reach the client"
-            );
-        }
-        // Over-length text on either required field.
-        let over_long = "x".repeat(MAX_TEXT_BYTES + 1);
-        for input in [
-            Input {
-                expected: over_long.clone(),
-                ..input()
-            },
-            Input {
-                observed: over_long,
-                ..input()
-            },
-        ] {
-            let sender = MockSender::new(Reason::Sent);
-            let doc = run(tmp.path(), &input, now, &sender);
-            assert_eq!(doc.reason, Reason::InvalidInput);
-            assert_eq!(doc.violations[0].detector, policy::Detector::TooLong);
-            assert_eq!(doc.violations.len(), 1);
+            assert_eq!(doc.detail.violations()[0].detector, item.detector);
+            assert_eq!(doc.detail.violations().len(), 1);
             assert_eq!(sender.calls(), 0);
         }
         assert!(
@@ -369,15 +430,17 @@ mod tests {
         authorize(tmp.path(), now, ENDPOINT);
         let mut input = input();
         input.observed = "the error mentioned dev@example.com".to_string();
-        let sender = MockSender::new(Reason::Sent);
+        let sender = MockSender::new(Ok(()));
         let doc = run(tmp.path(), &input, now, &sender);
         assert_eq!(doc.outcome(), Outcome::Rejected);
-        assert_eq!(doc.reason, Reason::PolicyViolation);
-        assert_eq!(doc.violations[0].detector, policy::Detector::Email);
+        assert_eq!(
+            doc.reason(),
+            Reason::Rejected(LocalRejectionReason::PolicyViolation)
+        );
+        assert_eq!(doc.detail.violations()[0].detector, policy::Detector::Email);
         assert_eq!(sender.calls(), 0);
-        // The rejection receipt carries no payload text.
-        let line = fs::read_to_string(receipt::receipts_path(tmp.path())).unwrap();
-        assert!(line.contains("\"payload\":null"), "{line}");
+        let lines = receipt_lines(tmp.path());
+        assert!(lines[0]["payload"].is_null(), "{:?}", lines[0]);
     }
 
     #[test]
@@ -387,50 +450,84 @@ mod tests {
         authorize(tmp.path(), now, ENDPOINT);
         let mut input = input();
         input.error_code = Some("not_a_code".to_string());
-        let sender = MockSender::new(Reason::Sent);
+        let sender = MockSender::new(Ok(()));
         let doc = run(tmp.path(), &input, now, &sender);
         assert_eq!(doc.outcome(), Outcome::Sent);
-        assert_eq!(doc.reason, Reason::Sent);
+        assert_eq!(doc.reason(), Reason::Sent);
         assert_eq!(sender.calls(), 1);
-        assert_eq!(doc.report_id(), Some(doc.request_id.as_str()));
-        assert_eq!(doc.payload.as_ref().unwrap().expected, input.expected);
+        assert_eq!(doc.detail.report_id(), Some(doc.request_id.as_str()));
+        assert_eq!(
+            doc.detail.confirmed_payload().unwrap().expected,
+            input.expected
+        );
         assert_eq!(doc.dropped_fields, ["error_code"]);
-        assert!(doc.receipt_path.is_some());
-        let line = fs::read_to_string(receipt::receipts_path(tmp.path())).unwrap();
-        assert!(line.contains("the info command"), "{line}");
+        assert!(doc.receipt.path().is_some());
+        assert!(doc.receipt_error().is_none());
+        let lines = receipt_lines(tmp.path());
+        assert_eq!(lines[0]["payload"]["expected"], input.expected);
     }
 
     #[test]
-    fn a_send_failure_is_failed_and_keeps_the_payload_off_the_outcome() {
-        let tmp = tempfile::tempdir().unwrap();
+    fn send_failures_keep_payload_off_outcome_and_receipt_transmitted_only() {
+        struct FailureCase {
+            failure: SendFailure,
+            expects_receipt_payload: bool,
+        }
         let now = Utc::now();
-        authorize(tmp.path(), now, ENDPOINT);
-        let sender = MockSender::new(Reason::Unreachable);
-        let doc = run(tmp.path(), &input(), now, &sender);
-        assert_eq!(doc.outcome(), Outcome::Failed);
-        assert_eq!(doc.reason, Reason::Unreachable);
-        assert_eq!(doc.report_id(), None);
-        assert!(doc.payload.is_none());
-        let line = fs::read_to_string(receipt::receipts_path(tmp.path())).unwrap();
-        assert!(
-            line.contains("\"payload\":{"),
-            "send attempts record it: {line}"
-        );
-    }
-
-    /// A sender that takes measurable time, so the elapsed window can be
-    /// shown to cover the send itself.
-    struct SlowSender;
-
-    impl Sender for SlowSender {
-        fn send(&self, _endpoint: &str, _payload: &Payload) -> Reason {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            Reason::Sent
+        let cases = [
+            FailureCase {
+                failure: SendFailure::Attempt(AttemptFailure::Unreachable),
+                expects_receipt_payload: true,
+            },
+            FailureCase {
+                failure: SendFailure::NotConfigured,
+                expects_receipt_payload: false,
+            },
+        ];
+        for case in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            authorize(tmp.path(), now, ENDPOINT);
+            let sender = MockSender::new(Err(case.failure));
+            let doc = run(tmp.path(), &input(), now, &sender);
+            assert_eq!(doc.outcome(), Outcome::Failed);
+            assert_eq!(doc.reason(), Reason::Failed(case.failure));
+            assert_eq!(doc.detail.report_id(), None);
+            assert!(doc.detail.confirmed_payload().is_none());
+            assert!(doc.receipt.path().is_some());
+            let parsed = &receipt_lines(tmp.path())[0];
+            assert_eq!(
+                parsed["payload"].is_object(),
+                case.expects_receipt_payload,
+                "{:?}: {parsed}",
+                case.failure
+            );
         }
     }
 
-    /// `elapsed_ms` is the submission's elapsed time, so the send attempt is
-    /// inside the window — both on the outcome document and in the receipt.
+    #[test]
+    fn receipt_write_failure_is_recorded_without_failing_submit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        authorize(tmp.path(), now, ENDPOINT);
+        fs::create_dir_all(receipt::receipts_path(tmp.path())).unwrap();
+        let sender = MockSender::new(Ok(()));
+        let doc = run(tmp.path(), &input(), now, &sender);
+        assert_eq!(doc.outcome(), Outcome::Sent);
+        assert!(doc.receipt.path().is_none());
+        assert!(doc.receipt_error().is_some());
+        let wire = serde_json::to_value(&doc).unwrap();
+        assert!(wire["receipt_path"].is_null());
+    }
+
+    struct SlowSender;
+
+    impl Sender for SlowSender {
+        fn send(&self, _endpoint: &str, _payload: &Payload) -> Result<(), SendFailure> {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            Ok(())
+        }
+    }
+
     #[test]
     fn elapsed_ms_covers_the_send_in_the_outcome_and_the_receipt() {
         let tmp = tempfile::tempdir().unwrap();
@@ -444,41 +541,168 @@ mod tests {
             "the send itself must be measured: {} ms",
             doc.elapsed_ms
         );
-        let line = fs::read_to_string(receipt::receipts_path(tmp.path())).unwrap();
-        let receipt: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        let receipt = &receipt_lines(tmp.path())[0];
         assert!(
             receipt["elapsed_ms"].as_u64().unwrap() >= 20,
-            "the receipt carries the send time: {line}"
+            "the receipt carries the send time: {receipt}"
         );
     }
 
-    /// The sentence reaches the wire document: `message` is the reason's own
-    /// (the per-reason contract lives with the vocabulary in `outcome.rs`).
     #[test]
-    fn the_outcome_document_carries_the_reasons_message() {
-        let doc = OutcomeDoc::new(Reason::Timeout, "id".to_string(), 0);
+    fn the_outcome_document_carries_the_reasons_message_and_wire_shape() {
+        let doc = finished(
+            "id".to_string(),
+            0,
+            Vec::new(),
+            ReceiptStatus::NotWritten,
+            OutcomeDetail::Receipted(ReceiptedDetail::AttemptFailed {
+                reason: AttemptFailure::Timeout,
+                payload: Box::new(crate::test_support::payload()),
+            }),
+        );
         let wire = serde_json::to_value(&doc).unwrap();
-        assert_eq!(wire["message"], Reason::Timeout.message());
+        assert_eq!(wire["outcome"], "unknown");
         assert_eq!(wire["reason"], "timeout");
+        assert_eq!(
+            wire["message"],
+            Reason::Failed(SendFailure::Attempt(AttemptFailure::Timeout)).message()
+        );
+        assert_eq!(wire["request_id"], "id");
+        assert!(wire["report_id"].is_null());
+        assert_eq!(wire["elapsed_ms"], 0);
+        assert_eq!(wire["violations"], serde_json::json!([]));
+        assert_eq!(wire["dropped_fields"], serde_json::json!([]));
+        assert!(wire["payload"].is_null());
+        assert!(wire["receipt_path"].is_null());
     }
 
-    /// The destination is the endpoint recorded when the person enabled
-    /// feedback: changing `RELATE_FEEDBACK_ENDPOINT` afterwards cannot
-    /// divert the report elsewhere.
+    #[test]
+    fn outcome_doc_wire_shape_matches_every_phase_variant() {
+        struct PhaseCase {
+            doc: OutcomeDoc,
+            outcome: &'static str,
+            reason: &'static str,
+            report_id: Option<String>,
+            expects_payload: bool,
+            expects_receipt: bool,
+            expects_violations: bool,
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+
+        let skipped_doc = run(tmp.path(), &input(), now, &MockSender::new(Ok(())));
+        authorize(tmp.path(), now, ENDPOINT);
+
+        let mut bad = input();
+        bad.observed = "mail dev@example.com".to_string();
+        let rejected_doc = run(tmp.path(), &bad, now, &MockSender::new(Ok(())));
+        let sent_doc = run(tmp.path(), &input(), now, &MockSender::new(Ok(())));
+        let sent_id = sent_doc.request_id.clone();
+        let not_configured_doc = run(
+            tmp.path(),
+            &input(),
+            now,
+            &MockSender::new(Err(SendFailure::NotConfigured)),
+        );
+        let attempt_failed_doc = run(
+            tmp.path(),
+            &input(),
+            now,
+            &MockSender::new(Err(SendFailure::Attempt(AttemptFailure::ServerRejected))),
+        );
+
+        let cases = [
+            PhaseCase {
+                doc: skipped_doc,
+                outcome: "skipped",
+                reason: "not_enabled",
+                report_id: None,
+                expects_payload: false,
+                expects_receipt: false,
+                expects_violations: false,
+            },
+            PhaseCase {
+                doc: rejected_doc,
+                outcome: "rejected",
+                reason: "policy_violation",
+                report_id: None,
+                expects_payload: false,
+                expects_receipt: true,
+                expects_violations: true,
+            },
+            PhaseCase {
+                doc: sent_doc,
+                outcome: "sent",
+                reason: "sent",
+                report_id: Some(sent_id),
+                expects_payload: true,
+                expects_receipt: true,
+                expects_violations: false,
+            },
+            PhaseCase {
+                doc: not_configured_doc,
+                outcome: "failed",
+                reason: "not_configured",
+                report_id: None,
+                expects_payload: false,
+                expects_receipt: true,
+                expects_violations: false,
+            },
+            PhaseCase {
+                doc: attempt_failed_doc,
+                outcome: "rejected",
+                reason: "server_rejected",
+                report_id: None,
+                expects_payload: false,
+                expects_receipt: true,
+                expects_violations: false,
+            },
+        ];
+
+        for case in cases {
+            let wire = serde_json::to_value(&case.doc).unwrap();
+            assert_eq!(wire["outcome"], case.outcome, "{}", case.reason);
+            assert_eq!(wire["reason"], case.reason, "{}", case.reason);
+            assert_eq!(
+                wire["report_id"].as_str(),
+                case.report_id.as_deref(),
+                "{}",
+                case.reason
+            );
+            assert_eq!(
+                wire["payload"].is_object(),
+                case.expects_payload,
+                "{}",
+                case.reason
+            );
+            assert_eq!(
+                wire["receipt_path"].is_string(),
+                case.expects_receipt,
+                "{}",
+                case.reason
+            );
+            assert_eq!(
+                !wire["violations"].as_array().unwrap().is_empty(),
+                case.expects_violations,
+                "{}",
+                case.reason
+            );
+        }
+    }
+
     #[test]
     fn submit_sends_to_the_endpoint_recorded_at_enable_time() {
         let tmp = tempfile::tempdir().unwrap();
         let now = Utc::now();
         authorize(tmp.path(), now, "http://127.0.0.1:9/recorded");
-        let sender = MockSender::new(Reason::Sent);
+        let sender = MockSender::new(Ok(()));
         let doc = run(tmp.path(), &input(), now, &sender);
         assert_eq!(doc.outcome(), Outcome::Sent);
         assert_eq!(
             sender.endpoint().as_deref(),
             Some("http://127.0.0.1:9/recorded")
         );
-        let line = fs::read_to_string(receipt::receipts_path(tmp.path())).unwrap();
-        assert!(line.contains("http://127.0.0.1:9/recorded"), "{line}");
-        assert!(!line.contains("diverted"), "{line}");
+        let receipt = &receipt_lines(tmp.path())[0];
+        assert_eq!(receipt["destination"], "http://127.0.0.1:9/recorded");
     }
 }

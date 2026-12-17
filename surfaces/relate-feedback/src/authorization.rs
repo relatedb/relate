@@ -4,8 +4,8 @@
 
 use std::path::Path;
 
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use serde::{Deserialize, Serialize};
+use chrono::{DateTime, Duration, SecondsFormat, Timelike, Utc};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::state;
 
@@ -16,26 +16,95 @@ pub const DEFAULT_AUTHORIZATION_DAYS: i64 = 30;
 /// treated as no authorization rather than trusted.
 pub const MAX_AUTHORIZATION_DAYS: i64 = 90;
 
-/// The persisted feedback consent record. Every field is optional: absence
-/// means "not granted".
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FeedbackConsent {
-    /// The destination the person consented to; the submit pipeline sends
-    /// there, never to an endpoint the environment names later.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub endpoint: Option<String>,
-    /// RFC3339 UTC instant; the person's authorization runs until then.
-    #[serde(rename = "authorized-until", skip_serializing_if = "Option::is_none")]
-    pub authorized_until: Option<String>,
-    /// The person answered the first-run ask with no: recorded so the ask
-    /// never repeats. A later `enable` clears it.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub declined: bool,
+/// The persisted feedback consent record.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum FeedbackConsent {
+    /// No consent decision recorded (or cleared via disable/revoke).
+    #[default]
+    Unset,
+    /// The person answered the ask with no.
+    Declined,
+    /// A grant for a specific destination until a UTC deadline.
+    Granted {
+        /// The destination the person consented to; the submit pipeline sends
+        /// there, never to an endpoint the environment names later.
+        endpoint: String,
+        /// UTC instant; the person's authorization runs until then.
+        authorized_until: DateTime<Utc>,
+    },
 }
 
-/// The serde skip predicate for [`FeedbackConsent::declined`].
+#[derive(Serialize)]
+struct FeedbackConsentWireRef<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endpoint: Option<&'a str>,
+    #[serde(rename = "authorized-until", skip_serializing_if = "Option::is_none")]
+    authorized_until: Option<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    declined: bool,
+}
+
+#[derive(Deserialize)]
+struct FeedbackConsentWire {
+    endpoint: Option<String>,
+    #[serde(rename = "authorized-until")]
+    authorized_until: Option<String>,
+    #[serde(default)]
+    declined: bool,
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+impl Serialize for FeedbackConsent {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let wire = match self {
+            Self::Unset => FeedbackConsentWireRef {
+                endpoint: None,
+                authorized_until: None,
+                declined: false,
+            },
+            Self::Declined => FeedbackConsentWireRef {
+                endpoint: None,
+                authorized_until: None,
+                declined: true,
+            },
+            Self::Granted {
+                endpoint,
+                authorized_until,
+            } => FeedbackConsentWireRef {
+                endpoint: Some(endpoint.as_str()),
+                authorized_until: Some(
+                    authorized_until.to_rfc3339_opts(SecondsFormat::AutoSi, true),
+                ),
+                declined: false,
+            },
+        };
+        wire.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for FeedbackConsent {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = FeedbackConsentWire::deserialize(deserializer)?;
+        match (wire.declined, wire.endpoint, wire.authorized_until) {
+            (true, _, _) => Ok(Self::Declined),
+            (false, None, None) => Ok(Self::Unset),
+            (false, Some(endpoint), Some(raw_until)) => {
+                let authorized_until = DateTime::parse_from_rfc3339(&raw_until)
+                    .map_err(|_| serde::de::Error::custom("invalid RFC3339 authorized-until"))?
+                    .with_timezone(&Utc);
+                Ok(Self::Granted {
+                    endpoint,
+                    authorized_until,
+                })
+            }
+            (false, Some(_), None) | (false, None, Some(_)) => Err(serde::de::Error::custom(
+                "incomplete feedback grant: endpoint and authorized-until must both be set",
+            )),
+        }
+    }
 }
 
 /// What the record says about sending a report right now.
@@ -48,9 +117,10 @@ pub enum Authorization {
         until: DateTime<Utc>,
         endpoint: String,
     },
+    /// The person explicitly declined agent feedback.
+    Declined,
     /// No authorization was ever granted (or the stored value is unusable,
-    /// including one farther ahead than [`MAX_AUTHORIZATION_DAYS`] or one
-    /// recorded without a destination).
+    /// including one farther ahead than [`MAX_AUTHORIZATION_DAYS`]).
     Missing,
     /// An authorization existed but has passed.
     Expired,
@@ -85,34 +155,42 @@ impl FeedbackConsent {
     /// the same horizon. Returns the deadline it recorded, so the caller
     /// prints the value rather than re-reading the raw field.
     pub fn authorize(&mut self, now: DateTime<Utc>, endpoint: String) -> DateTime<Utc> {
-        self.endpoint = Some(endpoint);
-        self.declined = false;
-        let until = now + Duration::days(DEFAULT_AUTHORIZATION_DAYS);
-        self.authorized_until = Some(until.to_rfc3339_opts(SecondsFormat::Secs, true));
+        let until = (now + Duration::days(DEFAULT_AUTHORIZATION_DAYS))
+            .with_nanosecond(0)
+            .expect("zero nanoseconds is valid");
+        *self = Self::Granted {
+            endpoint,
+            authorized_until: until,
+        };
         until
+    }
+
+    /// Record an explicit decline, clearing any prior grant.
+    pub fn decline(&mut self) {
+        *self = Self::Declined;
     }
 
     /// The record's verdict at `now`.
     pub fn authorization(&self, now: DateTime<Utc>) -> Authorization {
-        let Some(raw) = self.authorized_until.as_deref() else {
-            return Authorization::Missing;
-        };
-        let Ok(until) = DateTime::parse_from_rfc3339(raw) else {
-            return Authorization::Missing;
-        };
-        let until = until.with_timezone(&Utc);
-        if until > now + Duration::days(MAX_AUTHORIZATION_DAYS) {
-            return Authorization::Missing;
+        match self {
+            Self::Unset => Authorization::Missing,
+            Self::Declined => Authorization::Declined,
+            Self::Granted {
+                endpoint,
+                authorized_until,
+            } => {
+                if *authorized_until > now + Duration::days(MAX_AUTHORIZATION_DAYS) {
+                    return Authorization::Missing;
+                }
+                if *authorized_until < now {
+                    return Authorization::Expired;
+                }
+                Authorization::Authorized {
+                    until: *authorized_until,
+                    endpoint: endpoint.clone(),
+                }
+            }
         }
-        if until < now {
-            return Authorization::Expired;
-        }
-        // A record with no destination authorizes nothing: every submit would
-        // only be `not_configured`.
-        let Some(endpoint) = self.endpoint.clone() else {
-            return Authorization::Missing;
-        };
-        Authorization::Authorized { until, endpoint }
     }
 }
 
@@ -136,30 +214,28 @@ mod tests {
         record.authorize(now(), ENDPOINT.to_string());
         record.save(dir).unwrap();
         assert_eq!(FeedbackConsent::load(dir), record);
-        // A telemetry write in the same file leaves the record alone.
         state::save_config_telemetry(dir, false).unwrap();
         assert_eq!(FeedbackConsent::load(dir), record);
     }
 
-    /// The first-run ask's no is a recorded answer: it round-trips, it is
-    /// not an authorization, and a later grant clears it.
     #[test]
     fn a_decline_roundtrips_and_a_grant_clears_it() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        let declined = FeedbackConsent {
-            declined: true,
-            ..FeedbackConsent::default()
-        };
+        let declined = FeedbackConsent::Declined;
         declined.save(dir).unwrap();
         assert_eq!(FeedbackConsent::load(dir), declined);
-        assert_eq!(declined.authorization(now()), Authorization::Missing);
+        assert_eq!(declined.authorization(now()), Authorization::Declined);
 
         let mut record = FeedbackConsent::load(dir);
         record.authorize(now(), ENDPOINT.to_string());
-        assert!(!record.declined, "a grant clears the decline");
+        assert_ne!(
+            record,
+            FeedbackConsent::Declined,
+            "a grant clears the decline"
+        );
         record.save(dir).unwrap();
-        assert!(!FeedbackConsent::load(dir).declined);
+        assert_ne!(FeedbackConsent::load(dir), FeedbackConsent::Declined);
     }
 
     #[test]
@@ -176,13 +252,8 @@ mod tests {
             FeedbackConsent::load(dir).authorization(now()),
             Authorization::Missing
         );
-        // A file that cannot be parsed is refused, not overwritten from an
-        // empty map: the save fails and the record stays unauthorized.
-        let record = FeedbackConsent {
-            endpoint: Some(ENDPOINT.to_string()),
-            authorized_until: Some("not a date".to_string()),
-            ..FeedbackConsent::default()
-        };
+        let mut record = FeedbackConsent::default();
+        record.authorize(now(), ENDPOINT.to_string());
         assert!(record.save(dir).is_err());
         assert_eq!(
             FeedbackConsent::load(dir).authorization(now()),
@@ -193,24 +264,18 @@ mod tests {
     #[test]
     fn an_unusable_stored_deadline_is_no_authorization() {
         let tmp = tempfile::tempdir().unwrap();
-        let record = FeedbackConsent {
-            endpoint: Some(ENDPOINT.to_string()),
-            authorized_until: Some("not a date".to_string()),
-            ..FeedbackConsent::default()
-        };
-        record.save(tmp.path()).unwrap();
-        assert_eq!(record.authorization(now()), Authorization::Missing);
-    }
-
-    #[test]
-    fn an_authorization_without_a_destination_is_no_authorization() {
-        let record = FeedbackConsent {
-            authorized_until: Some(
-                (now() + Duration::days(1)).to_rfc3339_opts(SecondsFormat::Secs, true),
+        std::fs::write(
+            tmp.path().join("config.json"),
+            format!(
+                r#"{{"feedback":{{"endpoint":"{ENDPOINT}","authorized-until":"not a date"}}}}"#
             ),
-            ..FeedbackConsent::default()
-        };
-        assert_eq!(record.authorization(now()), Authorization::Missing);
+        )
+        .unwrap();
+        assert_eq!(FeedbackConsent::load(tmp.path()), FeedbackConsent::Unset);
+        assert_eq!(
+            FeedbackConsent::load(tmp.path()).authorization(now()),
+            Authorization::Missing
+        );
     }
 
     #[test]
@@ -229,16 +294,11 @@ mod tests {
         assert_eq!(record.authorization(later), Authorization::Expired);
     }
 
-    /// A hand-edited record is held to the named horizon exactly: the limit
-    /// itself authorizes, one day past it does not.
     #[test]
     fn an_expiry_beyond_the_allowed_horizon_is_no_authorization() {
-        let deadline = |days: i64| FeedbackConsent {
-            endpoint: Some(ENDPOINT.to_string()),
-            authorized_until: Some(
-                (now() + Duration::days(days)).to_rfc3339_opts(SecondsFormat::Secs, true),
-            ),
-            ..FeedbackConsent::default()
+        let deadline = |days: i64| FeedbackConsent::Granted {
+            endpoint: ENDPOINT.to_string(),
+            authorized_until: now() + Duration::days(days),
         };
         assert_eq!(
             deadline(MAX_AUTHORIZATION_DAYS).authorization(now()),
@@ -267,6 +327,101 @@ mod tests {
                 until,
                 endpoint: ENDPOINT.to_string()
             }
+        );
+    }
+
+    #[test]
+    fn each_consent_state_roundtrips_through_wire_json() {
+        let mut granted = FeedbackConsent::Unset;
+        let until = granted.authorize(now(), ENDPOINT.to_string());
+        let subsec_until = now() + Duration::milliseconds(250);
+        let subsec = FeedbackConsent::Granted {
+            endpoint: ENDPOINT.to_string(),
+            authorized_until: subsec_until,
+        };
+        let cases = [
+            (FeedbackConsent::Unset, serde_json::json!({})),
+            (
+                FeedbackConsent::Declined,
+                serde_json::json!({"declined": true}),
+            ),
+            (
+                granted,
+                serde_json::json!({
+                    "endpoint": ENDPOINT,
+                    "authorized-until": until.to_rfc3339_opts(SecondsFormat::Secs, true)
+                }),
+            ),
+            (
+                subsec,
+                serde_json::json!({
+                    "endpoint": ENDPOINT,
+                    "authorized-until": subsec_until.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+                }),
+            ),
+        ];
+        for (state, wire) in cases {
+            assert_eq!(serde_json::to_value(&state).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<FeedbackConsent>(wire).unwrap(),
+                state
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_declined_and_incomplete_records_obey_wire_contract() {
+        assert_eq!(
+            serde_json::from_value::<FeedbackConsent>(serde_json::json!({"declined": false}))
+                .unwrap(),
+            FeedbackConsent::Unset
+        );
+        let until = (now() + Duration::days(DEFAULT_AUTHORIZATION_DAYS))
+            .to_rfc3339_opts(SecondsFormat::Secs, true);
+        for legacy_declined in [
+            serde_json::json!({
+                "declined": true,
+                "endpoint": ENDPOINT,
+                "authorized-until": until
+            }),
+            serde_json::json!({"declined": true, "endpoint": ENDPOINT}),
+            serde_json::json!({"declined": true, "authorized-until": until}),
+        ] {
+            let parsed = serde_json::from_value::<FeedbackConsent>(legacy_declined.clone())
+                .expect("legacy declined record with leftover grant fields must stay Declined");
+            assert_eq!(parsed, FeedbackConsent::Declined, "{legacy_declined}");
+        }
+
+        for invalid in [
+            serde_json::json!({"endpoint": ENDPOINT}),
+            serde_json::json!({"authorized-until": until}),
+            serde_json::json!({"endpoint": ENDPOINT, "authorized-until": "not-rfc3339"}),
+        ] {
+            assert!(
+                serde_json::from_value::<FeedbackConsent>(invalid.clone()).is_err(),
+                "invalid wire state must fail deserialization: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn consent_state_transitions_clear_prior_state() {
+        let mut record = FeedbackConsent::Unset;
+        let until = record.authorize(now(), ENDPOINT.to_string());
+        assert_eq!(
+            record,
+            FeedbackConsent::Granted {
+                endpoint: ENDPOINT.to_string(),
+                authorized_until: until,
+            }
+        );
+
+        record.decline();
+        assert_eq!(record, FeedbackConsent::Declined);
+        assert_eq!(record.authorization(now()), Authorization::Declined);
+        assert_eq!(
+            serde_json::to_value(&record).unwrap(),
+            serde_json::json!({"declined": true})
         );
     }
 }

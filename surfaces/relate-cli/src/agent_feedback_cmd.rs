@@ -12,6 +12,7 @@ use std::sync::Mutex;
 
 use chrono::Utc;
 use relate_feedback::authorization::{Authorization, FeedbackConsent, DEFAULT_AUTHORIZATION_DAYS};
+use relate_feedback::outcome::Outcome;
 use relate_feedback::report::{Category, Context, Input, Invoker};
 use relate_feedback::sender::FeedbackSender;
 use relate_feedback::submit::{self, Request};
@@ -119,16 +120,6 @@ pub fn run(input: &Input) -> i32 {
 
 fn run_in(dir: &std::path::Path, input: &Input) -> i32 {
     let now = Utc::now();
-    if let Err(reason) = submit::grant_endpoint(FeedbackConsent::load(dir).authorization(now)) {
-        crate::print_error(format!(
-            "Error: {}: {} Run '{}' ({DEFAULT_AUTHORIZATION_DAYS} days per grant) or answer \
-             the install/upgrade ask.",
-            reason.as_str(),
-            reason.message(),
-            crate::feedback_cmd::enable_invocation(),
-        ));
-        return 1;
-    }
     let sender = FeedbackSender::from_env(&env);
     let context = report_context(&env, invoker(&env));
     let doc = submit::submit(
@@ -140,13 +131,25 @@ fn run_in(dir: &std::path::Path, input: &Input) -> i32 {
         },
         &sender,
     );
+    if doc.outcome() == Outcome::Skipped {
+        let reason = doc.reason();
+        crate::print_error(format!(
+            "Error: {}: {} Run '{}' ({DEFAULT_AUTHORIZATION_DAYS} days per grant) or answer \
+             the install/upgrade ask.",
+            reason.as_str(),
+            reason.message(),
+            crate::feedback_cmd::enable_invocation(),
+        ));
+        return 1;
+    }
     println!(
         "{}",
         serde_json::to_string(&doc).expect("an outcome document is plain JSON")
     );
-    // The same sentence as the document's `message`, on stderr, so a person
-    // or agent reading either stream learns whether the report went out.
-    eprintln!("{}", doc.reason.message());
+    eprintln!("{}", doc.reason().message());
+    if let Some(err) = doc.receipt_error() {
+        eprintln!("Warning: could not write feedback receipt: {err}");
+    }
     if doc.outcome().is_success() {
         0
     } else {
@@ -266,7 +269,7 @@ fn hint_grant() -> HintGrant {
         .as_deref()
         .map(FeedbackConsent::load)
         .unwrap_or_default();
-    // A declined record resolves to `Missing`, so `NotGranted` covers a
+    // A declined record resolves to `Declined`, so `NotGranted` covers a
     // decline too; the hint's promise cannot disagree with `agent-feedback`.
     if matches!(
         consent.authorization(Utc::now()),

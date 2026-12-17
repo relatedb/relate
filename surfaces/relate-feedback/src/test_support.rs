@@ -2,8 +2,11 @@
 //! send seam every test module shares.
 
 use std::cell::RefCell;
+use std::fs;
+use std::path::Path;
 
-use crate::outcome::Reason;
+use crate::outcome::SendFailure;
+use crate::receipt;
 use crate::report::{Category, Context, Invoker, Payload};
 use crate::submit::Sender;
 
@@ -68,11 +71,11 @@ pub(crate) fn payload() -> Payload {
 /// a fixed reason, so a test proves what would be sent without a network.
 pub(crate) struct MockSender {
     endpoints: RefCell<Vec<String>>,
-    result: Reason,
+    result: Result<(), SendFailure>,
 }
 
 impl MockSender {
-    pub(crate) fn new(result: Reason) -> Self {
+    pub(crate) fn new(result: Result<(), SendFailure>) -> Self {
         Self {
             endpoints: RefCell::new(Vec::new()),
             result,
@@ -91,8 +94,17 @@ impl MockSender {
 }
 
 impl Sender for MockSender {
-    fn send(&self, endpoint: &str, _payload: &Payload) -> Reason {
+    fn send(&self, endpoint: &str, _payload: &Payload) -> Result<(), SendFailure> {
         self.endpoints.borrow_mut().push(endpoint.to_string());
         self.result
     }
+}
+
+/// Read and parse every JSONL line from the receipt log inside `dir`.
+pub(crate) fn receipt_lines(dir: &Path) -> Vec<serde_json::Value> {
+    fs::read_to_string(receipt::receipts_path(dir))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
 }

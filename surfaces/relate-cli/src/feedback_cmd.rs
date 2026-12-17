@@ -349,7 +349,7 @@ fn refuse_enable(detail: &str) -> i32 {
 
 /// `feedback disable`: clear the consent record, which revokes the grant.
 fn disable(dir: &Path) -> i32 {
-    if let Err(code) = crate::feedback_ask::save(&FeedbackConsent::default(), dir, "disable") {
+    if let Err(code) = crate::feedback_ask::save(&FeedbackConsent::Unset, dir, "disable") {
         return code;
     }
     println!("feedback disabled");
@@ -388,7 +388,7 @@ fn state_line(record: &FeedbackConsent, now: DateTime<Utc>) -> String {
             until.to_rfc3339_opts(SecondsFormat::Secs, true)
         ),
         Authorization::Expired => "feedback disabled (authorization expired)".to_string(),
-        Authorization::Missing if record.declined => "feedback disabled (declined)".to_string(),
+        Authorization::Declined => "feedback disabled (declined)".to_string(),
         Authorization::Missing => "feedback disabled (not enabled)".to_string(),
     }
 }
@@ -646,15 +646,10 @@ mod tests {
     fn enable_records_the_resolved_destination_and_clears_a_decline() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        FeedbackConsent {
-            declined: true,
-            ..FeedbackConsent::default()
-        }
-        .save(dir)
-        .unwrap();
+        FeedbackConsent::Declined.save(dir).unwrap();
         assert_eq!(enable(dir, &endpoint_env(), true), 0);
         let record = FeedbackConsent::load(dir);
-        assert!(!record.declined);
+        assert_ne!(record, FeedbackConsent::Declined);
         assert!(matches!(
             record.authorization(Utc::now()),
             Authorization::Authorized { .. }
@@ -688,10 +683,11 @@ mod tests {
         let now = DateTime::parse_from_rfc3339("2026-11-12T12:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
-        let authorized = |until: &str| FeedbackConsent {
-            endpoint: Some("https://api.mixpanel.com/track".to_string()),
-            authorized_until: Some(until.to_string()),
-            ..FeedbackConsent::default()
+        let authorized = |until: &str| FeedbackConsent::Granted {
+            endpoint: "https://api.mixpanel.com/track".to_string(),
+            authorized_until: DateTime::parse_from_rfc3339(until)
+                .unwrap()
+                .with_timezone(&Utc),
         };
         assert_eq!(
             state_line(&authorized("2026-12-12T12:00:00Z"), now),
@@ -702,11 +698,10 @@ mod tests {
             state_line(&FeedbackConsent::default(), now),
             "feedback disabled (not enabled)"
         );
-        let declined = FeedbackConsent {
-            declined: true,
-            ..FeedbackConsent::default()
-        };
-        assert_eq!(state_line(&declined, now), "feedback disabled (declined)");
+        assert_eq!(
+            state_line(&FeedbackConsent::Declined, now),
+            "feedback disabled (declined)"
+        );
         assert_eq!(
             state_line(&authorized("2026-11-01T12:00:00Z"), now),
             "feedback disabled (authorization expired)"
