@@ -396,3 +396,114 @@ fn a_store_answering_the_wrong_fold_count_falls_to_the_postings() {
     // declines to the scan rather than emit the store's partial row.
     assert!(index_answer(&view, FOLDS[0]).is_none());
 }
+
+/// REL8-3766 / GitHub #2109: `min`/`max` within an ordered RANGE index window
+/// (Int or String, clause or inline WHERE, normal or mirrored, literals or
+/// parameters, single- or two-sided, empty intervals, stale/deleted/rebound
+/// endpoint entries) answers from the index's two ends and matches the scan.
+#[test]
+fn bounded_range_extrema_reads_window_ends_and_matches_scan() {
+    let g = Graph::default();
+    let scratch = write_scratch(&g);
+    exec_write(
+        &g,
+        &scratch,
+        "UNWIND range(1, 50) AS i CREATE (:Log {ts: i})",
+    )
+    .unwrap();
+    exec_write(
+        &g,
+        &scratch,
+        "CREATE RANGE INDEX logts FOR (n:Log) ON (n.ts)",
+    )
+    .unwrap();
+    exec_write(
+        &g,
+        &scratch,
+        "UNWIND ['alpha', 'bravo', 'charlie', 'delta', 'echo'] AS s CREATE (:Word {w: s})",
+    )
+    .unwrap();
+    exec_write(
+        &g,
+        &scratch,
+        "CREATE RANGE INDEX wordw FOR (n:Word) ON (n.w)",
+    )
+    .unwrap();
+    commit_scratch(&g, scratch);
+
+    // Delete & rebind the boundary entries (10 and 40) to exercise stale postings.
+    let scratch = write_scratch(&g);
+    exec_write(&g, &scratch, "MATCH (n:Log {ts: 10}) DELETE n").unwrap();
+    exec_write(&g, &scratch, "MATCH (n:Log {ts: 40}) SET n.ts = 45").unwrap();
+    commit_scratch(&g, scratch);
+
+    let view = ExecGraph::read(&g);
+    for (cypher, expected) in [
+        (
+            "MATCH (n:Log) WHERE n.ts >= 10 AND n.ts < 41 RETURN min(n.ts) AS lo, max(n.ts) AS hi",
+            vec![vec![Value::Int(11), Value::Int(39)]],
+        ),
+        (
+            "MATCH (n:Log) WHERE 10 <= n.ts AND 41 > n.ts RETURN min(n.ts) AS lo, max(n.ts) AS hi",
+            vec![vec![Value::Int(11), Value::Int(39)]],
+        ),
+        (
+            "MATCH (n:Log WHERE n.ts > 10 AND n.ts <= 40) RETURN min(n.ts) AS lo, max(n.ts) AS hi",
+            vec![vec![Value::Int(11), Value::Int(39)]],
+        ),
+        (
+            "MATCH (n:Log) WHERE n.ts >= 10 RETURN min(n.ts) AS lo",
+            vec![vec![Value::Int(11)]],
+        ),
+        (
+            "MATCH (n:Log) WHERE n.ts < 41 RETURN max(n.ts) AS hi",
+            vec![vec![Value::Int(39)]],
+        ),
+        // Empty interval (including inverted bounds): single row of nulls.
+        (
+            "MATCH (n:Log) WHERE n.ts >= 100 AND n.ts < 200 RETURN min(n.ts) AS lo, max(n.ts) AS hi",
+            vec![vec![Value::Null, Value::Null]],
+        ),
+        (
+            "MATCH (n:Log) WHERE n.ts >= 30 AND n.ts < 20 RETURN min(n.ts) AS lo, max(n.ts) AS hi",
+            vec![vec![Value::Null, Value::Null]],
+        ),
+        // String RANGE window:
+        (
+            "MATCH (n:Word) WHERE n.w > 'alpha' AND n.w < 'echo' RETURN min(n.w) AS lo, max(n.w) AS hi",
+            vec![vec![Value::String("bravo".into()), Value::String("delta".into())]],
+        ),
+    ] {
+        let fast = index_answer(&view, cypher)
+            .unwrap_or_else(|| panic!("expected bounded RANGE extrema shortcut to engage: {cypher}"));
+        let scan_cypher = cypher.replacen("RETURN ", "WITH n RETURN ", 1);
+        let scan = exec_cypher_on(&view, &scan_cypher).rows;
+        assert_eq!(fast, expected, "expected mismatch: {cypher}");
+        assert_eq!(fast, scan, "scan parity mismatch: {cypher}");
+    }
+
+    // Parameterized bounds:
+    let mut params = BTreeMap::new();
+    params.insert("lo".into(), Value::Int(10));
+    params.insert("hi".into(), Value::Int(41));
+    let param_q =
+        "MATCH (n:Log) WHERE n.ts >= $lo AND n.ts < $hi RETURN min(n.ts) AS lo, max(n.ts) AS hi";
+    let ctx = ExecCtx::new(&view, &params);
+    let fast_param = stats_short_circuit(ctx, &clauses_of(param_q), &[Row::new()], Scope::None)
+        .unwrap()
+        .expect("parameterized bounded RANGE extrema must engage");
+    assert_eq!(fast_param.rows, vec![vec![Value::Int(11), Value::Int(39)]]);
+
+    // Unsupported shapes decline cleanly to the scan:
+    for declined in [
+        "MATCH (n:Log) WHERE n.ts >= 10 AND n.ts < 41 RETURN count(n.ts) AS c",
+        "MATCH (n:Log) WHERE n.ts >= 10 OR n.ts < 5 RETURN min(n.ts) AS lo",
+        "MATCH (n:Log) WHERE n.ts >= 10 AND n.other = 1 RETURN min(n.ts) AS lo",
+        "MATCH (n:Log) WHERE n.ts >= 'bad' RETURN min(n.ts) AS lo",
+    ] {
+        assert!(
+            index_answer(&view, declined).is_none(),
+            "must decline to scan: {declined}"
+        );
+    }
+}

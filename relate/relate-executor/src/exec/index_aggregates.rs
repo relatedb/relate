@@ -12,18 +12,21 @@
 //! seed row) is the ladder's — [`stats_short_circuit`](super::stats_short_circuit)
 //! checks it once before any rung runs.
 
+use std::collections::BTreeMap;
+
 use relate_core::{Result, Value};
-use relate_ir::{Clause, Expr, OrderItem, Projection};
+use relate_ir::{BinaryOp, Clause, Expr, OrderItem, Projection};
 use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
-use crate::eval::key_of;
-use crate::graph::{Extremum, PropFold};
+use crate::eval::{key_of, orient};
+use crate::graph::{Extremum, OrderedWalkStart, PropFold};
 use crate::overlay::RetainedTotal;
 use crate::row::Row;
 
 use super::order::order_on_columns;
 use super::project::return_result;
+use super::pushdown::flatten_and_owned;
 use super::scope::{projection_names, Scope};
 use super::shortcut_common::{
     finish_grouped_rows, grouped_row, is_node_count, match_return_pattern, single_label_node,
@@ -43,8 +46,13 @@ pub(super) enum Shape<'a> {
         count_at: usize,
         page: GroupedPage<'a>,
     },
-    /// Only `min`/`max`/`count` of `n.key`: one row.
-    Folds { folds: Vec<FoldItem> },
+    /// Only `min`/`max`/`count` of `n.key`: one row. When `window` is `Some`,
+    /// the MATCH carried a simple range interval on `n.key` and every fold is
+    /// `Min` or `Max` (REL8-3766 / GitHub #2109).
+    Folds {
+        folds: Vec<FoldItem>,
+        window: Option<(OrderedWalkStart, OrderedWalkStart)>,
+    },
 }
 
 /// One fold ask and the output column it lands in — the pairing the
@@ -155,6 +163,153 @@ fn folds_shape<'a>(
     Some((key, folds))
 }
 
+/// Parse a conjunctive `WHERE` predicate whose EVERY conjunct bounds `(var, key)`
+/// against an `Int` or `String` literal/parameter via `<`, `<=`, `>`, `>=`, or `=`.
+/// Returns `None` if any conjunct is outside that vocabulary or mixes value families.
+fn extract_range_window(
+    var: &SmallName,
+    key: &SmallName,
+    wheres: &[&Expr],
+    params: &BTreeMap<String, Value>,
+) -> Option<(OrderedWalkStart, OrderedWalkStart)> {
+    let mut lower = OrderedWalkStart::Open;
+    let mut upper = OrderedWalkStart::Open;
+    let mut saw_any = false;
+    for where_expr in wheres {
+        for conjunct in flatten_and_owned(where_expr) {
+            let Expr::Binary { op, left, right } = conjunct else {
+                return None;
+            };
+            let (prop, bound, oriented_op) = orient(|e| key_of(e, var), &left, &right, op)?;
+            if prop != key {
+                return None;
+            }
+            let value = bound.seek_value(params)?;
+            saw_any = true;
+            match oriented_op {
+                BinaryOp::Gt => {
+                    let cand = OrderedWalkStart::from_bound(value, false)?;
+                    lower = lower.tighter(cand, Extremum::Min)?;
+                }
+                BinaryOp::Gte => {
+                    let cand = OrderedWalkStart::from_bound(value, true)?;
+                    lower = lower.tighter(cand, Extremum::Min)?;
+                }
+                BinaryOp::Lt => {
+                    let cand = OrderedWalkStart::from_bound(value, false)?;
+                    upper = upper.tighter(cand, Extremum::Max)?;
+                }
+                BinaryOp::Lte => {
+                    let cand = OrderedWalkStart::from_bound(value, true)?;
+                    upper = upper.tighter(cand, Extremum::Max)?;
+                }
+                BinaryOp::Eq => {
+                    let lo_cand = OrderedWalkStart::from_bound(value.clone(), true)?;
+                    let hi_cand = OrderedWalkStart::from_bound(value, true)?;
+                    lower = lower.tighter(lo_cand, Extremum::Min)?;
+                    upper = upper.tighter(hi_cand, Extremum::Max)?;
+                }
+                _ => return None,
+            }
+        }
+    }
+    if !saw_any {
+        return None;
+    }
+    // Reject cross-family lower vs upper bounds (e.g. `n.ts >= 1 AND n.ts < 'z'`).
+    if let (
+        OrderedWalkStart::Exclusive(l) | OrderedWalkStart::Inclusive(l),
+        OrderedWalkStart::Exclusive(u) | OrderedWalkStart::Inclusive(u),
+    ) = (&lower, &upper)
+    {
+        if !matches!(
+            (l, u),
+            (Value::Int(_), Value::Int(_)) | (Value::String(_), Value::String(_))
+        ) {
+            return None;
+        }
+    }
+    Some((lower, upper))
+}
+
+/// Recognize a single-node single-label `MATCH` with optional `WHERE` (clause
+/// and/or inline) followed by `RETURN min(n.p), max(n.p)` over a pure range
+/// window on `n.p` (REL8-3766 / GitHub #2109).
+fn recognize_bounded_extrema<'a>(
+    clauses: &'a [Clause],
+    params: &BTreeMap<String, Value>,
+) -> Option<Recognized<'a>> {
+    if clauses.len() != 2 {
+        return None;
+    }
+    let Clause::Match {
+        optional: false,
+        patterns,
+        where_clause,
+        search: None,
+        ..
+    } = &clauses[0]
+    else {
+        return None;
+    };
+    let [pattern] = patterns.as_slice() else {
+        return None;
+    };
+    if !pattern.has_compact_alternating_elements() || !pattern.rels.is_empty() {
+        return None;
+    }
+    let [node] = pattern.nodes.as_slice() else {
+        return None;
+    };
+    if node.properties.is_some() || !node.labels_serve_by_name() {
+        return None;
+    }
+    let [label] = node.labels.as_slice() else {
+        return None;
+    };
+    let var = node.variable.as_ref()?;
+
+    let mut wheres: Vec<&Expr> = Vec::new();
+    if let Some(w) = where_clause.as_ref() {
+        wheres.push(w);
+    }
+    if let Some(w) = node.where_clause.as_ref() {
+        wheres.push(w);
+    }
+    if wheres.is_empty() {
+        return None;
+    }
+
+    let Clause::Return {
+        distinct: false,
+        group_by: None,
+        items,
+        order,
+        skip,
+        limit,
+    } = &clauses[1]
+    else {
+        return None;
+    };
+    let (key, folds) = folds_shape(var, items, order, skip.as_ref(), limit.as_ref())?;
+    if !folds
+        .iter()
+        .all(|f| matches!(f.fold, PropFold::Min | PropFold::Max))
+    {
+        return None;
+    }
+    let window = extract_range_window(var, key, &wheres, params)?;
+    Some(Recognized {
+        label: &label.0,
+        key,
+        items,
+        shape: Shape::Folds {
+            folds,
+            window: Some(window),
+        },
+    })
+}
+
 /// Recognize the shape: exactly `[Match, Return]` (the `MATCH` half is
 /// [`match_return_pattern`]); the MATCH is the plain one-node single-label
 /// pattern ([`single_label_node`]) with a bound variable; the RETURN has
@@ -190,7 +345,10 @@ pub(super) fn recognize(clauses: &[Clause]) -> Option<Recognized<'_>> {
         label,
         key,
         items,
-        shape: Shape::Folds { folds },
+        shape: Shape::Folds {
+            folds,
+            window: None,
+        },
     })
 }
 
@@ -211,7 +369,7 @@ pub(super) fn index_aggregates_result(
         key,
         items,
         shape,
-    }) = recognize(clauses)
+    }) = recognize(clauses).or_else(|| recognize_bounded_extrema(clauses, ctx.params))
     else {
         return Ok(None);
     };
@@ -220,8 +378,8 @@ pub(super) fn index_aggregates_result(
     // The shape's reads, before any emission: the fold row, or the
     // grouped rows with their page.
     let read = match shape {
-        Shape::Folds { folds } => {
-            let Some(row) = fold_values(ctx, &label, &key, ts, folds)? else {
+        Shape::Folds { folds, window } => {
+            let Some(row) = fold_values(ctx, &label, &key, ts, folds, window.as_ref())? else {
                 return Ok(None);
             };
             Read::Folds(row)
@@ -277,6 +435,7 @@ fn fold_values(
     key: &str,
     ts: u64,
     folds: Vec<FoldItem>,
+    window: Option<&(OrderedWalkStart, OrderedWalkStart)>,
 ) -> Result<Option<Row>> {
     let base = ctx.graph.base();
     let mut row = Row::new();
@@ -286,7 +445,7 @@ fn fold_values(
     // falls to the postings path, which declines for the same missing
     // pair, and the scan answers.
     let labels = [label.to_string()];
-    if !base.range_serves_key(&labels, key) {
+    if window.is_none() && !base.range_serves_key(&labels, key) {
         let wants: Vec<PropFold> = folds.iter().map(|item| item.fold).collect();
         // The seam's alignment contract: the answer holds one entry per
         // ask. A store answering a different length is broken — decline
@@ -301,10 +460,17 @@ fn fold_values(
         }
     }
     for item in folds {
-        let value = match item.fold {
-            PropFold::Min => base.range_extremum_at(label, key, Extremum::Min, ts),
-            PropFold::Max => base.range_extremum_at(label, key, Extremum::Max, ts),
-            PropFold::Count => {
+        let value = match (item.fold, window) {
+            (PropFold::Min, Some((lower, upper))) => {
+                base.range_extremum_in_window_at(label, key, Extremum::Min, lower, upper, ts)
+            }
+            (PropFold::Max, Some((lower, upper))) => {
+                base.range_extremum_in_window_at(label, key, Extremum::Max, lower, upper, ts)
+            }
+            (PropFold::Min, None) => base.range_extremum_at(label, key, Extremum::Min, ts),
+            (PropFold::Max, None) => base.range_extremum_at(label, key, Extremum::Max, ts),
+            (PropFold::Count, Some(_)) => return Ok(None),
+            (PropFold::Count, None) => {
                 let mut count = 0u64;
                 // The walk's decline is the fold's decline — a swallowed
                 // `Ok(None)` would answer a silent zero.

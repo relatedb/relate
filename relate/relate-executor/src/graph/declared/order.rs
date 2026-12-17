@@ -236,20 +236,6 @@ impl RangeIndex {
         }
     }
 
-    /// The posting just past `from` toward `extremum`; the first (last)
-    /// one when `from` is `None`. Borrowed: the caller walks the bucket
-    /// under the same guard it stepped with — no bucket clone per step.
-    pub(super) fn step_from(
-        &self,
-        from: Option<&OrderKey>,
-        extremum: Extremum,
-    ) -> Option<(&OrderKey, &Postings)> {
-        match from {
-            None => self.step_from_bound(None, false, extremum),
-            Some(k) => self.step_from_bound(Some(k), false, extremum),
-        }
-    }
-
     /// The posting at or past `from` toward `extremum` (`inclusive` includes
     /// an exact match on `from`; `None` starts at the index's `extremum` end).
     pub(super) fn step_from_bound(

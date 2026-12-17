@@ -14,7 +14,28 @@
 use relate_core::{NodeId, Result, Value};
 
 use super::order::{order_key, Extremum, OrderKey};
+use super::ordered_walk::OrderedWalkStart;
 use crate::graph::*;
+
+fn bound_order_key(bound: &OrderedWalkStart) -> Option<Option<(OrderKey, bool)>> {
+    match bound {
+        OrderedWalkStart::Open => Some(None),
+        OrderedWalkStart::Exclusive(v) => Some(Some((order_key(v)?, false))),
+        OrderedWalkStart::Inclusive(v) => Some(Some((order_key(v)?, true))),
+    }
+}
+
+fn within_opposite_bound(
+    k: &OrderKey,
+    extremum: Extremum,
+    lower: Option<&(OrderKey, bool)>,
+    upper: Option<&(OrderKey, bool)>,
+) -> bool {
+    match extremum {
+        Extremum::Min => upper.is_none_or(|(uk, inc)| if *inc { k <= uk } else { k < uk }),
+        Extremum::Max => lower.is_none_or(|(lk, inc)| if *inc { k >= lk } else { k > lk }),
+    }
+}
 
 impl Graph {
     /// The smallest or largest value of `(label, key)` at `ts`, read from
@@ -30,20 +51,71 @@ impl Graph {
         extremum: Extremum,
         ts: u64,
     ) -> Option<Value> {
+        self.range_extremum_in_window_at(
+            label,
+            key,
+            extremum,
+            &OrderedWalkStart::Open,
+            &OrderedWalkStart::Open,
+            ts,
+        )
+    }
+
+    /// Bounded twin of [`Self::range_extremum_at`] (REL8-3766 / GitHub #2109):
+    /// reads the first live key from the `lower` (`Extremum::Min`) or `upper`
+    /// (`Extremum::Max`) end of `[lower, upper]` in O(log N + stale), stopping
+    /// with `Some(Value::Null)` as soon as stepping crosses the opposite bound.
+    /// Declines (`None`) when either bound's value family does not match the
+    /// index's single-variant key family (`Int` or `String`).
+    pub(crate) fn range_extremum_in_window_at(
+        &self,
+        label: &str,
+        key: &str,
+        extremum: Extremum,
+        lower: &OrderedWalkStart,
+        upper: &OrderedWalkStart,
+        ts: u64,
+    ) -> Option<Value> {
+        let lower_key = bound_order_key(lower)?;
+        let upper_key = bound_order_key(upper)?;
         let pair = self.ordered_posted_pair(label, key)?;
         let pairs = &self.indexes.range_pairs;
-        let mut at: Option<OrderKey> = None;
+        let mut cursor = match extremum {
+            Extremum::Min => lower_key.clone(),
+            Extremum::Max => upper_key.clone(),
+        };
+        let mut checked_variants = false;
         loop {
             // The guard is held for the step only, never across node
             // reads: the key and the ids are copied out under it, the
             // walk runs outside it.
             let (k, ids): (OrderKey, Vec<NodeId>) = {
                 let st = pairs.get(&pair)?;
+                if !checked_variants {
+                    if let Some((lk, _)) = &lower_key {
+                        if !st.cursor_matches_variant(lk) {
+                            return None;
+                        }
+                    }
+                    if let Some((uk, _)) = &upper_key {
+                        if !st.cursor_matches_variant(uk) {
+                            return None;
+                        }
+                    }
+                    checked_variants = true;
+                }
+                let (from, inclusive) = match &cursor {
+                    None => (None, false),
+                    Some((ck, inc)) => (Some(ck), *inc),
+                };
                 // No key left to step to: no live id holds a value — the
                 // index's own answer is `null`, never a decline.
-                let Some((k, postings)) = st.step_from(at.as_ref(), extremum) else {
+                let Some((k, postings)) = st.step_from_bound(from, inclusive, extremum) else {
                     return Some(Value::Null);
                 };
+                if !within_opposite_bound(k, extremum, lower_key.as_ref(), upper_key.as_ref()) {
+                    return Some(Value::Null);
+                }
                 (k.clone(), postings.copy_ids())
             };
             // The first live value still posting under this key — the
@@ -62,8 +134,8 @@ impl Graph {
                         _ => None,
                     };
                 }
-                // Every id under this key is stale: step to the neighbor.
-                None => at = Some(k),
+                // Every id under this key is stale: step strictly past `k`.
+                None => cursor = Some((k, false)),
             }
         }
     }
