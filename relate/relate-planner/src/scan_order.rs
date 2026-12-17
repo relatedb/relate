@@ -83,10 +83,8 @@ fn is_id_of(expr: &Expr, var: &SmallName) -> bool {
 
 /// Whether a projection item names a column `var` over an expression that
 /// is not the scanned node itself, so `ORDER BY id(n)` would read that
-/// column and not the node. The column name is the projection's own
-/// ([`Projection::output_name`]: an alias, else the expression's canonical
-/// name), never re-derived here.
+/// column and not the node. Delegates to [`Projection::shadowed_name`].
 fn shadows_var(item: &Projection, index: usize, var: &SmallName) -> bool {
-    item.output_name(index) == var.to_string()
-        && !matches!(&item.expr, Expr::Variable(v) if v == var)
+    item.shadowed_name(index)
+        .is_some_and(|name| var.with_str(|v| v == name))
 }

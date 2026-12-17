@@ -52,22 +52,13 @@ fn projects_name_text(items: &[Projection], name: &str) -> bool {
         .any(|(index, item)| !is_star_item(item) && item.output_name(index) == name)
 }
 
-/// If `item` rebinds its output name to something other than a pass-through
-/// of the same incoming variable (`RETURN n` / `WITH r AS r`), return that
-/// shadowed output name; otherwise `None`.
-fn shadowed_output_name(index: usize, item: &Projection) -> Option<String> {
-    let out = item.output_name(index);
-    let same_var = matches!(&item.expr, Expr::Variable(var) if var.with_str(|name| name == out));
-    (!same_var).then_some(out)
-}
-
 /// Incoming variable names rebound by `items` to something other than a
 /// pass-through of the same variable.
 pub(crate) fn shadowed_names(items: &[Projection]) -> HashSet<String> {
     items
         .iter()
         .enumerate()
-        .filter_map(|(index, item)| shadowed_output_name(index, item))
+        .filter_map(|(index, item)| item.shadowed_name(index))
         .collect()
 }
 
@@ -77,7 +68,13 @@ pub(crate) fn is_shadowed_by_projection(items: &[Projection], name: &str) -> boo
     items
         .iter()
         .enumerate()
-        .any(|(index, item)| shadowed_output_name(index, item).as_deref() == Some(name))
+        .any(|(index, item)| item.shadowed_name(index).as_deref() == Some(name))
+}
+
+/// Whether every variable referenced by `expr` escapes `shadowed` — so
+/// evaluating `expr` reads only the incoming row's bindings.
+pub(crate) fn reads_incoming_only(expr: &Expr, shadowed: &HashSet<String>) -> bool {
+    relate_ir::all_vars_satisfy(expr, |var| !shadowed.contains(var))
 }
 
 /// The one walk of the names a path pattern BINDS: its path names (the outer

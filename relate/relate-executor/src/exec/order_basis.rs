@@ -9,6 +9,7 @@ use relate_ir::{
 };
 use relate_names::SmallName;
 
+use super::scope::reads_incoming_only;
 use crate::graph::Extremum;
 
 /// What a start-node or relationship candidate stream is ordered by — the first
@@ -109,9 +110,8 @@ fn resolve_projected_order_expr<'a>(
         if let Some(target) = matched {
             return Some(target);
         }
-        return name.with_str(|n| !shadowed.contains(n)).then_some(expr);
     }
-    relate_ir::all_vars_satisfy(expr, |var| !shadowed.contains(var)).then_some(expr)
+    reads_incoming_only(expr, shadowed).then_some(expr)
 }
 
 fn id_basis_of(

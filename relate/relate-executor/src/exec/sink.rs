@@ -19,7 +19,9 @@ use super::classification::{pages_eagerly, ProjectionFields};
 use super::expr_safety::cannot_fail_on;
 use super::order::{parked_values, OrderKeys};
 use super::order_basis::{order_basis_of, OrderBasis};
-use super::scope::{has_duplicate_names, is_star_item, projection_names, shadowed_names};
+use super::scope::{
+    has_duplicate_names, is_star_item, projection_names, reads_incoming_only, shadowed_names,
+};
 
 /// A following `RETURN`/`WITH` the match sink can evaluate per path.
 ///
@@ -84,7 +86,7 @@ impl OrderAnalysis {
         let shadowed = shadowed_names(items);
         let keys_read_incoming = order
             .exprs()
-            .all(|expr| relate_ir::all_vars_satisfy(expr, |var| !shadowed.contains(var)));
+            .all(|expr| reads_incoming_only(expr, &shadowed));
         // Only when every item and the key read nothing but that node (or a
         // literal): the scan stops reading rows past the page, so an
         // expression that could raise on one of them must keep the full scan.

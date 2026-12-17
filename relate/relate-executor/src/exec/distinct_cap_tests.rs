@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use relate_core::Value;
 
 use super::match_cap::distinct_limit_cap;
-use super::test_support::exec_cypher;
+use super::test_support::{clauses_of, exec_cypher};
 use crate::graph::Graph;
 use crate::overlay::ExecGraph;
 
@@ -58,8 +58,8 @@ fn distinct_limit_cap_declines_volatile_expressions() {
         ),
         ("MATCH (n:D) WITH DISTINCT n.i AS k LIMIT 2 RETURN k", true),
     ] {
-        let q = relate_front::parse_and_lower(cypher).expect("parse");
-        let cap = distinct_limit_cap(&q.parts[0].clauses[1..], &view, &params).expect("cap gate");
+        let clauses = clauses_of(cypher);
+        let cap = distinct_limit_cap(&clauses[1..], &view, &params).expect("cap gate");
         assert_eq!(cap.is_some(), expect_cap, "{cypher}");
     }
 }

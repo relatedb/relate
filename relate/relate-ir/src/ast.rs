@@ -568,6 +568,16 @@ impl Projection {
         }
     }
 
+    /// The output column name this item shadows, or `None` when it passes
+    /// incoming bindings through unchanged ([`Self::pass_through`]: `*`, a
+    /// bare variable `n`, or `n AS n`).
+    ///
+    /// The one home for the pass-through/shadowing policy: both the planner
+    /// (`scan_order`) and the executor (`scope::names`) delegate here.
+    pub fn shadowed_name(&self, idx: usize) -> Option<String> {
+        self.pass_through().is_none().then(|| self.output_name(idx))
+    }
+
     /// The name this item imports from the enclosing scope, when it is a
     /// legal *importing-WITH* item: a bare, unaliased variable reference.
     /// `None` for an aliased item — a shape 42I28 rejects, never an import
@@ -691,5 +701,46 @@ mod tests {
         let unnamed = path(None, None);
         assert!(unnamed.path_names().next().is_none());
         assert!(!unnamed.has_path_name());
+    }
+
+    #[test]
+    fn projection_shadowed_name_matches_pass_through_policy() {
+        let proj = |expr: Expr, alias: Option<&str>| Projection {
+            expr,
+            alias: alias.map(SmallName::from_name),
+            source_text: None,
+        };
+        assert_eq!(proj(Expr::Star, None).shadowed_name(0), None);
+        assert_eq!(
+            proj(Expr::Variable(SmallName::from_name("n")), None).shadowed_name(0),
+            None
+        );
+        assert_eq!(
+            proj(Expr::Variable(SmallName::from_name("n")), Some("n")).shadowed_name(0),
+            None
+        );
+        assert_eq!(
+            proj(Expr::Variable(SmallName::from_name("m")), Some("n")).shadowed_name(0),
+            Some("n".to_string())
+        );
+        assert_eq!(
+            proj(
+                Expr::MapProjection {
+                    expr: Box::new(Expr::Variable(SmallName::from_name("n"))),
+                    items: vec![],
+                },
+                None
+            )
+            .shadowed_name(0),
+            Some("n".to_string())
+        );
+        assert_eq!(
+            proj(Expr::Int(1), Some("n")).shadowed_name(0),
+            Some("n".to_string())
+        );
+        assert_eq!(
+            proj(Expr::Int(1), None).shadowed_name(2),
+            Some("column_2".to_string())
+        );
     }
 }
