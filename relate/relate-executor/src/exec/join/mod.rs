@@ -542,10 +542,10 @@ pub(crate) fn hash_join_answer<'a: 'r, 'r>(
         for row in batch {
             if let Some(finished) = tail.finish_row(ctx.graph, row, cap.as_deref_mut())? {
                 out.push(finished);
-                if cap.as_ref().is_some_and(|c| c.full()) {
-                    drop(stream);
-                    return Ok(Some(out));
-                }
+            }
+            if tail.halted(cap.as_deref()) {
+                drop(stream);
+                return Ok(Some(out));
             }
         }
     }

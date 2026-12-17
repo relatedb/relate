@@ -549,9 +549,22 @@ impl PageCursor {
         }
     }
 
-    /// Whether the `LIMIT` is spent.
+    /// Whether the `LIMIT` is spent. Derived from [`Self::remaining_slots`].
     pub(crate) fn is_exhausted(&self) -> bool {
-        self.limit_left == Some(0)
+        self.remaining_slots() == Some(0)
+    }
+
+    /// Remaining rows (`skip_left + limit_left`) needed before the page can be
+    /// exhausted, or `None` when the page carries no `LIMIT` or the sum
+    /// overflows ([`window_capacity`]). Returns `Some(0)` when
+    /// `limit_left == Some(0)` (including `SKIP n LIMIT 0`), which is the
+    /// single source of truth for [`Self::is_exhausted`].
+    pub(crate) fn remaining_slots(&self) -> Option<usize> {
+        match self.limit_left {
+            Some(0) => Some(0),
+            Some(limit) => window_capacity(self.skip_left, Some(limit)),
+            None => None,
+        }
     }
 
     /// Remaining `SKIP` slots eligible for an O(1) dense-scan jump.
@@ -696,4 +709,48 @@ pub(crate) fn skip_limit_count(v: &Value) -> Result<usize> {
     usize::try_from(n).map_err(|_| {
         Error::execution("IntegerTooLarge: SKIP/LIMIT exceeds the platform row-index width")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PageBounds, PageCursor};
+
+    #[test]
+    fn remaining_slots_agrees_with_exhausted_for_skip_with_zero_limit() {
+        let cursor = PageCursor::new(PageBounds {
+            skip: 5,
+            limit: Some(0),
+        });
+        assert!(cursor.is_exhausted());
+        assert_eq!(cursor.remaining_slots(), Some(0));
+
+        let mut paged = PageCursor::new(PageBounds {
+            skip: 2,
+            limit: Some(1),
+        });
+        assert_eq!(paged.remaining_slots(), Some(3));
+        assert!(!paged.admit());
+        assert!(!paged.admit());
+        assert!(paged.admit());
+        assert!(paged.is_exhausted());
+        assert_eq!(paged.remaining_slots(), Some(0));
+
+        let unpaged = PageCursor::new(PageBounds::skip(3));
+        assert!(!unpaged.is_exhausted());
+        assert_eq!(unpaged.remaining_slots(), None);
+
+        let overflowing = PageCursor::new(PageBounds {
+            skip: usize::MAX,
+            limit: Some(1),
+        });
+        assert!(!overflowing.is_exhausted());
+        assert_eq!(overflowing.remaining_slots(), None);
+
+        let max_skip_zero_limit = PageCursor::new(PageBounds {
+            skip: usize::MAX,
+            limit: Some(0),
+        });
+        assert!(max_skip_zero_limit.is_exhausted());
+        assert_eq!(max_skip_zero_limit.remaining_slots(), Some(0));
+    }
 }

@@ -290,15 +290,12 @@ impl<'out, 'cap, 'tail> EmitState<'out, 'cap, 'tail> {
         if let Some(finished) = self.tail.finish_row(graph, row, self.cap.as_deref_mut())? {
             self.out_charge.add_row(graph, finished.values())?;
             self.out.push(finished);
-            if self.halted() {
-                return Ok(true);
-            }
         }
-        Ok(false)
+        Ok(self.halted())
     }
 
     fn halted(&self) -> bool {
-        self.cap.as_ref().is_some_and(|c| c.full())
+        self.tail.halted(self.cap.as_deref())
     }
 }
 

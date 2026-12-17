@@ -27,7 +27,7 @@ use crate::row::Row;
 use super::fulltext;
 use super::ladder_facts::MatchClauseInputs;
 use super::match_clause::bind_pattern_nulls;
-use super::pattern_policies::RowFold;
+use super::pattern_policies::{fold_rows, RowFold};
 use super::vector::{self, vector_operand};
 
 mod combine;
@@ -445,6 +445,9 @@ pub(crate) fn search_match_clause(
     let env = SearchEnv { ctx, corpora };
     let mut out = Vec::new();
     for input in rows {
+        if fold.is_some_and(RowFold::page_full) {
+            break;
+        }
         let mut matched = if reads_pattern {
             deferred_search_rows(
                 &env,
@@ -492,11 +495,9 @@ pub(crate) fn search_match_clause(
         // aggregation, a run of stages) takes each matched row as its
         // input row's walk yields it: the clause's output is never held
         // (ADR-0555, ADR-0660's `expand` disposition).
-        for row in matched {
-            match fold {
-                Some(fold) => fold.offer(env.ctx.graph, row)?,
-                None => out.push(row),
-            }
+        match fold {
+            Some(fold) => fold_rows(fold, env.ctx.graph, matched)?,
+            None => out.extend(matched),
         }
     }
     Ok(out)

@@ -95,8 +95,8 @@ impl RowFold for Collector {
         Ok(())
     }
 
-    fn page_full(&self) -> bool {
+    fn page_bound(&self) -> Option<usize> {
         self.keep
-            .is_some_and(|keep| self.rows.borrow().len() >= keep.get())
+            .map(|keep| keep.get().saturating_sub(self.rows.borrow().len()))
     }
 }

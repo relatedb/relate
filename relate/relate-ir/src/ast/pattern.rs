@@ -202,6 +202,15 @@ impl PathPattern {
         self.mode.is_some() || self.selector.is_some() || self.where_clause.is_some()
     }
 
+    /// Whether this path carries a selective selector (`ANY`, `ANY SHORTEST`,
+    /// `ALL SHORTEST`, `SHORTEST <n>`) that chooses across candidate paths.
+    /// An absent selector and `ALL` both emit every candidate.
+    pub fn has_selective_selector(&self) -> bool {
+        self.selector
+            .as_ref()
+            .is_some_and(PathSelector::is_selective)
+    }
+
     fn has_inline_element_where(&self) -> bool {
         self.elements.iter().any(|element| match element {
             PatternElement::Node(node) => node.where_clause.is_some(),
@@ -402,23 +411,10 @@ pub enum PathMode {
     Simple,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum PathCount {
-    Literal(u32),
-    Parameter(String),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum PathSelector {
-    All,
-    Any(Option<PathCount>),
-    AnyShortest,
-    AllShortest,
-    Shortest {
-        count: Option<PathCount>,
-        group: bool,
-    },
-}
+/// CIP-73 path selector count and prefix — re-exported from [`relate_parser`]
+/// so the parser, lowering, and executor share one enum and one
+/// [`PathSelector::is_selective`] implementation.
+pub use relate_parser::{PathCount, PathSelector};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodePattern {

@@ -632,3 +632,133 @@ fn consecutive_aggregating_matches_both_stream() {
     assert_eq!(folded.rows, held.rows);
     assert_eq!(folded.rows.len(), 3);
 }
+
+#[test]
+fn renaming_with_before_limit_matches_held_across_barriers_and_filters() {
+    let built = ring(20);
+    let g = &built.graph;
+
+    // 1. Order-sensitive barriers (ORDER BY / DISTINCT / aggregation) must never
+    //    apply a premature raw MATCH cap.
+    for (streamed, held) in [
+        (
+            "MATCH (a:N)-[:E]->(b:N) WITH a AS x RETURN x.id AS id, count(*) AS c ORDER BY id",
+            "MATCH (a:N)-[:E]->(b:N) WITH a ORDER BY id(a) WITH a AS x RETURN x.id AS id, count(*) AS c ORDER BY id",
+        ),
+        (
+            "MATCH (a:N)-[:E*1..2]->(b:N) WITH DISTINCT a.id % 4 AS k RETURN k ORDER BY k LIMIT 3",
+            "MATCH (a:N)-[:E*1..2]->(b:N) WITH a ORDER BY id(a) WITH DISTINCT a.id % 4 AS k RETURN k ORDER BY k LIMIT 3",
+        ),
+        (
+            "MATCH (a:N)-[:E]->(b:N) WITH a AS x ORDER BY x.id DESC RETURN x.id AS id LIMIT 5",
+            "MATCH (a:N)-[:E]->(b:N) WITH a ORDER BY id(a) WITH a AS x ORDER BY x.id DESC RETURN x.id AS id LIMIT 5",
+        ),
+        (
+            "MATCH (a:N)-[:E]->(b:N) WITH a.id + 10 AS y RETURN y ORDER BY y DESC LIMIT 5",
+            "MATCH (a:N)-[:E]->(b:N) WITH a ORDER BY id(a) WITH a.id + 10 AS y RETURN y ORDER BY y DESC LIMIT 5",
+        ),
+        (
+            "MATCH (a:N)-[:E]->(b:N) WITH a AS x WHERE x.id >= 15 RETURN x.id AS id ORDER BY id LIMIT 3",
+            "MATCH (a:N)-[:E]->(b:N) WITH a ORDER BY id(a) WITH a AS x WHERE x.id >= 15 RETURN x.id AS id ORDER BY id LIMIT 3",
+        ),
+        (
+            "OPTIONAL MATCH (z:NoSuchLabel) WITH z AS x RETURN x LIMIT 5",
+            "OPTIONAL MATCH (z:NoSuchLabel) WITH z ORDER BY 1 WITH z AS x RETURN x LIMIT 5",
+        ),
+    ] {
+        assert_eq!(
+            exec_cypher(g, streamed).rows,
+            exec_cypher(g, held).rows,
+            "{streamed}"
+        );
+    }
+
+    // 2. Selective `WITH ... WHERE` followed by un-ordered `SKIP`/`LIMIT` must
+    //    return exact passing rows and never cut off early on rejected rows.
+    let filtered = exec_cypher(
+        g,
+        "MATCH (a:N) WITH a.id AS k WHERE k >= 12 RETURN k SKIP 2 LIMIT 3",
+    );
+    assert_eq!(filtered.rows.len(), 3);
+    assert!(filtered.rows.iter().all(|r| r[0].as_int().unwrap() >= 12));
+
+    // 3. `LIMIT 0` after renaming `WITH` returns 0 rows (and `WITH ... LIMIT 0`
+    //    hands downstream `count(*)` zero rows), while non-zero `LIMIT` still
+    //    evaluates raising `WITH` expressions.
+    let empty = exec_cypher(g, "MATCH (a:N) WITH a AS x RETURN x.id LIMIT 0");
+    assert!(empty.rows.is_empty());
+    let zero_count = exec_cypher(g, "MATCH (a:N) WITH a AS x LIMIT 0 RETURN count(*) AS c");
+    assert_eq!(zero_count.rows, vec![vec![Value::Int(0)]]);
+    let err = try_exec_cypher(
+        g,
+        "MATCH (a:N) WITH 1 / (a.id - a.id) AS x RETURN x LIMIT 5",
+    );
+    assert!(err.is_err(), "LIMIT 5 after WITH must still raise errors");
+
+    // 4. Chained `MATCH` whose second `MATCH` is a quantified pattern before
+    //    `RETURN ... LIMIT` must not double-emit when an earlier batch triggers
+    //    `ShortCap` in frontier NFA.
+    let chained = exec_cypher(
+        g,
+        "MATCH (a:P) MATCH (a)-[:E*1..2]->(b:N) RETURN b.id LIMIT 5",
+    );
+    assert_eq!(chained.rows.len(), 5);
+    let exact_short = exec_cypher(
+        g,
+        "MATCH (a:P {id: 0}) MATCH (a)-[:E*1..2]->(b:N) RETURN b.id LIMIT 10",
+    );
+    let full_short = exec_cypher(
+        g,
+        "MATCH (a:P {id: 0}) MATCH (a)-[:E*1..2]->(b:N) RETURN b.id",
+    );
+    assert_eq!(
+        exact_short.rows.len(),
+        full_short.rows.len(),
+        "short-cap decline must not double-emit rows into the fold"
+    );
+    let filtered_chained = exec_cypher(
+        g,
+        "MATCH (a:P) MATCH (a)-[:E*1..2]->(b:N) WHERE b.id >= 10 RETURN b.id LIMIT 5",
+    );
+    assert_eq!(filtered_chained.rows.len(), 5);
+    assert!(filtered_chained
+        .rows
+        .iter()
+        .all(|r| r[0].as_int().unwrap() >= 10));
+}
+
+#[test]
+fn with_limit_stage_flushes_at_page_bound_and_ramps_for_selective_where() {
+    use super::test_support::Builder;
+
+    let b = Builder::new();
+    for i in 0..(CHAIN_BATCH * 3) {
+        b.prop_node(&format!("n{i}"), &["N"], &[("k", Value::Int(i as i64))]);
+    }
+    let g = b.done();
+
+    // Small LIMIT 5 after renaming WITH: the head MATCH offers at most 5 rows
+    // (1 flush at page_bound = 5, not CHAIN_BATCH = 256).
+    let query = "MATCH (n:N) WITH n AS x RETURN x.k LIMIT 5";
+    assert_eq!(exec_cypher(&g, query).rows.len(), 5);
+    let records = super::test_support::profiled(&g, query);
+    let scan_rows = super::test_support::record_for(&records, 0).rows;
+    assert_eq!(
+        scan_rows,
+        Some(5),
+        "head MATCH must halt after one page_bound flush, not buffer CHAIN_BATCH rows"
+    );
+
+    // Selective WITH ... WHERE whose matches sit beyond CHAIN_BATCH rows:
+    // adaptive batching ramps up and returns all 5 matches without truncation.
+    let threshold = (CHAIN_BATCH * 2) as i64;
+    let selective = exec_cypher(
+        &g,
+        &format!("MATCH (n:N) WITH n.k AS k WHERE k >= {threshold} RETURN k LIMIT 5"),
+    );
+    assert_eq!(selective.rows.len(), 5);
+    assert!(selective
+        .rows
+        .iter()
+        .all(|r| r[0].as_int().unwrap() >= threshold));
+}

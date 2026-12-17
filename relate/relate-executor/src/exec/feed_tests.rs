@@ -52,8 +52,8 @@ fn drive_source_into_fold_respects_skip_page_full_and_abandon() {
             self.seen.set(self.seen.get() + 1);
             Ok(())
         }
-        fn page_full(&self) -> bool {
-            self.seen.get() >= self.cap
+        fn page_bound(&self) -> Option<usize> {
+            Some(self.cap.saturating_sub(self.seen.get()))
         }
     }
 

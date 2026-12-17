@@ -446,18 +446,33 @@ fn order_by_disables_distinct_limit_stop() {
 }
 
 #[test]
-fn match_where_disables_distinct_limit_stop() {
+fn match_where_streams_distinct_limit_stop_on_accepted_keys() {
     let g = hub_out(80);
+    // Front matches pass `WHERE b.k >= 70` immediately and fill the distinct
+    // page in 5 walks.
     take_neighbor_walks();
     let r = exec_cypher(
         &g,
         "MATCH (a:A {id: 0})-[:E]->(b:B) WHERE b.k >= 70 RETURN DISTINCT b.k AS k LIMIT 5",
     );
-    let walks = take_neighbor_walks();
+    let front_walks = take_neighbor_walks();
     let got = distinct_ks(&r);
     assert_eq!(got.len(), 5);
     assert!(got.iter().all(|k| *k >= 70));
-    assert_eq!(walks, 80);
+    assert_eq!(front_walks, 5);
+
+    // Tail matches (`b.k < 10`) reject the first 70 neighbors before filling
+    // the distinct page at 75 walks — never cutting off on raw MATCH count.
+    take_neighbor_walks();
+    let tail = exec_cypher(
+        &g,
+        "MATCH (a:A {id: 0})-[:E]->(b:B) WHERE b.k < 10 RETURN DISTINCT b.k AS k LIMIT 5",
+    );
+    let tail_walks = take_neighbor_walks();
+    let tail_got = distinct_ks(&tail);
+    assert_eq!(tail_got.len(), 5);
+    assert!(tail_got.iter().all(|k| *k < 10));
+    assert_eq!(tail_walks, 75);
 }
 
 #[test]

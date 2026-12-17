@@ -538,3 +538,79 @@ fn the_count_only_sink_charges_a_rung_container() {
         "MATCH (n:N) RETURN DISTINCT n AS k LIMIT 0"
     ));
 }
+
+/// A directed complete graph of `n` `:Person` nodes connected by `:KNOWS`
+/// edges: `n = 8` has millions of simple trails, so any query that tries to
+/// materialize `ALL (n1:Person)-[:KNOWS]-*(n2:Person)` blows the expression
+/// memory cap and hangs; streaming early-halt answers in milliseconds.
+fn complete_knows_graph(n: usize) -> Built {
+    let labels = vec![&["Person"][..]; n];
+    let mut rels = Vec::with_capacity(n * (n - 1));
+    for i in 0..n {
+        for j in 0..n {
+            if i != j {
+                rels.push((i, j, "KNOWS"));
+            }
+        }
+    }
+    build(&labels, &rels)
+}
+
+#[test]
+fn renaming_with_limit_keeps_peak_memory_flat_across_4n() {
+    let small = hub(PATHS / 2);
+    let large = hub(PATHS * 2);
+    for (label, query) in [
+        (
+            "with-rename-limit",
+            "MATCH (h:N {id: 0})-[:E*1..2]->(e) WITH e AS x RETURN x.id LIMIT 5",
+        ),
+        (
+            "with-expr-skip-limit",
+            "MATCH (h:N {id: 0})-[:E*1..2]->(e) WITH e.id + 10 AS y RETURN y SKIP 2 LIMIT 5",
+        ),
+        (
+            "chained-with-limit",
+            "MATCH (h:N {id: 0})-[:E*1..2]->(e) WITH e AS x WITH x.id AS y RETURN y LIMIT 5",
+        ),
+        (
+            "with-where-limit",
+            "MATCH (h:N {id: 0})-[:E*1..2]->(e) WITH e.id AS k WHERE k > 10 RETURN k LIMIT 5",
+        ),
+    ] {
+        let (small_rows, at_n) = run_metered(&small.graph, query);
+        let (large_rows, at_4n) = run_metered(&large.graph, query);
+        assert_eq!(small_rows.len(), 5, "{query}");
+        assert_eq!(large_rows.len(), 5, "{query}");
+        assert_peak_flat(query, label, "4N", at_n, at_4n);
+    }
+}
+
+#[test]
+fn cyclic_all_selector_with_rename_and_limit_streams_under_tight_cap() {
+    let mut built = complete_knows_graph(8);
+    built
+        .graph
+        .configure_expression_memory_limit(Some(256 * 1024));
+
+    for query in [
+        "MATCH p = ALL (n1:Person)-[:KNOWS]-*(n2:Person) WITH n1 AS x RETURN x.id LIMIT 5",
+        "MATCH p = ALL (n1:Person)-[:KNOWS]-*(n2:Person) WITH n1 AS x RETURN x.id SKIP 2 LIMIT 5",
+        "MATCH p = ALL (n1:Person)-[:KNOWS]-*(n2:Person) WITH n1.id + 10 AS y RETURN y LIMIT 5",
+        "MATCH p = ALL (n1:Person)-[:KNOWS]-*(n2:Person) WITH n1 AS x WITH x.id AS y RETURN y LIMIT 5",
+        "MATCH p = ALL (n1:Person)-[:KNOWS]-*(n2:Person) WITH n2 AS x WHERE x.id >= 2 RETURN x.id LIMIT 5",
+        "MATCH (n1:Person)-[:KNOWS]-*(n2:Person) WITH n1 AS x RETURN x.id LIMIT 5",
+        "MATCH (n1:Person) MATCH (n1)-[:KNOWS]-*(n2:Person) RETURN n2.id LIMIT 5",
+        "OPTIONAL MATCH (n1:Person)-[:KNOWS]-*(n2:Person) WITH n1 AS x RETURN x.id LIMIT 5",
+    ] {
+        let res = try_exec_cypher(&built.graph, query)
+            .unwrap_or_else(|e| panic!("{query}: expected streaming halt under 256 KiB cap, got {e}"));
+        assert_eq!(res.rows.len(), 5, "{query}");
+    }
+    let zero = try_exec_cypher(
+        &built.graph,
+        "MATCH p = ALL (n1:Person)-[:KNOWS]-*(n2:Person) WITH n1 AS x RETURN x.id LIMIT 0",
+    )
+    .expect("LIMIT 0 short-circuits under tight cap");
+    assert!(zero.rows.is_empty());
+}

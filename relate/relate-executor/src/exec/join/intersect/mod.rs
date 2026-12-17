@@ -603,9 +603,9 @@ impl WcojState<'_, '_, '_, '_> {
                     if on_row(finished)?.is_break() {
                         return Ok(ControlFlow::Break(()));
                     }
-                    if cap.as_ref().is_some_and(|c| c.full()) {
-                        return Ok(ControlFlow::Break(()));
-                    }
+                }
+                if tail.halted(cap.as_deref()) {
+                    return Ok(ControlFlow::Break(()));
                 }
                 Ok(ControlFlow::Continue(()))
             }

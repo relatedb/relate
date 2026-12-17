@@ -264,7 +264,7 @@ pub(super) fn try_scan_filter_batch_into(
     rows: &[Row],
     clause: MatchClauseInputs<'_>,
     want: Option<usize>,
-    mut on_rows: impl FnMut(Vec<Row>) -> Result<()>,
+    mut on_rows: impl FnMut(Vec<Row>) -> Result<std::ops::ControlFlow<()>>,
 ) -> Result<bool> {
     // LABS-359 test hook: force the decline so a differential test can
     // pin the per-row path's answer on a shape the chain would take.
@@ -334,8 +334,8 @@ pub(super) fn try_scan_filter_batch_into(
         // carry's own row loop a no-op, so a branch around it changes no
         // answer — and would invite a fourth copy of the policy.
         carry_scope_bindings(&mut chunk_rows, seed);
-        if !chunk_rows.is_empty() {
-            on_rows(chunk_rows)?;
+        if !chunk_rows.is_empty() && on_rows(chunk_rows)?.is_break() {
+            break;
         }
     }
     Ok(true)

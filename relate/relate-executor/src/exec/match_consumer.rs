@@ -109,8 +109,8 @@ impl RowFold for BoundedSink<'_> {
         self.container.borrow().window_is_full()
     }
 
-    fn page_full(&self) -> bool {
-        self.container.borrow().is_full()
+    fn page_bound(&self) -> Option<usize> {
+        self.container.borrow().page_bound()
     }
 
     fn dense_skip_budget(&self) -> usize {

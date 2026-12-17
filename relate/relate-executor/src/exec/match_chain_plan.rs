@@ -109,12 +109,13 @@ impl Terminal<'_> {
 
     /// Whether a preceding `MATCH` stage pushes its rows straight into this
     /// terminal's [`RowFold`] during its walk, rather than returning a
-    /// (possibly sink-projected) batch to offer after the walk. Only the
-    /// collector takes returned rows.
+    /// (possibly sink-projected) batch to offer after the walk. A bounded
+    /// collector takes pushed rows so the walk halts as soon as its page fills;
+    /// an unbounded collector takes returned rows so sink projection stays attached.
     pub(super) fn accepts_pushed_rows(&self) -> bool {
         match self {
             Terminal::Fold(_) | Terminal::Sink(_) => true,
-            Terminal::Rows(_) => false,
+            Terminal::Rows(collector) => collector.page_bound().is_some(),
         }
     }
 }
@@ -282,23 +283,21 @@ fn advance_run_scope(cur_scope: &mut Option<ExecScope>, transform: &Transform<'_
 }
 
 /// Whether the run keeps its last stage before the barrier `rest[0]`
-/// (`rest` is the run's suffix). A `MATCH` is always kept. A `WITH` stays
-/// only when the barrier folds the run's rows (an aggregation) or discards
-/// them (`FINISH`): before any other barrier it would only hand a
-/// collector what the preceding `MATCH`'s sink projection already builds,
-/// and the held `WITH` pages its `WHERE` adaptively under a `LIMIT`. An
-/// `UNWIND` also stays before a barrier whose rows the terminal bounds
-/// ([`bounds_the_barrier`]) — its generator stops the moment that page is
-/// full. Otherwise a trailing `UNWIND` would only hand a collector its
-/// whole expansion, which the clause loop's own `UNWIND` streams into the
-/// follower instead. Static: no bound is evaluated here.
+/// (`rest` is the run's suffix). A `MATCH` is always kept. A `WITH` or
+/// `UNWIND` stays when the barrier folds the run's rows (an aggregation),
+/// discards them (`FINISH`), or bounds them ([`bounds_the_barrier`]): the
+/// upstream walk or generator stops as soon as the page fills (or retains
+/// only the bounded top-k / distinct state). Otherwise a trailing `WITH`
+/// would only hand an unbounded collector what the preceding `MATCH`'s sink
+/// projection already builds, and a trailing `UNWIND` would hand a collector
+/// its whole expansion instead of letting the clause loop stream it. Static:
+/// no bound is evaluated here.
 fn keeps_last_stage(graph: &ExecGraph<'_>, last: &Transform<'_>, rest: &[Clause]) -> bool {
     let next = rest.first();
     let folds = streams_into_projection(next) || matches!(next, Some(Clause::Finish));
     match last {
         Transform::Match { .. } => true,
-        Transform::With { .. } => folds,
-        Transform::Unwind(_) => folds || bounds_the_barrier(graph, rest),
+        Transform::With { .. } | Transform::Unwind(_) => folds || bounds_the_barrier(graph, rest),
     }
 }
 
@@ -327,18 +326,22 @@ fn collect<'a>(
     let last = transforms
         .last_mut()
         .expect("a non-empty run has a last stage");
-    let shape = match (last, projection) {
+    // A bounded collector receives pushed raw rows during a `MATCH` stage's
+    // walk (`accepts_pushed_rows() == true`), which requires `projection` to
+    // remain `None`; only an unbounded collector attaches a sink projection.
+    let shape = match (last, projection, keep) {
         (
             Transform::Match {
                 projection: owned, ..
             },
             Some(projection),
+            None,
         ) => {
             *owned = Some(projection);
             Collected::SinkProjected
         }
-        (Transform::With { .. }, _) => Collected::Bindings(None),
-        (Transform::Match { .. }, None) | (Transform::Unwind(_), _) => {
+        (Transform::With { .. }, _, _) => Collected::Bindings(None),
+        (Transform::Match { .. }, _, _) | (Transform::Unwind(_), _, _) => {
             Collected::Bindings(live_from(rest))
         }
     };

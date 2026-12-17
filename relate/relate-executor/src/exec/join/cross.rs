@@ -6,6 +6,7 @@
 //! an unbounded `Vec<Row>` (ADR-0555).
 
 use std::collections::HashSet;
+use std::ops::ControlFlow;
 use std::rc::Rc;
 
 use relate_core::Result;
@@ -537,8 +538,19 @@ pub(crate) fn try_cross_clause_hash_join(
     let tail = MatchTail::Finish { reduce };
     let mut out = Vec::new();
     let mut out_charge = ctx.graph.retain_bytes(0)?;
+    let mut emit = |row: Row| -> Result<ControlFlow<()>> {
+        if let Some(finished) = tail.finish_row(ctx.graph, row, cap.as_deref_mut())? {
+            out_charge.add_row(ctx.graph, finished.values())?;
+            out.push(finished);
+        }
+        Ok(if tail.halted(cap.as_deref()) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
+    };
 
-    for row in rows {
+    'probe: for row in rows {
         ctx.graph.cancel_tick()?;
         let Some(key) = try_row_join_key(row, &shared_vars) else {
             continue;
@@ -546,14 +558,8 @@ pub(crate) fn try_cross_clause_hash_join(
         if multiplicity_only {
             if let Some(&count) = build_sink.counts.get(&key) {
                 for _ in 0..count {
-                    if let Some(finished) =
-                        tail.finish_row(ctx.graph, row.clone(), cap.as_deref_mut())?
-                    {
-                        out_charge.add_row(ctx.graph, finished.values())?;
-                        out.push(finished);
-                        if cap.as_ref().is_some_and(|c| c.full()) {
-                            return Ok(Some(out));
-                        }
+                    if emit(row.clone())?.is_break() {
+                        break 'probe;
                     }
                 }
             }
@@ -565,16 +571,10 @@ pub(crate) fn try_cross_clause_hash_join(
                         merged.insert(k.to_string(), v.clone());
                     }
                 }
-                if residual_ok(ctx.graph, &merged, ctx.params, &residual)? {
-                    if let Some(finished) =
-                        tail.finish_row(ctx.graph, merged, cap.as_deref_mut())?
-                    {
-                        out_charge.add_row(ctx.graph, finished.values())?;
-                        out.push(finished);
-                        if cap.as_ref().is_some_and(|c| c.full()) {
-                            return Ok(Some(out));
-                        }
-                    }
+                if residual_ok(ctx.graph, &merged, ctx.params, &residual)?
+                    && emit(merged)?.is_break()
+                {
+                    break 'probe;
                 }
             }
         }

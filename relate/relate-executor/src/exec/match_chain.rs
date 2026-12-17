@@ -80,7 +80,7 @@ use super::match_chain_plan::{
 };
 use super::match_clause::{charge_and_fold, run_match_operator_ladder, LadderRun};
 use super::match_consumer::Sink;
-use super::pattern_policies::{MatchFold, RowFold};
+use super::pattern_policies::{fold_rows, MatchFold, RowFold};
 use super::profile_chain::{CountingFold, StageStats};
 use super::project::{project_scoped_batch, RowSource};
 use super::pushdown::trim_rows;
@@ -134,6 +134,12 @@ struct Stage<'a> {
     ctx: ExecCtx<'a>,
     transform: Transform<'a>,
     buffer: RefCell<Vec<Row>>,
+    /// Flush threshold for `buffer`: starts at the downstream page bound
+    /// (clamped to `1..=CHAIN_BATCH`) so small `LIMIT`s flush and halt without
+    /// buffering 256 rows upfront, and doubles up to [`CHAIN_BATCH`] after any
+    /// flush that does not fill the page (e.g. a selective `WITH ... WHERE`).
+    /// Unbounded consumers start at [`CHAIN_BATCH`].
+    batch_limit: Cell<usize>,
     /// Whether the transform has run at least once.
     ran: Cell<bool>,
     next: Next<'a>,
@@ -195,17 +201,24 @@ pub(crate) fn open_match_chain<'a>(
     // construction and never re-derived.
     let mut run = transforms.into_iter().rev();
     let last = run.next().expect("a non-empty run");
-    let stage = |transform, next| Stage {
-        ctx,
-        transform,
-        buffer: RefCell::new(Vec::new()),
-        ran: Cell::new(false),
-        next,
-        rows_in: Cell::new(0),
-        observed: record.clone().map(|record| Observed {
-            record,
-            stats: StageStats::new(),
-        }),
+    let stage = |transform, next: Next<'a>| {
+        let batch_limit = next
+            .consumer()
+            .page_bound()
+            .map_or(CHAIN_BATCH, |bound| bound.clamp(1, CHAIN_BATCH));
+        Stage {
+            ctx,
+            transform,
+            buffer: RefCell::new(Vec::new()),
+            batch_limit: Cell::new(batch_limit),
+            ran: Cell::new(false),
+            next,
+            rows_in: Cell::new(0),
+            observed: record.clone().map(|record| Observed {
+                record,
+                stats: StageStats::new(),
+            }),
+        }
     };
     let head = run.fold(stage(last, Next::Terminal(terminal)), |after, transform| {
         stage(transform, Next::Stage(Box::new(after)))
@@ -314,8 +327,7 @@ impl<'a> Stage<'a> {
                 project_scoped_batch(self.ctx, class, Scope::from(scope.as_ref()), batch, false)?
             }
         };
-        rows.into_iter()
-            .try_for_each(|row| consumer.offer(graph, row))
+        fold_rows(consumer, graph, rows)
     }
 
     /// Run the remaining buffered rows, then close the stages after this
@@ -330,7 +342,9 @@ impl<'a> Stage<'a> {
     /// The drain itself: this stage's last batch, then the stages after
     /// it closing in turn.
     fn drain(&self, graph: &ExecGraph<'_>) -> Result<()> {
-        if !self.buffer.borrow().is_empty() || !self.ran.get() {
+        if self.page_full() {
+            self.buffer.borrow_mut().clear();
+        } else if !self.buffer.borrow().is_empty() || !self.ran.get() {
             self.run_batch(graph)?;
         }
         match &self.next {
@@ -376,13 +390,20 @@ impl<'a> Stage<'a> {
 
 impl RowFold for Stage<'_> {
     fn offer(&self, graph: &ExecGraph<'_>, row: Row) -> Result<()> {
+        if self.page_full() {
+            return Ok(());
+        }
         let full = {
             let mut buffer = self.buffer.borrow_mut();
             buffer.push(row);
-            buffer.len() >= CHAIN_BATCH
+            buffer.len() >= self.batch_limit.get()
         };
         if full {
             self.flush(graph)?;
+            if !self.page_full() {
+                let next = self.batch_limit.get().saturating_mul(2).min(CHAIN_BATCH);
+                self.batch_limit.set(next);
+            }
         }
         Ok(())
     }
@@ -391,6 +412,10 @@ impl RowFold for Stage<'_> {
     /// is offered; the pipeline bounds that figure as the held path did.
     fn offer_container(&self, graph: &ExecGraph<'_>, rows: Vec<Row>) -> Result<()> {
         charge_and_fold(self, graph, rows)
+    }
+
+    fn page_bound(&self) -> Option<usize> {
+        self.next.consumer().page_bound()
     }
 }
 
@@ -446,6 +471,10 @@ impl RowFold for MatchChain<'_> {
 
     fn offer_container(&self, graph: &ExecGraph<'_>, rows: Vec<Row>) -> Result<()> {
         self.head.offer_container(graph, rows)
+    }
+
+    fn page_bound(&self) -> Option<usize> {
+        self.head.page_bound()
     }
 }
 

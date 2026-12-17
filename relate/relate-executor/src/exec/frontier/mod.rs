@@ -30,6 +30,7 @@ mod frontier_exists;
 #[cfg(test)]
 pub(crate) mod frontier_rider_tests;
 pub(crate) mod frontier_run;
+mod frontier_serve;
 
 pub(crate) mod frontier_count;
 #[cfg(test)]

@@ -237,8 +237,8 @@ impl RowFold for CountingFold<'_> {
         self.inner.order_saturated()
     }
 
-    fn page_full(&self) -> bool {
-        self.inner.page_full()
+    fn page_bound(&self) -> Option<usize> {
+        self.inner.page_bound()
     }
 
     fn dense_skip_budget(&self) -> usize {

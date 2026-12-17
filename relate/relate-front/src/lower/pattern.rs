@@ -76,7 +76,7 @@ pub(super) fn lower_path(p: &cl::PatternPath) -> Result<mdb::PathPattern> {
             cl::PathMode::Acyclic => mdb::PathMode::Acyclic,
             cl::PathMode::Simple => mdb::PathMode::Simple,
         }),
-        selector: p.selector.as_ref().map(lower_path_selector),
+        selector: p.selector.clone(),
         is_shortest_path_function: p.is_shortest_path_function,
     })
 }
@@ -172,13 +172,6 @@ pub(super) fn lower_pattern_elements(
         .collect()
 }
 
-pub(super) fn lower_path_count(count: &cl::PathCount) -> mdb::PathCount {
-    match count {
-        cl::PathCount::Literal(value) => mdb::PathCount::Literal(*value),
-        cl::PathCount::Parameter(name) => mdb::PathCount::Parameter(name.clone()),
-    }
-}
-
 /// The expression form `shortestPath(...)` / `allShortestPaths(...)` as the
 /// pattern plus selector the `MATCH` clause lowers to (ADR-0568): the
 /// expression's pattern carries the `ANY SHORTEST` / `ALL SHORTEST` selector,
@@ -194,21 +187,6 @@ pub(super) fn lower_shortest_expr_path(s: &cl::ShortestPathExpr) -> Result<mdb::
         mdb::PathSelector::AnyShortest
     });
     Ok(path)
-}
-
-pub(super) fn lower_path_selector(selector: &cl::PathSelector) -> mdb::PathSelector {
-    match selector {
-        cl::PathSelector::All => mdb::PathSelector::All,
-        cl::PathSelector::Any(count) => {
-            mdb::PathSelector::Any(count.as_ref().map(lower_path_count))
-        }
-        cl::PathSelector::AnyShortest => mdb::PathSelector::AnyShortest,
-        cl::PathSelector::AllShortest => mdb::PathSelector::AllShortest,
-        cl::PathSelector::Shortest { count, group } => mdb::PathSelector::Shortest {
-            count: count.as_ref().map(lower_path_count),
-            group: *group,
-        },
-    }
 }
 
 /// The written-property fact of a node or relationship element, lowered one

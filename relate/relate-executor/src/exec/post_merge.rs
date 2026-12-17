@@ -640,6 +640,16 @@ impl<'k, 'a> OutputContainer<'k, 'a> {
         }
     }
 
+    /// Remaining rows needed before [`Self::is_full`] can become `true`, or
+    /// `None` when the container has no early-stop page bound (a top-k window
+    /// or collected container, or an unlimited pass-through page).
+    pub(crate) fn page_bound(&self) -> Option<usize> {
+        match self {
+            OutputContainer::Page { page } => page.page.remaining_slots(),
+            OutputContainer::Window { .. } | OutputContainer::Collected { .. } => None,
+        }
+    }
+
     /// The container's rows: the window's best-first `skip + limit`, or the
     /// retaining buffer's output. Neither arm can fail — the window's and
     /// the rows' charges are released with them, the buffer moves out.

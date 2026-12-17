@@ -890,15 +890,7 @@ fn subpath_binding_allowed(outer_named: bool, selector: Option<&PathSelector>) -
 /// `ALL SHORTEST` and `SHORTEST <n>` are selective. Neo4j 2026 accepts a
 /// named parenthesized sub-path only under a selective search (42N42).
 pub fn selector_is_selective(selector: Option<&PathSelector>) -> bool {
-    matches!(
-        selector,
-        Some(
-            PathSelector::Any(_)
-                | PathSelector::AnyShortest
-                | PathSelector::AllShortest
-                | PathSelector::Shortest { .. }
-        )
-    )
+    selector.is_some_and(PathSelector::is_selective)
 }
 
 mod hop_bounds;

@@ -76,7 +76,7 @@ where
     'cap: 'a,
     'g: 'a,
 {
-    if path.selector.is_some() {
+    if path.has_selective_selector() {
         return (None, cap_halt);
     }
     if rider.is_none() && !tail.is_irrevocable_fold() {

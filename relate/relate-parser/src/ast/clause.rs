@@ -352,6 +352,19 @@ pub enum PathSelector {
     },
 }
 
+impl PathSelector {
+    /// Whether this selector chooses a subset across candidate paths rather
+    /// than emitting every candidate (`ANY`, `ANY SHORTEST`, `ALL SHORTEST`,
+    /// `SHORTEST <n>`). `ALL` emits every candidate, matching an absent
+    /// selector.
+    pub fn is_selective(&self) -> bool {
+        match self {
+            Self::All => false,
+            Self::Any(_) | Self::AnyShortest | Self::AllShortest | Self::Shortest { .. } => true,
+        }
+    }
+}
+
 /// CREATE clause.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateClause {

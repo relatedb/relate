@@ -364,6 +364,15 @@ pub(crate) fn try_match_exists_batch(
         params: ctx.params,
         single_input: false,
     });
+    let mut emit = |row: Row| -> Result<ControlFlow<()>> {
+        if let Some(landed) = reduce_row(ctx.graph, row, reduce.as_ref())? {
+            on_row(landed)?;
+        }
+        if fold.is_some_and(RowFold::page_full) {
+            return Ok(ControlFlow::Break(()));
+        }
+        Ok(ControlFlow::Continue(()))
+    };
 
     if rows.len() == 1 && rows[0].is_empty() {
         let candidates = node_candidates(
@@ -376,43 +385,27 @@ pub(crate) fn try_match_exists_batch(
         if candidates.len() < 2 {
             return Ok(BatchExistsOutcome::RowDecline);
         }
-        let mut ws = MsBfsWorkspace::new(ctx.graph)?;
-        let mut chunk_ids: Vec<NodeId> = Vec::with_capacity(LANES);
-        let mut chunk_rows: Vec<Row> = Vec::with_capacity(LANES);
-        for chunk in candidates.chunks(LANES) {
-            ctx.graph.cancel_tick()?;
-            chunk_ids.clear();
-            chunk_rows.clear();
-            for &id in chunk {
-                if !node_ok(ctx.graph, id, outer_node, &Row::new(), ctx.params)? {
-                    continue;
+        let empty = Row::new();
+        run_exists_chunks(
+            ctx,
+            &extracted,
+            candidates,
+            |id| {
+                if !node_ok(ctx.graph, id, outer_node, &empty, ctx.params)? {
+                    return Ok(None);
                 }
                 let Some(node) = ctx.graph.node(id) else {
-                    continue;
+                    return Ok(None);
                 };
                 let mut row = Row::new();
                 row.insert(outer_var.to_string(), Value::from_node(node));
                 if !other_conjuncts_hold(ctx, &row, &extracted.other_conjuncts)? {
-                    continue;
+                    return Ok(None);
                 }
-                chunk_ids.push(id);
-                chunk_rows.push(row);
-            }
-            if chunk_ids.is_empty() {
-                continue;
-            }
-            for _ in 0..chunk_ids.len() {
-                ctx.graph.nested_evals().tick()?;
-            }
-            let hits = exists_batch_with_ws(ctx, &extracted.contract, &mut ws, &chunk_ids)?;
-            for (row, exists) in chunk_rows.drain(..).zip(hits) {
-                if exists ^ extracted.negated {
-                    if let Some(landed) = reduce_row(ctx.graph, row, reduce.as_ref())? {
-                        on_row(landed)?;
-                    }
-                }
-            }
-        }
+                Ok(Some((id, row)))
+            },
+            &mut emit,
+        )?;
         return Ok(BatchExistsOutcome::Served);
     }
 
@@ -426,25 +419,56 @@ pub(crate) fn try_match_exists_batch(
     {
         return Ok(BatchExistsOutcome::RowDecline);
     }
+    run_exists_chunks(
+        ctx,
+        &extracted,
+        rows,
+        |entering| {
+            let Some(Value::Node(n)) = entering.get_name(outer_var) else {
+                return Ok(None);
+            };
+            if !node_ok(ctx.graph, n.id, outer_node, entering, ctx.params)? {
+                return Ok(None);
+            }
+            if !other_conjuncts_hold(ctx, entering, &extracted.other_conjuncts)? {
+                return Ok(None);
+            }
+            Ok(Some((n.id, entering)))
+        },
+        |entering| emit(entering.clone()),
+    )?;
+    Ok(BatchExistsOutcome::Served)
+}
+
+/// Run MS-BFS `EXISTS` in `LANES`-sized chunks over `items`, preparing each
+/// item into `(seed, payload)` via `prepare` and delivering only surviving
+/// payloads (`exists ^ extracted.negated`) to `emit` until exhausted or
+/// `emit` breaks.
+fn run_exists_chunks<T, R>(
+    ctx: ExecCtx<'_>,
+    extracted: &BatchExistsConjunct<'_>,
+    items: impl IntoIterator<Item = T>,
+    mut prepare: impl FnMut(T) -> Result<Option<(NodeId, R)>>,
+    mut emit: impl FnMut(R) -> Result<ControlFlow<()>>,
+) -> Result<()> {
     let mut ws = MsBfsWorkspace::new(ctx.graph)?;
     let mut chunk_ids: Vec<NodeId> = Vec::with_capacity(LANES);
-    let mut chunk_rows: Vec<&Row> = Vec::with_capacity(LANES);
-    for chunk in rows.chunks(LANES) {
+    let mut chunk_rows: Vec<R> = Vec::with_capacity(LANES);
+    let mut iter = items.into_iter();
+    loop {
         ctx.graph.cancel_tick()?;
         chunk_ids.clear();
         chunk_rows.clear();
-        for entering in chunk {
-            let Some(Value::Node(n)) = entering.get_name(outer_var) else {
-                continue;
-            };
-            if !node_ok(ctx.graph, n.id, outer_node, entering, ctx.params)? {
-                continue;
+        let mut pulled = 0usize;
+        for item in iter.by_ref().take(LANES) {
+            pulled += 1;
+            if let Some((id, row)) = prepare(item)? {
+                chunk_ids.push(id);
+                chunk_rows.push(row);
             }
-            if !other_conjuncts_hold(ctx, entering, &extracted.other_conjuncts)? {
-                continue;
-            }
-            chunk_ids.push(n.id);
-            chunk_rows.push(entering);
+        }
+        if pulled == 0 {
+            break;
         }
         if chunk_ids.is_empty() {
             continue;
@@ -453,15 +477,14 @@ pub(crate) fn try_match_exists_batch(
             ctx.graph.nested_evals().tick()?;
         }
         let hits = exists_batch_with_ws(ctx, &extracted.contract, &mut ws, &chunk_ids)?;
-        for (entering, exists) in chunk_rows.drain(..).zip(hits) {
-            if exists ^ extracted.negated {
-                if let Some(landed) = reduce_row(ctx.graph, entering.clone(), reduce.as_ref())? {
-                    on_row(landed)?;
-                }
+        debug_assert_eq!(hits.len(), chunk_rows.len());
+        for (row, exists) in chunk_rows.drain(..).zip(hits) {
+            if exists ^ extracted.negated && emit(row)?.is_break() {
+                return Ok(());
             }
         }
     }
-    Ok(BatchExistsOutcome::Served)
+    Ok(())
 }
 
 /// Compile a clause's `WHERE` once ahead of a per-row loop, returning a
@@ -498,42 +521,27 @@ pub(crate) fn try_filter_rows_exists_batch(
     }) {
         return Ok(false);
     }
-    let mut ws = MsBfsWorkspace::new(ctx.graph)?;
-    let mut chunk_ids: Vec<NodeId> = Vec::with_capacity(LANES);
-    let mut chunk_rows: Vec<Row> = Vec::with_capacity(LANES);
     let owned = std::mem::take(matched);
-    let mut iter = owned.into_iter();
-    loop {
-        ctx.graph.cancel_tick()?;
-        chunk_ids.clear();
-        chunk_rows.clear();
-        for candidate in iter.by_ref().take(LANES) {
+    run_exists_chunks(
+        ctx,
+        extracted,
+        owned,
+        |candidate| {
             if !crate::eval::candidate_passes(ctx.graph, patterns, None, &candidate, ctx.params)? {
-                continue;
+                return Ok(None);
             }
             if !other_conjuncts_hold(ctx, &candidate, &extracted.other_conjuncts)? {
-                continue;
+                return Ok(None);
             }
-            if let Some(Value::Node(n)) = candidate.get_name(&extracted.seed_var) {
-                chunk_ids.push(n.id);
-                chunk_rows.push(candidate);
-            }
-        }
-        if chunk_ids.is_empty() {
-            if iter.len() == 0 {
-                break;
-            }
-            continue;
-        }
-        for _ in 0..chunk_ids.len() {
-            ctx.graph.nested_evals().tick()?;
-        }
-        let hits = exists_batch_with_ws(ctx, &extracted.contract, &mut ws, &chunk_ids)?;
-        for (candidate, exists) in chunk_rows.drain(..).zip(hits) {
-            if exists ^ extracted.negated {
-                on_row(candidate)?;
-            }
-        }
-    }
+            let Some(Value::Node(n)) = candidate.get_name(&extracted.seed_var) else {
+                return Ok(None);
+            };
+            Ok(Some((n.id, candidate)))
+        },
+        |candidate| {
+            on_row(candidate)?;
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
     Ok(true)
 }

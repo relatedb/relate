@@ -125,7 +125,7 @@ impl BindingSink for CollectSink<'_, '_, '_, '_> {
     }
 
     fn halted(&self) -> bool {
-        self.cap.as_ref().is_some_and(|cap| cap.full()) || self.tail.page_full()
+        self.tail.halted(self.cap.as_deref())
     }
 
     fn scan_caps(&self) -> ScanCaps<'_> {

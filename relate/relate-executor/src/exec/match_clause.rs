@@ -34,8 +34,9 @@ use super::kernels;
 use super::ladder_facts::{declining_to_walker, LadderFacts, MatchClauseInputs, MatchOperator};
 use super::match_stage_cache::{MatchStageCache, ScopeCache};
 use super::one_path::{match_one_path, ResolvedPatterns};
-use super::pattern_policies::binds_a_null_in_any;
-use super::pattern_policies::{MatchReduce, MatchTail, ReduceSink, RowFold};
+use super::pattern_policies::{
+    binds_a_null_in_any, fold_rows, MatchReduce, MatchTail, ReduceSink, RowFold,
+};
 use super::pushdown::{flatten_and_owned, MatchCap, Residual};
 use super::rider::Rider;
 use super::sink::{finish_match_row, SinkProjection};
@@ -258,14 +259,6 @@ pub(crate) fn run_match_operator_ladder(
     };
     let ordered_scan = walker_claim != WalkerClaim::None;
     let mut rung_rows = Vec::new();
-    let emit = |batch: Vec<Row>| -> Result<()> {
-        if let Some(fold) = fold {
-            fold.offer_container(ctx.graph, batch)
-        } else {
-            rung_rows.extend(batch);
-            Ok(())
-        }
-    };
     if let Some(facts) = try_chain_or_kernel_rung(
         ctx,
         &rows,
@@ -274,8 +267,9 @@ pub(crate) fn run_match_operator_ladder(
         ordered_scan,
         projection,
         suffix,
+        fold,
         frontier_decline,
-        emit,
+        &mut rung_rows,
     )? {
         return Ok(LadderRun {
             rows: rung_rows,
@@ -477,8 +471,16 @@ fn try_join_ladder(
     Ok(None)
 }
 
+/// Whether `kernels::try_match_kernel` may serve this clause: without a
+/// `plain_want` halt it materializes its whole match before returning, so
+/// decline to the streaming walker ahead of a page-bounded fold.
+fn kernel_admits(plain_want: Option<usize>, fold: Option<&dyn RowFold>) -> bool {
+    plain_want.is_some() || !fold.is_some_and(|f| f.page_bound().is_some())
+}
+
 /// Try the ADR-0468 scan-filter batch chain, then `kernels::try_match_kernel`
-/// (`MorselPipeline`), delivering produced row batches to `emit`.
+/// (`MorselPipeline`), delivering produced rows into `fold` or appending them
+/// to `out`.
 #[allow(clippy::too_many_arguments)]
 fn try_chain_or_kernel_rung(
     ctx: ExecCtx<'_>,
@@ -488,25 +490,47 @@ fn try_chain_or_kernel_rung(
     ordered_scan: bool,
     projection: Option<&SinkProjection<'_>>,
     suffix: &[Clause],
+    fold: Option<&dyn RowFold>,
     frontier_decline: Option<FrontierDeclineReason>,
-    mut emit: impl FnMut(Vec<Row>) -> Result<()>,
+    out: &mut Vec<Row>,
 ) -> Result<Option<LadderFacts>> {
     let plain_want = cap.and_then(MatchCap::plain_want);
     let with_projection =
         projection.filter(|_| matches!(suffix.first(), Some(Clause::With { .. })));
-    if !((cap.is_none() || plain_want.is_some())
+    let shared_admits = (cap.is_none() || plain_want.is_some())
         && (projection.is_none() || with_projection.is_some())
-        && !ordered_scan)
-    {
+        && !ordered_scan;
+    let can_batch = shared_admits && projection.is_none();
+    let can_kernel = shared_admits && kernel_admits(plain_want, fold);
+    if !can_batch && !can_kernel {
         return Ok(None);
     }
     let facts = |operator| LadderFacts {
         operator,
         frontier_decline,
     };
-    if projection.is_none() && try_scan_filter_batch_into(ctx, rows, clause, plain_want, &mut emit)?
+    let mut emit = |batch: Vec<Row>| -> Result<()> {
+        if let Some(fold) = fold {
+            fold.offer_container(ctx.graph, batch)?;
+        } else {
+            out.extend(batch);
+        }
+        Ok(())
+    };
+    if can_batch
+        && try_scan_filter_batch_into(ctx, rows, clause, plain_want, |batch| {
+            emit(batch)?;
+            Ok(if fold.is_some_and(RowFold::page_full) {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            })
+        })?
     {
         return Ok(Some(facts(MatchOperator::BatchChain)));
+    }
+    if !can_kernel {
+        return Ok(None);
     }
     // The kernel's error over a multi-element pattern is the walker's to
     // re-judge (`declining_to_walker`): the ladder ends at it.
@@ -559,7 +583,7 @@ pub(crate) fn charge_and_fold(
     rows: Vec<Row>,
 ) -> Result<()> {
     charge_finished_container(graph, &rows)?;
-    rows.into_iter().try_for_each(|row| fold.offer(graph, row))
+    fold_rows(fold, graph, rows)
 }
 
 /// Per-driving-row emission tracker for streaming `OPTIONAL MATCH`: wraps
@@ -585,8 +609,8 @@ impl RowFold for TrackedFold<'_> {
         self.inner.order_saturated()
     }
 
-    fn page_full(&self) -> bool {
-        self.inner.page_full()
+    fn page_bound(&self) -> Option<usize> {
+        self.inner.page_bound()
     }
 
     fn offer_container(&self, graph: &ExecGraph<'_>, rows: Vec<Row>) -> Result<()> {
@@ -677,7 +701,7 @@ pub(crate) fn match_clause(
 
     for row in rows {
         graph.cancel_tick()?;
-        if cap.as_ref().is_some_and(|c| c.full()) {
+        if cap.as_ref().is_some_and(|c| c.full()) || fold.is_some_and(RowFold::page_full) {
             break;
         }
         if let Some(tracked) = &tracked {
@@ -881,7 +905,7 @@ pub(crate) fn match_paths(
         // it, from the caller's widest loop.
         for (r, used) in current {
             ctx.graph.cancel_tick()?;
-            if last_pat && cap.as_ref().is_some_and(|c| c.full()) {
+            if last_pat && tail.halted(cap.as_deref()) {
                 break;
             }
             let prior_used = keep_used.then(|| used.clone());

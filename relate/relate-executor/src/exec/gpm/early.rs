@@ -140,7 +140,7 @@ pub(super) fn early_predicates<'c>(
     // path patterns, scenario 8) — so no conjunct may prune the walk: an
     // early evaluation that removed a candidate would change which path
     // the selector picks. Every conjunct stays a post-filter.
-    if path.selector.is_some() {
+    if path.has_selective_selector() {
         return EarlyPredicates {
             specs: Vec::new(),
             deferred: RefCell::new(HashSet::new()),

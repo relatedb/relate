@@ -314,6 +314,7 @@ mod statement_notifications_parameters;
 mod statement_notifications_shapes;
 mod statement_timeout;
 mod store_config;
+mod stream_renaming_with_limit;
 mod string_arg_checks;
 mod string_index_lazy;
 mod string_interpolation;

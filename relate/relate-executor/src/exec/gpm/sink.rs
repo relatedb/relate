@@ -165,7 +165,7 @@ impl<'r, 'a> MatchedSink<'r, 'a> {
                 if let Some(row) = tail.finish_row(ctx.graph, row, cap.as_deref_mut())? {
                     tail.store_row(row, used, out);
                 }
-                if cap.as_ref().is_some_and(|cap| cap.full()) {
+                if tail.halted(cap.as_deref()) {
                     self.halt.set(true);
                 }
             }

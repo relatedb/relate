@@ -241,11 +241,11 @@ pub(crate) fn inlined_all_reduces<'c>(
     row: &Row,
     conjuncts: &'c [Expr],
 ) -> Vec<InlinedAllReduce<'c>> {
-    // A path selector chooses among the pattern's full candidate set (a
-    // MATCH-WHERE predicate narrows the already-selected path, CIP-60
-    // scenario 8's semantics), so the mid-path pruning must stand down —
-    // the same selector gate the early conjuncts take (`gpm/early`).
-    if path.selector.is_some() {
+    // A selective path selector chooses among the pattern's full candidate set
+    // (a MATCH-WHERE predicate narrows the already-selected path), so the
+    // mid-path pruning must stand down — the same selector gate the early
+    // conjuncts take (`gpm/early`).
+    if path.has_selective_selector() {
         return Vec::new();
     }
     let quantifieds: Vec<&QuantifiedPathPattern> = path
@@ -444,6 +444,7 @@ fn element_binding_names(element: &PatternElement, out: &mut HashSet<String>) {
 }
 
 /// What a row that passed the reduce's checks becomes.
+#[derive(Clone, Copy)]
 pub(crate) enum ReduceSink<'a> {
     /// The filter-only reduce `match_clause` builds when a cap rides a
     /// `WHERE`-bearing walk without a sink projection (LABS-853): the
@@ -483,6 +484,7 @@ impl<'a> ReduceSink<'a> {
 /// What the last pattern of a `MATCH` evaluates before a row is stored
 /// — the plain spec bundle `reduce_row` reads (moved from `expand`, the
 /// home every consumer already reaches).
+#[derive(Clone, Copy)]
 pub(crate) struct MatchReduce<'a> {
     pub sink: ReduceSink<'a>,
     pub patterns: &'a [PathPattern],
@@ -494,6 +496,32 @@ pub(crate) struct MatchReduce<'a> {
     /// pattern-shape half of the question is answered there from
     /// `patterns` and `where_clause`.
     pub single_input: bool,
+}
+
+impl<'a> MatchReduce<'a> {
+    /// The folding sink attached to this reduce, if any.
+    pub(crate) fn fold(&self) -> Option<&'a dyn RowFold> {
+        match self.sink {
+            ReduceSink::Fold(fold) => Some(fold),
+            ReduceSink::Filter | ReduceSink::Project(_) => None,
+        }
+    }
+
+    /// Split a folding reduce into its [`RowFold`] and a [`ReduceSink::Filter`]
+    /// copy so callers that buffer rows before committing to a fold can still
+    /// run the same inline/`WHERE` filter inside the loop. Returns `None` for
+    /// non-folding sinks (`Filter`, `Project`) so a sink projection is never
+    /// silently dropped.
+    pub(crate) fn defer_fold(&self) -> Option<(&'a dyn RowFold, Self)> {
+        let fold = self.fold()?;
+        Some((
+            fold,
+            Self {
+                sink: ReduceSink::Filter,
+                ..*self
+            },
+        ))
+    }
 }
 
 /// A consumer that takes a `MATCH`'s finished rows one at a time instead of
@@ -521,10 +549,20 @@ pub(crate) trait RowFold {
         false
     }
 
-    /// Whether this consumer is a pass-through `Page` whose `LIMIT` is spent
-    /// and needs no more rows from the producer.
+    /// Remaining rows needed before [`Self::page_full`] can become `true`, or
+    /// `None` when the consumer has no early-stop page bound (an aggregation,
+    /// an ordered top-k window, a count-only sink, or an unbounded collector).
+    /// This is the single page-budget method implementations override;
+    /// [`Self::page_full`] derives from it (`== Some(0)`).
+    fn page_bound(&self) -> Option<usize> {
+        None
+    }
+
+    /// Whether this consumer is a pass-through `Page` or bounded collector
+    /// whose `LIMIT` is spent and needs no more rows from the producer.
+    /// Derived from [`Self::page_bound`].
     fn page_full(&self) -> bool {
-        false
+        self.page_bound() == Some(0)
     }
 
     /// Consume up to `available` leading `SKIP` slots in O(1) when an
@@ -539,14 +577,33 @@ pub(crate) trait RowFold {
     }
 
     /// A finished container a rung built (the batch chain, the contracted
-    /// kernels) offered whole. The default folds it row by row, uncharged
-    /// (an aggregation keeps its historical answer: the container is
-    /// consumed at once); a consumer that buffers the rows onward charges
-    /// the container against the expression cap first, so a kernel-built
-    /// container is refused at the cap exactly as the held path refused it.
+    /// kernels) offered whole. The default folds it row by row via
+    /// [`fold_rows`], uncharged (an aggregation keeps its historical answer:
+    /// the container is consumed at once); a consumer that buffers the rows
+    /// onward charges the container against the expression cap first, so a
+    /// kernel-built container is refused at the cap exactly as the held path
+    /// refused it. Folding stops early as soon as [`Self::page_full`] holds,
+    /// dropping any unoffered trailing rows in `rows`.
     fn offer_container(&self, graph: &ExecGraph<'_>, rows: Vec<Row>) -> Result<()> {
-        rows.into_iter().try_for_each(|row| self.offer(graph, row))
+        fold_rows(self, graph, rows)
     }
+}
+
+/// Offer `rows` into `fold` in order, stopping as soon as `fold.page_full()`
+/// holds. The one canonical batch-to-fold loop shared by stages, rungs, and
+/// deferred frontier replay.
+pub(crate) fn fold_rows<F: RowFold + ?Sized>(
+    fold: &F,
+    graph: &ExecGraph<'_>,
+    rows: Vec<Row>,
+) -> Result<()> {
+    for row in rows {
+        if fold.page_full() {
+            break;
+        }
+        fold.offer(graph, row)?;
+    }
+    Ok(())
 }
 
 /// The `MATCH` output folded into an [`Aggregation`] as it is emitted, with
@@ -642,15 +699,25 @@ impl MatchTail<'_> {
         else {
             return None;
         };
-        match reduce.sink {
-            ReduceSink::Fold(fold) if reduce.single_input => Some((reduce, fold)),
-            _ => None,
-        }
+        reduce
+            .single_input
+            .then(|| reduce.fold().map(|fold| (*reduce, fold)))
+            .flatten()
     }
 
     pub(crate) fn page_full(&self) -> bool {
-        self.single_input_fold()
-            .is_some_and(|(_, fold)| fold.page_full())
+        match self {
+            MatchTail::Finish {
+                reduce: Some(reduce),
+            } => reduce.fold().is_some_and(RowFold::page_full),
+            _ => false,
+        }
+    }
+
+    /// Whether this tail's consumer is satisfied and the walk should halt:
+    /// either the clause's own cap is full or its folding sink's page is full.
+    pub(crate) fn halted(&self, cap: Option<&MatchCap<'_>>) -> bool {
+        cap.is_some_and(MatchCap::full) || self.page_full()
     }
 
     /// Single-input, single-pattern folding sink attached to this tail, if any.
