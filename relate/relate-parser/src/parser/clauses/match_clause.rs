@@ -345,31 +345,33 @@ impl<'a> Parser<'a> {
         match_mode: MatchMode,
         match_mode_explicit: bool,
     ) -> ParseResult<()> {
-        // CIP-40: an explicit match-mode keyword
-        // cannot combine with a `shortestPath()`/`allShortestPaths()`
-        // legacy function pattern in the same MATCH clause (path-selector-
-        // mixing.feature scenarios 8/9) -- but combines freely with an
-        // *explicit* selector keyword pattern (scenario 11) or with a
-        // shortestPath function in a *separate* MATCH clause (scenario 18).
+        self.reject_explicit_mode_with_shortest_path_function(pattern, match_mode_explicit)?;
+        self.reject_selective_selector_on_multi_pattern(pattern, match_mode)?;
+        let resolved = self.resolve_shared_path_mode(pattern)?;
+        if match_mode == MatchMode::RepeatableElements {
+            self.validate_repeatable_elements(pattern, resolved)?;
+        }
+        Ok(())
+    }
+
+    fn reject_explicit_mode_with_shortest_path_function(
+        &self,
+        pattern: &[Spanned<PatternPath>],
+        match_mode_explicit: bool,
+    ) -> ParseResult<()> {
         if match_mode_explicit && pattern.iter().any(|p| p.is_shortest_path_function) {
             return Err(self.error(
                 "MixingShortestPathAndMatchMode: an explicit match mode cannot be combined with a shortestPath()/allShortestPaths() pattern",
             ));
         }
-        // CIP-73, path-selector-mixing.feature scenario 14: a
-        // MATCH clause with more than one path pattern cannot have a
-        // *selective* selector (anything but the implicit/explicit `ALL`)
-        // written as an explicit keyword on any of them -- but the legacy
-        // `shortestPath()`/`allShortestPaths()` function forms are exempt
-        // (scenario 13: two `shortestPath()` patterns combine freely, each
-        // evaluated independently). CIP-60 5.4.4/05-selective-path-patterns
-        // [2]/[4]: `REPEATABLE ELEMENTS` lifts this sole-path-pattern
-        // restriction. The finer-grained CIP-60 5.4.4 rules for such a MATCH
-        // (selective patterns may only share *boundary* variables, and their
-        // own predicates can't reference a sibling pattern's variable) are
-        // not currently enforced: no TCK scenario exercises them (the
-        // CIP-60 selective-path scenarios are the spec harness `cip-eval`
-        // suite's).
+        Ok(())
+    }
+
+    fn reject_selective_selector_on_multi_pattern(
+        &self,
+        pattern: &[Spanned<PatternPath>],
+        match_mode: MatchMode,
+    ) -> ParseResult<()> {
         if match_mode != MatchMode::RepeatableElements
             && pattern.len() > 1
             && pattern
@@ -380,70 +382,42 @@ impl<'a> Parser<'a> {
                 "MultiplePathPatternsWithSelectiveSelector: a MATCH clause with more than one path pattern cannot have a selective path selector",
             ));
         }
+        Ok(())
+    }
 
-        // Rule 3: every path pattern at this depth shares one resolved path
-        // mode (explicit keyword, or the Rule 1 default of WALK).
-        let mut resolved: Option<PathMode> = None;
-        for path in pattern {
-            let m = path.mode.unwrap_or(PathMode::Walk);
-            match resolved {
-                None => resolved = Some(m),
-                Some(prev) if prev != m => {
-                    return Err(self.error(
-                        "UnsupportedCombinationOfPathModes: a graph pattern cannot mix path modes",
-                    ));
-                }
-                _ => {}
-            }
+    fn resolve_shared_path_mode(&self, pattern: &[Spanned<PatternPath>]) -> ParseResult<PathMode> {
+        let mut iter = pattern
+            .iter()
+            .map(|path| path.mode.unwrap_or(PathMode::Walk));
+        let Some(first) = iter.next() else {
+            return Ok(PathMode::Walk);
+        };
+        if iter.any(|mode| mode != first) {
+            return Err(self.error(
+                "UnsupportedCombinationOfPathModes: a graph pattern cannot mix path modes",
+            ));
         }
+        Ok(first)
+    }
 
-        if match_mode == MatchMode::RepeatableElements {
-            // Rule 4: REPEATABLE ELEMENTS only combines with WALK (including
-            // the implicit default).
-            if let Some(m) = resolved {
-                if m != PathMode::Walk {
-                    return Err(self.error(
-                        "UnsupportedCombinationOfMatchModeAndPathMode: REPEATABLE ELEMENTS only combines with WALK",
-                    ));
-                }
-            }
-            // Section 2.3.3.3 / Deviation D2: a top-level match rejects an
-            // unbounded quantified path pattern under REPEATABLE ELEMENTS
-            // (42N53 "unsafe usage of repeatable elements"), because the
-            // pattern may yield infinitely many rows. It is rejected
-            // unconditionally, regardless of any path selector that might
-            // otherwise bound it (CIP-73: confirmed for ALL,
-            // ANY, and SHORTEST alike). The doc's own claimed SHORTEST
-            // relaxation (CIP-51) is intentionally *not*
-            // implemented: without real relationship-uniqueness pruning
-            // (which REPEATABLE ELEMENTS disables), evaluating it would mean
-            // brute-force enumerating every candidate up to the group's
-            // explicit hop bound before the SHORTEST selector gets a chance
-            // to narrow anything down -- exponential in that bound on a
-            // cyclic graph. The bound itself is admission-limited by the
-            // front end's traversal-depth check (`--max-traversal-depth`,
-            // LABS-610), not by any engine iteration cap: the executor has
-            // none here.
-            //
-            // Inside an `EXISTS { … }` body the probe stops at the first
-            // row, so that shape is legal there (PathModeHourglassGraph
-            // "Outer WALK scope separate from inner WALK scope").
-            if self.exists_subquery_depth == 0 {
-                for path in pattern {
-                    let unbounded = path.elements.iter().any(|e| match e {
-                        PatternElement::Quantified(qpp) => qpp.quantifier.max.is_none(),
-                        PatternElement::Relationship(rp) => {
-                            rp.is_variable_length() && rp.max_hops.is_none()
-                        }
-                        PatternElement::Node(_) => false,
-                    });
-                    if unbounded {
-                        return Err(self.error(
-                            "UnsafeRepeatableElements: REPEATABLE ELEMENTS cannot be combined with an unbounded quantified path pattern",
-                        ));
-                    }
-                }
-            }
+    fn validate_repeatable_elements(
+        &self,
+        pattern: &[Spanned<PatternPath>],
+        resolved: PathMode,
+    ) -> ParseResult<()> {
+        if resolved != PathMode::Walk {
+            return Err(self.error(
+                "UnsupportedCombinationOfMatchModeAndPathMode: REPEATABLE ELEMENTS only combines with WALK",
+            ));
+        }
+        if self.exists_subquery_depth == 0
+            && pattern
+                .iter()
+                .any(|path| path.elements.iter().any(PatternElement::is_unbounded))
+        {
+            return Err(self.error(
+                "UnsafeRepeatableElements: REPEATABLE ELEMENTS cannot be combined with an unbounded quantified path pattern",
+            ));
         }
         Ok(())
     }

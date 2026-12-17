@@ -36,6 +36,7 @@ fn tok_literals(input: &str) -> Vec<String> {
 // The parameter-name and escape families each live in their own topic
 // module; every other topic stays in this file until it earns its own.
 mod escapes;
+mod interp_fsm;
 mod parameters;
 #[test]
 fn test_decode_char_bounds_validation_to_its_sequence() {

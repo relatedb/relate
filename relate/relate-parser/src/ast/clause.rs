@@ -398,92 +398,111 @@ pub struct SetClause {
     pub items: Vec<SetItem>,
 }
 
+/// Assignment operator of a `SET <variable> = / += <value>` item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VariableSetOp {
+    /// `=` -- replace every property on the target entity.
+    Assign,
+    /// `+=` -- merge properties into the target entity.
+    Merge,
+}
+
+/// Syntax spelling of a `SET`/`REMOVE` label-set item (`:` vs `IS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelSetSyntax {
+    Colon,
+    Is,
+}
+
+/// Shared payload of a `SET` or `REMOVE` label-set item.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LabelSet {
+    pub variable: SmallName,
+    pub labels: Vec<LabelExpr>,
+    pub syntax: LabelSetSyntax,
+}
+
+impl LabelSet {
+    pub fn targets(&self, var: &SmallName) -> bool {
+        &self.variable == var
+    }
+}
+
+fn expr_targets_variable(expr: &Expr, var: &SmallName) -> bool {
+    matches!(&expr.unparen().kind, ExprKind::Variable(v) if v == var)
+}
+
+fn property_targets_variable(target: &PropertyAccess, var: &SmallName) -> bool {
+    expr_targets_variable(&target.expr, var)
+}
+
 /// A single item in a SET clause.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetItem {
     /// Where the item was written (ADR-0867).
     pub span: SourceSpan,
-    pub property: Option<PropertyAccess>,
-    pub variable: Option<SmallName>,
-    /// Each element is a `LabelExpr::Label` (static, `SET n:A`) or
-    /// `LabelExpr::Dynamic` (CIP-162, `SET n:$(<expr>)`/`SET n IS $(<expr>)`)
-    /// atom -- the parser never produces any other `LabelExpr` variant here
-    /// (no `&`/`|`/`!`/`%`/grouping). See `RemoveItem::labels`.
-    pub labels: Vec<LabelExpr>,
-    pub value: Option<Expr>,
-    pub merge: bool,
-    /// True if this label item used the CIP-126 `IS` keyword (`SET n IS A`)
-    /// rather than `:` (`SET n:A`). Only meaningful when `labels` is
-    /// non-empty. Used for the CIP-40/CIP-126 statement-level rule that
-    /// forbids mixing `IS` with a colon-conjunction (`:A:B`) anywhere in the
-    /// same statement.
-    pub is_keyword: bool,
-    /// CIP-162 "Alternatives" section: `SET labels(<expr>) = / += / -=
-    /// <expr>`. Per the proposal's own text this was never shipped in Neo4j
-    /// ("we have decided to implement the rest first, and leave this as a
-    /// potential future extension") -- Relate implements it anyway as
-    /// the CIP's stated target semantics. `Some((target_expr, op))` when
-    /// this item is that form, with `target_expr` the node expression
-    /// inside `labels(...)` and `value` (above) holding the RHS list
-    /// expression.
-    pub labels_function: Option<(Expr, LabelsFunctionOp)>,
+    pub kind: SetItemKind,
+}
+
+/// The four mutually exclusive forms of a `SET` item.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SetItemKind {
+    /// `SET <property> = <value>`.
+    Property { target: PropertyAccess, value: Expr },
+    /// `SET <variable> = <value>` or `SET <variable> += <value>`.
+    Variable {
+        variable: SmallName,
+        value: Expr,
+        op: VariableSetOp,
+    },
+    /// `SET <variable>:<labels>` or `SET <variable> IS <labels>`.
+    Labels(LabelSet),
+    /// `SET labels(<target>) <op> <value>`.
+    LabelsFunction {
+        target: Expr,
+        op: LabelsFunctionOp,
+        value: Expr,
+    },
 }
 
 impl SetItem {
-    /// `SET <property> = <value>`.
-    pub fn property_assignment(property: PropertyAccess, value: Expr) -> Self {
-        Self {
-            property: Some(property),
-            variable: None,
-            labels: Vec::new(),
-            value: Some(value),
-            merge: false,
-            is_keyword: false,
-            labels_function: None,
-            span: SourceSpan::default(),
+    pub fn new(span: SourceSpan, kind: SetItemKind) -> Self {
+        Self { span, kind }
+    }
+
+    pub fn value(&self) -> Option<&Expr> {
+        match &self.kind {
+            SetItemKind::Property { value, .. }
+            | SetItemKind::Variable { value, .. }
+            | SetItemKind::LabelsFunction { value, .. } => Some(value),
+            SetItemKind::Labels(_) => None,
         }
     }
 
-    /// `SET <variable> = <value>`, or `SET <variable> += <value>` when
-    /// `merge` is set.
-    pub fn variable_assignment(variable: SmallName, value: Expr, merge: bool) -> Self {
-        Self {
-            property: None,
-            variable: Some(variable),
-            labels: Vec::new(),
-            value: Some(value),
-            merge,
-            is_keyword: false,
-            labels_function: None,
-            span: SourceSpan::default(),
+    pub(crate) fn label_set(&self) -> Option<&LabelSet> {
+        match &self.kind {
+            SetItemKind::Labels(set) => Some(set),
+            SetItemKind::Property { .. }
+            | SetItemKind::Variable { .. }
+            | SetItemKind::LabelsFunction { .. } => None,
         }
     }
 
-    /// `SET <variable>:<labels>` (or `IS <labels>` when `is_keyword`).
-    pub fn label_set(variable: SmallName, labels: Vec<LabelExpr>, is_keyword: bool) -> Self {
-        Self {
-            property: None,
-            variable: Some(variable),
-            labels,
-            value: None,
-            merge: false,
-            is_keyword,
-            labels_function: None,
-            span: SourceSpan::default(),
+    pub fn labels(&self) -> &[LabelExpr] {
+        match &self.kind {
+            SetItemKind::Labels(set) => &set.labels,
+            SetItemKind::Property { .. }
+            | SetItemKind::Variable { .. }
+            | SetItemKind::LabelsFunction { .. } => &[],
         }
     }
 
-    /// `SET labels(<target>) <op> <value>`.
-    pub fn labels_function(target: Expr, op: LabelsFunctionOp, value: Expr) -> Self {
-        Self {
-            property: None,
-            variable: None,
-            labels: Vec::new(),
-            value: Some(value),
-            merge: false,
-            is_keyword: false,
-            labels_function: Some((target, op)),
-            span: SourceSpan::default(),
+    pub fn targets_variable(&self, var: &SmallName) -> bool {
+        match &self.kind {
+            SetItemKind::Variable { variable, .. } => variable == var,
+            SetItemKind::Labels(set) => set.targets(var),
+            SetItemKind::Property { target, .. } => property_targets_variable(target, var),
+            SetItemKind::LabelsFunction { target, .. } => expr_targets_variable(target, var),
         }
     }
 }
@@ -510,12 +529,43 @@ pub struct RemoveClause {
 pub struct RemoveItem {
     /// Where the item was written (ADR-0867).
     pub span: SourceSpan,
-    pub property: Option<PropertyAccess>,
-    pub variable: Option<SmallName>,
-    /// See `SetItem::labels` (CIP-162 dynamic-label atoms allowed here too).
-    pub labels: Vec<LabelExpr>,
-    /// See `SetItem::is_keyword`.
-    pub is_keyword: bool,
+    pub kind: RemoveItemKind,
+}
+
+/// The two mutually exclusive forms of a `REMOVE` item.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RemoveItemKind {
+    /// `REMOVE <property>`.
+    Property(PropertyAccess),
+    /// `REMOVE <variable>:<labels>` or `REMOVE <variable> IS <labels>`.
+    Labels(LabelSet),
+}
+
+impl RemoveItem {
+    pub fn new(span: SourceSpan, kind: RemoveItemKind) -> Self {
+        Self { span, kind }
+    }
+
+    pub(crate) fn label_set(&self) -> Option<&LabelSet> {
+        match &self.kind {
+            RemoveItemKind::Labels(set) => Some(set),
+            RemoveItemKind::Property(_) => None,
+        }
+    }
+
+    pub fn labels(&self) -> &[LabelExpr] {
+        match &self.kind {
+            RemoveItemKind::Labels(set) => &set.labels,
+            RemoveItemKind::Property(_) => &[],
+        }
+    }
+
+    pub fn targets_variable(&self, var: &SmallName) -> bool {
+        match &self.kind {
+            RemoveItemKind::Labels(set) => set.targets(var),
+            RemoveItemKind::Property(target) => property_targets_variable(target, var),
+        }
+    }
 }
 
 /// RETURN clause.
@@ -699,12 +749,12 @@ impl UseClause {
     /// end to end by `use_routing.rs`.
     pub fn static_graph_name(&self) -> Option<String> {
         fn name(expr: &Expr) -> Option<String> {
-            match &expr.kind {
+            match &expr.unparen().kind {
                 ExprKind::Variable(name) => Some(name.to_string()),
                 ExprKind::Literal(LiteralValue::String(text)) => Some(text.clone()),
-                ExprKind::Paren(inner) => name(inner),
-                ExprKind::Property(access) if access.key_expr.is_none() => {
-                    Some(format!("{}.{}", name(&access.expr)?, access.property))
+                ExprKind::Property(access) => {
+                    let property = access.static_property()?;
+                    Some(format!("{}.{}", name(&access.expr)?, property))
                 }
                 _ => None,
             }

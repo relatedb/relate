@@ -2,6 +2,7 @@ use super::*;
 
 mod admin;
 mod annotations;
+mod ast_forms;
 mod braces;
 mod case_keyword_operand;
 mod case_operand;
@@ -9,6 +10,9 @@ mod comprehension_where;
 mod conditionals;
 mod cypher_prefix;
 mod expressions;
+mod fsm_comprehension_where_model;
+mod fsm_hop_param_model;
+mod fsm_interp_model;
 mod gql_for;
 mod gql_value;
 mod graph_types;

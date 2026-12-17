@@ -26,7 +26,7 @@ fn bounds(stmt: &Statement) -> (Option<u32>, Option<u32>) {
             _ => None,
         })
         .expect("a relationship");
-    (rel.min_hops, rel.max_hops)
+    (rel.length.min(), rel.length.max())
 }
 
 fn parse(src: &str, n: HopArg) -> Result<ParsedStatement, crate::ParseError> {

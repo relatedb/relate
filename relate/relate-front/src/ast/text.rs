@@ -50,13 +50,14 @@ fn not_prefix(negated: bool) -> &'static str {
 /// the renderer does not model.
 fn render_expr(expr: &Expr) -> Option<String> {
     Some(match &expr.kind {
-        ExprKind::Property(property) => {
-            format!(
-                "{}.{}",
-                render_expr(&property.expr)?,
-                name_text(&property.property)
-            )
-        }
+        ExprKind::Property(property) => match &property.key {
+            relate_parser::PropertyKey::Static(name) => {
+                format!("{}.{}", render_expr(&property.expr)?, name_text(name))
+            }
+            relate_parser::PropertyKey::Dynamic(key) => {
+                format!("{}[{}]", render_expr(&property.expr)?, render_expr(key)?)
+            }
+        },
         ExprKind::Variable(name) => name_text(name),
         ExprKind::Parameter(parameter) => escape_unsafe_output(&parameter_reference(parameter)),
         ExprKind::Binary(binary) => format!(
@@ -109,26 +110,23 @@ fn render_expr(expr: &Expr) -> Option<String> {
                 args.join(", ")
             )
         }
-        // The subscript's one shape discriminator is `slice`: the index
-        // form is `base[index]`, the slice form `base[from..to]` with
-        // either bound optional.
         ExprKind::Subscript(sub) => {
             let base = render_expr(&sub.expr)?;
-            if sub.slice {
-                let from = match &sub.from {
-                    Some(from) => render_expr(from)?,
-                    None => String::new(),
-                };
-                let to = match &sub.to {
-                    Some(to) => render_expr(to)?,
-                    None => String::new(),
-                };
-                format!("{base}[{from}..{to}]")
-            } else {
-                let Some(index) = &sub.index else {
-                    return None;
-                };
-                format!("{base}[{}]", render_expr(index)?)
+            match &sub.kind {
+                relate_parser::SubscriptKind::Slice { from, to } => {
+                    let from = match from {
+                        Some(from) => render_expr(from)?,
+                        None => String::new(),
+                    };
+                    let to = match to {
+                        Some(to) => render_expr(to)?,
+                        None => String::new(),
+                    };
+                    format!("{base}[{from}..{to}]")
+                }
+                relate_parser::SubscriptKind::Index(index) => {
+                    format!("{base}[{}]", render_expr(index)?)
+                }
             }
         }
         ExprKind::Literal(LiteralValue::Null) => "null".to_string(),

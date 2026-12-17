@@ -257,7 +257,7 @@ pub(crate) fn walk_write_elements(
             .located(predicate.span()));
         }
         if clause.checks_pattern_props() {
-            for (_key, val_expr) in properties {
+            for val_expr in properties.exprs() {
                 check_expr_vars_defined(val_expr, scope)?;
             }
         }
@@ -324,30 +324,20 @@ fn check_no_param_property_shorthand_in_elements(
     elements: &[PatternElement],
 ) -> Result<(), EngineError> {
     for elem in elements {
-        match elem {
-            PatternElement::Node(np) => {
-                if let Some(param) = &np.properties_param {
-                    return Err(EngineError::semantic(
-                        ErrorKind::InvalidParameterUse,
-                        "a parameter may not be used as a node predicate outside of CREATE"
-                            .to_string(),
-                    )
-                    .located(param.span()));
-                }
-            }
-            PatternElement::Relationship(rp) => {
-                if let Some(param) = &rp.properties_param {
-                    return Err(EngineError::semantic(
-                        ErrorKind::InvalidParameterUse,
-                        "a parameter may not be used as a relationship predicate outside of CREATE"
-                            .to_string(),
-                    )
-                    .located(param.span()));
-                }
-            }
+        let (properties, noun) = match elem {
+            PatternElement::Node(np) => (&np.properties, "node"),
+            PatternElement::Relationship(rp) => (&rp.properties, "relationship"),
             PatternElement::Quantified(qpp) => {
                 check_no_param_property_shorthand_in_elements(&qpp.elements)?;
+                continue;
             }
+        };
+        if let Some(param) = properties.param() {
+            return Err(EngineError::semantic(
+                ErrorKind::InvalidParameterUse,
+                format!("a parameter may not be used as a {noun} predicate outside of CREATE"),
+            )
+            .located(param.span()));
         }
     }
     Ok(())
@@ -415,22 +405,9 @@ const SET_REMOVE_NO_ANY: &str = "$any() is not allowed in SET/REMOVE";
 /// and REMOVE's items -- every label list that lowers into a write.
 pub(crate) fn validate_set_remove_label_no_any(clauses: &[Clause]) -> Result<(), EngineError> {
     for clause in clauses {
-        match clause {
-            // Each arm only selects its items' label lists; the one
-            // loop over them is the shared helper's.
-            Clause::Set(sc) => {
-                check_items_no_any(sc.items.iter().map(|item| item.labels.as_slice()))?
-            }
-            Clause::Merge(mc) => check_items_no_any(
-                mc.on_create
-                    .iter()
-                    .chain(&mc.on_match)
-                    .map(|item| item.labels.as_slice()),
-            )?,
-            Clause::Remove(rc) => {
-                check_items_no_any(rc.items.iter().map(|item| item.labels.as_slice()))?
-            }
-            _ => {}
+        check_items_no_any(clause.set_items().map(relate_parser::SetItem::labels))?;
+        if let Clause::Remove(rc) = clause {
+            check_items_no_any(rc.items.iter().map(relate_parser::RemoveItem::labels))?;
         }
     }
     Ok(())
@@ -516,13 +493,14 @@ pub(crate) fn validate_merge_bindings(
                     // For MERGE, a bound node used as endpoint for relationships is ok
                     // But a bare MERGE (n) or MERGE (n:Label) where n is already bound is an error,
                     // and even with rels, introducing new labels/properties is an error
-                    let introduces_shape = np.label_expr.is_some() || !np.properties.is_empty();
-                    if is_redeclared(var, bound_vars, shadowable) && (!has_rels || introduces_shape)
-                    {
-                        return Err(var
-                            .with_str(EngineError::duplicate_variable)
-                            .located(np.variable_span.0));
-                    }
+                    let introduces_shape = super::self_reference::declares_shape(np);
+                    declare_new_name(
+                        var,
+                        |name| bound_vars.contains(name),
+                        |name| shadowable.contains(name),
+                        has_rels && !introduces_shape,
+                        np.variable_span.0,
+                    )?;
                 }
             }
             PatternElement::Relationship(rp) => {

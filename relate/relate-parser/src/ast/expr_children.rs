@@ -2,7 +2,10 @@
 //! structural (non-expression) children in one visit-ordered enumeration,
 //! in a shared and a mutable spelling generated from a single definition.
 
-use super::{Expr, ExprKind, InterpPart, LabelExpr, MapProjectionItem, PatternPath, Statement};
+use super::{
+    Expr, ExprKind, InterpPart, LabelExpr, MapProjectionItem, PatternPath, PropertyKey, Statement,
+    SubscriptKind,
+};
 use relate_model::Spanned;
 
 /// One direct child of an [`Expr`] node, in the table's visit order.
@@ -80,7 +83,9 @@ macro_rules! edge_table {
             }
             ExprKind::Property(p) => {
                 edge_table!(@expr $f, $edge, $($r)+ p.expr);
-                edge_table!(@opt $f, $edge, $($r)+ p.key_expr);
+                if let PropertyKey::Dynamic(key) = $($r)+ p.key {
+                    edge_table!(@expr $f, $edge, key);
+                }
             }
             ExprKind::FunctionCall(fc) => edge_table!(@exprs $f, $edge, fc.args.$iter()),
             ExprKind::Binary(b) => edge_table!(@exprs $f, $edge, [$($r)+ b.left, $($r)+ b.right]),
@@ -126,9 +131,13 @@ macro_rules! edge_table {
                 [$($r)+ r.init_expr, $($r)+ r.list_expr, $($r)+ r.expression, $($r)+ r.predicate]),
             ExprKind::Subscript(s) => {
                 edge_table!(@expr $f, $edge, $($r)+ s.expr);
-                edge_table!(@opt $f, $edge, $($r)+ s.index);
-                edge_table!(@opt $f, $edge, $($r)+ s.from);
-                edge_table!(@opt $f, $edge, $($r)+ s.to);
+                match $($r)+ s.kind {
+                    SubscriptKind::Index(index) => edge_table!(@expr $f, $edge, index),
+                    SubscriptKind::Slice { from, to } => {
+                        edge_table!(@opt $f, $edge, from);
+                        edge_table!(@opt $f, $edge, to);
+                    }
+                }
             }
             ExprKind::Quantifier(q) => {
                 edge_table!(@expr $f, $edge, $($r)+ q.list);

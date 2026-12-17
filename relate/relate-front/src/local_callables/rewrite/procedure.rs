@@ -343,7 +343,7 @@ fn yield_mapping(
             // (its error path); the items come from each arm at the mapping
             // site, not from this head RETURN.
             require_terminal_return(body_stmt)?;
-            let mut columns = Vec::with_capacity(call.yields.items.len());
+            let mut columns = Vec::with_capacity(call.yields.items().len());
             for (yield_name, alias, final_name) in call.yields.pairs() {
                 if !exports.contains(yield_name) {
                     return Err(Error::syntax(format!(

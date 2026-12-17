@@ -103,8 +103,8 @@ fn label_predicate(var: &str, label_expr: LabelExpr, negated: bool, strict: bool
 /// A SET/REMOVE item's label list, as an `And`.
 fn set_labels(s: &Statement) -> LabelExpr {
     match &s.clauses[1] {
-        Clause::Set(sc) => LabelExpr::And(sc.items[0].labels.clone()),
-        Clause::Remove(rc) => LabelExpr::And(rc.items[0].labels.clone()),
+        Clause::Set(sc) => LabelExpr::And(sc.items[0].labels().to_vec()),
+        Clause::Remove(rc) => LabelExpr::And(rc.items[0].labels().to_vec()),
         other => panic!("expected SET or REMOVE, got {other:?}"),
     }
 }

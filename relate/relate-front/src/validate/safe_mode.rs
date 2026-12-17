@@ -449,13 +449,10 @@ fn clause_reads_graph_expr(clause: &Clause) -> bool {
         }
         Clause::Unwind(uw) => reads_graph_expr(&uw.expr),
         Clause::Foreach(foreach) => reads_graph_expr(&foreach.list_expr),
-        Clause::Set(set) => set.items.iter().any(|item| opt_reads_graph(&item.value)),
+        Clause::Set(_) | Clause::Merge(_) => {
+            exprs_read_graph(clause.set_items().filter_map(relate_parser::SetItem::value))
+        }
         Clause::Delete(del) => exprs_read_graph(del.expressions.iter()),
-        Clause::Merge(mc) => mc
-            .on_create
-            .iter()
-            .chain(&mc.on_match)
-            .any(|item| opt_reads_graph(&item.value)),
         Clause::CallProcedure(cp) => {
             exprs_read_graph(cp.args.iter()) || opt_reads_graph(&cp.where_expr)
         }
@@ -539,10 +536,8 @@ fn is_unique_key_lookup(clauses: &[Clause], unique_keys: &[UniqueNodeKey]) -> bo
     }
     let mut pinned_props = IdentHashSet::<SmallName>::default();
     let var = node.variable.as_ref();
-    for (prop, rhs) in &node.properties {
-        if !rhs_disqualifies_unique_key(rhs, var) {
-            pinned_props.insert(prop.clone());
-        }
+    for (prop, rhs) in node.properties.map_entries() {
+        pin_static_scalar(&mut pinned_props, prop, rhs, var);
     }
     if let Some(var) = var {
         for where_expr in [
@@ -585,6 +580,17 @@ fn collect_required_labels(expr: &relate_parser::LabelExpr, out: &mut IdentHashS
     }
 }
 
+fn pin_static_scalar(
+    out: &mut IdentHashSet<SmallName>,
+    prop: &SmallName,
+    rhs: &Expr,
+    var: Option<&SmallName>,
+) {
+    if !rhs_disqualifies_unique_key(rhs, var) {
+        out.insert(prop.clone());
+    }
+}
+
 fn collect_equality_pinned_props(expr: &Expr, var: &SmallName, out: &mut IdentHashSet<SmallName>) {
     match &expr.unparen().kind {
         ExprKind::Binary(bin) if bin.op.eq_ignore_ascii_case("AND") => {
@@ -592,15 +598,15 @@ fn collect_equality_pinned_props(expr: &Expr, var: &SmallName, out: &mut IdentHa
             collect_equality_pinned_props(&bin.right, var, out);
         }
         ExprKind::Comparison(cmp) if cmp.op == "=" => {
-            if let Some(prop) = var_static_property(&cmp.left, var) {
-                if !rhs_disqualifies_unique_key(&cmp.right, Some(var)) {
-                    out.insert(prop.clone());
-                }
-            } else if let Some(prop) = var_static_property(&cmp.right, var) {
-                if !rhs_disqualifies_unique_key(&cmp.left, Some(var)) {
-                    out.insert(prop.clone());
-                }
-            }
+            let (prop, value) = match (
+                var_static_property(&cmp.left, var),
+                var_static_property(&cmp.right, var),
+            ) {
+                (Some(prop), _) => (prop, &cmp.right),
+                (None, Some(prop)) => (prop, &cmp.left),
+                (None, None) => return,
+            };
+            pin_static_scalar(out, prop, value, Some(var));
         }
         _ => {}
     }
@@ -610,11 +616,9 @@ fn var_static_property<'a>(expr: &'a Expr, var: &SmallName) -> Option<&'a SmallN
     let ExprKind::Property(prop) = &expr.unparen().kind else {
         return None;
     };
-    if prop.key_expr.is_some() {
-        return None;
-    }
+    let property = prop.static_property()?;
     match &prop.expr.unparen().kind {
-        ExprKind::Variable(name) if name == var => Some(&prop.property),
+        ExprKind::Variable(name) if name == var => Some(property),
         _ => None,
     }
 }

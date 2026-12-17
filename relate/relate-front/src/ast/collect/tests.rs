@@ -5,6 +5,15 @@ use super::super::tree::tests::return_expr_of;
 use super::*;
 use crate::agg::contains_aggregation;
 
+fn dynamic_key_property(key: Expr) -> Expr {
+    Expr::unspanned(ExprKind::Property(Box::new(
+        relate_parser::PropertyAccess {
+            expr: Expr::unspanned(ExprKind::Variable(SmallName::from_name("n"))),
+            key: relate_parser::PropertyKey::Dynamic(key),
+        },
+    )))
+}
+
 #[test]
 fn collect_expr_variables_matches_historical_reach() {
     // The walker-based collector must visit exactly the node set the
@@ -36,15 +45,9 @@ fn collect_expr_variables_matches_historical_reach() {
     // A dynamic property KEY (`n[<expr>]`) is not descended into; the
     // value side is. (Only SET/REMOVE targets parse key_expr, so build
     // the node directly.)
-    let e = Expr::unspanned(ExprKind::Property(Box::new(
-        relate_parser::PropertyAccess {
-            expr: Expr::unspanned(ExprKind::Variable(SmallName::from_name("n"))),
-            property: SmallName::from_name(""),
-            key_expr: Some(Expr::unspanned(ExprKind::Variable(SmallName::from_name(
-                "k",
-            )))),
-        },
-    )));
+    let e = dynamic_key_property(Expr::unspanned(ExprKind::Variable(SmallName::from_name(
+        "k",
+    ))));
     let mut vars = IdentHashSet::default();
     collect_expr_variables(&e, &mut vars);
     assert!(vars.contains(&SmallName::from("n")));
@@ -101,13 +104,7 @@ fn contains_aggregation_matches_historical_reach() {
         "RETURN collect(x)[0]"
     )));
     // Nor one hiding in a dynamic property key.
-    let e = Expr::unspanned(ExprKind::Property(Box::new(
-        relate_parser::PropertyAccess {
-            expr: Expr::unspanned(ExprKind::Variable(SmallName::from_name("n"))),
-            property: SmallName::from_name(""),
-            key_expr: Some(Expr::unspanned(ExprKind::CountStar)),
-        },
-    )));
+    let e = dynamic_key_property(Expr::unspanned(ExprKind::CountStar));
     assert!(!contains_aggregation(&e));
 }
 

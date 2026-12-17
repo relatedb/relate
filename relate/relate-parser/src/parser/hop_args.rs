@@ -37,3 +37,50 @@ pub struct ParsedStatement {
     pub statement: crate::ast::Statement,
     pub hop_param_bounds: Vec<ResolvedHopParam>,
 }
+
+/// Parameterized hop-bound state owned by the parser: `Unbound` outside
+/// `parse_with_hop_args`, or `Bound` holding the lookup callback and resolved
+/// bounds together so resolved bounds cannot exist without bound args.
+#[derive(Default)]
+pub(super) enum HopParamState<'a> {
+    #[default]
+    Unbound,
+    Bound {
+        args: HopArgs<'a>,
+        resolved: Vec<ResolvedHopParam>,
+    },
+}
+
+impl<'a> HopParamState<'a> {
+    pub(super) fn bound(args: HopArgs<'a>) -> Self {
+        Self::Bound {
+            args,
+            resolved: Vec::new(),
+        }
+    }
+
+    pub(super) fn lookup(&self, name: &str) -> Option<HopArg> {
+        match self {
+            Self::Unbound => None,
+            Self::Bound { args, .. } => Some(args(name)),
+        }
+    }
+
+    pub(super) fn record(&mut self, name: String, value: u32) {
+        match self {
+            Self::Bound { resolved, .. } => resolved.push(ResolvedHopParam { name, value }),
+            Self::Unbound => unreachable!("record requires HopParamState::Bound"),
+        }
+    }
+
+    pub(super) fn into_canonical_bounds(self) -> Vec<ResolvedHopParam> {
+        match self {
+            Self::Unbound => Vec::new(),
+            Self::Bound { mut resolved, .. } => {
+                resolved.sort_by(|a, b| a.name.cmp(&b.name));
+                resolved.dedup_by(|a, b| a.name == b.name);
+                resolved
+            }
+        }
+    }
+}

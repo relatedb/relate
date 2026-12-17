@@ -119,14 +119,14 @@ pub(crate) fn flatten_binary<'a>(expr: &'a Expr, op: &str, out: &mut Vec<&'a Exp
 /// `canonical_name` vocabulary) and the search filter's property
 /// predicates read it.
 pub(crate) fn var_property(e: &Expr) -> Option<(&SmallName, &SmallName)> {
-    if let ExprKind::Property(pa) = &unparen(e).kind {
-        if pa.key_expr.is_none() {
-            if let ExprKind::Variable(v) = &unparen(&pa.expr).kind {
-                return Some((v, &pa.property));
-            }
-        }
+    let ExprKind::Property(pa) = &unparen(e).kind else {
+        return None;
+    };
+    let property = pa.static_property()?;
+    match &unparen(&pa.expr).kind {
+        ExprKind::Variable(v) => Some((v, property)),
+        _ => None,
     }
-    None
 }
 
 /// Arguments of `e` when it is a function call whose name matches one of

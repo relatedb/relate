@@ -462,13 +462,13 @@ impl<'a> PatternBindings<'a> {
             PatternElement::Node(node) => self.bind_node(
                 node.variable.as_ref(),
                 node.label_expr.as_deref(),
-                &node.properties,
+                node.properties.map_entries(),
                 node.where_expr.as_ref(),
             ),
             PatternElement::Relationship(rel) => self.bind_relationship(
                 rel.variable.as_ref(),
                 rel.type_expr.as_deref(),
-                &rel.properties,
+                rel.properties.map_entries(),
                 rel.where_expr.as_ref(),
             ),
             PatternElement::Quantified(qpp) => {

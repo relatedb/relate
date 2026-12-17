@@ -41,7 +41,6 @@ impl<'a> Parser<'a> {
         // The fact comes back from the type-spec parse itself, so a
         // `HasLabel` or node-pattern parse of the same spelling cannot
         // leave it set behind this element.
-        let mut legacy_pipe_colon = false;
         if matches!(self.peek_type(), TokenType::Colon | TokenType::IS) {
             // Same element-chain scope as the node arm: the
             // `{` of an inline rel property map is not a projection.
@@ -50,7 +49,7 @@ impl<'a> Parser<'a> {
             let spec = self.with_pattern_element_depth(|p| p.parse_label_spec(true))?;
             self.note_pattern_spec_clause_local(&spec);
             rel.type_expr = Some(self.spanned(spec.expr, spec_start));
-            legacy_pipe_colon = spec.saw_legacy_pipe_colon;
+            rel.legacy_type_separator = spec.saw_legacy_pipe_colon;
         }
         // The element's variable, properties and hop bounds are read
         // after the type spec, so the verdict waits until they are all
@@ -59,18 +58,11 @@ impl<'a> Parser<'a> {
         // Variable length *min..max
         if self.peek_type() == TokenType::Star {
             let (min, max, min_span) = self.parse_legacy_hop_bounds()?;
-            rel.min_hops = Some(min);
-            rel.min_hops_span = SourceSpan(min_span);
-            rel.max_hops = max;
-            // A negation/wildcard type expression on the legacy
-            // bracket-syntax variable-length form is accepted: it is
-            // the same AST the GPM postfix form `()-[:!A&!B]->*()`
-            // normalizes to (CIP-28 Form 5), so rejecting the bracket
-            // spelling alone is a syntax-gap, not a semantic rule
-            // (Neo4j GpmSyntaxMixingAcceptance "Var-length relationship
-            // with GPM relationship type expression - OK"; the CIP-40
-            // quantifier-mixing [12] DEVIATION row captured the older
-            // rejection and is retired with it).
+            rel.length = RelLength::VarLen {
+                min,
+                min_span: SourceSpan(min_span),
+                max,
+            };
         }
 
         // Property spec, then the element-pattern WHERE (CIP-18); the WHERE is
@@ -82,19 +74,16 @@ impl<'a> Parser<'a> {
         // predicate - OK"; the quantifier-mixing DEVIATION row
         // captured the older rejection and is retired with it).
         let tail = self.parse_element_property_and_where()?;
-        rel.has_properties = tail.has_properties;
         rel.properties = tail.properties;
-        rel.properties_param = tail.properties_param;
         rel.where_expr = tail.where_expr;
 
-        if legacy_pipe_colon
-            && (rel.variable.is_some() || rel.has_properties || rel.is_variable_length())
+        if rel.legacy_type_separator
+            && (rel.variable.is_some() || rel.properties.is_present() || rel.is_variable_length())
         {
             return Err(self.error(
                 "InvalidRelationshipPattern: the semantics of using colon in the separation of alternative relationship types in conjunction with the use of variable binding, inlined property predicates, or variable length is no longer supported. Please separate the relationship types with a single bar between them instead",
             ));
         }
-        rel.legacy_type_separator = legacy_pipe_colon;
 
         // A malformed relationship bracket (a stray `..`/`-`/token where the
         // closing `]` is expected — Match4 [9] `[:LIKES..]`, [10]

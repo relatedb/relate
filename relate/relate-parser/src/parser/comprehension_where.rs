@@ -1,15 +1,13 @@
 //! The comprehension-WHERE `|` disambiguation — one Parser state family:
-//! the context ([`ComprehensionWhereContext`], the value of the
+//! the active state ([`ActiveComprehensionWhere`], the value of the
 //! `comprehension_where` field on the parser core: the construct's closer
-//! token plus the index of its own opener), the one-pass pipe scan
-//! ([`PipeScan`], the `comprehension_pipe_scan` field, computed when the
-//! context is entered so the per-pipe classification is a lookup, never a
-//! re-walk), the one scoped lifecycle owner
-//! ([`Parser::with_comprehension_where`]), the one commit-on-success
-//! mechanism both `|`-separated grammars resolve the ambiguity through
-//! ([`Parser::ambiguous_pipe_continuation`], with the grammar-specific
-//! tail classifications living beside their grammars), and the one shared
-//! context fact both classifications read
+//! token paired with its one-pass [`PipeScan`], computed when the context is
+//! entered so the per-pipe classification is a lookup, never a re-walk), the
+//! one scoped lifecycle owner ([`Parser::with_comprehension_where`]), the
+//! one commit-on-success mechanism both `|`-separated grammars resolve the
+//! ambiguity through ([`Parser::ambiguous_pipe_continuation`], with the
+//! grammar-specific tail classifications living beside their grammars), and
+//! the one shared context fact both classifications read
 //! ([`Parser::comprehension_where_yields_the_pipe`]) — split out of
 //! `mod.rs` the way `speculation.rs` and `side_effects.rs` hold their own
 //! state families, so the parser core's field list stays grammar-only.
@@ -29,7 +27,7 @@ use crate::token::TokenType;
 /// the map, live's reading), `}` for the CIP-272 map form. The opener
 /// bounds the one-pass [`PipeScan`]'s span, and tells it which brackets
 /// are the construct's own and which an inner group's.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct ComprehensionWhereContext {
     /// The token that closes the comprehension.
     pub(super) closer: TokenType,
@@ -37,30 +35,63 @@ pub(super) struct ComprehensionWhereContext {
     pub(super) opener: usize,
 }
 
+/// The active comprehension-WHERE state: its closer token and the one-pass
+/// [`PipeScan`] built from the opener, held as one unit with a single
+/// `opener` so `(Some, None)`, `(None, Some)`, or mismatched openers are
+/// unrepresentable.
+pub(super) struct ActiveComprehensionWhere {
+    closer: TokenType,
+    scan: PipeScan,
+}
+
+impl ActiveComprehensionWhere {
+    fn enter(parser: &Parser<'_>, context: ComprehensionWhereContext) -> Self {
+        let scan = PipeScan::of(parser, context);
+        Self {
+            closer: context.closer,
+            scan,
+        }
+    }
+
+    pub(super) fn context(&self) -> ComprehensionWhereContext {
+        ComprehensionWhereContext {
+            closer: self.closer,
+            opener: self.scan.opener,
+        }
+    }
+
+    fn depth_before(&self, pos: usize) -> Option<u32> {
+        self.scan.depth_before(pos)
+    }
+
+    fn has_closer(&self) -> bool {
+        self.scan.closer.is_some()
+    }
+
+    fn has_top_level_pipe_at_or_after(&self, pos: usize) -> bool {
+        self.scan.has_top_level_pipe_at_or_after(pos)
+    }
+
+    fn ends_at_closer(&self, pos: usize, peek: TokenType) -> bool {
+        match self.scan.closer {
+            Some(closer) => closer == pos,
+            None => self.closer == peek,
+        }
+    }
+}
+
 /// The one-pass scan of a comprehension's token span, computed when the
 /// comprehension-WHERE context is entered
 /// ([`Parser::with_comprehension_where`]) so the per-pipe classification
 /// is a pair of lookups — never a re-walk per pipe, which a long chain
-/// (`x:A|B|…|Z | x`) would turn quadratic. Records the bracket depth
-/// after every token of the span, the last top-level `|` before the
-/// closer (the only one any classification asks about), and the
-/// closer's own position.
+/// (`x:A|B|…|Z | x`) would turn quadratic. Records the opener, the bracket
+/// depth after every token of the span, the last top-level `|` before the
+/// closer (the only one any classification asks about), and the closer's
+/// own position.
 pub(super) struct PipeScan {
-    /// The token index of the comprehension's own opener — the span's
-    /// first token is one past it.
     opener: usize,
-    /// The bracket depth (relative to the construct's interior) after
-    /// each token from `opener + 1` on: `depths[k]` is the depth after
-    /// token `opener + 1 + k`, so the depth in effect just before
-    /// position `pos` is `depths[pos - opener - 1]`.
     depths: Vec<u32>,
-    /// The position of the last top-level `|` before the closer — the
-    /// one fact the yield question reads ("is there a further pipe at or
-    /// after the cursor"): the scan walks forward, so the last pipe it
-    /// saw is the last one there is.
     last_top_level_pipe: Option<usize>,
-    /// The position of the construct's own closer, when the span closes
-    /// within the walk cap below.
     closer: Option<usize>,
 }
 
@@ -137,15 +168,10 @@ impl PipeScan {
     /// token before it. `None` when `pos` sits outside the scanned span
     /// (at or before the opener, or past a closer the scan stopped at).
     fn depth_before(&self, pos: usize) -> Option<u32> {
-        // How many span tokens sit strictly before `pos` (the span's
-        // first token is one past the opener).
         let before = pos.checked_sub(self.opener + 1)?;
         if before == 0 {
-            // At the span's first token: the construct's own top level.
             return Some(0);
         }
-        // The depth after the (`before`-th) span token — the token just
-        // before `pos`.
         self.depths.get(before - 1).copied()
     }
 
@@ -176,13 +202,10 @@ impl<'a> Parser<'a> {
         context: Option<ComprehensionWhereContext>,
         f: impl FnOnce(&mut Self) -> T,
     ) -> T {
-        let saved = self.comprehension_where;
-        let saved_scan = self.comprehension_pipe_scan.take();
-        self.comprehension_where = context;
-        self.comprehension_pipe_scan = context.map(|c| PipeScan::of(self, c));
+        let saved = self.comprehension_where.take();
+        self.comprehension_where = context.map(|c| ActiveComprehensionWhere::enter(self, c));
         let result = f(self);
         self.comprehension_where = saved;
-        self.comprehension_pipe_scan = saved_scan;
         result
     }
 
@@ -219,18 +242,12 @@ impl<'a> Parser<'a> {
     ///   malformed, unterminated input keeps the continuation reading
     ///   either way) yields it.
     fn closer_precedes_any_top_level_pipe(&self) -> bool {
-        let Some(scan) = &self.comprehension_pipe_scan else {
+        let Some(active) = &self.comprehension_where else {
             return false;
         };
-        match scan.depth_before(self.pos) {
+        match active.depth_before(self.pos) {
             Some(depth) if depth > 0 => false,
-            // At top level the pipe yields exactly when the construct's
-            // own closer arrives before any further top-level `|`.
-            Some(_) => scan.closer.is_some() && !scan.has_top_level_pipe_at_or_after(self.pos),
-            // Outside the span, or a capped/unclosed one: the fact
-            // answers no — the grammars' own classifiers may add their
-            // unscanned-span fallbacks (see
-            // [`Self::comprehension_scan_unanswered`]).
+            Some(_) => active.has_closer() && !active.has_top_level_pipe_at_or_after(self.pos),
             None => false,
         }
     }
@@ -242,9 +259,9 @@ impl<'a> Parser<'a> {
     /// value-type side's continuation whitelist yields on those tails
     /// without help.
     pub(super) fn comprehension_scan_unanswered(&self) -> bool {
-        self.comprehension_pipe_scan
+        self.comprehension_where
             .as_ref()
-            .is_some_and(|scan| scan.closer.is_none())
+            .is_some_and(|active| !active.has_closer())
     }
 
     /// The confirmation's closer check: the just-parsed map expression
@@ -252,14 +269,9 @@ impl<'a> Parser<'a> {
     /// the span closed, or (a capped or unclosed span) the context's own
     /// closer token as the very next token.
     fn map_ends_at_the_closer(&self) -> bool {
-        let Some(scan) = &self.comprehension_pipe_scan else {
-            return false;
-        };
-        if let Some(closer) = scan.closer {
-            return closer == self.pos;
-        }
         self.comprehension_where
-            .is_some_and(|c| c.closer == self.peek_type())
+            .as_ref()
+            .is_some_and(|active| active.ends_at_closer(self.pos, self.peek_type()))
     }
 
     /// The confirmation behind the comprehension-WHERE yield

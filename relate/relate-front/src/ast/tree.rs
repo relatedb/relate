@@ -558,7 +558,7 @@ fn walk_property_access_tree(
     walk: &mut TreeWalk<'_, '_>,
 ) -> Result<(), EngineError> {
     walk_expr_at(&property.expr, depths, walk)?;
-    if let Some(key) = &property.key_expr {
+    if let Some(key) = property.dynamic_key() {
         (walk.operand)(key, DynamicNameToken::PropertyKey)?;
         walk_expr_at(key, depths, walk)?;
     }
@@ -570,24 +570,24 @@ fn walk_set_item_exprs_tree(
     depths: Depths,
     walk: &mut TreeWalk<'_, '_>,
 ) -> Result<(), EngineError> {
-    if let Some(p) = &item.property {
-        walk_property_access_tree(p, depths, walk)?;
-    }
-    // `SET labels(n) = <expr>` is one construct: the function target is an
-    // ordinary expression, and its value resolves through the dynamic-label
-    // rule. Both are visited here, once, so the shape is decided in one
-    // place.
-    if let Some((target, _)) = &item.labels_function {
-        walk_expr_at(target, depths, walk)?;
-    }
-    for label in &item.labels {
-        walk_label_expr_tree(label, depths, walk, LabelSite::PatternOrWrite)?;
-    }
-    if let Some(v) = &item.value {
-        if item.labels_function.is_some() {
-            (walk.operand)(v, DynamicNameToken::Label)?;
+    match &item.kind {
+        relate_parser::SetItemKind::Property { target, value } => {
+            walk_property_access_tree(target, depths, walk)?;
+            walk_expr_at(value, depths, walk)?;
         }
-        walk_expr_at(v, depths, walk)?;
+        relate_parser::SetItemKind::Variable { value, .. } => {
+            walk_expr_at(value, depths, walk)?;
+        }
+        relate_parser::SetItemKind::Labels(set) => {
+            for label in &set.labels {
+                walk_label_expr_tree(label, depths, walk, LabelSite::PatternOrWrite)?;
+            }
+        }
+        relate_parser::SetItemKind::LabelsFunction { target, value, .. } => {
+            walk_expr_at(target, depths, walk)?;
+            (walk.operand)(value, DynamicNameToken::Label)?;
+            walk_expr_at(value, depths, walk)?;
+        }
     }
     Ok(())
 }
@@ -620,7 +620,6 @@ fn walk_element_exprs_tree(
         PatternElement::Node(np) => walk_element_fields_tree(
             np.label_expr.as_deref(),
             &np.properties,
-            np.properties_param.as_ref(),
             np.where_expr.as_ref(),
             depths,
             walk,
@@ -628,7 +627,6 @@ fn walk_element_exprs_tree(
         PatternElement::Relationship(rp) => walk_element_fields_tree(
             rp.type_expr.as_deref(),
             &rp.properties,
-            rp.properties_param.as_ref(),
             rp.where_expr.as_ref(),
             depths,
             walk,
@@ -645,13 +643,12 @@ fn walk_element_exprs_tree(
     Ok(())
 }
 
-/// The four-field descent a node and a relationship element share: the
-/// label (node) or type (relationship) expression, the property entries,
-/// the whole-map `$param`, and the element `WHERE`.
+/// The three-field descent a node and a relationship element share: the
+/// label (node) or type (relationship) expression, the property spec, and
+/// the element `WHERE`.
 fn walk_element_fields_tree(
     label_expr: Option<&relate_parser::LabelExpr>,
-    properties: &[(relate_names::SmallName, Expr)],
-    properties_param: Option<&Expr>,
+    properties: &relate_parser::PatternProperties,
     where_expr: Option<&Expr>,
     depths: Depths,
     walk: &mut TreeWalk<'_, '_>,
@@ -659,10 +656,7 @@ fn walk_element_fields_tree(
     if let Some(label) = label_expr {
         walk_label_expr_tree(label, depths, walk, LabelSite::PatternOrWrite)?;
     }
-    for (_, value) in properties {
-        walk_expr_at(value, depths, walk)?;
-    }
-    for expr in properties_param.into_iter().chain(where_expr) {
+    for expr in properties.exprs().chain(where_expr) {
         walk_expr_at(expr, depths, walk)?;
     }
     Ok(())

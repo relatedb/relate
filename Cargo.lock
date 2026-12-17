@@ -4064,6 +4064,7 @@ dependencies = [
 name = "relate-parser"
 version = "1.7.1"
 dependencies = [
+ "kla",
  "relate-model",
  "relate-names",
  "relate-test-support",

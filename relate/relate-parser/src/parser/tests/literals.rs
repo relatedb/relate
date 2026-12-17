@@ -338,7 +338,7 @@ fn test_parse_backticked_keyword_is_a_variable() {
             match &r.items[1].expr.kind {
                 ExprKind::Property(p) => {
                     assert_eq!(p.expr, Expr::unspanned(ExprKind::Variable("inf".into())));
-                    assert_eq!(p.property, "v");
+                    assert_eq!(p.key, PropertyKey::Static("v".into()));
                 }
                 other => panic!("expected property access on variable, got {other:?}"),
             }
@@ -359,7 +359,7 @@ fn test_parse_property_access_base_is_the_literal() {
                     p.expr,
                     Expr::unspanned(ExprKind::Literal(LiteralValue::Float(f64::INFINITY)))
                 );
-                assert_eq!(p.property, "v");
+                assert_eq!(p.key, PropertyKey::Static("v".into()));
             }
             other => panic!("expected property access, got {other:?}"),
         },
@@ -395,8 +395,14 @@ fn test_parse_keyword_names_unaffected_as_property_and_map_keys() {
     let stmt = parse("MATCH (n) SET n.inf = 1, n.nan = 2").unwrap();
     match stmt.clauses.last().unwrap() {
         Clause::Set(sc) => {
-            assert_eq!(sc.items[0].property.as_ref().unwrap().property, "inf");
-            assert_eq!(sc.items[1].property.as_ref().unwrap().property, "nan");
+            assert!(matches!(
+                &sc.items[0].kind,
+                SetItemKind::Property { target, .. } if target.key == PropertyKey::Static("inf".into())
+            ));
+            assert!(matches!(
+                &sc.items[1].kind,
+                SetItemKind::Property { target, .. } if target.key == PropertyKey::Static("nan".into())
+            ));
         }
         other => panic!("expected set clause, got {other:?}"),
     }
@@ -405,7 +411,7 @@ fn test_parse_keyword_names_unaffected_as_property_and_map_keys() {
         Clause::Return(r) => match &r.items[0].expr.kind {
             ExprKind::Property(p) => {
                 assert!(matches!(&p.expr.kind, ExprKind::Map(_)));
-                assert_eq!(p.property, "nan");
+                assert_eq!(p.key, PropertyKey::Static("nan".into()));
             }
             other => panic!("expected property access on map literal, got {other:?}"),
         },
@@ -427,7 +433,10 @@ fn test_parse_set_property_named_after_keyword() {
     let stmt = parse("MATCH (n) SET n.limit = Infinity").unwrap();
     match stmt.clauses.last().unwrap() {
         Clause::Set(sc) => {
-            assert_eq!(sc.items[0].property.as_ref().unwrap().property, "limit");
+            assert!(matches!(
+                &sc.items[0].kind,
+                SetItemKind::Property { target, .. } if target.key == PropertyKey::Static("limit".into())
+            ));
         }
         other => panic!("expected set clause, got {other:?}"),
     }

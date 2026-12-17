@@ -698,28 +698,18 @@ impl<'a> Parser<'a> {
     /// conjunction, both in the same statement).
     pub(in crate::parser) fn check_label_set_mixing(&self, clauses: &[Clause]) -> ParseResult<()> {
         for clause in clauses {
-            let items: Vec<(bool, usize)> = match clause {
-                Clause::Set(sc) => sc
-                    .items
-                    .iter()
-                    .filter(|i| !i.labels.is_empty())
-                    .map(|i| (i.is_keyword, i.labels.len()))
-                    .collect(),
-                Clause::Remove(rc) => rc
-                    .items
-                    .iter()
-                    .filter(|i| !i.labels.is_empty())
-                    .map(|i| (i.is_keyword, i.labels.len()))
-                    .collect(),
+            let sets: Vec<&LabelSet> = match clause {
+                Clause::Set(sc) => sc.items.iter().filter_map(SetItem::label_set).collect(),
+                Clause::Remove(rc) => rc.items.iter().filter_map(RemoveItem::label_set).collect(),
                 _ => continue,
             };
             let mut saw_is = false;
             let mut saw_colon_conjunction = false;
-            for (is_keyword, len) in items {
-                if is_keyword {
-                    saw_is = true;
-                } else if len > 1 {
-                    saw_colon_conjunction = true;
+            for set in sets {
+                match set.syntax {
+                    LabelSetSyntax::Is => saw_is = true,
+                    LabelSetSyntax::Colon if set.labels.len() > 1 => saw_colon_conjunction = true,
+                    LabelSetSyntax::Colon => {}
                 }
             }
             if saw_is && saw_colon_conjunction {

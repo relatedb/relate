@@ -126,7 +126,10 @@ fn a_postfix_chain_spans_from_its_base() {
         panic!("expected a subscript");
     };
     assert_eq!(text(src, &s.expr), ".b");
-    assert_eq!(text(src, s.index.as_ref().expect("index")), "0");
+    let SubscriptKind::Index(index) = &s.kind else {
+        panic!("expected index subscript");
+    };
+    assert_eq!(text(src, index), "0");
 }
 
 #[test]

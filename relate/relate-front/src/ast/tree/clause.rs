@@ -54,11 +54,15 @@ pub(super) fn walk_clause_exprs_tree(
         }
         Clause::Remove(rc) => {
             for item in &rc.items {
-                if let Some(p) = &item.property {
-                    walk_property_access_tree(p, depths, walk)?;
-                }
-                for label in &item.labels {
-                    walk_label_expr_tree(label, depths, walk, LabelSite::PatternOrWrite)?;
+                match &item.kind {
+                    relate_parser::RemoveItemKind::Property(p) => {
+                        walk_property_access_tree(p, depths, walk)?;
+                    }
+                    relate_parser::RemoveItemKind::Labels(set) => {
+                        for label in &set.labels {
+                            walk_label_expr_tree(label, depths, walk, LabelSite::PatternOrWrite)?;
+                        }
+                    }
                 }
             }
         }

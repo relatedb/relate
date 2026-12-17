@@ -445,7 +445,7 @@ fn test_variable_less_gpm_label_spec_keeps_is_introducer() {
     let stmt = parse_ok("MATCH (IS $props) RETURN `IS` AS r");
     let node = first_node(&stmt);
     assert_eq!(node.variable.as_ref(), Some(&SmallName::from_name("IS")));
-    assert!(node.properties_param.is_some(), "{node:?}");
+    assert!(node.properties.param().is_some(), "{node:?}");
 
     // A label name starts a label spec: IS introduces it, the element is
     // anonymous.
@@ -530,7 +530,7 @@ fn test_is_label_starter_lookahead_is_shared_and_offset_aware() {
     let stmt = parse_ok("MATCH (IS $props) RETURN `IS` AS r");
     let node = first_node(&stmt);
     assert_eq!(node.variable.as_ref(), Some(&SmallName::from_name("IS")));
-    assert!(node.properties_param.is_some(), "{node:?}");
+    assert!(node.properties.param().is_some(), "{node:?}");
 
     // The expression-level reader uses the same predicate: a dynamic label
     // predicate and the `[` grouping both start a label expression.

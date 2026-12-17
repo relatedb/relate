@@ -7,19 +7,26 @@ impl<'a> Parser<'a> {
         Ok(Clause::Set(Spanned::synthetic(SetClause { items })))
     }
 
-    pub(in crate::parser) fn parse_set_items(&mut self) -> ParseResult<Vec<SetItem>> {
+    fn parse_comma_separated_spanned<K, T>(
+        &mut self,
+        mut parse_kind: impl FnMut(&mut Self) -> ParseResult<K>,
+        mut wrap: impl FnMut(SourceSpan, K) -> T,
+    ) -> ParseResult<Vec<T>> {
         let mut items = Vec::new();
         loop {
             let item_at = self.start_offset();
-            let mut item = self.parse_set_item()?;
-            item.span = SourceSpan(self.span_from(item_at));
-            items.push(item);
+            let kind = parse_kind(self)?;
+            items.push(wrap(SourceSpan(self.span_from(item_at)), kind));
             if self.peek_type() != TokenType::Comma {
                 break;
             }
             self.next_token();
         }
         Ok(items)
+    }
+
+    pub(in crate::parser) fn parse_set_items(&mut self) -> ParseResult<Vec<SetItem>> {
+        self.parse_comma_separated_spanned(Self::parse_set_item, SetItem::new)
     }
 
     /// Parses zero or more trailing SET/REMOVE-target accessors after a base
@@ -67,17 +74,13 @@ impl<'a> Parser<'a> {
                 PropertyTargetAccessor::Static(name) => {
                     Expr::unspanned(ExprKind::Property(Box::new(PropertyAccess {
                         expr: entity_expr,
-                        property: name,
-                        key_expr: None,
+                        key: PropertyKey::Static(name),
                     })))
                 }
                 PropertyTargetAccessor::Dynamic(key_expr) => {
                     Expr::unspanned(ExprKind::Subscript(Box::new(SubscriptExpr {
                         expr: entity_expr,
-                        index: Some(key_expr),
-                        from: None,
-                        to: None,
-                        slice: false,
+                        kind: SubscriptKind::Index(key_expr),
                     })))
                 }
             };
@@ -85,13 +88,11 @@ impl<'a> Parser<'a> {
         match last {
             PropertyTargetAccessor::Static(name) => PropertyAccess {
                 expr: entity_expr,
-                property: name,
-                key_expr: None,
+                key: PropertyKey::Static(name),
             },
             PropertyTargetAccessor::Dynamic(key_expr) => PropertyAccess {
                 expr: entity_expr,
-                property: SmallName::from_name(""),
-                key_expr: Some(key_expr),
+                key: PropertyKey::Dynamic(key_expr),
             },
         }
     }
@@ -137,20 +138,25 @@ impl<'a> Parser<'a> {
         &mut self,
     ) -> ParseResult<PropertyAccess> {
         let expr = self.parse_postfix()?;
-        match expr.kind {
-            ExprKind::Property(pa) => Ok(*pa),
-            ExprKind::Subscript(se) if !se.slice && se.index.is_some() => Ok(PropertyAccess {
-                expr: se.expr,
-                property: SmallName::from_name(""),
-                key_expr: se.index,
-            }),
-            _ => Err(self.error(
+        let target = match expr.kind {
+            ExprKind::Property(pa) => Some(*pa),
+            ExprKind::Subscript(se) => match se.kind {
+                SubscriptKind::Index(index) => Some(PropertyAccess {
+                    expr: se.expr,
+                    key: PropertyKey::Dynamic(index),
+                }),
+                SubscriptKind::Slice { .. } => None,
+            },
+            _ => None,
+        };
+        target.ok_or_else(|| {
+            self.error(
                 "expected a '.' or '[' property target after the SET/REMOVE target expression",
-            )),
-        }
+            )
+        })
     }
 
-    pub(in crate::parser) fn parse_set_item(&mut self) -> ParseResult<SetItem> {
+    pub(in crate::parser) fn parse_set_item(&mut self) -> ParseResult<SetItemKind> {
         // Handle parenthesized expression: SET (n).prop = value / SET (n)[c] = value
         if self.peek_type() == TokenType::LeftParen {
             self.next_token(); // consume (
@@ -168,20 +174,12 @@ impl<'a> Parser<'a> {
                     ),
                 ));
             }
-            let prop_access = Self::build_property_access(inner_expr, accessors);
+            let target = Self::build_property_access(inner_expr, accessors);
             self.expect(TokenType::Equals)?;
-            let val = self.parse_expression()?;
-            return Ok(SetItem::property_assignment(prop_access, val));
+            let value = self.parse_expression()?;
+            return Ok(SetItemKind::Property { target, value });
         }
 
-        // CIP-162 Alternatives: `SET labels(<expr>) = / += / -= <expr>`
-        // (deferred by the CIP itself but implemented here as its stated
-        // target semantics -- see `SetItem::labels_function`'s doc
-        // comment). Must be tried before the CIP-131 general complex-target
-        // branch below, since `labels(...)` also matches
-        // `Identifier LeftParen` -- backtracks to that branch if the tail
-        // after `labels(<expr>)` isn't actually `=`/`+=`/`-=` (e.g.
-        // `labels(n)[0] = ...`, an ordinary dynamic-property-key target).
         if self.peek_is_ident("labels") && self.peek_at(1).ty == TokenType::LeftParen {
             let saved = self.save_pos();
             self.next_token(); // consume 'labels'
@@ -210,69 +208,63 @@ impl<'a> Parser<'a> {
             };
             match op {
                 Some(op) => {
-                    let val = self.parse_expression()?;
-                    return Ok(SetItem::labels_function(target, op, val));
+                    let value = self.parse_expression()?;
+                    return Ok(SetItemKind::LabelsFunction { target, op, value });
                 }
                 None => self.restore_pos(saved),
             }
         }
 
-        // CIP-131: an unparenthesized complex target expression, e.g.
-        // `SET coalesce(n, m)[c] = ...` -- the base isn't a plain variable
-        // (it's a function call here), so it can't be the `n:Label` /
-        // `n = ...` / `n += ...` / `n.prop = ...` / `n[...] = ...` forms
-        // below, all of which start with a bare identifier NOT immediately
-        // followed by `(`. A target may also start with `[`: the list
-        // comprehension/static-property form `SET [x IN ns WHERE x.p = 1][0].p = -1`
-        // (TCK Set7 [8]), which is likewise no plain variable. The literal
-        // bases are the same production REMOVE reads (`SET null.p = 1`),
-        // classified by the one predicate.
         if self.starts_general_property_target() {
-            let prop_access = self.parse_general_property_target()?;
+            let target = self.parse_general_property_target()?;
             self.expect(TokenType::Equals)?;
-            let val = self.parse_expression()?;
-            return Ok(SetItem::property_assignment(prop_access, val));
+            let value = self.parse_expression()?;
+            return Ok(SetItemKind::Property { target, value });
         }
 
-        // ADR-0191 (Decision point 7's follow-up probe): Neo4j 2026.09
-        // accepts every keyword spelling as a SET target variable
-        // (`SET MATCH.prop = 1`, `SET MATCH:Label`, `SET MATCH += {...}`),
-        // so this reads through the shared symbolic-name read like every
-        // other variable slot.
         let name_start = self.start_offset();
         let name = self.parse_schema_name("identifier in SET")?;
         let name_span = self.span_from(name_start);
 
-        // CIP-131: `SET n.prop = ...` / `SET n[<expr>] = ...`, including
-        // chained accessors (`n[a][b]`, `n[a].b`, ...) where all but the
-        // last accessor navigate to the entity being mutated.
         let accessors = self.parse_property_target_accessors()?;
         if !accessors.is_empty() {
-            let prop_access = Self::build_property_access(
+            let target = Self::build_property_access(
                 Expr::new(ExprKind::Variable(name), name_span),
                 accessors,
             );
             self.expect(TokenType::Equals)?;
-            let val = self.parse_expression()?;
-            return Ok(SetItem::property_assignment(prop_access, val));
+            let value = self.parse_expression()?;
+            return Ok(SetItemKind::Property { target, value });
         }
 
         let next = self.peek().clone();
         match next.ty {
             TokenType::Colon | TokenType::IS => {
-                let (labels, is_keyword) = self.parse_label_set_list()?;
-                Ok(SetItem::label_set(name, labels, is_keyword))
+                let (labels, syntax) = self.parse_label_set_list()?;
+                Ok(SetItemKind::Labels(LabelSet {
+                    variable: name,
+                    labels,
+                    syntax,
+                }))
             }
             TokenType::Equals => {
                 self.next_token();
-                let val = self.parse_expression()?;
-                Ok(SetItem::variable_assignment(name, val, false))
+                let value = self.parse_expression()?;
+                Ok(SetItemKind::Variable {
+                    variable: name,
+                    value,
+                    op: VariableSetOp::Assign,
+                })
             }
             TokenType::Plus => {
                 self.next_token(); // consume +
                 self.expect(TokenType::Equals)?;
-                let val = self.parse_expression()?;
-                Ok(SetItem::variable_assignment(name, val, true))
+                let value = self.parse_expression()?;
+                Ok(SetItemKind::Variable {
+                    variable: name,
+                    value,
+                    op: VariableSetOp::Merge,
+                })
             }
             _ => Err(self.error_at_token(
                 &next,
@@ -281,42 +273,42 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Parses a SET/REMOVE label-set item's labels after the variable
-    /// (CIP-126): `:A` / `:A:B:C` (colon, chainable) or `IS A` (IS keyword,
-    /// single label only). Each label atom may also be a CIP-162 dynamic
-    /// label (`$(<expr>)`/`$all(<expr>)`/`$any(<expr>)`), chainable the same
-    /// way (`n:$(a):$(b)`, `n IS $(a)`). Label-expression symbols (`&`, `|`,
-    /// `!`, `%`) are never allowed here, and `IS` cannot be chained with `:`
-    /// within one item. Returns the flat label-atom list and whether `IS`
-    /// was used (for the CIP-40/CIP-126 statement-level IS/colon-conjunction
-    /// mixing check).
     pub(in crate::parser) fn parse_label_set_list(
         &mut self,
-    ) -> ParseResult<(Vec<LabelExpr>, bool)> {
-        let via_is = self.peek_type() == TokenType::IS;
-        self.next_token(); // consume ':' or 'IS'
-        if via_is && self.peek_is_labeled_keyword() {
+    ) -> ParseResult<(Vec<LabelExpr>, LabelSetSyntax)> {
+        let sep = self.next_token();
+        let syntax = match sep.ty {
+            TokenType::IS => LabelSetSyntax::Is,
+            TokenType::Colon => LabelSetSyntax::Colon,
+            _ => {
+                return Err(self.error_at_token(
+                    &sep,
+                    format!(
+                        "expected ':' or IS before label specification, got {:?}",
+                        sep.literal
+                    ),
+                ));
+            }
+        };
+        if syntax == LabelSetSyntax::Is && self.peek_is_labeled_keyword() {
             return Err(self.error(
                 "invalid label specification context: IS LABELED is a predicate, not a label specification",
             ));
         }
         self.reject_label_spec_symbols()?;
         let mut labels = vec![self.parse_label_atom()?];
-        if via_is {
-            if self.peek_type() == TokenType::Colon {
+        while self.peek_type() == TokenType::Colon {
+            if syntax == LabelSetSyntax::Is {
                 return Err(self.error(
                     "MixedIsAndColonConjunction: cannot mix IS and colon-conjunction within the same label item",
                 ));
             }
-        } else {
-            while self.peek_type() == TokenType::Colon {
-                self.next_token();
-                self.reject_label_spec_symbols()?;
-                labels.push(self.parse_label_atom()?);
-            }
+            self.next_token();
+            self.reject_label_spec_symbols()?;
+            labels.push(self.parse_label_atom()?);
         }
         self.reject_label_spec_symbols()?;
-        Ok((labels, via_is))
+        Ok((labels, syntax))
     }
 
     /// Fails if the current token is a label-expression symbol, which a
@@ -336,28 +328,11 @@ impl<'a> Parser<'a> {
 
     pub(in crate::parser) fn parse_remove(&mut self) -> ParseResult<Clause> {
         self.next_token(); // consume REMOVE
-        let mut items = Vec::new();
-        loop {
-            let item_at = self.start_offset();
-            let mut item = self.parse_remove_item()?;
-            item.span = SourceSpan(self.span_from(item_at));
-            items.push(item);
-            if self.peek_type() != TokenType::Comma {
-                break;
-            }
-            self.next_token();
-        }
+        let items = self.parse_comma_separated_spanned(Self::parse_remove_item, RemoveItem::new)?;
         Ok(Clause::Remove(Spanned::synthetic(RemoveClause { items })))
     }
 
-    pub(in crate::parser) fn parse_remove_item(&mut self) -> ParseResult<RemoveItem> {
-        // Handle a parenthesized expression property target (CIP-118 static
-        // `.prop`, CIP-131 dynamic `[<expr>]`): `REMOVE (<expr>).prop` /
-        // `REMOVE (<expr>)[<expr>]`, e.g. `REMOVE (COLLECT {...}[0]).prop`.
-        // Per the CIP's revision history, label removal still requires a
-        // plain variable -- only property removal accepts a general
-        // expression -- so `(expr):Label` is intentionally not accepted
-        // here (falls through to a syntax error).
+    pub(in crate::parser) fn parse_remove_item(&mut self) -> ParseResult<RemoveItemKind> {
         if self.peek_type() == TokenType::LeftParen {
             self.next_token(); // consume (
             let inner_expr = self.parse_expression()?;
@@ -373,66 +348,38 @@ impl<'a> Parser<'a> {
                     ),
                 ));
             }
-            return Ok(RemoveItem {
-                property: Some(Self::build_property_access(inner_expr, accessors)),
-                variable: None,
-                labels: Vec::new(),
-                is_keyword: false,
-                span: SourceSpan::default(),
-            });
+            return Ok(RemoveItemKind::Property(Self::build_property_access(
+                inner_expr, accessors,
+            )));
         }
 
-        // CIP-131: an unparenthesized complex target expression, e.g.
-        // `REMOVE coalesce(n, m)[c]` or a list comprehension's element
-        // `REMOVE [x IN ns WHERE x.p = 1][0].p` (see `parse_set_item`'s
-        // matching comment). The one start-token predicate SET also uses.
         if self.starts_general_property_target() {
-            let prop_access = self.parse_general_property_target()?;
-            return Ok(RemoveItem {
-                property: Some(prop_access),
-                variable: None,
-                labels: Vec::new(),
-                is_keyword: false,
-                span: SourceSpan::default(),
-            });
+            return Ok(RemoveItemKind::Property(
+                self.parse_general_property_target()?,
+            ));
         }
 
-        // ADR-0191 (Decision point 7's follow-up probe): Neo4j 2026.09
-        // accepts every keyword spelling as a REMOVE target variable
-        // (`REMOVE MATCH.prop`, `REMOVE MATCH:Label`), matching
-        // `parse_set_item`'s equivalent read.
         let name_start = self.start_offset();
         let name = self.parse_schema_name("identifier in REMOVE")?;
         let name_span = self.span_from(name_start);
 
-        // CIP-131: `REMOVE n.prop` / `REMOVE n[<expr>]`, including chained
-        // accessors (see `parse_set_item`'s matching comment).
         let accessors = self.parse_property_target_accessors()?;
         if !accessors.is_empty() {
-            let prop_access = Self::build_property_access(
+            return Ok(RemoveItemKind::Property(Self::build_property_access(
                 Expr::new(ExprKind::Variable(name), name_span),
                 accessors,
-            );
-            return Ok(RemoveItem {
-                property: Some(prop_access),
-                variable: None,
-                labels: Vec::new(),
-                is_keyword: false,
-                span: SourceSpan::default(),
-            });
+            )));
         }
 
         let next = self.peek().clone();
         match next.ty {
             TokenType::Colon | TokenType::IS => {
-                let (labels, is_keyword) = self.parse_label_set_list()?;
-                Ok(RemoveItem {
-                    property: None,
-                    variable: Some(name),
+                let (labels, syntax) = self.parse_label_set_list()?;
+                Ok(RemoveItemKind::Labels(LabelSet {
+                    variable: name,
                     labels,
-                    is_keyword,
-                    span: SourceSpan::default(),
-                })
+                    syntax,
+                }))
             }
             _ => Err(self.error_at_token(
                 &next,

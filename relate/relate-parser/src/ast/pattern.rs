@@ -73,6 +73,16 @@ pub enum PatternElement {
     Quantified(Spanned<QuantifiedPathPattern>),
 }
 
+impl PatternElement {
+    pub fn is_unbounded(&self) -> bool {
+        match self {
+            Self::Quantified(qpp) => qpp.quantifier.is_unbounded(),
+            Self::Relationship(rp) => rp.length.is_unbounded(),
+            Self::Node(_) => false,
+        }
+    }
+}
+
 /// The `{min, max}` bounds of a CIP-28 quantifier (`*`, `+`, `{m,n}`, `{m,}`,
 /// `{,n}`, `{,}`, `{n}`). `max = None` means unbounded. Bounds are already
 /// normalized and validated by the parser: `{,}` -> `{0,}` and the
@@ -83,6 +93,12 @@ pub enum PatternElement {
 pub struct PathQuantifier {
     pub min: u32,
     pub max: Option<u32>,
+}
+
+impl PathQuantifier {
+    pub fn is_unbounded(&self) -> bool {
+        self.max.is_none()
+    }
 }
 
 /// A quantified path pattern: a parenthesized subpath (`elements`),
@@ -109,6 +125,97 @@ pub struct QuantifiedPathPattern {
     pub quantifier: PathQuantifier,
 }
 
+/// Inline property specification of a [`NodePattern`] or [`RelPattern`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum PatternProperties {
+    #[default]
+    None,
+    Map(Vec<(SmallName, Expr)>),
+    Param(Expr),
+}
+
+impl PatternProperties {
+    pub fn is_present(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    pub fn map_entries(&self) -> &[(SmallName, Expr)] {
+        match self {
+            Self::Map(entries) => entries,
+            Self::None | Self::Param(_) => &[],
+        }
+    }
+
+    pub fn param(&self) -> Option<&Expr> {
+        match self {
+            Self::Param(expr) => Some(expr),
+            Self::None | Self::Map(_) => None,
+        }
+    }
+
+    pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        self.map_entries()
+            .iter()
+            .map(|(_, value)| value)
+            .chain(self.param())
+    }
+
+    pub fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+        let (entries, param) = match self {
+            Self::None => (&mut [][..], None),
+            Self::Map(entries) => (entries.as_mut_slice(), None),
+            Self::Param(param) => (&mut [][..], Some(param)),
+        };
+        entries.iter_mut().map(|(_, value)| value).chain(param)
+    }
+}
+
+/// Length specification of a [`RelPattern`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RelLength {
+    #[default]
+    Single,
+    VarLen {
+        min: u32,
+        min_span: SourceSpan,
+        max: Option<u32>,
+    },
+    Quantified {
+        min: u32,
+        max: Option<u32>,
+    },
+}
+
+impl RelLength {
+    pub fn min(&self) -> Option<u32> {
+        match *self {
+            Self::Single => None,
+            Self::VarLen { min, .. } | Self::Quantified { min, .. } => Some(min),
+        }
+    }
+
+    pub fn max(&self) -> Option<u32> {
+        match *self {
+            Self::Single => None,
+            Self::VarLen { max, .. } | Self::Quantified { max, .. } => max,
+        }
+    }
+
+    pub fn min_span(&self) -> Option<relate_model::Span> {
+        match *self {
+            Self::VarLen { min_span, .. } => min_span.0,
+            Self::Single | Self::Quantified { .. } => None,
+        }
+    }
+
+    pub fn is_unbounded(&self) -> bool {
+        matches!(
+            self,
+            Self::VarLen { max: None, .. } | Self::Quantified { max: None, .. }
+        )
+    }
+}
+
 /// A node pattern like (n:Label {prop: value}).
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodePattern {
@@ -117,13 +224,7 @@ pub struct NodePattern {
     /// redeclaration or an undefined reference is reported at.
     pub variable_span: SourceSpan,
     pub label_expr: Option<Spanned<LabelExpr>>,
-    pub properties: Vec<(SmallName, Expr)>,
-    pub has_properties: bool,
-    /// The `$paramName` whole-property-map shorthand (an alternative to
-    /// `{...}`), e.g. `CREATE (n:Label $props)`. Mutually exclusive with
-    /// `properties`/`has_properties` -- the parser only ever populates one
-    /// property-map form per pattern element.
-    pub properties_param: Option<Expr>,
+    pub properties: PatternProperties,
     /// The element-pattern `WHERE` of `(n WHERE <expr>)` (CIP-14 "node
     /// element pattern" location), evaluated once `variable` is bound.
     pub where_expr: Option<Expr>,
@@ -136,28 +237,11 @@ pub struct RelPattern {
     /// Where the variable name was written (ADR-0867).
     pub variable_span: SourceSpan,
     pub type_expr: Option<Spanned<LabelExpr>>,
-    pub properties: Vec<(SmallName, Expr)>,
-    /// Whether a property specification was *written*, in either spelling.
-    /// The rel twin of [`NodePattern`]'s field: set for `{}` too, so
-    /// `-[] {}]-` and `(a {})` agree wherever "has predicates" is asked
-    /// (42N56) — live-verified against Neo4j.
-    pub has_properties: bool,
-    /// The `$paramName` whole-property-map shorthand -- see
-    /// `NodePattern::properties_param`.
-    pub properties_param: Option<Expr>,
+    pub properties: PatternProperties,
     pub direction: Direction,
-    pub min_hops: Option<u32>,
-    /// Where the lower hop bound was written (ADR-0867), when it was.
-    pub min_hops_span: SourceSpan,
-    pub max_hops: Option<u32>,
+    pub length: RelLength,
     /// The element-pattern `WHERE` of `[r WHERE <expr>]`.
     pub where_expr: Option<Expr>,
-    /// True when `min_hops`/`max_hops` came from a CIP-28 postfix quantifier
-    /// (`-[r]->*`, `-->+`, `-[]->{1,6}`, Form 5) rather than the legacy
-    /// bracket-internal `[r*min..max]` syntax. Distinguishes the two so the
-    /// engine can apply `where_expr` per traversed edge for the CIP-28 form
-    /// without changing the legacy matcher's (TCK-tested) behavior.
-    pub quantified: bool,
     /// Whether the type list used the deprecated repeated-colon separator
     /// (`[:R|:T]`) instead of the plain bar (`[:R|T]`). Only legal on a bare
     /// type list; the parser rejects it beside a variable, inline
@@ -167,12 +251,15 @@ pub struct RelPattern {
 }
 
 impl RelPattern {
-    /// Whether the relationship is variable-length: either hop bound was
-    /// written (`*m..n`, or a CIP-28 quantifier lowered onto the bounds).
-    /// The one predicate every consumer consults instead of re-spelling
-    /// the two `is_some` checks.
+    /// Whether the relationship is variable-length: either legacy `*m..n` or a
+    /// postfix quantifier.
     pub fn is_variable_length(&self) -> bool {
-        self.min_hops.is_some() || self.max_hops.is_some()
+        !matches!(self.length, RelLength::Single)
+    }
+
+    /// Whether the relationship carries a postfix quantifier.
+    pub fn is_quantified(&self) -> bool {
+        matches!(self.length, RelLength::Quantified { .. })
     }
 }
 
@@ -358,7 +445,6 @@ fn element_slots<'a>(
                 property_slots(
                     node.label_expr.as_ref().map(|l| &l.node),
                     &node.properties,
-                    node.properties_param.as_ref(),
                     node.where_expr.as_ref(),
                     exprs,
                 );
@@ -368,7 +454,6 @@ fn element_slots<'a>(
                 property_slots(
                     rel.type_expr.as_ref().map(|l| &l.node),
                     &rel.properties,
-                    rel.properties_param.as_ref(),
                     rel.where_expr.as_ref(),
                     exprs,
                 );
@@ -381,20 +466,17 @@ fn element_slots<'a>(
     exprs.extend(where_expr);
 }
 
-/// One element's slots: the label/type expression's dynamic payload
-/// (CIP-249/156/221), the property-map values, the `$param` whole-map
-/// form, the element predicate.
+/// One element's slots: dynamic label/type payloads, the property-map values
+/// or `$param` whole-map form, and the element predicate.
 fn property_slots<'a>(
     label_expr: Option<&'a LabelExpr>,
-    properties: &'a [(SmallName, Expr)],
-    properties_param: Option<&'a Expr>,
+    properties: &'a PatternProperties,
     where_expr: Option<&'a Expr>,
     exprs: &mut Vec<&'a Expr>,
 ) {
     if let Some(label) = label_expr {
         exprs.extend(label.dynamic_exprs());
     }
-    exprs.extend(properties.iter().map(|(_, e)| e));
-    exprs.extend(properties_param);
+    exprs.extend(properties.exprs());
     exprs.extend(where_expr);
 }

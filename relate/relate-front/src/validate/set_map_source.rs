@@ -59,14 +59,14 @@ pub(super) fn validate_set_map_sources(clauses: &[Clause]) -> Result<(), EngineE
 /// The right-hand sides of a clause's map-form SET items — `SET n = …` /
 /// `SET n += …` among the clause's SET items ([`Clause::set_items`]). A
 /// map-form item is the one item shape carrying both a variable target
-/// and a value (`SetItem::variable_assignment`): a property assignment
+/// and a value (`SetItemKind::Variable`): a property assignment
 /// and the `SET labels(n) = …` form carry no variable target, a label
 /// item no value.
 fn map_form_set_values(clause: &Clause) -> impl Iterator<Item = &Expr> {
-    clause
-        .set_items()
-        .filter(|item| item.variable.is_some())
-        .filter_map(|item| item.value.as_ref())
+    clause.set_items().filter_map(|item| match &item.kind {
+        relate_parser::SetItemKind::Variable { value, .. } => Some(value),
+        _ => None,
+    })
 }
 
 /// One source's verdict: a decided non-map literal type, or a property
@@ -97,10 +97,10 @@ fn entity_property_base(expr: &Expr) -> Option<&SmallName> {
     let ExprKind::Subscript(s) = &unparen(expr).kind else {
         return None;
     };
-    let string_key =
-        s.index.as_ref().and_then(static_literal_type) == Some(LiteralValueKind::String);
+    let index = s.kind.index()?;
+    let string_key = static_literal_type(index) == Some(LiteralValueKind::String);
     match &unparen(&s.expr).kind {
-        ExprKind::Variable(name) if string_key && !s.slice => Some(name),
+        ExprKind::Variable(name) if string_key => Some(name),
         _ => None,
     }
 }

@@ -36,7 +36,7 @@ fn ends_case_test_scan(tok: &Token) -> bool {
 fn is_stable_read(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Literal(_) | ExprKind::Variable(_) | ExprKind::Parameter(_) => true,
-        ExprKind::Property(p) => p.key_expr.is_none() && is_stable_read(&p.expr),
+        ExprKind::Property(p) => p.static_property().is_some() && is_stable_read(&p.expr),
         ExprKind::Paren(inner) => is_stable_read(inner),
         _ => false,
     }

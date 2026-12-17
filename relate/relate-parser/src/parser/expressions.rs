@@ -465,7 +465,7 @@ impl<'a> Parser<'a> {
             }
             TokenType::ALL => {
                 self.next_token();
-                self.parse_quantifier_or_function(&tok)
+                self.parse_quantifier_or_function(&tok, QuantifierKind::All)
             }
             TokenType::Identifier => self.parse_identifier_primary(),
             TokenType::VECTOR => {
@@ -580,7 +580,9 @@ impl<'a> Parser<'a> {
         if self.peek_type() == TokenType::LeftParen {
             return match name_lower.as_str() {
                 // Quantifiers
-                "any" | "none" | "single" => self.parse_quantifier_or_function(&tok),
+                "any" => self.parse_quantifier_or_function(&tok, QuantifierKind::Any),
+                "none" => self.parse_quantifier_or_function(&tok, QuantifierKind::None),
+                "single" => self.parse_quantifier_or_function(&tok, QuantifierKind::Single),
                 // allReduce(acc = init, x IN list | expr, predicate)
                 "allreduce" => self.parse_allreduce_expr(start),
                 // shortestPath / allShortestPaths
@@ -675,9 +677,11 @@ impl<'a> Parser<'a> {
     /// and the identifier spellings: entered with the callee name
     /// consumed — `(` current for the quantifier and call shapes, and no
     /// paren for the bare-variable fallback (`RETURN all`).
-    pub(super) fn parse_quantifier_or_function(&mut self, tok: &Token<'a>) -> ParseResult<Expr> {
-        let name_lower = tok.literal.to_ascii_lowercase();
-
+    pub(super) fn parse_quantifier_or_function(
+        &mut self,
+        tok: &Token<'a>,
+        kind: QuantifierKind,
+    ) -> ParseResult<Expr> {
         if self.peek_type() == TokenType::LeftParen {
             self.next_token(); // consume (
             let var_tok = self.peek().clone();
@@ -696,7 +700,8 @@ impl<'a> Parser<'a> {
                     if self.peek_type() == TokenType::Pipe {
                         return Err(self.error(format!(
                             "a list predicate introduces its predicate with WHERE, not '|': \
-                             write {name_lower}(x IN list WHERE predicate)"
+                             write {}(x IN list WHERE predicate)",
+                            kind.as_str()
                         )));
                     }
                     let predicate = if self.peek_type() == TokenType::WHERE {
@@ -708,7 +713,7 @@ impl<'a> Parser<'a> {
                     self.expect(TokenType::RightParen)?;
                     return Ok(self.node(
                         ExprKind::Quantifier(Box::new(QuantifierExpr {
-                            quantifier: name_lower,
+                            quantifier: kind,
                             variable: SmallName::from_name(&var_tok.literal),
                             list: list_expr,
                             predicate,
@@ -805,6 +810,6 @@ impl<'a> Parser<'a> {
 }
 
 mod collections;
-mod postfix;
+pub(super) mod postfix;
 mod special_calls;
 mod subquery;

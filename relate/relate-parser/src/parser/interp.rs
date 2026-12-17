@@ -1,6 +1,86 @@
+use std::num::NonZeroUsize;
+
 use super::*;
 
 use crate::lexer::decode_escape_char;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum EmbedState {
+    Code(NonZeroUsize),
+    Quoted(NonZeroUsize, char),
+    Backtick(NonZeroUsize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum EmbedStep {
+    Continue,
+    SkipEscape,
+    Closed,
+}
+
+impl EmbedState {
+    pub(crate) fn step(&mut self, ch: char) -> EmbedStep {
+        match *self {
+            Self::Quoted(depth, q) => {
+                if ch == '\\' {
+                    return EmbedStep::SkipEscape;
+                }
+                if ch == q {
+                    *self = Self::Code(depth);
+                }
+                EmbedStep::Continue
+            }
+            Self::Backtick(depth) => {
+                if ch == '`' {
+                    *self = Self::Code(depth);
+                }
+                EmbedStep::Continue
+            }
+            Self::Code(depth) => match ch {
+                '\\' => EmbedStep::SkipEscape,
+                '`' => {
+                    *self = Self::Backtick(depth);
+                    EmbedStep::Continue
+                }
+                '{' | '[' | '(' => {
+                    *self = Self::Code(depth.saturating_add(1));
+                    EmbedStep::Continue
+                }
+                '}' => match NonZeroUsize::new(depth.get() - 1) {
+                    Some(next) => {
+                        *self = Self::Code(next);
+                        EmbedStep::Continue
+                    }
+                    None => EmbedStep::Closed,
+                },
+                ']' | ')' => {
+                    if let Some(next) = NonZeroUsize::new(depth.get() - 1) {
+                        *self = Self::Code(next);
+                    }
+                    EmbedStep::Continue
+                }
+                '\'' | '"' => {
+                    *self = Self::Quoted(depth, ch);
+                    EmbedStep::Continue
+                }
+                _ => EmbedStep::Continue,
+            },
+        }
+    }
+}
+
+fn find_embed_close(chars: &[char], start: usize) -> Option<usize> {
+    let mut state = EmbedState::Code(NonZeroUsize::MIN);
+    let mut j = start;
+    while j < chars.len() {
+        match state.step(chars[j]) {
+            EmbedStep::Continue => j += 1,
+            EmbedStep::SkipEscape => j += 2,
+            EmbedStep::Closed => return Some(j),
+        }
+    }
+    None
+}
 
 // TODO(CIP-261): an interpolated literal is scanned three times -- once by
 // the lexer (`Lexer::read_interpolation`), once here to split text from
@@ -45,54 +125,9 @@ pub(super) fn parse_interp_body(
             i += 1;
             continue;
         }
-        // Expression segment: find the matching close brace.
-        let mut depth = 1usize;
-        let mut inner_quote: Option<char> = None;
-        let mut in_backtick = false;
-        let mut j = i + 1;
-        while j < chars.len() {
-            let d = chars[j];
-            if let Some(q) = inner_quote {
-                if d == '\\' {
-                    j += 2;
-                    continue;
-                }
-                if d == q {
-                    inner_quote = None;
-                }
-            } else if in_backtick {
-                // Inside `...` everything -- braces and quotes included -- is
-                // an inert identifier name.
-                if d == '`' {
-                    in_backtick = false;
-                }
-            } else {
-                match d {
-                    '\\' => j += 1,
-                    '`' => in_backtick = true,
-                    '{' | '[' | '(' => depth += 1,
-                    '}' | ']' | ')' => {
-                        // A closer with nothing open -- e.g. the `)` in
-                        // `{)}` -- is malformed. Guard the decrement so
-                        // `depth` can never underflow on hostile input.
-                        if depth == 0 {
-                            break;
-                        }
-                        depth -= 1;
-                        // Only the outer `}` reaching depth 0 ends it.
-                        if d == '}' && depth == 0 {
-                            break;
-                        }
-                    }
-                    '\'' | '"' => inner_quote = Some(d),
-                    _ => {}
-                }
-            }
-            j += 1;
-        }
-        if depth != 0 {
+        let Some(j) = find_embed_close(&chars, i + 1) else {
             return Err("unterminated { expression } in interpolated string".into());
-        }
+        };
         let expr_src: String = chars[i + 1..j].iter().collect();
         let expr = parse_embedded_expression_str(&expr_src, options)
             .map_err(|e| format!("invalid expression in interpolated string: {e}"))?;

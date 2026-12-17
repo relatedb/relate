@@ -212,7 +212,9 @@ fn is_trivial(arg: &Expr) -> bool {
         ExprKind::Literal(LiteralValue::String(text)) => text.len() <= MAX_SUBSTITUTED_STRING,
         ExprKind::Variable(_) | ExprKind::Literal(_) | ExprKind::Parameter(_) => true,
         ExprKind::Paren(inner) => is_trivial(inner),
-        ExprKind::Property(access) => access.key_expr.is_none() && is_trivial(&access.expr),
+        ExprKind::Property(access) => {
+            access.static_property().is_some() && is_trivial(&access.expr)
+        }
         _ => false,
     }
 }

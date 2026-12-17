@@ -5,10 +5,117 @@
 //! by the file-size gate; the methods stay on [`Lexer`].
 
 use std::borrow::Cow;
+use std::num::NonZeroUsize;
 
 use crate::token::TokenType;
 
 use super::Lexer;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum EmbedMode {
+    Code,
+    Quoted(u8),
+    Backtick,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum InterpLexState {
+    Text,
+    Embed {
+        depth: NonZeroUsize,
+        mode: EmbedMode,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum InterpLexStep {
+    Continue,
+    SkipEscape,
+    Close,
+}
+
+impl InterpLexState {
+    pub(crate) fn step(&mut self, ch: u8, outer_quote: u8) -> InterpLexStep {
+        match *self {
+            Self::Text => match ch {
+                b'\\' => InterpLexStep::SkipEscape,
+                b'{' => {
+                    *self = Self::Embed {
+                        depth: NonZeroUsize::MIN,
+                        mode: EmbedMode::Code,
+                    };
+                    InterpLexStep::Continue
+                }
+                c if c == outer_quote => InterpLexStep::Close,
+                _ => InterpLexStep::Continue,
+            },
+            Self::Embed {
+                depth,
+                mode: EmbedMode::Quoted(q),
+            } => {
+                if ch == b'\\' {
+                    return InterpLexStep::SkipEscape;
+                }
+                if ch == q {
+                    *self = Self::Embed {
+                        depth,
+                        mode: EmbedMode::Code,
+                    };
+                }
+                InterpLexStep::Continue
+            }
+            Self::Embed {
+                depth,
+                mode: EmbedMode::Backtick,
+            } => {
+                if ch == b'`' {
+                    *self = Self::Embed {
+                        depth,
+                        mode: EmbedMode::Code,
+                    };
+                }
+                InterpLexStep::Continue
+            }
+            Self::Embed {
+                depth,
+                mode: EmbedMode::Code,
+            } => {
+                match ch {
+                    b'\\' => return InterpLexStep::SkipEscape,
+                    b'{' => {
+                        *self = Self::Embed {
+                            depth: depth.saturating_add(1),
+                            mode: EmbedMode::Code,
+                        };
+                    }
+                    b'}' => {
+                        *self = match NonZeroUsize::new(depth.get() - 1) {
+                            Some(next) => Self::Embed {
+                                depth: next,
+                                mode: EmbedMode::Code,
+                            },
+                            None => Self::Text,
+                        };
+                    }
+                    b'\'' | b'"' => {
+                        *self = Self::Embed {
+                            depth,
+                            mode: EmbedMode::Quoted(ch),
+                        };
+                    }
+                    b'`' => {
+                        *self = Self::Embed {
+                            depth,
+                            mode: EmbedMode::Backtick,
+                        };
+                    }
+                    _ => {}
+                }
+                InterpLexStep::Continue
+            }
+        }
+    }
+}
 
 /// The byte span every `\uXXXX` escape takes: backslash, `u`, four hex
 /// digits. Both window readers read through
@@ -359,39 +466,21 @@ impl<'a> Lexer<'a> {
     pub(super) fn read_interpolation(&mut self, line: usize, col: usize) {
         let quote = self.advance();
         let body_start = self.pos;
-        // Brace depth and inner-string state: inside `{ ... }` an embedded
-        // string -- or a backtick-quoted identifier -- may itself contain
-        // braces or the outer quote character.
-        let mut brace_depth = 0usize;
-        let mut inner_quote: Option<u8> = None;
-        let mut in_backtick = false;
+        let mut state = InterpLexState::Text;
         while self.pos < self.input.len() {
             let ch = self.advance();
-            if ch == b'\\' && self.pos < self.input.len() {
-                // Pass the escape through raw, in both text and embed regions.
-                self.advance();
-            } else if let Some(q) = inner_quote {
-                if ch == q {
-                    inner_quote = None;
+            match state.step(ch, quote) {
+                InterpLexStep::Continue => {}
+                InterpLexStep::SkipEscape => {
+                    if self.pos < self.input.len() {
+                        self.advance();
+                    }
                 }
-            } else if in_backtick {
-                if ch == b'`' {
-                    in_backtick = false;
+                InterpLexStep::Close => {
+                    let body = self.slice(body_start, self.pos - 1);
+                    self.emit(TokenType::InterpString, body, line, col);
+                    return;
                 }
-            } else if brace_depth > 0 {
-                match ch {
-                    b'{' => brace_depth += 1,
-                    b'}' => brace_depth -= 1,
-                    b'\'' | b'"' => inner_quote = Some(ch),
-                    b'`' => in_backtick = true,
-                    _ => {}
-                }
-            } else if ch == b'{' {
-                brace_depth += 1;
-            } else if ch == quote {
-                let body = self.slice(body_start, self.pos - 1);
-                self.emit(TokenType::InterpString, body, line, col);
-                return;
             }
         }
         self.emit(TokenType::Error, "unterminated string", line, col);

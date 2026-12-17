@@ -256,7 +256,7 @@ fn non_agg_variable_refs(expr: &Expr) -> Vec<(SmallName, Option<relate_model::Sp
             !fc.name.with_str(is_aggregation_fn) && !lexical_identity_excluded(parent, child)
         }
         ExprKind::Subscript(s) => {
-            std::ptr::eq(child, &s.expr) || s.index.as_ref().is_some_and(|i| std::ptr::eq(child, i))
+            std::ptr::eq(child, &s.expr) || s.kind.index().is_some_and(|i| std::ptr::eq(child, i))
         }
         _ => agg_enter_child(parent, child),
     };

@@ -9,49 +9,48 @@ impl<'a> Parser<'a> {
     /// read [`YieldList::present`] when they need to know whether a `YIELD`
     /// was written at all.
     pub(super) fn parse_show_yield_list(&mut self) -> ParseResult<YieldList> {
-        let mut items = Vec::new();
-        let mut all = false;
-        if self.peek_type() == TokenType::YIELD {
-            self.next_token();
-            if self.peek_type() == TokenType::Star {
-                self.next_token();
-                all = true;
-            } else {
-                loop {
-                    let yield_tok = self.next_token();
-                    if !yield_tok.ty.is_ident_like() {
-                        return Err(self.error_at_token(
-                            &yield_tok,
-                            format!(
-                                "expected identifier after YIELD, got {:?}",
-                                yield_tok.literal
-                            ),
-                        ));
-                    }
-                    let mut alias_span = SourceSpan::default();
-                    let alias = if self.peek_type() == TokenType::AS {
-                        self.next_token();
-                        let alias_at = self.start_offset();
-                        let alias = self.parse_alias_after_as()?;
-                        alias_span = SourceSpan(self.span_from(alias_at));
-                        Some(alias)
-                    } else {
-                        None
-                    };
-                    items.push(YieldItem {
-                        name: SmallName::from_name(&yield_tok.literal),
-                        alias,
-                        span: SourceSpan(self.token_span(&yield_tok)),
-                        alias_span,
-                    });
-                    if self.peek_type() != TokenType::Comma {
-                        break;
-                    }
-                    self.next_token();
-                }
-            }
+        if self.peek_type() != TokenType::YIELD {
+            return Ok(YieldList::Default);
         }
-        Ok(YieldList { items, all })
+        self.next_token();
+        if self.peek_type() == TokenType::Star {
+            self.next_token();
+            return Ok(YieldList::Star);
+        }
+        let mut items = Vec::new();
+        loop {
+            let yield_tok = self.next_token();
+            if !yield_tok.ty.is_ident_like() {
+                return Err(self.error_at_token(
+                    &yield_tok,
+                    format!(
+                        "expected identifier after YIELD, got {:?}",
+                        yield_tok.literal
+                    ),
+                ));
+            }
+            let mut alias_span = SourceSpan::default();
+            let alias = if self.peek_type() == TokenType::AS {
+                self.next_token();
+                let alias_at = self.start_offset();
+                let alias = self.parse_alias_after_as()?;
+                alias_span = SourceSpan(self.span_from(alias_at));
+                Some(alias)
+            } else {
+                None
+            };
+            items.push(YieldItem {
+                name: SmallName::from_name(&yield_tok.literal),
+                alias,
+                span: SourceSpan(self.token_span(&yield_tok)),
+                alias_span,
+            });
+            if self.peek_type() != TokenType::Comma {
+                break;
+            }
+            self.next_token();
+        }
+        Ok(YieldList::Named(items))
     }
 
     /// The optional `EXECUTABLE [BY <user> | BY CURRENT USER]` selector of

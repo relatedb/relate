@@ -48,20 +48,19 @@ impl YieldItem {
     }
 }
 
-/// A clause's `YIELD` tail, modeled once: the explicit items in source
-/// order plus whether `YIELD *` was written. Empty `items` with `all ==
-/// false` means no `YIELD` at all (the grammar never reads an empty
-/// explicit list).
+/// A clause's `YIELD` tail: absent (`Default`), `YIELD *` (`Star`), or an
+/// explicit non-empty item list in source order (`Named`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct YieldList {
-    pub items: Vec<YieldItem>,
-    pub all: bool,
+pub enum YieldList {
+    #[default]
+    Default,
+    Star,
+    Named(Vec<YieldItem>),
 }
 
 /// A clause's yield mode, derived once from its [`YieldList`]: `YIELD *`
 /// projects every column, a bare clause its default table, and an explicit
-/// list its named (post-alias) columns. Consumers select their behavior
-/// from this instead of each re-testing `(all, is_empty)`.
+/// list its named (post-alias) columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YieldMode {
     /// `YIELD *`: every column of the command.
@@ -75,38 +74,42 @@ pub enum YieldMode {
 impl YieldList {
     /// The clause's yield mode — the one derivation.
     pub fn mode(&self) -> YieldMode {
-        if self.all {
-            YieldMode::Star
-        } else if self.items.is_empty() {
-            YieldMode::Default
-        } else {
-            YieldMode::Named
+        match self {
+            Self::Star => YieldMode::Star,
+            Self::Default => YieldMode::Default,
+            Self::Named(_) => YieldMode::Named,
         }
     }
 
     /// Whether any `YIELD` tail was written (an explicit list or `*`).
     pub fn present(&self) -> bool {
-        !matches!(self.mode(), YieldMode::Default)
+        !matches!(self, Self::Default)
+    }
+
+    /// The explicit yielded items in source order, or empty for `Default`/`Star`.
+    pub fn items(&self) -> &[YieldItem] {
+        match self {
+            Self::Named(items) => items,
+            Self::Default | Self::Star => &[],
+        }
     }
 
     /// Each item's raw yielded name, in source order.
     pub fn names(&self) -> impl Iterator<Item = &SmallName> {
-        self.items.iter().map(|item| &item.name)
+        self.items().iter().map(|item| &item.name)
     }
 
     /// Each item's raw name, optional alias, and effective (post-alias)
-    /// name, in source order. Consumers that need both sides of the alias
-    /// rule read them from this one iterator instead of re-deriving the
-    /// precedence.
+    /// name, in source order.
     pub fn pairs(&self) -> impl Iterator<Item = (&SmallName, Option<&SmallName>, SmallName)> {
-        self.items
+        self.items()
             .iter()
             .map(|item| (&item.name, item.alias.as_ref(), item.effective_name()))
     }
 
     /// Each item's effective (post-alias) name, in source order.
     pub fn effective_names(&self) -> impl Iterator<Item = SmallName> + '_ {
-        self.items.iter().map(YieldItem::effective_name)
+        self.items().iter().map(YieldItem::effective_name)
     }
 }
 
