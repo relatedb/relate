@@ -282,13 +282,11 @@ pub(crate) fn create_or_bind_node(
             });
         };
         let id = node.id;
+        graph.add_labels(id, &labels);
+        graph.merge_properties_node(id, &props);
+        // Only re-attach the node into the row when this CREATE actually mutated it;
+        // bare reused endpoints stay stubs without materializing full properties.
         if !labels.is_empty() || !props.is_empty() {
-            if !labels.is_empty() {
-                graph.add_labels(id, &labels);
-            }
-            if !props.is_empty() {
-                graph.merge_properties_node(id, &props);
-            }
             row.insert(variable.to_string(), graph.node_value(id));
         }
         return Ok(id);
@@ -329,10 +327,9 @@ pub(crate) fn create_rel(
         Direction::Incoming => (end, start),
     };
     let types = resolve_creation_labels(graph, row, params, rp.type_expr.as_ref())?;
-    if types.len() != 1 {
+    let Ok([rel_type]) = <[_; 1]>::try_from(types) else {
         return Err(Error::syntax("CREATE relationship requires a type"));
-    }
-    let rel_type = types.into_iter().next().expect("checked len == 1");
+    };
     let props = pattern_props(
         graph,
         row,

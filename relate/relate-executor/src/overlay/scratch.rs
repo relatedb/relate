@@ -459,15 +459,17 @@ impl WriteScratch {
         !self.batch.nodes.is_empty() || !self.batch.deleted_nodes.is_empty()
     }
 
-    pub(crate) fn changes_rel_membership(&self) -> bool {
-        !self.batch.rels.is_empty() || !self.batch.deleted_rels.is_empty()
+    pub(crate) fn touches_entities(&self) -> bool {
+        self.changes_node_membership()
+            || !self.batch.rels.is_empty()
+            || !self.batch.deleted_rels.is_empty()
     }
 
-    pub(crate) fn touched_node(&self, id: NodeId) -> bool {
+    pub(super) fn touched_node(&self, id: NodeId) -> bool {
         self.batch.nodes.contains_key(&id) || self.batch.deleted_nodes.contains(&id)
     }
 
-    pub(crate) fn touched_rel(&self, id: RelId) -> bool {
+    pub(super) fn touched_rel(&self, id: RelId) -> bool {
         self.batch.rels.contains_key(&id) || self.batch.deleted_rels.contains(&id)
     }
 

@@ -503,19 +503,9 @@ impl<'a> ExecGraph<'a> {
             .is_some_and(|cell| cell.borrow().changes_node_membership())
     }
 
-    pub(crate) fn overlay_changes_rel_membership(&self) -> bool {
+    pub(crate) fn overlay_touches_entities(&self) -> bool {
         self.scratch
-            .is_some_and(|cell| cell.borrow().changes_rel_membership())
-    }
-
-    pub(crate) fn scratch_touched_node(&self, id: NodeId) -> bool {
-        self.scratch
-            .is_some_and(|cell| cell.borrow().touched_node(id))
-    }
-
-    pub(crate) fn scratch_touched_rel(&self, id: RelId) -> bool {
-        self.scratch
-            .is_some_and(|cell| cell.borrow().touched_rel(id))
+            .is_some_and(|cell| cell.borrow().touches_entities())
     }
 
     pub(crate) fn snapshot_ts(&self) -> u64 {

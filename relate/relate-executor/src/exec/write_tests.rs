@@ -652,7 +652,25 @@ fn create_rel_on_bound_endpoints_does_not_materialize_props_until_return() {
         "MATCH (a:Person {id: 'a'}), (b:Person {id: 'b'}) CREATE (a)-[:T]->(b) RETURN a, b, a.name AS aname, b.name AS bname",
     )
     .unwrap();
+    assert_eq!(result.stats.nodes_created, 0);
+    assert_eq!(result.stats.relationships_created, 1);
     assert_eq!(result.rows.len(), 1);
+    if let Value::Node(node_a) = &result.rows[0][0] {
+        assert_eq!(
+            node_a.properties().get("name"),
+            Some(&Value::String("Alice".into()))
+        );
+    } else {
+        panic!("expected Node value at column 0");
+    }
+    if let Value::Node(node_b) = &result.rows[0][1] {
+        assert_eq!(
+            node_b.properties().get("name"),
+            Some(&Value::String("Bob".into()))
+        );
+    } else {
+        panic!("expected Node value at column 1");
+    }
     assert_eq!(
         result.rows[0][2..],
         [Value::String("Alice".into()), Value::String("Bob".into())]

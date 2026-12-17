@@ -2,6 +2,7 @@
 //! scratch deletion hides the element, a scratch copy answers for it, and
 //! otherwise the snapshot at `snapshot_ts` does.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use relate_core::{Node, NodeId, RelId, Relationship, Result, Value};
@@ -143,6 +144,54 @@ impl ExecGraph<'_> {
     pub fn rel(&self, id: RelId) -> Option<Relationship> {
         self.rel_prologue(id, |r| Some(r.clone()))
             .resolve(None, || self.base.rel_at(id, self.snapshot_ts()))
+    }
+
+    pub(crate) fn refreshed_node(&self, id: NodeId) -> Option<Node> {
+        let touched = self
+            .scratch
+            .is_some_and(|cell| cell.borrow().touched_node(id));
+        if !touched {
+            return None;
+        }
+        if let Some(fresh) = self.node(id) {
+            Some(fresh)
+        } else if self.is_deleted_node(id) {
+            Some(Node::new(
+                id,
+                Arc::new(Vec::new()),
+                relate_core::PropertyMap::share(BTreeMap::new()),
+            ))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn refreshed_rel(
+        &self,
+        id: RelId,
+        start: NodeId,
+        end: NodeId,
+        rel_type: &str,
+    ) -> Option<Relationship> {
+        let touched = self
+            .scratch
+            .is_some_and(|cell| cell.borrow().touched_rel(id));
+        if !touched {
+            return None;
+        }
+        if let Some(fresh) = self.rel(id) {
+            Some(fresh)
+        } else if self.is_deleted_rel(id) {
+            Some(Relationship::new(
+                id,
+                start,
+                end,
+                rel_type.to_string(),
+                relate_core::PropertyMap::share(BTreeMap::new()),
+            ))
+        } else {
+            None
+        }
     }
 
     pub fn rel_ends(&self, id: RelId) -> Option<(NodeId, NodeId)> {

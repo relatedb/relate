@@ -3,8 +3,7 @@
 //! refresh.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
-use std::sync::Arc;
+use std::collections::HashSet;
 
 use relate_core::Value;
 
@@ -210,43 +209,20 @@ pub(crate) fn carry_scope_bindings(rows: &mut [Row], scope: &Row) {
 /// (`node_ok`'s snapshot path), while a fresh scan of the store finds
 /// nothing. A deleted entity is never refetched.
 pub(crate) fn refresh_rows(graph: &ExecGraph<'_>, rows: &mut [Row]) {
-    let nodes_changed = graph.overlay_changes_node_membership();
-    let rels_changed = graph.overlay_changes_rel_membership();
-    if !nodes_changed && !rels_changed {
+    if !graph.overlay_touches_entities() {
         return;
     }
     for row in rows {
         for (_, slot) in row.iter_mut() {
             match slot {
-                Value::Node(n) if nodes_changed && graph.scratch_touched_node(n.id) => {
-                    if let Some(fresh) = graph.node(n.id) {
+                Value::Node(n) => {
+                    if let Some(fresh) = graph.refreshed_node(n.id) {
                         *slot = Value::from_node(fresh);
-                    } else if graph.is_deleted_node(n.id) {
-                        *slot = Value::from_node(relate_core::Node::new(
-                            n.id,
-                            Arc::new(Vec::new()),
-                            relate_core::PropertyMap::share(BTreeMap::new()),
-                        ));
                     }
                 }
-                Value::Relationship(r) if rels_changed && graph.scratch_touched_rel(r.id) => {
-                    if let Some(fresh) = graph.rel(r.id) {
+                Value::Relationship(r) => {
+                    if let Some(fresh) = graph.refreshed_rel(r.id, r.start, r.end, r.rel_type()) {
                         *slot = Value::from_relationship(fresh);
-                    } else if graph.is_deleted_rel(r.id) {
-                        // Same tombstone contract as the node arm above: the
-                        // identity survives (id, endpoints, type — what a
-                        // later pattern matches on), the properties do not.
-                        // A property read on the tombstone — `r.since` or
-                        // the `r {.*}` projection — raises the one
-                        // DeletedEntityAccess rejection, never the pre-delete
-                        // map and never a silent `{}`.
-                        *slot = Value::from_relationship(relate_core::Relationship::new(
-                            r.id,
-                            r.start,
-                            r.end,
-                            r.rel_type().to_string(),
-                            relate_core::PropertyMap::share(BTreeMap::new()),
-                        ));
                     }
                 }
                 _ => {}
@@ -257,6 +233,9 @@ pub(crate) fn refresh_rows(graph: &ExecGraph<'_>, rows: &mut [Row]) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
     use super::*;
     use crate::exec::test_support::{write_scratch, Builder};
     use relate_core::{Node, Relationship};
@@ -275,7 +254,7 @@ mod tests {
             .create_rel(a, b, "KNOWS".to_string(), BTreeMap::new())
             .unwrap();
         assert!(!eg.overlay_changes_node_membership());
-        assert!(eg.overlay_changes_rel_membership());
+        assert!(eg.overlay_touches_entities());
 
         // A stub node (empty properties, like a bound endpoint)
         let stub_a = Node::new(
