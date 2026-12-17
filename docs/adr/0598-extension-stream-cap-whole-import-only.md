@@ -3,7 +3,7 @@ type: adr
 area: ecosystem
 claim: bf165f653148e191305618821168437c506ebd8e
 name: 0598-extension-stream-cap-whole-import-only
-status: proposed
+status: accepted
 tags:
   - extensions
   - security
