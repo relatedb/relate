@@ -111,6 +111,8 @@ pub(super) fn bi_size(_graph: &ExecGraph<'_>, n: &str, vals: Vec<Value>) -> Resu
         Value::List(xs) => Ok(Value::Int(xs.len() as i64)),
         Value::String(s) => Ok(Value::Int(s.chars().count() as i64)),
         Value::Vector { coords, .. } => Ok(Value::Int(coords.len() as i64)),
+        // A byte array is a list of integers to Neo4j (ADR-0915): its length.
+        Value::Bytes(b) => Ok(Value::Int(b.len() as i64)),
         Value::Path(_) => Err(Error::invalid_argument_value("size() on paths")),
         other => {
             // Same sentence as the 22N01 family, in size()'s legacy

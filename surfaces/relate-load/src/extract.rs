@@ -619,20 +619,20 @@ mod tests {
             &["TypedUnmappable"],
             json!({
                 "name": {"$type": "String", "_value": "unmappable"},
-                "blob": {"$type": "Base64", "_value": "A2+/"},
+                "blob": {"$type": "Unsupported", "_value": null},
             })
         )]]));
         let err = subgraph_from_v2(&parsed).unwrap_err();
         assert!(
             matches!(&err, LoadError::TypedWire(TypedWireError {
                 error: TypedValueError::Unsupported { tag }, ..
-            }) if tag == "Base64"),
+            }) if tag == "Unsupported"),
             "{err:?}"
         );
         let msg = err.to_string();
         assert!(msg.contains("4:x:0"), "{msg}");
         assert!(msg.contains("\"blob\""), "{msg}");
-        assert!(msg.contains("Base64"), "{msg}");
+        assert!(msg.contains("Unsupported"), "{msg}");
     }
 
     #[test]

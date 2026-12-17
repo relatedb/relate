@@ -137,13 +137,14 @@ mod tests {
         ));
     }
 
-    // ADR-0327: a byte array is a sequence value, not a property value --
-    // the UUID addition must not widen the set that far.
+    // ADR-0915: a byte array is a storable property value, so it belongs to
+    // the property value set; a list holding one still does not.
     #[test]
-    fn bytes_stay_out_of_the_property_value_set() {
+    fn bytes_are_in_the_property_value_set() {
         let bytes = Value::Bytes(vec![1u8, 2].into());
-        assert!(!is_property_value(&bytes));
-        assert!(!value_matches_type(
+        assert!(is_property_value(&bytes));
+        assert!(!is_property_value(&Value::List(vec![bytes.clone()].into())));
+        assert!(value_matches_type(
             &bytes,
             &TypeExpr::PropertyValue { not_null: true }
         ));

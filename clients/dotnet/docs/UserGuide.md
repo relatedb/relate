@@ -204,7 +204,7 @@ conn.Query("""
 | `CypherDuration` | `DURATION` | Months, days, seconds and nanoseconds. |
 | `CypherPoint` | `POINT` | SRIDs 7203, 9157, 4326 and 4979. |
 | `CypherVector` | `VECTOR` | Every element type, e.g. `FLOAT32` or `INTEGER8`. |
-| `byte[]` | `LIST<INTEGER>` | relate represents bytes as a list of integers. |
+| `byte[]` | `BINARY` byte array | A byte array binds and reads back as `byte[]`, and stores as a property (ADR-0915). |
 | `IDictionary`, `IReadOnlyDictionary`, `IEnumerable<KeyValuePair<string, T>>` | `MAP` | Keys must be strings. |
 | other `IEnumerable` | `LIST` | |
 | any other object | `MAP` | Built from its public readable instance properties. |

@@ -506,7 +506,8 @@ fn unrepresentable_vectors_fail_loudly() {
 }
 
 /// Values with no parameter representation fail loudly, never silently
-/// as strings: elements in property position and byte arrays.
+/// as strings: elements in property position. A byte array encodes as a
+/// `Base64` envelope (ADR-0915), the empty array included.
 #[test]
 fn unencodable_values_fail_loudly() {
     let db = relate::Database::open(":memory:").unwrap();
@@ -516,10 +517,12 @@ fn unencodable_values_fail_loudly() {
     let node = conn.query("MATCH (n:P) RETURN n").unwrap().rows[0][0].clone();
     let err = encode_value(&node).unwrap_err().to_string();
     assert!(err.contains("property position"), "{err}");
-    let err = encode_value(&Value::Bytes(vec![1u8].into()))
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("byte array"), "{err}");
+    for (bytes, text) in [(vec![0u8, 255], "AP8="), (vec![], "")] {
+        assert_eq!(
+            encode_value(&Value::Bytes(bytes.into())).unwrap().0,
+            serde_json::json!({"$type": "Base64", "_value": text})
+        );
+    }
 }
 
 /// Identifiers quote with backticks doubled; the empty name fails.
@@ -547,8 +550,12 @@ fn property_maps_carry_the_offending_key() {
             "_value": {"ok": {"$type": "Integer", "_value": "1"}}
         })
     );
-    props.insert("blob".to_string(), Value::Bytes(vec![].into()));
+    let db = relate::Database::open(":memory:").unwrap();
+    let mut conn = db.connect().unwrap();
+    conn.query("CREATE (:P {name: 'x'})").unwrap();
+    let node = conn.query("MATCH (n:P) RETURN n").unwrap().rows[0][0].clone();
+    props.insert("blob".to_string(), node);
     let err = encode_props(&props).unwrap_err().to_string();
     assert!(err.contains("\"blob\""), "{err}");
-    assert!(err.contains("byte array"), "{err}");
+    assert!(err.contains("property position"), "{err}");
 }

@@ -340,6 +340,8 @@ pub(super) fn cypher_value_to_py(
         // the parameter side's mirror image, so a returned value binds
         // back as a parameter unchanged.
         CypherValue::Uuid(u) => uuid_to_py(py, *u),
+        // A byte array crosses as a Python `bytes` (ADR-0915).
+        CypherValue::Bytes(b) => Ok(PyBytes::new(py, b).into_any().unbind()),
         CypherValue::List(items) => {
             let mut py_items = Vec::with_capacity(items.len());
             for v in items {
@@ -657,18 +659,6 @@ pub(super) fn py_bytes_like<'py>(
     None
 }
 
-/// bytes/bytearray cross as a list of byte values 0-255 — the only
-/// lossless representation while the engine has no binary scalar
-/// (ADR-0219). PEP 249's `Binary` constructor *is* `bytes`.
-fn bytes_to_int_list(bytes: &[u8]) -> CypherValue {
-    CypherValue::List(
-        bytes
-            .iter()
-            .map(|byte| CypherValue::Int(i64::from(*byte)))
-            .collect(),
-    )
-}
-
 /// The shared list/tuple arm: convert each element of a Python sequence
 /// (already cast by the caller) into a `LIST`, tracking the container
 /// for cycle detection.
@@ -736,7 +726,9 @@ fn py_to_cypher_value_at(obj: &Bound<'_, PyAny>, walk: &mut Walk) -> PyResult<Cy
         return Ok(uuid);
     }
     if let Some(bytes) = py_bytes_like(obj) {
-        return Ok(bytes_to_int_list(&bytes));
+        // bytes/bytearray cross as the byte-array value (ADR-0915); PEP
+        // 249's `Binary` constructor *is* `bytes`.
+        return Ok(CypherValue::Bytes(bytes.into_owned().into()));
     }
     if let Ok(list) = obj.cast::<PyList>() {
         return py_seq_to_list(obj, list.iter(), walk);

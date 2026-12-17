@@ -70,6 +70,10 @@ final class Params {
             byte[] bytes = Utf8.utf8Bytes(s, valueSubject(name));
             NativeLib.check(NativeLib.lib().relate_params_put_string(builder, name, bytes,
                     bytes.length, err), "relate_params_put_string", err);
+        } else if (value instanceof byte[] payload) {
+            // ADR-0915: a byte[] binds the byte array, the empty one included.
+            NativeLib.check(NativeLib.lib().relate_params_put_bytes(builder, name, payload,
+                    payload.length, err), "relate_params_put_bytes", err);
         } else if (value instanceof LocalDate d) {
             NativeLib.check(NativeLib.lib().relate_params_put_date(builder, name,
                     d.getYear(), d.getMonthValue(), d.getDayOfMonth(), err),

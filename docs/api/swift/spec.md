@@ -233,7 +233,7 @@ log lines (CWE-117).
 Strings and map keys carry a byte length, so interior NULs cross whole
 (`'a\u0000b'` is `.string("a\u{0}b")`); a present key holding `null`
 (`.map(["a": .null])`) is distinct from an absent key. A UUID crosses as
-`.uuid(Foundation.UUID)` (ADR-0747); byte arrays as `LIST` of `INT`.
+`.uuid(Foundation.UUID)` (ADR-0747); byte arrays as `.bytes(Data)` (ADR-0915).
 
 ## Managed asynchronous access
 

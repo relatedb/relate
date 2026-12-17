@@ -26,6 +26,16 @@ pub const ONTOLOGY_VERSION: u64 = 5;
 /// claimed 4 and 5 for the packed-vector pair between this decision's
 /// acceptance and its implementation.
 pub const UUID_VERSION: u64 = 6;
+/// What a host writes when the checkpoint's property content crossed a
+/// byte array (ADR-0915): the v2 property codec plus the `bytes` tag, for
+/// the same reason [`UUID_VERSION`] exists — an older binary would decode
+/// the tag as a user MAP, so the marker refuses it at the gate. It
+/// outranks the uuid and ontology dimensions (a checkpoint holding bytes
+/// stamps it whatever else it carries), and a binary that reads it also
+/// reads `uuid`. Content without a byte array keeps its present marker,
+/// so a store that never stores bytes stays readable by every older
+/// binary.
+pub const BYTES_VERSION: u64 = 7;
 
 /// Which property codec decodes a marker (ADR-0747).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +54,7 @@ const MARKERS: &[(u64, PropertyCodec)] = &[
     (CURRENT_VERSION, PropertyCodec::V2),
     (ONTOLOGY_VERSION, PropertyCodec::V2),
     (UUID_VERSION, PropertyCodec::V2),
+    (BYTES_VERSION, PropertyCodec::V2),
 ];
 
 /// The property codec `marker` decodes with; `None` is a marker no codec

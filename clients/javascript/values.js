@@ -216,6 +216,7 @@ module.exports = function createValueCodec(lib) {
   const value_int = lib.func("int relate_value_int(void *v, void *out)");
   const value_float = lib.func("int relate_value_float(void *v, _Out_ double *out)");
   const value_string = lib.func("void *relate_value_string(void *v, _Out_ size_t *len)");
+  const value_bytes = lib.func("int relate_value_bytes(void *v, _Out_ void **data, _Out_ size_t *len)");
   const value_element_id = lib.func("str relate_value_element_id(void *v)");
   const value_start_element_id = lib.func("str relate_value_start_element_id(void *v)");
   const value_end_element_id = lib.func("str relate_value_end_element_id(void *v)");
@@ -260,6 +261,7 @@ module.exports = function createValueCodec(lib) {
   const params_put_int = lib.func("int relate_params_put_int(void *p, str name, int64_t v, _Out_ void **err)");
   const params_put_float = lib.func("int relate_params_put_float(void *p, str name, double v, _Out_ void **err)");
   const params_put_string = lib.func("int relate_params_put_string(void *p, str name, void *v, size_t len, _Out_ void **err)");
+  const params_put_bytes = lib.func("int relate_params_put_bytes(void *p, str name, void *v, size_t len, _Out_ void **err)");
   const params_put_date = lib.func(
     "int relate_params_put_date(void *p, str name, int64_t year, int64_t month, int64_t day, _Out_ void **err)"
   );
@@ -296,7 +298,7 @@ module.exports = function createValueCodec(lib) {
   const V = {
     NULL: 0, BOOL: 1, INT: 2, FLOAT: 3, STRING: 4, NODE: 5, RELATIONSHIP: 6,
     PATH: 7, LIST: 8, MAP: 9, POINT: 10, DATE: 11, TIME: 12, LOCAL_TIME: 13,
-    DATETIME: 14, LOCAL_DATETIME: 15, DURATION: 16, VECTOR: 17, UUID: 18,
+    DATETIME: 14, LOCAL_DATETIME: 15, DURATION: 16, VECTOR: 17, UUID: 18, BYTES: 19,
   };
 
   /// The decoder calls accessors only after the switch proved the kind, but
@@ -500,6 +502,14 @@ module.exports = function createValueCodec(lib) {
         // text. JavaScript has no stdlib UUID type, so the text is the
         // value — the kind discriminates it from a STRING.
         return readString(v);
+      case V.BYTES: {
+        // ADR-0915: a byte array is a Uint8Array, copied out of the
+        // result-owned buffer (the empty array reads as a zero-length one).
+        const data = [null];
+        const len = [0];
+        if (value_bytes(v, data, len) !== 0) refused("bytes");
+        return new Uint8Array(decodeBytes(data[0], Number(len[0])));
+      }
       default:
         // A later, additive ABI: defined and reportable, never a crash or a
         // silent null.
@@ -572,6 +582,12 @@ module.exports = function createValueCodec(lib) {
         params_put_datetime,
         [v.year, v.month, v.day, v.hour, v.minute, v.second, v.nanosecond, v.offsetSeconds, v.zone],
       ];
+    }],
+    // A Uint8Array (a Buffer is one) binds the byte array (ADR-0915); the
+    // view is passed as-is, never copied.
+    [Uint8Array, (v) => {
+      const view = Buffer.from(v.buffer, v.byteOffset, v.byteLength);
+      return [params_put_bytes, [view, view.byteLength]];
     }],
     [CypherDuration, (v) => [params_put_duration, [v.months, v.days, v.seconds, v.nanos]]],
     // z is a pointer to the third coordinate (3D) or NULL (2D).

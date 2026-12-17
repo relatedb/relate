@@ -79,7 +79,7 @@ fn json_value_encoding_gate_runs_before_wal_recovery() {
     let dir = tempfile::tempdir().unwrap();
     // The first marker past the registry's declared vocabulary (a new
     // marker never renumbers this test).
-    let unreadable = crate::version::value_encoding::UUID_VERSION + 1;
+    let unreadable = crate::version::value_encoding::BYTES_VERSION + 1;
     for target in json_stores(dir.path()) {
         checkpointed_store_with_torn_tail(&target);
         rewrite_json_object(&target, "graph.json", |v| {
@@ -144,7 +144,7 @@ fn unsupported_snapshot_without_wal_never_creates_wal_dir() {
     let dir = tempfile::tempdir().unwrap();
     // The first marker past the registry's declared vocabulary — derived,
     // never hand-written beside its own expectation.
-    let unreadable = crate::version::value_encoding::UUID_VERSION + 1;
+    let unreadable = crate::version::value_encoding::BYTES_VERSION + 1;
     let root = dir.path().join("db");
     std::fs::create_dir(&root).unwrap();
     std::fs::write(

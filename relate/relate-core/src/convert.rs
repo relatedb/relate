@@ -80,9 +80,8 @@ pub fn plan_value_to_cypher(v: &Value) -> crate::Result<CypherValue> {
 /// `Value` has no `Geometry` variant (that is a `CypherValue`-only kind,
 /// `Point` on this side). `Value::Uuid` crosses as `CypherValue::Uuid`
 /// (ADR-0747) and classifies the reserved-then-live `Uuid` kind.
-/// `Value::Bytes` stamps ADR-0224's `BINARY`: the column type
-/// names the engine value, which the Bolt surface sends as PackStream Bytes
-/// (ADR-0327).
+/// `Value::Bytes` crosses as `CypherValue::Bytes` (ADR-0915) and stamps
+/// ADR-0224's `BINARY`.
 pub fn column_type_kind(value: &Value) -> ColumnTypeKind {
     match value {
         Value::Null => ColumnTypeKind::Any,
@@ -125,6 +124,7 @@ pub fn cypher_to_value(v: &CypherValue) -> Value {
         CypherValue::Float(f) => Value::Float(*f),
         CypherValue::Str(s) => Value::String(s.as_str().into()),
         CypherValue::Uuid(u) => Value::Uuid(*u),
+        CypherValue::Bytes(b) => Value::Bytes(b.clone()),
         CypherValue::List(xs) => {
             Value::List(xs.iter().map(cypher_to_value).collect::<Vec<_>>().into())
         }

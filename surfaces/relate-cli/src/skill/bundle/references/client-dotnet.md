@@ -68,3 +68,5 @@ Console.WriteLine(answer.Scalar<long>()); // 42
 
 `docs/api/dotnet/spec.md`; runnable example in `docs/api/dotnet/examples`.
 The full user guide is `clients/dotnet/docs/UserGuide.md`.
+
+- **Byte arrays (ADR-0915):** a `byte[]` parameter binds the engine's byte array and a result holding one hydrates as `byte[]`; it stores as a property, a list holding one is refused.

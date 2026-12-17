@@ -154,4 +154,26 @@ public class ParamsTest {
                 () -> ParamFixtures.scalar("RETURN $v", new VectorValue("INTEGER8", coordinates)));
         assertTrue(coordinate.getMessage().contains("is null"), coordinate::getMessage);
     }
+
+    /**
+     * ADR-0915: a {@code byte[]} binds the byte array and a result holding
+     * one reads back as a {@code byte[]}, the empty array included; it
+     * stores as a node property, and a list holding one refuses.
+     */
+    @Test
+    void byteArraysBindStoreAndReadBack() {
+        Database db = Database.open(":memory:");
+        Database.Connection conn = db.connect();
+        List<Object> row = conn.query("RETURN $b AS b, $e AS e",
+                Map.of("b", new byte[] {0, 1, (byte) 255}, "e", new byte[0])).rows().get(0);
+        assertArrayEquals(new byte[] {0, 1, (byte) 255}, (byte[]) row.get(0));
+        assertArrayEquals(new byte[0], (byte[]) row.get(1));
+        conn.query("CREATE (:Blob {b: $b})", Map.of("b", new byte[] {7, 0}));
+        assertArrayEquals(new byte[] {7, 0},
+                (byte[]) conn.query("MATCH (n:Blob) RETURN n.b AS b").rows().get(0).get(0));
+        RuntimeException refused = assertThrows(RuntimeException.class,
+                () -> conn.query("CREATE (:Blob {bs: [$b]})", Map.of("b", new byte[] {1})));
+        assertTrue(refused.getMessage().contains("Collections containing collections"),
+                refused.getMessage());
+    }
 }

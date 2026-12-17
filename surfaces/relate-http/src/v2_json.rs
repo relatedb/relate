@@ -147,6 +147,9 @@ pub(crate) fn v2_value_json_at(
         // Query API v2 spelling — and as its canonical hyphenated text on
         // the plain one (ADR-0747).
         V::Uuid(_) => form.display_scalar(value, "UUID"),
+        // A byte array: standard padded base64, under the `Base64` tag on
+        // the typed wire and bare on the plain one (ADR-0915).
+        V::Bytes(_) => form.display_scalar(value, "Base64"),
         V::List(items) => {
             let Some(next) = relate::next_depth(depth) else {
                 return Ok(Json::Null);

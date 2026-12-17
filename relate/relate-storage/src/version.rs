@@ -211,16 +211,16 @@ pub(crate) mod value_encoding {
     /// marker, and the pre-packed pair still readable and rewritten at
     /// the next checkpoint.
     pub(crate) use relate_model::folder_codec::value_marker::{
-        ABSENT, CURRENT_VERSION, ONTOLOGY_VERSION, PRE_PACKED_ONTOLOGY_VERSION, PRE_PACKED_VERSION,
-        UUID_VERSION,
+        ABSENT, BYTES_VERSION, CURRENT_VERSION, ONTOLOGY_VERSION, PRE_PACKED_ONTOLOGY_VERSION,
+        PRE_PACKED_VERSION, UUID_VERSION,
     };
 
     /// Every readable marker the Current checks did not claim: the absent
     /// marker, the pre-packed pair (ADR-0735), and the content pair
     /// stamped against other content — each rewritten at the next
-    /// checkpoint. The uuid marker is a member of classify's `writes`
-    /// set (claimed before this list is consulted), so it is deliberately
-    /// not listed here — the list states exactly what it answers, so the
+    /// checkpoint. The uuid and bytes markers are members of classify's
+    /// `writes` set (claimed before this list is consulted), so they are
+    /// deliberately not listed here — the list states exactly what it answers, so the
     /// vocabulary has no second spelling.
     pub(crate) const READABLE: &[u64] = &[
         ABSENT,
@@ -231,26 +231,41 @@ pub(crate) mod value_encoding {
     ];
 
     /// The encoding `graph.json` is written with (ADR-0120 §8: the format
-    /// follows the content): [`UUID_VERSION`] when the content crossed a
+    /// follows the content): [`BYTES_VERSION`] when the content crossed a
+    /// byte array (ADR-0915), else [`UUID_VERSION`] when it crossed a
     /// UUID, else [`ONTOLOGY_VERSION`] when it carries the inline ontology
     /// document, else [`CURRENT_VERSION`].
     pub(crate) fn version_for_write(content: WriteContent) -> u64 {
-        if content.has_uuid {
-            UUID_VERSION
-        } else if content.has_ontology {
-            ONTOLOGY_VERSION
-        } else {
-            CURRENT_VERSION
-        }
+        kind_markers(content)
+            .into_iter()
+            .find_map(|(present, marker)| present.then_some(marker))
+            .unwrap_or(if content.has_ontology {
+                ONTOLOGY_VERSION
+            } else {
+                CURRENT_VERSION
+            })
     }
 
-    /// The two content facts that pick a write marker (ADR-0747) — named
-    /// fields, never two adjacent booleans a swapped call could silently
-    /// mis-stamp; a UUID outranks an ontology (see [`UUID_VERSION`]).
-    #[derive(Clone, Copy)]
+    /// The value-kind markers in priority order, each beside the content
+    /// fact that selects it — the one table [`version_for_write`] scans for
+    /// the first present kind and [`classify`] reads for its Current set, so
+    /// a new kind is one row.
+    fn kind_markers(content: WriteContent) -> [(bool, u64); 2] {
+        [
+            (content.has_bytes, BYTES_VERSION),
+            (content.has_uuid, UUID_VERSION),
+        ]
+    }
+
+    /// The content facts that pick a write marker (ADR-0747, ADR-0915) —
+    /// named fields, never adjacent booleans a swapped call could silently
+    /// mis-stamp; bytes outrank a UUID, a UUID outranks an ontology (see
+    /// [`UUID_VERSION`], [`BYTES_VERSION`]).
+    #[derive(Clone, Copy, Default)]
     pub(crate) struct WriteContent {
         pub(crate) has_ontology: bool,
         pub(crate) has_uuid: bool,
+        pub(crate) has_bytes: bool,
     }
 
     /// The current marker for uuid-free content — the one spelling of the
@@ -261,15 +276,15 @@ pub(crate) mod value_encoding {
     pub(crate) fn current_for(has_ontology: bool) -> u64 {
         version_for_write(WriteContent {
             has_ontology,
-            has_uuid: false,
+            ..WriteContent::default()
         })
     }
 
     /// Classify a decoded `value_encoding` marker against the content it
     /// carries. Only the pair the writer emits is current — `(4, no
-    /// ontology)` or `(5, ontology)` — and the uuid marker (6) is current
-    /// unconditionally: it declares only that the file may carry `uuid`
-    /// tags, which every binary that understands the marker decodes, and the
+    /// ontology)` or `(5, ontology)` — and the uuid (6) and bytes (7)
+    /// markers are current unconditionally: each declares only that the
+    /// file may carry `uuid` (or `bytes`) tags, which every binary that understands the marker decodes, and the
     /// uuid-bearing dimension cannot be probed before decode. Every other
     /// readable pair is legacy and migrate-on-open normalizes it to the
     /// content's version. The caller normalizes its own absent marker
@@ -278,8 +293,14 @@ pub(crate) mod value_encoding {
         // The writes array, exactly as the manifest registry's sibling
         // classify spells it: the content pair plus the uuid marker, one
         // Current set — no early return, no special-case paragraph.
-        let writes = [current_for(has_ontology), UUID_VERSION];
-        if writes.contains(&marker) {
+        let current = current_for(has_ontology);
+        let written = |m: u64| {
+            m == current
+                || kind_markers(WriteContent::default())
+                    .iter()
+                    .any(|&(_, k)| k == m)
+        };
+        if written(marker) {
             Classification::Current
         } else if READABLE.contains(&marker) {
             Classification::Legacy(marker)

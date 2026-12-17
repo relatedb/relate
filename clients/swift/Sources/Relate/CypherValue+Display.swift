@@ -93,6 +93,9 @@ extension CypherValue: CustomStringConvertible {
             }
         case .uuid(let u):
             return u.uuidString.lowercased()
+        case .bytes(let data):
+            // The wire text (ADR-0915): standard padded base64.
+            return data.base64EncodedString()
         }
     }
 }

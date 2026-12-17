@@ -426,6 +426,29 @@ pub unsafe extern "C" fn relate_params_put_string(
     }
 }
 
+/// A BYTES value of `len` bytes (ADR-0915); an interior zero byte crosses
+/// whole, and a NULL `v` with no bytes binds the empty byte array.
+///
+/// # Safety
+/// See [`relate_params_put_null`]; `v` null or `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn relate_params_put_bytes(
+    p: *mut relate_params,
+    name: *const c_char,
+    v: *const u8,
+    len: usize,
+    error_json: *mut *mut c_char,
+) -> relate_status {
+    unsafe {
+        put(p, name, error_json, |_| {
+            pre_copy_bound(len, "bytes parameter")?;
+            // SAFETY: `v` is null or points to `len` bytes per the contract.
+            let bytes = read_bytes(v, len, "bytes value")?;
+            Ok((Entry::Value(CypherValue::Bytes(bytes.into())), len))
+        })
+    }
+}
+
 /// # Safety
 /// See [`relate_params_put_null`].
 #[no_mangle]

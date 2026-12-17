@@ -15,9 +15,10 @@ use relate_core::{Error, Result, Value};
 use relate_core::temporal::TemporalKind;
 use relate_names::{NamedToken, PropKeyId};
 
-/// The `TypeError` detail for a byte array stored as a property (ADR-0327).
-const BYTES_PROPERTY_DETAIL: &str = "byte array values cannot be stored as node or \
-     relationship properties; they live only inside a statement (parameter to result)";
+/// The `TypeError` detail for a list holding a byte array (ADR-0915): the
+/// text Neo4j answers for a list of arrays.
+const BYTES_PROPERTY_DETAIL: &str =
+    "Collections containing collections can not be stored in properties.";
 
 /// The `TypeError` detail for a point list holding more than one CRS (live
 /// Neo4j 2026.10, Query API probe 2026-11-27: any differing SRID pair —
@@ -27,7 +28,8 @@ const MIXED_POINT_CRS_DETAIL: &str =
 
 /// Why a value cannot be stored as a property.
 pub(crate) enum PropertyInvalidity {
-    /// A byte array (ADR-0327), directly or nested in a list at any depth.
+    /// A list holding a byte array at any depth (ADR-0915); a top-level
+    /// byte array is storable.
     HoldsBytes,
     /// A list of points holding more than one SRID.
     MixedPointCrs,
@@ -36,8 +38,7 @@ pub(crate) enum PropertyInvalidity {
 }
 
 /// Check that `v` can be stored as a property value: `Ok`, the typed
-/// `TypeError` for a byte array (or a list holding one at any depth;
-/// ADR-0327) or for a point list holding more than one CRS, or the
+/// `TypeError` for a list holding a byte array at any depth (ADR-0915) or for a point list holding more than one CRS, or the
 /// `InvalidPropertyType` type error for every other non-storable value.
 /// Null is storable and transparent: each caller applies its own
 /// [`NullPolicy`] at the one map walk, [`admit_props`].
@@ -81,8 +82,7 @@ fn coerce_mixed_numeric_list(v: Value) -> Value {
 }
 
 /// The one property-value walk: `None` when `v` can be stored,
-/// `Some(HoldsBytes)` when a byte array appears anywhere inside it (a list
-/// nested at any depth included), `Some(MixedPointCrs)` when a list of
+/// `Some(HoldsBytes)` when a list holds a byte array at any depth, `Some(MixedPointCrs)` when a list of
 /// points holds more than one SRID, `Some(Other)` for every other
 /// non-storable shape. A list is storable when its items are one level of
 /// homogeneous scalar values; a null item (`[1, null]`), a nested list of
@@ -95,8 +95,9 @@ pub(crate) fn property_value_invalidity(v: &Value) -> Option<PropertyInvalidity>
             Some(PropertyInvalidity::Other)
         }
         Value::Temporal(_) | Value::Point(_) | Value::Uuid(_) => None,
-        // Statement-scoped (ADR-0327): a byte array cannot be stored.
-        Value::Bytes(_) => Some(PropertyInvalidity::HoldsBytes),
+        // A byte array is a storable property value (ADR-0915); only a
+        // list holding one is refused.
+        Value::Bytes(_) => None,
         // Any vector value stores; the coordinate kind does not narrow the
         // property-value vocabulary (ADR-0339).
         Value::Vector { .. } => None,
@@ -463,7 +464,7 @@ mod tests {
     }
 
     /// ADR-0339: one walk decides validity and the reason; the byte-array
-    /// detail is reported for a byte array anywhere inside the value.
+    /// detail is reported for a list holding a byte array at any depth.
     #[test]
     fn property_value_invalidity_classifies_nested_bytes() {
         let scalar = Value::Int(1);
@@ -513,10 +514,12 @@ mod tests {
             Error::ty("InvalidPropertyType")
         );
 
-        // A byte array names itself at any depth; every other non-scalar
-        // keeps the generic detail.
+        // A byte array stores (empty included); a list holding one names
+        // itself at any depth and every other non-scalar keeps the generic
+        // detail.
         let bytes_detail = Error::type_error(BYTES_PROPERTY_DETAIL);
-        assert_eq!(check_property_value(&bytes()).unwrap_err(), bytes_detail);
+        assert!(check_property_value(&bytes()).is_ok());
+        assert!(check_property_value(&Value::Bytes(Vec::new().into())).is_ok());
         assert_eq!(
             check_property_value(&Value::List(vec![bytes()].into())).unwrap_err(),
             bytes_detail
@@ -658,7 +661,10 @@ mod tests {
             admit_props(map(), NullPolicy::Keep).unwrap(),
             BTreeMap::from([("a".into(), Value::Int(1)), ("b".into(), Value::Null)])
         );
-        let bad = BTreeMap::from([("a".to_string(), Value::Null), ("b".to_string(), bytes())]);
+        let bad = BTreeMap::from([
+            ("a".to_string(), Value::Null),
+            ("b".to_string(), Value::List(vec![bytes()].into())),
+        ]);
         for nulls in [NullPolicy::Drop, NullPolicy::Keep] {
             assert_eq!(
                 admit_props(bad.clone(), nulls).unwrap_err(),

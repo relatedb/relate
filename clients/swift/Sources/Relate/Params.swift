@@ -97,6 +97,12 @@ private func put(_ value: CypherValue, into builder: OpaquePointer, name: String
                 relate_params_put_string(builder, namePointer, base, length, err)
             }
         }
+    case .bytes(let data):
+        // The byte array crosses with its length (ADR-0915); an empty one
+        // is the canonical NULL pointer with length zero.
+        try withBytes(data) { (base: UnsafePointer<UInt8>?, count: Int) throws(RelateError) in
+            try go(name) { relate_params_put_bytes(builder, $0, base, count, $1) }
+        }
     case .date(let d):
         try go(name) { relate_params_put_date(builder, $0, d.year, d.month, d.day, $1) }
     case .localTime(let t):

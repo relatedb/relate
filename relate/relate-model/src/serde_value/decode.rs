@@ -188,6 +188,7 @@ fn decode(val: &JsonValue, path: &str, mode: DecodeMode) -> Result<CypherValue, 
                 // legacy file's `__type: "uuid"` object is user data and
                 // stays a map.
                 "uuid" if mode == DecodeMode::V2 => decode_uuid(obj, path)?,
+                "bytes" if mode == DecodeMode::V2 => decode_bytes(obj, path)?,
                 _ => return decode_map(obj, path, mode),
             };
             Ok(value)
@@ -293,6 +294,20 @@ fn decode_uuid(obj: &JsonMap<String, JsonValue>, path: &str) -> Result<CypherVal
     Ok(CypherValue::Uuid(crate::uuid::uuid_parse(s).ok_or_else(
         || invalid(&format!("{path}.value"), "expected an RFC-9562 UUID string"),
     )?))
+}
+
+/// The `__type: "bytes"` payload — strict standard padded base64
+/// (ADR-0915).
+fn decode_bytes(obj: &JsonMap<String, JsonValue>, path: &str) -> Result<CypherValue, Error> {
+    keys(obj, &["__type", "value"], path)?;
+    let s = string(field(obj, "value", path)?, &format!("{path}.value"))?;
+    let bytes = crate::bytes_from_base64(s).ok_or_else(|| {
+        invalid(
+            &format!("{path}.value"),
+            "expected a standard padded base64 string",
+        )
+    })?;
+    Ok(CypherValue::Bytes(bytes.into()))
 }
 
 /// The one number classification: which `CypherValue` a JSON number

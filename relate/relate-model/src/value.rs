@@ -477,6 +477,11 @@ pub enum CypherValue {
     /// and classifies the column type `UUID`. Equality-only in Cypher —
     /// `PartialOrd` never orders two UUIDs.
     Uuid(u128),
+    /// A byte array (ADR-0915): the engine's `Value::Bytes` crosses here
+    /// losslessly, replacing the ADR-0327 list-of-integers crossing. The
+    /// wire JSON renders it as standard padded base64 under the `BINARY`
+    /// column type; Bolt carries it as PackStream Bytes.
+    Bytes(std::sync::Arc<[u8]>),
     List(Vec<CypherValue>),
     Map(IndexMap<String, CypherValue>),
     Node {
@@ -555,6 +560,7 @@ impl CypherValue {
             | CypherValue::Float(_)
             | CypherValue::Str(_)
             | CypherValue::Uuid(_)
+            | CypherValue::Bytes(_)
             | CypherValue::List(_)
             | CypherValue::Map(_)
             | CypherValue::Node { .. }
@@ -586,6 +592,7 @@ impl CypherValue {
             | CypherValue::Int(_)
             | CypherValue::Float(_)
             | CypherValue::Str(_)
+            | CypherValue::Bytes(_)
             | CypherValue::List(_)
             | CypherValue::Map(_)
             | CypherValue::Node { .. }
@@ -616,6 +623,7 @@ impl CypherValue {
             CypherValue::Float(_) => "FLOAT",
             CypherValue::Str(_) => "STRING",
             CypherValue::Uuid(_) => "UUID",
+            CypherValue::Bytes(_) => "BINARY",
             CypherValue::List(_) => "LIST",
             CypherValue::Map(_) => "MAP",
             CypherValue::Node { .. } => "NODE",
@@ -714,6 +722,8 @@ impl fmt::Display for CypherValue {
             // engine's display form gives a UUID (ADR-0747); a UUID is not
             // a quoted string.
             CypherValue::Uuid(u) => write!(f, "{}", crate::uuid::uuid_hyphenated(*u)),
+            // The wire text (ADR-0915): standard padded base64, bare.
+            CypherValue::Bytes(b) => f.write_str(&crate::bytes_to_base64(b)),
             CypherValue::List(items) => {
                 write!(f, "[")?;
                 for (i, item) in items.iter().enumerate() {
@@ -913,6 +923,7 @@ impl PartialEq for CypherValue {
             }
             (CypherValue::Str(a), CypherValue::Str(b)) => a == b,
             (CypherValue::Uuid(a), CypherValue::Uuid(b)) => a == b,
+            (CypherValue::Bytes(a), CypherValue::Bytes(b)) => a == b,
             (CypherValue::List(a), CypherValue::List(b)) => a == b,
             (CypherValue::Map(a), CypherValue::Map(b)) => a == b,
             (CypherValue::Node { id: a, .. }, CypherValue::Node { id: b, .. }) => a == b,

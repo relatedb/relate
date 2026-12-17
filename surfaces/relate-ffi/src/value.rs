@@ -66,6 +66,7 @@ pub enum relate_value_kind {
     RELATE_V_DURATION = 16,
     RELATE_V_VECTOR = 17,
     RELATE_V_UUID = 18,
+    RELATE_V_BYTES = 19,
 }
 
 /// The kind of an engine value — the one exhaustive match from
@@ -99,6 +100,7 @@ pub(crate) fn kind_of(v: &CypherValue) -> Option<relate_value_kind> {
         CypherValue::Point(_) => RELATE_V_POINT,
         CypherValue::Vector { .. } => RELATE_V_VECTOR,
         CypherValue::Uuid(_) => RELATE_V_UUID,
+        CypherValue::Bytes(_) => RELATE_V_BYTES,
         CypherValue::Geometry(_) => return None,
     })
 }
@@ -465,6 +467,41 @@ pub unsafe extern "C" fn relate_value_string(
             _ => None,
         })
         .unwrap_or(ptr::null())
+    }
+}
+
+/// A BYTES value's payload: `*data` receives a result-owned pointer to the
+/// bytes (valid, and non-NULL, for an empty array too) and `*len` their
+/// count. Any other kind, a NULL handle or a NULL out-param is the defined
+/// refusal, `RELATE_ERROR` with both untouched (ADR-0915).
+///
+/// # Safety
+/// `v` must be null or a live handle; `data` and `len` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn relate_value_bytes(
+    v: *const relate_value,
+    data: *mut *const u8,
+    len: *mut usize,
+) -> relate_status {
+    if data.is_null() || len.is_null() {
+        return relate_status::RELATE_ERROR;
+    }
+    // SAFETY: forwarded contract.
+    match unsafe {
+        with_value(v, |h| match h.value() {
+            CypherValue::Bytes(b) => Some((b.as_ptr(), b.len())),
+            _ => None,
+        })
+    } {
+        Some((p, n)) => {
+            // SAFETY: both out-params are non-null (checked above) and writable.
+            unsafe {
+                *data = p;
+                *len = n;
+            }
+            relate_status::RELATE_OK
+        }
+        None => relate_status::RELATE_ERROR,
     }
 }
 

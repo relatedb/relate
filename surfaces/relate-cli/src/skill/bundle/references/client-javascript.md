@@ -113,8 +113,8 @@ shared (acyclic) reference binds at each place it appears.
 - **Node 18+** — older runtimes are unsupported (`engines: node >=18`).
 - **No per-column types** (ADR-0502) — every cell carries its own kind
   through the typed value walker, so discriminate per value (`typeof`,
-  `kind`, `instanceof`), not per column. Byte arrays cross as a list of integers 0–255 and cannot
-  be stored as properties; a UUID crosses as its own kind (`UUID`) whose
+  `kind`, `instanceof`), not per column. Byte arrays cross as a `Uint8Array` (ADR-0915; a `Uint8Array`/`Buffer`
+  parameter binds one) and store as properties; a UUID crosses as its own kind (`UUID`) whose
   value is the canonical hyphenated text (ADR-0747) — JavaScript has no
   stdlib UUID type, so the text is the value and the kind discriminates it
   from a STRING.

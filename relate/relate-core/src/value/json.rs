@@ -121,6 +121,20 @@ impl Value {
                         .ok_or_else(|| malformed("\"uuid\" with a canonical hyphenated \"v\""))?,
                 )
             }
+            // Standard padded base64, strict on decode: a missing pad, a
+            // non-alphabet character or non-canonical trailing bits are
+            // malformed, never silently accepted (ADR-0915).
+            "bytes" => {
+                let s = obj
+                    .get("v")
+                    .and_then(|x| x.as_str())
+                    .ok_or_else(|| malformed("\"bytes\" with a base64 string \"v\""))?;
+                Value::Bytes(
+                    relate_model::bytes_from_base64(s)
+                        .ok_or_else(|| malformed("\"bytes\" with a standard padded base64 \"v\""))?
+                        .into(),
+                )
+            }
             "list" => {
                 let Some(next) = next_depth(depth) else {
                     return Err(too_deep());
@@ -435,11 +449,8 @@ pub fn tagged_str(s: &str) -> TaggedStr<'_> {
 /// Graph entities ([`Value::Node`], [`Value::Relationship`],
 /// [`Value::Path`]) are not persistence properties: encoding one is a
 /// serialization error, mirroring the v2 persistence codec's "graph entity
-/// is not a persistence property" rejection. Byte arrays are the second
-/// not-a-persistence-property rejection class (ADR-0327: statement-scoped,
-/// and the executor's property check rejects them with a typed `TypeError`
-/// before persistence), with their own "byte array is not a persistence
-/// property" error.
+/// is not a persistence property" rejection. A byte array is a property
+/// value (ADR-0915) and encodes under the `bytes` tag as padded base64.
 struct TaggedRef<'a>(&'a Value);
 
 impl serde::Serialize for TaggedRef<'_> {
@@ -481,14 +492,9 @@ impl serde::Serialize for TaggedRef<'_> {
                     "graph entity is not a persistence property",
                 ));
             }
-            // Invariant, as for graph entities: a byte array is
-            // statement-scoped (ADR-0327) and the executor's property check
-            // rejects it with a typed TypeError before persistence. The
-            // tagged codec has no byte-array tag; fail loudly instead.
-            Value::Bytes(_) => {
-                return Err(serde::ser::Error::custom(
-                    "byte array is not a persistence property",
-                ));
+            Value::Bytes(b) => {
+                m.serialize_entry("t", "bytes")?;
+                m.serialize_entry("v", &relate_model::bytes_to_base64(b))?;
             }
             Value::Temporal(t) => {
                 m.serialize_entry("t", t.kind_name())?;

@@ -200,19 +200,32 @@ fn container(value: &Value) -> Option<(PayloadKey, Children<'_>)> {
 /// (an entity through its properties, exactly as the depth walk does),
 /// every other value answers the kind question itself.
 pub fn crosses_uuid(value: &Value) -> bool {
+    crosses_leaf(value, is_uuid)
+}
+
+/// True when any value reachable from `value` is a byte array (ADR-0915):
+/// the bytes half of the checkpoint marker derivation, the same bounded
+/// walk and the same fail-closed budget as [`crosses_uuid`].
+pub fn crosses_bytes(value: &Value) -> bool {
+    crosses_leaf(value, is_bytes)
+}
+
+/// The one bounded traversal both crossing predicates share: `is_kind`
+/// answers the leaf question.
+fn crosses_leaf(value: &Value, is_kind: fn(&Value) -> bool) -> bool {
     // One bounded traversal over `container`'s own enumeration — the same
     // memo the depth walk keeps (a shared subtree is visited once, so a
     // fan-out DAG costs distinct payloads, never expanded nodes) and the
     // same step budget, so the fold can refuse but never hang. The
     // refusal fails CLOSED: budget exhaustion answers "crossed", so the
-    // checkpoint stamps the uuid marker (ADR-0747; an older binary is
-    // refused at the gate) rather than silently under-declaring a UUID
-    // the walk did not finish scanning.
+    // checkpoint stamps the caller's kind marker (uuid, ADR-0747; bytes,
+    // ADR-0915; an older binary is refused at the gate) rather than
+    // silently under-declaring a value the walk did not finish scanning.
     // A scalar root answers the kind question directly — before the
     // worklist, the memo, or any heap allocation exists. The walk (and
     // its budget) is for values that actually carry children.
     if container(value).is_none() {
-        return is_uuid(value);
+        return is_kind(value);
     }
     let mut visited: HashSet<PayloadKey> = HashSet::new();
     let mut stack: Vec<&Value> = vec![value];
@@ -225,7 +238,7 @@ pub fn crosses_uuid(value: &Value) -> bool {
                 }
             }
             None => {
-                if is_uuid(current) {
+                if is_kind(current) {
                     return true;
                 }
             }
@@ -243,6 +256,11 @@ pub fn crosses_uuid(value: &Value) -> bool {
 /// leaf arm alike.
 fn is_uuid(value: &Value) -> bool {
     matches!(value, Value::Uuid(_))
+}
+
+/// The byte-array leaf question (ADR-0915).
+fn is_bytes(value: &Value) -> bool {
+    matches!(value, Value::Bytes(_))
 }
 
 /// One frame of the iterative depth walk.

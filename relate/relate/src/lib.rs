@@ -238,6 +238,7 @@ pub use relate_executor::EXPRESSION_BUDGET_BYTES;
 // single-sourced denominator, never re-spelled by a consumer).
 #[doc(hidden)]
 pub use relate_executor::REARRIVAL_WORK_BUDGET;
+pub use relate_model::bytes_to_base64;
 pub use relate_model::mcp_tools::{
     is_reserved_product_mcp_tool_name, RESERVED_PRODUCT_MCP_TOOL_NAMES,
 };

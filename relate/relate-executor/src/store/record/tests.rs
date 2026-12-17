@@ -116,6 +116,20 @@ fn get_reads_one_value_and_misses_absent_keys() {
     assert!(view.get(5).is_none());
 }
 
+/// ADR-0915: a byte array packs as its raw bytes under its own tag, the
+/// empty array and every byte value included, and reads back unchanged.
+#[test]
+fn a_byte_array_round_trips_as_raw_bytes() {
+    let map = [
+        (1, Value::Bytes(Vec::<u8>::new().into())),
+        (2, Value::Bytes((0..=255u8).collect::<Vec<u8>>().into())),
+    ];
+    assert_eq!(round_trip(&map), map);
+    let bytes = encode_map(&map);
+    let view = RecordView::new(&bytes);
+    assert!(matches!(view.get(2), Some(ValueRef::Bytes(b)) if b.len() == 256));
+}
+
 #[test]
 fn an_inline_string_derefs_like_a_record_string() {
     let mut buf = [0u8; 32];

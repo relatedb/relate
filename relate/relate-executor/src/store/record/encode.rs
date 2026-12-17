@@ -4,8 +4,8 @@ use relate_core::{Error, Result, Value};
 
 use super::civil;
 use super::{
-    width_code, COUNT_ESCAPE, TAG_FALSE, TAG_FLOAT, TAG_INT, TAG_JSON, TAG_LIST, TAG_MAP, TAG_NULL,
-    TAG_STR, TAG_TEMPORAL, TAG_TRUE,
+    width_code, COUNT_ESCAPE, TAG_BYTES, TAG_FALSE, TAG_FLOAT, TAG_INT, TAG_JSON, TAG_LIST,
+    TAG_MAP, TAG_NULL, TAG_STR, TAG_TEMPORAL, TAG_TRUE,
 };
 use crate::adjacency::bitpack::zigzag;
 use crate::props::is_stored_property;
@@ -124,9 +124,14 @@ fn put_payload(out: &mut Vec<u8>, value: &Value) -> Result<u8> {
                 TAG_JSON
             }
         }
-        Value::Node(_) | Value::Relationship(_) | Value::Path(_) | Value::Bytes(_) => {
+        Value::Bytes(b) => {
+            put_varint(out, b.len() as u64);
+            out.extend_from_slice(b);
+            TAG_BYTES
+        }
+        Value::Node(_) | Value::Relationship(_) | Value::Path(_) => {
             return Err(Error::internal(
-                "a graph entity or byte array is not a storable property value",
+                "a graph entity is not a storable property value",
             ));
         }
     })

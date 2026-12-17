@@ -106,10 +106,9 @@ drop is the implicit rollback).
   on an envelope rounds any INTEGER beyond ±(2^53 − 1). Import
   `parseEnvelope` from `@relate/relate-wasm/envelope.js`: such integers come
   back as `bigint`, small ones and floats stay `number`.
-- **No byte arrays** — the engine's byte array (ADR-0327) is Bolt-only and
-  statement-scoped; were one in a result it would arrive as a list of
-  integers 0–255 with column type `BINARY`, and it can never be stored as a
-  property.
+- **Byte arrays are base64 text** (ADR-0915) — a result byte array arrives
+  as a padded base64 string with column type `BINARY`; it can be stored as
+  a property, a list holding one is refused.
 - **JSON snapshots, single-threaded** — no Parquet codec and no background
   checkpointing on wasm32; `:memory:` and OPFS both use the JSON codec.
 

@@ -526,7 +526,7 @@ node surfaces/relate-wasm/tests/examples.mjs [PKG_DIR]   # default: surfaces/rel
 
 ## Wire envelope
 
-**Byte arrays (ADR-0327).** The engine's statement-scoped byte array enters only through Bolt or a Rust `Value::Bytes` parameter, never through this surface's own parameters. A result value holding one renders as a list of integers 0–255 (the `value_to_cypher` crossing) and its column stamps `BINARY`; byte arrays cannot be stored as properties.
+**Byte arrays (ADR-0915).** A byte array in a result is a standard padded base64 string in the wire envelope and its column stamps `BINARY`; it can be stored as a node or relationship property (a list holding one is refused). There is no byte-array parameter spelling in the JSON parameters.
 
 Every result is the standard JSON envelope. Rows are column-keyed objects
 (same shape as the C ABI / language clients), and the engine-stamped

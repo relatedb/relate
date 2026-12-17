@@ -137,6 +137,15 @@ func decodeValue(v C.relate_value) (any, error) {
 		return vectorOf(v)
 	case C.RELATE_V_UUID:
 		return readText(v, "uuid text")
+	case C.RELATE_V_BYTES:
+		// ADR-0915: a byte array reads as a []byte, copied out of the
+		// result-owned buffer (never nil, the empty array included).
+		var data *C.uint8_t
+		var n C.size_t
+		if err := refused(C.relate_value_bytes(v, &data, &n), "bytes"); err != nil {
+			return nil, err
+		}
+		return copyBytes(data, n, "bytes")
 	default:
 		return nil, fmt.Errorf("unsupported value kind %d", int(kind))
 	}
@@ -236,6 +245,15 @@ func copyString(p *C.char, n C.size_t, what string) (string, error) {
 		return "", nil
 	}
 	return string(unsafe.Slice((*byte)(unsafe.Pointer(p)), int(n))), nil
+}
+
+// copyBytes copies a result-owned byte array of n bytes — never nil, the
+// empty array included — refusing a missing buffer as copyString does.
+func copyBytes(p *C.uint8_t, n C.size_t, what string) ([]byte, error) {
+	if p == nil {
+		return nil, fmt.Errorf("ABI contract violated: walker returned no %s", what)
+	}
+	return append([]byte{}, unsafe.Slice((*byte)(unsafe.Pointer(p)), int(n))...), nil
 }
 
 // listItems decodes every item of a LIST or PATH handle.

@@ -18,10 +18,14 @@ def main():
     row = conn.execute("MATCH (d:Doc) WHERE d.id = $id RETURN d.id AS id", {"id": doc_id}).fetchone()
     assert row["id"] == doc_id
 
-    # bytes/bytearray cross as a list of byte values 0-255 (the engine has
-    # no binary scalar); the PEP 249 Binary constructor is bytes.
+    # bytes/bytearray bind the engine's byte array and come back as bytes
+    # (ADR-0915); the PEP 249 Binary constructor is bytes. A byte array
+    # stores as a property too.
     row = conn.execute("RETURN $b AS b", {"b": relate.Binary(b"AB")}).fetchone()
-    assert row["b"] == [65, 66]
+    assert row["b"] == b"AB"
+    conn.execute("CREATE (:Blob {b: $b})", {"b": b"AB"})
+    row = conn.execute("MATCH (n:Blob) RETURN n.b AS b").fetchone()
+    assert row["b"] == b"AB"
 
     # Tuples convert like lists.
     row = conn.execute("RETURN $t AS t", {"t": (1, "two")}).fetchone()

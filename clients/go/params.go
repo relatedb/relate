@@ -30,8 +30,8 @@ const maxBindDepth = 100
 //
 // The mapping: nil (and a nil pointer, interface, slice or map) → null; bool;
 // every signed and unsigned integer → INT (an unsigned value above MaxInt64
-// is refused); every float → FLOAT; string → STRING; a slice or array (a
-// []byte included, which the engine reads as a list of INT) → LIST; a map
+// is refused); every float → FLOAT; string → STRING; a slice of
+// bytes → the engine's byte array (ADR-0915); any other slice or array → LIST; a map
 // with string keys → MAP; this client's own scalar value types (value.go)
 // → their engine kinds through the typed putters, so a walker value
 // round-trips back as a parameter; an entity (Node, Relationship, Path)
@@ -125,6 +125,12 @@ func bindReflect(p C.relate_params, name *C.char, rv reflect.Value, depth int) e
 		case reflect.String:
 			return putString(p, name, rv.String())
 		case reflect.Slice, reflect.Array:
+			// A slice of bytes binds the byte array (ADR-0915), the empty
+			// one included (a nil one is null, isAbsent above); every other
+			// slice or array is a LIST.
+			if rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 {
+				return putBytes(p, name, rv.Bytes())
+			}
 			return bindList(p, name, rv, depth)
 		case reflect.Map:
 			return bindMap(p, name, rv, depth)
@@ -343,6 +349,19 @@ func putString(p C.relate_params, name *C.char, v string) error {
 	defer C.free(unsafe.Pointer(cv))
 	var errJSON *C.char
 	st := C.relate_params_put_string(p, name, cv, C.size_t(len(v)), &errJSON)
+	return statusErr(st, errJSON)
+}
+
+// putBytes passes the payload with its length; the putter copies it. An
+// empty slice passes a NULL pointer with length 0, which the ABI binds as
+// the empty byte array.
+func putBytes(p C.relate_params, name *C.char, v []byte) error {
+	var data *C.uint8_t
+	if len(v) > 0 {
+		data = (*C.uint8_t)(unsafe.Pointer(&v[0]))
+	}
+	var errJSON *C.char
+	st := C.relate_params_put_bytes(p, name, data, C.size_t(len(v)), &errJSON)
 	return statusErr(st, errJSON)
 }
 

@@ -227,8 +227,9 @@ is owned by the result**; there is no per-value free, and
 `_NODE=5`, `_RELATIONSHIP=6`, `_PATH=7`, `_LIST=8`, `_MAP=9`, `_POINT=10`,
 `_DATE=11`, `_TIME=12`, `_LOCAL_TIME=13`, `_DATETIME=14`,
 `_LOCAL_DATETIME=15`, `_DURATION=16`, `_VECTOR=17`, `_UUID=18` (ADR-0747:
-`relate_value_string` serves the UUID's canonical hyphenated text). Byte
-arrays cross as LIST of INT. A Cypher `null` is a handle of kind `NULL`,
+`relate_value_string` serves the UUID's canonical hyphenated text),
+`_BYTES=19` (ADR-0915: a byte array; `relate_value_bytes` reads it, and
+before ADR-0915 it crossed as LIST of INT). A Cypher `null` is a handle of kind `NULL`,
 never a NULL handle — a NULL handle means "no such value" (index out of
 range, absent map key, an error result). A client meeting an enumerator it
 does not know (a later, additive ABI) treats it as a defined, reportable
@@ -257,6 +258,7 @@ stays usable:
 | `relate_value_float(v, double *out)` | FLOAT | NaN and ±Inf included |
 | `relate_value_is_nan(v, uint8_t *out)` / `_is_inf` | FLOAT | 1 when NaN / infinite (either sign) |
 | `relate_value_string(v, size_t *len)` | STRING | NUL-terminated UTF-8, result-owned; `*len` (when non-NULL) is the byte length without the terminator — a string with an interior NUL crosses whole |
+| `relate_value_bytes(v, const uint8_t **data, size_t *len)` | BYTES | `*data` is a result-owned pointer to the payload (non-NULL, also for the empty array), `*len` its length; any other kind, a NULL handle or a NULL out-param → `RELATE_ERROR` with both untouched |
 | `relate_value_element_id(v)` | NODE, RELATIONSHIP | spelled exactly as Cypher `elementId()` returns it (`"4:rl-id:n0"`, `"5:rl-id:r0"`), so `WHERE elementId(n) = $id` round-trips |
 | `relate_value_start_element_id(v)` / `_end_element_id` | RELATIONSHIP | the end nodes' element ids |
 | `relate_value_id(v, int64_t *out)` | NODE, RELATIONSHIP | the deprecated numeric entity id — exactly the INTEGER Cypher `id()` returns for the same entity (ADR-0506); driver providers that decide entity equality by numeric id read it here |
@@ -347,6 +349,7 @@ are read as C strings; an interior NUL in a name is a defined refusal).
 | `relate_params_put_bool(p, name, uint8_t v, &err)` | 0 is false, any other value true |
 | `relate_params_put_int(p, name, int64_t v, &err)` | full int64 range |
 | `relate_params_put_float(p, name, double v, &err)` | NaN/±Inf bind |
+| `relate_params_put_bytes(p, name, const uint8_t *v, size_t len, &err)` | `len` bytes, any value (ADR-0915); an interior zero crosses whole; a NULL `v` with no bytes binds the empty byte array, a NULL `v` that claims bytes refuses ("null bytes value"); read back as kind `RELATE_V_BYTES` |
 | `relate_params_put_string(p, name, const char *v, size_t len, &err)` | `len` bytes of UTF-8; an interior NUL crosses whole; invalid UTF-8 refuses; a NULL `v` with no bytes binds the empty string (a marshalling layer may hand a zero-length buffer over as NULL — koffi does), a NULL `v` that claims bytes refuses ("null string value"); `put_null` binds an explicit null |
 | `relate_params_put_date(p, name, year, month, day, &err)` | a real calendar date |
 | `relate_params_put_local_time(p, name, hour, minute, second, nanosecond, &err)` | wall clock only |

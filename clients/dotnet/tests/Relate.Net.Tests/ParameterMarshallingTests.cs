@@ -155,10 +155,11 @@ public class ParameterMarshallingTests
     }
 
     [Fact]
-    public void ByteArray_BecomesListOfIntegers()
+    public void ByteArray_BecomesByteArray()
     {
         using var t = new TestDb();
-        Assert.Equal(new object[] { 0L, 127L, 255L }, (IEnumerable<object?>)t.RoundTrip(new byte[] { 0, 127, 255 })!);
+        Assert.Equal(new byte[] { 0, 127, 255 }, Assert.IsType<byte[]>(t.RoundTrip(new byte[] { 0, 127, 255 })));
+        Assert.Empty(Assert.IsType<byte[]>(t.RoundTrip(Array.Empty<byte>())));
     }
 
     [Fact]

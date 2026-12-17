@@ -542,6 +542,7 @@ mod label_keys;
 /// tests in the implementation module.
 mod exclude;
 
+mod bytes_durability;
 mod legacy_adoption;
 /// The load-path suite.
 mod load;

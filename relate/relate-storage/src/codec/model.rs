@@ -92,15 +92,23 @@ impl SnapshotContents {
         // exactly one reader (ADR-0747): `relate_core::crosses_uuid` —
         // the kind-presence fold over the depth walk's own container
         // enumeration — over every row's properties.
-        let crosses = |props: &relate_core::PropertyMap| {
-            props.iter().any(|(_, v)| relate_core::crosses_uuid(v))
+        let any_row = |crosses: fn(&relate_core::Value) -> bool| {
+            let crosses_row =
+                |props: &relate_core::PropertyMap| props.iter().any(|(_, v)| crosses(v));
+            self.nodes.iter().any(|n| crosses_row(n.properties()))
+                || self
+                    .relationships
+                    .iter()
+                    .any(|r| crosses_row(r.properties()))
         };
-        let has_uuid = self.nodes.iter().any(|n| crosses(n.properties()))
-            || self.relationships.iter().any(|r| crosses(r.properties()));
+        let has_uuid = any_row(relate_core::crosses_uuid);
+        // The bytes half (ADR-0915), the same fold over the same rows.
+        let has_bytes = any_row(relate_core::crosses_bytes);
         crate::version::value_encoding::version_for_write(
             crate::version::value_encoding::WriteContent {
                 has_ontology,
                 has_uuid,
+                has_bytes,
             },
         )
     }

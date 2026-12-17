@@ -24,7 +24,7 @@ db.close()
 
 Parameters are `$name`, passed as a plain dict with string keys
 (ADR-0219; ADR-0747): `uuid.UUID` binds the UUID kind and results return
-`uuid.UUID`; `bytes`/`bytearray` as a list of byte values 0–255, tuples as lists, and
+`uuid.UUID`; `bytes`/`bytearray` as the byte array (returned as `bytes`), tuples as lists, and
 dicts are always maps — a `{"srid": …, "x": …, "y": …}` dict is NOT
 silently turned into a point; pass `relate.Point(srid, x, y)` or use
 `point($coords)` in Cypher. Non-dict params or non-string keys raise
@@ -217,9 +217,9 @@ params=None)`, mirroring `execute`.
   parameter. Build new ones in Cypher: `vector($list, 3)` stores the default
   FLOAT16 kind (coordinates round at ingest); `vector($list, 3, FLOAT32)`
   keeps FLOAT32 exactly.
-- `bytes`/`bytearray` parameters arrive as a `LIST<INTEGER>` (0–255) and
-  come back as a `list` of `int`; the engine's real byte array (ADR-0327)
-  is Bolt-only and cannot be stored as a property.
+- `bytes`/`bytearray` parameters bind the engine's byte array and come back
+  as `bytes` (ADR-0915; before it they were a `list` of `int`). It can be
+  stored as a node or relationship property; a list holding one cannot.
 
 Full spec: https://github.com/relatedb/relate — `docs/api/python/`.
 - **Statement timeout (ADR-0692):** `conn.statement_timeout = seconds` bounds each statement on the connection (`None`/`0` clears; the default is none). A statement past it raises `OperationalError` (`query timed out after …`); the connection stays usable.

@@ -36,17 +36,15 @@ enum Shelf: String, CypherValueConvertible { case want, reading, read }
         #expect(record["id"] == "6f9619ff-8b86-d011-b42d-00c04fc964ff")
         #expect(record["url"] == "https://example.com/cover.jpg")
         #expect(record["ratio"] == .float(0.5) && record["small"] == .int(200) && record["pages"] == .int(496))
-        #expect(record["bytes"] == [0, 127, 255])
+        #expect(record["bytes"] == .bytes(Data([0, 127, 255])))
         // And read back as the same Swift values.
         #expect(try record.get("id", as: UUID.self) == id)
         #expect(try record.get("url", as: URL.self) == url)
         #expect(try record.get("shelf", as: Shelf.self) == .reading)
         #expect(try record.get("bytes", as: Data.self) == Data([0, 127, 255]))
-        // A value that is not a list is not Data; a list element that is not
-        // a byte is named by its position.
+        // A value that is not a byte array is not Data (ADR-0915).
         #expect(try resultMismatch { _ = try record.get("url", as: Data.self) }.expected == "Data")
-        let notBytes = try resultMismatch { _ = try Data(cypherValue: .list([.int(1), .int(256)])) }
-        #expect(notBytes.path == ["[1]"] && notBytes.reason == "256 is out of range")
+        #expect(try resultMismatch { _ = try Data(cypherValue: .list([.int(1)])) }.expected == "Data")
     }
 
     @Test func literalAndTypedDictionariesStillBind() throws {

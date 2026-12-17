@@ -189,3 +189,5 @@ try CypherValue.Vector(mlMultiArray)                  // a Core ML output, any s
 `docs/api/swift/spec.md` (types, value mapping, lifecycle, build flags);
 runnable examples in `docs/api/swift/examples`; the iOS task guide is
 `docs/guides/ios-apps.md`; full iOS app in `examples/ios-snotel`.
+
+- **Byte arrays (ADR-0915):** `CypherValue.bytes(Data)`; a `Data` parameter binds the engine's byte array and results read back with `bytesValue`; it stores as a property, a list holding one is refused.

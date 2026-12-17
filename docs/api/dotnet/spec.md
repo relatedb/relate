@@ -129,7 +129,8 @@ requires preserved properties; trimmed/NativeAOT applications are not validated.
 | `TimeSpan`, `CypherDuration` | DURATION; TimeSpan uses seconds and nanoseconds |
 | `CypherPoint`, `CypherVector` | POINT, typed VECTOR |
 | `System.Guid` | UUID — result values hydrate as `Guid` (ADR-0747); a `Guid` parameter keeps its pre-existing binding as the hyphenated STRING |
-| IEnumerable / byte array, dictionary / object | LIST, MAP |
+| `byte[]` | BINARY byte array — results hydrate as `byte[]` (ADR-0915) |
+| IEnumerable, dictionary / object | LIST, MAP |
 
 Locations, Cypher text, namespaces, parameter/map keys and zone IDs are C strings
 and reject embedded NUL and lone UTF-16 surrogates with `ArgumentException`.

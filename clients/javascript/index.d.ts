@@ -492,7 +492,8 @@ export class Database {
 
 /**
  * A parameter value: JSON-spelled kinds directly (`null`, booleans,
- * strings, finite or non-finite numbers, `bigint`, arrays, plain objects),
+ * strings, finite or non-finite numbers, `bigint`, arrays, plain objects,
+ * and a `Uint8Array` — a `Buffer` is one — which binds the byte array),
  * the typed classes for the rest (`float()`, `CypherDate`, `CypherTime`,
  * `CypherLocalTime`, `CypherDateTime`, `CypherLocalDateTime`,
  * `CypherDuration`, `CypherPoint`, `CypherVector` — the same classes
@@ -506,6 +507,7 @@ export type ParamValue =
   | number
   | bigint
   | string
+  | Uint8Array
   | ParamValue[]
   | { [key: string]: ParamValue }
   | CypherFloat

@@ -399,11 +399,12 @@ fn every_value_marker_names_its_property_codec() {
         CURRENT_VERSION,
         ONTOLOGY_VERSION,
         UUID_VERSION,
+        BYTES_VERSION,
     ] {
         assert_eq!(property_codec(marker), Some(PropertyCodec::V2));
     }
     assert_eq!(property_codec(0), None);
-    assert_eq!(property_codec(UUID_VERSION + 1), None);
+    assert_eq!(property_codec(BYTES_VERSION + 1), None);
 }
 
 #[derive(Debug)]

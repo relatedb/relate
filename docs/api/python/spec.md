@@ -144,7 +144,7 @@ with string keys, referenced as `$name` in the query. Value conversion:
 | `relate.Duration` | `DURATION`, losslessly — months, days, seconds and nanoseconds as given (ADR-0502 §1) |
 | `relate.Vector` (as returned by a query) | `VECTOR`, unchanged |
 | `uuid.UUID` | the `UUID` kind, parsed from its canonical text (ADR-0747) — and results return `uuid.UUID` |
-| `bytes`, `bytearray` (incl. the PEP 249 `Binary` constructor) | `LIST<INTEGER>` of byte values 0–255 — the lossless form on this surface (the engine's statement-scoped byte array, ADR-0327, is reached only through Bolt) |
+| `bytes`, `bytearray` (incl. the PEP 249 `Binary` constructor) | the byte array (ADR-0915), storable as a node or relationship property; a Python `bytes` inside a list is refused as a property |
 | `list`, `tuple` | `LIST` (nested values convert recursively) |
 | `dict` | `MAP` — always; see points below |
 | `relate.Point` | `POINT` |
@@ -516,7 +516,7 @@ are stamped at the end of execution):
   same length and order as `columns`, derived from the FIRST row; a column
   whose first-row value is `Null`, or a result with no rows, stamps `ANY`.
   The name describes the first row only — Cypher columns are heterogeneous.
-  **Byte arrays (ADR-0327).** The engine's statement-scoped byte array enters only through Bolt or a Rust `Value::Bytes` parameter, never through this surface's own parameters. A result value holding one comes back as a `list` of `int` 0–255 (the `value_to_cypher` crossing) and its column stamps `BINARY`; byte arrays cannot be stored as properties.
+  **Byte arrays (ADR-0915).** A byte array crosses as a Python `bytes` in both directions: `bytes`/`bytearray` parameters bind it and a result value holding one comes back as `bytes` (before ADR-0915 it was a `list` of `int` 0–255). Its column stamps `BINARY`; it stores as a node or relationship property, and a list holding one is the typed `TypeError`.
 - `QueryResult.notifications` (`list[dict]`) — the query notifications
   derived with the plan tree (ADR-0363): `EXPLAIN` and `PROFILE` populate
   the list, a plain run leaves it empty except a schema statement that

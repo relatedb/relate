@@ -67,7 +67,7 @@ the fix a finding belongs to is readable both ways.
 | F-42, F-67, D-48 | A statement referencing an absent parameter fails with `ParameterMissing` before execution | ADR-0308 | `surfaces/relate-bolt/tests/compat/scripts/failures/parameter-missing.bolt` |
 | F-51, F-52, F-53, F-54, F-55, F-56, F-58, D-09, D-10, D-11, D-12, D-13, D-14, D-15, D-26, D-27, D-28, D-29, D-30, D-31, D-32 | Temporal results encode as PackStream temporal structures, at any nesting depth | ADR-0325 | `surfaces/relate-bolt/tests/compat/scripts/values/temporal-structs.bolt` |
 | F-59, F-60, D-16, D-17, D-33, D-34 | Point results encode as Point2D/Point3D structures, Float coordinates | ADR-0326 | `surfaces/relate-bolt/tests/compat/scripts/values/point-structs.bolt` |
-| F-64, D-25 | Bytes parameters round-trip through a statement-scoped engine bytes value | ADR-0327, ADR-0328 | `surfaces/relate-bolt/tests/compat/scripts/values/bytes-param-roundtrip.bolt` |
+| F-64, D-25 | Bytes parameters round-trip through the engine bytes value | ADR-0327, ADR-0328, ADR-0915 | `surfaces/relate-bolt/tests/compat/scripts/values/bytes-param-roundtrip.bolt` |
 | F-10, F-57 | `patch_bolt` utc: UTC DateTime structures when the client negotiates them | ADR-0329 | `surfaces/relate-bolt/tests/compat/scripts/values/patch-bolt-utc.bolt` |
 | D-53, D-54 | Query type `w` vs `rw` split by returned columns (SET / DETACH DELETE without RETURN are `w`) | ADR-0332 | `surfaces/relate-bolt/tests/compat/scripts/protocol/query-type.bolt` |
 

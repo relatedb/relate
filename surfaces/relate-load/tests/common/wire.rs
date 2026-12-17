@@ -1,9 +1,8 @@
 //! The captured typed Query API v2 bodies (ADR-0181) the load crate's
 //! typed-wire integration tests share. The fixture
 //! `fixtures/typed_wire.json` is owned by this crate and embedded at
-//! compile time, so the test binaries call [`body_json`] / [`body`] /
-//! [`unmappable_element_id`] instead of re-inlining the fixture path and
-//! index chain. The fixture is parsed once ([`FIXTURE`]); a lookup that
+//! compile time, so the test binaries call [`body_json`] / [`body`]
+//! instead of re-inlining the fixture path and index chain. The fixture is parsed once ([`FIXTURE`]); a lookup that
 //! misses panics naming both keys rather than silently serving `null`.
 
 // Each test binary compiles the common modules and uses one family, so a
@@ -37,14 +36,4 @@ pub(crate) fn body_json(image: &str, which: &str) -> Json {
 /// [`body_json`] serialized as the loopback response body.
 pub(crate) fn body(image: &str, which: &str) -> String {
     body_json(image, which).to_string()
-}
-
-/// The `unmappable` body's captured node element id (`u`), read from the
-/// fixture the loopback serves — the error must name the exact node it
-/// refused to materialize.
-pub(crate) fn unmappable_element_id(image: &str) -> String {
-    body_json(image, "unmappable")["data"]["values"][0][0]["_value"]["_element_id"]
-        .as_str()
-        .expect("the captured element id")
-        .to_string()
 }

@@ -171,6 +171,8 @@ fn normalize_cypher(v: &CypherValue) -> Json {
         | CypherValue::LocalDateTime(_)
         | CypherValue::Duration(_)
         | CypherValue::Uuid(_)) => Json::String(scalar.to_string()),
+        // A byte array normalizes to its base64 text (ADR-0915).
+        CypherValue::Bytes(b) => Json::String(relate_model::bytes_to_base64(b)),
         CypherValue::List(items) => Json::Array(items.iter().map(normalize_cypher).collect()),
         CypherValue::Map(map) => {
             let mut out = serde_json::Map::new();

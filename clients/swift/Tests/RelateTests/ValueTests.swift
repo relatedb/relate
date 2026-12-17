@@ -12,7 +12,7 @@ import Testing
         #expect(CypherValueKind.allCases.map(\.name) == [
             "null", "bool", "int", "float", "string", "node", "relationship", "path", "list", "map",
             "point", "date", "time", "localTime", "dateTime", "localDateTime", "duration", "vector",
-            "uuid",
+            "uuid", "bytes",
         ])
     }
 

@@ -197,17 +197,18 @@ fn bytes_nested_in_a_list_in_a_map_round_trip() {
     success_map(read_msg(&mut client));
 }
 
-/// ADR-0327: a byte array is statement-scoped; storing it as a property is
-/// the typed TypeError and writes nothing. The failure may come on the RUN
-/// or on its PULL, so both replies are read.
+/// ADR-0915: a list holding a byte array is the typed TypeError and writes
+/// nothing; the byte array itself stores and reads back as PackStream
+/// Bytes. The failure may come on the RUN or on its PULL, so both replies
+/// are read.
 #[test]
-fn a_bytes_property_fails_and_writes_nothing() {
+fn a_bytes_list_property_fails_and_a_bytes_property_stores() {
     let mut client = crate::testutil::connected_client();
     send_struct(
         &mut client,
         Message::Run.signature(),
         vec![
-            Pack::String("CREATE (:T {b: $b})".into()),
+            Pack::String("CREATE (:T {b: [$b]})".into()),
             Pack::Map(vec![(Pack::String("b".into()), Pack::Bytes(vec![7]))]),
         ],
     );
@@ -217,27 +218,59 @@ fn a_bytes_property_fails_and_writes_nothing() {
         .iter()
         .find(|reply| matches!(reply, Pack::Struct { tag: 0x7F, .. }))
         .cloned()
-        .expect("storing a byte array must fail the statement");
+        .expect("storing a list of byte arrays must fail the statement");
     assert_eq!(
         field(&failure_map(failure), "message"),
-        "type error: TypeError: byte array values cannot be stored as node or relationship \
-         properties; they live only inside a statement (parameter to result)"
+        "type error: TypeError: Collections containing collections can not be stored in properties."
     );
     send_reset(&mut client);
     success_map(read_msg(&mut client));
-    assert_eq!(
-        run_and_pull(
-            &mut client,
+    let count = |client: &mut TcpStream| {
+        let reply = run_and_pull(
+            client,
             vec![
                 Pack::String("MATCH (n:T) RETURN count(n) AS c".into()),
                 Pack::Map(vec![]),
             ],
-        ),
+        );
+        success_map(read_msg(client));
+        reply
+    };
+    assert_eq!(
+        count(&mut client),
         Pack::Struct {
             tag: 0x71,
             fields: vec![Pack::List(vec![Pack::Int(0)])],
         },
         "the failed CREATE must not have created a node"
+    );
+    send_struct(
+        &mut client,
+        Message::Run.signature(),
+        vec![
+            Pack::String("CREATE (:T {b: $b})".into()),
+            Pack::Map(vec![(
+                Pack::String("b".into()),
+                Pack::Bytes(vec![7, 0, 255]),
+            )]),
+        ],
+    );
+    success_map(read_msg(&mut client));
+    send_pull(&mut client, Message::Pull, vec![("n", Pack::Int(-1))]);
+    success_map(read_msg(&mut client));
+    let stored = run_and_pull(
+        &mut client,
+        vec![
+            Pack::String("MATCH (n:T) RETURN n.b AS b".into()),
+            Pack::Map(vec![]),
+        ],
+    );
+    assert_eq!(
+        stored,
+        Pack::Struct {
+            tag: 0x71,
+            fields: vec![Pack::List(vec![Pack::Bytes(vec![7, 0, 255])])],
+        }
     );
     success_map(read_msg(&mut client));
 }

@@ -48,9 +48,6 @@ fn props_to_cypher(props: &PropertyMap) -> Result<IndexMap<String, CypherValue>>
 
 fn validate_persistable(value: &Value, path: &str) -> Result<()> {
     let reason = match value {
-        // Statement-scoped (ADR-0327): the executor rejects it as a property
-        // with a typed TypeError first; never persist it as a list.
-        Value::Bytes(_) => Some("byte array is not a persistence property"),
         Value::Temporal(t) => match &**t {
             Temporal::CivilDate { .. } => Some("unsupported CivilDate"),
             Temporal::CivilDateTime { .. } => Some("unsupported CivilDateTime"),

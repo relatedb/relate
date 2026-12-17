@@ -27,20 +27,35 @@ def test_uuid_param_usable_in_write(db):
     assert isinstance(row["id"], uuid.UUID)
 
 
-def test_bytes_param_becomes_int_list(db):
+def test_bytes_param_round_trips_as_bytes(db):
     back = db.execute("RETURN $b AS b", {"b": b"\x00\x01\xff"}).fetchone()["b"]
-    assert back == [0, 1, 255]
+    assert back == b"\x00\x01\xff"
+    assert type(back) is bytes
 
 
-def test_bytearray_param_becomes_int_list(db):
+def test_bytearray_param_comes_back_as_bytes(db):
     back = db.execute("RETURN $b AS b", {"b": bytearray(b"AB")}).fetchone()["b"]
-    assert back == [65, 66]
+    assert back == b"AB"
+    assert type(back) is bytes
 
 
 def test_dbapi_binary_constructor_is_accepted(db):
     # PEP 249: Binary() constructs the value bound for binary columns.
     back = db.execute("RETURN $b AS b", {"b": relate.Binary(b"xy")}).fetchone()["b"]
-    assert back == [120, 121]
+    assert back == b"xy"
+
+
+def test_bytes_property_stores_and_reads_back(db):
+    # ADR-0915: a byte array is a storable property, the empty one included.
+    db.execute("CREATE (:Blob {id: 1, b: $b}), (:Blob {id: 2, b: $e})",
+               {"b": b"\x00\xff", "e": b""})
+    rows = db.execute("MATCH (n:Blob) RETURN n.b AS b ORDER BY n.id").fetchall()
+    assert [r["b"] for r in rows] == [b"\x00\xff", b""]
+
+
+def test_list_holding_bytes_is_not_storable(db):
+    with pytest.raises(Exception, match="Collections containing collections"):
+        db.execute("CREATE (:Blob {bs: [$b]})", {"b": b"\x01"})
 
 
 def test_tuple_param_becomes_list(db):

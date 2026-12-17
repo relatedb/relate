@@ -6,6 +6,7 @@ public enum CypherValueKind: UInt32, Sendable, Hashable, CaseIterable {
     case point = 10, date = 11, time = 12, localTime = 13
     case dateTime = 14, localDateTime = 15, duration = 16, vector = 17
     case uuid = 18
+    case bytes = 19
 
     /// The kind as error text names it (``ResultMismatch/found``). Spelled
     /// out, not reflected, because callers match on it.
@@ -30,6 +31,7 @@ public enum CypherValueKind: UInt32, Sendable, Hashable, CaseIterable {
         case .duration: "duration"
         case .vector: "vector"
         case .uuid: "uuid"
+        case .bytes: "bytes"
         }
     }
 

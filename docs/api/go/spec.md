@@ -154,7 +154,7 @@ maps to one Go type:
 
 Temporals are components. The zoned kinds report their local wall clock; `Zone`
 is the IANA id, or `""` when the value carries only an offset. Byte arrays come
-back as `[]any` of `int64`; a UUID comes back as its kind's canonical
+back as `[]byte` (ADR-0915); a UUID comes back as its kind's canonical
 hyphenated `string` (ADR-0747 — Go's stdlib has no UUID type, so the text
 is the value). A node's `ElementID` is `""`
 in the `system` namespace, which has no element ids. Every entity also carries
@@ -178,7 +178,8 @@ value maps to one value kind:
 | any signed or unsigned integer | `INT` (an unsigned value above `MaxInt64` is refused) |
 | `float32`, `float64` | `FLOAT` (NaN and ±Inf included) |
 | `string` | `STRING` (an interior NUL is kept) |
-| slice or array (`[]byte` included) | `LIST` |
+| `[]byte` | `BINARY` byte array (ADR-0915) |
+| other slice or array | `LIST` |
 | `map[string]T` (string keys) | `MAP`, keys sorted before binding |
 | `Date`, `LocalTime`, `Time`, `LocalDateTime`, `DateTime`, `Duration` | the matching temporal kind, from components — never ISO text |
 | `Point` | `POINT` (z crosses only when `Dimension` is 3) |
@@ -333,7 +334,7 @@ map; the lifecycle and error-channel rules are `QueryParams`'s.
 
 See [`examples/classify.go`](examples/classify.go).
 
-**Byte arrays (ADR-0327).** The engine's statement-scoped byte array enters only through Bolt or a Rust `Value::Bytes` parameter, never through this surface's own parameters. A result value holding one renders as a list of integers 0–255 (the `value_to_cypher` crossing) and its column stamps `BINARY`; byte arrays cannot be stored as properties.
+**Byte arrays (ADR-0915).** A `[]byte` parameter binds the engine's byte array (`relate_params_put_bytes`); a result holding one is a `[]byte` (copied out of the result) and its column stamps `BINARY`. A byte array stores as a node or relationship property; a list holding one is refused with a type error.
 
 Namespaces (ADR-0117) are the fixed set `neo4j` and `system`, matched
 case-insensitively; the namespace is the session default for statements

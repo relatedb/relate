@@ -436,7 +436,7 @@ a server error. No server-side flag silences it.
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `statement` | string | required | One Cypher statement |
-| `parameters` | object | none | `$name` bindings. The request's **Content-Type selects the parameter dialect** (ADR-0425): under `application/vnd.neo4j.query` (the legacy v1.0 alias) or its versioned family, including `.v1.0` and `.v1.2`, values may be plain JSON **or** the typed form `{"$type": …, "_value": …}` the official clients send (decoded by the one typed-value decoder shared with `relate pull`, ADR-0743; an object is typed only when its keys are exactly `$type` and `_value` — a user map with a `$type` key among others stays a map); under plain `application/json` values are plain JSON — an envelope-shaped object stays a user **map**, byte-for-byte what a real server delivers. A typed value binds the engine value its tag names, so a parameter keeps its Cypher type: a temporal payload (its ISO-8601 string) binds `DATE`/`TIME`/`LOCAL TIME`/`LOCAL DATETIME`/`ZONED DATETIME`/`DURATION`, a Point's EWKT string an engine point, a UUID its canonical hyphenated string a `UUID`, and a Vector its `coordinatesType`-declared kind (integer kinds keep integers); a non-finite Float is exactly `Infinity`/`-Infinity`/`NaN`. Numeric payloads are strings, a Point is the EWKT string (not the legacy `{coordinates, crs}` object), and a Vector requires its `coordinatesType` — any other payload shape, graph entities, `Base64`, `Unsupported` and unknown `$type`s are a **400** naming the parameter and tag. Other non-simple request Content-Types receive a **400** naming the accepted spellings; browser-simple or missing types are rejected by the guard described above |
+| `parameters` | object | none | `$name` bindings. The request's **Content-Type selects the parameter dialect** (ADR-0425): under `application/vnd.neo4j.query` (the legacy v1.0 alias) or its versioned family, including `.v1.0` and `.v1.2`, values may be plain JSON **or** the typed form `{"$type": …, "_value": …}` the official clients send (decoded by the one typed-value decoder shared with `relate pull`, ADR-0743; an object is typed only when its keys are exactly `$type` and `_value` — a user map with a `$type` key among others stays a map); under plain `application/json` values are plain JSON — an envelope-shaped object stays a user **map**, byte-for-byte what a real server delivers. A typed value binds the engine value its tag names, so a parameter keeps its Cypher type: a temporal payload (its ISO-8601 string) binds `DATE`/`TIME`/`LOCAL TIME`/`LOCAL DATETIME`/`ZONED DATETIME`/`DURATION`, a Point's EWKT string an engine point, a UUID its canonical hyphenated string a `UUID`, a `Base64` payload (standard padded base64) a byte array (ADR-0915), and a Vector its `coordinatesType`-declared kind (integer kinds keep integers); a non-finite Float is exactly `Infinity`/`-Infinity`/`NaN`. Numeric payloads are strings, a Point is the EWKT string (not the legacy `{coordinates, crs}` object), and a Vector requires its `coordinatesType` — any other payload shape, graph entities, `Unsupported` and unknown `$type`s are a **400** naming the parameter and tag. Other non-simple request Content-Types receive a **400** naming the accepted spellings; browser-simple or missing types are rejected by the guard described above |
 | `includeCounters` | boolean | `false` | Force the `counters` object onto the response |
 | `maxExecutionTime` | number (seconds) | server default (30 s) | The statement's time budget (ADR-0692; the Query API v2 field of the same name). It replaces the server default — shorter or longer — and `0` asks for no bound; the operator's `--query-timeout-max-secs` ceiling, when set, bounds every value. A negative, non-finite or non-numeric value is a **400**. A statement past its budget is cancelled and answers **408** (see [Statement timeout](#statement-timeout-adr-0692)). Also accepted on the transaction routes: on a begin it is the budget of each statement of the transaction (each with its own clock), on a later statement that statement's own |
 
@@ -684,11 +684,13 @@ de-chunk the frames first, and inflate when gzip was negotiated.
   under `application/json` (ADR-0747); the typed request's `UUID`
   parameter tag binds a UUID (ADR-0743), so a parameter echoes under the
   same tag it arrived under.
-- Byte arrays (ADR-0327) — the engine's statement-scoped byte array enters
-  only through Bolt or a Rust `Value::Bytes` parameter, never through this
-  surface's JSON parameters. A result value holding one is a list of
-  integers 0–255 (a `List` of `Integer` when typed); byte arrays cannot be
-  stored as properties.
+- Byte arrays (ADR-0915) — a stored or returned byte array is standard
+  padded base64: a bare JSON string on the plain form, `{"$type": "Base64",
+  "_value": "AP8="}` on the typed form, and its column stamps `BINARY`. The
+  engine's byte array still enters only through Bolt or a Rust
+  `Value::Bytes` parameter: this surface's JSON parameters have no byte
+  array form. It stores as a node or relationship property; a list holding
+  one is the typed `TypeError`.
 - `counters` — the 11 snake_case mutation counters (zeros included); present
   when `includeCounters` was true **or** the statement updated the graph.
 - `bookmarks` — always the empty array; there is no bookmark manager.

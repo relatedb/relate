@@ -71,8 +71,7 @@ HELLO with auth on, the ADR-0126 gate answers it first, with the
 Unauthorized FAILURE.
 
 Not supported: reactive, the Bolt 5.7+ manifest handshake (decided
-against, ADR-0484 — see [Compatibility](#compatibility)), byte arrays as
-graph properties (statement-scoped only, ADR-0327), UTF-8 identifier quirks.
+against, ADR-0484 — see [Compatibility](#compatibility)), UTF-8 identifier quirks.
 
 ### Namespace selection (ADR-0117)
 
@@ -295,8 +294,8 @@ severity fails `Neo.ClientError.Request.Invalid`. Pinned by
 
 A RUN's second field is a PackStream map of parameters. Scalars — `Null`,
 `Bool`, `Int`, `Float` and `String` — decode to themselves, `Bytes` decodes
-to the engine's statement-scoped byte array (ADR-0328, see [Byte
-arrays](#byte-arrays-adr-0327-adr-0328)), and `List` and `Map` decode
+to the engine's byte array (ADR-0328, see [Byte
+arrays](#byte-arrays-adr-0328-adr-0915)), and `List` and `Map` decode
 recursively; every map key, at any depth, must be a string. Nine struct
 tags decode to engine values on every connection, so Bolt 4.4 drivers can
 send temporal, duration and point parameters instead of having them
@@ -319,7 +318,7 @@ decision 7):
 | `0x45` | Duration `[months: Int, days: Int, seconds: Int, nanoseconds: Int]` | `duration` |
 | `0x58` | Point2D `[srid: Int, x: Float, y: Float]` | `point` (2D) |
 | `0x59` | Point3D `[srid: Int, x: Float, y: Float, z: Float]` | `point` (3D) |
-| `CC`/`CD`/`CE` (marker, not a struct) | Bytes `[8/16/32-bit length, bytes]` | byte array (statement-scoped; ADR-0328) |
+| `CC`/`CD`/`CE` (marker, not a struct) | Bytes `[8/16/32-bit length, bytes]` | byte array (ADR-0328, ADR-0915) |
 
 `0x46` carries local epoch seconds plus an offset, so it decodes with
 `zone: None` — the same representation as `datetime('...+01:00')` — and a
@@ -722,22 +721,19 @@ server it negotiates 5.4, where the same structures apply with no patch
 (ADR-0484). Every other temporal
 structure is unchanged by the patch.
 
-### Byte arrays (ADR-0327, ADR-0328)
+### Byte arrays (ADR-0328, ADR-0915)
 
-A PackStream Bytes parameter, at any depth, becomes the engine's
-statement-scoped byte array and comes back as the same PackStream Bytes:
-`RETURN $b AS b` with `b = bytes 00 01 FF` answers `RECORD [bytes 00 01 FF]`,
-`CC 03 00 01 FF` on the wire, and the column type is `BINARY`. Byte arrays
-compare byte-wise and type as `LIST<INTEGER NOT NULL>` in Cypher. They live
-only inside a statement: storing one as a node or relationship property
-(CREATE, MERGE, SET), alone or in a list, fails the statement with the
-typed engine `TypeError` (`type error: TypeError: byte array values cannot
-be stored as node or relationship properties; they live only inside a
-statement (parameter to result)`), which Bolt reports as
-`Neo.ClientError.Statement.TypeError`, and nothing is written. Persistent
-byte-array properties are the Linear follow-up **"Engine: persist bytes
-(byte-array) values as node and relationship properties (WAL, snapshot and
-Parquet/JSON checkpoint codecs)"**.
+A PackStream Bytes parameter, at any depth, becomes the engine's byte array
+and comes back as the same PackStream Bytes: `RETURN $b AS b` with
+`b = bytes 00 01 FF` answers `RECORD [bytes 00 01 FF]`, `CC 03 00 01 FF` on
+the wire, and the column type is `BINARY`. Byte arrays compare byte-wise and
+type as `LIST<INTEGER NOT NULL>` in Cypher. A byte array is a valid node or
+relationship property value (CREATE, MERGE, SET), the empty array included,
+and reads back as PackStream Bytes. A list holding a byte array, at any
+depth, fails the statement with the typed engine `TypeError` (`type error:
+TypeError: Collections containing collections can not be stored in
+properties.`), which Bolt reports as `Neo.ClientError.Statement.TypeError`,
+and nothing is written.
 
 ### Authentication (ADR-0126)
 

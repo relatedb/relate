@@ -30,10 +30,11 @@ use crate::{plain_param_value, Value};
 /// decoder never sees either.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypedValueError {
-    /// The `$type` tag has no engine value: `Base64` (no byte-array
-    /// value), `Unsupported` (the server could not serialize the
-    /// value), `Node`/`Relationship`/`Path` (graph entities cannot be
-    /// values), or an unknown tag.
+    /// The `$type` tag has no engine value: `Unsupported` (the server
+    /// could not serialize the value), `Node`/`Relationship`/`Path`
+    /// (graph entities cannot be values), or an unknown tag. (`Base64`
+    /// decodes to the byte array, ADR-0915; a malformed payload is
+    /// [`Self::Malformed`].)
     Unsupported { tag: String },
     /// The tag is known but `_value` does not have the tag's payload
     /// shape.
@@ -220,6 +221,7 @@ fn tagged_value(
         "Duration" => temporal(tag, TemporalKind::Duration, payload),
         "Point" => point(tag, payload),
         "UUID" => uuid(tag, payload),
+        "Base64" => base64_bytes(tag, payload),
         "Vector" => vector(tag, payload),
         "List" => match payload {
             Json::Array(items) => fold_list(items, positional),
@@ -236,9 +238,8 @@ fn tagged_value(
             )),
         },
         // Every unrepresentable or unknown tag — the element tags
-        // (`Node`/`Relationship`/`Path`), `Base64` (the engine has no
-        // byte-array value), `Unsupported` (the server's own refusal),
-        // or anything else — fails naming the tag: no silent STRING
+        // (`Node`/`Relationship`/`Path`), `Unsupported` (the server's own
+        // refusal), or anything else — fails naming the tag: no silent STRING
         // fallback (LABS-186's rule).
         _ => Err(TypedValueError::unsupported(tag)),
     }
@@ -338,6 +339,16 @@ fn uuid(tag: &str, payload: &Json) -> Result<Value, TypedValueError> {
     uuid_parse(s).map(Value::Uuid).ok_or_else(|| {
         TypedValueError::malformed(tag, format!("{s:?} is not a canonical hyphenated UUID"))
     })
+}
+
+/// `Base64._value` is standard padded base64 of a byte array (ADR-0915);
+/// anything else — a missing pad, a character outside the alphabet — is
+/// malformed.
+fn base64_bytes(tag: &str, payload: &Json) -> Result<Value, TypedValueError> {
+    let s = expect_str(tag, payload)?;
+    relate_model::bytes_from_base64(s)
+        .map(|b| Value::Bytes(b.into()))
+        .ok_or_else(|| TypedValueError::malformed(tag, format!("{s:?} is not standard base64")))
 }
 
 /// `Vector._value` is `{"coordinatesType": …, "coordinates": […]}`

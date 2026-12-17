@@ -114,3 +114,8 @@ Parquet/JSON checkpoint codecs)"**.
   homogeneous list" lost its referent — every list renders now, and a byte
   array is the one value `toString()` rejects. The bytes rejection itself
   stands.
+- [ADR-0915](./0915-byte-array-properties.md): decision 3 (statement-scoped,
+  never a property) and decision 4 (the list-of-integers crossing) are
+  superseded — a byte array is a storable property value and crosses every
+  surface as bytes. The `BINARY` column type and the Bolt `Bytes` mapping
+  stand.

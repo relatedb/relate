@@ -306,6 +306,9 @@ impl InferredColumn {
             CypherValue::Float(_) => Self::Float,
             CypherValue::Str(_) => Self::Str,
             CypherValue::Uuid(_) => Self::TypedJson,
+            // A byte array rides the self-describing fallback (`BINARY` tag); a native
+            // Arrow `LargeBinary` column is a later optimization (ADR-0915).
+            CypherValue::Bytes(_) => Self::TypedJson,
             CypherValue::Date(_) => Self::Date,
             CypherValue::Time(_, Some(_)) => Self::TypedJson,
             CypherValue::Time(_, None) => Self::Time,

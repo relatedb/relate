@@ -520,10 +520,10 @@ fn list_errors_name_the_failing_element_tag() {
     assert!(err.to_string().contains("Integer"), "{err}");
 }
 
-/// The captured unrepresentable properties error instead of degrading
-/// to a string: `mappable_v1_1`'s UUID arrives as the server's
-/// `Unsupported` tag, and `unmappable`'s `blob` as `Base64`
-/// (ADR-0181 item 7).
+/// The captured unrepresentable property errors instead of degrading to a
+/// string: `mappable_v1_1`'s UUID arrives as the server's `Unsupported`
+/// tag (ADR-0181 item 7). `unmappable`'s `blob` is a `Base64` byte array,
+/// which decodes to the engine's byte array (ADR-0915).
 #[test]
 fn captured_unrepresentable_properties_error() {
     let fixture = fixture();
@@ -538,10 +538,10 @@ fn captured_unrepresentable_properties_error() {
     for image in IMAGES {
         let properties = &fixture["servers"][image]["unmappable"]["data"]["values"][0][0]["_value"]
             ["_properties"];
-        let err = typed_response_value(&properties["blob"]).unwrap_err();
-        assert!(
-            matches!(&err, TypedValueError::Unsupported { tag } if tag == "Base64"),
-            "{image}: {err:?}"
+        assert_eq!(
+            typed_response_value(&properties["blob"]).unwrap(),
+            Value::Bytes(vec![0x03, 0x6f, 0xbf].into()),
+            "{image}"
         );
         assert_eq!(
             typed_response_value(&properties["name"]).unwrap(),

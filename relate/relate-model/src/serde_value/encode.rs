@@ -123,6 +123,11 @@ fn encode(
         CypherValue::Uuid(u) => {
             serde_json::json!({"__type": "uuid", "value": crate::uuid::uuid_hyphenated(*u)})
         }
+        // The durable bytes tag (ADR-0915): standard padded base64 under
+        // `__type: "bytes"`, decoded strictly.
+        CypherValue::Bytes(b) => {
+            serde_json::json!({"__type": "bytes", "value": crate::bytes_to_base64(b)})
+        }
         CypherValue::List(items) => JsonValue::Array(
             items
                 .iter()

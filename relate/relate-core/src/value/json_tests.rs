@@ -193,12 +193,42 @@ fn from_json_plain_falls_through_to_map() {
     assert_eq!(m.get("_type"), Some(&Value::String("vector".into())));
 }
 
-// ADR-0327: the tagged WAL/checkpoint encoder has no byte-array tag; it
-// rejects a byte array, also nested, instead of writing a null tag.
+// ADR-0915: a byte array encodes under the `bytes` tag as standard padded
+// base64 and decodes back byte for byte, the empty array and every byte
+// value included.
 #[test]
-fn tagged_encoder_rejects_byte_arrays() {
-    let value = Value::Bytes(vec![1].into());
-    let err = serde_json::to_value(&value).expect_err("bytes must not encode");
-    assert_eq!(err.to_string(), "byte array is not a persistence property");
-    assert!(serde_json::to_value(Value::List(vec![value].into())).is_err());
+fn tagged_bytes_roundtrip_as_padded_base64() {
+    for raw in [
+        vec![],
+        vec![0],
+        vec![0, 255],
+        vec![1, 2, 3],
+        (0..=255).collect(),
+    ] {
+        let value = Value::Bytes(raw.into());
+        let json = value.to_json_tagged();
+        assert_eq!(json["t"], "bytes");
+        assert_eq!(Value::from_json_tagged(&json).unwrap(), value);
+        let streamed = serde_json::to_string(&value).unwrap();
+        assert_eq!(streamed, serde_json::to_string(&json).unwrap());
+    }
+    assert_eq!(
+        Value::Bytes(vec![0, 255].into()).to_json_tagged(),
+        serde_json::json!({"t": "bytes", "v": "AP8="})
+    );
+}
+
+// The decode is strict: a missing pad, a character outside the alphabet,
+// non-canonical trailing bits and a non-string payload are all refused.
+#[test]
+fn tagged_bytes_decode_is_strict() {
+    for bad in [
+        serde_json::json!({"t": "bytes", "v": "AP8"}),
+        serde_json::json!({"t": "bytes", "v": "AP-="}),
+        serde_json::json!({"t": "bytes", "v": "AP9="}),
+        serde_json::json!({"t": "bytes", "v": [0, 255]}),
+        serde_json::json!({"t": "bytes"}),
+    ] {
+        assert!(Value::from_json_tagged(&bad).is_err(), "{bad}");
+    }
 }

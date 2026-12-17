@@ -30,6 +30,9 @@ public enum CypherValue: Sendable, Hashable {
     /// The UUID kind (ADR-0747): Foundation's `UUID`, the platform's
     /// natural value for it.
     case uuid(Foundation.UUID)
+    /// The byte-array kind (ADR-0915): Foundation's `Data`. An empty array
+    /// is `Data()`; a byte array stores as a node or relationship property.
+    case bytes(Data)
 
     /// A graph node. `id` is the deprecated numeric entity id — exactly the
     /// INTEGER Cypher's `id()` returns for the same node (ADR-0506).

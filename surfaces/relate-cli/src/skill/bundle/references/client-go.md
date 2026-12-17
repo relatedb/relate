@@ -119,6 +119,8 @@ bookmark, _ := conn.Commit()                    // "" when nothing committed
 - **Cancellation (ADR-0906):** `conn.QueryContext(ctx, cypher)` / `conn.QueryParamsContext(ctx, cypher, params)` cancel the running statement when `ctx` ends; the error wraps `ctx.Err()` (`errors.Is(err, context.DeadlineExceeded)`) and the engine's `*Error` (`query cancelled`). `conn.Cancel()` does the same from another goroutine, never waits for the statement, and is a no-op between statements and after `Close`. A cancelled statement inside an explicit transaction fails it like any failed statement: `Rollback`. Runnable example: `docs/api/go/examples/cancel.go`.
 - **Read-only scope (ADR-0887):** `conn.ReadOnly(func() error {...})` runs the body with the connection armed read-only and restores the previous mode: a write is refused at admission with code `Neo.ClientError.Statement.AccessMode` (`42N02`), reads run, a transaction begun and ended inside is read-only, arming only narrows, and a read-only open keeps its own `42N18` refusal. Untrusted-query recipe: read-only scope + statement timeout + a row bound you apply.
 - **Classification without execution (ADR-0773):** `conn.Classify(cypher)` / `conn.ClassifyParams(cypher, params)` plan the statement **as sent** and never execute it: the `Result` carries `QueryType`, `Plan` and `Notifications`, no rows. `Classify("PROFILE CREATE (n)")` answers `QueryTypeWrite` and creates nothing; a syntax error returns the same `*Error` text `Query` reports (no `EXPLAIN` prefix).
+- **Byte arrays (ADR-0915):** a `[]byte` parameter binds the engine's byte array and a result holding one is a `[]byte`; it stores as a node or relationship property, a list holding one is refused.
+
 
 ## Spec
 

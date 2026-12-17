@@ -25,6 +25,7 @@ extension CypherValue {
         case .duration: .duration
         case .vector: .vector
         case .uuid: .uuid
+        case .bytes: .bytes
         }
     }
 
@@ -59,6 +60,8 @@ extension CypherValue {
     public var vectorValue: Vector? { if case .vector(let v) = self { v } else { nil } }
     /// The value as the stdlib `UUID` (Foundation); `nil` for any other value.
     public var uuidValue: Foundation.UUID? { if case .uuid(let v) = self { v } else { nil } }
+    /// The value as `Data` (a byte array, ADR-0915); `nil` for any other value.
+    public var bytesValue: Data? { if case .bytes(let v) = self { v } else { nil } }
 
     /// Map key or node/relationship property lookup; `nil` for any other value.
     public subscript(key: String) -> CypherValue? { entries?[key] }

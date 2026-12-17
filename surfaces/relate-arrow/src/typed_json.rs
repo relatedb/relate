@@ -106,7 +106,8 @@ fn encode_value(value: &CypherValue, path: &str) -> Result<Value, ArrowError> {
         // The model owns every persistence payload shape; Arrow owns only the
         // typed envelope and graph-member recursion around these values.
         // A UUID joins the delegation arm: the model's `__type: "uuid"`
-        // payload under the `UUID` envelope tag (ADR-0747).
+        // payload under the `UUID` envelope tag (ADR-0747); a byte array
+        // likewise, the `bytes` payload under the `BINARY` tag (ADR-0915).
         CypherValue::Point(_)
         | CypherValue::Geometry(_)
         | CypherValue::Vector { .. }
@@ -115,7 +116,8 @@ fn encode_value(value: &CypherValue, path: &str) -> Result<Value, ArrowError> {
         | CypherValue::DateTime(..)
         | CypherValue::LocalDateTime(_)
         | CypherValue::Duration(_)
-        | CypherValue::Uuid(_) => {
+        | CypherValue::Uuid(_)
+        | CypherValue::Bytes(_) => {
             cypher_value_to_json(value).map_err(|e| model_error_at(path, e))?
         }
     };

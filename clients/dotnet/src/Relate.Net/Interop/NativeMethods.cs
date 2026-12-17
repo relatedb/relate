@@ -31,6 +31,7 @@ internal enum NativeValueKind
     Duration = 16,
     Vector = 17,
     Uuid = 18,
+    Bytes = 19,
 }
 
 /// <summary>
@@ -202,6 +203,9 @@ internal static unsafe partial class NativeMethods
     internal static partial nint relate_value_string(nint v, out nuint len);
 
     [LibraryImport(LibraryName)]
+    internal static partial RelateStatus relate_value_bytes(nint v, byte** data, nuint* len);
+
+    [LibraryImport(LibraryName)]
     internal static partial nint relate_value_element_id(nint v);
 
     [LibraryImport(LibraryName)]
@@ -307,6 +311,9 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
     internal static partial RelateStatus relate_params_put_string(nint p, string? name, byte* v, nuint len, nint* errorJson);
+
+    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial RelateStatus relate_params_put_bytes(nint p, string? name, byte* v, nuint len, nint* errorJson);
 
     [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
     internal static partial RelateStatus relate_params_put_date(nint p, string? name, long year, long month, long day, nint* errorJson);

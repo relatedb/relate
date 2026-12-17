@@ -500,8 +500,8 @@ pub(crate) fn cell<'a>(row: &'a IndexMap<String, CypherValue>, col: &str) -> &'a
     row.get(col).unwrap_or(&NULL)
 }
 
-/// True for the CypherValue variants with no scalar rendering (graph and
-/// vector values): the one enumeration of the set, shared by
+/// True for the CypherValue variants with no scalar rendering (graph,
+/// vector and byte-array values): the one enumeration of the set, shared by
 /// [`cypher::is_cypher_scalar`] and `json`'s display-string fallback, so
 /// the renderers cannot disagree about it — a new non-scalar variant is a
 /// compile error here (the match is exhaustive), not a silent `_` fallthrough
@@ -512,7 +512,9 @@ pub(crate) fn is_graph_value(val: &CypherValue) -> bool {
         | CypherValue::Relationship { .. }
         | CypherValue::Path { .. }
         | CypherValue::Geometry(_)
-        | CypherValue::Vector { .. } => true,
+        | CypherValue::Vector { .. }
+        // No Cypher literal for a byte array (ADR-0915).
+        | CypherValue::Bytes(_) => true,
         CypherValue::Null
         | CypherValue::Bool(_)
         | CypherValue::Int(_)

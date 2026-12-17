@@ -237,6 +237,11 @@ fn size_rejects_maps_and_other_unsized_types() {
         Value::Null
     );
 
+    assert_eq!(
+        bi_size(&graph, "size", vec![Value::Bytes(vec![1, 2, 3].into())]).unwrap(),
+        Value::Int(3)
+    );
+
     for bad in [
         Value::map(std::collections::BTreeMap::new()),
         Value::Int(1),

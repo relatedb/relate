@@ -193,14 +193,7 @@ fn payload_shapes_outside_the_wire_contract_are_malformed() {
 /// fold's 400 and the pull path's failure read the same.
 #[test]
 fn unrepresentable_tags_fail_naming_the_tag() {
-    for tag in [
-        "Node",
-        "Relationship",
-        "Path",
-        "Base64",
-        "Unsupported",
-        "Wat",
-    ] {
+    for tag in ["Node", "Relationship", "Path", "Unsupported", "Wat"] {
         let err = request_tag(tag, json!("payload")).unwrap_err();
         assert!(
             matches!(&err, TypedValueError::Unsupported { tag: t } if t == tag),

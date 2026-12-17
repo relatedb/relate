@@ -458,6 +458,8 @@ fn property_index_bytes_prices_a_packed_read_as_the_key_does() {
             z: None,
         })),
         Value::Uuid(7),
+        Value::Bytes(vec![0u8, 1, 255].into()),
+        Value::Bytes(Vec::<u8>::new().into()),
         Value::List(vec![Value::Int(1), Value::Float(2.5)].into()),
         Value::List(vec![Value::Int(1), nan()].into()),
     ];

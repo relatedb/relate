@@ -176,30 +176,29 @@ fn test_uuid_param_binds_the_uuid_kind() {
 }
 
 #[test]
-fn test_bytes_param_becomes_int_list() {
+fn test_bytes_param_becomes_the_byte_array() {
     with_py(|py| {
         let obj = PyBytes::new(py, b"\x00\x01\xff").as_any().clone();
         assert_eq!(
-            expect_list(py_to_cypher_value(&obj).unwrap()),
-            vec![
-                CypherValue::Int(0),
-                CypherValue::Int(1),
-                CypherValue::Int(255)
-            ]
+            py_to_cypher_value(&obj).unwrap(),
+            CypherValue::Bytes(vec![0, 1, 255].into())
         );
         // An empty payload converts too.
         let empty = PyBytes::new(py, b"").as_any().clone();
-        assert!(expect_list(py_to_cypher_value(&empty).unwrap()).is_empty());
+        assert_eq!(
+            py_to_cypher_value(&empty).unwrap(),
+            CypherValue::Bytes(Vec::new().into())
+        );
     });
 }
 
 #[test]
-fn test_bytearray_param_becomes_int_list() {
+fn test_bytearray_param_becomes_the_byte_array() {
     with_py(|py| {
         let obj = py.eval(c"bytearray(b'AB')", None, None).unwrap();
         assert_eq!(
-            expect_list(py_to_cypher_value(&obj).unwrap()),
-            vec![CypherValue::Int(65), CypherValue::Int(66)]
+            py_to_cypher_value(&obj).unwrap(),
+            CypherValue::Bytes(vec![65, 66].into())
         );
     });
 }
@@ -354,14 +353,7 @@ fn test_py_params_to_values_scalars_and_fallbacks() {
         );
         assert_eq!(
             values.get("bytes_val"),
-            Some(&relate::Value::List(
-                vec![
-                    relate::Value::Int(b'x' as i64),
-                    relate::Value::Int(b'y' as i64),
-                    relate::Value::Int(b'z' as i64),
-                ]
-                .into()
-            ))
+            Some(&relate::Value::Bytes(b"xyz".as_slice().into()))
         );
         assert!(matches!(
             values.get("list_val"),

@@ -106,7 +106,7 @@ fn value_encoding_classification_reads_the_concrete_marker() {
     assert_eq!(value_encoding::classify(3, true), Classification::Legacy(3));
     // The first marker past the registry's declared vocabulary —
     // derived, never hand-written beside its own expectation.
-    let unknown = value_encoding::UUID_VERSION + 1;
+    let unknown = value_encoding::BYTES_VERSION + 1;
     assert_eq!(
         value_encoding::classify(unknown, false),
         Classification::Unreadable(unknown)

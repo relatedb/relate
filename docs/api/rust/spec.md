@@ -188,7 +188,7 @@ behavior stays reachable on.
 | `plain_param_value(&serde_json::Value) -> Result<Value, String>` | The plain parameter fold's one value decoder (every nested object, even one with a `__type` key, is an ordinary map; typed values are built in Cypher). `params_from_map` and the typed request fold's plain-leaf fallback (`typed_param_value`) share it, so the two folds cannot bind different values. |
 | `params_from_map_with(&serde_json::Map<String, serde_json::Value>, decode) -> Result<BTreeMap<String, Value>, String>` | The per-entry walk both parameter folds share: `decode` turns one JSON value into an engine value, then the entry gets the `parameter <name>: <error>` prefix and ADR-0462's value-depth check. `params_from_map` passes the plain fold's decoder; a dialect whose values cannot ride JSON — the typed request fold, whose non-finite `Float` has no JSON number — passes its own, so the prefix, the depth check and the collect have one home. |
 | `typed_param_value(&serde_json::Value) -> Result<Value, TypedValueError>` | The typed request fold's one value decoder (ADR-0743), the sibling of `plain_param_value`: a `{"$type","_value"}` envelope binds the engine value its tag names — a `Date` parameter is a DATE, a `UUID` a UUID, a `Vector` its `coordinatesType`-declared kind — and any other value folds plain (`plain_param_value`), with an object typed only when its keys are exactly `$type` and `_value` (ADR-0425's ambiguity rule). The HTTP statement routes pass it to `params_from_map_with` under the Query API typed content types; the tag table is one decoder shared with the response wire. Payload shapes and error texts: see `typed_response_value`. |
-| `typed_response_value(&serde_json::Value) -> Result<Value, TypedValueError>` | The typed response-wire fold over the same one tag table (ADR-0181, ADR-0743): every value must be a `{"$type","_value"}` envelope — anything else is `TypedValueError::Untagged` — decoding to the engine value its tag names. Payload shapes: `Integer`/`Float` and Vector coordinates are decimal JSON strings (the three non-finite Float spellings are exactly `NaN`/`Infinity`/`-Infinity`), a `Point` is its EWKT string, a `UUID` its canonical hyphenated string, a `Vector` carries its string `coordinatesType` (`FLOAT64`…`INT8`); temporals are ISO-8601 strings parsed by the engine. `Node`/`Relationship`/`Path`, `Base64`, `Unsupported` and unknown tags are `Err` naming the tag — never a silent STRING fallback. `relate pull` wraps the error with the owning element id and property key. |
+| `typed_response_value(&serde_json::Value) -> Result<Value, TypedValueError>` | The typed response-wire fold over the same one tag table (ADR-0181, ADR-0743): every value must be a `{"$type","_value"}` envelope — anything else is `TypedValueError::Untagged` — decoding to the engine value its tag names. Payload shapes: `Integer`/`Float` and Vector coordinates are decimal JSON strings (the three non-finite Float spellings are exactly `NaN`/`Infinity`/`-Infinity`), a `Point` is its EWKT string, a `UUID` its canonical hyphenated string, a `Vector` carries its string `coordinatesType` (`FLOAT64`…`INT8`); temporals are ISO-8601 strings parsed by the engine. a `Base64` payload is standard padded base64 decoding to the byte array (ADR-0915); `Node`/`Relationship`/`Path`, `Unsupported` and unknown tags are `Err` naming the tag — never a silent STRING fallback. `relate pull` wraps the error with the owning element id and property key. |
 | `TypedValueError` | Why one typed value could not be decoded (ADR-0743): `Unsupported { tag }` (`unsupported typed value {tag:?}`), `Malformed { tag, detail }` (`malformed {tag} value: {detail}`), `Untagged` (a non-envelope position on the response wire), `Plain(String)` (the request fold's plain-leaf failure). One error contract for both folds — the pull failure messages and the HTTP 400 (`parameter <name>: <display>`) read the same. `TypedValueError::malformed(tag, detail)` / `::unsupported(tag)` are the one construction every decoder site and contract test builds. |
 | `execute_wire(&mut Connection, query: &str, params_json: Option<&str>) -> serde_json::Value` | Run one statement with `params_json` (decoded by `params_from_json`; `None` or blank means none) and return its `relate_model::wire` envelope: the result, or an error envelope for parameters that do not decode or a failing statement. The WASM `execute` is this function, and `run_script_wire` runs each statement through it. |
 | `execute_wire_with_options(&mut Connection, query: &str, params_json: Option<&str>, options_json: Option<&str>) -> serde_json::Value` | `execute_wire` with per-call options (ADR-0816): `options_json` is a JSON object (`None` or blank means none) whose one key, `readOnly` (boolean), arms `AccessMode::Read` for this statement alone — a write is refused by the plan gate as an `error` in the envelope with empty `stats`, and the connection's previous access mode is restored whatever the outcome. An unknown key or wrong type is an error envelope and the statement does not run. The WASM `execute` is this function. |
@@ -579,26 +579,32 @@ copy-on-write edits the engine's write path performs; `Node::into_properties()` 
 `Relationship::into_properties()` consume the value and yield the shared map
 without a refcount bump.
 
-`Bytes` is a statement-scoped byte array ([ADR-0327](../../adr/0327-engine-statement-scoped-bytes-value.md)).
-No Cypher expression creates one: it enters as a parameter (`Value::Bytes`
-passed to `query_with_params`, or a PackStream Bytes parameter over Bolt)
-and flows through expressions, lists and maps into results. Equality,
-DISTINCT and grouping are byte-wise; `<`/`>` compare byte-wise; ORDER BY
-sorts BYTES directly after LIST; `valueType()` is
-`LIST<INTEGER NOT NULL> NOT NULL` and `IS :: LIST<INTEGER>` holds; the column
-type stamp is `BINARY`; `logical_bytes()` is 16 plus the length. Storing one
-as a node or relationship property (CREATE, MERGE, SET), alone or nested in
-lists at any depth, fails with `Error::TypeError` (`type error: TypeError:
-byte array values cannot be stored as node or relationship properties; they
-live only inside a statement (parameter to result)`) and writes nothing (the
-one property-value verdict walk, ADR-0339); persistent
-byte-array properties are the Linear follow-up "Engine: persist bytes
-(byte-array) values as node and relationship properties (WAL, snapshot and
-Parquet/JSON checkpoint codecs)". `value_to_cypher`, the Display / Cypher
-literal form and `to_json_plain` render it as the list of its byte values
-0–255 (`[0, 1, 255]`), so every `CypherValue` surface (C ABI, JS, Java, Go,
-Python, WASM, HTTP, MCP, CLI) sees a `LIST<INTEGER>`; only Bolt sends real
-bytes. See the [runnable byte-array example](examples/bytes_value.md).
+`Bytes` is a byte array ([ADR-0327](../../adr/0327-engine-statement-scoped-bytes-value.md),
+[ADR-0915](../../adr/0915-byte-array-properties.md)). No Cypher expression
+creates one: it enters as a parameter (`Value::Bytes` passed to
+`query_with_params`, or a PackStream Bytes parameter over Bolt) and flows
+through expressions, lists and maps into results. It is a valid node or
+relationship property value, the empty array included, through CREATE, MERGE
+and `SET n.p`, `SET n = map`, `SET n += map`; it is durable (the WAL and the
+JSON, markdown, folder and vortex checkpoints carry it under a `bytes` tag
+of standard padded base64, and a checkpoint holding one stamps
+`value_encoding` 7, so an older binary refuses the store at the gate; a
+store without byte arrays keeps its marker). Equality, DISTINCT and grouping
+are byte-wise; `<`/`>` compare byte-wise; ORDER BY sorts BYTES directly
+after LIST; `size()` is the length; `valueType()` is
+`LIST<INTEGER NOT NULL> NOT NULL` and `IS :: LIST<INTEGER>` holds; the
+column type stamp is `BINARY`; `logical_bytes()` is 16 plus the length. A
+property over bytes is entered in range and equality indexes by its bytes
+(byte-wise order), and counts toward the range-index key-size cap: a value
+whose key would exceed 8175 bytes (more than 8163 bytes of content) fails the
+write naming the index, as Neo4j does. A list holding a byte array, at any depth, fails with
+`Error::TypeError` (`Collections containing collections can not be stored
+in properties.`, the text Neo4j gives) and writes nothing (the one
+property-value verdict walk, ADR-0339). `value_to_cypher` and
+`cypher_to_value` cross it losslessly as `CypherValue::Bytes(Arc<[u8]>)`
+(a new variant: an exhaustive `match` over `CypherValue` needs the arm); the
+`CypherValue` Display form and the wire JSON are its standard padded base64. See the
+[runnable byte-array example](examples/bytes_value.md).
 
 `Uuid(u128)` is the UUID kind ([ADR-0747](../../adr/0747-cyphervalue-uuid-variant.md)):
 `uuid()` / `uuid('…')` construct one, it stores as a property, and the WAL

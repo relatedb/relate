@@ -870,6 +870,9 @@ require("./close_test.js");
 // layer higher, through the client's own API.
 require("./bundle_bytes_test.js");
 
+// Byte arrays (ADR-0915): bytes_test.js.
+require("./bytes_test.js");
+
 // The structured plan (LABS-418, ADR-0381): a relate.plan/v1 document on
 // EXPLAIN/PROFILE, null on a plain run. Each node's warnings carry the
 // engine's remedy-bearing notifications, joined by operator id.

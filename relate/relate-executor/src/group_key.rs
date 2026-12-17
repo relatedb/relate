@@ -350,6 +350,9 @@ impl GroupKey {
             ValueRef::Float(f) => (!f.is_nan()).then_some(NORM_NUM_BYTES),
             ValueRef::Str(s) => Some(TAG + HDR + s.len() as u64),
             ValueRef::Temporal(_) => Some(TEMPORAL_BYTES),
+            // A byte array keys by its bytes (`Norm::Bytes`), priced like a
+            // string of the same length.
+            ValueRef::Bytes(b) => Some(TAG + HDR + b.len() as u64),
             ValueRef::Borrowed(v) => Self::for_property_index(v).map(|k| k.logical_bytes()),
             ValueRef::List(_) | ValueRef::Map(_) | ValueRef::Json(_) => {
                 Self::for_property_index(&value.to_owned()).map(|k| k.logical_bytes())

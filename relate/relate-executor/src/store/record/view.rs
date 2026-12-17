@@ -7,8 +7,8 @@ use relate_core::{Value, ValueMap};
 
 use super::civil::{self, UNPACKED_MAX};
 use super::{
-    COUNT_ESCAPE, TAG_FALSE, TAG_FLOAT, TAG_INT, TAG_JSON, TAG_LIST, TAG_MAP, TAG_NULL, TAG_STR,
-    TAG_TEMPORAL, TAG_TRUE,
+    COUNT_ESCAPE, TAG_BYTES, TAG_FALSE, TAG_FLOAT, TAG_INT, TAG_JSON, TAG_LIST, TAG_MAP, TAG_NULL,
+    TAG_STR, TAG_TEMPORAL, TAG_TRUE,
 };
 use crate::adjacency::bitpack::unzigzag;
 
@@ -78,6 +78,8 @@ pub(crate) enum ValueRef<'a> {
     Map(MapView<'a>),
     /// A point, uuid or vector value: its tagged-JSON bytes.
     Json(&'a [u8]),
+    /// A byte array: its raw bytes (ADR-0915).
+    Bytes(&'a [u8]),
     /// A temporal value: its tagged-JSON bytes, kept apart from
     /// [`ValueRef::Json`] so the byte account can tell it without parsing.
     Temporal(&'a [u8]),
@@ -128,6 +130,11 @@ fn read<'a>(tag: u8, buf: &'a [u8]) -> (ValueRef<'a>, usize) {
             } else {
                 ValueRef::Map(MapView { count, body })
             }
+        }
+        TAG_BYTES => {
+            let len = get_varint(buf, &mut at) as usize;
+            at += len;
+            ValueRef::Bytes(&buf[at - len..at])
         }
         TAG_JSON | TAG_TEMPORAL => {
             let len = get_varint(buf, &mut at) as usize;
@@ -192,6 +199,7 @@ impl<'a> ValueRef<'a> {
                     .map(|(k, v)| (k.to_owned(), v.to_owned()))
                     .collect::<ValueMap>(),
             )),
+            ValueRef::Bytes(b) => Value::Bytes((*b).into()),
             ValueRef::Json(json) | ValueRef::Temporal(json) => {
                 serde_json::from_slice(json).expect("record JSON values were encoded by us")
             }

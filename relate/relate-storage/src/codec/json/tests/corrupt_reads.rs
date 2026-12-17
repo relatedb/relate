@@ -267,7 +267,7 @@ fn corrupt_open_err(text: serde_json::Value) -> String {
 /// fails naming it (derived, never hand-written).
 #[test]
 fn snapshot_rejects_an_unreadable_marker() {
-    let unreadable = crate::version::value_encoding::UUID_VERSION + 1;
+    let unreadable = crate::version::value_encoding::BYTES_VERSION + 1;
     assert_eq!(
         crate::version::value_encoding::classify(unreadable, false),
         crate::version::Classification::Unreadable(unreadable)
@@ -303,7 +303,7 @@ fn snapshot_rejects_an_explicit_null_marker() {
 /// grammar.
 #[test]
 fn the_marker_gate_wins_over_a_later_field_defect() {
-    let unreadable = crate::version::value_encoding::UUID_VERSION + 1;
+    let unreadable = crate::version::value_encoding::BYTES_VERSION + 1;
     let err = corrupt_open_err(serde_json::json!({
         "value_encoding": unreadable,
         "nodes": "not an array", "relationships": [], "next_node_id": 0, "next_rel_id": 0

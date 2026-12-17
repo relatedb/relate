@@ -43,8 +43,33 @@ func TestParamsRoundTrip(t *testing.T) {
 		[]any{int64(1), "two", []any{int64(3)}},
 		map[string]any{"k": map[string]any{"deep": int64(7)}},
 		map[string]any{"x": int64(1)},
-		[]any{int64(1), int64(2)},
+		[]byte{1, 2},
 	})
+}
+
+// A []byte binds the byte array and a result holding one reads back as a
+// []byte, the empty array included; it stores as a node property, and a
+// list holding one refuses (ADR-0915).
+func TestBytesStoreAndReadBack(t *testing.T) {
+	conn := openConn(t)
+	res, err := conn.QueryParams("RETURN $b AS b, $e AS e",
+		map[string]any{"b": []byte{0, 1, 255}, "e": []byte{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireCells(t, "byte round trip", res, []any{[]byte{0, 1, 255}, []byte{}})
+	if _, err := conn.QueryParams("CREATE (:Blob {b: $b})", map[string]any{"b": []byte{7, 0}}); err != nil {
+		t.Fatal(err)
+	}
+	res, err = conn.Query("MATCH (n:Blob) RETURN n.b AS b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireCells(t, "stored bytes", res, []any{[]byte{7, 0}})
+	_, err = conn.QueryParams("CREATE (:Blob {bs: [$b]})", map[string]any{"b": []byte{1}})
+	if err == nil || !strings.Contains(err.Error(), "Collections containing collections") {
+		t.Fatalf("a list holding bytes must refuse, got %v", err)
+	}
 }
 
 // A parameter the builder cannot bind is refused before the statement runs,

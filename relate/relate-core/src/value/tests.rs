@@ -739,10 +739,11 @@ fn bytes_value_semantics() {
     );
     assert_eq!(
         crate::value_to_cypher(&bytes(&[0, 255])),
-        relate_model::CypherValue::List(vec![
-            relate_model::CypherValue::Int(0),
-            relate_model::CypherValue::Int(255),
-        ])
+        relate_model::CypherValue::Bytes(vec![0, 255].into())
+    );
+    assert_eq!(
+        crate::cypher_to_value(&relate_model::CypherValue::Bytes(vec![0, 255].into())),
+        bytes(&[0, 255])
     );
 }
 

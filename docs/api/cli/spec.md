@@ -1297,20 +1297,20 @@ tag names:
 | `NODE` | `Node` | a local node: labels plus a property map decoded by this table |
 | `RELATIONSHIP` | `Relationship` | a local relationship: type, endpoints, and a property map decoded by this table |
 | `PATH` | `Path` | walked: each node/relationship decoded as above |
-| `BYTE ARRAY` | `Base64` | **pull fails** (exit 1): the engine's byte array is statement-scoped and cannot be stored as a property (ADR-0327) |
+| `BYTE ARRAY` | `Base64` | the engine's byte array, decoded from strict standard padded base64 (ADR-0915) |
 | (server could not serialize the value) | `Unsupported` | **pull fails** (exit 1) |
 | (unknown tag) | any other | **pull fails** (exit 1) |
 
 `Node`, `Relationship`, and `Path` are cell tags — a `--query` must `RETURN`
 graph elements, and a property value carrying one is unsupported. `NULL` and
 `MAP` are defensive: a Neo4j property cannot carry them, but the decoder maps
-them. A property the engine cannot represent (a `BYTE ARRAY`), a value the
+them. A value the
 server could not serialize (`Unsupported`), an unknown tag, an `_value` the
 engine cannot parse, or an untagged cell fails the pull with exit 1 and an
 error of the form:
 
 ```text
-typed wire decode failed: property "blob" on element 4:x:0: unsupported typed value "Base64"
+typed wire decode failed: property "blob" on element 4:x:0: unsupported typed value "Unsupported"
 ```
 
 The error names the owning element id and property key (ADR-0181); there is
@@ -1700,10 +1700,9 @@ relate push --to neo4j.env --database ./movies --dry-run
 relate push --to neo4j.env --database ./movies
 ```
 
-A byte-array property cannot be pushed (the engine's byte array is
-statement-scoped, ADR-0327) and fails with
-`push failed: property "blob": a byte array property …`; graph elements in
-property position fail the same way. A `VECTOR` property whose coordinate
+A byte-array property is pushed as a `Base64` value (standard padded
+base64, ADR-0915); graph elements in property position fail with
+`push failed: …`. A `VECTOR` property whose coordinate
 type the Query API's `coordinatesType` vocabulary does not carry
 (`FLOAT16`, `BFLOAT16`) and a non-finite vector coordinate fail the same
 way, before any request. There is no silent STRING fallback.
@@ -2831,7 +2830,7 @@ one line, so a multi-statement run is JSON Lines of envelopes:
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `columns` | array of strings | the result columns in order, present even when there are no rows |
-| `columnTypes` | array of strings | the engine-stamped per-column type names (ADR-0224), one per `columns` entry in column order, from the 18-name set (`STRING`, `INTEGER`, `FLOAT`, `BOOLEAN`, `NODE`, `RELATIONSHIP`, `PATH`, `LIST`, `MAP`, `POINT`, `DATETIME`, `DATE`, `TIME`, `DURATION`, `VECTOR`, `UUID`, `BINARY`, `ANY`); a column whose first-row value is `Null`, or a result with no rows, stamps `ANY` — the type describes the first row only. `BINARY` marks the engine's statement-scoped byte array (ADR-0327), which the CLI cannot receive through `--param` (JSON) and renders, everywhere, as a list of integers 0–255 |
+| `columnTypes` | array of strings | the engine-stamped per-column type names (ADR-0224), one per `columns` entry in column order, from the 18-name set (`STRING`, `INTEGER`, `FLOAT`, `BOOLEAN`, `NODE`, `RELATIONSHIP`, `PATH`, `LIST`, `MAP`, `POINT`, `DATETIME`, `DATE`, `TIME`, `DURATION`, `VECTOR`, `UUID`, `BINARY`, `ANY`); a column whose first-row value is `Null`, or a result with no rows, stamps `ANY` — the type describes the first row only. `BINARY` marks the engine's byte array (ADR-0915), which the CLI cannot receive through `--param` (JSON) and renders as its standard padded base64 string in JSON output |
 | `rows` | array of objects | one object per row, rendered exactly as `--json` renders it: values as in `--json`, keys in the query's column order (ADR-0634) — `columns` remains the authoritative column order to read |
 | `truncated` | boolean | `true` when the [row cap](#row-cap) cut the rows, else `false` |
 | `rowCap` | object | present only when the [row cap](#row-cap) cut the rows (ADR-0403): `{"kept": N, "total": M}` — the rows printed and the rows the statement returned; a cut made by the byte budget adds `"by": "bytes"` ([Row cap](#row-cap)) |

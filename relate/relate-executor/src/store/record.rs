@@ -54,6 +54,8 @@ const TAG_DATETIME_OFFSET: u8 = 11;
 /// A temporal value's tagged-JSON blob, under its own tag so a reader that
 /// needs only "this is a temporal" (the byte account) never parses it.
 const TAG_TEMPORAL: u8 = 12;
+/// A byte array (ADR-0915): a varint length, then the raw bytes.
+const TAG_BYTES: u8 = 13;
 
 /// Width code (0, 1, 2 for `u8`, `u16`, `u32`) of the narrowest unsigned
 /// integer holding `max`.

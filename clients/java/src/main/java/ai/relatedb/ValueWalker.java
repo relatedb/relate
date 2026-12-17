@@ -5,6 +5,7 @@ import com.sun.jna.ptr.ByteByReference;
 import com.sun.jna.ptr.DoubleByReference;
 import com.sun.jna.ptr.IntByReference;
 import com.sun.jna.ptr.LongByReference;
+import com.sun.jna.ptr.PointerByReference;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
@@ -35,11 +36,11 @@ import java.util.Map;
  */
 final class ValueWalker {
 
-    /** {@code enum relate_value_kind} (the v2 header) — 0 to 18, in order. */
+    /** {@code enum relate_value_kind} (the v2 header) — 0 to 19, in order. */
     private static final int K_NULL = 0, K_BOOL = 1, K_INT = 2, K_FLOAT = 3, K_STRING = 4,
             K_NODE = 5, K_RELATIONSHIP = 6, K_PATH = 7, K_LIST = 8, K_MAP = 9, K_POINT = 10,
             K_DATE = 11, K_TIME = 12, K_LOCAL_TIME = 13, K_DATETIME = 14,
-            K_LOCAL_DATETIME = 15, K_DURATION = 16, K_VECTOR = 17, K_UUID = 18;
+            K_LOCAL_DATETIME = 15, K_DURATION = 16, K_VECTOR = 17, K_UUID = 18, K_BYTES = 19;
 
     private ValueWalker() {
     }
@@ -101,6 +102,8 @@ final class ValueWalker {
                 return readVector(v);
             case K_UUID:
                 return readUuid(v);
+            case K_BYTES:
+                return readBytes(v);
             default:
                 // A later, additive ABI: defined and reportable, never a silent null.
                 throw new RelateException("unsupported value kind " + kind);
@@ -152,6 +155,22 @@ final class ValueWalker {
             throw new RelateException(
                     "ABI contract violated: the walker served a non-canonical UUID text");
         }
+    }
+
+    /**
+     * ADR-0915: a byte array is a {@code byte[]}, copied out of the
+     * result-owned buffer (the empty array reads as a zero-length one).
+     */
+    private static byte[] readBytes(Pointer v) {
+        PointerByReference data = new PointerByReference();
+        LongByReference len = new LongByReference();
+        checkStatus(NativeLib.lib().relate_value_bytes(v, data, len), "value_bytes");
+        Pointer buffer = data.getValue();
+        if (buffer == null) {
+            throw refused("value_bytes");
+        }
+        int n = Math.toIntExact(len.getValue());
+        return n == 0 ? new byte[0] : buffer.getByteArray(0, n);
     }
 
     private static String readElementId(Pointer v) {

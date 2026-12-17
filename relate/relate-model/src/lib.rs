@@ -3,6 +3,7 @@
 //! Defines the core value type system used throughout Relate,
 //! including the `CypherValue` enum that replaces Go's `interface{}`.
 
+mod bytes_text;
 pub mod canonical_key;
 pub mod folder_codec;
 pub mod identifier;
@@ -19,6 +20,7 @@ pub mod value;
 mod vector;
 pub mod wire;
 
+pub use bytes_text::{bytes_from_base64, bytes_to_base64};
 pub use indexmap::IndexMap;
 pub use schema::{
     Constraint, ConstraintClassification, ConstraintType, EnforcedLabelSite, EntityKind,

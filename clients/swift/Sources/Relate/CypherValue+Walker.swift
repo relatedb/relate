@@ -121,6 +121,17 @@ extension CypherValue {
                 throw RelateError.decoding("the walker served a non-canonical UUID text")
             }
             return .uuid(uuid)
+        case .bytes:
+            // ADR-0915: the payload is copied out of the result-owned buffer
+            // (the empty array reads as empty `Data`).
+            var base: UnsafePointer<UInt8>? = nil
+            var length = 0
+            try refuse(relate_value_bytes(handle, &base, &length), "bytes")
+            guard length > 0 else { return .bytes(Data()) }
+            guard let base else {
+                throw RelateError.decoding("the walker returned no buffer for a byte array")
+            }
+            return .bytes(Data(bytes: base, count: length))
         }
     }
 

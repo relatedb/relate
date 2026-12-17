@@ -151,6 +151,51 @@ fn ontology_document_roundtrips_inline_at_value_encoding_5() {
 }
 
 #[test]
+fn bytes_property_roundtrips_at_value_encoding_7() {
+    // ADR-0915: a byte array persists under its `bytes` tag (padded base64),
+    // and the checkpoint stamps marker 7 — format follows content, outranking
+    // the uuid and ontology dimensions. Content without one keeps its marker.
+    const UUID: u128 = 0x550e8400_e29b_41d4_a716_446655440000;
+    let graph = super::fixtures::graph_with(
+        std::collections::BTreeMap::from([
+            ("b".into(), Value::Bytes(vec![0, 255].into())),
+            ("empty".into(), Value::Bytes(Vec::new().into())),
+            ("u".into(), Value::Uuid(UUID)),
+        ]),
+        Default::default(),
+        Default::default(),
+    );
+    let store = crate::memory_store_with_codec(SnapshotCodecKind::Json).unwrap();
+    crate::checkpoint(&store, &graph, Some(ONTOLOGY_DOC)).unwrap();
+    let raw = crate::snapshot::get_object(&store, GRAPH_JSON).unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(
+        data["value_encoding"],
+        serde_json::Value::from(crate::version::value_encoding::BYTES_VERSION)
+    );
+    assert_eq!(
+        data["nodes"][0]["properties"]["b"],
+        serde_json::json!({"__type": "bytes", "value": "AP8="})
+    );
+    assert_eq!(
+        data["nodes"][0]["properties"]["empty"],
+        serde_json::json!({"__type": "bytes", "value": ""})
+    );
+
+    let LoadedSnapshot::<relate_executor::Graph> {
+        graph: loaded,
+        marker,
+        ..
+    } = load_with_checkpoint_lsn::<relate_executor::Graph>(&store).unwrap();
+    assert_eq!(marker, crate::version::SnapshotMarker::Current);
+    let node = loaded.node(1).unwrap();
+    let props = node.properties();
+    assert_eq!(props["b"], Value::Bytes(vec![0, 255].into()));
+    assert_eq!(props["empty"], Value::Bytes(Vec::new().into()));
+    assert_eq!(props["u"], Value::Uuid(UUID));
+}
+
+#[test]
 fn uuid_property_roundtrips_at_value_encoding_6() {
     // ADR-0747: a UUID property persists under its `uuid` tag, and the
     // checkpoint stamps marker 4 — format follows content, outranking the

@@ -81,6 +81,13 @@ internal static unsafe class ParameterWriter
             case string s:
                 status = PutString(builder, name, s, path, &err);
                 break;
+            case byte[] blob:
+                fixed (byte* bp = blob)
+                {
+                    status = relate_params_put_bytes(builder, name, blob.Length == 0 ? null : bp, (nuint)blob.Length, &err);
+                }
+
+                break;
             case char c:
                 status = PutString(builder, name, c.ToString(), path, &err);
                 break;

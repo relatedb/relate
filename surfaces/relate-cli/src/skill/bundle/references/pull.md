@@ -37,9 +37,9 @@ never fails a pull). It checkpoints, prints
 
 Pulled values keep their Cypher type (ADR-0181): `pull` asks the source for
 the typed Query API v2 JSON media type, so `POINT`, `DATE`, `TIME`,
-`DATETIME`, `ZONED DATETIME`, `DURATION`, `UUID`, `VECTOR`, and every other
-source type are stored as those types. A property the engine cannot
-represent — a byte array (`Base64`), an `Unsupported` value, an unparseable
+`DATETIME`, `ZONED DATETIME`, `DURATION`, `UUID`, `VECTOR`, byte arrays
+(`Base64`), and every other source type are stored as those types. A
+property the engine cannot represent — an `Unsupported` value, an unparseable
 payload, or an untagged cell — fails the pull with exit 1 and a
 `typed wire decode failed: …` error naming the element id and property key.
 The full source-type → stored-type table is in `docs/api/cli/spec.md`.

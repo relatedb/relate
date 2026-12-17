@@ -50,16 +50,15 @@ extension UUID: CypherValueConvertible {
 }
 
 extension Data: CypherValueConvertible {
-    /// A list of integers `0...255`, the form bytes cross the C ABI in.
+    /// The byte-array kind (ADR-0915).
     public func cypherValue() -> CypherValue {
-        .list(map { .int(Int64($0)) })
+        .bytes(self)
     }
 
-    /// A `.list` of integers `0...255`. A value of another kind is reported
-    /// as not being `Data`; a list element that is not a byte is reported
-    /// at its position.
+    /// A `.bytes` value. A value of another kind is reported as not being
+    /// `Data`.
     public init(cypherValue: CypherValue) throws(RelateError) {
-        self = Data(try [UInt8](items: try payload(\.listValue, of: cypherValue, as: Data.self)))
+        self = try payload(\.bytesValue, of: cypherValue, as: Data.self)
     }
 }
 

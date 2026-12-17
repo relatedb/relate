@@ -115,6 +115,24 @@ fn uuid_roundtrips_through_the_typed_json_fallback() {
     );
 }
 
+/// A byte array rides the fallback under the `BINARY` tag over the model's
+/// `bytes` payload, empty array included (ADR-0915).
+#[test]
+fn bytes_roundtrip_through_the_typed_json_fallback() {
+    for raw in [vec![], vec![0u8, 255]] {
+        let b = CypherValue::Bytes(raw.into());
+        let payload = encode(&b).unwrap();
+        assert_eq!(decode(&payload).unwrap(), b);
+    }
+    assert_eq!(
+        serde_json::from_str::<Value>(&encode(&CypherValue::Bytes(vec![0, 255].into())).unwrap())
+            .unwrap(),
+        json!({"type": "BINARY", "value": {"__type": "bytes", "value": "AP8="}})
+    );
+    assert!(decode(r#"{"type":"BINARY","value":{"__type":"bytes","value":"AP8"}}"#).is_err());
+    assert!(decode(r#"{"type":"BINARY","value":"AP8="}"#).is_err());
+}
+
 #[test]
 fn spatial_and_vector_payloads_match_model_in_nested_typed_json() {
     let values = vec![

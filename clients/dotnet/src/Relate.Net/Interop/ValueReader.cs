@@ -67,9 +67,19 @@ internal static class ValueReader
                 return ReadVector(v);
             case NativeValueKind.Uuid:
                 return ReadUuid(v);
+            case NativeValueKind.Bytes:
+                return ReadBytes(v);
             default:
                 return new UnsupportedValue(kind);
         }
+    }
+
+    private static unsafe byte[] ReadBytes(nint v)
+    {
+        byte* data = null;
+        nuint len = 0;
+        Ok(relate_value_bytes(v, &data, &len), "bytes");
+        return len == 0 ? [] : new ReadOnlySpan<byte>(data, Native.Count(len)).ToArray();
     }
 
     private static string ReadString(nint v) => Native.PtrToString(relate_value_string(v, out nuint len), len);

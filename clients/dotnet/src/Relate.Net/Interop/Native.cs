@@ -76,6 +76,11 @@ internal static unsafe class Native
         ? (int)count
         : throw new RelateException("The native library returned an invalid collection length.");
 
+    /// <summary>The one length refusal for a pointer-and-length crossing: a length past <see cref="int.MaxValue"/> is a native contract violation.</summary>
+    internal static int Count(nuint len) => len <= int.MaxValue
+        ? (int)len
+        : throw new RelateException("The native library returned an invalid collection length.");
+
     /// <summary>Reads a NUL-terminated UTF-8 string owned by relate (do not free); invalid bytes are a native contract violation and fail loudly.</summary>
     internal static string? PtrToString(nint p) => p == 0 ? null : DecodeNulTerminated(p);
 
@@ -84,10 +89,10 @@ internal static unsafe class Native
     {
         if (len == 0) return string.Empty;
         if (p == 0) throw new RelateException("The native library returned a missing string buffer.");
-        if (len > int.MaxValue) throw new RelateException("The native library returned an invalid string length.");
+        int count = Count(len);
         try
         {
-            return StrictUtf8.GetString((byte*)p, (int)len);
+            return StrictUtf8.GetString((byte*)p, count);
         }
         catch (DecoderFallbackException ex)
         {

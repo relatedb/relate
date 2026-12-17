@@ -499,7 +499,7 @@ form. Both are `synchronized` on the connection, like `query`.
 
 See `examples/Classify.java`.
 
-**Byte arrays (ADR-0327).** The engine's statement-scoped byte array enters only through Bolt or a Rust `Value::Bytes` parameter, never through this surface's own parameters. A result value holding one hydrates as a `List` of `Long`s 0–255 (the typed walker crosses a byte array as a LIST of INT; there are no column type stamps to read); byte arrays cannot be stored as properties.
+**Byte arrays (ADR-0915).** A `byte[]` parameter binds the engine's byte array; a result value holding one hydrates as a `byte[]`. A byte array stores as a node or relationship property; a list holding one is refused with a type error.
 
 ## The structured plan (LABS-418, ADR-0381)
 
