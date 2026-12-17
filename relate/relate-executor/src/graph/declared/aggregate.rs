@@ -14,28 +14,8 @@
 use relate_core::{NodeId, Result, Value};
 
 use super::order::{order_key, Extremum, OrderKey};
-use super::ordered_walk::OrderedWalkStart;
+use super::ordered_walk::{OrderedWalkStart, WalkOutcome};
 use crate::graph::*;
-
-fn bound_order_key(bound: &OrderedWalkStart) -> Option<Option<(OrderKey, bool)>> {
-    match bound {
-        OrderedWalkStart::Open => Some(None),
-        OrderedWalkStart::Exclusive(v) => Some(Some((order_key(v)?, false))),
-        OrderedWalkStart::Inclusive(v) => Some(Some((order_key(v)?, true))),
-    }
-}
-
-fn within_opposite_bound(
-    k: &OrderKey,
-    extremum: Extremum,
-    lower: Option<&(OrderKey, bool)>,
-    upper: Option<&(OrderKey, bool)>,
-) -> bool {
-    match extremum {
-        Extremum::Min => upper.is_none_or(|(uk, inc)| if *inc { k <= uk } else { k < uk }),
-        Extremum::Max => lower.is_none_or(|(lk, inc)| if *inc { k >= lk } else { k > lk }),
-    }
-}
 
 impl Graph {
     /// The smallest or largest value of `(label, key)` at `ts`, read from
@@ -76,67 +56,27 @@ impl Graph {
         upper: &OrderedWalkStart,
         ts: u64,
     ) -> Option<Value> {
-        let lower_key = bound_order_key(lower)?;
-        let upper_key = bound_order_key(upper)?;
-        let pair = self.ordered_posted_pair(label, key)?;
-        let pairs = &self.indexes.range_pairs;
-        let mut cursor = match extremum {
-            Extremum::Min => lower_key.clone(),
-            Extremum::Max => upper_key.clone(),
-        };
-        let mut checked_variants = false;
-        loop {
-            // The guard is held for the step only, never across node
-            // reads: the key and the ids are copied out under it, the
-            // walk runs outside it.
-            let (k, ids): (OrderKey, Vec<NodeId>) = {
-                let st = pairs.get(&pair)?;
-                if !checked_variants {
-                    if let Some((lk, _)) = &lower_key {
-                        if !st.cursor_matches_variant(lk) {
-                            return None;
-                        }
+        let mut walk =
+            self.ordered_posted_walk_in_window(label, key, extremum, ts, lower, upper)?;
+        let pair = walk.pair();
+        match self.advance_ordered_walk(&mut walk, |k, ids| {
+            ids.iter().find_map(|&id| {
+                let v = self.labeled_prop_at(id, pair, ts, |v| order_key(v).as_ref() == Some(k))?;
+                // The index ends in one Int or one String key variant
+                // (`answers_extremum`), so the key's variant decides which
+                // value types answer: a Float under an Int key is the scan's
+                // to give.
+                Some(match (k, &v) {
+                    (OrderKey::Int(_), Value::Int(_)) | (OrderKey::String(_), Value::String(_)) => {
+                        Some(v)
                     }
-                    if let Some((uk, _)) = &upper_key {
-                        if !st.cursor_matches_variant(uk) {
-                            return None;
-                        }
-                    }
-                    checked_variants = true;
-                }
-                let (from, inclusive) = match &cursor {
-                    None => (None, false),
-                    Some((ck, inc)) => (Some(ck), *inc),
-                };
-                // No key left to step to: no live id holds a value — the
-                // index's own answer is `null`, never a decline.
-                let Some((k, postings)) = st.step_from_bound(from, inclusive, extremum) else {
-                    return Some(Value::Null);
-                };
-                if !within_opposite_bound(k, extremum, lower_key.as_ref(), upper_key.as_ref()) {
-                    return Some(Value::Null);
-                }
-                (k.clone(), postings.copy_ids())
-            };
-            // The first live value still posting under this key — the
-            // walk's one spelling, no mutable beside the loop.
-            match ids.iter().find_map(|&id| {
-                self.labeled_prop_at(id, pair, ts, |v| order_key(v).as_ref() == Some(&k))
-            }) {
-                Some(v) => {
-                    // The index ends in one Int or one String key variant
-                    // (`answers_extremum`), so the key's variant decides
-                    // which value types answer: a Float under an Int key
-                    // is the scan's to give.
-                    return match (&k, &v) {
-                        (OrderKey::Int(_), Value::Int(_))
-                        | (OrderKey::String(_), Value::String(_)) => Some(v),
-                        _ => None,
-                    };
-                }
-                // Every id under this key is stale: step strictly past `k`.
-                None => cursor = Some((k, false)),
-            }
+                    _ => None,
+                })
+            })
+        }) {
+            WalkOutcome::Found(value) => value,
+            WalkOutcome::Exhausted => Some(Value::Null),
+            WalkOutcome::Gone => None,
         }
     }
 

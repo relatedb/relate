@@ -292,6 +292,7 @@ fn an_explicit_transaction_declines_and_reads_its_own_writes() {
 
 #[test]
 fn the_recognizer_admits_its_shapes_and_declines_near_misses() {
+    let params = BTreeMap::new();
     let admitted = [
         "MATCH (n:P) RETURN n.age, count(*)",
         "MATCH (n:P) RETURN count(*) AS c, n.age AS a",
@@ -300,9 +301,13 @@ fn the_recognizer_admits_its_shapes_and_declines_near_misses() {
         "MATCH (n:P) RETURN max(n.age)",
         "MATCH (n:P) RETURN count(n.age)",
         "MATCH (n:P) RETURN min(n.age), max(n.age), count(n.age)",
+        "MATCH (n:P) WHERE n.age >= 1 AND n.age < 10 RETURN min(n.age), max(n.age)",
     ];
     for q in admitted {
-        assert!(recognize(&clauses_of(q)).is_some(), "must admit: {q}");
+        assert!(
+            recognize(&clauses_of(q), &params).is_some(),
+            "must admit: {q}"
+        );
     }
     let declined = [
         "MATCH (n) RETURN n.age, count(*)",
@@ -325,7 +330,10 @@ fn the_recognizer_admits_its_shapes_and_declines_near_misses() {
         "OPTIONAL MATCH (n:P) RETURN n.age, count(*)",
     ];
     for q in declined {
-        assert!(recognize(&clauses_of(q)).is_none(), "must decline: {q}");
+        assert!(
+            recognize(&clauses_of(q), &params).is_none(),
+            "must decline: {q}"
+        );
     }
 }
 
@@ -397,12 +405,10 @@ fn a_store_answering_the_wrong_fold_count_falls_to_the_postings() {
     assert!(index_answer(&view, FOLDS[0]).is_none());
 }
 
-/// REL8-3766 / GitHub #2109: `min`/`max` within an ordered RANGE index window
-/// (Int or String, clause or inline WHERE, normal or mirrored, literals or
-/// parameters, single- or two-sided, empty intervals, stale/deleted/rebound
-/// endpoint entries) answers from the index's two ends and matches the scan.
-#[test]
-fn bounded_range_extrema_reads_window_ends_and_matches_scan() {
+/// Fixture for bounded RANGE extrema tests: Int (`:Log.ts`, 1..=50 with 10
+/// deleted and 40 rebound to 45 to exercise stale boundary postings) and
+/// String (`:Word.w`), each backed by a declared RANGE index.
+fn setup_window_fixture() -> Graph {
     let g = Graph::default();
     let scratch = write_scratch(&g);
     exec_write(
@@ -436,7 +442,16 @@ fn bounded_range_extrema_reads_window_ends_and_matches_scan() {
     exec_write(&g, &scratch, "MATCH (n:Log {ts: 10}) DELETE n").unwrap();
     exec_write(&g, &scratch, "MATCH (n:Log {ts: 40}) SET n.ts = 45").unwrap();
     commit_scratch(&g, scratch);
+    g
+}
 
+/// REL8-3766 / GitHub #2109: `min`/`max` within an ordered RANGE index window
+/// (Int or String, clause or inline WHERE, normal or mirrored, literals or
+/// parameters, single- or two-sided, empty intervals, stale/deleted/rebound
+/// endpoint entries) answers from the index's two ends and matches the scan.
+#[test]
+fn bounded_range_extrema_reads_window_ends_and_matches_scan() {
+    let g = setup_window_fixture();
     let view = ExecGraph::read(&g);
     for (cypher, expected) in [
         (
@@ -476,10 +491,8 @@ fn bounded_range_extrema_reads_window_ends_and_matches_scan() {
     ] {
         let fast = index_answer(&view, cypher)
             .unwrap_or_else(|| panic!("expected bounded RANGE extrema shortcut to engage: {cypher}"));
-        let scan_cypher = cypher.replacen("RETURN ", "WITH n RETURN ", 1);
-        let scan = exec_cypher_on(&view, &scan_cypher).rows;
         assert_eq!(fast, expected, "expected mismatch: {cypher}");
-        assert_eq!(fast, scan, "scan parity mismatch: {cypher}");
+        assert_eq!(fast, scan_answer(&view, cypher), "scan parity mismatch: {cypher}");
     }
 
     // Parameterized bounds:
@@ -493,13 +506,18 @@ fn bounded_range_extrema_reads_window_ends_and_matches_scan() {
         .unwrap()
         .expect("parameterized bounded RANGE extrema must engage");
     assert_eq!(fast_param.rows, vec![vec![Value::Int(11), Value::Int(39)]]);
+}
 
-    // Unsupported shapes decline cleanly to the scan:
+#[test]
+fn bounded_range_extrema_declines_shapes_it_cannot_answer() {
+    let g = setup_window_fixture();
+    let view = ExecGraph::read(&g);
     for declined in [
         "MATCH (n:Log) WHERE n.ts >= 10 AND n.ts < 41 RETURN count(n.ts) AS c",
         "MATCH (n:Log) WHERE n.ts >= 10 OR n.ts < 5 RETURN min(n.ts) AS lo",
         "MATCH (n:Log) WHERE n.ts >= 10 AND n.other = 1 RETURN min(n.ts) AS lo",
         "MATCH (n:Log) WHERE n.ts >= 'bad' RETURN min(n.ts) AS lo",
+        "MATCH (n:Log) WHERE n.ts >= 10 AND n.ts < 'z' RETURN min(n.ts) AS lo",
     ] {
         assert!(
             index_answer(&view, declined).is_none(),

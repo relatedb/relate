@@ -351,8 +351,13 @@ pub(crate) fn sort_rows(rows: &mut [Vec<Value>]) {
 /// shortcut's answer is compared against. Asserts the rewrite applied
 /// and the shortcut declines the oracle.
 pub(crate) fn with_n_stage(cypher: &str) -> String {
-    let scan = cypher.replacen(") RETURN", ") WITH n RETURN", 1);
-    assert_ne!(scan, cypher, "the oracle rewrite must apply: {cypher}");
+    let pos = cypher
+        .rfind(" RETURN ")
+        .unwrap_or_else(|| panic!("the oracle rewrite must apply: {cypher}"));
+    let mut scan = String::with_capacity(cypher.len() + " WITH n".len());
+    scan.push_str(&cypher[..pos]);
+    scan.push_str(" WITH n");
+    scan.push_str(&cypher[pos..]);
     scan
 }
 

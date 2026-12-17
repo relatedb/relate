@@ -69,6 +69,45 @@ fn basis_property_key(basis: &OrderBasis) -> Option<&SmallName> {
     }
 }
 
+/// Which side(s) of a property range a comparison conjunct constrains.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BoundSide {
+    /// `>` or `>=` (bounds the `Extremum::Min` end).
+    Lower,
+    /// `<` or `<=` (bounds the `Extremum::Max` end).
+    Upper,
+    /// `=` (bounds both ends inclusively).
+    Both,
+}
+
+/// Parse one comparison conjunct bounding `(var, key)` against an `Int` or
+/// `String` literal/parameter into `(side, bound)`.
+pub(super) fn parse_property_bound(
+    conjunct: &Expr,
+    var: &SmallName,
+    key: &SmallName,
+    params: &BTreeMap<String, Value>,
+) -> Option<(BoundSide, OrderedWalkStart)> {
+    let Expr::Binary { op, left, right } = conjunct else {
+        return None;
+    };
+    let (prop, bound, oriented_op) = orient(|e| key_of(e, var), left, right, *op)?;
+    if prop != key {
+        return None;
+    }
+    let (side, inclusive) = match oriented_op {
+        BinaryOp::Gt => (BoundSide::Lower, false),
+        BinaryOp::Gte => (BoundSide::Lower, true),
+        BinaryOp::Lt => (BoundSide::Upper, false),
+        BinaryOp::Lte => (BoundSide::Upper, true),
+        BinaryOp::Eq => (BoundSide::Both, true),
+        _ => return None,
+    };
+    let value = bound.seek_value(params)?;
+    let start = OrderedWalkStart::from_bound(value, inclusive)?;
+    Some((side, start))
+}
+
 /// Extract the tightest starting cursor for an ordered range-index walk over
 /// `(var, key)` in `direction` from `conjuncts` and `params`.
 ///
@@ -91,28 +130,18 @@ fn ordered_property_cursor(
     }
     let mut best = OrderedWalkStart::Open;
     for conjunct in conjuncts {
-        let Expr::Binary { op, left, right } = conjunct else {
+        let Some((side, candidate)) = parse_property_bound(conjunct, var, key, params) else {
             continue;
         };
-        let Some((prop, bound, oriented_op)) = orient(|e| key_of(e, var), left, right, *op) else {
-            continue;
-        };
-        if prop != key {
+        let applies = matches!(
+            (direction, side),
+            (_, BoundSide::Both)
+                | (Extremum::Min, BoundSide::Lower)
+                | (Extremum::Max, BoundSide::Upper)
+        );
+        if !applies {
             continue;
         }
-        let inclusive = match (direction, oriented_op) {
-            (Extremum::Min, BinaryOp::Gt) | (Extremum::Max, BinaryOp::Lt) => false,
-            (Extremum::Min, BinaryOp::Gte) | (Extremum::Max, BinaryOp::Lte) | (_, BinaryOp::Eq) => {
-                true
-            }
-            _ => continue,
-        };
-        let Some(value) = bound.seek_value(params) else {
-            continue;
-        };
-        let Some(candidate) = OrderedWalkStart::from_bound(value, inclusive) else {
-            continue;
-        };
         let Some(merged) = best.tighter(candidate, direction) else {
             return OrderedWalkStart::Open;
         };

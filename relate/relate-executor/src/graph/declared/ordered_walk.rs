@@ -50,6 +50,37 @@ impl OrderedWalkStart {
         }
     }
 
+    /// The bound's `(value, inclusive)` parts, or `None` when [`Self::Open`].
+    fn parts(&self) -> Option<(&Value, bool)> {
+        match self {
+            Self::Open => None,
+            Self::Exclusive(v) => Some((v, false)),
+            Self::Inclusive(v) => Some((v, true)),
+        }
+    }
+
+    /// Whether `self` and `other` agree on their single-variant extremum key
+    /// family (`Int` or `String`), or at least one end is [`Self::Open`].
+    pub(crate) fn same_family(&self, other: &Self) -> bool {
+        match (self.parts(), other.parts()) {
+            (Some((a, _)), Some((b, _))) => match (order_key(a), order_key(b)) {
+                (Some(ak), Some(bk)) => ak.same_extremum_family(&bk),
+                _ => false,
+            },
+            _ => true,
+        }
+    }
+
+    /// Resolve this bound into a [`WalkCursor`], or `None` if its value has no
+    /// order key.
+    fn to_cursor(&self) -> Option<WalkCursor> {
+        match self.parts() {
+            None => Some(WalkCursor::Open),
+            Some((v, false)) => Some(WalkCursor::Exclusive(order_key(v)?)),
+            Some((v, true)) => Some(WalkCursor::Inclusive(order_key(v)?)),
+        }
+    }
+
     /// The tighter of two non-open cursors toward `direction`:
     /// - `Extremum::Min` keeps the larger lower bound (`Exclusive` beats
     ///   `Inclusive` on equal keys).
@@ -59,15 +90,11 @@ impl OrderedWalkStart {
     /// Returns `None` when the two bounds belong to different value families
     /// (e.g. `Int` vs `String`), signaling the caller to fall back to `Open`.
     pub(crate) fn tighter(self, other: Self, direction: Extremum) -> Option<Self> {
-        let (a_val, a_inc) = match &self {
-            Self::Open => return Some(other),
-            Self::Exclusive(v) => (v, false),
-            Self::Inclusive(v) => (v, true),
+        let Some((a_val, a_inc)) = self.parts() else {
+            return Some(other);
         };
-        let (b_val, b_inc) = match &other {
-            Self::Open => return Some(self),
-            Self::Exclusive(v) => (v, false),
-            Self::Inclusive(v) => (v, true),
+        let Some((b_val, b_inc)) = other.parts() else {
+            return Some(self);
         };
         let cmp = match (a_val, b_val) {
             (Value::Int(a), Value::Int(b)) => a.cmp(b),
@@ -83,11 +110,42 @@ impl OrderedWalkStart {
     }
 }
 
-/// Internal cursor position in a range index's key order.
+/// Internal cursor position or stop bound in a range index's key order.
 enum WalkCursor {
     Open,
     Exclusive(OrderKey),
     Inclusive(OrderKey),
+}
+
+impl WalkCursor {
+    fn step_parts(&self) -> (Option<&OrderKey>, bool) {
+        match self {
+            WalkCursor::Open => (None, false),
+            WalkCursor::Exclusive(k) => (Some(k), false),
+            WalkCursor::Inclusive(k) => (Some(k), true),
+        }
+    }
+
+    fn key(&self) -> Option<&OrderKey> {
+        self.step_parts().0
+    }
+
+    /// Whether `key` has not yet crossed this opposite-end stop bound when
+    /// stepping in `direction`.
+    fn admits_opposite(&self, key: &OrderKey, direction: Extremum) -> bool {
+        let (Some(bound), inclusive) = self.step_parts() else {
+            return true;
+        };
+        let ord = match direction {
+            Extremum::Min => key.cmp(bound),
+            Extremum::Max => bound.cmp(key),
+        };
+        match ord {
+            Ordering::Less => true,
+            Ordering::Equal => inclusive,
+            Ordering::Greater => false,
+        }
+    }
 }
 
 /// A position in one range index's key order at a snapshot.
@@ -97,6 +155,21 @@ pub(crate) struct OrderedPostedWalk {
     direction: Extremum,
     /// Where the next step begins; advances to `Exclusive(key)` after each bucket.
     cursor: WalkCursor,
+    /// Opposite-end bound where the walk stops (`WalkCursor::Open` for unbounded).
+    stop: WalkCursor,
+}
+
+impl OrderedPostedWalk {
+    pub(super) fn pair(&self) -> (relate_names::LabelId, relate_names::PropKeyId) {
+        self.pair
+    }
+}
+
+/// Outcome of advancing an [`OrderedPostedWalk`] to the next matching bucket.
+pub(super) enum WalkOutcome<T> {
+    Found(T),
+    Exhausted,
+    Gone,
 }
 
 /// What one step of an [`OrderedPostedWalk`] found.
@@ -157,33 +230,103 @@ impl Graph {
         start: OrderedWalkStart,
     ) -> Option<OrderedPostedWalk> {
         let pair = self.ordered_posted_pair(label, key)?;
-        let cursor = match start {
-            OrderedWalkStart::Open => WalkCursor::Open,
-            OrderedWalkStart::Exclusive(v) => {
-                let matched_key = order_key(&v).filter(|k| {
-                    self.indexes
-                        .range_pairs
-                        .get(&pair)
-                        .is_some_and(|st| st.cursor_matches_variant(k))
-                });
-                matched_key.map_or(WalkCursor::Open, WalkCursor::Exclusive)
+        let cursor = start
+            .to_cursor()
+            .filter(|c| match c.key() {
+                None => true,
+                Some(k) => self
+                    .indexes
+                    .range_pairs
+                    .get(&pair)
+                    .is_some_and(|st| st.cursor_matches_variant(k)),
+            })
+            .unwrap_or(WalkCursor::Open);
+        Some(OrderedPostedWalk {
+            pair,
+            ts,
+            direction,
+            cursor,
+            stop: WalkCursor::Open,
+        })
+    }
+
+    /// Strict bounded twin of [`Self::ordered_posted_walk_from`]: walks
+    /// `[lower, upper]` from the `direction` end and stops at the opposite end.
+    /// Declines (`None`) when either bound cannot convert to an [`OrderKey`],
+    /// the two bounds disagree on their extremum key family, or either bound's
+    /// variant does not match the index's single-variant key family.
+    pub(super) fn ordered_posted_walk_in_window(
+        &self,
+        label: &str,
+        key: &str,
+        direction: Extremum,
+        ts: u64,
+        lower: &OrderedWalkStart,
+        upper: &OrderedWalkStart,
+    ) -> Option<OrderedPostedWalk> {
+        let lower_cursor = lower.to_cursor()?;
+        let upper_cursor = upper.to_cursor()?;
+        if let (Some(lk), Some(uk)) = (lower_cursor.key(), upper_cursor.key()) {
+            if !lk.same_extremum_family(uk) {
+                return None;
             }
-            OrderedWalkStart::Inclusive(v) => {
-                let matched_key = order_key(&v).filter(|k| {
-                    self.indexes
-                        .range_pairs
-                        .get(&pair)
-                        .is_some_and(|st| st.cursor_matches_variant(k))
-                });
-                matched_key.map_or(WalkCursor::Open, WalkCursor::Inclusive)
+        }
+        let pair = self.ordered_posted_pair(label, key)?;
+        {
+            let st = self.indexes.range_pairs.get(&pair)?;
+            for bound in [&lower_cursor, &upper_cursor] {
+                if let Some(k) = bound.key() {
+                    if !st.cursor_matches_variant(k) {
+                        return None;
+                    }
+                }
             }
+        }
+        let (cursor, stop) = match direction {
+            Extremum::Min => (lower_cursor, upper_cursor),
+            Extremum::Max => (upper_cursor, lower_cursor),
         };
         Some(OrderedPostedWalk {
             pair,
             ts,
             direction,
             cursor,
+            stop,
         })
+    }
+
+    /// Advance `walk` one bucket at a time until `on_bucket` produces `Some(v)`
+    /// or the walk reaches its end/opposite stop. Holds the pair's guard only
+    /// to step and copy the bucket's ids, never across node reads.
+    pub(super) fn advance_ordered_walk<T>(
+        &self,
+        walk: &mut OrderedPostedWalk,
+        mut on_bucket: impl FnMut(&OrderKey, Vec<NodeId>) -> Option<T>,
+    ) -> WalkOutcome<T> {
+        let pairs = &self.indexes.range_pairs;
+        loop {
+            // The guard is held for the step only, never across node reads:
+            // the key and the ids are copied out under it.
+            let (key, ids): (OrderKey, Vec<NodeId>) = {
+                let Some(st) = pairs.get(&walk.pair) else {
+                    return WalkOutcome::Gone;
+                };
+                let (from, inclusive) = walk.cursor.step_parts();
+                let Some((key, postings)) = st.step_from_bound(from, inclusive, walk.direction)
+                else {
+                    return WalkOutcome::Exhausted;
+                };
+                if !walk.stop.admits_opposite(key, walk.direction) {
+                    return WalkOutcome::Exhausted;
+                }
+                (key.clone(), postings.copy_ids())
+            };
+            let found = on_bucket(&key, ids);
+            walk.cursor = WalkCursor::Exclusive(key);
+            if let Some(value) = found {
+                return WalkOutcome::Found(value);
+            }
+        }
     }
 
     /// The next non-empty bucket, its live ids ascending by id — the order a
@@ -191,39 +334,26 @@ impl Graph {
     /// past it. A bucket whose every id is stale at `ts` steps to its
     /// neighbor.
     pub(crate) fn next_ordered_bucket_at(&self, walk: &mut OrderedPostedWalk) -> WalkStep {
-        let pairs = &self.indexes.range_pairs;
-        loop {
-            // The guard is held for the step only, never across node reads:
-            // the key and the ids are copied out under it.
-            let (key, ids): (OrderKey, Vec<NodeId>) = {
-                let Some(st) = pairs.get(&walk.pair) else {
-                    return WalkStep::Gone;
-                };
-                let (from, inclusive) = match &walk.cursor {
-                    WalkCursor::Open => (None, false),
-                    WalkCursor::Exclusive(k) => (Some(k), false),
-                    WalkCursor::Inclusive(k) => (Some(k), true),
-                };
-                let Some((key, postings)) = st.step_from_bound(from, inclusive, walk.direction)
-                else {
-                    return WalkStep::Exhausted;
-                };
-                (key.clone(), postings.copy_ids())
-            };
+        let pair = walk.pair;
+        let ts = walk.ts;
+        match self.advance_ordered_walk(walk, |key, ids| {
             let mut live: Vec<NodeId> = ids
                 .into_iter()
                 .filter(|id| {
-                    self.labeled_prop_at(*id, walk.pair, walk.ts, |v| {
-                        order_key(v).as_ref() == Some(&key)
-                    })
-                    .is_some()
+                    self.labeled_prop_at(*id, pair, ts, |v| order_key(v).as_ref() == Some(key))
+                        .is_some()
                 })
                 .collect();
-            walk.cursor = WalkCursor::Exclusive(key);
-            if !live.is_empty() {
+            if live.is_empty() {
+                None
+            } else {
                 live.sort_unstable();
-                return WalkStep::Bucket(live);
+                Some(live)
             }
+        }) {
+            WalkOutcome::Found(live) => WalkStep::Bucket(live),
+            WalkOutcome::Exhausted => WalkStep::Exhausted,
+            WalkOutcome::Gone => WalkStep::Gone,
         }
     }
 }

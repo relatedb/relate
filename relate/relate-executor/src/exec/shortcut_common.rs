@@ -54,11 +54,22 @@ pub(super) fn node_has_no_inline_predicates(np: &relate_ir::NodePattern) -> bool
     np.properties.is_none() && np.where_clause.is_none()
 }
 
+/// The single plain label of a property-free node (ignoring any inline `WHERE`,
+/// which callers gate separately).
+fn single_plain_label(np: &relate_ir::NodePattern) -> Option<&SmallName> {
+    (np.labels.len() == 1
+        && np.properties.is_none()
+        && super::label_expr_ok(&np.label_expr, &np.labels))
+    .then(|| &np.labels[0].0)
+}
+
 pub(super) fn node_population(np: &relate_ir::NodePattern) -> Pop<'_> {
-    let plain = node_has_no_inline_predicates(np);
-    if np.labels.len() == 1 && plain && super::label_expr_ok(&np.label_expr, &np.labels) {
-        Pop::Label(&np.labels[0].0)
-    } else if np.is_unconstrained() {
+    if np.where_clause.is_none() {
+        if let Some(label) = single_plain_label(np) {
+            return Pop::Label(label);
+        }
+    }
+    if np.is_unconstrained() {
         Pop::Any
     } else {
         Pop::No
@@ -91,6 +102,25 @@ pub(super) fn plain_match_pattern(clause: &Clause) -> Option<&PathPattern> {
         return None;
     }
     Some(pattern)
+}
+
+/// The `MATCH` half of a `[Match, Return]` statement, admitting an optional
+/// clause `WHERE` and inline element `WHERE`s — every short-circuit recognizer
+/// starts here, so the two-clause shape and the pattern gate are spelled once.
+pub(super) fn match_return_pattern_with_where(
+    clauses: &[Clause],
+) -> Option<(&PathPattern, Option<&Expr>)> {
+    if clauses.len() != 2 {
+        return None;
+    }
+    let (plain, where_clause) = clauses[0].plain_match_with_where()?;
+    let [pattern] = plain.patterns else {
+        return None;
+    };
+    if !pattern.has_compact_alternating_elements() {
+        return None;
+    }
+    Some((pattern, where_clause))
 }
 
 /// The `MATCH` half of a plain `[Match, Return]` statement — every
@@ -142,7 +172,6 @@ fn single_node_population(pattern: &PathPattern) -> Option<(&SmallName, Pop<'_>)
     };
     Some((node.variable.as_ref()?, node_population(node)))
 }
-
 /// The variable of a one-node, relationship-free pattern whose node is
 /// the whole node population ([`Pop::Any`]: no label, no property, no
 /// inline WHERE). `None` for an anonymous node and every other shape.
@@ -150,14 +179,17 @@ pub(super) fn whole_population_node_var(pattern: &PathPattern) -> Option<&SmallN
     Some(pattern.whole_population_node()?.variable)
 }
 
-/// The variable and label of a one-node, relationship-free pattern whose
-/// node is exactly one plain label ([`Pop::Label`]: no property, no inline
-/// WHERE). `None` for an anonymous node and every other shape.
-pub(super) fn single_label_node(pattern: &PathPattern) -> Option<(&SmallName, &SmallName)> {
-    match single_node_population(pattern)? {
-        (var, Pop::Label(label)) => Some((var, label)),
-        (_, Pop::Any | Pop::No) => None,
-    }
+/// The variable, label, and optional inline `WHERE` of a one-node,
+/// relationship-free pattern whose node has exactly one plain label and no
+/// inline properties. `None` for an anonymous node and every other shape.
+pub(super) fn single_label_node_with_where(
+    pattern: &PathPattern,
+) -> Option<(&SmallName, &SmallName, Option<&Expr>)> {
+    let ([node], true) = (&pattern.nodes[..], pattern.rels.is_empty()) else {
+        return None;
+    };
+    let label = single_plain_label(node)?;
+    Some((node.variable.as_ref()?, label, node.where_clause.as_ref()))
 }
 
 /// The one count-expression grammar's three states, named (ADR-0217: the

@@ -303,15 +303,15 @@ pub struct PlainMatch<'a> {
 }
 
 impl Clause {
-    /// The clause-level plain-`MATCH` gate: a non-optional `MATCH` in the
-    /// default relationship mode, no `WHERE`, no `SEARCH`. The pattern-level
-    /// gates stay with each caller.
-    pub fn plain_match(&self) -> Option<PlainMatch<'_>> {
+    /// The clause-level plain-`MATCH` gate, admitting an optional `WHERE`:
+    /// a non-optional `MATCH` in the default relationship mode, no `SEARCH`.
+    /// The pattern-level gates stay with each caller.
+    pub fn plain_match_with_where(&self) -> Option<(PlainMatch<'_>, Option<&Expr>)> {
         let Clause::Match {
             optional: false,
             match_mode: MatchMode::DifferentRelationships,
             patterns,
-            where_clause: None,
+            where_clause,
             search: None,
             using_index,
             using_join,
@@ -319,10 +319,23 @@ impl Clause {
         else {
             return None;
         };
-        Some(PlainMatch {
-            patterns,
-            hinted: !using_index.is_empty() || !using_join.is_empty(),
-        })
+        Some((
+            PlainMatch {
+                patterns,
+                hinted: !using_index.is_empty() || !using_join.is_empty(),
+            },
+            where_clause.as_ref(),
+        ))
+    }
+
+    /// The clause-level plain-`MATCH` gate: a non-optional `MATCH` in the
+    /// default relationship mode, no `WHERE`, no `SEARCH`. The pattern-level
+    /// gates stay with each caller.
+    pub fn plain_match(&self) -> Option<PlainMatch<'_>> {
+        let (plain, None) = self.plain_match_with_where()? else {
+            return None;
+        };
+        Some(plain)
     }
 }
 
