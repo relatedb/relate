@@ -9,17 +9,7 @@
 
 mod common;
 
-use relate::Value;
-
 use common::values::int;
-
-/// The single-column `x` rows of a FOR query, in order.
-fn x_rows(c: &mut relate::Connection, query: &str) -> Vec<Value> {
-    common::rows::rows(c, query)
-        .into_iter()
-        .map(|row| row.into_iter().next().expect("one column"))
-        .collect()
-}
 
 #[test]
 fn for_matches_unwind_on_lists_nulls_and_non_lists() {
@@ -44,9 +34,17 @@ fn for_matches_unwind_on_lists_nulls_and_non_lists() {
             vec![int(7)],
         ),
     ] {
-        assert_eq!(x_rows(&mut c, for_query), want, "{for_query}");
+        assert_eq!(
+            common::rows::first_column(&common::rows::run(&mut c, for_query)),
+            want,
+            "{for_query}"
+        );
         // Identical to the UNWIND spelling of the same statement.
-        assert_eq!(x_rows(&mut c, unwind_query), want, "{unwind_query}");
+        assert_eq!(
+            common::rows::first_column(&common::rows::run(&mut c, unwind_query)),
+            want,
+            "{unwind_query}"
+        );
     }
 }
 
@@ -55,12 +53,21 @@ fn for_chains_and_nested_lists() {
     // A null element in an intermediate row produces no rows for it;
     // nested lists unnest per level.
     let mut c = common::fixtures::connection();
-    let got = x_rows(&mut c, "FOR x IN [4, null, 9] FOR y IN x RETURN y");
+    let got = common::rows::first_column(&common::rows::run(
+        &mut c,
+        "FOR x IN [4, null, 9] FOR y IN x RETURN y",
+    ));
     assert_eq!(got, vec![int(4), int(9)]);
-    let got = x_rows(&mut c, "FOR x IN [[6, 7], [8, 9]] FOR y IN x RETURN y");
+    let got = common::rows::first_column(&common::rows::run(
+        &mut c,
+        "FOR x IN [[6, 7], [8, 9]] FOR y IN x RETURN y",
+    ));
     assert_eq!(got, vec![int(6), int(7), int(8), int(9)]);
     // Unnested one level only: the outer rows are the inner lists.
-    let got = x_rows(&mut c, "FOR x IN [[6, 7], [8, 9]] RETURN x");
+    let got = common::rows::first_column(&common::rows::run(
+        &mut c,
+        "FOR x IN [[6, 7], [8, 9]] RETURN x",
+    ));
     assert_eq!(
         got,
         vec![

@@ -27,13 +27,7 @@ fn a_match_fed_distinct_holds_only_its_keys() {
         "MATCH (n:N) RETURN DISTINCT n.s AS s",
         "MATCH (n:N) WITH DISTINCT n.s AS s RETURN s",
     ] {
-        let mut values: Vec<String> = common::rows::first_column(&common::rows::run(&mut c, q))
-            .into_iter()
-            .map(|v| match v {
-                Value::String(s) => s.to_string(),
-                other => panic!("{q}: a non-string key {other:?}"),
-            })
-            .collect();
+        let mut values = common::rows::column_strings(&mut c, q);
         values.sort();
         assert_eq!(values.len(), 20, "{q}: every distinct key once");
         assert!(values.contains(&"s0".to_string()), "{q}: {values:?}");
@@ -46,16 +40,10 @@ fn a_match_fed_distinct_holds_only_its_keys() {
 #[test]
 fn a_generated_feed_distinct_holds_only_its_keys() {
     let (_dir, mut c) = twenty_thousand(400 << 10);
-    let mut values: Vec<i64> = common::rows::first_column(&common::rows::run(
+    let mut values = common::rows::column_ints(
         &mut c,
         "UNWIND range(1, 20000) AS x RETURN DISTINCT x % 20 AS s",
-    ))
-    .into_iter()
-    .map(|v| match v {
-        Value::Int(i) => i,
-        other => panic!("a non-int key {other:?}"),
-    })
-    .collect();
+    );
     values.sort();
     assert_eq!(values, (0..20).collect::<Vec<_>>());
 }
