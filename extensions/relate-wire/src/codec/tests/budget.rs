@@ -15,6 +15,45 @@ fn the_value_bound_counts_structure_outside_strings() {
     assert_eq!(json_values_bound(br#"["a,b:[{", "\",]"]"#), 3);
 }
 
+#[test]
+fn the_value_bound_handles_escape_and_boundary_transitions() {
+    assert_eq!(json_values_bound(b""), 1);
+    assert_eq!(json_values_bound(br#"["\\",1]"#), 3);
+    assert_eq!(json_values_bound(br#"["\\\",",2]"#), 3);
+    assert_eq!(json_values_bound(br#"["\\\\",3]"#), 3);
+    assert_eq!(json_values_bound(br#"\[,\]"#), 3);
+    assert_eq!(json_values_bound(br#"["a\"#), 2);
+    assert_eq!(json_values_bound(br#"["a""b",1]"#), 3);
+}
+
+#[test]
+fn decode_response_counts_escaped_strings_without_false_budget_refusal() {
+    let graph = CodecGraph {
+        nodes: vec![CodecNode {
+            key: r#"a\"b\\,:[{}"#.into(),
+            labels: vec!["File".into()],
+            props: IndexMap::from([(
+                "text".to_string(),
+                CypherValue::Str(r#"[1,2,3],{\"k\":\"v\"}\\"#.into()),
+            )]),
+        }],
+        rels: Vec::new(),
+    };
+    let line = Response::success(json!(1), serde_json::to_value(&graph).unwrap()).to_line();
+    let values = json_values_bound(line.as_bytes());
+    assert_eq!(
+        decode_response_within::<CodecGraph>(line.as_bytes(), 1, values),
+        Ok(graph)
+    );
+    assert_eq!(
+        decode_response_within::<CodecGraph>(line.as_bytes(), 1, values - 1),
+        Err(CodecWireError::TooManyValues {
+            values,
+            budget: values - 1,
+        })
+    );
+}
+
 /// A dense answer — one list property of many small values, a few bytes
 /// each on the line and a JSON tree node each while it decodes — is
 /// refused past the decode budget before any of it decodes; the same

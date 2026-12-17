@@ -10,9 +10,9 @@ use serde_json::value::RawValue;
 use serde_json::Value;
 
 use super::{
-    capped_line, error_code, CodecRequest, DecodeResult, EncodeResult, ImplicitKeysResult,
-    InitializeResult, LegacyRelIdentitiesResult, OutgoingLineError, SelectResult, CODEC_PROTOCOL,
-    MAX_CODEC_MESSAGE_BYTES,
+    capped_line, error_code, CodecMethod, CodecRequest, DecodeResult, EncodeResult,
+    ImplicitKeysResult, InitializeParams, InitializeResult, LegacyRelIdentitiesResult,
+    OutgoingLineError, SelectResult, CODEC_PROTOCOL, MAX_CODEC_MESSAGE_BYTES,
 };
 use crate::jsonrpc::{
     decode_request_as, Response, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, JSONRPC_VERSION,
@@ -62,20 +62,24 @@ pub(super) fn serve_session<C: FolderCodec>(
     }
 }
 
+enum SessionState<C> {
+    Uninitialized(Open<C>),
+    Initialized(C),
+    Failed,
+}
+
 /// One codec session: it answers `initialize` once, first — building the
 /// codec from the settings it carries — and every other method only
 /// after it. Every answer is one line under `cap`.
 pub(super) struct Session<C> {
-    open: Option<Open<C>>,
-    codec: Option<C>,
+    state: SessionState<C>,
     cap: u64,
 }
 
 impl<C: FolderCodec> Session<C> {
     pub(super) fn new(open: Open<C>, cap: u64) -> Self {
         Self {
-            open: Some(open),
-            codec: None,
+            state: SessionState::Uninitialized(open),
             cap,
         }
     }
@@ -85,100 +89,130 @@ impl<C: FolderCodec> Session<C> {
     /// ([`SessionError::Refused`]); a codec's refusal or failure is
     /// answered and the session goes on.
     pub(super) fn answer(&mut self, line: &[u8], out: &mut impl Write) -> Result<(), SessionError> {
-        let cap = self.cap;
-        let request = match decode_request_as::<&RawValue>(line.trim_ascii_end()) {
-            Ok(request) => request,
-            Err(error) => return refuse(out, cap, Value::Null, error.code(), error.to_string()),
-        };
-        let Some(id) = request.id else {
-            return refuse(
-                out,
-                cap,
-                Value::Null,
-                INVALID_REQUEST,
-                format!("the codec wire has no notifications: '{}'", request.method),
-            );
-        };
-        let request = match CodecRequest::from_parts(&request.method, request.params) {
-            Ok(request) => request,
-            Err(error) => return refuse(out, cap, id, error.code, error.message),
-        };
-        match (&self.codec, request) {
-            (None, CodecRequest::Initialize(params)) => {
-                if params.protocol != CODEC_PROTOCOL {
-                    return refuse(
-                        out,
-                        cap,
-                        id,
-                        INVALID_PARAMS,
-                        format!(
-                            "unsupported codec protocol '{}': this codec speaks '{CODEC_PROTOCOL}'",
-                            params.protocol
-                        ),
-                    );
-                }
-                let open = self
-                    .open
-                    .take()
-                    .expect("a session without its codec still holds its open");
-                let codec = match open(&params.settings) {
-                    Ok(codec) => codec,
-                    Err(error) => {
-                        let (code, message) = failure(&error);
-                        return refuse(out, cap, id, code, message);
-                    }
-                };
-                let result = InitializeResult {
-                    protocol: CODEC_PROTOCOL.to_string(),
-                    codec: codec.info().clone(),
-                };
-                self.codec = Some(codec);
-                answer(out, &id, Ok(&result), cap)
-            }
-            (None, request) => {
-                let message = format!("'{}' before 'initialize'", request.method().as_str());
-                refuse(out, cap, id, INVALID_REQUEST, message)
-            }
-            (Some(_), CodecRequest::Initialize(_)) => {
-                let message = "the session is already initialized".to_string();
-                refuse(out, cap, id, INVALID_REQUEST, message)
-            }
-            (Some(codec), CodecRequest::Select(params)) => {
-                let outcome = codec
-                    .select(&params.paths, params.ontology.as_deref())
-                    .map(|paths| SelectResult { paths });
-                answer(out, &id, outcome.as_ref(), cap)
-            }
-            (Some(codec), CodecRequest::Decode(params)) => {
-                let outcome = codec.decode(params.input()).map(DecodeResult::from);
-                answer(out, &id, outcome.as_ref(), cap)
-            }
-            (Some(codec), CodecRequest::Encode(params)) => {
-                let outcome = codec.encode(params.input()).map(EncodeResult::from);
-                answer(out, &id, outcome.as_ref(), cap)
-            }
-            (Some(codec), CodecRequest::Check(params)) => {
-                let outcome = codec.check(
-                    &params.paths,
-                    &params.files,
-                    &params.delta,
-                    params.ontology.as_deref(),
-                );
-                answer(out, &id, outcome.as_ref(), cap)
-            }
-            (Some(codec), CodecRequest::ImplicitKeys(params)) => {
-                let outcome = codec
-                    .implicit_keys(&params.state)
-                    .map(|keys| ImplicitKeysResult { keys });
-                answer(out, &id, outcome.as_ref(), cap)
-            }
-            (Some(codec), CodecRequest::LegacyRelIdentities(params)) => {
-                let outcome = codec
-                    .legacy_rel_identities(&params.rels)
-                    .map(|identities| LegacyRelIdentitiesResult { identities });
-                answer(out, &id, outcome.as_ref(), cap)
-            }
+        let mut reply = Reply { out, cap: self.cap };
+        let outcome = step(&mut self.state, line, &mut reply);
+        if outcome.is_err() {
+            self.state = SessionState::Failed;
         }
+        outcome
+    }
+}
+
+fn step<C: FolderCodec>(
+    state: &mut SessionState<C>,
+    line: &[u8],
+    reply: &mut Reply<'_, impl Write>,
+) -> Result<(), SessionError> {
+    let request = match decode_request_as::<&RawValue>(line.trim_ascii_end()) {
+        Ok(request) => request,
+        Err(error) => return reply.refuse(&Value::Null, error.code(), error.to_string()),
+    };
+    let Some(id) = request.id else {
+        return reply.refuse(
+            &Value::Null,
+            INVALID_REQUEST,
+            format!("the codec wire has no notifications: '{}'", request.method),
+        );
+    };
+    let request = match CodecRequest::from_parts(&request.method, request.params) {
+        Ok(request) => request,
+        Err(error) => return reply.refuse(&id, error.code, error.message),
+    };
+    let method = request.method();
+    match request {
+        CodecRequest::Initialize(params) => initialize(state, params, &id, reply),
+        CodecRequest::Select(params) => serve_call(state, method, &id, reply, |codec| {
+            codec
+                .select(&params.paths, params.ontology.as_deref())
+                .map(|paths| SelectResult { paths })
+        }),
+        CodecRequest::Decode(params) => serve_call(state, method, &id, reply, |codec| {
+            codec.decode(params.input()).map(DecodeResult::from)
+        }),
+        CodecRequest::Encode(params) => serve_call(state, method, &id, reply, |codec| {
+            codec.encode(params.input()).map(EncodeResult::from)
+        }),
+        CodecRequest::Check(params) => serve_call(state, method, &id, reply, |codec| {
+            codec.check(
+                &params.paths,
+                &params.files,
+                &params.delta,
+                params.ontology.as_deref(),
+            )
+        }),
+        CodecRequest::ImplicitKeys(params) => serve_call(state, method, &id, reply, |codec| {
+            codec
+                .implicit_keys(&params.state)
+                .map(|keys| ImplicitKeysResult { keys })
+        }),
+        CodecRequest::LegacyRelIdentities(params) => {
+            serve_call(state, method, &id, reply, |codec| {
+                codec
+                    .legacy_rel_identities(&params.rels)
+                    .map(|identities| LegacyRelIdentitiesResult { identities })
+            })
+        }
+    }
+}
+
+fn initialize<C: FolderCodec>(
+    state: &mut SessionState<C>,
+    params: InitializeParams<'_>,
+    id: &Value,
+    reply: &mut Reply<'_, impl Write>,
+) -> Result<(), SessionError> {
+    let open = match std::mem::replace(state, SessionState::Failed) {
+        SessionState::Uninitialized(open) => open,
+        SessionState::Initialized(_) => {
+            return reply.refuse(
+                id,
+                INVALID_REQUEST,
+                "the session is already initialized".to_string(),
+            );
+        }
+        SessionState::Failed => return reply.refuse_failed(id),
+    };
+    if params.protocol != CODEC_PROTOCOL {
+        return reply.refuse(
+            id,
+            INVALID_PARAMS,
+            format!(
+                "unsupported codec protocol '{}': this codec speaks '{CODEC_PROTOCOL}'",
+                params.protocol
+            ),
+        );
+    }
+    let codec = match open(&params.settings) {
+        Ok(codec) => codec,
+        Err(error) => {
+            let (code, message) = failure(&error);
+            return reply.refuse(id, code, message);
+        }
+    };
+    let result = InitializeResult {
+        protocol: CODEC_PROTOCOL.to_string(),
+        codec: codec.info().clone(),
+    };
+    reply.respond(id, &result)?;
+    *state = SessionState::Initialized(codec);
+    Ok(())
+}
+
+fn serve_call<C: FolderCodec, R: Serialize>(
+    state: &SessionState<C>,
+    method: CodecMethod,
+    id: &Value,
+    reply: &mut Reply<'_, impl Write>,
+    call: impl FnOnce(&C) -> Result<R, FolderCodecError>,
+) -> Result<(), SessionError> {
+    match state {
+        SessionState::Initialized(codec) => reply.outcome(id, call(codec)),
+        SessionState::Uninitialized(_) => reply.refuse(
+            id,
+            INVALID_REQUEST,
+            format!("'{}' before 'initialize'", method.as_str()),
+        ),
+        SessionState::Failed => reply.refuse_failed(id),
     }
 }
 
@@ -238,40 +272,69 @@ impl fmt::Display for SessionError {
     }
 }
 
-fn answer<R: Serialize>(
-    out: &mut impl Write,
-    id: &Value,
-    outcome: Result<&R, &FolderCodecError>,
+struct Reply<'a, W> {
+    out: &'a mut W,
     cap: u64,
-) -> Result<(), SessionError> {
-    let frame = |result| SuccessFrame {
-        jsonrpc: JSONRPC_VERSION,
-        id,
-        result,
-    };
-    // The answer's line, or the error that keeps the session in its
-    // place: the codec's refusal, or an answer past the cap — the host's
-    // to hear about.
-    let answered = match outcome {
-        Ok(result) => match capped_line(&frame(result), cap) {
-            Ok(line) => Ok(line),
-            Err(error @ OutgoingLineError::TooLarge { .. }) => {
-                Err((INTERNAL_ERROR, format!("the codec's response: {error}")))
-            }
+}
+
+impl<W: Write> Reply<'_, W> {
+    fn respond<R: Serialize>(&mut self, id: &Value, result: &R) -> Result<(), SessionError> {
+        let frame = SuccessFrame {
+            jsonrpc: JSONRPC_VERSION,
+            id,
+            result,
+        };
+        match capped_line(&frame, self.cap) {
+            Ok(line) => self.write(&line, "response"),
+            Err(error @ OutgoingLineError::TooLarge { .. }) => self.error(
+                id,
+                INTERNAL_ERROR,
+                &format!("the codec's response: {error}"),
+                "response",
+            ),
             Err(OutgoingLineError::Unencodable { detail }) => {
-                return Err(SessionError::Unencodable { detail })
+                Err(SessionError::Unencodable { detail })
             }
-        },
-        Err(error) => Err(failure(error)),
-    };
-    let line = match answered {
-        Ok(line) => line,
-        Err((code, message)) => error_line(id, code, &message, cap)?,
-    };
-    write_line(out, &line).map_err(|source| SessionError::Write {
-        what: "response",
-        source,
-    })
+        }
+    }
+
+    fn outcome<R: Serialize>(
+        &mut self,
+        id: &Value,
+        outcome: Result<R, FolderCodecError>,
+    ) -> Result<(), SessionError> {
+        match outcome {
+            Ok(result) => self.respond(id, &result),
+            Err(error) => {
+                let (code, message) = failure(&error);
+                self.error(id, code, &message, "response")
+            }
+        }
+    }
+
+    fn refuse(&mut self, id: &Value, code: i64, message: String) -> Result<(), SessionError> {
+        self.error(id, code, &message, "refusal")?;
+        Err(SessionError::Refused { code, message })
+    }
+
+    fn refuse_failed(&mut self, id: &Value) -> Result<(), SessionError> {
+        self.refuse(id, INVALID_REQUEST, "the session has failed".to_string())
+    }
+
+    fn error(
+        &mut self,
+        id: &Value,
+        code: i64,
+        message: &str,
+        what: &'static str,
+    ) -> Result<(), SessionError> {
+        let line = error_line(id, code, message, self.cap)?;
+        self.write(&line, what)
+    }
+
+    fn write(&mut self, line: &str, what: &'static str) -> Result<(), SessionError> {
+        write_line(self.out, line).map_err(|source| SessionError::Write { what, source })
+    }
 }
 
 /// One JSON-RPC error line under `cap`, through the one capped encoder
@@ -293,19 +356,3 @@ fn error_line(id: &Value, code: i64, message: &str, cap: u64) -> Result<String, 
 
 /// The message an error line carries in place of one past the cap.
 pub(super) const TOO_LARGE_REFUSAL: &str = "the codec's error message exceeds the message cap";
-
-/// Answer the request with a JSON-RPC error and end the session on it.
-fn refuse(
-    out: &mut impl Write,
-    cap: u64,
-    id: Value,
-    code: i64,
-    message: String,
-) -> Result<(), SessionError> {
-    let line = error_line(&id, code, &message, cap)?;
-    write_line(out, &line).map_err(|source| SessionError::Write {
-        what: "refusal",
-        source,
-    })?;
-    Err(SessionError::Refused { code, message })
-}

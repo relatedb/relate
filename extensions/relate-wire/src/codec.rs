@@ -684,24 +684,28 @@ fn decode_response_within<T: DeserializeOwned>(
 /// and its value) — so their count plus one bounds the values; an empty
 /// container over-counts by one. One pass, no allocation.
 fn json_values_bound(line: &[u8]) -> u64 {
+    #[derive(Clone, Copy)]
+    enum Scan {
+        Outside,
+        InString,
+        Escaped,
+    }
+
     let mut values = 1;
-    let mut in_string = false;
-    let mut escaped = false;
+    let mut state = Scan::Outside;
     for &byte in line {
-        if in_string {
-            match (escaped, byte) {
-                (true, _) => escaped = false,
-                (false, b'\\') => escaped = true,
-                (false, b'"') => in_string = false,
-                (false, _) => {}
+        state = match (state, byte) {
+            (Scan::Outside, b'"') => Scan::InString,
+            (Scan::Outside, b'[' | b'{' | b',' | b':') => {
+                values += 1;
+                Scan::Outside
             }
-        } else {
-            match byte {
-                b'"' => in_string = true,
-                b'[' | b'{' | b',' | b':' => values += 1,
-                _ => {}
-            }
-        }
+            (Scan::Outside, _) => Scan::Outside,
+            (Scan::InString, b'\\') => Scan::Escaped,
+            (Scan::InString, b'"') => Scan::Outside,
+            (Scan::InString, _) => Scan::InString,
+            (Scan::Escaped, _) => Scan::InString,
+        };
     }
     values
 }

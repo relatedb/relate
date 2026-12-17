@@ -296,6 +296,10 @@ impl FolderCodec for Picky {
     }
 }
 
+fn fake_session() -> Session<Fake> {
+    Session::new(Box::new(|_| Ok(Fake::new())), MAX_CODEC_MESSAGE_BYTES)
+}
+
 fn session(lines: &[String], cap: u64) -> (Result<(), String>, Vec<String>) {
     session_with(Fake::new(), lines, cap)
 }
@@ -641,24 +645,6 @@ fn a_request_before_initialize_or_a_foreign_protocol_ends_the_session() {
     assert_eq!(answers.len(), 2);
 }
 
-/// A refusal ends the session typed: the JSON-RPC code it answered rides
-/// the error beside its message.
-#[test]
-fn a_refusal_ends_the_session_with_its_code() {
-    let line = format!("{}\n", decode_line(1, &files(), None));
-    let mut out = Vec::new();
-    let outcome = serve_session(
-        line.as_bytes(),
-        &mut out,
-        Session::new(Box::new(|_| Ok(Fake::new())), MAX_CODEC_MESSAGE_BYTES),
-    );
-    assert!(matches!(
-        outcome,
-        Err(SessionError::Refused { code: INVALID_REQUEST, ref message })
-            if message == "'decode' before 'initialize'"
-    ));
-}
-
 #[test]
 fn malformed_and_idless_lines_are_refused() {
     let (outcome, answers) = session(&["not json".to_string()], MAX_CODEC_MESSAGE_BYTES);
@@ -933,4 +919,5 @@ fn an_oversized_session_refusal_keeps_its_code_under_the_cap() {
 mod budget;
 mod loopback;
 mod methods;
+mod session;
 mod state;
