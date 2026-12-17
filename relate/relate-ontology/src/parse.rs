@@ -138,37 +138,79 @@ pub(crate) fn parse_json_value(text: &str) -> Result<Value, OntologyError> {
     })
 }
 
-/// Pre-parse screen for the JSON path: one iterative pass over the text
-/// counting open `[`/`{` outside string literals, rejecting more than
-/// [`MAX_DOCUMENT_DEPTH`] at once with [`OntologyError::NestingTooDeep`].
-/// Malformed text is left to the real parser to report.
-fn screen_json_depth(text: &str) -> Result<(), OntologyError> {
-    let (mut depth, mut in_string, mut escaped) = (0usize, false, false);
-    for b in text.bytes() {
-        if in_string {
-            match (escaped, b) {
-                (true, _) => escaped = false,
-                (false, b'\\') => escaped = true,
-                (false, b'"') => in_string = false,
-                _ => {}
-            }
-            continue;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsonScanState {
+    Outside,
+    InString,
+    InStringEscaped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct JsonDepthScan {
+    state: JsonScanState,
+    depth: usize,
+}
+
+impl JsonDepthScan {
+    const fn new() -> Self {
+        Self {
+            state: JsonScanState::Outside,
+            depth: 0,
         }
-        match b {
-            b'"' => in_string = true,
-            b'[' | b'{' => {
+    }
+
+    fn step(self, byte: u8) -> Result<Self, OntologyError> {
+        match (self.state, byte) {
+            (JsonScanState::Outside, b'"') => Ok(Self {
+                state: JsonScanState::InString,
+                depth: self.depth,
+            }),
+            (JsonScanState::Outside, b'[' | b'{') => {
                 // serde_json refuses the 128th open container (limit 128
                 // counts the one being entered); match it exactly.
-                depth += 1;
+                let depth = self.depth + 1;
                 if depth >= MAX_DOCUMENT_DEPTH {
                     return Err(OntologyError::NestingTooDeep {
                         limit: MAX_DOCUMENT_DEPTH,
                     });
                 }
+                Ok(Self {
+                    state: JsonScanState::Outside,
+                    depth,
+                })
             }
-            b']' | b'}' => depth = depth.saturating_sub(1),
-            _ => {}
+            (JsonScanState::Outside, b']' | b'}') => Ok(Self {
+                state: JsonScanState::Outside,
+                depth: self.depth.saturating_sub(1),
+            }),
+            (JsonScanState::Outside, _) => Ok(self),
+            (JsonScanState::InString, b'\\') => Ok(Self {
+                state: JsonScanState::InStringEscaped,
+                depth: self.depth,
+            }),
+            (JsonScanState::InString, b'"') => Ok(Self {
+                state: JsonScanState::Outside,
+                depth: self.depth,
+            }),
+            (JsonScanState::InString, _) => Ok(self),
+            (JsonScanState::InStringEscaped, _) => Ok(Self {
+                state: JsonScanState::InString,
+                depth: self.depth,
+            }),
         }
+    }
+}
+
+/// Pre-parse screen for the JSON path: one iterative pass over the text
+/// counting open `[`/`{` outside string literals, refusing the
+/// [`MAX_DOCUMENT_DEPTH`]-th open container (matching `serde_json`'s own
+/// recursion limit, counted inclusive of the one being entered) with
+/// [`OntologyError::NestingTooDeep`]. Malformed text is left to the real
+/// parser to report.
+fn screen_json_depth(text: &str) -> Result<(), OntologyError> {
+    let mut scan = JsonDepthScan::new();
+    for b in text.bytes() {
+        scan = scan.step(b)?;
     }
     Ok(())
 }
@@ -373,5 +415,150 @@ mod tests {
         // Brackets inside strings do not count.
         let s = format!("[\"{}\"]", "[".repeat(500));
         assert!(parse_document_value(s.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn json_scan_state_transitions_cover_outside_string_and_escape() {
+        let scan = JsonDepthScan::new().step(b'\\').unwrap();
+        assert_eq!(
+            scan,
+            JsonDepthScan {
+                state: JsonScanState::Outside,
+                depth: 0,
+            }
+        );
+
+        let scan = scan.step(b']').unwrap();
+        assert_eq!(
+            scan,
+            JsonDepthScan {
+                state: JsonScanState::Outside,
+                depth: 0,
+            }
+        );
+
+        let scan = scan.step(b'{').unwrap();
+        assert_eq!(
+            scan,
+            JsonDepthScan {
+                state: JsonScanState::Outside,
+                depth: 1,
+            }
+        );
+
+        let scan = scan.step(b'"').unwrap();
+        assert_eq!(
+            scan,
+            JsonDepthScan {
+                state: JsonScanState::InString,
+                depth: 1,
+            }
+        );
+
+        for b in *b"[{]}x" {
+            assert_eq!(scan.step(b).unwrap(), scan);
+        }
+
+        let scan = scan.step(b'\\').unwrap();
+        assert_eq!(
+            scan,
+            JsonDepthScan {
+                state: JsonScanState::InStringEscaped,
+                depth: 1,
+            }
+        );
+
+        let scan = scan.step(b'"').unwrap();
+        assert_eq!(
+            scan,
+            JsonDepthScan {
+                state: JsonScanState::InString,
+                depth: 1,
+            }
+        );
+
+        let scan = scan.step(b'\\').unwrap().step(b'\\').unwrap();
+        assert_eq!(
+            scan,
+            JsonDepthScan {
+                state: JsonScanState::InString,
+                depth: 1,
+            }
+        );
+
+        let scan = scan.step(b'"').unwrap();
+        assert_eq!(
+            scan,
+            JsonDepthScan {
+                state: JsonScanState::Outside,
+                depth: 1,
+            }
+        );
+
+        let scan = scan.step(b'}').unwrap();
+        assert_eq!(scan, JsonDepthScan::new());
+    }
+
+    #[test]
+    fn json_scan_state_depth_error_at_limit() {
+        let scan = JsonDepthScan {
+            state: JsonScanState::Outside,
+            depth: MAX_DOCUMENT_DEPTH - 2,
+        };
+        let scan = scan.step(b'[').unwrap();
+        assert_eq!(
+            scan,
+            JsonDepthScan {
+                state: JsonScanState::Outside,
+                depth: MAX_DOCUMENT_DEPTH - 1,
+            }
+        );
+
+        let err = scan.step(b'{').unwrap_err();
+        assert!(matches!(
+            err,
+            OntologyError::NestingTooDeep {
+                limit: MAX_DOCUMENT_DEPTH
+            }
+        ));
+    }
+
+    #[test]
+    fn json_depth_screen_handles_escapes_and_malformed_edge_cases() {
+        let escaped_quote_then_brackets = format!("[\"\\\"{}\"]", "[".repeat(500));
+        assert!(parse_document_value(escaped_quote_then_brackets.as_bytes()).is_ok());
+
+        let inner_limit = MAX_DOCUMENT_DEPTH - 1;
+        let escaped_backslash_closes_string = format!(
+            "[\"\\\\\",{}1{}]",
+            "[".repeat(inner_limit),
+            "]".repeat(inner_limit)
+        );
+        let err = parse_document_value(escaped_backslash_closes_string.as_bytes()).unwrap_err();
+        assert!(matches!(
+            err,
+            OntologyError::NestingTooDeep {
+                limit: MAX_DOCUMENT_DEPTH
+            }
+        ));
+
+        let sibling_depth = MAX_DOCUMENT_DEPTH - 2;
+        let sibling_deep = format!(
+            "[{}1{},{}1{}]",
+            "[".repeat(sibling_depth),
+            "]".repeat(sibling_depth),
+            "{\"a\":".repeat(sibling_depth),
+            "}".repeat(sibling_depth)
+        );
+        assert!(parse_document_value(sibling_deep.as_bytes()).is_ok());
+
+        assert!(screen_json_depth("\"unterminated\\").is_ok());
+        assert!(screen_json_depth("]]]").is_ok());
+        assert!(matches!(
+            screen_json_depth(&format!("]]]{}", "[".repeat(MAX_DOCUMENT_DEPTH))),
+            Err(OntologyError::NestingTooDeep {
+                limit: MAX_DOCUMENT_DEPTH
+            })
+        ));
     }
 }
