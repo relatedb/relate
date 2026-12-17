@@ -349,7 +349,7 @@ fn choose_replacement(
         && pat.nodes.len() == pat.rels.len() + 1
         && pat.has_compact_alternating_elements()
         && pat.mode.is_none()
-        && pat.rels.iter().all(|r| !r.var_length && !r.quantified);
+        && pat.all_rels_plain_single();
     if all_fixed && !optional {
         return Some(PathReplacement::Const(pat.rels.len() as i64));
     }

@@ -15,7 +15,7 @@
 //! [`crate::statement_notifications`]; both halves append through the one
 //! identity/order policy in [`crate::notifications`].
 
-use relate_ir::{walk_pattern_payloads, Expr, PathPattern, PatternPayload, RelPattern};
+use relate_ir::{any_pattern_payload, walk_pattern_payloads, Expr, PathPattern, PatternPayload};
 use relate_model::wire::{Notification, NotificationKind};
 use relate_parser::token::quote_identifier;
 
@@ -104,20 +104,11 @@ fn unbounded_expansion_notifications(patterns: &[PathPattern]) -> Vec<Notificati
 /// element form, nested groups included) is an unbounded expansion. The IR
 /// visitor owns the post-rewrite view precedence and the group recursion.
 pub(crate) fn pattern_has_unbounded_expansion(pattern: &PathPattern) -> bool {
-    let mut unbounded = false;
-    walk_pattern_payloads(pattern, &mut |payload| match payload {
-        PatternPayload::Relationship(rel) => unbounded |= rel_is_unbounded(rel),
-        PatternPayload::Quantified(quantified) => unbounded |= quantified.max.is_none(),
-        PatternPayload::Node(_) => {}
-    });
-    unbounded
-}
-
-/// A variable-length relationship pattern with an open upper bound. A plain
-/// relationship (`var_length`/`quantified` false) carries no quantifier, and
-/// a bounded `[*1..3]` (`max_hops: Some(3)`) is bounded.
-fn rel_is_unbounded(rel: &RelPattern) -> bool {
-    (rel.var_length || rel.quantified) && rel.max_hops.is_none()
+    any_pattern_payload(pattern, &mut |payload| match payload {
+        PatternPayload::Relationship(rel) => rel.quantification.is_unbounded(),
+        PatternPayload::Quantified(quantified) => quantified.is_unbounded(),
+        PatternPayload::Node(_) => false,
+    })
 }
 
 /// One `MissingIndex` per equality-predicated `(label, property)` pair that
@@ -348,26 +339,27 @@ mod tests {
     /// quantified group with an open `max` fires too.
     #[test]
     fn unbounded_detection_reads_the_quantifier_bounds() {
-        let unbounded = compact(
-            vec![node(Some("a"), &["A"]), node(Some("b"), &["B"])],
-            vec![rel(&["R"], 1, None)],
-        );
-        let mut open = rel(&["R"], 1, None);
-        open.var_length = true;
         let open = compact(
             vec![node(Some("a"), &["A"]), node(Some("b"), &["B"])],
-            vec![open],
+            vec![rel(
+                &["R"],
+                relate_ir::RelQuantification::VarLength { min: 1, max: None },
+            )],
         );
         let bounded = compact(
             vec![node(Some("a"), &["A"]), node(Some("b"), &["B"])],
-            vec![rel(&["R"], 1, Some(3))],
+            vec![rel(
+                &["R"],
+                relate_ir::RelQuantification::VarLength {
+                    min: 1,
+                    max: Some(3),
+                },
+            )],
         );
-        // A plain relationship carries no quantifier.
         let plain = compact(
             vec![node(Some("a"), &["A"]), node(Some("b"), &["B"])],
-            vec![rel(&["R"], 1, None)],
+            vec![rel(&["R"], relate_ir::RelQuantification::SingleFixed)],
         );
-        assert!(!pattern_has_unbounded_expansion(&unbounded));
         assert!(pattern_has_unbounded_expansion(&open));
         assert!(!pattern_has_unbounded_expansion(&bounded));
         assert!(!pattern_has_unbounded_expansion(&plain));

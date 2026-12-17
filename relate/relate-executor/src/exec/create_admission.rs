@@ -105,8 +105,7 @@ fn node_eligible(node: &NodePattern, bound_by_reads: &HashSet<String>) -> bool {
 /// `CREATE` admission's arm and the bulk relationship factor
 /// ([`super::bulk`]) both read.
 pub(super) fn rel_has_static_edge_shape(rel: &RelPattern) -> bool {
-    !rel.var_length
-        && !rel.quantified
+    rel.quantification.is_plain_single()
         && label_expr_ok(&rel.type_expr, &rel.types)
         && rel.where_clause.is_none()
 }

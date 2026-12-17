@@ -434,9 +434,9 @@ fn select_start(
 /// and no quantified path — so the backward walker can walk it (LABS-351,
 /// stellar F-1-4): the one eligibility fact [`select_start`] consults.
 fn prefix_plain(path: &PathPattern, k: usize) -> bool {
-    !path.rels[..k]
+    path.rels[..k]
         .iter()
-        .any(|rp| rp.var_length || rp.quantified)
+        .all(|rp| rp.quantification.is_plain_single())
 }
 
 /// The backward walk's evaluation-order gate (the stellar High finding on

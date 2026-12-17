@@ -505,7 +505,7 @@ pub(crate) fn compile(
                 // is out of vocabulary: the front end quantifies every
                 // top-level var-length spelling, so one here is not
                 // lowered IR — decline defensively).
-                if !plain_rel(rel) {
+                if !rel.is_unpredicated_single_hop() {
                     return None;
                 }
                 let to = builder.alloc()?;
@@ -576,28 +576,6 @@ fn epsilon_closure(eps_from: &[Vec<u32>]) -> Vec<Vec<u32>> {
         .collect()
 }
 
-/// The plain one-hop rel of the vocabulary: a static type disjunction
-/// (the `(A|B)` union is one type list, not alternation IR), no
-/// predicates, exactly one hop. Direction and the variable name ride the
-/// transition and the row binding — neither is constrained here.
-///
-/// An empty type list is the untyped hop (`-[*1..]-`), and it compiles:
-/// the transition carries no interned id, and `arms` resolves that empty
-/// list to `RelTypes::Any` — the store's own encoding for "every type
-/// matches", which is what an untyped hop means. Nothing has to
-/// enumerate the interned vocabulary, so the decline this used to carry
-/// (LABS-1434) is gone.
-fn plain_rel(rel: &RelPattern) -> bool {
-    rel.is_single_fixed_hop()
-        && rel.properties.is_none()
-        && rel.where_clause.is_none()
-        // The synthesized `type_expr` of every typed rel: static
-        // disjunctions are exactly what the `types` list already carries
-        // (single label or `Or`-chain of labels); anything dynamic,
-        // negated, or conjunctive keeps the walker's type evaluation.
-        && rel.types_are_complete_filter()
-}
-
 /// The quantifier admissibility every quantifier consults — the spine's
 /// own gate and both nested spellings' (the chain's nested group arm and
 /// the nested var-length rel's normalized form), one spelling: no
@@ -610,41 +588,4 @@ fn quantified_admissible(quantified: &QuantifiedPathPattern, allow_where: bool) 
     quantified.subpath_variable.is_none()
         && (allow_where || quantified.where_clause.is_none())
         && quantified.max.is_none_or(|max| max >= quantified.min)
-}
-
-/// The quantified form of a nested var-length rel — the same
-/// normalization the front end applies to top-level var-length rels
-/// (`quantify_var_length`, ADR-0471): one clamped plain rel between two
-/// implicit anonymous boundary nodes, the `*m..n` bounds moved onto the
-/// quantifier. The front end quantifies top level only (a var-length
-/// rel nested inside a group keeps its `Relationship` element), so the
-/// compiler applies the normalization here — one quantifier code path
-/// for both spellings, and [`quantified_admissible`] reads it like any
-/// other quantifier.
-fn var_length_quantified(rel: &RelPattern) -> QuantifiedPathPattern {
-    QuantifiedPathPattern {
-        subpath_variable: None,
-        elements: vec![
-            PatternElement::Node(NodePattern::anonymous()),
-            PatternElement::Relationship(RelPattern {
-                variable: rel.variable.clone(),
-                types: rel.types.clone(),
-                type_expr: rel.type_expr.clone(),
-                direction: rel.direction,
-                // The clamped rel: the bounds live on the quantifier.
-                properties: None,
-                prop_keys: Vec::new(),
-                var_length: false,
-                min_hops: 1,
-                max_hops: Some(1),
-                where_clause: None,
-                quantified: rel.quantified,
-                legacy_type_separator: false,
-            }),
-            PatternElement::Node(NodePattern::anonymous()),
-        ],
-        where_clause: None,
-        min: rel.min_hops,
-        max: rel.max_hops,
-    }
 }

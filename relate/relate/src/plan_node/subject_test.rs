@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use relate_ir::LabelExpr;
+use relate_ir::{LabelExpr, RelQuantification};
 
 use super::super::fixtures::{
     compact, comparison, fold_base_node, mixed_node, node, or_node, rel, seeking,
@@ -26,7 +26,13 @@ fn scan_subjects_name_their_labels() {
 fn expand_subjects_carry_the_pattern_text_with_bounds() {
     let quantified = compact(
         vec![node(None, &["Person"]), node(None, &["Person"])],
-        vec![rel(&["KNOWS"], 1, Some(2))],
+        vec![rel(
+            &["KNOWS"],
+            RelQuantification::VarLength {
+                min: 1,
+                max: Some(2),
+            },
+        )],
     );
     assert_eq!(
         match_subject(std::slice::from_ref(&quantified), false, None),
@@ -37,16 +43,20 @@ fn expand_subjects_carry_the_pattern_text_with_bounds() {
     );
     let fixed = compact(
         vec![node(Some("a"), &[]), node(Some("b"), &[])],
-        vec![rel(&["KNOWS"], 1, None)],
+        vec![rel(&["KNOWS"], RelQuantification::SingleFixed)],
     );
     assert_eq!(
         match_subject(&[fixed], false, None),
         ("Expand".into(), "(a)-[:KNOWS]->(b)".to_string())
     );
     // An open-bounded var-length: `*1..`.
-    let mut open = rel(&["KNOWS"], 1, None);
-    open.var_length = true;
-    let open = compact(vec![node(Some("a"), &[]), node(Some("b"), &[])], vec![open]);
+    let open = compact(
+        vec![node(Some("a"), &[]), node(Some("b"), &[])],
+        vec![rel(
+            &["KNOWS"],
+            RelQuantification::VarLength { min: 1, max: None },
+        )],
+    );
     assert_eq!(
         match_subject(&[open], false, None),
         ("Expand".into(), "(a)-[:KNOWS*1..]->(b)".to_string())
@@ -67,7 +77,7 @@ fn optional_matches_wrap_their_operator_prefix() {
     );
     let expand = compact(
         vec![node(Some("a"), &[]), node(Some("b"), &[])],
-        vec![rel(&["KNOWS"], 1, None)],
+        vec![rel(&["KNOWS"], RelQuantification::SingleFixed)],
     );
     assert_eq!(
         match_subject(&[expand], true, None),
@@ -89,17 +99,17 @@ fn multi_pattern_matches_join_their_texts() {
 fn named_paths_and_quantified_groups_render() {
     let mut named = compact(
         vec![node(Some("a"), &[]), node(Some("b"), &[])],
-        vec![rel(&["R"], 1, None)],
+        vec![rel(&["R"], RelQuantification::SingleFixed)],
     );
     named.variable = Some(SmallName::from_name("p"));
     assert_eq!(pattern_text(&named), "p = (a)-[:R]->(b)");
     let mut group = compact(
         vec![node(None, &[]), node(None, &[])],
-        vec![rel(&["R"], 1, None)],
+        vec![rel(&["R"], RelQuantification::SingleFixed)],
     );
     group.elements = vec![
         PatternElement::Node(node(None, &[])),
-        PatternElement::Relationship(rel(&["R"], 1, None)),
+        PatternElement::Relationship(rel(&["R"], RelQuantification::SingleFixed)),
         PatternElement::Node(node(None, &[])),
     ];
     assert_eq!(pattern_text(&group), "()-[:R]->()");
@@ -113,7 +123,7 @@ fn named_paths_and_quantified_groups_render() {
                 subpath_variable: None,
                 elements: vec![
                     PatternElement::Node(node(Some("a"), &[])),
-                    PatternElement::Relationship(rel(&["R"], 1, None)),
+                    PatternElement::Relationship(rel(&["R"], RelQuantification::SingleFixed)),
                     PatternElement::Node(node(Some("b"), &[])),
                 ],
                 where_clause: None,
@@ -149,7 +159,7 @@ fn quantified_var_length_renders_in_the_compact_spelling() {
                     PatternElement::Node(node(None, &[])),
                     // The plain one-hop inner rel (`var_length` false):
                     // the hop bounds live on the quantifier.
-                    PatternElement::Relationship(rel(&["R"], 1, None)),
+                    PatternElement::Relationship(rel(&["R"], RelQuantification::SingleFixed)),
                     PatternElement::Node(node(None, &[])),
                 ],
                 where_clause: None,
@@ -177,7 +187,7 @@ fn a_multi_element_pattern_keeps_its_text_after_the_seek_line() {
     let stats = seeking(&[("User", 10)], &[], &[("User", "age", 5)], BTreeMap::new());
     let patterns = [compact(
         vec![node(Some("n"), &["User"]), node(Some("m"), &["User"])],
-        vec![rel(&["LINKS"], 1, None)],
+        vec![rel(&["LINKS"], RelQuantification::SingleFixed)],
     )];
     let where_age = comparison("n", "age", relate_ir::BinaryOp::Gt, relate_ir::Expr::Int(5));
     let seek =

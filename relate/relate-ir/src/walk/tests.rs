@@ -170,13 +170,7 @@ fn children_do_not_descend_into_patterns_or_subqueries() {
         }),
         direction: crate::Direction::Outgoing,
         properties: Some(var("rp")),
-        prop_keys: Vec::new(),
-        var_length: false,
-        min_hops: 1,
-        max_hops: None,
-        where_clause: None,
-        quantified: false,
-        legacy_type_separator: false,
+        ..RelPattern::anonymous()
     };
     let path = PathPattern {
         variable: None,
@@ -369,20 +363,7 @@ fn needs_gpm_is_the_single_shared_predicate() {
         where_clause: None,
         force_scan: false,
     };
-    let rel = || RelPattern {
-        variable: None,
-        types: Vec::new(),
-        type_expr: None,
-        direction: crate::Direction::Outgoing,
-        properties: None,
-        prop_keys: Vec::new(),
-        var_length: false,
-        min_hops: 1,
-        max_hops: None,
-        where_clause: None,
-        quantified: false,
-        legacy_type_separator: false,
-    };
+    let rel = RelPattern::anonymous;
     let compact = PathPattern {
         variable: None,
         subpath_variable: None,

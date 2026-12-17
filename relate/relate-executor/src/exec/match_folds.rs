@@ -163,7 +163,7 @@ fn run_folds(ctx: &FoldCtx<'_>) -> Result<Option<(FoldedReturn, Option<KernelRun
     let patterns = ctx.patterns;
     let single_hop = patterns.len() == 1
         && patterns[0].rels.len() == 1
-        && !patterns[0].rels[0].var_length
+        && !patterns[0].rels[0].quantification.is_var_length()
         && !patterns[0]
             .elements
             .iter()

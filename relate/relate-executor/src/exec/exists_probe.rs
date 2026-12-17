@@ -380,7 +380,7 @@ fn map_like_bound_names(patterns: &[PathPattern]) -> HashSet<SmallName> {
 /// name is not map-like and answers `None` — the one filter both views
 /// of the pattern's relationships read.
 fn map_like_rel_name(rel: &RelPattern) -> Option<&SmallName> {
-    if rel.var_length || rel.quantified {
+    if !rel.quantification.is_plain_single() {
         return None;
     }
     rel.variable.as_ref()

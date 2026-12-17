@@ -86,16 +86,14 @@ pub(super) fn row_bound(var: &str, prop: &str) -> Expr {
     )
 }
 
-/// One rel pattern with the given types and quantifier bounds.
-pub(super) fn rel(types: &[&str], min: u32, max: Option<u32>) -> RelPattern {
+/// One rel pattern with the given types and quantification.
+pub(super) fn rel(types: &[&str], quantification: relate_ir::RelQuantification) -> RelPattern {
     RelPattern {
         types: types
             .iter()
             .map(|s| (SmallName::from_name(s), Default::default()))
             .collect(),
-        var_length: max.is_some() || min > 1,
-        min_hops: min,
-        max_hops: max,
+        quantification,
         ..RelPattern::anonymous()
     }
 }

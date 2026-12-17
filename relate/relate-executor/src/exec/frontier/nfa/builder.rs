@@ -11,12 +11,12 @@ use relate_names::{RelTypeId, SmallName};
 use crate::graph::Graph;
 
 use super::guards::{
-    body_unrolls, compile_transition_predicate, interior_guard, node_element, plain_node,
-    ChainEdges, InteriorGuard, TransitionPredicate,
+    compile_transition_predicate, interior_guard, node_element, plain_node, ChainEdges,
+    InteriorGuard, TransitionPredicate,
 };
 use super::{
-    chain_positions, epsilon_closure, epsilon_index, plain_rel, quantified_admissible,
-    var_length_quantified, ChainHop, ChainPosition, FrontierNfa, NfaTransition, STATE_CEILING,
+    chain_positions, epsilon_closure, epsilon_index, quantified_admissible, ChainHop,
+    ChainPosition, FrontierNfa, NfaTransition, STATE_CEILING,
 };
 
 /// The hop-length range of a compiled segment: fixed iff
@@ -450,7 +450,7 @@ impl<'a> Builder<'a> {
         // Guards and the group predicate ride only a plain one-hop-rel
         // body: a var-length or nested quantified element unrolls the
         // emission into copies whose stitching has no guard positions.
-        if edges.carries_round_facts() && body_unrolls(elements) {
+        if edges.carries_round_facts() && elements.iter().any(PatternElement::unrolls) {
             return None;
         }
         // The round boundary: the split form's dedicated open and close
@@ -489,18 +489,15 @@ impl<'a> Builder<'a> {
                     // The final hop is the one the close target serves.
                     let exit = if last { last_target } else { None };
                     match hop {
-                        ChainHop::Rel(rel) if rel.var_length => {
-                            // The nested var-length rel: predicates on
-                            // the traversed edges decline before the
-                            // normalization drops them.
-                            if rel.properties.is_some() || rel.where_clause.is_some() {
+                        ChainHop::Rel(rel) if rel.quantification.is_var_length() => {
+                            if !rel.has_no_inline_predicates() {
                                 return None;
                             }
-                            (current, len) =
-                                self.nest(&var_length_quantified(rel), current, exit, len)?;
+                            let qpp = rel.to_quantified_group()?;
+                            (current, len) = self.nest(&qpp, current, exit, len)?;
                         }
                         ChainHop::Rel(rel) => {
-                            if !plain_rel(rel) {
+                            if !rel.is_unpredicated_single_hop() {
                                 return None;
                             }
                             let to = exit.or_else(|| self.alloc())?;

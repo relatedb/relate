@@ -398,9 +398,7 @@ fn select_match_strategy(
         return MatchStrategy::Walker;
     }
 
-    let has_varlen = patterns
-        .iter()
-        .any(|p| p.rels.iter().any(|r| r.var_length || r.quantified));
+    let has_varlen = patterns.iter().any(|p| !p.all_rels_plain_single());
 
     if patterns.iter().any(|p| p.is_shortest_path_function) {
         return MatchStrategy::Walker;
@@ -482,13 +480,13 @@ fn cross_clause_hash_join_pays(
     {
         return false;
     }
-    if pat.rels.iter().any(|r| {
-        r.var_length
-            || r.quantified
-            || r.variable
+    if !pat.all_rels_plain_single()
+        || pat.rels.iter().any(|r| {
+            r.variable
                 .as_ref()
                 .is_some_and(|v| v.with_str(|s| scope.bound.contains(s)))
-    }) {
+        })
+    {
         return false;
     }
     let pat_vars: HashSet<String> = path_pattern_vars(pat).map(|v| v.to_string()).collect();
@@ -550,7 +548,7 @@ fn two_pattern_hash_join_pays(
             || p.rels.len() != p.nodes.len() - 1
             || p.is_shortest_path_function
             || p.needs_gpm()
-            || p.rels.iter().any(|r| r.var_length || r.quantified)
+            || !p.all_rels_plain_single()
         {
             return false;
         }

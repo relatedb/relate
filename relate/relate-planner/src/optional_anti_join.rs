@@ -64,9 +64,8 @@ fn extract_anti_join_optional(
     let rel = &path.rels[0];
     let rel_var = rel.variable.as_ref()?;
     if rel_var.with_str(|name| walk.contains(name))
-        || rel.var_length
-        || rel.properties.is_some()
-        || rel.where_clause.is_some()
+        || rel.quantification.is_var_length()
+        || !rel.has_no_inline_predicates()
     {
         return None;
     }

@@ -129,6 +129,9 @@ impl<'a> ExprCtx<'a> {
         locals: &[(&SmallName, Binding)],
         f: impl FnOnce(ExprCtx<'_>) -> R,
     ) -> R {
+        if locals.is_empty() {
+            return f(*self);
+        }
         let mut env = self.env.clone();
         let mut value = self.value.clone();
         for (name, binding) in locals {

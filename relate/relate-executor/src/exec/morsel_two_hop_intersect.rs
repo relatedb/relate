@@ -308,6 +308,47 @@ fn named_nodes_distinct(n0: &NodePattern, n1: &NodePattern, n2: &NodePattern) ->
 /// (e.g. `UNWIND [[u1, u2], ...] AS pr MATCH (x:User {ID: pr[0]})-[:KNOWS]-(m:User)-[:KNOWS]-(y:User {ID: pr[1]})`,
 /// Pokec q48) and pre-bound endpoints (`WITH a, b MATCH (a)-[:R]-(m)-[:R]-(b)`).
 #[allow(clippy::too_many_arguments)]
+struct PlainTwoHop<'a> {
+    nodes: [&'a NodePattern; 3],
+    rels: [&'a relate_ir::RelPattern; 2],
+    rel_filters: [&'a RelFilter; 2],
+}
+
+fn plain_two_hop_shape<'a>(
+    path: &'a PathPattern,
+    rel_filters: &'a [RelFilter],
+) -> Option<PlainTwoHop<'a>> {
+    let [n0, n1, n2] = path.nodes.as_slice() else {
+        return None;
+    };
+    let [r0, r1] = path.rels.as_slice() else {
+        return None;
+    };
+    let [rf0, rf1] = rel_filters else {
+        return None;
+    };
+    if path.has_path_name()
+        || !path.all_rels_plain_single()
+        || r0.variable.is_some()
+        || r1.variable.is_some()
+        || !r0.has_no_inline_predicates()
+        || !r1.has_no_inline_predicates()
+        || !rf0.type_expr_static
+        || !rf1.type_expr_static
+        || n0.where_clause.is_some()
+        || n1.where_clause.is_some()
+        || n2.where_clause.is_some()
+        || !named_nodes_distinct(n0, n1, n2)
+    {
+        return None;
+    }
+    Some(PlainTwoHop {
+        nodes: [n0, n1, n2],
+        rels: [r0, r1],
+        rel_filters: [rf0, rf1],
+    })
+}
+
 pub(crate) fn try_walk_two_hop_csr_intersect(
     ctx: ExecCtx<'_>,
     path: &PathPattern,
@@ -316,35 +357,14 @@ pub(crate) fn try_walk_two_hop_csr_intersect(
     used: &UsedRels,
     sink: &mut dyn BindingSink,
 ) -> Result<bool> {
-    let [n0, n1, n2] = path.nodes.as_slice() else {
+    let Some(PlainTwoHop {
+        nodes: [n0, n1, n2],
+        rels: [r0, r1],
+        rel_filters: [rf0, rf1],
+    }) = plain_two_hop_shape(path, rel_filters)
+    else {
         return Ok(false);
     };
-    let [r0, r1] = path.rels.as_slice() else {
-        return Ok(false);
-    };
-    let [rf0, rf1] = rel_filters else {
-        return Ok(false);
-    };
-    if path.has_path_name()
-        || r0.var_length
-        || r1.var_length
-        || r0.quantified
-        || r1.quantified
-        || r0.variable.is_some()
-        || r1.variable.is_some()
-        || r0.properties.is_some()
-        || r1.properties.is_some()
-        || r0.where_clause.is_some()
-        || r1.where_clause.is_some()
-        || !rf0.type_expr_static
-        || !rf1.type_expr_static
-        || n0.where_clause.is_some()
-        || n1.where_clause.is_some()
-        || n2.where_clause.is_some()
-        || !named_nodes_distinct(n0, n1, n2)
-    {
-        return Ok(false);
-    }
 
     let bound_mid = match binding(n1, row) {
         Binding::Bound(id) => Some(id),

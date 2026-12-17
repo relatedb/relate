@@ -12,7 +12,6 @@ use crate::graph::CountProbe;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
-use super::label_expr_ok;
 use super::project::return_result;
 use super::scope::Scope;
 use super::shortcut_common::{
@@ -83,12 +82,7 @@ fn recognize_count_shape(clauses: &[Clause]) -> Option<(CountProbe, &Projection)
         // non-mirroring type expression and an inline WHERE change the
         // scan's row set (a statically mirroring type expression is the
         // raw front-lowered shape and is accepted — round 4, F-4-2).
-        if rp.properties.is_some()
-            || !label_expr_ok(&rp.type_expr, &rp.types)
-            || rp.where_clause.is_some()
-            || rp.var_length
-            || rp.quantified
-        {
+        if !rp.is_plain_one_hop() {
             return None;
         }
         // The one direction fact, stated once for every endpoint arm:

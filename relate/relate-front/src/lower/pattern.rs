@@ -123,25 +123,10 @@ fn quantify_var_length(elements: Vec<mdb::PatternElement>) -> Vec<mdb::PatternEl
     elements
         .into_iter()
         .map(|element| match element {
-            mdb::PatternElement::Relationship(rel) if rel.var_length => {
-                let min = rel.min_hops;
-                let max = rel.max_hops;
-                let mut inner = rel;
-                inner.var_length = false;
-                inner.min_hops = 1;
-                inner.max_hops = Some(1);
-                mdb::PatternElement::Quantified(mdb::QuantifiedPathPattern {
-                    subpath_variable: None,
-                    elements: vec![
-                        mdb::PatternElement::Node(mdb::NodePattern::anonymous()),
-                        mdb::PatternElement::Relationship(inner),
-                        mdb::PatternElement::Node(mdb::NodePattern::anonymous()),
-                    ],
-                    where_clause: None,
-                    min,
-                    max,
-                })
-            }
+            mdb::PatternElement::Relationship(rel) => match rel.to_quantified_group() {
+                Some(qpp) => mdb::PatternElement::Quantified(qpp),
+                None => mdb::PatternElement::Relationship(rel),
+            },
             other => other,
         })
         .collect()
@@ -254,8 +239,14 @@ pub(super) fn lower_rel(r: &cl::RelPattern) -> Result<mdb::RelPattern> {
     );
     let properties =
         lower_element_properties(r.properties_param.as_ref(), r.has_properties, &r.properties)?;
-    let var_length = r.is_variable_length();
-    let max_hops = if var_length { r.max_hops } else { Some(1) };
+    let (min, max) = (r.min_hops.unwrap_or(1), r.max_hops);
+    let quantification = if r.quantified {
+        mdb::RelQuantification::PostfixVarLength { min, max }
+    } else if r.is_variable_length() {
+        mdb::RelQuantification::VarLength { min, max }
+    } else {
+        mdb::RelQuantification::SingleFixed
+    };
     Ok(mdb::RelPattern {
         variable: r.variable.clone(),
         types,
@@ -271,11 +262,8 @@ pub(super) fn lower_rel(r: &cl::RelPattern) -> Result<mdb::RelPattern> {
         },
         properties,
         prop_keys: Vec::new(),
-        var_length,
-        min_hops: r.min_hops.unwrap_or(1),
-        max_hops,
+        quantification,
         where_clause: r.where_expr.as_ref().map(lower_expr).transpose()?,
-        quantified: r.quantified,
         legacy_type_separator: r.legacy_type_separator,
     })
 }

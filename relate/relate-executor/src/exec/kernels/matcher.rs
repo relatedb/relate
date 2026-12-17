@@ -39,7 +39,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use relate_ir::{
     pattern_node_anchor_variables, Clause, Direction, Expr, MatchMode, NodePattern, PathMode,
-    PathPattern, PatternElement, QuantifiedPathPattern, RelPattern, UnaryOp,
+    PathPattern, PatternElement, QuantifiedPathPattern, RelPattern, RelQuantification, UnaryOp,
 };
 use relate_names::SmallName;
 use relate_planner::seed_on_rel_start;
@@ -225,13 +225,11 @@ fn pattern_binds_value(patterns: &[PathPattern], scope: ValueScope<'_>) -> bool 
     })
 }
 
-/// The rel-spelling facts the pattern gates share: no quantified
-/// spelling, no inline property map, no inline `WHERE`. `plain_pattern`
-/// declines var-length hops outright; `unroll_fixed` expands the exact
-/// `*k` subset — both consult this one predicate for the spelling facts
-/// they share, never a second derivation.
-pub(crate) fn rel_plain(rel: &RelPattern) -> bool {
-    !rel.quantified && rel.properties.is_none() && rel.where_clause.is_none()
+/// The rel-spelling facts for exact-`*k` unrolling: non-postfix spelling with
+/// no inline property map or inline `WHERE` (derived from
+/// [`RelPattern::has_no_inline_predicates`]).
+fn rel_plain(rel: &RelPattern) -> bool {
+    !rel.quantification.is_postfix() && rel.has_no_inline_predicates()
 }
 
 /// The per-pattern proofs both families share. Every condition is a proof,
@@ -255,18 +253,9 @@ fn plain_pattern(path: &PathPattern) -> Option<()> {
         }
     }
     for rel in &path.rels {
-        // Var-length and quantified hops keep the recursive walker; a
-        // rel property map keeps the walker's `rel_edge_ok`; a non-1
-        // bound is a quantified spelling; a type expression the
-        // retained `types` list cannot serve alone — negated,
-        // conjunctive, or wildcard type expressions — keeps the
-        // walker's own `type_expr` evaluation. Disjunctive static
-        // type lists (`[:A|B]`) are served directly by `rel.types`.
-        // The quantifier invariant is the predicate's one spelling
-        // (`is_single_fixed_hop` declines var-length and non-1 bounds
-        // alike); `rel_plain` carries the property-map and inline-WHERE
-        // facts, the type predicate the rest.
-        if !rel_plain(rel) || !rel.types_are_complete_filter() || !rel.is_single_fixed_hop() {
+        // Each hop must be a plain unquantified single hop with a complete
+        // static type filter and no inline properties or `WHERE`.
+        if !rel.is_plain_one_hop() {
             return None;
         }
     }
@@ -314,10 +303,7 @@ pub(crate) fn build_unrolled_path(
         // unrolled chain's real shape, no loop index special-casing the
         // last copy (callers guarantee `count >= 1`).
         let mut single = rel.clone();
-        single.var_length = false;
-        single.quantified = false;
-        single.min_hops = 1;
-        single.max_hops = Some(1);
+        single.quantification = RelQuantification::SingleFixed;
         for _ in 0..count - 1 {
             rels.push(single.clone());
             nodes.push(NodePattern::anonymous());
@@ -372,27 +358,17 @@ pub(crate) fn unrollable_head(path: &PathPattern) -> bool {
 /// `(()-[:T]->()){min,max}` with `min >= 1`, finite `max >= min`, no subpath
 /// variable, no QPP `WHERE`, anonymous endpoints, and plain anonymous rel).
 fn extract_plain_quantified_hop(q: &QuantifiedPathPattern) -> Option<(RelPattern, HopBound)> {
-    if q.subpath_variable.is_some() || q.where_clause.is_some() || q.min == 0 {
+    let rel = q.implicit_var_length_rel()?;
+    if q.min == 0 {
         return None;
     }
     let max = q.max?;
     if max < q.min {
         return None;
     }
-    let [PatternElement::Node(lhs), PatternElement::Relationship(rel), PatternElement::Node(rhs)] =
-        q.elements.as_slice()
-    else {
-        return None;
-    };
-    let anon = NodePattern::anonymous();
     let mut single_rel = rel.clone();
-    single_rel.quantified = false;
-    if *lhs != anon
-        || *rhs != anon
-        || single_rel.var_length
-        || single_rel.variable.is_some()
-        || !rel_plain(&single_rel)
-    {
+    single_rel.quantification = RelQuantification::SingleFixed;
+    if single_rel.variable.is_some() || !rel_plain(&single_rel) {
         return None;
     }
     let bound = if q.min == max {
@@ -502,7 +478,12 @@ pub(super) fn unroll_fixed(path: &PathPattern) -> Option<PathPattern> {
             .collect::<Option<_>>()?;
         return build_unrolled_path(path, &chain.nodes, &chain.rels, &copies);
     }
-    if !path.rels.iter().any(|rel| rel.var_length) || path.rels.len() + 1 != path.nodes.len() {
+    if !path
+        .rels
+        .iter()
+        .any(|rel| rel.quantification.is_var_length())
+        || path.rels.len() + 1 != path.nodes.len()
+    {
         return None;
     }
     // The per-rel unroll counts, derived once: the total (not each `k`
@@ -520,11 +501,13 @@ pub(super) fn unroll_fixed(path: &PathPattern) -> Option<PathPattern> {
 /// named variable (it binds a list), a ranged hop (max not the exact
 /// `k`), or the shared `rel_plain` facts.
 fn fixed_copies(rel: &RelPattern) -> Option<u32> {
-    if !rel.var_length {
-        return Some(1);
+    match rel.quantification.bounds() {
+        None => Some(1),
+        Some((min, max)) => {
+            (min != 0 && max == Some(min) && rel.variable.is_none() && rel_plain(rel))
+                .then_some(min)
+        }
     }
-    let k = rel.min_hops;
-    (k != 0 && rel.max_hops == Some(k) && rel.variable.is_none() && rel_plain(rel)).then_some(k)
 }
 
 /// Recognize a cross-slot predicate over already-bound node slots:

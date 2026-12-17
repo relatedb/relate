@@ -772,7 +772,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
     };
 
     let has_unexpanded_varlen = |p: &PathPattern| {
-        p.rels.iter().any(|r| r.var_length)
+        p.rels.iter().any(|r| r.quantification.is_var_length())
             || p.elements
                 .iter()
                 .any(|e| matches!(e, relate_ir::PatternElement::Quantified(_)))

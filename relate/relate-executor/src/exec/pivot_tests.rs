@@ -428,7 +428,6 @@ mod gate {
     }
     use super::super::pivot::pattern_self_contained;
     use crate::row::Row;
-    use relate_ir::Direction;
     use relate_ir::{Expr, NodePattern, PathPattern, RelPattern};
     use relate_names::SmallName;
 
@@ -441,20 +440,7 @@ mod gate {
     }
 
     fn plain_rel() -> RelPattern {
-        RelPattern {
-            variable: None,
-            types: Vec::new(),
-            type_expr: None,
-            direction: Direction::Outgoing,
-            properties: None,
-            prop_keys: Vec::new(),
-            var_length: false,
-            min_hops: 1,
-            max_hops: Some(1),
-            where_clause: None,
-            quantified: false,
-            legacy_type_separator: false,
-        }
+        RelPattern::anonymous()
     }
 
     fn path(nodes: Vec<NodePattern>) -> PathPattern {

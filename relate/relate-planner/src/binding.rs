@@ -199,6 +199,17 @@ impl Binding {
         Self::of_list_elements(&items)
     }
 
+    /// Binding kind of a relationship pattern: a variable-length relationship
+    /// (`RelQuantification::is_var_length`) binds a list (`Group`), while a
+    /// single fixed hop binds a relationship entity (`Rel`).
+    pub(crate) fn of_rel(rel: &relate_ir::RelPattern) -> Binding {
+        if rel.quantification.is_var_length() {
+            Binding::Group
+        } else {
+            Binding::Rel
+        }
+    }
+
     /// The element binding of one resolved list's items: all spell one
     /// non-map kind → that kind's [`Binding::Element`]; anything else
     /// (empty, heterogeneous, a constraining-nothing element) → `Value`.
@@ -492,64 +503,45 @@ pub(crate) fn pattern_local_bindings(p: &PathPattern) -> Vec<(&SmallName, Bindin
     }
     for r in &p.rels {
         if let Some(v) = &r.variable {
-            out.push((
-                v,
-                if r.var_length {
-                    Binding::Group
-                } else {
-                    Binding::Rel
-                },
-            ));
+            out.push((v, Binding::of_rel(r)));
         }
     }
     if p.nodes.is_empty() && p.rels.is_empty() {
-        collect_element_bindings(&p.elements, false, &mut out);
+        out.extend(collect_element_bindings(&p.elements));
     }
     out
 }
 
 /// The `elements` half of [`pattern_local_bindings`]: a node or
-/// relationship inside a quantified path (`grouped`) binds a list, and a
+/// relationship inside a quantified path binds a list, and a
 /// quantified subpath's own variable is a list.
-fn collect_element_bindings<'a>(
-    elements: &'a [PatternElement],
-    grouped: bool,
-    out: &mut Vec<(&'a SmallName, Binding)>,
-) {
+fn collect_element_bindings(elements: &[PatternElement]) -> Vec<(&SmallName, Binding)> {
+    let mut out = Vec::new();
     for element in elements {
         match element {
             PatternElement::Node(node) => {
                 if let Some(name) = &node.variable {
-                    out.push((
-                        name,
-                        if grouped {
-                            Binding::Group
-                        } else {
-                            Binding::Node
-                        },
-                    ));
+                    out.push((name, Binding::Node));
                 }
             }
             PatternElement::Relationship(rel) => {
                 if let Some(name) = &rel.variable {
-                    out.push((
-                        name,
-                        if grouped || rel.var_length {
-                            Binding::Group
-                        } else {
-                            Binding::Rel
-                        },
-                    ));
+                    out.push((name, Binding::of_rel(rel)));
                 }
             }
             PatternElement::Quantified(qpp) => {
-                collect_element_bindings(&qpp.elements, true, out);
+                out.extend(
+                    collect_element_bindings(&qpp.elements)
+                        .into_iter()
+                        .map(|(name, _)| (name, Binding::Group)),
+                );
                 if let Some(name) = &qpp.subpath_variable {
                     out.push((name, Binding::Group));
                 }
             }
         }
     }
+    out
 }
 
 /// Declare one CREATE-introduced binding. A shadowable name — one an

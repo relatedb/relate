@@ -606,7 +606,7 @@ pub(crate) fn is_plain_fixed_compact_pattern(path: &PathPattern) -> bool {
     !path.has_path_name()
         && !path.is_shortest_path_function
         && !path.needs_gpm()
-        && path.rels.iter().all(|r| !r.var_length && !r.quantified)
+        && path.all_rels_plain_single()
 }
 
 /// Extract `(patterns, match_mode)` from a plain, unhinted, non-optional,

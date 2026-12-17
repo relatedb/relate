@@ -3,9 +3,9 @@
 
 use super::*;
 use crate::{
-    body_descent_fixtures::body, path_pattern_mentions, Direction, DynamicLabelQuantifier,
-    MatchMode, NodePattern, PatternElement, Projection, QuantifiedPathPattern, RelPattern,
-    RemoveItem, SetItem,
+    body_descent_fixtures::body, path_pattern_mentions, DynamicLabelQuantifier, MatchMode,
+    NodePattern, PatternElement, Projection, QuantifiedPathPattern, RelPattern, RemoveItem,
+    SetItem,
 };
 
 fn var(name: &str) -> Expr {
@@ -45,17 +45,9 @@ fn rel_pattern(
 ) -> RelPattern {
     RelPattern {
         variable: variable.map(Into::into),
-        types: Vec::new(),
         type_expr,
-        direction: Direction::Outgoing,
-        properties: None,
-        prop_keys: Vec::new(),
-        var_length: false,
-        min_hops: 1,
-        max_hops: None,
         where_clause,
-        quantified: false,
-        legacy_type_separator: false,
+        ..RelPattern::anonymous()
     }
 }
 

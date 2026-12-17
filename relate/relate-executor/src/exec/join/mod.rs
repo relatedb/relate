@@ -152,10 +152,8 @@ fn hash_join_applies<'p>(
         {
             return None;
         }
-        for r in &p.rels {
-            if r.var_length || r.quantified {
-                return None;
-            }
+        if !p.all_rels_plain_single() {
+            return None;
         }
         for v in path_pattern_vars(p) {
             if row.get_name(v).is_some() {

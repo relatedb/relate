@@ -235,10 +235,7 @@ fn hash_pattern_payload_tag(payload: PatternPayload<'_>, hasher: &mut impl Hashe
         }
         PatternPayload::Relationship(rel) => {
             std::mem::discriminant(&rel.direction).hash(hasher);
-            rel.var_length.hash(hasher);
-            rel.min_hops.hash(hasher);
-            rel.max_hops.hash(hasher);
-            rel.quantified.hash(hasher);
+            rel.quantification.hash(hasher);
             rel.properties.is_some().hash(hasher);
             rel.where_clause.is_some().hash(hasher);
             if let Some(type_expr) = &rel.type_expr {

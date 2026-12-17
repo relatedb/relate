@@ -23,7 +23,7 @@ use crate::graph::{AdjReadGuards, EndpointLabelFilter};
 use crate::overlay::ExecGraph;
 use crate::store::RelTypes;
 
-use super::kernels::matcher::{self, Chain, Hop};
+use super::kernels::matcher::{Chain, Hop};
 use super::kernels::program::{NodeTarget, Prog};
 use super::kernels::scan_segment;
 use super::morsel_node_filter::PreparedNodeFilter;
@@ -65,7 +65,7 @@ impl ProvenHop {
         dir: Direction,
         endpoint: &NodeTarget<'_>,
     ) -> Option<Self> {
-        if rel.var_length || !matcher::rel_plain(rel) || !rel.types_are_complete_filter() {
+        if !rel.is_plain_one_hop() {
             return None;
         }
         if !is_labels_only(endpoint) {

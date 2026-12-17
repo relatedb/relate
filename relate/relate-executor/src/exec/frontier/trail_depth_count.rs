@@ -46,6 +46,8 @@ use crate::row::Row;
 use crate::store::RelTypes;
 use crate::workspace::map_entries_bytes;
 
+const MAX_COUNTED_TRAIL_HOPS: usize = 3;
+
 enum ReturnSlot {
     LengthKey,
     CountAgg,
@@ -91,20 +93,18 @@ pub(crate) fn try_fold_directed_trail_depth_count(
         return Ok(None);
     }
     let rel = &path.rels[0];
-    if !rel.var_length
-        || !matches!(rel.direction, Direction::Outgoing | Direction::Incoming)
-        || rel.properties.is_some()
-        || rel.where_clause.is_some()
+    let Some((min_u32, Some(max_u32))) = rel.quantification.bounds() else {
+        return Ok(None);
+    };
+    if !matches!(rel.direction, Direction::Outgoing | Direction::Incoming)
+        || !rel.has_no_inline_predicates()
         || !rel.types_are_complete_filter()
     {
         return Ok(None);
     }
-    let min = rel.min_hops as usize;
-    let Some(max_u32) = rel.max_hops else {
-        return Ok(None);
-    };
+    let min = min_u32 as usize;
     let max = max_u32 as usize;
-    if max > 3 {
+    if max > MAX_COUNTED_TRAIL_HOPS {
         return Ok(None);
     }
     let start = &path.nodes[0];
@@ -170,7 +170,7 @@ pub(crate) fn try_fold_directed_trail_depth_count(
     let types = graph.rel_types_of(rel);
     let dir = rel.direction;
 
-    let mut totals = [0u128; 4];
+    let mut totals = [0u128; MAX_COUNTED_TRAIL_HOPS + 1];
     let mut charge = WorkspaceCharge::empty();
     let mut w1: IdMap<NodeId, u128> = IdMap::default();
     let mut w2: IdMap<NodeId, u128> = IdMap::default();
@@ -220,9 +220,9 @@ fn count_seed_directed_trails(
     w1: &mut IdMap<NodeId, u128>,
     w2: &mut IdMap<NodeId, u128>,
     charge: &mut WorkspaceCharge,
-) -> Result<Option<[u128; 4]>> {
+) -> Result<Option<[u128; MAX_COUNTED_TRAIL_HOPS + 1]>> {
     let graph = ctx.graph;
-    let mut counts = [0u128; 4];
+    let mut counts = [0u128; MAX_COUNTED_TRAIL_HOPS + 1];
 
     if min == 0 && end_filter.admits(ctx, seed)? {
         counts[0] = 1;

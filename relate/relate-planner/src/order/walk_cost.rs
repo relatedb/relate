@@ -305,15 +305,19 @@ fn default_unbounded_hops(min_hops: u32) -> u32 {
 /// or unbounded `*0..` / `*1..`), compounding [`HopRows::Seeds`] on the first
 /// hop and unclamped [`HopRows::Paths`] on subsequent hops so filtered vs
 /// unfiltered seed ratios are preserved across multi-hop walks.
-fn step_var_length(output: u128, hop: Hop<'_>, stats: &dyn PatternStats, scale: u128) -> u128 {
-    let max_h = hop
-        .rel
-        .max_hops
-        .unwrap_or_else(|| default_unbounded_hops(hop.rel.min_hops))
+pub(super) fn step_var_length(
+    output: u128,
+    hop: Hop<'_>,
+    stats: &dyn PatternStats,
+    scale: u128,
+) -> Option<u128> {
+    let (min_hops, max_hops) = hop.rel.quantification.bounds()?;
+    let max_h = max_hops
+        .unwrap_or_else(|| default_unbounded_hops(min_hops))
         .min(MAX_VARLEN_COST_HOPS);
-    let min_h = hop.rel.min_hops.min(max_h);
+    let min_h = min_hops.min(max_h);
     if max_h == 0 {
-        return output;
+        return Some(output);
     }
     let mut total = if min_h == 0 { output } else { 0 };
     let mut frontier = scale_degree(output, hop, stats, HopRows::Seeds, scale);
@@ -329,7 +333,7 @@ fn step_var_length(output: u128, hop: Hop<'_>, stats: &dyn PatternStats, scale: 
             total = total.saturating_add(frontier);
         }
     }
-    total
+    Some(total)
 }
 
 #[derive(Clone, Copy)]
@@ -359,8 +363,8 @@ fn walk_hops<'a>(
             total_work = total_work.saturating_add(output);
             break;
         }
-        if hop.rel.var_length {
-            output = step_var_length(output, hop, stats, scale);
+        if let Some(var_total) = step_var_length(output, hop, stats, scale) {
+            output = var_total;
             total_work = total_work.saturating_add(output);
             prev = None;
             continue;

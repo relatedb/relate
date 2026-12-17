@@ -464,11 +464,7 @@ fn push_node(text: &mut String, node: &NodePattern) {
 /// them, so the pattern text and the fused breakdown's per-hop subject
 /// cannot spell a hop differently.
 fn push_plain_rel(text: &mut String, rel: &RelPattern) {
-    push_rel(
-        text,
-        rel,
-        (rel.var_length || rel.quantified).then_some((rel.min_hops, rel.max_hops)),
-    );
+    push_rel(text, rel, rel.quantification.bounds());
 }
 
 /// Append one relationship with its direction: `-[v:T1|T2*1..2]->`. The

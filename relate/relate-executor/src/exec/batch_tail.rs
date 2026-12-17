@@ -104,9 +104,7 @@ impl Footprint {
                 .absorb(node.label_names().map(|l| l.to_string()).collect());
         }
         for rel in &pattern.rels {
-            // `quantified` is `needs_gpm`'s (the caller gates on it); the
-            // length bound is not.
-            if !label_expr_ok(&rel.type_expr, &rel.types) || rel.var_length {
+            if !label_expr_ok(&rel.type_expr, &rel.types) || !rel.quantification.is_plain_single() {
                 return false;
             }
             if let Some(var) = rel.variable.as_ref() {

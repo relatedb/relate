@@ -61,10 +61,9 @@ fn push_with_where_into_match(prev: &mut Clause, curr: &mut Clause, live_kinds: 
     };
     if !live_kinds.match_parts_cannot_raise(patterns, match_where.as_ref())
         || patterns.iter().any(|p| {
-            p.selector.is_some()
-                || p.is_shortest_path_function
+            p.is_shortest_path_function
                 || !p.has_compact_alternating_elements()
-                || p.rels.iter().any(|r| r.var_length)
+                || !p.all_rels_plain_single()
         })
     {
         return;

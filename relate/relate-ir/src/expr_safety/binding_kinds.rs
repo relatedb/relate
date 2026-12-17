@@ -24,7 +24,7 @@ pub(super) enum BindingKind {
 /// bind a single element; var-length or quantified relationships bind a list of
 /// elements. Shared by [`BindingKinds::record_rel`] and QPP-local kind lookup.
 pub(super) fn rel_binding_kind(rel: &RelPattern) -> BindingKind {
-    if rel.var_length || rel.quantified {
+    if rel.quantification.is_var_length() {
         BindingKind::ElementList
     } else {
         BindingKind::Element

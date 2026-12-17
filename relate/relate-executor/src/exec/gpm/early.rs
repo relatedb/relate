@@ -160,7 +160,7 @@ pub(super) fn early_predicates<'c>(
                     // A var-length or quantified rel's variable is a group
                     // list (rebound per iteration, completed at the end);
                     // only a plain rel's variable binds once.
-                    if !rel.var_length && !rel.quantified {
+                    if rel.quantification.is_plain_single() {
                         bind_once.insert(name.to_string());
                     } else {
                         rebinding.insert(name.to_string());

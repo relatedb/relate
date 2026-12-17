@@ -193,7 +193,10 @@ mod tests {
                 node(Some("m"), &["User"]),
                 node(None, &[]),
             ],
-            vec![rel(&["LINKS"], 1, None), rel(&["KNOWS"], 1, None)],
+            vec![
+                rel(&["LINKS"], relate_ir::RelQuantification::SingleFixed),
+                rel(&["KNOWS"], relate_ir::RelQuantification::SingleFixed),
+            ],
         )];
         let where_age = age_window("n");
         let seek = index_seek(&patterns, Some(&where_age), &stats).expect("the start seeks");
@@ -238,7 +241,7 @@ mod tests {
         let stats = seeking(&[("User", 10)], &[], &[("User", "age", 5)], BTreeMap::new());
         let patterns = [compact(
             vec![node(Some("n"), &["User"]), node(Some("m"), &[])],
-            vec![rel(&["LINKS"], 1, None)],
+            vec![rel(&["LINKS"], relate_ir::RelQuantification::SingleFixed)],
         )];
         let where_age = age_window("n");
         let seek = index_seek(&patterns, Some(&where_age), &stats).expect("the start seeks");
@@ -305,7 +308,7 @@ mod tests {
             super::super::fixtures::comparison("m", "id", BinaryOp::Eq, row_bound("o", "id"));
         let hopping = [compact(
             vec![node(Some("m"), &["Model"]), node(Some("x"), &[])],
-            vec![rel(&["LINKS"], 1, None)],
+            vec![rel(&["LINKS"], relate_ir::RelQuantification::SingleFixed)],
         )];
         let seek = index_seek(&hopping, Some(&where_eq), &keyed_stats).expect("the keyed seek");
         let breakdown = breakdown(&hopping[0], &seek, &keyed_stats).expect("the hop breaks down");

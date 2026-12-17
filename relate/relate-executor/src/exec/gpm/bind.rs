@@ -101,7 +101,7 @@ pub(super) fn gpm_bind_rel(
     let Some(name) = &rel.variable else {
         return true;
     };
-    let value = if rel.var_length {
+    let value = if rel.quantification.is_var_length() {
         bind_rel_stub_list(graph, segment)
     } else {
         bind_rel_stub(

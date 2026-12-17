@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     ChronoOp, Clause, Direction, DynamicLabelQuantifier, LabelExpr, MatchMode, NodePattern,
     PathPattern, PatternElement, PredefinedType, Projection, QuantifiedPathPattern, QuantifierKind,
-    RelPattern, TypeExpr, WithOrigin,
+    RelPattern, RelQuantification, TypeExpr, WithOrigin,
 };
 
 fn var(name: &str) -> Expr {
@@ -60,7 +60,10 @@ fn sample_kinds() -> BindingKinds {
             },
             RelPattern {
                 variable: Some(SmallName::from("rs")),
-                var_length: true,
+                quantification: RelQuantification::VarLength {
+                    min: 1,
+                    max: Some(1),
+                },
                 direction: Direction::Outgoing,
                 ..RelPattern::anonymous()
             },
@@ -327,7 +330,10 @@ fn binding_kinds_tracks_match_optional_with_and_delete() {
             ],
             rels: vec![RelPattern {
                 variable: Some(SmallName::from("rs")),
-                var_length: true,
+                quantification: RelQuantification::VarLength {
+                    min: 1,
+                    max: Some(1),
+                },
                 direction: Direction::Outgoing,
                 ..RelPattern::anonymous()
             }],

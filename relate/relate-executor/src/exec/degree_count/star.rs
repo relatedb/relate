@@ -17,7 +17,6 @@ use relate_names::{RelTypeId, SmallName};
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
 use crate::exec::agg_fold::FoldedReturn;
-use crate::exec::kernels::matcher;
 use crate::exec::kernels::program::{compile_node_in_scope, NodeTarget, Prog};
 use crate::exec::kernels::{
     count_fold_tail_consuming, count_return, kernels_stood_down, scan_stream,
@@ -375,10 +374,7 @@ fn validate_arms<'a>(
 ) -> Option<Vec<&'a SmallName>> {
     let mut bound = Vec::with_capacity(arms.len() * 2);
     for arm in arms {
-        if !matcher::rel_plain(arm.rel)
-            || !arm.rel.is_single_fixed_hop()
-            || !arm.rel.types_are_complete_filter()
-        {
+        if !arm.rel.is_plain_one_hop() {
             return None;
         }
         if arm.leaf.properties.is_some()

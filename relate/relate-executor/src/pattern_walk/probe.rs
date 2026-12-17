@@ -109,7 +109,7 @@ fn probe_plan(graph: &ExecGraph<'_>, row: &Row, path: &PathPattern) -> ProbePlan
     if path.has_path_name()
         || path.nodes.len() != 2
         || path.rels.len() != 1
-        || path.rels[0].var_length
+        || path.rels[0].quantification.is_var_length()
         // GPM shapes (element predicates, selectors) take the walked path
         || path.needs_gpm()
     {

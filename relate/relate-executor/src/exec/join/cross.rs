@@ -70,10 +70,10 @@ fn cross_clause_applies<'p>(
     {
         return None;
     }
+    if !p.all_rels_plain_single() {
+        return None;
+    }
     for r in &p.rels {
-        if r.var_length || r.quantified {
-            return None;
-        }
         if let Some(v) = &r.variable {
             if rows[0].get_name(v).is_some() {
                 return None;

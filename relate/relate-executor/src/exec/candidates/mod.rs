@@ -95,7 +95,7 @@ pub(crate) fn resolve_rel_seek(
     row: &Row,
     params: &BTreeMap<String, Value>,
 ) -> SeekedRel {
-    if rp.var_length {
+    if rp.quantification.is_var_length() {
         return SeekedRel::Decline;
     }
     let Some(v) = rp.variable.as_ref() else {

@@ -252,14 +252,7 @@ pub fn plan_wcoj_fused(
             }
         }
         for r in &p.rels {
-            if r.var_length
-                || r.quantified
-                || !r.types_are_complete_filter()
-                || r.properties.is_some()
-                || r.where_clause.is_some()
-                || r.min_hops != 1
-                || r.max_hops.is_some_and(|max| max != 1)
-            {
+            if !r.is_plain_one_hop() {
                 return None;
             }
             if let Some(rv) = &r.variable {

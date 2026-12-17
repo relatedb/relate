@@ -286,7 +286,10 @@ pub(crate) fn ordered_expand_pattern<'a>(
     let [ty] = rp.types.as_slice() else {
         return None;
     };
-    if rp.var_length || rp.direction == Direction::Both || rp.variable.as_ref() != Some(rel_var) {
+    if rp.quantification.is_var_length()
+        || rp.direction == Direction::Both
+        || rp.variable.as_ref() != Some(rel_var)
+    {
         return None;
     }
     Some((&p.nodes[0], rp, ty))

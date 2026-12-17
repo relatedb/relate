@@ -12,7 +12,7 @@ use relate_core::{NodeId, Value};
 use relate_front::parse_and_lower;
 use relate_ir::{
     Clause, Direction, Expr, MatchMode, NodePattern, PathPattern, PatternElement,
-    QuantifiedPathPattern, Query, RelPattern,
+    QuantifiedPathPattern, Query, RelPattern, RelQuantification,
 };
 
 use super::super::frontier::frontier::{run, FrontierRun, WalkBudget};
@@ -73,21 +73,12 @@ pub(crate) fn named_rel(name: &str) -> RelPattern {
 /// A plain one-hop undirected rel over a static type list.
 pub(crate) fn one_hop_rel(types: &[&str]) -> RelPattern {
     RelPattern {
-        variable: None,
         types: types
             .iter()
             .map(|name| ((*name).into(), Default::default()))
             .collect(),
-        type_expr: None,
         direction: Direction::Both,
-        properties: None,
-        prop_keys: Vec::new(),
-        var_length: false,
-        min_hops: 1,
-        max_hops: Some(1),
-        where_clause: None,
-        quantified: false,
-        legacy_type_separator: false,
+        ..RelPattern::anonymous()
     }
 }
 
@@ -96,9 +87,7 @@ pub(crate) fn one_hop_rel(types: &[&str]) -> RelPattern {
 /// runs top level only).
 pub(crate) fn var_length_rel(types: &[&str], min: u32, max: Option<u32>) -> RelPattern {
     RelPattern {
-        var_length: true,
-        min_hops: min,
-        max_hops: max,
+        quantification: RelQuantification::VarLength { min, max },
         ..one_hop_rel(types)
     }
 }

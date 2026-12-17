@@ -251,7 +251,7 @@ pub(crate) fn sample_walk_work(
         || path.needs_gpm()
         || path.rels.is_empty()
         || path.nodes.len() != path.rels.len() + 1
-        || path.rels.iter().any(|r| r.var_length || r.quantified)
+        || !path.all_rels_plain_single()
     {
         return None;
     }

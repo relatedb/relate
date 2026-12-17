@@ -115,7 +115,7 @@ fn element_predicates_hold(
 /// ([`element_predicates_hold`]). A var-length or quantified one decides
 /// at each hop.
 pub(super) fn defers_inline(rel: &RelPattern) -> bool {
-    !rel.var_length && !rel.quantified
+    rel.quantification.is_plain_single()
 }
 
 /// The readiness fold over one predicate: an unready one (a name the

@@ -256,9 +256,13 @@ fn var_length_lowering_matches_parenthesized_group_ir() {
     // The compact `nodes`/`rels` view is retained (the eval-pattern
     // engine walks it); the group form never had one. The ENGINE path
     // is the elements — identical above.
-    assert_eq!(compact.rels[0].min_hops, 1);
-    assert_eq!(compact.rels[0].max_hops, Some(2));
-    assert!(compact.rels[0].var_length);
+    assert_eq!(
+        compact.rels[0].quantification,
+        mdb::RelQuantification::VarLength {
+            min: 1,
+            max: Some(2),
+        }
+    );
 }
 
 /// The postfix quantifier (`-{m,n}`, CIP-28 Form 5) and the path-mode
@@ -284,11 +288,21 @@ fn postfix_quantifier_and_mode_prefix_share_the_quantified_ir() {
     let (legacy_rel, postfix_rel) = (rel_of(&legacy_qpp), rel_of(&postfix_qpp));
     assert_eq!(legacy_rel.types, postfix_rel.types);
     assert_eq!(legacy_rel.direction, postfix_rel.direction);
-    assert!(!legacy_rel.var_length && !postfix_rel.var_length);
-    assert_eq!((legacy_rel.min_hops, legacy_rel.max_hops), (1, Some(1)));
-    // The postfix spelling keeps its `quantified` marker: an inline
-    // rel WHERE keeps its per-traversed-edge semantics there.
-    assert!(!legacy_rel.quantified && postfix_rel.quantified);
+    assert_eq!(
+        legacy_rel.quantification,
+        mdb::RelQuantification::SingleFixed
+    );
+    assert_eq!(
+        postfix_rel.quantification,
+        mdb::RelQuantification::PostfixQuantified
+    );
+    assert_eq!(
+        postfix.rels[0].quantification,
+        mdb::RelQuantification::PostfixVarLength {
+            min: 1,
+            max: Some(2),
+        }
+    );
 
     let trailed = pattern_of("MATCH p = TRAIL (x)-[:knows*1..2]-(y) RETURN p");
     let trailed_group = pattern_of("MATCH p = TRAIL (x)(()-[:knows]-()){1,2}(y) RETURN p");

@@ -398,11 +398,7 @@ const MULTI_HOP_ESCALATION_HOPS: usize = 2;
 /// traversal whose work grows with the graph, `DEFAULT_MAX_HOPS` per
 /// candidate).
 fn pattern_escalates(pattern: &PathPattern) -> bool {
-    pattern.needs_gpm()
-        || pattern
-            .rels
-            .iter()
-            .any(|rel| rel.var_length || rel.quantified)
+    pattern.needs_gpm() || !pattern.all_rels_plain_single()
 }
 
 #[cfg(test)]

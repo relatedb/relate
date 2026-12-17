@@ -108,7 +108,7 @@ fn check_prebound_entities(path: &PathPattern, row: &Row) -> Result<()> {
         }
     }
     for rel in &path.rels {
-        if rel.var_length {
+        if rel.quantification.is_var_length() {
             continue;
         }
         let Some(variable) = &rel.variable else {
@@ -325,7 +325,7 @@ pub(super) fn admit_far_node_at(
     // answers false (so the counted path never arms it) and admit answers
     // true — no coverage guard re-checks their fact here.
     // A variable-length walk has no one-hop bound, so the frontier is unbounded.
-    if rel.var_length {
+    if rel.quantification.is_var_length() {
         return var.with_str(|text| probe.admit(graph, text, usize::MAX));
     }
     if !var.with_str(|text| probe.needs_frontier(text)) {
@@ -550,17 +550,8 @@ fn expand_rel(
     if !admit_far_node(pm, rel_idx, from) {
         return Ok(());
     }
-    if rp.var_length {
-        // The one rel-list classification ([`rel_list_binding`],
-        // pattern_walk's list spelling of the walk vocabulary —
-        // LABS-811): a row-bound trail dispatches the exact-trail
-        // walk, a null or malformed binding — a list holding a
-        // non-relationship element — matches nothing (the
-        // `Mismatch` arm, the same rule as every other spelling),
-        // and an absent or nameless variable takes the free
-        // enumeration below. The classification this dispatch reads
-        // is the same one `bind_trail` reconciles the walked trail
-        // against, so the two sites cannot drift.
+    let (min_h, max_h) = crate::pattern_walk::hop_bounds(rp);
+    if rp.quantification.is_var_length() {
         match rel_list_binding(rp, &row) {
             Binding::Bound(ids) => {
                 return expand_bound_rel_list(pm, rel_idx, from, row, used, &ids, path_len, sink);
@@ -568,35 +559,25 @@ fn expand_rel(
             Binding::Mismatch => return Ok(()),
             Binding::Unbound(_) | Binding::Anonymous => {}
         }
-    }
-    let (min_h, max_h) = crate::pattern_walk::hop_bounds(rp);
-    // Resolve the forced first hop before entering the walk, so
-    // walk stays coordinate-free — the seeked rel goes through the same
-    // per-candidate step ([`walk_candidate`]) the enumeration applies per
-    // neighbor. A seek bypasses the adjacency's type filter, so
-    // `resolve_rel_seek` applied the pattern's static type filter once,
-    // at resolve time, in place of the enumeration's. A seek
-    // only exists for a fixed-length first rel (min_h = max_h = 1), so no
-    // zero-hop binding coexists with it.
-    if rel_idx == 0 {
-        if let Some(rid) = pm.rel_seek {
-            return walk_candidate(
-                pm,
-                rel_idx,
-                &row,
-                &used,
-                min_h,
-                max_h,
-                0,
-                &[],
-                from,
-                rid,
-                path_len,
-                sink,
-            );
+    } else {
+        if rel_idx == 0 {
+            if let Some(rid) = pm.rel_seek {
+                return walk_candidate(
+                    pm,
+                    rel_idx,
+                    &row,
+                    &used,
+                    min_h,
+                    max_h,
+                    0,
+                    &[],
+                    from,
+                    rid,
+                    path_len,
+                    sink,
+                );
+            }
         }
-    }
-    if !rp.var_length {
         match crate::pattern_walk::binding(&path.nodes[rel_idx + 1], &row) {
             crate::pattern_walk::Binding::Mismatch => return Ok(()),
             crate::pattern_walk::Binding::Bound(target) => {

@@ -2,10 +2,12 @@
 //! `Expr`-shape recognizers beside it. The expression model itself
 //! ([`Expr`] and its two carried types) lives in [`expr`], the pattern
 //! model ([`PathPattern`] and its element vocabulary) in [`pattern`],
-//! the label and type expression vocabulary ([`LabelExpr`] and kin) in
-//! [`label_expr`], the shared body-descent classification fold
-//! ([`ConcludingVerdict`] and its two entries) in [`body_descent`], and
-//! all four are re-exported here, so the public path stays `ast::*`.
+//! the relationship quantification state machine ([`RelQuantification`])
+//! in [`quantification`], the label and type expression vocabulary
+//! ([`LabelExpr`] and kin) in [`label_expr`], the shared body-descent
+//! classification fold ([`ConcludingVerdict`] and its two entries) in
+//! [`body_descent`], and all five are re-exported here, so the public
+//! path stays `ast::*`.
 
 use relate_names::{FunctionName, PropKeyId, SmallName, Token};
 
@@ -24,6 +26,9 @@ mod label_expr;
 #[cfg(test)]
 mod label_expr_fixtures;
 mod pattern;
+mod quantification;
+#[cfg(test)]
+mod quantification_test;
 mod type_admit;
 pub use body_descent::*;
 pub use call::*;
@@ -31,6 +36,7 @@ pub use clause::*;
 pub use expr::*;
 pub use label_expr::*;
 pub use pattern::*;
+pub use quantification::*;
 pub use type_admit::*;
 
 /// One `<value initializer>` (`<binding variable> = <value expression>`) inside

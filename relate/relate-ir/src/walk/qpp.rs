@@ -121,20 +121,7 @@ mod tests {
     }
 
     fn one_hop() -> RelPattern {
-        RelPattern {
-            variable: None,
-            types: Vec::new(),
-            type_expr: None,
-            direction: crate::Direction::Outgoing,
-            properties: None,
-            prop_keys: Vec::new(),
-            var_length: false,
-            min_hops: 1,
-            max_hops: Some(1),
-            where_clause: None,
-            quantified: false,
-            legacy_type_separator: false,
-        }
+        RelPattern::anonymous()
     }
 
     fn var(name: &str) -> Expr {

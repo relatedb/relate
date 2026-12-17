@@ -283,9 +283,7 @@ fn repeatable_unbounded_dfs_cap_is_one_rule_across_spellings() {
                 _ => unreachable!("the position search found a quantified group"),
             };
             let mut var_length = rel;
-            var_length.var_length = true;
-            var_length.min_hops = min;
-            var_length.max_hops = None;
+            var_length.quantification = relate_ir::RelQuantification::VarLength { min, max: None };
             elements[index] = relate_ir::PatternElement::Relationship(var_length);
         } else {
             let relate_ir::PatternElement::Quantified(qpp) = &mut elements[index] else {

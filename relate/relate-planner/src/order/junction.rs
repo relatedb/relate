@@ -9,16 +9,10 @@ use relate_names::SmallName;
 use crate::stats::PatternStats;
 
 use super::estimate::{endpoint_estimate, label_hits, Basis, Bound};
+use super::walk_cost::{step_var_length, Hop};
 use super::{
-    apply_degree, apply_path_degree, can_reverse_path, direction_cost, reversal_safe,
-    seed_on_rel_start, seed_rows,
+    apply_degree, can_reverse_path, direction_cost, reversal_safe, seed_on_rel_start, seed_rows,
 };
-
-/// Default upper hop bound used to price unbounded variable-length patterns.
-const DEFAULT_UNBOUNDED_MAX_HOPS: usize = 4;
-
-/// Maximum hop depth compounded when pricing a variable-length leg.
-const MAX_COST_HOPS: usize = 6;
 
 /// Structural split point of a mixed fixed+varlen single path pattern.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +43,11 @@ pub fn detect_junction_split(pattern: &PathPattern) -> Option<JunctionSplitPoint
         return None;
     }
 
+    let is_plain: Vec<bool> = pattern
+        .rels
+        .iter()
+        .map(|r| r.quantification.is_plain_single())
+        .collect();
     for j in 1..pattern.nodes.len() - 1 {
         let Some(junction_var) = pattern.nodes[j].variable.as_ref() else {
             continue;
@@ -57,29 +56,12 @@ pub fn detect_junction_split(pattern: &PathPattern) -> Option<JunctionSplitPoint
             continue;
         }
 
-        let left_fixed = pattern.rels[0..j]
-            .iter()
-            .all(|r| !r.var_length && !r.quantified);
-        let right_has_var = pattern.rels[j..]
-            .iter()
-            .any(|r| r.var_length || r.quantified);
-        if left_fixed && right_has_var {
+        let left_fixed = is_plain[..j].iter().all(|&p| p);
+        let right_fixed = is_plain[j..].iter().all(|&p| p);
+        if left_fixed != right_fixed {
             return Some(JunctionSplitPoint {
                 index: j,
-                fixed_on_left: true,
-            });
-        }
-
-        let left_has_var = pattern.rels[0..j]
-            .iter()
-            .any(|r| r.var_length || r.quantified);
-        let right_fixed = pattern.rels[j..]
-            .iter()
-            .all(|r| !r.var_length && !r.quantified);
-        if left_has_var && right_fixed {
-            return Some(JunctionSplitPoint {
-                index: j,
-                fixed_on_left: false,
+                fixed_on_left: left_fixed,
             });
         }
     }
@@ -129,10 +111,7 @@ pub fn can_reverse_varlen_leg(path: &PathPattern, bound: Bound<'_>) -> bool {
         || path.mode.is_some()
         || path.selector.is_some()
         || path.where_clause.is_some()
-        || path
-            .rels
-            .iter()
-            .any(|rel| (rel.var_length || rel.quantified) && rel.variable.is_some())
+        || path.has_named_var_length_rel()
     {
         return false;
     }
@@ -370,6 +349,23 @@ pub fn split_junction_legs(
     (fixed_leg, var_leg)
 }
 
+fn oriented_hops(leg: &PathPattern, reversed: bool) -> Vec<Hop<'_>> {
+    let mut hops: Vec<Hop<'_>> = leg
+        .rels
+        .iter()
+        .enumerate()
+        .map(|(idx, rel)| Hop {
+            node: &leg.nodes[idx + usize::from(reversed)],
+            rel,
+            seed_is_start: seed_on_rel_start(rel, reversed),
+        })
+        .collect();
+    if reversed {
+        hops.reverse();
+    }
+    hops
+}
+
 fn var_leg_walk_cost(
     leg: &PathPattern,
     seed: u128,
@@ -378,40 +374,12 @@ fn var_leg_walk_cost(
 ) -> u128 {
     let mut total: u128 = 0;
     let mut frontier = seed;
-    let hop_count = leg.rels.len();
-    for step in 0..hop_count {
-        let idx = if from_start {
-            step
-        } else {
-            hop_count - 1 - step
-        };
-        let node = if from_start {
-            &leg.nodes[idx]
-        } else {
-            &leg.nodes[idx + 1]
-        };
-        let rel = &leg.rels[idx];
-        let seed_is_start = seed_on_rel_start(rel, !from_start);
-        if rel.var_length || rel.quantified {
-            let max_hops = rel
-                .max_hops
-                .map(|m| m as usize)
-                .unwrap_or(DEFAULT_UNBOUNDED_MAX_HOPS)
-                .clamp(1, MAX_COST_HOPS);
-            let mut level = frontier;
-            let mut var_total: u128 = 0;
-            for h in 0..max_hops {
-                level = if h == 0 {
-                    apply_degree(level, node, rel, seed_is_start, stats)
-                } else {
-                    apply_path_degree(level, node, rel, seed_is_start, stats)
-                };
-                var_total = var_total.saturating_add(level);
-            }
+    for hop in oriented_hops(leg, !from_start) {
+        if let Some(var_total) = step_var_length(frontier, hop, stats, 1) {
             total = total.saturating_add(var_total);
             frontier = var_total.max(1);
         } else {
-            frontier = apply_degree(frontier, node, rel, seed_is_start, stats);
+            frontier = apply_degree(frontier, hop.node, hop.rel, hop.seed_is_start, stats);
             total = total.saturating_add(frontier);
         }
     }
@@ -425,21 +393,8 @@ fn fixed_leg_walk_from_junction(
     stats: &dyn PatternStats,
 ) -> u128 {
     let mut rows = junction_seeds;
-    let hop_count = fixed_leg.rels.len();
-    for step in 0..hop_count {
-        let idx = if junction_at_start {
-            step
-        } else {
-            hop_count - 1 - step
-        };
-        let node = if junction_at_start {
-            &fixed_leg.nodes[idx]
-        } else {
-            &fixed_leg.nodes[idx + 1]
-        };
-        let rel = &fixed_leg.rels[idx];
-        let seed_is_start = seed_on_rel_start(rel, !junction_at_start);
-        rows = apply_degree(rows, node, rel, seed_is_start, stats);
+    for hop in oriented_hops(fixed_leg, !junction_at_start) {
+        rows = apply_degree(rows, hop.node, hop.rel, hop.seed_is_start, stats);
     }
     rows
 }

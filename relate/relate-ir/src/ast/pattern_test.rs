@@ -8,7 +8,10 @@
 //! `label_expr`'s own suite build their subjects from.
 
 use super::super::label_expr_fixtures::{dynamic, label};
-use super::{LabelExpr, LabelScanShape, RelPattern, SmallName};
+use super::{
+    LabelExpr, LabelScanShape, NodePattern, PathPattern, PatternElement, QuantifiedPathPattern,
+    RelPattern, RelQuantification, SmallName,
+};
 
 fn node(labels: &[&str], label_expr: Option<LabelExpr>) -> super::NodePattern {
     let mut np = super::NodePattern::anonymous();
@@ -301,4 +304,164 @@ fn the_types_list_serves_a_single_static_type_only() {
         !rel(&["A"], Some(LabelExpr::Not(Box::new(label("A"))))).type_expr_is_single_static_type()
     );
     assert!(!rel(&["A"], Some(LabelExpr::Wildcard)).type_expr_is_single_static_type());
+}
+
+#[test]
+fn rel_quantification_governs_single_hop_and_pattern_gates() {
+    let with_q = |quantification| RelPattern {
+        quantification,
+        ..RelPattern::anonymous()
+    };
+    assert!(with_q(RelQuantification::SingleFixed).is_single_fixed_hop());
+    assert!(with_q(RelQuantification::PostfixQuantified).is_single_fixed_hop());
+    assert!(!with_q(RelQuantification::VarLength {
+        min: 1,
+        max: Some(1),
+    })
+    .is_single_fixed_hop());
+    assert!(!with_q(RelQuantification::PostfixVarLength {
+        min: 1,
+        max: Some(1),
+    })
+    .is_single_fixed_hop());
+
+    let qpp_with = |quantification| QuantifiedPathPattern {
+        subpath_variable: None,
+        elements: vec![
+            PatternElement::Node(NodePattern::anonymous()),
+            PatternElement::Relationship(with_q(quantification)),
+            PatternElement::Node(NodePattern::anonymous()),
+        ],
+        where_clause: None,
+        min: 1,
+        max: Some(2),
+    };
+    assert!(qpp_with(RelQuantification::SingleFixed)
+        .implicit_var_length_rel()
+        .is_some());
+    assert!(qpp_with(RelQuantification::PostfixQuantified)
+        .implicit_var_length_rel()
+        .is_some());
+    assert!(qpp_with(RelQuantification::VarLength {
+        min: 1,
+        max: Some(2),
+    })
+    .implicit_var_length_rel()
+    .is_none());
+    assert!(qpp_with(RelQuantification::PostfixVarLength {
+        min: 1,
+        max: Some(2),
+    })
+    .implicit_var_length_rel()
+    .is_none());
+
+    let compact_with = |quantification| {
+        let r = with_q(quantification);
+        PathPattern {
+            nodes: vec![NodePattern::anonymous(), NodePattern::anonymous()],
+            rels: vec![r.clone()],
+            elements: vec![
+                PatternElement::Node(NodePattern::anonymous()),
+                PatternElement::Relationship(r),
+                PatternElement::Node(NodePattern::anonymous()),
+            ],
+            ..PathPattern::default()
+        }
+    };
+    assert!(compact_with(RelQuantification::SingleFixed).has_compact_alternating_elements());
+    assert!(compact_with(RelQuantification::VarLength {
+        min: 1,
+        max: Some(2),
+    })
+    .has_compact_alternating_elements());
+    assert!(!compact_with(RelQuantification::PostfixVarLength {
+        min: 1,
+        max: Some(2),
+    })
+    .has_compact_alternating_elements());
+    assert!(!compact_with(RelQuantification::PostfixQuantified).has_compact_alternating_elements());
+
+    assert!(NodePattern::anonymous().is_anonymous());
+    assert!(!node(&["A"], None).is_anonymous());
+
+    assert!(!PatternElement::Node(NodePattern::anonymous()).unrolls());
+    assert!(!PatternElement::Relationship(with_q(RelQuantification::SingleFixed)).unrolls());
+    assert!(!PatternElement::Relationship(with_q(RelQuantification::PostfixQuantified)).unrolls());
+    assert!(
+        PatternElement::Relationship(with_q(RelQuantification::VarLength {
+            min: 1,
+            max: Some(2),
+        }))
+        .unrolls()
+    );
+    assert!(
+        PatternElement::Relationship(with_q(RelQuantification::PostfixVarLength {
+            min: 1,
+            max: None
+        }))
+        .unrolls()
+    );
+    assert!(PatternElement::Quantified(qpp_with(RelQuantification::SingleFixed)).unrolls());
+
+    assert!(with_q(RelQuantification::SingleFixed).is_plain_one_hop());
+    assert!(with_q(RelQuantification::SingleFixed).is_unpredicated_single_hop());
+    assert!(!with_q(RelQuantification::PostfixQuantified).is_plain_one_hop());
+    assert!(with_q(RelQuantification::PostfixQuantified).is_unpredicated_single_hop());
+    assert!(!with_q(RelQuantification::VarLength {
+        min: 1,
+        max: Some(1),
+    })
+    .is_plain_one_hop());
+
+    let lifted = with_q(RelQuantification::PostfixVarLength {
+        min: 2,
+        max: Some(4),
+    })
+    .to_quantified_group()
+    .expect("postfix var-length lifts");
+    assert_eq!((lifted.min, lifted.max), (2, Some(4)));
+    assert_eq!(
+        lifted.implicit_var_length_rel().map(|r| r.quantification),
+        Some(RelQuantification::PostfixQuantified)
+    );
+    assert!(with_q(RelQuantification::SingleFixed)
+        .to_quantified_group()
+        .is_none());
+
+    assert!(compact_with(RelQuantification::SingleFixed).all_rels_plain_single());
+    assert!(!compact_with(RelQuantification::VarLength {
+        min: 1,
+        max: Some(2),
+    })
+    .all_rels_plain_single());
+    assert!(!compact_with(RelQuantification::PostfixVarLength {
+        min: 1,
+        max: Some(2),
+    })
+    .all_rels_plain_single());
+    assert!(!compact_with(RelQuantification::PostfixQuantified).all_rels_plain_single());
+
+    let named_var = RelPattern {
+        variable: Some(SmallName::from_name("r")),
+        quantification: RelQuantification::VarLength { min: 1, max: None },
+        ..RelPattern::anonymous()
+    };
+    assert!(named_var.names_var_length());
+    assert!(!with_q(RelQuantification::VarLength { min: 1, max: None }).names_var_length());
+    assert!(!RelPattern {
+        variable: Some(SmallName::from_name("r")),
+        ..RelPattern::anonymous()
+    }
+    .names_var_length());
+    let path_with_named_var = PathPattern {
+        rels: vec![named_var],
+        ..PathPattern::default()
+    };
+    assert!(path_with_named_var.has_named_var_length_rel());
+    assert!(!compact_with(RelQuantification::SingleFixed).has_named_var_length_rel());
+
+    assert!(!qpp_with(RelQuantification::SingleFixed).is_unbounded());
+    let mut open_qpp = qpp_with(RelQuantification::SingleFixed);
+    open_qpp.max = None;
+    assert!(open_qpp.is_unbounded());
 }

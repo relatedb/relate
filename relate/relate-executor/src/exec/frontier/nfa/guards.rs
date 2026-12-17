@@ -204,17 +204,6 @@ impl ChainEdges<'_> {
     }
 }
 
-/// Whether a chain body unrolls into copies — a var-length rel or a
-/// nested quantified element — the shape whose stitching has no guard
-/// positions ([`ChainEdges::carries_round_facts`]' decline).
-pub(super) fn body_unrolls(elements: &[PatternElement]) -> bool {
-    elements.iter().any(|element| match element {
-        PatternElement::Relationship(rel) => rel.var_length,
-        PatternElement::Quantified(_) => true,
-        PatternElement::Node(_) => false,
-    })
-}
-
 /// The group WHERE's compile (class F): every referenced name must be one
 /// of the body's own node variables (`node_states`, the `(variable,
 /// state)` positions the emission walked), and the predicate rides the

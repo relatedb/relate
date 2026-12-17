@@ -434,8 +434,9 @@ fn routed_hop<'p>(
                 (rel, filter, Some(inner), qpp.min, qpp.max)
             }
         }
-        Slot::Rel(rel, filter) if rel.var_length => {
-            (*rel, filter, None, rel.min_hops, rel.max_hops)
+        Slot::Rel(rel, filter) => {
+            let (min, max) = rel.quantification.bounds()?;
+            (*rel, filter, None, min, max)
         }
         _ => return None,
     };
@@ -485,7 +486,7 @@ fn qpp_hop<'p>(
     else {
         return None;
     };
-    if rel.var_length
+    if rel.quantification.is_var_length()
         // ADR-0776: the same per-relationship decidability the outer hop
         // gate applies — an inner rel `WHERE`/property map rides the
         // admission when decidable, the walk otherwise.

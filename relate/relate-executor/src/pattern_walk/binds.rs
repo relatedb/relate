@@ -203,7 +203,7 @@ pub(crate) fn bind_trail(
     // variable and the named-path seat: a var-length trail (or any
     // multi-hop trail) binds a List of relationships, a single-hop
     // fixed-length trail binds the relationship itself.
-    let single_hop = !rp.var_length && trail.len() == 1;
+    let single_hop = !rp.quantification.is_var_length() && trail.len() == 1;
     let value = || {
         if single_hop {
             bind_rel_stub(graph, trail[0])

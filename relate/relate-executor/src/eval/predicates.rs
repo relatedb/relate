@@ -202,6 +202,39 @@ pub(crate) fn inline_predicates_ok(
 /// WHERE, plus a quantified relationship's per-iteration predicate (its
 /// variable is bound to each list value in turn, or evaluated once against
 /// the row when the relationship is anonymous).
+fn check_quantified_predicate(
+    graph: &ExecGraph<'_>,
+    row: &Row,
+    rel: &relate_ir::RelPattern,
+    params: &BTreeMap<String, Value>,
+) -> Result<bool> {
+    let Some(predicate) = &rel.where_clause else {
+        return Ok(true);
+    };
+    let Some(name) = &rel.variable else {
+        return predicate_holds(graph, row, predicate, params);
+    };
+    let values = match row.get_name(name) {
+        Some(Value::List(values)) => Arc::clone(values),
+        // Deferred to post-filter when `check_elements` runs on a partial row
+        // before the relationship variable has been bound.
+        None => return Ok(true),
+        Some(_) => {
+            return Err(relate_core::Error::internal(format!(
+                "predicate variable '{name}' is bound to a non-list"
+            )));
+        }
+    };
+    for value in values.iter() {
+        let mut iteration = row.clone();
+        iteration.insert(name.to_string(), value.clone());
+        if !predicate_holds(graph, &iteration, predicate, params)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn check_elements(
     graph: &ExecGraph<'_>,
     elements: &[PatternElement],
@@ -209,50 +242,14 @@ fn check_elements(
     params: &BTreeMap<String, Value>,
 ) -> Result<bool> {
     for element in elements {
-        match element {
-            PatternElement::Node(node) => {
-                if !where_clause_holds(graph, row, node.where_clause.as_ref(), params)? {
-                    return Ok(false);
-                }
+        let holds = match element {
+            PatternElement::Relationship(rel) if rel.quantification.is_postfix() => {
+                check_quantified_predicate(graph, row, rel, params)?
             }
-            PatternElement::Relationship(rel) if rel.quantified => {
-                if let Some(predicate) = &rel.where_clause {
-                    if let Some(name) = &rel.variable {
-                        let values = match row.get_name(name) {
-                            Some(Value::List(values)) => Arc::clone(values),
-                            // An unbound variable is deferred to the
-                            // post-filter; a bound non-list is a broken
-                            // invariant, kept loud.
-                            None => continue,
-                            Some(_) => {
-                                return Err(relate_core::Error::internal(format!(
-                                    "predicate variable '{name}' is bound to a non-list"
-                                )))
-                            }
-                        };
-                        for value in values.iter() {
-                            let mut iteration = row.clone();
-                            iteration.insert(name.to_string(), value.clone());
-                            if !predicate_holds(graph, &iteration, predicate, params)? {
-                                return Ok(false);
-                            }
-                        }
-                    } else if !predicate_holds(graph, row, predicate, params)? {
-                        // An anonymous quantified relationship has no
-                        // iteration variable to bind: evaluate its WHERE once
-                        // against the row, mirroring the walk.
-                        return Ok(false);
-                    }
-                }
-            }
-            PatternElement::Relationship(rel) => {
-                if !where_clause_holds(graph, row, rel.where_clause.as_ref(), params)? {
-                    return Ok(false);
-                }
-            }
-            // QPP predicates are checked against singleton iteration
-            // bindings while the quantified operand is expanded.
-            PatternElement::Quantified(_) => {}
+            other => where_clause_holds(graph, row, other.inline_where(), params)?,
+        };
+        if !holds {
+            return Ok(false);
         }
     }
     Ok(true)

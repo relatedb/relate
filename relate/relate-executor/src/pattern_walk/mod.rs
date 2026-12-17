@@ -324,7 +324,7 @@ pub(crate) fn rel_list_binding<'a>(rp: &'a RelPattern, row: &Row) -> RelListBind
 }
 
 /// The row binding of a relationship pattern element, discriminated once by
-/// `rp.var_length`: a fixed-length rel classifies as [`RelBinding`], a
+/// `rp.quantification.is_var_length()`: a fixed-length rel classifies as [`RelBinding`], a
 /// var-length rel as [`RelListBinding`].
 pub(crate) enum RelPatternBinding<'a> {
     One(RelBinding<'a>),
@@ -334,7 +334,7 @@ pub(crate) enum RelPatternBinding<'a> {
 /// Classifies `rp`'s variable binding in `row` under its own cardinality
 /// (single rel vs var-length trail).
 pub(crate) fn rel_pattern_binding<'a>(rp: &'a RelPattern, row: &Row) -> RelPatternBinding<'a> {
-    if rp.var_length {
+    if rp.quantification.is_var_length() {
         RelPatternBinding::Trail(rel_list_binding(rp, row))
     } else {
         RelPatternBinding::One(rel_binding(rp, row))
@@ -361,10 +361,9 @@ pub(crate) fn hop_bounds_with(
     rp: &relate_ir::RelPattern,
     unbounded: impl FnOnce() -> u32,
 ) -> (u32, u32) {
-    if rp.var_length {
-        (rp.min_hops, rp.max_hops.unwrap_or_else(unbounded))
-    } else {
-        (1, 1)
+    match rp.quantification.bounds() {
+        Some((min, max)) => (min, max.unwrap_or_else(unbounded)),
+        None => (1, 1),
     }
 }
 
