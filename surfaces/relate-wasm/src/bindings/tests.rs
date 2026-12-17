@@ -55,6 +55,19 @@ fn memory_handle(options: OpenOptions) -> RelateDb {
     live_handle(OpenBacking::Memory, options)
 }
 
+/// A handle on a fake-slot OPFS pool, parked by a failed reset — the one
+/// OPFS assembly the export and reset tests share: the open, the failing
+/// wipe and the refused reset are spelled once, so the tests differ only
+/// in what they assert about the parked handle.
+fn parked_opfs_handle(pool: &Pool) -> RelateDb {
+    let vfs = Arc::new(pool.open());
+    let mut handle = live_handle(OpenBacking::Opfs(vfs), OpenOptions::default());
+    // The wipe fails: an untouched slot's flush refuses.
+    pool.fail_wipe();
+    assert!(handle.reset().is_err(), "the refused flush fails the reset");
+    handle
+}
+
 fn assert_depth_survives_reset(handle: &mut RelateDb) {
     let deep = envelope_of(&handle.execute(
         JsString::from("MATCH (a)-[*1..700]->(b) RETURN count(*) AS c"),
@@ -260,6 +273,117 @@ fn a_failed_clone_empties_the_pool_it_was_creating() {
     );
     pool.heal_all_flushes();
     clone_into_prepared(FIXTURE, vfs).expect("the emptied pool is reusable");
+}
+
+/// ADR-0935's export grammar on the wasm surface: a handle's committed
+/// state comes back as `.rl` container bytes — the container magic, not
+/// an ad-hoc encoding — this build's own `openBundle` decodes, so a page
+/// saves and reloads its store without a host filesystem.
+#[wasm_bindgen_test]
+fn an_exported_memory_store_reopens_through_open_bundle() {
+    let mut handle = memory_handle(OpenOptions::default());
+    handle.execute(
+        JsString::from(
+            "CREATE (:Note {name: 'retry'})-[:USES]->(:Decision {name: 'retry'}), \
+             (:Note {name: 'outbox'})-[:USES]->(:Decision {name: 'outbox'})",
+        ),
+        None,
+        None,
+    );
+    let bytes = handle.export_bundle().expect("the memory store exports");
+    assert_eq!(&bytes[..8], b"MDBCLB01", "the bytes are a .rl container");
+
+    let mut view = RelateDb::open_bundle(&bytes, None, None).expect("the export opens");
+    let rows = envelope_of(&view.execute(
+        JsString::from("MATCH (n:Note)-[:USES]->(d:Decision) RETURN n.name AS name ORDER BY name"),
+        None,
+        None,
+    ));
+    assert_eq!(
+        rows["rows"],
+        serde_json::json!([{ "name": "outbox" }, { "name": "retry" }]),
+        "the reopened view serves the exported graph"
+    );
+}
+
+/// The cut's transaction contract through the surface (ADR-0935): an
+/// open explicit transaction neither refuses the export nor leaks its
+/// staged writes into the image, and the handle keeps its transaction.
+#[wasm_bindgen_test]
+fn an_export_excludes_an_open_transaction_and_does_not_refuse() {
+    let mut handle = memory_handle(OpenOptions::default());
+    handle.execute(JsString::from("CREATE (:Committed)"), None, None);
+    handle.begin().unwrap();
+    handle.execute(JsString::from("CREATE (:Pending)"), None, None);
+    let bytes = handle
+        .export_bundle()
+        .expect("the open transaction does not refuse the export");
+    handle.rollback().unwrap();
+
+    let count = |handle: &mut RelateDb, label: &str| {
+        let envelope = envelope_of(&handle.execute(
+            JsString::from(format!("MATCH (n:{label}) RETURN count(n) AS c")),
+            None,
+            None,
+        ));
+        envelope["rows"][0]["c"].clone()
+    };
+    let mut view = RelateDb::open_bundle(&bytes, None, None).expect("the export opens");
+    assert_eq!(count(&mut view, "Committed"), 1, "the last committed state");
+    assert_eq!(
+        count(&mut view, "Pending"),
+        0,
+        "the staged write is excluded"
+    );
+}
+
+/// Export reads and never writes (ADR-0935): the ephemeral read-only
+/// `openBundle` view exports its own store, even though every write and
+/// `reset` on it refuse.
+#[wasm_bindgen_test]
+fn a_read_only_bundle_view_exports_its_own_bytes() {
+    let view = RelateDb::open_bundle(FIXTURE, None, None).expect("the fixture opens");
+    let bytes = view
+        .export_bundle()
+        .expect("export reads, so the read-only view exports");
+    let mut again = RelateDb::open_bundle(&bytes, None, None).expect("the re-export opens");
+    let found = again.execute(
+        JsString::from("MATCH (n:Tracked) RETURN count(n) AS c"),
+        None,
+        None,
+    );
+    assert!(
+        found.contains("\"c\":1"),
+        "the re-exported bundle serves the fixture's node: {found}"
+    );
+}
+
+/// A reset handle exports its fresh store: the reset's own next state,
+/// never the rows it replaced.
+#[wasm_bindgen_test]
+fn a_reset_handle_exports_its_fresh_store() {
+    let mut handle = memory_handle(OpenOptions::default());
+    handle.execute(JsString::from("CREATE (:Gone)"), None, None);
+    handle.reset().unwrap();
+    let bytes = handle.export_bundle().expect("the reset handle exports");
+    let mut view = RelateDb::open_bundle(&bytes, None, None).expect("the export opens");
+    let count = envelope_of(&view.execute(
+        JsString::from("MATCH (n:Gone) RETURN count(n) AS c"),
+        None,
+        None,
+    ));
+    assert_eq!(count["rows"][0]["c"], 0, "the pre-reset row is gone");
+}
+
+/// A failed reset parks the handle on a throwaway read-only sink
+/// (`reset`'s pin above); exporting that would hand the caller an empty
+/// image that looks like their store, so the export refuses with the
+/// shared read-only refusal.
+#[wasm_bindgen_test]
+fn a_parked_failed_reset_handle_refuses_the_export() {
+    let pool = Pool::new(8);
+    let handle = parked_opfs_handle(&pool);
+    refusal_names(handle.export_bundle(), "read-only");
 }
 
 /// ADR-0815: a bounded statement ends with the timeout error, the

@@ -9,7 +9,7 @@ use relate_storage::{
     checkpoint_at, init_empty_wal, parse_uri_creating_with_config, SnapshotCodecKind,
 };
 
-use crate::{Database, Error, Result};
+use crate::{CloneOptions, Database, Error, Result};
 
 thread_local! {
     static FAIL_AFTER_DEST: Cell<bool> = const { Cell::new(false) };
@@ -176,6 +176,60 @@ pub(crate) fn publish_into_vfs(
         }));
     }
     Ok(())
+}
+
+/// The once-resolved destination publish every clone grammar shares once
+/// its source is open (ADR-0163, ADR-0460): the requested codec override
+/// or the source's kept one, with the codec-specific configuration the
+/// destination codec resolves — one spelling for the URI and the VFS
+/// destination alike, so the two grammars cannot drift apart. The export
+/// (ADR-0935) publishes the same cut into a `.rl` image, so it resolves
+/// through here too, with the default [`CloneOptions`] — never a second
+/// spelling of "which codec does the destination get".
+pub(crate) fn resolve_dest_publish(
+    opts: &CloneOptions,
+    source_db: &Database,
+) -> Result<(SnapshotCodecKind, Option<relate_storage::CodecOpenConfig>)> {
+    let dest_codec = opts
+        .to_snapshot_format
+        .unwrap_or_else(|| source_db.inner.store.snapshot_codec());
+    let codec_config = clone_codec_config(opts, source_db, dest_codec)?;
+    Ok((dest_codec, codec_config))
+}
+
+/// The clone's codec-specific open-time configuration (ADR-0460), the
+/// one home of the inheritance policy: an explicit
+/// [`CloneOptions::markdown_body_properties`] wins; without one, a
+/// markdown destination cloning a markdown source inherits the source's
+/// recorded configuration, so a copy keeps the source's note layout
+/// without a flag; anything else carries nothing and the destination's
+/// own defaults govern.
+fn clone_codec_config(
+    opts: &CloneOptions,
+    source_db: &Database,
+    dest_codec: SnapshotCodecKind,
+) -> Result<Option<relate_storage::CodecOpenConfig>> {
+    Ok(match &opts.markdown_body_properties {
+        // An explicit configuration passes through unconditionally: the
+        // storage create path owns the set-but-ignored refusal, raised
+        // before the destination's lease or bundle create.
+        Some(bodies) => Some(relate_storage::CodecOpenConfig::MarkdownBodies(
+            bodies.clone(),
+        )),
+        // The inheritance case: a markdown destination cloning a
+        // markdown source keeps the source's recorded layout — a
+        // transcode never synthesizes a configuration, and an
+        // unreadable source sidecar fails the clone rather than
+        // silently deciding the layout.
+        None if dest_codec == SnapshotCodecKind::Markdown
+            && source_db.inner.store.snapshot_codec() == SnapshotCodecKind::Markdown =>
+        {
+            Some(relate_storage::CodecOpenConfig::MarkdownBodies(
+                relate_storage::recorded_body_properties(&source_db.inner.store)?,
+            ))
+        }
+        None => None,
+    })
 }
 
 /// A VFS-destination clone's failure exit: empty the pool the publish

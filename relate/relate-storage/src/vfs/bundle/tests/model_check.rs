@@ -1,6 +1,6 @@
 use kla::{Disabled, Explore, Fair, Machine, Property};
 
-use super::super::io::{BundleAccess, ReadOnlyIo, WritePhase};
+use super::super::io::{BundleAccess, ReadOnlyIo, WritableAccess, WritableBacking, WritePhase};
 use super::super::MAX_CATALOG_LEN;
 
 fn bundle_access_tag(access: &BundleAccess) -> &'static str {
@@ -8,14 +8,22 @@ fn bundle_access_tag(access: &BundleAccess) -> &'static str {
         BundleAccess::ReadOnly(ReadOnlyIo::HostLocked(_)) => "read_only_host_locked",
         BundleAccess::ReadOnly(ReadOnlyIo::HostPeek(_)) => "read_only_host_peek",
         BundleAccess::ReadOnly(ReadOnlyIo::Bytes(_)) => "read_only_bytes",
-        BundleAccess::Writable {
+        BundleAccess::Writable(WritableAccess {
+            backing: WritableBacking::Host(_),
             phase: WritePhase::Live(_),
-            ..
-        } => "writable_live",
-        BundleAccess::Writable {
+        }) => "writable_live",
+        BundleAccess::Writable(WritableAccess {
+            backing: WritableBacking::Host(_),
             phase: WritePhase::Failed,
-            ..
-        } => "writable_failed",
+        }) => "writable_failed",
+        BundleAccess::Writable(WritableAccess {
+            backing: WritableBacking::Memory(_),
+            phase: WritePhase::Live(_),
+        }) => "memory_live",
+        BundleAccess::Writable(WritableAccess {
+            backing: WritableBacking::Memory(_),
+            phase: WritePhase::Failed,
+        }) => "memory_failed",
     }
 }
 

@@ -653,10 +653,9 @@ impl Connection {
         cypher: &str,
         params: BTreeMap<String, Value>,
         token: &CancelToken,
-        heartbeat: Option<Heartbeat<'_>>,
+        _heartbeat: Option<Heartbeat<'_>>,
         stream: Option<&mut stream::ConsumerStream<'_>>,
     ) -> QueryOutcome {
-        drop(heartbeat);
         self.run_query(cypher, params, token, stream)
     }
 

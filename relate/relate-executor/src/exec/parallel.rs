@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[cfg(not(target_arch = "wasm32"))]
 use relate_core::tokens::{available_headroom, rounded_logical_bytes};
-use relate_core::{NodeId, Result};
+#[cfg(not(target_arch = "wasm32"))]
+use relate_core::NodeId;
+use relate_core::Result;
 
 use crate::ctx::ExecCtx;
 #[cfg(not(target_arch = "wasm32"))]

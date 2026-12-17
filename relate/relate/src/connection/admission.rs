@@ -305,6 +305,9 @@ impl Connection {
     /// thing the worker's 64 MiB stack exists for. The prefix is the
     /// one shared spelling: no admission stage can run on one path and
     /// be missed on the other.
+    // The cache-hit fast path is the native query worker's; wasm32 runs
+    // every statement inline.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(super) fn admit_hit_only(
         &mut self,
         cypher: &str,

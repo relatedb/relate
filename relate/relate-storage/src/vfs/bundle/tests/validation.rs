@@ -1,4 +1,5 @@
 use super::super::catalog::load_existing;
+use super::super::io::WritableHostFile;
 use super::super::*;
 use super::{catalog, forged_bundle, reject_unchanged};
 

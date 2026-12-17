@@ -34,10 +34,12 @@ mod layout;
 mod manifest;
 mod vault;
 
-pub(crate) use adoption::{
-    adoption_refusal, adoption_rename_error, prepare_legacy_engine_dir_vfs, AdoptionVerdict,
-    EngineEntry,
-};
+pub(crate) use adoption::prepare_legacy_engine_dir_vfs;
+// The native adoption's exports: only the native ownership path
+// (`relate-storage/src/native_ownership.rs`, itself native-only) reads
+// them, so the wasm32 build has no importer.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use adoption::{adoption_refusal, adoption_rename_error, AdoptionVerdict, EngineEntry};
 pub(in crate::codec) use checkpoint::{
     apply_journaled, changed_while_open, guarded_census, ApplyFiles, GuardedFiles,
 };

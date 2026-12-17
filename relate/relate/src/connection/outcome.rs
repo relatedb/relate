@@ -83,6 +83,9 @@ impl QueryOutcome {
     /// an inline panic (ADR-0504) becomes the not-admitted outcome the
     /// epilogue fails the transaction on. One mapping, shared by
     /// `dispatch_query` and both arms of the fast path.
+    // Only the native dispatch tails map a worker result; wasm32 runs
+    // every statement inline.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(super) fn from_result(result: Result<QueryOutcome>) -> Self {
         match result {
             Ok(outcome) => outcome,

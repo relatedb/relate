@@ -35,7 +35,6 @@ pub(super) fn merge_adjacent_freelist(freelist: &mut Vec<Extent>) {
     *freelist = merged;
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn alloc_pages(b: &mut Bundle, n: u32) -> Result<u32> {
     if n == 0 {
         return Ok(0);
@@ -75,7 +74,6 @@ pub(super) fn alloc_pages(b: &mut Bundle, n: u32) -> Result<u32> {
     Ok(page)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn free_pages(b: &mut Bundle, page: u32, count: u32) -> Result<()> {
     if count == 0 {
         return Ok(());

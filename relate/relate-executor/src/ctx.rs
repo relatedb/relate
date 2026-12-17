@@ -328,6 +328,8 @@ impl<'a> ExecCtx<'a> {
     /// exhaustive destructure below names every other field — a field a
     /// later change adds fails to compile here until it rides, never
     /// silently defaulting in a worker.
+    // The parallel workers exist on native only; wasm32 runs serially.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn for_worker(self) -> WorkerCtx<'a> {
         let ExecCtx {
             graph: _,
@@ -401,6 +403,7 @@ impl<'a> ExecCtx<'a> {
 /// minus that view, kept whole by [`ExecCtx::for_worker`]'s exhaustive
 /// destructure.
 #[derive(Clone, Copy)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) struct WorkerCtx<'a> {
     params: &'a BTreeMap<String, Value>,
     principal: Option<&'a str>,
@@ -408,6 +411,7 @@ pub(crate) struct WorkerCtx<'a> {
     strategies: Option<PartStrategies<'a>>,
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 impl<'a> WorkerCtx<'a> {
     /// The worker's context: the inherited fields over the worker's own
     /// graph view — the one rebase constructor, riding the same builder

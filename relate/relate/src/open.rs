@@ -540,7 +540,6 @@ impl Database {
     }
 
     fn open_store(store: StoreTarget, opts: OpenOptions, knobs: OpenKnobs) -> Result<Self> {
-        let read_only = opts.mode.is_read_only();
         let follow = opts.mode.follows();
         // ADR-0804: this open is fresh — the load resolves the
         // effective exclusion set from its own one config read (the
@@ -556,7 +555,7 @@ impl Database {
         // moves it from the VFS onto `Shared` before loading, so `demote`
         // can drop it later. A follow or read-only open has none yet.
         #[cfg(not(target_arch = "wasm32"))]
-        let writer_lease = if read_only {
+        let writer_lease = if opts.mode.is_read_only() {
             None
         } else {
             store.vfs().take_writer_lease()

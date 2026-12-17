@@ -46,18 +46,23 @@ Constraints (ADR-0085, ADR-0145):
   (ADR-0835, ADR-0836) loads a fetched bundle's bytes as an ephemeral
   read-only view; `await RelateDb.cloneBundle(bytes, "opfs://name")`
   materializes them into a writable OPFS store. The host owns the
-  `fetch()` — the engine has no network stack.
-- **Browser-openable bundles carry a JSON checkpoint.** The wasm32
-  build has no Parquet codec (ADR-0085, ADR-0105): both the in-memory
-  database and an OPFS store use `SnapshotCodecKind::Json`, and a
-  bundle whose checkpoint is Parquet — the native default codec —
-  refuses on both `openBundle` and `cloneBundle` with the exact error
+  `fetch()` — the engine has no network stack. `exportBundle()`
+  (ADR-0935) is the reverse: the handle's store as the same container's
+  bytes.
+- **Browser-openable bundles carry a JSON or Markdown checkpoint.** The
+  wasm32 build has no Parquet codec (ADR-0085, ADR-0105): both the
+  in-memory database and an OPFS store use `SnapshotCodecKind::Json`, a
+  Markdown vault's bundle opens too (the built-in codec, ADR-0877), and
+  a bundle whose checkpoint is Parquet refuses on both `openBundle` and
+  `cloneBundle` with the exact error
   `storage error: parquet snapshot codec is not compiled into this
   build (the browser (wasm32) build reads JSON or Markdown checkpoints
   only — republish the bundle with `relate clone
-  --to-snapshot-format json SOURCE DEST.rl`)`. Publish browser-bound
-  bundles with `relate clone --to-snapshot-format json`; a bundle with
-  no checkpoint yet opens too. Check a bundle's codec first with
+  --to-snapshot-format json SOURCE DEST.rl`)`. A Parquet source is
+  republished with `relate clone --to-snapshot-format json`; a store
+  already on the JSON codec exports a browser-openable image directly,
+  because `exportBundle` keeps the handle's codec (ADR-0935). A bundle
+  with no checkpoint yet opens too. Check a bundle's codec first with
   `relate info BUNDLE.rl` (the `snapshot` line names it).
 - **Single-threaded.** No background checkpoint timer. `:memory:` calls
   may run on the page thread. OPFS calls run in a dedicated worker.
@@ -291,16 +296,52 @@ const db = await RelateDb.cloneBundle(
 db.execute("CREATE (:Landed)", null); // the cloned store is writable
 ```
 
+`exportBundle(): Uint8Array` — the reverse of `openBundle` (ADR-0935):
+the handle's store as the exact bytes of a `.rl` single-file bundle, a
+container the host can download, upload or write to a file. The cut is
+the one `clone` takes, so the bytes are the same container
+`relate clone … dest.rl` writes and any surface opens. Export reads
+and never writes, so every handle exports: a `:memory:` store, a live
+OPFS store, and the ephemeral read-only `openBundle` view. Commits
+after the last checkpoint are in the image — the cut checkpoints the
+live graph, not the last on-disk snapshot — and the image carries no
+WAL tail, so the store it opens starts at the exported cut's next
+commit. An open explicit transaction is excluded and does not refuse:
+its writes stay staged, so the image is the last committed state. The
+bytes carry the handle's own checkpoint codec, the one `clone` keeps
+(ADR-0163) — a JSON store exports JSON, a Markdown vault exports
+Markdown, and both are codecs this build decodes — so the exporting
+build's `openBundle` reads what it exported. Throws a JS `Error`
+carrying the engine's typed storage refusal when the store is poisoned
+or unhealthy, when its committed `relate.yaml` does not read and parse
+(ADR-0719), or when a markdown vault's recorded body-property
+configuration does not read (ADR-0460); a handle parked by a failed
+`reset()` throws the shared read-only refusal
+(`database is read-only`) instead of an empty image that looks like the
+caller's store. It is `Database::export_bundle`.
+
+```js
+const bytes = db.exportBundle();                  // Uint8Array
+const reopened = RelateDb.openBundle(bytes);      // the same graph, read-only
+```
+
 ### Bundle-bytes refusals
 
-Both grammars throw a JS `Error` carrying the engine's typed storage
-refusal (never an empty database, never a silent fallback):
+Open, clone and export throw a JS `Error` carrying the engine's typed
+storage refusal (never an empty database, never a silent fallback). The
+bytes-reading grammars, `openBundle` and `cloneBundle`, refuse on:
 
 | Trigger | Exact message | Remedy |
 | --- | --- | --- |
 | The bundle's checkpoint is Parquet (the native default codec) | `storage error: parquet snapshot codec is not compiled into this build (the browser (wasm32) build reads JSON or Markdown checkpoints only — republish the bundle with \`relate clone --to-snapshot-format json SOURCE DEST.rl\`)` | Republish the bundle with `relate clone --to-snapshot-format json data.rl web.rl` |
 | The bytes are not a `.rl` container | `storage error: not a Relate .rl bundle …` | Fetch the bundle file itself, not an HTML error page |
 | The clone's `opfs://` name already holds a store | `storage error: clone destination already exists` | Wipe the name first (`reset()` on a handle there) |
+
+`exportBundle` refuses on its own triggers — a poisoned or unhealthy
+store, an unreadable committed `relate.yaml`, a handle parked by a failed
+`reset()` (the shared read-only refusal) — named in its section above; a
+store that exports cleanly yields bytes its own build's `openBundle`
+reads back.
 
 `execute(query: string, paramsJson: string | null, options?: { readOnly?: boolean }): string` — runs one
 Cypher statement and returns the `relate_model::wire` JSON
@@ -513,10 +554,11 @@ long statement, ADR-0815), `render_result.js`
 (trap classification, per-engine wording), `open_options.js` (engine knobs), `read_only_call.js` (one statement read-only on a writable handle, ADR-0816),
 `parse_envelope.js` (exact 64-bit integers), `lone_surrogate.js`
 (a lone surrogate refused at the boundary, surrogate pairs crossing
-untouched, REL8-3302), and `open_bundle.js` (a
+untouched, REL8-3302), `open_bundle.js` (a
 fetched `.rl` bundle opened read-only, ADR-0836 — the runner stages
 the committed `tracked.rl` and `tracked-parquet.rl` fixtures from
-`testdata/bundles/` beside it). CI runs them against
+`testdata/bundles/` beside it), and `export_bundle.js` (a store
+exported as `.rl` bytes and reopened, ADR-0935). CI runs them against
 the release bundle (the `wasm` job):
 
 ```sh

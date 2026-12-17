@@ -198,6 +198,24 @@ clone takes the destination store's own open request and returns the
 opened clone with its one connection, in the codec it published, every
 failed exit owing the destination the emptiness a failed publish left.
 
+The reverse grammar is `Database::export_bundle()` (ADR-0935): the store's
+committed state as the exact bytes of a `.rl` single-file bundle — the
+container `clone` writes, read back out of an in-memory VFS with no host
+path behind it (wasm32's `exportBundle`). The image keeps the source
+store's own checkpoint codec, the one `clone` keeps, with the markdown
+body-property inheritance a clone applies (ADR-0163, ADR-0460) — so a
+source whose committed `relate.yaml` names a folder codec exports an
+image whose config and checkpoint agree. Every codec a handle can hold is
+compiled into the exporting build, so its `open_bundle_bytes` decodes
+what it exported: a native JSON-codec source exports JSON, a native
+Parquet-codec source exports Parquet (which a wasm `openBundle` refuses
+with the codec-unavailable error — a browser-bound copy is republished
+with `relate clone --to-snapshot-format json`). Commits past the last
+checkpoint are in the image and its WAL tail is not, and an open explicit
+transaction is excluded rather than refused. Export never writes, so
+every handle exports: `:memory:`, a live OPFS store, and the ephemeral
+read-only `openBundle` view.
+
 A folder of foreign files opens as a live store through a folder codec
 (ADR-0834): the embedder hands one in through `OpenOptions.folder_codec`, or
 the store names its own in `relate.yaml` (`folder.codec`, optionally pinned

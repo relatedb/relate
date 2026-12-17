@@ -71,9 +71,15 @@ with no rows.
   "opfs://name")` materializes it into an empty writable OPFS store (worker
   only; an existing name refuses). `bytes` is the exact file contents:
   `new Uint8Array(await (await fetch(url)).arrayBuffer())`.
-- The bundle's checkpoint must be JSON. A Parquet checkpoint (the native
-  default) refuses to open; republish it with
-  `relate clone --to-snapshot-format json data.rl web.rl`.
+- `db.exportBundle()` gives the handle's store back as `.rl` bundle bytes
+  (`Uint8Array`) to download or save; export reads and never writes, so
+  memory, OPFS and read-only handles all export, and the bytes reopen with
+  `openBundle`. The image keeps the handle's own codec (JSON or Markdown on
+  wasm32). Uncommitted transaction writes are not in the image.
+- The bundle's checkpoint must be JSON or Markdown. A Parquet checkpoint
+  refuses to open; republish it with
+  `relate clone --to-snapshot-format json data.rl web.rl` (a store already
+  on the JSON codec exports browser-openable bytes directly).
 - A read-only handle is a frozen snapshot: it never sees later commits.
 
 ## Limits and traps

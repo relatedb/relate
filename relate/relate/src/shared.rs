@@ -741,6 +741,8 @@ impl Shared {
         self.follow_ctl.signal();
     }
 
+    // Background threads exist on native only.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn track_background(&self, handle: Option<JoinHandle<()>>) {
         self.background
             .lock()

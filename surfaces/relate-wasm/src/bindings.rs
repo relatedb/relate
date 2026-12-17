@@ -118,6 +118,31 @@ impl RelateDb {
         Self::open_request(request, OpenBacking::CloneBundle { bytes, vfs })
     }
 
+    /// Export the store's committed state as the exact bytes of a `.rl`
+    /// single-file bundle (ADR-0935) — the reverse of [`Self::openBundle`],
+    /// returned as a `Uint8Array`. Export reads and never writes, so every
+    /// live handle exports: an in-memory store, a live OPFS store, and the
+    /// ephemeral read-only `openBundle` view. An open explicit transaction
+    /// is excluded from the image and does not refuse — its writes stay
+    /// staged, so the image is the last committed state. The bytes carry
+    /// the handle's own checkpoint codec, the one `clone` keeps (ADR-0163)
+    /// — JSON for an in-memory or OPFS store on wasm32, Markdown for a
+    /// vault's bundle view (ADR-0877) — so this build's `openBundle`
+    /// decodes what it exported. A handle parked by a failed reset refuses
+    /// with the shared read-only refusal: the database it can see is the
+    /// throwaway read-only sink, never a store the caller opened, so it
+    /// hands back no bytes rather than an empty image that looks like the
+    /// caller's store.
+    #[wasm_bindgen(js_name = exportBundle)]
+    pub fn export_bundle(&self) -> Result<Vec<u8>, JsError> {
+        // The served verdict comes from the handle's own state: a parked
+        // handle hands back no bytes, a live one exports whatever it holds.
+        self.state
+            .export_database()?
+            .export_bundle()
+            .map_err(to_js_err)
+    }
+
     /// Run one statement (`relate::execute_wire_with_options`, ADR-0816):
     /// its wire envelope. `options` is an optional object; `{ readOnly:
     /// true }` runs this statement under the read access mode on a

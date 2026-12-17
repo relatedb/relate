@@ -23,22 +23,18 @@ use super::{
     is_virtual_prefix, removal_segments, virtual_entry_meta, Removal, Vfs, VfsFile, VfsMeta,
     VfsOpen,
 };
-use alloc::merge_adjacent_freelist;
-#[cfg(not(target_arch = "wasm32"))]
-use alloc::{alloc_pages, free_pages};
-#[cfg(not(target_arch = "wasm32"))]
+use alloc::{alloc_pages, free_pages, merge_adjacent_freelist};
 use catalog::{pages_for, persist, wal_tail_hint};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use host::HostAdmit;
 use io::{BundleAccess, ReadOnlyIo};
-#[cfg(not(target_arch = "wasm32"))]
-use io::{DirtyState, WritableHostFile, WritePhase};
-use page::{append_extent, ensure_inode, inode_capacity, read_bytes};
-#[cfg(not(target_arch = "wasm32"))]
-use page::{drop_inode, truncate_inode, write_bytes};
+use io::{DirtyState, WritePhase};
+use page::{
+    append_extent, drop_inode, ensure_inode, inode_capacity, read_bytes, truncate_inode,
+    write_bytes,
+};
 
 pub(crate) use crate::version::bundle::CURRENT_MAGIC as MAGIC;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use crate::version::bundle::CURRENT_VERSION as VERSION;
 const PAGE: usize = 4096;
 const PAGE_U64: u64 = PAGE as u64;
@@ -91,7 +87,6 @@ impl CatalogLocation {
         self.len
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn extent(self) -> Extent {
         Extent {
             page: self.root,
@@ -102,7 +97,6 @@ impl CatalogLocation {
 
 #[derive(Clone)]
 struct Inode {
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     id: u32,
     len: u64,
     extents: Vec<Extent>,
@@ -110,7 +104,6 @@ struct Inode {
 
 struct Bundle {
     access: BundleAccess,
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     generation: u64,
     next_page: u32,
     next_inode: u32,
@@ -140,14 +133,13 @@ impl Bundle {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn select_current(&mut self) {
-        let BundleAccess::Writable {
-            phase: WritePhase::Live(state),
-            ..
-        } = &mut self.access
-        else {
-            return;
+        let state = match &mut self.access {
+            BundleAccess::ReadOnly(_) => return,
+            BundleAccess::Writable(access) => match &mut access.phase {
+                WritePhase::Live(state) => state,
+                WritePhase::Failed => return,
+            },
         };
         state.selected.clear();
         if let Some(loc) = self.catalog {
@@ -162,13 +154,11 @@ impl Bundle {
         self.access.check_writable()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn mark_dirty(&mut self) -> Result<()> {
         self.access.writable_mut()?.1.dirty = DirtyState::Dirty;
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn run_writable_publication<T>(
         &mut self,
         op: impl FnOnce(&mut Self) -> Result<T>,
@@ -199,7 +189,8 @@ impl Bundle {
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(super) fn inject_tear(&mut self, stage: &str, page: u32, partial: &[u8]) -> Result<()> {
         if self.fail_at == Some(stage) {
-            let host = self.access.writable_mut()?.0.host_mut();
+            let (mut target, _) = self.access.writable_mut()?;
+            let host = target.host_mut();
             host.seek(SeekFrom::Start(u64::from(page) * PAGE_U64))?;
             host.write_all(partial)?;
             return Err(Error::storage(format!("injected {stage} failure")));
@@ -207,23 +198,59 @@ impl Bundle {
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn data_page(&mut self, page: u32, data: &[u8; PAGE], wal: bool) -> Result<()> {
+    /// The one place a page write's test instrumentation lives, the write
+    /// side of [`barrier`](Self::barrier): every page-writing site — WAL
+    /// data pages, catalog pages, the superblock — counts its write here
+    /// (WAL writes among them), injects the page's tear where the site has
+    /// one (`tear`, the stage name and the half page left behind), and
+    /// raises the stage that refuses the write outright (`refuse`). A WAL
+    /// data page's tear stage is numbered by write order
+    /// (`wal_tear_<n>`); every other stage is used as given. The host-only
+    /// half of the tear is gated once here, so no call site forks on
+    /// `cfg(test)` or on the target.
+    fn note_write(
+        &mut self,
+        wal: bool,
+        page: u32,
+        tear: Option<(&'static str, &[u8])>,
+        refuse: Option<&'static str>,
+    ) -> Result<()> {
         #[cfg(not(test))]
-        let _ = wal;
+        let _ = (wal, page, tear, refuse);
         #[cfg(test)]
         {
             self.io_counts.writes += 1;
             if wal {
                 self.io_counts.wal_writes += 1;
-                let stage = format!("wal_tear_{}", self.io_counts.wal_writes);
-                self.inject_tear(&stage, page, &data[..PAGE / 2])?;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some((stage, partial)) = tear {
+                let stage = if wal {
+                    format!("{stage}_{}", self.io_counts.wal_writes)
+                } else {
+                    stage.to_string()
+                };
+                self.inject_tear(&stage, page, partial)?;
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = (page, tear);
+            if let Some(stage) = refuse {
+                self.fail(stage)?;
             }
         }
+        Ok(())
+    }
+
+    fn data_page(&mut self, page: u32, data: &[u8; PAGE], wal: bool) -> Result<()> {
+        self.note_write(
+            wal,
+            page,
+            wal.then_some(("wal_tear", &data[..PAGE / 2])),
+            None,
+        )?;
         self.access.writable_mut()?.0.write_page(page, data)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn barrier(&mut self, before: &'static str, after: &'static str) -> Result<()> {
         #[cfg(not(test))]
         let _ = (before, after);
@@ -238,12 +265,10 @@ impl Bundle {
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn contents_barrier(&mut self) -> Result<()> {
         self.barrier("contents_sync", "contents_sync_after")
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn publication_barrier(&mut self) -> Result<()> {
         self.barrier("super_sync", "super_sync_after")
     }
@@ -277,12 +302,6 @@ impl BundleVfs {
         self.inner.lock()
     }
 
-    #[cfg(target_arch = "wasm32")]
-    fn drop_where(&self, _removal: Removal<'_>) -> Result<()> {
-        self.lock().writable()
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     fn drop_where(&self, removal: Removal<'_>) -> Result<()> {
         let mut b = self.lock();
         b.writable()?;
@@ -325,12 +344,6 @@ impl BundleVfs {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
-    fn rename_entry(&self, _from: &str, _to: &str) -> Result<()> {
-        self.lock().writable()
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     fn rename_entry(&self, from: &str, to: &str) -> Result<()> {
         let mut b = self.lock();
         b.writable()?;
@@ -457,7 +470,6 @@ struct BundleFile {
     inner: Arc<Inner>,
     path: String,
     pos: u64,
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     append: bool,
 }
 
@@ -492,34 +504,6 @@ impl BundleFile {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-impl VfsFile for BundleFile {
-    fn write_all(&mut self, _buf: &[u8]) -> Result<()> {
-        self.lock().writable()
-    }
-
-    fn read_exact(&mut self, buf: &mut [u8]) -> Result<()> {
-        self.read_slice(buf)
-    }
-
-    fn seek(&mut self, pos: SeekFrom) -> Result<u64> {
-        self.seek_pos(pos)
-    }
-
-    fn sync_all(&mut self) -> Result<()> {
-        self.lock().writable()
-    }
-
-    fn set_len(&mut self, _len: u64) -> Result<()> {
-        self.lock().writable()
-    }
-
-    fn len(&self) -> Result<u64> {
-        self.file_len()
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 impl VfsFile for BundleFile {
     fn write_all(&mut self, buf: &[u8]) -> Result<()> {
         let mut b = self.lock();

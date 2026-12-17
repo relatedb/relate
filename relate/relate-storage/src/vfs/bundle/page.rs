@@ -7,7 +7,6 @@ fn inode_ref<'a>(b: &'a Bundle, path: &str) -> Result<&'a Inode> {
         .ok_or_else(|| Error::io(format!("missing {path}")))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn inode_mut<'a>(b: &'a mut Bundle, path: &str) -> Result<&'a mut Inode> {
     b.inodes
         .get_mut(path)
@@ -21,7 +20,6 @@ pub(super) fn inode_capacity(inode: &Inode) -> Result<u64> {
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn ensure_len(b: &mut Bundle, path: &str, needed: u64) -> Result<()> {
     let cap = inode_capacity(inode_ref(b, path)?)?;
     if needed > cap {
@@ -77,7 +75,6 @@ pub(super) fn append_extent(extents: &mut Vec<Extent>, page: u32, count: u32) ->
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn remap_page(b: &mut Bundle, path: &str, logical_page: u64, old: u32, new: u32) -> Result<()> {
     let inode = inode_mut(b, path)?;
     let mut next = Vec::with_capacity(inode.extents.len() + 2);
@@ -107,7 +104,6 @@ fn remap_page(b: &mut Bundle, path: &str, logical_page: u64, old: u32, new: u32)
     b.mark_dirty()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn write_bytes(b: &mut Bundle, path: &str, pos: u64, buf: &[u8]) -> Result<u64> {
     if buf.is_empty() {
         return Ok(pos);
@@ -201,11 +197,6 @@ pub(super) fn ensure_inode(b: &mut Bundle, path: &str, create: bool, truncate: b
         inode_ref(b, path)?;
         return Ok(());
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        b.writable()
-    }
-    #[cfg(not(target_arch = "wasm32"))]
     {
         b.writable()?;
         if create {
@@ -241,7 +232,6 @@ pub(super) fn ensure_inode(b: &mut Bundle, path: &str, create: bool, truncate: b
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn truncate_inode(b: &mut Bundle, path: &str, len: u64) -> Result<()> {
     let current = inode_ref(b, path)?.len;
     if len >= current {
@@ -265,7 +255,6 @@ pub(super) fn truncate_inode(b: &mut Bundle, path: &str, len: u64) -> Result<()>
     b.mark_dirty()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn drop_inode(b: &mut Bundle, path: &str) -> Result<()> {
     if let Some(inode) = b.inodes.remove(path) {
         for e in inode.extents {

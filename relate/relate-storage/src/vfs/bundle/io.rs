@@ -1,5 +1,7 @@
-//! The container's backing (ADR-0835): read-only backings (`ReadOnlyIo`),
-//! the native writable host file (`WritableHostFile`), and `BundleAccess`.
+//! The container's backing (ADR-0835): read-only backings (`ReadOnlyIo`)
+//! and the one writable access form (`WritableAccess`), whose backing is
+//! either the native host file (`WritableHostFile`) or the in-memory
+//! export destination (ADR-0935).
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::File;
 #[cfg(not(target_arch = "wasm32"))]
@@ -9,7 +11,6 @@ use relate_core::{Error, Result};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::super::host::host_durability_barrier;
-#[cfg(not(target_arch = "wasm32"))]
 use super::Extent;
 use super::{PAGE, PAGE_U64};
 
@@ -19,7 +20,6 @@ pub(super) const BYTES_BACKING_READ_ONLY: &str =
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const HOST_BACKING_READ_ONLY: &str = "a read-only .rl bundle cannot be modified";
 
-#[cfg(not(target_arch = "wasm32"))]
 const PUBLICATION_FAILED_MSG: &str =
     ".rl publication failed; reopen to select the durable generation";
 
@@ -88,19 +88,7 @@ impl ReadOnlyIo {
                 file.seek(SeekFrom::Start(pos))?;
                 file.read_exact(buf).map_err(Into::into)
             }
-            Self::Bytes(bytes) => {
-                let eof = || {
-                    Error::from(std::io::Error::new(
-                        std::io::ErrorKind::UnexpectedEof,
-                        "eof",
-                    ))
-                };
-                let start = usize::try_from(pos).map_err(|_| eof())?;
-                let end = start.checked_add(buf.len()).ok_or_else(eof)?;
-                let slice = bytes.get(start..end).ok_or_else(eof)?;
-                buf.copy_from_slice(slice);
-                Ok(())
-            }
+            Self::Bytes(bytes) => read_window(bytes, pos, buf),
         }
     }
 
@@ -147,10 +135,6 @@ impl WritableHostFile {
         f.write_all(data).map_err(Into::into)
     }
 
-    pub(super) fn write_page(&mut self, page: u32, data: &[u8; PAGE]) -> Result<()> {
-        self.write_all_at(u64::from(page) * PAGE_U64, data)
-    }
-
     #[cfg(test)]
     pub(super) fn host(&self) -> &File {
         self.0.file()
@@ -162,61 +146,180 @@ impl WritableHostFile {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DirtyState {
     Clean,
     Dirty,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct WritableState {
     pub(super) dirty: DirtyState,
     pub(super) selected: Vec<Extent>,
     pub(super) retired: Vec<Extent>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+impl WritableState {
+    /// The state a fresh writable access starts in: clean, nothing
+    /// selected, nothing retired.
+    fn fresh() -> Self {
+        Self {
+            dirty: DirtyState::Clean,
+            selected: Vec::new(),
+            retired: Vec::new(),
+        }
+    }
+}
+
 pub(super) enum WritePhase {
     Live(WritableState),
     Failed,
 }
 
+/// A writable access: the backing a publish writes into and the explicit
+/// publication [`WritePhase`] it is in. One form for both backings, so a
+/// writable access models one state machine — the backing kind is the
+/// [`WritableBacking`] variant, never a second access form.
+pub(super) struct WritableAccess {
+    pub(super) backing: WritableBacking,
+    pub(super) phase: WritePhase,
+}
+
+impl WritableAccess {
+    fn fresh(backing: WritableBacking) -> Self {
+        Self {
+            backing,
+            phase: WritePhase::Live(WritableState::fresh()),
+        }
+    }
+}
+
+/// The backing behind a [`WritableAccess`]: the native host file, or the
+/// target-neutral in-memory export destination (ADR-0935) — the only
+/// writable backing a wasm32 build has.
+pub(super) enum WritableBacking {
+    #[cfg(not(target_arch = "wasm32"))]
+    Host(WritableHostFile),
+    Memory(Vec<u8>),
+}
+
+impl WritableBacking {
+    fn len(&self) -> Result<u64> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Host(file) => file.len(),
+            Self::Memory(bytes) => Ok(bytes.len() as u64),
+        }
+    }
+
+    fn read_exact_at(&mut self, pos: u64, buf: &mut [u8]) -> Result<()> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Host(file) => file.read_exact_at(pos, buf),
+            Self::Memory(bytes) => read_window(bytes, pos, buf),
+        }
+    }
+
+    /// The write-side view of this backing — the one dispatch from backing
+    /// kind to [`WritableTarget`].
+    fn target_mut(&mut self) -> WritableTarget<'_> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Host(file) => WritableTarget::Host(file),
+            Self::Memory(bytes) => WritableTarget::Memory(bytes),
+        }
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    fn host(&self) -> &File {
+        match self {
+            Self::Host(file) => file.host(),
+            Self::Memory(_) => panic!("host fixtures are host-only"),
+        }
+    }
+}
+
 pub(super) enum BundleAccess {
     ReadOnly(ReadOnlyIo),
+    Writable(WritableAccess),
+}
+
+/// The write-side view of a writable access, from
+/// [`BundleAccess::writable_mut`]: the host file or the in-memory export
+/// destination. One enum, one dispatch, so the page layer never matches
+/// the backing kind itself.
+pub(super) enum WritableTarget<'a> {
     #[cfg(not(target_arch = "wasm32"))]
-    Writable {
-        file: WritableHostFile,
-        phase: WritePhase,
-    },
+    Host(&'a mut WritableHostFile),
+    Memory(&'a mut Vec<u8>),
+}
+
+impl WritableTarget<'_> {
+    pub(super) fn set_len(&mut self, len: u64) -> Result<()> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Host(file) => file.set_len(len),
+            Self::Memory(bytes) => {
+                let len = usize::try_from(len)
+                    .map_err(|_| Error::storage(".rl memory backing length overflow"))?;
+                bytes.resize(len, 0);
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) fn write_all_at(&mut self, pos: u64, data: &[u8]) -> Result<()> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Host(file) => file.write_all_at(pos, data),
+            Self::Memory(bytes) => write_window(bytes, pos, data),
+        }
+    }
+
+    pub(super) fn write_page(&mut self, page: u32, data: &[u8; PAGE]) -> Result<()> {
+        self.write_all_at(u64::from(page) * PAGE_U64, data)
+    }
+
+    pub(super) fn durability_barrier(&self) -> Result<()> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Host(file) => file.durability_barrier(),
+            Self::Memory(_) => Ok(()),
+        }
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn host_mut(&mut self) -> &mut File {
+        match self {
+            Self::Host(file) => file.host_mut(),
+            Self::Memory(_) => panic!("fault injection is host-only"),
+        }
+    }
 }
 
 impl BundleAccess {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn writable(file: WritableHostFile) -> Self {
-        Self::Writable {
-            file,
-            phase: WritePhase::Live(WritableState {
-                dirty: DirtyState::Clean,
-                selected: Vec::new(),
-                retired: Vec::new(),
-            }),
-        }
+        Self::Writable(WritableAccess::fresh(WritableBacking::Host(file)))
+    }
+
+    /// A fresh writable in-memory export destination (ADR-0935): the
+    /// destination a store exports into, opened by
+    /// [`BundleVfs::new_in_memory`](super::BundleVfs::new_in_memory).
+    pub(super) fn memory() -> Self {
+        Self::Writable(WritableAccess::fresh(WritableBacking::Memory(Vec::new())))
     }
 
     pub(super) fn len(&self) -> Result<u64> {
         match self {
             Self::ReadOnly(ro) => ro.len(),
-            #[cfg(not(target_arch = "wasm32"))]
-            Self::Writable { file, .. } => file.len(),
+            Self::Writable(access) => access.backing.len(),
         }
     }
 
     pub(super) fn read_exact_at(&mut self, pos: u64, buf: &mut [u8]) -> Result<()> {
         match self {
             Self::ReadOnly(ro) => ro.read_exact_at(pos, buf),
-            #[cfg(not(target_arch = "wasm32"))]
-            Self::Writable { file, .. } => file.read_exact_at(pos, buf),
+            Self::Writable(access) => access.backing.read_exact_at(pos, buf),
         }
     }
 
@@ -226,59 +329,49 @@ impl BundleAccess {
         Ok(buf)
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn check_writable(&self) -> Result<()> {
+    pub(super) fn writable_mut(&mut self) -> Result<(WritableTarget<'_>, &mut WritableState)> {
         match self {
             Self::ReadOnly(ro) => Err(ro.read_only_error()),
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn writable_mut(&mut self) -> Result<(&mut WritableHostFile, &mut WritableState)> {
-        match self {
-            Self::ReadOnly(ro) => Err(ro.read_only_error()),
-            Self::Writable {
-                file,
+            Self::Writable(WritableAccess {
+                backing,
                 phase: WritePhase::Live(state),
-            } => Ok((file, state)),
-            Self::Writable {
+            }) => Ok((backing.target_mut(), state)),
+            Self::Writable(WritableAccess {
                 phase: WritePhase::Failed,
                 ..
-            } => Err(Error::storage(PUBLICATION_FAILED_MSG)),
+            }) => Err(Error::storage(PUBLICATION_FAILED_MSG)),
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn check_writable(&mut self) -> Result<()> {
         self.writable_mut().map(|_| ())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn is_selected(&self, page: u32, count: u32) -> bool {
         let end = u64::from(page) + u64::from(count);
-        match self {
-            Self::Writable {
+        let selected = match self {
+            Self::ReadOnly(_) => return false,
+            Self::Writable(WritableAccess {
                 phase: WritePhase::Live(state),
                 ..
-            } => state.selected.iter().any(|e| {
-                u64::from(page) < u64::from(e.page) + u64::from(e.count) && u64::from(e.page) < end
-            }),
-            Self::ReadOnly(_)
-            | Self::Writable {
+            }) => &state.selected,
+            Self::Writable(WritableAccess {
                 phase: WritePhase::Failed,
                 ..
-            } => false,
-        }
+            }) => return false,
+        };
+        selected.iter().any(|e| {
+            u64::from(page) < u64::from(e.page) + u64::from(e.count) && u64::from(e.page) < end
+        })
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn fail_publication(&mut self) -> Result<()> {
         match self {
-            Self::Writable { phase, .. } => {
-                *phase = WritePhase::Failed;
+            Self::ReadOnly(ro) => Err(ro.read_only_error()),
+            Self::Writable(access) => {
+                access.phase = WritePhase::Failed;
                 Ok(())
             }
-            Self::ReadOnly(ro) => Err(ro.read_only_error()),
         }
     }
 
@@ -286,18 +379,25 @@ impl BundleAccess {
     pub(super) fn host(&self) -> &File {
         match self {
             Self::ReadOnly(ro) => ro.host(),
-            Self::Writable { file, .. } => file.host(),
+            Self::Writable(access) => access.backing.host(),
         }
     }
 
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(super) fn replace_writable_file(&mut self, next: File) -> Result<()> {
         match self {
-            Self::Writable { file, .. } => {
+            Self::ReadOnly(ro) => Err(ro.read_only_error()),
+            Self::Writable(WritableAccess {
+                backing: WritableBacking::Host(file),
+                ..
+            }) => {
                 *file = WritableHostFile::new(next);
                 Ok(())
             }
-            Self::ReadOnly(ro) => Err(ro.read_only_error()),
+            Self::Writable(WritableAccess {
+                backing: WritableBacking::Memory(_),
+                ..
+            }) => panic!("fault injection is host-only"),
         }
     }
 
@@ -305,10 +405,85 @@ impl BundleAccess {
     pub(super) fn is_publication_failed(&self) -> bool {
         matches!(
             self,
-            Self::Writable {
+            Self::Writable(WritableAccess {
                 phase: WritePhase::Failed,
                 ..
-            }
+            })
         )
     }
+
+    /// The export destination's container image, taken by move (ADR-0935):
+    /// a publish wrote into this exact buffer, so handing it back whole
+    /// avoids the second full copy a re-read would make. Only the live
+    /// [`WritableBacking::Memory`] form — the destination
+    /// [`BundleVfs::new_in_memory`](super::BundleVfs::new_in_memory), its
+    /// one constructor, builds — is an image of itself, and the crate
+    /// root's `export_bundle_image` seam (the one caller) consumes the
+    /// owned destination. A [`WritePhase::Failed`] destination's bytes are
+    /// the torn ones a failed publication left, so it refuses with that
+    /// state's own publication-failure verdict; any other backing refuses
+    /// rather than fabricating an image.
+    pub(super) fn into_image(self) -> Result<Vec<u8>> {
+        match self {
+            Self::ReadOnly(_) => Err(non_image()),
+            Self::Writable(WritableAccess {
+                phase: WritePhase::Failed,
+                ..
+            }) => Err(Error::storage(PUBLICATION_FAILED_MSG)),
+            Self::Writable(WritableAccess {
+                backing: WritableBacking::Memory(bytes),
+                phase: WritePhase::Live(_),
+            }) => Ok(bytes),
+            // The host file is never the export destination (its one
+            // constructor is the in-memory form); naming it keeps this
+            // dispatch exhaustive, so a new backing form is a compile
+            // error here rather than an image handed back by accident.
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Writable(WritableAccess {
+                backing: WritableBacking::Host(_),
+                phase: WritePhase::Live(_),
+            }) => Err(non_image()),
+        }
+    }
+}
+
+/// The one refusal text [`BundleAccess::into_image`] raises for a backing
+/// that is not the in-memory export destination — shared by the arms so
+/// the policy cannot drift by site.
+fn non_image() -> Error {
+    Error::storage(
+        "a .rl bundle backing that is not the in-memory export destination has no image to hand back",
+    )
+}
+
+/// The in-memory window write the export destination performs: the offset
+/// conversion and the end arithmetic fail as the one offset-overflow
+/// refusal, and the buffer grows (zero-filling the gap) to cover the
+/// write, exactly a host file's sparse write.
+fn write_window(bytes: &mut Vec<u8>, pos: u64, data: &[u8]) -> Result<()> {
+    let overflow = || Error::storage(".rl memory backing offset overflow");
+    let start = usize::try_from(pos).map_err(|_| overflow())?;
+    let end = start.checked_add(data.len()).ok_or_else(overflow)?;
+    if bytes.len() < end {
+        bytes.resize(end, 0);
+    }
+    bytes[start..end].copy_from_slice(data);
+    Ok(())
+}
+
+/// The in-memory window read the export destination performs: the offset
+/// conversion, the end arithmetic, and the bounds check all fail as the
+/// same `eof`.
+fn read_window(bytes: &[u8], pos: u64, buf: &mut [u8]) -> Result<()> {
+    let eof = || {
+        Error::from(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "eof",
+        ))
+    };
+    let start = usize::try_from(pos).map_err(|_| eof())?;
+    let end = start.checked_add(buf.len()).ok_or_else(eof)?;
+    let slice = bytes.get(start..end).ok_or_else(eof)?;
+    buf.copy_from_slice(slice);
+    Ok(())
 }

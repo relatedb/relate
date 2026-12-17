@@ -2,11 +2,17 @@
 use super::*;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn init_empty(mut file: WritableHostFile) -> Result<Bundle> {
-    file.set_len(PAGE_U64 * 2)?;
+use super::io::WritableHostFile;
+
+/// Initialize a fresh bundle over `access`: two superblock pages, no
+/// catalog. Target-neutral — the writable host constructors and the
+/// in-memory export destination (ADR-0935) both start here, and the
+/// access's own write dispatch refuses a read-only backing.
+pub(super) fn init_empty(mut access: BundleAccess) -> Result<Bundle> {
+    access.writable_mut()?.0.set_len(PAGE_U64 * 2)?;
     let mut b = Bundle {
         generation: 1,
-        ..Bundle::blank(BundleAccess::writable(file))
+        ..Bundle::blank(access)
     };
     write_superblock(&mut b)?;
     b.contents_barrier()?;
@@ -148,7 +154,6 @@ pub(super) fn read_super(access: &mut BundleAccess, page: u32) -> Result<Option<
     }))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn write_superblock(b: &mut Bundle) -> Result<()> {
     let mut buf = [0u8; PAGE];
     buf[OFF_MAGIC..OFF_MAGIC + 8].copy_from_slice(MAGIC);
@@ -169,15 +174,15 @@ pub(super) fn write_superblock(b: &mut Bundle) -> Result<()> {
     } else {
         SUPER_B
     };
-    #[cfg(test)]
-    {
-        b.io_counts.writes += 1;
-        b.inject_tear("super_tear", page, &buf[..OFF_CHECKSUM])?;
-    }
+    b.note_write(
+        false,
+        page,
+        Some(("super_tear", &buf[..OFF_CHECKSUM])),
+        None,
+    )?;
     b.access.writable_mut()?.0.write_page(page, &buf)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn encode_catalog_inodes(b: &Bundle) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     out.extend_from_slice(
@@ -211,7 +216,6 @@ fn encode_catalog_inodes(b: &Bundle) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn append_catalog_tail(out: &mut Vec<u8>, b: &Bundle) -> Result<()> {
     out.extend_from_slice(
         &u32::try_from(b.freelist.len())
@@ -230,7 +234,6 @@ fn append_catalog_tail(out: &mut Vec<u8>, b: &Bundle) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn commit_catalog(b: &mut Bundle) -> Result<Vec<Extent>> {
     let mut bytes = encode_catalog_inodes(b)?;
     let tail_max = b
@@ -260,12 +263,12 @@ fn commit_catalog(b: &mut Bundle) -> Result<Vec<Extent>> {
             .checked_add(i)
             .ok_or_else(|| Error::storage(".rl catalog page overflow"))?;
         let data: &[u8; PAGE] = bytes[s..s + PAGE].try_into().expect("padded catalog page");
-        #[cfg(test)]
-        {
-            b.io_counts.writes += 1;
-            b.inject_tear("catalog_tear", page, &data[..PAGE / 2])?;
-            b.fail("catalog_write")?;
-        }
+        b.note_write(
+            false,
+            page,
+            Some(("catalog_tear", &data[..PAGE / 2])),
+            Some("catalog_write"),
+        )?;
         b.access.writable_mut()?.0.write_page(page, data)?;
     }
     if used_pages < npages {
@@ -279,7 +282,6 @@ fn commit_catalog(b: &mut Bundle) -> Result<Vec<Extent>> {
     Ok(reclaim)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn persist(b: &mut Bundle) -> Result<()> {
     b.run_writable_publication(|b| {
         let next_generation = b
@@ -309,7 +311,6 @@ pub(super) fn persist(b: &mut Bundle) -> Result<()> {
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn wal_tail_hint(b: &Bundle) -> (u32, u64) {
     let mut best: Option<&Inode> = None;
     for (name, inode) in &b.inodes {

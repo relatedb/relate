@@ -514,6 +514,7 @@ pub(crate) mod wal {
     /// through, so they cannot disagree about what a WAL segment is.
     /// Which readable magics this binary also writes is
     /// [`SegmentMagic::is_written`]'s.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn is_readable(magic: &[u8; 8]) -> bool {
         SegmentMagic::decode(magic).is_some()
     }

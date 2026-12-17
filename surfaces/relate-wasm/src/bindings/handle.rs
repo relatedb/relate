@@ -196,6 +196,20 @@ impl HandleState {
         }
         outcome
     }
+
+    /// The export verdict (ADR-0935): export reads and never writes, so
+    /// every live handle serves its database — an in-memory store, a live
+    /// OPFS store, and the ephemeral read-only bundle view alike. A parked
+    /// (failed-reset) handle hands back no bytes: the database it can see
+    /// is the throwaway read-only sink, never a store the caller opened,
+    /// so it refuses with the shared read-only refusal rather than
+    /// exporting an empty image that looks like the caller's store.
+    pub(super) fn export_database(&self) -> Result<&Database, JsError> {
+        match self {
+            Self::Live(live) => Ok(&live.session.db),
+            Self::FailedReset => Err(read_only_refusal()),
+        }
+    }
 }
 
 fn session_from(opened: relate::Result<Database>) -> Result<Session, JsError> {

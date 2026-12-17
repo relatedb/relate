@@ -83,7 +83,9 @@ impl Connection {
     /// precedence over the one lost wait shape (the no-worker inline flush
     /// is the pre-fast-path behavior, and the flush is not the
     /// input-proportional recursion ADR-0259 provisions the worker
-    /// against). The degraded path logs one line to stderr.
+    /// against). The degraded path logs one line to stderr. On wasm32
+    /// there is no worker: the commit runs inline on this thread, so its
+    /// heartbeat is never due.
     ///
     /// ```
     /// use std::time::Duration;
@@ -104,8 +106,10 @@ impl Connection {
         // nothing waits and the heartbeat is never due.
         #[cfg(target_arch = "wasm32")]
         {
+            // State the drop that actually happens: nothing ticked it, and
+            // a stub heartbeat carries no resource to release first.
             drop(heartbeat);
-            return self.commit();
+            self.commit()
         }
         #[cfg(not(target_arch = "wasm32"))]
         {

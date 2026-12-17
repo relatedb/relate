@@ -298,6 +298,9 @@ pub(crate) struct CheckpointBusy<'a> {
 
 enum BusyOwner<'a> {
     Borrowed(&'a Shared),
+    // The rotation checkpoint moves its guard into its own thread: a
+    // native-only path, so the wasm32 build never constructs this.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Owned(Arc<Shared>),
 }
 
@@ -348,6 +351,7 @@ pub(crate) fn try_begin_checkpoint(shared: &Shared) -> Option<CheckpointBusy<'_>
 
 /// [`try_begin_checkpoint`] for a caller that hands the guard to a spawned
 /// thread, so it must own its `Shared`.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn try_begin_checkpoint_owned(shared: &Arc<Shared>) -> Option<CheckpointBusy<'static>> {
     mark_busy(shared).then(|| CheckpointBusy {
         shared: BusyOwner::Owned(Arc::clone(shared)),

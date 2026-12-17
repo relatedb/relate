@@ -34,6 +34,7 @@ mod builtin_static_argument_template_hits;
 mod builtin_static_argument_types;
 mod bundle_bytes_clone;
 mod bundle_bytes_clone_into_vfs;
+mod bundle_bytes_export;
 mod bundle_bytes_open;
 mod bytes_value;
 mod call_in_transactions_batch_pass;

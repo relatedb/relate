@@ -27,6 +27,32 @@ fn envelope_of(text: &str) -> serde_json::Value {
     serde_json::from_str(text).expect("wire envelope")
 }
 
+/// One string field of the object a worker phase posted; an absent or
+/// non-string field reads as empty, so a malformed post fails the
+/// assertion that consumes it.
+fn string_field(data: &JsValue, key: &str) -> String {
+    js_sys::Reflect::get(data, &JsValue::from_str(key))
+        .ok()
+        .and_then(|value| value.as_string())
+        .unwrap_or_default()
+}
+
+/// The boolean twin of [`string_field`].
+fn bool_field(data: &JsValue, key: &str) -> bool {
+    js_sys::Reflect::get(data, &JsValue::from_str(key))
+        .ok()
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+}
+
+/// A random OPFS store name with a one-letter test prefix.
+fn unique_store_name(prefix: char) -> String {
+    format!(
+        "{prefix}{:08x}",
+        (js_sys::Math::random() * 0xffff_ffff_u32 as f64) as u32
+    )
+}
+
 #[wasm_bindgen_test]
 fn an_options_object_reaches_the_engine_and_a_bad_key_is_refused() {
     // The default 500-hop ceiling refuses *1..700; the options object raises it.
@@ -352,23 +378,50 @@ async fn opfs_open_rejects_a_bad_name_before_touching_storage() {
 async fn opfs_worker_reopens_a_committed_node() {
     let glues = glue_urls();
     assert!(!glues.is_empty(), "no script URLs to load in the worker");
-    let name = format!(
-        "s{:08x}",
-        (js_sys::Math::random() * 0xffff_ffff_u32 as f64) as u32
-    );
+    let name = unique_store_name('s');
     let created = worker_phase(&glues, &name, "create").await;
     assert!(created.ok, "create failed: {}", created.message);
     let read = worker_phase(&glues, &name, "read").await;
     assert!(read.ok, "read failed: {}", read.message);
-    let body: serde_json::Value = serde_json::from_str(&read.raw).expect("wire envelope");
-    assert!(body["error"].is_null(), "query error: {}", read.raw);
+    let raw = string_field(&read.data, "raw");
+    let body = envelope_of(&raw);
+    assert!(body["error"].is_null(), "query error: {raw}");
     assert_eq!(body["rows"], serde_json::json!([{ "c": 1 }]));
 }
 
+/// ADR-0935: an OPFS store's `exportBundle` bytes clone back into a second
+/// OPFS name and read the same rows. Both halves need a dedicated worker
+/// (the sync access handles), so the export and the clone run in one.
+#[wasm_bindgen_test]
+async fn an_exported_opfs_bundle_clones_into_opfs_with_the_same_rows() {
+    let glues = glue_urls();
+    assert!(!glues.is_empty(), "no script URLs to load in the worker");
+    let name = unique_store_name('x');
+    let created = worker_phase(&glues, &name, "create").await;
+    assert!(created.ok, "create failed: {}", created.message);
+    let cloned = worker_phase(&glues, &name, "clone").await;
+    assert!(cloned.ok, "clone failed: {}", cloned.message);
+    let raw = string_field(&cloned.data, "raw");
+    let clone_raw = string_field(&cloned.data, "cloned");
+    let source = envelope_of(&raw);
+    let body = envelope_of(&clone_raw);
+    assert!(source["error"].is_null(), "source query error: {raw}");
+    assert!(body["error"].is_null(), "clone query error: {clone_raw}");
+    assert_eq!(
+        body["rows"], source["rows"],
+        "the clone reads the same rows"
+    );
+    assert_eq!(body["rows"], serde_json::json!([{ "k": 1 }]));
+}
+
+/// One worker phase's reply: the shared `ok`/`message` plus the whole
+/// posted object, whose phase-specific payload (`raw`, `cloned`, …) is
+/// read by key at the assertion site — a new phase adds a key, not a
+/// struct field.
 struct Phase {
     ok: bool,
     message: String,
-    raw: String,
+    data: JsValue,
 }
 
 async fn worker_phase(glues: &[String], name: &str, phase: &str) -> Phase {
@@ -400,19 +453,11 @@ async fn worker_phase(glues: &[String], name: &str, phase: &str) -> Phase {
     let data = JsFuture::from(incoming).await.expect("worker message");
     worker.terminate();
     let _ = Url::revoke_object_url(&url);
-    let ok = js_sys::Reflect::get(&data, &"ok".into())
-        .ok()
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let message = js_sys::Reflect::get(&data, &"message".into())
-        .ok()
-        .and_then(|v| v.as_string())
-        .unwrap_or_default();
-    let raw = js_sys::Reflect::get(&data, &"raw".into())
-        .ok()
-        .and_then(|v| v.as_string())
-        .unwrap_or_default();
-    Phase { ok, message, raw }
+    Phase {
+        ok: bool_field(&data, "ok"),
+        message: string_field(&data, "message"),
+        data,
+    }
 }
 
 /// Modules the worker can `import()` looking for `RelateDb.open`.
@@ -494,6 +539,16 @@ self.onmessage = async (event) => {
       if (body.error) throw new Error(body.error);
       db.free();
       self.postMessage({ ok: true });
+    } else if (data.phase === 'clone') {
+      // ADR-0935: export the live OPFS store, clone the bytes into a second
+      // OPFS name, and read the same rows from the source and the clone.
+      const bytes = db.exportBundle();
+      const source = db.execute('MATCH (n:Kept) RETURN n.k AS k', null);
+      db.free();
+      const clone = await mod.RelateDb.cloneBundle(bytes, 'opfs://' + data.name + 'c');
+      const cloned = clone.execute('MATCH (n:Kept) RETURN n.k AS k', null);
+      clone.free();
+      self.postMessage({ ok: true, raw: source, cloned });
     } else {
       const raw = db.execute('MATCH (n:Kept) RETURN count(n) AS c', null);
       db.free();

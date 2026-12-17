@@ -123,7 +123,7 @@ const db = await RelateDb.open("opfs://my-graph");
 thread the call throws an error saying OPFS needs a dedicated worker.
 `new RelateDb()` (in-memory) may run on the page thread.
 
-### Fetched `.rl` bundles: openBundle / cloneBundle
+### Fetched `.rl` bundles: openBundle / cloneBundle / exportBundle
 
 The host owns the `fetch()`; the engine takes the bytes. `RelateDb.openBundle(bytes)`
 opens a `.rl` bundle's bytes as a read-only handle (page thread fine — no OPFS
@@ -138,19 +138,31 @@ const view = RelateDb.openBundle(bytes);          // read-only, in memory
 const db = await RelateDb.cloneBundle(bytes, "opfs://graph"); // writable store
 ```
 
+The reverse is `db.exportBundle()`: it returns the handle's store as the exact
+bytes of a `.rl` bundle (a `Uint8Array`), ready to download, upload or save,
+and the same bytes reopen through `openBundle` — the image keeps the handle's
+own codec (the one `clone` keeps), and wasm32 decodes both codecs a handle
+there can hold, JSON and Markdown. Export reads and never writes, so every
+handle exports — in-memory, OPFS, and the read-only view. Commits after the
+last checkpoint are in the image, and an open explicit transaction is
+excluded (the image is the last committed state).
+
 The clone's destination pool must be empty — a name that already holds a
 store refuses `clone destination already exists`. wasm32 has no Parquet
-codec: browser-openable bundles need a JSON checkpoint
-(`relate clone --to-snapshot-format json`) or none yet; a
-Parquet-checkpoint bundle refuses with the codec-unavailable error.
-Malformed bytes throw the engine's typed
-storage error, never an empty database.
+codec: browser-openable bundles need a JSON or Markdown checkpoint or none
+yet. A native store already on the JSON codec exports a browser-openable
+image directly; a Parquet-codec store is republished with
+`relate clone --to-snapshot-format json`; a Parquet-checkpoint bundle
+refuses with the codec-unavailable error. Malformed bytes throw the engine's
+typed storage error, never an empty database.
 
 ### Preparing a bundle for the browser
 
 A `.rl` written by a native default open carries a Parquet checkpoint,
-which the wasm32 build does not decode (ADR-0085, ADR-0105). Such a
-bundle refuses on `openBundle`/`cloneBundle` with
+which the wasm32 build does not decode (ADR-0085, ADR-0105); so does a
+native `export_bundle` of a Parquet-codec store — an export of a store
+already on the JSON codec needs no republish. Such a bundle refuses on
+`openBundle`/`cloneBundle` with
 
 ```
 storage error: parquet snapshot codec is not compiled into this build (the browser (wasm32) build reads JSON or Markdown checkpoints only — republish the bundle with `relate clone --to-snapshot-format json SOURCE DEST.rl`)

@@ -176,6 +176,9 @@ fn renamed_env_error(
 /// spelling is itself a retired name (the pre-rename engine had already
 /// renamed them once): each names its current spelling directly, so the
 /// guard never points at a knob the engine also rejects.
+// Only the native environment scan reaches this; wasm32 has no
+// environment to rename.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn current_spelling(old: &str) -> Option<&'static str> {
     match old {
         "CYPHERLITE_MEMORY_LIMIT" => Some("RELATE_LOGICAL_GRAPH_SIZE_LIMIT"),
@@ -195,6 +198,9 @@ fn current_spelling(old: &str) -> Option<&'static str> {
 /// because Windows environment lookup is, and three knobs the pre-rename
 /// engine had already renamed once are guided to their *current*
 /// spelling, not the mechanical intermediate the engine also rejects.
+// The wasm32 early return leaves the native scan and its tail
+// unreachable there by construction, so the lint is scoped to this fn.
+#[cfg_attr(target_arch = "wasm32", allow(unreachable_code))]
 pub fn reject_cypherlite_env() -> Result<()> {
     // The scan iterates the whole environment. wasm32 has none —
     // `std::env::vars_os` is unsupported there and panics (the per-name

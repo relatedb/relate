@@ -84,16 +84,28 @@ drop is the implicit rollback).
   it first (`reset()` on a handle there). Bundle bytes must be the exact
   contents of a `.rl` file: `new Uint8Array(await (await
   fetch(url)).arrayBuffer())`.
-- **Bundles for the browser carry a JSON checkpoint** — wasm32 has no
-  Parquet codec (ADR-0085, ADR-0105): a bundle whose checkpoint is
-  Parquet (the native default) refuses on both `openBundle` and
+- **Hand a store back as bytes: `db.exportBundle()`** — returns the
+  handle's store as the exact bytes of a `.rl` bundle (ADR-0935), a
+  `Uint8Array` a page can download, upload or save; the same bytes
+  reopen through `openBundle` or a native `relate` open. The image keeps
+  the handle's own codec (the one `clone` keeps): a JSON handle exports
+  a JSON image and a Markdown vault view a Markdown image, both of which
+  this build's `openBundle` decodes. Export reads and never writes, so
+  every handle exports — `:memory:`, OPFS and the read-only `openBundle`
+  view. Uncheckpointed commits are in the image, and an open explicit
+  transaction is excluded (the image is the last committed state; it
+  does not refuse).
+- **Bundles for the browser carry a JSON or Markdown checkpoint** —
+  wasm32 has no Parquet codec (ADR-0085, ADR-0105): a bundle whose
+  checkpoint is Parquet refuses on both `openBundle` and
   `cloneBundle` with
   `storage error: parquet snapshot codec is not compiled into this build (the browser (wasm32) build reads JSON or Markdown checkpoints only — republish the bundle with \`relate clone --to-snapshot-format json SOURCE DEST.rl\`)`.
-  Republish browser-bound bundles with
+  Republish a Parquet-codec store with
   `relate clone --to-snapshot-format json data.rl web.rl` (`relate info
-  data.rl` names the codec first); a bundle with no checkpoint yet
-  opens too. Malformed bytes throw the engine's typed storage error
-  (never an empty database).
+  data.rl` names the codec first); a store already on the JSON codec
+  exports a browser-openable image directly, and a bundle with no
+  checkpoint yet opens too. Malformed bytes throw the engine's typed
+  storage error (never an empty database).
 - **`isWasmTrap` for poisoned instances** — a Rust panic traps the module
   (JS sees a `WebAssembly.RuntimeError`), and so does stack exhaustion
   (`Maximum call stack size exceeded` in Chromium/WebKit, `too much

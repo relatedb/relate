@@ -1,7 +1,7 @@
 //! Host-file open and locking for the single-file bundle, plus its
-//! in-memory bytes form (ADR-0835). The host half is native-only; the
-//! bytes constructors and the shared read-only load compile on every
-//! target (ADR-0836).
+//! in-memory forms (ADR-0835, ADR-0935). The host half is native-only;
+//! the in-memory constructors and the shared read-only load compile on
+//! every target (ADR-0836).
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::File;
 #[cfg(not(target_arch = "wasm32"))]
@@ -17,9 +17,9 @@ use crate::native_ownership::reject_nested;
 use super::super::native::lease::{existing_entry_or_not_found, take_lock, LockMode, OpenAdmit};
 #[cfg(not(target_arch = "wasm32"))]
 use super::super::native::{native_entry_kind, NativeEntryKind, NativeVfs};
-use super::catalog::load_peek;
 #[cfg(not(target_arch = "wasm32"))]
-use super::catalog::{init_empty, load_existing};
+use super::catalog::load_existing;
+use super::catalog::{init_empty, load_peek};
 #[cfg(not(target_arch = "wasm32"))]
 use super::io::{LockedHostFile, WritableHostFile};
 use super::{Bundle, BundleAccess, BundleVfs, Inner, ReadOnlyIo};
@@ -244,7 +244,7 @@ impl BundleVfs {
         let (_, file) = Self::lock_host(&path.into(), HostAdmit::Create)?;
         let file = WritableHostFile::new(file);
         let bundle = if backing_len_is_uninitialized(file.len()?) {
-            init_empty(file)?
+            init_empty(BundleAccess::writable(file))?
         } else {
             load_existing(file)?
         };
@@ -263,7 +263,7 @@ impl BundleVfs {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_create_exclusive(path: impl Into<PathBuf>) -> Result<Self> {
         let (_, file) = Self::lock_host(&path.into(), HostAdmit::CreateExclusive)?;
-        let bundle = init_empty(WritableHostFile::new(file))?;
+        let bundle = init_empty(BundleAccess::writable(WritableHostFile::new(file)))?;
         Ok(Self::from_parts(bundle))
     }
 
@@ -283,6 +283,61 @@ impl BundleVfs {
 
     pub(crate) fn open_read_only_bytes(bytes: Box<[u8]>) -> Result<Self> {
         Self::open_peeked_read_only(ReadOnlyIo::Bytes(bytes))
+    }
+
+    /// A fresh, empty bundle over a writable in-memory backing (ADR-0935):
+    /// the destination a store exports into, with no host file and no
+    /// lock. Everything the container writes lands in the buffer, and the
+    /// image is taken back out by move with
+    /// [`into_in_memory_image`](Self::into_in_memory_image).
+    /// Crate-internal like the bytes-in constructor: the published seam is
+    /// the crate root's `export_bundle_image`, the twin of
+    /// `bundle_bytes_vfs`.
+    pub(crate) fn new_in_memory() -> Result<Self> {
+        Ok(Self::from_parts(init_empty(BundleAccess::memory())?))
+    }
+
+    /// The exact `.rl` container bytes this export destination holds
+    /// (ADR-0935), consumed: the publish wrote into the owned
+    /// destination, so its buffer comes back by move — no whole-image
+    /// re-read and no second copy. The seam (`export_bundle_image`) holds
+    /// the only `Arc` once `publish` returns; its two refusals are a
+    /// handle that outlived the publish (a leaked `VfsFile`) and a
+    /// poisoned destination (the publish's lock holder panicked), never a
+    /// live store — and never bytes taken from torn state. Target-neutral
+    /// like the backing it reads. Crate-internal with
+    /// [`new_in_memory`](Self::new_in_memory).
+    pub(crate) fn into_in_memory_image(self: Arc<Self>) -> Result<Vec<u8>> {
+        let unshared =
+            || Error::storage(".rl export destination image is still held by an open handle");
+        let Self { inner } = Arc::try_unwrap(self).map_err(|_| unshared())?;
+        let Inner { bundle } = Arc::try_unwrap(inner).map_err(|_| unshared())?;
+        // A poisoned destination fences, like every other store mutex:
+        // the panic may have torn the buffer mid-publication, so its
+        // bytes are never handed back as the exact container image.
+        bundle
+            .into_inner()
+            .map_err(Error::from)?
+            .access
+            .into_image()
+    }
+
+    /// The `.rl` export destination of a publish (ADR-0935), owned by the
+    /// bundle layer like the in-memory constructors it composes: a fresh
+    /// writable in-memory bundle VFS — no host file, no lock — that
+    /// `publish` fills, answered as that bundle's exact container image,
+    /// taken back out of the owned destination by move (the buffer the
+    /// publish wrote, not a re-read copy). The crate root's
+    /// `export_bundle_image` is the forward the engine crosses, hidden
+    /// like `bundle_bytes_vfs`: a public in-memory constructor and image
+    /// accessor would name backings (a host file, the read-only bytes
+    /// form) the export destination can never be.
+    pub(crate) fn export_bundle_image(
+        publish: impl FnOnce(Arc<BundleVfs>) -> Result<()>,
+    ) -> Result<Vec<u8>> {
+        let vfs = Arc::new(BundleVfs::new_in_memory()?);
+        publish(Arc::clone(&vfs))?;
+        vfs.into_in_memory_image()
     }
 
     fn load_read_only(io: ReadOnlyIo) -> Result<(Self, u32, u64)> {

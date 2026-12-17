@@ -553,6 +553,8 @@ mod scan;
 mod state;
 use follow::{follow_walk, FollowContext, FollowOutcome};
 pub(crate) use open::empty_memory_wal_vfs;
+// The native ownership evidence reads this; no wasm32 module imports it.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use scan::parse_seg_name;
 use scan::*;
 use state::{

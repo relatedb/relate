@@ -170,12 +170,11 @@ fn bundle_wal_remaps_middle_page_and_crosses_boundary_after_rotation() {
         assert_eq!(extents.len(), 3);
         assert_eq!((extents[0].page, extents[0].count), (old - 1, 1));
         assert_eq!((extents[2].page, extents[2].count), (old + 1, 1));
-        let BundleAccess::Writable {
-            phase: WritePhase::Live(w),
-            ..
-        } = &b.access
-        else {
-            panic!("expected live Writable bundle");
+        let BundleAccess::Writable(access) = &b.access else {
+            panic!("expected a Writable bundle");
+        };
+        let WritePhase::Live(w) = &access.phase else {
+            panic!("expected a live Writable bundle");
         };
         assert!(w.retired.iter().any(|e| e.page == old));
     }

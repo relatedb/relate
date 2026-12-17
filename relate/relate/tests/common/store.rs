@@ -59,6 +59,15 @@ pub fn manifest_format_version(root: &std::path::Path) -> u64 {
         .expect("a manifest carries a numeric format_version")
 }
 
+/// The snapshot codec an existing store on `root` records, observed on a
+/// read-only open (a `.rl` bundle or a native directory alike) — the one
+/// probe the codec assertions share.
+pub fn store_codec(root: &std::path::Path) -> relate_storage::SnapshotCodecKind {
+    relate_storage::parse_uri_opening(relate_test_support::uri(root), None, None, true)
+        .unwrap()
+        .snapshot_codec()
+}
+
 /// Open a store's VFS by the storage crate's own path rule: the bundle VFS
 /// for a `.rl` file, the Native VFS for a directory. A `BundleVfs` holds
 /// the host file's exclusive flock, so the handle must be dropped before

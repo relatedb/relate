@@ -125,6 +125,9 @@ pub struct StoreTarget {
 /// The destination-already-exists storage error (ADR-0161): the typed
 /// [`Error::DestinationExists`] refusal, whose one body rendering lives
 /// with the variant in `relate_core` (`destination_exists_text`).
+// The wasm32 build's bundle opens have no destination-exists admission
+// (no host paths), so the helper's native callers are the only ones.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn destination_exists(path: &Path) -> Error {
     Error::DestinationExists {
         verb: None,
@@ -136,6 +139,7 @@ pub(crate) fn destination_exists(path: &Path) -> Error {
 /// [`Error::StoreNotFound`] an existing-only open raises for a store
 /// that is not there — the twin of [`destination_exists`], whose one
 /// body rendering likewise lives with the variant in `relate_core`.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn store_not_found(path: &Path) -> Error {
     Error::StoreNotFound {
         detail: Some(path.display().to_string()),
@@ -146,6 +150,7 @@ pub(crate) fn store_not_found(path: &Path) -> Error {
 /// `database not found: <path>` refusal the read-only bundle open, the
 /// cold store-info read and the bundle host's existing-entry admits
 /// share.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn missing_database(path: &Path) -> Error {
     Error::storage(format!("database not found: {}", path.display()))
 }
@@ -326,6 +331,19 @@ pub fn parse_bundle_bytes_with_vfs(
     config: Option<CodecOpenConfig>,
 ) -> Result<StoreTarget> {
     open_uri::bundle_store_target(vfs, requested, config)
+}
+
+/// The export destination of a `.rl` publish (ADR-0935): `publish` writes
+/// into a fresh writable in-memory bundle VFS — no host file, no lock —
+/// and the answer is that bundle's exact `.rl` container image, taken
+/// back out of the owned destination by move (the buffer the publish
+/// wrote, not a re-read copy). The one seam `Database::export_bundle`
+/// crosses, hidden like [`bundle_bytes_vfs`]: a public in-memory
+/// constructor and image accessor would name backings (a host file, the
+/// read-only bytes form) the export destination can never be.
+#[doc(hidden)]
+pub fn export_bundle_image(publish: impl FnOnce(Arc<BundleVfs>) -> Result<()>) -> Result<Vec<u8>> {
+    BundleVfs::export_bundle_image(publish)
 }
 
 /// The one mode-typed open entry: every [`OpenMode`] construction —

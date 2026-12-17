@@ -402,6 +402,19 @@ fn a_store_declaring_markdown_opens_as_a_markdown_vault() {
     assert!(files.iter().any(|path| path.ends_with(".md")), "{files:?}");
 }
 
+/// ADR-0935: the export keeps the source's codec, the clone's rule. A
+/// folder codec resolved through the provider is not a codec a `.rl`
+/// publish can encode (a clone into a folder destination refuses the same
+/// way), so the export refuses instead of planting the carried
+/// `relate.yaml` over a checkpoint of another codec.
+#[test]
+fn a_provider_folder_store_refuses_an_export_rather_than_mismatching_its_config() {
+    let dir = store("version: 1\nfolder:\n  codec: plines\n");
+    let db = Database::open_with(relate_test_support::uri(dir.path()), opts()).unwrap();
+    let err = db.export_bundle().unwrap_err();
+    assert!(err.to_string().contains("folder codec"), "{err}");
+}
+
 fn walk(dir: &Path) -> Vec<String> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {

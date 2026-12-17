@@ -5,10 +5,9 @@ use std::path::{Path, PathBuf};
 
 use relate::test_opts::{count, read_only, set_fail_after_dest, writable};
 use relate::{CloneOptions, Database, Error, OpenOptions, SnapshotCodecKind, Value};
-use relate_storage::parse_uri_opening;
 
 use crate::common;
-use common::store::{preview_rows, write_store_config};
+use common::store::{preview_rows, store_codec, write_store_config};
 use relate_test_support::fs_snapshot::snapshot_tree;
 use relate_test_support::{uri, walk_tree, ClearOnDrop};
 
@@ -48,13 +47,6 @@ fn files(root: &Path) -> Vec<(String, u64)> {
             std::fs::symlink_metadata(path).unwrap().len(),
         )
     })
-}
-
-/// The snapshot codec an existing store records, observed on a read-only open.
-fn store_codec(path: &Path) -> SnapshotCodecKind {
-    parse_uri_opening(uri(path), None, None, true)
-        .unwrap()
-        .snapshot_codec()
 }
 
 fn person_names(db: &Database) -> Vec<Vec<Value>> {

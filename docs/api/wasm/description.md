@@ -21,10 +21,16 @@ the container in memory — and
 `await RelateDb.cloneBundle(bytes, "opfs://name")` materializes the
 bytes into a writable OPFS store and returns its handle, so a
 downloaded graph becomes a durable browser store with one call. The
-wasm32 build decodes bundles whose checkpoint is JSON or Markdown, or
-none yet — browser-bound bundles publish with
-`relate clone --to-snapshot-format json`; a Parquet-checkpoint bundle
-refuses with the codec-unavailable error.
+reverse direction ships too (ADR-0935): `db.exportBundle()` hands any
+handle's store — in-memory, OPFS, or the read-only bundle view — back
+as the exact bytes of a `.rl` bundle, so a page can download, upload
+or save its graph. The image keeps the handle's own codec — the one
+`clone` keeps (ADR-0163) — so the exporting build's own `openBundle`
+decodes what it exported. The wasm32 build decodes bundles whose
+checkpoint is JSON or Markdown, or none yet: a JSON handle's export is
+browser-openable as-is, and a Parquet source (a native default store)
+is republished with `relate clone --to-snapshot-format json`; a
+Parquet-checkpoint bundle refuses with the codec-unavailable error.
 
 ### Preparing a bundle for the browser
 

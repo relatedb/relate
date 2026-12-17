@@ -10,6 +10,7 @@ mod connection;
 mod engines;
 mod execute_options;
 mod explain;
+mod export;
 mod follow;
 mod gate;
 mod notifications;
