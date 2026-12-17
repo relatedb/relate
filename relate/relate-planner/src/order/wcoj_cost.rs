@@ -151,19 +151,8 @@ fn base_directed_edge_fanout(
             .map(|(m, inbound)| m.sum.saturating_add(inbound)),
     };
 
-    let directed_sum = primary_sum.or_else(|| {
-        if rel.types.is_empty() {
-            return None;
-        }
-        let mut total = 0u128;
-        for rel_type in &rel.types {
-            total = total.saturating_add(u128::from(stats.rel_type_rows(rel_type)?));
-        }
-        Some(match dir_from_bound {
-            Direction::Both => total.saturating_mul(2),
-            Direction::Outgoing | Direction::Incoming => total,
-        })
-    });
+    let directed_sum =
+        primary_sum.or_else(|| super::walk_cost::rel_type_rows_total(rel, dir_from_bound, stats));
 
     match directed_sum {
         Some(sum) => {

@@ -13,13 +13,13 @@ use relate_core::Result;
 use relate_ir::{path_pattern_vars, Expr, MatchMode, PathPattern};
 use relate_names::SmallName;
 use relate_planner::{
-    evaluate_cross_clause_cost, evaluate_cross_clause_cost_with_distinct, MatchStrategy,
+    cross_clause_anchor_var, evaluate_cross_clause_cost, AnchorRows, CrossClauseCost, MatchStrategy,
 };
 
 use crate::ctx::ExecCtx;
 use crate::exec::ladder_facts::MatchClauseInputs;
 use crate::exec::sink::SinkProjection;
-use crate::hash_seed::IdMap;
+use crate::hash_seed::{IdMap, IdSet};
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::{node_candidates, LadderArm, UsedRels, WalkLadder};
 use crate::row::Row;
@@ -122,6 +122,83 @@ fn cross_clause_applies<'p>(
     Some(shared)
 }
 
+struct CrossClauseDecision<'p> {
+    shared_vars: Vec<&'p SmallName>,
+    conjuncts: Vec<Expr>,
+    cost: CrossClauseCost,
+}
+
+fn rows_are_distinct_on(rows: &[Row], var: &SmallName) -> bool {
+    let mut seen = IdSet::default();
+    for row in rows {
+        let Some(id) = try_row_node_id(row, var) else {
+            return false;
+        };
+        if !seen.insert(id) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Single decision head for whether a cross-clause hash join applies and pays.
+///
+/// Decides distinctness lazily without constructing or workspace-charging a
+/// [`SemiMask`]: first prices as [`AnchorRows::Multiset`], and only when that
+/// pays (and isn't overridden) checks whether the expanded anchor endpoint
+/// ([`cross_clause_anchor_var`]) is distinct across `rows`, re-pricing with
+/// [`AnchorRows::Distinct`] if so.
+fn cross_clause_join_decision<'p>(
+    graph: &ExecGraph<'_>,
+    rows: &[Row],
+    patterns: &'p [PathPattern],
+    match_mode: MatchMode,
+    where_clause: Option<&Expr>,
+    params: &std::collections::BTreeMap<String, relate_core::Value>,
+    planning_override: bool,
+) -> Option<CrossClauseDecision<'p>> {
+    if !planning_override && rows.len() < min_side_rows() {
+        return None;
+    }
+    let shared_vars = cross_clause_applies(patterns, match_mode, rows, where_clause)?;
+    let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
+    let conjunct_refs: Vec<&Expr> = conjuncts.iter().collect();
+    let stats = GraphStats::new(graph.base(), params);
+    let mut cost = evaluate_cross_clause_cost(
+        &patterns[0],
+        &shared_vars,
+        &conjunct_refs,
+        rows.len() as u128,
+        &stats,
+        AnchorRows::Multiset,
+    );
+    if !planning_override {
+        if !cost.pays {
+            return None;
+        }
+        if let Some(anchor_var) = cross_clause_anchor_var(&patterns[0], &shared_vars) {
+            if rows_are_distinct_on(rows, anchor_var) {
+                cost = evaluate_cross_clause_cost(
+                    &patterns[0],
+                    &shared_vars,
+                    &conjunct_refs,
+                    rows.len() as u128,
+                    &stats,
+                    AnchorRows::Distinct,
+                );
+                if !cost.pays {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(CrossClauseDecision {
+        shared_vars,
+        conjuncts,
+        cost,
+    })
+}
+
 pub(crate) fn cross_clause_hash_join_eligible_and_pays(
     graph: &ExecGraph<'_>,
     rows: &[Row],
@@ -129,28 +206,16 @@ pub(crate) fn cross_clause_hash_join_eligible_and_pays(
     where_clause: Option<&Expr>,
     params: &std::collections::BTreeMap<String, relate_core::Value>,
 ) -> bool {
-    if rows.len() < min_side_rows() {
-        return false;
-    }
-    let Some(shared_vars) = cross_clause_applies(
+    cross_clause_join_decision(
+        graph,
+        rows,
         patterns,
         MatchMode::DifferentRelationships,
-        rows,
         where_clause,
-    ) else {
-        return false;
-    };
-    let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
-    let conjunct_refs: Vec<&Expr> = conjuncts.iter().collect();
-    let stats = GraphStats::new(graph.base(), params);
-    evaluate_cross_clause_cost(
-        &patterns[0],
-        &shared_vars,
-        &conjunct_refs,
-        rows.len() as u128,
-        &stats,
+        params,
+        false,
     )
-    .pays
+    .is_some()
 }
 
 /// Check if pattern-internal variables are unused downstream, allowing `BuildTable::Multiplicity`.
@@ -388,41 +453,36 @@ pub(crate) fn try_cross_clause_hash_join(
         return Ok(None);
     }
 
-    let Some(shared_vars) = cross_clause_applies(patterns, match_mode, rows, where_clause) else {
-        return Ok(None);
-    };
-
     #[cfg(test)]
     let forced = super::HASH_JOIN_FORCED.with(std::cell::Cell::get);
     #[cfg(not(test))]
     let forced = false;
 
     let planner_selected = planned_strategy == Some(MatchStrategy::HashJoinCrossClause);
+    let planning_override = forced || planner_selected;
 
-    if !forced && !planner_selected && rows.len() < min_side_rows() {
+    let Some(CrossClauseDecision {
+        shared_vars,
+        conjuncts,
+        cost,
+    }) = cross_clause_join_decision(
+        ctx.graph,
+        rows,
+        patterns,
+        match_mode,
+        where_clause,
+        ctx.params,
+        planning_override,
+    )
+    else {
         return Ok(None);
-    }
+    };
 
-    let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
-    let conjunct_refs: Vec<&Expr> = conjuncts.iter().collect();
     let primary_var = shared_vars[0];
     let semi_mask = Rc::new(SemiMask::from_rows(
         rows.iter().filter_map(|r| try_row_node_id(r, primary_var)),
         |&id| id,
     )?);
-    let distinct_anchor = semi_mask.distinct_count() == rows.len();
-    let stats = GraphStats::new(ctx.graph.base(), ctx.params);
-    let cost = evaluate_cross_clause_cost_with_distinct(
-        &patterns[0],
-        &shared_vars,
-        &conjunct_refs,
-        rows.len() as u128,
-        &stats,
-        distinct_anchor,
-    );
-    if !forced && !planner_selected && !cost.pays {
-        return Ok(None);
-    }
     let search_end = cost.cheapest_end;
 
     let mut pat = patterns[0].clone();

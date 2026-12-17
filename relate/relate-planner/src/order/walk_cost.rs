@@ -1,6 +1,6 @@
 //! Hop-degree and multi-hop walk cost pricing for pattern ordering.
 
-use relate_ir::{NodePattern, RelPattern};
+use relate_ir::{Direction, NodePattern, RelPattern};
 use relate_names::{NamedToken, RelTypeId};
 
 use crate::stats::{NoPatternStats, PatternStats};
@@ -131,7 +131,8 @@ fn scale_degree(
     priced_degree(rows, hop, stats, hop_rows, scale).unwrap_or(rows)
 }
 
-/// One hop's fanout bound for a kernel's cost gate (LABS-991).
+/// One hop's fanout bound for a kernel's cost gate (LABS-991), over distinct
+/// seed nodes ([`HopRows::Seeds`]).
 ///
 /// Exactly-one-type rels ride their per-type priced degree when statistics can
 /// name one; untyped and alternated (`[:A|B]`) rels — and single-type hops
@@ -140,9 +141,7 @@ fn scale_degree(
 /// across a chain's hops) so the upper bound never under-approximates via
 /// per-type mean sums. A hop leaving the walk's seed on the rel's start side
 /// only: in-degree and undirected shapes have no histogram to ride and keep
-/// the input row count, as does a stats source with no histogram. Used by
-/// `relate-executor`'s kernel cost gate and the planner's
-/// `per_row_expand_cost` cross-clause cost.
+/// the input row count, as does a stats source with no histogram.
 pub fn apply_hop_bound(
     rows: u128,
     start: &NodePattern,
@@ -150,20 +149,41 @@ pub fn apply_hop_bound(
     seed_is_start: bool,
     stats: &dyn PatternStats,
 ) -> u128 {
-    let single = RelTypes::of(rel).single();
-    if let Some(priced) = single.and_then(|rel_type| {
-        priced_degree_for_type(
-            rows,
-            Hop::new(start, rel, seed_is_start),
-            rel_type,
-            stats,
-            HopRows::Seeds,
-            1,
-        )
-    }) {
+    hop_bound(
+        rows,
+        Hop::new(start, rel, seed_is_start),
+        stats,
+        HopRows::Seeds,
+    )
+}
+
+/// [`apply_hop_bound`] over a path multiset ([`HopRows::Paths`]) — without the
+/// distinct-seed edge-total clamp. Used when the input rows may repeat the same
+/// anchor node (e.g. two-pattern and non-distinct cross-clause nested
+/// expansion).
+pub(super) fn apply_path_hop_bound(
+    rows: u128,
+    start: &NodePattern,
+    rel: &RelPattern,
+    seed_is_start: bool,
+    stats: &dyn PatternStats,
+) -> u128 {
+    hop_bound(
+        rows,
+        Hop::new(start, rel, seed_is_start),
+        stats,
+        HopRows::Paths,
+    )
+}
+
+fn hop_bound(rows: u128, hop: Hop<'_>, stats: &dyn PatternStats, hop_rows: HopRows) -> u128 {
+    let single = RelTypes::of(hop.rel).single();
+    if let Some(priced) =
+        single.and_then(|rel_type| priced_degree_for_type(rows, hop, rel_type, stats, hop_rows, 1))
+    {
         return priced;
     }
-    if !seed_is_start {
+    if !hop.seed_is_start {
         return rows;
     }
     stats
@@ -182,6 +202,20 @@ fn rel_type_rows_sum(rel: &RelPattern, stats: &dyn PatternStats) -> Option<u128>
         stats
             .rel_type_rows(rel_type)
             .map(|n| acc.saturating_add(u128::from(n)))
+    })
+}
+
+/// Direction-aware sum of `stats.rel_type_rows` across all listed types on
+/// `rel`, doubled when traversing `Direction::Both`.
+pub(super) fn rel_type_rows_total(
+    rel: &RelPattern,
+    dir: Direction,
+    stats: &dyn PatternStats,
+) -> Option<u128> {
+    let total = rel_type_rows_sum(rel, stats)?;
+    Some(match dir {
+        Direction::Both => total.saturating_mul(2),
+        Direction::Outgoing | Direction::Incoming => total,
     })
 }
 

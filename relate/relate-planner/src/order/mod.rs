@@ -11,6 +11,7 @@ use relate_names::{LabelId, NamedToken, RelTypeId};
 
 use crate::stats::{DegreeDir, DirectionalDegreeStats, PatternStats, TwoHopShape};
 
+mod cross_clause;
 #[cfg(test)]
 mod degree_stats_tests;
 mod estimate;
@@ -28,6 +29,10 @@ mod wcoj_cost;
 #[cfg(test)]
 mod wcoj_tests;
 
+pub use cross_clause::{
+    cross_clause_anchor_var, evaluate_cross_clause_cost, AnchorRows, CrossClauseCost,
+    CrossClauseSearchEnd,
+};
 pub use estimate::{
     best_seek, crossover_scan_rows, endpoint_estimate, plain_limit_declines_mixed_union,
     plan_value_buckets, range_seek_gated, where_conjuncts_of, Basis, Bound, Estimate, SeekPick,
@@ -43,11 +48,8 @@ use reverse::{
     path_endpoints, pattern_inline_refs, pattern_own_vars, reversal_safe,
 };
 pub use selectivity::SelectivityBucket;
-pub use strategy::{
-    evaluate_cross_clause_cost, evaluate_cross_clause_cost_with_distinct, CrossClauseCost,
-    CrossClauseSearchEnd, MatchStrategy, HASH_JOIN_MIN_SIDE_ROWS,
-};
 pub(crate) use strategy::{plan_clause_strategies, plan_match_strategies, ClausePlan};
+pub use strategy::{MatchStrategy, HASH_JOIN_MIN_SIDE_ROWS};
 pub use walk_cost::{apply_degree, apply_hop_bound, apply_path_degree, seed_rows, walk_cost, Hop};
 use walk_cost::{scale_rate, score_multi_hop_work, score_output_walk, RelTypes, WalkCost};
 pub use wcoj::{

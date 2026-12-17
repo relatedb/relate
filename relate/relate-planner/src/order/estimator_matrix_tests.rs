@@ -4,7 +4,7 @@
 //! mixed fixed+varlen crossovers.
 
 use super::strategy_tests::{plan_strategy as strategy_at, StubStats as MatrixStats};
-use crate::{evaluate_cross_clause_cost, CrossClauseSearchEnd, MatchStrategy};
+use crate::{evaluate_cross_clause_cost, AnchorRows, CrossClauseSearchEnd, MatchStrategy};
 
 #[test]
 fn asymmetric_n_to_1_cross_clause_flips_on_selectivity() {
@@ -332,12 +332,20 @@ fn cross_clause_search_end_respects_walk_cost_and_named_path_lock() {
         panic!("expected MATCH");
     };
     let p_var = patterns[0].nodes[0].variable.as_ref().expect("p variable");
-    let cost = evaluate_cross_clause_cost(&patterns[0], &[p_var], &[], 5_000, &stats);
+    let cost = evaluate_cross_clause_cost(
+        &patterns[0],
+        &[p_var],
+        &[],
+        5_000,
+        &stats,
+        AnchorRows::Multiset,
+    );
     assert_eq!(cost.cheapest_end, CrossClauseSearchEnd::End);
     assert!(cost.pays);
 
     // Zero carried rows must decline cleanly.
-    let zero_cost = evaluate_cross_clause_cost(&patterns[0], &[p_var], &[], 0, &stats);
+    let zero_cost =
+        evaluate_cross_clause_cost(&patterns[0], &[p_var], &[], 0, &stats, AnchorRows::Multiset);
     assert!(!zero_cost.pays);
 
     // Single-node pattern must decline without underflow.
@@ -353,8 +361,14 @@ fn cross_clause_search_end_respects_walk_cost_and_named_path_lock() {
         .variable
         .as_ref()
         .expect("p variable");
-    let single_cost =
-        evaluate_cross_clause_cost(&single_pats[0], &[single_var], &[], 5_000, &stats);
+    let single_cost = evaluate_cross_clause_cost(
+        &single_pats[0],
+        &[single_var],
+        &[],
+        5_000,
+        &stats,
+        AnchorRows::Multiset,
+    );
     assert_eq!(single_cost.cheapest_end, CrossClauseSearchEnd::Start);
     assert!(!single_cost.pays);
 
@@ -367,7 +381,14 @@ fn cross_clause_search_end_respects_walk_cost_and_named_path_lock() {
         panic!("expected MATCH");
     };
     let p_var = patterns[0].nodes[0].variable.as_ref().expect("p variable");
-    let named_cost = evaluate_cross_clause_cost(&patterns[0], &[p_var], &[], 5_000, &stats);
+    let named_cost = evaluate_cross_clause_cost(
+        &patterns[0],
+        &[p_var],
+        &[],
+        5_000,
+        &stats,
+        AnchorRows::Multiset,
+    );
     assert_eq!(named_cost.cheapest_end, CrossClauseSearchEnd::Start);
     assert!(!named_cost.pays);
 
@@ -391,7 +412,14 @@ fn cross_clause_search_end_respects_walk_cost_and_named_path_lock() {
     };
     let q7_p = q7_pats[0].nodes[0].variable.as_ref().expect("p var");
     let q7_conj = crate::where_conjuncts_of(q7_where.as_ref());
-    let q7_cost = evaluate_cross_clause_cost(&q7_pats[0], &[q7_p], &q7_conj, 500, &q7_stats);
+    let q7_cost = evaluate_cross_clause_cost(
+        &q7_pats[0],
+        &[q7_p],
+        &q7_conj,
+        500,
+        &q7_stats,
+        AnchorRows::Multiset,
+    );
     assert_eq!(q7_cost.cheapest_end, CrossClauseSearchEnd::End);
     assert!(
         q7_cost.pays,
@@ -463,19 +491,36 @@ fn a_build_that_walks_nearly_as_many_edges_as_the_nested_expansion_does_not_pay(
         &stats,
     );
     let a_var = patterns[0].nodes[0].variable.as_ref().expect("a variable");
-    let near = evaluate_cross_clause_cost(&patterns[0], &[a_var], &[], 130_000, &stats);
+    let near = evaluate_cross_clause_cost(
+        &patterns[0],
+        &[a_var],
+        &[],
+        130_000,
+        &stats,
+        AnchorRows::Multiset,
+    );
     assert!(
         !near.pays,
         "a 1.8M-edge build against 2.34M nested edges must not pay"
     );
     // The same pattern with enough carried rows that the build walks under
     // half the nested edges still pays.
-    let far = evaluate_cross_clause_cost(&patterns[0], &[a_var], &[], 400_000, &stats);
+    let far = evaluate_cross_clause_cost(
+        &patterns[0],
+        &[a_var],
+        &[],
+        400_000,
+        &stats,
+        AnchorRows::Multiset,
+    );
     assert!(
         far.pays,
         "a 1.8M-edge build against 7.2M nested edges still pays"
     );
+}
 
+#[test]
+fn a_distinct_anchor_over_an_unfiltered_one_hop_expansion_does_not_pay() {
     // Distinct carried anchor on a skewed 1-hop full-graph expansion (e.g.
     // `MATCH (u:N)-[:E]->(:N) WITH u, count(*) AS od MATCH (u)-[:E]->(v:N)`):
     // even when `(u)` is unlabeled in the second MATCH and has a large degree
@@ -487,16 +532,33 @@ fn a_build_that_walks_nearly_as_many_edges_as_the_nested_expansion_does_not_pay(
         .tail("N", "E", 1_000);
     let q24_pats = super::tests::patterns_of("MATCH (u)-[:E]->(v:N) RETURN count(*)", &skewed);
     let u_var = q24_pats[0].nodes[0].variable.as_ref().expect("u variable");
-    let q24_cost = crate::evaluate_cross_clause_cost_with_distinct(
+    let q24_cost = evaluate_cross_clause_cost(
         &q24_pats[0],
         &[u_var],
         &[],
         81_306,
         &skewed,
-        true,
+        AnchorRows::Distinct,
     );
     assert!(
         !q24_cost.pays,
         "distinct anchor over unfiltered 1-hop expansion must not build an O(|E|) hash table"
+    );
+
+    // End-to-end strategy selection: `WITH u, count(*) AS od` proves `u` is
+    // distinct, so the planner itself selects `MorselPipeline`, not
+    // `HashJoinCrossClause`.
+    let q24_full = "MATCH (u:N)-[:E]->(:N) WITH u, count(*) AS od \
+                    MATCH (u)-[:E]->(v:N) RETURN v.id, sum(od)";
+    let plan = crate::plan_with_stats(
+        relate_front::parse_and_lower(q24_full).expect("valid"),
+        &mut |_| false,
+        &skewed,
+    )
+    .expect("valid plan");
+    assert_eq!(
+        plan.match_strategies.get(&(0, 2)).copied(),
+        Some(MatchStrategy::MorselPipeline),
+        "planner must propagate single-key WITH grouping distinctness to the cross-clause cost gate"
     );
 }
