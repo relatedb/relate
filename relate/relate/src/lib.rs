@@ -12,6 +12,8 @@ mod execute_options;
 mod explain;
 mod export;
 mod follow;
+#[cfg(test)]
+mod fsm_model_tests;
 mod gate;
 mod notifications;
 mod ontology;
@@ -780,7 +782,7 @@ impl Database {
     /// always is. A `Follow` or `Writable` open is, after [`Self::demote`],
     /// until [`Self::promote`] takes the writer lease again (ADR-0440).
     pub fn is_read_only(&self) -> bool {
-        !self.inner.writable.load(Ordering::Acquire)
+        self.inner.write_role.is_read_only()
     }
 
     /// Whether this handle was opened [`OpenMode::Follow`] (ADR-0440).

@@ -333,7 +333,7 @@ fn workspace_limit_setting_enables_only_when_positive() {
         ..OpenOptions::default()
     })
     .unwrap();
-    assert_eq!(on.capacity, Some(8192));
+    assert_eq!(on.capacity, std::num::NonZeroU64::new(8192));
     let zero_option = resolve_token_limits(&OpenOptions {
         concurrent_logical_workspace_limit: Some(0),
         ..OpenOptions::default()

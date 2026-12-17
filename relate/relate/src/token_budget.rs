@@ -5,6 +5,7 @@
 //! already running. The ledger holds it until drop.
 
 use std::collections::{BTreeMap, HashMap};
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,11 +18,11 @@ use relate_core::{Error, Result, TokenOutcome, Value};
 use web_time::Instant;
 
 /// Limits resolved at open. `None` leaves admission off. `Some` is the
-/// pool capacity in logical bytes; the off state does not invent a zero
-/// pool.
+/// non-zero pool capacity in logical bytes; the off state allocates neither a
+/// pool nor a peak cache.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TokenLimits {
-    pub capacity: Option<u64>,
+    pub capacity: Option<NonZeroU64>,
 }
 
 /// How long an observed peak stays usable.
@@ -47,7 +48,7 @@ impl PeakKey {
     }
 }
 
-struct PeakCache {
+pub(crate) struct PeakCache {
     entries: Mutex<HashMap<PeakKey, (u64, Instant)>>,
 }
 
@@ -117,40 +118,67 @@ pub struct TokenPoolSnapshot {
 /// Notified when `reserved` crosses from the admission ceiling into the tail.
 type CeilingHook = Arc<dyn Fn(TokenPoolSnapshot) + Send + Sync>;
 
-struct Pool {
-    capacity: u64,
+pub(crate) struct Pool {
+    capacity: NonZeroU64,
     reserved: AtomicU64,
     /// The common path does not lock this.
     ceiling_hook: Mutex<Option<CeilingHook>>,
 }
 
 impl Pool {
-    fn admission_ceiling(&self) -> u64 {
-        self.capacity.saturating_sub(admission_tail(self.capacity))
+    fn capacity(&self) -> u64 {
+        self.capacity.get()
     }
 
-    /// New work leaves the tail free. Running growth uses [`PeakPool::try_grow`].
-    fn try_admit(&self, cost: u64) -> bool {
-        if cost == 0 {
-            return true;
+    fn admission_ceiling(&self) -> u64 {
+        let cap = self.capacity();
+        cap.saturating_sub(admission_tail(cap))
+    }
+
+    fn plan_refusal(&self) -> PlanRefusal {
+        PlanRefusal {
+            capacity: self.capacity,
+            admission_ceiling: self.admission_ceiling(),
         }
-        let ceiling = self.admission_ceiling();
+    }
+
+    fn admit(self: &Arc<Self>, cost: u64) -> Result<TokenLedger> {
+        let cost = cost.max(PEAK_ADMISSION_FLOOR);
+        if !self.try_admit(cost) {
+            return Err(self.plan_refusal().capacity_exceeded(cost));
+        }
+        Ok(TokenLedger::new(
+            self.capacity(),
+            cost,
+            Arc::clone(self) as Arc<dyn PeakPool>,
+        ))
+    }
+
+    /// Atomically add `amount` to `reserved` if the sum stays within `bound`,
+    /// returning `(previous, next)` on success. Shared by `try_admit` and
+    /// `try_grow` so one CAS loop owns bounded reservation growth.
+    fn reserve_bounded(&self, amount: u64, bound: u64) -> Option<(u64, u64)> {
         let mut current = self.reserved.load(Ordering::Relaxed);
         loop {
-            let next = match current.checked_add(cost) {
-                Some(next) if next <= ceiling => next,
-                _ => return false,
-            };
+            let next = current.checked_add(amount).filter(|&n| n <= bound)?;
             match self.reserved.compare_exchange_weak(
                 current,
                 next,
                 Ordering::AcqRel,
                 Ordering::Relaxed,
             ) {
-                Ok(_) => return true,
+                Ok(_) => return Some((current, next)),
                 Err(now) => current = now,
             }
         }
+    }
+
+    /// New work leaves the tail free. Running growth uses [`PeakPool::try_grow`].
+    fn try_admit(&self, cost: u64) -> bool {
+        cost == 0
+            || self
+                .reserve_bounded(cost, self.admission_ceiling())
+                .is_some()
     }
 
     /// One notification per crossing into the tail. Growth that stays above
@@ -169,7 +197,7 @@ impl Pool {
         if let Some(hook) = hook {
             hook(TokenPoolSnapshot {
                 reserved,
-                capacity: self.capacity,
+                capacity: self.capacity(),
             });
         }
     }
@@ -180,31 +208,50 @@ impl PeakPool for Pool {
         if extra == 0 {
             return true;
         }
-        let mut current = self.reserved.load(Ordering::Relaxed);
-        loop {
-            let next = match current.checked_add(extra) {
-                Some(next) if next <= self.capacity => next,
-                _ => return false,
-            };
-            match self.reserved.compare_exchange_weak(
-                current,
-                next,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => {
-                    self.note_ceiling(current, next);
-                    return true;
-                }
-                Err(now) => current = now,
-            }
-        }
+        let Some((previous, next)) = self.reserve_bounded(extra, self.capacity()) else {
+            return false;
+        };
+        self.note_ceiling(previous, next);
+        true
     }
 
     fn release(&self, amount: u64) {
         if amount > 0 {
             self.reserved.fetch_sub(amount, Ordering::AcqRel);
         }
+    }
+}
+
+/// Active-pool parameters carried by [`HoldAttempt::Refused`] so callers can
+/// build the typed refusal without querying a possibly-disabled budget.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PlanRefusal {
+    capacity: NonZeroU64,
+    admission_ceiling: u64,
+}
+
+impl PlanRefusal {
+    /// The one workspace-limit error constructor shared by statement admission
+    /// (`Pool::admit`) and plan-hold refusal (`Self::into_error`).
+    fn capacity_exceeded(self, cost: u64) -> Error {
+        let cost = cost.max(PEAK_ADMISSION_FLOOR);
+        let retryable = cost <= self.admission_ceiling;
+        Error::resource_limit_with_receipt(
+            Error::CONCURRENT_LOGICAL_WORKSPACE_LIMIT,
+            self.capacity.get(),
+            retryable,
+            relate_core::ExecutionReceipt {
+                peak_logical_bytes: cost,
+                outcome: TokenOutcome::CapacityExceeded,
+            },
+        )
+    }
+
+    /// The workspace-limit error for a plan reservation that did not fit.
+    /// A plan larger than the ceiling is not retryable; a plan blocked by
+    /// other reservations is.
+    pub(crate) fn into_error(self, logical: u64) -> Error {
+        self.capacity_exceeded(rounded_logical_bytes(logical))
     }
 }
 
@@ -215,7 +262,7 @@ pub(crate) enum HoldAttempt {
     /// The bytes are reserved. Drop releases them.
     Held(PlanHold),
     /// The pool could not take the bytes. Nothing was reserved.
-    Refused,
+    Refused(PlanRefusal),
 }
 
 /// Logical bytes reserved in the workspace pool for one plan. The cache
@@ -275,60 +322,55 @@ impl Drop for PlanHold {
     }
 }
 
-pub(crate) struct TokenBudget {
-    enabled: bool,
-    capacity: u64,
-    pool: Arc<Pool>,
-    peaks: PeakCache,
+pub(crate) enum TokenBudget {
+    Off,
+    Active { pool: Arc<Pool>, peaks: PeakCache },
 }
 
 impl TokenBudget {
     pub(crate) fn new(limits: TokenLimits) -> Arc<Self> {
-        let enabled = limits.capacity.is_some();
-        let capacity = limits.capacity.unwrap_or(0);
-        Arc::new(Self {
-            enabled,
-            capacity,
-            pool: Arc::new(Pool {
-                capacity,
-                reserved: AtomicU64::new(0),
-                ceiling_hook: Mutex::new(None),
-            }),
-            peaks: PeakCache::new(),
+        Arc::new(match limits.capacity {
+            None => Self::Off,
+            Some(capacity) => Self::Active {
+                pool: Arc::new(Pool {
+                    capacity,
+                    reserved: AtomicU64::new(0),
+                    ceiling_hook: Mutex::new(None),
+                }),
+                peaks: PeakCache::new(),
+            },
         })
     }
 
     /// Live reservation. `None` when admission is off: a disabled budget
     /// reserves nothing, so it has no pool state to report.
     pub(crate) fn snapshot(&self) -> Option<TokenPoolSnapshot> {
-        if !self.enabled {
-            return None;
+        match self {
+            Self::Off => None,
+            Self::Active { pool, .. } => Some(TokenPoolSnapshot {
+                reserved: pool.reserved.load(Ordering::Relaxed),
+                capacity: pool.capacity(),
+            }),
         }
-        Some(TokenPoolSnapshot {
-            reserved: self.pool.reserved.load(Ordering::Relaxed),
-            capacity: self.capacity,
-        })
     }
 
     /// Install the tail-crossing callback. A later call replaces it.
     /// Admission off keeps the hook unset because that pool is never charged.
     pub(crate) fn on_ceiling(&self, hook: impl Fn(TokenPoolSnapshot) + Send + Sync + 'static) {
-        if !self.enabled {
-            return;
+        if let Self::Active { pool, .. } = self {
+            *pool.ceiling_hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(hook));
         }
-        *self
-            .pool
-            .ceiling_hook
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(hook));
     }
 
     /// Cached peak for this statement, or one token when nothing is remembered.
     pub(crate) fn admission_cost(&self, key: &PeakKey) -> u64 {
-        self.peaks
-            .peak(key, self.pool.admission_ceiling())
-            .unwrap_or(PEAK_ADMISSION_FLOOR)
-            .max(PEAK_ADMISSION_FLOOR)
+        match self {
+            Self::Off => PEAK_ADMISSION_FLOOR,
+            Self::Active { pool, peaks } => peaks
+                .peak(key, pool.admission_ceiling())
+                .unwrap_or(PEAK_ADMISSION_FLOOR)
+                .max(PEAK_ADMISSION_FLOOR),
+        }
     }
 
     /// Reserve `cost` against the pool, leaving the tail for running
@@ -336,15 +378,11 @@ impl TokenBudget {
     /// representation (mirroring [`Self::snapshot`]), so no caller
     /// re-derives `enabled()` to build its own no-op ledger. The returned
     /// ledger releases that reservation on drop.
-    /// The admission primitive the tests drive directly (production
-    /// statements reserve through [`Self::reserve_keyed`], which owns the
-    /// off gate and the key construction).
-    #[cfg(test)]
     pub(crate) fn reserve(&self, cost: u64) -> Option<Result<TokenLedger>> {
-        if !self.enabled {
-            return None;
+        match self {
+            Self::Off => None,
+            Self::Active { pool, .. } => Some(pool.admit(cost)),
         }
-        Some(self.admit(cost))
     }
 
     /// Reserve the floor for work that runs outside any statement but owns
@@ -353,36 +391,7 @@ impl TokenBudget {
     /// charges the pool like a statement's does, and the ledger releases
     /// on drop.
     pub(crate) fn reserve_floor(&self) -> Option<Result<TokenLedger>> {
-        if !self.enabled {
-            return None;
-        }
-        Some(self.admit(PEAK_ADMISSION_FLOOR))
-    }
-
-    /// The admission body, gated once by the callers above: `reserve`,
-    /// `reserve_keyed` and `reserve_floor` own their own gate so the inner path never
-    /// re-checks the flag and an inner `None` is unrepresentable.
-    fn admit(&self, cost: u64) -> Result<TokenLedger> {
-        let cost = cost.max(PEAK_ADMISSION_FLOOR);
-        if !self.pool.try_admit(cost) {
-            // A cost above the door can never fit under this configuration.
-            // At or below the door, only concurrent reservations blocked it.
-            let retryable = cost <= self.pool.admission_ceiling();
-            return Err(Error::resource_limit_with_receipt(
-                Error::CONCURRENT_LOGICAL_WORKSPACE_LIMIT,
-                self.capacity,
-                retryable,
-                relate_core::ExecutionReceipt {
-                    peak_logical_bytes: cost,
-                    outcome: TokenOutcome::CapacityExceeded,
-                },
-            ));
-        }
-        Ok(TokenLedger::new(
-            self.capacity,
-            cost,
-            Arc::clone(&self.pool) as Arc<dyn PeakPool>,
-        ))
+        self.reserve(PEAK_ADMISSION_FLOOR)
     }
 
     /// Reserve a statement's admission, constructing its key only when
@@ -397,15 +406,15 @@ impl TokenBudget {
         cypher: &str,
         params: &BTreeMap<String, Value>,
     ) -> Option<Result<(TokenLedger, PeakKey)>> {
-        if !self.enabled {
+        let Self::Active { pool, .. } = self else {
             return None;
-        }
+        };
         let key = match commit_ts() {
             Ok(commit_ts) => PeakKey::new(commit_ts, cypher, params),
             Err(e) => return Some(Err(e)),
         };
         let cost = self.admission_cost(&key);
-        Some(self.admit(cost).map(|ledger| (ledger, key)))
+        Some(pool.admit(cost).map(|ledger| (ledger, key)))
     }
 
     /// Reserve `logical` bytes for a retained plan under the admission
@@ -421,77 +430,59 @@ impl TokenBudget {
     pub(crate) fn try_hold_grow(&self, logical: u64) -> Option<PlanHold> {
         match self.try_hold(logical, false) {
             HoldAttempt::Held(hold) => Some(hold),
-            HoldAttempt::Off | HoldAttempt::Refused => None,
+            HoldAttempt::Off | HoldAttempt::Refused(_) => None,
         }
     }
 
     fn try_hold(&self, logical: u64, ceiling: bool) -> HoldAttempt {
-        if !self.enabled {
+        let Self::Active { pool, .. } = self else {
             return HoldAttempt::Off;
-        }
+        };
         let bytes = rounded_logical_bytes(logical);
         if bytes == 0 {
             return HoldAttempt::Off;
         }
         let admitted = if ceiling {
-            self.pool.try_admit(bytes)
+            pool.try_admit(bytes)
         } else {
-            self.pool.try_grow(bytes)
+            pool.try_grow(bytes)
         };
         if admitted {
             HoldAttempt::Held(PlanHold {
                 bytes,
-                pool: Arc::clone(&self.pool),
+                pool: Arc::clone(pool),
             })
         } else {
-            HoldAttempt::Refused
+            HoldAttempt::Refused(pool.plan_refusal())
         }
-    }
-
-    /// The workspace-limit error for a plan reservation that did not fit.
-    /// A plan larger than the ceiling is not retryable; a plan blocked by
-    /// other reservations is.
-    pub(crate) fn plan_refusal(&self, logical: u64) -> Error {
-        let cost = rounded_logical_bytes(logical).max(PEAK_ADMISSION_FLOOR);
-        let retryable = cost <= self.pool.admission_ceiling();
-        Error::resource_limit_with_receipt(
-            Error::CONCURRENT_LOGICAL_WORKSPACE_LIMIT,
-            self.capacity,
-            retryable,
-            relate_core::ExecutionReceipt {
-                peak_logical_bytes: cost,
-                outcome: TokenOutcome::CapacityExceeded,
-            },
-        )
     }
 
     /// Fill the admission ceiling except `leave` bytes. Tests use this to
     /// pin the pool without running a second statement.
     #[cfg(test)]
     pub(crate) fn occupy_leaving(&self, leave: u64) -> Option<PlanHold> {
-        if !self.enabled {
+        let Self::Active { pool, .. } = self else {
             return None;
-        }
-        let reserved = self.pool.reserved.load(Ordering::Relaxed);
-        let slack = self
-            .pool
+        };
+        let reserved = pool.reserved.load(Ordering::Relaxed);
+        let slack = pool
             .admission_ceiling()
             .saturating_sub(reserved)
             .saturating_sub(leave);
-        if slack == 0 || !self.pool.try_admit(slack) {
+        if slack == 0 || !pool.try_admit(slack) {
             return None;
         }
         Some(PlanHold {
             bytes: slack,
-            pool: Arc::clone(&self.pool),
+            pool: Arc::clone(pool),
         })
     }
 
     /// Remember a peak this statement actually reached. A door rejection
     /// must not call this.
     pub(crate) fn observe(&self, key: PeakKey, peak: u64) {
-        if self.enabled {
-            self.peaks.observe(key, peak);
+        if let Self::Active { peaks, .. } = self {
+            peaks.observe(key, peak);
         }
     }
 }
@@ -644,7 +635,8 @@ mod tests {
 
     fn limits(enabled: bool, capacity: u64) -> Arc<TokenBudget> {
         TokenBudget::new(TokenLimits {
-            capacity: enabled.then_some(capacity),
+            capacity: enabled
+                .then(|| NonZeroU64::new(capacity).expect("test capacity must be non-zero")),
         })
     }
 
@@ -654,13 +646,24 @@ mod tests {
         PeakKey::new(commit_ts, cypher, &params)
     }
 
+    fn active_peaks(budget: &TokenBudget) -> &PeakCache {
+        match budget {
+            TokenBudget::Active { peaks, .. } => peaks,
+            TokenBudget::Off => panic!("expected active token budget"),
+        }
+    }
+
     #[test]
     fn disabled_budget_reserves_nothing() {
         // The off state's one representation: `reserve` answers `None`, so
         // no ledger exists to refuse, count, or release.
         let budget = limits(false, 1);
+        assert!(matches!(&*budget, TokenBudget::Off));
+        assert!(budget.snapshot().is_none());
         assert!(budget.reserve(10).is_none());
-        assert_eq!(budget.pool.reserved.load(Ordering::Relaxed), 0);
+        assert!(budget.reserve_floor().is_none());
+        assert!(matches!(budget.try_hold_admitted(Q), HoldAttempt::Off));
+        assert!(budget.try_hold_grow(Q).is_none());
     }
 
     #[test]
@@ -722,7 +725,7 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(budget.pool.reserved.load(Ordering::Relaxed), 0);
+        assert_eq!(budget.snapshot().unwrap().reserved, 0);
     }
 
     #[test]
@@ -737,8 +740,7 @@ mod tests {
 
         let old_expiry = Instant::now() + Duration::from_secs(1);
         {
-            let mut entries = budget
-                .peaks
+            let mut entries = active_peaks(&budget)
                 .entries
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
@@ -748,8 +750,7 @@ mod tests {
 
         assert_eq!(budget.admission_cost(&admissible), ceiling);
         assert_eq!(budget.admission_cost(&oversized), ceiling + 1);
-        let entries = budget
-            .peaks
+        let entries = active_peaks(&budget)
             .entries
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -786,7 +787,7 @@ mod tests {
             .reserve(budget.admission_cost(&statement))
             .unwrap()
             .unwrap();
-        assert_eq!(budget.pool.reserved.load(Ordering::Relaxed), 40 * Q);
+        assert_eq!(budget.snapshot().unwrap().reserved, 40 * Q);
         let other = key(1, "MATCH (n) RETURN n", 1);
         assert_eq!(budget.admission_cost(&other), Q);
         let err = match budget.reserve(40 * Q) {

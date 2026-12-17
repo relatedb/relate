@@ -17,46 +17,48 @@ use crate::checkpoint::{begin_commit_publication, lock_wal_checked};
 use crate::commit_timing::{CommitTiming, CommitTimingBuf, TimingSink};
 use crate::{Error, Result, Shared};
 
-/// RAII owner of group-commit leadership: `shared` is `Some` while leadership
-/// is held and cleared on normal exit or inside `release_and_fail`; `Drop`
-/// handles only lock-error or unwind exits so `has_leader` can never stay
-/// stuck and leadership is never released twice.
-struct LeaderGuard<'a> {
-    shared: Option<&'a Arc<Shared>>,
+enum LeaderState<'a> {
+    Held(&'a Arc<Shared>),
+    Released,
 }
 
+/// RAII owner of group-commit leadership: `Held` while leadership is active
+/// and `Released` after normal drain completion or `release_and_fail`; `Drop`
+/// handles unwind exits so leadership is never stuck and never released twice.
+struct LeaderGuard<'a>(LeaderState<'a>);
+
 impl<'a> LeaderGuard<'a> {
-    fn drain(shared: &'a Arc<Shared>) -> Result<()> {
-        let mut guard = Self {
-            shared: Some(shared),
-        };
+    fn drain(shared: &'a Arc<Shared>) {
+        let mut guard = Self(LeaderState::Held(shared));
         loop {
             let batch = {
-                let mut gc = shared.group.lock()?;
-                let batch = std::mem::take(&mut gc.queue);
-                if batch.is_empty() {
-                    gc.end_leadership();
-                    guard.shared = None;
-                    return Ok(());
+                let mut gc = shared.lock_group();
+                match gc.take_batch_or_finish() {
+                    Some(batch) => batch,
+                    None => {
+                        guard.disarm();
+                        return;
+                    }
                 }
-                batch
             };
             if let Err(e) = flush_group(shared, batch) {
                 guard.release_and_fail(&e);
-                // Every slot in `batch` and in the residual queue already
-                // received its outcome on its waiter; return `Ok(())` so the
-                // leader reads its own slot's outcome from `waiter.wait()?`.
-                return Ok(());
+                return;
             }
         }
     }
 
+    fn disarm(&mut self) {
+        self.0 = LeaderState::Released;
+    }
+
     fn release_and_fail(&mut self, error: &Error) {
-        let Some(shared) = self.shared.take() else {
+        let LeaderState::Held(shared) = std::mem::replace(&mut self.0, LeaderState::Released)
+        else {
             return;
         };
         let rest = {
-            let mut gc = shared.group.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut gc = shared.lock_group();
             gc.end_leadership()
         };
         fail_waiters(rest.into_iter().map(|slot| slot.waiter), error);
@@ -71,19 +73,52 @@ impl Drop for LeaderGuard<'_> {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct GroupCommit {
-    queue: Vec<CommitSlot>,
-    has_leader: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EnqueueRole {
+    Leader,
+    Follower,
 }
 
-impl GroupCommit {
-    /// The one place leadership ends: clears `has_leader` and hands back
-    /// whatever is still queued (empty on the normal exit, the residue to
-    /// fail on an error or unwind exit).
-    fn end_leadership(&mut self) -> Vec<CommitSlot> {
-        self.has_leader = false;
-        std::mem::take(&mut self.queue)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) enum GroupCommit<S = CommitSlot> {
+    #[default]
+    Idle,
+    Active {
+        queue: Vec<S>,
+    },
+}
+
+impl<S> GroupCommit<S> {
+    pub(crate) fn enqueue(&mut self, slot: S) -> EnqueueRole {
+        match self {
+            Self::Idle => {
+                *self = Self::Active { queue: vec![slot] };
+                EnqueueRole::Leader
+            }
+            Self::Active { queue } => {
+                queue.push(slot);
+                EnqueueRole::Follower
+            }
+        }
+    }
+
+    pub(crate) fn take_batch_or_finish(&mut self) -> Option<Vec<S>> {
+        match self {
+            Self::Active { queue } if !queue.is_empty() => Some(std::mem::take(queue)),
+            Self::Active { .. } | Self::Idle => {
+                *self = Self::Idle;
+                None
+            }
+        }
+    }
+
+    /// The one place leadership ends on error or unwind: transitions to
+    /// `Idle` and hands back any residual queued slots to fail.
+    pub(crate) fn end_leadership(&mut self) -> Vec<S> {
+        match std::mem::replace(self, Self::Idle) {
+            Self::Idle => Vec::new(),
+            Self::Active { queue } => queue,
+        }
     }
 
     /// No leader flushing a batch and nothing waiting to join one —
@@ -91,23 +126,24 @@ impl GroupCommit {
     /// `ensure_writable` has refused every new admission, so this can
     /// only become true and stay true.
     pub(crate) fn is_quiescent(&self) -> bool {
-        !self.has_leader && self.queue.is_empty()
+        matches!(self, Self::Idle)
     }
+}
 
+impl GroupCommit<CommitSlot> {
     fn commit(shared: &Arc<Shared>, slot: CommitSlot) -> Result<()> {
-        let is_leader = {
-            let mut gc = shared.group.lock()?;
+        let role = {
+            let mut gc = shared.lock_group();
             shared.check_healthy()?;
             // Authoritative admission. `ensure_writable` above can pass, then
             // `demote` can set `draining` and observe an empty queue, before this
             // slot is pushed. Re-checking under the group lock means the write
             // either joins the queue the drain waits on or is refused retryably.
             crate::ensure_writable(shared)?;
-            gc.queue.push(slot);
-            !std::mem::replace(&mut gc.has_leader, true)
+            gc.enqueue(slot)
         };
-        if is_leader {
-            LeaderGuard::drain(shared)?;
+        if role == EnqueueRole::Leader {
+            LeaderGuard::drain(shared);
         }
         Ok(())
     }
@@ -246,5 +282,29 @@ pub(super) fn flush_group(shared: &Arc<Shared>, batch: Vec<CommitSlot>) -> Resul
             waiters.fail_all(&e);
             Err(e)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn group_commit_transitions_prevent_stranded_waiters() {
+        let mut gc = GroupCommit::<u8>::default();
+        assert!(gc.is_quiescent());
+        assert_eq!(gc.take_batch_or_finish(), None);
+        assert!(gc.is_quiescent());
+
+        assert_eq!(gc.enqueue(1), EnqueueRole::Leader);
+        assert!(!gc.is_quiescent());
+        assert_eq!(gc.enqueue(2), EnqueueRole::Follower);
+
+        assert_eq!(gc.take_batch_or_finish(), Some(vec![1, 2]));
+        assert!(!gc.is_quiescent());
+
+        assert_eq!(gc.enqueue(3), EnqueueRole::Follower);
+        assert_eq!(gc.end_leadership(), vec![3]);
+        assert!(gc.is_quiescent());
     }
 }

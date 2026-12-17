@@ -166,11 +166,8 @@ impl Connection {
         // so the transaction stays in place for its owner.
         let txn = self
             .txn
-            .as_ref()
+            .ref_for_mode(mode)
             .ok_or_else(|| Error::semantic("no transaction"))?;
-        if !txn.mode.commits_as(mode) {
-            return Err(Error::semantic("no transaction"));
-        }
         txn.refuse_if_failed()?;
         // The statement deadline, armed once for the commit's own steps —
         // the re-check here and the gate ([`Self::admit_and_flush`]) — so a
@@ -200,7 +197,7 @@ impl Connection {
             scratch,
             pin,
             ..
-        } = self.txn.take().expect("checked present above");
+        } = *self.txn.take_for_mode(mode).expect("checked present above");
         // The transaction's pin, released when the drained commit ends on
         // every path — the gate still reads its snapshot.
         let pin = shared.graph.reattach_pin(pin);

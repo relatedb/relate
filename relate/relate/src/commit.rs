@@ -31,12 +31,16 @@ use bulk_batch::BulkBatchPlan;
 use gate::AdmittingBatch;
 #[cfg(test)]
 use group::flush_group;
+#[cfg(test)]
+pub(crate) use group::EnqueueRole;
 use group::GroupBatchCommit;
 pub(crate) use group::{try_wal_commit, GroupCommit};
 use preflight::commit_preflighted;
 use records::{encode_for_append, Admitted};
 #[cfg(test)]
 use records::{CommitSlot, CommitWaiter};
+#[cfg(test)]
+pub(crate) use records::{WaiterCompletion, WaiterSlot};
 
 /// The ADR-0310 bookmark string form of a commit timestamp — the one
 /// spelling of the engine's bookmark (`relate:<n>`, ADR-0502 §7),

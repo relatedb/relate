@@ -33,30 +33,14 @@ pub enum StreamEvent {
     Batch(Vec<Vec<Value>>),
 }
 
-/// Whether [`query_streaming_impl`](Connection::query_streaming_impl)
-/// charges the rows it hands the consumer to the statement's workspace
-/// reservation. `query`'s collecting consumer retains every row, so it
-/// pays the same charge the materialized result did; a streaming surface
-/// that retains nothing (a socket writer) runs uncharged — what the
-/// consumer itself retains is its own.
+/// Whether [`query_streaming_impl`](Connection::query_streaming_impl) collects
+/// rows for `query` (charging retained batches, skipping `Columns` delivery) or
+/// streams them to an external consumer (emitting `Columns` with authored
+/// renames, capturing the first row for type stamping, uncharged).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Charge {
-    /// Charge each engine-delivered batch to the statement's ledger — the
-    /// collecting consumer's policy, keeping `query`'s pool accounting
-    /// identical to the materialized path's.
+enum ConsumerMode {
     Collect,
-    /// Never charge: the consumer owns whatever it retains.
-    Consumer,
-}
-
-/// Whether an [`EventSink`] delivers [`StreamEvent::Columns`] to its
-/// consumer. A collecting consumer drops the announcement — its result
-/// header already carries the names — so it skips building and dispatching
-/// the column vector. A streaming consumer emits the announcement once.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ColumnsDelivery {
-    Emit,
-    Skip,
+    Stream,
 }
 
 /// A streamed statement's authored column spellings (ADR-0663, ADR-0682),
@@ -122,46 +106,39 @@ impl<'a> ConsumerStream<'a> {
     }
 }
 
+/// Mode-specific state of [`EventSink`]: collecting mode owns the workspace
+/// charge and row meter; streaming mode owns the first-row type-stamp capture
+/// and column-rename slot.
+enum SinkMode<'a> {
+    Collecting {
+        charge: WorkspaceCharge,
+        charged_bytes: u64,
+        /// Identity set across batches: a payload shared by rows of different
+        /// batches is charged once, as the materialized walk charges it. The
+        /// collecting consumer keeps every row, so the counted allocations
+        /// outlive the meter.
+        meter: relate_executor::ResultRowsMeter,
+    },
+    Streaming {
+        first_row: Option<Vec<Value>>,
+        renames: &'a ColumnRenames,
+    },
+}
+
 /// The engine-facing half of a streaming call: serves the caller's closure
-/// as the engine's [`RowConsumer`], captures the first delivered row (the
-/// result header's per-column type stamp derives from it — the streamed
-/// result itself carries no rows to stamp from), and — under
-/// [`Charge::Collect`] — charges the delivered rows to the statement's
-/// workspace ledger as they land, the materialized path's
-/// `retain_result_rows` policy applied per batch.
+/// as the engine's [`RowConsumer`], keeping collecting-only accounting and
+/// streaming-only header/rename state strictly separated in [`SinkMode`].
 struct EventSink<'a> {
     on_event: &'a mut (dyn FnMut(StreamEvent) -> Result<BatchFlow> + Send),
-    first_row: Option<Vec<Value>>,
-    charge: Option<WorkspaceCharge>,
-    charged_bytes: u64,
-    /// Identity set across batches: a payload shared by rows of different
-    /// batches is charged once, as the materialized walk charges it. The
-    /// collecting consumer keeps every row, so the counted allocations
-    /// outlive the meter.
-    meter: relate_executor::ResultRowsMeter,
-    delivery: ColumnsDelivery,
-    renames: &'a ColumnRenames,
+    mode: SinkMode<'a>,
 }
 
 impl<'a> EventSink<'a> {
     fn new(
         on_event: &'a mut (dyn FnMut(StreamEvent) -> Result<BatchFlow> + Send),
-        charge: Charge,
-        delivery: ColumnsDelivery,
-        renames: &'a ColumnRenames,
+        mode: SinkMode<'a>,
     ) -> Self {
-        Self {
-            on_event,
-            first_row: None,
-            charge: match charge {
-                Charge::Collect => Some(WorkspaceCharge::empty()),
-                Charge::Consumer => None,
-            },
-            charged_bytes: 0,
-            meter: relate_executor::ResultRowsMeter::default(),
-            delivery,
-            renames,
-        }
+        Self { on_event, mode }
     }
 
     /// Close the streamed call over its finished result: a result the
@@ -173,14 +150,18 @@ impl<'a> EventSink<'a> {
     /// `transfer_to_ledger` epilogue.
     fn finish(mut self, result: &mut QueryResult, engaged: bool) -> Result<()> {
         if engaged {
-            if let Some(first) = self.first_row.as_deref() {
+            if let SinkMode::Streaming {
+                first_row: Some(first),
+                ..
+            } = &self.mode
+            {
                 result.header.column_types =
                     crate::result::stamp_column_types(result.header.columns.len(), Some(first));
             }
         } else {
             replay_result(&mut self, result)?;
         }
-        if let Some(charge) = self.charge.take() {
+        if let SinkMode::Collecting { charge, .. } = self.mode {
             charge.transfer_to_ledger();
         }
         Ok(())
@@ -206,16 +187,15 @@ impl<'a> EventSink<'a> {
 
 impl RowConsumer for EventSink<'_> {
     fn columns(&mut self, columns: &[String]) -> Result<()> {
-        if matches!(self.delivery, ColumnsDelivery::Skip) {
+        let SinkMode::Streaming { renames, .. } = &self.mode else {
             return Ok(());
-        }
-        if !self.renames.has_renames() {
+        };
+        if !renames.has_renames() {
             return self.announce(columns.to_vec());
         }
         // The authored spellings (ADR-0663) replace the plan's names here,
         // before the caller sees the announcement.
-        let guard = self
-            .renames
+        let guard = renames
             .slot
             .lock()
             .expect("the column renames slot is never poisoned: no holder panics");
@@ -241,16 +221,24 @@ impl RowConsumer for EventSink<'_> {
     }
 
     fn batch(&mut self, rows: Vec<Vec<Value>>) -> Result<BatchFlow> {
-        if matches!(self.delivery, ColumnsDelivery::Emit) && self.first_row.is_none() {
-            self.first_row = rows.first().cloned();
-        }
-        if workspace_accounting() {
-            if let Some(charge) = &mut self.charge {
-                // The cumulative measure of what the collector holds: each
-                // batch's bytes as it lands, the same per-batch rule the
-                // inter-clause drain follows.
-                self.charged_bytes += self.meter.add(&rows);
-                charge.resize(self.charged_bytes)?;
+        match &mut self.mode {
+            SinkMode::Streaming { first_row, .. } => {
+                if first_row.is_none() {
+                    *first_row = rows.first().cloned();
+                }
+            }
+            SinkMode::Collecting {
+                charge,
+                charged_bytes,
+                meter,
+            } => {
+                if workspace_accounting() {
+                    // The cumulative measure of what the collector holds: each
+                    // batch's bytes as it lands, the same per-batch rule the
+                    // inter-clause drain follows.
+                    *charged_bytes += meter.add(&rows);
+                    charge.resize(*charged_bytes)?;
+                }
             }
         }
         (self.on_event)(StreamEvent::Batch(rows))
@@ -268,7 +256,7 @@ impl RowConsumer for EventSink<'_> {
 /// answers a `DISCARD` after the commit. A cancel token firing after the
 /// commit point is ignored: the replay never consults it (ADR-0923).
 fn replay_result(sink: &mut EventSink<'_>, result: &mut QueryResult) -> Result<()> {
-    if matches!(sink.delivery, ColumnsDelivery::Emit) {
+    if matches!(sink.mode, SinkMode::Streaming { .. }) {
         sink.announce(result.header.columns.clone())?;
     }
     let rows = std::mem::take(&mut result.rows);
@@ -306,8 +294,7 @@ impl Connection {
                 }
                 Ok(BatchFlow::Continue)
             },
-            Charge::Collect,
-            ColumnsDelivery::Skip,
+            ConsumerMode::Collect,
         )?;
         if let Some(first) = rows.first() {
             result.header.column_types =
@@ -383,14 +370,7 @@ impl Connection {
         token: CancelToken,
         mut on_batch: impl FnMut(StreamEvent) -> Result<BatchFlow> + Send,
     ) -> Result<QueryResult> {
-        self.query_streaming_impl(
-            cypher,
-            params,
-            &token,
-            &mut on_batch,
-            Charge::Consumer,
-            ColumnsDelivery::Emit,
-        )
+        self.query_streaming_impl(cypher, params, &token, &mut on_batch, ConsumerMode::Stream)
     }
 
     /// The unstaged form of [`Self::query_streaming_staged_impl`]: the
@@ -402,10 +382,9 @@ impl Connection {
         params: BTreeMap<String, Value>,
         token: &CancelToken,
         on_event: &mut (dyn FnMut(StreamEvent) -> Result<BatchFlow> + Send),
-        charge: Charge,
-        delivery: ColumnsDelivery,
+        mode: ConsumerMode,
     ) -> Result<QueryResult> {
-        self.query_streaming_staged_impl(cypher, params, token, on_event, charge, delivery)?
+        self.query_streaming_staged_impl(cypher, params, token, on_event, mode)?
             .into_result()
     }
 
@@ -447,8 +426,7 @@ impl Connection {
             params,
             &token,
             &mut on_batch,
-            Charge::Consumer,
-            ColumnsDelivery::Emit,
+            ConsumerMode::Stream,
         )
     }
 
@@ -466,11 +444,21 @@ impl Connection {
         params: BTreeMap<String, Value>,
         token: &CancelToken,
         on_event: &mut (dyn FnMut(StreamEvent) -> Result<BatchFlow> + Send),
-        charge: Charge,
-        delivery: ColumnsDelivery,
+        mode: ConsumerMode,
     ) -> Result<Executed> {
         let renames = ColumnRenames::new();
-        let mut sink = EventSink::new(on_event, charge, delivery, &renames);
+        let sink_mode = match mode {
+            ConsumerMode::Collect => SinkMode::Collecting {
+                charge: WorkspaceCharge::empty(),
+                charged_bytes: 0,
+                meter: relate_executor::ResultRowsMeter::default(),
+            },
+            ConsumerMode::Stream => SinkMode::Streaming {
+                first_row: None,
+                renames: &renames,
+            },
+        };
+        let mut sink = EventSink::new(on_event, sink_mode);
         // The block ends the stream's borrow of the sink once the run's
         // outcome and the engagement fact are out.
         let (outcome, engaged) = {
@@ -487,5 +475,57 @@ impl Connection {
         };
         sink.finish(&mut result, engaged)?;
         Ok(Executed::Rows(result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_sink_separates_collecting_and_streaming_modes() {
+        let mut seen = Vec::new();
+        let mut on_event = |event: StreamEvent| {
+            seen.push(event);
+            Ok(BatchFlow::Continue)
+        };
+        let mut collecting = EventSink::new(
+            &mut on_event,
+            SinkMode::Collecting {
+                charge: WorkspaceCharge::empty(),
+                charged_bytes: 0,
+                meter: relate_executor::ResultRowsMeter::default(),
+            },
+        );
+        collecting.columns(&["x".into()]).unwrap();
+        collecting.batch(vec![vec![Value::Int(1)]]).unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(matches!(seen[0], StreamEvent::Batch(_)));
+
+        let renames = ColumnRenames::new();
+        renames.set(Some(vec![Some("authored".into())]));
+        let mut streamed = Vec::new();
+        let mut on_stream = |event: StreamEvent| {
+            streamed.push(event);
+            Ok(BatchFlow::Continue)
+        };
+        let mut streaming = EventSink::new(
+            &mut on_stream,
+            SinkMode::Streaming {
+                first_row: None,
+                renames: &renames,
+            },
+        );
+        streaming.columns(&["planned".into()]).unwrap();
+        streaming.batch(vec![vec![Value::Int(7)]]).unwrap();
+        streaming.batch(vec![vec![Value::Int(8)]]).unwrap();
+        match &streaming.mode {
+            SinkMode::Streaming { first_row, .. } => {
+                assert_eq!(first_row.as_deref(), Some(&[Value::Int(7)][..]));
+            }
+            SinkMode::Collecting { .. } => panic!("expected streaming mode"),
+        }
+        assert_eq!(streamed.len(), 3);
+        assert!(matches!(&streamed[0], StreamEvent::Columns(cols) if cols == &["authored"]));
     }
 }

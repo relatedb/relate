@@ -1,7 +1,6 @@
 //! Background worker slot and lifecycle helpers shared across `open`,
 //! `Shared`, and `Database::promote` / `demote` (ADR-0440).
 
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -89,7 +88,7 @@ pub(crate) fn join_worker(handle: JoinHandle<()>, name: &'static str) -> Result<
 /// first still tries the second. Shared by open, [`crate::Database::promote`],
 /// and failed-`demote` recovery.
 pub(crate) fn start_writer_timers(shared: &Arc<Shared>) -> Result<()> {
-    if !shared.writable.load(Ordering::Acquire) || shared.store.wal_is_memory() {
+    if !shared.write_role.is_writer() || shared.store.wal_is_memory() {
         return Ok(());
     }
     let checkpoint = if shared.resolved.checkpoint_interval != Duration::ZERO {
@@ -118,7 +117,7 @@ pub(crate) fn start_writer_timers(shared: &Arc<Shared>) -> Result<()> {
 /// [`crate::Database::demote`] for either a follower or a writable open. A
 /// fixed read-only open never follows.
 pub(crate) fn start_follow_thread(shared: &Arc<Shared>) -> Result<()> {
-    if shared.writable.load(Ordering::Acquire) || shared.resolved.mode.is_fixed_read_only() {
+    if shared.write_role.is_writer() || shared.resolved.mode.is_fixed_read_only() {
         return Ok(());
     }
     shared

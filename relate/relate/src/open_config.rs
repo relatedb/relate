@@ -459,6 +459,16 @@ fn bounded_wal_payload_limit(cap: u64, source: &str) -> Result<u64> {
     relate_storage::check_payload_cap(cap, source).map(|()| cap)
 }
 
+fn positive_size_from_setting(
+    name: &'static str,
+    raw: std::result::Result<String, std::env::VarError>,
+) -> Result<Option<u64>> {
+    match present_env_value(name, raw)? {
+        Some(raw) => parse_positive_memory_limit(name, &raw).map(Some),
+        None => Ok(None),
+    }
+}
+
 /// The `RELATE_WAL_PAYLOAD_LIMIT` value: unset, blank, and whitespace are
 /// `Ok(None)` (the caller keeps the default); a present value uses
 /// [`parse_positive_memory_limit`], the same `SIZE` grammar as every memory
@@ -467,10 +477,7 @@ fn bounded_wal_payload_limit(cap: u64, source: &str) -> Result<u64> {
 fn wal_payload_limit_from_setting(
     raw: std::result::Result<String, std::env::VarError>,
 ) -> Result<Option<u64>> {
-    match present_env_value("RELATE_WAL_PAYLOAD_LIMIT", raw)? {
-        Some(raw) => parse_positive_memory_limit("RELATE_WAL_PAYLOAD_LIMIT", &raw).map(Some),
-        None => Ok(None),
-    }
+    positive_size_from_setting("RELATE_WAL_PAYLOAD_LIMIT", raw)
 }
 
 /// The ADR-0209 bulk-write batching knobs, resolved once at open from
@@ -504,12 +511,7 @@ pub(crate) fn resolve_bulk_batch_limits() -> Result<(u64, u64)> {
 pub fn workspace_limit_from_setting(
     raw: std::result::Result<String, std::env::VarError>,
 ) -> Result<Option<u64>> {
-    match present_env_value("RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT", raw)? {
-        Some(raw) => {
-            parse_positive_memory_limit("RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT", &raw).map(Some)
-        }
-        None => Ok(None),
-    }
+    positive_size_from_setting("RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT", raw)
 }
 
 /// Token admission limits (ADR-0452). A positive concurrent
@@ -532,7 +534,8 @@ pub(crate) fn resolve_token_limits(opts: &OpenOptions) -> Result<crate::token_bu
         None => workspace_limit_from_setting(std::env::var(
             "RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT",
         ))?,
-    };
+    }
+    .map(|n| std::num::NonZeroU64::new(n).expect("positive memory limit validators reject zero"));
     Ok(crate::token_budget::TokenLimits { capacity })
 }
 
