@@ -174,7 +174,7 @@ fn try_open_unbootstrapped_readonly_markdown(
     };
     if !path.is_dir()
         || crate::native_ownership::has_bootstrap_markers(path)?
-        || codec::has_classic_store_evidence_at(path)
+        || codec::has_classic_store_evidence_at(path)?
     {
         return Ok(None);
     }

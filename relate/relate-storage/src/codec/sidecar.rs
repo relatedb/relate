@@ -183,7 +183,7 @@ pub(crate) fn prepare_lease(
 ) -> Result<Option<SnapshotCodecKind>> {
     let requested_sidecar = requested.filter(|codec| codec.is_folder_store());
     if let Some(codec) = requested_sidecar {
-        if crate::codec::has_classic_store_evidence_at(path) {
+        if crate::codec::has_classic_store_evidence_at(path)? {
             return Err(relate_core::Error::storage(format!(
                 "mixed snapshot codecs: the directory carries snapshot-file evidence; an \
                  explicit {codec} open would create WAL engine state inside it"

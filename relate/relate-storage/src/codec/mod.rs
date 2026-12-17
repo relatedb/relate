@@ -392,6 +392,24 @@ pub(crate) fn benign_absence(err: &std::io::Error) -> bool {
     )
 }
 
+/// Stat one path-level store-evidence object: its metadata when present,
+/// `None` for a benign absence ([`benign_absence`] — missing, or under a
+/// `.rl` bundle file), and every other error — a present-but-unreadable
+/// object (permissions, an I/O fault) — fails the probe naming the path,
+/// never reads as "no store". `try_exists` is not this: it treats the
+/// bundle's NotADirectory as an error.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn stat_evidence(path: &std::path::Path) -> Result<Option<std::fs::Metadata>> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(err) if benign_absence(&err) => Ok(None),
+        Err(err) => Err(relate_core::Error::storage(format!(
+            "cannot inspect store evidence {}: {err}",
+            path.display()
+        ))),
+    }
+}
+
 /// The root envelope as the classic-evidence probe reads it: the codec
 /// member alone, **required** — the wire envelope defaults every field,
 /// so any JSON object would otherwise parse as one, and a vault
@@ -455,7 +473,7 @@ pub(crate) fn root_envelope_names_classic(path: &std::path::Path) -> bool {
 /// fails to compile until its evidence row exists — none can be
 /// silently absent again.
 #[cfg(not(target_arch = "wasm32"))]
-fn classic_evidence_at(path: &std::path::Path, kind: SnapshotCodecKind) -> bool {
+fn classic_evidence_at(path: &std::path::Path, kind: SnapshotCodecKind) -> Result<bool> {
     match kind {
         // Parquet's evidence is its object families — the shard
         // directories and the retired monolith an envelope-less store
@@ -467,13 +485,20 @@ fn classic_evidence_at(path: &std::path::Path, kind: SnapshotCodecKind) -> bool 
         // object itself is the parse-classified row in
         // `has_classic_store_evidence_at` — a vault folder's own
         // unrelated manifest.json is not engine evidence.
-        SnapshotCodecKind::Json | SnapshotCodecKind::Rkyv | SnapshotCodecKind::Vortex => kind
-            .checkpoint_objects()
-            .iter()
-            .filter(|object| **object != snapshot::MANIFEST_JSON)
-            .any(|object| path.join(object).exists()),
+        SnapshotCodecKind::Json | SnapshotCodecKind::Rkyv | SnapshotCodecKind::Vortex => {
+            for object in kind
+                .checkpoint_objects()
+                .iter()
+                .filter(|object| **object != snapshot::MANIFEST_JSON)
+            {
+                if stat_evidence(&path.join(object))?.is_some() {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
         // A folder store never carries root-layout evidence.
-        SnapshotCodecKind::Markdown | SnapshotCodecKind::Folder => false,
+        SnapshotCodecKind::Markdown | SnapshotCodecKind::Folder => Ok(false),
     }
 }
 
@@ -485,13 +510,19 @@ fn classic_evidence_at(path: &std::path::Path, kind: SnapshotCodecKind) -> bool 
 /// codec's evidence row answers through [`classic_evidence_at`] (the
 /// folder stores' row is "none"), and the shared root envelope
 /// carries its parse-classified probe — so no codec can be silently
-/// absent from the guard.
+/// absent from the guard. An evidence object that cannot be inspected
+/// fails the probe with its path named instead of reading as no store.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn has_classic_store_evidence_at(path: &std::path::Path) -> bool {
-    root_envelope_names_classic(path)
-        || SnapshotCodecKind::ALL
-            .into_iter()
-            .any(|kind| classic_evidence_at(path, kind))
+pub(crate) fn has_classic_store_evidence_at(path: &std::path::Path) -> Result<bool> {
+    if root_envelope_names_classic(path) {
+        return Ok(true);
+    }
+    for kind in SnapshotCodecKind::ALL {
+        if classic_evidence_at(path, kind)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The envelope's commit-timestamp policy, the one spelling every codec's

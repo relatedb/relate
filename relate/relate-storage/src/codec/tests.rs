@@ -149,6 +149,86 @@ fn root_envelope_names_classic_separates_absence_errors_and_unrelated_manifests(
     assert!(root_envelope_names_classic(oversized.path()));
 }
 
+/// An evidence object whose stat fails for a reason other than absence — here
+/// a symlink that loops onto itself, deterministic whatever the user — fails
+/// the probe naming the path; it never reads as "no classic store". A
+/// genuinely missing object, and a path under a `.rl` bundle file (its store
+/// root is the file itself), still mean no evidence.
+#[cfg(unix)]
+#[test]
+fn an_evidence_object_that_cannot_be_inspected_fails_the_probe_naming_its_path() {
+    // Every root-layout object a probe stats: the envelope-only codecs'
+    // payload objects and the Parquet families, derived from the vocabulary.
+    let mut objects: Vec<&str> = SnapshotCodecKind::ALL
+        .into_iter()
+        // Every root-layout codec but Parquet (its families come from `Kind`
+        // below): a codec added to the vocabulary is covered by construction.
+        .filter(|kind| !kind.is_folder_store() && !matches!(kind, SnapshotCodecKind::Parquet))
+        .flat_map(|kind| kind.checkpoint_objects().iter().copied())
+        .filter(|object| *object != crate::snapshot::MANIFEST_JSON)
+        .collect();
+    objects.extend(
+        crate::snapshot::Kind::ALL
+            .into_iter()
+            .flat_map(|kind| [kind.legacy_names()[0], kind.dir()]),
+    );
+    for object in objects {
+        let dir = tempfile::tempdir().unwrap();
+        let broken = dir.path().join(object);
+        std::os::unix::fs::symlink(&broken, &broken).unwrap();
+        let error = has_classic_store_evidence_at(dir.path()).unwrap_err();
+        let text = error.to_string();
+        assert!(matches!(error, relate_core::Error::Storage(_)), "{text}");
+        assert!(text.contains(object), "{object}: {text}");
+        assert!(text.contains("cannot inspect store evidence"), "{text}");
+    }
+}
+
+/// The two path-level callers carry the probe's error out of the open: a
+/// read-only open and an explicit markdown request (the pre-lease guard)
+/// both fail naming the evidence path instead of treating the directory as a
+/// store with no classic evidence.
+#[cfg(unix)]
+#[test]
+fn an_uninspectable_evidence_object_fails_the_open_naming_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("store");
+    std::fs::create_dir(&store).unwrap();
+    let broken = store.join(json::GRAPH_JSON);
+    std::os::unix::fs::symlink(&broken, &broken).unwrap();
+    for (mode, requested) in [
+        (crate::OpenMode::ReadOnly, None),
+        (
+            crate::OpenMode::OpenOrCreate,
+            Some(SnapshotCodecKind::Markdown),
+        ),
+    ] {
+        let error = crate::open_uri::open_native_uri(&store, None, requested, mode, None)
+            .err()
+            .unwrap_or_else(|| panic!("{mode:?} opened a store with an uninspectable object"));
+        let text = error.to_string();
+        assert!(matches!(error, relate_core::Error::Storage(_)), "{text}");
+        assert!(text.contains(json::GRAPH_JSON), "{mode:?}: {text}");
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_missing_evidence_object_still_means_no_classic_store() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!has_classic_store_evidence_at(dir.path()).unwrap());
+
+    // A `.rl` bundle's store root is the file itself: every object path
+    // under it is NotADirectory, a benign absence, never an open error.
+    let bundle = dir.path().join("store.rl");
+    std::fs::write(&bundle, b"not a directory").unwrap();
+    assert!(!has_classic_store_evidence_at(&bundle).unwrap());
+
+    // Real evidence still answers true.
+    std::fs::write(dir.path().join(json::GRAPH_JSON), b"{}").unwrap();
+    assert!(has_classic_store_evidence_at(dir.path()).unwrap());
+}
+
 #[test]
 fn a_markdown_sidecar_beside_other_evidence_is_refused() {
     // The evidence set check (one codec per directory): a markdown
