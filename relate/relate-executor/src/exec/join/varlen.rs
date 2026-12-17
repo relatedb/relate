@@ -13,7 +13,7 @@ use relate_ir::{path_pattern_vars, Expr, MatchMode, PathPattern};
 use relate_names::SmallName;
 use relate_planner::{
     can_reverse_varlen_leg, detect_junction_split, junction_legs_have_cross_inline_refs,
-    reverse_varlen_leg, split_junction_legs, MatchStrategy,
+    reverse_varlen_leg, split_junction_legs,
 };
 
 use crate::ctx::ExecCtx;
@@ -540,7 +540,7 @@ pub(crate) fn try_junction_split_hash_join(
     cap: Option<&mut MatchCap<'_>>,
     projection: Option<&SinkProjection<'_>>,
     reduce: Option<&MatchReduce<'_>>,
-    planned_strategy: Option<MatchStrategy>,
+    planner_selected: bool,
 ) -> Result<Option<Vec<Row>>> {
     let MatchClauseInputs {
         optional,
@@ -637,7 +637,6 @@ pub(crate) fn try_junction_split_hash_join(
         filter,
     };
 
-    let planner_selected = planned_strategy == Some(MatchStrategy::HashJoinJunctionSplit);
     if planner_selected
         && rows.len() == 1
         && rows[0].get_name(junction_var).is_none()

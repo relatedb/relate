@@ -48,7 +48,9 @@ use reverse::{
     path_endpoints, pattern_inline_refs, pattern_own_vars, reversal_safe,
 };
 pub use selectivity::SelectivityBucket;
-pub(crate) use strategy::{plan_clause_strategies, plan_match_strategies, ClausePlan};
+pub(crate) use strategy::{
+    plan_clause_strategies, plan_part_match_strategies, ClausePlan, WithErasurePosition,
+};
 pub use strategy::{MatchStrategy, HASH_JOIN_MIN_SIDE_ROWS};
 pub use walk_cost::{apply_degree, apply_hop_bound, apply_path_degree, seed_rows, walk_cost, Hop};
 use walk_cost::{scale_rate, score_multi_hop_work, score_output_walk, RelTypes, WalkCost};

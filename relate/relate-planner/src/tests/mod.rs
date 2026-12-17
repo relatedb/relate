@@ -1,6 +1,7 @@
 //! The planner's test modules (split out of `lib.rs`, LABS-311 size gate).
 //! The helpers they share (`plan_of`, `rejection`) live in the crate root.
 
+mod fsm_model_tests;
 mod function_args;
 mod gql_value;
 mod hit_veto_fold;

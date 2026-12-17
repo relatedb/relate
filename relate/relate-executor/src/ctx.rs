@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::thread::LocalKey;
 
 use relate_core::{Result, Value};
-use relate_planner::{CachedWcojPlan, LogicalPlan, MatchStrategy, MatchStrategyMap, WcojPlanMap};
+use relate_planner::{CachedWcojPlan, LogicalPlan, MatchStrategy, PlanPart};
 use web_time::Instant;
 
 use crate::metrics::PhaseTimes;
@@ -211,40 +211,39 @@ impl<'a> QueryCtx<'a> {
     }
 }
 
-/// Per-part view of the planner's `MatchStrategy` table for one stage part (ADR-0737).
+/// Per-part view of the planner's `PlanPart` strategies for one stage part (ADR-0737).
 #[derive(Clone, Copy)]
 pub(crate) struct PartStrategies<'p> {
-    map: &'p MatchStrategyMap,
-    wcoj_plans: &'p WcojPlanMap,
-    part_idx: usize,
-    clause_offset: usize,
+    part: &'p PlanPart,
+    offset: usize,
 }
 
 impl<'p> PartStrategies<'p> {
     pub(crate) fn for_part(plan: &'p LogicalPlan, part_idx: usize) -> Self {
         Self {
-            map: &plan.match_strategies,
-            wcoj_plans: &plan.wcoj_plans,
-            part_idx,
-            clause_offset: 0,
+            part: &plan.parts[part_idx],
+            offset: 0,
         }
     }
 
-    pub(crate) fn get(self, clause_idx: usize) -> Option<MatchStrategy> {
-        self.map
-            .get(&(self.part_idx, self.clause_offset + clause_idx))
-            .copied()
+    pub(crate) fn get(self, clause_idx: usize) -> Option<&'p MatchStrategy> {
+        self.part.match_strategy(self.offset + clause_idx)
     }
 
     pub(crate) fn wcoj_plan(self, clause_idx: usize) -> Option<&'p CachedWcojPlan> {
-        self.wcoj_plans
-            .get(&(self.part_idx, self.clause_offset + clause_idx))
+        self.get(clause_idx).and_then(MatchStrategy::wcoj_plan)
     }
 
     pub(crate) fn at_clause_offset(self, offset: usize) -> Self {
+        let next = self.offset + offset;
+        assert!(
+            next <= self.part.clauses.len(),
+            "clause offset {next} exceeds part length {}",
+            self.part.clauses.len()
+        );
         Self {
-            clause_offset: self.clause_offset + offset,
-            ..self
+            part: self.part,
+            offset: next,
         }
     }
 }
@@ -382,7 +381,7 @@ impl<'a> ExecCtx<'a> {
 
     /// Planner-selected `MatchStrategy` for `clause_idx` relative to this
     /// context's clause base, if planned.
-    pub(crate) fn strategy(self, clause_idx: usize) -> Option<MatchStrategy> {
+    pub(crate) fn strategy(self, clause_idx: usize) -> Option<&'a MatchStrategy> {
         self.strategies.and_then(|s| s.get(clause_idx))
     }
 

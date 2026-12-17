@@ -52,9 +52,11 @@ fn assert_head_strategy_wcoj(g: &Graph, query: &str) {
     let lowered = parse_and_lower(query).unwrap();
     let stats = GraphStats::new(g, &params);
     let plan = plan_with_stats(lowered, &mut |_| false, &stats).unwrap();
-    assert_eq!(
-        plan.match_strategy(0, 0),
-        Some(MatchStrategy::WcojIntersect),
+    assert!(
+        matches!(
+            plan.match_strategy(0, 0),
+            Some(MatchStrategy::WcojIntersect(_))
+        ),
         "expected planner to select WcojIntersect at (0, 0) for: {query}"
     );
 }

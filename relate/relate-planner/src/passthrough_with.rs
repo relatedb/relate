@@ -26,7 +26,7 @@ use relate_ir::{
 };
 use relate_names::SmallName;
 
-use crate::order::{plan_clause_strategies, MatchStrategy};
+use crate::order::{plan_clause_strategies, MatchStrategy, WithErasurePosition};
 use crate::rewrite::{is_plain_fixed_compact_pattern, plain_unhinted_match};
 use crate::stats::{has_measured_stats, PatternStats};
 
@@ -152,20 +152,11 @@ fn downstream_blocks_erasure(clauses: &[Clause], i: usize, dropped: &HashSet<Sma
 /// preserves planned WCOJ, two-pattern hash-join, and cross-clause hash-join
 /// strategies.
 fn preserves_planned_strategies(
-    first: Option<MatchStrategy>,
-    second: Option<MatchStrategy>,
+    first: Option<&MatchStrategy>,
+    second: Option<&MatchStrategy>,
 ) -> bool {
-    !matches!(
-        first,
-        Some(MatchStrategy::WcojIntersect | MatchStrategy::HashJoinTwoPattern)
-    ) && !matches!(
-        second,
-        Some(
-            MatchStrategy::HashJoinCrossClause
-                | MatchStrategy::WcojIntersect
-                | MatchStrategy::HashJoinTwoPattern
-        )
-    )
+    first.is_none_or(|s| s.survives_with_erasure(WithErasurePosition::First))
+        && second.is_none_or(|s| s.survives_with_erasure(WithErasurePosition::Second))
 }
 
 /// Check whether `clauses[i]` (`MATCH`), `clauses[i + 1]` (`WITH`), and
@@ -174,8 +165,8 @@ fn preserves_planned_strategies(
 fn between_matches_erasable(
     clauses: &[Clause],
     i: usize,
-    first_strategy: Option<MatchStrategy>,
-    second_strategy: Option<MatchStrategy>,
+    first_strategy: Option<&MatchStrategy>,
+    second_strategy: Option<&MatchStrategy>,
     stats: &dyn PatternStats,
 ) -> bool {
     if !preserves_planned_strategies(first_strategy, second_strategy) {
@@ -242,8 +233,8 @@ pub(crate) fn erase_passthrough_with_between_matches(
         if !between_matches_erasable(
             clauses,
             i,
-            planned[i].strategy,
-            planned[i + 2].strategy,
+            planned[i].strategy.as_ref(),
+            planned[i + 2].strategy.as_ref(),
             stats,
         ) {
             i += 1;

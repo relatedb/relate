@@ -4075,6 +4075,7 @@ dependencies = [
 name = "relate-planner"
 version = "1.7.1"
 dependencies = [
+ "kla",
  "relate-catalog",
  "relate-core",
  "relate-front",

@@ -136,7 +136,7 @@ fn search_source_text(spec: &SearchSpec, stats: &dyn PlanStats) -> String {
 /// where ADR-0218 `PatternStats` offers one).
 pub(super) fn clause_node(
     clause: &Clause,
-    match_strategy: Option<MatchStrategy>,
+    match_strategy: Option<&MatchStrategy>,
     stats: &dyn PlanStats,
 ) -> ClauseNode {
     match clause {

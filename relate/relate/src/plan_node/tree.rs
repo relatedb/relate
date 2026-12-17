@@ -8,7 +8,7 @@
 //! from the other's.
 
 use relate_ir::{Clause, Query, ValueClause};
-use relate_planner::{LogicalPlan, MatchStrategyMap};
+use relate_planner::{LogicalPlan, PlanPart};
 
 use super::clause::{clause_node, ClauseOperator};
 use super::{fused, notifications, warning, BuildCursor, ClauseMetricsMap, PlanNode};
@@ -31,7 +31,7 @@ pub(super) struct PartView<'a> {
     pub(super) clauses: &'a [Clause],
     pub(super) value_defs: &'a [ValueClause],
     pub(super) stage_value_defs: &'a [ValueClause],
-    pub(super) strategies: Option<&'a MatchStrategyMap>,
+    pub(super) plan: Option<&'a PlanPart>,
 }
 
 /// The per-part vocabulary both stage sources carry — the planner's
@@ -42,6 +42,7 @@ pub(super) struct PartView<'a> {
 trait PartSource {
     fn clauses(&self) -> &[Clause];
     fn value_defs(&self) -> &[ValueClause];
+    fn part_plan(&self) -> Option<&PlanPart>;
 }
 
 impl PartSource for relate_planner::PlanPart {
@@ -50,6 +51,9 @@ impl PartSource for relate_planner::PlanPart {
     }
     fn value_defs(&self) -> &[ValueClause] {
         &self.value_defs
+    }
+    fn part_plan(&self) -> Option<&PlanPart> {
+        Some(self)
     }
 }
 
@@ -60,22 +64,19 @@ impl PartSource for relate_ir::SingleQuery {
     fn value_defs(&self) -> &[ValueClause] {
         &self.value_defs
     }
+    fn part_plan(&self) -> Option<&PlanPart> {
+        None
+    }
 }
 
 /// One part's view: its clauses, its own VALUE definitions, the stage's
-/// layer the arm it feeds carries, and the source's strategy table —
-/// the one construction of the per-part record, read by the single- and
-/// multi-part arms of [`stage_shape_from`] alike.
-fn part_view<'a>(
-    part: &'a impl PartSource,
-    stage_value_defs: &'a [ValueClause],
-    strategies: Option<&'a MatchStrategyMap>,
-) -> PartView<'a> {
+/// layer the arm it feeds carries, and its optional planned part.
+fn part_view<'a>(part: &'a impl PartSource, stage_value_defs: &'a [ValueClause]) -> PartView<'a> {
     PartView {
         clauses: part.clauses(),
         value_defs: part.value_defs(),
         stage_value_defs,
-        strategies,
+        plan: part.part_plan(),
     }
 }
 
@@ -143,7 +144,6 @@ fn stage_shape_from<'a, P>(
     parts: &'a [P],
     union_all: &[bool],
     stage_value_defs: &'a [ValueClause],
-    strategies: Option<&'a MatchStrategyMap>,
 ) -> StageShape<'a>
 where
     P: PartSource,
@@ -153,7 +153,7 @@ where
         // empty case here keeps the union arm's "two or more parts"
         // invariant at the seam where the shape is built.
         [] => unreachable!("a stage carries at least one part"),
-        [part] => StageShape::Single(part_view(part, stage_value_defs, strategies)),
+        [part] => StageShape::Single(part_view(part, stage_value_defs)),
         _ => {
             // The one joiner fact: a multi-part stage carries one flag per
             // boundary, so the two lists pair — the check lives where both
@@ -167,10 +167,7 @@ where
             );
             StageShape::Union {
                 all: union_all[0],
-                parts: parts
-                    .iter()
-                    .map(|part| part_view(part, &[], strategies))
-                    .collect(),
+                parts: parts.iter().map(|part| part_view(part, &[])).collect(),
             }
         }
     }
@@ -178,12 +175,7 @@ where
 
 impl StageView for LogicalPlan {
     fn stage_shape(&self) -> StageShape<'_> {
-        stage_shape_from(
-            &self.parts,
-            &self.union_all,
-            &self.value_defs,
-            Some(&self.match_strategies),
-        )
+        stage_shape_from(&self.parts, &self.union_all, &self.value_defs)
     }
     fn next_stage(&self) -> Option<&Self> {
         self.next.as_deref()
@@ -195,7 +187,7 @@ impl StageView for LogicalPlan {
 
 impl StageView for Query {
     fn stage_shape(&self) -> StageShape<'_> {
-        stage_shape_from(&self.parts, &self.union_all, &self.value_defs, None)
+        stage_shape_from(&self.parts, &self.union_all, &self.value_defs)
     }
     fn next_stage(&self) -> Option<&Self> {
         self.next.as_deref()
@@ -413,8 +405,7 @@ pub(super) fn part_tree(
     for (clause_index, clause) in part.clauses.iter().enumerate() {
         let facts = clause_node(
             clause,
-            part.strategies
-                .and_then(|map| map.get(&(pos.part_index, clause_index)).copied()),
+            part.plan.and_then(|plan| plan.match_strategy(clause_index)),
             stats,
         );
         let estimate = facts.estimate.or_else(|| {

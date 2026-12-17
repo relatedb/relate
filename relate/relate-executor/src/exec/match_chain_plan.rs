@@ -151,7 +151,7 @@ fn stage_transform<'a>(
             // CHAIN_BATCH streaming batches would re-scan the unshared probe
             // side once per batch instead of once for the whole clause.
             if !optional
-                && ctx.strategy(0) == Some(MatchStrategy::HashJoinCrossClause)
+                && ctx.strategy(0) == Some(&MatchStrategy::HashJoinCrossClause)
                 && !hash_join_disabled()
             {
                 return Ok(None);

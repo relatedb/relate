@@ -177,7 +177,7 @@ fn junction_split_shape_a_engages_with_parity_and_fewer_db_hits() {
     let (plan, joined, joined_records) = exec_with_stats(&g, query, &empty);
     assert_eq!(
         plan.match_strategy(0, 0),
-        Some(MatchStrategy::HashJoinJunctionSplit),
+        Some(&MatchStrategy::HashJoinJunctionSplit),
         "Shape A must select HashJoinJunctionSplit"
     );
     assert!(
@@ -217,7 +217,7 @@ fn junction_split_shape_b_selects_frontier_nfa_with_parity() {
     let (plan, res, _) = exec_with_stats(&g, query, &empty);
     assert_eq!(
         plan.match_strategy(0, 0),
-        Some(MatchStrategy::FrontierNfa),
+        Some(&MatchStrategy::FrontierNfa),
         "Flipped Shape B must select FrontierNfa, not HashJoinJunctionSplit"
     );
     assert_eq!(
@@ -251,15 +251,15 @@ fn junction_split_syntactic_perturbations_land_on_same_strategy() {
 
     assert_eq!(
         p1.match_strategy(0, 0),
-        Some(MatchStrategy::HashJoinJunctionSplit)
+        Some(&MatchStrategy::HashJoinJunctionSplit)
     );
     assert_eq!(
         p2.match_strategy(0, 0),
-        Some(MatchStrategy::HashJoinJunctionSplit)
+        Some(&MatchStrategy::HashJoinJunctionSplit)
     );
     assert_eq!(
         p3.match_strategy(0, 0),
-        Some(MatchStrategy::HashJoinJunctionSplit)
+        Some(&MatchStrategy::HashJoinJunctionSplit)
     );
     assert!(same_rows(&r1, &r2));
     assert!(same_rows(&r1, &r3));
@@ -278,7 +278,7 @@ fn cross_clause_cost_crossover_flips_in_both_directions() {
     let (plan_a, res_a, _) = exec_with_stats(&g_a, q_a, &empty);
     assert_eq!(
         plan_a.match_strategy(0, 2),
-        Some(MatchStrategy::HashJoinCrossClause),
+        Some(&MatchStrategy::HashJoinCrossClause),
         "Shape A cross-clause MATCH must select HashJoinCrossClause"
     );
     assert!(
@@ -298,7 +298,7 @@ fn cross_clause_cost_crossover_flips_in_both_directions() {
     let (plan_b, res_b, _) = exec_with_stats(&g_b, q_b, &empty);
     assert_eq!(
         plan_b.match_strategy(0, 2),
-        Some(MatchStrategy::MorselPipeline),
+        Some(&MatchStrategy::MorselPipeline),
         "Flipped Shape B cross-clause MATCH must not select HashJoinCrossClause"
     );
     assert_eq!(
@@ -322,7 +322,7 @@ fn cross_leg_inline_where_declines_junction_split_with_walker_parity() {
     let (plan, res, _) = exec_with_stats(&g, query, &empty);
     assert_eq!(
         plan.match_strategy(0, 0),
-        Some(MatchStrategy::FrontierNfa),
+        Some(&MatchStrategy::FrontierNfa),
         "cross-leg inline WHERE must decline HashJoinJunctionSplit"
     );
     assert_eq!(

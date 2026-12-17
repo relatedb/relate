@@ -111,7 +111,7 @@ pub(super) fn exec_match_arm<'a>(
             out.carrier = ClauseCarrier::held(rows);
         }
     } else {
-        let wcoj_planned = planned_strategy == Some(MatchStrategy::WcojIntersect)
+        let wcoj_planned = matches!(planned_strategy, Some(MatchStrategy::WcojIntersect(_)))
             && !super::join::intersect::wcoj_disabled();
         let wcoj_folded = if !optional && wcoj_planned {
             super::join::wcoj_entry::try_fold_wcoj_count(
@@ -124,7 +124,7 @@ pub(super) fn exec_match_arm<'a>(
             None
         };
         let skip_folds_for_join =
-            planned_strategy == Some(MatchStrategy::HashJoinCrossClause) && !hash_join_disabled();
+            planned_strategy == Some(&MatchStrategy::HashJoinCrossClause) && !hash_join_disabled();
         let folded = if let Some(folded) = wcoj_folded {
             Some((folded, None))
         } else if !optional && !skip_folds_for_join {

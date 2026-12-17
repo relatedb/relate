@@ -114,7 +114,7 @@ pub(crate) fn check_agg_projections_scoped(
     if !items.iter().any(|i| is_agg_expr(&i.expr)) && group_by.is_none() {
         return Ok(());
     }
-    let relaxed = relaxed_imports(imports, &value.consts);
+    let relaxed = relaxed_imports(imports, value.consts());
     let group_keys = grouping_keys(items, group_by);
     let mode = if group_by.is_some() {
         SubqueryScopeMode::Explicit
@@ -171,7 +171,7 @@ fn reject_star_with_uncovered_explicit_keys(
         return Ok(());
     }
     let covers_scope = items.iter().any(|i| is_agg_expr(&i.expr))
-        && explicit_keys_cover_star_scope(keys, outer_names, &value.star_excluded);
+        && explicit_keys_cover_star_scope(keys, outer_names, value.star_excluded());
     if !covers_scope {
         return Err(Error::syntax(
             "AmbiguousAggregationExpression: `*` projection is not allowed with an explicit GROUP BY",

@@ -98,7 +98,6 @@ fn body_exports(
     scope: &CallScope,
     env_names: &[String],
     seed_names: &[String],
-    import_names: &std::collections::HashSet<String>,
 ) -> Vec<String> {
     let query = parse_and_lower(body).expect("the body lowers");
     let mut env = crate::binding::Env::new();
@@ -111,11 +110,10 @@ fn body_exports(
     crate::validate::chain::validate_query_with_env(
         &query,
         crate::validate::chain::StageSeed::body(
-            scope,
+            crate::validate::chain::ScopeClause::from_call_scope(scope, seed_names).0,
             env,
             seed_names.to_vec(),
-            import_names.clone(),
-            false,
+            crate::validate::ValueFacts::Unenclosed,
         ),
         &mut |_| false,
         crate::validate::chain::ConcludingScope::Body,
@@ -164,12 +162,8 @@ fn a_scope_clause_body_star_exports_only_its_own_names() {
     // this validate-level half pins what the derived lists yield through
     // the chain walk.
     let seed = vec!["a".to_string()];
-    let imports = seed.iter().cloned().collect();
     assert_eq!(
-        // The body binds its own `x`; the import `a` stays seed-side (the
-        // front's item check resolves a standalone body against no outer
-        // scope, so the fragment keeps no outer reference).
-        body_exports("LET x = 1 RETURN *", &scope, &seed, &seed, &imports),
+        body_exports("LET x = 1 RETURN *", &scope, &seed, &seed),
         vec!["x".to_string()],
         "the scope-clause body's star exports only its own `x`"
     );

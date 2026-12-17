@@ -13,7 +13,7 @@ use relate_core::Result;
 use relate_ir::{path_pattern_vars, Expr, MatchMode, PathPattern};
 use relate_names::SmallName;
 use relate_planner::{
-    cross_clause_anchor_var, evaluate_cross_clause_cost, AnchorRows, CrossClauseCost, MatchStrategy,
+    cross_clause_anchor_var, evaluate_cross_clause_cost, AnchorRows, CrossClauseCost,
 };
 
 use crate::ctx::ExecCtx;
@@ -421,7 +421,7 @@ pub(crate) fn try_cross_clause_hash_join(
     mut cap: Option<&mut MatchCap<'_>>,
     projection: Option<&SinkProjection<'_>>,
     reduce: Option<&MatchReduce<'_>>,
-    planned_strategy: Option<MatchStrategy>,
+    planner_selected: bool,
 ) -> Result<Option<Vec<Row>>> {
     let MatchClauseInputs {
         optional,
@@ -444,7 +444,6 @@ pub(crate) fn try_cross_clause_hash_join(
     #[cfg(not(test))]
     let forced = false;
 
-    let planner_selected = planned_strategy == Some(MatchStrategy::HashJoinCrossClause);
     let planning_override = forced || planner_selected;
 
     let Some(CrossClauseDecision {

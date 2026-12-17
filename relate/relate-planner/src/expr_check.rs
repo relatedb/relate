@@ -137,8 +137,7 @@ impl<'a> ExprCtx<'a> {
         for (name, binding) in locals {
             env.insert_name((*name).clone(), *binding);
             name.with_str(|text| {
-                value.consts.remove(text);
-                value.star_excluded.remove(text);
+                value.remove(text);
             });
         }
         let row_dropped: Vec<String> = self
@@ -352,7 +351,7 @@ fn check_subquery_expression(
         .scope
         .env
         .keys()
-        .filter(|name| !seed.scope.value.consts.contains(*name))
+        .filter(|name| !seed.scope.value.contains_const(name))
         .cloned()
         .collect();
     let scoped_query = query_with_persistent_imports(query, &persistent);

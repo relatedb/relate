@@ -557,8 +557,8 @@ fn a_distinct_anchor_over_an_unfiltered_one_hop_expansion_does_not_pay() {
     )
     .expect("valid plan");
     assert_eq!(
-        plan.match_strategies.get(&(0, 2)).copied(),
-        Some(MatchStrategy::MorselPipeline),
+        plan.match_strategy(0, 2),
+        Some(&MatchStrategy::MorselPipeline),
         "planner must propagate single-key WITH grouping distinctness to the cross-clause cost gate"
     );
 }

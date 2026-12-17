@@ -67,6 +67,18 @@ pub struct CachedWcojPlan {
     pub plan: WcojPlan,
 }
 
+impl CachedWcojPlan {
+    /// Whether every named vertex in this cached plan is disjoint from `bound`.
+    pub fn is_disjoint_from(&self, bound: &HashSet<String>) -> bool {
+        bound.is_empty()
+            || self.plan.vertices.iter().all(|v| {
+                v.variable
+                    .as_ref()
+                    .is_none_or(|name| name.with_str(|s| !bound.contains(s)))
+            })
+    }
+}
+
 /// Maximal fused prefix of consecutive plain `MATCH` clauses admitted by WCOJ,
 /// flattened into one pattern list with per-pattern edge uniqueness groups.
 #[derive(Debug)]

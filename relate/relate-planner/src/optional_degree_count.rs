@@ -85,23 +85,52 @@ fn is_non_distinct_count_of_fresh(expr: &Expr, fresh_opt_vars: &HashSet<SmallNam
     matches!(args.as_slice(), [Expr::Variable(v)] if fresh_opt_vars.contains(v))
 }
 
-/// Inspect an expression inside a `WITH` projection item. Returns `Ok(has_count)`
-/// if every aggregate call in `expr` is `count(opt_var)` (and no fresh optional
-/// variable is referenced outside `count(opt_var)`), or `Err(())` to decline.
-fn check_item_expr(expr: &Expr, fresh_opt_vars: &HashSet<SmallName>) -> Result<bool, ()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum CheckState {
+    Clean,
+    FoundCount,
+    Rejected,
+}
+
+impl CheckState {
+    pub(crate) fn combine(self, next: Self) -> Self {
+        match (self, next) {
+            (Self::Rejected, _) | (_, Self::Rejected) => Self::Rejected,
+            (Self::FoundCount, _) | (_, Self::FoundCount) => Self::FoundCount,
+            (Self::Clean, Self::Clean) => Self::Clean,
+        }
+    }
+
+    pub(crate) fn is_rejected(self) -> bool {
+        matches!(self, Self::Rejected)
+    }
+}
+
+fn check_children(expr: &Expr, fresh_opt_vars: &HashSet<SmallName>) -> CheckState {
+    let mut state = CheckState::Clean;
+    expr.each_child(&mut |child| {
+        if state.is_rejected() {
+            return;
+        }
+        state = state.combine(check_item_expr(child, fresh_opt_vars));
+    });
+    state
+}
+
+fn check_item_expr(expr: &Expr, fresh_opt_vars: &HashSet<SmallName>) -> CheckState {
     if is_non_distinct_count_of_fresh(expr, fresh_opt_vars) {
-        return Ok(true);
+        return CheckState::FoundCount;
     }
     if is_agg_call(expr) {
-        return Err(());
+        return CheckState::Rejected;
     }
     match expr {
-        Expr::Star => Err(()),
+        Expr::Star => CheckState::Rejected,
         Expr::Variable(v) => {
             if fresh_opt_vars.contains(v) {
-                Err(())
+                CheckState::Rejected
             } else {
-                Ok(false)
+                CheckState::Clean
             }
         }
         scoped if scoped.is_scope_bearing() => {
@@ -111,52 +140,20 @@ fn check_item_expr(expr: &Expr, fresh_opt_vars: &HashSet<SmallName>) -> Result<b
                 .iter()
                 .any(|v| v.with_str(|s| vars.contains(s)))
             {
-                Err(())
+                CheckState::Rejected
             } else {
-                Ok(false)
+                CheckState::Clean
             }
         }
         mp @ Expr::MapProjection { items, .. } => {
             if map_projection_shorthand_names(items)
                 .any(|name| fresh_opt_vars.iter().any(|v| v.with_str(|s| s == name)))
             {
-                return Err(());
+                return CheckState::Rejected;
             }
-            let mut found = false;
-            let mut bad = false;
-            mp.each_child(&mut |child| {
-                if bad {
-                    return;
-                }
-                match check_item_expr(child, fresh_opt_vars) {
-                    Ok(hit) => found |= hit,
-                    Err(()) => bad = true,
-                }
-            });
-            if bad {
-                Err(())
-            } else {
-                Ok(found)
-            }
+            check_children(mp, fresh_opt_vars)
         }
-        other => {
-            let mut found = false;
-            let mut bad = false;
-            other.each_child(&mut |child| {
-                if bad {
-                    return;
-                }
-                match check_item_expr(child, fresh_opt_vars) {
-                    Ok(hit) => found |= hit,
-                    Err(()) => bad = true,
-                }
-            });
-            if bad {
-                Err(())
-            } else {
-                Ok(found)
-            }
-        }
+        other => check_children(other, fresh_opt_vars),
     }
 }
 
@@ -231,16 +228,14 @@ pub(crate) fn rewrite_optional_match_count_to_subquery(clauses: &mut Vec<Clause>
         return;
     }
 
-    // Every projection item must only use `count(opt_var)` as its aggregate
-    // and never reference any fresh optional variable outside `count(opt_var)`.
-    let mut found_count = false;
+    let mut state = CheckState::Clean;
     for item in items {
-        match check_item_expr(&item.expr, &fresh_opt_vars) {
-            Ok(hit) => found_count |= hit,
-            Err(()) => return,
+        state = state.combine(check_item_expr(&item.expr, &fresh_opt_vars));
+        if state.is_rejected() {
+            return;
         }
     }
-    if !found_count {
+    if state != CheckState::FoundCount {
         return;
     }
 
@@ -294,4 +289,67 @@ pub(crate) fn rewrite_optional_match_count_to_subquery(clauses: &mut Vec<Clause>
         }
     }
     clauses.remove(1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan_clauses;
+
+    #[test]
+    fn check_state_lattice_transitions() {
+        assert_eq!(
+            CheckState::Clean.combine(CheckState::Clean),
+            CheckState::Clean
+        );
+        assert_eq!(
+            CheckState::Clean.combine(CheckState::FoundCount),
+            CheckState::FoundCount
+        );
+        assert_eq!(
+            CheckState::FoundCount.combine(CheckState::Clean),
+            CheckState::FoundCount
+        );
+        assert_eq!(
+            CheckState::FoundCount.combine(CheckState::Rejected),
+            CheckState::Rejected
+        );
+        assert_eq!(
+            CheckState::Rejected.combine(CheckState::FoundCount),
+            CheckState::Rejected
+        );
+        assert!(CheckState::Rejected.is_rejected());
+        assert!(!CheckState::FoundCount.is_rejected());
+    }
+
+    #[test]
+    fn rewrites_optional_match_count_in_nested_expr_and_declines_bad_shapes() {
+        let rewritten = plan_clauses(
+            "MATCH (u:User) OPTIONAL MATCH (u)-[k:KNOWS]->(:User) \
+             WITH u, count(k) + 1 AS deg RETURN u, deg",
+        );
+        assert_eq!(rewritten.len(), 3);
+        assert!(!rewritten
+            .iter()
+            .any(|c| matches!(c, Clause::Match { optional: true, .. })));
+
+        for declined in [
+            "MATCH (u:User) OPTIONAL MATCH (u)-[k:KNOWS]->(m:User) \
+             WITH u, count(DISTINCT k) AS deg RETURN u, deg",
+            "MATCH (u:User) OPTIONAL MATCH (u)-[k:KNOWS]->(m:User) \
+             WITH u, count(k) AS deg, collect(m) AS ms RETURN u, deg, ms",
+            "MATCH (u:User) OPTIONAL MATCH (u)-[k:KNOWS]->(m:User) \
+             WITH u, m {.id}, count(k) AS deg RETURN u, deg",
+            "MATCH (u:User) OPTIONAL MATCH (u)-[k:KNOWS]->(m:User) \
+             WITH u, count(u) AS c RETURN u, c",
+        ] {
+            let clauses = plan_clauses(declined);
+            assert!(
+                clauses
+                    .iter()
+                    .any(|c| matches!(c, Clause::Match { optional: true, .. })),
+                "must decline rewrite: {declined}"
+            );
+        }
+    }
 }

@@ -19,7 +19,7 @@ use crate::binding::{resolve_bound, Binding, Env, EnvBridge};
 use crate::expr_text::expr_text;
 use crate::names::{explicit_return_names, query_with_persistent_imports};
 
-use super::chain::{validate_query_with_env, ConcludingScope, StageSeed};
+use super::chain::{validate_query_with_env, ConcludingScope, ScopeClause, StageSeed};
 use super::in_transactions::{check_in_transactions_modifiers, contains_in_transactions, Depth};
 use super::write::ClausePosition;
 use super::Scope;
@@ -92,11 +92,12 @@ fn remove_value_bindings(names: &mut HashSet<String>, defs: &[ValueClause]) {
 
 /// The VALUE boundary's closed-body fact: a naked `CALL { … }` body is
 /// closed to the enclosing scope when VALUE definitions enclose the
-/// call (`outer.value.enclosing`) or the body itself carries any — the
-/// boundary that both the importing-WITH refusal and the empty-env
+/// call (`outer.value.encloses_clause_list()`) or the body itself carries any —
+/// the boundary that both the importing-WITH refusal and the empty-env
 /// substitution below read.
 fn value_closed_body(outer: &Scope, scope: &CallScope, query: &Query) -> bool {
-    !scope.has_scope_clause() && (outer.value.enclosing || relate_ir::query_any_value_def(query))
+    !scope.has_scope_clause()
+        && (outer.value.encloses_clause_list() || relate_ir::query_any_value_def(query))
 }
 
 /// The VALUE boundary's importing-WITH refusal: a closed body admits no
@@ -161,26 +162,24 @@ pub(super) fn check_call_subquery_clause(
             scope.body_incoming_names(&query.parts, &visible),
         )
     };
-    let persistent_imports = crate::names::call_import_exclusions(scope, &incoming);
-    let import_names: HashSet<String> = persistent_imports.iter().cloned().collect();
+    let (scope_clause, persistent_imports) = ScopeClause::from_call_scope(scope, &incoming);
     let seed_names = incoming;
     crate::expr_check::shadowing::reject_shadowing_projections(query, &persistent_imports)?;
-    if !scope.has_scope_clause() {
+    if !scope_clause.is_declared() {
         let imported_names: HashSet<String> = imported.keys().cloned().collect();
         for part in &query.parts {
             reject_invalid_importing_with(part, &imported_names)?;
         }
     }
     let scoped_query = query_with_persistent_imports(query, &persistent_imports);
+    let body_value = if outer.value.encloses_clause_list() {
+        super::ValueFacts::enclosed_empty()
+    } else {
+        super::ValueFacts::Unenclosed
+    };
     let output_names = validate_query_with_env(
         &scoped_query,
-        StageSeed::body(
-            scope,
-            imported,
-            seed_names,
-            import_names,
-            outer.value.encloses_clause_list(),
-        ),
+        StageSeed::body(scope_clause, imported, seed_names, body_value),
         is_write_procedure,
         ConcludingScope::Body,
     )?;

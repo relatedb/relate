@@ -39,10 +39,10 @@ fn pokec_q35_verbatim_elides_with_and_selects_wcoj_intersect() {
         assert_eq!(elem_nodes, 4);
     }
 
-    assert_eq!(
+    assert!(matches!(
         plan.match_strategy(0, 0),
-        Some(MatchStrategy::WcojIntersect)
-    );
+        Some(MatchStrategy::WcojIntersect(_))
+    ));
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn pokec_q35_tuned_elides_with_and_selects_morsel_pipeline() {
     assert!(matches!(part.clauses[0], Clause::Match { .. }));
     assert_eq!(
         plan.match_strategy(0, 0),
-        Some(MatchStrategy::MorselPipeline)
+        Some(&MatchStrategy::MorselPipeline)
     );
 }
 
