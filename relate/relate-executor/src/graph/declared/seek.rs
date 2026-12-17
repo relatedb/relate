@@ -13,6 +13,7 @@ use relate_names::{LabelId, PropKeyId};
 use super::index_lookup::RecheckSpec;
 use super::index_postings::EqualityRoute;
 use super::order::{self, SpatialSeek, StringIndex, StringSeek};
+use super::prop_store::StoreConsult;
 use super::{intersect_acc, point, text, DrainState};
 use crate::graph::range_seek::cmp_holds;
 use crate::graph::*;
@@ -123,24 +124,18 @@ impl Graph {
     ) -> Option<Vec<NodeId>> {
         let slice = values.as_slice();
         match self.values_equality_route(labels, key, slice) {
-            EqualityRoute::Declared if labels.len() == 1 && slice.len() == 1 => self
-                .lookup_single_prop_indexed_at(
+            EqualityRoute::Declared | EqualityRoute::Postings
+                if labels.len() == 1 && slice.len() == 1 =>
+            {
+                self.lookup_single_prop_indexed_at(
                     &labels[0],
                     key,
                     &slice[0],
                     ts,
                     None,
-                    super::index_lookup::StoreConsult::Consult,
-                ),
-            EqualityRoute::Postings if labels.len() == 1 && slice.len() == 1 => self
-                .lookup_single_prop_indexed_at(
-                    &labels[0],
-                    key,
-                    &slice[0],
-                    ts,
-                    None,
-                    super::index_lookup::StoreConsult::Consult,
-                ),
+                    StoreConsult::Consult,
+                )
+            }
             EqualityRoute::Declared => self.lookup_range_values(labels, key, values, ts),
             EqualityRoute::Postings => Some(self.postings_equality_serve(labels, key, values, ts)),
             EqualityRoute::Scan => self.prop_store_equality(labels, key, slice, ts, None),

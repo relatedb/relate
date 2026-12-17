@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use relate_core::{Error, NodeId, RelId, Result, Value};
 use relate_ir::{pattern_prop_key, Expr, NodePattern, PathPattern, RelPattern};
-use relate_names::{NamedToken, PropKeyId};
+use relate_names::{NamedToken, PropKeyId, SmallName};
 
 use crate::eval::{eval, label_expr_matches};
 use crate::overlay::ExecGraph;
@@ -138,6 +138,29 @@ pub(crate) fn pattern_match_props(
         .into_iter()
         .map(|(name, value)| (pattern_prop_key(prop_keys, &name), value))
         .collect())
+}
+
+/// One canonical single-entry helper: evaluates the single property of a 1-label,
+/// 1-property node pattern, returning `Some((label, key, val))` or `None` if
+/// the pattern does not have exactly one label and one property entry.
+pub(crate) fn single_label_single_prop<'a>(
+    graph: &ExecGraph<'_>,
+    row: &Row,
+    np: &'a NodePattern,
+    params: &BTreeMap<String, Value>,
+) -> Result<Option<(&'a SmallName, &'a str, Value)>> {
+    if np.labels.len() != 1 {
+        return Ok(None);
+    }
+    let Some(Expr::Map(entries)) = np.properties.as_ref() else {
+        return Ok(None);
+    };
+    if entries.len() != 1 {
+        return Ok(None);
+    }
+    let (k, expr) = &entries[0];
+    let v = crate::props::prepare_property_value(eval(graph, row, expr, params)?)?;
+    Ok(Some((&np.labels[0].0, k.as_str(), v)))
 }
 
 /// The eval walk engine's node admission, shared with the expression

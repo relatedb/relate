@@ -110,6 +110,7 @@ mod restore;
 mod schema_api;
 mod services;
 mod shard;
+mod single_prop_seek;
 // Research-only (speed-of-light kernels), quarantined behind the
 // non-default `research` cargo feature (ADR-0476): absent from every
 // default build and every bundle.

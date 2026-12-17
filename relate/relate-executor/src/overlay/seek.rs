@@ -270,7 +270,7 @@ impl<'a> ExecGraph<'a> {
             &BTreeMap::from([(key.to_string(), value.clone())]),
             cap,
         )
-        .unwrap_or_default()
+        .expect("one label and one property never take lookup_nodes_upto's both-empty arm")
     }
 
     fn merge_scratch_lookup(
@@ -285,18 +285,19 @@ impl<'a> ExecGraph<'a> {
         }
         let mut ids = base?;
         ids.retain(|id| self.node_exists(*id));
-        if let Some(cell) = self.scratch {
-            // The same ascending-list merge `lookup_nodes_upto` reads: the
-            // scratch's matches come back ascending and `union_ids` merges
-            // them with the ascending base — no duplicate guard, no closing
-            // re-sort. `node_exists` keeps the one visibility prologue (a
-            // scratch deletion hides the copy).
-            let mut adds = scratch_adds(cell, |n| {
-                Graph::node_carries_labels(n, labels) && n.properties().get(key).is_some_and(&pred)
-            });
-            adds.retain(|id| self.node_exists(*id));
-            ids = union_ids(ids, adds);
-        }
+        let cell = self
+            .scratch
+            .expect("overlay_changes_node_membership requires scratch");
+        // The same ascending-list merge `lookup_nodes_upto` reads: the
+        // scratch's matches come back ascending and `union_ids` merges
+        // them with the ascending base — no duplicate guard, no closing
+        // re-sort. `node_exists` keeps the one visibility prologue (a
+        // scratch deletion hides the copy).
+        let mut adds = scratch_adds(cell, |n| {
+            Graph::node_carries_labels(n, labels) && n.properties().get(key).is_some_and(&pred)
+        });
+        adds.retain(|id| self.node_exists(*id));
+        ids = union_ids(ids, adds);
         Some(ids)
     }
 }

@@ -6,6 +6,7 @@ use std::ops::ControlFlow;
 
 use super::declared::intersect_acc;
 use super::index_postings::EqualityRoute;
+use super::prop_store::StoreConsult;
 use super::*;
 use relate_names::PropKeyId;
 
@@ -29,6 +30,15 @@ pub(in crate::graph) struct RecheckSpec<'a> {
 /// or property key is absent from the interner (fail-closed).
 type ResolvedRecheck<'a> = (Vec<LabelId>, Vec<(PropKeyId, &'a Value)>);
 
+enum RecheckTarget<'a> {
+    Single {
+        lid: LabelId,
+        kid: PropKeyId,
+        value: &'a Value,
+    },
+    Many(Option<ResolvedRecheck<'a>>),
+}
+
 /// One equality re-check walk over an id stream: the hits and the
 /// examined count, carrying the shared per-candidate body (count the
 /// read, re-verify the snapshot with the canonical node predicate,
@@ -38,8 +48,9 @@ type ResolvedRecheck<'a> = (Vec<LabelId>, Vec<(PropKeyId, &'a Value)>);
 /// [`Self::visit`] and taking the answer from [`Self::finish`].
 pub(in crate::graph) struct RecheckWalk<'a, 'g> {
     graph: &'g Graph,
-    spec: &'a RecheckSpec<'a>,
-    resolved: Option<ResolvedRecheck<'a>>,
+    target: RecheckTarget<'a>,
+    ts: u64,
+    cap: Option<usize>,
     matched: Vec<NodeId>,
     examined: u64,
 }
@@ -48,13 +59,21 @@ impl RecheckWalk<'_, '_> {
     /// One examined candidate — the shared body; `Break` at the cap.
     pub(in crate::graph) fn visit(&mut self, id: NodeId) -> ControlFlow<()> {
         self.examined += 1;
-        let hit = self.resolved.as_ref().is_some_and(|(lids, kvs)| {
-            self.graph.raw_node_matches_kvs(id, lids, kvs, self.spec.ts)
-        });
+        let hit = match &self.target {
+            RecheckTarget::Single { lid, kid, value } => self.graph.raw_node_matches_kvs(
+                id,
+                std::slice::from_ref(lid),
+                &[(*kid, *value)],
+                self.ts,
+            ),
+            RecheckTarget::Many(resolved) => resolved
+                .as_ref()
+                .is_some_and(|(lids, kvs)| self.graph.raw_node_matches_kvs(id, lids, kvs, self.ts)),
+        };
         if hit {
             self.matched.push(id);
         }
-        if self.spec.cap.is_some_and(|cap| self.matched.len() > cap) {
+        if self.cap.is_some_and(|cap| self.matched.len() > cap) {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
@@ -66,19 +85,9 @@ impl RecheckWalk<'_, '_> {
         crate::ctx::count_node_reads(self.examined);
         let mut matched = self.matched;
         matched.sort_unstable();
+        matched.dedup();
         matched
     }
-}
-
-/// Whether a candidate resolution consults the attached store: the
-/// ordinary path consults ([`StoreConsult::Consult`]); the equality
-/// serve's per-value fallback rides [`StoreConsult::Bypass`] because its
-/// one whole-list consult already asked and was declined — a typed
-/// policy, not a caller's bare bool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::graph) enum StoreConsult {
-    Consult,
-    Bypass,
 }
 
 impl Graph {
@@ -119,119 +128,6 @@ impl Graph {
         ts: u64,
     ) -> Option<Vec<NodeId>> {
         self.lookup_nodes_upto_at(labels, props, ts, None)
-    }
-
-    /// Single-property index lookup at `ts`, ascending and deduplicated: fast
-    /// path for a 1-label 1-property point seek that avoids `BTreeMap`,
-    /// `HashSet`, and `String` allocations when an index covers the pair.
-    pub(in crate::graph) fn lookup_single_prop_indexed_at(
-        &self,
-        label: &str,
-        key: &str,
-        value: &Value,
-        ts: u64,
-        cap: Option<usize>,
-        consult: StoreConsult,
-    ) -> Option<Vec<NodeId>> {
-        if value.is_null() || matches!(value, Value::Float(f) if f.is_nan()) {
-            return Some(Vec::new());
-        }
-
-        let (Some(lid), Some(kid)) = (self.interner.label_id(label), self.interner.key_id(key))
-        else {
-            return Some(Vec::new());
-        };
-
-        if crate::group_key::identity_narrower_than_eq(value) {
-            return None;
-        }
-        let gk = GroupKey::for_property_index(value)?;
-
-        let mut examined = 0u64;
-        let mut out = Vec::new();
-        let mut visit = |id: NodeId| -> ControlFlow<()> {
-            examined += 1;
-            if self.raw_node_matches_kvs(id, &[lid], &[(kid, value)], ts) {
-                if let Some(c) = cap {
-                    if !out.contains(&id) {
-                        out.push(id);
-                        if out.len() > c {
-                            return ControlFlow::Break(());
-                        }
-                    }
-                } else {
-                    out.push(id);
-                }
-            }
-            ControlFlow::Continue(())
-        };
-
-        if self.indexes.range_pairs.contains_key(&(lid, kid)) {
-            self.range_equality_each(lid, kid, value, visit)?;
-        } else {
-            if consult == StoreConsult::Consult
-                && !self.prop_pair_built((lid, kid))
-                && self.serving_store(ts).is_some()
-            {
-                if let Some(ids) = self.prop_store_equality(
-                    &[label.to_string()],
-                    key,
-                    std::slice::from_ref(value),
-                    ts,
-                    cap,
-                ) {
-                    return Some(ids);
-                }
-            }
-
-            self.with_prop_pair(lid, kid, |st| {
-                for &id in st.postings.ids(&gk) {
-                    if visit(id).is_break() {
-                        break;
-                    }
-                }
-            });
-        }
-
-        crate::ctx::count_node_reads(examined);
-        if out.len() > 1 {
-            out.sort_unstable();
-            out.dedup();
-        }
-        Some(out)
-    }
-
-    pub(crate) fn lookup_single_prop_upto_at(
-        &self,
-        label: &str,
-        key: &str,
-        value: &Value,
-        ts: u64,
-        cap: Option<usize>,
-    ) -> Vec<NodeId> {
-        if let Some(ids) =
-            self.lookup_single_prop_indexed_at(label, key, value, ts, cap, StoreConsult::Consult)
-        {
-            return ids;
-        }
-        self.node_candidates(
-            &[label.to_string()],
-            &BTreeMap::from([(key.to_string(), value.clone())]),
-            ts,
-            cap,
-            StoreConsult::Consult,
-        )
-        .unwrap_or_default()
-    }
-
-    pub(crate) fn lookup_single_prop_at(
-        &self,
-        label: &str,
-        key: &str,
-        value: &Value,
-        ts: u64,
-    ) -> Vec<NodeId> {
-        self.lookup_single_prop_upto_at(label, key, value, ts, None)
     }
 
     /// [`Graph::lookup_nodes_at`] for a caller that only needs to know
@@ -402,7 +298,7 @@ impl Graph {
 
     /// Index postings for a node lookup, or a finished answer when the
     /// index cannot serve the predicate.
-    fn node_candidates(
+    pub(in crate::graph) fn node_candidates(
         &self,
         labels: &[String],
         props: &BTreeMap<String, Value>,
@@ -608,8 +504,29 @@ impl Graph {
         let resolved = lids.zip(kvs);
         RecheckWalk {
             graph: self,
-            spec,
-            resolved,
+            target: RecheckTarget::Many(resolved),
+            ts: spec.ts,
+            cap: spec.cap,
+            matched: Vec::new(),
+            examined: 0,
+        }
+    }
+
+    /// Begin one equality re-check walk over a single label and property —
+    /// zero allocation fast-path for 1-label 1-property point seeks.
+    pub(in crate::graph) fn recheck_single_prop<'a>(
+        &self,
+        lid: LabelId,
+        kid: PropKeyId,
+        value: &'a Value,
+        ts: u64,
+        cap: Option<usize>,
+    ) -> RecheckWalk<'a, '_> {
+        RecheckWalk {
+            graph: self,
+            target: RecheckTarget::Single { lid, kid, value },
+            ts,
+            cap,
             matched: Vec::new(),
             examined: 0,
         }

@@ -708,6 +708,17 @@ impl AttachedStore {
     }
 }
 
+/// Whether a candidate resolution consults the attached store: the
+/// ordinary path consults ([`StoreConsult::Consult`]); the equality
+/// serve's per-value fallback rides [`StoreConsult::Bypass`] because its
+/// one whole-list consult already asked and was declined — a typed
+/// policy, not a caller's bare bool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::graph) enum StoreConsult {
+    Consult,
+    Bypass,
+}
+
 impl Graph {
     /// Install an experimental property store (ADR-0665 A/B): point reads
     /// and the equality/aggregate lookups then route to it.

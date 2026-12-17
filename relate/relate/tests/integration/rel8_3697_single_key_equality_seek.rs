@@ -15,27 +15,23 @@ use common::fixtures::connection;
 use common::plan::{find_node, plan, tree_metric};
 use relate::Value;
 
-#[test]
-fn single_key_equality_seek_inline_vs_where_plan_shape_parity() {
-    let mut conn = connection();
-    conn.query("CREATE RANGE INDEX FOR (p:Person) ON (p.ID)")
-        .unwrap();
-
-    conn.query(
-        "CREATE (p1:Person {ID: 1, name: 'Alice'}),
-                (p2:Person {ID: 2, name: 'Bob'}),
-                (p3:Person {ID: 3, name: 'Charlie'})",
-    )
-    .unwrap();
-
-    let q_where = "PROFILE MATCH (p:Person) WHERE p.ID = 2 RETURN p.name AS name";
-    let q_inline = "PROFILE MATCH (p:Person {ID: 2}) RETURN p.name AS name";
-
-    let res_where = conn.query(q_where).unwrap();
-    let res_inline = conn.query(q_inline).unwrap();
+fn assert_point_seek_parity(
+    conn: &mut relate::Connection,
+    q_where: &str,
+    q_inline: &str,
+    params: Option<BTreeMap<String, Value>>,
+    expected: Value,
+) {
+    let (res_where, res_inline) = match params {
+        Some(p) => (
+            conn.query_with_params(q_where, p.clone()).unwrap(),
+            conn.query_with_params(q_inline, p).unwrap(),
+        ),
+        None => (conn.query(q_where).unwrap(), conn.query(q_inline).unwrap()),
+    };
 
     assert_eq!(res_where.rows, res_inline.rows);
-    assert_eq!(res_inline.rows, vec![vec![Value::String("Bob".into())]]);
+    assert_eq!(res_inline.rows, vec![vec![expected]]);
 
     let plan_where = plan(&res_where);
     let plan_inline = plan(&res_inline);
@@ -59,6 +55,31 @@ fn single_key_equality_seek_inline_vs_where_plan_shape_parity() {
 }
 
 #[test]
+fn single_key_equality_seek_inline_vs_where_plan_shape_parity() {
+    let mut conn = connection();
+    conn.query("CREATE RANGE INDEX FOR (p:Person) ON (p.ID)")
+        .unwrap();
+
+    conn.query(
+        "CREATE (p1:Person {ID: 1, name: 'Alice'}),
+                (p2:Person {ID: 2, name: 'Bob'}),
+                (p3:Person {ID: 3, name: 'Charlie'})",
+    )
+    .unwrap();
+
+    let q_where = "PROFILE MATCH (p:Person) WHERE p.ID = 2 RETURN p.name AS name";
+    let q_inline = "PROFILE MATCH (p:Person {ID: 2}) RETURN p.name AS name";
+
+    assert_point_seek_parity(
+        &mut conn,
+        q_where,
+        q_inline,
+        None,
+        Value::String("Bob".into()),
+    );
+}
+
+#[test]
 fn single_key_equality_seek_parameterized_parity() {
     let mut conn = connection();
     conn.query("CREATE RANGE INDEX FOR (p:Person) ON (p.ID)")
@@ -76,22 +97,13 @@ fn single_key_equality_seek_parameterized_parity() {
     let q_where = "PROFILE MATCH (p:Person) WHERE p.ID = $target_id RETURN p.name AS name";
     let q_inline = "PROFILE MATCH (p:Person {ID: $target_id}) RETURN p.name AS name";
 
-    let res_where = conn.query_with_params(q_where, params.clone()).unwrap();
-    let res_inline = conn.query_with_params(q_inline, params).unwrap();
-
-    assert_eq!(res_where.rows, res_inline.rows);
-    assert_eq!(res_inline.rows, vec![vec![Value::String("Twenty".into())]]);
-
-    let plan_where = plan(&res_where);
-    let plan_inline = plan(&res_inline);
-
-    assert_eq!(plan_where.operator, plan_inline.operator);
-    assert!(find_node(plan_where, "NodeIndexSeek").is_some());
-    assert!(find_node(plan_inline, "NodeIndexSeek").is_some());
-
-    let hits_where = tree_metric(plan_where, |m| m.db_hits);
-    let hits_inline = tree_metric(plan_inline, |m| m.db_hits);
-    assert_eq!(hits_inline, hits_where);
+    assert_point_seek_parity(
+        &mut conn,
+        q_where,
+        q_inline,
+        Some(params),
+        Value::String("Twenty".into()),
+    );
 }
 
 #[test]
