@@ -22,13 +22,15 @@ const STRING_RECORD: u64 = 36;
 const POINT_RECORD: u64 = 36;
 /// `size_of::<Value>()`. The property-value vector charges this, not the
 /// payload inside the value. `Node`, `Relationship`, and `Path` sit behind
-/// `Arc`, so the slot is 48 rather than the 80 of the inline payloads.
-const VALUE_SLOT: u64 = 48;
+/// `Arc` and `Temporal` and `Point` are boxed (ADR-0904), so the slot is
+/// 32 rather than the 48 it was before the boxing.
+const VALUE_SLOT: u64 = std::mem::size_of::<relate_core::Value>() as u64;
 /// `size_of` of a node version record (`xmin`, `xmax`, live node).
 const NODE_STRIDE: u64 = 88;
 /// `size_of` of a relationship version record. The record holds a `Value`,
-/// so it shrank with that enum when entity payloads moved behind `Arc`.
-const REL_STRIDE: u64 = 144;
+/// so it shrank with that enum when entity payloads moved behind `Arc` and
+/// again by 16 bytes when `Value` went from 48 to 32 (ADR-0904).
+const REL_STRIDE: u64 = 128;
 /// `size_of::<AdjHop>()`.
 const HOP_STRIDE: u64 = 24;
 /// `size_of<(u32, Vec<AdjHop>)>()`. The inner hop-vector header is inside it.

@@ -215,8 +215,50 @@ fn mid_degree_census_pins() {
     assert_eq!(got.relationships, got.nodes * MID_DEGREE_AVG);
 }
 
+/// The unindexed census at the default target, pinned once; every
+/// index/attribute bound below compares against these.
+const RING_NODES: u64 = 48_771;
+const FANOUT_LEAVES_PER_HUB: u64 = 3_422;
+const FANOUT_NODES: u64 = 16 + 16 * FANOUT_LEAVES_PER_HUB;
+const FLAT_NODES: u64 = 129_056;
+const DENSE_RING_NODES: u64 = 5_275;
+
+const TEXT_INDEX: IndexCounts = IndexCounts {
+    text: 1,
+    point: 0,
+    range: 0,
+};
+
+/// The unindexed node count at the default target, exhaustive over
+/// [`GraphShape`] so a new shape must state its pin or its exemption.
+/// `Base` is the one exemption: an empty census takes no text-index bound.
+fn default_target_nodes(shape: GraphShape) -> Option<u64> {
+    match shape {
+        GraphShape::Ring => Some(RING_NODES),
+        GraphShape::Fanout => Some(FANOUT_NODES),
+        GraphShape::Flat => Some(FLAT_NODES),
+        GraphShape::DenseRing => Some(DENSE_RING_NODES),
+        GraphShape::MidDegree => Some(u64::from(MID_DEGREE_LARGE_NODES)),
+        GraphShape::Base => None,
+    }
+}
+
+fn target_census(shape: GraphShape, indexes: IndexCounts, attrs: u32) -> ShapeCensus {
+    let target = ShapeScale::Large {
+        logical_bytes: DEFAULT_LOGICAL_TARGET_BYTES,
+    };
+    census(shape, target, indexes, attrs).unwrap()
+}
+
+fn ring(nodes: u64) -> ShapeCensus {
+    ShapeCensus {
+        nodes,
+        relationships: nodes,
+    }
+}
+
 #[test]
-fn census_matches_the_scale_constants() {
+fn census_matches_the_small_scale_constants() {
     assert_eq!(
         none_small(GraphShape::Base),
         ShapeCensus {
@@ -224,13 +266,7 @@ fn census_matches_the_scale_constants() {
             relationships: 0
         }
     );
-    assert_eq!(
-        none_small(GraphShape::Ring),
-        ShapeCensus {
-            nodes: 1_000,
-            relationships: 1_000
-        }
-    );
+    assert_eq!(none_small(GraphShape::Ring), ring(1_000));
     assert_eq!(
         none_small(GraphShape::Fanout),
         ShapeCensus {
@@ -246,72 +282,77 @@ fn census_matches_the_scale_constants() {
             relationships: 8_000
         }
     );
-    let target = ShapeScale::Large {
-        logical_bytes: DEFAULT_LOGICAL_TARGET_BYTES,
-    };
+}
+
+#[test]
+fn census_matches_the_default_target_pins() {
     let attrs = DEFAULT_NODE_ATTRIBUTES;
     let none = IndexCounts::NONE;
     assert_eq!(
-        census(GraphShape::Ring, target, none, attrs).unwrap(),
+        target_census(GraphShape::Ring, none, attrs),
+        ring(RING_NODES)
+    );
+    assert_eq!(
+        target_census(GraphShape::Fanout, none, attrs),
         ShapeCensus {
-            nodes: 46_603,
-            relationships: 46_603
+            nodes: FANOUT_NODES,
+            relationships: 16 * FANOUT_LEAVES_PER_HUB
         }
     );
     assert_eq!(
-        census(GraphShape::Fanout, target, none, attrs).unwrap(),
+        target_census(GraphShape::Flat, none, attrs),
         ShapeCensus {
-            nodes: 16 + 16 * 3_244,
-            relationships: 16 * 3_244
+            nodes: FLAT_NODES,
+            relationships: 0
         }
     );
     assert_eq!(
-        census(GraphShape::Flat, target, none, attrs).unwrap().nodes,
-        121_574
-    );
-    assert_eq!(
-        census(GraphShape::DenseRing, target, none, attrs).unwrap(),
+        target_census(GraphShape::DenseRing, none, attrs),
         ShapeCensus {
-            nodes: 5_010,
-            relationships: 5_010 * 20
+            nodes: DENSE_RING_NODES,
+            relationships: DENSE_RING_NODES * 20
         }
     );
-    let text = IndexCounts {
-        text: 1,
-        point: 0,
-        range: 0,
-    };
+}
+
+#[test]
+fn a_text_index_fits_fewer_nodes_in_the_same_budget() {
+    let attrs = DEFAULT_NODE_ATTRIBUTES;
     assert_eq!(
-        census(GraphShape::Flat, target, text, attrs).unwrap().nodes,
-        15_190
+        target_census(GraphShape::Flat, TEXT_INDEX, attrs).nodes,
+        15_413
     );
-    assert!(census(GraphShape::Ring, target, text, attrs).unwrap().nodes < 46_603);
-    assert!(
-        census(GraphShape::Fanout, target, text, attrs)
-            .unwrap()
-            .nodes
-            < 16 + 16 * 3_244
-    );
-    assert!(
-        census(GraphShape::DenseRing, target, text, attrs)
-            .unwrap()
-            .nodes
-            < 5_010
-    );
+    for shape in ALL {
+        if let Some(unindexed) = default_target_nodes(shape) {
+            assert!(
+                target_census(shape, TEXT_INDEX, attrs).nodes < unindexed,
+                "{shape:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn census_scales_with_the_budget_and_attributes() {
+    let attrs = DEFAULT_NODE_ATTRIBUTES;
     let half = ShapeScale::Large {
         logical_bytes: DEFAULT_LOGICAL_TARGET_BYTES / 2,
     };
-    let ring_half = census(GraphShape::Ring, half, none, attrs).unwrap().nodes;
-    assert_eq!(ring_half, 23_302);
+    let ring_half = census(GraphShape::Ring, half, IndexCounts::NONE, attrs)
+        .unwrap()
+        .nodes;
+    assert_eq!(ring_half, 24_385);
     assert!(census(
         GraphShape::Ring,
         ShapeScale::Large { logical_bytes: 0 },
-        none,
+        IndexCounts::NONE,
         attrs
     )
     .is_err());
-    let wider = census(GraphShape::Ring, target, none, 2).unwrap().nodes;
-    assert_eq!(wider, 42_799);
+    assert_eq!(
+        target_census(GraphShape::Ring, IndexCounts::NONE, 2).nodes,
+        45_590
+    );
 }
 
 /// Fanout used to cross every hub with one leaf window (`16 × 2,000`

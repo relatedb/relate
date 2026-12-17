@@ -207,7 +207,7 @@ the same length as `DenseRing`). A text index charges
 each window (ADR-0207). The large
 census checks that `TEXT_INDEXES=1` shrinks the node count of flat,
 ring, fanout, and dense ring at the same 32 MiB target. Flat lands on
-15,190 nodes. The other three are asserted only to be smaller than
+15,413 nodes. The other three are asserted only to be smaller than
 their unindexed counts.
 
 A second attribute on the 1,000-node ring must add exactly
@@ -258,11 +258,11 @@ The matrix, in report order, is `base`, `flat`, `fanout`, `ring`,
 | fanout | 52,016 | 52,000 |
 | ring | 46,000 | 46,000 |
 | dense ring | 5,000 | 100,000 |
-| mid degree | 1,232 | 112,112 |
+| mid degree | 1,312 | 119,392 |
 
-`mid degree`'s 1,232 nodes are 77 whole ladder groups (the census
+`mid degree`'s 1,312 nodes are 82 whole ladder groups (the census
 solver's own answer at the 32 MiB default), so its average degree of 91
-is exact: 91 × 1,232 = 112,112 relationships.
+is exact: 91 × 1,312 = 119,392 relationships.
 
 `base` stays empty. Its RSS is the empty server and is subtracted from
 the others. The ratio is attributed RSS divided by logical bytes. The
@@ -298,10 +298,10 @@ unit tests pin is:
 
 | Shape | Nodes | Relationships |
 |---|---:|---:|
-| flat | 121,574 | 0 |
-| fanout | 51,920 | 51,904 |
-| ring | 46,603 | 46,603 |
-| dense ring | 5,010 | 100,200 |
+| flat | 129,056 | 0 |
+| fanout | 54,768 | 54,752 |
+| ring | 48,771 | 48,771 |
+| dense ring | 5,275 | 105,500 |
 
 That census is the pin for the formula. The RSS loadtest stops at the
 fixed counts stated above this census.
@@ -310,8 +310,8 @@ the requested logical size. Ring, flat, and dense ring use
 `(target + per/2) / per`.
 Fanout searches the leaf count because a hub's adjacency vector reserves
 the next power of two. One unindexed node with a 4-byte label and one
-integer attribute is 276 bytes, including its version chain and property
-vectors. A relationship with no properties is 236 bytes, and each
+integer attribute is 260 bytes, including its version chain and property
+vectors. A relationship with no properties is 220 bytes, and each
 degree-1 adjacency entry is 104. Text, point, and range add the property
 and the posting described above. A range index on an integer is one
 posting (62 bytes on `Flat`/`id`). More attributes or indexes therefore
@@ -340,9 +340,9 @@ order, stitches the previous batch's last node to the next batch's
 first, and then closes the cycle. Nodes and relationships are always
 equal.
 
-Closed form: a 276-byte node (4-byte `Ring` label, one attribute) plus
-its 236-byte relationship and two degree-1 adjacency entries (104 each),
-720 bytes per node. At 32 MiB that is 46,603 nodes.
+Closed form: a 260-byte node (4-byte `Ring` label, one attribute) plus
+its 220-byte relationship and two degree-1 adjacency entries (104 each),
+688 bytes per node. At 32 MiB that is 48,771 nodes.
 
 ## Fanout
 
@@ -355,10 +355,10 @@ hubs and leaves. The drawing is 3 hubs × 3 leaves, and hub 1's links
 are highlighted: leaf ids `1×3+0`, `1×3+1`, and `1×3+2`.
 
 The loader creates the hubs, then writes each hub's leaves on its own, in batches of 2,000. A statement does not cross hubs. The small pin is 4 hubs × 249 leaves: 1,000 nodes and 996 relationships.
-The large shape keeps 16 hubs. At one attribute each hub is 275 bytes
+The large shape keeps 16 hubs. At one attribute each hub is 259 bytes
 plus one outgoing adjacency vector, and each leaf plus its relationship
-and incoming hop is 616 bytes. At 32 MiB that is 3,244 leaves per hub
-(51,904 leaves, 51,920 nodes).
+and incoming hop is 584 bytes. At 32 MiB that is 3,422 leaves per hub
+(54,752 leaves, 54,768 nodes).
 
 ## Flat
 
@@ -371,7 +371,7 @@ nodes carry the same fields with their own id.
 
 The unindexed node is 276 bytes at one attribute. One thousand of them,
 plus the 258-byte empty floor and the interned label and key, are the
-276,392 pin. At 32 MiB the unindexed shape is 121,574 nodes. A range
+276,392 pin. At 32 MiB the unindexed shape is 129,056 nodes. A range
 index on `id` makes that pin 338,392. The index pin is the same 1,000
 nodes with one text property, one point property, and a range index on
 `id`, which is 742,526 bytes. Those counts are also legal on ring,
@@ -391,8 +391,8 @@ The loader creates the nodes in batches of 2,000, then links them in
 windows of at most 2,000 relationships (100 source nodes at degree 20).
 The small pin uses degree 8: 1,000 nodes and 8,000 relationships,
 2,713,465 logical bytes. The loadtest keeps degree 20 and sizes the ring
-to the logical target. At 32 MiB that is 5,010 nodes and 100,200
-relationships, 6,697 bytes per node.
+to the logical target. At 32 MiB that is 5,275 nodes and 105,500
+relationships, 6,361 bytes per node.
 
 ## Mid degree
 
@@ -416,7 +416,7 @@ The loader creates the nodes in batches of 2,000, then links one
 on `i % 16`. The small pin is 1,000 nodes and 91,552 relationships
 (62 whole groups plus the 8-node half-group carrying the ladder head),
 21,170,650 logical bytes. The loadtest sizes to the logical target in
-whole groups: at 32 MiB, 1,232 nodes and 112,112 relationships.
+whole groups: at 32 MiB, 1,312 nodes and 119,392 relationships.
 
 The two endpoint charges differ, and the sizing model charges each on
 its own terms. The out side is exact: every rung is a power of two, so

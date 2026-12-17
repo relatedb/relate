@@ -481,7 +481,7 @@ const MID_DEGREE_FLOOR: u32 = ladder_min(&MID_DEGREE_LADDER);
 /// that target, rounded down to whole ladder groups so the average-degree
 /// charge stays exact. The one home of the number: the loadtest's fill
 /// target and the census pin both read it.
-pub(crate) const MID_DEGREE_LARGE_NODES: u32 = 1_232;
+pub(crate) const MID_DEGREE_LARGE_NODES: u32 = 1_312;
 
 /// The mid-degree relationships over `nodes` nodes: whole groups at
 /// [`MID_DEGREE_GROUP_HOPS`] plus the head slice of a trailing partial
