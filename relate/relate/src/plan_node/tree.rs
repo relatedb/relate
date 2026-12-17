@@ -349,6 +349,37 @@ impl ValueLayers<'_> {
     }
 }
 
+/// Whether the clause immediately preceding `clause_index` carries an
+/// output-row estimate (an initial node-only `MATCH` or an upstream `WITH`).
+fn input_is_output(clauses: &[Clause], clause_index: usize) -> bool {
+    let Some(prev_index) = clause_index.checked_sub(1) else {
+        return false;
+    };
+    match &clauses[prev_index] {
+        Clause::Match { patterns, .. } => {
+            prev_index == 0 && patterns.iter().all(|path| path.rels.is_empty())
+        }
+        Clause::With { .. } => true,
+        _ => false,
+    }
+}
+
+/// Projection estimate for `clauses[clause_index]` when its immediate
+/// upstream clause carries an output-sized estimate.
+fn projection_estimate_for(
+    clauses: &[Clause],
+    clause_index: usize,
+    chain: Option<&PlanNode>,
+    var_labels: &relate_planner::VarLabelScope,
+    stats: &dyn PlanStats,
+) -> Option<super::estimate::PlanEstimate> {
+    if !input_is_output(clauses, clause_index) {
+        return None;
+    }
+    let input = chain.and_then(|child| child.estimate)?;
+    super::estimate::projection_estimate(&clauses[clause_index], input, var_labels, stats)
+}
+
 /// The pipeline of one plan part: one node per clause, the projection
 /// outermost, each earlier clause as the child of the one after it. The
 /// part's clause ids are claimed as one block up front
@@ -365,35 +396,6 @@ impl ValueLayers<'_> {
 /// reads — clauses, both VALUE layers (its own and the stage's it runs
 /// under), and the planner's strategy table for its `(part, clause)`
 /// lookups — so no source parameter rides along.
-/// Whether the clause immediately preceding `clause_index` carries an
-/// output-row estimate (an initial node-only `MATCH` or an upstream `WITH`).
-fn input_is_output(clauses: &[Clause], clause_index: usize) -> bool {
-    let Some(prev_index) = clause_index.checked_sub(1) else {
-        return false;
-    };
-    match &clauses[prev_index] {
-        Clause::Match { patterns, .. } => {
-            prev_index == 0 && patterns.iter().all(|path| path.rels.is_empty())
-        }
-        Clause::With { .. } => true,
-        _ => false,
-    }
-}
-
-fn projection_estimate_for(
-    clauses: &[Clause],
-    clause_index: usize,
-    chain: Option<&PlanNode>,
-    var_labels: &relate_planner::VarLabelScope,
-    stats: &dyn PlanStats,
-) -> Option<super::estimate::PlanEstimate> {
-    if !input_is_output(clauses, clause_index) {
-        return None;
-    }
-    let input = chain.and_then(|child| child.estimate)?;
-    super::estimate::projection_estimate(&clauses[clause_index], input, var_labels, stats)
-}
-
 pub(super) fn part_tree(
     part: PartView<'_>,
     pos: StagePos,
