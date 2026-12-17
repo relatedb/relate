@@ -205,6 +205,14 @@ fn between_matches_erasable(
         return false;
     }
 
+    // Note on fallible `WHERE` safety (`REL8-3720`): merging `clauses[i + 2]`
+    // into `clauses[i]` preserves completion deferral for any fallible predicate
+    // on `clauses[i + 2]` (single-`MATCH` execution defers fallible predicates
+    // until all merged patterns complete, `REL8-3651`), and re-running
+    // `rewrite_part` afterwards will not push a fallible predicate further back
+    // into any clause before `i`. `clauses[i]`'s own `WHERE` (such as
+    // `toLower(...)` in `REL8-2351`'s SNW Q5) intentionally remains erasable.
+
     let dropped: HashSet<SmallName> = scope.in_scope.difference(&kept).cloned().collect();
     if m2
         .patterns

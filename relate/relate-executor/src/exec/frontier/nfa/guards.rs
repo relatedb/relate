@@ -76,7 +76,10 @@ impl InteriorGuard {
 /// would read them).
 pub(super) fn interior_guard(node: &NodePattern) -> Option<InteriorGuard> {
     if node.where_clause.is_some()
-        || !node.label_expr.as_ref().is_none_or(label_expr_static)
+        || node
+            .label_expr
+            .as_ref()
+            .is_some_and(|e| !e.is_dynamic_free())
         || matches!(
             &node.label_expr,
             Some(expr) if expr.is_static_conjunction() && node.labels.is_empty()
@@ -132,20 +135,6 @@ pub(super) fn plain_node(node: &NodePattern) -> Option<()> {
         return None;
     }
     Some(())
-}
-
-/// Whether the label expression needs no evaluation context: every
-/// variant but `Dynamic` compares labels the walk can read off the node
-/// alone. The conjunction/disjunction helpers on `LabelExpr` answer
-/// shape questions; this one answers the guard's parameter-freedom
-/// question, its own fact.
-fn label_expr_static(expr: &LabelExpr) -> bool {
-    match expr {
-        LabelExpr::Label(_) | LabelExpr::Wildcard => true,
-        LabelExpr::Not(inner) => label_expr_static(inner),
-        LabelExpr::And(items) | LabelExpr::Or(items) => items.iter().all(label_expr_static),
-        LabelExpr::Dynamic { .. } => false,
-    }
 }
 
 /// Whether the expression mentions a parameter — the guard's

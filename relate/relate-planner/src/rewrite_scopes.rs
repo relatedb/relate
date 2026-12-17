@@ -4,12 +4,14 @@
 
 use std::collections::HashSet;
 
-use relate_ir::{CallArgs, CallScope, ChildScope, Clause, Expr, PassThrough, Query};
+use relate_ir::{BindingKinds, CallArgs, CallScope, ChildScope, Clause, Expr, PassThrough, Query};
 use relate_names::SmallName;
 
+use crate::names::ScopeWalk;
 use crate::rewrite::{flatten_into, rewrite_part_with_outer};
 use crate::rewrite_exprs::{rewrite_non_projection_clause, rewrite_pattern_exprs, ClauseRewriter};
 use crate::stats::PatternStats;
+use crate::where_placement::conjunct_may_move;
 
 /// Push `WHERE` conjuncts from a pure pass-through `WITH` into the
 /// immediately preceding crossing `MATCH` so they can fold into node/rel
@@ -27,63 +29,78 @@ use crate::stats::PatternStats;
 ///   filters the chosen shortest path rather than constraining inside the
 ///   search).
 /// - Every variable referenced by a pushed conjunct is carried through by
-///   the `WITH` (and non-empty, matching `push_match_where_down`).
-pub(crate) fn push_passthrough_with_where_down(clauses: &mut [Clause]) {
+///   the `WITH` (and non-empty, matching `push_match_where_down`), the
+///   preceding `MATCH` carries no fallible predicate of its own (so pushing
+///   cannot prune rows before an earlier error fires), and the pushed
+///   conjunct itself is proven raise-free under the live binding kinds at
+///   the end of the preceding `MATCH`.
+pub(crate) fn push_passthrough_with_where_down(clauses: &mut [Clause], outer_scope: &[String]) {
+    if clauses.len() < 2 {
+        return;
+    }
+    let mut walk = ScopeWalk::new(outer_scope);
+    walk.advance(&clauses[0]);
+
     for i in 1..clauses.len() {
         let (left, right) = clauses.split_at_mut(i);
-        let prev = &mut left[i - 1];
-        let curr = &mut right[0];
-        let Clause::Match {
-            optional: false,
-            search: None,
-            patterns,
-            where_clause: match_where,
-            ..
-        } = prev
-        else {
-            continue;
-        };
-        if patterns.iter().any(|p| {
+        push_with_where_into_match(&mut left[i - 1], &mut right[0], walk.live_kinds());
+        walk.advance(&clauses[i]);
+    }
+}
+
+fn push_with_where_into_match(prev: &mut Clause, curr: &mut Clause, live_kinds: &BindingKinds) {
+    let Clause::Match {
+        optional: false,
+        search: None,
+        patterns,
+        where_clause: match_where,
+        ..
+    } = prev
+    else {
+        return;
+    };
+    if !live_kinds.match_parts_cannot_raise(patterns, match_where.as_ref())
+        || patterns.iter().any(|p| {
             p.selector.is_some()
                 || p.is_shortest_path_function
                 || !p.has_compact_alternating_elements()
                 || p.rels.iter().any(|r| r.var_length)
-        }) {
-            continue;
+        })
+    {
+        return;
+    }
+    let Some((passthrough, where_clause)) = passthrough_with_where_mut(curr) else {
+        return;
+    };
+    let expr = where_clause
+        .take()
+        .expect("passthrough_with_where_mut verified where_clause is Some");
+    let mut conjuncts = Vec::new();
+    flatten_into(expr, &mut conjuncts);
+    let mut pushed = Vec::new();
+    let mut kept = Vec::new();
+    for conjunct in conjuncts {
+        let mut vars = HashSet::new();
+        relate_ir::expr_vars(&conjunct, &mut vars);
+        if conjunct_may_move(
+            &conjunct,
+            &vars,
+            |name| passthrough.has_wildcard || passthrough.names.contains(name),
+            live_kinds,
+        ) {
+            pushed.push(conjunct);
+        } else {
+            kept.push(conjunct);
         }
-        let Some((has_wildcard, passthrough)) = passthrough_with_vars(curr) else {
-            continue;
-        };
-        let Clause::With { where_clause, .. } = curr else {
-            continue;
-        };
-        let Some(expr) = where_clause.take() else {
-            continue;
-        };
-        let mut conjuncts = Vec::new();
-        flatten_into(expr, &mut conjuncts);
-        let mut pushed = Vec::new();
-        let mut kept = Vec::new();
-        for conjunct in conjuncts {
-            let mut vars = HashSet::new();
-            relate_ir::expr_vars(&conjunct, &mut vars);
-            let eligible =
-                !vars.is_empty() && (has_wildcard || vars.iter().all(|v| passthrough.contains(v)));
-            if eligible {
-                pushed.push(conjunct);
-            } else {
-                kept.push(conjunct);
-            }
+    }
+    *where_clause = Expr::conjunction(kept);
+    if !pushed.is_empty() {
+        let mut combined = Vec::new();
+        if let Some(existing) = match_where.take() {
+            flatten_into(existing, &mut combined);
         }
-        *where_clause = Expr::conjunction(kept);
-        if !pushed.is_empty() {
-            let mut combined = Vec::new();
-            if let Some(existing) = match_where.take() {
-                flatten_into(existing, &mut combined);
-            }
-            combined.extend(pushed);
-            *match_where = Expr::conjunction(combined);
-        }
+        combined.extend(pushed);
+        *match_where = Expr::conjunction(combined);
     }
 }
 
@@ -93,9 +110,17 @@ struct PassthroughWith {
     names: HashSet<String>,
 }
 
-fn passthrough_with_vars(clause: &Clause) -> Option<(bool, HashSet<String>)> {
-    let p = passthrough_with_projection(clause)?;
-    p.has_where.then_some((p.has_wildcard, p.names))
+fn passthrough_with_where_mut(clause: &mut Clause) -> Option<(PassthroughWith, &mut Option<Expr>)> {
+    let passthrough = passthrough_with_projection(clause)?;
+    if !passthrough.has_where {
+        return None;
+    }
+    let where_clause = match clause {
+        Clause::With { where_clause, .. } => Some(where_clause),
+        _ => None,
+    }
+    .expect("passthrough_with_projection only matches Clause::With");
+    Some((passthrough, where_clause))
 }
 
 fn passthrough_with_projection(clause: &Clause) -> Option<PassthroughWith> {
@@ -467,7 +492,7 @@ fn rewrite_expr_subqueries(
 
 #[cfg(test)]
 mod tests {
-    use relate_ir::{Clause, Expr};
+    use relate_ir::{BinaryOp, Clause, Expr};
 
     fn plan_clauses(cypher: &str) -> Vec<Clause> {
         let ir = relate_front::parse_and_lower(cypher).expect("parse_and_lower");
@@ -648,5 +673,80 @@ mod tests {
             "CALL(a) inner WHERE should fold into b"
         );
         assert!(where_clause.is_none());
+    }
+
+    #[test]
+    fn passthrough_with_where_keeps_fallible_and_pushes_raise_free_conjuncts() {
+        // Pure fallible stays on WITH.
+        let clauses = plan_clauses("MATCH (a:A)-[:R]->(b:B) WITH a, b WHERE a.v + 1 > 0 RETURN b");
+        let Clause::Match {
+            where_clause: m_w, ..
+        } = &clauses[0]
+        else {
+            panic!("expected MATCH");
+        };
+        let Clause::With {
+            where_clause: w_w, ..
+        } = &clauses[1]
+        else {
+            panic!("expected WITH");
+        };
+        assert!(
+            m_w.is_none(),
+            "fallible WITH WHERE must not move into MATCH"
+        );
+        assert!(w_w.is_some(), "fallible WITH WHERE must stay on WITH");
+
+        // Mixed: raise-free conjunct pushes and folds into MATCH; fallible stays on WITH.
+        let clauses = plan_clauses(
+            "MATCH (a:A)-[:R]->(b:B) WITH a, b WHERE a.v + 1 > 0 AND a.k = 1 RETURN b",
+        );
+        let Clause::Match { patterns, .. } = &clauses[0] else {
+            panic!("expected MATCH");
+        };
+        let Clause::With {
+            where_clause: w_w, ..
+        } = &clauses[1]
+        else {
+            panic!("expected WITH");
+        };
+        let a_node = patterns[0]
+            .nodes
+            .iter()
+            .find(|n| n.variable.as_ref().is_some_and(|v| v == "a"))
+            .expect("node a");
+        assert!(
+            a_node.properties.is_some(),
+            "a.k = 1 should fold into node a"
+        );
+        let kept = w_w.as_ref().expect("a.v + 1 > 0 must stay on WITH");
+        assert!(
+            matches!(
+                kept,
+                Expr::Binary {
+                    op: BinaryOp::Gt,
+                    left,
+                    ..
+                } if matches!(left.as_ref(), Expr::Binary { op: BinaryOp::Add, .. })
+            ),
+            "expected a.v + 1 > 0 to stay on WITH, got {kept:?}"
+        );
+
+        // Preceding MATCH with fallible WHERE blocks even raise-free pushdown from WITH.
+        let clauses = plan_clauses("MATCH (a:A) WHERE a.v + 1 > 0 WITH a WHERE a.k = 1 RETURN a");
+        let Clause::Match { patterns, .. } = &clauses[0] else {
+            panic!("expected MATCH");
+        };
+        let Clause::With {
+            where_clause: w_w, ..
+        } = &clauses[1]
+        else {
+            panic!("expected WITH");
+        };
+        assert!(
+            patterns[0].nodes[0].properties.is_none(),
+            "a.k = 1 must not fold ahead of MATCH's fallible WHERE"
+        );
+        assert!(w_w.is_some(), "a.k = 1 must stay on WITH");
     }
 }

@@ -259,8 +259,8 @@ impl ClauseState {
     fn advance(&mut self, clause: &Clause, stats: &dyn PatternStats) {
         self.est_rows =
             advance_est_rows(clause, &self.bound, &self.var_labels, self.est_rows, stats);
-        let introduced = crate::rewrite::bindings_of(clause, &self.scope);
-        crate::rewrite::advance_scope(&mut self.scope, &mut self.bound, clause, &introduced);
+        let introduced = crate::names::bindings_of(clause, &self.scope);
+        crate::names::advance_scope(&mut self.scope, &mut self.bound, clause, &introduced);
         self.var_labels.advance(clause);
         self.var_labels.retain_bound(&self.bound);
     }

@@ -311,7 +311,7 @@ fn probe_qpp_where_and_edge_cases() {
         ("(a)", "(a)", "a.id, length(p), [n IN nodes(p) | n.id]"),
     ];
     // Raise-free QPP-level WHEREs run on the route; any that can raise
-    // (unary, IN, functions, quantifiers) keep the walker.
+    // (dynamic IN, functions, fallible quantifiers, arithmetic) keep the walker.
     let wheres = [
         "u.active = true",
         "v.age > 20",
@@ -321,50 +321,50 @@ fn probe_qpp_where_and_edge_cases() {
         "u.age > 10 OR v.age > 30",
         "false",
         "NOT (u.age < 15) AND v.age IS NOT NULL",
+        "u.age IN [15, 25, 30, 40]",
+        "all(x IN [1, 2] WHERE x > 0) AND u.age < v.age",
     ];
     let walker_wheres = [
-        "u.age IN [15, 25, 30, 40]",
+        "u.age IN u.list",
+        "u.age + 1 > 20",
         "startNode(r) = u",
         "endNode(r) = v",
         "startNode(r).id < endNode(r).id",
         "type(r) = 'A' AND u.age <= v.age",
-        "all(x IN [1, 2] WHERE x > 0) AND u.age < v.age",
+        "all(x IN [1, 2] WHERE x + 1 > 0) AND u.age < v.age",
     ];
 
-    for sel in selectors {
-        for (lhs, rhs, ret) in endpoints {
-            for w in wheres {
-                for dir in [Direction::Outgoing, Direction::Incoming, Direction::Both] {
-                    let (l, r) = dir.arrows();
-                    for quant in ["{0,3}", "{1,3}"] {
-                        let q = format!(
-                            "MATCH p = {sel} {lhs} ((u){l}[r:A|B]{r}(v) WHERE {w}){quant} {rhs} RETURN {ret}"
-                        );
-                        let counts = parity(&g, &q);
-                        assert!(counts.route_runs > 0, "must engage route: {q}");
+    fn run_qpp_matrix(
+        selectors: &[&str],
+        endpoints: &[(&str, &str, &str)],
+        predicates: &[&str],
+        mut check: impl FnMut(&str),
+    ) {
+        for sel in selectors {
+            for (lhs, rhs, ret) in endpoints {
+                for w in predicates {
+                    for dir in [Direction::Outgoing, Direction::Incoming, Direction::Both] {
+                        let (l, r) = dir.arrows();
+                        for quant in ["{0,3}", "{1,3}"] {
+                            let q = format!(
+                                "MATCH p = {sel} {lhs} ((u){l}[r:A|B]{r}(v) WHERE {w}){quant} {rhs} RETURN {ret}"
+                            );
+                            check(&q);
+                        }
                     }
                 }
             }
         }
     }
 
-    for sel in selectors {
-        for (lhs, rhs, ret) in endpoints {
-            for w in walker_wheres {
-                for dir in [Direction::Outgoing, Direction::Incoming, Direction::Both] {
-                    let (l, r) = dir.arrows();
-                    for quant in ["{0,3}", "{1,3}"] {
-                        declines(
-                            &g,
-                            &format!(
-                                "MATCH p = {sel} {lhs} ((u){l}[r:A|B]{r}(v) WHERE {w}){quant} {rhs} RETURN {ret}"
-                            ),
-                        );
-                    }
-                }
-            }
-        }
-    }
+    run_qpp_matrix(&selectors, &endpoints, &wheres, |q| {
+        let counts = parity(&g, q);
+        assert!(counts.route_runs > 0, "must engage route: {q}");
+    });
+
+    run_qpp_matrix(&selectors, &endpoints, &walker_wheres, |q| {
+        declines(&g, q);
+    });
 
     // Extra edge cases: OPTIONAL MATCH, WHERE on group vars, LIMIT, NULL/non-node start,
     // end prop map referencing start, multi-MATCH with outer row variable (ReachCache!),

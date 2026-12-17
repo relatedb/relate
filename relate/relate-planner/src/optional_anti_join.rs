@@ -13,10 +13,10 @@
 
 use std::collections::HashSet;
 
-use relate_ir::{
-    clause_read_vars, expr_vars, is_agg_expr, BinaryOp, Clause, Expr, PathPattern, UnaryOp,
-};
+use relate_ir::{clause_read_vars, expr_vars, is_agg_expr, Clause, Expr, PathPattern, UnaryOp};
 use relate_names::SmallName;
+
+use crate::names::ScopeWalk;
 
 /// Collect node variables bound by a `MATCH` clause's patterns.
 fn match_bound_node_vars(patterns: &[PathPattern]) -> HashSet<SmallName> {
@@ -31,32 +31,13 @@ fn match_bound_node_vars(patterns: &[PathPattern]) -> HashSet<SmallName> {
     vars
 }
 
-/// Collect all variables (nodes, relationships, paths) bound by a `MATCH` clause.
-fn match_all_bound_vars(patterns: &[PathPattern]) -> HashSet<SmallName> {
-    let mut vars = match_bound_node_vars(patterns);
-    for path in patterns {
-        for name in path.path_names() {
-            vars.insert(name.clone());
-        }
-        if let Some(v) = &path.length_variable {
-            vars.insert((**v).clone());
-        }
-        for rel in &path.rels {
-            if let Some(v) = &rel.variable {
-                vars.insert(v.clone());
-            }
-        }
-    }
-    vars
-}
-
 /// Check whether `clause` is a plain `OPTIONAL MATCH (a)-[r:T]-(b)` whose
 /// endpoints are bound in `bound_nodes` and whose relationship variable `r` is
-/// freshly introduced (not in `all_bound`). Returns `(r, anonymous_path)`.
+/// freshly introduced (not in `walk`). Returns `(r, anonymous_path)`.
 fn extract_anti_join_optional(
     clause: &Clause,
     bound_nodes: &HashSet<SmallName>,
-    all_bound: &HashSet<SmallName>,
+    walk: &ScopeWalk,
 ) -> Option<(SmallName, PathPattern)> {
     let Clause::Match {
         optional: true,
@@ -82,7 +63,7 @@ fn extract_anti_join_optional(
     }
     let rel = &path.rels[0];
     let rel_var = rel.variable.as_ref()?;
-    if all_bound.contains(rel_var)
+    if rel_var.with_str(|name| walk.contains(name))
         || rel.var_length
         || rel.properties.is_some()
         || rel.where_clause.is_some()
@@ -181,72 +162,57 @@ fn is_elidable_passthrough_with(clause: &Clause, rel_var: &SmallName, tail: &[Cl
     })
 }
 
+/// Verify all preconditions for fusing `match_clause` + `opt_clause` +
+/// `with_clause` into an anti-join: `match_clause` is a plain non-`OPTIONAL`,
+/// non-`SEARCH` `MATCH` whose own predicates cannot raise (so attaching
+/// `NOT (a)-[:T]-(b)` cannot filter out a row before an earlier error fires),
+/// `opt_clause` is a 1-hop `OPTIONAL MATCH` between bound nodes with a fresh
+/// relationship variable, and `with_clause` filters solely on `<rel> IS NULL`.
+fn anti_join_candidate(
+    match_clause: &Clause,
+    opt_clause: &Clause,
+    with_clause: &Clause,
+    after_match: &ScopeWalk,
+) -> Option<(SmallName, PathPattern)> {
+    let Clause::Match {
+        optional: false,
+        search: None,
+        patterns,
+        where_clause,
+        ..
+    } = match_clause
+    else {
+        return None;
+    };
+    if !after_match
+        .live_kinds()
+        .match_parts_cannot_raise(patterns, where_clause.as_ref())
+    {
+        return None;
+    }
+    let bound_nodes = match_bound_node_vars(patterns);
+    let (rel_var, anon_path) = extract_anti_join_optional(opt_clause, &bound_nodes, after_match)?;
+    is_null_filter_with(with_clause, &rel_var).then_some((rel_var, anon_path))
+}
+
 /// Fuse `MATCH ... OPTIONAL MATCH (a)-[r:T]-(b) WITH ... WHERE r IS NULL` into
 /// `MATCH ... WHERE (... AND) NOT (a)-[:T]-(b)` across a clause list.
 pub(crate) fn fuse_optional_match_anti_join(clauses: &mut Vec<Clause>) {
+    let mut walk = ScopeWalk::empty();
     let mut i = 0;
     while i + 2 < clauses.len() {
-        let bound_nodes = match &clauses[i] {
-            Clause::Match {
-                optional: false,
-                search: None,
-                patterns,
-                ..
-            } => match_bound_node_vars(patterns),
-            _ => {
-                i += 1;
-                continue;
-            }
-        };
-        // Track all variables in scope through `clauses[0..=i]` so an
-        // already-bound relationship variable from an earlier clause is never
-        // mistaken for a freshly introduced OPTIONAL MATCH variable.
-        let mut all_bound = HashSet::new();
-        let mut scope_known = true;
-        for prev in &clauses[..=i] {
-            match prev {
-                Clause::Match { patterns, .. } => {
-                    all_bound.extend(match_all_bound_vars(patterns));
-                }
-                Clause::With { items, .. } => {
-                    if items.iter().any(|p| matches!(p.expr, Expr::Star)) {
-                        scope_known = false;
-                        break;
-                    }
-                    all_bound.clear();
-                    for item in items {
-                        if let Some(alias) = &item.alias {
-                            all_bound.insert(alias.clone());
-                        } else if let Expr::Variable(v) = &item.expr {
-                            all_bound.insert(v.clone());
-                        }
-                    }
-                }
-                Clause::Unwind { alias, .. } => {
-                    all_bound.insert(alias.clone());
-                }
-                _ => {
-                    scope_known = false;
-                    break;
-                }
-            }
-        }
-        if !scope_known {
-            i += 1;
-            continue;
-        }
-
+        // Advance a scratch copy over `clauses[i]` so `walk` only commits when
+        // we advance past `i` (a successful fusion stays at `i` to inspect any
+        // newly adjacent clause).
+        let mut after_i = walk.clone();
+        after_i.advance(&clauses[i]);
         let Some((rel_var, anon_path)) =
-            extract_anti_join_optional(&clauses[i + 1], &bound_nodes, &all_bound)
+            anti_join_candidate(&clauses[i], &clauses[i + 1], &clauses[i + 2], &after_i)
         else {
+            walk = after_i;
             i += 1;
             continue;
         };
-
-        if !is_null_filter_with(&clauses[i + 2], &rel_var) {
-            i += 1;
-            continue;
-        }
 
         // Attach `NOT (a)-[:T]-(b)` to `clauses[i].where_clause`.
         let anti_pred = Expr::Unary {
@@ -254,14 +220,7 @@ pub(crate) fn fuse_optional_match_anti_join(clauses: &mut Vec<Clause>) {
             expr: Box::new(Expr::PatternPred { path: anon_path }),
         };
         if let Clause::Match { where_clause, .. } = &mut clauses[i] {
-            *where_clause = Some(match where_clause.take() {
-                Some(existing) => Expr::Binary {
-                    op: BinaryOp::And,
-                    left: Box::new(existing),
-                    right: Box::new(anti_pred),
-                },
-                None => anti_pred,
-            });
+            *where_clause = Expr::conjunction(where_clause.take().into_iter().chain([anti_pred]));
         }
 
         // Rewrite `clauses[i + 2]` (`WITH`): drop `WHERE r IS NULL` and
@@ -355,5 +314,23 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn declines_fusion_when_preceding_match_has_fallible_where() {
+        let clauses = plan_clauses(
+            "MATCH (u:User)-[:KNOWS]->(f:User) \
+             WHERE u.v + 1 > 0 \
+             OPTIONAL MATCH (u)-[k:KNOWS]->(f) \
+             WITH f, k \
+             WHERE k IS NULL \
+             RETURN f",
+        );
+        assert!(
+            clauses
+                .iter()
+                .any(|c| matches!(c, Clause::Match { optional: true, .. })),
+            "fallible preceding MATCH must block anti-join fusion: {clauses:?}"
+        );
     }
 }

@@ -36,8 +36,8 @@
 
 use relate_names::SmallName;
 use relate_parser::{
-    Expr, ExprEdge, ExprEdgeMut, ExprKind, FunctionCallExpr, LabelExpr, ListComprehensionExpr,
-    LiteralValue, LocalCallableKind, LocalDefinitionBody, LocalParam,
+    Expr, ExprEdge, ExprEdgeMut, ExprKind, FunctionCallExpr, ListComprehensionExpr, LiteralValue,
+    LocalCallableKind, LocalDefinitionBody, LocalParam,
 };
 
 use relate_core::Result;
@@ -63,6 +63,19 @@ pub(super) fn inlinable(body: &Expr, params: &[LocalParam]) -> bool {
     params.len() <= MAX_INLINE_PARAMS
         && params.iter().all(|param| param.type_expr.is_none())
         && inlinable_body(body, params)
+}
+
+/// Whether every edge of `expr` is an expression edge satisfying `child` or a
+/// dynamic-free label edge (rejecting dynamic labels, patterns and subqueries).
+fn edges_satisfy(expr: &Expr, child: &mut impl FnMut(&Expr) -> bool) -> bool {
+    expr.try_for_each_edge(|edge| match edge {
+        ExprEdge::Expr(c) if child(c) => Ok(()),
+        ExprEdge::Label(label) if !label.contains_dynamic() => Ok(()),
+        ExprEdge::Expr(_) | ExprEdge::Label(_) | ExprEdge::Pattern(_) | ExprEdge::Subquery(_) => {
+            Err(())
+        }
+    })
+    .is_ok()
 }
 
 fn inlinable_body(body: &Expr, params: &[LocalParam]) -> bool {
@@ -97,28 +110,7 @@ fn inlinable_body(body: &Expr, params: &[LocalParam]) -> bool {
         // and every form not listed above.
         _ => false,
     };
-    node_ok
-        && body
-            .try_for_each_edge(|edge| match edge {
-                ExprEdge::Expr(child) if inlinable_body(child, params) => Ok(()),
-                ExprEdge::Label(label) if label_is_static(label) => Ok(()),
-                ExprEdge::Expr(_)
-                | ExprEdge::Label(_)
-                | ExprEdge::Pattern(_)
-                | ExprEdge::Subquery(_) => Err(()),
-            })
-            .is_ok()
-}
-
-/// A label expression made of names only: no `$(…)` atom, so it carries no
-/// expression (and no variable) of its own.
-fn label_is_static(label: &LabelExpr) -> bool {
-    match label {
-        LabelExpr::Label(_) | LabelExpr::Wildcard => true,
-        LabelExpr::Dynamic(_) => false,
-        LabelExpr::Not(inner) => label_is_static(inner),
-        LabelExpr::And(parts) | LabelExpr::Or(parts) => parts.iter().all(label_is_static),
-    }
+    node_ok && edges_satisfy(body, &mut |child| inlinable_body(child, params))
 }
 
 /// The most parameters an inlined function may declare.
@@ -153,15 +145,7 @@ fn evaluates_conditionally(body: &Expr) -> bool {
         ExprKind::FunctionCall(call) => call.name.with_str(|n| n.eq_ignore_ascii_case("coalesce")),
         _ => false,
     };
-    here || body
-        .try_for_each_edge(|edge| match edge {
-            ExprEdge::Expr(child) if evaluates_conditionally(child) => Err(()),
-            ExprEdge::Expr(_)
-            | ExprEdge::Label(_)
-            | ExprEdge::Pattern(_)
-            | ExprEdge::Subquery(_) => Ok(()),
-        })
-        .is_err()
+    here || !edges_satisfy(body, &mut |child| !evaluates_conditionally(child))
 }
 
 /// Calls `visit` on `expr` and every expression below it, pre-order. The one
@@ -214,17 +198,7 @@ fn is_closed(arg: &Expr) -> bool {
     // A map projection's bare item (`m{x}`) reads the scope by name and is
     // no `Expr` edge, so a binder could capture it: the argument keeps the
     // subquery rewrite (the same exclusion `inlinable` makes for a body).
-    if matches!(&arg.kind, ExprKind::MapProjection(_)) {
-        return false;
-    }
-    arg.try_for_each_edge(|edge| match edge {
-        ExprEdge::Expr(child) if is_closed(child) => Ok(()),
-        ExprEdge::Label(label) if label_is_static(label) => Ok(()),
-        ExprEdge::Expr(_) | ExprEdge::Label(_) | ExprEdge::Pattern(_) | ExprEdge::Subquery(_) => {
-            Err(())
-        }
-    })
-    .is_ok()
+    !matches!(&arg.kind, ExprKind::MapProjection(_)) && edges_satisfy(arg, &mut is_closed)
 }
 
 /// An argument whose duplication into several uses is unobservable: pure

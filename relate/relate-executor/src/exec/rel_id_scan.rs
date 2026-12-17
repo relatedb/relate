@@ -14,7 +14,9 @@ use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
 use relate_core::{Result, Value};
-use relate_ir::{Direction, Expr, NodePattern, PathPattern, RelPattern};
+use relate_ir::{
+    where_cannot_fail_over_vars, Direction, Expr, NodePattern, PathPattern, RelPattern,
+};
 use relate_names::{RelTypeId, SmallName};
 
 use crate::ctx::ExecCtx;
@@ -27,7 +29,6 @@ use crate::pattern_walk::{
 use crate::row::Row;
 
 use super::completion::conjuncts_hold_at;
-use super::expr_safety::where_cannot_fail_over_vars;
 use super::order_basis::OrderBasis;
 use super::pattern_policies::RowFold;
 use super::profiling::count_hop_expands;

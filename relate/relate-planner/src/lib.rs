@@ -69,6 +69,7 @@ mod unwind_hoist;
 mod use_target;
 mod validate;
 mod volatile_keys;
+mod where_placement;
 
 pub use crate::clause_kind::{
     clause_is_ddl_command, clause_is_with, clause_keyword, clause_mutates_store,

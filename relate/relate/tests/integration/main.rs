@@ -193,6 +193,7 @@ mod match_mode_bindings;
 mod match_shape_validation;
 mod match_strategy_explain;
 mod match_where_completion;
+mod match_where_pushdown_safety;
 mod membership_index_large_list;
 mod merge_on_action_clauses;
 mod misc_tail_forms;

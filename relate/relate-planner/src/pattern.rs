@@ -303,29 +303,13 @@ pub(crate) fn check_write_rels(p: &PathPattern, clause: WriteClause) -> Result<(
                 "RequiresDirectedRelationship: CREATE requires a directed relationship",
             ));
         }
-        if r.types.len() != 1
-            && !r
-                .type_expr
-                .as_ref()
-                .is_some_and(label_expr_contains_dynamic)
-        {
+        if r.types.len() != 1 && !r.type_expr.as_ref().is_some_and(|e| !e.is_dynamic_free()) {
             return Err(Error::syntax(
                 "NoSingleRelationshipType: CREATE/MERGE requires exactly one relationship type",
             ));
         }
     }
     Ok(())
-}
-
-pub(crate) fn label_expr_contains_dynamic(expr: &relate_ir::LabelExpr) -> bool {
-    match expr {
-        relate_ir::LabelExpr::Dynamic { .. } => true,
-        relate_ir::LabelExpr::Not(inner) => label_expr_contains_dynamic(inner),
-        relate_ir::LabelExpr::And(items) | relate_ir::LabelExpr::Or(items) => {
-            items.iter().any(label_expr_contains_dynamic)
-        }
-        relate_ir::LabelExpr::Label(_) | relate_ir::LabelExpr::Wildcard => false,
-    }
 }
 
 /// Whether a path pattern references a dynamic name operand anywhere:
@@ -341,11 +325,10 @@ pub(crate) fn pattern_contains_dynamic_operands(pattern: &PathPattern) -> bool {
         PatternPayload::Node(node) => node
             .label_expr
             .as_ref()
-            .is_some_and(label_expr_contains_dynamic),
-        PatternPayload::Relationship(rel) => rel
-            .type_expr
-            .as_ref()
-            .is_some_and(label_expr_contains_dynamic),
+            .is_some_and(|e| !e.is_dynamic_free()),
+        PatternPayload::Relationship(rel) => {
+            rel.type_expr.as_ref().is_some_and(|e| !e.is_dynamic_free())
+        }
         // The group itself carries no name operand; the payloads nested
         // in it arrive as their own visits.
         PatternPayload::Quantified(_) => false,

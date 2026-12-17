@@ -261,6 +261,21 @@ impl LabelExpr {
         })
     }
 
+    /// Whether the label expression contains no [`LabelExpr::Dynamic`] leaf
+    /// anywhere (contrasting with [`Self::is_static_conjunction`], which also
+    /// excludes negation, disjunction, and wildcards). Evaluating a
+    /// dynamic-free expression reads only the element's labels or type and
+    /// never evaluates an arbitrary expression or raises on dynamic label
+    /// validation.
+    pub fn is_dynamic_free(&self) -> bool {
+        match self {
+            Self::Label(_) | Self::Wildcard => true,
+            Self::Dynamic { .. } => false,
+            Self::Not(inner) => inner.is_dynamic_free(),
+            Self::And(items) | Self::Or(items) => items.iter().all(Self::is_dynamic_free),
+        }
+    }
+
     /// Whether a disjunction sits anywhere in the expression — a
     /// top-level `Or`, one on an `And` spine, or one nested deeper
     /// under a negation or a grouping. The disjunction fold's decline

@@ -594,6 +594,87 @@ fn pattern_names(path: &PathPattern, push: &mut impl FnMut(String)) {
     }
 }
 
+/// Ordered scope and live [`relate_ir::BindingKinds`] walked together across a
+/// clause sequence. Always advances `live_kinds` before updating `scope` so
+/// `OPTIONAL MATCH` distinguishes freshly introduced bindings from pre-bound
+/// ones.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ScopeWalk {
+    scope: Vec<String>,
+    live_kinds: relate_ir::BindingKinds,
+}
+
+impl ScopeWalk {
+    pub(crate) fn empty() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn new(outer_scope: &[String]) -> Self {
+        Self {
+            scope: outer_scope.to_vec(),
+            live_kinds: relate_ir::BindingKinds::new(),
+        }
+    }
+
+    pub(crate) fn advance(&mut self, clause: &Clause) -> Vec<String> {
+        let names = bindings_of(clause, &self.scope);
+        self.live_kinds
+            .advance_clause(clause, |name| self.scope.iter().any(|s| s == name));
+        match clause {
+            Clause::With { items, .. } => {
+                self.scope = projected_scope(items, std::mem::take(&mut self.scope));
+            }
+            _ => {
+                for name in &names {
+                    push_name(&mut self.scope, name.clone());
+                }
+            }
+        }
+        names
+    }
+
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.scope.iter().any(|s| s == name)
+    }
+
+    pub(crate) fn live_kinds(&self) -> &relate_ir::BindingKinds {
+        &self.live_kinds
+    }
+}
+
+/// One clause's introductions, read through the canonical enumerator —
+/// bind already validated the query, so its error is an invariant here.
+/// The lazy scope is the pass's ordered running scope: the subquery arm
+/// seeds on it in declaration order.
+pub(crate) fn bindings_of(clause: &Clause, scope: &[String]) -> Vec<String> {
+    clause_bindings(clause, || scope.to_vec()).expect("bind validated the query")
+}
+
+/// Advance a `(scope, bound)` pair past one clause from its recorded
+/// introductions — the one fold shared by passes that maintain an explicit
+/// `HashSet<String>` index alongside declaration order. `WITH` replaces both
+/// through the canonical projection fold.
+pub(crate) fn advance_scope(
+    scope: &mut Vec<String>,
+    bound: &mut HashSet<String>,
+    clause: &Clause,
+    introduced: &[String],
+) {
+    match clause {
+        Clause::With { items, .. } => {
+            *scope = projected_scope(items, std::mem::take(scope));
+            *bound = scope.iter().cloned().collect();
+        }
+        _ => {
+            for name in introduced {
+                if bound.insert(name.clone()) {
+                    scope.push(name.clone());
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "names_tests.rs"]
 mod tests;

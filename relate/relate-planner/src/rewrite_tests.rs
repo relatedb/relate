@@ -333,3 +333,177 @@ fn a_second_disjunction_declines_the_fold_and_stays_in_the_where() {
         }
     }
 }
+
+/// Lower `cypher` and run `rewrite_part`, returning every clause for
+/// structural inspection of cross-clause push-down.
+fn rewritten_clauses(cypher: &str) -> Vec<Clause> {
+    let mut query = relate_front::parse_and_lower(cypher).unwrap();
+    rewrite_part(&mut query.parts[0].clauses, &crate::NoPatternStats);
+    query.parts.remove(0).clauses
+}
+
+fn match_clause_where(clause: &Clause) -> Option<&Expr> {
+    let Clause::Match { where_clause, .. } = clause else {
+        panic!("expected MATCH, got {clause:?}");
+    };
+    where_clause.as_ref()
+}
+
+fn match_first_node(clause: &Clause) -> &relate_ir::NodePattern {
+    let Clause::Match { patterns, .. } = clause else {
+        panic!("expected MATCH, got {clause:?}");
+    };
+    &patterns[0].nodes[0]
+}
+
+/// Raise-free predicates on a later `MATCH` still move to the earlier `MATCH`
+/// that binds their variables (and fold into its pattern where eligible).
+#[test]
+fn raise_free_predicates_push_down_across_matches() {
+    for pred in [
+        "a.id = 1",
+        "a.name = 'x'",
+        "a.age > 10",
+        "a:Person",
+        "a.k IS NOT NULL",
+        "a.k IN [1, 2]",
+        "a.k = $p",
+        "a.name STARTS WITH 'x'",
+        "a.k = 1 OR a.k = 2",
+    ] {
+        let cypher = format!("MATCH (a:A) MATCH (a)-[:R]->(b:B) WHERE {pred} RETURN b");
+        let clauses = rewritten_clauses(&cypher);
+        assert!(
+            match_clause_where(&clauses[1]).is_none(),
+            "{cypher}: raise-free predicate should leave the second MATCH"
+        );
+        let moved_into_first = match_clause_where(&clauses[0]).is_some()
+            || match_first_node(&clauses[0]).properties.is_some()
+            || match_first_node(&clauses[0]).labels.len() > 1;
+        assert!(
+            moved_into_first,
+            "{cypher}: raise-free predicate must land on the first MATCH"
+        );
+    }
+}
+
+/// Fallible predicates stay on their own `MATCH` so candidates that fail to
+/// match the later pattern never surface an error.
+#[test]
+fn fallible_predicates_stay_on_their_own_match() {
+    for pred in [
+        "a.v + 1 > 0",
+        "1 / a.v > 0",
+        "point({x: a.v, y: 0}) IS NOT NULL",
+        "a.k IN $ks",
+        "a.flag",
+        "a.name =~ '.*'",
+        "a.k = 1 OR a.v + 1 > 0",
+    ] {
+        let cypher = format!("MATCH (a:A) MATCH (a)-[:R]->(b:B) WHERE {pred} RETURN b");
+        let clauses = rewritten_clauses(&cypher);
+        assert!(
+            match_clause_where(&clauses[0]).is_none()
+                && match_first_node(&clauses[0]).properties.is_none(),
+            "{cypher}: fallible predicate must NOT move to the first MATCH"
+        );
+        assert!(
+            match_clause_where(&clauses[1]).is_some(),
+            "{cypher}: fallible predicate must stay on the second MATCH"
+        );
+    }
+}
+
+/// Mixed conjunction `c1 AND c2`: the raise-free conjunct pushes down while
+/// the fallible conjunct stays on its own `MATCH`, in either order.
+#[test]
+fn mixed_conjunction_pushes_raise_free_and_keeps_fallible() {
+    for cypher in [
+        "MATCH (a:A) MATCH (a)-[:R]->(b:B) WHERE a.v + 1 > 0 AND a.k = 1 RETURN b",
+        "MATCH (a:A) MATCH (a)-[:R]->(b:B) WHERE a.k = 1 AND a.v + 1 > 0 RETURN b",
+    ] {
+        let clauses = rewritten_clauses(cypher);
+        assert!(
+            match_first_node(&clauses[0]).properties.is_some(),
+            "{cypher}: a.k = 1 should push down and fold onto the first MATCH"
+        );
+        let kept = match_clause_where(&clauses[1])
+            .unwrap_or_else(|| panic!("{cypher}: a.v + 1 > 0 must stay on the second MATCH"));
+        let dbg = format!("{kept:?}");
+        assert!(dbg.contains("Add"), "{cypher}: expected Add in {dbg}");
+        assert!(
+            !dbg.contains("SmallName(\"k\")") && !dbg.contains("\"k\""),
+            "{cypher}: a.k = 1 should have left the second MATCH: {dbg}"
+        );
+    }
+}
+
+/// In a 3-`MATCH` chain, raise-free conjuncts move to their earliest covering
+/// clause while a fallible conjunct stays on the third `MATCH`.
+#[test]
+fn three_match_chain_routes_each_conjunct_by_safety_and_bindings() {
+    let cypher = "MATCH (a:A) MATCH (a)-[:R]->(b:B) MATCH (b)-[:S]->(c:C) \
+                  WHERE a.v + 1 > 0 AND a.k > 0 AND b.m > 0 RETURN c";
+    let clauses = rewritten_clauses(cypher);
+    let vars_of = |idx: usize| {
+        let expr = match_clause_where(&clauses[idx]).expect("expected WHERE");
+        let mut vars = HashSet::new();
+        relate_ir::expr_vars(expr, &mut vars);
+        (vars, format!("{expr:?}"))
+    };
+    let (v0, d0) = vars_of(0);
+    let (v1, d1) = vars_of(1);
+    let (v2, d2) = vars_of(2);
+    assert_eq!(v0, HashSet::from(["a".to_string()]));
+    assert!(!d0.contains("Add"), "clause 0 must hold only a.k > 0: {d0}");
+    assert_eq!(v1, HashSet::from(["b".to_string()]));
+    assert!(!d1.contains("Add"), "clause 1 must hold only b.m > 0: {d1}");
+    assert_eq!(v2, HashSet::from(["a".to_string()]));
+    assert!(d2.contains("Add"), "clause 2 must keep a.v + 1 > 0: {d2}");
+}
+
+/// An earlier `MATCH` carrying a fallible `WHERE` is a barrier: pushing a
+/// later raise-free predicate across it could prune rows before the earlier
+/// clause's error fires.
+#[test]
+fn earlier_fallible_match_blocks_pushdown_from_later_match() {
+    let cypher = "MATCH (a:A) WHERE a.v + 1 > 0 MATCH (a)-[:R]->(b:B) WHERE a.k = 1 RETURN b";
+    let clauses = rewritten_clauses(cypher);
+    assert!(
+        match_first_node(&clauses[0]).properties.is_none(),
+        "a.k = 1 must not cross clause 0's fallible WHERE"
+    );
+    assert!(
+        match_clause_where(&clauses[1]).is_some(),
+        "a.k = 1 must remain on clause 1"
+    );
+}
+
+/// A raise-free quantifier over `relationships(p1)` still pushes down onto
+/// `MATCH p1 = shortestPath(...)`, while a fallible quantifier stays put.
+#[test]
+fn shortest_path_quantifier_pushdown_respects_safety() {
+    let safe = "MATCH (a:X), (b:Y) \
+                MATCH p1 = shortestPath((a)-[r1:REL*]->(b)) \
+                MATCH p2 = shortestPath((a)-[r2:REL*]->(b)) \
+                WHERE ALL(r IN relationships(p1) WHERE r.blocked IS NULL) \
+                RETURN p1, p2";
+    let clauses = rewritten_clauses(safe);
+    assert!(
+        match_clause_where(&clauses[1]).is_some(),
+        "raise-free shortestPath quantifier must push onto p1's MATCH"
+    );
+    assert!(match_clause_where(&clauses[2]).is_none());
+
+    let fallible = "MATCH (a:X), (b:Y) \
+                    MATCH p1 = shortestPath((a)-[r1:REL*]->(b)) \
+                    MATCH p2 = shortestPath((a)-[r2:REL*]->(b)) \
+                    WHERE ALL(r IN relationships(p1) WHERE r.w + 1 > 0) \
+                    RETURN p1, p2";
+    let clauses = rewritten_clauses(fallible);
+    assert!(
+        match_clause_where(&clauses[1]).is_none(),
+        "fallible shortestPath quantifier must NOT push onto p1's MATCH"
+    );
+    assert!(match_clause_where(&clauses[2]).is_some());
+}

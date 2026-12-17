@@ -538,19 +538,22 @@ fn qpp_own_vars<'a>(
 /// only over raise-free inner predicates.
 fn inner_predicates_cannot_raise(head: &NodePattern, rel: &RelPattern, tail: &NodePattern) -> bool {
     let own = qpp_own_vars(head, rel, tail);
-    let properties_ok = |props: Option<&Expr>| match props {
-        None => true,
-        Some(Expr::Map(entries)) => entries.iter().all(|(_, v)| v.is_seek_const()),
-        Some(_) => false,
-    };
-    let where_ok =
-        |w: Option<&Expr>| w.is_none_or(|w| crate::exec::expr_safety::cannot_raise_over(w, &own));
-    where_ok(head.where_clause.as_ref())
-        && where_ok(tail.where_clause.as_ref())
-        && where_ok(rel.where_clause.as_ref())
-        && properties_ok(head.properties.as_ref())
-        && properties_ok(tail.properties.as_ref())
-        && properties_ok(rel.properties.as_ref())
+    relate_ir::element_constraints_cannot_raise(
+        head.label_expr.as_ref(),
+        head.properties.as_ref(),
+        head.where_clause.as_ref(),
+        &own,
+    ) && relate_ir::element_constraints_cannot_raise(
+        rel.type_expr.as_ref(),
+        rel.properties.as_ref(),
+        rel.where_clause.as_ref(),
+        &own,
+    ) && relate_ir::element_constraints_cannot_raise(
+        tail.label_expr.as_ref(),
+        tail.properties.as_ref(),
+        tail.where_clause.as_ref(),
+        &own,
+    )
 }
 
 /// Where the conjuncts of a QPP-level `WHERE` evaluate: in the head or tail
@@ -599,10 +602,10 @@ fn qpp_where_buckets<'p>(
     // the walker.
     if !conjuncts
         .iter()
-        .all(|c| crate::exec::expr_safety::cannot_raise_over(c, &own))
+        .all(|c| relate_ir::cannot_raise_over(c, &own))
     {
         if matches!(rel.direction, relate_ir::Direction::Both)
-            || !crate::exec::expr_safety::is_boolean_prop_predicate(where_expr, &own)
+            || !relate_ir::is_boolean_prop_predicate(where_expr, &own)
         {
             return None;
         }

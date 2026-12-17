@@ -24,6 +24,9 @@
 //!   node is a cross product and stays one;
 //! - either node carries an inline `WHERE`, or both carry a property map
 //!   (the merge is not one node pattern);
+//! - a leading single-node `MATCH` carries constraints not proven raise-free
+//!   (dynamic label or fallible property-map value), so merging into the next
+//!   `MATCH` cannot suppress an error before the second pattern matches;
 //! - the part binds a path value, or the clause is `OPTIONAL`, carries a
 //!   `SEARCH`, or the target holds a quantified group, a path mode or
 //!   selector, or a shortest-path function.
@@ -84,6 +87,9 @@ fn absorb_leading_match(clauses: &mut [Clause], at: usize) -> bool {
     let Some(bare) = bare_node(pattern).cloned() else {
         return false;
     };
+    if !relate_ir::bare_node_constraints_cannot_raise(&bare) {
+        return false;
+    }
     let Clause::Match {
         optional: false,
         patterns: target,
@@ -380,5 +386,15 @@ mod tests {
         assert_eq!(parts(q), [["a", "b"]]);
         assert_eq!(labels_of(q, "a"), ["Person"]);
         assert_eq!(labels_of(q, "b"), ["Person"]);
+    }
+
+    #[test]
+    fn declines_absorption_when_leading_bare_node_has_fallible_property_expr() {
+        let q = "MATCH (a:A {k: 1 / 0}) MATCH (a)-[:R]->(b:B) RETURN b";
+        assert_eq!(
+            match_clauses(q).len(),
+            2,
+            "fallible inline property must keep the leading MATCH separate"
+        );
     }
 }

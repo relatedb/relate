@@ -185,9 +185,9 @@ fn orient_id_cmp<'a>(
         BinaryOp::Gte => BinaryOp::Lte,
         _ => return None,
     };
-    if crate::exec::expr_safety::id_call_variable(left) == Some(var) {
+    if relate_ir::id_call_variable(left) == Some(var) {
         Some((op, right))
-    } else if crate::exec::expr_safety::id_call_variable(right) == Some(var) {
+    } else if relate_ir::id_call_variable(right) == Some(var) {
         Some((flipped, left))
     } else {
         None

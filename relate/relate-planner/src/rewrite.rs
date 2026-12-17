@@ -19,8 +19,8 @@ pub(crate) fn rewrite_part_with_outer(
     stats: &dyn PatternStats,
 ) {
     hoist_match_inline_where(clauses);
-    crate::rewrite_scopes::push_passthrough_with_where_down(clauses);
-    let introduced = push_match_where_down(clauses, outer_scope, outer_bound);
+    crate::rewrite_scopes::push_passthrough_with_where_down(clauses, outer_scope);
+    let introduced = crate::where_placement::push_match_where_down(clauses, outer_scope);
     let mut scope: Vec<String> = outer_scope.to_vec();
     let mut bound: HashSet<String> = outer_bound.clone();
     for (i, clause) in clauses.iter_mut().enumerate() {
@@ -44,7 +44,7 @@ pub(crate) fn rewrite_part_with_outer(
             order_patterns(patterns, &bound, where_clause.as_ref(), stats);
         }
         crate::restated_projection::rewrite_clause(clause);
-        advance_scope(&mut scope, &mut bound, clause, &introduced[i]);
+        crate::names::advance_scope(&mut scope, &mut bound, clause, &introduced[i]);
         crate::rewrite_scopes::rewrite_clause_subqueries(
             clause, &pre_scope, &pre_bound, &scope, &bound, stats,
         );
@@ -116,200 +116,6 @@ fn is_self_contained(node_var: Option<&SmallName>, expr: &Expr, peer_vars: &[Sma
     !vars
         .iter()
         .any(|v| peer_vars.iter().any(|pv| pv == v.as_str()))
-}
-
-/// Move each MATCH-level `WHERE` conjunct to the earliest clause of its run
-/// of consecutive non-`OPTIONAL`, non-`SEARCH` MATCH clauses that binds
-/// every variable the conjunct reads. Neo4j places such a predicate where
-/// its variables become available, and the placement is observable for a
-/// `shortestPath()` pattern: a predicate on the selected path must hold
-/// *inside* the search, which then answers the shortest path satisfying it
-/// instead of filtering the one path it already chose. A filter commutes
-/// with an inner-join MATCH, so no other pattern's rows change. A run stops
-/// at the first clause of another kind, at an `OPTIONAL MATCH` (its WHERE
-/// belongs to the optional match, not to the joined rows), and at a
-/// `SEARCH` clause (top-K semantics).
-///
-/// One binding set decides every placement: after the walk passes clause
-/// `e`, the set is exactly what a conjunct placed on `e` may read, so a
-/// cumulative per-clause table never exists (that table would make
-/// planning quadratic in the clause count), and each parked conjunct's
-/// variable set is computed once where it is parked — the per-clause test
-/// is a containment check, never a re-walk. Returns each clause's recorded
-/// introductions so the caller's fold reads them without re-deriving.
-fn push_match_where_down(
-    clauses: &mut [Clause],
-    outer_scope: &[String],
-    outer_bound: &HashSet<String>,
-) -> Vec<Vec<String>> {
-    let n = clauses.len();
-    let crossing: Vec<bool> = clauses
-        .iter()
-        .map(|clause| crossing_where(clause).is_some())
-        .collect();
-    // Per conjunct (in collection order): the clause it moves to, `None`
-    // when it stays at its own.
-    let mut assignment: Vec<Vec<Option<usize>>> = vec![Vec::new(); n];
-    let mut participates = vec![false; n];
-    let mut introduced: Vec<Vec<String>> = Vec::with_capacity(n);
-    let mut scope: Vec<String> = outer_scope.to_vec();
-    let mut bound: HashSet<String> = outer_bound.clone();
-    let mut i = 0;
-    while i < n {
-        // The walk is carved into segments: a run of crossing MATCHes, or
-        // any other clause as a one-clause segment with nothing parked.
-        // One advance site and one placement site serve both.
-        let start = i;
-        // A crossing run parks its conjuncts first, each with its variable
-        // set computed once (source clause, position in its conjunct list,
-        // that set), then the segment walk advances the one binding set.
-        let mut pending: Vec<(usize, usize, HashSet<String>)> = Vec::new();
-        if crossing[i] {
-            while i < n && crossing[i] {
-                let conjuncts = crate::order::where_conjuncts_of(
-                    crossing_where(&clauses[i]).and_then(Option::as_ref),
-                );
-                assignment[i] = vec![None; conjuncts.len()];
-                for (slot, conjunct) in conjuncts.into_iter().enumerate() {
-                    let mut vars = HashSet::new();
-                    relate_ir::expr_vars(conjunct, &mut vars);
-                    pending.push((i, slot, vars));
-                }
-                i += 1;
-            }
-        } else {
-            i += 1;
-        }
-        for e in start..i {
-            let names = bindings_of(&clauses[e], &scope);
-            advance_scope(&mut scope, &mut bound, &clauses[e], &names);
-            introduced.push(names);
-            // Earliest covering clause: the walk reaches it first — a
-            // conjunct leaves the pending list at the first clause of its
-            // run whose available set covers every variable it reads. A
-            // conjunct with no variables never moves (it holds or fails
-            // at every clause alike, so its placement stays the author's
-            // own).
-            pending.retain_mut(|(source, slot, vars)| {
-                if *source > e && !vars.is_empty() && vars.iter().all(|name| bound.contains(name)) {
-                    assignment[*source][*slot] = Some(e);
-                    participates[*source] = true;
-                    participates[e] = true;
-                    false
-                } else {
-                    true
-                }
-            });
-        }
-    }
-    commit_where_assignment(clauses, assignment, participates);
-    introduced
-}
-
-/// The commit half of the push-down: every participating clause's WHERE is
-/// taken and rebuilt once — its surviving conjuncts plus the ones routed
-/// to it, in the collection order the placement walk numbered. Walked in
-/// reverse: a conjunct only ever moves to an earlier clause, so every
-/// source above `i` has already routed into `incoming[i]` by the time `i`
-/// rebuilds.
-fn commit_where_assignment(
-    clauses: &mut [Clause],
-    assignment: Vec<Vec<Option<usize>>>,
-    participates: Vec<bool>,
-) {
-    let n = clauses.len();
-    let mut incoming: Vec<Vec<Expr>> = vec![Vec::new(); n];
-    for i in (0..n).rev() {
-        if !participates[i] {
-            continue;
-        }
-        let mut all = Vec::new();
-        if let Some(expr) = crossing_where_mut(&mut clauses[i]).and_then(Option::take) {
-            let mut conjuncts = Vec::new();
-            flatten_into(expr, &mut conjuncts);
-            for (slot, conjunct) in conjuncts.into_iter().enumerate() {
-                // One assignment slot per conjunct: the placement walk
-                // numbered this same list — a divergence is a bug, not a
-                // silently kept conjunct.
-                assert!(
-                    slot < assignment[i].len(),
-                    "one assignment slot per conjunct"
-                );
-                if let Some(target) = assignment[i][slot] {
-                    incoming[target].push(conjunct);
-                } else {
-                    all.push(conjunct);
-                }
-            }
-        }
-        all.append(&mut incoming[i]);
-        let where_clause = crossing_where_mut(&mut clauses[i])
-            .expect("a participating clause is a crossing MATCH");
-        *where_clause = Expr::conjunction(all);
-    }
-}
-
-/// One clause's introductions, read through the canonical enumerator —
-/// bind already validated the query, so its error is an invariant here.
-/// The lazy scope is the pass's ordered running scope: the subquery arm
-/// seeds on it in declaration order.
-pub(crate) fn bindings_of(clause: &Clause, scope: &[String]) -> Vec<String> {
-    crate::names::clause_bindings(clause, || scope.to_vec()).expect("bind validated the query")
-}
-
-/// Advance the pass's scope pair past one clause from its recorded
-/// introductions — the one fold every pass in this module shares. The
-/// ordered list is the subquery seed's declaration order; the set is the
-/// membership index the placement tests read. `WITH` replaces both
-/// through the canonical projection fold.
-pub(crate) fn advance_scope(
-    scope: &mut Vec<String>,
-    bound: &mut HashSet<String>,
-    clause: &Clause,
-    introduced: &[String],
-) {
-    match clause {
-        Clause::With { items, .. } => {
-            *scope = crate::names::projected_scope(items, std::mem::take(scope));
-            *bound = scope.iter().cloned().collect();
-        }
-        _ => {
-            for name in introduced {
-                if bound.insert(name.clone()) {
-                    scope.push(name.clone());
-                }
-            }
-        }
-    }
-}
-
-/// A push-down run's crossing MATCH: neither `OPTIONAL` (its WHERE
-/// belongs to the optional match, not to the joined rows) nor `SEARCH`
-/// (top-K semantics). The one spelling of the rule — the run guard, the
-/// placement reads and the write phase all go through this pair, which
-/// hands back the WHERE slot of the MATCH it proves crossable.
-fn crossing_where(clause: &Clause) -> Option<&Option<Expr>> {
-    match clause {
-        Clause::Match {
-            optional: false,
-            search: None,
-            where_clause,
-            ..
-        } => Some(where_clause),
-        _ => None,
-    }
-}
-
-fn crossing_where_mut(clause: &mut Clause) -> Option<&mut Option<Expr>> {
-    match clause {
-        Clause::Match {
-            optional: false,
-            search: None,
-            where_clause,
-            ..
-        } => Some(where_clause),
-        _ => None,
-    }
 }
 
 fn fold_where(

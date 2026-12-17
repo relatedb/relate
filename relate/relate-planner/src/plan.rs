@@ -12,7 +12,7 @@ use relate_names::TokenResolver;
 
 use crate::names::stage_output_names;
 use crate::order::{plan_match_strategies, MatchStrategy};
-use crate::pattern::{label_expr_contains_dynamic, pattern_contains_dynamic_operands};
+use crate::pattern::pattern_contains_dynamic_operands;
 use crate::rewrite;
 use crate::stats::{NoPatternStats, PatternStats, StatsMemo};
 use crate::validate::chain::{validate_query_with_env, ConcludingScope, StageSeed};
@@ -268,7 +268,7 @@ pub fn plan_contains_dynamic_operands(plan: &LogicalPlan) -> bool {
         )
     }) || plan_any_expr(plan, &mut |expr| match expr {
         Expr::DynamicProperty { .. } => true,
-        Expr::LabelPredicate { label_expr, .. } => label_expr_contains_dynamic(label_expr),
+        Expr::LabelPredicate { label_expr, .. } => !label_expr.is_dynamic_free(),
         // A pattern payload is a dynamic-operand surface the same way a
         // MATCH pattern is; the variant set lives in the accessor, which
         // answers once here — no payload, no dynamic operands.

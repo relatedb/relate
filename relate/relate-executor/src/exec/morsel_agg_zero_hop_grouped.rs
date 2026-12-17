@@ -98,7 +98,7 @@ fn classify_operand<'a>(expr: &'a Expr, var: Option<&SmallName>) -> ZeroHopOpera
                 return ZeroHopOperand::Node;
             }
         }
-        if super::expr_safety::id_call_variable(expr) == Some(v) {
+        if relate_ir::id_call_variable(expr) == Some(v) {
             return ZeroHopOperand::NodeId;
         }
         if let Some((owner, prop)) = var_prop_named(expr) {

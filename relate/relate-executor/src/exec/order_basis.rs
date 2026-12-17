@@ -1,10 +1,12 @@
 //! The order a clause's candidate stream already arrives in, so a full
 //! `ORDER BY … LIMIT` window can stop the stream (ADR-0853).
 
-use relate_ir::{var_prop, Expr, OrderItem, Projection};
+use relate_ir::{
+    cannot_fail_over_node, collect_safe_element_vars, id_call_variable, var_prop, Expr, OrderItem,
+    Projection,
+};
 use relate_names::SmallName;
 
-use super::expr_safety::{cannot_fail_over_node, collect_safe_element_vars, id_call_variable};
 use crate::graph::Extremum;
 
 /// What a start-node or relationship candidate stream is ordered by — the first

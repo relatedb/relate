@@ -6,10 +6,13 @@ use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
 use relate_core::{NodeId, Result, Value};
-use relate_ir::{key_of, orient, rejects_null_property, BinaryOp, Expr, NodePattern, PathPattern};
+use relate_ir::{
+    key_of, orient, rejects_null_property, where_cannot_fail_over_vars, BinaryOp, Expr,
+    NodePattern, PathPattern,
+};
 use relate_names::SmallName;
 
-use super::expr_safety::{is_bare_node_scan_of, where_cannot_fail_over_vars};
+use super::expr_safety::is_bare_node_scan_of;
 use super::order_basis::OrderBasis;
 use super::pattern_policies::RowFold;
 use super::pushdown::flatten_and_owned;

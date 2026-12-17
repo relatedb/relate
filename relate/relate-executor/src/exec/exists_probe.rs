@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{Result, Value};
 use relate_ir::{
-    classify_aggregate, AggregateKind, BinaryOp, Clause, Expr, MatchMode, OrderItem, PathPattern,
-    PatternPayload, Projection, RelPattern,
+    cannot_fail_over_bound_names, classify_aggregate, AggregateKind, BinaryOp, Clause, Expr,
+    MatchMode, OrderItem, PathPattern, PatternPayload, Projection, RelPattern,
 };
 use relate_names::SmallName;
 
@@ -24,7 +24,6 @@ use crate::pattern_walk::resolved_endpoints_exist;
 use crate::row::Row;
 
 use super::agg_fold::FoldedResult;
-use super::expr_safety::cannot_fail_over_bound_names;
 use super::match_folds::FoldCtx;
 use super::one_path::{match_one_path, PathFilters};
 use super::pattern_policies::MatchTail;
