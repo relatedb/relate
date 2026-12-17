@@ -84,6 +84,20 @@ IMPL_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?impl(?:<[^>]*>
 CLASS_RE = re.compile(r"^\s*class\s+([A-Za-z_]\w*)")
 
 
+# Rust's `'` opens either a char literal or a lifetime. Only a complete
+# char literal (`'x'`, `'\n'`, `'\u{1F600}'`, `'{'`) is a string to blank;
+# any other `'` is a lifetime tick and passes through. Treating it as a
+# quote would swallow the rest of the line — and the `{` of a signature
+# like `fn f<'a>(x: &'a str) -> &'a str {`.
+CHAR_LITERAL = {
+    "rust": re.compile(r"'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^\\'])'"),
+}
+# The characters that open a quoted string, per language. Rust's `'` is
+# owned by CHAR_LITERAL above, so it is not a string quote there.
+STRING_QUOTES = {"rust": "\"`"}
+DEFAULT_STRING_QUOTES = "\"'`"
+
+
 def strip_strings_comments(line: str, lang: str, in_block: bool) -> tuple[str, bool]:
     """Remove string literals and comments for brace counting.
 
@@ -94,6 +108,8 @@ def strip_strings_comments(line: str, lang: str, in_block: bool) -> tuple[str, b
     out = []
     i = 0
     marker = COMMENT_LINE.get(lang, "//")
+    quotes = STRING_QUOTES.get(lang, DEFAULT_STRING_QUOTES)
+    char_literal = CHAR_LITERAL.get(lang)
     while i < len(line):
         ch = line[i]
         nxt = line[i + 1] if i + 1 < len(line) else ""
@@ -110,7 +126,12 @@ def strip_strings_comments(line: str, lang: str, in_block: bool) -> tuple[str, b
             continue
         if line.startswith(marker, i):
             break
-        if ch in "\"'`":
+        if ch == "'" and char_literal:
+            lit = char_literal.match(line, i)
+            out.append(" " if lit else ch)
+            i = lit.end() if lit else i + 1
+            continue
+        if ch in quotes:
             quote = ch
             i += 1
             while i < len(line) and line[i] != quote:
