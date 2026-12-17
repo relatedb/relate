@@ -5,7 +5,7 @@ claim: 012873e72bc40febfb7f1b3ff9d53fb0f9ff02a2
 date: 2026-12-16
 deciders: the maintainers
 name: 0933-schema-mirror-temp-leftover
-status: proposed
+status: accepted
 tags:
   - storage
 title: A leftover temporary name in the schema mirror is the store's own, not drift

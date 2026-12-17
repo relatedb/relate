@@ -585,6 +585,18 @@ fn random_hex_16_is_unique_canonical_token() {
     assert_ne!(first, second);
 }
 
+/// The temporary the atomic write produces is exactly what `is_temp_of`
+/// accepts — one shape, proven against the writer's own `temp_path`.
+#[test]
+fn the_temp_recognizer_accepts_exactly_the_shape_the_writer_produces() {
+    let produced = temp_path("a/b").unwrap();
+    assert!(is_temp_of(&produced, "a/b"));
+    assert!(!is_temp_of("a/b", "a/b"));
+    assert!(!is_temp_of(&format!("{produced}0"), "a/b"));
+    assert!(!is_temp_of(&produced.replacen("a/b", "a/bc", 1), "a/b"));
+    assert!(!is_temp_of(&produced.to_uppercase(), "a/b"));
+}
+
 #[test]
 fn the_temp_suffix_constant_matches_the_temp_name_shape_and_protocol() {
     let path = "Person/Ada.md";

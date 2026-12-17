@@ -534,8 +534,19 @@ const TEMP_MARK: &str = ".tmp-";
 #[cfg(test)]
 const TEMP_SUFFIX_BYTES: usize = TEMP_MARK.len() + HEX_16_CHARS;
 
-fn temp_path(path: &str) -> Result<String> {
+pub(crate) fn temp_path(path: &str) -> Result<String> {
     Ok(format!("{path}{TEMP_MARK}{}", random_hex_16()?))
+}
+
+/// Whether `entry` is exactly a temporary [`temp_path`] names for `dest`:
+/// `dest` + the temp mark + 32 lowercase hex characters, nothing looser.
+/// The one reading of the temporary-name shape, so a recognizer cannot
+/// drift from the writer.
+pub(crate) fn is_temp_of(entry: &str, dest: &str) -> bool {
+    entry
+        .strip_prefix(dest)
+        .and_then(|rest| rest.strip_prefix(TEMP_MARK))
+        .is_some_and(is_lower_hex_32)
 }
 
 fn cleanup_temp(vfs: &dyn Vfs, tmp: &str, original: Error) -> Error {

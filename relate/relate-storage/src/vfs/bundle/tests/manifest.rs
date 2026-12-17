@@ -180,3 +180,44 @@ fn bundle_catalog_writer_limit_keeps_old_generation() {
         b"committed"
     );
 }
+
+/// ADR-0933: the writable open's removal of a schema-mirror leftover is
+/// best effort. When the bundle's publication fails during that removal the
+/// error is discarded, nothing panics, the committed contents are intact,
+/// and the handle is fenced against later writes until a reopen selects the
+/// durable generation — the same fence every failed bundle publication
+/// takes, documented rather than surfaced from the open.
+#[test]
+fn a_failed_leftover_removal_fences_the_bundle_handle_and_keeps_the_committed_data() {
+    for failure in ["super_write", "super_sync"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sweep.rl");
+        let vfs = Arc::new(BundleVfs::open_or_create(&path).unwrap());
+        let target = crate::on_vfs(vfs.clone(), crate::SnapshotCodecKind::default());
+        let contract = crate::schema_files::SCHEMA_DDL_FILE;
+        crate::snapshot::put_object(&target, contract, b"CREATE INDEX x;\n").unwrap();
+        let leftover = crate::vfs::temp_path(contract).unwrap();
+        crate::snapshot::put_object(&target, &leftover, b"half-written").unwrap();
+
+        vfs.lock().fail_at = Some(failure);
+        crate::schema_files::sweep_own_temps(&target);
+
+        // The discarded error left the committed contents readable ...
+        assert_eq!(
+            crate::snapshot::get_object(&target, contract).unwrap(),
+            b"CREATE INDEX x;\n"
+        );
+        // ... and the handle fenced against further writes.
+        assert!(crate::snapshot::put_object(&target, "after", b"x").is_err());
+        drop((target, vfs));
+
+        // A reopen selects the durable generation and writes again.
+        let reopened = Arc::new(BundleVfs::open_or_create(&path).unwrap());
+        let target = crate::on_vfs(reopened, crate::SnapshotCodecKind::default());
+        assert_eq!(
+            crate::snapshot::get_object(&target, contract).unwrap(),
+            b"CREATE INDEX x;\n"
+        );
+        crate::snapshot::put_object(&target, "after", b"x").unwrap();
+    }
+}

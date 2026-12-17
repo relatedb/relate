@@ -167,9 +167,12 @@ fn finish_open(target: &StoreTarget, tail: codec::OpenTail) -> Result<()> {
 /// The codec-owned post-open sweep, through the codec's one ops table
 /// ([`codec_ops`]): the Parquet codec retires store objects its newest
 /// manifest orphaned (ADR-0089); the file-per-checkpoint codecs rewrite
-/// their image wholesale and have nothing to sweep.
+/// their image wholesale and have nothing to sweep. Every codec then
+/// clears the schema mirror's own crash-window temporaries (ADR-0933).
 fn sweep_after_open(target: &StoreTarget) -> Result<()> {
-    (codec_ops(target.codec).sweep_after_open)(target)
+    (codec_ops(target.codec).sweep_after_open)(target)?;
+    crate::schema_files::sweep_own_temps(target);
+    Ok(())
 }
 
 /// Open a store: load snapshot, then stream validated WAL records (ADR-0014).

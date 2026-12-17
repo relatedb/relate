@@ -120,6 +120,16 @@ impl MirrorFile {
     pub(crate) fn is_contract_path(name: &str) -> bool {
         MirrorFile::ALL.iter().any(|file| file.path() == name)
     }
+
+    /// Whether `name` is the store's own atomic-write temporary of a
+    /// contract file — the entry a process killed between the write and
+    /// the rename leaves behind (ADR-0933). Exactly that shape; any other
+    /// entry is not ours.
+    fn is_own_temp(name: &str) -> bool {
+        MirrorFile::ALL
+            .iter()
+            .any(|file| crate::vfs::is_temp_of(name, file.path()))
+    }
 }
 
 /// The expected mirror for one store state (ADR-0481 §1–§3), derived
@@ -255,10 +265,11 @@ pub(crate) fn verify_open_schema_files(
         return Ok(());
     }
     let mirror = expected_mirror(graph, ontology)?;
+    let entries = mirror_entry_paths(target).map_err(|e| dir_error(e, "listing"))?;
     for (file, expected) in mirror.files() {
-        verify_mirror_file(target, file, expected)?;
+        verify_mirror_file(target, &entries, file, expected)?;
     }
-    verify_mirror_holds_only_contract_files(target)
+    verify_mirror_holds_only_mirror_entries(target, &entries)
 }
 
 /// One contract file's drift verdict: byte-equal when the state expects
@@ -272,6 +283,7 @@ pub(crate) fn verify_open_schema_files(
 /// allocation.
 fn verify_mirror_file(
     target: &StoreTarget,
+    entries: &[String],
     file: &'static str,
     expected: Option<&[u8]>,
 ) -> Result<()> {
@@ -283,6 +295,10 @@ fn verify_mirror_file(
             "differs from the schema this store's checkpoint persisted; it was edited by hand \
              or copied from another store",
         )),
+        // A kill during the contract file's first write leaves its own
+        // temporary and no destination yet: the write was in flight, the
+        // next checkpoint regenerates it (ADR-0933).
+        (None, Some(_)) if has_own_temp_of(target, entries, file) => Ok(()),
         (None, Some(_)) => Err(drift(
             file,
             "is missing from the mirror this store's checkpoint wrote",
@@ -292,24 +308,79 @@ fn verify_mirror_file(
     }
 }
 
-/// The mirror directory holds only the contract's files (ADR-0481
-/// §1–§3): any other entry — a stray file, an unexpected subdirectory,
-/// a crash-window temp — is drift too. Membership is judged on the raw
-/// entry name against the contract's paths ([`MirrorFile::is_contract_path`]); the untrusted name is escaped
-/// through `relate_core::escape_unsafe_output` only where it enters the drift error's
-/// text — presentation never decides identity.
-fn verify_mirror_holds_only_contract_files(target: &StoreTarget) -> Result<()> {
-    let names = target
-        .vfs
-        .list_dir(SCHEMA_DIR)
-        .map_err(|e| dir_error(e, "listing"))?;
-    for name in names {
-        let path = format!("{SCHEMA_DIR}/{name}");
-        if !MirrorFile::is_contract_path(&path) {
-            return Err(drift(&path, NOT_PART_OF_MIRROR));
+/// Every entry of the mirror directory as its store path — the one
+/// enumeration the drift guard and the leftover sweep share, each keeping
+/// its own error policy.
+fn mirror_entry_paths(target: &StoreTarget) -> Result<Vec<String>> {
+    let names = target.vfs.list_dir(SCHEMA_DIR)?;
+    Ok(names
+        .into_iter()
+        .map(|name| format!("{SCHEMA_DIR}/{name}"))
+        .collect())
+}
+
+/// The mirror directory holds only mirror entries (ADR-0481 §1–§3): the
+/// contract's files and, exempt from drift, the store's own crash-window
+/// temporary of one — the committed state is intact and the next checkpoint
+/// regenerates the mirror (ADR-0933). Any other entry — a stray file, an
+/// unexpected subdirectory — is drift. Membership is judged on the raw
+/// entry name against [`MirrorFile::is_contract_path`] and, for a regular file, [`MirrorFile::is_own_temp`]; the untrusted name is
+/// escaped through `relate_core::escape_unsafe_output` only where it enters
+/// the drift error's text — presentation never decides identity.
+fn verify_mirror_holds_only_mirror_entries(target: &StoreTarget, entries: &[String]) -> Result<()> {
+    for path in entries {
+        let admitted = MirrorFile::is_contract_path(path)
+            || (MirrorFile::is_own_temp(path) && is_plain_file(target, path));
+        if !admitted {
+            return Err(drift(path, NOT_PART_OF_MIRROR));
         }
     }
     Ok(())
+}
+
+/// Whether the listed entries hold the store's own temporary of `file`, as
+/// a regular file.
+fn has_own_temp_of(target: &StoreTarget, entries: &[String], file: &str) -> bool {
+    entries
+        .iter()
+        .any(|entry| crate::vfs::is_temp_of(entry, file) && is_plain_file(target, entry))
+}
+
+/// Whether `path` is a regular file — the only kind the atomic write
+/// leaves behind, so a directory or symlink carrying a temporary's name is
+/// not provably the store's own. An entry that cannot be inspected is not
+/// admitted.
+fn is_plain_file(target: &StoreTarget, path: &str) -> bool {
+    target
+        .vfs
+        .metadata(path)
+        .is_ok_and(|meta| meta.kind == crate::vfs::VfsEntryKind::File)
+}
+
+/// Best-effort removal of the store's own crash-window temporaries from
+/// the mirror directory (ADR-0933), run only by a writable open. A temporary
+/// whose destination does not exist yet stays: it is the only reason that
+/// missing contract file is admitted at open, and the next checkpoint
+/// regenerates the file, after which the following writable open removes the
+/// temporary. A missing directory, a failed listing or a failed removal is
+/// skipped — never an open failure — and the next writable open retries;
+/// `remove_file` never follows a symlink and refuses a directory, so only
+/// the entry itself goes.
+pub(crate) fn sweep_own_temps(target: &StoreTarget) {
+    let Ok(paths) = mirror_entry_paths(target) else {
+        return;
+    };
+    for file in MirrorFile::ALL {
+        if !matches!(target.vfs.exists(file.path()), Ok(true)) {
+            continue;
+        }
+        for path in paths
+            .iter()
+            .filter(|path| crate::vfs::is_temp_of(path, file.path()))
+        {
+            let _ = target.vfs.remove_file(path);
+        }
+    }
 }
 
 /// The extra-entry drift verdict — one spelling for both producers (a
