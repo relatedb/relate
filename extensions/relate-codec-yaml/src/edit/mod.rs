@@ -11,46 +11,19 @@
 //! Removing a node takes its anchors with it, so [`Edits::apply`] refuses
 //! a batch that removes an anchor some alias it keeps still refers to.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ops::Range;
+mod collection;
+
+use std::collections::{BTreeSet, HashMap};
 
 use relate_model::folder_codec::CodecError;
 use relate_model::CypherValue;
 
+use self::collection::{BlockKind, Collections};
 use crate::render::{inline, styled};
 use crate::splice::{unsupported, Splices};
 use crate::text::{break_before, column, line_end, line_indent, line_start};
 use crate::yaml::{Anchor, Kind, MapEntry, Node, Origin, Scalar};
 use crate::{Context, Syntax};
-
-struct Flow {
-    open: usize,
-    close: usize,
-    spans: Vec<(usize, usize)>,
-    removed: BTreeSet<usize>,
-    added: Vec<String>,
-}
-
-/// A block collection's removals: each member's bytes, or why they cannot
-/// go alone.
-struct Block {
-    body: usize,
-    end: usize,
-    members: usize,
-    empty: &'static str,
-    what: String,
-    removed: BTreeMap<usize, Result<Range<usize>, CodecError>>,
-    grows: bool,
-    /// A mapping's only entry, which it cannot lose while it gains others.
-    only: Option<String>,
-}
-
-/// Where an edit to a collection lands: its flow record (by index), or
-/// its block lines.
-enum Target {
-    Flow(usize),
-    Block,
-}
 
 /// One item of a list [`Edits::set_list`] writes: an original item kept
 /// as its own text, or a value written anew.
@@ -62,8 +35,7 @@ pub enum ListItem<'n> {
 pub struct Edits<'t> {
     splices: Splices<'t>,
     syntax: Syntax,
-    flows: Vec<Flow>,
-    blocks: Vec<Block>,
+    collections: Collections,
     /// Anchors the edits remove, and per anchor the aliases they remove.
     dropped: Vec<Anchor>,
     unlinked: HashMap<usize, usize>,
@@ -80,8 +52,7 @@ impl<'t> Edits<'t> {
         Self {
             splices,
             syntax,
-            flows: Vec::new(),
-            blocks: Vec::new(),
+            collections: Collections::default(),
             dropped: Vec::new(),
             unlinked: HashMap::new(),
         }
@@ -95,31 +66,11 @@ impl<'t> Edits<'t> {
         unsupported(self.splices.path, detail)
     }
 
-    /// The one dispatch for an edit inside a collection: an alias is
-    /// refused, a flow collection gets (or reuses) its flow record.
-    fn target(&mut self, collection: &Node, what: &str) -> Result<Target, CodecError> {
+    fn check_editable(&self, collection: &Node, what: &str) -> Result<(), CodecError> {
         if collection.aliased() {
             return Err(self.unsupported(format!("{what} is an alias; it cannot be edited")));
         }
-        let spans = match collection.kind() {
-            Kind::Seq { flow: true, items } => items.iter().map(|n| (n.start, n.end)).collect(),
-            Kind::Map {
-                flow: true,
-                entries,
-            } => entries.iter().map(|e| (e.key.start, e.value.end)).collect(),
-            _ => return Ok(Target::Block),
-        };
-        if let Some(at) = self.flows.iter().position(|f| f.open == collection.body) {
-            return Ok(Target::Flow(at));
-        }
-        self.flows.push(Flow {
-            open: collection.body,
-            close: collection.end,
-            spans,
-            removed: BTreeSet::new(),
-            added: Vec::new(),
-        });
-        Ok(Target::Flow(self.flows.len() - 1))
+        Ok(())
     }
 
     /// The one rule for rewriting a node's content in place: its text is
@@ -133,54 +84,17 @@ impl<'t> Edits<'t> {
         Ok(())
     }
 
-    /// The removal record of the block collection `node`.
-    fn block(
-        &mut self,
-        node: &Node,
-        members: usize,
-        empty: &'static str,
-        what: &str,
-    ) -> &mut Block {
-        let at = match self.blocks.iter().position(|b| b.body == node.body) {
-            Some(at) => at,
-            None => {
-                self.blocks.push(Block {
-                    body: node.body,
-                    end: node.end,
-                    members,
-                    empty,
-                    what: what.to_string(),
-                    removed: BTreeMap::new(),
-                    grows: false,
-                    only: None,
-                });
-                self.blocks.len() - 1
-            }
-        };
-        &mut self.blocks[at]
-    }
-
-    /// The entries of a block mapping written in place, checked non-empty.
-    fn block_map<'n>(&self, map: &'n Node, what: &str) -> Result<&'n [MapEntry], CodecError> {
-        match map.entries() {
-            Some(entries) if !entries.is_empty() => Ok(entries),
-            _ => Err(self.unsupported(format!("{what} is not a block mapping written in place"))),
-        }
-    }
-
-    fn push(&mut self, start: usize, end: usize, text: String) {
-        self.splices.splice(start..end, text);
-    }
-
-    /// `text` ending in a line break exactly when the region it replaces does.
-    fn fit_line_end(&self, start: usize, end: usize, mut text: String) -> String {
-        let ends_line = self.text()[start..end].ends_with('\n');
-        if ends_line && !text.ends_with('\n') {
+    fn append_lines<'a>(&mut self, after: usize, pad: usize, lines: impl Iterator<Item = &'a str>) {
+        let source = self.text();
+        let end = line_end(source, after);
+        let indent = " ".repeat(pad);
+        let mut text = break_before(source, end).to_string();
+        for line in lines {
+            text.push_str(&indent);
+            text.push_str(line);
             text.push('\n');
-        } else if !ends_line && text.ends_with('\n') {
-            text.pop();
         }
-        text
+        self.splices.splice(end..end, text);
     }
 
     /// Records the anchors and aliases removing `node` takes out.
@@ -231,8 +145,7 @@ impl<'t> Edits<'t> {
             0
         };
         let text = styled(value, *style, node.context, header, indent, self.syntax)?;
-        let text = self.fit_line_end(node.body, node.end, text);
-        self.push(node.body, node.end, text);
+        self.splices.fit_splice(node.body..node.end, text);
         Ok(())
     }
 
@@ -242,45 +155,47 @@ impl<'t> Edits<'t> {
         if entries.is_empty() {
             return Ok(());
         }
-        if let Target::Flow(at) = self.target(map, what)? {
-            self.flows[at].added.extend_from_slice(entries);
+        self.check_editable(map, what)?;
+        if let Kind::Map { flow: true, .. } = map.kind() {
+            self.collections.flow(map).extend(entries);
             return Ok(());
         }
-        let held = self.block_map(map, what)?;
-        let source = self.text();
-        let pad = " ".repeat(column(source, held[0].key.start));
-        let end = line_end(source, held[held.len() - 1].value.end);
-        let text: String = entries
-            .iter()
-            .map(|entry| format!("{pad}{entry}\n"))
-            .collect();
-        self.push(end, end, format!("{}{text}", break_before(source, end)));
-        self.block(map, held.len(), "{}", what).grows = true;
+        let Some((first, rest)) = map.entries().and_then(<[MapEntry]>::split_first) else {
+            return Err(self.unsupported(format!("{what} is not a block mapping written in place")));
+        };
+        let last = rest.last().unwrap_or(first);
+        let pad = column(self.text(), first.key.start);
+        self.append_lines(last.value.end, pad, entries.iter().map(String::as_str));
+        self.collections
+            .block(map, what, || BlockKind::map(first, rest.len()))
+            .grow();
         Ok(())
     }
 
     /// Replaces `node`'s content with `text` verbatim, after its anchor and tag.
     pub fn replace(&mut self, node: &Node, what: &str, text: String) -> Result<(), CodecError> {
         self.in_place(node, what)?;
-        let text = self.fit_line_end(node.body, node.end, text);
-        self.push(node.body, node.end, text);
+        self.splices.fit_splice(node.body..node.end, text);
         self.drop_children(node);
         Ok(())
     }
 
     pub fn remove(&mut self, map: &Node, what: &str, key: &str) -> Result<(), CodecError> {
-        let Some(entries) = map.entries() else {
+        let Kind::Map { flow, entries } = map.kind() else {
             return Err(self.unsupported(format!("{what} is not a mapping")));
         };
-        let Some(i) = entries.iter().position(|e| e.key.scalar() == Some(key)) else {
+        let (Some((first, rest)), Some(i)) = (
+            entries.split_first(),
+            entries.iter().position(|e| e.key.scalar() == Some(key)),
+        ) else {
             return Err(self.unsupported(format!("{what} holds no '{key}'")));
         };
+        self.check_editable(map, what)?;
         let MapEntry { key: k, value: v } = &entries[i];
-        let text = self.text();
-        if let Target::Flow(at) = self.target(map, what)? {
-            self.flows[at].removed.insert(i);
+        if *flow {
+            self.collections.flow(map).remove(i);
         } else {
-            let entries = self.block_map(map, what)?;
+            let text = self.text();
             let start = line_start(text, k.start);
             let bytes = if text[start..k.start].trim().is_empty() {
                 Ok(start..line_end(text, v.end))
@@ -292,11 +207,9 @@ impl<'t> Edits<'t> {
                     }
                 }
             };
-            let block = self.block(map, entries.len(), "{}", what);
-            block.removed.insert(i, bytes);
-            if entries.len() < 2 {
-                block.only = Some(key.to_string());
-            }
+            self.collections
+                .block(map, what, || BlockKind::map(first, rest.len()))
+                .remove(i, bytes);
         }
         self.drop_node(k);
         self.drop_node(v);
@@ -304,15 +217,15 @@ impl<'t> Edits<'t> {
     }
 
     pub fn remove_item(&mut self, seq: &Node, what: &str, index: usize) -> Result<(), CodecError> {
-        let Some(mut items) = seq.items() else {
+        let Kind::Seq { flow, items } = seq.kind() else {
             return Err(self.unsupported(format!("{what} is not a sequence")));
         };
-        let members = items.len();
-        let Some(item) = items.nth(index) else {
+        let (Some((_, rest)), Some(item)) = (items.split_first(), items.get(index)) else {
             return Err(self.unsupported(format!("{what} holds no item {index}")));
         };
-        if let Target::Flow(at) = self.target(seq, what)? {
-            self.flows[at].removed.insert(index);
+        self.check_editable(seq, what)?;
+        if *flow {
+            self.collections.flow(seq).remove(index);
         } else {
             let text = self.text();
             let before = text[..item.start].trim_end_matches(' ');
@@ -325,36 +238,35 @@ impl<'t> Edits<'t> {
             } else {
                 Err(self.unsupported(format!("{what}: item {index} cannot be removed in place")))
             };
-            self.block(seq, members, "[]", what)
-                .removed
-                .insert(index, bytes);
+            self.collections
+                .block(seq, what, || BlockKind::seq(rest.len()))
+                .remove(index, bytes);
         }
         self.drop_node(item);
         Ok(())
     }
 
     pub fn push_item(&mut self, seq: &Node, what: &str, item: &str) -> Result<(), CodecError> {
-        let Some(items) = seq.items() else {
+        let Kind::Seq { flow, items } = seq.kind() else {
             return Err(self.unsupported(format!("{what} is not a sequence")));
         };
-        if let Target::Flow(at) = self.target(seq, what)? {
-            self.flows[at].added.push(item.to_string());
+        self.check_editable(seq, what)?;
+        if *flow {
+            self.collections.flow(seq).push(item.to_string());
             return Ok(());
         }
-        let members = items.len();
         let text = self.text();
-        let dash = items.last().and_then(|last| {
+        let Some((last, rest, dash)) = items.split_last().and_then(|(last, rest)| {
             let dash = text[..last.start].trim_end_matches(' ').strip_suffix('-')?;
-            Some((dash.len(), last.end))
-        });
-        let Some((dash, last_end)) = dash else {
+            Some((last, rest, dash.len()))
+        }) else {
             return Err(self.unsupported(format!("{what}: an item cannot be appended in place")));
         };
-        let end = line_end(text, last_end);
-        let pad = " ".repeat(column(text, dash));
-        let text = format!("{}{pad}- {item}\n", break_before(text, end));
-        self.push(end, end, text);
-        self.block(seq, members, "[]", what).grows = true;
+        let line = format!("- {item}");
+        self.append_lines(last.end, column(text, dash), std::iter::once(line.as_str()));
+        self.collections
+            .block(seq, what, || BlockKind::seq(rest.len()))
+            .grow();
         Ok(())
     }
 
@@ -399,8 +311,7 @@ impl<'t> Edits<'t> {
             };
             text.push_str(&format!("{pad}- {item}\n"));
         }
-        let text = self.fit_line_end(start, end, text);
-        self.push(start, end, text);
+        self.splices.fit_splice(start..end, text);
         for item in old.iter().filter(|item| !kept.contains(&item.start)) {
             self.drop_node(item);
         }
@@ -410,12 +321,7 @@ impl<'t> Edits<'t> {
     /// Applies every edit through [`Splices::apply`], refusing a batch
     /// that removes an anchor an alias it keeps refers to.
     pub fn apply(mut self) -> Result<String, CodecError> {
-        for flow in std::mem::take(&mut self.flows) {
-            self.resolve(flow);
-        }
-        for block in std::mem::take(&mut self.blocks) {
-            self.settle(block)?;
-        }
+        std::mem::take(&mut self.collections).apply(&mut self.splices)?;
         let path = self.splices.path;
         let out = self.splices.apply()?;
         for anchor in &self.dropped {
@@ -432,73 +338,5 @@ impl<'t> Edits<'t> {
             }
         }
         Ok(out)
-    }
-
-    /// A block collection's removals as splices: the whole collection
-    /// written empty when it loses every member and gains none.
-    fn settle(&mut self, block: Block) -> Result<(), CodecError> {
-        let Block {
-            body,
-            end,
-            members,
-            empty,
-            what,
-            removed,
-            grows,
-            only,
-        } = block;
-        if !removed.is_empty() && removed.len() == members && !grows {
-            let text = self.fit_line_end(body, end, empty.to_string());
-            self.push(body, end, text);
-            return Ok(());
-        }
-        if let Some(key) = only {
-            return Err(self.unsupported(format!("{what} cannot lose its only entry '{key}'")));
-        }
-        for bytes in removed.into_values() {
-            let bytes = bytes?;
-            self.push(bytes.start, bytes.end, String::new());
-        }
-        Ok(())
-    }
-
-    fn resolve(&mut self, flow: Flow) {
-        let Flow {
-            open,
-            close,
-            spans,
-            removed,
-            added,
-        } = flow;
-        let Some(&(first, _)) = spans.first() else {
-            self.push(open + 1, close - 1, added.join(", "));
-            return;
-        };
-        let text = self.text();
-        let sep = if text[open..first].contains('\n') {
-            format!(",\n{}", " ".repeat(column(text, first)))
-        } else {
-            ", ".to_string()
-        };
-        let last_end = spans[spans.len() - 1].1;
-        let Some(kept) = (0..spans.len()).rev().find(|i| !removed.contains(i)) else {
-            if added.is_empty() {
-                self.push(open + 1, close - 1, String::new());
-            } else {
-                self.push(first, last_end, added.join(&sep));
-            }
-            return;
-        };
-        for &i in &removed {
-            if i < kept {
-                self.push(spans[i].0, spans[i + 1].0, String::new());
-            } else {
-                self.push(spans[i - 1].1, spans[i].1, String::new());
-            }
-        }
-        let text: String = added.iter().map(|entry| format!("{sep}{entry}")).collect();
-        if !text.is_empty() {
-            self.push(last_end, last_end, text);
-        }
     }
 }

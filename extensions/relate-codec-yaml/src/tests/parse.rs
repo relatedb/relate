@@ -25,9 +25,12 @@ fn plain_scalars_take_core_schema_types() {
 #[test]
 fn malformed_documents_are_refused_naming_the_file() {
     for text in [
+        "",
+        "# comment only\n",
         "a: [\n",
         "a: *missing\n",
         "a: 1\n---\nb: 2\n",
+        "---\n---\n",
         "a: 1\nb: 2\na: 3\n",
         "{\"a\": 1, \"a\": 2}",
         "m:\n  k: 1\n  k: 1\n",

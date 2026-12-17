@@ -206,6 +206,44 @@ fn block_mappings_append_and_remove_whole_lines() {
         "{error}"
     );
     let mut edits = Edits::new("f", text, Syntax::Yaml);
+    edits.append(a, "a", &["other: 2".into()]).unwrap();
+    edits.remove(a, "a", "only").unwrap();
+    let error = edits.apply().unwrap_err();
+    assert_eq!(error.kind, CodecErrorKind::Unsupported, "{error}");
+    assert!(
+        error.message.contains("cannot lose its only entry 'only'"),
+        "{error}"
+    );
+    let out = edit("- only: 1\n", Syntax::Yaml, |e, root| {
+        e.remove(root.item(0).unwrap(), "item", "only").unwrap();
+    });
+    assert_eq!(out, "- {}\n");
+    let out = edit("a:\n  x: 1\n  y: 2\n", Syntax::Yaml, |e, root| {
+        let a = root.get("a").unwrap();
+        e.remove(a, "a", "x").unwrap();
+        e.remove(a, "a", "y").unwrap();
+    });
+    assert_eq!(out, "a:\n  {}\n");
+    let out = edit("a:\n  x: 1\n  y: 2\n", Syntax::Yaml, |e, root| {
+        let a = root.get("a").unwrap();
+        e.append(a, "a", &["z: 3".into()]).unwrap();
+        e.remove(a, "a", "x").unwrap();
+        e.remove(a, "a", "y").unwrap();
+    });
+    assert_eq!(out, "a:\n  z: 3\n");
+    let out = edit("xs:\n  - a\n", Syntax::Yaml, |e, root| {
+        let xs = root.get("xs").unwrap();
+        e.remove_item(xs, "xs", 0).unwrap();
+        e.push_item(xs, "xs", "b").unwrap();
+    });
+    assert_eq!(out, "xs:\n  - b\n");
+    let out = edit("xs:\n  - a\n", Syntax::Yaml, |e, root| {
+        let xs = root.get("xs").unwrap();
+        e.push_item(xs, "xs", "b").unwrap();
+        e.remove_item(xs, "xs", 0).unwrap();
+    });
+    assert_eq!(out, "xs:\n  - b\n");
+    let mut edits = Edits::new("f", text, Syntax::Yaml);
     let error = edits.remove(&root, "root", "absent").unwrap_err();
     assert!(error.message.contains("holds no 'absent'"), "{error}");
     let error = edits.remove_item(&root, "root", 0).unwrap_err();

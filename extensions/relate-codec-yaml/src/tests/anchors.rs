@@ -94,6 +94,13 @@ fn an_anchored_tagged_scalar_keeps_both_properties() {
     assert_eq!(out, "a: &r !!str 45\nb: *r\nc: !!str &s y z\nd: *s\n");
     assert_eq!(scalar(&out, &["b"]), str("45"));
     assert_eq!(scalar(&out, &["d"]), str("y z"));
+
+    let commented = "a: &r # c1\n  !!str # c2\n  30\nb: *r\n";
+    let out = edit(commented, Syntax::Yaml, |e, root| {
+        set(e, root, "a", &CypherValue::Int(45)).unwrap();
+    });
+    assert_eq!(out, "a: &r # c1\n  !!str # c2\n  45\nb: *r\n");
+    assert_eq!(scalar(&out, &["b"]), str("45"));
 }
 
 #[test]

@@ -35,6 +35,20 @@ pub(crate) fn break_before(text: &str, end: usize) -> &'static str {
     }
 }
 
+pub(crate) fn fit_line_end(
+    source: &str,
+    range: std::ops::Range<usize>,
+    mut text: String,
+) -> String {
+    let ends_line = source[range].ends_with('\n');
+    if ends_line && !text.ends_with('\n') {
+        text.push('\n');
+    } else if !ends_line && text.ends_with('\n') {
+        text.pop();
+    }
+    text
+}
+
 /// A block scalar header's indicators (`|`, `>-`, `|+2`), without the
 /// comment or space after them.
 pub(crate) fn block_indicators(header: &str) -> &str {

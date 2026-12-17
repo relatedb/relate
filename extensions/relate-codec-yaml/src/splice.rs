@@ -37,6 +37,11 @@ impl<'t> Splices<'t> {
         });
     }
 
+    pub(crate) fn fit_splice(&mut self, range: Range<usize>, text: String) {
+        let text = crate::text::fit_line_end(self.text, range.clone(), text);
+        self.splice(range, text);
+    }
+
     pub fn apply(mut self) -> Result<String, CodecError> {
         self.list.sort_by_key(|s| (s.start, s.end));
         let mut out = String::with_capacity(self.text.len());
