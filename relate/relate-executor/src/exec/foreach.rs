@@ -9,9 +9,9 @@ use relate_core::{Result, Value};
 use relate_ir::{Clause, Expr};
 use relate_names::SmallName;
 
-use super::feed::RowStream;
 use super::mutates_store;
 use super::scope::{refresh_rows, ExecScope, Scope};
+use super::stream::RowStream;
 use crate::ctx::ExecCtx;
 use crate::eval::{eval, iterated, retain_value_vec};
 use crate::metrics::ParkedRecord;
@@ -78,14 +78,14 @@ where
         refresh_rows(ctx.graph, &mut rows);
         Ok(RowStream::held_profiled(rows, record))
     } else {
-        stream.write_barrier(
+        Ok(stream.write_barrier(
             move |rows| {
                 let lists = rows.iter().map(|row| eval_list(ctx, row, spec.list));
                 run_rows(&rows, lists, spec.variable, inner_scope.as_ref(), run_body)?;
                 Ok(rows)
             },
             record,
-        )
+        ))
     }
 }
 

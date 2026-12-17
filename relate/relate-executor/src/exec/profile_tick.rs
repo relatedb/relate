@@ -380,7 +380,7 @@ mod tests {
     use relate_core::Value;
 
     use super::StreamedStats;
-    use crate::exec::feed::RowStream;
+    use crate::exec::stream::RowStream;
     use crate::row::Row;
 
     fn list_row() -> Row {

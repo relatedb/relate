@@ -15,13 +15,13 @@ use crate::row::Row;
 
 use super::aggregate::{aggregate_ex, Aggregation};
 use super::classification::{ProjectionClass, ProjectionFields, ProjectionShape};
-use super::feed::{RowStream, Settle};
 use super::order::{page, PageBounds};
 use super::pattern_policies::MatchFold;
 use super::post_merge::{adopt_rows, land_feed, Landed, LandedTail};
 use super::scope::{
     return_columns, star_keeps_binding, star_scope_names_seeded, visible_keys_excluding, Scope,
 };
+use super::stream::{RowStream, Settle};
 use super::{materialize_rows_strict, QueryResult, RowFeed};
 use crate::consumer::{BatchFlow, StreamSink};
 use crate::csv::carry_position_keys;

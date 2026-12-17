@@ -21,7 +21,8 @@ use std::collections::HashSet;
 use relate_core::Result;
 
 use crate::ctx::{ExecCtx, QueryCtx};
-use crate::exec::feed::{FeedSource, RowStream, StreamedFeed};
+use crate::exec::feed::{FeedSource, StreamedFeed};
+use crate::exec::stream::RowStream;
 use crate::exec::QueryResult;
 use crate::metrics::ParkedRecord;
 use crate::overlay::ExecGraph;
@@ -192,10 +193,7 @@ impl<'a> SubquerySource<'a> {
 
 impl FeedSource for SubquerySource<'_> {
     fn open(&mut self, ctx: ExecCtx<'_>, row: Row) -> Result<bool> {
-        // Cleared first: a body run that errors returns with nothing
-        // staged, so an empty staging keeps its one meaning (the
-        // degenerate open) and never the previous row's leftovers.
-        self.staged = Vec::new().into_iter();
+        self.abandon();
         if matches!(self.mode, Mode::Undecided) {
             self.mode = self.decide(ctx.graph, &row)?;
         }
@@ -237,6 +235,13 @@ impl FeedSource for SubquerySource<'_> {
     fn pull(&mut self, ctx: ExecCtx<'_>) -> Result<Option<Row>> {
         ctx.graph.cancel_tick()?;
         Ok(self.staged.next())
+    }
+
+    /// Release any staged rows: called at the top of `open` (so a body run
+    /// that errors returns with nothing staged and an empty staging never
+    /// holds the previous row's leftovers) and on early stop.
+    fn abandon(&mut self) {
+        self.staged = Vec::new().into_iter();
     }
 }
 

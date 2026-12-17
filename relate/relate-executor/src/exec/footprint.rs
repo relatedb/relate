@@ -8,7 +8,7 @@
 //! write still has to land, or writes what a pending write still writes
 //! never interleaves with it batch by batch.
 //!
-//! [`RowStream::pending`]: super::feed::RowStream::pending
+//! [`RowStream::pending`]: super::stream::RowStream::pending
 
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;

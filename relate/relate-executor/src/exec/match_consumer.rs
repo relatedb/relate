@@ -26,14 +26,16 @@ use crate::exec::order_basis::OrderBasis;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
-use super::classification::{ProjectionClass, ProjectionFields, ProjectionShape};
+use super::classification::{
+    may_cut, streams_distinct, ProjectionClass, ProjectionFields, ProjectionShape,
+};
 use super::match_chain::{Landing, LandingKind};
 use super::match_clause::charge_and_fold;
 use super::pattern_policies::RowFold;
 use super::post_merge::{LandedTail, OutputContainer};
 use super::project::{classed_with_shape, RowSource};
 use super::scope::Scope;
-use super::sink::{finish_match_row, SinkProjection};
+use super::sink::{finish_match_row, sinkable_projection, SinkProjection};
 
 /// A `MATCH`'s emitted rows folded straight into the projection's bounded
 /// landing container. `projection` evaluates the following clause's items
@@ -245,27 +247,14 @@ pub(crate) fn open_sink<'a>(
     if projection.is_none() {
         return Ok(None);
     }
-    let Some(fields) = ProjectionFields::from_clause(next) else {
+    let Some((fields, shape)) = sink_shape(next) else {
         return Ok(None);
     };
-    let Ok(shape) = ProjectionShape::decide(&fields) else {
-        return Ok(None);
-    };
-    // The sink's landing facts describe a named projection; a `*` shape's
-    // rows key every visible binding, which the merged pass owns.
-    if !shape.plain() {
-        return Ok(None);
-    }
-    // A non-provable bound (a `rand()` limit) is the held path's: the sink
-    // and the projection must resolve one page.
-    if !page_bounds_are_row_invariant(fields.skip, fields.limit) {
-        return Ok(None);
-    }
     // The class construction rides the one seam
-    // ([`super::project::classed_with_shape`], threading the shape this
-    // gate already decided) with no scope: the sink's landing facts
-    // describe a named projection — the `*` shape declined above — so
-    // no VALUE scope's star exclusion applies to it.
+    // ([`super::project::classed_with_shape`], threading the shape the
+    // admission already decided) with no scope: the sink's landing facts
+    // describe a named projection — the `*` shape declined by
+    // [`sink_shape`] — so no VALUE scope's star exclusion applies to it.
     let class = class_slot.get_or_init(|| classed_with_shape(graph, &fields, shape, Scope::None));
     let bounds = class.page_bounds(graph, params)?;
     // A provably empty page needs no rows: the count-only sink, so no input
@@ -274,10 +263,14 @@ pub(crate) fn open_sink<'a>(
         return Ok(Some(Sink::count_only()));
     }
     // The page here is the named-`DISTINCT` form alone: the plain page's rows
-    // are the projection path's.
-    let landing = match class.window_keep(bounds) {
-        Some(keep) => SinkLanding::Window(keep),
-        None if class.streams_distinct() => SinkLanding::Page,
+    // are the projection path's. A window whose `SKIP + LIMIT` overflows
+    // has no capacity and declines.
+    let landing = match sink_form(&fields, shape) {
+        Some(SinkForm::Window) => match class.window_keep(bounds) {
+            Some(keep) => SinkLanding::Window(keep),
+            None => return Ok(None),
+        },
+        Some(SinkForm::Page) => SinkLanding::Page,
         None => return Ok(None),
     };
     let container = match landing {
@@ -288,6 +281,55 @@ pub(crate) fn open_sink<'a>(
     Ok(Some(Sink::Bounded(BoundedSink::open(
         container, projection, params,
     ))))
+}
+
+/// The pre-class half of the sink admission, the one gate [`open_sink`]
+/// and [`may_open_sink`] share: the clause's fields and shape when the
+/// shape is a named projection (a `*` shape's rows key every visible
+/// binding, which the merged pass owns) whose bounds resolve alike for
+/// every row (a `rand()` limit is the held path's: the sink and the
+/// projection must resolve one page). `None` declines.
+fn sink_shape(clause: &Clause) -> Option<(ProjectionFields<'_>, ProjectionShape)> {
+    let fields = ProjectionFields::from_clause(clause)?;
+    let shape = ProjectionShape::decide(&fields).ok()?;
+    (shape.plain() && page_bounds_are_row_invariant(fields.skip, fields.limit))
+        .then_some((fields, shape))
+}
+
+/// The bounded container a sink-admitted shape ([`sink_shape`]) lands in,
+/// decided before any bound is evaluated — the one classifier
+/// [`open_sink`] and [`may_open_sink`] share, so the static answer cannot
+/// drift from the landing the sink opens: an `ORDER BY … LIMIT` window
+/// ([`may_cut`]) or a first-seen `DISTINCT` page ([`streams_distinct`]).
+/// The two are exclusive (`may_cut` declines `DISTINCT`).
+fn sink_form(fields: &ProjectionFields<'_>, shape: ProjectionShape) -> Option<SinkForm> {
+    if may_cut(fields) {
+        Some(SinkForm::Window)
+    } else if streams_distinct(fields, shape) {
+        Some(SinkForm::Page)
+    } else {
+        None
+    }
+}
+
+/// [`sink_form`]'s bounds-free answer: which container, before its
+/// capacity is known.
+enum SinkForm {
+    Window,
+    Page,
+}
+
+/// Static admission check for [`open_sink`], decided before the class exists
+/// or any page bounds are evaluated: `true` when `next` is a sinkable named
+/// projection ([`sink_shape`]) with a bounded [`sink_form`] (window or
+/// first-seen `DISTINCT` page). At runtime [`open_sink`] may still return
+/// `Ok(None)` if a window's `SKIP + LIMIT` overflows (`window_keep` returning
+/// `None`), or open [`Sink::count_only`] if the resolved page is empty. A
+/// streaming run keeps a last stage that would otherwise hand a collector
+/// every row only when this (or [`super::match_cap::has_eager_page`]) holds.
+pub(crate) fn may_open_sink(graph: &ExecGraph<'_>, next: &Clause) -> bool {
+    sinkable_projection(graph, next).is_some()
+        && sink_shape(next).is_some_and(|(fields, shape)| sink_form(&fields, shape).is_some())
 }
 
 /// The container the sink admission chose — the closed vocabulary the

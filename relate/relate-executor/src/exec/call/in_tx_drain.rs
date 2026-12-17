@@ -9,8 +9,8 @@ use relate_core::Result;
 
 use super::in_tx_batch::{land_batch, BatchOutcome, ChargedRows};
 use super::{pad_null_columns, SubquerySpec};
-use crate::exec::feed::RowStream;
 use crate::exec::scope::visible_keys;
+use crate::exec::stream::RowStream;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 

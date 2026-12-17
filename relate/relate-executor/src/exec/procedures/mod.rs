@@ -34,7 +34,8 @@ use crate::procedure_registry::ProcSignature;
 use crate::row::Row;
 
 use super::compose::ComposeSource;
-use super::feed::{RowStream, StreamedFeed};
+use super::feed::StreamedFeed;
+use super::stream::RowStream;
 use super::QueryResult;
 use ontology::{exec_ontology_write_call, OntologyProc, OntologyWrite};
 
@@ -197,8 +198,7 @@ pub(crate) struct CallPipeline<'a> {
     /// generator carries it.
     pub(crate) record: Option<ParkedRecord<'a>>,
     /// The follower is a projection, which takes the call's generator as a
-    /// feed — the same `projection_follows` guard the `LOAD CSV` and
-    /// `UNWIND` arms park by.
+    /// feed — the same `projection_follows` guard the `LOAD CSV` arm parks by.
     pub(crate) parks: bool,
     /// This clause is the part's last.
     pub(crate) terminal: bool,
@@ -206,7 +206,7 @@ pub(crate) struct CallPipeline<'a> {
 
 /// The dispatcher's `CALL` arm (stellar round 2, F-2-2): resolve the call
 /// once, park its generator for a projection follower — the same
-/// `projection_follows` guard `UNWIND` and `LOAD CSV` park by — or run the
+/// `projection_follows` guard `LOAD CSV` parks by — or run the
 /// resolution's own materializing arms, complete the void-optional pad (the
 /// scope-name walk `scope_names` answers is paid only when a pad actually
 /// fired), and answer the terminal void call's empty unit result.

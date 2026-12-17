@@ -24,7 +24,8 @@ use crate::eval::{open_source, Elements};
 use crate::metrics::ParkedRecord;
 use crate::row::Row;
 
-use super::feed::{RowStream, StreamedFeed};
+use super::feed::{FeedSource, StreamedFeed};
+use super::stream::RowStream;
 
 pub(super) enum Source {
     /// `UNWIND xs AS x`: drop the `xs` column.
@@ -226,18 +227,22 @@ impl<'a> UnwindSource<'a> {
     }
 }
 
-impl super::feed::FeedSource for UnwindSource<'_> {
-    fn open(&mut self, ctx: ExecCtx<'_>, row: Row) -> Result<bool> {
-        let elements = open_source(ctx.graph, &row, self.expression, ctx.params)?;
-        let mut template = row;
-        // A list source sheds the source column from the carried row; a
-        // scalar keeps its row whole.
-        if !matches!(elements, Elements::One(_)) {
-            if let Some(source) = &self.strip {
-                source.strip(&mut template);
+impl FeedSource for UnwindSource<'_> {
+    fn open(&mut self, ctx: ExecCtx<'_>, mut row: Row) -> Result<bool> {
+        self.abandon();
+        let elements = match open_source(ctx.graph, &row, self.expression, ctx.params)? {
+            Elements::Empty => return Ok(false),
+            // A scalar keeps its row whole.
+            elements @ Elements::One(_) => elements,
+            // A list source sheds the source column from the carried row.
+            elements @ (Elements::Range(_) | Elements::List(_) | Elements::Comp(_)) => {
+                if let Some(source) = &self.strip {
+                    source.strip(&mut row);
+                }
+                elements
             }
-        }
-        self.current = Some((template, elements));
+        };
+        self.current = Some((row, elements));
         Ok(true)
     }
 
@@ -258,7 +263,7 @@ impl super::feed::FeedSource for UnwindSource<'_> {
             // Exhausted or failed: the source is spent either way, so a
             // later pull answers `None` rather than re-driving it.
             spent => {
-                self.current = None;
+                self.abandon();
                 return spent.map(|_| None);
             }
         };
@@ -266,6 +271,12 @@ impl super::feed::FeedSource for UnwindSource<'_> {
         let mut row = template.clone();
         row.insert(self.alias.to_string(), value);
         Ok(Some(row))
+    }
+
+    /// Release the open expansion so an empty open, error, exhaustion or early
+    /// stop leaves no prior input row retained.
+    fn abandon(&mut self) {
+        self.current = None;
     }
 }
 
@@ -379,11 +390,12 @@ mod input_stream_tests {
         let ctx = ExecCtx::new(&view, &params);
         let expression = Expr::List(vec![Expr::Int(1), Expr::Int(2)]);
         let alias = SmallName::from_name("j");
-        let mut feed = unwind_feed(ctx, &[], upstream, &expression, &alias, None);
-        let first = feed
-            .next()
-            .expect("a first row")
-            .expect("the unwind evaluates");
+        let mut stream =
+            RowStream::profiled(unwind_feed(ctx, &[], upstream, &expression, &alias, None));
+        let first = stream
+            .next_row()
+            .expect("the unwind evaluates")
+            .expect("a first row");
         (
             pulled.get(),
             first.get("i").cloned().expect("the outer binding"),
@@ -428,7 +440,7 @@ mod input_stream_tests {
         let expression = Expr::List(vec![Expr::Int(1)]);
         let alias = SmallName::from_name("j");
         let mut stream =
-            RowStream::expanding(unwind_feed(ctx, &[], upstream, &expression, &alias, None));
+            RowStream::profiled(unwind_feed(ctx, &[], upstream, &expression, &alias, None));
         stream.next_row().expect("pulls").expect("a first row");
         assert_eq!(pulled.get(), 1, "only the first outer row is pulled so far");
         stream.stop().expect("the stop completes the upstream");

@@ -1,6 +1,7 @@
 //! DISTINCT and row-limit caps for MATCH expansion.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 
 use relate_core::{Result, Value};
 use relate_ir::{
@@ -9,7 +10,7 @@ use relate_ir::{
 use relate_names::{NamedToken, RelTypeId, SmallName};
 
 use crate::distinct_set::DistinctSet;
-use crate::eval::{eval, is_agg_expr, var_prop};
+use crate::eval::{eval, is_agg_expr, page_bounds_are_row_invariant, var_prop};
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::{node_candidates_capped, Capped};
 use crate::row::Row;
@@ -121,11 +122,19 @@ impl ReturnWithSuffix<'_> {
     /// per-match caps' shared fact: no explicit GROUP BY (grouped rows,
     /// CIP-236), no following WHERE (its filter re-filters rows the walk
     /// would have to produce whole), and no `*` or aggregate item
-    /// (grouped output again). [`row_limit_cap`] and
+    /// (grouped output again). [`Self::pages_one_row_per_match`] and
     /// [`distinct_limit_cap`] both read this; each keeps only its own
-    /// polarity and its own `ORDER BY`/`SKIP` gates.
+    /// `DISTINCT` polarity and its own `ORDER BY`/`SKIP` gates.
     fn one_row_per_match(&self) -> bool {
         self.group_by.is_none() && self.where_clause.is_none() && !self.star_or_aggregate()
+    }
+
+    /// Whether the suffix pages one match per row without deduplication:
+    /// `!self.distinct && self.one_row_per_match()`. Both [`row_limit_want`]
+    /// and [`eager_page_suffix`] share this static predicate; each adds only
+    /// its own `ORDER BY`, `LIMIT`, or row-invariance gates.
+    fn pages_one_row_per_match(&self) -> bool {
+        !self.distinct && self.one_row_per_match()
     }
 
     /// The row count the suffix's `SKIP s LIMIT n` truncates the clause's
@@ -319,30 +328,61 @@ fn ordered_stream_upholds(
         .adj_all_ts_present(*anchor, rp.direction, type_id))
 }
 
-/// The decline vocabulary and the want-to-counter tail both row-limit
-/// caps share (`ordered_limit_cap`'s and `plain_limit_cap`'s): the
-/// DISTINCT decline (the distinct cap owns that shape) plus the
-/// [`ReturnWithSuffix::one_row_per_match`] decline (grouped or re-filtered
-/// output is not one row per match), then the want both resolve through
-/// [`ReturnWithSuffix::skip_limit_want`], the decline of an empty want
-/// (`LIMIT 0`: nothing to halt on), and the `RowLimitCap` counter
-/// itself. Each cap function keeps only its own gates on top of this
-/// one plumbing.
-fn row_limit_cap(
+/// The rows a one-row-per-match `SKIP s LIMIT n` keeps of its input
+/// (`s + n`), typed so an empty page is never a `0` sentinel: the row-limit
+/// caps halt only on [`PageWant::Keep`]; a streaming run's collector keeps
+/// that many rows, and its terminal counts a [`PageWant::Zero`] page's
+/// rows without keeping any.
+#[derive(Clone, Copy)]
+pub(crate) enum PageWant {
+    /// No eager page applies: the suffix has no `LIMIT`, `SKIP + LIMIT`
+    /// overflows, or the clause is declined by shape (not one-row-per-match,
+    /// `DISTINCT`, `ORDER BY`, or non-row-invariant bounds). Every caller
+    /// keeps all rows / arms no cap.
+    NoPage,
+    /// The leading rows the page keeps.
+    Keep(NonZeroUsize),
+    /// A `LIMIT 0` page: no row is kept.
+    Zero,
+}
+
+impl PageWant {
+    fn of(want: Option<usize>) -> Self {
+        match want {
+            None => PageWant::NoPage,
+            Some(want) => NonZeroUsize::new(want).map_or(PageWant::Zero, PageWant::Keep),
+        }
+    }
+}
+
+/// The want-to-counter tail both row-limit caps share
+/// (`ordered_limit_cap`'s and `plain_limit_cap`'s): only a non-empty page
+/// arms a counter (`LIMIT 0` has nothing to halt on).
+fn cap_for(want: PageWant) -> Option<RowLimitCap> {
+    match want {
+        PageWant::Keep(want) => Some(RowLimitCap {
+            want: want.get(),
+            produced: 0,
+        }),
+        PageWant::NoPage | PageWant::Zero => None,
+    }
+}
+
+/// The decline vocabulary both row-limit caps share:
+/// [`ReturnWithSuffix::pages_one_row_per_match`] (no `DISTINCT`, no explicit
+/// `GROUP BY`, no following `WHERE`, no `*` or aggregate), then the want both
+/// resolve through [`ReturnWithSuffix::skip_limit_want`]. Each cap function
+/// keeps only its own gates on top of this one plumbing and turns the want
+/// into its counter through [`cap_for`].
+fn row_limit_want(
     suffix: &ReturnWithSuffix<'_>,
     graph: &ExecGraph<'_>,
     params: &BTreeMap<String, Value>,
-) -> Result<Option<RowLimitCap>> {
-    if suffix.distinct || !suffix.one_row_per_match() {
-        return Ok(None);
+) -> Result<PageWant> {
+    if !suffix.pages_one_row_per_match() {
+        return Ok(PageWant::NoPage);
     }
-    let Some(want) = suffix.skip_limit_want(graph, params)? else {
-        return Ok(None);
-    };
-    if want == 0 {
-        return Ok(None);
-    }
-    Ok(Some(RowLimitCap { want, produced: 0 }))
+    Ok(PageWant::of(suffix.skip_limit_want(graph, params)?))
 }
 
 pub(crate) fn ordered_limit_cap(
@@ -372,7 +412,7 @@ pub(crate) fn ordered_limit_cap(
             return Ok(None);
         }
     }
-    row_limit_cap(&s, graph, params)
+    Ok(cap_for(row_limit_want(&s, graph, params)?))
 }
 
 /// Stop MATCH once an un-ordered `RETURN/WITH … [SKIP s] LIMIT n` has
@@ -388,23 +428,63 @@ pub(crate) fn ordered_limit_cap(
 /// eager prefix — the walk stops building rider rows the projection
 /// would drop. This cap's own gate is the empty `ORDER BY` (ordered
 /// truncation is `ordered_limit_cap`'s shape — the top rows of a sort
-/// are not the walk's prefix); every other decline and the
-/// want-to-counter tail are the shared [`row_limit_cap`].
+/// are not the walk's prefix); every other decline is the shared
+/// [`row_limit_want`], the want-to-counter tail the shared [`cap_for`].
 fn plain_limit_cap(
     suffix: &[Clause],
     graph: &ExecGraph<'_>,
     params: &BTreeMap<String, Value>,
 ) -> Result<Option<RowLimitCap>> {
-    let Some(clause) = suffix.first() else {
-        return Ok(None);
+    let want = match plain_limit_suffix(suffix) {
+        Some(s) => row_limit_want(&s, graph, params)?,
+        None => PageWant::NoPage,
     };
-    let Some(s) = return_with_suffix(clause) else {
-        return Ok(None);
-    };
-    if !s.order.is_empty() {
-        return Ok(None);
+    Ok(cap_for(want))
+}
+
+/// The one parse of an un-ordered `RETURN/WITH … [SKIP s] LIMIT n` suffix
+/// that [`plain_limit_cap`] and [`page_want`] share: the first clause as a
+/// `RETURN`/`WITH` with no `ORDER BY`.
+fn plain_limit_suffix(suffix: &[Clause]) -> Option<ReturnWithSuffix<'_>> {
+    let s = return_with_suffix(suffix.first()?)?;
+    s.order.is_empty().then_some(s)
+}
+
+/// The suffix whose eager page a streaming run's terminal may take in the
+/// clause's place: an un-ordered `LIMIT` page matching
+/// [`ReturnWithSuffix::pages_one_row_per_match`] whose bounds every row
+/// resolves alike — a `rand()` bound resolved ahead of the projection
+/// could keep fewer rows than the projection's own resolution pages.
+fn eager_page_suffix(suffix: &[Clause]) -> Option<ReturnWithSuffix<'_>> {
+    plain_limit_suffix(suffix).filter(|s| {
+        s.limit.is_some()
+            && s.pages_one_row_per_match()
+            && page_bounds_are_row_invariant(s.skip, s.limit)
+    })
+}
+
+/// Static admission check for [`page_want`], read before any page bounds are
+/// evaluated: `true` when `suffix[0]` is an un-ordered, one-row-per-match
+/// `LIMIT` clause with row-invariant bounds. At runtime [`page_want`] may
+/// still return [`PageWant::NoPage`] if `SKIP + LIMIT` overflows.
+pub(crate) fn has_eager_page(suffix: &[Clause]) -> bool {
+    eager_page_suffix(suffix).is_some()
+}
+
+/// The leading rows the eager page of `suffix[0]` keeps of its input, for
+/// a consumer that stops on the count itself instead of through a walk's
+/// cap: a streaming run's collector before that clause keeps those rows
+/// and drops the rest. [`PageWant::NoPage`] when the suffix has no such
+/// page ([`has_eager_page`]) or its `SKIP + LIMIT` overflows.
+pub(crate) fn page_want(
+    suffix: &[Clause],
+    graph: &ExecGraph<'_>,
+    params: &BTreeMap<String, Value>,
+) -> Result<PageWant> {
+    match eager_page_suffix(suffix) {
+        Some(s) => Ok(PageWant::of(s.skip_limit_want(graph, params)?)),
+        None => Ok(PageWant::NoPage),
     }
-    row_limit_cap(&s, graph, params)
 }
 
 /// The one fact the clause filter's placement rides: `true` when the

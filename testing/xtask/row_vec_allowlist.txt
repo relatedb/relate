@@ -18,14 +18,14 @@ exec/catalog.rs::visible_catalog # projection/filter stage materializes its rows
 exec/procedures/mod.rs::exec_call_clause # the dispatcher's CALL arm: the parked form streams (ADR-0555); the Ran rows are the resolution's charged materializing run
 exec/procedures/ontology.rs::exec_ontology_write_call # the ontology writes' materializing run: the driving rows passed through, the one pad row (the read variant composes its source and streams)
 exec/compose.rs::compose_into # the CALL composition's materializing form over the feed spine: the consumer that cannot fold holds these rows, and ADR-0463 charges them
-exec/feed.rs::drain # the held stream's one handoff to a not-yet-migrated clause arm (ADR-0660 incremental migration); gone once the arms are transformers
-exec/feed.rs::held_or_stopped # the stopped-stream handoff's one reshape: collects the stream's own already-held rows (charged where they were held) for drain, materialize and into_held — a stopped stream answers an empty Vec, never the stopped rows; no new container
+exec/stream.rs::drain # the held stream's one handoff to a not-yet-migrated clause arm (ADR-0660 incremental migration); gone once the arms are transformers
+exec/stream.rs::held_or_stopped # the stopped-stream handoff's one reshape: collects the stream's own already-held rows (charged where they were held) for drain, materialize and into_held — a stopped stream answers an empty Vec, never the stopped rows; no new container
 exec/join/mod.rs::hash_join_answer # the join's reduced answer rows — the clause arm's materializing landing (match_paths' own); the fan-out itself streams batch by batch, only the reduced output collects
 exec/join/cross.rs::try_cross_clause_hash_join # cross-clause hash join answer rows matching match_clause landing (ADR-0732)
 exec/morsel_pipeline_sink.rs::try_morsel_match_rows # the rows-mode sink's final page: the same rows the old KernelOutput::Rows materialized (SinkMode::Rows held them), the clause's complete output, halt-capped at `want` when the plain cap rides
 exec/join/varlen.rs::try_junction_split_hash_join # junction-split hash join answer rows matching match_clause landing (ADR-0732)
 exec/match_clause.rs::try_join_ladder # unified join ladder dispatcher answer rows (ADR-0732, ADR-0749)
-exec/feed.rs::into_vec # moves the batch's own already-bounded rows out to the one consumer that needs the Vec (the write barrier): no new container, no copy
+exec/stream.rs::into_vec # moves the batch's own already-bounded rows out to the one consumer that needs the Vec (the write barrier): no new container, no copy
 exec/catalog_schema.rs::catalog_alter_database # bounded catalog/admin/procedure result, not graph-sized
 exec/catalog_schema.rs::catalog_create_constraint # bounded catalog/admin/procedure result, not graph-sized
 exec/catalog_schema.rs::catalog_create_index # bounded catalog/admin/procedure result, not graph-sized
@@ -86,7 +86,8 @@ exec/search/direct.rs::match_candidate # one seeded candidate's pattern rows: th
 exec/search/direct.rs::pre_bound_search_rows # the pre-bound clause arm: at most one candidate (the pre-bound entity), so the output is that one entity's pattern rows, bounded per input row; the sibling of direct_search_rows' materializing form
 exec/feed.rs::held_rows # the materializing drain both the feed's own form and the CALL composition share; the ADR-0463 charge guards it
 exec/feed.rs::materialize # the feed spine's materializing form: the consumer that cannot fold holds these rows, and ADR-0463 charges them
-exec/feed.rs::into_held # the held stream's container read for the sink-projected feed: the sink's own rows, charged where they were built
+exec/stream.rs::materialize # the stream's materializing form: delegates to StreamedFeed::materialize or the charged drain loop for collecting consumers
+exec/stream.rs::into_held # the held stream's container read for the sink-projected feed: the sink's own rows, charged where they were built
 show_catalog.rs::function_catalog_rows # bounded catalog/admin/procedure result, not graph-sized
 show_catalog.rs::procedure_catalog_rows # bounded catalog/admin/procedure result, not graph-sized
 exec/top_k.rs::finish # returns the ordered window's own rows — at most `skip + limit`, the bounded top-k container itself (ADR-0555 §3)

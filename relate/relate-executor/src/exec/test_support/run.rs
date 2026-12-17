@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::thread::LocalKey;
 
 use relate_core::tokens::{workspace_meter, LedgerGuard, TokenLedger};
-use relate_core::{Result, Value};
+use relate_core::{CapacityKind, Error, Result, Value};
 use relate_front::parse_and_lower;
 use relate_ir::Query;
 use relate_planner::{plan, plan_with_tokens, LogicalPlan, NoPatternStats};
@@ -376,6 +376,22 @@ pub(crate) fn same_rows(a: &QueryResult, b: &QueryResult) -> bool {
 /// caller needing one statement alone read.
 pub(crate) fn written(matched: &str, rest: &str) -> String {
     format!("{matched} {rest}")
+}
+
+/// A clause a `match_chain` never covers (a `SKIP` breaker takes the held
+/// vector): one row in, the same row out.
+pub(crate) const HELD: &str = "WITH *, 0 AS held SKIP 0";
+
+/// Whether `result` is an expression-memory capacity refusal — the
+/// predicate the cap-refusal tests share.
+pub(crate) fn refusal<T>(result: Result<T>) -> bool {
+    matches!(
+        result,
+        Err(Error::Capacity {
+            kind: CapacityKind::Expression,
+            ..
+        })
+    )
 }
 
 /// The statement differential's pair: the statement as written (matched

@@ -7,8 +7,8 @@
 //! produced nothing for the input row.
 //!
 //! The policy is a [`FeedSource`] (the feed spine in `feed.rs`, ADR-0555):
-//! a projection follower — the same `projection_follows` guard `UNWIND` and
-//! `LOAD CSV` park by — pulls the composed rows one at a time and they are
+//! a projection follower — the same `projection_follows` guard `LOAD CSV`
+//! parks by — pulls the composed rows one at a time and they are
 //! never held, so the input-rows × procedure-rows cross product costs
 //! constant memory however wide it is. The materializing form
 //! ([`ComposeSource::compose_into`]) charges each input row's production to
@@ -138,8 +138,8 @@ impl<'a> ComposeSource<'a> {
     /// a consumer that cannot fold rows as they arrive — each input row's
     /// production is charged to the running total before its first row is
     /// built (ADR-0463).
-    pub(crate) fn compose_into(self, ctx: ExecCtx<'_>, rows: Vec<Row>) -> Result<Vec<Row>> {
-        held_rows(ctx, rows.into_iter().map(Ok), Box::new(self), None)
+    pub(crate) fn compose_into(mut self, ctx: ExecCtx<'_>, rows: Vec<Row>) -> Result<Vec<Row>> {
+        held_rows(ctx, rows.into_iter().map(Ok), &mut self, None)
     }
 
     /// The resolved yield tail's effective names — the composed rows' keys
@@ -171,12 +171,7 @@ impl<'a> ComposeSource<'a> {
 
 impl FeedSource for ComposeSource<'_> {
     fn open(&mut self, _ctx: ExecCtx<'_>, row: Row) -> Result<bool> {
-        // The open state is cleared first, so `current` holds a composition
-        // exactly when the last open succeeded: a row that contributes
-        // nothing leaves no stale composition behind, and the charge and
-        // pull reads below state the source's own fact, not a caller
-        // convention.
-        self.current = None;
+        self.abandon();
         let produced = (self.produce)(&row)?;
         // An empty production contributes nothing — skipped, never billed —
         // unless the call is OPTIONAL, which pads one null row once the
@@ -251,6 +246,14 @@ impl FeedSource for ComposeSource<'_> {
                 return Ok(Some(row));
             }
         }
+    }
+
+    /// Release the open composition: called at the top of `open` (so
+    /// `current` holds a composition exactly when the last open succeeded,
+    /// leaving no stale composition behind on a skipped or errored row) and
+    /// on early stop.
+    fn abandon(&mut self) {
+        self.current = None;
     }
 }
 

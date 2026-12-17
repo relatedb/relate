@@ -15,9 +15,9 @@ use crate::overlay::ExecGraph;
 use crate::row::Row;
 
 use super::super::classification::WhereMode;
-use super::super::feed::RowStream;
 use super::super::order::{park_order_keys, OrderKeys};
 use super::super::scope::visible_keys_excluding;
+use super::super::stream::RowStream;
 use super::bill::{GroupBill, InputBill};
 use super::eval::{agg_eval, AggScope};
 use super::key::KeyTuple;

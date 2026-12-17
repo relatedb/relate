@@ -514,7 +514,7 @@ fn format_arg(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::exec::feed::RowStream;
+    use crate::exec::stream::RowStream;
     use relate_names::SmallName;
 
     /// The dispatch vocabulary, spelled literally once in test: each arm is

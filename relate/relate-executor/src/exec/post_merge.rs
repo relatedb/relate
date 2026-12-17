@@ -19,11 +19,11 @@ use crate::overlay::{ExecGraph, RetainedTotal};
 use crate::row::{Row, RowNames};
 
 use super::classification::ProjectionClass;
-use super::feed::RowStream;
 use super::order::{
     page, park_order_keys, sort_rows_by_parked_keys, unpark_order_keys, PageBounds, PageCursor,
 };
 use super::scope::{star_distinct_columns, star_keeps_binding};
+use super::stream::RowStream;
 use super::top_k::TopKWindow;
 use super::{missing_column_error, read_declared_columns, take_declared_columns, Missing};
 

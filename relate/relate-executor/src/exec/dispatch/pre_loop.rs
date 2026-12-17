@@ -6,10 +6,10 @@ use relate_core::{Error, Result};
 use crate::ctx::{ExecCtx, QueryCtx};
 use crate::row::Row;
 
-use super::super::batch_tail::{BatchTail, BATCH_ROWS};
-use super::super::feed::RowStream;
+use super::super::batch_tail::BatchTail;
 use super::super::load_csv::load_csv_feed;
 use super::super::scope::Scope;
+use super::super::stream::RowStream;
 use super::super::QueryResult;
 use super::{run_clause_loop, ClauseMode, Terminal};
 
@@ -38,13 +38,18 @@ pub(super) fn run_generator_batches(
     qctx: QueryCtx<'_>,
     scope: Scope<'_>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
-    let mut feed = load_csv_feed(ctx, RowStream::held(rows), head.generator, None)?;
+    let mut stream = RowStream::profiled(load_csv_feed(
+        ctx,
+        RowStream::held(rows),
+        head.generator,
+        None,
+    )?);
     loop {
         ctx.graph.check_cancelled()?;
-        let batch: Vec<Row> = feed.by_ref().take(BATCH_ROWS).collect::<Result<_>>()?;
-        if batch.is_empty() {
+        let Some(batch) = stream.next_batch()? else {
             break;
-        }
+        };
+        let batch = batch.into_vec();
         // The tail's terminal rows are the batch's own working set (a
         // `MATCH* CREATE` passes through 1:1); the statement has no
         // projection, so they are dropped with the batch, never held. The

@@ -47,7 +47,6 @@ use crate::pattern_walk::{node_candidates, LadderArm, WalkLadder};
 use crate::row::Row;
 
 use super::far_probe::FarProbe;
-use super::feed::RowStream;
 use super::graph_stats::{element_estimate, GraphStats, StartEstimate};
 use super::one_path::PathFilters;
 use super::pattern_policies::{MatchReduce, MatchTail, Matched};
@@ -55,6 +54,7 @@ use super::predicate_spec;
 use super::profiling::count_hash_join;
 use super::pushdown::{MatchCap, Residual};
 use super::rel_seek::{first_rel_seek, RelSeek};
+use super::stream::RowStream;
 
 /// Minimum side-A row count before the hash join pays for itself.
 const HASH_JOIN_MIN_SIDE_ROWS: usize = relate_planner::HASH_JOIN_MIN_SIDE_ROWS as usize;

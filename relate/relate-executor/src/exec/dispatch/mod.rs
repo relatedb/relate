@@ -33,17 +33,15 @@ use super::call::{
 };
 use super::catalog::{catalog_result, execute_catalog};
 use super::catalog_show::show_indexes_result;
-use super::classification::ProjectionFields;
+use super::classification::{ClassSlots, ProjectionFields};
 use super::clause_arms::{create_from_stream, exec_delete, exec_merge, exec_remove, exec_set};
 use super::closed_conjuncts::check_part_closed_conjuncts;
 use super::conditional_branches::ConditionalBranches;
 use super::ddl::{exec_create_index, exec_drop_index};
-use super::feed::RowStream;
 use super::foreach::{foreach_from_stream, ForeachSpec};
 use super::ladder_facts::LadderFacts;
 use super::load_csv::{exec_load_csv, load_csv_feed, LoadCsvSpec};
 use super::match_arm::exec_match_arm;
-use super::match_chain::ClassSlots;
 use super::procedures::{exec_call_clause, CallClauseOut, CallPipeline, CallSpec};
 use super::profile_tick::{finish_parked_feed, profile_tick, record_fused_clauses, ProfileTick};
 use super::project::{
@@ -52,6 +50,7 @@ use super::project::{
 };
 use super::scope::{scope_names_before_call, ExecScope, Scope};
 use super::stats_short_circuit::stats_short_circuit;
+use super::stream::RowStream;
 use super::unwind::unwind_feed;
 use super::{QueryResult, RowFeed};
 
@@ -300,7 +299,7 @@ pub(super) fn run_clause_loop(
     let _value_guard = scope.publish(ctx.graph);
     // `slots` outlives `state.folded`, which borrows the projection class
     // cached inside it.
-    let slots = ClassSlots::for_clauses(clauses);
+    let slots = ClassSlots::for_part(clauses.len());
     let mut state = ClauseLoop {
         ctx,
         clauses,
@@ -650,7 +649,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                 record,
                 |rows| exec_merge(graph, rows, pattern, on_create, on_match, params),
                 metrics_tick,
-            )?,
+            ),
             Clause::Delete {
                 detach,
                 expressions,
@@ -677,27 +676,21 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                 record,
                 |rows| exec_set(graph, rows, items, params),
                 metrics_tick,
-            )?,
+            ),
             Clause::Remove { items, .. } => write_and_defer(
                 stream,
                 record,
                 |rows| exec_remove(graph, rows, items, params),
                 metrics_tick,
-            )?,
+            ),
             Clause::Unwind { expression, alias } => {
+                // Every follower — projection or non-projection — pulls this
+                // generator stream as it consumes rows (ADR-0660); a
+                // collecting consumer materializes it under the generator's
+                // own charge, and a follower's early stop reaches the upstream
+                // stream through the spine.
                 let feed = unwind_feed(ctx, &clauses[i + 1..], stream, expression, alias, record);
-                if projection_follows(clauses.get(i + 1)) {
-                    park_and_defer(feed, metrics_tick)
-                } else {
-                    // The expanding form: a follower that is not a projection
-                    // pulls the generator's rows as it consumes them
-                    // (ADR-0660's `expand` disposition) instead of holding the
-                    // expansion. The stream carries the generator's facts, so
-                    // the clause reports the rows it produced when the
-                    // follower drains it — the tail must not record its zero
-                    // probe in the meantime.
-                    defer_produced(RowStream::expanding(feed), metrics_tick)
-                }
+                park_and_defer(feed, metrics_tick)
             }
             Clause::Call {
                 name,

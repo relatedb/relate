@@ -114,8 +114,10 @@ mod degree_count_tests;
 pub(crate) mod kernels;
 pub(crate) mod ladder_facts;
 pub(crate) mod match_cap;
-pub(crate) mod match_chain;
+mod match_chain;
+mod match_chain_plan;
 pub(crate) mod match_clause;
+mod match_collector;
 pub(crate) mod match_consumer;
 pub(crate) mod match_folds;
 mod match_stage_cache;
@@ -177,6 +179,7 @@ pub(crate) mod shortest_eval;
 pub(crate) mod sink;
 mod stage_walk;
 mod stats_short_circuit;
+pub(crate) mod stream;
 pub(crate) mod subquery_eval;
 pub(crate) mod top_k;
 pub(crate) mod union;
@@ -777,11 +780,11 @@ pub(crate) fn materialize_rows_strict(
 /// projection pipeline's input shape lives here — the seam the dispatcher
 /// (which builds one), the generator producers (which feed one) and the
 /// projection and aggregation consumers (which read one) all already
-/// reach; the stream machinery itself lives in [`feed`], beside this seam.
+/// reach; the stream machinery itself lives in [`stream`], beside this seam.
 pub(crate) enum RowFeed<'a> {
     /// The one inter-clause stream: a held container, or a generator the
     /// projection is fused with.
-    Held(feed::RowStream<'a>),
+    Held(stream::RowStream<'a>),
     /// Rows already folded into an [`aggregate::Aggregation`] by the
     /// producer: the projection only finishes it. Built by the streaming
     /// match sink.

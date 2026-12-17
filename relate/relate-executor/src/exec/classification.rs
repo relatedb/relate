@@ -5,6 +5,7 @@
 //! read by `project` and by `post_merge` — which owns the landing
 //! container and the tail — and reads neither of them back.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{Error, Result, Value};
@@ -577,5 +578,42 @@ impl<'a> ProjectionClass<'a> {
             return None;
         }
         self.sort_cut(bounds)
+    }
+}
+
+/// Per-clause classification slots for one query part.
+///
+/// The dispatcher creates one per part ([`ClassSlots::for_part`]) and lends
+/// `&ClassSlots` to every `MATCH` arm. Each target projection clause
+/// (`WITH`/`RETURN`) owns its own `OnceCell<ProjectionClass<'a>>` indexed by
+/// its absolute clause index in the part, so an earlier bounded sink
+/// (`WITH DISTINCT …`, `WITH … ORDER BY … LIMIT …`) or streamed aggregation
+/// (`WITH …, count(*)`) never blocks a later `MATCH` from opening its own
+/// sink or fold on a later clause. If a speculative arm (such as fused WCOJ)
+/// initializes a target clause's slot and declines, the fallback arm for the
+/// same target clause reuses that `ProjectionClass`.
+///
+/// The backing slice is allocated lazily on the first [`Self::slot`] read, so
+/// parts that never probe a classification slot (e.g. scalar `CALL {}` or
+/// `WHEN` bodies) pay zero heap allocation while every valid clause index
+/// stays indexable through the single constructor.
+pub(crate) struct ClassSlots<'a> {
+    clause_count: usize,
+    slots: OnceCell<Box<[OnceCell<ProjectionClass<'a>>]>>,
+}
+
+impl<'a> ClassSlots<'a> {
+    pub(crate) fn for_part(clause_count: usize) -> Self {
+        Self {
+            clause_count,
+            slots: OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn slot(&self, clause_idx: usize) -> &OnceCell<ProjectionClass<'a>> {
+        let slots = self
+            .slots
+            .get_or_init(|| (0..self.clause_count).map(|_| OnceCell::new()).collect());
+        &slots[clause_idx]
     }
 }

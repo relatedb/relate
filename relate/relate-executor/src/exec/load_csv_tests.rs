@@ -16,7 +16,8 @@ use super::super::test_support::{
 use super::{exec_load_csv, load_csv_feed, LoadCsvSource, LoadCsvSpec};
 use crate::csv::{local_file_url, test_root, CsvPolicy};
 use crate::ctx::ExecCtx;
-use crate::exec::feed::{FeedSource, RowStream};
+use crate::exec::feed::FeedSource;
+use crate::exec::stream::RowStream;
 use crate::metrics::{ParkedRecord, PlanMetricsSite};
 use crate::row::Row;
 use crate::{ExecGraph, Graph};
@@ -507,7 +508,7 @@ fn a_collected_feed_reports_its_rows_like_a_streamed_one() {
     let url = Expr::String("rows.csv".into());
     let variable = SmallName::from_name("row");
     let sink = ClauseRecords(RefCell::new(Vec::new()));
-    let feed = load_csv_feed(
+    let mut feed = load_csv_feed(
         ExecCtx::new(&view, &params),
         RowStream::held(vec![Row::new()]),
         LoadCsvSpec {

@@ -30,7 +30,8 @@ use crate::eval::eval;
 use crate::metrics::ParkedRecord;
 use crate::row::Row;
 
-use super::feed::{FeedSource, RowStream, StreamedFeed};
+use super::feed::{FeedSource, StreamedFeed};
+use super::stream::RowStream;
 
 /// The read opened on one input row: the row being read for (the template
 /// the bound record column joins), its source's remaining records, and —
@@ -121,16 +122,13 @@ impl<'a> LoadCsvSource<'a> {
 
 impl FeedSource for LoadCsvSource<'_> {
     fn open(&mut self, ctx: ExecCtx<'_>, row: Row) -> Result<bool> {
+        self.abandon();
         let src = eval(ctx.graph, &row, self.url, ctx.params)?;
         let path = match src {
             Value::String(s) => s,
             // A null URL contributes no rows at all: the input row is
-            // skipped, not padded. The skip still samples the cancel
-            // tick, so a source of only null URLs stays cancellable.
-            Value::Null => {
-                ctx.graph.cancel_tick()?;
-                return Ok(false);
-            }
+            // skipped, not padded (the spine samples `cancel_tick` on skips).
+            Value::Null => return Ok(false),
             _ => return Err(Error::ty("LOAD CSV FROM requires a string URL")),
         };
         // The source boundary (`CsvReader::load`) resolves the CIP-202
@@ -214,6 +212,12 @@ impl FeedSource for LoadCsvSource<'_> {
             }
             return Ok(Some(row));
         }
+    }
+
+    /// Release the open read so a null URL, error or early stop leaves no
+    /// prior CSV cursor retained.
+    fn abandon(&mut self) {
+        self.current = None;
     }
 }
 

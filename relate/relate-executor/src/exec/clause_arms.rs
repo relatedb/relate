@@ -20,11 +20,11 @@ use super::create::{
     create_patterns, merge_match_pattern, patterns_have_graph_sensitive_expr,
     reject_null_merge_props, resolve_create_patterns,
 };
-use super::feed::RowStream;
 use super::match_clause::match_paths;
 use super::one_path::ResolvedPatterns;
 use super::pushdown::Residual;
 use super::scope::refresh_rows;
+use super::stream::RowStream;
 use super::write::{
     apply_resolved_writes, apply_sets, delete_values, resolve_removes, resolve_sets, ResolvedWrite,
 };
@@ -63,10 +63,10 @@ where
         let rows = exec_create(graph, rows, patterns, params, prepared)?;
         Ok(RowStream::held_profiled(rows, record))
     } else {
-        stream.write_barrier(
+        Ok(stream.write_barrier(
             move |rows| exec_create(graph, rows, patterns, params, None),
             record,
-        )
+        ))
     }
 }
 

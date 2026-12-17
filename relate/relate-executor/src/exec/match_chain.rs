@@ -17,20 +17,26 @@
 //! **Stages** (stream; hold at most a batch per stage):
 //! - a plain or `OPTIONAL` `MATCH` (default match mode, not `SEARCH`);
 //! - a projection-only `WITH`: no aggregation, `DISTINCT`, `ORDER BY`,
-//!   `SKIP` or `LIMIT` (the `WHERE` filter is per-row and streams).
+//!   `SKIP` or `LIMIT` (the `WHERE` filter is per-row and streams);
+//! - an `UNWIND` (and the `FOR` that lowers to one): each input row
+//!   expanded by the clause's own generator, every produced row offered on
+//!   as it is generated.
 //!
 //! **Barriers** (the pipeline ends before them; the held path takes the
 //! rows): the breakers — aggregation, `DISTINCT`, `ORDER BY`, `SKIP`,
 //! `LIMIT` — and every clause kind not listed as a stage (`SEARCH`,
-//! `UNWIND`, `CALL`, subqueries, writes). An aggregating
+//! `CALL`, subqueries, writes). An aggregating
 //! `WITH`/`RETURN` right after the run is the one barrier the pipeline
 //! feeds directly: the run's last stage folds into it as rows are emitted
 //! (the #110 mechanism), so the breaker holds its own group state and
-//! nothing else. Any other barrier receives the last stage's output as a
-//! vector; that vector is charged per row into one retaining container
-//! (ADR-0463), exactly as the clause's own output vector was, so memory
-//! scales with what the last stage emits, never with what an earlier stage
-//! produced. A `FINISH` after the run (or right after the head) keeps
+//! nothing else. An `ORDER BY … LIMIT` or named `DISTINCT` after it takes
+//! the rows into its bounded sink. Any other barrier receives the last
+//! stage's output as a vector; that vector is charged per row into one
+//! retaining container (ADR-0463), exactly as the clause's own output
+//! vector was, so memory scales with what the last stage emits, never with
+//! what an earlier stage produced — and an un-ordered `SKIP/LIMIT` page
+//! keeps only the leading rows its eager page takes, the run stopping once
+//! it has them. A `FINISH` after the run (or right after the head) keeps
 //! nothing: the rows land in the count-only sink, still produced so their
 //! errors raise.
 //!
@@ -46,102 +52,50 @@
 //! The pipeline stays off a stage the held path serves better or carries
 //! behaviour a per-batch run would lose: a `MATCH` an aggregate fold
 //! answers in one pass over the whole entering row set, a `MATCH` with a
-//! limit cap (its early exit lives in the walker), and a lone trailing
-//! `WITH` that would only hand a collector the rows the sink projection
-//! already builds. PROFILE runs the pipeline too: a held path under
+//! limit cap (its early exit lives in the walker), and a trailing `WITH`
+//! or `UNWIND` that would only hand a collector every row (planned in
+//! `match_chain_plan.rs`). PROFILE runs the pipeline too: a held path under
 //! PROFILE would materialize the clause's whole output, changing the
 //! memory shape of the very statement PROFILE reports. Each consumed
 //! stage records its own facts instead — the sidecar in
 //! `profile_chain.rs` ([`StageStats`]).
 
-use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
 
 use relate_core::Result;
-use relate_ir::{Clause, Expr, MatchMode, PathPattern};
-use relate_planner::MatchStrategy;
+use relate_ir::{Clause, MatchMode};
 
 use crate::ctx::ExecCtx;
 use crate::metrics::ParkedRecord;
-use crate::overlay::{ExecGraph, RetainedTotal};
+use crate::overlay::ExecGraph;
 use crate::row::Row;
 
-use super::match_arm::hash_join_disabled;
-
 use super::aggregate::Aggregation;
-use super::classification::{ProjectionClass, ProjectionFields};
+use super::classification::ClassSlots;
 use super::closed_conjuncts::judge_entering_filter;
+use super::feed::drive_source_into_fold;
 use super::ladder_facts::MatchClauseInputs;
+use super::match_chain_plan::{
+    probe_barrier, stage_run, terminal, BarrierProbe, Terminal, Transform,
+};
 use super::match_clause::{charge_and_fold, run_match_operator_ladder, LadderRun};
-use super::match_consumer::{open_sink, Sink};
-use super::match_folds::fold_would_take;
-use super::match_stage_cache::MatchStageCache;
+use super::match_consumer::Sink;
 use super::pattern_policies::{MatchFold, RowFold};
 use super::profile_chain::{CountingFold, StageStats};
-use super::project::{
-    maps_each_row, open_match_fold, project_scoped_batch, streams_into_projection, RowSource,
-};
-use super::pushdown::{live_from, match_limit_cap, trim_rows};
-use super::scope::{ExecScope, Scope};
-use super::sink::{sinkable_projection, SinkProjection};
+use super::project::{project_scoped_batch, RowSource};
+use super::pushdown::trim_rows;
+use super::scope::Scope;
 use super::StageDelta;
 
 /// The most rows a stage buffers before it runs its transform over them
 /// (ADR-0555: bounded batches, low hundreds by default).
 pub(crate) const CHAIN_BATCH: usize = 256;
 
-/// The most stages one run covers. A stage's flush and finish recurse into
-/// the next stage, so the run length bounds the native stack depth
-/// independently of how long the statement is; clauses past the cap are
-/// barriers and take the held path.
-const MAX_STAGES: usize = 16;
-
-/// What a stage does to a batch of rows, with everything only that kind of
-/// stage reads.
-enum Transform<'a> {
-    /// A plain or `OPTIONAL` `MATCH`.
-    Match {
-        optional: bool,
-        patterns: &'a [PathPattern],
-        where_clause: Option<&'a Expr>,
-        /// The sink projection of the clause after the run, set on the
-        /// last stage when one is sinkable.
-        projection: Option<SinkProjection<'a>>,
-        /// What the stage's input rows keep (the suffix's names).
-        live_in: Option<HashSet<String>>,
-        /// The statement's clauses after this one: the operator ladder
-        /// reads the suffix to prove answer shapes, as for the held clause.
-        tail: &'a [Clause],
-        /// Per-stage hoisted setup (flattened conjuncts, resolved patterns with
-        /// `WalkPlans`/`RouteCaches`, schema-keyed scopes, sticky structural
-        /// declines) shared across all streaming batches of this read-only stage.
-        cache: Box<MatchStageCache<'a>>,
-    },
-    /// A projection-only `WITH`: the classification (carrying this
-    /// stage's star exclusion) and the clause-loop scope the stage runs
-    /// under, owned — the stage outlives the arm that classified it, so
-    /// a borrowed scope would pin the clause loop's working copy against
-    /// its WITH-boundary advance. The owned scope is the run's advanced
-    /// working copy ([`stage_run`] steps its star exclusion after each
-    /// accepted `WITH`), so the class's exclusion and the scope's are
-    /// one fact, never a snapshot beside a cursor.
-    With {
-        class: ProjectionClass<'a>,
-        scope: Option<ExecScope>,
-    },
-}
-
-/// Where a stage's output goes.
+/// Where a stage's output goes: the next stage of the run, or the barrier's
+/// terminal consumer (`match_chain_plan.rs`).
 enum Next<'a> {
-    /// The next stage of the run.
     Stage(Box<Stage<'a>>),
-    /// The aggregation of the barrier after the run.
-    Fold(Box<MatchFold<'a>>),
-    /// The bounded sink of the barrier after the run (ADR-0555 §3): the last
-    /// stage's projected rows fold into it as they arrive.
-    Sink(Box<Sink<'a>>),
-    /// The vector the barrier after the run receives.
-    Rows(Collector),
+    Terminal(Terminal<'a>),
 }
 
 impl Next<'_> {
@@ -150,49 +104,17 @@ impl Next<'_> {
     fn consumer(&self) -> &dyn RowFold {
         match self {
             Next::Stage(stage) => stage.as_ref(),
-            Next::Fold(fold) => fold.as_ref(),
-            Next::Sink(sink) => sink.as_fold(),
-            Next::Rows(collector) => collector,
+            Next::Terminal(terminal) => terminal.consumer(),
         }
     }
-}
 
-/// The run's retained output: what the barrier after the run takes as its
-/// input rows, charged per row (ADR-0463).
-struct Collector {
-    shape: Collected,
-    rows: RefCell<Vec<Row>>,
-    retained: RefCell<RetainedTotal>,
-}
-
-/// What a collector's rows are, decided once at open.
-enum Collected {
-    /// Bindings; the set is what the barrier after the run still names,
-    /// `None` keeps every binding. A `WITH`'s rows (its projection already
-    /// dropped the rest) are never trimmed.
-    Bindings(Option<HashSet<String>>),
-    /// The sink projection's columns (their columns are the output),
-    /// never trimmed.
-    SinkProjected,
-}
-
-impl Collected {
-    fn source(&self) -> RowSource {
+    /// Whether a preceding `MATCH` stage pushes its rows directly into this
+    /// consumer during its walk, rather than returning a batch for a collector.
+    fn accepts_pushed_rows(&self) -> bool {
         match self {
-            Self::Bindings(_) => RowSource::Bindings,
-            Self::SinkProjected => RowSource::SinkProjected,
+            Next::Stage(_) => true,
+            Next::Terminal(terminal) => terminal.accepts_pushed_rows(),
         }
-    }
-}
-
-impl RowFold for Collector {
-    fn offer(&self, graph: &ExecGraph<'_>, mut row: Row) -> Result<()> {
-        if let Collected::Bindings(Some(live)) = &self.shape {
-            trim_rows(graph, std::slice::from_mut(&mut row), live);
-        }
-        self.retained.borrow_mut().add_row(graph, row.values())?;
-        self.rows.borrow_mut().push(row);
-        Ok(())
     }
 }
 
@@ -234,193 +156,6 @@ pub(crate) struct MatchChain<'a> {
     stages: usize,
 }
 
-/// The stage `clauses[0]` is, or `None` when it is a barrier.
-///
-/// A plain `MATCH` is a stage unless the held path serves it better: the
-/// fold family taking it with its aggregate, a limit cap stopping its walk,
-/// or any shape a per-batch run would not serve identically. A `WITH` is a
-/// stage when it only maps rows; its class reads the star exclusion off
-/// the working scope the run advances — the one authority, never a
-/// separately stepped cursor.
-fn stage_transform<'a>(
-    ctx: ExecCtx<'a>,
-    clauses: &'a [Clause],
-    scope: Scope<'_>,
-) -> Result<Option<Transform<'a>>> {
-    let value_scope = ctx.value_scope();
-    match &clauses[0] {
-        Clause::Match {
-            optional,
-            match_mode: MatchMode::DifferentRelationships,
-            patterns,
-            where_clause,
-            search: None,
-            using_index: _,
-            using_join: _,
-        } => {
-            let optional = *optional;
-            let ExecCtx { graph, params, .. } = ctx;
-            // A MATCH planned as HashJoinCrossClause builds a hash table /
-            // SemiMask over the whole entering row set; chopping it into
-            // CHAIN_BATCH streaming batches would re-scan the unshared probe
-            // side once per batch instead of once for the whole clause.
-            if !optional
-                && ctx.strategy(0) == Some(MatchStrategy::HashJoinCrossClause)
-                && !hash_join_disabled()
-            {
-                return Ok(None);
-            }
-            if !optional {
-                // The widest cap arming (one entering row) is the conservative
-                // question.
-                if match_limit_cap(
-                    &clauses[1..],
-                    patterns,
-                    where_clause.as_ref(),
-                    graph,
-                    params,
-                    None,
-                )?
-                .is_some()
-                {
-                    return Ok(None);
-                }
-                // The fold family answers a `MATCH` plus its aggregate in one
-                // pass over the whole entering row set; a rung that would take
-                // this clause keeps it out of the streaming stages.
-                if fold_would_take(graph, clauses, params, value_scope)? {
-                    return Ok(None);
-                }
-            }
-            Ok(Some(Transform::Match {
-                optional,
-                patterns,
-                where_clause: where_clause.as_ref(),
-                projection: None,
-                live_in: live_from(clauses),
-                tail: &clauses[1..],
-                cache: Box::new(MatchStageCache::new(
-                    graph,
-                    patterns,
-                    MatchMode::DifferentRelationships,
-                    where_clause.as_ref(),
-                )),
-            }))
-        }
-        Clause::With { .. } => {
-            let spec = ProjectionFields::of_projection(&clauses[0])?;
-            if !maps_each_row(&spec) {
-                return Ok(None);
-            }
-            let class = super::project::classed(ctx.graph, &spec, scope)?;
-            Ok(Some(Transform::With {
-                class,
-                scope: scope.to_owned_scope(),
-            }))
-        }
-        _ => Ok(None),
-    }
-}
-
-/// The run of stages starting at `clauses[0]`. A trailing `WITH` whose
-/// barrier is not an aggregation is dropped from the run: it would only
-/// feed a collector what the preceding `MATCH`'s sink projection already
-/// builds.
-fn stage_run<'a>(
-    ctx: ExecCtx<'a>,
-    clauses: &'a [Clause],
-    scope: Scope<'_>,
-) -> Result<(Vec<Transform<'a>>, Option<ExecScope>)> {
-    // The run's working scope: cloned from the entry scope once and its
-    // star exclusion advanced after each accepted `WITH` stage through
-    // the scope's own classification-time advance
-    // ([`ExecScope::advance_exclusion_for_with`] — the same stepping
-    // [`ExecScope::advance_for_with`] performs, without the frame
-    // re-publish: the chain classifies before it runs). The `WITH` a
-    // stage owns is this advanced scope, so the class's exclusion and
-    // the scope's are one fact — and the run's final scope is returned,
-    // never dropped: the barrier after the chain consumes clauses whose
-    // classification must see the advances the chain already made.
-    let mut cur_scope = scope.to_owned_scope();
-    let mut run = Vec::new();
-    while run.len() < MAX_STAGES {
-        let Some(rest) = clauses.get(run.len()..).filter(|rest| !rest.is_empty()) else {
-            break;
-        };
-        let Some(transform) = stage_transform(
-            ctx.at_clause_offset(run.len()),
-            rest,
-            Scope::from(cur_scope.as_ref()),
-        )?
-        else {
-            break;
-        };
-        if let (Some(cur), Transform::With { class, .. }) = (&mut cur_scope, &transform) {
-            cur.advance_exclusion_for_with(class.fields.items);
-        }
-        run.push(transform);
-    }
-    let mut popped = false;
-    while matches!(run.last(), Some(Transform::With { .. }))
-        && !streams_into_projection(clauses.get(run.len()))
-        && !matches!(clauses.get(run.len()), Some(Clause::Finish))
-    {
-        run.pop();
-        popped = true;
-    }
-    if popped {
-        cur_scope = scope.to_owned_scope();
-        if let Some(cur) = &mut cur_scope {
-            for transform in &run {
-                if let Transform::With { class, .. } = transform {
-                    cur.advance_exclusion_for_with(class.fields.items);
-                }
-            }
-        }
-    }
-    Ok((run, cur_scope))
-}
-
-/// Per-clause classification slots for one query part.
-///
-/// The dispatcher creates one per part ([`ClassSlots::for_part`]) and lends
-/// `&ClassSlots` to every `MATCH` arm. Each target projection clause
-/// (`WITH`/`RETURN`) owns its own `OnceCell<ProjectionClass<'a>>` indexed by
-/// its absolute clause index in the part, so an earlier bounded sink
-/// (`WITH DISTINCT …`, `WITH … ORDER BY … LIMIT …`) or streamed aggregation
-/// (`WITH …, count(*)`) never blocks a later `MATCH` from opening its own
-/// sink or fold on a later clause. If a speculative arm (such as fused WCOJ)
-/// initializes a target clause's slot and declines, the fallback arm for the
-/// same target clause reuses that `ProjectionClass`.
-pub(crate) struct ClassSlots<'a> {
-    slots: Box<[OnceCell<ProjectionClass<'a>>]>,
-}
-
-impl<'a> ClassSlots<'a> {
-    pub(crate) fn for_part(clause_count: usize) -> Self {
-        Self {
-            slots: (0..clause_count).map(|_| OnceCell::new()).collect(),
-        }
-    }
-
-    /// Allocate per-clause slots only when the part contains a `MATCH` clause
-    /// that can index into them; parts without `MATCH` (e.g. scalar `CALL {}`
-    /// or `WHEN` bodies) pay zero heap allocation.
-    pub(crate) fn for_clauses(clauses: &[Clause]) -> Self {
-        if clauses.iter().any(|c| matches!(c, Clause::Match { .. })) {
-            Self::for_part(clauses.len())
-        } else {
-            Self {
-                slots: Box::default(),
-            }
-        }
-    }
-
-    pub(crate) fn slot(&self, clause_idx: usize) -> &OnceCell<ProjectionClass<'a>> {
-        &self.slots[clause_idx]
-    }
-}
-
 /// Open the pipeline for the `MATCH` at `clauses[0]` (at absolute index
 /// `base_idx` in the query part): the stages that follow it, ending at the
 /// first barrier. `record` is the statement's PROFILE site paired with the
@@ -443,71 +178,16 @@ pub(crate) fn open_match_chain<'a>(
     if stages == 0 {
         return Ok(None);
     }
-    let ExecCtx { graph, params, .. } = ctx;
-    let after = clauses.get(1 + stages);
     let after_idx = base_idx + 1 + stages;
-    let terminal = match after {
-        Some(Clause::Finish) => Next::Sink(Box::new(Sink::count_only())),
-        Some(next) => {
-            // The barrier's fold classifies under the run's advanced
-            // scope — the WITH boundaries the chain consumed are already
-            // stepped past it, exactly as the clause loop's own scope
-            // will be when the barrier's clause runs.
-            match open_match_fold(
-                graph,
-                Some(next),
-                slots.slot(after_idx),
-                params,
-                Scope::from(run_scope.as_ref()),
-            )? {
-                Some(fold) => Next::Fold(Box::new(fold)),
-                None => {
-                    // A last `MATCH` owns the barrier's sink projection. When that
-                    // barrier has a bounded form, the sink takes ownership of the
-                    // projection so the last stage pushes raw matched rows straight
-                    // into the sink (no per-batch `Vec<Row>` accumulation, and
-                    // key-before-project on `TopKWindow`); every other barrier
-                    // keeps the projection on the stage and collects into
-                    // `Collector`.
-                    let mut sink = None;
-                    let mut collector = Collector {
-                        shape: Collected::Bindings(None),
-                        rows: RefCell::new(Vec::new()),
-                        retained: RefCell::new(graph.retain_bytes(0)?),
-                    };
-                    if let Some(Transform::Match { projection, .. }) = transforms.last_mut() {
-                        *projection = sinkable_projection(graph, next);
-                        if projection.is_some() {
-                            sink = open_sink(ctx, next, slots.slot(after_idx), projection)?;
-                            if sink.is_some() {
-                                *projection = None;
-                            } else {
-                                collector.shape = Collected::SinkProjected;
-                            }
-                        } else {
-                            collector.shape =
-                                Collected::Bindings(live_from(&clauses[1 + stages..]));
-                        }
-                    }
-                    match sink {
-                        Some(sink) => Next::Sink(Box::new(sink)),
-                        None => Next::Rows(collector),
-                    }
-                }
-            }
-        }
-        None => {
-            let mut collector = Collector {
-                shape: Collected::Bindings(None),
-                rows: RefCell::new(Vec::new()),
-                retained: RefCell::new(graph.retain_bytes(0)?),
-            };
-            if matches!(transforms.last(), Some(Transform::Match { .. })) {
-                collector.shape = Collected::Bindings(live_from(&clauses[1 + stages..]));
-            }
-            Next::Rows(collector)
-        }
-    };
+    let rest = &clauses[1 + stages..];
+    let terminal = terminal(
+        ctx,
+        &mut transforms,
+        rest,
+        slots,
+        after_idx,
+        run_scope.as_ref(),
+    )?;
     // Built back to front: each stage owns the stage after it. The
     // observation is one value cloned into every stage — the record the
     // stage reports through beside its own sidecar — so "this run observes
@@ -527,7 +207,7 @@ pub(crate) fn open_match_chain<'a>(
             stats: StageStats::new(),
         }),
     };
-    let head = run.fold(stage(last, terminal), |after, transform| {
+    let head = run.fold(stage(last, Next::Terminal(terminal)), |after, transform| {
         stage(transform, Next::Stage(Box::new(after)))
     });
     Ok(Some(MatchChain { head, stages }))
@@ -596,9 +276,9 @@ impl<'a> Stage<'a> {
                 // A stage hands its walk its downstream consumer (the next
                 // stage, an aggregation fold, or a bounded sink) as the fold,
                 // so the walk pushes row by row and never materializes a
-                // batch's expanded output. Only a collector (`Next::Rows`)
-                // takes the returned rows (sink-projected when attached).
-                let fold = (!matches!(self.next, Next::Rows(_))).then_some(consumer);
+                // batch's expanded output. Only a collector takes the returned
+                // rows (sink-projected when attached).
+                let fold = self.next.accepts_pushed_rows().then_some(consumer);
                 let LadderRun { rows, facts } = run_match_operator_ladder(
                     self.ctx,
                     batch,
@@ -620,6 +300,10 @@ impl<'a> Stage<'a> {
                     stats.note_start(super::take_walk_start());
                 }
                 rows
+            }
+            Transform::Unwind(source) => {
+                drive_source_into_fold(self.ctx, &mut *source.borrow_mut(), batch, consumer)?;
+                Vec::new()
             }
             Transform::With { class, scope } => {
                 // The frame is published from the transform's own scope —
@@ -651,7 +335,7 @@ impl<'a> Stage<'a> {
         }
         match &self.next {
             Next::Stage(stage) => stage.finish(graph),
-            Next::Fold(_) | Next::Sink(_) | Next::Rows(_) => Ok(()),
+            Next::Terminal(_) => Ok(()),
         }
     }
 
@@ -679,9 +363,7 @@ impl<'a> Stage<'a> {
                     .expect("an observing run carries every stage's sidecar"),
                 0,
             ),
-            Next::Sink(sink) => (StageDelta::default(), sink.retained_bytes()),
-            Next::Rows(collector) => (StageDelta::default(), collector.retained.borrow().total()),
-            Next::Fold(_) => (StageDelta::default(), 0),
+            Next::Terminal(terminal) => (StageDelta::default(), terminal.retained_bytes()),
         };
         Some(observed.stats.report(
             &observed.record.site,
@@ -739,16 +421,11 @@ impl<'a> MatchChain<'a> {
         let kind = loop {
             match stage.next {
                 Next::Stage(next) => stage = *next,
-                Next::Fold(fold) => break LandingKind::Folded(Box::new((*fold).into_parts().0)),
-                Next::Sink(sink) => break sink.finish().kind,
-                Next::Rows(collector) => {
-                    let mut rows = collector.rows.into_inner();
-                    Row::share_schemas(&mut rows);
-                    break LandingKind::Rows {
-                        rows,
-                        source: collector.shape.source(),
-                    };
+                Next::Terminal(Terminal::Fold(fold)) => {
+                    break LandingKind::Folded(Box::new((*fold).into_parts().0))
                 }
+                Next::Terminal(Terminal::Sink(sink)) => break sink.finish().kind,
+                Next::Terminal(Terminal::Rows(collector)) => break collector.finish(),
             }
         };
         Ok((
@@ -821,28 +498,17 @@ pub(crate) fn open_match_consumer<'a>(
     scope: Scope<'_>,
     record: Option<ParkedRecord<'a>>,
 ) -> Result<Option<MatchConsumer<'a>>> {
-    let ExecCtx { graph, params, .. } = ctx;
-    if matches!(clauses.get(1), Some(Clause::Finish)) {
-        return Ok(Some(MatchConsumer::Sink(Sink::count_only())));
-    }
-    if let Some(next) = clauses.get(1) {
-        if let Some(fold) =
-            open_match_fold(graph, Some(next), slots.slot(base_idx + 1), params, scope)?
-        {
-            return Ok(Some(MatchConsumer::Fold(fold)));
-        }
-    }
-    if let Some(chain) = open_match_chain(ctx, clauses, slots, base_idx, scope, record)? {
-        return Ok(Some(MatchConsumer::Chain(chain)));
-    }
-    // No intermediate stage: a named `DISTINCT` or an `ORDER BY … LIMIT`
-    // right after the head folds the head's rows into the bounded sink, the
-    // sink projection evaluating the items per row.
     let Some(next) = clauses.get(1) else {
         return Ok(None);
     };
-    let mut projection = sinkable_projection(graph, next);
-    Ok(open_sink(ctx, next, slots.slot(base_idx + 1), &mut projection)?.map(MatchConsumer::Sink))
+    match probe_barrier(ctx, next, slots.slot(base_idx + 1), scope, || {
+        open_match_chain(ctx, clauses, slots, base_idx, scope, record)
+    })? {
+        BarrierProbe::Fold(fold) => Ok(Some(MatchConsumer::Fold(fold))),
+        BarrierProbe::Sink(sink) => Ok(Some(MatchConsumer::Sink(sink))),
+        BarrierProbe::Middle(chain) => Ok(Some(MatchConsumer::Chain(chain))),
+        BarrierProbe::Declined(_) => Ok(None),
+    }
 }
 
 impl<'a> MatchConsumer<'a> {

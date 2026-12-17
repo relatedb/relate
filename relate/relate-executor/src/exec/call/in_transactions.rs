@@ -30,7 +30,7 @@ use super::in_tx_strategy::{batch_pass_admission, pass_batch_rows, per_row_batch
 use super::{null_pad_call_row, scope_seed, SubquerySpec};
 use crate::ctx::QueryCtx;
 use crate::eval::eval;
-use crate::exec::feed::RowStream;
+use crate::exec::stream::RowStream;
 use crate::metrics::{InTxStats, ParkedRecord};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
@@ -68,10 +68,8 @@ pub(crate) fn exec_call_in_transactions<'a>(
     };
     // The batch loop pulls its input as its consumer pulls it, so the
     // input's pending work stays pending through the arm (ADR-0859).
-    let mut rows = rows;
-    let inherited = rows.take_pending();
-    Ok(RowStream::emitting_to_completion(
-        InTransactionsRows {
+    Ok(rows.wrap_completing(
+        |input| InTransactionsRows {
             graph,
             params,
             qctx,
@@ -84,7 +82,7 @@ pub(crate) fn exec_call_in_transactions<'a>(
             // batch — the batch-size/concurrency expressions have no row
             // to evaluate against (a fabricated empty row would silently
             // read null; ADR-0335).
-            input: rows,
+            input,
             batch_size: None,
             batch_index: 0,
             budget_floor: None,
@@ -96,8 +94,7 @@ pub(crate) fn exec_call_in_transactions<'a>(
             done: false,
         },
         record,
-    )
-    .inheriting(inherited))
+    ))
 }
 
 /// The arm's emitted rows (ADR-0660): each pull runs the next

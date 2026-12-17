@@ -165,6 +165,28 @@ pub(crate) fn build(labels: &[&[&str]], rels: &[(usize, usize, &str)]) -> Built 
     Built { graph, nodes, rels }
 }
 
+/// The ring `i -> i+1` with the chord `i -> i+7` over `total` nodes.
+fn ring_rels(total: usize) -> Vec<(usize, usize, &'static str)> {
+    (0..total)
+        .flat_map(|i| [(i, (i + 1) % total, "E"), (i, (i + 7) % total, "E")])
+        .collect()
+}
+
+/// `total` nodes on a ring (`i -> i+1`) with a chord (`i -> i+7`): nodes
+/// matching `is_p` carry `:P`, the rest `:N`. Ids are the indexes.
+pub(crate) fn ring_labelled(total: usize, is_p: impl Fn(usize) -> bool) -> Built {
+    let labels: Vec<&[&str]> = (0..total)
+        .map(|i| if is_p(i) { &["P"][..] } else { &["N"][..] })
+        .collect();
+    build(&labels, &ring_rels(total))
+}
+
+/// `n` nodes on a ring (`i -> i+1`) with a chord (`i -> i+7`); every fifth
+/// node is a `:P`, the rest `:N`. Ids are the indexes.
+pub(crate) fn ring(n: usize) -> Built {
+    ring_labelled(n, |i| i % 5 == 0)
+}
+
 /// Builds a graph in one write, keyed by the names tests give its nodes.
 pub(crate) struct Builder(Graph);
 
