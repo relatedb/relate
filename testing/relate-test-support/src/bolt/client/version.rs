@@ -23,7 +23,7 @@ impl BoltVersion {
 
     /// This version's `00 00 mm MM` wire form: the proposal the client
     /// sends, and the exact handshake reply it accepts.
-    const fn wire(self) -> [u8; 4] {
+    pub(super) const fn wire(self) -> [u8; 4] {
         match self {
             BoltVersion::V4_4 => [0x00, 0x00, 0x04, 0x04],
             BoltVersion::V5_4 => [0x00, 0x00, 0x04, 0x05],
@@ -59,6 +59,10 @@ impl BoltVersion {
             })
     }
 }
+
+/// Byte width of the four 4-byte handshake proposal slots (`[[u8; 4]; 4]`).
+#[cfg(test)]
+pub(super) const PROPOSAL_BYTES: usize = std::mem::size_of::<[[u8; 4]; 4]>();
 
 /// The handshake's four proposal slots (ADR-0303, ADR-0484 decision 2): the
 /// spoken versions in preference order, then empty slots — a zero proposal

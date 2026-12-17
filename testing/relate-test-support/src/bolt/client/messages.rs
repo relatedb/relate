@@ -9,7 +9,7 @@ use super::version::BoltVersion;
 /// The client's message tags — the one spelling of its wire vocabulary: the
 /// encoders below send by name and the session matches responses by name, so a
 /// tag value is written once and every reader derives from it.
-pub(super) mod tag {
+pub(crate) mod tag {
     /// HELLO: opens the session with the version's auth shape.
     pub(crate) const HELLO: u8 = 0x01;
     /// GOODBYE: closes the session.
@@ -111,6 +111,9 @@ pub(super) fn pull_fields() -> Vec<Pack> {
     vec![Pack::Map(vec![(Pack::String("n".into()), Pack::Int(-1))])]
 }
 
+/// Number of wire messages in one pipelined RUN+PULL pair (RUN, then PULL).
+pub(super) const RUN_PULL_ARITY: usize = 2;
+
 /// The chunked RUN+PULL pair one pipelined import enqueues.
 pub(super) fn run_pull_frame(cypher: &str, params: Vec<(Pack, Pack)>) -> Result<Vec<u8>, String> {
     let mut frame = try_struct_msg(tag::RUN, run_fields(cypher, params))?;
@@ -118,17 +121,52 @@ pub(super) fn run_pull_frame(cypher: &str, params: Vec<(Pack, Pack)>) -> Result<
     Ok(frame)
 }
 
-/// The structure tag of one decoded server message.
-pub(super) fn message_tag(msg: &[u8]) -> Option<u8> {
+/// Classified tag of one server message's unchunked payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WireReply {
+    Success,
+    Record,
+    Failure,
+    Ignored,
+    Unexpected,
+}
+
+/// Decode and classify one server message's unchunked payload by its Bolt
+/// structure tag.
+pub(super) fn classify_reply(msg: &[u8]) -> WireReply {
     match decode(msg) {
-        Ok(Pack::Struct { tag, .. }) => Some(tag),
-        _ => None,
+        Ok(Pack::Struct {
+            tag: tag::SUCCESS, ..
+        }) => WireReply::Success,
+        Ok(Pack::Struct {
+            tag: tag::RECORD, ..
+        }) => WireReply::Record,
+        Ok(Pack::Struct {
+            tag: tag::FAILURE, ..
+        }) => WireReply::Failure,
+        Ok(Pack::Struct {
+            tag: tag::IGNORED, ..
+        }) => WireReply::Ignored,
+        _ => WireReply::Unexpected,
     }
 }
 
-/// Whether one decoded server message is SUCCESS.
+/// Whether one server message's unchunked payload decodes as SUCCESS.
 pub(super) fn is_success(msg: &[u8]) -> bool {
-    message_tag(msg) == Some(tag::SUCCESS)
+    classify_reply(msg) == WireReply::Success
+}
+
+/// Authored refusal when a server reply carries an unexpected tag for `phase`.
+pub(super) fn unexpected_reply(phase: &str, msg: &[u8]) -> String {
+    format!(
+        "expected SUCCESS or FAILURE for {phase}, got {}",
+        describe(msg)
+    )
+}
+
+/// Authored refusal when the server answers FAILURE or IGNORED for `phase`.
+pub(super) fn server_failure(phase: &str, msg: &[u8]) -> String {
+    format!("{phase} failed: {}", describe(msg))
 }
 
 /// One server message as text, for a refusal: its decoded structure, or the

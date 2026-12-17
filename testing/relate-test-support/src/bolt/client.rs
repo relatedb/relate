@@ -21,6 +21,7 @@ mod messages;
 mod session;
 mod version;
 
+pub(crate) use messages::tag;
 pub use messages::{bookmark_sequence, int_params};
-pub use session::{BatchDrain, Session};
+pub use session::{BatchDrain, BatchOutcome, Session};
 pub use version::BoltVersion;

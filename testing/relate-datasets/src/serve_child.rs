@@ -359,8 +359,10 @@ mod tests {
                 ("CREATE (:BatchProbe {id: $id})", &[("id", 2)]),
             ],
         );
-        assert_eq!(batch.errors, 0);
-        assert!(batch.failure.is_none());
+        assert_eq!(
+            batch.outcome(),
+            &relate_test_support::bolt::client::BatchOutcome::AllApplied
+        );
         assert_eq!(batch.applied(), 3);
         // ADR-0642: the batch commits once, at its end, so no statement
         // carries a bookmark of its own.
@@ -383,8 +385,9 @@ mod tests {
             ],
         );
         assert_eq!(drained.applied(), 1);
-        assert_eq!(drained.errors, 2);
-        assert!(!drained.failure.unwrap().is_empty());
+        let (first_failure, rejected) = drained.failure().expect("expected batch failure");
+        assert_eq!(rejected, 2);
+        assert!(!first_failure.is_empty());
         assert_eq!(
             session
                 .run_records("MATCH (n:BatchProbe) RETURN n")
@@ -506,7 +509,7 @@ mod tests {
         session.flush().unwrap();
         let drained = session.drain_batch().unwrap();
         let elapsed = started.elapsed();
-        assert_eq!(drained.applied(), statements, "{:?}", drained.failure);
+        assert_eq!(drained.applied(), statements, "{:?}", drained.outcome());
         let statements_per_s = statements as f64 / elapsed.as_secs_f64();
         println!(
             "pipelined import: {statements} statements ({} rows) in {:.1} ms = {:.0} statements/s, {:.0} rows/s",
