@@ -31,6 +31,8 @@ mod matrix;
 mod rng;
 pub mod sprite;
 mod statement;
+#[cfg(test)]
+pub(crate) mod test_support;
 mod text_arg;
 
 use std::io::{IsTerminal, Write};

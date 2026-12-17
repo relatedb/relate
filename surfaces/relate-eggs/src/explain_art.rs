@@ -380,10 +380,8 @@ mod tests {
         )
     }
 
-    const PLAIN: Caps = Caps {
-        utf8: true,
-        truecolor: false,
-    };
+    use crate::test_support::{drive, session, PLAIN};
+
     const TRUE: Caps = Caps {
         utf8: true,
         truecolor: true,
@@ -490,38 +488,11 @@ mod tests {
         assert_eq!(fmt_ns(999_960_000, true), "1.00s");
     }
 
-    fn session() -> (relate::Database, relate::Connection) {
-        let db = relate::Database::open(":memory:").unwrap();
-        let conn = db.connect().unwrap();
-        (db, conn)
-    }
-
-    fn drive(
-        conn: &mut relate::Connection,
-        db: &relate::Database,
-        raw: &str,
-    ) -> (Result<(), Refusal>, String) {
-        let mut out = Vec::new();
-        let r = run(
-            &mut Ctx {
-                db,
-                conn,
-                out: &mut out,
-                caps: PLAIN,
-                raw_args: raw,
-                columns: 60,
-                rows: 24,
-            },
-            &[],
-        );
-        (r, String::from_utf8(out).unwrap())
-    }
-
     #[test]
     fn profiles_a_real_read_query() {
         let (db, mut conn) = session();
         conn.query("CREATE (:P {n: 1}), (:P {n: 2})").unwrap();
-        let (r, out) = drive(&mut conn, &db, " MATCH (n:P) RETURN n.n;");
+        let (r, out) = drive(run, &db, &mut conn, PLAIN, " MATCH (n:P) RETURN n.n;", 60);
         r.unwrap();
         assert!(out.starts_with("plan flame:"), "{out}");
         assert!(out.contains("ProduceResults"), "{out}");
@@ -536,7 +507,7 @@ mod tests {
             "MATCH (n) WHERE false CREATE (:Zed)",
             "LOAD CSV FROM 'file:///x.csv' AS r RETURN r",
         ] {
-            let (r, out) = drive(&mut conn, &db, q);
+            let (r, out) = drive(run, &db, &mut conn, PLAIN, q, 60);
             assert!(matches!(r, Err(Refusal::Declined(_))), "{q}: {r:?}");
             assert!(out.is_empty());
         }
@@ -554,7 +525,7 @@ mod tests {
             "RETURN 'a  b\tc'  AS s"
         );
         let (db, mut conn) = session();
-        let (r, out) = drive(&mut conn, &db, "RETURN 'a   b' AS s;");
+        let (r, out) = drive(run, &db, &mut conn, PLAIN, "RETURN 'a   b' AS s;", 60);
         r.unwrap();
         assert!(out.starts_with("plan flame:"), "{out}");
     }
@@ -569,7 +540,14 @@ mod tests {
     #[test]
     fn union_queries_draw_despite_metricless_synthetic_nodes() {
         let (db, mut conn) = session();
-        let (r, out) = drive(&mut conn, &db, "RETURN 1 AS x UNION RETURN 2 AS x");
+        let (r, out) = drive(
+            run,
+            &db,
+            &mut conn,
+            PLAIN,
+            "RETURN 1 AS x UNION RETURN 2 AS x",
+            60,
+        );
         r.unwrap();
         assert!(out.starts_with("plan flame:"), "{out}");
     }
@@ -578,15 +556,15 @@ mod tests {
     fn empty_and_broken_input_are_typed_refusals() {
         let (db, mut conn) = session();
         assert!(matches!(
-            drive(&mut conn, &db, "").0,
+            drive(run, &db, &mut conn, PLAIN, "", 60).0,
             Err(Refusal::Usage(_))
         ));
         assert!(matches!(
-            drive(&mut conn, &db, " ; ").0,
+            drive(run, &db, &mut conn, PLAIN, " ; ", 60).0,
             Err(Refusal::Usage(_))
         ));
         assert!(matches!(
-            drive(&mut conn, &db, "MATCH (").0,
+            drive(run, &db, &mut conn, PLAIN, "MATCH (", 60).0,
             Err(Refusal::Declined(_))
         ));
     }

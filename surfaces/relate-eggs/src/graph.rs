@@ -250,49 +250,14 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, args: &[&str]) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn conn() -> (relate::Database, Connection) {
-        let db = relate::Database::open(":memory:").expect("open");
-        let conn = db.connect().expect("connect");
-        (db, conn)
-    }
-
-    fn caps() -> crate::Caps {
-        crate::Caps {
-            utf8: true,
-            truecolor: false,
-        }
-    }
-
-    /// Drive `run` the way `try_dispatch` does: from the raw argument tail,
-    /// splitting the words with the same function.
-    fn run_in(
-        conn: &mut Connection,
-        db: &relate::Database,
-        raw: &str,
-    ) -> (Result<(), Refusal>, String) {
-        let mut buf = Vec::new();
-        let r = run(
-            &mut Ctx {
-                db,
-                conn,
-                out: &mut buf,
-                caps: caps(),
-                raw_args: raw,
-                columns: 80,
-                rows: 24,
-            },
-            &crate::split_args(raw),
-        );
-        (r, String::from_utf8(buf).expect("utf8"))
-    }
+    use crate::test_support::{drive, session, PLAIN};
 
     #[test]
     fn store_graph_draws_labels_and_totals() {
-        let (db, mut c) = conn();
+        let (db, mut c) = session();
         c.query("CREATE (:P {name:'Ada'})-[:KNOWS]->(:P {name:'Grace'})")
             .unwrap();
-        let (r, out) = run_in(&mut c, &db, "");
+        let (r, out) = drive(run, &db, &mut c, PLAIN, "", 80);
         r.unwrap();
         assert!(out.contains("Ada") && out.contains("Grace"), "{out}");
         assert!(
@@ -303,33 +268,50 @@ mod tests {
 
     #[test]
     fn caps_report_showing_n_of_m() {
-        let (db, mut c) = conn();
+        let (db, mut c) = session();
         c.query("UNWIND range(1,60) AS i CREATE (:N {id:i})")
             .unwrap();
-        let (r, out) = run_in(&mut c, &db, "");
+        let (r, out) = drive(run, &db, &mut c, PLAIN, "", 80);
         r.unwrap();
         assert!(out.contains("showing 50 of 60 nodes"), "{out}");
     }
 
     #[test]
     fn query_form_draws_only_returned_graph_and_refuses_writes() {
-        let (db, mut c) = conn();
+        let (db, mut c) = session();
         c.query("CREATE (:A {name:'x'})-[:R]->(:B {name:'y'}), (:C {name:'z'})")
             .unwrap();
-        let (r, out) = run_in(&mut c, &db, "MATCH p=(:A)-[:R]->(:B) RETURN p");
+        let (r, out) = drive(
+            run,
+            &db,
+            &mut c,
+            PLAIN,
+            "MATCH p=(:A)-[:R]->(:B) RETURN p",
+            80,
+        );
         r.unwrap();
         assert!(out.contains("showing 2 of 2 nodes, 1 of 1"), "{out}");
         assert!(!out.contains('z'));
-        let (r, _) = run_in(&mut c, &db, "MATCH (n) DETACH DELETE n");
+        let (r, _) = drive(run, &db, &mut c, PLAIN, "MATCH (n) DETACH DELETE n", 80);
         assert!(r.is_err());
         // Dead writes and LOAD CSV report QueryType::Read (ADR-0937) but stay
         // write-routed; .graph must refuse them too.
-        let (r, _) = run_in(&mut c, &db, "MATCH (n) WHERE false CREATE (:Zed)");
-        assert!(r.is_err());
-        let (r, _) = run_in(
-            &mut c,
+        let (r, _) = drive(
+            run,
             &db,
+            &mut c,
+            PLAIN,
+            "MATCH (n) WHERE false CREATE (:Zed)",
+            80,
+        );
+        assert!(r.is_err());
+        let (r, _) = drive(
+            run,
+            &db,
+            &mut c,
+            PLAIN,
             "MATCH (n) LOAD CSV FROM 'file:///x.csv' AS r RETURN r",
+            80,
         );
         assert!(r.is_err());
         assert!(gather_query(&mut c, "LOAD CSV FROM 'file:///x.csv' AS r RETURN r").is_err());
@@ -339,22 +321,22 @@ mod tests {
 
     #[test]
     fn odd_arguments_and_empty_graphs_are_handled() {
-        let (db, mut c) = conn();
-        let (r, out) = run_in(&mut c, &db, "");
+        let (db, mut c) = session();
+        let (r, out) = drive(run, &db, &mut c, PLAIN, "", 80);
         r.unwrap();
         assert!(out.contains("(no nodes to draw)") && out.contains("showing 0 of 0"));
-        let (r, _) = run_in(&mut c, &db, "CREATE (n)");
+        let (r, _) = drive(run, &db, &mut c, PLAIN, "CREATE (n)", 80);
         assert_eq!(r, Err(Refusal::Usage(USAGE)));
-        let (r, _) = run_in(&mut c, &db, "MATCH nonsense");
+        let (r, _) = drive(run, &db, &mut c, PLAIN, "MATCH nonsense", 80);
         assert!(matches!(r, Err(Refusal::Io(_))));
     }
 
     #[test]
     fn labels_are_short_and_free_of_control_characters() {
-        let (db, mut c) = conn();
+        let (db, mut c) = session();
         c.query("CREATE (:T {name:'\\u001b[31mevil-and-very-long-name'})")
             .unwrap();
-        let (r, out) = run_in(&mut c, &db, "");
+        let (r, out) = drive(run, &db, &mut c, PLAIN, "", 80);
         r.unwrap();
         assert!(!out.contains('\x1b'), "{out:?}");
         assert!(!out.contains("very-long-name"));
@@ -362,13 +344,13 @@ mod tests {
 
     #[test]
     fn a_narrow_terminal_is_refused() {
-        let (db, mut c) = conn();
+        let (db, mut c) = session();
         let mut buf = Vec::new();
         let mut ctx = Ctx {
             db: &db,
             conn: &mut c,
             out: &mut buf,
-            caps: caps(),
+            caps: PLAIN,
             raw_args: "",
             columns: MIN_COLS - 1,
             rows: 24,
@@ -380,16 +362,23 @@ mod tests {
 
     #[test]
     fn the_raw_tail_keeps_whitespace_inside_literals() {
-        let (db, mut c) = conn();
+        let (db, mut c) = session();
         c.query("CREATE (:T {name:'a   b'})").unwrap();
-        let (r, out) = run_in(&mut c, &db, "MATCH (n:T) WHERE n.name = 'a   b' RETURN n;");
+        let (r, out) = drive(
+            run,
+            &db,
+            &mut c,
+            PLAIN,
+            "MATCH (n:T) WHERE n.name = 'a   b' RETURN n;",
+            80,
+        );
         r.unwrap();
         assert!(out.contains("showing 1 of 1 nodes"), "{out}");
     }
 
     #[test]
     fn non_utf8_locale_is_refused() {
-        let (db, mut c) = conn();
+        let (db, mut c) = session();
         let mut buf = Vec::new();
         let r = run(
             &mut Ctx {
