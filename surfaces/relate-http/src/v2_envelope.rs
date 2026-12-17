@@ -161,6 +161,20 @@ pub(crate) mod streamed {
         }
         out.write_all(b"}").map_err(serde_json::Error::io)
     }
+
+    /// Wrap comma-separated row JSON bytes written by [`rows`] into a JSON
+    /// array [`serde_json::value::RawValue`] for [`super::DataBlock::pre_encoded`].
+    pub(crate) fn raw_values(
+        mut buffered: Vec<u8>,
+    ) -> relate::Result<Box<serde_json::value::RawValue>> {
+        buffered.reserve(2);
+        buffered.insert(0, b'[');
+        buffered.push(b']');
+        let json = String::from_utf8(buffered)
+            .map_err(|error| relate::Error::internal(format!("invalid UTF-8 in reply: {error}")))?;
+        serde_json::value::RawValue::from_string(json)
+            .map_err(|error| relate::Error::internal(format!("invalid JSON in reply: {error}")))
+    }
 }
 
 /// A reply body (ADR-0386 §3/§9): its top-level members in wire order.

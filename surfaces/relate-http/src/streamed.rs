@@ -33,8 +33,7 @@ use crate::reply::{
     ResponseMediaType,
 };
 use crate::stream::{write_chunked_head, ChunkedBody, STREAM_THRESHOLD_BYTES};
-use crate::v2_envelope::streamed as envelope;
-use crate::v2_json::RowView;
+use crate::v2_envelope::{streamed as envelope, Member};
 use crate::v2_json::{refuse_entities_without_element_ids, Form};
 
 /// How a pending statement's reply left [`serve`].
@@ -69,58 +68,106 @@ pub(crate) fn serve<W: Write + Send>(
     // nothing re-routes it, and any statement with one lands and is
     // answered from its result header by the collected path.
     let namespace = conn.namespace();
-    let mut gate = Gate {
-        state: Some(State::Buffering {
-            writer,
-            buffered: vec![b'['],
-            wrote_row: false,
-        }),
-        columns: Vec::new(),
+    let mut gate = Gate::new(
+        writer,
         namespace,
-        form: Form {
-            media_type,
-            namespace: Some(namespace),
-        },
-        head: Head {
-            content_type: media_type.content_type(),
+        media_type,
+        Head {
             extra_headers: &extra_headers,
             accept_encoding,
         },
-        refused: None,
-    };
+    );
     let outcome = conn.query_streaming(&statement, params, CancelToken::new(), |event| {
-        gate.on_event(event)
+        Ok(gate.on_event(event))
     });
-    let mut buffered = gate.finish(outcome, include_counters, media_type)?;
-    if let Streamed::Buffered(reply) = &mut buffered {
-        reply.extra_headers = extra_headers;
-    }
-    Ok(buffered)
+    gate.finish(outcome, include_counters)
 }
 
 /// The response head fields the chunked head is built from.
 struct Head<'a> {
-    content_type: &'static str,
     extra_headers: &'a [(String, String)],
     accept_encoding: Option<&'a str>,
 }
 
-/// Where the consumer's output goes: held until the framing is decided, then
-/// into the frame writer — or nowhere, once the socket failed.
-enum State<'a, W: Write> {
+/// Row destination paired with whether a row has already been written to it.
+struct Rows<D> {
+    dest: D,
+    wrote_row: bool,
+}
+
+impl<D: Write> Rows<D> {
+    fn new(dest: D) -> Self {
+        Self {
+            dest,
+            wrote_row: false,
+        }
+    }
+
+    fn encode(&mut self, rows: &[Vec<Value>], form: Form) -> Result<(), Failure> {
+        envelope::rows(&mut self.dest, &mut self.wrote_row, rows, form).map_err(Failure::from)
+    }
+}
+
+/// Active output states that can still accept rows.
+enum Live<'a, W: Write> {
     Buffering {
         writer: &'a mut W,
-        /// The JSON array bytes held so far, starting with `[` and comma-separated rows.
-        buffered: Vec<u8>,
-        wrote_row: bool,
+        /// Comma-separated JSON row bytes held so far.
+        rows: Rows<Vec<u8>>,
     },
-    Streaming {
+    Streaming(Rows<ChunkedBody<&'a mut W>>),
+}
+
+/// Terminal states that reject further batches.
+enum Stopped<'a, W: Write> {
+    /// A row was refused before the chunked head went out.
+    RefusedBeforeHead(Error),
+    /// A row was refused after the chunked head went out; the error rides the
+    /// in-band `errors` member.
+    RefusedStreaming {
         body: ChunkedBody<&'a mut W>,
-        wrote_row: bool,
+        error: Error,
     },
     /// The socket (or its write timeout) failed: nothing more is written,
     /// and the connection is dropped with this error.
     Broken(io::Error),
+}
+
+/// Where the consumer's output goes: active while rows can still be accepted,
+/// or stopped on a refused row or failed socket.
+enum State<'a, W: Write> {
+    Live(Live<'a, W>),
+    Stopped(Stopped<'a, W>),
+}
+
+impl<'a, W: Write> Live<'a, W> {
+    fn settle(self, written: Result<(), Failure>) -> State<'a, W> {
+        match written {
+            Ok(()) => State::Live(self),
+            Err(failure) => self.stop(failure),
+        }
+    }
+
+    fn stop(self, failure: Failure) -> State<'a, W> {
+        let stopped = match (self, failure) {
+            (_, Failure::Io(error)) => Stopped::Broken(error),
+            (Self::Buffering { .. }, Failure::Refused(error)) => Stopped::RefusedBeforeHead(error),
+            (Self::Streaming(rows), Failure::Refused(error)) => Stopped::RefusedStreaming {
+                body: rows.dest,
+                error,
+            },
+        };
+        State::Stopped(stopped)
+    }
+}
+
+impl<W: Write> State<'_, W> {
+    fn batch_flow(&self) -> BatchFlow {
+        match self {
+            Self::Live(_) => BatchFlow::Continue,
+            Self::Stopped(_) => BatchFlow::Stop,
+        }
+    }
 }
 
 /// Why a write stopped the statement.
@@ -146,139 +193,106 @@ impl From<serde_json::Error> for Failure {
     }
 }
 
-/// The [`Gate::state`] invariant: only a push in progress holds it out.
+/// The [`Gate::state`] invariant: only a delivery in progress holds it out.
 const STATE_HELD: &str = "the reply state is held between deliveries";
 
 struct Gate<'a, W: Write> {
-    /// The reply's state, `Some` between deliveries: a batch takes it
-    /// through the push (the framing switch consumes the writer) and puts
-    /// back the state the push leaves.
+    /// Held in `Option` solely so `on_event` can move `&'a mut W` into
+    /// `ChunkedBody` across the `FnMut` callback without `unsafe` or a dummy
+    /// state variant; always `Some` between deliveries.
     state: Option<State<'a, W>>,
     columns: Vec<String>,
     namespace: Namespace,
-    form: Form,
+    media_type: ResponseMediaType,
     head: Head<'a>,
-    /// A row the wire refused: the statement stops, and the reply answers
-    /// it in the form its state allows (the error reply before the head,
-    /// the in-band `errors` member after it).
-    refused: Option<Error>,
 }
 
 impl<'a, W: Write> Gate<'a, W> {
-    fn stopped(&self) -> bool {
-        self.refused.is_some() || matches!(self.state, Some(State::Broken(_)))
-    }
-
-    fn on_event(&mut self, event: StreamEvent) -> relate::Result<BatchFlow> {
-        if self.stopped() {
-            return Ok(BatchFlow::Stop);
-        }
-        match event {
-            StreamEvent::Columns(columns) => self.columns = columns,
-            StreamEvent::Batch(rows) => {
-                let state = self.state.take().expect(STATE_HELD);
-                self.state = Some(self.push(state, rows));
-            }
-        }
-        Ok(if self.stopped() {
-            BatchFlow::Stop
-        } else {
-            BatchFlow::Continue
-        })
-    }
-
-    /// Take one batch into `state` and return the state it leaves.
-    fn push(&mut self, state: State<'a, W>, rows: Vec<Vec<Value>>) -> State<'a, W> {
-        // An entity under a namespace with no element-id segment has no wire
-        // form; the collected reply refuses it before it writes, the stream
-        // refuses it before the batch.
-        if let Err(error) = refuse_entities_without_element_ids(self.namespace, &rows) {
-            return self.failed(state, Failure::Refused(error));
-        }
-        let form = self.form;
-        match state {
-            State::Buffering {
+    fn new(
+        writer: &'a mut W,
+        namespace: Namespace,
+        media_type: ResponseMediaType,
+        head: Head<'a>,
+    ) -> Self {
+        Self {
+            state: Some(State::Live(Live::Buffering {
                 writer,
-                mut buffered,
-                mut wrote_row,
-            } => {
-                for row in &rows {
-                    if wrote_row {
-                        buffered.push(b',');
-                    }
-                    if let Err(error) =
-                        serde_json::to_writer(&mut buffered, &RowView::new(row, form))
-                    {
-                        let state = State::Buffering {
-                            writer,
-                            buffered,
-                            wrote_row,
-                        };
-                        return self.failed(state, error.into());
-                    }
-                    wrote_row = true;
-                }
-                if buffered.len() < STREAM_THRESHOLD_BYTES {
-                    return State::Buffering {
-                        writer,
-                        buffered,
-                        wrote_row,
-                    };
-                }
-                self.switch(writer, &buffered[1..])
+                rows: Rows::new(Vec::new()),
+            })),
+            columns: Vec::new(),
+            namespace,
+            media_type,
+            head,
+        }
+    }
+
+    fn form(&self) -> Form {
+        Form {
+            media_type: self.media_type,
+            namespace: Some(self.namespace),
+        }
+    }
+
+    fn on_event(&mut self, event: StreamEvent) -> BatchFlow {
+        let state = self.state.take().expect(STATE_HELD);
+        let next = match (state, event) {
+            (stopped @ State::Stopped(_), _) => stopped,
+            (state @ State::Live(_), StreamEvent::Columns(columns)) => {
+                self.columns = columns;
+                state
             }
-            State::Streaming {
-                mut body,
-                mut wrote_row,
-            } => {
-                let written = envelope::rows(&mut body, &mut wrote_row, &rows, form);
-                self.settle(State::Streaming { body, wrote_row }, written)
+            (State::Live(live), StreamEvent::Batch(rows)) => self.push(live, rows),
+        };
+        let flow = next.batch_flow();
+        self.state = Some(next);
+        flow
+    }
+
+    /// Take one batch into `live` and return the state it leaves.
+    fn push(&self, live: Live<'a, W>, batch: Vec<Vec<Value>>) -> State<'a, W> {
+        if let Err(error) = refuse_entities_without_element_ids(self.namespace, &batch) {
+            return live.stop(Failure::Refused(error));
+        }
+        let form = self.form();
+        match live {
+            Live::Buffering { writer, mut rows } => {
+                let written = rows.encode(&batch, form);
+                if written.is_ok() && rows.dest.len() >= STREAM_THRESHOLD_BYTES {
+                    return self.switch(writer, rows);
+                }
+                Live::Buffering { writer, rows }.settle(written)
             }
-            broken @ State::Broken(_) => broken,
+            Live::Streaming(mut rows) => {
+                let written = rows.encode(&batch, form);
+                Live::Streaming(rows).settle(written)
+            }
         }
     }
 
     /// The framing decision: the buffered rows reached the threshold, so the
     /// chunked head goes out with the envelope's opening and the rows held.
-    fn switch(&mut self, writer: &'a mut W, buffered_rows: &[u8]) -> State<'a, W> {
+    fn switch(&self, writer: &'a mut W, buffered: Rows<Vec<u8>>) -> State<'a, W> {
         let mut headers = self.head.extra_headers.to_vec();
         content_encoding::push_vary(&mut headers);
         let encoding = match write_chunked_head(
             writer,
             200,
-            self.head.content_type,
+            self.media_type.content_type(),
             headers,
             self.head.accept_encoding,
         ) {
             Ok(encoding) => encoding,
-            Err(error) => return State::Broken(error),
+            Err(error) => return State::Stopped(Stopped::Broken(error)),
         };
         let mut body = ChunkedBody::new(writer, encoding);
         let written = envelope::open(&mut body, &self.columns)
-            .and_then(|()| body.write_all(buffered_rows).map_err(serde_json::Error::io));
-        let wrote_row = !buffered_rows.is_empty();
-        self.settle(State::Streaming { body, wrote_row }, written)
-    }
-
-    /// The state a write's outcome leaves.
-    fn settle(&mut self, state: State<'a, W>, written: serde_json::Result<()>) -> State<'a, W> {
-        match written {
-            Ok(()) => state,
-            Err(error) => self.failed(state, error.into()),
-        }
-    }
-
-    /// Record a failure against the state it happened in: a socket failure
-    /// breaks the reply; a refused value keeps the state, whose form — the
-    /// error reply, or the in-band member — answers it.
-    fn failed(&mut self, state: State<'a, W>, failure: Failure) -> State<'a, W> {
-        match failure {
-            Failure::Io(error) => State::Broken(error),
-            Failure::Refused(error) => {
-                self.refused = Some(error);
-                state
-            }
-        }
+            .map_err(Failure::from)
+            .and_then(|()| body.write_all(&buffered.dest).map_err(Failure::Io));
+        Live::Streaming(Rows {
+            dest: body,
+            wrote_row: buffered.wrote_row,
+        })
+        .settle(written)
     }
 
     /// Settle the run: an answer that never streamed is the ordinary reply;
@@ -288,43 +302,64 @@ impl<'a, W: Write> Gate<'a, W> {
         self,
         outcome: relate::Result<QueryResult>,
         include_counters: bool,
-        media_type: ResponseMediaType,
     ) -> io::Result<Streamed> {
-        let result = match self.refused {
-            Some(error) => Err(error),
-            None => outcome,
-        };
-        match (self.state.expect(STATE_HELD), result) {
-            (State::Broken(error), _) => Err(error),
-            (State::Buffering { mut buffered, .. }, Ok(result)) => {
-                buffered.push(b']');
-                let json_str = match String::from_utf8(buffered) {
-                    Ok(s) => s,
-                    Err(e) => return Err(io::Error::other(format!("invalid UTF-8 in reply: {e}"))),
-                };
-                let raw_values = match serde_json::value::RawValue::from_string(json_str) {
-                    Ok(r) => r,
-                    Err(e) => return Err(io::Error::other(format!("invalid JSON in reply: {e}"))),
-                };
-                Ok(Streamed::Buffered(collected_raw(
-                    result,
-                    include_counters,
-                    media_type,
-                    raw_values,
-                )))
+        let Self {
+            state,
+            media_type,
+            head,
+            ..
+        } = self;
+        match state.expect(STATE_HELD) {
+            State::Stopped(Stopped::Broken(error)) => Err(error),
+            State::Stopped(Stopped::RefusedBeforeHead(error)) => {
+                Ok(buffered_reply(run_error(&error), head.extra_headers))
             }
-            (State::Buffering { .. }, Err(error)) => Ok(Streamed::Buffered(run_error(&error))),
-            (State::Streaming { mut body, .. }, result) => {
-                let tail =
-                    result.and_then(|result| success_tail(&result, include_counters, media_type));
-                let members = match tail {
-                    Ok(members) => members,
-                    Err(error) => vec![errors_member(engine_error(&error).1)],
+            State::Live(Live::Buffering { rows, .. }) => {
+                let reply = match outcome.and_then(|result| {
+                    envelope::raw_values(rows.dest).map(|raw_values| {
+                        collected_raw(result, include_counters, media_type, raw_values)
+                    })
+                }) {
+                    Ok(reply) => reply,
+                    Err(error) => run_error(&error),
                 };
-                envelope::close(&mut body, &members).map_err(io::Error::from)?;
-                body.finish()?;
-                Ok(Streamed::Done)
+                Ok(buffered_reply(reply, head.extra_headers))
+            }
+            State::Stopped(Stopped::RefusedStreaming { body, error }) => {
+                finish_streamed(body, in_band_errors(&error))
+            }
+            State::Live(Live::Streaming(rows)) => {
+                let members = match outcome
+                    .and_then(|result| success_tail(&result, include_counters, media_type))
+                {
+                    Ok(members) => members,
+                    Err(error) => in_band_errors(&error),
+                };
+                finish_streamed(rows.dest, members)
             }
         }
     }
 }
+
+fn in_band_errors(error: &Error) -> Vec<(String, Member)> {
+    let (_, detail) = engine_error(error);
+    vec![errors_member(detail)]
+}
+
+fn buffered_reply(mut reply: Reply, extra_headers: &[(String, String)]) -> Streamed {
+    reply.extra_headers = extra_headers.to_vec();
+    Streamed::Buffered(reply)
+}
+
+fn finish_streamed<W: Write>(
+    mut body: ChunkedBody<W>,
+    members: Vec<(String, Member)>,
+) -> io::Result<Streamed> {
+    envelope::close(&mut body, &members).map_err(io::Error::from)?;
+    body.finish()?;
+    Ok(Streamed::Done)
+}
+
+#[cfg(test)]
+#[path = "streamed_unit_tests.rs"]
+mod tests;

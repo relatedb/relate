@@ -67,10 +67,13 @@ pub(crate) enum CountedJson {
 /// payloads. Both stop the counting pass at the same byte.
 pub(crate) fn count_json<T: Serialize>(body: &T) -> io::Result<CountedJson> {
     let mut counted = CountingWriter::new(STREAM_THRESHOLD_BYTES - 1);
-    match serde_json::to_writer(&mut counted, body) {
-        Ok(()) => Ok(CountedJson::OneShot(counted.into_bytes())),
-        Err(_) if counted.exceeded() => Ok(CountedJson::Stream),
-        Err(error) => Err(io::Error::other(error)),
+    match (
+        serde_json::to_writer(&mut counted, body),
+        counted.into_counted(),
+    ) {
+        (Ok(()), counted) => Ok(counted),
+        (Err(error), CountedJson::Stream) if error.is_io() => Ok(CountedJson::Stream),
+        (Err(error), _) => Err(io::Error::other(error)),
     }
 }
 
@@ -214,13 +217,12 @@ pub(crate) fn for_each_frame(
 }
 
 /// The counting pass's writer (ADR-0386 §5): it keeps the body's bytes while
-/// they stay under `limit` and records [`Self::exceeded`] on the byte that
+/// they stay within `limit` and transitions to `Exceeded` on the write that
 /// would cross it, so the serializer stops at the threshold instead of
 /// finishing a body-sized copy just to measure it.
-pub(crate) struct CountingWriter {
-    bytes: Vec<u8>,
-    limit: usize,
-    exceeded: bool,
+pub(crate) enum CountingWriter {
+    Within { bytes: Vec<u8>, limit: usize },
+    Exceeded,
 }
 
 impl CountingWriter {
@@ -228,32 +230,37 @@ impl CountingWriter {
     /// size, reserved up front so the serializer's writes never re-grow the
     /// buffer.
     pub(crate) fn new(limit: usize) -> Self {
-        Self {
+        Self::Within {
             bytes: Vec::with_capacity(limit),
             limit,
-            exceeded: false,
         }
     }
 
-    /// Whether a write was refused at the limit — the one sign that the body
-    /// streams, told apart from a serialization error.
-    pub(crate) fn exceeded(&self) -> bool {
-        self.exceeded
-    }
-
-    pub(crate) fn into_bytes(self) -> Vec<u8> {
-        self.bytes
+    pub(crate) fn into_counted(self) -> CountedJson {
+        match self {
+            Self::Within { bytes, .. } => CountedJson::OneShot(bytes),
+            Self::Exceeded => CountedJson::Stream,
+        }
     }
 }
 
 impl Write for CountingWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.bytes.len() + buf.len() > self.limit {
-            self.exceeded = true;
-            return Err(io::Error::other("the body reaches the stream threshold"));
+        match self {
+            Self::Within { bytes, limit }
+                if bytes
+                    .len()
+                    .checked_add(buf.len())
+                    .is_some_and(|total| total <= *limit) =>
+            {
+                bytes.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            Self::Within { .. } | Self::Exceeded => {
+                *self = Self::Exceeded;
+                Err(io::Error::other("the body reaches the stream threshold"))
+            }
         }
-        self.bytes.extend_from_slice(buf);
-        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -359,15 +366,56 @@ mod tests {
 
     #[test]
     fn the_counting_writer_stops_at_its_limit() {
-        // The counting pass holds at most `limit` bytes: the write that would
-        // cross it is refused and recorded, so the serializer stops there
-        // instead of materializing the body.
+        let mut within = CountingWriter::new(4);
+        within.write_all(b"1234").unwrap();
+        match within.into_counted() {
+            CountedJson::OneShot(bytes) => assert_eq!(bytes, b"1234"),
+            CountedJson::Stream => panic!("exact limit stays one-shot"),
+        }
+
+        let mut crossed = CountingWriter::new(4);
+        crossed.write_all(b"1234").unwrap();
+        assert!(crossed.write_all(b"5").is_err());
+        assert!(matches!(crossed.into_counted(), CountedJson::Stream));
+    }
+
+    #[test]
+    fn counting_writer_rejects_smaller_and_empty_writes_after_exceeding() {
         let mut counted = CountingWriter::new(4);
-        counted.write_all(b"1234").unwrap();
-        assert!(!counted.exceeded());
-        assert!(counted.write_all(b"5").is_err());
-        assert!(counted.exceeded());
-        assert_eq!(counted.into_bytes(), b"1234");
+        counted.write_all(b"12").unwrap();
+        assert!(counted.write_all(b"345").is_err());
+        assert!(counted.write(b"3").is_err());
+        assert!(counted.write(b"").is_err());
+        assert!(matches!(counted.into_counted(), CountedJson::Stream));
+    }
+
+    #[test]
+    fn counting_writer_zero_limit_handles_empty_and_non_empty_writes() {
+        let mut empty = CountingWriter::new(0);
+        assert_eq!(empty.write(b"").unwrap(), 0);
+        match empty.into_counted() {
+            CountedJson::OneShot(bytes) => assert!(bytes.is_empty()),
+            CountedJson::Stream => panic!("empty write at zero limit stays one-shot"),
+        }
+
+        let mut non_empty = CountingWriter::new(0);
+        assert!(non_empty.write(b"a").is_err());
+        assert!(matches!(non_empty.into_counted(), CountedJson::Stream));
+    }
+
+    #[test]
+    fn count_json_propagates_serializer_error_within_limit() {
+        struct FailingBody;
+        impl Serialize for FailingBody {
+            fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("cannot encode"))
+            }
+        }
+        let err = match count_json(&FailingBody) {
+            Err(err) => err,
+            Ok(_) => panic!("serializer error within limit must fail"),
+        };
+        assert!(err.to_string().contains("cannot encode"));
     }
 
     #[test]
