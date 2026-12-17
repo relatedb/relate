@@ -21,7 +21,6 @@ use std::collections::BTreeMap;
 use relate_core::{Result, Value};
 use relate_ir::PathPattern;
 
-use crate::eval::inline_predicates_ok;
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::UsedRels;
 use crate::row::Row;
@@ -200,13 +199,12 @@ impl<'a> PathProbe<'a> {
     }
 
     /// The GPM engine's probe-answer policy (the rider's offer on the
-    /// walk and the materialized rows' answer): the deferred element
-    /// predicates (the row-completion sweep the materializing path's
-    /// callers apply to its candidates), then the residual pass (the
-    /// body's WHERE on the completed row — the walk applied its ready
-    /// conjuncts at the binding points, this pass covers the rest),
-    /// then the answer core; the first accept sets the halt cell, the
-    /// caller's verdict.
+    /// walk and the materialized rows' answer): the residual pass at the
+    /// current pattern's completion (pruning non-raising false conjuncts
+    /// and deferring raising ones on earlier comma patterns), then the
+    /// answer core; once every pattern in the `EXISTS` clause has bound,
+    /// `exists_probe::seek` runs the full inline-predicate and residual
+    /// completion check over all patterns before accepting.
     pub(crate) fn accept_row(
         &self,
         graph: &ExecGraph<'_>,
@@ -215,9 +213,6 @@ impl<'a> PathProbe<'a> {
         residual: &Residual<'_>,
         params: &BTreeMap<String, Value>,
     ) -> Result<bool> {
-        if !inline_predicates_ok(graph, std::slice::from_ref(self.pattern), &row, params)? {
-            return Ok(false);
-        }
         let accepted =
             residual_ok(graph, &row, params, residual)? && self.accept_core(row, used)?;
         Ok(accepted)

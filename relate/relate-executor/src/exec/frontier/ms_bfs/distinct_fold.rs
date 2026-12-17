@@ -374,7 +374,7 @@ fn build_return(
     })
 }
 
-/// Zero-row MS-BFS popcount fold rung on `ANY_MODE_RUNGS`.
+/// Zero-row MS-BFS popcount fold rung on the fold ladder (`match_folds::RUNGS`).
 pub(crate) fn try_fold_ms_bfs_distinct(ctx: &FoldCtx<'_>) -> Result<Option<FoldedReturn>> {
     if super::super::frontier_stood_down(ctx.graph.base()) {
         return Ok(None);
@@ -437,10 +437,8 @@ fn try_fold_quantified(
     }
 
     let exec_ctx = ExecCtx::new(ctx.graph, ctx.params).with_value_scope(ctx.value_scope);
-    let residual = Residual {
-        conjuncts: &conjuncts,
-        scope: &match_scope(ctx.graph, entering, ctx.patterns),
-    };
+    let scope = match_scope(ctx.graph, entering, ctx.patterns);
+    let residual = Residual::complete(&conjuncts, &scope);
     let seed_list = seeds(exec_ctx, &contract, entering, &residual)?;
     if seed_list.is_empty() {
         #[cfg(test)]
@@ -615,10 +613,8 @@ fn try_fold_fixed_chain(
     }
 
     let exec_ctx = ExecCtx::new(ctx.graph, ctx.params).with_value_scope(ctx.value_scope);
-    let residual = Residual {
-        conjuncts: &conjuncts,
-        scope: &match_scope(ctx.graph, entering, ctx.patterns),
-    };
+    let scope = match_scope(ctx.graph, entering, ctx.patterns);
+    let residual = Residual::complete(&conjuncts, &scope);
     let seed_list = crate::exec::kernels::scan_segment(exec_ctx, &chain.start, &residual)?;
     if seed_list.is_empty() {
         #[cfg(test)]

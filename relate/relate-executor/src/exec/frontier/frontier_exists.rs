@@ -115,10 +115,8 @@ pub(crate) fn try_frontier_exists(
         Some(_) => return Ok(Some(false)),
     };
 
-    let residual = Residual {
-        conjuncts,
-        scope: &match_scope(ctx.graph, row, std::slice::from_ref(contract.pattern)),
-    };
+    let scope = match_scope(ctx.graph, row, std::slice::from_ref(contract.pattern));
+    let residual = Residual::complete(conjuncts, &scope);
     let seed_list = seeds(ctx, &contract, row, &residual)?;
     if seed_list.is_empty() {
         return Ok(Some(false));

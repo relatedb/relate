@@ -8,15 +8,16 @@ use std::sync::Arc;
 
 use relate_core::{NodeId, Path, RelId, Result, Value};
 use relate_ir::{
-    Expr, MatchMode, NodePattern, PathPattern, PatternElement, QuantifiedPathPattern, RelPattern,
+    MatchMode, NodePattern, PathPattern, PatternElement, QuantifiedPathPattern, RelPattern,
 };
 
 use crate::ctx::ExecCtx;
-use crate::eval::{eval, predicate_holds, AllReduceFold, AllReduceStep};
+use crate::eval::{eval, AllReduceFold, AllReduceStep};
 use crate::exec::WalkTallies;
 use crate::overlay::ExecGraph;
 
 use super::candidates::expect_enumerated_candidate;
+use super::completion::Completion;
 use super::pushdown::Residual;
 use crate::pattern_walk::{
     bind_path_length, bind_path_names, memoized_path_rung, node_candidates, rel_edge_ok, RelFilter,
@@ -28,6 +29,7 @@ mod bind;
 mod early;
 mod emit;
 mod group_predicates;
+mod inline_predicates;
 mod parallel_count;
 mod qpp;
 mod selector;
@@ -47,7 +49,8 @@ use crate::shortest::reject_static_common_end_nodes;
 use bind::*;
 use early::{early_predicates, EarlyPredicates};
 use emit::StateSink;
-use group_predicates::{deferred_predicates_hold, DeferredQpp, GroupPredicates};
+use group_predicates::{DeferredQpp, GroupPredicates};
+use inline_predicates::{deferred_predicates_hold, defers_inline, DeferredPredicates};
 use shortest_route::match_shortest_route;
 pub(crate) use shortest_route::{fold_shortest_route, try_fold_shortest_return, RouteCaches};
 use sink::MatchedSink;
@@ -90,9 +93,11 @@ pub(crate) struct GpmState {
     pub current: NodeId,
     pub nodes: Vec<NodeId>,
     pub rels: Vec<RelId>,
-    /// Quantified predicates reading later-declared names, deferred to
-    /// completion (`deferred_predicates_hold`).
-    pub deferred: Vec<DeferredQpp>,
+    /// Predicates deferred to completion (`deferred_predicates_hold`):
+    /// quantified predicates reading later-declared names, and an
+    /// element's inline `WHERE` that raised before the path completed
+    /// ([`Completion::Partial`]).
+    pub deferred: DeferredPredicates,
 }
 
 /// One hop's on-state mutation (`push_hop`) and its exact undo (`pop`)
@@ -170,6 +175,20 @@ struct GpmCtx<'a> {
     /// and the sink raises it. Always a real cell either way. Every
     /// enumeration loop consults [`GpmCtx::halted`].
     halt: &'a Cell<bool>,
+}
+
+impl GpmCtx<'_> {
+    /// Where a bind whose walk continues at `continue_at` in `seq` sits
+    /// relative to the path's completion: partial while a top-level
+    /// element follows it. A group body's bind decides at once
+    /// ([`Completion::Complete`]): each iteration rebuilds its row, so no
+    /// completion pass can re-read the body's element predicates.
+    fn completion_at(&self, seq: walk::Seq, continue_at: usize) -> Completion {
+        match seq {
+            walk::Seq::Body { .. } => Completion::Complete,
+            walk::Seq::Top => self.walk.completion.and(continue_at >= self.walk.top_len),
+        }
+    }
 }
 
 /// A GPM pattern's resolved element view, built once per pattern at the
@@ -312,6 +331,12 @@ struct WalkState<'c> {
     /// accumulate here through the whole elements walk and flush on drop at
     /// the walk's end.
     tallies: WalkTallies,
+    /// The pattern's top-level element count: a bind whose continuation
+    /// lies past it completes the path ([`GpmCtx::completion_at`]).
+    top_len: usize,
+    /// Where completing the path sits relative to the clause's match
+    /// ([`Residual::completion`]).
+    completion: Completion,
 }
 
 impl<'c> WalkState<'c> {
@@ -331,6 +356,8 @@ impl<'c> WalkState<'c> {
             unbounded_cap: OnceCell::new(),
             path_rung: Cell::new(None),
             tallies: WalkTallies::default(),
+            top_len: path.elements.len(),
+            completion: where_clause.completion(),
         }
     }
 
@@ -462,7 +489,15 @@ pub(crate) fn match_gpm_path(
         Some(PatternElement::Node(node)) => (1, node),
         _ => (0, &anonymous),
     };
-    let states = gpm_start_nodes(graph, first, row, used, params, where_clause)?;
+    let states = gpm_start_nodes(
+        graph,
+        first,
+        row,
+        used,
+        params,
+        where_clause,
+        elements.len() <= start,
+    )?;
     // The rider (`emit`): with no selector choosing across candidates, a
     // cap or an EXISTS probe rides the walk itself — every complete state
     // flows through the per-candidate pipeline as it emerges and the walk
@@ -580,13 +615,17 @@ fn complete_state(gctx: &GpmCtx<'_>, path: &PathPattern, state: &mut GpmState) -
         &state.rels,
         &rung,
     );
-    if !deferred_predicates_hold(graph, &mut state.row, &state.deferred, params)? {
-        return Ok(false);
-    }
-    if !inline_predicate_holds(graph, &state.row, path.where_clause.as_deref(), params)? {
-        return Ok(false);
-    }
-    Ok(true)
+    // A comma list's earlier pattern completes its own path, never the
+    // clause's match: its predicates still defer, and the clause's
+    // completion filter decides them on the finished row.
+    deferred_predicates_hold(
+        graph,
+        path,
+        &mut state.row,
+        &state.deferred,
+        params,
+        gctx.walk.completion,
+    )
 }
 
 /// The walked path's full value from the walk's id slices — the one
@@ -641,12 +680,16 @@ fn gpm_start_nodes(
     used: UsedSet,
     params: &BTreeMap<String, Value>,
     residual: &Residual<'_>,
+    last: bool,
 ) -> Result<Vec<GpmState>> {
     let mut out = Vec::new();
+    // The start completes the path only when no element follows it.
+    let completion = residual.completion_at(last);
     // The residual's ready conjuncts, derived once for the whole candidate
     // loop (every candidate binds the same names before the residual
     // runs), not re-derived per scanned node.
-    let ready = super::pushdown::ready_conjuncts(residual, &row, node.variable.as_ref(), &[]);
+    let ready =
+        super::pushdown::ready_conjuncts_ordered(residual, &row, node.variable.as_ref(), &[]);
     // LABS-448: the seek phase — the start resolution — is stamped inside
     // the one counted funnel; bound first, iterated second, the shape
     // every seek site shares.
@@ -661,10 +704,14 @@ fn gpm_start_nodes(
         if !gpm_bind_boundary_node(graph, params, node, id, &mut bound)? {
             continue;
         }
-        if !inline_predicate_holds(graph, &bound, node.where_clause.as_ref(), params)? {
+        // Before the path completes, a raising predicate defers
+        // (`Completion`): the start may never complete the pattern.
+        let mut deferred = DeferredPredicates::default();
+        let inline = node.where_clause.as_ref();
+        if !deferred.admit_inline_where(graph, &bound, inline, params, completion)? {
             continue;
         }
-        if !super::pushdown::conjuncts_hold(graph, &bound, &ready, params)? {
+        if !super::completion::conjuncts_hold_at(graph, &bound, &ready, params, completion)? {
             continue;
         }
         // the start's slice entry rides as its id (`GpmState`); an
@@ -678,43 +725,11 @@ fn gpm_start_nodes(
                 current: id,
                 nodes,
                 rels: Vec::new(),
-                deferred: Vec::new(),
+                deferred,
             });
         }
     }
     Ok(out)
-}
-
-/// The readiness fold over one predicate: an unready one (a name the
-/// row does not yet bind) defers to the completion check — holds here,
-/// the row is not rejected — a ready one is decided now.
-fn unready_or_holds(
-    graph: &ExecGraph<'_>,
-    row: &Row,
-    predicate: &Expr,
-    params: &BTreeMap<String, Value>,
-) -> Result<bool> {
-    Ok(!super::pushdown::expr_ready(predicate, row)
-        || predicate_holds(graph, row, predicate, params)?)
-}
-
-/// Whether the optional inline `WHERE` clause holds on `row` — the
-/// crate's one optional gate (`crate::eval::optional_gate`: a clause
-/// that is absent imposes no constraint), carrying this engine's own
-/// readiness fold: a row that does not yet bind every variable the
-/// predicate names leaves the predicate to the post-filter (through
-/// `crate::eval::candidate_passes`) instead of rejecting the row. Every
-/// GPM optional-WHERE site reads this, never a hand-spelled
-/// `if let Some(...)`.
-fn inline_predicate_holds(
-    graph: &ExecGraph<'_>,
-    row: &Row,
-    where_clause: Option<&Expr>,
-    params: &BTreeMap<String, Value>,
-) -> Result<bool> {
-    crate::eval::optional_gate(where_clause, |predicate| {
-        unready_or_holds(graph, row, predicate, params)
-    })
 }
 
 /// PROFILE's hop counter (the `hops` read kind behind `Db Hits`), as the

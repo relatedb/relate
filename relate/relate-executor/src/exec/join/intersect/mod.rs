@@ -571,10 +571,8 @@ impl WcojState<'_, '_, '_, '_> {
         };
         if has_residual {
             let row = row_opt.as_ref().expect("built when residual present");
-            let residual = Residual {
-                conjuncts: &self.program.residual_conjuncts,
-                scope: &self.residual_scope,
-            };
+            let residual =
+                Residual::complete(&self.program.residual_conjuncts, &self.residual_scope);
             if !residual_ok(self.ctx.graph, row, self.ctx.params, &residual)? {
                 return Ok(ControlFlow::Continue(()));
             }

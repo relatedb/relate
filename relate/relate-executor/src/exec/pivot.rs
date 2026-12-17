@@ -21,6 +21,7 @@ use crate::pattern_walk::{
 };
 use crate::row::{row_bound, Row};
 
+use super::completion::{conjuncts_hold_at, Completion};
 use super::expand::{admit_candidate, admit_far_node_at, match_node, PathMatch};
 use super::graph_stats::element_estimate;
 use super::predicate_spec;
@@ -129,7 +130,7 @@ pub(super) fn forced_pivot_expansion(
     // runs), not re-derived per scanned node — with the gate-settled
     // conjuncts already skipped (predicate_spec.rs: the gate evaluated
     // them under the candidate's own read, so the re-run is redundant).
-    let ready = super::pushdown::ready_conjuncts(
+    let ready = super::pushdown::ready_conjuncts_ordered(
         residual,
         row,
         np.variable.as_ref(),
@@ -139,6 +140,7 @@ pub(super) fn forced_pivot_expansion(
     // the admission pair below (`candidate_ok` + `admit`) owns what it
     // settles.
     let gate = pm.spec.gate_spec(np, row);
+    let completion = residual.completion_at(path.rels.is_empty());
     // The start bind's rung — the schema after the walk binds node k from
     // the entry row.
     let node_rung = &pm.ladder.node[k];
@@ -147,7 +149,7 @@ pub(super) fn forced_pivot_expansion(
         if sink.halted() {
             break;
         }
-        if !predicate_spec::candidate_ok(graph, gate, id)? {
+        if !predicate_spec::candidate_ok(graph, gate, id, completion)? {
             continue;
         }
         // The admission's second half (predicate_spec.rs): a gated
@@ -168,7 +170,9 @@ pub(super) fn forced_pivot_expansion(
         ) {
             continue;
         }
-        if !super::pushdown::conjuncts_hold(graph, &row2, &ready, params)? {
+        // The pivot is never the path's completion unless the path has no
+        // hop: the backward walk and the forward resume follow it.
+        if !conjuncts_hold_at(graph, &row2, &ready, params, completion)? {
             continue;
         }
         // The walk phase, through the one wrapper — inclusive of its nested phases.
@@ -538,6 +542,10 @@ pub(super) fn match_backward(
     // the flipped direction travels as a value, so the rel pattern itself
     // is never cloned per step.
     let back = rp.direction.flip();
+    // A backward bind never completes the path: the forward resume from
+    // the pivot binds the rest. Derived once for this activation, read by
+    // every candidate's scan gate below.
+    let completion = pm.residual.completion_at(false);
     if !admit_far_node_at(pm, idx - 1, idx - 1, back, from) {
         return Ok(());
     }
@@ -546,7 +554,7 @@ pub(super) fn match_backward(
         crate::pattern_walk::Binding::Bound(target) => {
             let np = &path.nodes[idx - 1];
             let gate = pm.spec.gate_spec(np, &row);
-            if !predicate_spec::candidate_ok(graph, gate, target)? {
+            if !predicate_spec::candidate_ok(graph, gate, target, completion)? {
                 return Ok(());
             }
             return super::expand_into::expand_into_hop(
@@ -566,7 +574,9 @@ pub(super) fn match_backward(
         crate::pattern_walk::Binding::Unbound(_) | crate::pattern_walk::Binding::Anonymous => {}
     }
     graph.try_for_each_neighbor_resolved(from, back, &pm.rel_filters[idx - 1].types, |rid| {
-        backward_candidate(pm, idx, pivot, rp, back, from, &row, &used, rid, sink)
+        backward_candidate(
+            pm, idx, pivot, rp, back, from, completion, &row, &used, rid, sink,
+        )
     })
 }
 
@@ -586,6 +596,7 @@ fn backward_candidate(
     rp: &RelPattern,
     traverse: Direction,
     from: NodeId,
+    completion: Completion,
     row: &Row,
     used: &UsedRels,
     rid: RelId,
@@ -622,7 +633,7 @@ fn backward_candidate(
     };
     let np = &path.nodes[idx - 1];
     let gate = pm.spec.gate_spec(np, row);
-    if !predicate_spec::candidate_ok(graph, gate, prev)? {
+    if !predicate_spec::candidate_ok(graph, gate, prev, completion)? {
         return Ok(());
     }
     let rel_idx = idx - 1;
@@ -680,7 +691,16 @@ fn backward_continue(
     ) {
         return Ok(());
     }
-    if !residual_ok_skipping(graph, &row2, params, residual, pm.spec.settled_conjuncts())? {
+    // A backward bind never completes the path (the residual narrowed to a
+    // non-final bind, as every backward site reads it): the forward resume
+    // from the pivot binds the rest, and `match_node`'s last bind decides.
+    if !residual_ok_skipping(
+        graph,
+        &row2,
+        params,
+        &residual.for_pattern(false),
+        pm.spec.settled_conjuncts(),
+    )? {
         return Ok(());
     }
     if rel_idx == 0 {

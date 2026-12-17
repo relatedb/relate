@@ -30,6 +30,7 @@ use super::in_tx_strategy::{batch_pass_admission, pass_batch_rows, per_row_batch
 use super::{null_pad_call_row, scope_seed, SubquerySpec};
 use crate::ctx::QueryCtx;
 use crate::eval::eval;
+use crate::exec::statement_errors::is_statement_fatal;
 use crate::exec::stream::RowStream;
 use crate::metrics::{InTxStats, ParkedRecord};
 use crate::overlay::ExecGraph;
@@ -554,18 +555,5 @@ pub(crate) fn transaction_error_message(error: &Error) -> String {
         other => other
             .typed_detail_text()
             .unwrap_or_else(|| other.to_string()),
-    }
-}
-
-/// Whether `error` belongs to the statement rather than one batch, so no
-/// `ON ERROR` policy absorbs it: a cancellation, or the nested-evaluation
-/// budget refusal read through the one canonical typed scan of an
-/// `Execution` payload's class.
-pub(crate) fn is_statement_fatal(error: &Error) -> bool {
-    match error.unlocated() {
-        Error::Cancelled => true,
-        Error::Execution(payload) => relate_error::nested_error_class(payload)
-            .is_some_and(|class| class.ends_the_statement()),
-        _ => false,
     }
 }

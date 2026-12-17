@@ -1,10 +1,9 @@
-//! The MATCH-plus-aggregate fold family: the rungs in [`ANY_MODE_RUNGS`]
-//! and [`DEFAULT_SINGLE_HOP_RUNGS`], in order, answering whether a fold
-//! answers a plain `MATCH` together with the clauses after it. The
-//! dispatcher asks over the real entering rows before it opens the
-//! streaming chain; the chain gate (`match_chain`) asks the zero-rows
-//! form ([`fold_would_take`]) before a mid-pipeline `MATCH` becomes a
-//! streaming stage.
+//! The MATCH-plus-aggregate fold family: the rungs in [`RUNGS`], in
+//! order, answering whether a fold answers a plain `MATCH` together with
+//! the clauses after it. The dispatcher asks over the real entering rows
+//! before it opens the streaming chain; the chain gate (`match_chain`)
+//! asks the zero-rows form ([`fold_would_take`]) before a mid-pipeline
+//! `MATCH` becomes a streaming stage.
 
 use std::collections::BTreeMap;
 
@@ -18,33 +17,20 @@ use crate::row::Row;
 use super::agg_fold::FoldedReturn;
 use super::exists_probe::try_fold_boolean_count;
 use super::frontier::frontier_count::try_fold_walk_count;
+use super::ladder_facts::declining_to_walker;
 
 /// One fold rung over the shared context — the signature every rung
 /// carries, so the ladder's tables name the rungs themselves, never an
 /// adapter.
 type Rung = fn(&FoldCtx<'_>) -> Result<Option<FoldedReturn>>;
 
-/// The rungs that answer every match mode, in order: the boolean-count
-/// probe, the walk-count kernel (a bounded REPEATABLE ELEMENTS quantified
-/// pattern under a plain `count`), the zero-row MS-BFS popcount /
-/// streaming `DISTINCT` fold, and the trail-free shortest-path count/length
-/// fold.
-const ANY_MODE_RUNGS: [(Rung, Option<KernelRung>); 4] = [
-    (try_fold_boolean_count, None),
-    (try_fold_walk_count, None),
-    (
-        super::frontier::ms_bfs::try_fold_ms_bfs_distinct,
-        Some(KernelRung::FrontierNfa),
-    ),
-    (super::gpm::try_fold_shortest_return, None),
-];
-
 /// Which `MATCH` modes a fold rung admits.
 ///
-/// `skip_rel` keeps one relationship out of the next hop (the `DIFFERENT
-/// RELATIONSHIPS` rule). A single hop has nothing to skip so `DefaultOrSingleHop`
-/// rungs still run on 1-hop `REPEATABLE ELEMENTS`, while `AnyMode` rungs handle
-/// wider `REPEATABLE ELEMENTS` patterns directly (e.g. acyclic-chain count DP).
+/// `DefaultOrSingleHop` admits every mode but a multi-hop `REPEATABLE
+/// ELEMENTS` pattern: a single hop reads the same under every mode, so
+/// `single_hop` exempts the 1-hop `REPEATABLE ELEMENTS` case. `AnyMode`
+/// admits every mode, its rungs handling wider `REPEATABLE ELEMENTS`
+/// patterns directly (e.g. acyclic-chain count DP).
 #[derive(Clone, Copy)]
 enum RungModes {
     DefaultOrSingleHop,
@@ -62,18 +48,37 @@ impl RungModes {
     }
 }
 
-/// The single-hop and count-fold rungs, in order: the composable morsel
-/// aggregate fold (grouped and ungrouped aggregates via morsel execution),
-/// followed by the unified chain count fold (`degree_count` + `chain_dp` +
-/// `BothEndDegreePlan` / `HeadHopDegreePlan` + parallel morsel count).
-const DEFAULT_SINGLE_HOP_RUNGS: [(Rung, RungModes); 2] = [
+/// The fold ladder, in routing order, each rung with the match modes it
+/// admits and the kernel rung it reports: the boolean-count probe, the
+/// walk-count kernel (a bounded REPEATABLE ELEMENTS quantified pattern
+/// under a plain `count`), the zero-row MS-BFS popcount / streaming
+/// `DISTINCT` fold, the trail-free shortest-path count/length fold, the
+/// composable morsel aggregate fold (grouped and ungrouped aggregates via
+/// morsel execution), and the unified chain count fold (`degree_count` +
+/// `chain_dp` + `BothEndDegreePlan` / `HeadHopDegreePlan` + parallel
+/// morsel count).
+const RUNGS: [(Rung, RungModes, Option<KernelRung>); 6] = [
+    (try_fold_boolean_count, RungModes::AnyMode, None),
+    (try_fold_walk_count, RungModes::AnyMode, None),
+    (
+        super::frontier::ms_bfs::try_fold_ms_bfs_distinct,
+        RungModes::AnyMode,
+        Some(KernelRung::FrontierNfa),
+    ),
+    (
+        super::gpm::try_fold_shortest_return,
+        RungModes::AnyMode,
+        None,
+    ),
     (
         super::morsel_agg::try_fold_morsel_agg,
         RungModes::DefaultOrSingleHop,
+        None,
     ),
     (
         super::morsel_pipeline::try_fold_morsel_count,
         RungModes::AnyMode,
+        None,
     ),
 ];
 
@@ -149,11 +154,13 @@ pub(crate) fn try_match_folds(
         tail,
         value_scope,
     };
-    for (rung, kernel) in ANY_MODE_RUNGS {
-        if let Some(folded) = rung(&ctx)? {
-            return Ok(Some((folded, kernel)));
-        }
-    }
+    // A fold's error over a multi-element pattern is the walker's to
+    // re-judge (`declining_to_walker`): the ladder below ends at it.
+    declining_to_walker(patterns, run_folds(&ctx))
+}
+
+fn run_folds(ctx: &FoldCtx<'_>) -> Result<Option<(FoldedReturn, Option<KernelRung>)>> {
+    let patterns = ctx.patterns;
     let single_hop = patterns.len() == 1
         && patterns[0].rels.len() == 1
         && !patterns[0].rels[0].var_length
@@ -161,10 +168,10 @@ pub(crate) fn try_match_folds(
             .elements
             .iter()
             .any(|e| matches!(e, relate_ir::PatternElement::Quantified(_)));
-    for (rung, modes) in DEFAULT_SINGLE_HOP_RUNGS {
-        if modes.admits(*match_mode, single_hop) {
-            if let Some(folded) = rung(&ctx)? {
-                return Ok(Some((folded, None)));
+    for (rung, modes, kernel) in RUNGS {
+        if modes.admits(ctx.match_mode, single_hop) {
+            if let Some(folded) = rung(ctx)? {
+                return Ok(Some((folded, kernel)));
             }
         }
     }

@@ -17,7 +17,7 @@ use crate::overlay::ExecGraph;
 use crate::pattern_walk::{bind_node_stub, bind_rel_stub, bind_rel_stub_list};
 use crate::row::Row;
 
-use super::{inline_predicate_holds, GpmCtx, GpmState};
+use super::{Completion, GpmCtx, GpmState};
 
 /// The meaning of an existing binding when a pattern element rebinds its
 /// name — the pinned-or-fresh policy every GPM rebinding site reads:
@@ -153,16 +153,24 @@ pub(super) fn push_visible_node(
 pub(super) fn gpm_accept_node(
     gctx: &GpmCtx<'_>,
     node: &NodePattern,
-    id: NodeId,
-    row: &mut Row,
+    state: &mut GpmState,
+    completion: Completion,
 ) -> Result<bool, relate_core::Error> {
     let GpmCtx { graph, params, .. } = *gctx;
     // The admission and binding stages, one spelling: the boundary
     // policy this file's own doc names as the pipeline's prefix.
-    if !gpm_bind_boundary_node(graph, params, node, id, row)? {
+    if !gpm_bind_boundary_node(graph, params, node, state.current, &mut state.row)? {
         return Ok(false);
     }
-    if !inline_predicate_holds(graph, row, node.where_clause.as_ref(), params)? {
+    // Before the path completes, a raising inline `WHERE` defers to the
+    // completion pass (`GpmState::deferred`).
+    if !state.deferred.admit_inline_where(
+        graph,
+        &state.row,
+        node.where_clause.as_ref(),
+        params,
+        completion,
+    )? {
         return Ok(false);
     }
     // The early conjuncts whose reading completed at this binding
@@ -170,7 +178,7 @@ pub(super) fn gpm_accept_node(
     // behind it enumerates no further hops.
     gctx.walk
         .early
-        .holds_at(graph, row, node.variable.as_ref(), params)
+        .holds_at(graph, &state.row, node.variable.as_ref(), params)
 }
 
 /// The body-boundary accept — the iteration walk's first-node bind, the
@@ -199,11 +207,12 @@ pub(super) fn gpm_accept_target(
     gctx: &GpmCtx<'_>,
     state: &mut GpmState,
     target: Option<&NodePattern>,
+    completion: Completion,
 ) -> Result<bool, relate_core::Error> {
     let Some(node) = target else {
         return Ok(true);
     };
-    gpm_accept_node(gctx, node, state.current, &mut state.row)
+    gpm_accept_node(gctx, node, state, completion)
 }
 
 /// The clone-free early reject the var-length stops take before copying

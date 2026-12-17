@@ -645,10 +645,7 @@ pub(crate) fn try_fold_star_degree_count(ctx: &FoldCtx<'_>) -> Result<Option<Fol
     };
 
     let scope = match_scope(exec.graph, entering, req_patterns);
-    let residual = Residual {
-        conjuncts: &conjuncts,
-        scope: &scope,
-    };
+    let residual = Residual::complete(&conjuncts, &scope);
     let hub_candidates = scan_stream(exec, &hub_target, &residual)?;
     let Some(total) = plan.run(exec, &hub_target, &hub_candidates)? else {
         return Ok(None);

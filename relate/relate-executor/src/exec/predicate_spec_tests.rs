@@ -687,10 +687,7 @@ fn a_declined_variable_leaves_no_settled_conjunct_behind() {
     let conjuncts = super::pushdown::flatten_and_owned(where_clause);
     assert_eq!(conjuncts.len(), 2);
     let scope = std::collections::HashSet::new();
-    let residual = super::pushdown::Residual {
-        conjuncts: &conjuncts,
-        scope: &scope,
-    };
+    let residual = super::pushdown::Residual::complete(&conjuncts, &scope);
     let g = Graph::default();
     let view = crate::overlay::ExecGraph::read(&g);
     let spec = WalkSpec::compile(
@@ -717,10 +714,7 @@ fn a_declined_variable_leaves_no_settled_conjunct_behind() {
         panic!("a MATCH with a WHERE");
     };
     let conjuncts = super::pushdown::flatten_and_owned(where_clause);
-    let residual = super::pushdown::Residual {
-        conjuncts: &conjuncts,
-        scope: &scope,
-    };
+    let residual = super::pushdown::Residual::complete(&conjuncts, &scope);
     let spec = WalkSpec::compile(
         &view,
         &patterns[0],

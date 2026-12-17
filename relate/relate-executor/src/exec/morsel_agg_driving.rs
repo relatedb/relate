@@ -312,10 +312,7 @@ pub(super) fn run_driving_rows<'a>(
             let compiled_slice = std::slice::from_ref(path);
             let scope = match_scope(exec_ctx.graph, row, compiled_slice);
             let source = StartSource::SingleRow {
-                residual: Residual {
-                    conjuncts,
-                    scope: &scope,
-                },
+                residual: Residual::complete(conjuncts, &scope),
                 bound_nodes: &bound_nodes,
             };
             return Ok(Some(run_starts_ladder(exec_ctx, chain, source, sink)?));
@@ -337,10 +334,7 @@ pub(super) fn run_driving_rows<'a>(
         } else {
             let compiled_slice = std::slice::from_ref(path);
             let scope = match_scope(exec_ctx.graph, row, compiled_slice);
-            let residual = Residual {
-                conjuncts,
-                scope: &scope,
-            };
+            let residual = Residual::complete(conjuncts, &scope);
             scan_segment(exec_ctx, &chain.start, &residual)?
         };
         if starts.is_empty() {

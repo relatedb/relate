@@ -469,25 +469,6 @@ mod far_probe_errors {
     }
 
     #[test]
-    fn only_statement_level_failures_end_the_statement() {
-        use super::super::far_probe::ends_the_statement;
-        for fatal in [
-            Error::cancelled(),
-            Error::capacity_expression(2, 1),
-            Error::resource_limit("workspace", 1, true),
-        ] {
-            assert!(ends_the_statement(&fatal), "{fatal:?}");
-        }
-        for shape in [
-            Error::ty("pattern properties must be a map"),
-            Error::Semantic("x".into()),
-            Error::Conflict,
-        ] {
-            assert!(!ends_the_statement(&shape), "{shape:?}");
-        }
-    }
-
-    #[test]
     fn a_malformed_map_stays_lenient_and_yields_no_property_seeks() {
         let g = Graph::default();
         let view = ExecGraph::read(&g);

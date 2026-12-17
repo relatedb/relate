@@ -246,10 +246,8 @@ pub(crate) fn try_match_kernel(
     // the context's scope-constant row — the residual's name scope is
     // built from it (not from the driving row, a second copy of the same
     // constants) and the emitted rows are re-attached from it below.
-    let residual = Residual {
-        conjuncts: &conjuncts,
-        scope: &match_scope(ctx.graph, ctx.scope_consts, patterns),
-    };
+    let scope = match_scope(ctx.graph, ctx.scope_consts, patterns);
+    let residual = Residual::complete(&conjuncts, &scope);
     let mut out = run_rows(ctx, chain, &residual, cap_want, columns)?;
     if carry_scope {
         super::scope::carry_scope_bindings(&mut out, ctx.scope_consts);
@@ -326,10 +324,8 @@ pub(crate) fn try_exists_kernel(
         if engages(&stats, &conjuncts, &contract, true) {
             #[cfg(test)]
             kernel_engaged();
-            let residual = Residual {
-                conjuncts: &conjuncts,
-                scope: &match_scope(ctx.graph, row, patterns),
-            };
+            let scope = match_scope(ctx.graph, row, patterns);
+            let residual = Residual::complete(&conjuncts, &scope);
             let Contract::Chain(chain) = &contract;
             let hit = run_exists(ctx, chain, &residual, counted)?;
             return Ok(Some(hit));

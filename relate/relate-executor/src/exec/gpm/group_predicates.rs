@@ -2,7 +2,8 @@
 //! ([`relate_ir::qpp_predicate_split`], the one policy every engine
 //! reads): the eager ones run per hop inside the quantification DFS, the
 //! deferred ones — reading a name only a later element of the path
-//! declares — ride every accepted state ([`DeferredQpp`]) and run at
+//! declares — ride every accepted state ([`DeferredQpp`], in the state's
+//! deferred predicates beside the inline deferrals) and run at
 //! completion, once per accepted iteration, against that iteration's
 //! element bindings and the final binding of the later name.
 
@@ -103,11 +104,12 @@ fn predicates_hold(
     Ok(true)
 }
 
-/// The deferred predicates of every claim on a complete state, evaluated
-/// against the state's final row. Each iteration's entries are written
+/// The deferred predicates of every claim on a complete state
+/// (`inline_predicates::deferred_predicates_hold` hands over the state's
+/// claims), evaluated against the state's final row. Each iteration's entries are written
 /// over the group names in place and the accumulated lists restored
 /// afterwards, so no row or name is cloned per iteration.
-pub(super) fn deferred_predicates_hold(
+pub(super) fn group_claims_hold(
     graph: &ExecGraph<'_>,
     row: &mut Row,
     claims: &[DeferredQpp],

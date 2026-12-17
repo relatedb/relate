@@ -124,10 +124,7 @@ impl<'a> CountEntry<'a> {
     fn with_residual<R>(&self, f: impl FnOnce(ExecCtx<'a>, &Residual<'_>) -> R) -> R {
         let ctx = self.exec_ctx();
         let scope = match_scope(self.graph, self.entering, &self.compiled);
-        let residual = Residual {
-            conjuncts: &self.conjuncts,
-            scope: &scope,
-        };
+        let residual = Residual::complete(&self.conjuncts, &scope);
         f(ctx, &residual)
     }
 

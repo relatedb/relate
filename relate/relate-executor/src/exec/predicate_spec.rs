@@ -67,6 +67,7 @@ use crate::overlay::{ExecGraph, ScanNode};
 use crate::row::Row;
 use crate::store::ValueRef;
 
+use super::completion::Completion;
 use super::pattern_policies::node_occurrence_counts;
 
 #[cfg(test)]
@@ -587,17 +588,24 @@ impl WalkSpec {
 
 /// One candidate under hoisted gate material ([`WalkSpec::gate_spec`]):
 /// the single store read that settles it. `None` material settles every
-/// candidate — the generic path runs unchanged.
+/// candidate — the generic path runs unchanged. `completion` is where the
+/// gate runs in the walk ([`Completion`]): before the path's last node a
+/// raising predicate admits the candidate instead of raising — its label
+/// check already passed (labels run first) — and the clause's completion
+/// filter, which re-evaluates every conjunct the gate settled, raises it
+/// on each row that completes the pattern.
 pub(crate) fn candidate_ok(
     graph: &ExecGraph<'_>,
     gate: Option<&VarSpec>,
     id: NodeId,
+    completion: Completion,
 ) -> Result<bool> {
     match gate {
         Some(spec) => {
             #[cfg(test)]
             SPEC_GATES.with(|count| count.set(count.get() + 1));
-            graph.node_scan_check(id, |node| spec.ok(graph.cancel_token(), &node))
+            completion
+                .verdict(graph.node_scan_check(id, |node| spec.ok(graph.cancel_token(), &node)))
         }
         None => Ok(true),
     }

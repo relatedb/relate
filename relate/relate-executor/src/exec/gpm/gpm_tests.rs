@@ -13,7 +13,7 @@ fn selector_state(start: NodeId, end: NodeId, length: usize) -> GpmState {
         current: end,
         nodes: vec![start, end],
         rels: (0..length).map(|index| index as RelId).collect(),
-        deferred: Vec::new(),
+        deferred: DeferredPredicates::default(),
     }
 }
 

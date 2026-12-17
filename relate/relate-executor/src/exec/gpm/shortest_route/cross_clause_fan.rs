@@ -63,10 +63,7 @@ pub(super) fn drive_counted_fold(
             break;
         }
         let scope = match_scope(exec_ctx.graph, row, scope_patterns);
-        let residual = Residual {
-            conjuncts,
-            scope: &scope,
-        };
+        let residual = Residual::complete(conjuncts, &scope);
         let outcome = run_counted_route(
             exec_ctx,
             path,

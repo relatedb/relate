@@ -26,11 +26,12 @@ use crate::pattern_walk::{
 };
 use crate::row::Row;
 
+use super::completion::conjuncts_hold_at;
 use super::expr_safety::where_cannot_fail_over_vars;
 use super::order_basis::OrderBasis;
 use super::pattern_policies::RowFold;
 use super::profiling::count_hop_expands;
-use super::pushdown::{conjuncts_hold, flatten_and_owned, ready_conjuncts, Residual};
+use super::pushdown::{flatten_and_owned, ready_conjuncts, Residual};
 use super::rider::BindingSink;
 
 /// Bounded chunk size for streaming relationship-id scans (keeps `LIMIT 10`
@@ -321,7 +322,10 @@ fn stream_plan(
                     if let Some(var) = plan.right_np.variable.as_ref() {
                         row2.insert(var.to_string(), bind_node_stub(graph, right_id));
                     }
-                    if !conjuncts_hold(graph, &row2, &ready, params)? {
+                    // The scan binds the whole single-hop path, so the
+                    // residual's own completion decides: an earlier comma
+                    // pattern's raising conjunct defers to the clause.
+                    if !conjuncts_hold_at(graph, &row2, &ready, params, residual.completion())? {
                         continue;
                     }
                     let mut used2 = used.clone();

@@ -146,10 +146,7 @@ impl PairFilter<'_> {
             return Ok(true);
         }
         // The canonical residual pass: ready predicates on the row.
-        let residual = Residual {
-            conjuncts: &self.predicates,
-            scope: self.scope,
-        };
+        let residual = Residual::complete(&self.predicates, self.scope);
         Ok(!residual_ok(ctx.graph, &row, ctx.params, &residual)?)
     }
 }

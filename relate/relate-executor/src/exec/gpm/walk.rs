@@ -88,6 +88,34 @@ pub(super) struct RelLevel<'a> {
 }
 
 impl<'a> RelLevel<'a> {
+    /// Where an accepted stop's target bind sits relative to the path's
+    /// completion: at the stop's continuation.
+    fn stop_completion(&self, gctx: &GpmCtx<'_>) -> Completion {
+        gctx.completion_at(self.seq, self.continue_at)
+    }
+
+    /// Where a hop's per-hop admission sits relative to the path's
+    /// completion: a single-hop relationship's predicate defers while its
+    /// target, or an element behind it, still binds (the finished row
+    /// re-checks it, `GpmState::deferred`) — the target binds after the
+    /// admission, so its own position is the continuation when one
+    /// follows ([`expansion_tail`] advanced past it). A var-length one
+    /// decides at every hop: the finished row binds its list, not the
+    /// one hop.
+    fn admission_completion(&self, gctx: &GpmCtx<'_>) -> Completion {
+        if !defers_inline(self.rel) {
+            return Completion::Complete;
+        }
+        let at = match self.target {
+            Some(_) => self
+                .continue_at
+                .checked_sub(1)
+                .expect("an expansion with a target continues past it"),
+            None => self.continue_at,
+        };
+        gctx.completion_at(self.seq, at)
+    }
+
     /// One level descended from `parent`'s: the expansion-invariant half
     /// (`seq`, `rel`, `filter`, `target`, `continue_at`, `bounds`,
     /// `base`) carried whole from the parent, the level's own hop count,
@@ -404,8 +432,10 @@ impl<'a> WalkMachine<'a, '_> {
                 // The four-stage node-accept pipeline (`gpm_accept_node`)
                 // — a failed stage drops the state, before the following
                 // elements enumerate for it.
+                // The path completes at the top level's last element.
+                let completion = gctx.completion_at(seq, index + 1);
                 let (index, state) = step_fields(frames);
-                if gpm_accept_node(gctx, node, state.current, &mut state.row)? {
+                if gpm_accept_node(gctx, node, state, completion)? {
                     *index += 1;
                 } else {
                     frames.pop();
@@ -484,7 +514,12 @@ impl<'a> WalkMachine<'a, '_> {
                             level.rel.variable.as_ref(),
                             params,
                         )?
-                        && gpm_accept_target(gctx, &mut accepted, level.target)?
+                        && gpm_accept_target(
+                            gctx,
+                            &mut accepted,
+                            level.target,
+                            level.stop_completion(gctx),
+                        )?
                     {
                         Some((level.seq, level.continue_at, accepted))
                     } else {
@@ -552,6 +587,7 @@ impl<'a> WalkMachine<'a, '_> {
                 // candidate advances the cursor and re-dispatches.
                 let child = {
                     let level = rel_level(frames);
+                    let completion = level.admission_completion(gctx);
                     let state = level
                         .state
                         .as_mut()
@@ -563,7 +599,7 @@ impl<'a> WalkMachine<'a, '_> {
                     // or refused by the admission pipeline) — one
                     // advance-and-return tail.
                     let admitted = !(gctx.walk.enforce_unique && state.used.contains(&rid))
-                        && rel_admission_ok(gctx, &state.row, level.rel, level.filter, rid)?;
+                        && rel_admission_ok(gctx, state, level.rel, level.filter, completion, rid)?;
                     if !admitted {
                         level.cursor += 1;
                         return Ok(());
@@ -676,9 +712,10 @@ pub(super) fn rel_finish(frames: &mut Vec<Frame<'_>>) {
 /// and `rel_edge_ok` reads it through the `RelHop` carrier.
 fn rel_admission_ok(
     gctx: &GpmCtx<'_>,
-    row: &Row,
+    state: &mut GpmState,
     rel: &RelPattern,
     filter: &RelFilter,
+    completion: Completion,
     rid: RelId,
 ) -> Result<bool> {
     let GpmCtx { graph, params, .. } = *gctx;
@@ -689,7 +726,7 @@ fn rel_admission_ok(
             pattern: rel,
             filter,
         },
-        row,
+        &state.row,
         params,
     )? {
         return Ok(false);
@@ -697,15 +734,16 @@ fn rel_admission_ok(
     // The rel's optional inline `WHERE`, the one per-edge spelling
     // (`rel_inline_where_ok`): the absent gate and the stub row live
     // there; this site's delta is the readiness fold, deferring an
-    // unready predicate to the completion check.
-    if !crate::pattern_walk::rel_inline_where_ok(
+    // unready predicate — or, before the path completes, a raising one —
+    // to the completion check.
+    let deferred = &mut state.deferred;
+    crate::pattern_walk::rel_inline_where_ok(
         graph,
-        row,
+        &state.row,
         rel,
         rid,
-        |predicate_row, predicate| unready_or_holds(graph, predicate_row, predicate, params),
-    )? {
-        return Ok(false);
-    }
-    Ok(true)
+        |predicate_row, predicate| {
+            deferred.admit_inline_where(graph, predicate_row, Some(predicate), params, completion)
+        },
+    )
 }

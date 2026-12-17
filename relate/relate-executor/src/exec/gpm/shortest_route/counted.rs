@@ -615,10 +615,7 @@ impl Route<'_> {
             return Ok(());
         }
         if !filter.fallback_endpoint.is_empty() {
-            let residual = Residual {
-                conjuncts: &filter.fallback_endpoint,
-                scope: self.filters.scope,
-            };
+            let residual = Residual::complete(&filter.fallback_endpoint, self.filters.scope);
             if !residual_ok(self.ctx.graph, &row, self.ctx.params, &residual)? {
                 return Ok(());
             }

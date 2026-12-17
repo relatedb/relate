@@ -268,14 +268,15 @@ pub(super) fn qpp_entry(
                 if level.expansion.predicates.defers() {
                     accepted
                         .deferred
-                        .push(DeferredQpp::new(&level.expansion.predicates, level.count));
+                        .push_qpp(DeferredQpp::new(&level.expansion.predicates, level.count));
                 }
                 for (name, values) in level.lists.iter() {
                     accepted
                         .row
                         .insert((*name).to_string(), Value::List(Arc::clone(values)));
                 }
-                if gpm_accept_target(gctx, &mut accepted, level.expansion.target)? {
+                let completion = gctx.completion_at(Seq::Top, level.expansion.continue_at);
+                if gpm_accept_target(gctx, &mut accepted, level.expansion.target, completion)? {
                     Some((level.expansion.continue_at, accepted))
                 } else {
                     None
@@ -356,7 +357,7 @@ pub(super) fn qpp_entry(
                         // parser's Rule-4 reject), so the
                         // iteration walk accepts no deferred
                         // claim of its own.
-                        deferred: Vec::new(),
+                        deferred: DeferredPredicates::default(),
                     };
                     let seq = Seq::Body {
                         body: level.expansion.body,

@@ -170,10 +170,7 @@ pub(crate) fn try_fold_gpm_parallel_count(
     reject_static_common_end_nodes(path)?;
     let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
     let scope = match_scope(graph, entering, patterns);
-    let residual = Residual {
-        conjuncts: &conjuncts,
-        scope: &scope,
-    };
+    let residual = Residual::complete(&conjuncts, &scope);
 
     let states = gpm_start_nodes(
         graph,
@@ -182,6 +179,7 @@ pub(crate) fn try_fold_gpm_parallel_count(
         UsedSet::default(),
         params,
         &residual,
+        path.elements.len() <= start,
     )?;
     if states.is_empty() {
         return Ok(Some(finish_gpm_count(graph, output, 0)?));

@@ -429,10 +429,7 @@ pub(crate) fn try_cross_clause_hash_join(
     let empty_row = Row::new();
     let scope =
         crate::exec::pushdown::match_scope(ctx.graph, &empty_row, std::slice::from_ref(&pat));
-    let residual = Residual {
-        conjuncts: &conjuncts,
-        scope: &scope,
-    };
+    let residual = Residual::complete(&conjuncts, &scope);
 
     let filters = PathFilters::resolve(ctx.graph, &pat, match_mode);
     let rel_filters = match filters {

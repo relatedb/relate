@@ -8,12 +8,13 @@ use relate_core::{Result, Value};
 use relate_ir::{call_scope_imports, clause_read_vars, BinaryOp, Clause, Expr, PathPattern};
 use relate_names::SmallName;
 
-use crate::eval::{expr_vars, predicate_holds};
+use crate::eval::expr_vars;
 use crate::overlay::ExecGraph;
 use crate::row::{row_bound, Row};
 
 pub(crate) use super::agg_fold::FoldedReturn;
 use super::classification::ProjectionFields;
+use super::completion::{binding_conjuncts_first, conjuncts_hold_at, Completion};
 pub(crate) use super::match_cap::{match_limit_cap, MatchCap};
 use super::scope::{for_each_pattern_bound_name, has_star_item};
 
@@ -22,18 +23,65 @@ static ANON: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct Residual<'a> {
     pub conjuncts: &'a [Expr],
     pub scope: &'a HashSet<String>,
+    /// Where the walk this residual rides ends relative to the clause's
+    /// match ([`Completion`]): `Partial` for every pattern but a comma
+    /// list's last and for each leg of a split join, whose complete path
+    /// is still a partial match of the clause. Set only through the
+    /// constructors, so no site spells the policy by hand.
+    completion: Completion,
 }
 
-impl Residual<'_> {
+impl<'a> Residual<'a> {
+    /// A residual over a walk that completes the clause's match.
+    pub(crate) fn complete(conjuncts: &'a [Expr], scope: &'a HashSet<String>) -> Self {
+        Self {
+            conjuncts,
+            scope,
+            completion: Completion::Complete,
+        }
+    }
+
+    /// A residual over a walk that matches only part of the clause (a
+    /// split join's leg): a raising conjunct defers to the operator's
+    /// clause filter on the joined row.
+    pub(crate) fn partial(conjuncts: &'a [Expr], scope: &'a HashSet<String>) -> Self {
+        Self {
+            conjuncts,
+            scope,
+            completion: Completion::Partial,
+        }
+    }
+
     /// The degenerate residual — no conjuncts, empty scope: the one
     /// spelling of "read with no residual pushdown", its empty set the
     /// one shared [`empty_name_set`](super::scope::empty_name_set)
     /// every empty name set in the crate points at.
     pub(crate) fn empty() -> Residual<'static> {
+        Residual::complete(&[], super::scope::empty_name_set())
+    }
+
+    /// The same residual over one pattern of a comma list: `last` names
+    /// the list's final pattern, the only one whose walk completes the
+    /// clause's match.
+    pub(crate) fn for_pattern(&self, last: bool) -> Residual<'_> {
         Residual {
-            conjuncts: &[],
-            scope: super::scope::empty_name_set(),
+            conjuncts: self.conjuncts,
+            scope: self.scope,
+            completion: self.completion_at(last),
         }
+    }
+
+    /// Where the end of this residual's walk sits relative to the
+    /// clause's completion.
+    pub(crate) fn completion(&self) -> Completion {
+        self.completion
+    }
+
+    /// Where a bind that `last`-ly finishes its own path sits relative to
+    /// the clause's completion ([`Completion`]): complete only when the
+    /// path's walk completes the clause too.
+    pub(crate) fn completion_at(&self, last: bool) -> Completion {
+        self.completion.and(last)
     }
 }
 
@@ -100,7 +148,8 @@ pub(crate) fn residual_ok(
 /// candidate, so a scan-side loop that re-derives them per candidate
 /// pays a variable-set allocation and an expression walk per scanned
 /// node for an answer that never changes (GBL SF0.1 q8: 13,750
-/// label-scan candidates re-derived it per forum).
+/// label-scan candidates re-derived it per forum). The list keeps clause
+/// order; a walk's candidate loop reads [`ready_conjuncts_ordered`].
 pub(crate) fn ready_conjuncts<'a>(
     residual: &'a Residual<'_>,
     row: &Row,
@@ -121,28 +170,41 @@ pub(crate) fn ready_conjuncts<'a>(
         .collect()
 }
 
+/// A walk candidate loop's ready list ([`ready_conjuncts`]) in its
+/// error-precedence order: the `binding`'s own conjuncts first
+/// ([`binding_conjuncts_first`]), since an earlier level may have
+/// deferred a ready conjunct's error. The one derivation every candidate
+/// loop that binds an element reads.
+pub(crate) fn ready_conjuncts_ordered<'a>(
+    residual: &'a Residual<'_>,
+    row: &Row,
+    binding: Option<&SmallName>,
+    settled: &[usize],
+) -> Vec<&'a Expr> {
+    let mut ready = ready_conjuncts(residual, row, binding, settled);
+    binding_conjuncts_first(&mut ready, binding);
+    ready
+}
+
 /// Whether every conjunct of `ready` (a [`ready_conjuncts`] list) holds on
 /// `row`: the per-candidate half of [`residual_ok`], the evaluation the
-/// once-per-loop readiness derivation feeds.
+/// once-per-loop readiness derivation feeds. Every conjunct decides and
+/// raises — [`conjuncts_hold_at`] at [`Completion::Complete`].
 pub(crate) fn conjuncts_hold<E: std::borrow::Borrow<Expr>>(
     graph: &ExecGraph<'_>,
     row: &Row,
     ready: &[E],
     params: &BTreeMap<String, Value>,
 ) -> Result<bool> {
-    for c in ready {
-        if !predicate_holds(graph, row, c.borrow(), params)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    conjuncts_hold_at(graph, row, ready, params, Completion::Complete)
 }
 
 /// The single-candidate residual pass ([`residual_ok`] with skips): the
 /// backward walker's per-candidate spelling of the same selection
 /// [`ready_conjuncts`] makes — the settled conjuncts skipped, the rest
 /// evaluated when ready on the bound row — for callers with no candidate
-/// loop to hoist the derivation out of.
+/// loop to hoist the derivation out of. The pass runs where the
+/// residual's walk ends ([`Residual::completion`]).
 pub(crate) fn residual_ok_skipping(
     graph: &ExecGraph<'_>,
     row: &Row,
@@ -151,7 +213,7 @@ pub(crate) fn residual_ok_skipping(
     settled: &[usize],
 ) -> Result<bool> {
     let ready = ready_conjuncts(residual, row, None, settled);
-    conjuncts_hold(graph, row, &ready, params)
+    conjuncts_hold_at(graph, row, &ready, params, residual.completion())
 }
 
 /// Flatten an `AND` tree into independent conjunct references, each

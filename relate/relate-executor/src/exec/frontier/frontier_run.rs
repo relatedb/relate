@@ -284,14 +284,12 @@ impl<'a, 'g> ClauseRun<'a, 'g> {
         // The clause's one pattern is the contract's: the scope reads it
         // from there rather than from a second path a reader must prove
         // agrees.
-        let residual = Residual {
-            conjuncts: self.conjuncts,
-            scope: &match_scope(
-                self.ctx.graph,
-                entering,
-                std::slice::from_ref(self.contract.pattern),
-            ),
-        };
+        let scope = match_scope(
+            self.ctx.graph,
+            entering,
+            std::slice::from_ref(self.contract.pattern),
+        );
+        let residual = Residual::complete(self.conjuncts, &scope);
         seeds(self.ctx, self.contract, entering, &residual)
     }
 }

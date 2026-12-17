@@ -5,10 +5,10 @@
 //! charged [`JunctionBuildTable`] keyed on `c` and streams the probe leg directly into
 //! the output sink without uncharged intermediate row buffers (ADR-0555, ADR-0737).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
-use relate_core::{NodeId, Result};
+use relate_core::{NodeId, Result, Value};
 use relate_ir::{path_pattern_vars, Expr, MatchMode, PathPattern};
 use relate_names::SmallName;
 use relate_planner::{
@@ -194,16 +194,99 @@ impl JunctionBuildTable {
     }
 }
 
+/// The clause's own filter, the one a row a partial-leg operator joins
+/// passes before it leaves the operator: each leg walks a partial match
+/// of the clause ([`Residual::partial`]), so a conjunct that raised on a
+/// leg deferred ([`Completion`](crate::exec::completion::Completion)) and
+/// is decided here, on the row that completes the match — an inline
+/// element predicate as much as a `WHERE` conjunct.
+#[derive(Clone, Copy)]
+enum ClauseFilter<'a> {
+    /// The operator decides the clause: the pattern whose inline
+    /// predicates re-run, the clause's `WHERE` (absent holds), and the
+    /// statement's parameters.
+    Here {
+        pattern: &'a PathPattern,
+        where_clause: Option<&'a Expr>,
+        params: &'a BTreeMap<String, Value>,
+    },
+    /// A `reduce` tail decides the clause on every finished row
+    /// (`reduce_row`): every joined row passes here.
+    ReduceTail,
+}
+
+impl<'a> ClauseFilter<'a> {
+    /// The filter over `pattern`'s inline predicates and the clause's
+    /// `where_clause`, built whether or not the clause has a `WHERE`: a
+    /// leg's deferred inline predicate is decided here too. A `reduce`
+    /// tail re-checks the whole clause on every finished row
+    /// (`reduce_row`), so with one the filter passes every row — the
+    /// clause is decided once, never twice.
+    fn new(
+        pattern: &'a PathPattern,
+        where_clause: Option<&'a Expr>,
+        reduce: Option<&MatchReduce<'_>>,
+        params: &'a BTreeMap<String, Value>,
+    ) -> Self {
+        match reduce {
+            None => Self::Here {
+                pattern,
+                where_clause,
+                params,
+            },
+            Some(_) => Self::ReduceTail,
+        }
+    }
+
+    fn passes(self, graph: &ExecGraph<'_>, row: &Row) -> Result<bool> {
+        match self {
+            Self::Here {
+                pattern,
+                where_clause,
+                params,
+            } => crate::eval::candidate_passes(
+                graph,
+                std::slice::from_ref(pattern),
+                where_clause,
+                row,
+                params,
+            ),
+            Self::ReduceTail => Ok(true),
+        }
+    }
+}
+
 /// Output accumulator shared by both probe sinks, charging every emitted row.
 struct EmitState<'out, 'cap, 'tail> {
     tail: MatchTail<'tail>,
     cap: Option<&'out mut MatchCap<'cap>>,
     out: &'out mut Vec<Row>,
     out_charge: RetainedTotal,
+    /// The clause's completion filter over a joined row ([`ClauseFilter`]).
+    filter: ClauseFilter<'tail>,
 }
 
-impl EmitState<'_, '_, '_> {
+impl<'out, 'cap, 'tail> EmitState<'out, 'cap, 'tail> {
+    fn new(
+        graph: &ExecGraph<'_>,
+        reduce: Option<&'tail MatchReduce<'tail>>,
+        filter: ClauseFilter<'tail>,
+        cap: Option<&'out mut MatchCap<'cap>>,
+        out: &'out mut Vec<Row>,
+    ) -> Result<Self> {
+        Ok(Self {
+            tail: MatchTail::Finish { reduce },
+            cap,
+            out,
+            out_charge: graph.retain_bytes(0)?,
+            filter,
+        })
+    }
+
     fn push(&mut self, graph: &ExecGraph<'_>, row: Row) -> Result<bool> {
+        if !self.filter.passes(graph, &row)? {
+            return Ok(false);
+        }
         if let Some(finished) = self.tail.finish_row(graph, row, self.cap.as_deref_mut())? {
             self.out_charge.add_row(graph, finished.values())?;
             self.out.push(finished);
@@ -262,6 +345,8 @@ struct JunctionSplitJob<'a, 'cap, 'cap_data, 'proj, 'red> {
     cap: Option<&'cap mut MatchCap<'cap_data>>,
     projection: Option<&'proj SinkProjection<'proj>>,
     reduce: Option<&'red MatchReduce<'red>>,
+    /// The whole clause's filter ([`ClauseFilter`]) over a joined row.
+    filter: ClauseFilter<'a>,
 }
 
 impl JunctionSplitJob<'_, '_, '_, '_, '_> {
@@ -310,10 +395,7 @@ impl JunctionSplitJob<'_, '_, '_, '_, '_> {
         let fixed_filters = PathFilters::resolve(self.ctx.graph, &self.fixed_leg, self.match_mode);
         let fixed_patterns = [self.fixed_leg.clone()];
         let fixed_scope = match_scope(self.ctx.graph, seed_input, &fixed_patterns);
-        let fixed_residual = Residual {
-            conjuncts: &self.fixed_conjuncts,
-            scope: &fixed_scope,
-        };
+        let fixed_residual = Residual::partial(&self.fixed_conjuncts, &fixed_scope);
         let junction_var = self.junction_var;
         let graph = self.ctx.graph;
         let mut build_sink = |row: Row, used: UsedSet| -> Result<bool> {
@@ -349,14 +431,7 @@ impl JunctionSplitJob<'_, '_, '_, '_, '_> {
         let junction_ids = table.distinct_keys();
         let var_filters = PathFilters::resolve(self.ctx.graph, &self.var_leg, self.match_mode);
         let var_patterns = [self.var_leg.clone()];
-        let mut emit = EmitState {
-            tail: MatchTail::Finish {
-                reduce: self.reduce,
-            },
-            cap: self.cap,
-            out,
-            out_charge: self.ctx.graph.retain_bytes(0)?,
-        };
+        let mut emit = EmitState::new(self.ctx.graph, self.reduce, self.filter, self.cap, out)?;
         let mut probe_rows: u64 = 0;
 
         for junction_id in junction_ids {
@@ -370,10 +445,7 @@ impl JunctionSplitJob<'_, '_, '_, '_, '_> {
                 self.ctx.graph.node_value(junction_id),
             );
             let var_scope = match_scope(self.ctx.graph, &seed_row, &var_patterns);
-            let var_residual = Residual {
-                conjuncts: &self.var_conjuncts,
-                scope: &var_scope,
-            };
+            let var_residual = Residual::partial(&self.var_conjuncts, &var_scope);
             let mut probe_sink = |v_row: Row, v_used: UsedSet| -> Result<bool> {
                 probe_rows += 1;
                 table.emit_matches(
@@ -428,10 +500,7 @@ impl JunctionSplitJob<'_, '_, '_, '_, '_> {
         let var_filters = PathFilters::resolve(self.ctx.graph, &self.var_leg, self.match_mode);
         let var_patterns = [self.var_leg.clone()];
         let var_scope = match_scope(self.ctx.graph, &Row::new(), &var_patterns);
-        let var_residual = Residual {
-            conjuncts: &self.var_conjuncts,
-            scope: &var_scope,
-        };
+        let var_residual = Residual::partial(&self.var_conjuncts, &var_scope);
         let junction_var = self.junction_var;
         let graph = self.ctx.graph;
         let mut build_sink = |row: Row, used: UsedSet| -> Result<bool> {
@@ -469,23 +538,13 @@ impl JunctionSplitJob<'_, '_, '_, '_, '_> {
 
         let fixed_patterns = [self.fixed_leg.clone()];
         let fixed_scope = match_scope(self.ctx.graph, &Row::new(), &fixed_patterns);
-        let fixed_residual = Residual {
-            conjuncts: &self.fixed_conjuncts,
-            scope: &fixed_scope,
-        };
+        let fixed_residual = Residual::partial(&self.fixed_conjuncts, &fixed_scope);
 
         let mut sink = VarlenProbeSink {
             junction_var: self.junction_var,
             semi_mask: &semi_mask,
             table: &table,
-            emit: EmitState {
-                tail: MatchTail::Finish {
-                    reduce: self.reduce,
-                },
-                cap: self.cap,
-                out,
-                out_charge: self.ctx.graph.retain_bytes(0)?,
-            },
+            emit: EmitState::new(self.ctx.graph, self.reduce, self.filter, self.cap, out)?,
         };
 
         for row in rows {
@@ -600,6 +659,7 @@ pub(crate) fn try_junction_split_hash_join(
         .cloned()
         .collect();
     let disjoint_rels = legs_rel_types_disjoint(&fixed_leg, &var_leg);
+    let filter = ClauseFilter::new(pattern, where_clause, reduce, ctx.params);
 
     let job = JunctionSplitJob {
         ctx,
@@ -615,6 +675,7 @@ pub(crate) fn try_junction_split_hash_join(
         cap,
         projection,
         reduce,
+        filter,
     };
 
     let planner_selected = planned_strategy == Some(MatchStrategy::HashJoinJunctionSplit);

@@ -100,10 +100,7 @@ pub(crate) fn try_fold_shortest_return(ctx: &FoldCtx<'_>) -> Result<Option<Folde
     if ctx.rows.is_empty() {
         let probe = Row::new();
         let scope = match_scope(ctx.graph, &probe, patterns);
-        let residual = Residual {
-            conjuncts: &conjuncts,
-            scope: &scope,
-        };
+        let residual = Residual::complete(&conjuncts, &scope);
         let halt = Cell::new(false);
         let Some(shape) = route_shape(
             path,
@@ -187,10 +184,7 @@ fn expand_single_nodes<'a>(
         let mut next = Vec::new();
         for row in current {
             let scope = match_scope(ctx.graph, &row, all_patterns);
-            let residual = Residual {
-                conjuncts,
-                scope: &scope,
-            };
+            let residual = Residual::complete(conjuncts, &scope);
             let matched = match_one_path(
                 ctx,
                 pat,

@@ -171,6 +171,10 @@ impl<'r, 'a> MatchedSink<'r, 'a> {
             }
             SinkKind::Fold { fold } => fold(row)?,
             SinkKind::Stream { sink } => {
+                // A stream rides one leg of a larger match (the junction
+                // split): its finished path completes the clause only when
+                // the residual says so, and a deferred error is decided on
+                // the joined row.
                 if residual_ok(ctx.graph, &row, ctx.params, residual)? && sink(row, used())? {
                     self.halt.set(true);
                 }

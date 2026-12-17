@@ -57,6 +57,7 @@ pub(crate) mod classification;
 mod clause_arms;
 #[cfg(test)]
 mod closed_expression_tests;
+pub(crate) mod completion;
 pub(crate) mod compose;
 mod conditional_branches;
 pub(crate) mod constraint_validation;
@@ -178,6 +179,7 @@ mod seeded_count_tests;
 pub(crate) mod shortest_eval;
 pub(crate) mod sink;
 mod stage_walk;
+pub(crate) mod statement_errors;
 mod stats_short_circuit;
 pub(crate) mod stream;
 pub(crate) mod subquery_eval;
@@ -822,6 +824,8 @@ mod batch_tests;
 mod breaker_stream_tests;
 #[cfg(test)]
 mod chunk_tests;
+#[cfg(test)]
+mod completion_tests;
 #[cfg(test)]
 mod conditional_tests;
 mod count_stats;

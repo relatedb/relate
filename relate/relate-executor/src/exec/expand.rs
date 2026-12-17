@@ -2,8 +2,8 @@
 //! walks) for the classic `MATCH` path — the forward walker.
 //!
 //! The classic walker's terminal named-path binder lives in
-//! [`super::named_path`] (one caller, the walk's last-element arm
-//! below), and the LABS-161 first-hop relationship seek in
+//! [`super::named_path`] (one caller, the walk's last-element arm in
+//! `node_gate`), and the LABS-161 first-hop relationship seek in
 //! [`super::rel_seek`] — both extracted under LABS-805's round-2 split —
 //! so the exec layer's reads stay strictly downward (the clause driver →
 //! `one_path` → {`expand`, `gpm`}).
@@ -29,19 +29,22 @@ use crate::exec::order_basis::OrderBasis;
 use crate::exec::ordered_source::{ordered_arm, ordered_node_id_arm, StartSource};
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::{
-    bind_path_length, bind_pattern_node, node_candidates_for_want, rel_list_binding, Binding,
-    PathRow, RelFilter, RelHop, Selection, UsedRels, VarWalk, WalkLadder,
+    node_candidates_for_want, rel_list_binding, Binding, PathRow, RelFilter, RelHop, Selection,
+    UsedRels, VarWalk, WalkLadder,
 };
 use crate::row::Row;
 
 use super::far_probe::FarProbe;
-use super::named_path::bind_named_path;
 use super::pivot::{self, cheapest_start_expansion, choose_start, match_backward};
 use super::predicate_spec;
 use super::pushdown::Residual;
 use super::rel_seek::{first_rel_seek, RelSeek};
 use super::rider::BindingSink;
 use super::walk_plans::WalkPlans;
+
+mod node_gate;
+
+use node_gate::NodeGate;
 
 /// Per-path matching context shared by the node/relationship expansion
 /// recursion: graph view, the path pattern, parameters, residuals, the
@@ -381,87 +384,15 @@ pub(crate) fn match_node(
         ) => ids.windows(2).all(|pair| pair[0] < pair[1]),
         _ => false,
     };
-    // The residual's ready conjuncts, derived once for the whole candidate
-    // loop (every candidate binds the same names before the residual
-    // runs), not re-derived per scanned node — with the gate-settled
-    // conjuncts already skipped (predicate_spec.rs: the gate evaluated
-    // them under the candidate's own read, so the re-run is redundant).
-    let ready = super::pushdown::ready_conjuncts(
-        residual,
-        &row,
-        np.variable.as_ref(),
-        pm.spec.settled_conjuncts(),
-    );
-    // The scan-predicate gate, hoisted out of the loop (predicate_spec.rs):
-    // what a gated candidate's one store read settles is `admit`'s
-    // policy (predicate_spec.rs), stated once there.
-    let gate = pm.spec.gate_spec(np, &row);
-    // The bind rungs, resolved once for the whole candidate loop: the
-    // node's own bind and — on the last element — the finished row's
-    // path-name bind.
-    let node_rung = &pm.ladder.node[idx];
-    let complete_rung = &pm.ladder.complete;
-    // One candidate through the clause's checks and onward: `true` once the
-    // sink is satisfied and the loop is over.
-    let visit = |id: NodeId, sink: &mut dyn BindingSink| -> Result<bool> {
-        graph.cancel_tick()?;
-        if sink.halted() {
-            return Ok(true);
-        }
-        if np
-            .variable
-            .as_ref()
-            .is_some_and(|var| var.with_str(|text| probe.rejects(text, id)))
-        {
-            return Ok(false);
-        }
-        if !predicate_spec::candidate_ok(graph, gate, id)? {
-            return Ok(false);
-        }
-        // The admission's second half (predicate_spec.rs): a gated
-        // candidate's one store read already covered `node_ok`'s
-        // checks, so the pattern's own check runs only ungated.
-        if !predicate_spec::admit(graph, gate, id, np, &row, params)? {
-            return Ok(false);
-        }
-        let mut row2 = row.clone();
-        if !bind_pattern_node(
-            graph,
-            &mut row2,
-            np,
-            id,
-            idx,
-            path.binds_path_value(),
-            node_rung,
-        ) {
-            return Ok(false);
-        }
-        if let Some(inline_where) = np.where_clause.as_ref() {
-            if !crate::eval::predicate_holds(graph, &row2, inline_where, params)? {
-                return Ok(false);
-            }
-        }
-        if !super::pushdown::conjuncts_hold(graph, &row2, &ready, params)? {
-            return Ok(false);
-        }
-        if idx >= path.rels.len() {
-            if path.binds_path_value() {
-                bind_named_path(graph, path, &mut row2, complete_rung);
-            } else if path.length_variable.is_some() {
-                bind_path_length(&mut row2, path, complete_rung, path_len);
-            }
-            sink.offer(graph, row2, &used)?;
-        } else {
-            crate::ctx::phase_walk(|| expand_rel(pm, idx, id, row2, used.clone(), path_len, sink))?;
-        }
-        Ok(sink.halted())
-    };
+    // The candidate pipeline, its once-per-loop derivations fixed
+    // before the loop (`NodeGate`).
+    let gate = NodeGate::new(pm, idx, &row, &used, path_len);
     while let Some(chunk) = source.next_chunk(graph)? {
         for id in chunk {
             if stop_at_candidate && sink.scan_caps().order_saturated() {
                 return Ok(());
             }
-            if visit(id, sink)? {
+            if gate.try_candidate(id, sink)? {
                 return Ok(());
             }
         }

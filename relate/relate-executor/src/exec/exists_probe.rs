@@ -91,13 +91,16 @@ pub(crate) fn patterns_exist(
         ExistencePred::Counted(expr) => Some(*expr),
         ExistencePred::Any => None,
     };
-    if let Some(hit) = super::kernels::try_exists_kernel(
-        ctx,
+    if let Some(hit) = super::ladder_facts::declining_to_walker(
         patterns,
-        wheres,
-        &row,
-        MatchMode::DifferentRelationships,
-        counted,
+        super::kernels::try_exists_kernel(
+            ctx,
+            patterns,
+            wheres,
+            &row,
+            MatchMode::DifferentRelationships,
+            counted,
+        ),
     )? {
         // The kernel arm serves the same full-pattern walk the seek below
         // is — the clause-engine pass it replaces — so it ticks the
@@ -115,10 +118,7 @@ pub(crate) fn patterns_exist(
     }
     let conjuncts: Vec<Expr> = wheres.iter().flat_map(flatten_and_owned).collect();
     let scope = match_scope(ctx.graph, &row, patterns);
-    let residual = Residual {
-        conjuncts: &conjuncts,
-        scope: &scope,
-    };
+    let residual = Residual::complete(&conjuncts, &scope);
     // Unlike the bounded LABS-193 anchored probe (which answers without
     // ticking, ADR-0395), this depth-first probe is a full pattern walk —
     // the clause-engine pass it replaces — so it ticks the
@@ -148,6 +148,15 @@ fn seek(
 ) -> Result<bool> {
     if idx >= patterns.len() {
         let graph = ctx.graph;
+        // Every pattern in the EXISTS clause is now bound: decide any
+        // inline element predicates and clause WHERE conjuncts that an
+        // earlier pattern or partial bind deferred (both classic and GPM
+        // probe sinks land here).
+        if !crate::eval::inline_predicates_ok(graph, patterns, &row, ctx.params)?
+            || !super::pushdown::residual_ok(graph, &row, ctx.params, residual)?
+        {
+            return Ok(false);
+        }
         return pred.satisfied(graph, &row, ctx.params);
     }
     let halt = Cell::new(false);
@@ -187,6 +196,7 @@ fn seek(
     // (LABS-801), beside the probe's own construction.
     let filters =
         PathFilters::resolve(ctx.graph, &patterns[idx], MatchMode::DifferentRelationships);
+    let pattern_residual = residual.for_pattern(idx + 1 == patterns.len());
     match_one_path(
         ctx,
         &patterns[idx],
@@ -194,7 +204,7 @@ fn seek(
         row,
         used,
         MatchMode::DifferentRelationships,
-        residual,
+        &pattern_residual,
         rider.as_mut(),
         MatchTail::Carry,
     )?;

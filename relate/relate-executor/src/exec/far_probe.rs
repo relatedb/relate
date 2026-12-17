@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use relate_core::{Error, NodeId, Result, Value};
+use relate_core::{NodeId, Result, Value};
 use relate_ir::{NodePattern, PathPattern};
 use relate_names::SmallName;
 
@@ -13,9 +13,9 @@ use crate::overlay::{intersect_ids, ExecGraph};
 use crate::pattern_walk::PatternMapRole;
 use crate::row::Row;
 
-use super::call::in_transactions::is_statement_fatal;
 use super::pushdown::Residual;
 use super::semi_mask::SemiMask;
+use super::statement_errors::ends_the_statement;
 use crate::pattern_walk::{leaf_seek, pattern_props, Seek, ServedIds};
 
 /// One far node's probe, from the cardinality decision through the built set.
@@ -287,19 +287,6 @@ fn equality_upper_bound(graph: &ExecGraph<'_>, labels: &[String], seek: &Seek) -
         .min()
         .filter(|count| *count > 0)
         .map(|count| usize::try_from(count).unwrap_or(usize::MAX))
-}
-
-/// Whether `error` fails the whole statement rather than judging one
-/// property map's shape: what already ends a statement for every nested
-/// policy ([`is_statement_fatal`] — a cancellation, a statement deadline
-/// included, and the nested-evaluation budget refusal), plus the expression
-/// and processing budget refusals, which no map shape explains either.
-pub(super) fn ends_the_statement(error: &Error) -> bool {
-    is_statement_fatal(error)
-        || matches!(
-            error.unlocated(),
-            Error::Capacity { .. } | Error::ResourceLimit { .. }
-        )
 }
 
 fn far_node_seeks(

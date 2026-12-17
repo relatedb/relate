@@ -31,7 +31,7 @@ use super::frontier::frontier_run::{try_frontier_rows, FrontierRows};
 use super::frontier::ms_bfs::BatchExistsOutcome;
 use super::hash_join::hash_join_answer;
 use super::kernels;
-use super::ladder_facts::{LadderFacts, MatchClauseInputs, MatchOperator};
+use super::ladder_facts::{declining_to_walker, LadderFacts, MatchClauseInputs, MatchOperator};
 use super::match_stage_cache::{MatchStageCache, ScopeCache};
 use super::one_path::{match_one_path, ResolvedPatterns};
 use super::pattern_policies::binds_a_null_in_any;
@@ -508,17 +508,22 @@ fn try_chain_or_kernel_rung(
     {
         return Ok(Some(facts(MatchOperator::BatchChain)));
     }
-    let Some((kernel_out, rung)) = kernels::try_match_kernel(
-        ctx,
-        rows,
-        clause.optional,
-        clause.match_mode,
+    // The kernel's error over a multi-element pattern is the walker's to
+    // re-judge (`declining_to_walker`): the ladder ends at it.
+    let kernel = declining_to_walker(
         clause.patterns,
-        clause.where_clause,
-        plain_want,
-        with_projection,
-    )?
-    else {
+        kernels::try_match_kernel(
+            ctx,
+            rows,
+            clause.optional,
+            clause.match_mode,
+            clause.patterns,
+            clause.where_clause,
+            plain_want,
+            with_projection,
+        ),
+    )?;
+    let Some((kernel_out, rung)) = kernel else {
         return Ok(None);
     };
     emit(kernel_out)?;
@@ -683,10 +688,7 @@ pub(crate) fn match_clause(
             Residual::empty()
         } else {
             scope = scopes.get_or_insert(graph, &row, patterns);
-            Residual {
-                conjuncts,
-                scope: &scope,
-            }
+            Residual::complete(conjuncts, &scope)
         };
         let mut matched = if binds_a_null_in_any(patterns, &row) {
             Vec::new()
@@ -870,6 +872,11 @@ pub(crate) fn match_paths(
         // carry-restore-or-drop decision ([`MatchTail::store_row`]'s),
         // never a second `!last_pat` encoding kept in hand-in-sync.
         let keep_used = matches!(tail, MatchTail::Restore);
+        // A comma list's earlier pattern completes its own path, never the
+        // clause's match: its walk defers a raising conjunct like any
+        // partial bind (`Completion`), and the last pattern's walk, or the
+        // clause's completion filter, decides it on a finished row.
+        let residual = &residual.for_pattern(last_pat);
         // LABS-801: the pattern's rel-type filters arrive resolved with
         // it, from the caller's widest loop.
         for (r, used) in current {
