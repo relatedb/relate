@@ -361,7 +361,8 @@ in-memory handle opens a fresh `:memory:` database. An OPFS handle
 wipes that `opfs://` name and reopens it, so a later reload stays
 empty. An open transaction is discarded with the connection (connection
 drop is the implicit rollback, ADR-0028 §5). Throws on open or wipe
-failure.
+failure; if an OPFS reset fails after dropping the live store, the
+handle is closed and subsequent calls refuse with a failed-reset error.
 
 `setStatementTimeout(ms: number | undefined): void` — bounds each following
 statement on this handle to `ms` milliseconds (ADR-0815); `0` or
