@@ -267,7 +267,9 @@ fn a_void_call_body_still_runs() {
     );
 }
 
-fn degree_fixture_graph(with_self_loop: bool, with_hetero_target: bool) -> Graph {
+fn build_degree_fixture(
+    extra: impl FnOnce(&Graph, relate_core::NodeId, relate_core::NodeId),
+) -> Graph {
     let g = Graph::default();
     g.begin_write().unwrap();
     let n0 = g
@@ -298,10 +300,23 @@ fn degree_fixture_graph(with_self_loop: bool, with_hetero_target: bool) -> Graph
     g.create_rel(n0, n2, "E".into(), BTreeMap::new()).unwrap();
     g.create_rel(n1, n2, "E".into(), BTreeMap::new()).unwrap();
     g.create_rel(n0, n3, "F".into(), BTreeMap::new()).unwrap();
-    if with_self_loop {
+    extra(&g, n0, n1);
+    g.commit_write();
+    g
+}
+
+fn degree_fixture_base() -> Graph {
+    build_degree_fixture(|_, _, _| {})
+}
+
+fn degree_fixture_with_self_loop() -> Graph {
+    build_degree_fixture(|g, _, n1| {
         g.create_rel(n1, n1, "E".into(), BTreeMap::new()).unwrap();
-    }
-    if with_hetero_target {
+    })
+}
+
+fn degree_fixture_with_hetero_target() -> Graph {
+    build_degree_fixture(|g, n0, _| {
         let m = g
             .create_node(
                 vec!["M".into()],
@@ -309,9 +324,7 @@ fn degree_fixture_graph(with_self_loop: bool, with_hetero_target: bool) -> Graph
             )
             .unwrap();
         g.create_rel(n0, m, "E".into(), BTreeMap::new()).unwrap();
-    }
-    g.commit_write();
-    g
+    })
 }
 
 fn run_cypher_on(view: &ExecGraph<'_>, cypher: &str) -> Result<Vec<Vec<Value>>> {
@@ -320,7 +333,7 @@ fn run_cypher_on(view: &ExecGraph<'_>, cypher: &str) -> Result<Vec<Vec<Value>>> 
 
 #[test]
 fn one_hop_count_subquery_engages_o1_degree_and_matches_overlay_parity() {
-    let g = degree_fixture_graph(false, false);
+    let g = degree_fixture_base();
     let read_view = ExecGraph::read(&g);
 
     // Every one-hop bound-anchor COUNT shape (including OPTIONAL MATCH rewrite)
@@ -345,59 +358,59 @@ fn one_hop_count_subquery_engages_o1_degree_and_matches_overlay_parity() {
         // Force fallback by executing with a non-empty scratch mutation on an unrelated node.
         let scratch_dirty = super::test_support::write_scratch(&g);
         let dirty_view = ExecGraph::write(&g, &scratch_dirty);
-        let _ = run_cypher_on(&dirty_view, "CREATE (:Unrelated)").unwrap();
+        let _ = run_cypher_on(&dirty_view, "CREATE (:Unrelated)").expect("CREATE (:Unrelated)");
         let fallback = run_cypher_on(&dirty_view, cypher).expect(cypher);
         assert_eq!(fast, fallback, "parity mismatch for: {cypher}");
     }
 }
 
 #[test]
-fn one_hop_count_subquery_declines_safely_for_self_loops_hetero_labels_nulls_and_errors() {
-    // 1. Self-loops: undirected COUNT { (n)-[r:E]-() } must count a self-loop once (not twice).
-    let g_loop = degree_fixture_graph(true, false);
-    let read_loop = ExecGraph::read(&g_loop);
-    let undir = run_cypher_on(
-        &read_loop,
-        "MATCH (n:N {id: 1}) RETURN COUNT { MATCH (n)-[r:E]-() } AS d",
-    )
-    .unwrap();
+fn one_hop_count_subquery_declines_undirected_self_loop() {
+    let g = degree_fixture_with_self_loop();
+    let view = ExecGraph::read(&g);
+    let cypher = "MATCH (n:N {id: 1}) RETURN COUNT { MATCH (n)-[r:E]-() } AS d";
+    let undir = run_cypher_on(&view, cypher).expect(cypher);
     // n1 has: (n0)->(n1), (n1)->(n2), and self-loop (n1)->(n1) => 3 distinct relationships.
     assert_eq!(undir, vec![vec![Value::Int(3)]]);
     assert!(
-        read_loop.nested_evals().count() > 0,
+        view.nested_evals().count() > 0,
         "undirected hop with self-loops must decline to general walk"
     );
+}
 
-    // 2. Heterogeneous target labels: COUNT { (n)-[:E]->(:N) } must decline and exclude :M.
-    let g_hetero = degree_fixture_graph(false, true);
-    let read_hetero = ExecGraph::read(&g_hetero);
-    let hetero = run_cypher_on(
-        &read_hetero,
-        "MATCH (n:N {id: 0}) RETURN COUNT { MATCH (n)-[r:E]->(:N) } AS d",
-    )
-    .unwrap();
+#[test]
+fn one_hop_count_subquery_declines_heterogeneous_target_labels() {
+    let g = degree_fixture_with_hetero_target();
+    let view = ExecGraph::read(&g);
+    let cypher = "MATCH (n:N {id: 0}) RETURN COUNT { MATCH (n)-[r:E]->(:N) } AS d";
+    let hetero = run_cypher_on(&view, cypher).expect(cypher);
     assert_eq!(hetero, vec![vec![Value::Int(2)]]);
+}
 
-    // 3. NULL anchor returns 0; same-variable self-loop (n)-[:E]->(n) declines and returns 1.
-    let null_res = run_cypher_on(
-        &read_loop,
-        "OPTIONAL MATCH (n:NoSuchLabel) RETURN COUNT { MATCH (n)-[r:E]->() } AS d",
-    )
-    .unwrap();
+#[test]
+fn one_hop_count_subquery_returns_zero_for_null_anchor() {
+    let g = degree_fixture_base();
+    let view = ExecGraph::read(&g);
+    let cypher = "OPTIONAL MATCH (n:NoSuchLabel) RETURN COUNT { MATCH (n)-[r:E]->() } AS d";
+    let null_res = run_cypher_on(&view, cypher).expect(cypher);
     assert_eq!(null_res, vec![vec![Value::Int(0)]]);
+}
 
-    let self_pat = run_cypher_on(
-        &read_loop,
-        "MATCH (n:N {id: 1}) RETURN COUNT { MATCH (n)-[r:E]->(n) } AS d",
-    )
-    .unwrap();
+#[test]
+fn one_hop_count_subquery_declines_same_variable_self_loop() {
+    let g = degree_fixture_with_self_loop();
+    let view = ExecGraph::read(&g);
+    let cypher = "MATCH (n:N {id: 1}) RETURN COUNT { MATCH (n)-[r:E]->(n) } AS d";
+    let self_pat = run_cypher_on(&view, cypher).expect(cypher);
     assert_eq!(self_pat, vec![vec![Value::Int(1)]]);
+}
 
-    // 4. Fallible RETURN expression inside COUNT must NOT be skipped.
-    let div_err = run_cypher_on(
-        &read_loop,
-        "MATCH (n:N {id: 0}) RETURN COUNT { MATCH (n)-[r:E]->() RETURN 1 / 0 AS x } AS d",
-    );
+#[test]
+fn one_hop_count_subquery_preserves_fallible_return_error() {
+    let g = degree_fixture_base();
+    let view = ExecGraph::read(&g);
+    let cypher = "MATCH (n:N {id: 0}) RETURN COUNT { MATCH (n)-[r:E]->() RETURN 1 / 0 AS x } AS d";
+    let div_err = run_cypher_on(&view, cypher);
     assert!(
         div_err.is_err(),
         "fallible RETURN must still raise division-by-zero"

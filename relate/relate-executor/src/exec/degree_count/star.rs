@@ -17,7 +17,7 @@ use relate_names::{RelTypeId, SmallName};
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
 use crate::exec::agg_fold::FoldedReturn;
-use crate::exec::kernels::program::{compile_node_in_scope, NodeTarget, Prog};
+use crate::exec::kernels::program::{compile_node_in_scope, NodeTarget};
 use crate::exec::kernels::{
     count_fold_tail_consuming, count_return, kernels_stood_down, scan_stream,
 };
@@ -32,7 +32,7 @@ use crate::metrics::WalkStart;
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::CandidateStream;
 
-use super::ProvenHop;
+use super::{bare_target, ProvenHop};
 
 /// One raw 1-hop star arm radiating outward from the hub node.
 struct RawArm<'a> {
@@ -417,11 +417,7 @@ fn arms_have_disjoint_types(arms: &[ProvenHop]) -> bool {
 fn prove_clause_arms(exec: ExecCtx<'_>, arms: &[RawArm<'_>]) -> Option<Vec<ProvenHop>> {
     let mut proven = Vec::with_capacity(arms.len());
     for arm in arms {
-        let bare_leaf = NodeTarget {
-            pattern: arm.leaf,
-            prog: Prog::Bare,
-            bytecode: None,
-        };
+        let bare_leaf = bare_target(arm.leaf);
         proven.push(ProvenHop::prove(
             exec,
             arm.rel,

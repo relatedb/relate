@@ -106,6 +106,33 @@ pub(super) fn match_return_pattern(clauses: &[Clause]) -> Option<&PathPattern> {
     plain_match_pattern(&clauses[0])
 }
 
+/// The one plain-`MATCH` pattern of a body that either omits `RETURN` or
+/// concludes in a row-preserving, infallible `RETURN` (no `DISTINCT`,
+/// `GROUP BY`, `ORDER BY`, `SKIP`, or `LIMIT`, and every item a bare
+/// variable or `*`). Shares the `MATCH` half with [`match_return_pattern`]
+/// via [`plain_match_pattern`].
+pub(super) fn match_row_preserving_return_pattern(clauses: &[Clause]) -> Option<&PathPattern> {
+    match clauses {
+        [match_clause] => plain_match_pattern(match_clause),
+        [match_clause, Clause::Return {
+            distinct: false,
+            group_by: None,
+            items,
+            order,
+            skip: None,
+            limit: None,
+            ..
+        }] if order.is_empty()
+            && items
+                .iter()
+                .all(|item| matches!(item.expr, Expr::Variable(_) | Expr::Star)) =>
+        {
+            plain_match_pattern(match_clause)
+        }
+        _ => None,
+    }
+}
+
 /// The bound variable and [`Pop`] of a one-node, relationship-free
 /// pattern — the one destructuring both population filters below share.
 /// `None` for an anonymous node and every multi-node or relationship shape.

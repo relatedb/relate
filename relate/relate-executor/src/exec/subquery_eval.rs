@@ -7,12 +7,10 @@ use std::collections::BTreeMap;
 
 use relate_core::{Error, Result, Value};
 use relate_error::{ErrorKind, COUNT_UNION_MIX_MESSAGE};
-use relate_ir::{
-    part_concluding_clause, stage_concluding_clauses, Clause, Expr, PathPattern, Query,
-};
+use relate_ir::{part_concluding_clause, stage_concluding_clauses, Clause, Query};
 use relate_names::SmallName;
 
-use super::degree_count::ProvenHop;
+use super::degree_count::try_eval_one_hop_degree;
 use super::dispatch::run_nested_clauses;
 use super::exists_probe;
 use super::scope::{nested_seed_row, BodySeed, ExecScope, Scope};
@@ -160,31 +158,61 @@ impl NestedBody {
 /// subquery's explicit import is a different contract — `call` carries it
 /// as a live scope, not as `WITH` items — so this rewrite stays on the
 /// expression-subquery path only.
-fn nested_body(
+/// The one expression-subquery import derivation both [`nested_body`] and
+/// [`try_eval_one_hop_degree`] read: the stripped [`BodySeed`], the inherited
+/// [`ExecScope`] (active `VALUE` definitions lifted off the seed, `path_shadow`
+/// removed from both), and lookup over the resulting imported outer bindings
+/// (seed bindings minus `scope.value_names()`).
+pub(crate) struct SubqueryImports {
+    seed: BodySeed,
+    scope: ExecScope,
+}
+
+impl SubqueryImports {
+    fn derive(graph: &ExecGraph<'_>, outer: &Row, path_shadow: Option<&SmallName>) -> Self {
+        let mut seed = nested_seed_row(graph, outer);
+        // The inherited scope: the expression evaluator's active VALUE frame
+        // (the named carrier, never a positional pair), its bindings lifted
+        // off the seed row through the one per-row construction.
+        let mut scope = graph
+            .current_value_scope()
+            .map_or_else(ExecScope::default, |frame| {
+                ExecScope::lifted(&frame, seed.bindings())
+            });
+        if let Some(shadowed) = path_shadow {
+            shadowed.with_str(|text| seed.remove_binding(text));
+            scope = scope.without_shadowed(shadowed);
+        }
+        Self { seed, scope }
+    }
+
+    /// Look up `var` among the bindings imported from the outer row (present
+    /// in the stripped seed and not shadowed by an active `VALUE` definition).
+    pub(super) fn get(&self, var: &SmallName) -> Option<&Value> {
+        var.with_str(|name| {
+            if self.scope.value_names().contains(name) {
+                return None;
+            }
+            self.seed.bindings().get(name)
+        })
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.seed
+            .bindings()
+            .keys()
+            .filter(|name| !self.scope.value_names().contains(*name))
+            .cloned()
+            .collect()
+    }
+}
+
+fn nested_body_from_imports(
     graph: &ExecGraph<'_>,
     query: &Query,
-    outer: &Row,
-    path_shadow: Option<&SmallName>,
+    imports: SubqueryImports,
 ) -> Result<NestedBody> {
-    let mut seed = nested_seed_row(graph, outer);
-    // The inherited scope: the expression evaluator's active VALUE frame
-    // (the named carrier, never a positional pair), its bindings lifted
-    // off the seed row through the one per-row construction.
-    let mut scope = graph
-        .current_value_scope()
-        .map_or_else(ExecScope::default, |frame| {
-            ExecScope::lifted(&frame, seed.bindings())
-        });
-    if let Some(shadowed) = path_shadow {
-        shadowed.with_str(|text| seed.remove_binding(text));
-        scope = scope.without_shadowed(shadowed);
-    }
-    let imported: Vec<String> = seed
-        .bindings()
-        .keys()
-        .filter(|name| !scope.value_names().contains(*name))
-        .cloned()
-        .collect();
+    let imported = imports.names();
     let query = relate_planner::query_with_persistent_imports(query, &imported);
     relate_planner::refuse_empty_body(&query)?;
     relate_planner::reject_subquery_expression_body(&query, &mut |name| {
@@ -194,9 +222,22 @@ fn nested_body(
     Ok(NestedBody {
         query,
         qctx,
-        seed,
-        scope,
+        seed: imports.seed,
+        scope: imports.scope,
     })
+}
+
+fn nested_body(
+    graph: &ExecGraph<'_>,
+    query: &Query,
+    outer: &Row,
+    path_shadow: Option<&SmallName>,
+) -> Result<NestedBody> {
+    nested_body_from_imports(
+        graph,
+        query,
+        SubqueryImports::derive(graph, outer, path_shadow),
+    )
 }
 
 /// Existence fast path for [`eval_exists_query`]: the query-shape gate of
@@ -330,113 +371,6 @@ fn admit_count_union_shapes(query: &Query) -> Result<CountBodyShape> {
     Ok(CountBodyShape::ExplicitReturn)
 }
 
-/// O(1) CSR degree fast path for a single-hop bound-anchor `COUNT { ... }`
-/// subquery (e.g. `COUNT { MATCH (n)-[r:E]->() }` or `COUNT { (n)-[:E]->(:N) }`,
-/// including the form produced by `optional_degree_count` for `OPTIONAL MATCH`
-/// degree histograms).
-///
-/// Reuses [`ProvenHop::prove_pattern`] (ADR-0739) to prove clean adjacency,
-/// self-loop safety for undirected hops, and target endpoint-label homogeneity,
-/// then reads `typed_adj_len_resolved` without constructing a [`NestedBody`] or
-/// walking the relationship list. Returns `Ok(None)` whenever any precondition
-/// or concurrency check declines, falling through to the general evaluator.
-fn try_eval_one_hop_degree(
-    graph: &ExecGraph<'_>,
-    row: &Row,
-    query: &Query,
-    path_shadow: Option<&SmallName>,
-) -> Result<Option<Value>> {
-    if !query.is_single_flat_part() || !query.value_defs.is_empty() {
-        return Ok(None);
-    }
-    let part = &query.parts[0];
-    if !part.value_defs.is_empty() {
-        return Ok(None);
-    }
-    let match_clause = match part.clauses.as_slice() {
-        [m @ Clause::Match { .. }] => m,
-        [m @ Clause::Match { .. }, Clause::Return {
-            distinct: false,
-            group_by: None,
-            items,
-            order,
-            skip: None,
-            limit: None,
-            ..
-        }] if order.is_empty()
-            && items
-                .iter()
-                .all(|item| matches!(item.expr, Expr::Variable(_) | Expr::Star)) =>
-        {
-            m
-        }
-        _ => return Ok(None),
-    };
-    let Clause::Match {
-        optional: false,
-        patterns,
-        where_clause: None,
-        search: None,
-        ..
-    } = match_clause
-    else {
-        return Ok(None);
-    };
-    let [path]: &[PathPattern] = patterns.as_slice() else {
-        return Ok(None);
-    };
-    if path.is_shortest_path_function
-        || path.selector.is_some()
-        || path.needs_gpm()
-        || path.nodes.len() != 2
-        || path.rels.len() != 1
-    {
-        return Ok(None);
-    }
-
-    let is_imported =
-        |var: &SmallName| path_shadow != Some(var) && var.with_str(|s| row.contains_key(s));
-    if path.path_names().any(is_imported) {
-        return Ok(None);
-    }
-    let rel = &path.rels[0];
-    if rel.variable.as_ref().is_some_and(is_imported) {
-        return Ok(None);
-    }
-
-    let left = &path.nodes[0];
-    let right = &path.nodes[1];
-    let left_bound = left.variable.as_ref().is_some_and(is_imported);
-    let right_bound = right.variable.as_ref().is_some_and(is_imported);
-    let (anchor, target, dir) = match (left_bound, right_bound) {
-        (true, false) => (left, right, rel.direction),
-        (false, true) => (right, left, rel.direction.flip()),
-        _ => return Ok(None),
-    };
-    if anchor.declares_shape() || anchor.where_clause.is_some() {
-        return Ok(None);
-    }
-
-    let anchor_var = anchor.variable.as_ref().expect("bound anchor has variable");
-    let Some(anchor_val) = anchor_var.with_str(|s| row.get(s)) else {
-        return Ok(None);
-    };
-    let Some(proof) = ProvenHop::prove_pattern(graph, rel, dir, target) else {
-        return Ok(None);
-    };
-    graph.cancel_tick()?;
-    let anchor_id = match anchor_val {
-        Value::Null => return Ok(Some(Value::Int(0))),
-        Value::Node(node) => node.id,
-        _ => return Ok(None),
-    };
-    let degree = graph.typed_adj_len_resolved(anchor_id, dir, &proof.types);
-    if !proof.is_still_valid(graph) {
-        return Ok(None);
-    }
-    Ok(Some(Value::Int(degree as i64)))
-}
-
 pub(crate) fn eval_count_query(
     graph: &ExecGraph<'_>,
     row: &Row,
@@ -444,10 +378,11 @@ pub(crate) fn eval_count_query(
     query: &Query,
     path_shadow: Option<&SmallName>,
 ) -> Result<Value> {
-    if let Some(count) = try_eval_one_hop_degree(graph, row, query, path_shadow)? {
+    let imports = SubqueryImports::derive(graph, row, path_shadow);
+    if let Some(count) = try_eval_one_hop_degree(graph, &imports, query)? {
         return Ok(count);
     }
-    let body = nested_body(graph, query, row, path_shadow)?;
+    let body = nested_body_from_imports(graph, query, imports)?;
     match admit_count_union_shapes(&body.query)? {
         CountBodyShape::OmittedReturn => {
             let mut count = 0i64;

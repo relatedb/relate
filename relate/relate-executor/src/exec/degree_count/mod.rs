@@ -7,10 +7,12 @@
 mod head_hop;
 #[cfg(test)]
 mod label_or_tests;
+mod one_hop_count;
 mod star;
 #[cfg(test)]
 mod star_tests;
 pub(super) use head_hop::{BothEndDegreePlan, HeadHopDegreePlan};
+pub(crate) use one_hop_count::try_eval_one_hop_degree;
 pub(crate) use star::try_fold_star_degree_count;
 
 use relate_core::{Error, NodeId, Result};
@@ -30,7 +32,18 @@ use super::morsel_node_filter::PreparedNodeFilter;
 use super::morsel_pipeline::MorselChunk;
 use super::morsel_pipeline_sink::MorselSink;
 use super::pushdown::Residual;
+use super::shortcut_common::node_has_no_inline_predicates;
 use super::WalkTallies;
+
+/// Build a bare [`NodeTarget`] around a raw [`NodePattern`] for callers that
+/// prove an uncompiled endpoint through [`ProvenHop`].
+pub(super) fn bare_target(pattern: &NodePattern) -> NodeTarget<'_> {
+    NodeTarget {
+        pattern,
+        prog: Prog::Bare,
+        bytecode: None,
+    }
+}
 
 /// Consistency-windowed proof that a directed hop's typed adjacency length is
 /// exact and every reached endpoint satisfies the pattern's static labels.
@@ -43,15 +56,12 @@ pub(crate) struct ProvenHop {
 }
 
 /// Whether `target` constrains only static labels (no dynamic label expression,
-/// property map, inline `WHERE`, or compiled predicate) — read from the
-/// compiled vocabulary: `compile_node` declines an inline `WHERE`, and a
-/// label requirement outside the exact keyed shapes (`Exact`, a
-/// disjunction fold) the retained list cannot answer by name, and
-/// leaves `prog` bare exactly when nothing else was compiled, so a
-/// bare program over an exactly-answering pattern is the one
-/// labels-only proof.
+/// property map, inline `WHERE`, or compiled predicate) — the one labels-only
+/// admission both compiled [`NodeTarget`]s and bare-target callers read.
 fn is_labels_only(target: &NodeTarget<'_>) -> bool {
-    target.pattern.scan_answers_exactly() && matches!(target.prog, Prog::Bare)
+    node_has_no_inline_predicates(target.pattern)
+        && target.pattern.scan_answers_exactly()
+        && matches!(target.prog, Prog::Bare)
 }
 
 impl ProvenHop {
@@ -65,28 +75,18 @@ impl ProvenHop {
         dir: Direction,
         endpoint: &NodeTarget<'_>,
     ) -> Option<Self> {
-        if !is_labels_only(endpoint) {
-            return None;
-        }
-        Self::prove_pattern(ctx.graph, rel, dir, endpoint.pattern)
+        Self::prove_on_graph(ctx.graph, rel, dir, endpoint)
     }
 
-    /// Pattern-level twin of [`Self::prove`] for callers that hold a raw
-    /// [`NodePattern`] (such as `eval_count_query`'s one-hop degree probe)
-    /// rather than a compiled [`NodeTarget`].
-    pub(crate) fn prove_pattern(
+    /// Graph-level core of [`Self::prove`], shared with [`one_hop_count`] so
+    /// one predicate (`is_labels_only`) and one proof body own degree admission.
+    pub(super) fn prove_on_graph(
         graph: &ExecGraph<'_>,
         rel: &RelPattern,
         dir: Direction,
-        target: &NodePattern,
+        endpoint: &NodeTarget<'_>,
     ) -> Option<Self> {
-        if !rel.is_plain_one_hop() {
-            return None;
-        }
-        if target.properties.is_some()
-            || target.where_clause.is_some()
-            || !target.scan_answers_exactly()
-        {
+        if !is_labels_only(endpoint) || !rel.is_plain_one_hop() {
             return None;
         }
 
@@ -96,11 +96,12 @@ impl ProvenHop {
         type_ids.sort_unstable();
         type_ids.dedup();
 
-        let (req_labels, any_of) = match EndpointLabelFilter::resolve(graph.base(), target)? {
-            EndpointLabelFilter::Empty if type_ids.is_empty() => (Vec::new(), None),
-            EndpointLabelFilter::Empty => return None,
-            EndpointLabelFilter::Match { req, any_of } => (req, any_of),
-        };
+        let (req_labels, any_of) =
+            match EndpointLabelFilter::resolve(graph.base(), endpoint.pattern)? {
+                EndpointLabelFilter::Empty if type_ids.is_empty() => (Vec::new(), None),
+                EndpointLabelFilter::Empty => return None,
+                EndpointLabelFilter::Match { req, any_of } => (req, any_of),
+            };
 
         let proof = graph.exact_degree_proof(dir, &type_ids, &req_labels, any_of.as_deref())?;
         Some(Self {
