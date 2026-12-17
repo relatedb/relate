@@ -7,6 +7,14 @@ talking Bolt. `bin/fraud-loadtest.js` and `bin/identity-loadtest.js` run
 the dataset load-test mix through this client
 ([`docs/datasets.md`](../../datasets.md)).
 
+The install stays clean under script-blocking package managers (bun,
+pnpm 10+, deno, `npm --ignore-scripts`): they block koffi's install
+script — a source-build fallback koffi never needs on the published
+platforms, where it loads its prebuilt platform package at `require`
+time — and print a warning that needs no action; Yarn builds it by
+default. `require("@relate/relate")` and every query behave exactly as
+under npm.
+
 The bytes of a `.rl` bundle — a downloaded artifact, an HTTP response
 body, an attachment — open without a filesystem round-trip (ADR-0835):
 `Database.openBytes(bytes)` loads them into an ephemeral read-only view

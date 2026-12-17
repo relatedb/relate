@@ -9,9 +9,28 @@ npm install @relate/relate
 
 The native library normally arrives via the platform optional-dependency
 for the current os/arch (`@relate/<platform>-<arch>`,
-ADR-0278) — no install scripts. In a repo checkout, or on a platform
-without a published package, it is found via `RELATE_LIB` or the repo
-`target/{debug,release}` directories (the dev fallback).
+ADR-0278); the client's own packages carry no install scripts. In a repo
+checkout, or on a platform without a published package, it is found via
+`RELATE_LIB` or the repo `target/{debug,release}` directories (the dev
+fallback).
+
+**A blocked install script is cosmetic.** The one dependency that has an
+install script is koffi (`install`: a cnoke source build), and it is a
+fallback for platforms without a prebuilt koffi binary: koffi ships
+prebuilt `@koromix/koffi-<platform>-<arch>` optional dependencies and
+loads the matching one at `require` time, script or no script — every
+platform `@relate/relate` publishes for has a prebuilt. bun ("Blocked 1
+postinstall"), pnpm 10+ ("Ignored build scripts: koffi") and deno
+("Ignored build scripts for packages") block dependency lifecycle
+scripts by default and print exactly that warning; `npm
+--ignore-scripts` skips it silently; Yarn Berry builds it by default.
+None of it reaches the client: install, `require` and query behave
+identically. Running the script anyway only matters when koffi must be
+built from source — a platform without a prebuilt, which for this
+client also has no `@relate/<platform>-<arch>` package (the `RELATE_LIB`
+case above). The spellings: `bun pm trust koffi`, `pnpm
+approve-builds` (or `pnpm.onlyBuiltDependencies: ["koffi"]`), `deno
+approve-scripts`, `npm rebuild koffi`.
 
 The Linux platform packages (`@relate/relate-linux-x64`,
 `@relate/relate-linux-arm64`) ship a glibc build that honors the CLI

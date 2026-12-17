@@ -15,8 +15,22 @@ npm install @relate/relate
 
 Node 18+. The native library arrives as an optional dependency for your
 platform (`@relate/relate-<os>-<arch>`: macOS arm64/x64, Linux x64/arm64,
-Windows x64); there are no install scripts and no Rust toolchain is needed.
+Windows x64); there are no install scripts in this package or its
+platform packages, and no Rust toolchain is needed.
 Full TypeScript types ship in the package (`index.d.ts`).
+
+**bun, pnpm and deno** block dependency install scripts by default, so
+the install prints a warning about `koffi` (the FFI library this package
+uses): bun says `Blocked 1 postinstall`, pnpm says `Ignored build
+scripts: koffi`, deno says `Ignored build scripts for packages`. The
+warning is harmless — koffi's script only builds it from source on
+platforms without a prebuilt binary, and every platform this package
+ships for has one that koffi loads at require time, no script involved.
+`require("@relate/relate")` and every query behave exactly as under npm.
+Nothing to run, nothing to approve. Only if you must build koffi from
+source (a platform without a prebuilt binary): `bun pm trust koffi`,
+`pnpm approve-builds`, `deno approve-scripts`, `npm rebuild koffi` —
+[details](https://github.com/relatedb/relate/blob/main/docs/api/javascript/spec.md).
 
 ## Quick start
 

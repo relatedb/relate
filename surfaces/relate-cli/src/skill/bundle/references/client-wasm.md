@@ -6,10 +6,8 @@
 npm install @relate/relate-wasm
 ```
 
-The npm packages are pending their first publish (the docs/PUBLISHING.md
-runbook); until then build the bundle from a repo checkout with
-`make build-wasm` (writes `surfaces/relate-wasm/pkg/`). The package is a
-wasm-bindgen `--target web` ESM bundle.
+The package is a wasm-bindgen `--target web` ESM bundle; build it from
+a repo checkout with `make build-wasm` (writes `surfaces/relate-wasm/pkg/`).
 
 ## Minimal usage
 

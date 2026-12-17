@@ -6,10 +6,9 @@
 npm install @relate/relate
 ```
 
-The npm packages are pending their first publish (the docs/PUBLISHING.md
-runbook); until then use the client from a repo checkout
-(`clients/javascript`). Requires Node 18+; wraps the typed C ABI v2
-(ADR-0502) via koffi — no install scripts. The client checks
+Requires Node 18+; wraps the typed C ABI v2
+(ADR-0502) via koffi — the client's own packages carry no install
+scripts. The client checks
 `relate_abi_version() === 2` at `require` time and refuses anything
 else with an "incompatible librelate_ffi" error.
 
@@ -102,6 +101,12 @@ shared (acyclic) reference binds at each place it appears.
   `relate-ffi` first). A missing library throws at `require` time and
   names all three locations. A library with the wrong ABI version (or none
   at all) also throws at `require` time (the version check).
+- **"Blocked install script" warnings from bun/pnpm/deno are harmless** —
+  they name koffi's install script, a cnoke source-build fallback for
+  platforms without a prebuilt koffi binary. On all five published
+  platforms koffi loads its prebuilt `@koromix/koffi-<platform>`
+  optional dependency at `require` time, script or no script; install
+  and query work unchanged. Nothing to approve.
 - **Five platforms only** — `linux-x64`, `linux-arm64`, `darwin-x64`,
   `darwin-arm64`, `win32-x64`. Any other os/arch has no platform package;
   point `RELATE_LIB` at a self-built `librelate_ffi`.

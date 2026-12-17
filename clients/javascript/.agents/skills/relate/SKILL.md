@@ -149,6 +149,10 @@ those shapes (`kind`, element ids, labels, type, endpoints, properties).
 ## Gotchas
 
 - A result map key containing an interior NUL is refused with an error (the C ABI looks keys up NUL-terminated); string values keep their NULs.
+- bun/pnpm/deno may report koffi's install script as blocked or
+  ignored — harmless: on the published platforms koffi loads a prebuilt
+  binary at require time; install and query work unchanged, nothing to
+  approve.
 - `":memory:"` vanishes when the process exits — use a path for durable work.
 - One writer per database; open `{ readOnly: true }` for concurrent readers.
 - Release handles with `close()`: `conn.close()` (rolls back an open
