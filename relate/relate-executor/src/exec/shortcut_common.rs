@@ -162,15 +162,6 @@ pub(super) fn match_row_preserving_return_pattern(clauses: &[Clause]) -> Option<
     }
 }
 
-/// The bound variable and [`Pop`] of a one-node, relationship-free
-/// pattern — the one destructuring both population filters below share.
-/// `None` for an anonymous node and every multi-node or relationship shape.
-fn single_node_population(pattern: &PathPattern) -> Option<(&SmallName, Pop<'_>)> {
-    let ([node], true) = (&pattern.nodes[..], pattern.rels.is_empty()) else {
-        return None;
-    };
-    Some((node.variable.as_ref()?, node_population(node)))
-}
 /// The variable of a one-node, relationship-free pattern whose node is
 /// the whole node population ([`Pop::Any`]: no label, no property, no
 /// inline WHERE). `None` for an anonymous node and every other shape.
