@@ -111,17 +111,10 @@ fn run_sandbox(args: SandboxArgs) -> Result<u8, String> {
     let summary = sandbox::run(&names, attach)?;
     // One stable line per statement, so the attached and default runs diff.
     for r in &summary.records {
-        println!(
-            "OUT {} {} {}",
-            r.id(),
-            r.outcome.kind(),
-            // One line per statement: a payload that carries newlines
-            // collapses them, or the run-to-run diff loses its shape.
-            r.outcome.payload().unwrap_or_default().replace('\n', " ")
-        );
+        println!("{}", relate_graph_examples::report::diff_line(r));
     }
     println!("SUMMARY {}", summary.summary.line());
-    Ok(u8::from(summary.infra_failed()))
+    Ok(u8::from(summary.summary.has_setup_failures()))
 }
 
 /// The loadtest dataset — resolved once at parse time to one

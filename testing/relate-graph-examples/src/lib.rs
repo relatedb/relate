@@ -16,8 +16,9 @@
 //! - [`reference`] — plain-query execution against Neo4j (Query API v2)
 //! - [`report`] — per-query outcome rendering (the run report document, the
 //!   apoc capture) over the record model
-//! - [`record`] — the result record model (`QueryResult`, `Outcome`,
-//!   `Summary`) and the shared per-dataset grouping
+//! - [`record`] — the result record model (`QueryResult`, `RecordKind`,
+//!   `StatementOutcome`, `ExecutedOutcome`, `Summary`) and the shared
+//!   per-dataset grouping
 //! - [`setup`] (internal) — the pull/setup plumbing of a dataset run's
 //!   artifact, pull and open phases (artifacts, CLI pull, opening the
 //!   pulled copy; registration is one call made in the suite)
@@ -51,6 +52,7 @@ pub mod report;
 pub mod sandbox;
 mod setup;
 pub mod suite;
+mod table;
 pub mod timebox;
 mod timings;
 

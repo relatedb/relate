@@ -17,8 +17,8 @@
 //! Only infrastructure failures fail the run — a dataset setup failure
 //! (kind 1, and kind 4's no-runnable-statements error), a pull-verification
 //! count mismatch (kind 3), and a reference-boot failure (kind 2, the panic
-//! in [`boot_reference`]). Kinds 1, 3 and 4 all surface as the
-//! [`record::Outcome::SetupFailed`] variant, which [`verdict`] gates on.
+//! in [`sandbox::run`]). Kinds 1, 3 and 4 all surface through
+//! [`record::QueryResult::setup_failure`], which [`verdict`] gates on.
 
 use std::path::{Path, PathBuf};
 
@@ -123,10 +123,7 @@ fn append_step_summary(all_results: &[record::QueryResult], summary: &record::Su
 fn verdict(all_results: &[record::QueryResult], report_path: &Path) {
     let infra_failures: Vec<(&str, &str)> = all_results
         .iter()
-        .filter_map(|r| match &r.outcome {
-            record::Outcome::SetupFailed(why) => Some((r.dataset.as_str(), why.as_str())),
-            _ => None,
-        })
+        .filter_map(|r| r.setup_failure().map(|why| (r.dataset.as_str(), why)))
         .collect();
     if infra_failures.is_empty() {
         return;

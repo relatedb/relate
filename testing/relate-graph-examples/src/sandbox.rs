@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::config;
 use crate::docker;
 use crate::manifest::Dataset;
-use crate::record::{Outcome, QueryResult, Summary};
+use crate::record::{QueryResult, Summary};
 use crate::{cache, suite};
 
 /// One sandbox run's outcome: every per-statement record (datasets in
@@ -32,12 +32,6 @@ impl SandboxSummary {
     /// dataset-level setup failure.
     pub fn total(&self) -> usize {
         self.records.len()
-    }
-
-    /// Whether any record carries an infrastructure failure (ADR-0176) —
-    /// the only outcome that fails a run.
-    pub fn infra_failed(&self) -> bool {
-        self.summary.setup_failed > 0
     }
 }
 
@@ -195,10 +189,7 @@ fn fold_outcomes(outcomes: Vec<(String, Result<Vec<QueryResult>, String>)>) -> V
     for (name, result) in outcomes {
         match result {
             Ok(results) => all.extend(results),
-            // A dataset-level failure is one record built through the
-            // record model's statement-less constructor: no line, no
-            // statement, no engine run (F-2-2).
-            Err(e) => all.push(QueryResult::dataset_level(&name, Outcome::SetupFailed(e))),
+            Err(e) => all.push(QueryResult::dataset_setup_failed(&name, e)),
         }
     }
     all
@@ -255,33 +246,38 @@ mod tests {
         assert_eq!(out, items);
     }
 
-    /// F-1-4: a dataset setup failure becomes one setup-failed record carrying
-    /// only real data — no fabricated adoc line, no fabricated statement; the
-    /// error text is the outcome's. Successful datasets keep their records.
     #[test]
     fn fold_outcomes_records_setup_failures_without_fake_fields() {
-        let ok = QueryResult {
-            dataset: "movies".to_string(),
-            line: Some(3),
-            statement: Some("MATCH (n) RETURN n".to_string()),
-            outcome: Outcome::Pass,
-            engine_ms: None,
-            apoc: false,
-        };
+        use crate::record::{ExecutedOutcome, RecordKind, StatementOutcome, StatementSource};
+
+        let ok = QueryResult::statement(
+            "movies",
+            StatementSource::AdocLine(3),
+            "MATCH (n) RETURN n".to_string(),
+            false,
+            StatementOutcome::executed(1.0, ExecutedOutcome::Pass),
+        );
         let all = fold_outcomes(vec![
             ("movies".to_string(), Ok(vec![ok])),
             ("pole".to_string(), Err("pull failed".to_string())),
         ]);
         assert_eq!(all.len(), 2);
-        assert!(matches!(all[0].outcome, Outcome::Pass));
+        assert!(matches!(
+            all[0].kind,
+            RecordKind::Statement {
+                execution: StatementOutcome::Executed {
+                    outcome: ExecutedOutcome::Pass,
+                    ..
+                },
+                ..
+            }
+        ));
         let setup = &all[1];
         assert_eq!(setup.dataset, "pole");
-        assert_eq!(setup.line, None);
-        assert_eq!(setup.statement, None);
         assert!(
-            matches!(&setup.outcome, Outcome::SetupFailed(e) if e == "pull failed"),
+            matches!(&setup.kind, RecordKind::DatasetSetupFailed(e) if e == "pull failed"),
             "{:?}",
-            setup.outcome
+            setup.kind
         );
     }
 }
