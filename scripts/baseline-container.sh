@@ -133,6 +133,11 @@ BASELINE_CPUS="${BASELINE_CPUS:-2}"
 BASELINE_MEMORY="${BASELINE_MEMORY:-2g}"
 BASELINE_CPU_PERIOD_US="${BASELINE_CPU_PERIOD_US:-10000}"
 BASELINE_CPU_QUOTA_US="${BASELINE_CPU_QUOTA_US:-$((BASELINE_CPU_PERIOD_US * BASELINE_CPUS))}"
+# The comparability policy has one home (scripts/lib/baseline-cpus.sh). It
+# needs no docker, so an incomparable host is refused before the pin pull and
+# the image build, and a failing probe refuses by name rather than skipping.
+. "${ROOT}/scripts/lib/baseline-cpus.sh"
+check_host_cpus "${label}" "${BASELINE_CPUS}" || exit 1
 # The images' digest pins come from their one home, baseline-env.sh
 # (REL8-2081): a floating default here re-resolved the tag on every pull,
 # which is how the memory lanes drifted off the pinned class while the
@@ -185,12 +190,6 @@ DOCKER_BUILDKIT=1 docker build \
   -f "${ROOT}/Dockerfile.baseline" \
   -t "${image}" \
   "${ROOT}"
-
-host_cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0)"
-if [ "${host_cpus}" -gt 0 ] && [ "${host_cpus}" -lt "${BASELINE_CPUS}" ]; then
-  echo "${label}: host has ${host_cpus} CPUs, fewer than BASELINE_CPUS=${BASELINE_CPUS}; results are not comparable" >&2
-  exit 1
-fi
 
 # `docker run` attaches to the container's streams and drops the tail when
 # the process exits. Start detached and follow the log driver instead.

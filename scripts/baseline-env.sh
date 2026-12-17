@@ -54,6 +54,7 @@ if [ "${MODE}" != pull ]; then
 fi
 
 BASELINE_CPUS="${BASELINE_CPUS:-2}"
+. "${ROOT}/scripts/lib/baseline-cpus.sh"
 # Every suite, including memory-shape at its 32 MB default, stays in 2 GB.
 BASELINE_MEMORY="${BASELINE_MEMORY:-2g}"
 # CFS bandwidth on a 10 ms period instead of `--cpus=N` (which is the same
@@ -82,6 +83,12 @@ if [ "${MODE}" = pull ]; then
     done
   done
   exit 0
+fi
+
+# A run on a host that cannot give comparable numbers is refused before the
+# mount preparation below (which may stage the whole repo into a volume).
+if [ "${MODE}" = run ]; then
+  check_host_cpus "baseline env" "${BASELINE_CPUS}" || exit 1
 fi
 
 uid="$(id -u)"
@@ -181,11 +188,6 @@ case "$MODE" in
       cargo build "${CARGO_PROFILE_ARGS[@]}" -p "${PACKAGE:-relate-datasets}" --bin "${BIN}"
     ;;
   run)
-    host_cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0)"
-    if [ "${host_cpus}" -gt 0 ] && [ "${host_cpus}" -lt "${BASELINE_CPUS}" ]; then
-      echo "baseline env: host has ${host_cpus} CPUs, fewer than BASELINE_CPUS=${BASELINE_CPUS}; results are not comparable" >&2
-      exit 1
-    fi
     docker_stream \
       --cpu-period="${BASELINE_CPU_PERIOD_US}" \
       --cpu-quota="${BASELINE_CPU_QUOTA_US}" \
