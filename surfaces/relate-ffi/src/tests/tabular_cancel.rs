@@ -2,6 +2,7 @@ use crate::abi::relate_status;
 use crate::relate_free_string;
 use crate::result::*;
 use crate::support::{cell, open_memory_db, result_error_shape, run, str_of};
+use crate::tabular::cancel::*;
 use crate::tabular::*;
 use std::ffi::CString;
 use std::ptr;
