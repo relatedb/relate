@@ -10,7 +10,7 @@ use std::time::Duration;
 use crate::common;
 use common::cancel::{
     assert_cancelled, assert_cancels_promptly, assert_unbounded_outlasts_floor,
-    assert_uncancelled_outlasts_floor, calibrate, calibrate_unbounded, run_cancelled, rung_setup,
+    assert_uncancelled_outlasts_floor, calibrate, calibrate_scaling, run_cancelled, rung_setup,
 };
 
 use relate::{CancelToken, Database, OpenOptions, Value};
@@ -116,8 +116,11 @@ fn cancelling_inside_a_one_hop_pushdown_aggregation_errors_promptly() {
              RETURN count(b) AS n"
         )
     };
-    let ladder = std::iter::successors(Some(8_i64), |&w| Some(w * 4)).take_while(|&w| w <= 8_192);
-    let (query, uncancelled_elapsed) = calibrate_unbounded(ladder, |weight| {
+    // The fold's cost is linear in `weight`, so the weight is derived from
+    // the host's measured speed (`calibrate_scaling`), not a fixed ladder:
+    // a fast host simply takes a larger weight.
+    const MAX_WEIGHT: i64 = 1 << 30;
+    let (query, uncancelled_elapsed) = calibrate_scaling(8, MAX_WEIGHT, |weight| {
         let query = query_at(weight);
         let started = std::time::Instant::now();
         let uncancelled = conn.query(&query).unwrap();

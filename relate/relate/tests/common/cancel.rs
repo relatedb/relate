@@ -87,11 +87,26 @@ pub fn rung_setup(conn: &mut Connection, stmt: &str, what: &str) -> Option<()> {
 /// [`assert_uncancelled_outlasts_floor`]), so the workload is never
 /// silently too small to discriminate.
 pub fn calibrate<R>(
-    ladder: impl Iterator<Item = i64>,
+    mut ladder: impl Iterator<Item = i64>,
+    attempt: impl FnMut(i64) -> Option<(R, Duration)>,
+) -> (R, Duration, LadderStop) {
+    let seed = ladder.next().expect("calibration ladder must not be empty");
+    calibrate_stepping(seed, |_, _| ladder.next(), attempt)
+}
+
+/// The one climb loop behind [`calibrate`]: run `attempt` at `seed`, then at
+/// each size `step` derives from the last size and its measured duration,
+/// until a run reaches `CALIBRATION_TARGET` (`step` returning `None` ends
+/// the climb as [`LadderStop::Exhausted`]). A fixed ladder ignores the
+/// measurement; a measured one scales by it.
+fn calibrate_stepping<R>(
+    seed: i64,
+    mut step: impl FnMut(i64, Duration) -> Option<i64>,
     mut attempt: impl FnMut(i64) -> Option<(R, Duration)>,
 ) -> (R, Duration, LadderStop) {
     let mut last = None;
-    for size in ladder {
+    let mut size = seed;
+    loop {
         let Some(run) = attempt(size) else {
             let (payload, duration) =
                 last.expect("the first calibration rung was refused by a store limit");
@@ -100,10 +115,14 @@ pub fn calibrate<R>(
         if run.1 >= CALIBRATION_TARGET {
             return (run.0, run.1, LadderStop::Target);
         }
-        last = Some(run);
+        match step(size, run.1) {
+            Some(next) => {
+                last = Some(run);
+                size = next;
+            }
+            None => return (run.0, run.1, LadderStop::Exhausted),
+        }
     }
-    let (payload, duration) = last.expect("calibration ladder must not be empty");
-    (payload, duration, LadderStop::Exhausted)
 }
 
 /// [`calibrate`] for a ladder whose rungs always build — the workload
@@ -116,6 +135,36 @@ pub fn calibrate_unbounded<R>(
     mut attempt: impl FnMut(i64) -> (R, Duration),
 ) -> (R, Duration) {
     let (payload, duration, _stop) = calibrate(ladder, |size| Some(attempt(size)));
+    (payload, duration)
+}
+
+/// [`calibrate_unbounded`] for a workload whose cost is linear in its size:
+/// the size is derived from the host's measured speed instead of a fixed
+/// ladder. Each next size scales the last by how far its control fell short
+/// of `CALIBRATION_TARGET` (at least doubling, at most 64x a step), and the
+/// climb ends at the first run reaching the target. A fast host simply takes
+/// a larger size; `cap` only bounds a runaway, and a run that stops there is
+/// judged by [`assert_unbounded_outlasts_floor`] like any other.
+pub fn calibrate_scaling<R>(
+    seed: i64,
+    cap: i64,
+    mut attempt: impl FnMut(i64) -> (R, Duration),
+) -> (R, Duration) {
+    assert!(
+        seed > 0 && cap >= seed,
+        "a scaling ladder needs 0 < seed <= cap, got seed {seed}, cap {cap}"
+    );
+    let (payload, duration, _stop) = calibrate_stepping(
+        seed,
+        |size, elapsed| {
+            // A zero-length run divides to infinity, which the clamp folds
+            // into the 64x ceiling.
+            let shortfall = CALIBRATION_TARGET.as_secs_f64() / elapsed.as_secs_f64();
+            (size < cap)
+                .then(|| ((size as f64 * shortfall.clamp(2.0, 64.0)).ceil() as i64).min(cap))
+        },
+        |size| Some(attempt(size)),
+    );
     (payload, duration)
 }
 
