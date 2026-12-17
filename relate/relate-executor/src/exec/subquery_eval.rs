@@ -7,9 +7,12 @@ use std::collections::BTreeMap;
 
 use relate_core::{Error, Result, Value};
 use relate_error::{ErrorKind, COUNT_UNION_MIX_MESSAGE};
-use relate_ir::{part_concluding_clause, stage_concluding_clauses, Clause, Query};
+use relate_ir::{
+    part_concluding_clause, stage_concluding_clauses, Clause, Expr, PathPattern, Query,
+};
 use relate_names::SmallName;
 
+use super::degree_count::ProvenHop;
 use super::dispatch::run_nested_clauses;
 use super::exists_probe;
 use super::scope::{nested_seed_row, BodySeed, ExecScope, Scope};
@@ -327,6 +330,113 @@ fn admit_count_union_shapes(query: &Query) -> Result<CountBodyShape> {
     Ok(CountBodyShape::ExplicitReturn)
 }
 
+/// O(1) CSR degree fast path for a single-hop bound-anchor `COUNT { ... }`
+/// subquery (e.g. `COUNT { MATCH (n)-[r:E]->() }` or `COUNT { (n)-[:E]->(:N) }`,
+/// including the form produced by `optional_degree_count` for `OPTIONAL MATCH`
+/// degree histograms).
+///
+/// Reuses [`ProvenHop::prove_pattern`] (ADR-0739) to prove clean adjacency,
+/// self-loop safety for undirected hops, and target endpoint-label homogeneity,
+/// then reads `typed_adj_len_resolved` without constructing a [`NestedBody`] or
+/// walking the relationship list. Returns `Ok(None)` whenever any precondition
+/// or concurrency check declines, falling through to the general evaluator.
+fn try_eval_one_hop_degree(
+    graph: &ExecGraph<'_>,
+    row: &Row,
+    query: &Query,
+    path_shadow: Option<&SmallName>,
+) -> Result<Option<Value>> {
+    if !query.is_single_flat_part() || !query.value_defs.is_empty() {
+        return Ok(None);
+    }
+    let part = &query.parts[0];
+    if !part.value_defs.is_empty() {
+        return Ok(None);
+    }
+    let match_clause = match part.clauses.as_slice() {
+        [m @ Clause::Match { .. }] => m,
+        [m @ Clause::Match { .. }, Clause::Return {
+            distinct: false,
+            group_by: None,
+            items,
+            order,
+            skip: None,
+            limit: None,
+            ..
+        }] if order.is_empty()
+            && items
+                .iter()
+                .all(|item| matches!(item.expr, Expr::Variable(_) | Expr::Star)) =>
+        {
+            m
+        }
+        _ => return Ok(None),
+    };
+    let Clause::Match {
+        optional: false,
+        patterns,
+        where_clause: None,
+        search: None,
+        ..
+    } = match_clause
+    else {
+        return Ok(None);
+    };
+    let [path]: &[PathPattern] = patterns.as_slice() else {
+        return Ok(None);
+    };
+    if path.is_shortest_path_function
+        || path.selector.is_some()
+        || path.needs_gpm()
+        || path.nodes.len() != 2
+        || path.rels.len() != 1
+    {
+        return Ok(None);
+    }
+
+    let is_imported =
+        |var: &SmallName| path_shadow != Some(var) && var.with_str(|s| row.contains_key(s));
+    if path.path_names().any(is_imported) {
+        return Ok(None);
+    }
+    let rel = &path.rels[0];
+    if rel.variable.as_ref().is_some_and(is_imported) {
+        return Ok(None);
+    }
+
+    let left = &path.nodes[0];
+    let right = &path.nodes[1];
+    let left_bound = left.variable.as_ref().is_some_and(is_imported);
+    let right_bound = right.variable.as_ref().is_some_and(is_imported);
+    let (anchor, target, dir) = match (left_bound, right_bound) {
+        (true, false) => (left, right, rel.direction),
+        (false, true) => (right, left, rel.direction.flip()),
+        _ => return Ok(None),
+    };
+    if anchor.declares_shape() || anchor.where_clause.is_some() {
+        return Ok(None);
+    }
+
+    let anchor_var = anchor.variable.as_ref().expect("bound anchor has variable");
+    let Some(anchor_val) = anchor_var.with_str(|s| row.get(s)) else {
+        return Ok(None);
+    };
+    let Some(proof) = ProvenHop::prove_pattern(graph, rel, dir, target) else {
+        return Ok(None);
+    };
+    graph.cancel_tick()?;
+    let anchor_id = match anchor_val {
+        Value::Null => return Ok(Some(Value::Int(0))),
+        Value::Node(node) => node.id,
+        _ => return Ok(None),
+    };
+    let degree = graph.typed_adj_len_resolved(anchor_id, dir, &proof.types);
+    if !proof.is_still_valid(graph) {
+        return Ok(None);
+    }
+    Ok(Some(Value::Int(degree as i64)))
+}
+
 pub(crate) fn eval_count_query(
     graph: &ExecGraph<'_>,
     row: &Row,
@@ -334,6 +444,9 @@ pub(crate) fn eval_count_query(
     query: &Query,
     path_shadow: Option<&SmallName>,
 ) -> Result<Value> {
+    if let Some(count) = try_eval_one_hop_degree(graph, row, query, path_shadow)? {
+        return Ok(count);
+    }
     let body = nested_body(graph, query, row, path_shadow)?;
     match admit_count_union_shapes(&body.query)? {
         CountBodyShape::OmittedReturn => {

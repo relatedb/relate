@@ -14,7 +14,7 @@ pub(super) use head_hop::{BothEndDegreePlan, HeadHopDegreePlan};
 pub(crate) use star::try_fold_star_degree_count;
 
 use relate_core::{Error, NodeId, Result};
-use relate_ir::{Direction, RelPattern};
+use relate_ir::{Direction, NodePattern, RelPattern};
 use relate_names::RelTypeId;
 
 use crate::ctx::ExecCtx;
@@ -65,29 +65,44 @@ impl ProvenHop {
         dir: Direction,
         endpoint: &NodeTarget<'_>,
     ) -> Option<Self> {
-        if !rel.is_plain_one_hop() {
-            return None;
-        }
         if !is_labels_only(endpoint) {
             return None;
         }
+        Self::prove_pattern(ctx.graph, rel, dir, endpoint.pattern)
+    }
 
-        let types = ctx.graph.rel_types_of(rel);
+    /// Pattern-level twin of [`Self::prove`] for callers that hold a raw
+    /// [`NodePattern`] (such as `eval_count_query`'s one-hop degree probe)
+    /// rather than a compiled [`NodeTarget`].
+    pub(crate) fn prove_pattern(
+        graph: &ExecGraph<'_>,
+        rel: &RelPattern,
+        dir: Direction,
+        target: &NodePattern,
+    ) -> Option<Self> {
+        if !rel.is_plain_one_hop() {
+            return None;
+        }
+        if target.properties.is_some()
+            || target.where_clause.is_some()
+            || !target.scan_answers_exactly()
+        {
+            return None;
+        }
+
+        let types = graph.rel_types_of(rel);
         let ids_iter = types.ids()?;
         let mut type_ids: Vec<RelTypeId> = ids_iter.collect();
         type_ids.sort_unstable();
         type_ids.dedup();
 
-        let (req_labels, any_of) =
-            match EndpointLabelFilter::resolve(ctx.graph.base(), endpoint.pattern)? {
-                EndpointLabelFilter::Empty if type_ids.is_empty() => (Vec::new(), None),
-                EndpointLabelFilter::Empty => return None,
-                EndpointLabelFilter::Match { req, any_of } => (req, any_of),
-            };
+        let (req_labels, any_of) = match EndpointLabelFilter::resolve(graph.base(), target)? {
+            EndpointLabelFilter::Empty if type_ids.is_empty() => (Vec::new(), None),
+            EndpointLabelFilter::Empty => return None,
+            EndpointLabelFilter::Match { req, any_of } => (req, any_of),
+        };
 
-        let proof = ctx
-            .graph
-            .exact_degree_proof(dir, &type_ids, &req_labels, any_of.as_deref())?;
+        let proof = graph.exact_degree_proof(dir, &type_ids, &req_labels, any_of.as_deref())?;
         Some(Self {
             dir,
             types,
