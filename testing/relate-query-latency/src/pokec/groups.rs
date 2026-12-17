@@ -142,10 +142,9 @@ impl Group {
 /// `datetime` (the hashed memo's one consumer) and, as the control with the
 /// same parse cost and no memo, to `localdatetime`.
 macro_rules! ts {
-    ($f:literal, $base:literal, $x:literal) => {
+    (datetime, $base:literal, $x:literal) => {
         concat!(
-            $f,
-            "(toString(",
+            "datetime(toString(",
             $base,
             " + ",
             $x,
@@ -154,6 +153,19 @@ macro_rules! ts {
             " / 60) % 60), 1) + ':' + substring(toString(100 + ",
             $x,
             " % 60), 1) + 'Z')"
+        )
+    };
+    (localdatetime, $base:literal, $x:literal) => {
+        concat!(
+            "localdatetime(toString(",
+            $base,
+            " + ",
+            $x,
+            " / 3600) + '-01-01T00:' + substring(toString(100 + (",
+            $x,
+            " / 60) % 60), 1) + ':' + substring(toString(100 + ",
+            $x,
+            " % 60), 1))"
         )
     };
 }
@@ -358,7 +370,7 @@ pub(super) const GROUPS: [Group; 36] = [
         name: "memmemo_datetime_distinct",
         query: concat!(
             "UNWIND range(1, 300000) AS i WITH i WHERE ",
-            ts!("datetime", "1000", "i"),
+            ts!(datetime, "1000", "i"),
             ".year >= 1000 RETURN count(i)"
         ),
         rounds: 3,
@@ -368,7 +380,7 @@ pub(super) const GROUPS: [Group; 36] = [
         name: "memmemo_datetime_control",
         query: concat!(
             "UNWIND range(1, 300000) AS i WITH i WHERE ",
-            ts!("localdatetime", "1000", "i"),
+            ts!(localdatetime, "1000", "i"),
             ".year >= 1000 RETURN count(i)"
         ),
         rounds: 3,
@@ -411,7 +423,7 @@ pub(super) const GROUPS: [Group; 36] = [
         query: concat!(
             "MATCH (a:User)-[:Friend]->(b:User), (a)<-[:Friend]-(b) ",
             "WHERE b.gender =~ 'm.*' AND b.age IN $ids AND ",
-            ts!("datetime", "1000", "(a.id * 7 + b.id)"),
+            ts!(datetime, "1000", "(a.id * 7 + b.id)"),
             ".year >= 1000 RETURN count(b)"
         ),
         rounds: 2,
@@ -425,11 +437,11 @@ pub(super) const GROUPS: [Group; 36] = [
         name: "memmemo_with_chain",
         query: concat!(
             "UNWIND range(1, 100000) AS i WITH i WHERE ",
-            ts!("datetime", "1000", "i"),
+            ts!(datetime, "1000", "i"),
             ".year >= 1000 WITH i WHERE ",
-            ts!("datetime", "2000", "i"),
+            ts!(datetime, "2000", "i"),
             ".year >= 1000 WITH i WHERE ",
-            ts!("datetime", "3000", "i"),
+            ts!(datetime, "3000", "i"),
             ".year >= 1000 RETURN count(i)"
         ),
         rounds: 3,
