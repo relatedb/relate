@@ -15,7 +15,8 @@ use crate::load::{load, LoadReport};
 use crate::report::{
     build_kind, git_state, started_unix, ConfigReport, Report, StoreOrigin, SCHEMA,
 };
-use crate::run::{run_query, RunConfig, Watchdog};
+use crate::run::{run_query, RunConfig};
+use crate::watchdog::Watchdog;
 use crate::workload::{expected, query, IndexProfile, ScaleFactor};
 use crate::{remove_if_present, Result};
 

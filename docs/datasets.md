@@ -1552,7 +1552,7 @@ graph-benchmark-ldbc store (`--store`); fraud-qpp reads no data set
 (`--data`, `--offline`). Passing a flag to a workload that does not
 serve it fails loudly with clap's usage error.
 
-The report (`schema` 2) records the workload, the lane-scoped facts of
+The report (`schema` 3) records the workload, the lane-scoped facts of
 the lane that ran (a pathdb report carries its scale factor and seed
 policy — and the seed policy's diffs; a snb-bi report carries its scale
 factor but no seed policy, which it does not run; a fraud report
@@ -1560,14 +1560,12 @@ carries neither, only its generator knobs; a ukrailway report carries
 neither — one data size, nothing seeded), the run config, git state, where the graph
 came from, the process's peak RSS, and per
 entry: the `// status:` classification, the outcome `status`
-(`ok`/`wrong`/`error`/`timeout`), `rows` (null for planned-never-executed
-entries), `first_ms` (null for every entry that never completed an
-execution — planned, pinned or failed before measuring; a timed-out
-entry carries the timeout itself as its bound, not a measurement), the repeat
-statistics (`min_ms`/`med_ms` over the timed repeats, and
-`failed_repeats` when a repeat errored or timed out, so a degraded
-median is visible rather than silently smaller), the statement's sha256,
-and the diff, error or plan note as `detail`.
+(`ok`/`wrong`/`error`/`timeout`), `rows` and `first_ms` (omitted when
+the entry did not complete an execution), `timeout_ms` (present only
+when timed out, naming the timeout bound separately from measured
+latency), the repeat statistics (`min_ms`/`med_ms`/`failed_repeats`,
+omitted when repeats did not run), the statement's sha256, and the diff,
+error or plan note as `detail` (omitted when none).
 
 | Env | Meaning |
 | --- | --- |

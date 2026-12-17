@@ -11,6 +11,7 @@
 //!               target/query-latency/shape-matrix/memo.json
 //! ```
 
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -21,6 +22,16 @@ use relate_query_latency::shape::{self, run::Options};
 #[global_allocator]
 static A: relate_test_support::counting_alloc::Counting =
     relate_test_support::counting_alloc::Counting;
+
+fn parse_rounds(s: &str) -> Result<NonZeroUsize, String> {
+    let n: usize = s
+        .parse()
+        .map_err(|_| format!("{s:?} is not a round count"))?;
+    match NonZeroUsize::new(n) {
+        Some(nz) if nz.get() >= 5 => Ok(nz),
+        _ => Err(format!("rounds must be at least 5, got {n}")),
+    }
+}
 
 /// Time one query over the shape matrix, or compare two reports.
 #[derive(Parser)]
@@ -36,8 +47,8 @@ struct Args {
     #[arg(long, default_value_t = 2000)]
     persons: usize,
     /// Interleaved timed rounds per cell (at least 5 for a spread)
-    #[arg(long, default_value_t = 9, value_parser = clap::value_parser!(u32).range(5..))]
-    rounds: u32,
+    #[arg(long, default_value = "9", value_parser = parse_rounds)]
+    rounds: NonZeroUsize,
     /// Path visits one statement may cost: a cell's driver rows are cut
     /// to budget / visits per start, and a cell left under 4 rows is
     /// reported as skipped
@@ -54,51 +65,49 @@ struct Args {
     compare: Option<Vec<PathBuf>>,
 }
 
-fn main() -> ExitCode {
-    let args = Args::parse();
+fn run(args: &Args) -> Result<String, String> {
     if let Some(paths) = &args.compare {
-        return match shape::run::compare(&paths[0], &paths[1]) {
-            Ok(table) => {
-                print!("{table}");
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("shape_matrix: {e}");
-                ExitCode::FAILURE
-            }
-        };
+        return shape::report::compare(&paths[0], &paths[1]);
     }
     let cells: Vec<_> = shape::matrix()
         .into_iter()
         .filter(|c| args.filter.as_ref().is_none_or(|f| c.id().contains(f)))
         .collect();
     if args.list {
+        let mut out = String::new();
         for cell in &cells {
-            println!("{}\t{}", cell.id(), cell.query());
+            out.push_str(&format!("{}\t{}\n", cell.id(), cell.query()));
         }
-        return ExitCode::SUCCESS;
+        return Ok(out);
     }
     let options = Options {
         persons: args.persons,
-        rounds: args.rounds as usize,
+        rounds: args.rounds,
         budget: args.budget,
         label: args.label.clone(),
     };
     let report = shape::run::run(&cells, &options);
     let markdown = report.to_markdown();
-    print!("{markdown}");
-    let written = std::fs::create_dir_all(&args.out)
+    std::fs::create_dir_all(&args.out)
         .and_then(|()| {
             std::fs::write(
                 args.out.join(format!("{}.json", args.label)),
                 serde_json::to_string_pretty(&report.to_json()).expect("report serializes"),
             )
         })
-        .and_then(|()| std::fs::write(args.out.join(format!("{}.md", args.label)), markdown));
-    match written {
-        Ok(()) => ExitCode::SUCCESS,
+        .and_then(|()| std::fs::write(args.out.join(format!("{}.md", args.label)), &markdown))
+        .map_err(|e| format!("writing the report: {e}"))?;
+    Ok(markdown)
+}
+
+fn main() -> ExitCode {
+    match run(&Args::parse()) {
+        Ok(out) => {
+            print!("{out}");
+            ExitCode::SUCCESS
+        }
         Err(e) => {
-            eprintln!("shape_matrix: writing the report: {e}");
+            eprintln!("shape_matrix: {e}");
             ExitCode::FAILURE
         }
     }

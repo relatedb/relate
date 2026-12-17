@@ -100,6 +100,7 @@ mod fraud;
 mod graph;
 mod nested_bodies;
 mod oracle_store;
+mod outcome;
 mod pathdb;
 mod report;
 mod runner;
@@ -107,6 +108,9 @@ mod snbbi;
 mod ukrailway;
 
 pub use fraud::{fraud_oracle, FraudCheck};
+pub use outcome::{
+    CorpusEntry, EntryFacts, EntryOutcome, ExecutedVerdict, PinOutcome, PlanOutcome, RepeatStats,
+};
 pub use report::CorpusReport;
 pub use runner::run_corpus;
 

@@ -45,6 +45,7 @@ pub mod run;
 pub mod schema;
 pub mod shape;
 pub mod suite;
+pub mod watchdog;
 pub mod workload;
 
 use std::collections::BTreeMap;

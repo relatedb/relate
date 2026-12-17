@@ -125,12 +125,13 @@ fn assert_ratchet(report: &CorpusReport) {
         .failures()
         .into_iter()
         .map(|e| {
+            let f = e.facts();
             format!(
                 "{} [{:?} {:?}]: {}",
                 e.id,
                 e.classification,
-                e.status,
-                e.detail.as_deref().unwrap_or("")
+                f.status,
+                f.detail.unwrap_or("")
             )
         })
         .collect();
@@ -208,8 +209,9 @@ fn the_fraud_workload_meets_its_ratchet() {
         "f06-sample-ring",
     ] {
         let e = report.entries.iter().find(|e| e.id == id).unwrap();
-        assert_eq!(e.status, Status::Ok, "{id}: {:?}", e.detail);
-        assert!(e.rows.is_some(), "{id}: an executed entry reports rows");
+        let f = e.facts();
+        assert_eq!(f.status, Status::Ok, "{id}: {:?}", f.detail);
+        assert!(f.rows.is_some(), "{id}: an executed entry reports rows");
     }
     assert!(fraud_oracle().unwrap().len() >= 6);
 }
@@ -273,8 +275,9 @@ fn the_ukrailway_workload_meets_its_ratchet() {
     assert_ratchet(&report);
     // Every entry executed and was answer-checked: one verified row each.
     for e in &report.entries {
-        assert_eq!(e.status, Status::Ok, "{}: {:?}", e.id, e.detail);
-        assert_eq!(e.rows, Some(1), "{}: one verified row", e.id);
+        let f = e.facts();
+        assert_eq!(f.status, Status::Ok, "{}: {:?}", e.id, f.detail);
+        assert_eq!(f.rows, Some(1), "{}: one verified row", e.id);
     }
     // The lane ran no scale factor and no seed policy — neither fact
     // exists for a one-size, literal-anchored workload.
@@ -361,8 +364,9 @@ fn assert_store_lane_ratchet(
     assert_eq!(report.entries.len(), entries, "{ids}");
     assert_ratchet(&report);
     for e in &report.entries {
-        assert_eq!(e.status, Status::Ok, "{}: {:?}", e.id, e.detail);
-        assert_eq!(e.rows, Some(rows_per_entry), "{}: its recorded rows", e.id);
+        let f = e.facts();
+        assert_eq!(f.status, Status::Ok, "{}: {:?}", e.id, f.detail);
+        assert_eq!(f.rows, Some(rows_per_entry), "{}: its recorded rows", e.id);
     }
     assert_eq!(report.sf, Some(ScaleFactor::Sf0_1));
     assert_eq!(report.seed_policy, None);
@@ -379,7 +383,11 @@ fn the_pathdb_workload_meets_its_ratchet_at_sf1() {
         return;
     }
     let report = run_corpus(&corpus_config(Workload::Pathdb, ScaleFactor::Sf1)).unwrap();
-    let run = report.entries.iter().filter(|e| e.rows.is_some()).count();
+    let run = report
+        .entries
+        .iter()
+        .filter(|e| e.facts().rows.is_some())
+        .count();
     assert_eq!(run, 26, "the spike's SF1 subset executes");
     assert_ratchet(&report);
 }

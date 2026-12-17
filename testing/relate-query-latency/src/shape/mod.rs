@@ -10,6 +10,7 @@
 //! product (thousands of cells) would not finish in minutes.
 
 pub mod graph;
+pub mod report;
 pub mod run;
 
 /// How many distinct start nodes the driver rows share: the axis the memo
