@@ -337,6 +337,14 @@ rate.
 - **Parallel state = bug.** No two tables, literal subsets, or second
   `match` over the same vocabulary — derive one from the other. Never
   split one exhaustive `match` into two glued by `_ =>`
+- **No implicit state machines — states and transitions are explicit.**
+  Never encode lifecycles, phases, modes, or protocol/iterator/parser states
+  as constellations of booleans (`started`, `closed`, `failed`, `exhausted`,
+  `in_quote`), paired or phase-gated `Option<T>` fields, or numeric/sentinel
+  stage counters. Model them as an explicit `enum` whose variants own the
+  state-specific data, with transitions driven by exhaustive `match` so
+  illegal or half-applied states are unrepresentable at compile time and
+  transitions are directly testable
 - **One public path.** Never `pub mod x` + re-export its items; new items
   are `pub(crate)` until a second crate needs them
 - **Layering.** Sibling-shared helpers go in the lowest shared module;
