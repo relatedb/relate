@@ -37,3 +37,4 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 relate-test-support = { workspace = true }
 tempfile = { workspace = true }
 proptest = { workspace = true }
+kla = { workspace = true }

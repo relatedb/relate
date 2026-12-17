@@ -6,7 +6,7 @@
 //! at its next cancellation check with a typed error whose message contains
 //! `"query cancelled"`.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// A cooperative cancellation flag shared between a query's caller and the
@@ -31,14 +31,64 @@ pub struct CancelToken {
     state: Arc<TokenState>,
 }
 
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum CancelState {
+    Running = 0,
+    Cancelled = 1,
+    TimedOut = 2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum CancelCause {
+    External,
+    TimedOut,
+}
+
+#[cfg(test)]
+impl CancelCause {
+    const ALL: [Self; 2] = [Self::External, Self::TimedOut];
+}
+
+impl CancelState {
+    fn from_u8(raw: u8) -> Self {
+        const RUNNING: u8 = CancelState::Running as u8;
+        const CANCELLED: u8 = CancelState::Cancelled as u8;
+        const TIMED_OUT: u8 = CancelState::TimedOut as u8;
+        match raw {
+            RUNNING => Self::Running,
+            CANCELLED => Self::Cancelled,
+            TIMED_OUT => Self::TimedOut,
+            other => unreachable!("invalid CancelState discriminant: {other}"),
+        }
+    }
+
+    fn target(cause: CancelCause) -> Self {
+        match cause {
+            CancelCause::External => Self::Cancelled,
+            CancelCause::TimedOut => Self::TimedOut,
+        }
+    }
+
+    fn is_cancelled(self) -> bool {
+        match self {
+            Self::Running => false,
+            Self::Cancelled | Self::TimedOut => true,
+        }
+    }
+
+    fn is_timed_out(self) -> bool {
+        match self {
+            Self::TimedOut => true,
+            Self::Running | Self::Cancelled => false,
+        }
+    }
+}
+
 /// The state every clone of a token shares: one allocation per token.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct TokenState {
-    cancelled: AtomicBool,
-    /// Set (before `cancelled`) only by the statement deadline
-    /// ([`crate::deadline`]): the cause that lets the engine answer
-    /// [`crate::Error::TimedOut`] rather than a plain cancellation.
-    timed_out: AtomicBool,
+    status: AtomicU8,
     /// The polled statement deadline (ADR-0815): nanoseconds from the
     /// process epoch, `0` for none.
     polled_at_nanos: AtomicU64,
@@ -51,6 +101,39 @@ struct TokenState {
     /// clock stride only runs while a deadline is set.
     #[cfg(any(target_arch = "wasm32", test))]
     signal_polls: AtomicU32,
+}
+
+impl Default for TokenState {
+    fn default() -> Self {
+        Self::with_state(CancelState::Running)
+    }
+}
+
+impl TokenState {
+    fn with_state(initial: CancelState) -> Self {
+        Self {
+            status: AtomicU8::new(initial as u8),
+            polled_at_nanos: AtomicU64::new(0),
+            polls: AtomicU32::new(0),
+            #[cfg(any(target_arch = "wasm32", test))]
+            signal: OnceLock::new(),
+            #[cfg(any(target_arch = "wasm32", test))]
+            signal_polls: AtomicU32::new(0),
+        }
+    }
+
+    fn cancel_state(&self) -> CancelState {
+        CancelState::from_u8(self.status.load(Ordering::Acquire))
+    }
+
+    fn transition(&self, cause: CancelCause) {
+        let _already_terminal = self.status.compare_exchange(
+            CancelState::Running as u8,
+            CancelState::target(cause) as u8,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
 }
 
 /// The host's cancel flag for a running statement (ADR-0870): element `0`
@@ -124,19 +207,18 @@ impl CancelToken {
 
     /// Cancel the query sharing this token. Idempotent.
     pub fn cancel(&self) {
-        self.state.cancelled.store(true, Ordering::Release);
+        self.state.transition(CancelCause::External);
     }
 
     /// Whether [`Self::cancel`] has been called on this token or any clone.
     pub fn is_cancelled(&self) -> bool {
-        self.state.cancelled.load(Ordering::Acquire)
+        self.state.cancel_state().is_cancelled()
     }
 
-    /// Cancel because the statement deadline passed. The cause is stored
-    /// first, so an observer that sees the cancellation also sees why.
+    /// Cancel because the statement deadline passed. The first terminal cause
+    /// wins atomically, so an observer never sees a torn or overwritten cause.
     pub(crate) fn cancel_timed_out(&self) {
-        self.state.timed_out.store(true, Ordering::Release);
-        self.cancel();
+        self.state.transition(CancelCause::TimedOut);
     }
 
     /// Set the polled deadline `budget_nanos` from now (ADR-0815);
@@ -202,7 +284,7 @@ impl CancelToken {
 
     /// Whether the cancellation (if any) came from the statement deadline.
     pub fn timed_out(&self) -> bool {
-        self.state.timed_out.load(Ordering::Acquire)
+        self.state.cancel_state().is_timed_out()
     }
 
     /// The one canonical cancellation poll (ADR-0111): `Ok(())` while the
@@ -238,113 +320,5 @@ pub fn check_cancelled(token: Option<&CancelToken>) -> crate::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-
-    #[test]
-    fn clones_share_the_flag() {
-        let token = CancelToken::new();
-        let clone = token.clone();
-        assert!(!clone.is_cancelled());
-        token.cancel();
-        assert!(clone.is_cancelled());
-        clone.cancel();
-        assert!(token.is_cancelled());
-    }
-
-    /// A polled deadline cancels with the timeout cause once it passes,
-    /// and clearing it first leaves the statement running.
-    #[test]
-    fn a_polled_deadline_times_the_token_out() {
-        let token = CancelToken::new();
-        token.set_polled_deadline(20_000_000);
-        assert!(token.check().is_ok());
-        std::thread::sleep(Duration::from_millis(40));
-        let mut polls = 0;
-        while token.check().is_ok() {
-            polls += 1;
-            assert!(polls <= 2 * CLOCK_STRIDE, "deadline never observed");
-        }
-        assert!(token.timed_out());
-        assert!(token.is_cancelled());
-
-        let cleared = CancelToken::new();
-        cleared.set_polled_deadline(0);
-        cleared.clear_polled_deadline();
-        for _ in 0..2 * CLOCK_STRIDE {
-            assert!(cleared.check().is_ok());
-        }
-        assert!(!cleared.timed_out());
-    }
-
-    fn signalled() -> (CancelToken, Arc<std::sync::atomic::AtomicI32>) {
-        let flag = Arc::new(std::sync::atomic::AtomicI32::new(0));
-        let token = CancelToken::new();
-        assert!(token.install_signal(CancelSignal(Arc::clone(&flag))));
-        (token, flag)
-    }
-
-    /// A raised host flag cancels at the next strided read with no timeout
-    /// set (the clock stride never runs then), and an unraised one never does.
-    #[test]
-    fn a_raised_signal_cancels_without_any_deadline() {
-        let (quiet, _flag) = signalled();
-        for _ in 0..4 * SIGNAL_STRIDE {
-            assert!(quiet.check().is_ok());
-        }
-        assert!(!quiet.is_cancelled());
-
-        let (token, flag) = signalled();
-        assert!(token.check().is_ok());
-        flag.store(1, Ordering::Release);
-        let mut polls = 0;
-        while token.check().is_ok() {
-            polls += 1;
-            assert!(polls <= 2 * SIGNAL_STRIDE, "flag never observed");
-        }
-        assert!(token.is_cancelled());
-        assert!(!token.timed_out());
-    }
-
-    /// Level-triggered: any non-zero value cancels, a flag raised before
-    /// the statement starts ends it at its first poll, and the engine never
-    /// writes the flag.
-    #[test]
-    fn the_signal_is_level_triggered_and_read_only() {
-        let (token, flag) = signalled();
-        flag.store(7, Ordering::Release);
-        assert!(token.check().is_err());
-        assert_eq!(flag.load(Ordering::Acquire), 7);
-    }
-
-    /// The first cause stands: an external cancel with a deadline armed
-    /// stays a plain cancellation when the deadline passes afterwards.
-    #[test]
-    fn an_external_cancel_keeps_its_cause_when_a_deadline_follows() {
-        let (token, flag) = signalled();
-        token.set_polled_deadline(20_000_000);
-        flag.store(1, Ordering::Release);
-        assert!(token.check().is_err());
-        std::thread::sleep(Duration::from_millis(40));
-        for _ in 0..2 * CLOCK_STRIDE {
-            assert!(token.check().is_err());
-        }
-        assert!(!token.timed_out());
-    }
-
-    /// The optional-handle poll: no token never cancels, and a cancelled
-    /// token yields the typed error.
-    #[test]
-    fn the_optional_poll_reads_its_token() {
-        assert!(check_cancelled(None).is_ok());
-        let token = CancelToken::new();
-        assert!(check_cancelled(Some(&token)).is_ok());
-        token.cancel();
-        assert_eq!(
-            check_cancelled(Some(&token)).unwrap_err(),
-            crate::Error::cancelled()
-        );
-    }
-}
+#[path = "cancel_tests.rs"]
+mod tests;

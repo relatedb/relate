@@ -9,6 +9,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use super::{Node, PropertyMap, Relationship, Value};
@@ -277,22 +278,81 @@ struct Remembered {
     depth: u32,
 }
 
-/// The thread's depth-scope state: how many [`SharedDepthScope`]s are open
-/// and what the outermost one remembers.
+/// The thread's depth-scope state: inactive outside any [`SharedDepthScope`],
+/// or active with its non-zero nesting count and remembered large lists.
 #[derive(Default)]
-struct ScopeState {
-    nesting: u32,
-    remembered: Vec<Remembered>,
+enum ScopeState {
+    #[default]
+    Inactive,
+    Active {
+        nesting: NonZeroU32,
+        remembered: Vec<Remembered>,
+    },
 }
 
 impl ScopeState {
-    fn is_active(&self) -> bool {
-        self.nesting > 0
+    fn enter(&mut self) {
+        match self {
+            Self::Inactive => {
+                *self = Self::Active {
+                    nesting: NonZeroU32::MIN,
+                    remembered: Vec::new(),
+                };
+            }
+            Self::Active { nesting, .. } => {
+                *nesting = nesting
+                    .checked_add(1)
+                    .expect("depth scope nesting overflowed u32");
+            }
+        }
+    }
+
+    fn exit(&mut self) -> Option<Vec<Remembered>> {
+        match std::mem::replace(self, Self::Inactive) {
+            Self::Inactive => {
+                unreachable!("a depth scope is dropped on the thread that entered it")
+            }
+            Self::Active {
+                nesting,
+                remembered,
+            } => match NonZeroU32::new(nesting.get() - 1) {
+                Some(next) => {
+                    *self = Self::Active {
+                        nesting: next,
+                        remembered,
+                    };
+                    None
+                }
+                None => Some(remembered),
+            },
+        }
+    }
+
+    fn remembered_memo(&self) -> HashMap<PayloadKey, u32> {
+        match self {
+            Self::Inactive => HashMap::new(),
+            Self::Active { remembered, .. } => remembered
+                .iter()
+                .map(|r| (payload_key(&r.list), r.depth))
+                .collect(),
+        }
+    }
+
+    fn remember(&mut self, list: &Arc<Vec<Value>>, depth: u32) -> Option<Remembered> {
+        let Self::Active { remembered, .. } = self else {
+            return None;
+        };
+        let evicted = (remembered.len() >= SHARED_DEPTH_CAPACITY).then(|| remembered.remove(0));
+        remembered.push(Remembered {
+            list: Arc::clone(list),
+            depth,
+        });
+        evicted
     }
 }
 
 thread_local! {
-    static SCOPE: RefCell<ScopeState> = RefCell::new(ScopeState::default());
+    static SCOPE: RefCell<ScopeState> = const { RefCell::new(ScopeState::Inactive) };
 }
 
 /// A scope inside which the depth walk remembers the depth of large lists it
@@ -313,7 +373,7 @@ pub struct SharedDepthScope(std::marker::PhantomData<*const ()>);
 impl SharedDepthScope {
     #[doc(hidden)]
     pub fn enter() -> Self {
-        SCOPE.with(|s| s.borrow_mut().nesting += 1);
+        with_scope(ScopeState::enter);
         Self(std::marker::PhantomData)
     }
 }
@@ -328,13 +388,7 @@ impl Clone for SharedDepthScope {
 
 impl Drop for SharedDepthScope {
     fn drop(&mut self) {
-        let released = with_scope(|s| {
-            s.nesting = s
-                .nesting
-                .checked_sub(1)
-                .expect("a depth scope is dropped on the thread that entered it");
-            (!s.is_active()).then(|| std::mem::take(&mut s.remembered))
-        });
+        let released = with_scope(ScopeState::exit);
         drop(released);
     }
 }
@@ -350,27 +404,11 @@ fn with_scope<R>(f: impl FnOnce(&mut ScopeState) -> R) -> R {
 /// The active scope's remembered depths, keyed like the walk's own memo, to
 /// seed it — so a remembered list is an ordinary memo hit.
 fn remembered_memo() -> HashMap<PayloadKey, u32> {
-    SCOPE.with(|s| {
-        s.borrow()
-            .remembered
-            .iter()
-            .map(|r| (payload_key(&r.list), r.depth))
-            .collect()
-    })
+    SCOPE.with(|s| s.borrow().remembered_memo())
 }
 
 fn remember_depth(list: &Arc<Vec<Value>>, depth: u32) {
-    let evicted = with_scope(|s| {
-        if !s.is_active() {
-            return None;
-        }
-        let evicted = (s.remembered.len() >= SHARED_DEPTH_CAPACITY).then(|| s.remembered.remove(0));
-        s.remembered.push(Remembered {
-            list: Arc::clone(list),
-            depth,
-        });
-        evicted
-    });
+    let evicted = with_scope(|s| s.remember(list, depth));
     drop(evicted);
 }
 
@@ -568,5 +606,48 @@ impl Value {
         let value = Value::map(values);
         value.check_depth()?;
         Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod scope_state_tests {
+    use super::*;
+
+    #[test]
+    fn scope_state_transitions_and_eviction() {
+        let mut state = ScopeState::default();
+        assert!(matches!(state, ScopeState::Inactive));
+        assert!(state.remembered_memo().is_empty());
+
+        let list = |n: i64| Arc::new(vec![Value::Int(n); 4]);
+        let l0 = list(0);
+        assert!(state.remember(&l0, 2).is_none());
+        assert!(state.remembered_memo().is_empty());
+
+        state.enter();
+        state.enter();
+        let lists: Vec<_> = (0..=SHARED_DEPTH_CAPACITY)
+            .map(|i| list(i as i64))
+            .collect();
+        for (i, item) in lists.iter().enumerate() {
+            let evicted = state.remember(item, (i + 1) as u32);
+            if i < SHARED_DEPTH_CAPACITY {
+                assert!(evicted.is_none());
+            } else {
+                let evicted = evicted.expect("capacity overflow evicts oldest entry");
+                assert_eq!(payload_key(&evicted.list), payload_key(&lists[0]));
+            }
+        }
+        assert_eq!(state.remembered_memo().len(), SHARED_DEPTH_CAPACITY);
+
+        assert!(state.exit().is_none());
+        assert_eq!(state.remembered_memo().len(), SHARED_DEPTH_CAPACITY);
+
+        let released = state
+            .exit()
+            .expect("outermost exit returns remembered entries");
+        assert_eq!(released.len(), SHARED_DEPTH_CAPACITY);
+        assert!(matches!(state, ScopeState::Inactive));
+        assert!(state.remembered_memo().is_empty());
     }
 }

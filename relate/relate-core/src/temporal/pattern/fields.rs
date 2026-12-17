@@ -20,12 +20,18 @@ pub(super) enum Era {
     Bc,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum YearField {
+    Proleptic(i64),
+    YearOfEra(i64),
+}
+
 /// The field values an instant pattern collected, before the target kind
 /// decides which of them it uses (CIP-228: a character outside the kind's
 /// checkmarks is parsed but ignored).
 #[derive(Default, Clone)]
 pub(super) struct Fields {
-    pub(super) year: Option<i64>,
+    pub(super) year: Option<YearField>,
     pub(super) week_year: Option<i64>,
     pub(super) month: Option<u32>,
     pub(super) day: Option<u32>,
@@ -45,8 +51,6 @@ pub(super) struct Fields {
     pub(super) milli_of_day: Option<i64>,
     pub(super) nano_of_day: Option<i64>,
     pub(super) am_pm: Option<bool>,
-    /// The `y` spelling is year-of-era; `u` is the proleptic year.
-    pub(super) year_of_era: bool,
     /// The parsed era, when the pattern named one: `BC`/`BCE` shifts a
     /// year-of-era by one, an absent era reads as `AD`.
     pub(super) era: Option<Era>,
@@ -58,12 +62,9 @@ impl Fields {
     /// The proleptic year: a `BC`/`BCE` era shifts a year-of-era (`y`) by
     /// one (44 BC is year -43); a proleptic `u` year is already absolute.
     pub(super) fn proleptic_year(&self) -> Option<i64> {
-        self.year.map(|year| {
-            if self.year_of_era && self.era == Some(Era::Bc) {
-                1 - year
-            } else {
-                year
-            }
+        self.year.map(|year| match year {
+            YearField::YearOfEra(y) if self.era == Some(Era::Bc) => 1 - y,
+            YearField::YearOfEra(y) | YearField::Proleptic(y) => y,
         })
     }
 
@@ -167,11 +168,15 @@ fn read_field(
             };
             match raw {
                 Some(raw) => {
-                    fields.year_of_era = letter == 'y';
-                    fields.year = Some(if count == 2 {
+                    let value = if count == 2 {
                         2000 + raw.value.rem_euclid(100)
                     } else {
                         raw.value
+                    };
+                    fields.year = Some(if letter == 'y' {
+                        YearField::YearOfEra(value)
+                    } else {
+                        YearField::Proleptic(value)
                     });
                     true
                 }
@@ -420,4 +425,29 @@ fn month_from_name(name: &str) -> Option<u32> {
 fn weekday_from_name(name: &str) -> Option<Weekday> {
     let index = match_name(name, &WEEKDAY_NAMES)?;
     Weekday::try_from(u8::try_from(index).ok()?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn year_field_resolves_proleptic_and_era_years() {
+        let mut fields = Fields::default();
+        assert_eq!(fields.proleptic_year(), None);
+
+        fields.year = Some(YearField::YearOfEra(44));
+        fields.era = Some(Era::Bc);
+        assert_eq!(fields.proleptic_year(), Some(-43));
+
+        fields.era = Some(Era::Ad);
+        assert_eq!(fields.proleptic_year(), Some(44));
+
+        fields.era = None;
+        assert_eq!(fields.proleptic_year(), Some(44));
+
+        fields.year = Some(YearField::Proleptic(44));
+        fields.era = Some(Era::Bc);
+        assert_eq!(fields.proleptic_year(), Some(44));
+    }
 }

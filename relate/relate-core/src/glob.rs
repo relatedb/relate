@@ -22,6 +22,12 @@ pub struct TextGlob {
     chars: Vec<char>,
 }
 
+#[derive(Clone, Copy)]
+struct StarMark {
+    pattern_idx: usize,
+    text_idx: usize,
+}
+
 impl TextGlob {
     pub fn compile(pattern: &str) -> Self {
         Self {
@@ -36,25 +42,35 @@ impl TextGlob {
         let pattern = &self.chars;
         let text: Vec<char> = text.chars().collect();
         let (mut pi, mut ti) = (0usize, 0usize);
-        // The last `*` seen and the text position it consumed up to.
-        let (mut star, mut mark) = (None, 0usize);
+        let mut star: Option<StarMark> = None;
         while ti < text.len() {
-            if pi < pattern.len() && (pattern[pi] == '?' || pattern[pi] == text[ti]) {
-                pi += 1;
-                ti += 1;
-            } else if pi < pattern.len() && pattern[pi] == '*' {
-                star = Some(pi);
-                mark = ti;
-                pi += 1;
-            } else if let Some(at) = star {
-                pi = at + 1;
-                mark += 1;
-                ti = mark;
-            } else {
-                return false;
+            match pattern.get(pi).copied() {
+                Some('*') => {
+                    star = Some(StarMark {
+                        pattern_idx: pi,
+                        text_idx: ti,
+                    });
+                    pi += 1;
+                }
+                Some('?') => {
+                    pi += 1;
+                    ti += 1;
+                }
+                Some(ch) if ch == text[ti] => {
+                    pi += 1;
+                    ti += 1;
+                }
+                _ => match star.as_mut() {
+                    Some(mark) => {
+                        mark.text_idx += 1;
+                        pi = mark.pattern_idx + 1;
+                        ti = mark.text_idx;
+                    }
+                    None => return false,
+                },
             }
         }
-        while pi < pattern.len() && pattern[pi] == '*' {
+        while pattern.get(pi).copied() == Some('*') {
             pi += 1;
         }
         pi == pattern.len()
@@ -230,5 +246,17 @@ mod tests {
         assert!(!TextGlob::compile("a?c").matches("ac"));
         assert!(TextGlob::compile("").matches(""));
         assert!(!TextGlob::compile("").matches("x"));
+    }
+
+    #[test]
+    fn star_mark_backtracking_handles_literal_stars_and_multi_star_restarts() {
+        assert!(TextGlob::compile("*b").matches("*ab"));
+        assert!(TextGlob::compile("a*b").matches("a*xb"));
+        assert!(TextGlob::compile("*").matches("*"));
+        assert!(TextGlob::compile("**").matches("*"));
+        assert!(TextGlob::compile("a*b*c").matches("axbxbxc"));
+        assert!(!TextGlob::compile("a*b*c").matches("axbxbxd"));
+        assert!(TextGlob::compile("a*").matches("a"));
+        assert!(TextGlob::compile("a***").matches("a"));
     }
 }

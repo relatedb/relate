@@ -150,24 +150,28 @@ impl PairSide {
     }
 }
 
-fn time_nanos_of(t: &Temporal, as_utc: bool) -> Option<i64> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TimeReading {
+    Wall,
+    Utc,
+}
+
+fn time_nanos_of(t: &Temporal, reading: TimeReading) -> Option<i64> {
     match t {
         Temporal::LocalTime(tm) => Some(time_to_nanos(*tm)),
-        Temporal::Time { time, offset } => Some(if as_utc {
-            utc_time_nanos(*time, *offset)
-        } else {
-            time_to_nanos(*time)
+        Temporal::Time { time, offset } => Some(match reading {
+            TimeReading::Utc => utc_time_nanos(*time, *offset),
+            TimeReading::Wall => time_to_nanos(*time),
         }),
         Temporal::Date(_) => Some(0),
         Temporal::LocalDateTime(dt) => Some(time_to_nanos(dt.time())),
-        Temporal::DateTime { utc, offset, .. } => {
-            if as_utc {
-                Some(time_to_nanos(utc.time()))
-            } else {
+        Temporal::DateTime { utc, offset, .. } => match reading {
+            TimeReading::Utc => Some(time_to_nanos(utc.time())),
+            TimeReading::Wall => {
                 let local = add_offset(*utc, *offset).ok()?;
                 Some(time_to_nanos(local.time()))
             }
-        }
+        },
         Temporal::Duration { .. } => None,
         Temporal::CivilDate { .. } => Some(0),
         Temporal::CivilDateTime { time, .. } => Some(time_to_nanos(*time)),
@@ -252,6 +256,15 @@ pub enum BetweenUnit {
     Months,
     Days,
     Seconds,
+}
+
+impl BetweenUnit {
+    fn requires_date(self) -> bool {
+        match self {
+            Self::Months | Self::Days => true,
+            Self::Full | Self::Seconds => false,
+        }
+    }
 }
 
 /// A civil value's parts: the unbounded-year calendar date ([`Ymd`]) and
@@ -441,11 +454,14 @@ enum PairDomain<'a> {
     /// Both operands are date-like and at least one is a genuinely civil
     /// value (unbounded i64 years): the exact i128 difference.
     Civil { a: CivilParts, b: CivilParts },
-    /// At least one operand is a time of day: compare within-day nanos, read
-    /// at UTC when both operands are zoned (`as_utc`). `both_times` marks a
-    /// pair with no date at all, whose month- and day-sized units are
-    /// undefined.
-    TimeOnly { as_utc: bool, both_times: bool },
+    /// Both operands are times of day: compare within-day nanos, read at UTC
+    /// when both are zoned (`TimeReading::Utc`). Month- and day-sized units
+    /// are undefined for a pair with no date.
+    BothTimes { reading: TimeReading },
+    /// One operand is a time of day and the other is dated (non-IANA datetime
+    /// or date-like): wall-clock within-day nanos, never at UTC, keeping the
+    /// zero-month/zero-day reading.
+    TimeAndDated,
     /// An offset time against a datetime: the time borrows the datetime's
     /// wall date (`ctx`) at its own offset, and the instant span between
     /// the two is the difference, all nanoseconds — the time side has no
@@ -534,9 +550,12 @@ fn pair_domain<'a>(a: &'a Temporal, b: &'a Temporal) -> PairDomain<'a> {
     use OperandShape::*;
     match (operand_shape(a), operand_shape(b)) {
         // Both time-of-day: within-day nanos, read at UTC when both zoned.
-        (Time { zoned: za }, Time { zoned: zb }) => PairDomain::TimeOnly {
-            as_utc: za && zb,
-            both_times: true,
+        (Time { zoned: za }, Time { zoned: zb }) => PairDomain::BothTimes {
+            reading: if za && zb {
+                TimeReading::Utc
+            } else {
+                TimeReading::Wall
+            },
         },
         // An offset time against any datetime: the time takes the
         // datetime's date, keeping its own offset, and the pair compares
@@ -549,10 +568,7 @@ fn pair_domain<'a>(a: &'a Temporal, b: &'a Temporal) -> PairDomain<'a> {
         (Time { zoned: false }, DateTime { zone: None, .. })
         | (DateTime { zone: None, .. }, Time { zoned: false })
         | (Time { .. }, Naive(_) | Other)
-        | (Naive(_) | Other, Time { .. }) => PairDomain::TimeOnly {
-            as_utc: false,
-            both_times: false,
-        },
+        | (Naive(_) | Other, Time { .. }) => PairDomain::TimeAndDated,
         // A local time against an IANA-zoned datetime reads the pair at
         // its zone.
         (
@@ -691,25 +707,46 @@ fn zoned_pair_duration(
     )
 }
 
+fn time_only_duration(
+    a: &Temporal,
+    b: &Temporal,
+    reading: TimeReading,
+    unit: BetweenUnit,
+) -> Result<Temporal> {
+    let (a_nanos, b_nanos) = map_pair(a, b, |t| time_nanos_of(t, reading))?;
+    shaped_duration(
+        BetweenFields::from_nanos(i128::from(b_nanos) - i128::from(a_nanos)),
+        unit,
+    )
+}
+
+impl PairDomain<'_> {
+    fn check_unit(&self, unit: BetweenUnit) -> Result<()> {
+        match self {
+            Self::BothTimes { .. } if unit.requires_date() => {
+                Err(Error::ty("Unsupported unit for a pair of times"))
+            }
+            Self::BothTimes { .. }
+            | Self::TimeAndDated
+            | Self::Civil { .. }
+            | Self::TimeInstant { .. }
+            | Self::Zoned { .. }
+            | Self::ZonedPair { .. }
+            | Self::Wall => Ok(()),
+        }
+    }
+}
+
 pub fn duration_between_unit(a: &Temporal, b: &Temporal, unit: BetweenUnit) -> Result<Temporal> {
-    match pair_domain(a, b) {
+    let domain = pair_domain(a, b);
+    domain.check_unit(unit)?;
+    match domain {
         PairDomain::Civil {
             a: a_parts,
             b: b_parts,
         } => shaped_duration(calendar_fields(a_parts, b_parts)?, unit),
-        PairDomain::TimeOnly { as_utc, both_times } => {
-            let (a_nanos, b_nanos) = map_pair(a, b, |t| time_nanos_of(t, as_utc))?;
-            // Two times have no date at all, so a month- or day-sized unit
-            // is undefined between them; a time against a dated value keeps
-            // the zero-month/zero-day reading.
-            if both_times && matches!(unit, BetweenUnit::Months | BetweenUnit::Days) {
-                return Err(Error::ty("Unsupported unit for a pair of times"));
-            }
-            shaped_duration(
-                BetweenFields::from_nanos(i128::from(b_nanos) - i128::from(a_nanos)),
-                unit,
-            )
-        }
+        PairDomain::BothTimes { reading } => time_only_duration(a, b, reading, unit),
+        PairDomain::TimeAndDated => time_only_duration(a, b, TimeReading::Wall, unit),
         PairDomain::TimeInstant { ctx } => {
             let (da, db) = map_pair(a, b, |t| offset_instant(t, ctx))?;
             let span = (db - da).num_nanoseconds().ok_or_else(range_err)?;
@@ -724,5 +761,52 @@ pub fn duration_between_unit(a: &Temporal, b: &Temporal, unit: BetweenUnit) -> R
             let (da, db) = map_pair(a, b, wall_dt)?;
             calendar_duration(da, db, unit)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::NaiveDate;
+
+    use super::*;
+
+    #[test]
+    fn pair_domain_distinguishes_both_times_from_time_and_dated() {
+        let zoned_a = Temporal::Time {
+            time: NaiveTime::from_hms_opt(10, 0, 0).unwrap(),
+            offset: 3600,
+        };
+        let zoned_b = Temporal::Time {
+            time: NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
+            offset: 7200,
+        };
+        let local_t = Temporal::LocalTime(NaiveTime::from_hms_opt(10, 0, 0).unwrap());
+        let date = Temporal::Date(NaiveDate::from_ymd_opt(2026, 6, 1).unwrap());
+
+        assert!(matches!(
+            pair_domain(&zoned_a, &zoned_b),
+            PairDomain::BothTimes {
+                reading: TimeReading::Utc
+            }
+        ));
+        assert!(matches!(
+            pair_domain(&zoned_a, &local_t),
+            PairDomain::BothTimes {
+                reading: TimeReading::Wall
+            }
+        ));
+        assert!(matches!(
+            pair_domain(&local_t, &date),
+            PairDomain::TimeAndDated
+        ));
+        assert!(matches!(
+            pair_domain(&zoned_a, &date),
+            PairDomain::TimeAndDated
+        ));
+
+        assert!(duration_between_unit(&zoned_a, &zoned_b, BetweenUnit::Days).is_err());
+        assert!(duration_between_unit(&zoned_a, &zoned_b, BetweenUnit::Months).is_err());
+        assert!(duration_between_unit(&zoned_a, &date, BetweenUnit::Days).is_ok());
+        assert!(duration_between_unit(&local_t, &date, BetweenUnit::Months).is_ok());
     }
 }

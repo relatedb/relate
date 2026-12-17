@@ -205,10 +205,7 @@ mod native {
     }
 
     pub(super) static POOL: LoadPool = LoadPool {
-        slots: Mutex::new(Slots {
-            pid: None,
-            senders: Vec::new(),
-        }),
+        slots: Mutex::new(Slots::Uninitialized),
     };
 
     pub(super) fn on_worker() -> bool {
@@ -226,9 +223,40 @@ mod native {
     /// that sent it waits forever. A pid that is not ours means the senders
     /// belong to a parent and are forgotten (without touching the parent's
     /// channels) before any slot is used.
-    pub(super) struct Slots {
-        pid: Option<NonZeroU32>,
-        pub(super) senders: Vec<mpsc::Sender<Job>>,
+    pub(super) enum Slots {
+        Uninitialized,
+        Owned {
+            pid: NonZeroU32,
+            senders: Vec<mpsc::Sender<Job>>,
+        },
+    }
+
+    impl Slots {
+        pub(super) fn senders_for_pid(&mut self, pid: NonZeroU32) -> &mut Vec<mpsc::Sender<Job>> {
+            if !matches!(self, Self::Owned { pid: owner, .. } if *owner == pid) {
+                if let Self::Owned { senders, .. } = std::mem::replace(
+                    self,
+                    Self::Owned {
+                        pid,
+                        senders: Vec::new(),
+                    },
+                ) {
+                    std::mem::forget(senders);
+                }
+            }
+            match self {
+                Self::Owned { senders, .. } => senders,
+                Self::Uninitialized => unreachable!("Slots was initialized for pid"),
+            }
+        }
+
+        #[cfg(test)]
+        pub(super) fn len(&self) -> usize {
+            match self {
+                Self::Uninitialized => 0,
+                Self::Owned { senders, .. } => senders.len(),
+            }
+        }
     }
 
     /// The results of one `run`, and how many of its jobs are unfinished.
@@ -276,14 +304,7 @@ mod native {
         fn senders(&self, lanes: usize) -> Vec<mpsc::Sender<Job>> {
             let mut guard = lock(&self.slots);
             let pid = NonZeroU32::new(std::process::id()).expect("a process id is never zero");
-            if guard.pid.is_some_and(|owner| owner != pid) {
-                // Forked: forget the parent's senders rather than drop them,
-                // since dropping touches channel state that the parent's
-                // threads own.
-                std::mem::forget(std::mem::take(&mut guard.senders));
-            }
-            guard.pid = Some(pid);
-            let slots = &mut guard.senders;
+            let slots = guard.senders_for_pid(pid);
             while slots.len() < lanes {
                 let (tx, rx) = mpsc::channel::<Job>();
                 thread::Builder::new()
@@ -441,7 +462,7 @@ mod tests {
         assert!(seen
             .iter()
             .all(|(_, name)| name == "relate-load-0" || name == "relate-load-1"));
-        assert!(lock(&native::POOL.slots).senders.len() <= 2);
+        assert!(lock(&native::POOL.slots).len() <= 2);
     }
 
     /// A child made by `fork()` inherits the pool's senders but not its
@@ -574,5 +595,26 @@ mod tests {
         assert_eq!(trackers[0].peak_bytes(), 200);
         assert_eq!(trackers[1].peak_bytes(), 14);
         drop(record_transient_lease(5)); // outside a scope: inert
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn slots_state_transitions_preserve_same_pid_and_forget_across_fork() {
+        use std::num::NonZeroU32;
+        use std::sync::mpsc;
+
+        let pid1 = NonZeroU32::new(100).unwrap();
+        let pid2 = NonZeroU32::new(200).unwrap();
+        let mut slots = native::Slots::Uninitialized;
+        assert_eq!(slots.len(), 0);
+
+        let (tx, rx) = mpsc::channel();
+        slots.senders_for_pid(pid1).push(tx);
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots.senders_for_pid(pid1).len(), 1);
+
+        assert!(slots.senders_for_pid(pid2).is_empty());
+        assert_eq!(slots.len(), 0);
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
     }
 }

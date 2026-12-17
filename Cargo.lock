@@ -3711,6 +3711,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "js-sys",
+ "kla",
  "libc",
  "proptest",
  "relate-model",

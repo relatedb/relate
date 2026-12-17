@@ -118,6 +118,70 @@ struct Component {
     frac_digits: Option<usize>,
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
+enum ScanState {
+    #[default]
+    Idle,
+    SignMinus,
+    Digits {
+        negative: bool,
+        buf: String,
+    },
+}
+
+enum ScanStep {
+    Continue,
+    Emit {
+        negative: bool,
+        buf: String,
+        unit: char,
+    },
+}
+
+fn is_numeral_char(c: char) -> bool {
+    c.is_ascii_digit() || c == '.'
+}
+
+impl ScanState {
+    fn feed(&mut self, c: char) -> Result<ScanStep> {
+        let state = std::mem::take(self);
+        match (state, c) {
+            (Self::Idle, '-') => {
+                *self = Self::SignMinus;
+                Ok(ScanStep::Continue)
+            }
+            (sign @ (Self::Idle | Self::SignMinus), c) if is_numeral_char(c) => {
+                *self = Self::Digits {
+                    negative: matches!(sign, Self::SignMinus),
+                    buf: String::from(c),
+                };
+                Ok(ScanStep::Continue)
+            }
+            (Self::Digits { negative, mut buf }, c) if is_numeral_char(c) => {
+                buf.push(c);
+                *self = Self::Digits { negative, buf };
+                Ok(ScanStep::Continue)
+            }
+            (Self::Digits { negative, buf }, unit) => {
+                *self = Self::Idle;
+                Ok(ScanStep::Emit {
+                    negative,
+                    buf,
+                    unit,
+                })
+            }
+            (Self::Idle | Self::SignMinus, _) => Err(unparseable_duration_text()),
+        }
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        match std::mem::take(self) {
+            Self::Idle => Ok(()),
+            Self::SignMinus | Self::Digits { .. } => Err(unparseable_duration_text()),
+        }
+    }
+}
+
 /// The component scanner for one half of an ISO duration. It owns the
 /// numeral accumulation, the one-sign-per-numeral rule and the
 /// empty/trailing/dangling validation; [`parse_duration_part`] keeps the
@@ -125,8 +189,7 @@ struct Component {
 /// decimal-only-in-the-last-component rule the scanner only reports on.
 struct ComponentScanner<'a> {
     chars: std::str::Chars<'a>,
-    num: String,
-    sign: i64,
+    state: ScanState,
 }
 
 impl<'a> ComponentScanner<'a> {
@@ -134,8 +197,7 @@ impl<'a> ComponentScanner<'a> {
     fn new(s: &'a str) -> Self {
         Self {
             chars: s.chars(),
-            num: String::new(),
-            sign: 1,
+            state: ScanState::Idle,
         }
     }
 
@@ -145,45 +207,27 @@ impl<'a> ComponentScanner<'a> {
     /// digit is [`split_duration_numeral`]'s own rejection.
     fn next_component(&mut self) -> Result<Option<Component>> {
         for c in self.chars.by_ref() {
-            if c == '-' && self.num.is_empty() {
-                // One sign per numeral: a repeated `-` (`P--1Y`, `P1Y--2M`)
-                // would otherwise re-assign the same value and silently accept
-                // the malformed component.
-                if self.sign == -1 {
-                    return Err(unparseable_duration_text());
-                }
-                self.sign = -1;
-                continue;
+            if let ScanStep::Emit {
+                negative,
+                buf,
+                unit,
+            } = self.state.feed(c)?
+            {
+                let (whole, frac, frac_digits) = split_duration_numeral(&buf)?;
+                let (whole, frac) = if negative {
+                    (whole.checked_neg().ok_or_else(range_err)?, -frac)
+                } else {
+                    (whole, frac)
+                };
+                return Ok(Some(Component {
+                    whole,
+                    frac,
+                    unit,
+                    frac_digits,
+                }));
             }
-            if c.is_ascii_digit() || c == '.' {
-                self.num.push(c);
-                continue;
-            }
-            let (whole, frac, frac_digits) = split_duration_numeral(&self.num)?;
-            self.num.clear();
-            // The grammar applies the numeral's sign once, here; the
-            // accumulator then takes signed values only (the same convention
-            // as `add`).
-            let whole = whole
-                .checked_mul(i128::from(self.sign))
-                .ok_or_else(range_err)?;
-            let frac = frac * self.sign as f64;
-            self.sign = 1;
-            return Ok(Some(Component {
-                whole,
-                frac,
-                unit: c,
-                frac_digits,
-            }));
         }
-        // Only a unit letter flushes a component. A trailing numeral with no
-        // unit (`P12`, `PT5H12`) is not a component and must not be dropped,
-        // and neither is a dangling sign (`PT-`, `P1Y-`): a sign only ever
-        // qualifies a numeral that follows it, so `sign != 1` here means one
-        // was never consumed.
-        if !self.num.is_empty() || self.sign != 1 {
-            return Err(unparseable_duration_text());
-        }
+        self.state.finish()?;
         Ok(None)
     }
 }
@@ -528,3 +572,7 @@ fn parse_duration_date_field(field: &str) -> Result<i128> {
         .parse::<i128>()
         .map_err(|_| unparseable_duration_text())
 }
+
+#[cfg(test)]
+#[path = "duration_kla_tests.rs"]
+mod tests;
