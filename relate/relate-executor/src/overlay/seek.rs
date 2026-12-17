@@ -39,12 +39,12 @@ impl<'a> ExecGraph<'a> {
         // The base's own answer carries the both-empty policy (its only
         // `None` is the `Unindexed` arm), so the overlay propagates it
         // instead of re-checking the fact beside a handled form of it.
-        let Some(cell) = self.scratch else {
-            // The read-only view: the base answer is already
-            // visibility-filtered at the snapshot and nothing merges into
-            // it, so the capped answer is the view's own.
+        if !self.overlay_changes_node_membership() {
             return self.base.lookup_nodes_upto_at(labels, props, ts, cap);
-        };
+        }
+        let cell = self
+            .scratch
+            .expect("overlay_changes_node_membership requires scratch");
         // A view with write scratch asks the base uncapped: a truncated
         // base subset could lose members to the scratch's deletions.
         let mut ids = self.base.lookup_nodes_upto_at(labels, props, ts, None)?;
@@ -188,7 +188,7 @@ impl<'a> ExecGraph<'a> {
         values: &EqualityValues,
         cap: usize,
     ) -> Option<Vec<NodeId>> {
-        if self.scratch.is_some() {
+        if self.overlay_changes_node_membership() {
             return self.merge_scratch_lookup(
                 labels,
                 key,
@@ -249,6 +249,30 @@ impl<'a> ExecGraph<'a> {
         )
     }
 
+    pub(crate) fn lookup_single_prop_upto(
+        &self,
+        label: &str,
+        key: &str,
+        value: &Value,
+        cap: Option<usize>,
+    ) -> Vec<NodeId> {
+        if !self.overlay_changes_node_membership() {
+            return self.base.lookup_single_prop_upto_at(
+                label,
+                key,
+                value,
+                self.snapshot_ts(),
+                cap,
+            );
+        }
+        self.lookup_nodes_upto(
+            &[label.to_string()],
+            &BTreeMap::from([(key.to_string(), value.clone())]),
+            cap,
+        )
+        .unwrap_or_default()
+    }
+
     fn merge_scratch_lookup(
         &self,
         labels: &[String],
@@ -256,6 +280,9 @@ impl<'a> ExecGraph<'a> {
         pred: impl Fn(&Value) -> bool,
         base: Option<Vec<NodeId>>,
     ) -> Option<Vec<NodeId>> {
+        if !self.overlay_changes_node_membership() {
+            return base;
+        }
         let mut ids = base?;
         ids.retain(|id| self.node_exists(*id));
         if let Some(cell) = self.scratch {

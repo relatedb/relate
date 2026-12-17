@@ -123,6 +123,24 @@ impl Graph {
     ) -> Option<Vec<NodeId>> {
         let slice = values.as_slice();
         match self.values_equality_route(labels, key, slice) {
+            EqualityRoute::Declared if labels.len() == 1 && slice.len() == 1 => self
+                .lookup_single_prop_indexed_at(
+                    &labels[0],
+                    key,
+                    &slice[0],
+                    ts,
+                    None,
+                    super::index_lookup::StoreConsult::Consult,
+                ),
+            EqualityRoute::Postings if labels.len() == 1 && slice.len() == 1 => self
+                .lookup_single_prop_indexed_at(
+                    &labels[0],
+                    key,
+                    &slice[0],
+                    ts,
+                    None,
+                    super::index_lookup::StoreConsult::Consult,
+                ),
             EqualityRoute::Declared => self.lookup_range_values(labels, key, values, ts),
             EqualityRoute::Postings => Some(self.postings_equality_serve(labels, key, values, ts)),
             EqualityRoute::Scan => self.prop_store_equality(labels, key, slice, ts, None),
@@ -326,6 +344,19 @@ impl Graph {
         self.drain_pair(&self.indexes.range_pairs, lid, kid);
         let st = self.indexes.range_pairs.get(&(lid, kid))?;
         Some(order::equality_ids(&st, value))
+    }
+
+    pub(in crate::graph) fn range_equality_each(
+        &self,
+        lid: LabelId,
+        kid: PropKeyId,
+        value: &Value,
+        visit: impl FnMut(NodeId) -> std::ops::ControlFlow<()>,
+    ) -> Option<()> {
+        self.drain_pair(&self.indexes.range_pairs, lid, kid);
+        let st = self.indexes.range_pairs.get(&(lid, kid))?;
+        order::equality_each(&st, value, visit);
+        Some(())
     }
 
     pub(crate) fn lookup_spatial_seek(

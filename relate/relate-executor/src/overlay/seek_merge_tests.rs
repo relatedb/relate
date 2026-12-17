@@ -290,3 +290,72 @@ fn postings_served_lookup_merges_base_and_scratch_halves() {
     twins.sort_unstable();
     assert_eq!(view.lookup_nodes(&e, &needle), Some(twins));
 }
+
+#[test]
+fn overlay_lookup_single_prop_upto_read_and_rel_and_node_mutating_views() {
+    let g = Graph::default();
+    let a = g
+        .create_node(
+            vec!["Node".into()],
+            BTreeMap::from([("key".into(), Value::Int(1))]),
+        )
+        .unwrap();
+    let b = g
+        .create_node(
+            vec!["Node".into()],
+            BTreeMap::from([("key".into(), Value::Int(2))]),
+        )
+        .unwrap();
+
+    // 1. Read-only view
+    let read_view = ExecGraph::read(&g);
+    assert!(!read_view.overlay_changes_node_membership());
+    assert_eq!(
+        read_view.lookup_single_prop_upto("Node", "key", &Value::Int(1), None),
+        vec![a]
+    );
+
+    // 2. Relationship-only write view
+    let scratch_rel = write_scratch(&g);
+    let rel_view = ExecGraph::write(&g, &scratch_rel);
+    rel_view
+        .create_rel(a, b, "CONNECTS".to_string(), BTreeMap::new())
+        .unwrap();
+    assert!(
+        !rel_view.overlay_changes_node_membership(),
+        "creating relationships does not change node membership"
+    );
+    assert_eq!(
+        rel_view.lookup_single_prop_upto("Node", "key", &Value::Int(1), None),
+        vec![a]
+    );
+
+    // 3. Node-mutating write view:
+    // 3a. Created node
+    let scratch_node = write_scratch(&g);
+    let mut_view = ExecGraph::write(&g, &scratch_node);
+    let c = mut_view
+        .create_node(
+            vec!["Node".into()],
+            BTreeMap::from([("key".into(), Value::Int(3))]),
+        )
+        .unwrap();
+    assert!(mut_view.overlay_changes_node_membership());
+    assert_eq!(
+        mut_view.lookup_single_prop_upto("Node", "key", &Value::Int(3), None),
+        vec![c]
+    );
+
+    // 3b. Updated property
+    mut_view.set_property_node(a, "key", Value::Int(99));
+    assert_eq!(
+        mut_view.lookup_single_prop_upto("Node", "key", &Value::Int(99), None),
+        vec![a]
+    );
+
+    // 3c. Deleted node
+    mut_view.delete_node(b, false);
+    assert!(mut_view
+        .lookup_single_prop_upto("Node", "key", &Value::Int(2), None)
+        .is_empty());
+}

@@ -275,6 +275,7 @@ mod rel8_2704_negated_label_index_seek;
 mod rel8_2951_exists_unbounded_profile;
 mod rel8_3167_empty_group_by_next;
 mod rel8_3653_insert_no_dynamic_labels;
+mod rel8_3697_single_key_equality_seek;
 mod restated_projection;
 mod restore_exact_props;
 mod return_item_column_names;
