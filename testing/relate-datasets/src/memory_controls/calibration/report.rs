@@ -2,9 +2,12 @@
 //! and report records, and the fits and spreads that summarize a matrix of
 //! observations. The measurement protocol stays in the parent module.
 
-use serde::Serialize;
+use std::fmt;
 
-use super::{FamilySpec, FAMILIES, SHAPES};
+use serde::{Serialize, Serializer};
+
+use super::SHAPES;
+use crate::memory_controls::harness::WorkspaceFamily;
 
 /// The one logical-byte total the equal-total shapes share. A shape is
 /// equal-total when its target times its holder count is this total; the
@@ -22,7 +25,7 @@ fn equal_total_shapes() -> impl Iterator<Item = (u64, usize)> {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PeakCalibrationObservation {
-    pub family: String,
+    pub family: WorkspaceFamily,
     /// Logical bytes the shape asked the hold to reach.
     pub target_logical_bytes: u64,
     pub holders: usize,
@@ -48,7 +51,7 @@ pub struct PeakCalibrationObservation {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PeakCalibrationSummary {
-    pub family: String,
+    pub family: Scope,
     pub observations: usize,
     pub rss_slope: f64,
     pub rss_intercept_bytes: f64,
@@ -99,25 +102,24 @@ pub struct PeakCalibrationReport {
 
 /// What a summary covers: one family's observations, or every observation
 /// for the overall row.
-#[derive(Clone, Copy)]
-pub(super) enum Scope {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
     Overall,
-    Family(&'static FamilySpec),
+    Family(WorkspaceFamily),
 }
 
 impl Scope {
-    /// The wire name: the family's, or `overall`.
-    fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Overall => "overall",
-            Self::Family(spec) => spec.name,
+            Self::Family(family) => family.as_str(),
         }
     }
 
-    fn covers(self, row: &PeakCalibrationObservation) -> bool {
+    pub fn covers(self, row: &PeakCalibrationObservation) -> bool {
         match self {
             Self::Overall => true,
-            Self::Family(spec) => row.family == spec.name,
+            Self::Family(family) => row.family == family,
         }
     }
 
@@ -188,7 +190,7 @@ pub(super) fn summarize_family(
     let cgroup_single_points = logical_byte_points(&single, |row| row.cgroup_delta_bytes);
     let cgroup_single = linear_fit(&cgroup_single_points);
     Ok(PeakCalibrationSummary {
-        family: name.to_string(),
+        family: scope,
         observations: rows.len(),
         rss_slope: rss_fit.slope,
         rss_intercept_bytes: rss_fit.intercept,
@@ -246,7 +248,7 @@ fn max_abs_residual(points: &[(f64, f64)], fit: Fit) -> f64 {
 /// and any future per-shape statistic go through it.
 fn shape_values(
     rows: &[&PeakCalibrationObservation],
-    family: &str,
+    family: WorkspaceFamily,
     target: u64,
     holders: usize,
     value: &impl Fn(&PeakCalibrationObservation) -> Option<f64>,
@@ -264,9 +266,9 @@ fn repeat_spread(
     value: impl Fn(&PeakCalibrationObservation) -> Option<f64>,
 ) -> Option<f64> {
     let mut largest = None::<f64>;
-    for spec in FAMILIES {
+    for &family in WorkspaceFamily::ALL {
         for &(target, holders) in SHAPES {
-            let values = shape_values(rows, spec.name, target, holders, &value);
+            let values = shape_values(rows, family, target, holders, &value);
             if values.len() > 1 {
                 let (min, max) = min_max(&values);
                 largest = Some(largest.unwrap_or(0.0).max(max - min));
@@ -281,18 +283,19 @@ fn equal_total_spread(
     value: impl Fn(&PeakCalibrationObservation) -> Option<f64>,
 ) -> Option<f64> {
     let mut largest = None::<f64>;
-    for spec in FAMILIES {
-        let means = equal_total_shapes()
-            .filter_map(|(target, holders)| {
-                let values = shape_values(rows, spec.name, target, holders, &value);
+    for &family in WorkspaceFamily::ALL {
+        let Some(means) = equal_total_shapes()
+            .map(|(target, holders)| {
+                let values = shape_values(rows, family, target, holders, &value);
                 (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
             })
-            .collect::<Vec<_>>();
-        if means.len() == equal_total_shapes().count() {
-            let (min, max) = min_max(&means);
-            if min > 0.0 {
-                largest = Some(largest.unwrap_or(0.0).max(max / min - 1.0));
-            }
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        let (min, max) = min_max(&means);
+        if min > 0.0 {
+            largest = Some(largest.unwrap_or(0.0).max(max / min - 1.0));
         }
     }
     largest
@@ -353,10 +356,22 @@ fn linear_fit(points: &[(f64, f64)]) -> Option<Fit> {
     })
 }
 
+impl fmt::Display for Scope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl Serialize for Scope {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory_controls::calibration::family_spec;
+    use crate::memory_controls::harness::WorkspaceFamily;
 
     #[test]
     fn linear_fit_recovers_slope_and_intercept() {
@@ -372,7 +387,7 @@ mod tests {
 
     fn observation(target: u64, holders: usize, held: u64, rss: u64) -> PeakCalibrationObservation {
         PeakCalibrationObservation {
-            family: "create".into(),
+            family: WorkspaceFamily::Create,
             target_logical_bytes: target,
             holders,
             repetition: 0,
@@ -401,24 +416,24 @@ mod tests {
             observation(bytes(2048), 2, bytes(4096), bytes(4096) * 2 + holder),
             observation(bytes(1024), 4, bytes(4096), bytes(4096) * 2 + 3 * holder),
         ];
-        let summary = summarize_family(Scope::Family(family_spec("create").unwrap()), &rows)
-            .expect("summary");
+        let summary =
+            summarize_family(Scope::Family(WorkspaceFamily::Create), &rows).expect("summary");
+        assert_eq!(serde_json::to_value(&summary).unwrap()["family"], "create");
         assert!((summary.rss_single_holder_slope - 2.0).abs() < 1e-9);
         assert!((summary.rss_single_holder_r_squared - 1.0).abs() < 1e-9);
         let per_holder = summary.rss_per_holder_bytes.expect("per-holder cost");
         assert!((per_holder - holder as f64).abs() < 1.0, "{per_holder}");
         assert!(summary.rss_slope > summary.rss_single_holder_slope);
-        assert!(summarize_family(Scope::Overall, &rows)
-            .expect("summary")
-            .rss_per_holder_bytes
-            .is_none());
-        assert!(summarize_family(Scope::Family(family_spec("sort").unwrap()), &rows).is_err());
+        let overall = summarize_family(Scope::Overall, &rows).expect("summary");
+        assert_eq!(serde_json::to_value(&overall).unwrap()["family"], "overall");
+        assert!(overall.rss_per_holder_bytes.is_none());
+        assert!(summarize_family(Scope::Family(WorkspaceFamily::Sort), &rows).is_err());
     }
 
     #[test]
     fn observation_serializes_raw_process_and_cgroup_samples() {
         let observation = PeakCalibrationObservation {
-            family: "sort".into(),
+            family: WorkspaceFamily::Sort,
             target_logical_bytes: 40_960,
             holders: 2,
             repetition: 0,

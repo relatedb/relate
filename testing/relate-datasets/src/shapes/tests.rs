@@ -485,3 +485,39 @@ fn next_statement_toward_takes_the_closing_edge_one_relationship_short() {
     flat.ack().unwrap();
     assert!(flat.next_statement_toward(2_000, 1).unwrap().is_none());
 }
+
+#[test]
+fn fanout_step_transitions_nack_and_wraps_hubs() {
+    let mut fanout = FillCursor::new(GraphShape::Fanout, 1, IndexCounts::NONE);
+    assert!(fanout.ack().is_err());
+    assert!(fanout.nack().is_err());
+
+    let hubs = fanout.next_statement().unwrap().unwrap();
+    assert!(hubs.contains(":Hub") && hubs.contains("range(0, 15)"));
+    assert!(fanout.next_statement().is_err());
+    fanout.nack().unwrap();
+    assert_eq!((fanout.nodes, fanout.rels), (0, 0));
+
+    let hubs_retry = fanout.next_statement().unwrap().unwrap();
+    assert_eq!(hubs_retry, hubs);
+    fanout.ack().unwrap();
+    assert_eq!((fanout.nodes, fanout.rels), (16, 0));
+
+    let first_leaf = fanout.next_statement().unwrap().unwrap();
+    assert!(first_leaf.contains("Hub {id: 0}") && first_leaf.contains("range(0, 1999)"));
+    fanout.nack().unwrap();
+    assert_eq!(fanout.next_statement().unwrap().unwrap(), first_leaf);
+    fanout.ack().unwrap();
+
+    for hub in 1..16u32 {
+        let leaf = fanout.next_statement().unwrap().unwrap();
+        assert!(leaf.contains(&format!("Hub {{id: {hub}}}")));
+        assert!(leaf.contains("range(0, 1999)"));
+        fanout.ack().unwrap();
+    }
+
+    let wrapped = fanout.next_statement().unwrap().unwrap();
+    assert!(wrapped.contains("Hub {id: 0}") && wrapped.contains("range(2000, 3999)"));
+    fanout.ack().unwrap();
+    assert_eq!((fanout.nodes, fanout.rels), (16 + 17 * 2_000, 17 * 2_000));
+}

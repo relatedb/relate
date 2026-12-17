@@ -11,14 +11,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::memory_controls::harness::{
-    self, connect_addr, CaseReport, Config, ServeLimits, Server,
+    self, connect_addr, CaseKind, CaseMeasures, CaseReport, Config, ControlCase, ServeLimits,
+    Server, WorkspaceFamily,
 };
 use relate_test_support::bolt::client::Session;
 
 mod report;
 
-use report::{summarize_family, Scope};
-pub use report::{PeakCalibrationObservation, PeakCalibrationReport, PeakCalibrationSummary};
+use report::summarize_family;
+pub use report::{
+    PeakCalibrationObservation, PeakCalibrationReport, PeakCalibrationSummary, Scope,
+};
 
 const BATCH: i64 = 500;
 const PAYLOAD_BYTES: usize = 256;
@@ -48,113 +51,96 @@ struct Scenario {
     statement: &'static str,
 }
 
-/// One calibration family: its wire name with its scenario. The
-/// [`FAMILIES`] table is the vocabulary's single home — every
-/// family-scoped path resolves through it, and a new family is one row.
+/// One calibration family paired with its scenario; resolved exhaustively
+/// from [`WorkspaceFamily`] through [`family_spec_for`].
 #[derive(Debug)]
 pub struct FamilySpec {
-    /// The wire name: the `--calibration-family` value, the store
-    /// directory, the progress line, the `RELATE_PEAK_HOLD_FAMILY` value,
-    /// and the report's family field.
-    pub name: &'static str,
+    pub family: WorkspaceFamily,
     scenario: Scenario,
 }
 
-/// The calibration families, in run order.
-pub const FAMILIES: &[FamilySpec] = &[
-    FamilySpec {
-        name: "sort",
-        scenario: Scenario {
-            // Sixteen rows per quantum gives the sort buffer enough
-            // retained workspace to reach the logical-byte threshold.
-            rows_per_quantum: 16,
-            floor: 1_000,
-            seed: Seed::Rows,
-            grows_graph: false,
-            statement: "MATCH (n:Cal) RETURN n.id, n.payload ORDER BY n.id",
-        },
+const SORT_SPEC: FamilySpec = FamilySpec {
+    family: WorkspaceFamily::Sort,
+    scenario: Scenario {
+        rows_per_quantum: 16,
+        floor: 1_000,
+        seed: Seed::Rows,
+        grows_graph: false,
+        statement: "MATCH (n:Cal) RETURN n.id, n.payload ORDER BY n.id",
     },
-    FamilySpec {
-        name: "expand",
-        scenario: Scenario {
-            rows_per_quantum: 64,
-            floor: 2_000,
-            seed: Seed::Expand,
-            grows_graph: false,
-            statement: "MATCH (:CalRoot)-[:CAL_EDGE]->(n:CalLeaf) RETURN n.id AS leaf",
-        },
-    },
-    FamilySpec {
-        name: "aggregation",
-        scenario: Scenario {
-            // The group table is the aggregation's one workspace-charged
-            // retention: every group landing bills its entry, key, seed and
-            // accumulator slots to the ledger, where the hold samples. The
-            // old keyless `collect` shape crossed only through the input
-            // vector the statement billed at open — a materialization
-            // ADR-0555 streaming (LABS-1439) removed, leaving one keyless
-            // group that never reaches any target. Grouping on the eight id
-            // columns lands one group per row (~330 bytes a landing, eight
-            // word keys), so thirty-two rows per quantum crosses every
-            // target mid-fold with ~2.6x margin at the smallest shape.
-            rows_per_quantum: 32,
-            floor: 1_000,
-            seed: Seed::Rows,
-            grows_graph: false,
-            statement:
-                "MATCH (n:Cal) WITH n.id AS a, n.id AS b, n.id AS c, n.id AS d, n.id AS e, n.id AS f, n.id AS g, n.id AS h RETURN a, b, c, d, e, f, g, h, collect(a) AS ids",
-        },
-    },
-    FamilySpec {
-        name: "distinct",
-        scenario: Scenario {
-            // Sixteen rows per quantum gives the distinct set's entries
-            // enough retained workspace to reach the threshold.
-            rows_per_quantum: 16,
-            floor: 1_000,
-            seed: Seed::Rows,
-            grows_graph: false,
-            statement:
-                "MATCH (n:Cal) RETURN DISTINCT n.id AS a, n.id AS b, n.id AS c, n.id AS d, n.id AS e, n.id AS f, n.id AS g, n.id AS h",
-        },
-    },
-    FamilySpec {
-        name: "create",
-        scenario: Scenario {
-            // Stream graph-owned seed rows. A giant `UNWIND range(...)`
-            // materializes input that is not create scratch and would make
-            // this family measure an unrelated accounting gap.
-            rows_per_quantum: 32,
-            floor: 2_000,
-            seed: Seed::Rows,
-            grows_graph: true,
-            statement:
-                "MATCH (s:Cal) CREATE (:CalCreate {id: s.id, payload: s.payload}) RETURN count(*)",
-        },
-    },
-];
+};
 
-/// Resolve a `--calibration-family` name against the table: the one loud
-/// unknown-family rejection, run where the config is built so a bad name
-/// fails at startup regardless of which case runs.
-pub fn family_spec(name: &str) -> Result<&'static FamilySpec, String> {
-    FAMILIES
-        .iter()
-        .find(|spec| spec.name == name)
-        .ok_or_else(|| {
-            format!(
-                "unknown calibration family {name:?}; expected one of {}",
-                FAMILIES
-                    .iter()
-                    .map(|spec| spec.name)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        })
+const EXPAND_SPEC: FamilySpec = FamilySpec {
+    family: WorkspaceFamily::Expand,
+    scenario: Scenario {
+        rows_per_quantum: 64,
+        floor: 2_000,
+        seed: Seed::Expand,
+        grows_graph: false,
+        statement: "MATCH (:CalRoot)-[:CAL_EDGE]->(n:CalLeaf) RETURN n.id AS leaf",
+    },
+};
+
+const AGGREGATION_SPEC: FamilySpec = FamilySpec {
+    family: WorkspaceFamily::Aggregation,
+    scenario: Scenario {
+        rows_per_quantum: 32,
+        floor: 1_000,
+        seed: Seed::Rows,
+        grows_graph: false,
+        statement:
+            "MATCH (n:Cal) WITH n.id AS a, n.id AS b, n.id AS c, n.id AS d, n.id AS e, n.id AS f, n.id AS g, n.id AS h RETURN a, b, c, d, e, f, g, h, collect(a) AS ids",
+    },
+};
+
+const DISTINCT_SPEC: FamilySpec = FamilySpec {
+    family: WorkspaceFamily::Distinct,
+    scenario: Scenario {
+        rows_per_quantum: 16,
+        floor: 1_000,
+        seed: Seed::Rows,
+        grows_graph: false,
+        statement:
+            "MATCH (n:Cal) RETURN DISTINCT n.id AS a, n.id AS b, n.id AS c, n.id AS d, n.id AS e, n.id AS f, n.id AS g, n.id AS h",
+    },
+};
+
+const CREATE_SPEC: FamilySpec = FamilySpec {
+    family: WorkspaceFamily::Create,
+    scenario: Scenario {
+        rows_per_quantum: 32,
+        floor: 2_000,
+        seed: Seed::Rows,
+        grows_graph: true,
+        statement:
+            "MATCH (s:Cal) CREATE (:CalCreate {id: s.id, payload: s.payload}) RETURN count(*)",
+    },
+};
+
+pub(crate) const fn family_spec_for(family: WorkspaceFamily) -> &'static FamilySpec {
+    match family {
+        WorkspaceFamily::Sort => &SORT_SPEC,
+        WorkspaceFamily::Expand => &EXPAND_SPEC,
+        WorkspaceFamily::Aggregation => &AGGREGATION_SPEC,
+        WorkspaceFamily::Distinct => &DISTINCT_SPEC,
+        WorkspaceFamily::Create => &CREATE_SPEC,
+    }
 }
+
+pub(crate) fn families_for(cfg: &Config) -> Vec<&'static FamilySpec> {
+    match cfg.calibration_family {
+        Some(only) => vec![family_spec_for(only)],
+        None => WorkspaceFamily::ALL
+            .iter()
+            .copied()
+            .map(family_spec_for)
+            .collect(),
+    }
+}
+
 /// Logical bytes per query, then holder count. The last three keep the same
 /// 16,777,216-byte total and change the query count.
-const SHAPES: &[(u64, usize)] = &[
+pub(crate) const SHAPES: &[(u64, usize)] = &[
     (1_048_576, 1),
     (4_194_304, 1),
     (16_777_216, 1),
@@ -165,20 +151,25 @@ const SHAPES: &[(u64, usize)] = &[
 /// this is graph data landing in the RSS delta.
 const LOGICAL_READ_SLACK: u64 = 4 * 1024;
 
+enum ObservationMode {
+    Display,
+    Sample,
+}
+
+enum ObservationRun {
+    Display {
+        observation: PeakCalibrationObservation,
+        case: Box<CaseReport>,
+    },
+    Sample(PeakCalibrationObservation),
+}
+
 pub(crate) fn case_workspace_memory(
     cfg: &Config,
 ) -> Result<(CaseReport, PeakCalibrationReport), String> {
     let mut observations = Vec::new();
     let mut display_case = None;
-    // The config's family is already typed (parsed where it is built); the
-    // table is the one filter over it.
-    let families = FAMILIES
-        .iter()
-        .filter(|spec| {
-            cfg.calibration_family
-                .is_none_or(|only| only.name == spec.name)
-        })
-        .collect::<Vec<_>>();
+    let families = families_for(cfg);
     let total = families.len() * SHAPES.len() * cfg.calibration_repeats as usize;
     let started = Instant::now();
     eprintln!(
@@ -192,30 +183,36 @@ pub(crate) fn case_workspace_memory(
         for &(target, holders) in SHAPES {
             for repetition in 0..cfg.calibration_repeats {
                 let index = observations.len();
-                // Progress on stderr: the report on stdout stays clean, and a
-                // long matrix shows it is moving.
                 eprintln!(
                     "  [{}/{total}] {}  {} x {holders} holder(s)  repeat {}/{}  elapsed {}s",
                     index + 1,
-                    spec.name,
+                    spec.family.as_str(),
                     crate::memory_controls::format_mem(target),
                     repetition + 1,
                     cfg.calibration_repeats,
                     started.elapsed().as_secs()
                 );
-                let (observation, case) =
-                    run_observation(cfg, spec, target, holders, repetition, index == 0)?;
-                if case.is_some() {
-                    display_case = case;
+                let mode = if display_case.is_none() {
+                    ObservationMode::Display
+                } else {
+                    ObservationMode::Sample
+                };
+                match run_observation(cfg, spec, target, holders, repetition, mode)? {
+                    ObservationRun::Display { observation, case } => {
+                        display_case = Some(*case);
+                        observations.push(observation);
+                    }
+                    ObservationRun::Sample(observation) => {
+                        observations.push(observation);
+                    }
                 }
-                observations.push(observation);
             }
         }
     }
     let mut summaries = families
         .iter()
         .copied()
-        .map(|spec| summarize_family(Scope::Family(spec), &observations))
+        .map(|spec| summarize_family(Scope::Family(spec.family), &observations))
         .collect::<Result<Vec<_>, _>>()?;
     summaries.push(summarize_family(Scope::Overall, &observations)?);
     let conservative_cgroup_ratio = observations
@@ -241,11 +238,11 @@ fn run_observation(
     target: u64,
     holders: usize,
     repetition: u32,
-    make_case: bool,
-) -> Result<(PeakCalibrationObservation, Option<CaseReport>), String> {
+    mode: ObservationMode,
+) -> Result<ObservationRun, String> {
     // The wire spelling for every prose, log, and report use; the spec's
     // own fields stay for the decisions below.
-    let family_name = spec.name;
+    let family_name = spec.family.as_str();
     let store = cfg.store.join(format!(
         "workspace-memory-{family_name}-b{target}-h{holders}-r{repetition}"
     ));
@@ -254,10 +251,11 @@ fn run_observation(
         &store,
         ServeLimits {
             concurrent_logical_workspace_limit: Some(u64::MAX),
-            peak_hold_ms: Some(cfg.calibration_hold_ms),
-            // The engine compares this threshold to reserved logical bytes.
-            peak_hold_logical_bytes: Some(target),
-            peak_hold_family: Some(family_name),
+            peak_hold: Some(harness::PeakHold {
+                hold_ms: cfg.calibration_hold_ms,
+                logical_bytes: target,
+                family: spec.family,
+            }),
             ..ServeLimits::default()
         },
     )?;
@@ -267,7 +265,7 @@ fn run_observation(
     // Create calibrates statement-local scratch and intentionally has no
     // graph preload. This also gives that case a logical-meter sample.
     loader.run("RETURN 1")?;
-    let logical = crate::processing_logical::logical_bytes(&server)?;
+    let logical = super::logical::logical_bytes(&server)?;
     drop(loader);
     let cold = server.sample()?;
 
@@ -312,7 +310,7 @@ fn run_observation(
         .zip(parked_cgroup)
         .map(|(held, parked)| held.saturating_sub(parked));
     let observation = PeakCalibrationObservation {
-        family: family_name.to_string(),
+        family: spec.family,
         target_logical_bytes: target,
         holders,
         repetition,
@@ -329,26 +327,33 @@ fn run_observation(
         cgroup_to_logical_ratio: cgroup_delta.map(|delta| delta as f64 / held_logical_bytes as f64),
     };
     let idle = server.sample()?.rss;
-    let case = if make_case {
-        let mut case = harness::finish(
-            "workspace-memory-calibration",
-            &server,
-            baseline,
-            cold,
-            logical,
-            session_cost,
-            0,
-            vec![idle],
-            "cross-family logical-byte-to-RSS calibration matrix",
-        )?;
-        case.peak_logical_bytes_held = Some(held_logical_bytes);
-        case.retained_rss_bytes = Some(retained);
-        case.rss_bytes_per_logical_byte = Some(retained / held_logical_bytes);
-        Some(case)
-    } else {
-        None
-    };
-    Ok((observation, case))
+    match mode {
+        ObservationMode::Display => {
+            let case = harness::finish(
+                ControlCase::WorkspaceMemoryCalibration.as_str(),
+                CaseKind::Calibration {
+                    peak_logical_bytes_held: held_logical_bytes,
+                    retained_rss_bytes: retained,
+                    rss_bytes_per_logical_byte: observation.rss_bytes_per_logical_byte,
+                },
+                &server,
+                CaseMeasures {
+                    baseline,
+                    cold,
+                    graph_logical_bytes: logical,
+                    session_cost,
+                    max_connections: 0,
+                    idle_rss_bytes: vec![idle],
+                },
+                "cross-family logical-byte-to-RSS calibration matrix",
+            )?;
+            Ok(ObservationRun::Display {
+                observation,
+                case: Box::new(case),
+            })
+        }
+        ObservationMode::Sample => Ok(ObservationRun::Sample(observation)),
+    }
 }
 
 /// The hold policy: the graph did not grow during the hold (unless the
@@ -363,9 +368,9 @@ fn verify_holds(
     holders: usize,
     logical: u64,
 ) -> Result<u64, String> {
-    let family_name = spec.name;
+    let family_name = spec.family.as_str();
     let holds = peak_holds(&server.log_text());
-    let after = crate::processing_logical::logical_bytes(server)?;
+    let after = super::logical::logical_bytes(server)?;
     let growth = after.saturating_sub(logical);
     if !spec.scenario.grows_graph && growth > LOGICAL_READ_SLACK {
         return Err(format!(
@@ -466,17 +471,17 @@ fn max_option(left: Option<u64>, right: Option<u64>) -> Option<u64> {
     }
 }
 
-struct PeakHold {
+struct LoggedHold {
     family: String,
     held: u64,
     peak_bytes: u64,
 }
 
-fn peak_holds(log: &str) -> Vec<PeakHold> {
+fn peak_holds(log: &str) -> Vec<LoggedHold> {
     log.lines().filter_map(parse_peak_hold).collect()
 }
 
-fn parse_peak_hold(line: &str) -> Option<PeakHold> {
+fn parse_peak_hold(line: &str) -> Option<LoggedHold> {
     let rest = line.trim().strip_prefix("peak hold:")?;
     let mut family = None;
     let mut held = None;
@@ -490,7 +495,7 @@ fn parse_peak_hold(line: &str) -> Option<PeakHold> {
             peak_bytes = value.parse().ok();
         }
     }
-    Some(PeakHold {
+    Some(LoggedHold {
         family: family.unwrap_or_else(|| "sort".to_string()),
         held: held?,
         peak_bytes: peak_bytes?,

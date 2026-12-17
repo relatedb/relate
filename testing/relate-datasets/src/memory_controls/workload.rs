@@ -25,7 +25,7 @@ use rand::SeedableRng;
 use serde::Serialize;
 
 use crate::memory_controls::harness::{
-    self, connect_addr, CaseReport, Config, ServeLimits, Server,
+    self, connect_addr, CaseKind, CaseMeasures, CaseReport, Config, ServeLimits, Server,
 };
 use crate::processing_graph::{self, Ledger};
 use relate_test_support::bolt::client::Session;
@@ -202,15 +202,10 @@ pub fn parse_index_mode(raw: &str) -> Result<IndexMode, String> {
     }
 }
 
-pub struct WorkloadOutcome {
-    pub reports: Vec<WorkloadReport>,
-    pub gate_error: Option<String>,
-}
-
 pub fn run(
     cfg: &Config,
     mut on_workload: impl FnMut(&WorkloadReport),
-) -> Result<WorkloadOutcome, String> {
+) -> Result<Vec<WorkloadReport>, String> {
     cfg.controls.validate()?;
     let modes = match cfg.controls.index_mode {
         IndexMode::Indexed => vec![true],
@@ -223,10 +218,7 @@ pub fn run(
         on_workload(&report);
         reports.push(report);
     }
-    Ok(WorkloadOutcome {
-        reports,
-        gate_error: None,
-    })
+    Ok(reports)
 }
 
 /// Run one workload [`WORKLOAD_REPEATS`] times on fresh servers and return
@@ -306,7 +298,7 @@ fn one(cfg: &Config, indexes: bool, repeat: usize) -> Result<Repeat, String> {
         let mut session = connect_addr(server.bolt())?;
         session.run("RETURN 1")?;
     }
-    let logical = crate::processing_logical::logical_bytes(&server)?;
+    let logical = super::logical::logical_bytes(&server)?;
     let session_cost = server.session_cost(cold.rss)?;
     if cfg.controls.warmup_ops > 0 {
         let warmup = plan(
@@ -335,13 +327,16 @@ fn one(cfg: &Config, indexes: bool, repeat: usize) -> Result<Repeat, String> {
     let idle = server.sample()?.rss;
     let case = harness::finish(
         &format!("workload-{label}"),
+        CaseKind::Control,
         &server,
-        baseline,
-        cold,
-        logical,
-        session_cost,
-        cfg.controls.max_connections,
-        vec![idle],
+        CaseMeasures {
+            baseline,
+            cold,
+            graph_logical_bytes: logical,
+            session_cost,
+            max_connections: cfg.controls.max_connections,
+            idle_rss_bytes: vec![idle],
+        },
         "configured workload",
     )?;
     Ok(Repeat {

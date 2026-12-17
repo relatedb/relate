@@ -13,7 +13,6 @@ pub mod memory;
 pub mod memory_controls;
 pub mod memory_shape;
 pub mod processing_graph;
-pub mod processing_logical;
 pub mod report;
 pub(crate) mod serve_child;
 pub mod shape_size;

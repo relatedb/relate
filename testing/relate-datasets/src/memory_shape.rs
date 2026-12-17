@@ -29,8 +29,8 @@ use crate::shapes::{
     DEFAULT_LOGICAL_TARGET_BYTES, DEFAULT_NODE_ATTRIBUTES, MID_DEGREE_LARGE_NODES,
 };
 use progress::{
-    abbreviate, begin_phase, begin_statement, clear_active, end_statement, format_elapsed, mark,
-    progress, Heartbeat, Live,
+    abbreviate, announce, begin_phase, begin_statement, clear_active, end_statement,
+    format_elapsed, mark, progress, FillPhase, Heartbeat, Live,
 };
 
 pub const REPORT_SCHEMA_VERSION: u32 = 2;
@@ -248,7 +248,15 @@ fn measure_shape(
     let probe_started = Instant::now();
     let (logical_bytes, disk_bytes, nodes, relationships) =
         probe_store(shape, limit, &store, live, &mut |run_one| {
-            fill_to_target(shape, attributes, indexes, limit, live, "probe", run_one)
+            fill_to_target(
+                shape,
+                attributes,
+                indexes,
+                limit,
+                live,
+                FillPhase::Probe,
+                run_one,
+            )
         })?;
     progress(&format!(
         "      probe done   {nodes:>8} nodes   {relationships:>8} rels   logical {:>10}   disk {:>10}   {}",
@@ -257,12 +265,11 @@ fn measure_shape(
         format_elapsed(probe_started.elapsed())
     ));
 
-    mark(live, "bolt", "starting relate serve")?;
-    progress("      bolt   starting relate serve");
+    mark(live, FillPhase::Bolt, "starting relate serve")?;
     reset_store(&bolt_store)?;
     let server = ServeChild::spawn_bolt(&cfg.bolt_bin, &bolt_store, limit)?;
-    clear_active(live);
-    progress(&format!("      bolt   listening {}", server.addr));
+    clear_active(live)?;
+    announce(FillPhase::Bolt, &format!("listening {}", server.addr));
     let bolt_started = Instant::now();
     let mut session = Session::connect(&server.addr)?;
     let bolted = fill_to_target(
@@ -271,7 +278,7 @@ fn measure_shape(
         indexes,
         limit,
         live,
-        "bolt",
+        FillPhase::Bolt,
         |statement| {
             session
                 .run(statement)
@@ -290,7 +297,7 @@ fn measure_shape(
     session
         .goodbye()
         .map_err(|err| format!("{err}\n{}", server.log_tail()))?;
-    progress("      bolt   sampling rss");
+    announce(FillPhase::Bolt, "sampling rss");
     let (rss_bytes, peak_rss_bytes) = sample_child_rss(server.pid())?;
     progress(&format!(
         "      bolt  done                         rss   {:>10}   peak {:>10}   {}",
@@ -360,10 +367,9 @@ fn probe_store(
         }
         filled
     };
-    mark(live, "probe", "checkpoint snapshot")?;
-    progress("      probe  checkpoint snapshot");
+    mark(live, FillPhase::Probe, "checkpoint snapshot")?;
     db.checkpoint().map_err(|e| e.to_string())?;
-    clear_active(live);
+    clear_active(live)?;
     let (used, _) = db.memory_usage().map_err(|e| e.to_string())?;
     drop(db);
     let disk = store_directory_bytes(store)?;
@@ -489,7 +495,7 @@ fn run_and_settle(
 fn run_statement(
     cursor: &mut FillCursor,
     live: &Mutex<Live>,
-    phase: &'static str,
+    phase: FillPhase,
     n: usize,
     statement: &str,
     run_one: &mut impl FnMut(&str) -> Result<(), String>,
@@ -498,8 +504,8 @@ fn run_statement(
     begin_statement(live, phase, n, &label)?;
     let outcome = run_and_settle(cursor, statement, run_one)?;
     match outcome {
-        StatementOutcome::Acked => end_statement(live, phase, n, &label)?,
-        StatementOutcome::CapacityRejected => clear_active(live),
+        StatementOutcome::Acked => end_statement(live)?,
+        StatementOutcome::CapacityRejected => clear_active(live)?,
     }
     Ok(outcome)
 }
@@ -515,7 +521,7 @@ fn fill_to_target(
     indexes: IndexCounts,
     limit: u64,
     live: &Mutex<Live>,
-    phase: &'static str,
+    phase: FillPhase,
     mut run_one: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<Filled, String> {
     let target = shape_target(shape);
@@ -524,7 +530,7 @@ fn fill_to_target(
     let mut n = 0usize;
     loop {
         if cursor.nodes == target.nodes && cursor.rels == target.rels {
-            clear_active(live);
+            clear_active(live)?;
             return Ok(Filled {
                 nodes: cursor.nodes,
                 rels: cursor.rels,
@@ -578,7 +584,7 @@ fn fill_until_capacity(
     indexes: IndexCounts,
     limit: u64,
     live: &Mutex<Live>,
-    phase: &'static str,
+    phase: FillPhase,
     mut run_one: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<Filled, String> {
     let max_nodes = if shape == GraphShape::Base {
@@ -636,7 +642,7 @@ fn fill_until_capacity(
             }
         }
     }
-    clear_active(live);
+    clear_active(live)?;
     if n == 0 {
         progress(&format!("      {phase:<5} no statements"));
     }

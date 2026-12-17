@@ -11,7 +11,7 @@ use super::{
 
 /// Large-scale fanout hubs. The loadtest grows leaves under these hubs
 /// until the memory limit, rather than picking a leaf count up front.
-const FILL_HUBS: u32 = 16;
+const FILL_HUBS: usize = 16;
 /// Large-scale dense-ring out-degree. Each window is created and linked in
 /// one statement, so a rejected batch cannot leave nodes without edges.
 const FILL_DEGREE: u32 = 20;
@@ -57,16 +57,18 @@ enum Fill {
     Base,
     Flat { next: u32 },
     Ring { next: u32, step: RingStep },
-    Fanout(FanoutPos),
+    Fanout(FanoutStep),
     Dense { next: u32 },
     MidDegree { next: u32 },
 }
 
 #[derive(Clone)]
-struct FanoutPos {
-    hubs_done: bool,
-    hub: u32,
-    leaf_at: [u32; FILL_HUBS as usize],
+enum FanoutStep {
+    CreateHubs,
+    Leaves {
+        hub: usize,
+        leaf_at: [u32; FILL_HUBS],
+    },
 }
 
 #[derive(Clone)]
@@ -85,11 +87,7 @@ impl Fill {
                 next: 0,
                 step: RingStep::Create,
             },
-            GraphShape::Fanout => Self::Fanout(FanoutPos {
-                hubs_done: false,
-                hub: 0,
-                leaf_at: [0; FILL_HUBS as usize],
-            }),
+            GraphShape::Fanout => Self::Fanout(FanoutStep::CreateHubs),
             GraphShape::DenseRing => Self::Dense { next: 0 },
             GraphShape::MidDegree => Self::MidDegree { next: 0 },
         }
@@ -298,35 +296,43 @@ fn emit_ring(
 }
 
 fn emit_fanout(
-    pos: &mut FanoutPos,
+    step: &mut FanoutStep,
     attributes: u32,
     indexes: IndexCounts,
 ) -> Result<(String, TickKind), String> {
-    if !pos.hubs_done {
-        let last = FILL_HUBS - 1;
-        let props = node_props("h", attributes, indexes);
-        let statement = format!("UNWIND range(0, {last}) AS h CREATE (:Hub {{{props}}})");
-        pos.hubs_done = true;
-        return Ok((statement, TickKind::Nodes(FILL_HUBS)));
+    match step {
+        FanoutStep::CreateHubs => {
+            let last = FILL_HUBS - 1;
+            let props = node_props("h", attributes, indexes);
+            let statement = format!("UNWIND range(0, {last}) AS h CREATE (:Hub {{{props}}})");
+            *step = FanoutStep::Leaves {
+                hub: 0,
+                leaf_at: [0; FILL_HUBS],
+            };
+            let hubs = u32::try_from(FILL_HUBS).expect("FILL_HUBS fits in u32");
+            Ok((statement, TickKind::Nodes(hubs)))
+        }
+        FanoutStep::Leaves { hub, leaf_at } => {
+            let current = *hub;
+            let start = leaf_at[current];
+            let (_, last) = id_window(start, BATCH)?;
+            let props = node_props("l", attributes, indexes);
+            let statement = format!(
+                "MATCH (hub:Hub {{id: {current}}}) \
+                 UNWIND range({start}, {last}) AS l \
+                 CREATE (hub)-[:LEAF]->(:Leaf {{{props}}})"
+            );
+            leaf_at[current] = advance(last)?;
+            *hub = (current + 1) % FILL_HUBS;
+            Ok((
+                statement,
+                TickKind::NodesAndRels {
+                    nodes: BATCH,
+                    rels: BATCH,
+                },
+            ))
+        }
     }
-    let hub = pos.hub;
-    let start = pos.leaf_at[hub as usize];
-    let (_, last) = id_window(start, BATCH)?;
-    let props = node_props("l", attributes, indexes);
-    let statement = format!(
-        "MATCH (hub:Hub {{id: {hub}}}) \
-         UNWIND range({start}, {last}) AS l \
-         CREATE (hub)-[:LEAF]->(:Leaf {{{props}}})"
-    );
-    pos.leaf_at[hub as usize] = advance(last)?;
-    pos.hub = (hub + 1) % FILL_HUBS;
-    Ok((
-        statement,
-        TickKind::NodesAndRels {
-            nodes: BATCH,
-            rels: BATCH,
-        },
-    ))
 }
 
 fn emit_dense(
