@@ -183,6 +183,7 @@ pub(crate) mod statement_errors;
 mod stats_short_circuit;
 pub(crate) mod stream;
 pub(crate) mod subquery_eval;
+mod subquery_one_hop;
 pub(crate) mod top_k;
 pub(crate) mod union;
 pub(crate) mod unwind;
@@ -934,6 +935,8 @@ mod shortest_expression_tests;
 mod shortest_path_tests;
 #[cfg(test)]
 mod subquery_eval_tests;
+#[cfg(test)]
+mod subquery_one_hop_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]

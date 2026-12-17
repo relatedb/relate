@@ -7,12 +7,10 @@
 mod head_hop;
 #[cfg(test)]
 mod label_or_tests;
-mod one_hop_count;
 mod star;
 #[cfg(test)]
 mod star_tests;
 pub(super) use head_hop::{BothEndDegreePlan, HeadHopDegreePlan};
-pub(crate) use one_hop_count::try_eval_one_hop_degree;
 pub(crate) use star::try_fold_star_degree_count;
 
 use relate_core::{Error, NodeId, Result};
@@ -78,9 +76,9 @@ impl ProvenHop {
         Self::prove_on_graph(ctx.graph, rel, dir, endpoint)
     }
 
-    /// Graph-level core of [`Self::prove`], shared with [`one_hop_count`] so
-    /// one predicate (`is_labels_only`) and one proof body own degree admission.
-    pub(super) fn prove_on_graph(
+    /// Graph-level core of [`Self::prove`], shared with [`Self::try_one_hop_degree`]
+    /// so one predicate (`is_labels_only`) and one proof body own degree admission.
+    fn prove_on_graph(
         graph: &ExecGraph<'_>,
         rel: &RelPattern,
         dir: Direction,
@@ -111,6 +109,28 @@ impl ProvenHop {
             has_self_loops: proof.has_self_loops,
             write_epoch: proof.write_epoch,
         })
+    }
+
+    /// Prove clean adjacency and endpoint-label homogeneity for a single hop
+    /// from `anchor` and read its exact `O(1)` degree, returning `Ok(None)`
+    /// when any precondition or write-epoch check declines.
+    pub(crate) fn try_one_hop_degree(
+        graph: &ExecGraph<'_>,
+        anchor: NodeId,
+        rel: &RelPattern,
+        dir: Direction,
+        target: &NodePattern,
+    ) -> Result<Option<u64>> {
+        let target = bare_target(target);
+        let Some(proof) = Self::prove_on_graph(graph, rel, dir, &target) else {
+            return Ok(None);
+        };
+        graph.cancel_tick()?;
+        let degree = graph.typed_adj_len_resolved(anchor, dir, &proof.types) as u64;
+        if !proof.is_still_valid(graph) {
+            return Ok(None);
+        }
+        Ok(Some(degree))
     }
 
     /// Read `node`'s exact degree in `O(1)` under a caller-held per-morsel

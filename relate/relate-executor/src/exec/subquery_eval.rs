@@ -10,11 +10,11 @@ use relate_error::{ErrorKind, COUNT_UNION_MIX_MESSAGE};
 use relate_ir::{part_concluding_clause, stage_concluding_clauses, Clause, Query};
 use relate_names::SmallName;
 
-use super::degree_count::try_eval_one_hop_degree;
 use super::dispatch::run_nested_clauses;
 use super::exists_probe;
 use super::scope::{nested_seed_row, BodySeed, ExecScope, Scope};
 use super::seeded_body::execute_expression_body;
+use super::subquery_one_hop::try_eval_one_hop_degree;
 use super::QueryResult;
 use crate::ctx::QueryCtx;
 use crate::overlay::ExecGraph;
@@ -125,6 +125,58 @@ impl NestedBody {
     }
 }
 
+/// The stripped seed row and inherited `VALUE` scope derived from an outer row
+/// for an expression subquery (`path_shadow` removed from both). Both
+/// [`nested_body_from_imports`] and [`try_eval_one_hop_degree`] read the
+/// outer-imported binding set through this one carrier.
+pub(super) struct SubqueryImports {
+    seed: BodySeed,
+    scope: ExecScope,
+}
+
+impl SubqueryImports {
+    fn derive(graph: &ExecGraph<'_>, outer: &Row, path_shadow: Option<&SmallName>) -> Self {
+        let mut seed = nested_seed_row(graph, outer);
+        // The inherited scope: the expression evaluator's active VALUE frame
+        // (the named carrier, never a positional pair), its bindings lifted
+        // off the seed row through the one per-row construction.
+        let mut scope = graph
+            .current_value_scope()
+            .map_or_else(ExecScope::default, |frame| {
+                ExecScope::lifted(&frame, seed.bindings())
+            });
+        if let Some(shadowed) = path_shadow {
+            shadowed.with_str(|text| seed.remove_binding(text));
+            scope = scope.without_shadowed(shadowed);
+        }
+        Self { seed, scope }
+    }
+
+    fn is_imported(&self, name: &str) -> bool {
+        !self.scope.value_names().contains(name)
+    }
+
+    /// Look up `var` among the bindings imported from the outer row (present
+    /// in the stripped seed and not shadowed by an active `VALUE` definition).
+    pub(super) fn get(&self, var: &SmallName) -> Option<&Value> {
+        var.with_str(|name| {
+            if !self.is_imported(name) {
+                return None;
+            }
+            self.seed.bindings().get(name)
+        })
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.seed
+            .bindings()
+            .keys()
+            .filter(|name| self.is_imported(name))
+            .cloned()
+            .collect()
+    }
+}
+
 /// The one nested-body preparation the three expression-subquery engines
 /// share: refuse a body that mutates the store (the planner's authored
 /// message, the one admission all three evaluators read), strip the
@@ -158,55 +210,6 @@ impl NestedBody {
 /// subquery's explicit import is a different contract — `call` carries it
 /// as a live scope, not as `WITH` items — so this rewrite stays on the
 /// expression-subquery path only.
-/// The one expression-subquery import derivation both [`nested_body`] and
-/// [`try_eval_one_hop_degree`] read: the stripped [`BodySeed`], the inherited
-/// [`ExecScope`] (active `VALUE` definitions lifted off the seed, `path_shadow`
-/// removed from both), and lookup over the resulting imported outer bindings
-/// (seed bindings minus `scope.value_names()`).
-pub(crate) struct SubqueryImports {
-    seed: BodySeed,
-    scope: ExecScope,
-}
-
-impl SubqueryImports {
-    fn derive(graph: &ExecGraph<'_>, outer: &Row, path_shadow: Option<&SmallName>) -> Self {
-        let mut seed = nested_seed_row(graph, outer);
-        // The inherited scope: the expression evaluator's active VALUE frame
-        // (the named carrier, never a positional pair), its bindings lifted
-        // off the seed row through the one per-row construction.
-        let mut scope = graph
-            .current_value_scope()
-            .map_or_else(ExecScope::default, |frame| {
-                ExecScope::lifted(&frame, seed.bindings())
-            });
-        if let Some(shadowed) = path_shadow {
-            shadowed.with_str(|text| seed.remove_binding(text));
-            scope = scope.without_shadowed(shadowed);
-        }
-        Self { seed, scope }
-    }
-
-    /// Look up `var` among the bindings imported from the outer row (present
-    /// in the stripped seed and not shadowed by an active `VALUE` definition).
-    pub(super) fn get(&self, var: &SmallName) -> Option<&Value> {
-        var.with_str(|name| {
-            if self.scope.value_names().contains(name) {
-                return None;
-            }
-            self.seed.bindings().get(name)
-        })
-    }
-
-    fn names(&self) -> Vec<String> {
-        self.seed
-            .bindings()
-            .keys()
-            .filter(|name| !self.scope.value_names().contains(*name))
-            .cloned()
-            .collect()
-    }
-}
-
 fn nested_body_from_imports(
     graph: &ExecGraph<'_>,
     query: &Query,
@@ -227,6 +230,8 @@ fn nested_body_from_imports(
     })
 }
 
+/// Derive [`SubqueryImports`] from `outer` and prepare the nested body via
+/// [`nested_body_from_imports`].
 fn nested_body(
     graph: &ExecGraph<'_>,
     query: &Query,
