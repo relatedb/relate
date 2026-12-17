@@ -84,11 +84,7 @@ impl OrderAnalysis {
         let shadowed: HashSet<String> = items
             .iter()
             .enumerate()
-            .filter(|(index, item)| {
-                !matches!(&item.expr, Expr::Variable(var)
-                    if var.with_str(|name| name == item.output_name(*index)))
-            })
-            .map(|(index, item)| item.output_name(index))
+            .filter_map(|(index, item)| projection_shadows_incoming(index, item))
             .collect();
         let keys_read_incoming = order
             .exprs()
@@ -105,6 +101,18 @@ impl OrderAnalysis {
             basis,
         }
     }
+}
+
+/// If `item` rebinds its output name to something other than the same-named
+/// incoming variable (`RETURN n` / `WITH r AS r`), return that shadowed output
+/// name; otherwise `None`.
+pub(crate) fn projection_shadows_incoming(
+    index: usize,
+    item: &relate_ir::Projection,
+) -> Option<String> {
+    let out = item.output_name(index);
+    let same_var = matches!(&item.expr, Expr::Variable(var) if var.with_str(|name| name == out));
+    (!same_var).then_some(out)
 }
 
 impl<'a> SinkProjection<'a> {
