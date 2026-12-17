@@ -8,12 +8,13 @@ use crate::Error;
 pub(crate) enum ApplyFailure {
     Record(Error),
     Apply(Error),
+    Cursor(Error),
 }
 
 impl ApplyFailure {
     fn error(&self) -> &Error {
         match self {
-            Self::Record(err) | Self::Apply(err) => err,
+            Self::Record(err) | Self::Apply(err) | Self::Cursor(err) => err,
         }
     }
 }
@@ -23,6 +24,7 @@ impl std::fmt::Display for ApplyFailure {
         match self {
             Self::Record(err) => write!(f, "folder store replay failed: {err}"),
             Self::Apply(err) => write!(f, "redo apply failed: {err}"),
+            Self::Cursor(err) => write!(f, "follow cursor commit failed: {err}"),
         }
     }
 }

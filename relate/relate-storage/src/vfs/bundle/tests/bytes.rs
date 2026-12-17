@@ -64,15 +64,16 @@ fn bytes_open_reads_what_the_host_open_reads() {
 #[test]
 fn bytes_open_is_backed_by_bytes_and_a_host_open_by_a_host_file() {
     let (_dir, path, bytes) = seeded_bytes();
-    // The backing variant is the one host-vs-bytes discriminator; there is
-    // no path to carry and none to report.
     assert!(matches!(
-        BundleVfs::open_read_only_bytes(bytes).unwrap().lock().io,
-        BundleIo::Bytes(_)
+        BundleVfs::open_read_only_bytes(bytes)
+            .unwrap()
+            .lock()
+            .access,
+        BundleAccess::ReadOnly(ReadOnlyIo::Bytes(_))
     ));
     assert!(matches!(
-        BundleVfs::open_read_only(&path).unwrap().lock().io,
-        BundleIo::Host(_)
+        BundleVfs::open_read_only(&path).unwrap().lock().access,
+        BundleAccess::ReadOnly(ReadOnlyIo::HostLocked(_))
     ));
 }
 
@@ -139,4 +140,48 @@ fn bytes_open_never_touches_a_host_file() {
     drop(vfs);
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn host_readonly_and_peek_bundles_refuse_writes_at_access_gate() {
+    let (_dir, path, _bytes) = seeded_bytes();
+    let ro = BundleVfs::open_read_only(&path).unwrap();
+    let (peek, _, _) = BundleVfs::open_peek(&path).unwrap();
+    assert!(matches!(
+        peek.lock().access,
+        BundleAccess::ReadOnly(ReadOnlyIo::HostPeek(_))
+    ));
+    for vfs in [ro, peek] {
+        for err in [
+            vfs.open("data/big", VfsOpen::create_truncate())
+                .err()
+                .unwrap(),
+            vfs.open("fresh", VfsOpen::read_write()).err().unwrap(),
+            vfs.remove_file("note.txt").unwrap_err(),
+            vfs.rename("note.txt", "other.txt").unwrap_err(),
+        ] {
+            assert!(
+                err.to_string().contains(io::HOST_BACKING_READ_ONLY),
+                "{err}"
+            );
+        }
+        let mut f = vfs.open("note.txt", VfsOpen::read_only()).unwrap();
+        for err in [
+            f.write_all(b"x").unwrap_err(),
+            f.set_len(1).unwrap_err(),
+            f.sync_all().unwrap_err(),
+            f.durability_barrier().unwrap_err(),
+        ] {
+            assert!(
+                err.to_string().contains(io::HOST_BACKING_READ_ONLY),
+                "{err}"
+            );
+        }
+    }
+    assert!(CatalogLocation::new(0, 64).is_err());
+    assert!(CatalogLocation::new(1, 64).is_err());
+    assert!(CatalogLocation::new(2, 0).is_err());
+    assert!(CatalogLocation::new(2, (MAX_CATALOG_LEN + 1) as u32).is_err());
+    let valid = CatalogLocation::new(2, 64).unwrap();
+    assert_eq!((valid.root(), valid.len()), (2, 64));
 }

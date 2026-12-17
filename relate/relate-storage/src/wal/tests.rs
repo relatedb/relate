@@ -1,5 +1,5 @@
 use super::*;
-use crate::vfs::{BundleVfs, NativeVfs, VfsMeta};
+use crate::vfs::{BundleVfs, NativeVfs, VfsFile, VfsMeta};
 use std::io::SeekFrom;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -10,6 +10,10 @@ mod encoded;
 mod follow;
 #[path = "tests/lifecycle.rs"]
 mod lifecycle;
+#[path = "tests/model_check_encoded.rs"]
+mod model_check_encoded;
+#[path = "tests/model_check_wal.rs"]
+mod model_check_wal;
 #[path = "tests/older_magic.rs"]
 mod older_magic;
 #[path = "tests/ontology_magic.rs"]
@@ -502,8 +506,8 @@ fn failed_rotate_short_magic_recovers_only_verified_highest_segment() {
         .unwrap_err()
         .to_string()
         .contains("partial frame"));
-    assert_eq!(wal.inner.seg_id, 1);
-    assert!(wal.inner.closed.is_empty());
+    assert_eq!(wal.active_seg_id(), Some(1));
+    assert!(!wal.has_closed_segments());
     assert_eq!(
         crate::vfs::read_to_vec(&vfs.inner, "wal/00000002.log").unwrap(),
         &MAGIC[..2]
@@ -780,17 +784,17 @@ fn wal_magic_header_and_payload_read_errors_are_not_eof_or_torn_tail() {
     // A read failure on the next frame is propagated even when the scan
     // begins at an otherwise valid cached offset.
     write_frame(
-        &*wal.inner.vfs,
+        &vfs.inner,
         "00000001.log",
         br#"{"lsn":2,"commit_ts":2,"ops":[]}"#,
     );
     wal.lsn = 2;
-    wal.inner.page_hint = Some(super::WalCursor {
+    wal.set_page_hint(Some(super::WalCursor {
         lsn: 1,
         seg_id: 1,
         offset: MAGIC.len() as u64 + 8 + payload.len() as u64,
         commit_ts: 1,
-    });
+    }));
     vfs.fail_on.store(1, Ordering::Relaxed); // hinted scan's header read
     let err = wal.records_after(1, 1).err().unwrap();
     assert!(format!("{err}").contains("injected WAL read failure"));
@@ -878,7 +882,7 @@ fn old_shape_wal_json_replays_on_typed_code() {
 #[test]
 fn a_writable_wal_refuses_to_release_its_source() {
     let mut wal = Wal::memory();
-    let err = wal.release_source(Arc::new(MemoryVfs::new())).unwrap_err();
+    let err = wal.release_source().unwrap_err();
     assert!(err.to_string().contains("only a read-only WAL"), "{err}");
 }
 
@@ -905,7 +909,7 @@ fn a_released_wal_refuses_record_reads_below_the_loaded_lsn() {
     let mut wal = Wal::open_readonly(source, "wal", 0, Error::WAL_PAYLOAD_CAP_BYTES).unwrap();
     let lsn = wal.lsn;
     assert_eq!(wal.records_after(0, 10).unwrap().len(), 1);
-    wal.release_source(Arc::new(MemoryVfs::new())).unwrap();
+    wal.release_source().unwrap();
     let err = wal.records_after(0, 10).unwrap_err();
     assert!(
         err.to_string().contains("the WAL source was released"),

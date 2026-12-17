@@ -17,19 +17,29 @@ mod alloc;
 mod catalog;
 mod host;
 mod io;
+mod page;
 
 use super::{
     is_virtual_prefix, removal_segments, virtual_entry_meta, Removal, Vfs, VfsFile, VfsMeta,
     VfsOpen,
 };
-use alloc::{alloc_pages, free_pages, merge_adjacent_freelist};
-use catalog::{encode_catalog, pages_for, wal_tail_hint, write_superblock};
+use alloc::merge_adjacent_freelist;
+#[cfg(not(target_arch = "wasm32"))]
+use alloc::{alloc_pages, free_pages};
+#[cfg(not(target_arch = "wasm32"))]
+use catalog::{pages_for, persist, wal_tail_hint};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use host::HostAdmit;
-use io::BundleIo;
+use io::{BundleAccess, ReadOnlyIo};
+#[cfg(not(target_arch = "wasm32"))]
+use io::{DirtyState, WritableHostFile, WritePhase};
+use page::{append_extent, ensure_inode, inode_capacity, read_bytes};
+#[cfg(not(target_arch = "wasm32"))]
+use page::{drop_inode, truncate_inode, write_bytes};
 
-// Container markers live in the store-version registry (ADR-0127), re-exported for `catalog`.
-pub(crate) use crate::version::bundle::{CURRENT_MAGIC as MAGIC, CURRENT_VERSION as VERSION};
+pub(crate) use crate::version::bundle::CURRENT_MAGIC as MAGIC;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use crate::version::bundle::CURRENT_VERSION as VERSION;
 const PAGE: usize = 4096;
 const PAGE_U64: u64 = PAGE as u64;
 const MAX_CATALOG_LEN: usize = 16 * 1024 * 1024;
@@ -47,9 +57,6 @@ const OFF_WAL_INODE: usize = 36;
 const OFF_WAL_LEN: usize = 40;
 const OFF_CHECKSUM: usize = 48;
 
-/// Whether a virtual path is the WAL stream itself (`wal`) or one of its
-/// segment files (`wal/...`). The `.rl` superblock tail hint, catalog
-/// ownership check, and WAL-length bookkeeping all key off this predicate.
 pub(super) fn is_wal_path(path: &str) -> bool {
     path == "wal" || path.starts_with("wal/")
 }
@@ -60,88 +67,124 @@ struct Extent {
     count: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct CatalogLocation {
+    root: u32,
+    len: u32,
+}
+
+impl CatalogLocation {
+    fn new(root: u32, len: u32) -> Result<Self> {
+        if root < 2 || len == 0 || (len as usize) > MAX_CATALOG_LEN {
+            return Err(Error::storage(
+                "invalid .rl catalog root or length (16 MiB maximum)",
+            ));
+        }
+        Ok(Self { root, len })
+    }
+
+    fn root(self) -> u32 {
+        self.root
+    }
+
+    fn len(self) -> u32 {
+        self.len
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn extent(self) -> Extent {
+        Extent {
+            page: self.root,
+            count: self.len.div_ceil(PAGE as u32),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Inode {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     id: u32,
     len: u64,
     extents: Vec<Extent>,
 }
 
 struct Bundle {
-    io: BundleIo,
+    access: BundleAccess,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     generation: u64,
     next_page: u32,
     next_inode: u32,
     inodes: BTreeMap<String, Inode>,
-    by_id: BTreeMap<u32, String>,
     freelist: Vec<Extent>,
-    // Pages reachable through the last durably selected superblock. Retired
-    // extents may not be allocated again until its replacement is durable.
-    selected: Vec<Extent>,
-    retired: Vec<Extent>,
-    // A failed publication may have written either superblock. Only reopening
-    // can establish which catalog was selected; do not publish again in place.
-    publication_failed: bool,
+    catalog: Option<CatalogLocation>,
     #[cfg(test)]
     fail_at: Option<&'static str>,
     #[cfg(test)]
     io_counts: IoCounts,
-    catalog_root: u32,
-    catalog_len: u32,
-    catalog_dirty: bool,
-    extents_dirty: bool,
 }
 
 impl Bundle {
-    /// A bundle over `io` with no catalog and nothing allocated beyond the two
-    /// superblock pages: the one literal both [`catalog::init_empty`] and
-    /// [`catalog::load_peek`] start from, each overriding only the fields its
-    /// selected superblock (or the fresh file) decides.
-    fn blank(io: BundleIo) -> Bundle {
+    fn blank(access: BundleAccess) -> Bundle {
         Bundle {
-            io,
+            access,
             generation: 0,
             next_page: 2,
             next_inode: 1,
             inodes: BTreeMap::new(),
-            by_id: BTreeMap::new(),
             freelist: Vec::new(),
-            selected: Vec::new(),
-            retired: Vec::new(),
-            publication_failed: false,
+            catalog: None,
             #[cfg(test)]
             fail_at: None,
             #[cfg(test)]
             io_counts: IoCounts::default(),
-            catalog_root: 0,
-            catalog_len: 0,
-            catalog_dirty: false,
-            extents_dirty: false,
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn select_current(&mut self) {
-        self.selected.clear();
-        if self.catalog_len != 0 {
-            self.selected.push(Extent {
-                page: self.catalog_root,
-                count: self.catalog_len.div_ceil(PAGE as u32),
-            });
+        let BundleAccess::Writable {
+            phase: WritePhase::Live(state),
+            ..
+        } = &mut self.access
+        else {
+            return;
+        };
+        state.selected.clear();
+        if let Some(loc) = self.catalog {
+            state.selected.push(loc.extent());
         }
         for inode in self.inodes.values() {
-            self.selected.extend(inode.extents.iter().cloned());
+            state.selected.extend(inode.extents.iter().cloned());
         }
     }
 
-    fn writable(&self) -> Result<()> {
-        self.io.writable()?;
-        if self.publication_failed {
-            Err(Error::storage(
-                ".rl publication failed; reopen to select the durable generation",
-            ))
-        } else {
-            Ok(())
+    fn writable(&mut self) -> Result<()> {
+        self.access.check_writable()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mark_dirty(&mut self) -> Result<()> {
+        self.access.writable_mut()?.1.dirty = DirtyState::Dirty;
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn run_writable_publication<T>(
+        &mut self,
+        op: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        self.writable()?;
+        match op(self) {
+            Ok(value) => Ok(value),
+            Err(err) => {
+                self.access.fail_publication()?;
+                Err(err)
+            }
         }
+    }
+
+    fn inode_len(&self, path: &str) -> u64 {
+        self.inodes.get(path).map_or(0, |i| i.len)
     }
 
     #[cfg(test)]
@@ -153,6 +196,18 @@ impl Bundle {
         }
     }
 
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn inject_tear(&mut self, stage: &str, page: u32, partial: &[u8]) -> Result<()> {
+        if self.fail_at == Some(stage) {
+            let host = self.access.writable_mut()?.0.host_mut();
+            host.seek(SeekFrom::Start(u64::from(page) * PAGE_U64))?;
+            host.write_all(partial)?;
+            return Err(Error::storage(format!("injected {stage} failure")));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn data_page(&mut self, page: u32, data: &[u8; PAGE], wal: bool) -> Result<()> {
         #[cfg(not(test))]
         let _ = wal;
@@ -162,20 +217,13 @@ impl Bundle {
             if wal {
                 self.io_counts.wal_writes += 1;
                 let stage = format!("wal_tear_{}", self.io_counts.wal_writes);
-                if self.fail_at == Some(stage.as_str()) {
-                    let host = self.io.host_mut();
-                    host.seek(SeekFrom::Start(u64::from(page) * PAGE_U64))?;
-                    host.write_all(&data[..PAGE / 2])?;
-                    return Err(Error::storage(format!("injected {stage} failure")));
-                }
+                self.inject_tear(&stage, page, &data[..PAGE / 2])?;
             }
         }
-        write_page(&mut self.io, page, data)
+        self.access.writable_mut()?.0.write_page(page, data)
     }
 
-    /// The one barrier protocol both publication stages share: the
-    /// fault-injection seams around the backing's durability barrier, with
-    /// the stage names the injected failures (and the counter) key on.
+    #[cfg(not(target_arch = "wasm32"))]
     fn barrier(&mut self, before: &'static str, after: &'static str) -> Result<()> {
         #[cfg(not(test))]
         let _ = (before, after);
@@ -184,16 +232,18 @@ impl Bundle {
             self.io_counts.barriers += 1;
             self.fail(before)?;
         }
-        self.io.durability_barrier()?;
+        self.access.writable_mut()?.0.durability_barrier()?;
         #[cfg(test)]
         self.fail(after)?;
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn contents_barrier(&mut self) -> Result<()> {
         self.barrier("contents_sync", "contents_sync_after")
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn publication_barrier(&mut self) -> Result<()> {
         self.barrier("super_sync", "super_sync_after")
     }
@@ -212,43 +262,35 @@ struct Inner {
     bundle: Mutex<Bundle>,
 }
 
+impl Inner {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Bundle> {
+        self.bundle.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 pub struct BundleVfs {
     inner: Arc<Inner>,
 }
 
 impl BundleVfs {
     fn lock(&self) -> std::sync::MutexGuard<'_, Bundle> {
-        self.inner.bundle.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.lock()
     }
 
-    /// The one removal spine every removal — `remove_file`,
-    /// `remove_files`, `remove_dir_all`, `empty_namespace` — shares:
-    /// the canonical selection resolved against the catalog, and — when
-    /// it selects nothing — no catalog rewrite and no publication (the
-    /// no-op rule every removal agrees on; the writability gate still
-    /// speaks first, so a mutating call on the read-only bytes backing
-    /// refuses however little it selects). The
-    /// lock is not reentrant, so the callers cannot be expressed as
-    /// each other. A listed key the catalog does not hold selects
-    /// nothing for itself, exactly the single-key spelling's behavior.
+    #[cfg(target_arch = "wasm32")]
+    fn drop_where(&self, _removal: Removal<'_>) -> Result<()> {
+        self.lock().writable()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn drop_where(&self, removal: Removal<'_>) -> Result<()> {
         let mut b = self.lock();
-        // The writability gate precedes the no-op return: a mutating
-        // call refuses on the read-only bytes form even when it selects
-        // nothing — the backing's own universal refusal — and the no-op
-        // rule's "no touch" half (no catalog rewrite, no publication)
-        // is the persist the early return still skips.
         b.writable()?;
         match &removal {
-            // Exact keys resolve straight through the catalog — one map
-            // removal each, the cost the hot per-file paths (markdown
-            // pruning, WAL segment recycling) always paid — and
-            // behavior-identical to `selects`: an exact-key membership
-            // test is the selection's own answer, spelled at map speed.
             Removal::Key(path) => {
                 if b.inodes.contains_key(*path) {
-                    drop_inode(&mut b, path);
-                    persist(&mut b, true)?;
+                    drop_inode(&mut b, path)?;
+                    persist(&mut b)?;
                 }
                 Ok(())
             }
@@ -261,12 +303,10 @@ impl BundleVfs {
                     return Ok(());
                 }
                 for path in present {
-                    drop_inode(&mut b, path);
+                    drop_inode(&mut b, path)?;
                 }
-                persist(&mut b, true)
+                persist(&mut b)
             }
-            // The family and whole-namespace selections resolve through
-            // the one membership test.
             _ => {
                 let names: Vec<_> = b
                     .inodes
@@ -278,368 +318,35 @@ impl BundleVfs {
                     return Ok(());
                 }
                 for n in names {
-                    drop_inode(&mut b, &n);
+                    drop_inode(&mut b, &n)?;
                 }
-                persist(&mut b, true)
+                persist(&mut b)
             }
         }
     }
-}
 
-fn commit_catalog(b: &mut Bundle) -> Result<Option<Extent>> {
-    // Reserve against the largest possible serialized catalog. Allocation can
-    // remove a freelist entry, but cannot increase the encoded size. Encode
-    // again afterwards so the new catalog does not claim its own pages free.
-    let npages = pages_for(encode_catalog(b)?.len() as u64)?.max(1);
-    let old = (b.catalog_len != 0).then(|| Extent {
-        page: b.catalog_root,
-        count: b.catalog_len.div_ceil(PAGE as u32),
-    });
-    let root = alloc_pages(b, npages)?;
-    let bytes = encode_catalog(b)?;
-    let mut padded = bytes.clone();
-    padded.resize(npages as usize * PAGE, 0);
-    for i in 0..npages {
-        let s = i as usize * PAGE;
-        let page = root
-            .checked_add(i)
-            .ok_or_else(|| Error::storage(".rl catalog page overflow"))?;
-        // The resize above proves the page slice is PAGE bytes.
-        let data: &[u8; PAGE] = padded[s..s + PAGE].try_into().expect("padded catalog page");
-        #[cfg(test)]
-        {
-            b.io_counts.writes += 1;
-            if b.fail_at == Some("catalog_tear") {
-                let host = b.io.host_mut();
-                host.seek(SeekFrom::Start(u64::from(page) * PAGE_U64))?;
-                host.write_all(&data[..PAGE / 2])?;
-                return Err(Error::storage("injected catalog_tear failure"));
+    #[cfg(target_arch = "wasm32")]
+    fn rename_entry(&self, _from: &str, _to: &str) -> Result<()> {
+        self.lock().writable()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn rename_entry(&self, from: &str, to: &str) -> Result<()> {
+        let mut b = self.lock();
+        b.writable()?;
+        let inode = b
+            .inodes
+            .remove(from)
+            .ok_or_else(|| Error::io(format!("missing {from}")))?;
+        if let Some(old) = b.inodes.remove(to) {
+            for e in old.extents {
+                free_pages(&mut b, e.page, e.count)?;
             }
-            b.fail("catalog_write")?;
         }
-        write_page(&mut b.io, page, data)?;
-    }
-    b.catalog_root = root;
-    b.catalog_len = bytes.len() as u32;
-    b.catalog_dirty = false;
-    b.extents_dirty = false;
-    Ok(old)
-}
-
-fn inode_capacity(inode: &Inode) -> Result<u64> {
-    inode.extents.iter().try_fold(0u64, |cap, e| {
-        cap.checked_add(u64::from(e.count) * PAGE_U64)
-            .ok_or_else(|| Error::storage(".rl inode capacity overflow"))
-    })
-}
-
-fn ensure_len(b: &mut Bundle, path: &str, needed: u64) -> Result<()> {
-    let cap = b
-        .inodes
-        .get(path)
-        .ok_or_else(|| Error::io(format!("missing {path}")))
-        .and_then(inode_capacity)?;
-    if needed <= cap {
-        let grew = if let Some(inode) = b.inodes.get_mut(path) {
-            if needed > inode.len {
-                inode.len = needed;
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if grew {
-            b.catalog_dirty = true;
-        }
-        return Ok(());
-    }
-    let extra = pages_for(needed - cap)?;
-    let start = alloc_pages(b, extra)?;
-    let inode = b.inodes.get_mut(path).unwrap();
-    append_extent(&mut inode.extents, start, extra)?;
-    inode.len = needed;
-    b.catalog_dirty = true;
-    Ok(())
-}
-
-fn map_offset(inode: &Inode, off: u64) -> Result<(u32, usize)> {
-    let mut remain = off;
-    for e in &inode.extents {
-        let bytes = e.count as u64 * PAGE_U64;
-        if remain < bytes {
-            let page = e
-                .page
-                .checked_add(
-                    u32::try_from(remain / PAGE_U64)
-                        .map_err(|_| Error::storage(".rl offset page overflow"))?,
-                )
-                .ok_or_else(|| Error::storage(".rl offset page overflow"))?;
-            let within = (remain % PAGE_U64) as usize;
-            return Ok((page, within));
-        }
-        remain -= bytes;
-    }
-    Err(Error::storage(format!("offset {off} past inode extents")))
-}
-
-// Preserve logical order when one physical page inside a (possibly multi-page)
-// extent is replaced. Adjacent physical ranges are coalesced to bound catalog
-// growth for repeated commits and after reuse of freed pages.
-fn append_extent(extents: &mut Vec<Extent>, page: u32, count: u32) -> Result<()> {
-    if count == 0 {
-        return Ok(());
-    }
-    if let Some(last) = extents.last_mut() {
-        if last.page.checked_add(last.count) == Some(page) {
-            last.count = last
-                .count
-                .checked_add(count)
-                .ok_or_else(|| Error::storage(".rl extent overflow"))?;
-            return Ok(());
-        }
-    }
-    extents.push(Extent { page, count });
-    Ok(())
-}
-
-fn remap_page(b: &mut Bundle, path: &str, logical_page: u64, old: u32, new: u32) -> Result<()> {
-    let inode = b.inodes.get_mut(path).unwrap();
-    let mut next = Vec::with_capacity(inode.extents.len() + 2);
-    let mut cursor = 0u64;
-    let mut found = false;
-    for e in &inode.extents {
-        let end = cursor + u64::from(e.count);
-        if cursor <= logical_page && logical_page < end {
-            let before = (logical_page - cursor) as u32;
-            if e.page.checked_add(before) != Some(old) {
-                return Err(Error::storage(".rl remap page mismatch"));
-            }
-            append_extent(&mut next, e.page, before)?;
-            append_extent(&mut next, new, 1)?;
-            append_extent(&mut next, old + 1, e.count - before - 1)?;
-            found = true;
-        } else {
-            append_extent(&mut next, e.page, e.count)?;
-        }
-        cursor = end;
-    }
-    if !found {
-        return Err(Error::storage(".rl remap outside inode"));
-    }
-    inode.extents = next;
-    free_pages(b, old, 1);
-    b.catalog_dirty = true;
-    Ok(())
-}
-
-fn write_bytes(b: &mut Bundle, path: &str, pos: u64, buf: &[u8]) -> Result<u64> {
-    if buf.is_empty() {
-        return Ok(pos);
-    }
-    let inode = b
-        .inodes
-        .get(path)
-        .ok_or_else(|| Error::io(format!("missing {path}")))?;
-    let old_len = inode.len;
-    let end = pos
-        .checked_add(buf.len() as u64)
-        .ok_or_else(|| Error::storage(".rl write offset overflow"))?;
-    let start = pos.min(old_len);
-    // Growing the host file must not precede a read of a live partial page:
-    // if that read fails, even the physical bundle should remain unchanged.
-    // At most the first page needs preflight: subsequent pages are fully
-    // overwritten when a write crosses the current capacity. This includes
-    // starting exactly at EOF within a partially live page: filling that
-    // page's gap still needs a read of its existing live prefix.
-    let mut first_page = if end > inode_capacity(inode)? && start % PAGE_U64 != 0 {
-        let page = map_offset(inode, start)?.0;
-        Some((page, read_page(&mut b.io, page)?))
-    } else {
-        None
-    };
-    let old_next_page = b.next_page;
-    ensure_len(b, path, end)?;
-    let mut cursor = start;
-    while cursor < end {
-        let inode = b.inodes.get(path).unwrap();
-        let (page, within) = map_offset(inode, cursor)?;
-        let n = (PAGE_U64 - within as u64).min(end - cursor) as usize;
-        let gap = pos.saturating_sub(cursor).min(n as u64) as usize;
-        // set_len zeroes fresh host pages already; only reused pages need
-        // explicit writes for a full page of the gap.
-        if gap == PAGE && page >= old_next_page {
-            cursor += PAGE_U64;
-            continue;
-        }
-        let mut pg = if within == 0 && n == PAGE {
-            [0u8; PAGE]
-        } else {
-            // Reused freelist pages may contain deleted bytes. Only a page
-            // containing old logical data is safe to read as-is.
-            if cursor - within as u64 >= old_len {
-                [0u8; PAGE]
-            } else {
-                match first_page.take_if(|(cached, _)| *cached == page) {
-                    Some((_, cached)) => cached,
-                    None => read_page(&mut b.io, page)?,
-                }
-            }
-        };
-        pg[within..within + gap].fill(0);
-        if gap < n {
-            let source = (cursor + gap as u64 - pos) as usize;
-            pg[within + gap..within + n].copy_from_slice(&buf[source..source + n - gap]);
-        }
-        let wal = is_wal_path(path);
-        // Even bytes after the selected logical EOF share a physical page
-        // with its committed prefix. Never issue a host write to that page.
-        let selected = wal
-            && b.selected
-                .iter()
-                .any(|e| page >= e.page && page < e.page + e.count);
-        if selected {
-            // A full overwrite still copies first: an unreadable selected
-            // page must not be silently replaced with zeros.
-            if within == 0 && n == PAGE {
-                read_page(&mut b.io, page)?;
-            }
-            let new = alloc_pages(b, 1)?;
-            #[cfg(test)]
-            {
-                b.io_counts.copies += 1;
-                b.fail("copy_read")?;
-            }
-            b.data_page(new, &pg, true)?;
-            remap_page(b, path, cursor / PAGE_U64, page, new)?;
-        } else {
-            b.data_page(page, &pg, wal)?;
-        }
-        cursor += n as u64;
-    }
-    if end > old_len {
-        b.inodes.get_mut(path).unwrap().len = end;
-        // WAL length is persisted in the superblock tail hint. Other inode
-        // lengths need a catalog update even when no new pages were allocated.
-        if !is_wal_path(path) || b.inodes[path].id != wal_tail_hint(b).0 {
-            b.catalog_dirty = true;
-        }
-    }
-    Ok(end)
-}
-
-fn read_bytes(b: &mut Bundle, path: &str, mut pos: u64, buf: &mut [u8]) -> Result<u64> {
-    let inode = b
-        .inodes
-        .get(path)
-        .ok_or_else(|| Error::io(format!("missing {path}")))?;
-    if pos
-        .checked_add(buf.len() as u64)
-        .is_none_or(|end| end > inode.len)
-    {
-        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "eof").into());
-    }
-    let mut done = 0usize;
-    while done < buf.len() {
-        let inode = b.inodes.get(path).unwrap();
-        let (page, within) = map_offset(inode, pos)?;
-        let pg = read_page(&mut b.io, page)?;
-        let n = (PAGE - within).min(buf.len() - done);
-        buf[done..done + n].copy_from_slice(&pg[within..within + n]);
-        done += n;
-        pos += n as u64;
-    }
-    Ok(pos)
-}
-
-fn read_page(io: &mut BundleIo, page: u32) -> Result<[u8; PAGE]> {
-    let mut buf = [0u8; PAGE];
-    io.read_exact_at(u64::from(page) * PAGE_U64, &mut buf)?;
-    Ok(buf)
-}
-
-fn write_page(io: &mut BundleIo, page: u32, data: &[u8; PAGE]) -> Result<()> {
-    io.write_all_at(u64::from(page) * PAGE_U64, data)
-}
-
-fn ensure_inode(b: &mut Bundle, path: &str, create: bool, truncate: bool) -> Result<()> {
-    if create {
-        if !b.inodes.contains_key(path) {
-            let id = b.next_inode;
-            b.next_inode = b
-                .next_inode
-                .checked_add(1)
-                .ok_or_else(|| Error::storage(".rl inode id overflow"))?;
-            b.inodes.insert(
-                path.to_string(),
-                Inode {
-                    id,
-                    len: 0,
-                    extents: Vec::new(),
-                },
-            );
-            b.by_id.insert(id, path.to_string());
-            b.catalog_dirty = true;
-        }
-    } else if !b.inodes.contains_key(path) {
-        return Err(Error::io(format!("missing {path}")));
-    }
-    if truncate {
-        let extents = if let Some(inode) = b.inodes.get_mut(path) {
-            inode.len = 0;
-            std::mem::take(&mut inode.extents)
-        } else {
-            Vec::new()
-        };
-        for e in extents {
-            free_pages(b, e.page, e.count);
-        }
-        b.catalog_dirty = true;
-    }
-    Ok(())
-}
-
-fn truncate_inode(b: &mut Bundle, path: &str, len: u64) -> Result<()> {
-    let current = b
-        .inodes
-        .get(path)
-        .ok_or_else(|| Error::io(format!("missing {path}")))?
-        .len;
-    if len >= current {
-        return ensure_len(b, path, len);
-    }
-    let keep_pages = len.div_ceil(PAGE_U64) as u32;
-    let extents = std::mem::take(&mut b.inodes.get_mut(path).unwrap().extents);
-    let mut kept = Vec::new();
-    let mut remaining = keep_pages;
-    for extent in extents {
-        let keep = remaining.min(extent.count);
-        if keep > 0 {
-            kept.push(Extent {
-                page: extent.page,
-                count: keep,
-            });
-            remaining -= keep;
-        }
-        if keep < extent.count {
-            free_pages(b, extent.page + keep, extent.count - keep);
-        }
-    }
-    let inode = b.inodes.get_mut(path).unwrap();
-    inode.extents = kept;
-    inode.len = len;
-    b.catalog_dirty = true;
-    Ok(())
-}
-
-fn drop_inode(b: &mut Bundle, path: &str) {
-    if let Some(inode) = b.inodes.remove(path) {
-        b.by_id.remove(&inode.id);
-        for e in inode.extents {
-            free_pages(b, e.page, e.count);
-        }
-        b.catalog_dirty = true;
+        b.inodes.insert(to.to_string(), inode);
+        b.mark_dirty()?;
+        persist(&mut b)?;
+        Ok(())
     }
 }
 
@@ -647,49 +354,11 @@ fn is_prefix(inodes: &BTreeMap<String, Inode>, path: &str) -> bool {
     is_virtual_prefix(inodes.keys().map(String::as_str), path)
 }
 
-fn persist(b: &mut Bundle, catalog: bool) -> Result<()> {
-    b.writable()?;
-    let result = (|| {
-        let next_generation = b
-            .generation
-            .checked_add(1)
-            .ok_or_else(|| Error::storage(".rl generation overflow"))?;
-        let old_catalog = if catalog && (b.catalog_dirty || b.extents_dirty) {
-            let old = commit_catalog(b)?;
-            b.contents_barrier()?;
-            old
-        } else {
-            None
-        };
-        b.generation = next_generation;
-        #[cfg(test)]
-        b.fail("super_write")?;
-        write_superblock(b)?;
-        b.publication_barrier()?;
-
-        // Only the successful replacement barrier makes the retired pages and
-        // previous catalog reusable. A later open also finds them as orphans.
-        b.select_current();
-        b.freelist.append(&mut b.retired);
-        if let Some(old) = old_catalog {
-            b.freelist.push(old);
-        }
-        merge_adjacent_freelist(&mut b.freelist);
-        Ok(())
-    })();
-    if result.is_err() {
-        b.publication_failed = true;
-    }
-    result
-}
-
 impl Vfs for BundleVfs {
     fn durable(&self) -> bool {
         true
     }
 
-    // Virtual directories are catalog prefixes in the locked host file.
-    // Their persistence is handled by the bundle publication barrier.
     fn create_dir_all_for_atomic(&self, path: &str) -> Result<()> {
         self.create_dir_all(path)
     }
@@ -762,9 +431,6 @@ impl Vfs for BundleVfs {
         self.drop_where(Removal::Key(path))
     }
 
-    /// Drop every inode in the batch, then publish once. One catalog rewrite,
-    /// one contents barrier, one superblock and one publication barrier retire
-    /// the whole set, instead of one persist per shard.
     fn remove_files(&self, paths: &[String]) -> Result<()> {
         self.drop_where(Removal::Keys(paths))
     }
@@ -774,34 +440,15 @@ impl Vfs for BundleVfs {
         self.drop_where(removal)
     }
 
-    /// The container's atomic whole-namespace emptying: one catalog
-    /// rewrite drops every inode.
     fn empty_namespace(&self) -> Result<()> {
         self.drop_where(Removal::All)
     }
 
     fn rename(&self, from: &str, to: &str) -> Result<()> {
-        let mut b = self.lock();
-        b.writable()?;
-        let inode = b
-            .inodes
-            .remove(from)
-            .ok_or_else(|| Error::io(format!("missing {from}")))?;
-        if let Some(old) = b.inodes.remove(to) {
-            b.by_id.remove(&old.id);
-            for e in old.extents {
-                free_pages(&mut b, e.page, e.count);
-            }
-        }
-        b.by_id.insert(inode.id, to.to_string());
-        b.inodes.insert(to.to_string(), inode);
-        b.catalog_dirty = true;
-        persist(&mut b, true)?;
-        Ok(())
+        self.rename_entry(from, to)
     }
 
     fn sync_dir(&self, _path: &str) -> Result<()> {
-        // The catalog/superblock barriers in rename persist the virtual entry.
         Ok(())
     }
 }
@@ -810,35 +457,16 @@ struct BundleFile {
     inner: Arc<Inner>,
     path: String,
     pos: u64,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     append: bool,
 }
 
 impl BundleFile {
     fn lock(&self) -> std::sync::MutexGuard<'_, Bundle> {
-        self.inner.bundle.lock().unwrap_or_else(|e| e.into_inner())
-    }
-}
-
-impl VfsFile for BundleFile {
-    fn write_all(&mut self, buf: &[u8]) -> Result<()> {
-        let mut b = self.lock();
-        b.writable()?;
-        let path = self.path.clone();
-        let mut pos = self.pos;
-        if self.append {
-            pos = b.inodes.get(&path).map(|i| i.len).unwrap_or(0);
-        }
-        let next = write_bytes(&mut b, &path, pos, buf).inspect_err(|_| {
-            // A short host write may have changed an unselected page and the
-            // in-memory mapping/length. Reopen before attempting publication.
-            b.publication_failed = true;
-        })?;
-        drop(b);
-        self.pos = next;
-        Ok(())
+        self.inner.lock()
     }
 
-    fn read_exact(&mut self, buf: &mut [u8]) -> Result<()> {
+    fn read_slice(&mut self, buf: &mut [u8]) -> Result<()> {
         let mut b = self.lock();
         let path = self.path.clone();
         let pos = self.pos;
@@ -848,28 +476,80 @@ impl VfsFile for BundleFile {
         Ok(())
     }
 
-    fn seek(&mut self, pos: SeekFrom) -> Result<u64> {
-        let b = self.lock();
-        let len = b.inodes.get(&self.path).map(|i| i.len).unwrap_or(0);
-        drop(b);
+    fn seek_pos(&mut self, pos: SeekFrom) -> Result<u64> {
+        let len = self.lock().inode_len(&self.path);
         let next = match pos {
             SeekFrom::Start(n) => n,
-            SeekFrom::End(n) => (len as i64).saturating_add(n).max(0) as u64,
-            SeekFrom::Current(n) => (self.pos as i64).saturating_add(n).max(0) as u64,
+            SeekFrom::End(n) => len.saturating_add_signed(n),
+            SeekFrom::Current(n) => self.pos.saturating_add_signed(n),
         };
         self.pos = next;
         Ok(self.pos)
     }
 
-    fn sync_all(&mut self) -> Result<()> {
-        let mut b = self.lock();
-        persist(&mut b, true)
+    fn file_len(&self) -> Result<u64> {
+        Ok(self.lock().inode_len(&self.path))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl VfsFile for BundleFile {
+    fn write_all(&mut self, _buf: &[u8]) -> Result<()> {
+        self.lock().writable()
     }
 
-    fn durability_barrier(&mut self) -> Result<()> {
+    fn read_exact(&mut self, buf: &mut [u8]) -> Result<()> {
+        self.read_slice(buf)
+    }
+
+    fn seek(&mut self, pos: SeekFrom) -> Result<u64> {
+        self.seek_pos(pos)
+    }
+
+    fn sync_all(&mut self) -> Result<()> {
+        self.lock().writable()
+    }
+
+    fn set_len(&mut self, _len: u64) -> Result<()> {
+        self.lock().writable()
+    }
+
+    fn len(&self) -> Result<u64> {
+        self.file_len()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl VfsFile for BundleFile {
+    fn write_all(&mut self, buf: &[u8]) -> Result<()> {
         let mut b = self.lock();
-        let catalog = b.catalog_dirty || b.extents_dirty;
-        persist(&mut b, catalog)
+        let path = self.path.clone();
+        let append = self.append;
+        let current_pos = self.pos;
+        let next = b.run_writable_publication(|b| {
+            let pos = if append {
+                b.inode_len(&path)
+            } else {
+                current_pos
+            };
+            write_bytes(b, &path, pos, buf)
+        })?;
+        drop(b);
+        self.pos = next;
+        Ok(())
+    }
+
+    fn read_exact(&mut self, buf: &mut [u8]) -> Result<()> {
+        self.read_slice(buf)
+    }
+
+    fn seek(&mut self, pos: SeekFrom) -> Result<u64> {
+        self.seek_pos(pos)
+    }
+
+    fn sync_all(&mut self) -> Result<()> {
+        let mut b = self.lock();
+        persist(&mut b)
     }
 
     fn set_len(&mut self, len: u64) -> Result<()> {
@@ -882,8 +562,7 @@ impl VfsFile for BundleFile {
     }
 
     fn len(&self) -> Result<u64> {
-        let b = self.lock();
-        Ok(b.inodes.get(&self.path).map(|i| i.len).unwrap_or(0))
+        self.file_len()
     }
 }
 

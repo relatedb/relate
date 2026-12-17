@@ -55,7 +55,7 @@ impl Wal {
         // Tolerated-tail trims are applied only after every segment has been
         // scanned without error: a hard failure must leave all WAL bytes
         // untouched (ADR-0114).
-        let scan = scan_segments(&*vfs, prefix, &ids, checkpoint_lsn, true)?;
+        let mut scan = scan_segments(&*vfs, prefix, &ids, checkpoint_lsn, true)?;
         let mut trimmed_tails = Vec::new();
         for (path, end) in &scan.trims {
             let discarded_bytes = replace_torn_tail(&*vfs, path, *end)?;
@@ -68,24 +68,17 @@ impl Wal {
         }
         let active_path = segment_path(prefix, current_id);
         let file = open_append(&*vfs, &active_path)?;
-        // A trimmed active segment must not grow again under the same id.
-        // A follower cursor in the discarded tail then sees `len < cursor`
-        // and reloads, instead of applying frames that reused those offsets.
         let trimmed_active = scan.trimmed_active;
-        let mut wal = Self::from_scan(
-            scan,
-            FileWal {
-                vfs,
-                prefix: prefix.to_string(),
-                seg_id: current_id,
+        let state = WalState::Writable(WritableWal {
+            source: WalSource::new(vfs, prefix, std::mem::take(&mut scan.closed)),
+            seg_id: current_id,
+            health: WritableHealth::Active(WritableSegment {
                 file,
-                closed: Vec::new(),
-                page_hint: None,
-                follow_cursor: None,
-            },
-            false,
-            payload_cap,
-        );
+                active_magic: scan.current_magic,
+                synced: true,
+            }),
+        });
+        let mut wal = Self::from_scan(scan, state, payload_cap);
         if trimmed_active {
             wal.rotate_away_from_trimmed_active()?;
         }
@@ -153,78 +146,42 @@ impl Wal {
         let current_id = *ids.last().unwrap();
         let mut scan = scan_segments(&*vfs, prefix, &ids, checkpoint_lsn, false)?;
         let active_path = segment_path(prefix, current_id);
-        let file = vfs.open(&active_path, VfsOpen::read_only())?;
-        // A skipped short highest segment leaves `current_bytes` under the
-        // magic. A cursor there would fail the offset check on every poll.
+        let _ = vfs.open(&active_path, VfsOpen::read_only())?;
         let cursor = scan.cursor.take().unwrap_or(WalCursor {
             lsn: scan.lsn,
             seg_id: current_id,
             offset: scan.current_bytes.max(MAGIC.len() as u64),
             commit_ts: scan.last_commit_ts,
         });
-        Ok(Self::from_scan(
-            scan,
-            FileWal {
-                vfs,
-                prefix: prefix.to_string(),
-                seg_id: current_id,
-                file,
-                closed: Vec::new(),
-                page_hint: None,
-                follow_cursor: Some(cursor),
-            },
-            true,
-            payload_cap,
-        ))
+        let state = WalState::ReadOnly(ReadOnlyWal {
+            source: WalSource::new(vfs, prefix, std::mem::take(&mut scan.closed)),
+            follow_cursor: Some(cursor),
+        });
+        Ok(Self::from_scan(scan, state, payload_cap))
     }
 
-    /// The read-only handle over a WAL directory that holds no segment: an
-    /// empty log at the checkpoint, creating nothing. A store copied or
-    /// restored without its empty trailing segment is such a WAL; nothing
-    /// follows the checkpoint, so there is nothing to replay. The handle
-    /// holds an inert in-memory file because a read-only handle never
-    /// writes; a writable open of the same directory creates the first
-    /// segment itself, and a follow poll sees it once it exists.
     fn open_readonly_segmentless(
         vfs: Arc<dyn Vfs>,
         prefix: &str,
         checkpoint_lsn: u64,
         payload_cap: u64,
     ) -> Self {
-        let inert = MemoryVfs::new()
-            .open("inert", VfsOpen::create_truncate())
-            .expect("invariant: a fresh MemoryVfs opens a file");
-        // An empty scan at the checkpoint, through the one construction.
-        let scan = SegmentScan {
-            closed: Vec::new(),
-            lsn: checkpoint_lsn,
-            last_commit_ts: 0,
-            current_bytes: 0,
-            current_commits: 0,
-            cursor: None,
-            trims: Vec::new(),
-            trimmed_active: false,
-            current_magic: SegmentMagic::written_for(false),
-        };
-        Self::from_scan(
-            scan,
-            FileWal {
-                vfs,
-                prefix: prefix.to_string(),
-                seg_id: 0,
-                file: inert,
-                closed: Vec::new(),
-                page_hint: None,
+        Self {
+            state: WalState::ReadOnly(ReadOnlyWal {
+                source: WalSource::new(vfs, prefix, Vec::new()),
                 follow_cursor: None,
-            },
-            true,
+            }),
+            lsn: checkpoint_lsn,
+            bytes: 0,
+            commits: 0,
+            last_commit_ts: 0,
             payload_cap,
-        )
+            new_segment_magic: SegmentMagic::written_for(false),
+            #[cfg(test)]
+            barrier_calls: 0,
+        }
     }
 
-    /// Seed a fresh in-memory WAL VFS with its empty first segment via the one
-    /// [`Wal::open`] path, returning the open handle so [`Wal::memory`] hands
-    /// out the handle and [`empty_memory_wal_vfs`] hands out its backing VFS.
     fn open_memory() -> Result<Self> {
         Self::open(Arc::new(MemoryVfs::new()), MEMORY_WAL_PREFIX, 0)
     }
@@ -234,51 +191,25 @@ impl Wal {
             .expect("invariant: a fresh MemoryVfs cannot fail to seed and open an empty WAL")
     }
 
-    /// The one handle construction from a completed segment scan: both
-    /// opens build only their `FileWal` — the append handle, or the
-    /// read-only follower with its cursor — and delegate here, so every
-    /// scan-derived field is read once and the two opens cannot drift in
-    /// what they carry out of the scan. `read_only` is the one flag the
-    /// two handles differ by beyond their `FileWal`.
-    fn from_scan(
-        mut scan: SegmentScan,
-        mut inner: FileWal,
-        read_only: bool,
-        payload_cap: u64,
-    ) -> Self {
-        inner.closed = std::mem::take(&mut scan.closed);
+    fn from_scan(scan: SegmentScan, state: WalState, payload_cap: u64) -> Self {
         Self {
-            inner,
+            state,
             lsn: scan.lsn,
             bytes: scan.current_bytes,
             commits: scan.current_commits,
             last_commit_ts: scan.last_commit_ts,
-            synced: true,
-            poisoned: false,
-            read_only,
             payload_cap,
-            // Conservative default until the store layer reports the real
-            // ontology state: an active ontology-magic segment (`MDBWAL04`,
-            // or `MDBWAL02` before ADR-0735) means the WAL holds (or held)
-            // an ontology op, so keep writing ontology-magic segments.
             new_segment_magic: SegmentMagic::written_for(scan.current_magic.holds_ontology()),
-            active_magic: scan.current_magic,
-            source_released: false,
             #[cfg(test)]
             barrier_calls: 0,
         }
     }
 }
 
-/// The WAL prefix inside an in-memory virtual WAL VFS.
 const MEMORY_WAL_PREFIX: &str = "wal";
 
-/// An in-memory VFS pre-seeded with one empty WAL segment paired with its
-/// prefix — derived from the same [`Wal::open_memory`] bootstrap as
-/// [`Wal::memory`] so a read-only open of a never-bootstrapped markdown vault
-/// succeeds through [`Wal::open_readonly`] with zero disk I/O and no
-/// special-casing in `open_store_readonly_once`.
 pub(crate) fn empty_memory_wal_vfs() -> Result<(Arc<dyn Vfs>, &'static str)> {
-    let wal = Wal::open_memory()?;
-    Ok((wal.inner.vfs, MEMORY_WAL_PREFIX))
+    let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
+    Wal::open(Arc::clone(&vfs), MEMORY_WAL_PREFIX, 0)?;
+    Ok((vfs, MEMORY_WAL_PREFIX))
 }

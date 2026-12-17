@@ -7,30 +7,38 @@
 //! folder sidecar's one home for them.
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
 
 mod identity;
+mod lease;
 mod marker_adoption;
 mod reset;
 
 use crate::codec::sidecar::EngineEntry;
 use crate::vfs::native::{native_entry_kind, NativeEntryKind};
-use crate::vfs::{NativeLease, NativeVfs};
+use crate::vfs::NativeVfs;
+#[cfg(test)]
+use identity::RootShape;
 use identity::{
-    accept_readonly_marker, check_locked_role, direct_wal, is_same_dir, markdown_root_shape,
-    preflight_manual_wal, preflight_role, resolve_identity_path, scan_nested_databases,
-    write_locked_role, write_shared_lease_role, DirectoryRole, NestedScanOp, RoleCheck, RootShape,
-    WalExemption,
+    check_locked_role, direct_wal, preflight_manual_wal, preflight_role, resolve_identity_path,
+    scan_nested_databases, write_locked_role, DirectoryRole, NestedScanOp, RoleCheck, WalExemption,
 };
 pub(crate) use identity::{
     reject_nested, reject_reset_alias, root_holds_no_store_data, verify_reset_identity,
 };
 pub use identity::{LEGACY_ROOT_ROLE, LEGACY_WAL_ROLE, ROOT_ROLE, WAL_ROLE};
+pub(crate) use lease::{
+    lease_adopting, lease_creating, lease_existing, lease_readonly, resolve_readonly_root,
+};
+#[cfg(test)]
+use lease::{lease_with, LeaseAdmit, LeaseBuild};
+pub use lease::{take_writer_lease, WriterLease};
 pub(crate) use marker_adoption::{adopt_legacy_markers, refuse_unadopted_legacy_markers};
 use relate_core::file_identity;
 use relate_core::{Error, Result};
 pub(crate) use reset::reset_native_with;
+#[cfg(test)]
+use std::path::PathBuf;
 
 pub(crate) const RESET_INCOMPLETE: &str = ".reset-incomplete";
 
@@ -283,333 +291,10 @@ pub(crate) fn adopt_legacy_engine_dir(root: &Path) -> Result<()> {
     }
 }
 
-/// The writable adopt-or-create lease (ADR-0136): adopts an existing
-/// store or creates a missing one.
-pub(crate) fn lease_adopting(
-    root: &Path,
-    wal: &Path,
-) -> Result<(PathBuf, PathBuf, Arc<NativeLease>)> {
-    lease_with(root, wal, || {}, LeaseAdmit::AdoptOrCreate)
-}
-
-/// The writable existing-only lease (ADR-0890): never creates — a
-/// missing or empty root is the typed store-not-found refusal, and the
-/// root marker opens without a create.
-pub(crate) fn lease_existing(
-    root: &Path,
-    wal: &Path,
-) -> Result<(PathBuf, PathBuf, Arc<NativeLease>)> {
-    lease_with(root, wal, || {}, LeaseAdmit::ExistingOnly)
-}
-
-/// [`lease`] whose root directory must be created by this call (ADR-0161).
-///
-/// The final root component is created exclusively first: a pre-existing
-/// (or raced-in, or symlinked) entry fails with a destination-already-exists
-/// storage error instead of being adopted, so a publish destination is never
-/// someone else's directory. The WAL beneath a freshly created root is
-/// necessarily new as well. Ordinary opens keep using [`lease_adopting`],
-/// which adopts an existing store or creates a missing one.
-pub(crate) fn lease_creating(
-    root: &Path,
-    wal: &Path,
-) -> Result<(PathBuf, PathBuf, Arc<NativeLease>)> {
-    reject_nested(root)?;
-    NativeVfs::create_private_dir_exclusive(root)?;
-    lease_with(root, wal, || {}, LeaseAdmit::AdoptOrCreate)
-}
-
 pub(crate) fn adopt_default_wal(root: &Path) -> Result<()> {
     reject_nested(root)?;
     let root = resolve_identity_path(root)?;
     adopt_default_wal_at(&root)
-}
-
-/// The pre-lock half of the open-path admission (the seam the reset
-/// path's phase functions mirror): resolved identities, the lexical
-/// facts the role checks consume (WAL-aliases-root, the markdown root
-/// shape, root-was-empty), both roles' preflight, and the first
-/// nested-owner scan — everything the lease phase below re-checks
-/// under lock.
-struct PreflightedOpen {
-    same: bool,
-    root_shape: RootShape,
-    root_was_empty: bool,
-}
-
-fn preflight_open_roles(root: &Path, wal: &Path) -> Result<PreflightedOpen> {
-    reject_nested(root)?;
-    let resolved_root = resolve_identity_path(root)?;
-    let resolved_wal = resolve_identity_path(wal)?;
-    let root_was_empty = !resolved_root.try_exists().map_err(|err| {
-        Error::storage(format!(
-            "cannot stat store root {}: {err}",
-            resolved_root.display()
-        ))
-    })? || root_holds_no_store_data(&resolved_root)?;
-    let same = is_same_dir(&resolved_root, &resolved_wal)?;
-    let root_shape = markdown_root_shape(&resolved_root, &resolved_wal);
-    preflight_role(
-        &resolved_root,
-        RoleCheck::Root {
-            reset: false,
-            direct_wal: same,
-            newly_created: false,
-            root_shape,
-        },
-    )?;
-    if !same {
-        preflight_role(
-            &resolved_wal,
-            RoleCheck::Wal {
-                newly_created: false,
-            },
-        )?;
-    }
-    scan_dir_if_present(
-        &resolved_root,
-        || Ok(WalExemption::VerifyByPreflight(&resolved_wal)),
-        NestedScanOp::Open,
-    )?;
-    Ok(PreflightedOpen {
-        same,
-        root_shape,
-        root_was_empty,
-    })
-}
-
-/// Scan `path` for nested databases when it currently exists as a directory;
-/// missing paths and non-directory entries pass through so `lock_directory`
-/// reports the invalid type in one place.
-fn scan_dir_if_present<'a>(
-    path: &Path,
-    exemption: impl FnOnce() -> Result<WalExemption<'a>>,
-    op: NestedScanOp,
-) -> Result<()> {
-    match fs::metadata(path) {
-        Ok(meta) if meta.is_dir() => scan_nested_databases(path, exemption()?, op),
-        Ok(_) => Ok(()), // lock_directory reports the invalid directory type
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.into()),
-    }
-}
-
-/// The post-root-lease WAL inspection: every existing WAL tree is
-/// scanned before its lock marker is created. Case-folded overlap is
-/// conservative on macOS/Windows: a WAL whose spelling overlaps the
-/// root may actually be a separate directory.
-fn inspect_wal_trees(wal: &Path, root: &Path) -> Result<()> {
-    let resolved_wal = resolve_identity_path(wal)?;
-    scan_dir_if_present(
-        &resolved_wal,
-        || {
-            // When the WAL aliases the root, its own default
-            // wal/.relate.lock belongs to this root. Other WAL scans
-            // exempt only their own marker; the first-root scan above handles
-            // a markerless root with an ambiguous pre-existing direct
-            // wal/.relate.lock.
-            if is_same_dir(&resolved_wal, root)? {
-                Ok(WalExemption::VerifyByPreflight(&resolved_wal))
-            } else {
-                Ok(WalExemption::Unset)
-            }
-        },
-        NestedScanOp::Open,
-    )
-}
-
-/// How the lease admits its root (ADR-0890): the adopt-or-create open
-/// (the default of every existing entry point) or the never-create
-/// existing-only open, whose missing/empty root and missing marker are
-/// the typed store-not-found refusal. The two public lease twins
-/// ([`lease_adopting`], [`lease_existing`]) each name their constant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LeaseAdmit {
-    AdoptOrCreate,
-    ExistingOnly,
-}
-
-// The callback exercises a raced-in WAL between the last inspection and
-// the exclusive final-component directory creation in tests.
-fn lease_with(
-    root: &Path,
-    wal: &Path,
-    before_wal_create: impl FnOnce(),
-    admit: LeaseAdmit,
-) -> Result<(PathBuf, PathBuf, Arc<NativeLease>)> {
-    let preflighted = preflight_open_roles(root, wal)?;
-    let (root, root_lock) = match admit {
-        LeaseAdmit::AdoptOrCreate => NativeVfs::lock_directory_shared(root, LOCK_MARKER)?,
-        // The `MustExist` gate, inside the lease's own admission and
-        // before any create call: a root that is missing or holds no
-        // store data yet is the typed store-not-found refusal, never an
-        // adopted empty store (ADR-0890 decision 4) — then the existing
-        // marker opens without a create.
-        LeaseAdmit::ExistingOnly => {
-            if preflighted.root_was_empty {
-                return Err(crate::store_not_found(root));
-            }
-            NativeVfs::lock_directory_existing(root, LOCK_MARKER)?
-        }
-    };
-    let mut held = LeaseBuild::from_root(root_lock);
-    reject_nested(&root)?;
-    NativeVfs::check_identity(held.root_file(), &root.join(LOCK_MARKER))?;
-    reject_incomplete_reset(&root)?;
-    // Check the root before the distinct WAL lease: legacy root evidence
-    // may contain a typed direct WAL marker that must be leased during
-    // inspection, and cannot be re-locked by this owner later.
-    let root_new_role = check_locked_role(
-        &root,
-        held.root_file(),
-        RoleCheck::Root {
-            reset: false,
-            direct_wal: preflighted.same,
-            newly_created: preflighted.root_was_empty,
-            root_shape: preflighted.root_shape,
-        },
-    )?;
-    inspect_wal_trees(wal, &root)?;
-    before_wal_create();
-    let created_wal = NativeVfs::create_private_dir(wal)?;
-    let wal = fs::canonicalize(wal)?;
-    // A directory that appeared after our last inspection is not ours.
-    // Validate its existing role before lock_directory can create the marker;
-    // an empty raced-in directory remains markerless and ambiguous.
-    let wal_is_root = is_same_dir(&wal, &root)?;
-    if !created_wal && !wal_is_root {
-        preflight_role(
-            &wal,
-            RoleCheck::Wal {
-                newly_created: false,
-            },
-        )?;
-    }
-    let (wal, wal_lock) = if wal_is_root {
-        (root.clone(), None)
-    } else {
-        let (path, file) = NativeVfs::lock_directory_shared(&wal, LOCK_MARKER)?;
-        (path, Some(file))
-    };
-    held.wal = wal_lock;
-    let wal_new_role = if let Some(file) = held.wal_file() {
-        NativeVfs::check_identity(file, &wal.join(LOCK_MARKER))?;
-        check_locked_role(
-            &wal,
-            file,
-            RoleCheck::Wal {
-                newly_created: created_wal,
-            },
-        )?
-    } else {
-        false
-    };
-    // A newly established parent must not open over an already established
-    // child. Once its marker exists, concurrent child openers recheck it.
-    // A WAL created by this open, or already typed under its lease, is this
-    // root's own: the nested scan exempts its marker without re-verification.
-    scan_nested_databases(
-        &root,
-        if created_wal || (held.wal.is_some() && !wal_new_role) {
-            WalExemption::Owned(&wal)
-        } else {
-            WalExemption::VerifyByPreflight(&wal)
-        },
-        NestedScanOp::Open,
-    )?;
-    // A child can appear between the pre-lock scan and lock acquisition.
-    // Recheck under the lease before accessing database contents. If this
-    // race is detected after creating a new marker, leave the stable lock
-    // inode in place: unlinking it can admit two concurrent WAL owners.
-    // When `wal_is_root` holds, `wal` is `root.clone()`, `held.wal` is None,
-    // and `created_wal` is false, so the root scan above already ran with
-    // `WalExemption::VerifyByPreflight(&wal)` on the same directory.
-    if !wal_is_root {
-        scan_nested_databases(&wal, WalExemption::Unset, NestedScanOp::Open)?;
-    }
-    reject_nested(&root)?;
-    NativeVfs::check_identity(held.root_file(), &root.join(LOCK_MARKER))?;
-    // A recognizable store opens without replacing its lock inode: the
-    // marker adoption renames in place and retypes legacy-typed bytes
-    // once (ADR-0738), and a marker already typed at the adopted
-    // spelling is never rewritten. Reset is the explicit migration
-    // barrier for empty legacy markers; only newly adopted
-    // ordinary-open identities receive new roles.
-    if root_new_role && preflighted.root_was_empty {
-        write_shared_lease_role(&root, held.root_file(), DirectoryRole::Root)?;
-    }
-    if wal_new_role && created_wal {
-        write_shared_lease_role(&wal, held.wal_file().unwrap(), DirectoryRole::Wal)?;
-    }
-    held.writer = Some(take_writer_lease(&root, &wal)?);
-    Ok((root, wal, Arc::new(held.into_writer_lease())))
-}
-
-/// Files acquired on the way to a [`NativeLease`]. Drop unlocks anything
-/// still held, in writer-then-identity order, so an early `?` cannot skip
-/// the explicit unlock.
-struct LeaseBuild {
-    root: Option<std::fs::File>,
-    wal: Option<std::fs::File>,
-    writer: Option<WriterLease>,
-}
-
-impl LeaseBuild {
-    fn from_root(root: std::fs::File) -> Self {
-        Self {
-            root: Some(root),
-            wal: None,
-            writer: None,
-        }
-    }
-
-    fn root_file(&self) -> &std::fs::File {
-        self.root.as_ref().expect("root lease")
-    }
-
-    fn wal_file(&self) -> Option<&std::fs::File> {
-        self.wal.as_ref()
-    }
-
-    /// The ordinary open's lease: the writer lease was taken before
-    /// the build finished, so its absence is a broken invariant, not a
-    /// shared open.
-    fn into_writer_lease(mut self) -> NativeLease {
-        let writer = self
-            .writer
-            .take()
-            .expect("an ordinary open takes the writer lease before it is built");
-        NativeLease::new(
-            self.root.take().expect("root lease"),
-            self.wal.take(),
-            Some(writer),
-        )
-    }
-
-    /// The shared (read-only) open's lease: it never takes the writer
-    /// lease, so the lease carries none by construction.
-    fn into_shared_lease(mut self) -> NativeLease {
-        assert!(
-            self.writer.is_none(),
-            "a shared open never takes the writer lease"
-        );
-        NativeLease::new(self.root.take().expect("root lease"), self.wal.take(), None)
-    }
-}
-
-impl Drop for LeaseBuild {
-    fn drop(&mut self) {
-        use fs4::FileExt;
-        // WriterLease's Drop unlocks `.relate.writer` before the
-        // identity markers below.
-        drop(self.writer.take());
-        for file in [self.wal.as_ref(), self.root.as_ref()]
-            .into_iter()
-            .flatten()
-        {
-            let _ = FileExt::unlock(file);
-        }
-    }
 }
 
 /// Whether `root` carries any engine-owned bootstrap or ownership marker
@@ -629,108 +314,6 @@ pub(crate) fn has_bootstrap_markers(root: &Path) -> Result<bool> {
         }
     }
     Ok(false)
-}
-
-/// Validate ancestor nesting and resolve the canonical identity path for a
-/// read-only root — shared by [`crate::open_uri`] (unbootstrapped vault
-/// admission) and [`lease_readonly`].
-pub(crate) fn resolve_readonly_root(path: &Path) -> Result<PathBuf> {
-    reject_nested(path)?;
-    resolve_identity_path(path)
-}
-
-/// Shared identity locks for an existing native database (ADR-0136).
-///
-/// Creates nothing: a missing root, marker, or WAL marker is `Error::Storage`.
-/// Does not take the writer lease, so a live writable opener can share the
-/// directory.
-pub(crate) fn lease_readonly(
-    root: &Path,
-    wal: &Path,
-) -> Result<(PathBuf, PathBuf, Arc<NativeLease>)> {
-    let root = resolve_readonly_root(root)?;
-    if !root.is_dir() || !root.join(LOCK_MARKER).is_file() {
-        return Err(Error::storage(format!(
-            "read-only open requires an existing database at {}",
-            root.display()
-        )));
-    }
-    reject_incomplete_reset(&root)?;
-    // Resolve before the shared lock so a path error drops nothing.
-    let wal = resolve_identity_path(wal)?;
-    let same = is_same_dir(&root, &wal)?;
-    let root_lock = NativeVfs::lock_existing_shared_readonly(&root.join(LOCK_MARKER))?;
-    let mut held = LeaseBuild::from_root(root_lock);
-    accept_readonly_marker(&root, held.root_file(), DirectoryRole::Root)?;
-    if !same {
-        if !wal.is_dir() || !wal.join(LOCK_MARKER).is_file() {
-            return Err(Error::storage(format!(
-                "read-only open requires an existing WAL at {}",
-                wal.display()
-            )));
-        }
-        let wal_lock = NativeVfs::lock_existing_shared_readonly(&wal.join(LOCK_MARKER))?;
-        accept_readonly_marker(&wal, &wal_lock, DirectoryRole::Wal)?;
-        held.wal = Some(wal_lock);
-    }
-    Ok((root, wal, Arc::new(held.into_shared_lease())))
-}
-
-/// The exclusive writer lease, held independently of the shared identity
-/// lock a native opener keeps for the life of the process (ADR-0136).
-///
-/// Built only by [`take_writer_lease`]: a [`crate::StoreTarget`] already
-/// open as a WAL follower (ADR-0137) holds the shared marker but not this
-/// file, so promoting it to the writable owner takes this lease
-/// separately instead of reopening the store. Dropping it releases the
-/// lock without touching the shared identity lock, which is what lets the
-/// same process demote back to a follower.
-pub struct WriterLease {
-    root: std::fs::File,
-    /// `None` when the WAL directory is the root (the common case).
-    wal: Option<std::fs::File>,
-}
-
-impl Drop for WriterLease {
-    fn drop(&mut self) {
-        use fs4::FileExt;
-        if let Some(wal) = &self.wal {
-            let _ = FileExt::unlock(wal);
-        }
-        let _ = FileExt::unlock(&self.root);
-    }
-}
-
-/// Take the exclusive `.relate.writer` lease(s) beside an already-held
-/// shared identity lock. `root` and `wal` are the canonical directories a
-/// live [`crate::StoreTarget::filesystem_dir`] / [`crate::wal_dir`] report;
-/// the caller is already a live opener of that store (its shared
-/// `.relate.lock` is held for the life of the process), so this does
-/// not repeat the identity scan `lease`/`lease_readonly` run at open. A
-/// lease already held by another writer (including another process) fails
-/// with [`Error::Locked`], the same error a second writable open reports.
-pub fn take_writer_lease(root: &Path, wal: &Path) -> Result<WriterLease> {
-    let root_file = NativeVfs::lock_writer_lease(root, WRITER_LEASE)?;
-    // The WAL-aliases-root fact through its one canonical derivation
-    // (physical identity, like every sibling site): the caller reports
-    // the canonical directories of a live opener, where aliasing and
-    // lexical equality agree.
-    let wal_file = if is_same_dir(root, wal)? {
-        None
-    } else {
-        match NativeVfs::lock_writer_lease(wal, WRITER_LEASE) {
-            Ok(file) => Some(file),
-            Err(e) => {
-                use fs4::FileExt;
-                let _ = FileExt::unlock(&root_file);
-                return Err(e);
-            }
-        }
-    };
-    Ok(WriterLease {
-        root: root_file,
-        wal: wal_file,
-    })
 }
 
 fn adopt_default_wal_at(root: &Path) -> Result<()> {

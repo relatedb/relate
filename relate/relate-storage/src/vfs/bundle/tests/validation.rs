@@ -15,7 +15,7 @@ fn bundle_short_non_bundle_reports_missing_magic() {
         err.to_string().contains("truncated .rl superblock"),
         "{err}"
     );
-    let unreadable = BundleIo::Host(OpenOptions::new().write(true).open(&path).unwrap());
+    let unreadable = WritableHostFile::new(OpenOptions::new().write(true).open(&path).unwrap());
     let err = load_existing(unreadable).err().unwrap();
     assert!(
         !err.to_string().contains("truncated .rl superblock"),
@@ -30,7 +30,7 @@ fn bundle_superblock_read_error_is_not_a_bad_checksum() {
     let path = dir.path().join("super-read-error.rl");
     drop(BundleVfs::open_or_create(&path).unwrap());
     let before = std::fs::read(&path).unwrap();
-    let unreadable = BundleIo::Host(OpenOptions::new().write(true).open(&path).unwrap());
+    let unreadable = WritableHostFile::new(OpenOptions::new().write(true).open(&path).unwrap());
     assert!(load_existing(unreadable).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }

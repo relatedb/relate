@@ -117,7 +117,7 @@ pub fn checkpoint_at_image(
     // marks hand-back is the cut's own protocol. The returned marker is the
     // typed one the dump stamped (see `CheckpointDump`), so a caller that
     // must name the published marker records the fact, never a prediction.
-    cut.dump_with_marks(|| (codec::codec_ops(target.codec).dump)(target, cut))
+    cut.dump_with_marks(|| (codec::codec_ops(target.snapshot_codec()).dump)(target, cut))
 }
 
 /// Create an empty WAL positioned at `checkpoint_lsn` (ADR-0156).
@@ -133,7 +133,7 @@ pub fn init_empty_wal(target: &StoreTarget, checkpoint_lsn: u64) -> Result<()> {
 pub fn snapshot_data_bytes(target: &StoreTarget) -> Result<u64> {
     // The codec vocabulary's one behavioral surface (see `codec::codec_ops`):
     // a codec's sizer is one table entry, not an arm here.
-    (codec::codec_ops(target.codec).snapshot_data_bytes)(target)
+    (codec::codec_ops(target.snapshot_codec()).snapshot_data_bytes)(target)
 }
 
 /// Whether the store has already published a checkpoint image — the
@@ -145,7 +145,7 @@ pub fn snapshot_data_bytes(target: &StoreTarget) -> Result<u64> {
 pub fn has_published_snapshot(target: &StoreTarget) -> Result<bool> {
     // The codec vocabulary's one behavioral surface (see `codec::codec_ops`):
     // the published-image probe is one table entry, not an arm here.
-    (codec::codec_ops(target.codec).has_published_snapshot)(target)
+    (codec::codec_ops(target.snapshot_codec()).has_published_snapshot)(target)
 }
 
 /// Published checkpoint LSN, or 0 when the store has no manifest yet.
@@ -155,5 +155,5 @@ pub fn has_published_snapshot(target: &StoreTarget) -> Result<bool> {
 /// `checkpoint_lsn`, `commit_ts`), a markdown or folder store's
 /// `.relate/` sidecar manifest. `0` when nothing is published yet.
 pub fn published_checkpoint_lsn(target: &StoreTarget) -> Result<u64> {
-    Ok((codec::codec_ops(target.codec).published_checkpoint_lsn)(target)?.unwrap_or(0))
+    Ok((codec::codec_ops(target.snapshot_codec()).published_checkpoint_lsn)(target)?.unwrap_or(0))
 }

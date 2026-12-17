@@ -104,3 +104,4 @@ relate-test-support = { workspace = true, features = ["vfs_walk", "graph", "read
 # requirement unifies with the workspace's rand 0.9 (ADR-0268).
 proptest = { workspace = true }
 proptest-state-machine = "0.8"
+kla = { workspace = true }

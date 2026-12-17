@@ -33,6 +33,7 @@ pub(crate) mod open_config;
 pub(crate) mod parquet;
 #[cfg(rkyv_codec)]
 pub(crate) mod rkyv;
+pub(crate) mod target_codec;
 #[cfg(not(rkyv_codec))]
 pub(crate) mod rkyv {
     use super::{codec_unavailable, SnapshotCodecKind};

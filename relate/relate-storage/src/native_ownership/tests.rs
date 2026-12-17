@@ -912,4 +912,37 @@ mod native_tests {
         drop(owner);
         drop(lease_adopting(&root, &wal).unwrap());
     }
+
+    #[test]
+    fn lease_build_unlocks_on_drop_and_transfers_to_writer_and_shared_leases() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let wal = dir.path().join("wal");
+        let (_, root_lock) = NativeVfs::lock_directory_shared(&root, LOCK_MARKER).unwrap();
+        let (_, wal_lock) = NativeVfs::lock_directory_shared(&wal, LOCK_MARKER).unwrap();
+        let held = LeaseBuild::from_root(root_lock);
+        assert!(held.wal_file().is_none());
+        let held = held.with_wal(wal_lock);
+        assert!(held.wal_file().is_some());
+        drop(held);
+
+        let (_, root_ex) = NativeVfs::lock_directory(&root, LOCK_MARKER).unwrap();
+        let (_, wal_ex) = NativeVfs::lock_directory(&wal, LOCK_MARKER).unwrap();
+        drop((root_ex, wal_ex));
+
+        let (_, root_lock) = NativeVfs::lock_directory_shared(&root, LOCK_MARKER).unwrap();
+        let (_, wal_lock) = NativeVfs::lock_directory_shared(&wal, LOCK_MARKER).unwrap();
+        let held = LeaseBuild::from_root(root_lock).with_wal(wal_lock);
+        let shared_lease = held.into_shared_lease();
+        let writer = take_writer_lease(&root, &wal).unwrap();
+        drop((writer, shared_lease));
+
+        let (_, root_lock) = NativeVfs::lock_directory_shared(&root, LOCK_MARKER).unwrap();
+        let held = LeaseBuild::from_root(root_lock);
+        let writer = take_writer_lease(&root, &root).unwrap();
+        let writer_lease = held.into_writer_lease(writer);
+        assert!(take_writer_lease(&root, &root).is_err());
+        drop(writer_lease);
+        drop(take_writer_lease(&root, &root).unwrap());
+    }
 }

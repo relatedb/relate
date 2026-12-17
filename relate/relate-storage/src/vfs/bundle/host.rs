@@ -20,7 +20,9 @@ use super::super::native::{native_entry_kind, NativeEntryKind, NativeVfs};
 use super::catalog::load_peek;
 #[cfg(not(target_arch = "wasm32"))]
 use super::catalog::{init_empty, load_existing};
-use super::{Bundle, BundleIo, BundleVfs, Inner};
+#[cfg(not(target_arch = "wasm32"))]
+use super::io::{LockedHostFile, WritableHostFile};
+use super::{Bundle, BundleAccess, BundleVfs, Inner, ReadOnlyIo};
 
 /// How the host path is admitted before the lock is taken.
 #[cfg(not(target_arch = "wasm32"))]
@@ -239,24 +241,16 @@ fn backing_len_is_uninitialized(len: u64) -> bool {
 impl BundleVfs {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_or_create(path: impl Into<PathBuf>) -> Result<Self> {
-        // Lock the very handle used for initialization, before reading or
-        // writing even the first superblock; no host-side .rl sidecar. The
-        // handle moves into the backing: it is the exact handle that
-        // acquired the lock, never a clone.
         let (_, file) = Self::lock_host(&path.into(), HostAdmit::Create)?;
-        let io = BundleIo::Host(file);
-        let bundle = if backing_len_is_uninitialized(io.len()?) {
-            init_empty(io)?
+        let file = WritableHostFile::new(file);
+        let bundle = if backing_len_is_uninitialized(file.len()?) {
+            init_empty(file)?
         } else {
-            load_existing(io)?
+            load_existing(file)?
         };
         Ok(Self::from_parts(bundle))
     }
 
-    /// Whether [`open_or_create`](Self::open_or_create) on `path` would
-    /// initialize a fresh bundle: the host file is missing or empty. The
-    /// pre-open decision and the open consult the one emptiness fact
-    /// ([`backing_len_is_uninitialized`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_would_initialize(path: &Path) -> Result<bool> {
         match std::fs::metadata(path) {
@@ -266,106 +260,52 @@ impl BundleVfs {
         }
     }
 
-    /// [`open_or_create`](Self::open_or_create) restricted to a destination
-    /// this call creates (ADR-0161).
-    ///
-    /// The host file is created exclusively: an existing entry — including
-    /// a symlink raced into the create window, which is never followed —
-    /// fails with the typed
-    /// [`Error::DestinationExists`](relate_core::Error::DestinationExists)
-    /// refusal instead of being adopted. Publish
-    /// paths (clone/snapshot/restore) use this so the loser of a create
-    /// race never opens or deletes the winner's bundle.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_create_exclusive(path: impl Into<PathBuf>) -> Result<Self> {
-        // Lock the very handle used for initialization, before writing even
-        // the first superblock; no host-side .rl sidecar. The handle moves
-        // into the backing: it is the exact handle that acquired the lock.
         let (_, file) = Self::lock_host(&path.into(), HostAdmit::CreateExclusive)?;
-        // An exclusively created file is empty, so initialization always
-        // starts from a fresh catalog.
-        let bundle = init_empty(BundleIo::Host(file))?;
+        let bundle = init_empty(WritableHostFile::new(file))?;
         Ok(Self::from_parts(bundle))
     }
 
-    /// Shared lock on an existing bundle (ADR-0136). Does not create the host
-    /// file. The writable opener still holds `LOCK_EX`, so this fails with
-    /// [`Error::Locked`] while a writer has the bundle open.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_read_only(path: impl Into<PathBuf>) -> Result<Self> {
         let (_, file) = Self::lock_host(&path.into(), HostAdmit::Shared)?;
-        // The lock rides the handle, which moves into the backing: an error
-        // path drops the bundle and closing the descriptor releases the
-        // shared lock — the same drop-based release `open_or_create` relies
-        // on for its `?` paths.
-        Self::open_peeked_read_only(BundleIo::Host(file))
+        Self::open_peeked_read_only(ReadOnlyIo::HostLocked(LockedHostFile::new(file)))
     }
 
-    /// A writable open of an existing bundle, never a create
-    /// (ADR-0890): the host file is opened read-write without a create
-    /// and under the exclusive lock, so a missing store refuses with the
-    /// typed
-    /// [`Error::StoreNotFound`](relate_core::Error::StoreNotFound)
-    /// — a store deleted between the caller's own check and this open
-    /// fails here instead of being recreated empty. A zero-length host
-    /// file reaches the load's own invalid-store-file refusal (the
-    /// missing-magic error every present-but-wrong content raises); it
-    /// is never initialised as a fresh store.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_existing(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
         let (_, file) = Self::lock_host(&path, HostAdmit::Existing)?;
-        let bundle = load_existing(BundleIo::Host(file))?;
+        let bundle = load_existing(WritableHostFile::new(file))?;
         Ok(Self::from_parts(bundle))
     }
 
-    /// The bytes form of a read-only open (ADR-0835): `bytes` are the exact
-    /// contents of a `.rl` single-file bundle, parsed in memory with no
-    /// host file and no lock. The same [`load_peek`] validation and
-    /// ownership checks run, the same empty-bundle refusal
-    /// [`open_read_only`](Self::open_read_only) raises, and every mutating
-    /// operation on the returned VFS is refused — the bytes form is
-    /// read-only by construction.
     pub(crate) fn open_read_only_bytes(bytes: Box<[u8]>) -> Result<Self> {
-        Self::open_peeked_read_only(BundleIo::Bytes(bytes))
+        Self::open_peeked_read_only(ReadOnlyIo::Bytes(bytes))
     }
 
-    /// The read-only bundle load both read-only constructors share: the
-    /// one emptiness refusal ([`backing_len_is_uninitialized`]) and the
-    /// peek load — which never truncates, the physical-tail truncation
-    /// being the lock-holding, writable `load_existing`'s alone.
-    fn open_peeked_read_only(io: BundleIo) -> Result<Self> {
+    fn load_read_only(io: ReadOnlyIo) -> Result<(Self, u32, u64)> {
+        let (bundle, version, host_len) = load_peek(BundleAccess::ReadOnly(io))?;
+        Ok((Self::from_parts(bundle), version, host_len))
+    }
+
+    fn open_peeked_read_only(io: ReadOnlyIo) -> Result<Self> {
         if backing_len_is_uninitialized(io.len()?) {
             return Err(Error::storage(
                 "read-only open requires an existing database",
             ));
         }
-        let (bundle, _, _) = load_peek(io)?;
-        Ok(Self::from_parts(bundle))
+        Ok(Self::load_read_only(io)?.0)
     }
 
-    /// Lock-free read-only peek at an existing bundle (ADR-0165). Unlike
-    /// [`open_read_only`](Self::open_read_only) no lock is taken, so a cold
-    /// metadata reader can inspect the store beside a live writer. The host
-    /// handle is read-only: any write through the returned Vfs fails at the
-    /// OS, and the peek load never mutates the file (the physical-tail
-    /// truncation belongs to the lock-holding `load_existing` alone).
-    /// Returns the selected superblock's `VERSION` and the host file length,
-    /// statted once inside the load.
-    ///
-    /// Beside a live writer the outcome is platform-split. Unix locks are
-    /// advisory, so the lock-free load reads beside the writer. On Windows
-    /// the writer's lock is mandatory (see [`windows_lock_probe`]), so the
-    /// peek fails with the same typed [`Error::Locked`] a locking open
-    /// returns (ADR-0136).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_peek(path: &Path) -> Result<(Self, u32, u64)> {
         let path = resolve_bundle_path(path, HostAdmit::Shared)?;
         let file = open_shared_readonly(&path)?;
         #[cfg(windows)]
         windows_lock_probe(&file, &path)?;
-        let (bundle, version, host_len) = load_peek(BundleIo::Host(file))?;
-        Ok((Self::from_parts(bundle), version, host_len))
+        Self::load_read_only(ReadOnlyIo::HostPeek(file))
     }
 
     /// The one constructor tail: wrap a parsed bundle in its `Inner`. The

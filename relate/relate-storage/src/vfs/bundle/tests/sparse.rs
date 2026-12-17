@@ -22,8 +22,10 @@ fn swapped_write_only(name: &str, seed: &[u8]) -> SwappedWriteOnly {
     file.write_all(seed).unwrap();
     file.sync_all().unwrap();
     let before = host_bytes(&vfs);
-    // Host file is still seekable/writable, but every read fails.
-    vfs.lock().io = BundleIo::Host(OpenOptions::new().write(true).open(&path).unwrap());
+    vfs.lock()
+        .access
+        .replace_writable_file(OpenOptions::new().write(true).open(&path).unwrap())
+        .unwrap();
     SwappedWriteOnly {
         path,
         vfs,
@@ -65,16 +67,12 @@ fn bundle_crossing_eof_read_error_preserves_host_and_inode() {
 
 #[test]
 fn bundle_full_page_overwrite_does_not_require_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("full-overwrite.rl");
-    let vfs = BundleVfs::open_or_create(&path).unwrap();
-    let mut f = vfs.open("data", VfsOpen::create_truncate()).unwrap();
-    f.write_all(&vec![b'A'; PAGE]).unwrap();
-    f.sync_all().unwrap();
-    vfs.lock().io = BundleIo::Host(OpenOptions::new().write(true).open(&path).unwrap());
-    f.seek(SeekFrom::Start(0)).unwrap();
-    f.write_all(&vec![b'B'; PAGE]).unwrap();
-    drop((f, vfs));
+    let mut h = swapped_write_only("full-overwrite.rl", &vec![b'A'; PAGE]);
+    h.file.seek(SeekFrom::Start(0)).unwrap();
+    h.file.write_all(&vec![b'B'; PAGE]).unwrap();
+    let path = h.path;
+    let _dir = h._dir;
+    drop((h.file, h.vfs));
     let reopened = BundleVfs::open_or_create(&path).unwrap();
     assert_eq!(
         super::super::super::read_to_vec(&reopened, "data").unwrap(),

@@ -271,7 +271,7 @@ impl CarriedConfig {
         if let Some(bytes) = &self.bytes {
             crate::vfs::atomic_write(&*dest.vfs(), STORE_CONFIG_FILE, bytes)?;
         }
-        (crate::codec::codec_ops(dest.codec).carry_committed_schema)(
+        (crate::codec::codec_ops(dest.snapshot_codec()).carry_committed_schema)(
             &*source.vfs(),
             dest,
             &self.config,

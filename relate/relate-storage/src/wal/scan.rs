@@ -6,7 +6,7 @@ use relate_engine_api::RedoOp;
 
 use crate::vfs::{atomic_write_stream, virt_join, Vfs, VfsFile, VfsOpen};
 
-use super::{FileWal, SegmentMagic, WalCursor, WalRecord, MAGIC};
+use super::{ClosedSegment, SegmentMagic, WalCursor, WalRecord, MAGIC};
 
 /// The id of a brand-new WAL's first segment — the one name for the fact
 /// `write_empty_segment` writes, `Wal::open`'s no-segment branch pushes,
@@ -170,72 +170,73 @@ pub(super) fn scan_dir(
     Ok(())
 }
 
-pub(super) fn records_after_file(
-    f: &mut FileWal,
+pub(super) struct SegmentInventory<'a> {
+    pub(super) vfs: &'a dyn Vfs,
+    pub(super) prefix: &'a str,
+    pub(super) active_seg_id: Option<u32>,
+    pub(super) closed: &'a [ClosedSegment],
+    pub(super) page_hint: &'a mut Option<WalCursor>,
+}
+
+pub(super) fn records_after_inventory(
+    f: SegmentInventory<'_>,
     from_lsn: u64,
     limit: usize,
 ) -> Result<Vec<WalRecord>> {
     let hint = f.page_hint.filter(|h| h.lsn == from_lsn);
 
     let mut segs = Vec::new();
-    for (id, max_lsn, _) in &f.closed {
+    for seg in f.closed {
         if let Some(h) = hint {
-            if *id < h.seg_id {
+            if seg.seg_id < h.seg_id {
                 continue;
             }
-        } else if *max_lsn <= from_lsn {
+        } else if seg.max_lsn <= from_lsn {
             continue;
         }
-        segs.push(*id);
+        segs.push(seg.seg_id);
     }
-    if hint.map(|h| f.seg_id >= h.seg_id).unwrap_or(true) && !segs.contains(&f.seg_id) {
-        segs.push(f.seg_id);
+    if let Some(active_id) = f.active_seg_id {
+        if hint.map(|h| active_id >= h.seg_id).unwrap_or(true) {
+            segs.push(active_id);
+        }
     }
     segs.sort_unstable();
     segs.dedup();
 
     let mut out = Vec::new();
     let mut last_hint = None;
-    // Segments skipped by the cursor were checked on open; their final timestamp
-    // still bounds the first record in a later segment.
     let mut last_ts = segs
         .first()
         .and_then(|first| {
             f.closed
                 .iter()
                 .rev()
-                .find(|(id, _, _)| id < first)
-                .map(|(_, _, ts)| *ts)
+                .find(|seg| seg.seg_id < *first)
+                .map(|seg| seg.commit_ts)
         })
         .unwrap_or(0);
     for seg in segs {
         if out.len() >= limit {
             break;
         }
-        let path = segment_path(&f.prefix, seg);
+        let path = segment_path(f.prefix, seg);
         let remaining = limit - out.len();
-        // Only an offset past the physical file end is a stale hint. Never
-        // retry an actual read/seek failure as if it were a stale offset.
         let start = match hint.filter(|h| h.seg_id == seg) {
             Some(h) => {
                 let len = f.vfs.metadata(&path)?.len;
                 if h.offset <= len {
-                    // Resume this segment at the hinted offset; its commit
-                    // timestamp still bounds the first record read.
                     last_ts = h.commit_ts;
                     h.offset
                 } else {
-                    // Past the file end: the hint is stale. Drop it and
-                    // rescan this segment from the start.
-                    f.page_hint = None;
+                    *f.page_hint = None;
                     0
                 }
             }
-            // No hint for this segment: scan from the start.
             None => 0,
         };
         let (recs, end) = read_seg_limited(
-            &*f.vfs,
+            f.vfs,
             &path,
             start,
             ScanWindow {
@@ -245,7 +246,7 @@ pub(super) fn records_after_file(
             },
             SegSource {
                 id: seg,
-                active: seg == f.seg_id,
+                active: Some(seg) == f.active_seg_id,
             },
         )?;
         if let Some(h) = end {
@@ -254,7 +255,7 @@ pub(super) fn records_after_file(
         out.extend(recs);
     }
     if let Some(h) = last_hint {
-        f.page_hint = Some(h);
+        *f.page_hint = Some(h);
     }
     Ok(out)
 }
@@ -457,7 +458,7 @@ pub(super) fn scan_seg(
 }
 
 pub(super) struct SegmentScan {
-    pub(super) closed: Vec<(u32, u64, u64)>,
+    pub(super) closed: Vec<ClosedSegment>,
     pub(super) lsn: u64,
     pub(super) last_commit_ts: u64,
     /// Where the active segment's appended bytes resume: its tolerated tail
@@ -587,7 +588,7 @@ fn scan_closed_segments(
     writable: bool,
     recovery: &mut Recovery,
     last_commit_ts: &mut u64,
-) -> Result<Vec<(u32, u64, u64)>> {
+) -> Result<Vec<ClosedSegment>> {
     let mut closed = Vec::with_capacity(closed_ids.len());
     for &id in closed_ids {
         let path = segment_path(prefix, id);
@@ -604,8 +605,12 @@ fn scan_closed_segments(
             |_| Ok(()),
         )?;
         recovery.absorb(&scan, &path, writable);
-        let (max_lsn, max_ts) = scan.hint.map_or((0, 0), |hint| (hint.lsn, hint.commit_ts));
-        closed.push((id, max_lsn, max_ts));
+        let (max_lsn, commit_ts) = scan.hint.map_or((0, 0), |hint| (hint.lsn, hint.commit_ts));
+        closed.push(ClosedSegment {
+            seg_id: id,
+            max_lsn,
+            commit_ts,
+        });
     }
     Ok(closed)
 }

@@ -163,8 +163,7 @@ fn unsupported_snapshot_without_wal_never_creates_wal_dir() {
         wal_prefix: String::new(),
         native_root: Some(root.clone()),
         wal_native: Some(wal.clone()),
-        codec: SnapshotCodecKind::Json,
-        folder_open: None,
+        codec: TargetCodec::Json,
     };
     let err = open_store::<relate_executor::Graph>(&target)
         .err()

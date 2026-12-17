@@ -168,7 +168,37 @@ fn the_append_boundary_refuses_a_record_encoded_against_a_larger_cap() {
         ),
         "{err}"
     );
-    // Nothing was written: the refusal precedes the frame.
     assert_eq!(wal.lsn, 0);
     assert_eq!(wal.replay(0).unwrap().len(), 0);
+}
+
+#[test]
+fn preflight_encoded_cap_check_accounts_for_stamped_header_bytes() {
+    let ops = [RedoOp::SetNodeProp {
+        id: 1,
+        key: "k".to_string(),
+        value: relate_core::Value::String("a".repeat(80).into()),
+    }];
+    let encoded_for_len = EncodedOps::encode_unmetered(&ops, MAX_RECORD_PAYLOAD).unwrap();
+    let stamped = encoded_for_len.stamp(1, 1);
+    let stamped_len = stamped.payload().len() as u64;
+    let body_only_len = stamped_len - stamped.header_len() as u64;
+    let tight_cap = body_only_len + 4;
+    assert!(body_only_len < tight_cap && tight_cap < stamped_len);
+
+    let vfs = Arc::new(MemoryVfs::new()) as Arc<dyn Vfs>;
+    let (wal, _) = Wal::open_notifying(vfs, "wal", 0, tight_cap, &mut |_| {}).unwrap();
+    let encoded = EncodedOps::encode_unmetered(&ops, MAX_RECORD_PAYLOAD).unwrap();
+    let err = wal.preflight_encoded(1, 1, encoded).err().unwrap();
+    assert!(
+        matches!(
+            &err,
+            Error::Capacity {
+                kind: CapacityKind::WalPayload,
+                ..
+            }
+        ),
+        "{err}"
+    );
+    assert_eq!(wal.lsn, 0);
 }

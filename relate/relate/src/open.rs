@@ -787,8 +787,6 @@ fn finish_open(
 /// it writable immediately.
 fn release_durable_source(store: StoreTarget, mut wal: Wal) -> Result<(StoreTarget, Wal)> {
     let released = relate_storage::memory_store_with_codec(store.snapshot_codec())?;
-    // The store and the WAL share the released target's one vfs — exactly
-    // the `:memory:` shape.
-    wal.release_source(released.vfs())?;
+    wal.release_source()?;
     Ok((released, wal))
 }

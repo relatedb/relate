@@ -77,22 +77,16 @@ fn raw_write_page(file: &mut File, page: u32, data: &[u8; PAGE]) {
     file.write_all(data).unwrap();
 }
 
-/// Read the whole host `.rl` through a duplicate of the VFS's own locked
-/// handle. Windows byte-range locks are enforced against any *other* handle,
-/// so a fresh `File::open` of the raw path fails with `os error 33` while the
-/// bundle lease is held; a handle duplicated with `try_clone` shares the lock
-/// and can still read.
 fn host_bytes(vfs: &BundleVfs) -> Vec<u8> {
-    let mut file = vfs.lock().io.host().try_clone().unwrap();
+    let mut file = vfs.lock().access.host().try_clone().unwrap();
     file.seek(SeekFrom::Start(0)).unwrap();
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).unwrap();
     bytes
 }
 
-/// Read one physical host page through the VFS's locked handle (see above).
 fn host_page(vfs: &BundleVfs, page: u32) -> [u8; PAGE] {
-    let mut file = vfs.lock().io.host().try_clone().unwrap();
+    let mut file = vfs.lock().access.host().try_clone().unwrap();
     raw_read_page(&mut file, page)
 }
 
@@ -123,6 +117,7 @@ fn reject_unchanged(path: &Path) {
 mod bytes;
 mod freelist;
 mod manifest;
+mod model_check;
 mod sparse;
 mod validation;
 mod wal;

@@ -164,10 +164,10 @@ fn rotate_after_sync_does_not_add_a_second_barrier() {
     for i in 0..3 {
         wal.append_record(i + 1, &[]).unwrap();
     }
-    assert!(!wal.synced, "appends leave the open segment unsynced");
+    assert!(!wal.is_synced(), "appends leave the open segment unsynced");
     assert_eq!(wal.barrier_calls, 0);
     wal.sync().unwrap();
-    assert!(wal.synced);
+    assert!(wal.is_synced());
     let after_sync = wal.barrier_calls;
     assert_eq!(after_sync, 1, "the group's commit barrier");
     wal.rotate().unwrap();
@@ -175,7 +175,10 @@ fn rotate_after_sync_does_not_add_a_second_barrier() {
         wal.barrier_calls, after_sync,
         "rotate after sync must not issue a second barrier"
     );
-    assert!(!wal.synced, "the fresh segment's magic is not yet durable");
+    assert!(
+        !wal.is_synced(),
+        "the fresh segment's magic is not yet durable"
+    );
 }
 
 /// A rotate with no intervening `sync` must still barrier: the
@@ -227,4 +230,47 @@ fn rotate_leaves_no_open_fd_on_closed_segment() {
     );
     wal.recycle(cut).unwrap();
     assert!(!seg1.exists());
+}
+
+#[test]
+fn readonly_segmentless_and_released_wal_transitions_hold_no_dummy_handles() {
+    let source = Arc::new(MemoryVfs::new());
+    let mut ro = Wal::open_readonly_checkpointed(
+        Arc::clone(&source) as Arc<dyn Vfs>,
+        "wal",
+        7,
+        Error::WAL_PAYLOAD_CAP_BYTES,
+    )
+    .unwrap();
+    assert_eq!(ro.active_seg_id(), None);
+    assert!(ro.follow_cursor().is_none());
+    assert!(!ro.needs_sync());
+    assert!(ro.append_record(1, &[]).is_err());
+    assert!(ro.sync().is_err());
+    assert!(ro.rotate().is_err());
+    assert!(ro.recycle(7).is_err());
+    assert!(matches!(ro.poll_follow(7).unwrap(), WalCatchUp::Idle));
+    assert!(ro.records_after(0, 10).unwrap().is_empty());
+
+    let cursor = WalCursor {
+        lsn: 8,
+        seg_id: 1,
+        offset: MAGIC.len() as u64,
+        commit_ts: 1,
+    };
+    ro.commit_follow_cursor(cursor).unwrap();
+    assert_eq!(ro.active_seg_id(), Some(1));
+
+    ro.release_source().unwrap();
+    ro.release_source().unwrap();
+    assert_eq!(ro.active_seg_id(), None);
+    assert!(matches!(ro.poll_follow(8).unwrap(), WalCatchUp::Idle));
+    assert!(ro.append_record(1, &[]).is_err());
+    assert!(ro.commit_follow_cursor(cursor).is_err());
+    assert!(ro.replay(0).is_err());
+    assert!(ro.records_after(0, 10).is_err());
+    assert!(ro.records_after(8, 10).unwrap().is_empty());
+
+    let mut writable = Wal::memory();
+    assert!(writable.commit_follow_cursor(cursor).is_err());
 }

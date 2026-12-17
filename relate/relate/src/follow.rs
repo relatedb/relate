@@ -160,6 +160,23 @@ fn apply_record(
         .map_err(ApplyFailure::Apply)
 }
 
+fn apply_follow_batch(
+    shared: &Shared,
+    publication: &checkpoint::Publication<'_>,
+    records: Vec<relate_storage::WalRecord>,
+    commit_cursor: impl FnOnce(&mut relate_storage::Wal) -> Result<()>,
+) -> std::result::Result<u64, ApplyFailure> {
+    for record in records {
+        apply_record(shared, publication, record)?;
+    }
+    let mut wal = shared
+        .wal
+        .lock()
+        .map_err(|e| ApplyFailure::Cursor(e.into()))?;
+    commit_cursor(&mut wal).map_err(ApplyFailure::Cursor)?;
+    Ok(wal.lsn)
+}
+
 /// Poll the WAL once and apply any surviving batch, or run recovery on a gap
 /// or torn apply. Returns `CatchUp::Applied` when a batch landed and another
 /// poll may still find frames, or `CatchUp::Done` when idle or replaced by
@@ -179,16 +196,15 @@ fn catch_up(shared: &Shared) -> Result<CatchUp> {
         WalCatchUp::Idle => Ok(CatchUp::Done),
         WalCatchUp::Records { records, cursor } => {
             let publication = begin_follow_apply(shared)?;
-            for record in records {
-                if let Err(failure) = apply_record(shared, &publication, record) {
+            let lsn = match apply_follow_batch(shared, &publication, records, |wal| {
+                wal.commit_follow_cursor(cursor)
+            }) {
+                Ok(lsn) => lsn,
+                Err(failure) => {
                     recover_partial_apply(shared, publication, failure)?;
                     return Ok(CatchUp::Done);
                 }
-            }
-            let mut wal = shared.wal.lock()?;
-            wal.commit_follow_cursor(cursor);
-            let lsn = wal.lsn;
-            drop(wal);
+            };
             shared.publish_data_state(lsn, shared.graph.commit_ts());
             drop(publication);
             Ok(CatchUp::Applied)

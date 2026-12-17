@@ -27,81 +27,44 @@ const SMALL_RECORD_BYTES: usize = 64 * 1024;
 /// and width belong to the record type, [`CommitRecord`].
 const HEADER_MAX: usize = CommitRecord::HEADER_MAX;
 
-/// A commit's redo ops, encoded once, with room for the record header in
-/// front. Owned by the commit slot from admission to append, then by the
-/// [`crate::WalPreflight`] proof, whose frame writes [`Self::payload`].
 #[derive(Debug)]
 pub struct EncodedOps {
-    /// `HEADER_MAX` bytes of header slack, then the ops array, then the
-    /// record's closing brace.
     buf: Vec<u8>,
-    /// First payload byte: `HEADER_MAX` until a header is stamped in.
-    start: usize,
-    /// Whether the ops include a store-level ontology op (ADR-0120 §3),
-    /// decided with the ops in hand so the append applies the §4 rotation
-    /// rule without decoding the payload.
     ontology_op: bool,
-    /// Time spent encoding, folded into the append's `encode_write_ns`.
     encode_ns: u64,
 }
 
+#[derive(Debug)]
+pub(super) struct StampedOps {
+    encoded: EncodedOps,
+    start: usize,
+}
+
 impl EncodedOps {
-    /// Encode `ops` once, bounded by the per-record payload cap measured
-    /// on the whole prospective record (maximum-width header included), so
-    /// the refusal — [`Error::Capacity`] in [`CapacityKind::WalPayload`]
-    /// (ADR-0494) — and its figures are exactly those of encoding the
-    /// record with maximum-width LSN and timestamp. `cap` is the store's
-    /// resolved payload cap (ADR-0650) — the commit pipeline and the write
-    /// engine pass the resolved value; an ad-hoc encoding passes
-    /// [`Error::WAL_PAYLOAD_CAP_BYTES`].
-    ///
-    /// The buffer is charged as it is built: `charge` is extended before
-    /// each growth of the buffer (doubling from 1 KiB, clamped to the cap,
-    /// the old and new buffer both charged during the copy), so concurrent
-    /// large commits are refused by the workspace budget before they
-    /// allocate past it. A refused charge aborts the encoding at once with
-    /// the budget's own typed error and leaves nothing allocated beyond the
-    /// charge. On success `charge` holds exactly the buffer's capacity (on
-    /// top of whatever it held before) and the caller keeps it for as long
-    /// as the encoding lives. A commit whose buffer stayed within 64 KiB
-    /// is trimmed to its length and charged for that.
+    /// Encode `ops` once, bounded by `cap` measured on the whole prospective
+    /// record (maximum-width header included), charging `charge` for the
+    /// buffer's capacity.
     pub fn encode(ops: &[RedoOp], charge: &mut WorkspaceCharge, cap: u64) -> Result<Self> {
         Self::encode_with(ops, Some(charge), cap)
     }
 
-    /// [`Self::encode`] with no workspace charge at all, for a throwaway
-    /// encoding no admission holds a budget for (a direct append, a test):
-    /// nothing is charged, so no charge can be released while the buffer
-    /// it covered is still alive. The payload, the cap and its refusal are
-    /// exactly those of [`Self::encode`].
+    /// Encode `ops` once without a workspace charge, enforcing the same `cap`
+    /// and payload validation as [`Self::encode`].
     pub fn encode_unmetered(ops: &[RedoOp], cap: u64) -> Result<Self> {
         Self::encode_with(ops, None, cap)
     }
 
     fn encode_with(ops: &[RedoOp], meter: Option<&mut WorkspaceCharge>, cap: u64) -> Result<Self> {
-        // The frame-bound admission lives in the one core every encoding
-        // funnels through, so no entry point can bypass it (ADR-0650).
         super::check_payload_cap(cap, "WAL payload cap")?;
         let t0 = Instant::now();
-        // The one validation pass per op: persisted-ID range plus the
-        // ADR-0120 §3 16 MiB ontology envelope (the ADR-0086 object
-        // bound), before the commit is encoded or written.
         validate_redo_ids(ops)?;
         let ontology_op = ops.iter().any(RedoOp::is_ontology_op);
         let mut buf = vec![0u8; HEADER_MAX];
-        // The per-record WAL payload cap (ADR-0650, the caller's resolved
-        // value) and the capacity kind its crossing refusal carries
-        // (ADR-0494), spelled together here — the one bounded pass over a
-        // commit record.
         let refusal = Refusal::Capacity(CapacityKind::WalPayload);
         let mut sink = BoundedSink::capture_charged(&mut buf, cap, refusal, meter)?;
         let result: io::Result<()> = serde_json::to_writer(&mut sink, ops)
             .map_err(io::Error::from)
             .and_then(|()| sink.write_all(b"}"));
-        // A record within 64 KiB is small enough that trimming its slack
-        // is a cheap copy: the sink hands the slack back and settles its
-        // charge. A larger buffer keeps its capacity (and its charge) — it
-        // is never copied again.
         sink.finish_trimmed(
             result,
             wal_serialization_error,
@@ -114,30 +77,17 @@ impl EncodedOps {
         )?;
         Ok(Self {
             buf,
-            start: HEADER_MAX,
             ontology_op,
             encode_ns: t0.elapsed().as_nanos() as u64,
         })
     }
 
-    /// The bytes this encoding holds resident — the buffer's capacity,
-    /// which is what the charge passed to [`Self::encode`] was extended
-    /// to: maximum-width header slack, body and closing brace, plus any
-    /// growth slack of a large record.
+    /// The bytes this encoding holds resident — the buffer's capacity.
     pub fn reservation_bytes(&self) -> u64 {
         self.buf.capacity() as u64
     }
 
-    pub(super) fn ontology_op(&self) -> bool {
-        self.ontology_op
-    }
-
-    pub(super) fn encode_ns(&self) -> u64 {
-        self.encode_ns
-    }
-
-    /// Write the record header in front of the body, in place.
-    pub(super) fn stamp(&mut self, lsn: u64, commit_ts: u64) {
+    pub(super) fn stamp(mut self, lsn: u64, commit_ts: u64) -> StampedOps {
         let mut header = [0u8; HEADER_MAX];
         let mut out = &mut header[..];
         write!(
@@ -148,16 +98,31 @@ impl EncodedOps {
             CommitRecord::OPS_KEY
         )
         .expect("a header of maximum-width fields fits its slack");
-        // The header is right-aligned against the body: the unwritten tail
-        // of `header` is the slack left in front of it.
-        self.start = out.len();
-        self.buf[self.start..HEADER_MAX].copy_from_slice(&header[..HEADER_MAX - self.start]);
+        let start = out.len();
+        self.buf[start..HEADER_MAX].copy_from_slice(&header[..HEADER_MAX - start]);
+        StampedOps {
+            encoded: self,
+            start,
+        }
+    }
+}
+
+impl StampedOps {
+    pub(super) fn ontology_op(&self) -> bool {
+        self.encoded.ontology_op
     }
 
-    /// The record's JSON payload; the bare ops array plus brace before a
-    /// header is stamped, so callers only read it after [`Self::stamp`].
+    pub(super) fn encode_ns(&self) -> u64 {
+        self.encoded.encode_ns
+    }
+
     pub(super) fn payload(&self) -> &[u8] {
-        &self.buf[self.start..]
+        &self.encoded.buf[self.start..]
+    }
+
+    #[cfg(test)]
+    pub(super) fn header_len(&self) -> usize {
+        HEADER_MAX - self.start
     }
 }
 

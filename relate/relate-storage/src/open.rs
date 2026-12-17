@@ -109,7 +109,7 @@ fn load_with_checkpoint_lsn<G: SnapshotGraph>(
     // walk and the open tail's guard read the same value, never a
     // re-compile per role.
     let exclusions = codec::exclude::VaultExclusions::of(&admission.effective(&config));
-    let loaded = match target.codec {
+    let loaded = match target.snapshot_codec() {
         SnapshotCodecKind::Parquet => snapshot::load_with_checkpoint_lsn::<G>(target),
         SnapshotCodecKind::Json => codec::json::load_with_checkpoint_lsn::<G>(target),
         SnapshotCodecKind::Rkyv => codec::rkyv::load_with_checkpoint_lsn::<G>(target),
@@ -161,7 +161,7 @@ fn load_snapshot_with_schema_guard<G: SnapshotGraph>(
 /// re-spelling of it here), the open's one admission set inside it
 /// (ADR-0804) — the same value the load's walk admitted.
 fn finish_open(target: &StoreTarget, tail: codec::OpenTail) -> Result<()> {
-    (codec_ops(target.codec).finish_open)(target, tail)
+    (codec_ops(target.snapshot_codec()).finish_open)(target, tail)
 }
 
 /// The codec-owned post-open sweep, through the codec's one ops table
@@ -170,7 +170,7 @@ fn finish_open(target: &StoreTarget, tail: codec::OpenTail) -> Result<()> {
 /// their image wholesale and have nothing to sweep. Every codec then
 /// clears the schema mirror's own crash-window temporaries (ADR-0933).
 fn sweep_after_open(target: &StoreTarget) -> Result<()> {
-    (codec_ops(target.codec).sweep_after_open)(target)?;
+    (codec_ops(target.snapshot_codec()).sweep_after_open)(target)?;
     crate::schema_files::sweep_own_temps(target);
     Ok(())
 }
@@ -317,7 +317,7 @@ fn manifest_stamp(target: &StoreTarget) -> Result<Option<Vec<u8>>> {
     // actually rewrites — so the before/after comparison observes the
     // image a concurrent checkpoint really touches (`None` when the
     // store has no image yet).
-    snapshot::get_object_opt(target, target.codec.checkpoint_image())
+    snapshot::get_object_opt(target, target.snapshot_codec().checkpoint_image())
 }
 
 fn open_store_readonly_once<G: SnapshotGraph>(

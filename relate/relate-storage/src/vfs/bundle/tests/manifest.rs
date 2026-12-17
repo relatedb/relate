@@ -25,8 +25,8 @@ fn bundle_failed_manifest_publication_preserves_selected_manifest_and_wal() {
             let b = vfs.lock();
             let manifest_page = b.inodes["manifest.json"].extents[0].page;
             let wal_page = b.inodes["wal/00000001.log"].extents[0].page;
-            let mut file = b.io.host().try_clone().unwrap();
-            [manifest_page, wal_page, b.catalog_root]
+            let mut file = b.access.host().try_clone().unwrap();
+            [manifest_page, wal_page, b.catalog.unwrap().root()]
                 .map(|page| (page, raw_read_page(&mut file, page)))
         };
         vfs.lock().fail_at = Some(failure);
@@ -72,8 +72,7 @@ fn bundle_failed_remove_preserves_selected_inode_and_ambiguous_barrier_fences_wr
         vfs.lock().fail_at = Some(failure);
         assert!(vfs.remove_file("manifest.json").is_err());
         let b = vfs.lock();
-        assert!(b.publication_failed);
-        assert!(b.retired.iter().any(|e| e.page == page));
+        assert!(b.access.is_publication_failed());
         assert!(!b.freelist.iter().any(|e| e.page == page));
         drop(b);
         assert!(file.write_all(b"blocked").is_err());
@@ -123,7 +122,7 @@ fn bundle_repeated_manifest_replacement_recycles_pages_and_grows_catalog() {
     );
     drop((manifest, vfs));
     let reopened = BundleVfs::open_or_create(&path).unwrap();
-    assert!(reopened.lock().catalog_len as usize > PAGE);
+    assert!(reopened.lock().catalog.unwrap().len() as usize > PAGE);
     assert_eq!(
         super::super::super::read_to_vec(&reopened, "manifest.json").unwrap(),
         vec![b'0' + 24; PAGE * 2]

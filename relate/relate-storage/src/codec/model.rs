@@ -200,72 +200,79 @@ pub(crate) const READ_ONLY_SNAPSHOT_REFUSED: &str = "read-only snapshot not supp
 /// the codec that uses it).
 pub(crate) struct Staged<T, I> {
     rows: Vec<T>,
-    /// The decoded-byte bound a byte-bounded run installs by.
     bound: SliceBound,
-    /// The run's decoded-byte total (Parquet's byte-bounded runs).
-    #[cfg(parquet_codec)]
-    bytes: u64,
     install: I,
 }
 
-/// Which bound a [`Staged`] run installs by: decoded bytes, or the row
-/// ceiling alone — typed, so no call site depends on a sentinel value.
 enum SliceBound {
     Rows,
     #[cfg(parquet_codec)]
-    Bytes(u64),
+    Bytes {
+        current: u64,
+        limit: u64,
+    },
+}
+
+impl SliceBound {
+    #[cfg(parquet_codec)]
+    fn add(&mut self, bytes: u64) {
+        if let Self::Bytes { current, .. } = self {
+            *current = current.saturating_add(bytes);
+        }
+    }
+
+    fn at_bound(&self) -> bool {
+        match *self {
+            Self::Rows => false,
+            #[cfg(parquet_codec)]
+            Self::Bytes { current, limit } => current >= limit,
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            Self::Rows => {}
+            #[cfg(parquet_codec)]
+            Self::Bytes { current, .. } => *current = 0,
+        }
+    }
 }
 
 impl<T, I: Fn(&[T]) -> Result<()>> Staged<T, I> {
-    /// An empty run installing through `install`, a slice at most
-    /// `slice_bytes` decoded bytes.
     #[cfg(parquet_codec)]
     pub(crate) fn new(slice_bytes: u64, install: I) -> Self {
         Self {
             rows: Vec::new(),
-            bound: SliceBound::Bytes(slice_bytes),
-            bytes: 0,
+            bound: SliceBound::Bytes {
+                current: 0,
+                limit: slice_bytes,
+            },
             install,
         }
     }
 
-    /// An empty run installing through `install`, bounded by the row
-    /// ceiling alone — for a loader with no per-row byte measure.
     pub(crate) fn new_rows_only(install: I) -> Self {
         Self {
             rows: Vec::new(),
             bound: SliceBound::Rows,
-            #[cfg(parquet_codec)]
-            bytes: 0,
             install,
         }
     }
 
-    /// Stage `row` of `bytes` decoded bytes, installing the slice once it
-    /// reaches either bound.
     #[cfg(parquet_codec)]
     pub(crate) fn push(&mut self, row: T, bytes: u64) -> Result<()> {
-        self.bytes = self.bytes.saturating_add(bytes);
+        self.bound.add(bytes);
         self.stage(row)
     }
 
-    /// Stage `row` with no byte measure, installing the slice once it
-    /// reaches the row ceiling.
     pub(crate) fn push_row(&mut self, row: T) -> Result<()> {
         self.stage(row)
     }
 
-    /// Whether the staged run has reached its bound.
     fn at_bound(&self) -> bool {
-        self.rows.len() >= INSTALL_SLICE_ROWS
-            || match self.bound {
-                SliceBound::Rows => false,
-                #[cfg(parquet_codec)]
-                SliceBound::Bytes(limit) => self.bytes >= limit,
-            }
+        self.rows.len() >= INSTALL_SLICE_ROWS || self.bound.at_bound()
     }
 
-    /// Stage `row`, installing the slice once the run reaches its bound.
     fn stage(&mut self, row: T) -> Result<()> {
         self.rows.push(row);
         if self.at_bound() {
@@ -274,17 +281,13 @@ impl<T, I: Fn(&[T]) -> Result<()>> Staged<T, I> {
         Ok(())
     }
 
-    /// Install whatever is staged.
     pub(crate) fn flush(&mut self) -> Result<()> {
         if self.rows.is_empty() {
             return Ok(());
         }
         (self.install)(&self.rows)?;
         self.rows.clear();
-        #[cfg(parquet_codec)]
-        {
-            self.bytes = 0;
-        }
+        self.bound.reset();
         Ok(())
     }
 }
@@ -568,5 +571,38 @@ mod tests {
         assert_eq!(signature(&from_json), signature(&graph));
         #[cfg(parquet_codec)]
         assert_eq!(signature(&from_parquet), signature(&graph));
+    }
+
+    #[test]
+    fn staged_flushes_at_row_and_byte_bounds_and_resets_counter() {
+        use std::cell::RefCell;
+
+        let batches = RefCell::new(Vec::new());
+        let mut rows_only = super::Staged::new_rows_only(|slice: &[usize]| {
+            batches.borrow_mut().push(slice.len());
+            Ok(())
+        });
+        for i in 0..(super::INSTALL_SLICE_ROWS + 3) {
+            rows_only.push_row(i).unwrap();
+        }
+        rows_only.flush().unwrap();
+        assert_eq!(*batches.borrow(), vec![super::INSTALL_SLICE_ROWS, 3]);
+
+        #[cfg(parquet_codec)]
+        {
+            let byte_batches = RefCell::new(Vec::new());
+            let mut by_bytes = super::Staged::new(100, |slice: &[usize]| {
+                byte_batches.borrow_mut().push(slice.len());
+                Ok(())
+            });
+            by_bytes.push(1, 60).unwrap();
+            assert!(byte_batches.borrow().is_empty());
+            by_bytes.push(2, 40).unwrap();
+            assert_eq!(*byte_batches.borrow(), vec![2]);
+            by_bytes.push(3, 50).unwrap();
+            assert_eq!(*byte_batches.borrow(), vec![2]);
+            by_bytes.flush().unwrap();
+            assert_eq!(*byte_batches.borrow(), vec![2, 1]);
+        }
     }
 }

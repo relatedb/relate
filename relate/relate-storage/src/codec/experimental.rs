@@ -46,7 +46,7 @@ pub(crate) fn write_codec_manifest(
     cut: &crate::codec::cut::CheckpointCut<'_>,
     wire: catalog::CatalogWire,
 ) -> Result<crate::version::PublishedMarker> {
-    let codec = target.codec;
+    let codec = target.snapshot_codec();
     // The LSN, the commit timestamp, the theater and the ontology document
     // all come off the cut: the pairing the cut exists for is made once, in
     // the type, not unpacked again at this call site.

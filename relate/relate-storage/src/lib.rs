@@ -43,6 +43,7 @@ pub use codec::folder::{
 pub use codec::markdown::recorded_body_properties;
 pub use codec::markdown::MarkdownBodyProperties;
 pub use codec::open_config::CodecOpenConfig;
+pub(crate) use codec::target_codec::TargetCodec;
 pub use codec::vortex::shard_object_name;
 /// The Vortex shard codec's install hook (ADR-0665), compiled only behind
 /// the `vortex-store` feature (ADR-0703).
@@ -118,11 +119,7 @@ pub struct StoreTarget {
     wal_prefix: String,
     pub(crate) native_root: Option<PathBuf>,
     wal_native: Option<PathBuf>,
-    pub(crate) codec: SnapshotCodecKind,
-    /// A folder store's one folder open (ADR-0834 §1, ADR-0877) — the
-    /// supplied codec's, or a markdown vault's over the built-in codec
-    /// ([`StoreTarget::settle_codec`]); `None` for every other store.
-    pub(crate) folder_open: Option<FolderOpen>,
+    pub(crate) codec: TargetCodec,
 }
 
 /// The destination-already-exists storage error (ADR-0161): the typed
@@ -474,17 +471,14 @@ pub(crate) fn assemble_target(backing: StoreBacking, codec: SnapshotCodecKind) -
         native_root,
         wal_native,
     } = backing;
-    let mut target = StoreTarget {
+    StoreTarget {
         vfs,
         wal_vfs,
         wal_prefix,
         native_root,
         wal_native,
-        codec,
-        folder_open: None,
-    };
-    target.settle_codec(codec);
-    target
+        codec: TargetCodec::from_kind(codec),
+    }
 }
 
 /// Construct a read-only [`StoreTarget`] over `vfs` for `codec`: when the
@@ -561,7 +555,7 @@ pub fn adopt_native_default_wal(root: &Path) -> Result<()> {
 impl std::fmt::Debug for StoreTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StoreTarget")
-            .field("codec", &self.codec)
+            .field("codec", &self.codec.kind())
             .field("native_root", &self.native_root)
             .finish()
     }
@@ -683,11 +677,11 @@ impl StoreTarget {
     /// The directory holding engine state — the codec's
     /// one typed layout fact ([`SnapshotCodecKind::engine_dir`]).
     pub fn engine_dir(&self) -> Option<&'static str> {
-        self.codec.engine_dir()
+        self.codec.kind().engine_dir()
     }
 
     pub fn snapshot_codec(&self) -> SnapshotCodecKind {
-        self.codec
+        self.codec.kind()
     }
 }
 

@@ -173,7 +173,7 @@ impl FolderOpen {
     /// This open's codec over a fresh state, with no load run yet — the
     /// state a reload loads into before it may replace the store's
     /// ([`StoreTarget::with_forked_folder`]).
-    fn fork(&self) -> Self {
+    pub(in crate::codec) fn fork(&self) -> Self {
         Self {
             codec: Arc::clone(&self.codec),
             state: Arc::default(),
@@ -290,7 +290,7 @@ impl StoreTarget {
     /// checkpoint read untouched ([`Self::adopt_folder`]).
     pub fn with_forked_folder(&self) -> Self {
         let mut forked = self.clone();
-        forked.folder_open = self.folder_open.as_ref().map(FolderOpen::fork);
+        forked.codec = self.codec.fork();
         forked
     }
 

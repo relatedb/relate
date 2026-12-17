@@ -48,13 +48,13 @@ fn poll_follow_tolerates_a_short_highest_segment() {
     assert_eq!(std::fs::metadata(&short).unwrap().len(), 3);
 
     let mut writer = Wal::open(Arc::new(NativeVfs::new(dir.path())), "", 0).unwrap();
-    assert_eq!(writer.inner.seg_id, 2);
+    assert_eq!(writer.active_seg_id(), Some(2));
     writer
         .append_commit(2, &[RedoOp::DeleteNode { id: 8 }])
         .unwrap();
     writer.sync().unwrap();
     if let Some(cursor) = assert_repaired_segment_delivers(&mut follower, 2) {
-        follower.commit_follow_cursor(cursor);
+        follower.commit_follow_cursor(cursor).unwrap();
     }
     assert!(matches!(follower.poll_follow(0).unwrap(), WalCatchUp::Idle));
 }
@@ -76,13 +76,13 @@ fn readonly_open_on_short_highest_segment_polls_after_repair() {
         Error::WAL_PAYLOAD_CAP_BYTES,
     )
     .unwrap();
-    let cursor = follower.inner.follow_cursor.unwrap();
+    let cursor = follower.follow_cursor().unwrap();
     assert_eq!(cursor.seg_id, 2);
     assert_eq!(cursor.offset, MAGIC.len() as u64);
     assert!(matches!(follower.poll_follow(0).unwrap(), WalCatchUp::Idle));
 
     let mut writer = Wal::open(Arc::new(NativeVfs::new(dir.path())), "", 0).unwrap();
-    assert_eq!(writer.inner.seg_id, 2);
+    assert_eq!(writer.active_seg_id(), Some(2));
     writer
         .append_commit(1, &[RedoOp::DeleteNode { id: 7 }])
         .unwrap();

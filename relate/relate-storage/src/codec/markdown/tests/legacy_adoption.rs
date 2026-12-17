@@ -26,7 +26,7 @@ fn a_legacy_engine_directory_is_adopted_at_a_writable_open() {
     legacy_sidecar(dir.path());
     let target = crate::parse_uri_opening(dir.path().to_str().unwrap(), None, None, false)
         .expect("the adopted sidecar's manifest names the markdown codec");
-    assert_eq!(target.codec, SnapshotCodecKind::Markdown);
+    assert_eq!(target.snapshot_codec(), SnapshotCodecKind::Markdown);
     drop(target);
     assert!(
         dir.path().join(MANIFEST).exists(),

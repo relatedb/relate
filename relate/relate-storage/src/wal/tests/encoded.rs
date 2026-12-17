@@ -6,7 +6,6 @@
 use super::*;
 use relate_core::tokens::WorkspaceCharge;
 use relate_core::{CapacityKind, Value};
-use relate_engine_api::CommitRecord;
 use serde::Serialize;
 use std::io::Write;
 
@@ -163,10 +162,9 @@ const HEADERS: [(u64, u64); 5] = [
 fn stamped_payload_is_byte_identical_to_the_single_pass_record() {
     for (name, ops) in op_mixes() {
         for (lsn, ts) in HEADERS {
-            let mut encoded = encode(&ops).unwrap();
-            encoded.stamp(lsn, ts);
+            let stamped = encode(&ops).unwrap().stamp(lsn, ts);
             assert_eq!(
-                encoded.payload(),
+                stamped.payload(),
                 reference_payload(lsn, ts, &ops).as_slice(),
                 "{name} lsn {lsn} ts {ts}"
             );
@@ -177,31 +175,20 @@ fn stamped_payload_is_byte_identical_to_the_single_pass_record() {
 #[test]
 fn reservation_is_the_buffer_and_covers_the_maximum_width_record() {
     for (name, ops) in op_mixes() {
-        let mut encoded = encode(&ops).unwrap();
+        let encoded = encode(&ops).unwrap();
         let max_record = reference_payload(u64::MAX, u64::MAX, &ops).len() as u64;
-        // Small records are trimmed to their length: the figure a record
-        // with maximum-width fields encodes to, exactly.
         assert_eq!(encoded.reservation_bytes(), max_record, "{name}");
-        encoded.stamp(u64::MAX, u64::MAX);
-        assert_eq!(encoded.payload().len() as u64, max_record, "{name}");
+        let stamped = encoded.stamp(u64::MAX, u64::MAX);
+        assert_eq!(stamped.payload().len() as u64, max_record, "{name}");
     }
 }
 
-/// The early-refusal tally must measure exactly what the encoder bounds:
-/// a tally that undercounts lets a transaction run on to the commit
-/// refusal it was meant to pre-empt, one that overcounts refuses a
-/// transaction that would have committed. Proven over the encoder
-/// reference tests' own corpus, so the tally and the encoder are measured
-/// on the same op shapes.
 #[test]
 fn payload_tally_matches_the_encoder() {
     for (name, ops) in op_mixes() {
-        let encoded = encode(&ops).unwrap();
-        // `payload()` is the body; the cap bounds the frame, header slack
-        // included.
-        let frame = CommitRecord::HEADER_MAX as u64 + encoded.payload().len() as u64;
+        let stamped = encode(&ops).unwrap().stamp(u64::MAX, u64::MAX);
+        let frame = stamped.payload().len() as u64;
         let mut tally = PayloadTally::default();
-        // Fed in batches, the way a transaction feeds its statements.
         let mid = ops.len() / 2;
         tally.add(&ops[..mid]).unwrap();
         tally.add(&ops[mid..]).unwrap();
@@ -309,7 +296,7 @@ fn encoding_carries_validation_and_the_ontology_fact() {
     }];
     let proof = wal.preflight_encoded(1, 1, encode(&ops).unwrap()).unwrap();
     wal.append_preflighted(proof).unwrap();
-    assert_eq!(wal.active_magic, SegmentMagic::Ontology);
+    assert_eq!(wal.active_magic(), Some(SegmentMagic::Ontology));
 }
 
 use relate_test_support::peak_pool::FixedPool;
