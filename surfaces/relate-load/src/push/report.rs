@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value as Json};
 
-use super::plan::PlannedEntity;
+use super::plan::{EntityBody, EntityFacts, PlannedEntity, SkipKind};
 use super::policy::UpdatePolicy;
 
 /// One push's whole outcome.
@@ -160,24 +160,40 @@ impl EntityReport {
     /// and `created`, `updated`, `incomparable` and `batches` advance as
     /// each batch lands. An entity no run reached keeps this shape — the
     /// zeroed counters and `batches == 0` name "never attempted".
-    pub(crate) fn planned(entity: &PlannedEntity) -> Self {
-        let kind = &entity.kind;
+    pub(crate) fn from_facts(facts: &EntityFacts<'_>) -> Self {
+        let (total, skipped_unkeyed, skipped_dangling, merge_key, policy, statement) =
+            match &facts.body {
+                EntityBody::Written { merge_key, group } => (
+                    group.rows.len(),
+                    0,
+                    0,
+                    merge_key.map(<[String]>::to_vec).unwrap_or_default(),
+                    Some(group.policy),
+                    Some(group.statement.to_string()),
+                ),
+                EntityBody::Counted(SkipKind::Unkeyed(n)) => (*n, *n, 0, Vec::new(), None, None),
+                EntityBody::Counted(SkipKind::Dangling(n)) => (*n, 0, *n, Vec::new(), None, None),
+            };
         Self {
-            name: kind.display_name(),
-            is_rel: kind.is_rel(),
-            total: entity.row_count() + entity.skipped_unkeyed + entity.skipped_dangling,
+            name: facts.name.clone(),
+            is_rel: facts.is_rel,
+            total,
             created: 0,
             updated: 0,
-            skipped_unkeyed: entity.skipped_unkeyed,
+            skipped_unkeyed,
             skipped_policy: 0,
             skipped_remote_newer: 0,
-            skipped_dangling: entity.skipped_dangling,
+            skipped_dangling,
             incomparable: 0,
-            merge_key: entity.merge_key.clone(),
-            policy: kind.policy(),
-            statement: kind.statement().map(str::to_string),
+            merge_key,
+            policy,
+            statement,
             batches: 0,
         }
+    }
+
+    pub(crate) fn planned(entity: &PlannedEntity) -> Self {
+        Self::from_facts(&entity.report_facts())
     }
 
     /// Count the rows one batch landed, by the classification each was
@@ -202,8 +218,9 @@ impl EntityReport {
     /// from updated (that is the pre-read's job), so `created` names the
     /// planned writes.
     pub(crate) fn dry_run(batch_size: BatchSize, entity: &PlannedEntity) -> Self {
-        let mut planned = Self::planned(entity);
-        let rows = entity.row_count();
+        let facts = entity.report_facts();
+        let mut planned = Self::from_facts(&facts);
+        let rows = facts.row_count();
         planned.created = rows;
         planned.batches = batch_size.batch_count(rows);
         planned
@@ -253,24 +270,23 @@ impl EntityReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::push::plan::{EntityKind, PlanRow};
+    use crate::push::plan::PlanRow;
     use std::collections::BTreeMap;
 
     /// A keyed `Person` node group of `rows` placeholder rows.
     fn person_entity(rows: usize) -> PlannedEntity {
-        PlannedEntity {
-            kind: EntityKind::NodeLabel {
-                labels: vec!["Person".into()],
-                keyed_label: "Person".into(),
-                policy: UpdatePolicy::Add,
-                statement: "UNWIND $rows AS row MERGE (n) SET n += row.props".to_string(),
-                rows: (0..rows)
-                    .map(|_| PlanRow::keyed_node(BTreeMap::new(), BTreeMap::new()))
-                    .collect(),
-            },
+        PlannedEntity::NodeLabel {
+            labels: vec!["Person".into()],
+            keyed_label: "Person".into(),
             merge_key: vec!["name".to_string()],
-            skipped_unkeyed: 0,
-            skipped_dangling: 0,
+            policy: UpdatePolicy::Add,
+            statement: "UNWIND $rows AS row MERGE (n) SET n += row.props".to_string(),
+            rows: (0..rows)
+                .map(|_| PlanRow::KeyedNode {
+                    key: BTreeMap::new(),
+                    props: BTreeMap::new(),
+                })
+                .collect(),
         }
     }
 
@@ -298,7 +314,11 @@ mod tests {
         // count what actually landed — zero until a write sends.
         assert_eq!(report.created, 0);
         assert_eq!(report.batches, 0);
-        assert_eq!(report.statement.as_deref(), entity.kind.statement());
+        let expected_stmt = match entity.report_facts().body {
+            EntityBody::Written { group, .. } => Some(group.statement),
+            EntityBody::Counted(_) => None,
+        };
+        assert_eq!(report.statement.as_deref(), expected_stmt);
     }
 
     /// Counters advance only through landed outcomes (LABS-626): an
@@ -323,12 +343,7 @@ mod tests {
     /// a fabricated policy (LABS-932).
     #[test]
     fn counted_bucket_report_has_no_policy() {
-        let entity = PlannedEntity {
-            kind: EntityKind::Dangling,
-            merge_key: Vec::new(),
-            skipped_unkeyed: 0,
-            skipped_dangling: 3,
-        };
+        let entity = PlannedEntity::Dangling { skipped: 3 };
         let report = EntityReport::planned(&entity);
         assert_eq!(report.policy, None);
         let json =

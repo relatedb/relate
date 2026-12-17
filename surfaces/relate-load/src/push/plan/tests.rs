@@ -66,10 +66,9 @@ fn graph(nodes: Vec<LocalNode>, rels: Vec<LocalRel>) -> ScopeGraph {
     }
 }
 
-/// A node group's identity, destructured: `(labels, keyed label, policy)`.
 fn node_label_of(entity: &PlannedEntity) -> (&[String], &str, UpdatePolicy) {
-    match &entity.kind {
-        EntityKind::NodeLabel {
+    match entity {
+        PlannedEntity::NodeLabel {
             labels,
             keyed_label,
             policy,
@@ -79,12 +78,10 @@ fn node_label_of(entity: &PlannedEntity) -> (&[String], &str, UpdatePolicy) {
     }
 }
 
-/// A written rel group, destructured: `(type, start label, start key,
-/// end label, end key, policy)`.
 #[allow(clippy::type_complexity)]
 fn rel_of(entity: &PlannedEntity) -> (&str, &str, &[String], &str, &[String], UpdatePolicy) {
-    match &entity.kind {
-        EntityKind::Rel {
+    match entity {
+        PlannedEntity::Rel {
             rel_type,
             start_label,
             start_key,
@@ -104,9 +101,20 @@ fn rel_of(entity: &PlannedEntity) -> (&str, &str, &[String], &str, &[String], Up
     }
 }
 
-/// The statement of an entity the plan writes.
+struct Written<'a> {
+    merge_key: Option<&'a [String]>,
+    group: WriteGroup<'a>,
+}
+
+fn written_of(entity: &PlannedEntity) -> Written<'_> {
+    match entity.report_facts().body {
+        EntityBody::Written { merge_key, group } => Written { merge_key, group },
+        EntityBody::Counted(skip) => panic!("expected a writing entity, got {skip:?}"),
+    }
+}
+
 fn statement_of(entity: &PlannedEntity) -> &str {
-    entity.kind.statement().expect("a writing entity")
+    written_of(entity).group.statement
 }
 
 /// The plan groups nodes by their full sorted label set (the merge
@@ -125,20 +133,29 @@ fn plan_groups_nodes_then_rels_with_resolved_keys() {
     assert_eq!(plan.entities.len(), 3, "{plan:?}");
     // Keyed node groups in sorted label order: Event, Person, then rels.
     let events = &plan.entities[0];
+    let events_written = written_of(events);
     assert_eq!(
         node_label_of(events),
         (&["Event".to_string()][..], "Event", UpdatePolicy::Add)
     );
-    assert_eq!(events.row_count(), 1);
-    assert_eq!(events.merge_key, ["tenant".to_string(), "code".to_string()]);
+    assert_eq!(events_written.group.rows.len(), 1);
+    assert_eq!(
+        events_written.merge_key,
+        Some(["tenant".to_string(), "code".to_string()].as_slice())
+    );
     let people = &plan.entities[1];
+    let people_written = written_of(people);
     assert_eq!(
         node_label_of(people),
         (&["Person".to_string()][..], "Person", UpdatePolicy::Add)
     );
-    assert_eq!(people.row_count(), 2);
-    assert_eq!(people.merge_key, ["name".to_string()]);
+    assert_eq!(people_written.group.rows.len(), 2);
+    assert_eq!(
+        people_written.merge_key,
+        Some(["name".to_string()].as_slice())
+    );
     let rel = &plan.entities[2];
+    let rel_facts = rel.report_facts();
     assert_eq!(
         rel_of(rel),
         (
@@ -150,11 +167,11 @@ fn plan_groups_nodes_then_rels_with_resolved_keys() {
             UpdatePolicy::Add
         )
     );
-    assert_eq!(rel.row_count(), 2);
+    assert_eq!(rel_facts.row_count(), 2);
     // The first rel row carries locally resolved endpoint keys, and —
     // under the keyed default with the type's key resolved — the rel
     // key properties too.
-    let first_row = rel.rows().first().expect("a rel row");
+    let first_row = rel_facts.rows().first().expect("a rel row");
     let map = |field| first_row.identity_map(field).expect("a keyed rel row");
     assert_eq!(
         map(IdentityField::Start)["name"],
@@ -196,7 +213,7 @@ fn secondary_labels_form_their_own_groups_and_survive() {
     assert!(
         statement_of(first).contains("MERGE (n:`Person` {`name`: row.key.`name`}) SET n:`Chunk`,"),
         "merge on the keyed label, set the secondary: {}",
-        first.kind.statement().unwrap_or_default()
+        statement_of(first)
     );
     let second = &plan.entities[1];
     assert_eq!(
@@ -215,7 +232,7 @@ fn secondary_labels_form_their_own_groups_and_survive() {
         statement_of(second)
             .contains("MERGE (n:`Person` {`name`: row.key.`name`}) SET n:`Chunk`:`SessionChunk`,"),
         "merge on the keyed label, set both secondaries: {}",
-        second.kind.statement().unwrap_or_default()
+        statement_of(second)
     );
     // The rel resolves its endpoints through the keyed label.
     let rel = &plan.entities[2];
@@ -243,12 +260,22 @@ fn unkeyed_labels_are_skipped_and_counted_by_default() {
     let plan = build_plan(&g, &keys(), &opts()).unwrap();
     assert_eq!(plan.entities.len(), 2, "{plan:?}");
     let skipped = &plan.entities[1];
-    match &skipped.kind {
-        EntityKind::NodeSkipped { labels } => assert_eq!(labels, &["Untyped".to_string()]),
+    match skipped {
+        PlannedEntity::NodeSkipped {
+            labels,
+            skipped: count,
+        } => {
+            assert_eq!(labels, &["Untyped".to_string()]);
+            assert_eq!(*count, 1);
+        }
         other => panic!("a skipped node bucket, got {other:?}"),
     }
-    assert_eq!(skipped.skipped_unkeyed, 1);
-    assert_eq!(skipped.row_count(), 0);
+    let facts = skipped.report_facts();
+    assert!(matches!(
+        facts.body,
+        EntityBody::Counted(SkipKind::Unkeyed(1))
+    ));
+    assert_eq!(facts.row_count(), 0);
 }
 
 /// `--unkeyed-labels create` switches unkeyed labels to CREATE rows
@@ -267,11 +294,11 @@ fn unkeyed_labels_create_switches_to_create_rows() {
     let create: Vec<_> = plan
         .entities
         .iter()
-        .filter(|e| matches!(e.kind, EntityKind::NodeCreate { .. }))
+        .filter(|e| matches!(e, PlannedEntity::NodeCreate { .. }))
         .collect();
     assert_eq!(create.len(), 2, "{plan:?}");
-    match &create[0].kind {
-        EntityKind::NodeCreate {
+    match create[0] {
+        PlannedEntity::NodeCreate {
             labels,
             policy,
             rows,
@@ -284,12 +311,12 @@ fn unkeyed_labels_create_switches_to_create_rows() {
         other => panic!("a CREATE node group, got {other:?}"),
     }
     assert_eq!(
-        create[0].kind.statement(),
-        Some("UNWIND $rows AS row CREATE (n) SET n += row.props")
+        statement_of(create[0]),
+        "UNWIND $rows AS row CREATE (n) SET n += row.props"
     );
     assert_eq!(
-        create[1].kind.statement(),
-        Some("UNWIND $rows AS row CREATE (n:`Untyped`) SET n += row.props")
+        statement_of(create[1]),
+        "UNWIND $rows AS row CREATE (n:`Untyped`) SET n += row.props"
     );
 }
 
@@ -310,17 +337,23 @@ fn rels_with_unkeyed_endpoints_are_counted_not_written() {
     let written: Vec<_> = plan
         .entities
         .iter()
-        .filter(|e| matches!(e.kind, EntityKind::Rel { .. }))
+        .filter(|e| matches!(e, PlannedEntity::Rel { .. }))
         .collect();
     let counted: Vec<_> = plan
         .entities
         .iter()
-        .filter(|e| matches!(e.kind, EntityKind::RelSkipped { .. }))
+        .filter(|e| matches!(e, PlannedEntity::RelSkipped { .. }))
         .collect();
     assert_eq!(written.len(), 1, "{plan:?}");
-    assert_eq!(written[0].row_count(), 1);
+    assert_eq!(written[0].report_facts().row_count(), 1);
     assert_eq!(counted.len(), 2, "{plan:?}");
-    let skipped: usize = counted.iter().map(|e| e.skipped_unkeyed).sum();
+    let skipped: usize = counted
+        .iter()
+        .map(|e| match e.report_facts().body {
+            EntityBody::Counted(SkipKind::Unkeyed(n)) => n,
+            _ => panic!("expected unkeyed skip count"),
+        })
+        .sum();
     assert_eq!(skipped, 2);
 }
 
@@ -335,9 +368,13 @@ fn keyed_mode_uses_the_relationship_key_and_falls_back() {
     );
     let plan = build_plan(&g, &keys(), &opts()).unwrap();
     let rel = &plan.entities[2];
-    assert_eq!(rel.merge_key, ["slot".to_string()]);
-    assert!(statement_of(rel).contains("MERGE (a)-[r:`SPOKE_AT` {`slot`: row.key.`slot`}]->(b)"));
-    let first_row = rel.rows().first().expect("a rel row");
+    let rel_written = written_of(rel);
+    assert_eq!(rel_written.merge_key, Some(["slot".to_string()].as_slice()));
+    assert!(rel_written
+        .group
+        .statement
+        .contains("MERGE (a)-[r:`SPOKE_AT` {`slot`: row.key.`slot`}]->(b)"));
+    let first_row = rel_written.group.rows.first().expect("a rel row");
     let key = first_row
         .identity_map(IdentityField::Key)
         .expect("a keyed rel row");
@@ -348,14 +385,20 @@ fn keyed_mode_uses_the_relationship_key_and_falls_back() {
     let g2 = graph(vec![person(1, "Ada"), event(3, "gql")], vec![rel]);
     let plan2 = build_plan(&g2, &keys(), &opts()).unwrap();
     let rel2 = &plan2.entities[2];
-    assert_eq!(rel2.merge_key, Vec::<String>::new());
+    let rel2_written = written_of(rel2);
+    assert_eq!(rel2_written.merge_key, None);
     assert!(
-        rel2.rows()
+        rel2_written
+            .group
+            .rows
             .first()
             .is_some_and(|row| row.identity_map(IdentityField::Key).is_none()),
         "the structural fallback writes pair rows"
     );
-    assert!(statement_of(rel2).contains("MERGE (a)-[r:`WROTE_ABT`]->(b)"));
+    assert!(rel2_written
+        .group
+        .statement
+        .contains("MERGE (a)-[r:`WROTE_ABT`]->(b)"));
     // The structural force ignores a resolved key.
     let mut o = opts();
     o.rel_mode = RelMode::Structural;
@@ -389,15 +432,14 @@ fn dangling_rels_land_in_the_reserved_bucket() {
     let dangling: Vec<_> = plan
         .entities
         .iter()
-        .filter(|e| matches!(&e.kind, EntityKind::Dangling))
+        .filter(|e| matches!(e, PlannedEntity::Dangling { .. }))
         .collect();
     assert_eq!(dangling.len(), 1, "{plan:?}");
-    assert_eq!(dangling[0].skipped_dangling, 1);
-    assert_eq!(
-        dangling[0].kind.statement(),
-        None,
-        "a counted bucket carries no statement"
-    );
+    let facts = dangling[0].report_facts();
+    assert!(matches!(
+        facts.body,
+        EntityBody::Counted(SkipKind::Dangling(1))
+    ));
 }
 
 /// Keyedness is part of the rel group's identity: a keyed label
@@ -437,28 +479,28 @@ fn keyedness_is_part_of_the_rel_group_identity() {
     let written: Vec<_> = plan
         .entities
         .iter()
-        .filter(|e| matches!(&e.kind, EntityKind::Rel { .. }))
+        .filter(|e| matches!(e, PlannedEntity::Rel { .. }))
         .collect();
     let counted: Vec<_> = plan
         .entities
         .iter()
-        .filter(|e| matches!(&e.kind, EntityKind::RelSkipped { .. }))
+        .filter(|e| matches!(e, PlannedEntity::RelSkipped { .. }))
         .collect();
     assert_eq!(
         written.len(),
         1,
         "one written group, the keyed-endpoint rel: {plan:?}"
     );
-    assert_eq!(written[0].row_count(), 1);
+    assert_eq!(written[0].report_facts().row_count(), 1);
     assert_eq!(
         counted.len(),
         1,
         "one counted group, the unkeyed-endpoint rel: {plan:?}"
     );
-    assert_eq!(
-        counted[0].skipped_unkeyed, 1,
-        "the unkeyed-endpoint rel is counted, not written"
-    );
+    assert!(matches!(
+        counted[0].report_facts().body,
+        EntityBody::Counted(SkipKind::Unkeyed(1))
+    ));
 }
 
 /// Per-entity policies resolve onto the groups they name.
@@ -468,8 +510,14 @@ fn per_entity_policies_reach_their_groups() {
     let mut o = opts();
     o.nodes_update = PolicySpec::parse("Event=replace").unwrap();
     let plan = build_plan(&g, &keys(), &o).unwrap();
-    assert_eq!(plan.entities[0].kind.policy(), Some(UpdatePolicy::Replace)); // Event
-    assert_eq!(plan.entities[1].kind.policy(), Some(UpdatePolicy::Add)); // Person
+    assert_eq!(
+        written_of(&plan.entities[0]).group.policy,
+        UpdatePolicy::Replace
+    );
+    assert_eq!(
+        written_of(&plan.entities[1]).group.policy,
+        UpdatePolicy::Add
+    );
     assert!(statement_of(&plan.entities[0]).contains("SET n = row.props"));
 }
 
@@ -488,31 +536,34 @@ fn counted_buckets_carry_no_policy() {
     g.dangling_rels = 4;
     let plan = build_plan(&g, &keys(), &opts()).unwrap();
 
-    let policy_of = |pred: fn(&EntityKind) -> bool| {
-        plan.entities
-            .iter()
-            .find(|e| pred(&e.kind))
-            .unwrap_or_else(|| panic!("no entity matched: {plan:?}"))
-            .kind
-            .policy()
+    let policy_of = |pred: fn(&PlannedEntity) -> bool| match plan
+        .entities
+        .iter()
+        .find(|e| pred(e))
+        .unwrap_or_else(|| panic!("no entity matched: {plan:?}"))
+        .report_facts()
+        .body
+    {
+        EntityBody::Written { group, .. } => Some(group.policy),
+        EntityBody::Counted(_) => None,
     };
     assert_eq!(
-        policy_of(|k| matches!(k, EntityKind::NodeLabel { .. })),
+        policy_of(|k| matches!(k, PlannedEntity::NodeLabel { .. })),
         Some(UpdatePolicy::Add),
         "a keyed node group carries its policy"
     );
     assert_eq!(
-        policy_of(|k| matches!(k, EntityKind::NodeSkipped { .. })),
+        policy_of(|k| matches!(k, PlannedEntity::NodeSkipped { .. })),
         None,
         "the unkeyed-skip bucket writes nothing and carries no policy"
     );
     assert_eq!(
-        policy_of(|k| matches!(k, EntityKind::RelSkipped { .. })),
+        policy_of(|k| matches!(k, PlannedEntity::RelSkipped { .. })),
         None,
         "the unkeyed-endpoint rel bucket writes nothing and carries no policy"
     );
     assert_eq!(
-        policy_of(|k| matches!(k, EntityKind::Dangling)),
+        policy_of(|k| matches!(k, PlannedEntity::Dangling { .. })),
         None,
         "the dangling bucket writes nothing and carries no policy"
     );
@@ -520,11 +571,12 @@ fn counted_buckets_carry_no_policy() {
 
 #[test]
 fn display_names_cover_every_kind() {
-    let kind_name = |kind: EntityKind| kind.display_name();
+    let kind_name = |entity: PlannedEntity| entity.report_facts().name;
     assert_eq!(
-        kind_name(EntityKind::NodeLabel {
+        kind_name(PlannedEntity::NodeLabel {
             labels: vec!["Movie".into()],
             keyed_label: "Movie".into(),
+            merge_key: vec!["title".into()],
             policy: UpdatePolicy::Add,
             statement: String::new(),
             rows: Vec::new(),
@@ -532,7 +584,7 @@ fn display_names_cover_every_kind() {
         "Movie"
     );
     assert_eq!(
-        kind_name(EntityKind::NodeCreate {
+        kind_name(PlannedEntity::NodeCreate {
             labels: vec!["Untyped".into()],
             policy: UpdatePolicy::Add,
             statement: String::new(),
@@ -541,18 +593,20 @@ fn display_names_cover_every_kind() {
         "Untyped"
     );
     assert_eq!(
-        kind_name(EntityKind::NodeSkipped {
-            labels: vec!["Untyped".into()]
+        kind_name(PlannedEntity::NodeSkipped {
+            labels: vec!["Untyped".into()],
+            skipped: 2,
         }),
         "Untyped (unkeyed)"
     );
     assert_eq!(
-        kind_name(EntityKind::Rel {
+        kind_name(PlannedEntity::Rel {
             rel_type: "ACTED_IN".into(),
             start_label: "Person".into(),
             start_key: vec!["name".into()],
             end_label: "Movie".into(),
             end_key: vec!["title".into()],
+            merge_key: None,
             policy: UpdatePolicy::Add,
             statement: String::new(),
             rows: Vec::new(),
@@ -560,14 +614,18 @@ fn display_names_cover_every_kind() {
         "(Person)-[:ACTED_IN]->(Movie)"
     );
     assert_eq!(
-        kind_name(EntityKind::RelSkipped {
+        kind_name(PlannedEntity::RelSkipped {
             rel_type: "SPOKE_AT".into(),
             start: "Person".into(),
             end: "Untyped".into(),
+            skipped: 1,
         }),
         "(Person)-[:SPOKE_AT]->(Untyped) (unkeyed)"
     );
-    assert_eq!(kind_name(EntityKind::Dangling), "(dangling)");
+    assert_eq!(
+        kind_name(PlannedEntity::Dangling { skipped: 3 }),
+        "(dangling)"
+    );
 }
 
 /// The identity layout is the one derivation the pre-read columns and the
@@ -585,8 +643,8 @@ fn keyedness_is_one_derivation_for_the_classifier() {
     let keyed = rel.keyed().expect("a keyed rel group");
     let layout = &keyed.layout;
     assert_eq!(layout.column_count(), 1 + 2 + 1);
-    assert_eq!(layout.candidate_var, "r");
-    let row = rel.rows().first().unwrap();
+    assert!(matches!(keyed.target, KeyedTarget::Rel { .. }));
+    let row = rel.report_facts().rows().first().expect("a rel row");
     let values = layout.row_values("rel", row).unwrap();
     assert_eq!(
         values,
@@ -614,7 +672,10 @@ fn keyedness_is_one_derivation_for_the_classifier() {
     assert_eq!(pair_layout.column_count(), 3);
     assert_eq!(
         pair_layout
-            .row_values("rel", pair.rows().first().unwrap())
+            .row_values(
+                "rel",
+                pair.report_facts().rows().first().expect("a rel row")
+            )
             .unwrap()
             .len(),
         3
@@ -626,4 +687,95 @@ fn keyedness_is_one_derivation_for_the_classifier() {
     o.unkeyed_labels = UnkeyedAction::Create;
     let created = build_plan(&graph(vec![bare], vec![]), &keys(), &o).unwrap();
     assert!(created.entities[0].keyed().is_none());
+}
+
+#[test]
+fn planned_entity_variants_expose_only_their_owned_fields() {
+    let dangling = PlannedEntity::Dangling { skipped: 4 };
+    let facts = dangling.report_facts();
+    assert!(facts.is_rel);
+    assert_eq!(facts.row_count(), 0);
+    assert!(matches!(
+        facts.body,
+        EntityBody::Counted(SkipKind::Dangling(4))
+    ));
+    assert!(dangling.keyed().is_none());
+
+    let node_skipped = PlannedEntity::NodeSkipped {
+        labels: vec!["Tag".into()],
+        skipped: 3,
+    };
+    let facts = node_skipped.report_facts();
+    assert!(!facts.is_rel);
+    assert_eq!(facts.row_count(), 0);
+    assert!(matches!(
+        facts.body,
+        EntityBody::Counted(SkipKind::Unkeyed(3))
+    ));
+    assert!(node_skipped.keyed().is_none());
+
+    let rel_skipped = PlannedEntity::RelSkipped {
+        rel_type: "LINKS".into(),
+        start: "Person".into(),
+        end: "Tag".into(),
+        skipped: 2,
+    };
+    let facts = rel_skipped.report_facts();
+    assert!(facts.is_rel);
+    assert_eq!(facts.row_count(), 0);
+    assert!(matches!(
+        facts.body,
+        EntityBody::Counted(SkipKind::Unkeyed(2))
+    ));
+    assert!(rel_skipped.keyed().is_none());
+
+    let node_create = PlannedEntity::NodeCreate {
+        labels: vec!["Tag".into()],
+        policy: UpdatePolicy::Add,
+        statement: "CREATE".into(),
+        rows: vec![PlanRow::CreatedNode {
+            props: BTreeMap::new(),
+        }],
+    };
+    let facts = node_create.report_facts();
+    assert!(!facts.is_rel);
+    assert_eq!(facts.row_count(), 1);
+    match facts.body {
+        EntityBody::Written { merge_key, group } => {
+            assert_eq!(merge_key, None);
+            assert_eq!(group.policy, UpdatePolicy::Add);
+            assert_eq!(group.statement, "CREATE");
+        }
+        EntityBody::Counted(_) => panic!("expected writing group"),
+    }
+    assert!(node_create.keyed().is_none());
+}
+
+#[test]
+fn rel_draft_carries_rel_write_directly_without_parallel_enum() {
+    let keyed = EndpointId::Keyed(KeyedEndpoint {
+        label: "Person".into(),
+        merge_key: vec!["name".into()],
+    });
+    let unkeyed = EndpointId::Unkeyed(vec!["Tag".into()]);
+    let key = vec!["slot".to_string()];
+
+    for mode in [
+        RelWrite::MergeOnKey(&key),
+        RelWrite::MergeOnPair,
+        RelWrite::Create,
+    ] {
+        match RelDraft::new(&keyed, &keyed, mode) {
+            RelDraft::Keyed { write, rows, .. } => {
+                assert_eq!(write, mode);
+                assert!(rows.is_empty());
+            }
+            RelDraft::Unkeyed { .. } => panic!("expected keyed draft"),
+        }
+    }
+
+    assert!(matches!(
+        RelDraft::new(&keyed, &unkeyed, RelWrite::MergeOnPair),
+        RelDraft::Unkeyed { skipped: 0, .. }
+    ));
 }

@@ -13,12 +13,13 @@ use std::time::Instant;
 use relate::Value;
 use serde_json::Value as Json;
 
-use super::plan::{EntityKind, IdentityLayout, Keyed, PlanRow, PlannedEntity, PushPlan};
+use super::plan::{
+    EntityBody, EntityFacts, IdentityLayout, Keyed, PlanRow, PlannedEntity, PushPlan,
+};
 use super::policy::{resolve_candidate, updated_at_decision, ConflictDecision, UpdatePolicy};
 use super::report::{BatchSize, EntityReport, Outcome, PushReport, Totals};
-use super::wire::{
-    encode_value, envelope_rows, quote_ident, write_row, TypedRequestVersion, ROWS_PARAM,
-};
+use super::statement::pre_read_statement;
+use super::wire::{encode_value, envelope_rows, write_row, TypedRequestVersion, ROWS_PARAM};
 use super::PushOutcome;
 use crate::{http, LoadError, PushOpts};
 
@@ -36,21 +37,14 @@ pub(crate) fn execute(
     let mut failure: Option<LoadError> = None;
     let mut iter = plan.entities.iter();
     for entity in &mut iter {
-        let mut report = EntityReport::planned(entity);
-        // Nothing to write for a counted bucket (a skip-only group, or the
-        // dangling bucket): the kind carries no statement.
-        let Some(statement) = entity.kind.statement() else {
-            entities.push(report);
-            continue;
-        };
-        if let Err(error) = run_entity(opts, batch_size, entity, statement, &mut report, &mut sent)
-        {
-            // The failing entity's counters are as far as they got.
+        let facts = entity.report_facts();
+        let mut report = EntityReport::from_facts(&facts);
+        let outcome = run_entity(opts, batch_size, entity, &facts, &mut report, &mut sent);
+        entities.push(report);
+        if let Err(error) = outcome {
             failure = Some(error);
-            entities.push(report);
             break;
         }
-        entities.push(report);
     }
     // An entity already failed: the rest were never attempted — planned
     // totals, no batches, no writes.
@@ -84,12 +78,23 @@ fn run_entity(
     opts: &PushOpts,
     batch_size: BatchSize,
     entity: &PlannedEntity,
-    statement: &str,
+    facts: &EntityFacts<'_>,
     report: &mut EntityReport,
     sent: &mut Totals,
 ) -> Result<(), LoadError> {
-    let apply = classify(opts, entity, report)?;
-    send_batches(opts, batch_size, entity, statement, &apply, report, sent)
+    let EntityBody::Written { group, .. } = facts.body else {
+        return Ok(());
+    };
+    let apply = classify(opts, entity, facts, report)?;
+    send_batches(
+        opts,
+        batch_size,
+        &facts.name,
+        group.statement,
+        &apply,
+        report,
+        sent,
+    )
 }
 
 /// The classification phase (ADR-0401 §4): which of the entity's rows
@@ -102,33 +107,32 @@ fn run_entity(
 fn classify<'a>(
     opts: &PushOpts,
     entity: &'a PlannedEntity,
+    facts: &EntityFacts<'a>,
     report: &mut EntityReport,
 ) -> Result<Vec<(&'a PlanRow, Outcome)>, LoadError> {
+    let rows = facts.rows();
     let Some(keyed) = entity.keyed() else {
-        return Ok(entity
-            .rows()
-            .iter()
-            .map(|row| (row, Outcome::Created))
-            .collect());
+        return Ok(rows.iter().map(|row| (row, Outcome::Created)).collect());
     };
-    let remote = pre_read(opts, entity, &keyed.layout)?;
-    classify_keyed(opts, entity, &keyed, &remote, report)
+    let remote = pre_read(opts, &facts.name, &keyed)?;
+    classify_keyed(opts, &facts.name, rows, &keyed, &remote, report)
 }
 
-/// The keyed classification fold over a given pre-read map — pure, so
-/// the ADR-0401 §4 decision table is testable without a live fixture.
+/// Fold the pre-read map over the entity's rows, recording policy and
+/// remote-newer skips on `report` at decision time and returning the
+/// applying rows.
 fn classify_keyed<'a>(
     opts: &PushOpts,
-    entity: &'a PlannedEntity,
+    name: &str,
+    rows: &'a [PlanRow],
     keyed: &Keyed<'_>,
     remote: &BTreeMap<String, Option<Value>>,
     report: &mut EntityReport,
 ) -> Result<Vec<(&'a PlanRow, Outcome)>, LoadError> {
-    let name = entity.kind.display_name();
     let policy = keyed.policy;
     let mut apply: Vec<(&'a PlanRow, Outcome)> = Vec::new();
-    for row in entity.rows() {
-        let identity = row_identity(&keyed.layout, &name, row)?;
+    for row in rows {
+        let identity = row_identity(&keyed.layout, name, row)?;
         // One lookup decides the three-way fact: absent on the remote
         // (a new row), present without a candidate, present with one.
         let remote_value = match remote.get(&identity) {
@@ -142,7 +146,7 @@ fn classify_keyed<'a>(
             report.skipped_policy += 1;
             continue;
         }
-        let local = resolve_candidate(&row.props, &opts.updated_at);
+        let local = resolve_candidate(row.props(), &opts.updated_at);
         let decision = match (local, remote_value) {
             (Some(local), Some(remote)) => updated_at_decision(local, remote),
             // No candidate named, or a candidate missing on either side:
@@ -215,19 +219,18 @@ impl Batch<'_> {
 fn send_batches(
     opts: &PushOpts,
     batch_size: BatchSize,
-    entity: &PlannedEntity,
+    name: &str,
     statement: &str,
     writes: &[(&PlanRow, Outcome)],
     report: &mut EntityReport,
     sent: &mut Totals,
 ) -> Result<(), LoadError> {
-    let name = entity.kind.display_name();
     for (no, offset, rows) in batch_size.batches(writes) {
         // The slice's three facts become one value here, and only here —
         // everything downstream (the sender, the failure constructor)
         // reads the whole batch.
         let batch = Batch { no, offset, rows };
-        let body_bytes = send_one_batch(opts, &name, statement, &batch)?;
+        let body_bytes = send_one_batch(opts, name, statement, &batch)?;
         sent.statements += 1;
         sent.rows += batch.rows.len();
         sent.bytes += body_bytes;
@@ -282,16 +285,11 @@ fn send_one_batch(
 /// (`None` when the remote row carries none).
 fn pre_read(
     opts: &PushOpts,
-    entity: &PlannedEntity,
-    layout: &IdentityLayout<'_>,
+    name: &str,
+    keyed: &Keyed<'_>,
 ) -> Result<BTreeMap<String, Option<Value>>, LoadError> {
-    let select = format!(
-        "MATCH {} RETURN {}",
-        pre_read_pattern(entity)?,
-        pre_read_columns(layout, &opts.updated_at)?
-    );
-    let name = entity.kind.display_name();
-    let key_len = layout.column_count();
+    let select = pre_read_statement(&keyed.target, &keyed.layout, &opts.updated_at)?;
+    let key_len = keyed.layout.column_count();
     let mut remote: BTreeMap<String, Option<Value>> = BTreeMap::new();
     http::run_query_streaming_typed(
         &opts.credentials,
@@ -306,7 +304,7 @@ fn pre_read(
                 let cells: &[Json] = row.as_array().ok_or_else(|| {
                     LoadError::Push(format!("pre-read of {name} returned a non-array row"))
                 })?;
-                decode_pre_read_row(&name, cells, key_len, &mut remote)?;
+                decode_pre_read_row(name, cells, key_len, &mut remote)?;
             }
             Ok(())
         },
@@ -349,58 +347,6 @@ fn decode_pre_read_row(
     }
     remote.insert(canonical_identity(key.iter())?, candidate);
     Ok(())
-}
-
-/// The pre-read's MATCH pattern.
-fn pre_read_pattern(entity: &PlannedEntity) -> Result<String, LoadError> {
-    match &entity.kind {
-        // The merge identity: the keyed label alone. Sibling label sets
-        // sharing it hold distinct keys (the keyed label's uniqueness
-        // constraint), so each remote row belongs to one group.
-        EntityKind::NodeLabel { keyed_label, .. } => {
-            super::statement::label_pattern(std::slice::from_ref(keyed_label))
-        }
-        EntityKind::Rel {
-            rel_type,
-            start_label,
-            end_label,
-            ..
-        } => super::statement::rel_pattern(rel_type, start_label, end_label),
-        EntityKind::NodeCreate { .. }
-        | EntityKind::NodeSkipped { .. }
-        | EntityKind::RelSkipped { .. }
-        | EntityKind::Dangling => Err(LoadError::Push(
-            "an unkeyed group has no pre-read".to_string(),
-        )),
-    }
-}
-
-/// The pre-read's RETURN items: the identity layout's columns, then the
-/// candidate columns. Every identifier is backtick-quoted or the SELECT
-/// is refused — an escaping failure never downgrades to raw
-/// interpolation.
-fn pre_read_columns(
-    layout: &IdentityLayout<'_>,
-    candidates: &[String],
-) -> Result<String, LoadError> {
-    let column =
-        |var: &str, alias: &str, prop: &String, index: usize| -> Result<String, LoadError> {
-            Ok(format!("{var}.{} AS {alias}{index}", quote_ident(prop)?))
-        };
-    let mut items = Vec::new();
-    // Alias indexes count within each (variable, alias) run.
-    let mut run_index: BTreeMap<&str, usize> = BTreeMap::new();
-    for run in &layout.runs {
-        for prop in run.props {
-            let index = run_index.entry(run.alias).or_insert(0);
-            items.push(column(run.var, run.alias, prop, *index)?);
-            *index += 1;
-        }
-    }
-    for (index, name) in candidates.iter().enumerate() {
-        items.push(column(layout.candidate_var, "c", name, index)?);
-    }
-    Ok(items.join(", "))
 }
 
 /// Decode one pre-read cell: a typed envelope into its engine value,

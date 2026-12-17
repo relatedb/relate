@@ -8,79 +8,51 @@ use relate::Value;
 
 use crate::LoadError;
 
-/// One planned row, pre-classification (ADR-0401 §2): the property
-/// payload plus whichever key-carrying maps its entity kind has — the
-/// merge key a keyed node or rel is matched by, the locally resolved
-/// endpoint keys of a rel. The constructors are the four shapes; each
-/// group's rows all come from one of them.
+pub(crate) type PropMap = BTreeMap<String, Value>;
+
 #[derive(Debug, Clone)]
-pub(crate) struct PlanRow {
-    start: Option<BTreeMap<String, Value>>,
-    end: Option<BTreeMap<String, Value>>,
-    key: Option<BTreeMap<String, Value>>,
-    pub props: BTreeMap<String, Value>,
+pub(crate) enum PlanRow {
+    KeyedNode {
+        key: PropMap,
+        props: PropMap,
+    },
+    CreatedNode {
+        props: PropMap,
+    },
+    KeyedRel {
+        start: PropMap,
+        end: PropMap,
+        key: PropMap,
+        props: PropMap,
+    },
+    PairRel {
+        start: PropMap,
+        end: PropMap,
+        props: PropMap,
+    },
 }
 
 impl PlanRow {
-    /// A keyed node row: the merge-key properties the remote row is
-    /// matched by, plus the payload.
-    pub(crate) fn keyed_node(key: BTreeMap<String, Value>, props: BTreeMap<String, Value>) -> Self {
-        PlanRow {
-            start: None,
-            end: None,
-            key: Some(key),
-            props,
+    pub(crate) fn props(&self) -> &PropMap {
+        match self {
+            PlanRow::KeyedNode { props, .. }
+            | PlanRow::CreatedNode { props }
+            | PlanRow::KeyedRel { props, .. }
+            | PlanRow::PairRel { props, .. } => props,
         }
     }
 
-    /// An unkeyed `CREATE` node row: payload only — it has no identity to
-    /// match a remote row by.
-    pub(crate) fn created_node(props: BTreeMap<String, Value>) -> Self {
-        PlanRow {
-            start: None,
-            end: None,
-            key: None,
-            props,
-        }
-    }
-
-    /// A rel row written under a resolved relationship key.
-    pub(crate) fn keyed_rel(
-        start: BTreeMap<String, Value>,
-        end: BTreeMap<String, Value>,
-        key: BTreeMap<String, Value>,
-        props: BTreeMap<String, Value>,
-    ) -> Self {
-        PlanRow {
-            start: Some(start),
-            end: Some(end),
-            key: Some(key),
-            props,
-        }
-    }
-
-    /// A rel row in every other mode (structural, CREATE, or the keyed
-    /// mode with no resolved key): matched by endpoints only.
-    pub(crate) fn pair_rel(
-        start: BTreeMap<String, Value>,
-        end: BTreeMap<String, Value>,
-        props: BTreeMap<String, Value>,
-    ) -> Self {
-        PlanRow {
-            start: Some(start),
-            end: Some(end),
-            key: None,
-            props,
-        }
-    }
-
-    /// The row's key-carrying map for one identity field, when its shape
-    /// has that field.
-    pub(crate) fn identity_map(&self, field: IdentityField) -> Option<&BTreeMap<String, Value>> {
-        match field {
-            IdentityField::Key => self.key.as_ref(),
-            IdentityField::Start => self.start.as_ref(),
-            IdentityField::End => self.end.as_ref(),
+    pub(crate) fn identity_map(&self, field: IdentityField) -> Option<&PropMap> {
+        match (self, field) {
+            (PlanRow::KeyedNode { key, .. }, IdentityField::Key) => Some(key),
+            (PlanRow::KeyedNode { .. }, IdentityField::Start | IdentityField::End) => None,
+            (PlanRow::CreatedNode { .. }, _) => None,
+            (PlanRow::KeyedRel { start, .. }, IdentityField::Start) => Some(start),
+            (PlanRow::KeyedRel { end, .. }, IdentityField::End) => Some(end),
+            (PlanRow::KeyedRel { key, .. }, IdentityField::Key) => Some(key),
+            (PlanRow::PairRel { start, .. }, IdentityField::Start) => Some(start),
+            (PlanRow::PairRel { end, .. }, IdentityField::End) => Some(end),
+            (PlanRow::PairRel { .. }, IdentityField::Key) => None,
         }
     }
 }
@@ -102,12 +74,10 @@ impl IdentityField {
 }
 
 /// One run of identity columns: every property of `props`, read from one
-/// row field and selected under one pre-read variable and alias prefix.
+/// row field.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct IdentityRun<'a> {
     pub field: IdentityField,
-    pub var: &'static str,
-    pub alias: &'static str,
     pub props: &'a [String],
 }
 
@@ -118,8 +88,6 @@ pub(crate) struct IdentityRun<'a> {
 #[derive(Debug, Clone)]
 pub(crate) struct IdentityLayout<'a> {
     pub runs: Vec<IdentityRun<'a>>,
-    /// The pre-read variable the `--updated-at` candidate columns read.
-    pub candidate_var: &'static str,
 }
 
 impl IdentityLayout<'_> {
@@ -137,9 +105,6 @@ impl IdentityLayout<'_> {
     ) -> Result<Vec<&'r Value>, LoadError> {
         let mut values = Vec::with_capacity(self.column_count());
         for run in &self.runs {
-            if run.props.is_empty() {
-                continue;
-            }
             let map = row.identity_map(run.field).ok_or_else(|| {
                 LoadError::Push(format!(
                     "entity {entity}: a row shape without the {:?} identity field",
@@ -160,7 +125,7 @@ impl IdentityLayout<'_> {
 /// push).
 pub(super) fn keyed_values<'a>(
     entity: &str,
-    props: &'a BTreeMap<String, Value>,
+    props: &'a PropMap,
     key: &[String],
 ) -> Result<Vec<&'a Value>, LoadError> {
     key.iter()
@@ -172,12 +137,11 @@ pub(super) fn keyed_values<'a>(
         .collect()
 }
 
-/// The keyed properties of one element as a map, in the merge key's order.
 pub(super) fn keyed_props(
     entity: &str,
-    props: &BTreeMap<String, Value>,
+    props: &PropMap,
     key: &[String],
-) -> Result<BTreeMap<String, Value>, LoadError> {
+) -> Result<PropMap, LoadError> {
     let values = keyed_values(entity, props, key)?;
     Ok(key
         .iter()
@@ -191,4 +155,110 @@ fn missing_key_prop(entity: &str, prop: &str) -> LoadError {
     LoadError::Push(format!(
         "merge-key property {prop:?} is missing on a {entity} entity in the local scope"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(k: &str, v: i64) -> PropMap {
+        BTreeMap::from([(k.to_string(), Value::Int(v))])
+    }
+
+    #[test]
+    fn plan_row_exposes_only_its_variant_identity_maps() {
+        let keyed_node = PlanRow::KeyedNode {
+            key: map("id", 1),
+            props: map("p", 2),
+        };
+        assert_eq!(
+            keyed_node.identity_map(IdentityField::Key),
+            Some(&map("id", 1))
+        );
+        assert_eq!(keyed_node.identity_map(IdentityField::Start), None);
+        assert_eq!(keyed_node.identity_map(IdentityField::End), None);
+        assert_eq!(keyed_node.props(), &map("p", 2));
+
+        let created_node = PlanRow::CreatedNode { props: map("p", 3) };
+        for field in IdentityField::ALL {
+            assert_eq!(created_node.identity_map(field), None);
+        }
+        assert_eq!(created_node.props(), &map("p", 3));
+
+        let pair_rel = PlanRow::PairRel {
+            start: map("a", 4),
+            end: map("b", 5),
+            props: map("p", 6),
+        };
+        assert_eq!(
+            pair_rel.identity_map(IdentityField::Start),
+            Some(&map("a", 4))
+        );
+        assert_eq!(
+            pair_rel.identity_map(IdentityField::End),
+            Some(&map("b", 5))
+        );
+        assert_eq!(pair_rel.identity_map(IdentityField::Key), None);
+        assert_eq!(pair_rel.props(), &map("p", 6));
+
+        let keyed_rel = PlanRow::KeyedRel {
+            start: map("a", 7),
+            end: map("b", 8),
+            key: map("k", 9),
+            props: map("p", 10),
+        };
+        assert_eq!(
+            keyed_rel.identity_map(IdentityField::Start),
+            Some(&map("a", 7))
+        );
+        assert_eq!(
+            keyed_rel.identity_map(IdentityField::End),
+            Some(&map("b", 8))
+        );
+        assert_eq!(
+            keyed_rel.identity_map(IdentityField::Key),
+            Some(&map("k", 9))
+        );
+        assert_eq!(keyed_rel.props(), &map("p", 10));
+    }
+
+    #[test]
+    fn row_values_rejects_mismatched_row_variant_and_missing_key_prop() {
+        let start_key = vec!["a".to_string()];
+        let end_key = vec!["b".to_string()];
+        let rel_key = vec!["k".to_string()];
+        let layout = IdentityLayout {
+            runs: vec![
+                IdentityRun {
+                    field: IdentityField::Start,
+                    props: &start_key,
+                },
+                IdentityRun {
+                    field: IdentityField::End,
+                    props: &end_key,
+                },
+                IdentityRun {
+                    field: IdentityField::Key,
+                    props: &rel_key,
+                },
+            ],
+        };
+
+        let pair = PlanRow::PairRel {
+            start: map("a", 1),
+            end: map("b", 2),
+            props: BTreeMap::new(),
+        };
+        let err = layout.row_values("REL", &pair).unwrap_err().to_string();
+        assert!(err.contains("Key"), "{err}");
+
+        let missing = PlanRow::KeyedRel {
+            start: map("a", 1),
+            end: map("b", 2),
+            key: map("other", 3),
+            props: BTreeMap::new(),
+        };
+        let err = layout.row_values("REL", &missing).unwrap_err().to_string();
+        assert!(err.contains("merge-key property"), "{err}");
+    }
 }

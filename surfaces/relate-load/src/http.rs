@@ -4,7 +4,9 @@ use base64::Engine;
 use serde_json::Value as Json;
 
 use crate::creds::{database_name_error, uri_authority, Credentials, UriAuthority, UriPort};
-use crate::response::{parse_v2_response, truncate_for_error, MAX_RESPONSE_BYTES};
+use crate::response::{
+    check_response_cap, parse_v2_response, truncate_for_error, MAX_RESPONSE_BYTES,
+};
 use crate::LoadError;
 
 const BOLT_PORT: u16 = 7687;
@@ -779,11 +781,7 @@ fn read_response_body(reader: impl Read, url: &str) -> Result<String, LoadError>
     limited
         .read_to_string(&mut text)
         .map_err(|e| LoadError::Io(format!("reading response body from {url} failed: {e}")))?;
-    if text.len() as u64 > MAX_RESPONSE_BYTES {
-        return Err(LoadError::Io(format!(
-            "response body from {url} exceeded {MAX_RESPONSE_BYTES} bytes"
-        )));
-    }
+    check_response_cap(text.len(), &format!("response body from {url}"))?;
     Ok(text)
 }
 

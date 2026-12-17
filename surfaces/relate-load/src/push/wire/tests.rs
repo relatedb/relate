@@ -178,16 +178,28 @@ fn write_row_carries_the_maps_of_the_row_shape() {
         names
     };
     assert_eq!(
-        fields(PlanRow::keyed_node(map("k"), map("p"))),
+        fields(PlanRow::KeyedNode {
+            key: map("k"),
+            props: map("p"),
+        }),
         ["key", "props"]
     );
-    assert_eq!(fields(PlanRow::created_node(map("p"))), ["props"]);
+    assert_eq!(fields(PlanRow::CreatedNode { props: map("p") }), ["props"]);
     assert_eq!(
-        fields(PlanRow::pair_rel(map("a"), map("b"), map("p"))),
+        fields(PlanRow::PairRel {
+            start: map("a"),
+            end: map("b"),
+            props: map("p"),
+        }),
         ["end", "props", "start"]
     );
     assert_eq!(
-        fields(PlanRow::keyed_rel(map("a"), map("b"), map("k"), map("p"))),
+        fields(PlanRow::KeyedRel {
+            start: map("a"),
+            end: map("b"),
+            key: map("k"),
+            props: map("p"),
+        }),
         ["end", "key", "props", "start"]
     );
 }
@@ -204,7 +216,10 @@ fn write_row_version_covers_every_map_of_the_shape() {
     let version = |row: PlanRow| write_row("e", &row).unwrap().1;
     // Base types only: the lowest dialect.
     assert_eq!(
-        version(PlanRow::keyed_node(map("k"), map("p"))),
+        version(PlanRow::KeyedNode {
+            key: map("k"),
+            props: map("p"),
+        }),
         TypedRequestVersion::V1_0
     );
     // A vector in the props: v1.1.
@@ -213,7 +228,9 @@ fn write_row_version_covers_every_map_of_the_shape() {
         vector(relate_core::VectorCoordKind::Float64, &[Value::Float(1.0)]),
     )]);
     assert_eq!(
-        version(PlanRow::created_node(vector_props.clone())),
+        version(PlanRow::CreatedNode {
+            props: vector_props.clone(),
+        }),
         TypedRequestVersion::V1_1
     );
     // A UUID in an ENDPOINT key (not props): the whole row rides v1.2.
@@ -224,18 +241,22 @@ fn write_row_version_covers_every_map_of_the_shape() {
         )])
     };
     assert_eq!(
-        version(PlanRow::pair_rel(uuid_key(), map("b"), map("p"))),
+        version(PlanRow::PairRel {
+            start: uuid_key(),
+            end: map("b"),
+            props: map("p"),
+        }),
         TypedRequestVersion::V1_2
     );
     // The max wins across maps: a keyed rel with a vector prop and a
     // UUID key needs v1.2.
     assert_eq!(
-        version(PlanRow::keyed_rel(
-            map("a"),
-            map("b"),
-            uuid_key(),
-            vector_props
-        )),
+        version(PlanRow::KeyedRel {
+            start: map("a"),
+            end: map("b"),
+            key: uuid_key(),
+            props: vector_props,
+        }),
         TypedRequestVersion::V1_2
     );
 }

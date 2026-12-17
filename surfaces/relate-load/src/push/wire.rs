@@ -426,7 +426,7 @@ pub(crate) fn write_row(
             version = version.max(map_version);
         }
     }
-    let (props, props_version) = enc(&row.props)?;
+    let (props, props_version) = enc(row.props())?;
     body.insert(PROPS_FIELD.into(), props);
     version = version.max(props_version);
     Ok((Json::Object(body), version))
