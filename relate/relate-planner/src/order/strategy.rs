@@ -235,30 +235,35 @@ pub(crate) fn plan_match_strategies(
     (strategies, wcoj_plans)
 }
 
-struct ClauseScope<'a> {
-    bound: &'a HashSet<String>,
-    var_labels: &'a crate::stats::VarLabelScope,
+struct ClauseState {
+    scope: Vec<String>,
+    bound: HashSet<String>,
+    var_labels: crate::stats::VarLabelScope,
     est_rows: Option<u128>,
 }
 
-fn advance_clause_state(
-    scope: &mut Vec<String>,
-    bound: &mut HashSet<String>,
-    var_labels: &mut crate::stats::VarLabelScope,
-    est_rows: &mut Option<u128>,
-    clause: &Clause,
-    stats: &dyn PatternStats,
-) {
-    if let Clause::Match { patterns, .. } = clause {
-        var_labels.record_match(patterns);
+impl ClauseState {
+    fn new() -> Self {
+        Self {
+            scope: Vec::new(),
+            bound: HashSet::new(),
+            var_labels: crate::stats::VarLabelScope::default(),
+            est_rows: Some(1),
+        }
     }
-    *est_rows = advance_est_rows(clause, bound, var_labels, *est_rows, stats);
-    let introduced = crate::rewrite::bindings_of(clause, scope);
-    crate::rewrite::advance_scope(scope, bound, clause, &introduced);
-    if let Clause::With { items, .. } = clause {
-        var_labels.advance_with(items);
+
+    /// Advance the clause-walk state across `clause`.
+    /// Order is load-bearing: `advance_est_rows` reads pre-clause `bound` and
+    /// `var_labels` (for `WITH` grouping keys), then scope/labels advance for
+    /// downstream clauses.
+    fn advance(&mut self, clause: &Clause, stats: &dyn PatternStats) {
+        self.est_rows =
+            advance_est_rows(clause, &self.bound, &self.var_labels, self.est_rows, stats);
+        let introduced = crate::rewrite::bindings_of(clause, &self.scope);
+        crate::rewrite::advance_scope(&mut self.scope, &mut self.bound, clause, &introduced);
+        self.var_labels.advance(clause);
+        self.var_labels.retain_bound(&self.bound);
     }
-    var_labels.retain_bound(bound);
 }
 
 /// Per-clause planned strategy and pre-clause bound variable set, kept
@@ -293,10 +298,7 @@ fn plan_part_strategies_with_bounds(
     out: &mut crate::plan::MatchStrategyMap,
     mut wcoj_out: Option<&mut crate::plan::WcojPlanMap>,
 ) -> Vec<HashSet<String>> {
-    let mut scope: Vec<String> = Vec::new();
-    let mut bound: HashSet<String> = HashSet::new();
-    let mut var_labels = crate::stats::VarLabelScope::default();
-    let mut est_rows: Option<u128> = Some(1);
+    let mut state = ClauseState::new();
     let mut bounds_out: Vec<HashSet<String>> = Vec::with_capacity(clauses.len());
 
     let mut clause_idx = 0usize;
@@ -310,7 +312,8 @@ fn plan_part_strategies_with_bounds(
                 ..
             }
         ) {
-            if let Some((run, plan)) = collect_fused_wcoj_run(&clauses[clause_idx..], &bound, stats)
+            if let Some((run, plan)) =
+                collect_fused_wcoj_run(&clauses[clause_idx..], &state.bound, stats)
             {
                 out.insert((part_idx, clause_idx), MatchStrategy::WcojIntersect);
                 if let Some(wcoj_map) = wcoj_out.as_deref_mut() {
@@ -322,19 +325,12 @@ fn plan_part_strategies_with_bounds(
                         },
                     );
                 }
-                bounds_out.push(bound.clone());
-                advance_clause_state(
-                    &mut scope,
-                    &mut bound,
-                    &mut var_labels,
-                    &mut est_rows,
-                    clause,
-                    stats,
-                );
+                bounds_out.push(state.bound.clone());
+                state.advance(clause, stats);
                 for offset in 1..run.clause_count {
                     let idx = clause_idx + offset;
                     let trailing = &clauses[idx];
-                    bounds_out.push(bound.clone());
+                    bounds_out.push(state.bound.clone());
                     if let Clause::Match {
                         optional,
                         match_mode,
@@ -344,37 +340,25 @@ fn plan_part_strategies_with_bounds(
                         ..
                     } = trailing
                     {
-                        let clause_scope = ClauseScope {
-                            bound: &bound,
-                            var_labels: &var_labels,
-                            est_rows,
-                        };
                         let fallback = select_match_strategy(
                             *optional,
                             *match_mode,
                             patterns,
                             where_clause.as_ref(),
                             search.is_some(),
-                            &clause_scope,
+                            &state,
                             stats,
                         );
                         out.insert((part_idx, idx), fallback);
                     }
-                    advance_clause_state(
-                        &mut scope,
-                        &mut bound,
-                        &mut var_labels,
-                        &mut est_rows,
-                        trailing,
-                        stats,
-                    );
+                    state.advance(trailing, stats);
                 }
                 clause_idx += run.clause_count;
                 continue;
             }
         }
 
-        bounds_out.push(bound.clone());
+        bounds_out.push(state.bound.clone());
         if let Clause::Match {
             optional,
             match_mode,
@@ -384,30 +368,18 @@ fn plan_part_strategies_with_bounds(
             ..
         } = clause
         {
-            let clause_scope = ClauseScope {
-                bound: &bound,
-                var_labels: &var_labels,
-                est_rows,
-            };
             let strategy = select_match_strategy(
                 *optional,
                 *match_mode,
                 patterns,
                 where_clause.as_ref(),
                 search.is_some(),
-                &clause_scope,
+                &state,
                 stats,
             );
             out.insert((part_idx, clause_idx), strategy);
         }
-        advance_clause_state(
-            &mut scope,
-            &mut bound,
-            &mut var_labels,
-            &mut est_rows,
-            clause,
-            stats,
-        );
+        state.advance(clause, stats);
         clause_idx += 1;
     }
     bounds_out
@@ -419,7 +391,7 @@ fn select_match_strategy(
     patterns: &[PathPattern],
     where_clause: Option<&Expr>,
     has_search: bool,
-    scope: &ClauseScope<'_>,
+    scope: &ClauseState,
     stats: &dyn PatternStats,
 ) -> MatchStrategy {
     if optional || has_search || patterns.is_empty() {
@@ -437,7 +409,7 @@ fn select_match_strategy(
     // 0. Cyclic fixed-length patterns (triangles, 4-cycles, diamonds, cliques):
     // WCOJ multi-way CSR Intersect handles both DifferentRelationships and
     // RepeatableElements (ADR-0749).
-    if !has_varlen && plan_wcoj(patterns, where_clause, scope.bound, stats).is_some() {
+    if !has_varlen && plan_wcoj(patterns, where_clause, &scope.bound, stats).is_some() {
         return MatchStrategy::WcojIntersect;
     }
 
@@ -459,7 +431,7 @@ fn select_match_strategy(
         let rows_eligible = scope
             .est_rows
             .is_none_or(|r| r == 1 || r >= HASH_JOIN_MIN_SIDE_ROWS);
-        if rows_eligible && junction_split_pays(&patterns[0], &conjuncts, scope.bound, stats) {
+        if rows_eligible && junction_split_pays(&patterns[0], &conjuncts, &scope.bound, stats) {
             return MatchStrategy::HashJoinJunctionSplit;
         }
         return MatchStrategy::FrontierNfa;
@@ -467,7 +439,7 @@ fn select_match_strategy(
 
     // 2. Multi-pattern two-way join: cost-based HashJoinTwoPattern vs Walker.
     if patterns.len() == 2 {
-        if two_pattern_hash_join_pays(patterns, &conjuncts, scope.bound, stats) {
+        if two_pattern_hash_join_pays(patterns, &conjuncts, &scope.bound, stats) {
             return MatchStrategy::HashJoinTwoPattern;
         }
         return MatchStrategy::Walker;
@@ -495,7 +467,7 @@ fn select_match_strategy(
 fn cross_clause_hash_join_pays(
     pat: &PathPattern,
     conjuncts: &[&Expr],
-    scope: &ClauseScope<'_>,
+    scope: &ClauseState,
     input_rows: u128,
     stats: &dyn PatternStats,
 ) -> bool {
@@ -685,22 +657,30 @@ fn advance_est_rows(
             Some(rows)
         }
         Clause::With {
+            distinct,
             items,
             group_by,
+            skip,
             limit,
+            where_clause,
             ..
         } => {
             if is_ungrouped_agg(items, group_by.as_deref()) {
                 return Some(1);
             }
-            if let Some(input) = est_rows.and_then(|r| u64::try_from(r).ok()) {
-                if let Some(proj) = crate::stats::ProjectionInputs::of_clause(clause) {
-                    if let Some(est) =
-                        crate::stats::projection_rows(input, &proj, var_labels, stats)
-                    {
-                        return Some(est.rows as u128);
-                    }
-                }
+            let proj = crate::stats::ProjectionInputs {
+                distinct: *distinct,
+                group_by: group_by.as_deref(),
+                items,
+                skip: skip.as_ref(),
+                limit: limit.as_ref(),
+                filtered: where_clause.is_some(),
+            };
+            if let Some(est) = est_rows
+                .and_then(|r| u64::try_from(r).ok())
+                .and_then(|input| crate::stats::projection_rows(input, &proj, var_labels, stats))
+            {
+                return Some(est.rows as u128);
             }
             let mut rows = est_rows;
             if let Some(Expr::Int(n)) = limit {

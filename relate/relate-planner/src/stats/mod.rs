@@ -16,8 +16,8 @@ mod groups;
 mod key_stats;
 
 pub use groups::{
-    distinct_after_filter, group_count, projection_rows, KeyProvenance, ProjectionEstimate,
-    ProjectionInputs, VarLabelScope,
+    distinct_after_filter, group_count, projection_rows, ProjectionEstimate, ProjectionInputs,
+    VarLabelScope,
 };
 pub use key_stats::{HeavyValue, KeyStats, Provenance, RowEstimate};
 

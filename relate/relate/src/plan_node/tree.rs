@@ -365,6 +365,35 @@ impl ValueLayers<'_> {
 /// reads — clauses, both VALUE layers (its own and the stage's it runs
 /// under), and the planner's strategy table for its `(part, clause)`
 /// lookups — so no source parameter rides along.
+/// Whether the clause immediately preceding `clause_index` carries an
+/// output-row estimate (an initial node-only `MATCH` or an upstream `WITH`).
+fn input_is_output(clauses: &[Clause], clause_index: usize) -> bool {
+    let Some(prev_index) = clause_index.checked_sub(1) else {
+        return false;
+    };
+    match &clauses[prev_index] {
+        Clause::Match { patterns, .. } => {
+            prev_index == 0 && patterns.iter().all(|path| path.rels.is_empty())
+        }
+        Clause::With { .. } => true,
+        _ => false,
+    }
+}
+
+fn projection_estimate_for(
+    clauses: &[Clause],
+    clause_index: usize,
+    chain: Option<&PlanNode>,
+    var_labels: &relate_planner::VarLabelScope,
+    stats: &dyn PlanStats,
+) -> Option<super::estimate::PlanEstimate> {
+    if !input_is_output(clauses, clause_index) {
+        return None;
+    }
+    let input = chain.and_then(|child| child.estimate)?;
+    super::estimate::projection_estimate(&clauses[clause_index], input, var_labels, stats)
+}
+
 pub(super) fn part_tree(
     part: PartView<'_>,
     pos: StagePos,
@@ -379,11 +408,7 @@ pub(super) fn part_tree(
     let base = cursor.reserve(part.clauses.len() + layers.count());
     let mut chain: Option<PlanNode> = layers.chain(base, part.clauses.len());
     let mut var_labels = relate_planner::VarLabelScope::default();
-    let mut prev_is_output = false;
     for (clause_index, clause) in part.clauses.iter().enumerate() {
-        if let Clause::Match { patterns, .. } = clause {
-            var_labels.record_match(patterns);
-        }
         let facts = clause_node(
             clause,
             part.strategies
@@ -391,11 +416,13 @@ pub(super) fn part_tree(
             stats,
         );
         let estimate = facts.estimate.or_else(|| {
-            if !prev_is_output {
-                return None;
-            }
-            let input = chain.as_ref().and_then(|child| child.estimate)?;
-            super::aggregate_estimate::projection_estimate(clause, input, &var_labels, stats)
+            projection_estimate_for(
+                part.clauses,
+                clause_index,
+                chain.as_ref(),
+                &var_labels,
+                stats,
+            )
         });
         let mut node = PlanNode::new(
             facts.operator.name(),
@@ -410,16 +437,7 @@ pub(super) fn part_tree(
                 .and_then(|m| m.get(&(pos.stage, pos.part_index, clause_index)))
                 .cloned(),
         );
-        prev_is_output = match clause {
-            Clause::Match { patterns, .. } => {
-                clause_index == 0 && patterns.iter().all(|path| path.rels.is_empty())
-            }
-            Clause::With { items, .. } => {
-                var_labels.advance_with(items);
-                true
-            }
-            _ => false,
-        };
+        var_labels.advance(clause);
         node.id = base + (part.clauses.len() - 1 - clause_index);
         // LABS-1117: the store's static pattern-engine rung, stamped on a
         // MATCH operator so every EXPLAIN/PROFILE tree carries it.

@@ -9,9 +9,12 @@
 //! only ranks the element (no count) and for a multi-pattern clause,
 //! whose combined size no ladder level covers.
 
-use relate_ir::{Expr, PathPattern};
+use relate_ir::{Clause, Expr, PathPattern};
 use relate_model::wire::EstimateProvenance;
-use relate_planner::{endpoint_estimate, where_conjuncts_of, Basis, Estimate};
+use relate_planner::{
+    endpoint_estimate, projection_rows, where_conjuncts_of, Basis, Estimate, ProjectionInputs,
+    VarLabelScope,
+};
 
 use crate::stats::PlanStats;
 
@@ -110,6 +113,28 @@ pub(super) fn clause_estimate(
     seek.and_then(|seek| seek.rows)
         .map(PlanEstimate::measured)
         .or_else(|| match_estimate(patterns, where_clause, stats))
+}
+
+/// The EXPLAIN/PROFILE estimate of a `WITH`/`RETURN` projection over an
+/// output-sized `input`, delegating the cardinality math and scope lookup to
+/// [`relate_planner::projection_rows`] (ADR-0708, REL8-2250).
+pub(super) fn projection_estimate(
+    clause: &Clause,
+    input: PlanEstimate,
+    var_labels: &VarLabelScope,
+    stats: &dyn PlanStats,
+) -> Option<PlanEstimate> {
+    let proj = ProjectionInputs::of_clause(clause)?;
+    let est = projection_rows(input.rows, &proj, var_labels, stats)?;
+    let provenance = if est.modelled {
+        input.provenance.max(EstimateProvenance::Statistic)
+    } else {
+        input.provenance
+    };
+    Some(PlanEstimate {
+        rows: est.rows,
+        provenance,
+    })
 }
 
 impl super::PlanNode {
@@ -238,5 +263,132 @@ mod tests {
             compact(vec![node(Some("b"), &["User"])], Vec::new()),
         ];
         assert_eq!(match_estimate(&pair, None, &stats), None);
+    }
+
+    mod projection_tests {
+        use std::collections::BTreeMap;
+
+        use relate_model::wire::EstimateProvenance;
+
+        use super::super::super::fixtures::{seeking, KeyStatSpec, Seeking};
+        use super::super::super::{stage_tree, BuildCursor, PlanNode, StagePos};
+
+        fn stats() -> Seeking {
+            seeking(&[("Person", 1000), ("City", 50)], &[], &[], BTreeMap::new()).with_key_stats(&[
+                KeyStatSpec {
+                    label: "Person",
+                    property: "age",
+                    count: 1000,
+                    distinct: 50,
+                },
+                KeyStatSpec {
+                    label: "Person",
+                    property: "id",
+                    count: 1000,
+                    distinct: 1000,
+                },
+            ])
+        }
+
+        fn root_of(cypher: &str, stats: &Seeking) -> PlanNode {
+            let query = relate_front::parse_and_lower(cypher).unwrap();
+            let plan = relate_planner::plan(query, &mut |_| false).unwrap();
+            let mut cursor = BuildCursor::default();
+            stage_tree(&plan, StagePos::stage(1), None, stats, &mut cursor)
+        }
+
+        #[test]
+        fn a_grouped_key_is_priced_from_its_distinct_count() {
+            let root = root_of("MATCH (p:Person) RETURN p.age, count(*)", &stats());
+            assert_eq!(root.estimated_rows(), Some(50));
+            let estimate = root.estimate.expect("an estimate");
+            assert_eq!(estimate.provenance, EstimateProvenance::Statistic);
+        }
+
+        #[test]
+        fn a_node_variable_key_has_the_labels_rows() {
+            let root = root_of("MATCH (p:Person) RETURN p, count(*)", &stats());
+            assert_eq!(root.estimated_rows(), Some(632));
+        }
+
+        #[test]
+        fn distinct_prices_every_item_as_a_key() {
+            let root = root_of("MATCH (p:Person) RETURN DISTINCT p.age", &stats());
+            assert_eq!(root.estimated_rows(), Some(50));
+        }
+
+        #[test]
+        fn a_top_k_window_caps_the_groups() {
+            let root = root_of(
+                "MATCH (p:Person) RETURN p.age AS a, count(*) AS n ORDER BY n DESC LIMIT 3",
+                &stats(),
+            );
+            assert_eq!(root.estimated_rows(), Some(3));
+        }
+
+        #[test]
+        fn a_limit_over_a_plain_projection_caps_the_input() {
+            let root = root_of("MATCH (p:Person) RETURN p.age LIMIT 10", &stats());
+            assert_eq!(root.estimated_rows(), Some(10));
+        }
+
+        #[test]
+        fn a_skip_precedes_the_limit() {
+            let root = root_of(
+                "MATCH (p:Person) RETURN p.age, count(*) SKIP 45 LIMIT 10",
+                &stats(),
+            );
+            assert_eq!(root.estimated_rows(), Some(5));
+        }
+
+        #[test]
+        fn what_the_statistics_cannot_price_stays_unestimated() {
+            let stats = stats();
+            for cypher in [
+                "MATCH (p:Person) RETURN p.name, count(*)",
+                "MATCH (p:Person) RETURN p.age + 1, count(*)",
+                "MATCH (p:Person) RETURN count(*)",
+                "MATCH (p:Person) RETURN p.age",
+            ] {
+                assert_eq!(root_of(cypher, &stats).estimated_rows(), None, "{cypher}");
+            }
+        }
+
+        #[test]
+        fn a_grouping_over_an_expansion_declines() {
+            let root = root_of(
+                "MATCH (a:Person)-[:F]->(b:Person) RETURN b.age, count(a)",
+                &stats(),
+            );
+            assert_eq!(root.estimated_rows(), None);
+        }
+
+        #[test]
+        fn a_window_over_an_estimated_with_keeps_the_estimate() {
+            let root = root_of(
+                "MATCH (p:Person) WITH p.age AS a, count(*) AS n RETURN a, n LIMIT 7",
+                &stats(),
+            );
+            assert_eq!(root.estimated_rows(), Some(7));
+            assert_eq!(root.children[0].estimated_rows(), Some(50));
+        }
+
+        #[test]
+        fn a_grouping_after_a_second_match_declines() {
+            let root = root_of(
+                "MATCH (c:City) MATCH (p:Person) RETURN p.age, count(*)",
+                &stats(),
+            );
+            assert_eq!(root.estimated_rows(), None);
+        }
+
+        #[test]
+        fn a_filtering_with_declines() {
+            let root = root_of(
+                "MATCH (p:Person) WITH p.age AS a, count(*) AS n WHERE n > 1 RETURN a",
+                &stats(),
+            );
+            assert_eq!(root.children[0].estimated_rows(), None);
+        }
     }
 }

@@ -27,8 +27,17 @@ pub struct VarLabelScope {
 }
 
 impl VarLabelScope {
-    /// Record static labels introduced by a `MATCH` clause's patterns.
-    pub fn record_match(&mut self, patterns: &[PathPattern]) {
+    /// Advance the scope across one clause: record static labels on `MATCH`
+    /// and project/alias/clear them across `WITH`.
+    pub fn advance(&mut self, clause: &Clause) {
+        match clause {
+            Clause::Match { patterns, .. } => self.record_match(patterns),
+            Clause::With { items, .. } => self.advance_with(items),
+            _ => {}
+        }
+    }
+
+    fn record_match(&mut self, patterns: &[PathPattern]) {
         for pat in patterns {
             for node in &pat.nodes {
                 if let Some(var) = &node.variable {
@@ -45,9 +54,7 @@ impl VarLabelScope {
         }
     }
 
-    /// Advance the scope across a `WITH` projection (carrying labels across
-    /// `*` and bare-variable aliases, clearing overwritten expressions).
-    pub fn advance_with(&mut self, items: &[Projection]) {
+    fn advance_with(&mut self, items: &[Projection]) {
         let has_star = items.iter().any(|it| matches!(it.expr, Expr::Star));
         let mut next: HashMap<SmallName, Vec<NamedToken<LabelId>>> = if has_star {
             self.labels.clone()
@@ -55,25 +62,21 @@ impl VarLabelScope {
             HashMap::new()
         };
         for item in items {
-            if matches!(item.expr, Expr::Star) {
-                continue;
-            }
-            let out_name = item.alias.as_ref().or(match &item.expr {
-                Expr::Variable(v) => Some(v),
-                _ => None,
-            });
-            let Some(out_name) = out_name else {
-                continue;
+            let (out_name, carried) = match &item.expr {
+                Expr::Variable(src) => (
+                    item.alias.as_ref().unwrap_or(src),
+                    self.labels.get(src).cloned(),
+                ),
+                _ => match item.alias.as_ref() {
+                    Some(alias) => (alias, None),
+                    None => continue,
+                },
             };
-            match &item.expr {
-                Expr::Variable(src) => {
-                    if let Some(lbls) = self.labels.get(src) {
-                        next.insert(out_name.clone(), lbls.clone());
-                    } else {
-                        next.remove(out_name);
-                    }
+            match carried {
+                Some(lbls) => {
+                    next.insert(out_name.clone(), lbls);
                 }
-                _ => {
+                None => {
                     next.remove(out_name);
                 }
             }
@@ -82,13 +85,13 @@ impl VarLabelScope {
     }
 
     /// Drop variables no longer in `bound`.
-    pub fn retain_bound(&mut self, bound: &HashSet<String>) {
+    pub(crate) fn retain_bound(&mut self, bound: &HashSet<String>) {
         self.labels
             .retain(|var, _| var.with_str(|s| bound.contains(s)));
     }
 
     /// All recorded static labels for `var`, if any.
-    pub fn get(&self, var: &SmallName) -> Option<&[NamedToken<LabelId>]> {
+    pub(crate) fn get(&self, var: &SmallName) -> Option<&[NamedToken<LabelId>]> {
         self.labels.get(var).map(Vec::as_slice)
     }
 
@@ -101,20 +104,13 @@ impl VarLabelScope {
     }
 }
 
-/// Strength of the key statistics that backed a [`ProjectionEstimate`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum KeyProvenance {
-    /// Derived solely from exact label node counts (node-variable keys).
-    Measured,
-    /// Derived from per-property distinct-value key statistics.
-    Statistic,
-}
-
 /// Output-row estimate of a `WITH`/`RETURN` projection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProjectionEstimate {
     pub rows: u64,
-    pub key_provenance: KeyProvenance,
+    /// `true` when grouping or `DISTINCT` occupancy modelling ran; `false`
+    /// for a pass-through `LIMIT`/`SKIP` window.
+    pub modelled: bool,
 }
 
 /// Unified view of the fields shared by `Clause::With` and `Clause::Return`
@@ -179,26 +175,19 @@ fn key_distinct(
     var_labels: &VarLabelScope,
     input_rows: u64,
     stats: &dyn PatternStats,
-) -> Option<(u64, KeyProvenance)> {
-    let (distinct, total, provenance) = match key {
+) -> Option<u64> {
+    let (distinct, total) = match key {
         Expr::Variable(var) => {
             let rows = stats.label_rows(var_labels.single_label(var)?)?;
-            (rows, rows, KeyProvenance::Measured)
+            (rows, rows)
         }
         other => {
             let (var, property) = var_prop_named(other)?;
             let key_stats = stats.key_stats(var_labels.single_label(var)?, &property)?;
-            (
-                key_stats.distinct,
-                key_stats.count,
-                KeyProvenance::Statistic,
-            )
+            (key_stats.distinct, key_stats.count)
         }
     };
-    Some((
-        distinct_after_filter(distinct, total, input_rows),
-        provenance,
-    ))
+    Some(distinct_after_filter(distinct, total, input_rows))
 }
 
 /// Estimate the output rows of a `WITH` or `RETURN` projection over
@@ -218,29 +207,18 @@ pub fn projection_rows(
         return None;
     }
     let grouped = proj.group_by.is_some() || proj.items.iter().any(|item| is_agg_expr(&item.expr));
-    let (mut rows, key_provenance) = if grouped || proj.distinct {
-        let keys: Vec<&Expr> = match proj.group_by {
-            Some(list) => list.iter().collect(),
-            None => proj
-                .items
-                .iter()
-                .filter(|item| !grouped || !is_agg_expr(&item.expr))
-                .map(|item| &item.expr)
-                .collect(),
-        };
+    let (mut rows, modelled) = if grouped || proj.distinct {
+        let keys = crate::agg::grouping_keys(proj.items, proj.group_by);
         if keys.is_empty() {
             return None;
         }
-        let mut provenance = KeyProvenance::Measured;
         let mut distincts = Vec::with_capacity(keys.len());
         for key in keys {
-            let (distinct, key_prov) = key_distinct(key, var_labels, input_rows, stats)?;
-            provenance = provenance.max(key_prov);
-            distincts.push(distinct);
+            distincts.push(key_distinct(key, var_labels, input_rows, stats)?);
         }
-        (group_count(input_rows, &distincts), provenance)
+        (group_count(input_rows, &distincts), true)
     } else if proj.limit.is_some() {
-        (input_rows, KeyProvenance::Measured)
+        (input_rows, false)
     } else {
         return None;
     };
@@ -251,10 +229,7 @@ pub fn projection_rows(
     if let Some(limit) = proj.limit {
         rows = rows.min(literal_bound(limit)?);
     }
-    Some(ProjectionEstimate {
-        rows,
-        key_provenance,
-    })
+    Some(ProjectionEstimate { rows, modelled })
 }
 
 /// The distinct groups `rows` draws occupy among `groups` equally likely

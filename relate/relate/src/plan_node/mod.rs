@@ -12,7 +12,6 @@
 //! formatter crate (ADR-0359); [`serialize`] is the machine-native wire
 //! form (ADR-0345).
 
-mod aggregate_estimate;
 mod clause;
 mod estimate;
 #[cfg(test)]

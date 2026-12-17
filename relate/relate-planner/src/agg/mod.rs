@@ -199,7 +199,10 @@ fn key_is_property_of(key: &Expr, item: &Expr) -> bool {
 /// list when the clause has one (`GROUP BY ALL` lowers its non-aggregating
 /// items into that list; `GROUP BY ()` is an empty list), else the inferred
 /// non-aggregating items.
-fn grouping_keys<'a>(items: &'a [Projection], group_by: Option<&'a [Expr]>) -> Vec<&'a Expr> {
+pub(crate) fn grouping_keys<'a>(
+    items: &'a [Projection],
+    group_by: Option<&'a [Expr]>,
+) -> Vec<&'a Expr> {
     match group_by {
         Some(keys) => keys.iter().collect(),
         None => items
