@@ -282,9 +282,15 @@ pub(crate) fn create_or_bind_node(
             });
         };
         let id = node.id;
-        graph.add_labels(id, &labels);
-        graph.merge_properties_node(id, &props);
-        row.insert(variable.to_string(), graph.node_value(id));
+        if !labels.is_empty() || !props.is_empty() {
+            if !labels.is_empty() {
+                graph.add_labels(id, &labels);
+            }
+            if !props.is_empty() {
+                graph.merge_properties_node(id, &props);
+            }
+            row.insert(variable.to_string(), graph.node_value(id));
+        }
         return Ok(id);
     }
     let id = graph.create_node(labels, props)?;
@@ -326,7 +332,7 @@ pub(crate) fn create_rel(
     if types.len() != 1 {
         return Err(Error::syntax("CREATE relationship requires a type"));
     }
-    let rel_type = types[0].clone();
+    let rel_type = types.into_iter().next().expect("checked len == 1");
     let props = pattern_props(
         graph,
         row,

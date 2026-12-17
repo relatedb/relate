@@ -250,6 +250,9 @@ impl ExecGraph<'_> {
     /// key keeps its position, a new one is added) — the node and
     /// relationship forms are the same loop over their set verbs.
     pub fn merge_properties_node(&self, id: NodeId, map: &BTreeMap<String, Value>) {
+        if map.is_empty() {
+            return;
+        }
         self.with_grouped_writes(EntityId::Node(id), || {
             for (k, v) in map {
                 self.set_property_node(id, k, v.clone());
@@ -259,6 +262,9 @@ impl ExecGraph<'_> {
 
     /// The relationship form of [`Self::merge_properties_node`].
     pub fn merge_properties_rel(&self, id: RelId, map: &BTreeMap<String, Value>) {
+        if map.is_empty() {
+            return;
+        }
         self.with_grouped_writes(EntityId::Rel(id), || {
             for (k, v) in map {
                 self.set_property_rel(id, k, v.clone());

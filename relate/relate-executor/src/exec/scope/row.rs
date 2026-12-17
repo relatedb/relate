@@ -210,27 +210,28 @@ pub(crate) fn carry_scope_bindings(rows: &mut [Row], scope: &Row) {
 /// (`node_ok`'s snapshot path), while a fresh scan of the store finds
 /// nothing. A deleted entity is never refetched.
 pub(crate) fn refresh_rows(graph: &ExecGraph<'_>, rows: &mut [Row]) {
+    let nodes_changed = graph.overlay_changes_node_membership();
+    let rels_changed = graph.overlay_changes_rel_membership();
+    if !nodes_changed && !rels_changed {
+        return;
+    }
     for row in rows {
-        let keys: Vec<_> = row.keys().cloned().collect();
-        for k in keys {
-            match row.get(&k) {
-                Some(Value::Node(n)) => {
+        for (_, slot) in row.iter_mut() {
+            match slot {
+                Value::Node(n) if nodes_changed && graph.scratch_touched_node(n.id) => {
                     if let Some(fresh) = graph.node(n.id) {
-                        row.insert(k, Value::from_node(fresh));
+                        *slot = Value::from_node(fresh);
                     } else if graph.is_deleted_node(n.id) {
-                        row.insert(
-                            k,
-                            Value::from_node(relate_core::Node::new(
-                                n.id,
-                                Arc::new(Vec::new()),
-                                relate_core::PropertyMap::share(BTreeMap::new()),
-                            )),
-                        );
+                        *slot = Value::from_node(relate_core::Node::new(
+                            n.id,
+                            Arc::new(Vec::new()),
+                            relate_core::PropertyMap::share(BTreeMap::new()),
+                        ));
                     }
                 }
-                Some(Value::Relationship(r)) => {
+                Value::Relationship(r) if rels_changed && graph.scratch_touched_rel(r.id) => {
                     if let Some(fresh) = graph.rel(r.id) {
-                        row.insert(k, Value::from_relationship(fresh));
+                        *slot = Value::from_relationship(fresh);
                     } else if graph.is_deleted_rel(r.id) {
                         // Same tombstone contract as the node arm above: the
                         // identity survives (id, endpoints, type — what a
@@ -239,20 +240,135 @@ pub(crate) fn refresh_rows(graph: &ExecGraph<'_>, rows: &mut [Row]) {
                         // the `r {.*}` projection — raises the one
                         // DeletedEntityAccess rejection, never the pre-delete
                         // map and never a silent `{}`.
-                        row.insert(
-                            k,
-                            Value::from_relationship(relate_core::Relationship::new(
-                                r.id,
-                                r.start,
-                                r.end,
-                                r.rel_type().to_string(),
-                                relate_core::PropertyMap::share(BTreeMap::new()),
-                            )),
-                        );
+                        *slot = Value::from_relationship(relate_core::Relationship::new(
+                            r.id,
+                            r.start,
+                            r.end,
+                            r.rel_type().to_string(),
+                            relate_core::PropertyMap::share(BTreeMap::new()),
+                        ));
                     }
                 }
                 _ => {}
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exec::test_support::{write_scratch, Builder};
+    use relate_core::{Node, Relationship};
+
+    #[test]
+    fn refresh_rows_leaves_untouched_stub_nodes_as_stubs_when_only_rels_changed() {
+        let builder = Builder::new();
+        let a = builder.prop_node("a", &["Person"], &[("name", Value::String("Alice".into()))]);
+        let b = builder.prop_node("b", &["Person"], &[("name", Value::String("Bob".into()))]);
+        let graph = builder.done();
+        let scratch = write_scratch(&graph);
+        let eg = ExecGraph::write(&graph, &scratch);
+
+        // Create only a relationship in scratch so only rel membership changes
+        let _r_id = eg
+            .create_rel(a, b, "KNOWS".to_string(), BTreeMap::new())
+            .unwrap();
+        assert!(!eg.overlay_changes_node_membership());
+        assert!(eg.overlay_changes_rel_membership());
+
+        // A stub node (empty properties, like a bound endpoint)
+        let stub_a = Node::new(
+            a,
+            Arc::new(vec!["Person".to_string()]),
+            relate_core::PropertyMap::share(BTreeMap::new()),
+        );
+        let mut row = Row::new();
+        row.insert("a".to_string(), Value::from_node(stub_a));
+        let mut rows = vec![row];
+
+        refresh_rows(&eg, &mut rows);
+
+        // Untouched stub node 'a' is not materialized into full properties
+        let val_a = rows[0].get("a").unwrap();
+        if let Value::Node(n) = val_a {
+            assert!(
+                n.properties().is_empty(),
+                "untouched stub node must stay a stub"
+            );
+        } else {
+            panic!("expected Node value");
+        }
+    }
+
+    #[test]
+    fn refresh_rows_refreshes_mutated_nodes_and_tombstones_deleted_entities() {
+        let builder = Builder::new();
+        let a = builder.prop_node("a", &["Person"], &[("name", Value::String("Alice".into()))]);
+        let b = builder.prop_node("b", &["Person"], &[("name", Value::String("Bob".into()))]);
+        builder.rel(a, b, "KNOWS", &[("weight", Value::Int(10))]);
+        let graph = builder.done();
+        let scratch = write_scratch(&graph);
+        let eg = ExecGraph::write(&graph, &scratch);
+
+        // Mutate node a, delete node b, delete rel 0
+        eg.set_property_node(a, "extra", Value::Int(42));
+        eg.delete_rel(0);
+        eg.delete_node(b, false);
+
+        let node_a = Node::new(
+            a,
+            Arc::new(vec!["Person".to_string()]),
+            relate_core::PropertyMap::share(BTreeMap::new()),
+        );
+        let node_b = Node::new(
+            b,
+            Arc::new(vec!["Person".to_string()]),
+            relate_core::PropertyMap::share(BTreeMap::new()),
+        );
+        let rel = Relationship::new(
+            0,
+            a,
+            b,
+            "KNOWS".to_string(),
+            relate_core::PropertyMap::share(BTreeMap::new()),
+        );
+
+        let mut row = Row::new();
+        row.insert("a".to_string(), Value::from_node(node_a));
+        row.insert("b".to_string(), Value::from_node(node_b));
+        row.insert("r".to_string(), Value::from_relationship(rel));
+        let mut rows = vec![row];
+
+        refresh_rows(&eg, &mut rows);
+
+        // 'a' was mutated, so it should be refreshed with new properties
+        if let Value::Node(n) = rows[0].get("a").unwrap() {
+            assert_eq!(n.properties().get("extra"), Some(&Value::Int(42)));
+            assert_eq!(
+                n.properties().get("name"),
+                Some(&Value::String("Alice".into()))
+            );
+        } else {
+            panic!("expected Node value for 'a'");
+        }
+
+        // 'b' was deleted, so it should become an empty tombstone (no labels, no properties)
+        if let Value::Node(n) = rows[0].get("b").unwrap() {
+            assert!(n.labels().is_empty());
+            assert!(n.properties().is_empty());
+            assert_eq!(n.id, b);
+        } else {
+            panic!("expected tombstone Node value for 'b'");
+        }
+
+        // 'r' was deleted, so it should become an empty tombstone
+        if let Value::Relationship(r) = rows[0].get("r").unwrap() {
+            assert!(r.properties().is_empty());
+            assert_eq!(r.id, 0);
+            assert_eq!(r.rel_type(), "KNOWS");
+        } else {
+            panic!("expected tombstone Relationship value for 'r'");
         }
     }
 }

@@ -638,3 +638,33 @@ fn detach_delete_never_reports_a_connected_node() {
     assert_eq!(result.stats.nodes_deleted, 1);
     assert_eq!(result.stats.relationships_deleted, 1);
 }
+
+#[test]
+fn create_rel_on_bound_endpoints_does_not_materialize_props_until_return() {
+    let builder = Builder::new();
+    builder.prop_node("a", &["Person"], &[("name", Value::String("Alice".into()))]);
+    builder.prop_node("b", &["Person"], &[("name", Value::String("Bob".into()))]);
+    let g = builder.done();
+
+    // Query 1: CREATE (a)-[:T]->(b) RETURN a, b, a.name
+    let result = exec_autocommit(
+        &g,
+        "MATCH (a:Person {id: 'a'}), (b:Person {id: 'b'}) CREATE (a)-[:T]->(b) RETURN a, b, a.name AS aname, b.name AS bname",
+    )
+    .unwrap();
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(
+        result.rows[0][2..],
+        [Value::String("Alice".into()), Value::String("Bob".into())]
+    );
+
+    // Query 2: Inside FOREACH, CREATE (a:Extra {k: 1})-[:T2]->(b) shadows 'a'
+    // in the FOREACH scope and updates the endpoint
+    let result2 = exec_autocommit(
+        &g,
+        "MATCH (a:Person {id: 'a'}), (b:Person {id: 'b'}) FOREACH (_ IN [1] | CREATE (a:Extra {k: 1})-[:T2]->(b))",
+    )
+    .unwrap();
+    assert_eq!(result2.stats.nodes_created, 1);
+    assert_eq!(result2.stats.relationships_created, 1);
+}
