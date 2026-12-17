@@ -14,22 +14,33 @@ fn drop_index(name: &str) -> RedoOp {
 }
 
 fn set_prop(id: i64, key: &str, value: Value) -> RedoOp {
-    RedoOp::SetNodeProp {
-        id: id.into(),
-        key: key.into(),
-        value,
-    }
+    RedoOp::set_node_prop(id, key.to_string(), value)
 }
 
 fn remove_prop(id: i64, key: &str) -> RedoOp {
-    RedoOp::RemoveNodeProp {
-        id: id.into(),
-        key: key.into(),
-    }
+    RedoOp::remove_node_prop(id, key.to_string())
 }
 
 fn delete_node(id: i64) -> RedoOp {
-    RedoOp::DeleteNode { id: id.into() }
+    RedoOp::delete_node(id)
+}
+
+fn assert_unfolded_create(log: &RedoLog, id: i64, expected_total_len: usize) -> Vec<RedoOp> {
+    assert_eq!(log.len(), expected_total_len);
+    let ops = log.materialize();
+    assert_eq!(ops.len(), expected_total_len);
+    match &ops[0] {
+        RedoOp::CreateNode {
+            id: actual_id,
+            properties,
+            ..
+        } => {
+            assert_eq!(*actual_id, NodeId::from(id));
+            assert!(properties.is_empty());
+        }
+        other => panic!("expected empty CreateNode, got {other:?}"),
+    }
+    ops
 }
 
 #[test]
@@ -117,13 +128,8 @@ fn a_rollback_cursor_past_the_log_fails_loudly() {
     // every profile instead (an `assert`, not a `debug_assert`).
     let mut log = RedoLog::default();
     log.push(node(1));
-    log.restore_cursor(RedoCursor {
-        len: 2,
-        catalog: Vec::new(),
-        validated: 0,
-        validated_catalog: None,
-        fold_floor: 0,
-    });
+    let cursor = log.cursor();
+    log.restore_cursor(RedoCursor { len: 2, ..cursor });
 }
 
 #[test]
@@ -185,6 +191,16 @@ fn set_and_remove_node_prop_fold_into_same_statement_create_node() {
 }
 
 #[test]
+fn does_not_fold_into_different_node() {
+    let mut log = RedoLog::default();
+    log.push(node(1));
+    log.push(set_prop(2, "a", Value::Int(1)));
+
+    let ops = assert_unfolded_create(&log, 1, 2);
+    assert_eq!(ops[1], set_prop(2, "a", Value::Int(1)));
+}
+
+#[test]
 fn does_not_fold_past_validated_cursor() {
     let mut log = RedoLog::default();
     log.push(node(1));
@@ -192,17 +208,7 @@ fn does_not_fold_past_validated_cursor() {
     log.mark_validated(end);
 
     log.push(set_prop(1, "a", Value::Int(1)));
-    assert_eq!(log.len(), 2);
-
-    let ops = log.materialize();
-    assert_eq!(ops.len(), 2);
-    match &ops[0] {
-        RedoOp::CreateNode { id, properties, .. } => {
-            assert_eq!(*id, NodeId::from(1i64));
-            assert!(properties.is_empty());
-        }
-        other => panic!("expected CreateNode, got {other:?}"),
-    }
+    let ops = assert_unfolded_create(&log, 1, 2);
     assert_eq!(ops[1], set_prop(1, "a", Value::Int(1)));
 }
 
@@ -216,17 +222,7 @@ fn does_not_fold_past_rollback_cursor_and_restores_cleanly() {
     assert_eq!(log.len(), 2);
 
     log.restore_cursor(cursor);
-    assert_eq!(log.len(), 1);
-
-    let ops = log.materialize();
-    assert_eq!(ops.len(), 1);
-    match &ops[0] {
-        RedoOp::CreateNode { id, properties, .. } => {
-            assert_eq!(*id, NodeId::from(1i64));
-            assert!(properties.is_empty());
-        }
-        other => panic!("expected CreateNode, got {other:?}"),
-    }
+    let _ = assert_unfolded_create(&log, 1, 1);
 }
 
 #[test]
@@ -235,17 +231,8 @@ fn does_not_fold_past_catalog_op() {
     log.push(node(1));
     log.push(drop_index("idx"));
     log.push(set_prop(1, "a", Value::Int(1)));
-    assert_eq!(log.len(), 3);
 
-    let ops = log.materialize();
-    assert_eq!(ops.len(), 3);
-    match &ops[0] {
-        RedoOp::CreateNode { id, properties, .. } => {
-            assert_eq!(*id, NodeId::from(1i64));
-            assert!(properties.is_empty());
-        }
-        other => panic!("expected CreateNode, got {other:?}"),
-    }
+    let ops = assert_unfolded_create(&log, 1, 3);
     assert_eq!(ops[1], drop_index("idx"));
     assert_eq!(ops[2], set_prop(1, "a", Value::Int(1)));
 }
@@ -256,39 +243,34 @@ fn does_not_fold_after_delete_node() {
     log.push(node(1));
     log.push(delete_node(1));
     log.push(set_prop(1, "a", Value::Int(1)));
-    assert_eq!(log.len(), 3);
 
-    let ops = log.materialize();
-    assert_eq!(ops.len(), 3);
-    match &ops[0] {
-        RedoOp::CreateNode { id, properties, .. } => {
-            assert_eq!(*id, NodeId::from(1i64));
-            assert!(properties.is_empty());
-        }
-        other => panic!("expected CreateNode, got {other:?}"),
-    }
+    let ops = assert_unfolded_create(&log, 1, 3);
     assert_eq!(ops[1], delete_node(1));
     assert_eq!(ops[2], set_prop(1, "a", Value::Int(1)));
 }
 
 #[test]
-fn does_not_fold_past_ops_since_snapshot() {
+fn restoring_a_deleted_node_restores_its_fold_entry() {
     let mut log = RedoLog::default();
     log.push(node(1));
-    let snapshot = log.ops_since(0).unwrap();
-    assert_eq!(snapshot.len(), 1);
+    let cursor = log.cursor();
 
-    log.push(set_prop(1, "a", Value::Int(1)));
+    log.push(delete_node(1));
     assert_eq!(log.len(), 2);
 
+    log.restore_cursor(cursor);
+    assert_eq!(log.len(), 1);
+
+    log.push(set_prop(1, "a", Value::Int(42)));
+    assert_eq!(log.len(), 1);
+
     let ops = log.materialize();
-    assert_eq!(ops.len(), 2);
+    assert_eq!(ops.len(), 1);
     match &ops[0] {
         RedoOp::CreateNode { id, properties, .. } => {
             assert_eq!(*id, NodeId::from(1i64));
-            assert!(properties.is_empty());
+            assert_eq!(properties.get("a"), Some(&Value::Int(42)));
         }
         other => panic!("expected CreateNode, got {other:?}"),
     }
-    assert_eq!(ops[1], set_prop(1, "a", Value::Int(1)));
 }

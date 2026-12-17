@@ -659,6 +659,20 @@ struct PropWrite {
     op: Option<PropOpKind>,
 }
 
+/// The canonical property mutation: null removes `key`, while any other value
+/// inserts or replaces it. Returns the previous value if present.
+pub(super) fn apply_property_value(
+    props: &mut relate_core::PropertyMap,
+    key: String,
+    value: Value,
+) -> Option<Value> {
+    if value.is_null() {
+        props.remove(&key)
+    } else {
+        props.insert(key, value)
+    }
+}
+
 /// The shared core of `set_property_node`/`set_property_rel`: apply the
 /// null-means-remove / otherwise-upsert contract to one properties map and
 /// report the stats deltas plus the redo-op payload. A null value removing
@@ -670,7 +684,7 @@ fn set_prop_core(
     value: &Value,
 ) -> PropWrite {
     if value.is_null() {
-        if props.remove(key).is_some() {
+        if apply_property_value(props, key.to_string(), Value::Null).is_some() {
             return PropWrite {
                 set: 0,
                 removed: 1,
@@ -679,8 +693,7 @@ fn set_prop_core(
         }
         return PropWrite::default();
     }
-    let existed = props.contains_key(key);
-    props.insert(key.to_string(), value.clone());
+    let existed = apply_property_value(props, key.to_string(), value.clone()).is_some();
     let (set, removed) = prop_stat_deltas(existed, created);
     PropWrite {
         set,

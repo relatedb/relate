@@ -777,7 +777,7 @@ impl WriteScratch {
     /// The pipelined write batch does not use this: its per-statement rollback
     /// is [`Self::mark_statement`], which the batch's CREATE-only eligibility
     /// rule makes exact at O(statement) instead of O(batch).
-    pub fn checkpoint(&self) -> ScratchCheckpoint {
+    pub fn checkpoint(&mut self) -> ScratchCheckpoint {
         ScratchCheckpoint {
             batch: self.batch.clone(),
             statement: self.statement.clone(),
@@ -808,7 +808,7 @@ impl WriteScratch {
     /// failed statement can have added are exactly the ids its own
     /// [`StatementState::created_nodes`] / `created_rels` recorded at the redo
     /// funnel.
-    pub fn mark_statement(&self) -> StatementMark {
+    pub fn mark_statement(&mut self) -> StatementMark {
         StatementMark {
             redo: self.redo.cursor(),
             statement: self.statement.clone(),

@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicUsize;
 use super::test_support::run_write;
 use super::ExecGraph;
 use crate::exec::test_support::{
-    exec_write_batched, exec_write_uncommitted, write_scratch, ApplySink,
+    exec_write_batched, exec_write_uncommitted, exec_write_with_params, write_scratch, ApplySink,
 };
 use crate::graph::Graph;
 use crate::redo::RedoOp;
@@ -181,51 +181,28 @@ fn unwind_create_set_folds_into_create_node_matching_inline_create() {
             "name".to_string(),
             Value::String(format!("item_{i}").into()),
         );
-        rows.push(Value::Map(std::sync::Arc::new(map.into())));
+        rows.push(Value::map(map));
     }
     let mut params = BTreeMap::new();
     params.insert("rows".to_string(), Value::List(rows.into()));
 
-    // 1. UNWIND $rows AS r CREATE (n:Kind) SET n = r
-    let scratch1 = write_scratch(&g);
-    let cypher1 = "UNWIND $rows AS r CREATE (n:Kind) SET n = r";
-    let p1 = relate_planner::plan(relate_front::parse_and_lower(cypher1).unwrap(), &mut |_| {
-        false
-    })
-    .unwrap();
-    let req1 = crate::exec::ExecRequest::new(&p1, &params, cypher1);
-    let res1 = crate::exec::execute(&ExecGraph::write(&g, &scratch1), &req1).unwrap();
+    let queries = [
+        "UNWIND $rows AS r CREATE (n:Kind) SET n = r",
+        "UNWIND $rows AS r CREATE (n:Kind {id: r.id, name: r.name})",
+    ];
 
-    // 2. UNWIND $rows AS r CREATE (n:Kind {id: r.id, name: r.name})
-    let scratch2 = write_scratch(&g);
-    let cypher2 = "UNWIND $rows AS r CREATE (n:Kind {id: r.id, name: r.name})";
-    let p2 = relate_planner::plan(relate_front::parse_and_lower(cypher2).unwrap(), &mut |_| {
-        false
-    })
-    .unwrap();
-    let req2 = crate::exec::ExecRequest::new(&p2, &params, cypher2);
-    let res2 = crate::exec::execute(&ExecGraph::write(&g, &scratch2), &req2).unwrap();
+    for cypher in queries {
+        let scratch = write_scratch(&g);
+        let res = exec_write_with_params(&g, &scratch, cypher, &params).unwrap();
 
-    // Stats contract
-    assert_eq!(res1.stats.nodes_created, 3);
-    assert_eq!(res1.stats.properties_set, 6);
-    assert_eq!(res1.stats.properties_written, 6);
+        assert_eq!(res.stats.nodes_created, 3);
+        assert_eq!(res.stats.properties_set, 6);
+        assert_eq!(res.stats.properties_written, 6);
 
-    assert_eq!(res2.stats.nodes_created, 3);
-    assert_eq!(res2.stats.properties_set, 6);
-    assert_eq!(res2.stats.properties_written, 6);
-
-    // Redo op count equality: both must have exactly 3 ops (1 CreateNode per node, no SetNodeProp)
-    let ops1 = scratch1.borrow().redo_ops();
-    let ops2 = scratch2.borrow().redo_ops();
-
-    assert_eq!(ops1.len(), 3);
-    assert_eq!(ops2.len(), 3);
-
-    for op in &ops1 {
-        assert!(matches!(op, RedoOp::CreateNode { .. }));
-    }
-    for op in &ops2 {
-        assert!(matches!(op, RedoOp::CreateNode { .. }));
+        let ops = scratch.borrow().redo_ops();
+        assert_eq!(ops.len(), 3);
+        for op in &ops {
+            assert!(matches!(op, RedoOp::CreateNode { .. }));
+        }
     }
 }

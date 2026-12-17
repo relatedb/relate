@@ -212,7 +212,7 @@ impl OpenTxn {
     fn begin_statement(&self) {
         *self.in_flight.borrow_mut() = if self.mode.is_batch() {
             InFlight::Batch(Box::new(BatchPreState {
-                mark: self.scratch.borrow().mark_statement(),
+                mark: self.scratch.borrow_mut().mark_statement(),
                 tally: self.cap_tally.borrow().clone(),
             }))
         } else {

@@ -658,7 +658,8 @@ impl<'a> ExecGraph<'a> {
     }
 
     pub(crate) fn scratch_snapshot(&self) -> Option<ScratchCheckpoint> {
-        self.scratch.map(|scratch| scratch.borrow().checkpoint())
+        self.scratch
+            .map(|scratch| scratch.borrow_mut().checkpoint())
     }
 
     /// The current batch's created bytes for PROFILE (REL8-2047): the

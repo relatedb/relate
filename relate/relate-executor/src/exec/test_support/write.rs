@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use relate_core::Result;
+use relate_core::{Result, Value};
 use relate_front::parse_and_lower;
 use relate_planner::{plan, plan_with_tokens, NoPatternStats};
 
@@ -121,6 +121,16 @@ pub(crate) fn profiled_write_routed(
     recorder.0.take()
 }
 
+/// [`exec_write`] with query parameters.
+pub(crate) fn exec_write_with_params(
+    g: &Graph,
+    scratch: &RefCell<WriteScratch>,
+    cypher: &str,
+    params: &BTreeMap<String, Value>,
+) -> Result<QueryResult> {
+    run_write_with_params(g, scratch, cypher, params, execute, None)
+}
+
 /// The module's one plan-and-execute scaffold for a write statement:
 /// `plan_metrics` attaches the PROFILE sink the way the read path's
 /// `try_exec_lowered_with_metrics` does, `None` for every plain run.
@@ -131,9 +141,19 @@ fn run_write(
     run: fn(&ExecGraph<'_>, &ExecRequest<'_>) -> Result<QueryResult>,
     plan_metrics: Option<&dyn PlanMetricsSink>,
 ) -> Result<QueryResult> {
+    run_write_with_params(g, scratch, cypher, &BTreeMap::new(), run, plan_metrics)
+}
+
+fn run_write_with_params(
+    g: &Graph,
+    scratch: &RefCell<WriteScratch>,
+    cypher: &str,
+    params: &BTreeMap<String, Value>,
+    run: fn(&ExecGraph<'_>, &ExecRequest<'_>) -> Result<QueryResult>,
+    plan_metrics: Option<&dyn PlanMetricsSink>,
+) -> Result<QueryResult> {
     let p = plan(parse_and_lower(cypher)?, &mut |_| false)?;
-    let binding = BTreeMap::new();
-    let mut request = ExecRequest::new(&p, &binding, cypher);
+    let mut request = ExecRequest::new(&p, params, cypher);
     request.plan_metrics = plan_metrics;
     run(&ExecGraph::write(g, scratch), &request)
 }

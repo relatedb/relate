@@ -356,7 +356,7 @@ fn a_rollback_that_cannot_invert_its_redo_is_refused_not_half_applied() {
         .next()
         .expect("the first statement's node is in the batch");
 
-    let mark = scratch.borrow().mark_statement();
+    let mark = scratch.borrow_mut().mark_statement();
     exec_write(&g, &scratch, "CREATE (:Person {name: 'Grace'})").unwrap();
     assert_eq!(scratch.borrow().batch.nodes.len(), 2);
 
@@ -390,7 +390,7 @@ fn a_statement_mark_rolls_back_only_the_marked_statement() {
     let scratch = write_scratch(&g);
     exec_write(&g, &scratch, "CREATE (:Person {name: 'Ada'})").unwrap();
 
-    let mark = scratch.borrow().mark_statement();
+    let mark = scratch.borrow_mut().mark_statement();
     // Two relationships on one endpoint, so the rollback cannot read its
     // adjacency entries off the end of the list.
     exec_write(

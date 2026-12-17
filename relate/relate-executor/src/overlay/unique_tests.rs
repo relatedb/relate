@@ -244,7 +244,7 @@ fn the_catalog_epoch_moves_with_every_catalog_change() {
     moved("a catalog op");
     view.restore_scratch(checkpoint);
     moved("a restore");
-    let mark = scratch.borrow().mark_statement();
+    let mark = scratch.borrow_mut().mark_statement();
     scratch.borrow_mut().rollback_statement(mark).unwrap();
     moved("a statement rollback");
     scratch.borrow_mut().rebase(g.commit_ts());
