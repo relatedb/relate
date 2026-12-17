@@ -196,7 +196,7 @@ ureq = "3.4"
 sha2 = "0.11"
 # SSHSIG verification for release `SHA256SUMS` (ADR-0115). Pure Rust, no
 # native build; `alloc` is needed for `PublicKey::verify`/`SshSig`.
-ssh-key = { version = "0.6", default-features = false, features = ["alloc", "ed25519"] }
+ssh-key = { version = "0.7", default-features = false, features = ["alloc", "ed25519"] }
 
 # Relate storage / Bolt / CLI
 # The codecs `relate import` reads from the Parquet files people have: snappy

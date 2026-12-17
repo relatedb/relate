@@ -1721,7 +1721,7 @@ jobs:
           role-to-assume: ${{ secrets.AWS_ECR_PUSH_ROLE_ARN }}
           aws-region: us-east-1
 
-      - uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+      - uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
         id: ecr
 
       # The image is identified by its config digest: it survives save/load
@@ -1986,7 +1986,7 @@ jobs:
 
       # tag_name is explicit: on workflow_dispatch there is no tag context for
       # action-gh-release to infer, so we pass the tag created by the tag job.
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ needs.version.outputs.tag }}
           files: release/*
