@@ -17,7 +17,8 @@ use crate::row::Row;
 
 use super::order::resolve_page_bounds;
 use super::order::window_capacity;
-use super::sink::{projection_shadows_incoming, SinkProjection};
+use super::scope::is_shadowed_by_projection;
+use super::sink::SinkProjection;
 
 /// Stop MATCH once `RETURN/WITH DISTINCT … LIMIT n` has enough distinct keys.
 /// OpenCypher does not specify which rows `LIMIT` keeps without `ORDER BY`.
@@ -266,9 +267,7 @@ pub(crate) fn order_rel_ts_desc_var<'a>(
         return None;
     }
     if let Some(v) = rel_var_of_ts(&item.expr) {
-        let shadowed = items.iter().enumerate().any(|(index, p)| {
-            projection_shadows_incoming(index, p).is_some_and(|out| v.with_str(|name| name == out))
-        });
+        let shadowed = v.with_str(|name| is_shadowed_by_projection(items, name));
         return (!shadowed).then_some(v);
     }
     if let Expr::Variable(name) = &item.expr {

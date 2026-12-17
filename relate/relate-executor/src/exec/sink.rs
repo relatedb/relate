@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{Result, Value};
-use relate_ir::{Clause, Expr};
+use relate_ir::Clause;
 
 use crate::eval::{eval, expr_within, is_agg_expr, ClosedSlot};
 use crate::overlay::{is_internal_column, ExecGraph};
@@ -19,7 +19,7 @@ use super::classification::{pages_eagerly, ProjectionFields};
 use super::expr_safety::cannot_fail_on;
 use super::order::{parked_values, OrderKeys};
 use super::order_basis::{order_basis_of, OrderBasis};
-use super::scope::{has_duplicate_names, is_star_item, projection_names};
+use super::scope::{has_duplicate_names, is_star_item, projection_names, shadowed_names};
 
 /// A following `RETURN`/`WITH` the match sink can evaluate per path.
 ///
@@ -81,18 +81,14 @@ impl OrderAnalysis {
         // binding; an item that passes the variable through under its own
         // name (`RETURN n`) rebinds it to the same value, so a key reading
         // it reads what the incoming row holds.
-        let shadowed: HashSet<String> = items
-            .iter()
-            .enumerate()
-            .filter_map(|(index, item)| projection_shadows_incoming(index, item))
-            .collect();
+        let shadowed = shadowed_names(items);
         let keys_read_incoming = order
             .exprs()
             .all(|expr| relate_ir::all_vars_satisfy(expr, |var| !shadowed.contains(var)));
         // Only when every item and the key read nothing but that node (or a
         // literal): the scan stops reading rows past the page, so an
         // expression that could raise on one of them must keep the full scan.
-        let basis = order_basis_of(order_items, items, keys_read_incoming);
+        let basis = order_basis_of(order_items, items, &shadowed);
         Self {
             names: RowNames::new(&names),
             item_row_names,
@@ -101,18 +97,6 @@ impl OrderAnalysis {
             basis,
         }
     }
-}
-
-/// If `item` rebinds its output name to something other than the same-named
-/// incoming variable (`RETURN n` / `WITH r AS r`), return that shadowed output
-/// name; otherwise `None`.
-pub(crate) fn projection_shadows_incoming(
-    index: usize,
-    item: &relate_ir::Projection,
-) -> Option<String> {
-    let out = item.output_name(index);
-    let same_var = matches!(&item.expr, Expr::Variable(var) if var.with_str(|name| name == out));
-    (!same_var).then_some(out)
 }
 
 impl<'a> SinkProjection<'a> {

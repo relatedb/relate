@@ -836,6 +836,8 @@ mod ddl_tests;
 #[cfg(test)]
 mod direct_fold_tests;
 #[cfg(test)]
+mod distinct_cap_tests;
+#[cfg(test)]
 mod effect_tests;
 #[cfg(test)]
 mod exists_probe_tests;

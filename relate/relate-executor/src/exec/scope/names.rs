@@ -52,6 +52,34 @@ fn projects_name_text(items: &[Projection], name: &str) -> bool {
         .any(|(index, item)| !is_star_item(item) && item.output_name(index) == name)
 }
 
+/// If `item` rebinds its output name to something other than a pass-through
+/// of the same incoming variable (`RETURN n` / `WITH r AS r`), return that
+/// shadowed output name; otherwise `None`.
+fn shadowed_output_name(index: usize, item: &Projection) -> Option<String> {
+    let out = item.output_name(index);
+    let same_var = matches!(&item.expr, Expr::Variable(var) if var.with_str(|name| name == out));
+    (!same_var).then_some(out)
+}
+
+/// Incoming variable names rebound by `items` to something other than a
+/// pass-through of the same variable.
+pub(crate) fn shadowed_names(items: &[Projection]) -> HashSet<String> {
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| shadowed_output_name(index, item))
+        .collect()
+}
+
+/// Whether `name` is rebound by any item in `items` to something other than a
+/// pass-through of the same incoming variable.
+pub(crate) fn is_shadowed_by_projection(items: &[Projection], name: &str) -> bool {
+    items
+        .iter()
+        .enumerate()
+        .any(|(index, item)| shadowed_output_name(index, item).as_deref() == Some(name))
+}
+
 /// The one walk of the names a path pattern BINDS: its path names (the outer
 /// path variable and a named parenthesized subpath), every declared node and
 /// relationship variable, then the element variables sunk in document order

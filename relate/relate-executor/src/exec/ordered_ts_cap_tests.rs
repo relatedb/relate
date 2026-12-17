@@ -376,31 +376,31 @@ fn order_by_rel_ts_desc_limit_declines_when_alias_shadows_rel_var() {
     .unwrap();
     g.commit_write();
 
-    for (full_q, p1_q, p2_q, expected) in [
+    for (full_q, p1_q, p2_q, expected_ts) in [
         (
             "MATCH (a:A)-[r:R]->(b) WITH b AS r ORDER BY r.ts DESC RETURN r.ts AS ts",
             "MATCH (a:A)-[r:R]->(b) WITH b AS r ORDER BY r.ts DESC LIMIT 1 RETURN r.ts AS ts",
             "MATCH (a:A)-[r:R]->(b) WITH b AS r ORDER BY r.ts DESC SKIP 1 LIMIT 1 RETURN r.ts AS ts",
-            vec![9, 1],
+            Some(vec![9, 1]),
         ),
         (
             "MATCH (a:A)-[r:R]->(b) RETURN b AS r ORDER BY r.ts DESC",
             "MATCH (a:A)-[r:R]->(b) RETURN b AS r ORDER BY r.ts DESC LIMIT 1",
             "MATCH (a:A)-[r:R]->(b) RETURN b AS r ORDER BY r.ts DESC SKIP 1 LIMIT 1",
-            vec![9, 1],
+            None,
         ),
         (
             "MATCH (a:A)-[r:R]->(b) WITH {ts: b.ts} AS r ORDER BY r.ts DESC RETURN r.ts AS ts",
             "MATCH (a:A)-[r:R]->(b) WITH {ts: b.ts} AS r ORDER BY r.ts DESC LIMIT 1 RETURN r.ts AS ts",
             "MATCH (a:A)-[r:R]->(b) WITH {ts: b.ts} AS r ORDER BY r.ts DESC SKIP 1 LIMIT 1 RETURN r.ts AS ts",
-            vec![9, 1],
+            Some(vec![9, 1]),
         ),
         // Incoming edges too:
         (
             "MATCH (b)<-[r:R]-(a:A) WITH b AS r ORDER BY r.ts DESC RETURN r.ts AS ts",
             "MATCH (b)<-[r:R]-(a:A) WITH b AS r ORDER BY r.ts DESC LIMIT 1 RETURN r.ts AS ts",
             "MATCH (b)<-[r:R]-(a:A) WITH b AS r ORDER BY r.ts DESC SKIP 1 LIMIT 1 RETURN r.ts AS ts",
-            vec![9, 1],
+            Some(vec![9, 1]),
         ),
     ] {
         let full = exec_cypher(&g, full_q);
@@ -408,7 +408,7 @@ fn order_by_rel_ts_desc_limit_declines_when_alias_shadows_rel_var() {
         let p2 = exec_cypher(&g, p2_q);
         assert_eq!(p1.rows, full.rows[0..1], "{p1_q}");
         assert_eq!(p2.rows, full.rows[1..2], "{p2_q}");
-        if full_q.contains("RETURN r.ts AS ts") {
+        if let Some(expected) = expected_ts {
             assert_eq!(ts_col(&full), expected, "{full_q}");
         }
     }
@@ -421,54 +421,4 @@ fn order_by_rel_ts_desc_limit_declines_when_alias_shadows_rel_var() {
         )),
         vec![10]
     );
-}
-
-/// REL8-3761 / GitHub #2104: `WITH/RETURN DISTINCT` over a volatile expression
-/// (`rand()`, `randomUUID()`) must decline `DistinctLimitCap` so the cap does
-/// not stop MATCH early on one random sample before the projection resamples.
-#[test]
-fn distinct_limit_cap_declines_volatile_expressions_and_preserves_guaranteed_values() {
-    let g = Graph::default();
-    g.begin_write().unwrap();
-    for i in 1..=128_i64 {
-        g.create_node(
-            vec!["D".into()],
-            BTreeMap::from([("i".into(), Value::Int(i))]),
-        )
-        .unwrap();
-    }
-    g.commit_write();
-
-    let query = "MATCH (n:D) \
-                 WITH DISTINCT CASE WHEN n.i = 127 THEN true WHEN n.i = 128 THEN false \
-                 ELSE rand() < 0.5 END AS k LIMIT 2 \
-                 RETURN count(*) AS capped";
-    for run in 0..30 {
-        let res = exec_cypher(&g, query);
-        assert_eq!(
-            res.rows,
-            vec![vec![Value::Int(2)]],
-            "run {run}: guaranteed true & false must both survive LIMIT 2"
-        );
-    }
-
-    // Direct cap-gate check: volatile expressions decline, stable expressions still arm.
-    let view = ExecGraph::read(&g);
-    let params = BTreeMap::new();
-    for (cypher, expect_cap) in [
-        (
-            "MATCH (n:D) RETURN DISTINCT randomUUID() AS u LIMIT 2",
-            false,
-        ),
-        (
-            "MATCH (n:D) WITH DISTINCT rand() < 0.5 AS k LIMIT 2 RETURN k",
-            false,
-        ),
-        ("MATCH (n:D) WITH DISTINCT n.i AS k LIMIT 2 RETURN k", true),
-    ] {
-        let q = relate_front::parse_and_lower(cypher).expect("parse");
-        let cap = super::match_cap::distinct_limit_cap(&q.parts[0].clauses[1..], &view, &params)
-            .expect("cap gate");
-        assert_eq!(cap.is_some(), expect_cap, "{cypher}");
-    }
 }
