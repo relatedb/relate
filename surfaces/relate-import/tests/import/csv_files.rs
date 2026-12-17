@@ -264,6 +264,77 @@ fn a_later_csv_file_with_a_different_header_is_refused_not_read_as_data() {
     );
 }
 
+#[test]
+fn empty_and_header_only_files_preceding_data_files_import_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let empty = write(dir.path(), "0.csv", "");
+    let header = write(dir.path(), "1.csv", "id:ID(P),score\n");
+    let data = write(dir.path(), "2.csv", "1,10\n2,2.5\n");
+    let more = write(dir.path(), "3.csv", "id:ID(P),score\n3,4\n");
+    let db_path = dir.path().join("store");
+    let report = run(&opts(
+        &db_path,
+        &[format!("P={empty},{header},{data},{more}")],
+        &[],
+    ))
+    .unwrap();
+    assert_eq!(report.nodes, 3);
+    assert_eq!(report.schema[0].columns[1].1, "float");
+    let db = Database::open(db_path.to_str().unwrap()).unwrap();
+    assert_eq!(count(&db, "MATCH (p:P) RETURN count(p)"), 3);
+
+    let err = run(&opts(
+        &dir.path().join("empty_store"),
+        &[format!("P={empty},{header}")],
+        &[],
+    ))
+    .unwrap_err();
+    assert!(
+        matches!(&err, ImportError::Validation { message, .. } if message.contains("no data rows")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn report_schema_preserves_role_and_ignore_header_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let nodes = write(
+        dir.path(),
+        "nodes.csv",
+        "id:ID(P),:LABEL,:IGNORE,name\n1,Extra,skip,ada\n",
+    );
+    let rels = write(
+        dir.path(),
+        "rels.csv",
+        ":START_ID(P),:END_ID(P),:TYPE,:IGNORE\n1,1,KNOWS,drop\n",
+    );
+    let mut o = opts(
+        &dir.path().join("store"),
+        &[format!("P={nodes}")],
+        &[format!("={rels}")],
+    );
+    o.check = true;
+    let report = run(&o).unwrap();
+    assert_eq!(
+        report.schema[0].columns,
+        vec![
+            ("id:ID(P)".to_string(), "int".to_string()),
+            (":LABEL".to_string(), "string".to_string()),
+            (":IGNORE".to_string(), "string".to_string()),
+            ("name".to_string(), "string".to_string()),
+        ]
+    );
+    assert_eq!(
+        report.schema[1].columns,
+        vec![
+            (":START_ID(P)".to_string(), "int".to_string()),
+            (":END_ID(P)".to_string(), "int".to_string()),
+            (":TYPE".to_string(), "string".to_string()),
+            (":IGNORE".to_string(), "string".to_string()),
+        ]
+    );
+}
+
 /// Whether any operator in the plan tree is `operator`.
 fn has_operator(node: &relate::PlanNode, operator: &str) -> bool {
     node.operator == operator || node.children.iter().any(|c| has_operator(c, operator))

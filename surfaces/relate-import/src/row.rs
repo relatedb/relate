@@ -15,3 +15,11 @@ pub fn locate(name: &str) -> Location {
         ..Location::default()
     }
 }
+
+pub fn locate_line(name: &str, line: u64) -> Location {
+    Location {
+        file: name.to_string(),
+        line: Some(line),
+        column: None,
+    }
+}

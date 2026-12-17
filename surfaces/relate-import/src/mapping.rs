@@ -105,12 +105,14 @@ pub fn split_inline_mapping(files: &str) -> std::result::Result<Option<(Mapping,
         let column = parse_column(&field)?;
         let from = match sides.get(1).map(|s| unquote(s)).transpose()? {
             Some(from) if !from.is_empty() => from,
-            _ if !column.name.is_empty() => column.name,
-            _ => {
-                return Err(format!(
-                    "'{entry}' has no property name to read the Parquet column from; write '{entry}=COLUMN'"
-                ))
-            }
+            _ => match column.property_name() {
+                Some(name) => name.to_string(),
+                None => {
+                    return Err(format!(
+                        "'{entry}' has no property name to read the Parquet column from; write '{entry}=COLUMN'"
+                    ))
+                }
+            },
         };
         entries.push(MapEntry {
             header: field,

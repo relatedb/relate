@@ -3,61 +3,61 @@
 //! `:LABEL`, `:TYPE`, `:IGNORE`) and the typed cell coercion behind them.
 
 use std::borrow::Cow;
-use std::sync::Arc;
 
-use relate_core::temporal::{parse_iso, Temporal};
-use relate_core::Value;
+use relate_core::temporal::Temporal;
 
+mod coerce;
+mod infer;
 mod vector;
 
+pub(crate) use coerce::{coerce_col, coerce_id, col_err, IdKey};
+pub(crate) use infer::infer;
 use vector::is_vector_token;
-pub use vector::{vector_header_help, VectorSpec};
+pub use vector::vector_header_help;
+pub(crate) use vector::VectorSpec;
 
-/// The separator inside an array cell (`tags:string[]`): fixed, so no flag.
-pub const ARRAY_DELIMITER: char = ';';
+pub(crate) const CELL_SEPARATOR: char = ';';
 
-/// The labels a group's `TAG` names (`A:B`), in order: the one place the tag
-/// is split.
 pub(crate) fn group_labels(tag: &str) -> impl Iterator<Item = &str> {
     tag.split(':').filter(|l| !l.is_empty())
 }
 
-/// An id group's text: the unnamed group prints as empty — the one place
-/// that rule lives.
 pub(crate) fn group_text(g: &Option<String>) -> &str {
     g.as_deref().unwrap_or("")
 }
 
+pub(crate) fn non_empty_name(name: &str) -> Option<&str> {
+    (!name.is_empty()).then_some(name)
+}
+
 #[derive(Debug, Clone, PartialEq)]
-pub enum Cell {
+pub(crate) enum Cell {
     Null,
     Str(String),
     Int(i64),
     Float(f64),
     Bool(bool),
-    /// A Parquet timestamp or date, already a typed temporal value.
     Temporal(Temporal),
-    /// A Parquet list or fixed-size list of numbers (an embedding).
     List(Vec<Cell>),
 }
 
 impl Cell {
-    /// The property type a scalar cell has (`None`: a null, a list, or a
-    /// temporal the import does not store): the one Cell-to-type mapping.
-    pub fn prop_type(&self) -> Option<PropType> {
+    pub(crate) fn is_missing(&self) -> bool {
+        matches!(self, Self::Null) || matches!(self, Self::Str(s) if s.is_empty())
+    }
+
+    pub(crate) fn prop_type(&self) -> Option<ScalarType> {
         match self {
-            Self::Str(_) => Some(PropType::String),
-            Self::Int(_) => Some(PropType::Int),
-            Self::Float(_) => Some(PropType::Float),
-            Self::Bool(_) => Some(PropType::Bool),
-            Self::Temporal(t) => PropType::of_temporal(t),
+            Self::Str(_) => Some(ScalarType::String),
+            Self::Int(_) => Some(ScalarType::Int),
+            Self::Float(_) => Some(ScalarType::Float),
+            Self::Bool(_) => Some(ScalarType::Bool),
+            Self::Temporal(t) => ScalarType::of_temporal(t),
             Self::Null | Self::List(_) => None,
         }
     }
 
-    /// The cell's text, for a property read as a string (`None`: a null or
-    /// a list).
-    pub fn text(&self) -> Option<Cow<'_, str>> {
+    pub(crate) fn text(&self) -> Option<Cow<'_, str>> {
         match self {
             Self::Str(s) => Some(Cow::Borrowed(s)),
             Self::Int(i) => Some(Cow::Owned(i.to_string())),
@@ -68,8 +68,7 @@ impl Cell {
         }
     }
 
-    /// The value's kind, for messages.
-    pub fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         match self {
             Self::Null => "null",
             Self::List(_) => "list",
@@ -77,13 +76,13 @@ impl Cell {
             Self::Int(_) => "int",
             Self::Float(_) => "float",
             Self::Bool(_) => "boolean",
-            Self::Temporal(t) => PropType::of_temporal(t).map_or("temporal", PropType::name),
+            Self::Temporal(t) => ScalarType::of_temporal(t).map_or("temporal", ScalarType::name),
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PropType {
+pub(crate) enum ScalarType {
     String,
     Int,
     Float,
@@ -91,12 +90,10 @@ pub enum PropType {
     Date,
     LocalDateTime,
     DateTime,
-    /// A fixed-size numeric vector (`name:vector{coordinateType:T,dimensions:N}`).
-    Vector(VectorSpec),
 }
 
-impl PropType {
-    pub fn name(self) -> &'static str {
+impl ScalarType {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::String => "string",
             Self::Int => "int",
@@ -105,22 +102,22 @@ impl PropType {
             Self::Date => "date",
             Self::LocalDateTime => "localdatetime",
             Self::DateTime => "datetime",
-            Self::Vector(_) => "vector",
         }
     }
 
-    /// The type's full spelling: [`Self::name`], and for a vector its
-    /// declared coordinate type and dimensions.
-    pub fn label(self) -> String {
+    pub(crate) fn graph_type_name(self) -> &'static str {
         match self {
-            Self::Vector(spec) => spec.label(),
-            other => other.name().to_string(),
+            Self::String => "STRING",
+            Self::Int => "INTEGER",
+            Self::Float => "FLOAT",
+            Self::Bool => "BOOLEAN",
+            Self::Date => "DATE",
+            Self::LocalDateTime => "LOCAL DATETIME",
+            Self::DateTime => "ZONED DATETIME",
         }
     }
 
-    /// The type a temporal value is stored as: the three forms an import
-    /// stores (see `storable`); `None` for every other temporal.
-    pub fn of_temporal(t: &Temporal) -> Option<Self> {
+    pub(crate) fn of_temporal(t: &Temporal) -> Option<Self> {
         match t {
             Temporal::Date(_) => Some(Self::Date),
             Temporal::LocalDateTime(_) => Some(Self::LocalDateTime),
@@ -148,262 +145,310 @@ impl PropType {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IdType {
+    Integer,
+    Text,
+}
+
+impl IdType {
+    pub(crate) fn from_scalar(ty: ScalarType) -> Result<Self, ScalarType> {
+        match ty {
+            ScalarType::Int => Ok(Self::Integer),
+            ScalarType::String => Ok(Self::Text),
+            other => Err(other),
+        }
+    }
+
+    pub(crate) fn as_scalar(self) -> ScalarType {
+        match self {
+            Self::Integer => ScalarType::Int,
+            Self::Text => ScalarType::String,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PropSpec {
+    Scalar(ScalarType),
+    Array(ScalarType),
+    Vector(VectorSpec),
+}
+
+impl PropSpec {
+    pub(crate) fn label(self) -> String {
+        match self {
+            Self::Scalar(ty) => ty.name().to_string(),
+            Self::Array(ty) => format!("{}[]", ty.name()),
+            Self::Vector(spec) => spec.label(),
+        }
+    }
+
+    pub(crate) fn graph_type_name(self) -> String {
+        match self {
+            Self::Scalar(ty) => ty.graph_type_name().to_string(),
+            Self::Array(ty) => format!("LIST<{} NOT NULL>", ty.graph_type_name()),
+            Self::Vector(spec) => format!(
+                "VECTOR<{}>({})",
+                spec.stored_kind().canonical_name(),
+                spec.dimensions
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Role {
-    Id(Option<String>),
-    StartId(Option<String>),
-    EndId(Option<String>),
+pub(crate) enum Column {
+    Id {
+        name: Option<String>,
+        group: Option<String>,
+    },
+    StartId {
+        group: Option<String>,
+    },
+    EndId {
+        group: Option<String>,
+    },
     Label,
     Type,
-    Prop,
+    Prop {
+        name: String,
+        spec: Option<PropSpec>,
+    },
     Ignore,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Column {
-    pub role: Role,
-    /// The property name (empty for a role column with no property).
-    pub name: String,
-    /// `None` = infer from the sampled values.
-    pub ty: Option<PropType>,
-    pub array: bool,
+fn format_role_name(prefix: &str, tag: &str, group: &Option<String>) -> String {
+    format!("{prefix}:{tag}({})", group_text(group))
 }
 
 impl Column {
-    /// The column's property type: its declared or resolved type, string
-    /// when it has none — the one place that default lives.
-    pub fn prop_type(&self) -> PropType {
-        self.ty.unwrap_or(PropType::String)
+    pub(crate) fn property_name(&self) -> Option<&str> {
+        match self {
+            Self::Prop { name, .. } => Some(name),
+            Self::Id { name, .. } => name.as_deref(),
+            Self::StartId { .. } | Self::EndId { .. } | Self::Label | Self::Type | Self::Ignore => {
+                None
+            }
+        }
+    }
+
+    pub(crate) fn resolve(
+        self,
+        inferred: impl FnOnce() -> ScalarType,
+    ) -> Result<ResolvedColumn, (String, ScalarType)> {
+        match self {
+            Self::Id { name, group } => {
+                let ty = IdType::from_scalar(inferred()).map_err(|bad| {
+                    (
+                        format_role_name(name.as_deref().unwrap_or(""), "ID", &group),
+                        bad,
+                    )
+                })?;
+                Ok(ResolvedColumn::Id { name, group, ty })
+            }
+            Self::StartId { group } => {
+                let ty = IdType::from_scalar(inferred())
+                    .map_err(|bad| (format_role_name("", "START_ID", &group), bad))?;
+                Ok(ResolvedColumn::StartId { group, ty })
+            }
+            Self::EndId { group } => {
+                let ty = IdType::from_scalar(inferred())
+                    .map_err(|bad| (format_role_name("", "END_ID", &group), bad))?;
+                Ok(ResolvedColumn::EndId { group, ty })
+            }
+            Self::Label => Ok(ResolvedColumn::Label),
+            Self::Type => Ok(ResolvedColumn::Type),
+            Self::Ignore => Ok(ResolvedColumn::Ignore),
+            Self::Prop { name, spec } => Ok(ResolvedColumn::Prop {
+                name,
+                spec: spec.unwrap_or_else(|| PropSpec::Scalar(inferred())),
+            }),
+        }
     }
 }
 
-/// The role a type token names (`ID`, `START_ID`, `END_ID`, `LABEL`, `TYPE`,
-/// `IGNORE`, any case), carrying the id group: the one place the role
-/// vocabulary is spelled.
-fn role_of(token: &str, group: Option<String>) -> Option<Role> {
-    Some(match token.to_ascii_uppercase().as_str() {
-        "ID" => Role::Id(group),
-        "START_ID" => Role::StartId(group),
-        "END_ID" => Role::EndId(group),
-        "LABEL" => Role::Label,
-        "TYPE" => Role::Type,
-        "IGNORE" => Role::Ignore,
-        _ => return None,
-    })
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ResolvedColumn {
+    Id {
+        name: Option<String>,
+        group: Option<String>,
+        ty: IdType,
+    },
+    StartId {
+        group: Option<String>,
+        ty: IdType,
+    },
+    EndId {
+        group: Option<String>,
+        ty: IdType,
+    },
+    Label,
+    Type,
+    Prop {
+        name: String,
+        spec: PropSpec,
+    },
+    Ignore,
 }
 
-/// Parse one header field. The error names the fix.
-pub fn parse_column(field: &str) -> Result<Column, String> {
+impl ResolvedColumn {
+    pub(crate) fn stored_prop(&self) -> Option<(&str, PropSpec)> {
+        match self {
+            Self::Prop { name, spec } => Some((name.as_str(), *spec)),
+            Self::Id {
+                name: Some(name),
+                ty,
+                ..
+            } => Some((name.as_str(), PropSpec::Scalar(ty.as_scalar()))),
+            Self::Id { name: None, .. }
+            | Self::StartId { .. }
+            | Self::EndId { .. }
+            | Self::Label
+            | Self::Type
+            | Self::Ignore => None,
+        }
+    }
+
+    pub(crate) fn type_label(&self) -> Option<String> {
+        match self {
+            Self::Prop { spec, .. } => Some(spec.label()),
+            Self::Id { ty, .. } | Self::StartId { ty, .. } | Self::EndId { ty, .. } => {
+                Some(ty.as_scalar().name().to_string())
+            }
+            Self::Label | Self::Type | Self::Ignore => None,
+        }
+    }
+
+    pub(crate) fn schema_column(&self) -> (String, String) {
+        (
+            self.display_name(),
+            self.type_label()
+                .unwrap_or_else(|| ScalarType::String.name().to_string()),
+        )
+    }
+
+    pub(crate) fn display_name(&self) -> String {
+        match self {
+            Self::Id { name, group, .. } => {
+                format_role_name(name.as_deref().unwrap_or(""), "ID", group)
+            }
+            Self::StartId { group, .. } => format_role_name("", "START_ID", group),
+            Self::EndId { group, .. } => format_role_name("", "END_ID", group),
+            Self::Label => ":LABEL".into(),
+            Self::Type => ":TYPE".into(),
+            Self::Ignore => ":IGNORE".into(),
+            Self::Prop { name, .. } => name.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RoleToken {
+    Id,
+    StartId,
+    EndId,
+    Label,
+    Type,
+    Ignore,
+}
+
+impl RoleToken {
+    fn parse(token: &str) -> Option<Self> {
+        Some(match token.to_ascii_uppercase().as_str() {
+            "ID" => Self::Id,
+            "START_ID" => Self::StartId,
+            "END_ID" => Self::EndId,
+            "LABEL" => Self::Label,
+            "TYPE" => Self::Type,
+            "IGNORE" => Self::Ignore,
+            _ => return None,
+        })
+    }
+}
+
+fn split_role_head(spec: &str) -> Option<(RoleToken, Option<&str>)> {
+    let (head, tail) = match spec.split_once('(') {
+        Some((t, rest)) => (t, Some(rest)),
+        None => (spec, None),
+    };
+    Some((RoleToken::parse(head)?, tail))
+}
+
+fn unsupported_type(field: &str, token: &str) -> String {
+    format!(
+        "'{field}': unsupported type '{token}'; use string, int, float, boolean \
+         (append [] for an array) or a :ID/:START_ID/:END_ID/:LABEL/:TYPE role"
+    )
+}
+
+pub(crate) fn parse_column(field: &str) -> Result<Column, String> {
     let field = field.trim();
     let Some((name, spec)) = field.split_once(':') else {
-        return Ok(Column {
-            role: Role::Prop,
-            name: field.to_string(),
-            ty: None,
-            array: false,
-        });
-    };
-    let (token, group) = match spec.trim().split_once('(') {
-        Some((t, rest)) => (
-            t,
-            Some(
-                rest.strip_suffix(')')
-                    .ok_or_else(|| {
-                        format!("'{field}' is missing a closing ')' after the id group")
-                    })?
-                    .to_string(),
-            ),
-        ),
-        None => (spec.trim(), None),
-    };
-    if let Some(role) = role_of(token, group.clone()) {
-        let is_id = matches!(role, Role::Id(_) | Role::StartId(_) | Role::EndId(_));
-        if group.is_some() && !is_id {
-            return Err(format!(
-                "'{field}': only ID, START_ID and END_ID take a group"
-            ));
+        if field.is_empty() {
+            return Err("empty column name in header; name the property or use :IGNORE".into());
         }
-        return Ok(Column {
-            role,
-            name: name.to_string(),
-            ty: None,
-            array: false,
+        return Ok(Column::Prop {
+            name: field.to_string(),
+            spec: None,
         });
-    }
-    let (base, array) = match token.strip_suffix("[]") {
-        Some(base) => (base, true),
-        None => (token, false),
     };
-    let ty = if is_vector_token(base) {
-        if array {
+    let spec = spec.trim();
+    if let Some((role, tail)) = split_role_head(spec) {
+        let group = tail
+            .map(|r| {
+                r.strip_suffix(')')
+                    .map(str::to_string)
+                    .ok_or_else(|| format!("'{field}' is missing a closing ')' after the id group"))
+            })
+            .transpose()?;
+        return match role {
+            RoleToken::Id => Ok(Column::Id {
+                name: non_empty_name(name).map(str::to_string),
+                group,
+            }),
+            RoleToken::StartId => Ok(Column::StartId { group }),
+            RoleToken::EndId => Ok(Column::EndId { group }),
+            RoleToken::Label | RoleToken::Type | RoleToken::Ignore if group.is_some() => Err(
+                format!("'{field}': only ID, START_ID and END_ID take a group"),
+            ),
+            RoleToken::Label => Ok(Column::Label),
+            RoleToken::Type => Ok(Column::Type),
+            RoleToken::Ignore => Ok(Column::Ignore),
+        };
+    }
+    let prop_spec = if let Some(base) = spec.strip_suffix("[]") {
+        if is_vector_token(base) {
             return Err(format!("'{field}': a vector is not an array type"));
         }
-        PropType::Vector(VectorSpec::parse(base).map_err(|e| format!("'{field}': {e}"))?)
+        PropSpec::Array(ScalarType::parse(base).ok_or_else(|| unsupported_type(field, spec))?)
+    } else if is_vector_token(spec) {
+        PropSpec::Vector(VectorSpec::parse(spec).map_err(|e| format!("'{field}': {e}"))?)
     } else {
-        PropType::parse(base).ok_or_else(|| {
-            format!(
-                "'{field}': unsupported type '{token}'; use string, int, float, boolean \
-                 (append [] for an array) or a :ID/:START_ID/:END_ID/:LABEL/:TYPE role"
-            )
-        })?
+        PropSpec::Scalar(ScalarType::parse(spec).ok_or_else(|| unsupported_type(field, spec))?)
     };
     if name.is_empty() {
         return Err(format!(
             "'{field}': a typed property needs a name before ':'"
         ));
     }
-    Ok(Column {
-        role: Role::Prop,
+    Ok(Column::Prop {
         name: name.to_string(),
-        ty: Some(ty),
-        array,
+        spec: Some(prop_spec),
     })
 }
 
-/// A first row is a header iff some field carries a role or a known type.
-pub fn looks_like_header(fields: &[String]) -> bool {
+pub(crate) fn looks_like_header(fields: &[String]) -> bool {
     fields.iter().any(|f| {
         f.split_once(':').is_some_and(|(_, spec)| {
-            let token = spec.trim().split_once('(').map_or(spec.trim(), |(t, _)| t);
-            let token = token.strip_suffix("[]").unwrap_or(token);
-            is_vector_token(token)
-                || role_of(token, None).is_some()
-                || PropType::parse(token).is_some()
+            let spec = spec.trim();
+            if split_role_head(spec).is_some() {
+                return true;
+            }
+            let base = spec.strip_suffix("[]").unwrap_or(spec);
+            is_vector_token(base) || ScalarType::parse(base).is_some()
         })
     })
-}
-
-/// The type the sampled non-empty values agree on; strings otherwise.
-pub fn infer<'a>(samples: impl Iterator<Item = &'a str>) -> PropType {
-    let (mut int, mut float, mut boolean, mut any) = (true, true, true, false);
-    for s in samples.filter(|s| !s.is_empty()) {
-        any = true;
-        int &= s.trim().parse::<i64>().is_ok();
-        float &= s.trim().parse::<f64>().is_ok();
-        boolean &= parse_bool(s).is_some();
-    }
-    match (any, int, float, boolean) {
-        (true, true, _, _) => PropType::Int,
-        (true, _, true, _) => PropType::Float,
-        (true, _, _, true) => PropType::Bool,
-        _ => PropType::String,
-    }
-}
-
-/// Coerce one cell to a property value. `Ok(None)` = absent (empty cell).
-pub fn coerce(cell: &Cell, ty: PropType, array: bool) -> Result<Option<Value>, String> {
-    match cell {
-        Cell::Null => Ok(None),
-        Cell::Str(s) if s.is_empty() => Ok(None),
-        Cell::Str(s) if array => {
-            let items = s
-                .split(ARRAY_DELIMITER)
-                .map(|part| scalar(&Cell::Str(part.to_string()), ty))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(Some(Value::List(Arc::new(items))))
-        }
-        other => scalar(other, ty).map(Some),
-    }
-}
-
-/// The one boolean vocabulary, shared by inference and coercion.
-fn parse_bool(s: &str) -> Option<bool> {
-    match s.trim() {
-        "true" | "TRUE" | "True" => Some(true),
-        "false" | "FALSE" | "False" => Some(false),
-        _ => None,
-    }
-}
-
-/// The temporal forms an import stores: a calendar date, a local datetime,
-/// or an instant with a fixed offset (a `Z` zone is the zero offset). A
-/// far-year form or a named time zone is refused rather than narrowed.
-fn storable(t: Temporal) -> Result<Temporal, String> {
-    match t {
-        Temporal::Date(_) | Temporal::LocalDateTime(_) => Ok(t),
-        Temporal::DateTime {
-            utc,
-            offset,
-            zone: None,
-        } => Ok(Temporal::DateTime {
-            utc,
-            offset,
-            zone: None,
-        }),
-        Temporal::DateTime {
-            utc,
-            offset: 0,
-            zone: Some(z),
-        } if z == "Z" => Ok(Temporal::DateTime {
-            utc,
-            offset: 0,
-            zone: None,
-        }),
-        other => Err(format!(
-            "{} is not importable: use a date, a local datetime or a datetime with a fixed offset (no named zone, years within ±262142)",
-            other.iso_string()
-        )),
-    }
-}
-
-fn scalar(cell: &Cell, ty: PropType) -> Result<Value, String> {
-    let bad = |what: &str, s: &str| format!("'{s}' is not a valid {what}");
-    match (cell, ty) {
-        (Cell::Str(s), PropType::Int) => {
-            s.trim().parse().map(Value::Int).map_err(|_| bad("int", s))
-        }
-        (Cell::Str(s), PropType::Float) => s
-            .trim()
-            .parse()
-            .map(Value::Float)
-            .map_err(|_| bad("float", s)),
-        (Cell::Str(s), PropType::Bool) => parse_bool(s)
-            .map(Value::Bool)
-            .ok_or_else(|| bad("boolean", s)),
-        (Cell::Int(i), PropType::Int) => Ok(Value::Int(*i)),
-        (Cell::Int(i), PropType::Float) => {
-            let f = *i as f64;
-            // exact when the float converts back to the same integer (i128:
-            // `f as i64` saturates at the top of the range)
-            if f as i128 == i128::from(*i) {
-                Ok(Value::Float(f))
-            } else {
-                Err(format!("{i} is not exactly representable as a float"))
-            }
-        }
-        (Cell::Float(f), PropType::Float) => Ok(Value::Float(*f)),
-        (Cell::Bool(b), PropType::Bool) => Ok(Value::Bool(*b)),
-        (Cell::Str(s), PropType::Date) => temporal_text(s, "date", ty),
-        (Cell::Str(s), PropType::LocalDateTime) => temporal_text(s, "localdatetime", ty),
-        (Cell::Str(s), PropType::DateTime) => temporal_text(s, "datetime", ty),
-        (Cell::Str(s), PropType::Vector(spec)) => vector::from_text(spec, s),
-        (Cell::List(items), PropType::Vector(spec)) => vector::from_list(spec, items),
-        (Cell::List(_), _) => Err(format!(
-            "a list column must be declared as {}, not {}",
-            VectorSpec::SYNTAX,
-            ty.name()
-        )),
-        (cell, PropType::String) => cell
-            .text()
-            .map(|text| Value::String(Arc::from(&*text)))
-            .ok_or_else(|| cannot_read(cell, ty)),
-        (Cell::Temporal(t), want) if PropType::of_temporal(t) == Some(want) => {
-            Ok(Value::temporal(t.clone()))
-        }
-        (cell, ty) => Err(cannot_read(cell, ty)),
-    }
-}
-
-fn cannot_read(cell: &Cell, ty: PropType) -> String {
-    format!("a {} value cannot be read as {}", cell.kind(), ty.name())
-}
-
-/// ISO-8601 text as one of the stored temporal forms. `kind` is the word
-/// the engine's parser takes for `ty`.
-fn temporal_text(text: &str, kind: &str, ty: PropType) -> Result<Value, String> {
-    let parsed =
-        parse_iso(kind, text).map_err(|e| format!("'{text}' is not a valid {}: {e}", ty.name()))?;
-    storable(parsed).map(Value::temporal)
 }
 
 #[cfg(test)]
@@ -412,41 +457,130 @@ mod tests {
 
     #[test]
     fn parses_roles_groups_types_and_arrays() {
-        let c = parse_column("id:ID(City)").unwrap();
         assert_eq!(
-            (c.role, c.name.as_str()),
-            (Role::Id(Some("City".into())), "id")
+            parse_column("id:ID(City)").unwrap(),
+            Column::Id {
+                name: Some("id".into()),
+                group: Some("City".into()),
+            }
         );
         assert_eq!(
-            parse_column(":START_ID(Person)").unwrap().role,
-            Role::StartId(Some("Person".into()))
+            parse_column(":ID(City)").unwrap(),
+            Column::Id {
+                name: None,
+                group: Some("City".into()),
+            }
         );
-        let tags = parse_column("tags:string[]").unwrap();
-        assert!(tags.array && tags.ty == Some(PropType::String));
-        assert_eq!(parse_column("age:long").unwrap().ty, Some(PropType::Int));
+        assert_eq!(
+            parse_column(":START_ID(Person)").unwrap(),
+            Column::StartId {
+                group: Some("Person".into()),
+            }
+        );
+        assert_eq!(
+            parse_column(":END_ID").unwrap(),
+            Column::EndId { group: None }
+        );
+        assert_eq!(parse_column(":LABEL").unwrap(), Column::Label);
+        assert_eq!(parse_column(":TYPE").unwrap(), Column::Type);
+        assert_eq!(parse_column(":IGNORE").unwrap(), Column::Ignore);
+        assert_eq!(
+            parse_column("tags:string[]").unwrap(),
+            Column::Prop {
+                name: "tags".into(),
+                spec: Some(PropSpec::Array(ScalarType::String)),
+            }
+        );
+        assert_eq!(
+            parse_column("age:long").unwrap(),
+            Column::Prop {
+                name: "age".into(),
+                spec: Some(PropSpec::Scalar(ScalarType::Int)),
+            }
+        );
+        assert_eq!(
+            parse_column("plain").unwrap(),
+            Column::Prop {
+                name: "plain".into(),
+                spec: None,
+            }
+        );
         assert!(parse_column("when:duration")
             .unwrap_err()
             .contains("unsupported type"));
+        assert!(parse_column("tags:string(city)")
+            .unwrap_err()
+            .contains("unsupported type"));
+        assert!(parse_column("").unwrap_err().contains("empty column name"));
+        for grouped in [":LABEL(G)", ":TYPE(G)", ":IGNORE(G)"] {
+            assert!(
+                parse_column(grouped)
+                    .unwrap_err()
+                    .contains("only ID, START_ID and END_ID take a group"),
+                "{grouped}"
+            );
+        }
+        assert!(parse_column(":int").unwrap_err().contains("needs a name"));
+        assert!(parse_column("id:ID(unclosed")
+            .unwrap_err()
+            .contains("closing ')'"));
+    }
+
+    #[test]
+    fn resolved_column_labels_and_id_type_validation() {
+        let label = parse_column(":LABEL")
+            .unwrap()
+            .resolve(|| ScalarType::Int)
+            .unwrap();
+        assert_eq!(label.type_label(), None);
+        assert_eq!(label.stored_prop(), None);
+
+        let tags = parse_column("tags:string[]")
+            .unwrap()
+            .resolve(|| ScalarType::String)
+            .unwrap();
+        assert_eq!(tags.type_label().as_deref(), Some("string[]"));
+
+        let id = parse_column("id:ID(P)")
+            .unwrap()
+            .resolve(|| ScalarType::Int)
+            .unwrap();
+        assert_eq!(id.type_label().as_deref(), Some("int"));
+        assert_eq!(
+            id.stored_prop(),
+            Some(("id", PropSpec::Scalar(ScalarType::Int)))
+        );
+
+        let bad_id = parse_column("id:ID(P)")
+            .unwrap()
+            .resolve(|| ScalarType::Float);
+        assert_eq!(bad_id, Err(("id:ID(P)".into(), ScalarType::Float)));
     }
 
     #[test]
     fn vector_headers_parse_in_either_key_order_and_refuse_the_rest() {
         let c = parse_column("emb:vector{dimensions: 3, coordinateType: Double}").unwrap();
-        let PropType::Vector(spec) = c.ty.unwrap() else {
+        let Column::Prop {
+            name,
+            spec: Some(PropSpec::Vector(spec)),
+        } = c
+        else {
             panic!("not a vector")
         };
-        assert_eq!((c.name.as_str(), spec.dimensions), ("emb", 3));
+        assert_eq!((name.as_str(), spec.dimensions), ("emb", 3));
         assert_eq!(spec.label(), "vector{coordinateType:double,dimensions:3}");
-        // An omitted coordinateType resolves to the undeclared default
-        // (ADR-0821); dimensions stays required.
         let bare = parse_column("emb:vector{dimensions: 3}").unwrap();
-        let PropType::Vector(spec) = bare.ty.unwrap() else {
+        let Column::Prop {
+            name,
+            spec: Some(PropSpec::Vector(spec)),
+        } = bare
+        else {
             panic!("not a vector")
         };
         assert!(spec.coord.is_none());
         assert_eq!(spec.stored_kind(), relate_model::DEFAULT_STORED_VECTOR_KIND);
         assert_eq!(spec.label(), "vector{dimensions:3}");
-        assert_eq!((bare.name.as_str(), spec.dimensions), ("emb", 3));
+        assert_eq!((name.as_str(), spec.dimensions), ("emb", 3));
         for bad in [
             "emb:vector",
             "emb:vector{}",
@@ -463,9 +597,7 @@ mod tests {
         assert!(looks_like_header(&[
             "x:vector{coordinateType:int,dimensions:2}".to_string()
         ]));
-        // case-insensitive head, parsed the same way it is recognized
         assert!(parse_column("e:Vector{coordinateType:int,dimensions:2}").is_ok());
-        // any cell text is safe to ask: a multi-byte char straddling the head
         assert!(!looks_like_header(&["a:日本語日本語".to_string()]));
     }
 
@@ -475,36 +607,5 @@ mod tests {
         assert!(looks_like_header(&row(&[":START_ID(A)", ":END_ID(B)"])));
         assert!(looks_like_header(&row(&["name:string"])));
         assert!(!looks_like_header(&row(&["0", "1"])));
-    }
-
-    #[test]
-    fn inference_and_coercion() {
-        assert_eq!(infer(["1", "2", ""].into_iter()), PropType::Int);
-        assert_eq!(infer(["1", "2.5"].into_iter()), PropType::Float);
-        assert_eq!(infer(["true", "false"].into_iter()), PropType::Bool);
-        assert_eq!(infer(["1", "x"].into_iter()), PropType::String);
-        assert_eq!(
-            coerce(&Cell::Str("a;b".into()), PropType::String, true)
-                .unwrap()
-                .unwrap(),
-            Value::List(Arc::new(vec![
-                Value::String("a".into()),
-                Value::String("b".into())
-            ]))
-        );
-        assert!(coerce(&Cell::Str("x".into()), PropType::Int, false).is_err());
-        // integer cells read as float must be exact, including at the top of the range
-        assert!(coerce(&Cell::Int(i64::MAX), PropType::Float, false).is_err());
-        assert!(coerce(&Cell::Int(1 << 53), PropType::Float, false).is_ok());
-        assert_eq!(
-            coerce(&Cell::Float(1.5), PropType::String, false)
-                .unwrap()
-                .unwrap(),
-            Value::String("1.5".into())
-        );
-        assert_eq!(
-            coerce(&Cell::Str(String::new()), PropType::Int, false).unwrap(),
-            None
-        );
     }
 }

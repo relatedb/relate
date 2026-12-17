@@ -6,6 +6,7 @@ mod error;
 mod graph;
 mod graph_type;
 mod header;
+mod layout;
 mod mapping;
 mod mapping_file;
 mod parquet;

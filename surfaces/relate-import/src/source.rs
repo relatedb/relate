@@ -3,21 +3,28 @@
 //! one [`RowReader`]. The format comes from the extension (Parquet) or the
 //! `PAR1` magic of a local file, never a flag.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::csv::{CsvError, CsvReader};
-use crate::error::{ImportError, Location, Result};
+use crate::error::{ImportError, Result};
 use crate::header::Cell;
 use crate::mapping::Mapping;
 use crate::parquet::ParquetRows;
-use crate::row::{locate, Row};
+use crate::row::{locate, locate_line, Row};
+
+pub(crate) enum Head<'a> {
+    Parquet(Vec<String>),
+    Csv(Option<&'a Row>),
+}
 
 pub struct Input {
     pub name: String,
     reader: RowReader,
+    lookahead: VecDeque<Row>,
     /// A CSV cell equal to this text is a null (`--null`).
     null: Option<String>,
 }
@@ -136,10 +143,7 @@ fn fetch(url: &str) -> Result<Box<dyn Read + Send>> {
     let status = response.status();
     if !status.is_success() {
         return Err(ImportError::Validation {
-            location: Location {
-                file: url.to_string(),
-                ..Location::default()
-            },
+            location: locate(url),
             message: format!(
                 "HTTP {}; check the URL is reachable and public",
                 status.as_u16()
@@ -187,17 +191,36 @@ pub fn open(spec: &str, null: Option<&str>) -> Result<Input> {
     Ok(Input {
         name: spec.to_string(),
         reader,
+        lookahead: VecDeque::new(),
         null: null.map(String::from),
     })
 }
 
 impl Input {
-    /// Parquet inputs know their column names; CSV learns them from row 1.
-    pub fn parquet_columns(&self) -> Option<Vec<String>> {
-        match &self.reader {
-            RowReader::Parquet(p) => Some(p.names()),
-            RowReader::Csv(_) => None,
+    pub(crate) fn peek_head(&mut self) -> Result<Head<'_>> {
+        if self.lookahead.is_empty() {
+            if let Some(row) = self.read_raw_row()? {
+                self.lookahead.push_back(row);
+            }
         }
+        Ok(match &self.reader {
+            RowReader::Parquet(p) => Head::Parquet(p.names()),
+            RowReader::Csv(_) => Head::Csv(self.lookahead.front()),
+        })
+    }
+
+    pub(crate) fn drop_front(&mut self) {
+        self.lookahead.pop_front();
+    }
+
+    pub(crate) fn sample_lookahead(&mut self, max: usize) -> Result<&[Row]> {
+        while self.lookahead.len() < max {
+            match self.read_raw_row()? {
+                Some(row) => self.lookahead.push_back(row),
+                None => break,
+            }
+        }
+        Ok(self.lookahead.make_contiguous())
     }
 
     /// Present a Parquet file under a mapping's header.
@@ -215,6 +238,13 @@ impl Input {
     }
 
     pub fn next_row(&mut self) -> Result<Option<Row>> {
+        if let Some(row) = self.lookahead.pop_front() {
+            return Ok(Some(row));
+        }
+        self.read_raw_row()
+    }
+
+    fn read_raw_row(&mut self) -> Result<Option<Row>> {
         let name = &self.name;
         let null = self.null.as_deref();
         match &mut self.reader {
@@ -238,11 +268,7 @@ impl Input {
                     Err(ImportError::Fatal(format!("{name}: read failed: {e}")))
                 }
                 Err(CsvError::Malformed { line, reason }) => Err(ImportError::Validation {
-                    location: Location {
-                        file: name.clone(),
-                        line: Some(line),
-                        column: None,
-                    },
+                    location: locate_line(name, line),
                     message: format!("{reason}; fix the quoting"),
                 }),
             },

@@ -6,10 +6,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::error::{ImportError, Location, Result};
+use crate::error::{ImportError, Result};
 use relate_model::identifier::quote_identifier_always;
 
-use crate::header::{group_labels, group_text, Column, PropType, Role};
+use crate::header::{group_labels, group_text, ResolvedColumn};
+use crate::layout::NodeKey;
+use crate::row::locate;
 
 /// One property as a graph-type declaration spells it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,42 +68,21 @@ pub(crate) struct TypeDraft {
     unlabeled_groups: BTreeSet<Option<String>>,
 }
 
-fn type_name(column: &Column) -> String {
-    let scalar = match column.prop_type() {
-        PropType::String => "STRING".to_string(),
-        PropType::Int => "INTEGER".to_string(),
-        PropType::Float => "FLOAT".to_string(),
-        PropType::Bool => "BOOLEAN".to_string(),
-        PropType::Date => "DATE".to_string(),
-        PropType::LocalDateTime => "LOCAL DATETIME".to_string(),
-        PropType::DateTime => "ZONED DATETIME".to_string(),
-        PropType::Vector(spec) => {
-            format!(
-                "VECTOR<{}>({})",
-                spec.stored_kind().canonical_name(),
-                spec.dimensions
-            )
-        }
-    };
-    if column.array {
-        format!("LIST<{scalar} NOT NULL>")
-    } else {
-        scalar
-    }
-}
-
-fn prop_of(column: &Column) -> Prop {
-    Prop {
-        name: column.name.clone(),
-        ty: type_name(column),
-    }
-}
-
-fn props_of(columns: &[Column]) -> Vec<Prop> {
+fn props_of(columns: &[ResolvedColumn]) -> Vec<Prop> {
     columns
         .iter()
-        .filter(|c| c.role == Role::Prop)
-        .map(prop_of)
+        .filter_map(|c| match c {
+            ResolvedColumn::Prop { name, spec } => Some(Prop {
+                name: name.clone(),
+                ty: spec.graph_type_name(),
+            }),
+            ResolvedColumn::Id { .. }
+            | ResolvedColumn::StartId { .. }
+            | ResolvedColumn::EndId { .. }
+            | ResolvedColumn::Label
+            | ResolvedColumn::Type
+            | ResolvedColumn::Ignore => None,
+        })
         .collect()
 }
 
@@ -115,10 +96,7 @@ fn prop_decls(props: &Props) -> Vec<String> {
 
 fn conflict(file: &str, other: &str, what: String) -> ImportError {
     ImportError::validation(
-        Location {
-            file: file.to_string(),
-            ..Location::default()
-        },
+        locate(file),
         format!("{what} (also declared by {other}); --graph-type needs one declaration, so fix the headers"),
     )
 }
@@ -153,6 +131,10 @@ fn merge_props(into: &mut Props, props: &[Prop], file: &str, owner: &str) -> Res
 }
 
 impl TypeDraft {
+    pub(crate) fn keyed_label(tag: &str) -> Option<&str> {
+        group_labels(tag).next()
+    }
+
     /// Record a node group: its id column and id group, as its layout
     /// resolved them, and `accepted`, the number of nodes it loaded. A
     /// group with no label declares no type. A label another group already
@@ -161,16 +143,19 @@ impl TypeDraft {
         &mut self,
         file: &str,
         tag: &str,
-        columns: &[Column],
-        id: (usize, &Option<String>),
+        columns: &[ResolvedColumn],
+        id: &NodeKey,
         accepted: u64,
     ) -> Result<()> {
-        let Some(label) = group_labels(tag).next() else {
-            self.unlabeled_groups.insert(id.1.clone());
+        let group = &id.endpoint.group;
+        let Some(label) = Self::keyed_label(tag) else {
+            self.unlabeled_groups.insert(group.clone());
             return Ok(());
         };
-        let (id_col, group) = (&columns[id.0], id.1);
-        let key = (!id_col.name.is_empty()).then(|| prop_of(id_col));
+        let key = id.name.as_ref().map(|name| Prop {
+            name: name.clone(),
+            ty: id.endpoint.ty.as_scalar().graph_type_name().to_string(),
+        });
         let props = props_of(columns);
         let owner = format!("label '{label}'");
         let node = self
@@ -216,11 +201,17 @@ impl TypeDraft {
 
     /// Record a relationship group: the id groups at its two ends and its
     /// property columns, with the types its rows carried since the last group.
-    pub(crate) fn rel_group(&mut self, file: &str, columns: &[Column], ends: [&Option<String>; 2]) {
+    pub(crate) fn rel_group(
+        &mut self,
+        file: &str,
+        columns: &[ResolvedColumn],
+        start: &Option<String>,
+        end: &Option<String>,
+    ) {
         self.rels.push(RelDecl {
             file: file.to_string(),
-            start: ends[0].clone(),
-            end: ends[1].clone(),
+            start: start.clone(),
+            end: end.clone(),
             types: std::mem::take(&mut self.types_seen),
             props: props_of(columns),
         });
@@ -236,10 +227,7 @@ impl TypeDraft {
             let carried = labels.get(label).copied().unwrap_or(0);
             if carried != node.loaded {
                 return Err(ImportError::validation(
-                    Location {
-                        file: node.declared_by.clone(),
-                        ..Location::default()
-                    },
+                    locate(&node.declared_by),
                     format!(
                         "label '{label}' is carried by {carried} nodes but its own node files loaded {}: another group's extra label or a :LABEL column adds it, so its type would not hold; drop --graph-type or the extra label",
                         node.loaded

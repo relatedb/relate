@@ -11,7 +11,7 @@ use relate_model::{
     VECTOR_DIMENSION_RANGE,
 };
 
-use super::{Cell, ARRAY_DELIMITER};
+use super::{Cell, CELL_SEPARATOR};
 
 /// A parsed vector type: the coordinate kind when the header declared one,
 /// and the dimension every value must have. `coord` is `None` for an omitted
@@ -174,7 +174,7 @@ enum Num {
 /// A CSV cell's `;`-separated coordinates as a `VECTOR` value.
 pub(super) fn from_text(spec: VectorSpec, text: &str) -> Result<Value, String> {
     let nums = text
-        .split(ARRAY_DELIMITER)
+        .split(CELL_SEPARATOR)
         .map(|part| {
             let part = part.trim();
             part.parse::<i64>()

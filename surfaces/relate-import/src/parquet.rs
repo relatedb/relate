@@ -29,6 +29,24 @@ struct Presented {
     pick: usize,
 }
 
+struct ActiveBatch {
+    batch: RecordBatch,
+    next: usize,
+}
+
+impl ActiveBatch {
+    fn new(batch: RecordBatch) -> Option<Self> {
+        (batch.num_rows() > 0).then_some(Self { batch, next: 0 })
+    }
+}
+
+enum BatchCursor {
+    NeedBatch,
+    Active(ActiveBatch),
+    Exhausted,
+    Failed(String),
+}
+
 pub struct ParquetRows {
     /// The file's own column names.
     columns: Vec<String>,
@@ -36,8 +54,7 @@ pub struct ParquetRows {
     /// mapping's entries.
     presented: Vec<Presented>,
     reader: ParquetRecordBatchReader,
-    batch: Option<RecordBatch>,
-    next: usize,
+    cursor: BatchCursor,
     row_number: u64,
     /// Keeps a spooled remote file alive while it is read.
     _spool: Option<tempfile::NamedTempFile>,
@@ -45,6 +62,15 @@ pub struct ParquetRows {
 
 impl ParquetRows {
     pub fn open(spec: &str, file: File, spool: Option<tempfile::NamedTempFile>) -> Result<Self> {
+        Self::open_with_batch_size(spec, file, spool, 8192)
+    }
+
+    fn open_with_batch_size(
+        spec: &str,
+        file: File,
+        spool: Option<tempfile::NamedTempFile>,
+        batch_size: usize,
+    ) -> Result<Self> {
         let bad = |e: parquet::errors::ParquetError| ImportError::Validation {
             location: locate(spec),
             message: format!("not a readable Parquet file: {e}"),
@@ -56,7 +82,7 @@ impl ParquetRows {
             .iter()
             .map(|f| f.name().clone())
             .collect();
-        let reader = builder.with_batch_size(8192).build().map_err(bad)?;
+        let reader = builder.with_batch_size(batch_size).build().map_err(bad)?;
         Ok(Self {
             presented: columns
                 .iter()
@@ -68,8 +94,7 @@ impl ParquetRows {
                 .collect(),
             columns,
             reader,
-            batch: None,
-            next: 0,
+            cursor: BatchCursor::NeedBatch,
             row_number: 0,
             _spool: spool,
         })
@@ -109,40 +134,50 @@ impl ParquetRows {
 
     pub fn next_row(&mut self, name: &str) -> Result<Option<Row>> {
         loop {
-            if let Some(batch) = &self.batch {
-                if self.next < batch.num_rows() {
-                    let row = self.next;
-                    self.next += 1;
+            match &mut self.cursor {
+                BatchCursor::Active(active) => {
+                    let row = active.next;
+                    active.next += 1;
+                    let exhausted = active.next >= active.batch.num_rows();
                     self.row_number += 1;
                     let cells = self
                         .presented
                         .iter()
                         .map(|p| {
                             cell_at(
-                                batch.column(p.pick).as_ref(),
+                                active.batch.column(p.pick).as_ref(),
                                 row,
                                 &self.columns[p.pick],
                                 name,
                             )
                         })
-                        .collect::<Result<Vec<_>>>()?;
+                        .collect::<Result<Vec<_>>>();
+                    if exhausted {
+                        self.cursor = BatchCursor::NeedBatch;
+                    }
                     return Ok(Some(Row {
                         line: self.row_number,
-                        cells,
+                        cells: cells?,
                     }));
                 }
-            }
-            match self.reader.next() {
-                None => return Ok(None),
-                Some(Err(e)) => {
-                    return Err(ImportError::Fatal(format!(
-                        "{name}: Parquet read failed: {e}"
-                    )))
-                }
-                Some(Ok(batch)) => {
-                    self.batch = Some(batch);
-                    self.next = 0;
-                }
+                BatchCursor::NeedBatch => match self.reader.next() {
+                    None => {
+                        self.cursor = BatchCursor::Exhausted;
+                        return Ok(None);
+                    }
+                    Some(Err(e)) => {
+                        let msg = format!("{name}: Parquet read failed: {e}");
+                        self.cursor = BatchCursor::Failed(msg.clone());
+                        return Err(ImportError::Fatal(msg));
+                    }
+                    Some(Ok(batch)) => {
+                        if let Some(active) = ActiveBatch::new(batch) {
+                            self.cursor = BatchCursor::Active(active);
+                        }
+                    }
+                },
+                BatchCursor::Exhausted => return Ok(None),
+                BatchCursor::Failed(msg) => return Err(ImportError::Fatal(msg.clone())),
             }
         }
     }
@@ -253,4 +288,92 @@ fn cell_at(array: &dyn Array, row: usize, column: &str, file: &str) -> Result<Ce
             ))
         }
     })
+}
+
+#[cfg(test)]
+pub(crate) fn write_test_parquet(path: &std::path::Path, batch: &RecordBatch) {
+    let file = File::create(path).unwrap();
+    let mut writer = parquet::arrow::ArrowWriter::try_new(file, batch.schema(), None).unwrap();
+    writer.write(batch).unwrap();
+    writer.close().unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use arrow_array::{Int64Array, UInt64Array};
+    use arrow_schema::{Field, Schema};
+
+    use super::*;
+
+    fn write_temp_parquet(batch: &RecordBatch) -> tempfile::NamedTempFile {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        write_test_parquet(tmp.path(), batch);
+        tmp
+    }
+
+    #[test]
+    fn batch_cursor_steps_across_batches_and_stays_exhausted() {
+        let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+        let batch =
+            RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(vec![10, 20, 30]))])
+                .unwrap();
+        let tmp = write_temp_parquet(&batch);
+        let mut rows =
+            ParquetRows::open_with_batch_size("t.parquet", tmp.reopen().unwrap(), None, 2).unwrap();
+        assert!(matches!(rows.cursor, BatchCursor::NeedBatch));
+
+        let r1 = rows.next_row("t.parquet").unwrap().unwrap();
+        assert_eq!((r1.line, r1.cells), (1, vec![Cell::Int(10)]));
+        assert!(matches!(
+            rows.cursor,
+            BatchCursor::Active(ActiveBatch { next: 1, .. })
+        ));
+
+        let r2 = rows.next_row("t.parquet").unwrap().unwrap();
+        assert_eq!((r2.line, r2.cells), (2, vec![Cell::Int(20)]));
+        assert!(matches!(rows.cursor, BatchCursor::NeedBatch));
+
+        let r3 = rows.next_row("t.parquet").unwrap().unwrap();
+        assert_eq!((r3.line, r3.cells), (3, vec![Cell::Int(30)]));
+        assert!(matches!(rows.cursor, BatchCursor::NeedBatch));
+
+        assert!(rows.next_row("t.parquet").unwrap().is_none());
+        assert!(matches!(rows.cursor, BatchCursor::Exhausted));
+        assert!(rows.next_row("t.parquet").unwrap().is_none());
+        assert!(matches!(rows.cursor, BatchCursor::Exhausted));
+    }
+
+    #[test]
+    fn empty_parquet_and_row_error_keep_cursor_valid() {
+        let empty_schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+        let empty = RecordBatch::new_empty(empty_schema);
+        assert!(ActiveBatch::new(empty.clone()).is_none());
+        let tmp = write_temp_parquet(&empty);
+        let mut rows =
+            ParquetRows::open_with_batch_size("empty.parquet", tmp.reopen().unwrap(), None, 2)
+                .unwrap();
+        assert!(rows.next_row("empty.parquet").unwrap().is_none());
+        assert!(matches!(rows.cursor, BatchCursor::Exhausted));
+
+        let schema = Arc::new(Schema::new(vec![Field::new("u", DataType::UInt64, false)]));
+        let batch =
+            RecordBatch::try_new(schema, vec![Arc::new(UInt64Array::from(vec![u64::MAX, 5]))])
+                .unwrap();
+        let tmp = write_temp_parquet(&batch);
+        let mut rows =
+            ParquetRows::open_with_batch_size("bad.parquet", tmp.reopen().unwrap(), None, 1)
+                .unwrap();
+        assert!(rows.next_row("bad.parquet").is_err());
+        assert!(matches!(rows.cursor, BatchCursor::NeedBatch));
+        let ok = rows.next_row("bad.parquet").unwrap().unwrap();
+        assert_eq!((ok.line, ok.cells), (2, vec![Cell::Int(5)]));
+
+        rows.cursor = BatchCursor::Failed("disk failed".into());
+        assert!(matches!(
+            rows.next_row("bad.parquet"),
+            Err(ImportError::Fatal(m)) if m == "disk failed"
+        ));
+    }
 }
