@@ -22,15 +22,20 @@ pub(super) fn fuse_next_returns(mut query: mdb::Query) -> mdb::Query {
     query
 }
 
-/// Whether `query`'s boundary to its next stage fuses: one part each side,
+/// Whether the boundary from a query (its `parts` and statement-level
+/// `value_defs`) to its `next` stage fuses: one part each side,
 /// the stage ends in a `RETURN` (or a row-producing `WHEN`/`ELSE`) whose
 /// every column is named by the `WITH` rules (an alias, or a canonical name —
 /// a bare variable or map projection), and the next stage does not open on
 /// `USE`. An unaliased expression stays a stage boundary, so the planner's
 /// NEXT-tail refusal ("expression in RETURN followed by NEXT must use AS")
 /// still fires on it.
-fn boundary_is_fusable(query: &mdb::Query) -> bool {
-    let (Some(next), [part]) = (query.next.as_deref(), query.parts.as_slice()) else {
+fn boundary_is_fusable(
+    parts: &[mdb::SingleQuery],
+    value_defs: &[mdb::ValueClause],
+    next: &mdb::Query,
+) -> bool {
+    let [part] = parts else {
         return false;
     };
     let [next_part] = next.parts.as_slice() else {
@@ -61,7 +66,7 @@ fn boundary_is_fusable(query: &mdb::Query) -> bool {
             // Statement-level VALUE definitions check NEXT-tail rebinding
             // across stage boundaries (GQL VALUE rule 2), so keep the boundary
             // when `query.value_defs` is non-empty.
-            if !query.value_defs.is_empty() {
+            if !value_defs.is_empty() {
                 return false;
             }
             // Only row-producing conditionals with named terminal returns fuse
@@ -118,9 +123,14 @@ fn conditional_branch_fusable_to_next(body: &mdb::Query) -> bool {
 /// Fuse `query`'s next stage into its one part when the boundary is
 /// fusable; `false` (and `query` untouched) otherwise.
 fn fuse_one(query: &mut mdb::Query) -> bool {
-    if !boundary_is_fusable(query) {
+    // `take_if` takes the next stage only when the boundary fuses, so the
+    // stage the fusion consumes is the one the check saw.
+    let Some(mut next) = query
+        .next
+        .take_if(|next| boundary_is_fusable(&query.parts, &query.value_defs, next))
+    else {
         return false;
-    }
+    };
     let part = &mut query.parts[0];
     if let Some(mdb::Clause::Return {
         distinct,
@@ -144,10 +154,6 @@ fn fuse_one(query: &mut mdb::Query) -> bool {
             origin: mdb::WithOrigin::Explicit,
         });
     }
-    let mut next = *query
-        .next
-        .take()
-        .expect("a fusable boundary has a next stage");
     part.clauses.extend(next.parts.remove(0).clauses);
     query.next = next.next.take();
     true
