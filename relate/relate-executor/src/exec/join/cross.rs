@@ -12,7 +12,9 @@ use std::rc::Rc;
 use relate_core::Result;
 use relate_ir::{path_pattern_vars, Expr, MatchMode, PathPattern};
 use relate_names::SmallName;
-use relate_planner::{evaluate_cross_clause_cost, MatchStrategy};
+use relate_planner::{
+    evaluate_cross_clause_cost, evaluate_cross_clause_cost_with_distinct, MatchStrategy,
+};
 
 use crate::ctx::ExecCtx;
 use crate::exec::ladder_facts::MatchClauseInputs;
@@ -404,23 +406,24 @@ pub(crate) fn try_cross_clause_hash_join(
     let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
     let conjunct_refs: Vec<&Expr> = conjuncts.iter().collect();
     let primary_var = shared_vars[0];
+    let semi_mask = Rc::new(SemiMask::from_rows(
+        rows.iter().filter_map(|r| try_row_node_id(r, primary_var)),
+        |&id| id,
+    )?);
+    let distinct_anchor = semi_mask.distinct_count() == rows.len();
     let stats = GraphStats::new(ctx.graph.base(), ctx.params);
-    let cost = evaluate_cross_clause_cost(
+    let cost = evaluate_cross_clause_cost_with_distinct(
         &patterns[0],
         &shared_vars,
         &conjunct_refs,
         rows.len() as u128,
         &stats,
+        distinct_anchor,
     );
     if !forced && !planner_selected && !cost.pays {
         return Ok(None);
     }
     let search_end = cost.cheapest_end;
-
-    let semi_mask = Rc::new(SemiMask::from_rows(
-        rows.iter().filter_map(|r| try_row_node_id(r, primary_var)),
-        |&id| id,
-    )?);
 
     let mut pat = patterns[0].clone();
     if search_end.should_reverse() {

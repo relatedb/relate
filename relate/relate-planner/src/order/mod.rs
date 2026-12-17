@@ -44,8 +44,8 @@ use reverse::{
 };
 pub use selectivity::SelectivityBucket;
 pub use strategy::{
-    evaluate_cross_clause_cost, CrossClauseCost, CrossClauseSearchEnd, MatchStrategy,
-    HASH_JOIN_MIN_SIDE_ROWS,
+    evaluate_cross_clause_cost, evaluate_cross_clause_cost_with_distinct, CrossClauseCost,
+    CrossClauseSearchEnd, MatchStrategy, HASH_JOIN_MIN_SIDE_ROWS,
 };
 pub(crate) use strategy::{plan_clause_strategies, plan_match_strategies, ClausePlan};
 pub use walk_cost::{apply_degree, apply_hop_bound, apply_path_degree, seed_rows, walk_cost, Hop};

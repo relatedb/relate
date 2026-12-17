@@ -135,6 +135,13 @@ impl SemiMask {
     pub(crate) fn rejected(&self) -> u64 {
         self.rejected.get()
     }
+
+    pub(crate) fn distinct_count(&self) -> usize {
+        match &self.rep {
+            Rep::Dense { words, .. } => words.iter().map(|w| w.count_ones() as usize).sum(),
+            Rep::Sparse(set) => set.len(),
+        }
+    }
 }
 
 #[cfg(test)]

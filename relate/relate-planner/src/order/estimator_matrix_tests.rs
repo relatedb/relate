@@ -475,4 +475,28 @@ fn a_build_that_walks_nearly_as_many_edges_as_the_nested_expansion_does_not_pay(
         far.pays,
         "a 1.8M-edge build against 7.2M nested edges still pays"
     );
+
+    // Distinct carried anchor on a skewed 1-hop full-graph expansion (e.g.
+    // `MATCH (u:N)-[:E]->(:N) WITH u, count(*) AS od MATCH (u)-[:E]->(v:N)`):
+    // even when `(u)` is unlabeled in the second MATCH and has a large degree
+    // tail, distinct anchors can traverse at most `rel_type_rows` directed edges,
+    // so building a hash table over all `rel_type_rows` edges must not pay.
+    let skewed = MatrixStats::new()
+        .label("N", 81_306)
+        .rel("E", 1_768_149)
+        .tail("N", "E", 1_000);
+    let q24_pats = super::tests::patterns_of("MATCH (u)-[:E]->(v:N) RETURN count(*)", &skewed);
+    let u_var = q24_pats[0].nodes[0].variable.as_ref().expect("u variable");
+    let q24_cost = crate::evaluate_cross_clause_cost_with_distinct(
+        &q24_pats[0],
+        &[u_var],
+        &[],
+        81_306,
+        &skewed,
+        true,
+    );
+    assert!(
+        !q24_cost.pays,
+        "distinct anchor over unfiltered 1-hop expansion must not build an O(|E|) hash table"
+    );
 }

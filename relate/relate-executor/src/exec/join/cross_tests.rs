@@ -384,6 +384,51 @@ fn cross_clause_multi_shared_var_does_not_misapply_primary_semi_mask() {
 }
 
 #[test]
+fn distinct_grouped_anchor_with_unfiltered_one_hop_declines_hash_join_and_streams() {
+    // PageRank-step shape (`snap/q24`): 300 nodes, ~600 edges.
+    // `WITH u, count(*) AS od` guarantees every carried `u` is distinct; the
+    // second `MATCH (u)-[:E]->(v:N)` has no filter on `v`, so building a hash
+    // table over all `:E` edges would waste O(|E|) memory for zero benefit.
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    let mut ids = Vec::with_capacity(300);
+    for i in 1..=300i64 {
+        let id = g
+            .create_node(
+                vec!["N".into()],
+                BTreeMap::from([("id".into(), Value::Int(i))]),
+            )
+            .unwrap();
+        ids.push(id);
+    }
+    for i in 0..300usize {
+        g.create_rel(ids[i], ids[(i + 1) % 300], "E".into(), BTreeMap::new())
+            .unwrap();
+        g.create_rel(ids[i], ids[(i + 2) % 300], "E".into(), BTreeMap::new())
+            .unwrap();
+    }
+    g.commit_write();
+
+    let query = "MATCH (u:N)-[:E]->(:N) \
+                 WITH u, count(*) AS od \
+                 MATCH (u)-[:E]->(v:N) \
+                 RETURN v.id AS id, sum(1000000 / od) AS score \
+                 ORDER BY score DESC, id \
+                 LIMIT 10";
+    let _ = take_hash_join_engagements();
+    let res = exec_cypher(&g, query);
+    assert_eq!(
+        take_hash_join_engagements(),
+        0,
+        "unfiltered 1-hop expansion from distinct grouped anchor must stream instead of building an O(|E|) hash table"
+    );
+    assert_eq!(res.rows.len(), 10);
+    for row in &res.rows {
+        assert_eq!(row[1], Value::Int(1_000_000));
+    }
+}
+
+#[test]
 fn cross_clause_named_path_preserves_element_order() {
     let g = build_snw_q7_benchmark_graph(400, 100, 10);
     // `i:Interest` is much smaller than `p:Person`, so an unnamed pattern would reverse.

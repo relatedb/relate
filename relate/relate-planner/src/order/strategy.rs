@@ -117,6 +117,29 @@ pub fn evaluate_cross_clause_cost(
     row_count: u128,
     stats: &dyn PatternStats,
 ) -> CrossClauseCost {
+    evaluate_cross_clause_cost_with_distinct(
+        pat,
+        shared_vars,
+        where_conjuncts,
+        row_count,
+        stats,
+        false,
+    )
+}
+
+/// [`evaluate_cross_clause_cost`] with an explicit `distinct_anchor` proof
+/// (e.g. `semi_mask.distinct_count() == rows.len()` at runtime): for a 1-hop
+/// typed relationship leaving distinct anchor nodes, nested-loop expansion can
+/// never traverse more than `rel_type_rows` directed edges (or `2 * rel_type_rows`
+/// undirected), even when the anchor node carries no label in the second `MATCH`.
+pub fn evaluate_cross_clause_cost_with_distinct(
+    pat: &PathPattern,
+    shared_vars: &[&SmallName],
+    where_conjuncts: &[&Expr],
+    row_count: u128,
+    stats: &dyn PatternStats,
+    distinct_anchor: bool,
+) -> CrossClauseCost {
     if pat.nodes.len() < 2 || pat.rels.len() != pat.nodes.len() - 1 || row_count == 0 {
         return CrossClauseCost {
             cheapest_end: CrossClauseSearchEnd::Start,
@@ -124,8 +147,7 @@ pub fn evaluate_cross_clause_cost(
         };
     }
 
-    let per_row = per_row_expand_cost(pat, shared_vars, stats);
-    let nested_edges = per_row.saturating_mul(row_count);
+    let nested_edges = nested_expand_edges(pat, shared_vars, row_count, stats, distinct_anchor);
     let nested_cost = nested_edges.saturating_mul(CROSS_CLAUSE_HOP_COST);
 
     let unbound = |_: &str| false;
@@ -176,13 +198,15 @@ pub fn evaluate_cross_clause_cost(
     CrossClauseCost { cheapest_end, pays }
 }
 
-fn per_row_expand_cost(
+fn nested_expand_edges(
     pat: &PathPattern,
     shared_vars: &[&SmallName],
+    row_count: u128,
     stats: &dyn PatternStats,
+    distinct_anchor: bool,
 ) -> u128 {
     if pat.rels.is_empty() {
-        return 1;
+        return row_count;
     }
     let last = pat.nodes.len() - 1;
     let shared_at_start = pat.nodes[0]
@@ -211,7 +235,23 @@ fn per_row_expand_cost(
         )
     };
 
-    apply_hop_bound(1, start_node, rel, seed_is_start, stats).max(1)
+    let mut edges =
+        apply_hop_bound(row_count, start_node, rel, seed_is_start, stats).max(row_count);
+    if distinct_anchor && pat.rels.len() == 1 && !rel.types.is_empty() {
+        if let Some(total) = rel.types.iter().try_fold(0_u128, |acc, t| {
+            stats
+                .rel_type_rows(t)
+                .map(|n| acc.saturating_add(u128::from(n)))
+        }) {
+            let cap = if matches!(rel.direction, relate_ir::Direction::Both) {
+                total.saturating_mul(2)
+            } else {
+                total
+            };
+            edges = edges.min(cap).max(1);
+        }
+    }
+    edges
 }
 
 /// Populate the per-`(part_idx, clause_idx)` `MatchStrategy` and cached
@@ -598,8 +638,7 @@ fn two_pattern_hash_join_pays(
     }
 
     let side_b = &patterns[1];
-    let per_row = per_row_expand_cost(side_b, &shared_nodes, stats);
-    let nested_cost = per_row.saturating_mul(side_a.walked);
+    let nested_cost = nested_expand_edges(side_b, &shared_nodes, side_a.walked, stats, false);
 
     let last = side_b.nodes.len() - 1;
     let est0 = endpoint_estimate(&side_b.nodes[0], &unbound, conjuncts.iter().copied(), stats);
