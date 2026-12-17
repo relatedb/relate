@@ -2,13 +2,11 @@
 //! groups as byte splices, its document groups through the YAML and JSON
 //! edit kit in the source's own syntax.
 
-use std::collections::HashMap;
-
 use relate_codec_yaml::{Edits, Splices};
 use relate_model::folder_codec::CodecError;
 
-use super::doc::{self, DocBatch};
-use super::text::{self, TextBatch};
+use super::doc;
+use super::text;
 use super::{Batch, Changes, Placed};
 use crate::decode::Model;
 use crate::mapping::Mapping;
@@ -21,60 +19,41 @@ pub(super) fn render(
     mapping: &Mapping,
     changes: &Changes,
 ) -> Result<(Vec<String>, Placed), CodecError> {
-    let mut appends: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
-    for (a, append) in changes.appends.iter().enumerate() {
-        appends
-            .entry((append.row.table, append.source))
-            .or_default()
-            .push(a);
-    }
     let mut placed = Placed::new();
     let mut texts = Vec::new();
     for (s, source) in sources.iter().enumerate() {
         let mut texts_of = Vec::new();
         let mut docs_of = Vec::new();
-        let mut doc = None;
-        for group in model.groups.iter().filter(|g| g.source == s) {
-            let batch = Batch {
-                source,
-                table: &mapping.tables[group.table],
-                rows: group.rows(),
-                changes,
-                new: appends
-                    .get(&(group.table, s))
-                    .map_or(&[][..], Vec::as_slice),
-            };
+        for (g, group) in model
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|(_, group)| group.source == s)
+        {
+            let table = &mapping.tables[group.table];
+            let new = changes.by_group[g].as_slice();
             match &group.kind {
-                Kind::Csv { csv, layout } => texts_of.push(TextBatch::Csv { batch, csv, layout }),
-                Kind::Lines {
-                    template,
-                    columns,
-                    lines,
-                } => texts_of.push(TextBatch::Lines {
-                    batch,
-                    template,
-                    columns,
-                    lines,
+                Kind::Text(kind) => texts_of.push(Batch {
+                    source,
+                    table,
+                    first: group.first,
+                    changes,
+                    new,
+                    kind,
                 }),
-                Kind::Doc {
-                    doc: parsed,
-                    rows,
-                    columns,
-                    nodes,
-                } => {
-                    doc = Some(*parsed);
-                    docs_of.push(DocBatch {
-                        batch,
-                        rows,
-                        columns,
-                        nodes,
-                    });
-                }
+                Kind::Doc(kind) => docs_of.push(Batch {
+                    source,
+                    table,
+                    first: group.first,
+                    changes,
+                    new,
+                    kind,
+                }),
             }
         }
         let mut splices = Splices::new(&source.path, &source.text);
         text::write(&mut splices, &source.text, &texts_of)?;
-        let text = match doc {
+        let text = match docs_of.first().map(|batch| batch.kind.doc) {
             None => splices.apply()?,
             Some(doc) => {
                 let mut edits = Edits::over(splices, doc.syntax);

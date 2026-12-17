@@ -304,9 +304,7 @@ impl Compiler<'_> {
     fn column(&self, table: usize, name: &str) -> Result<usize, String> {
         let table = &self.tables[table];
         table
-            .names
-            .iter()
-            .position(|c| c == name)
+            .column_index(name)
             .ok_or_else(|| format!("table '{}' has no column '{name}'", table.id))
     }
 

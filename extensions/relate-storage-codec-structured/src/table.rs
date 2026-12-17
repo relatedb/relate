@@ -2,6 +2,7 @@
 //! files its glob selects, how each file reads as rows, and where each
 //! column reads its cell.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use ontology_graph_spec::model::custom::CustomMap;
@@ -50,6 +51,10 @@ pub(crate) enum TextCol<F = usize> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RecordField(pub usize);
 
+/// A placeholder's index in a line template.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Hole(pub usize);
+
 /// What a rows-path wildcard binds: a `.*` entry's name, or a `[*]` item's index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Bound {
@@ -84,45 +89,108 @@ pub(crate) enum DocCol {
     File,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Column<B> {
+    pub name: String,
+    pub binding: B,
+}
+
 pub(crate) enum View {
     Csv {
-        columns: Vec<TextCol>,
+        columns: Vec<Column<TextCol>>,
     },
     Lines {
         template: Template<usize>,
         skip: Option<TextGlob>,
-        columns: Vec<TextCol>,
+        columns: Vec<Column<TextCol<Hole>>>,
     },
     Doc {
         syntax: Syntax,
         rows: Vec<Step>,
-        columns: Vec<DocCol>,
+        columns: Vec<Column<DocCol>>,
     },
 }
 
 pub(crate) struct Table {
     pub id: String,
     pub files: PathGlob,
-    /// The column names, in declared order.
-    pub names: Vec<String>,
     pub view: View,
 }
 
+enum Columns<'a> {
+    Csv(&'a [Column<TextCol>]),
+    Lines(&'a [Column<TextCol<Hole>>]),
+    Doc(&'a [Column<DocCol>]),
+}
+
+impl<'a> Columns<'a> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Csv(cols) => cols.len(),
+            Self::Lines(cols) => cols.len(),
+            Self::Doc(cols) => cols.len(),
+        }
+    }
+
+    fn name(&self, index: usize) -> &'a str {
+        match self {
+            Self::Csv(cols) => &cols[index].name,
+            Self::Lines(cols) => &cols[index].name,
+            Self::Doc(cols) => &cols[index].name,
+        }
+    }
+
+    fn index(&self, name: &str) -> Option<usize> {
+        match self {
+            Self::Csv(cols) => cols.iter().position(|c| c.name == name),
+            Self::Lines(cols) => cols.iter().position(|c| c.name == name),
+            Self::Doc(cols) => cols.iter().position(|c| c.name == name),
+        }
+    }
+
+    fn is_file(&self, index: usize) -> bool {
+        match self {
+            Self::Csv(cols) => cols[index].binding == TextCol::File,
+            Self::Lines(cols) => cols[index].binding == TextCol::File,
+            Self::Doc(cols) => cols[index].binding == DocCol::File,
+        }
+    }
+}
+
+impl View {
+    fn columns(&self) -> Columns<'_> {
+        match self {
+            Self::Csv { columns } => Columns::Csv(columns),
+            Self::Lines { columns, .. } => Columns::Lines(columns),
+            Self::Doc { columns, .. } => Columns::Doc(columns),
+        }
+    }
+}
+
 impl Table {
+    pub fn column_count(&self) -> usize {
+        self.view.columns().len()
+    }
+
+    pub fn column_name(&self, column: usize) -> &str {
+        self.view.columns().name(column)
+    }
+
+    pub fn column_index(&self, name: &str) -> Option<usize> {
+        self.view.columns().index(name)
+    }
+
     pub fn claims(&self, path: &str) -> bool {
         self.files.matches(path)
     }
 
     pub fn is_file(&self, column: usize) -> bool {
-        match &self.view {
-            View::Csv { columns } | View::Lines { columns, .. } => columns[column] == TextCol::File,
-            View::Doc { columns, .. } => columns[column] == DocCol::File,
-        }
+        self.view.columns().is_file(column)
     }
 
     /// The first `$file` column: the one a new row is placed by.
     pub fn file_column(&self) -> Option<usize> {
-        (0..self.names.len()).find(|&c| self.is_file(c))
+        (0..self.column_count()).find(|&c| self.is_file(c))
     }
 
     /// The file a value of `$file` column `column` names; `None` when
@@ -133,7 +201,7 @@ impl Table {
         column: usize,
         value: Option<&'v CypherValue>,
     ) -> Result<Option<&'v str>, String> {
-        let name = &self.names[column];
+        let name = self.column_name(column);
         match value {
             None => Ok(None),
             Some(CypherValue::Str(path)) if self.claims(path) => Ok(Some(path)),
@@ -263,7 +331,6 @@ pub(crate) fn compile(id: &str, raw: &SpecTable) -> Result<Table, String> {
     Ok(Table {
         id: id.to_string(),
         files,
-        names: declared.into_iter().map(|c| c.name).collect(),
         view,
     })
 }
@@ -285,25 +352,35 @@ fn declared(raw: &SpecTable) -> Result<Vec<Declared>, String> {
     Ok(out)
 }
 
-/// The text view's columns: a `$file` binding, or a field by its place
+fn is_file_column(column: &Declared) -> Result<bool, String> {
+    match &column.path {
+        None => Ok(false),
+        Some(path) => match Binding::parse(path) {
+            Ok(Binding::File) => Ok(true),
+            Ok(_) => Err("a csv or lines column reads its own field or $file".into()),
+            Err(e) => Err(e),
+        },
+    }
+    .map_err(|e| format!("column '{}': {e}", column.name))
+}
+
+/// The CSV view's columns: a `$file` binding, or a field by its place
 /// among the fields.
-fn text_columns(declared: &[Declared]) -> Result<Vec<TextCol>, String> {
+fn text_columns(declared: &[Declared]) -> Result<Vec<Column<TextCol>>, String> {
     let mut fields = 0;
-    let mut columns = Vec::new();
+    let mut columns = Vec::with_capacity(declared.len());
     for column in declared {
-        let col = match &column.path {
-            None => {
-                fields += 1;
-                Ok(TextCol::Field(fields - 1))
-            }
-            Some(path) => match Binding::parse(path) {
-                Ok(Binding::File) => Ok(TextCol::File),
-                Ok(_) => Err("a csv or lines column reads its own field or $file".into()),
-                Err(e) => Err(e),
-            },
-        }
-        .map_err(|e| format!("column '{}': {e}", column.name))?;
-        columns.push(col);
+        let binding = if is_file_column(column)? {
+            TextCol::File
+        } else {
+            let place = fields;
+            fields += 1;
+            TextCol::Field(place)
+        };
+        columns.push(Column {
+            name: column.name.clone(),
+            binding,
+        });
     }
     Ok(columns)
 }
@@ -322,9 +399,40 @@ fn lines_view(relate: &TableRelate, declared: &[Declared]) -> Result<View, Strin
             "template '{text}' has two placeholders with no text between them"
         ));
     }
-    let mut placed: Vec<Option<TextCol>> = text_columns(declared)?
-        .into_iter()
-        .map(|kind| (kind == TextCol::File).then_some(TextCol::File))
+    let (template, columns) = place_holes(parsed, declared)?;
+    Ok(View::Lines {
+        template,
+        skip: relate.skip.as_deref().map(TextGlob::compile),
+        columns,
+    })
+}
+
+type LineColumns = Vec<Column<TextCol<Hole>>>;
+
+fn place_holes(
+    parsed: Template<String>,
+    declared: &[Declared],
+) -> Result<(Template<usize>, LineColumns), String> {
+    enum HoleSlot {
+        File,
+        Unplaced,
+        Placed(Hole),
+    }
+
+    let mut slots: Vec<HoleSlot> = declared
+        .iter()
+        .map(|col| {
+            Ok(if is_file_column(col)? {
+                HoleSlot::File
+            } else {
+                HoleSlot::Unplaced
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    let by_name: HashMap<&str, usize> = declared
+        .iter()
+        .enumerate()
+        .map(|(i, col)| (col.name.as_str(), i))
         .collect();
     let mut template = Vec::new();
     let mut hole_at = 0;
@@ -332,29 +440,43 @@ fn lines_view(relate: &TableRelate, declared: &[Declared]) -> Result<View, Strin
         template.push(match piece {
             Piece::Text(text) => Piece::Text(text),
             Piece::Hole(hole) => {
-                let column = (0..declared.len())
-                    .find(|&c| declared[c].name == hole && placed[c] != Some(TextCol::File))
-                    .ok_or_else(|| format!("the template places '{hole}', which is no column"))?;
-                if placed[column].replace(TextCol::Field(hole_at)).is_some() {
-                    return Err(format!("the template places column '{hole}' twice"));
+                let Some(&column) = by_name.get(hole.as_str()) else {
+                    return Err(format!("the template places '{hole}', which is no column"));
+                };
+                match slots[column] {
+                    HoleSlot::Unplaced => {
+                        slots[column] = HoleSlot::Placed(Hole(hole_at));
+                        hole_at += 1;
+                    }
+                    HoleSlot::Placed(_) => {
+                        return Err(format!("the template places column '{hole}' twice"));
+                    }
+                    HoleSlot::File => {
+                        return Err(format!("the template places '{hole}', which reads $file"));
+                    }
                 }
-                hole_at += 1;
                 Piece::Hole(column)
             }
         });
     }
-    let columns = placed
+    let columns = slots
         .into_iter()
         .zip(declared)
-        .map(|(column, declared)| {
-            column.ok_or_else(|| format!("column '{}' has no template placeholder", declared.name))
+        .map(|(slot, col)| {
+            let binding = match slot {
+                HoleSlot::File => TextCol::File,
+                HoleSlot::Placed(hole) => TextCol::Field(hole),
+                HoleSlot::Unplaced => {
+                    return Err(format!("column '{}' has no template placeholder", col.name));
+                }
+            };
+            Ok(Column {
+                name: col.name.clone(),
+                binding,
+            })
         })
-        .collect::<Result<_, _>>()?;
-    Ok(View::Lines {
-        template,
-        skip: relate.skip.as_deref().map(TextGlob::compile),
-        columns,
-    })
+        .collect::<Result<_, String>>()?;
+    Ok((template, columns))
 }
 
 fn doc_view(syntax: Syntax, relate: &TableRelate, declared: &[Declared]) -> Result<View, String> {
@@ -373,6 +495,10 @@ fn doc_view(syntax: Syntax, relate: &TableRelate, declared: &[Declared]) -> Resu
             };
             binding
                 .and_then(|binding| doc_column(&wilds, binding))
+                .map(|binding| Column {
+                    name: column.name.clone(),
+                    binding,
+                })
                 .map_err(|e| format!("column '{}': {e}", column.name))
         })
         .collect::<Result<_, _>>()?;

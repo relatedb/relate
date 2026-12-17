@@ -223,3 +223,50 @@ fn document_changes_the_rows_cannot_hold_refuse() {
         "a new row of table 'package': its rows path names one fixed place",
     );
 }
+
+#[test]
+fn map_and_seq_collections_in_one_document_apply_adds_and_drops_together() {
+    let mut cache = 0;
+    let mut port = 0;
+    let (patch, out) = changed(&files(), &compose_and_npm(), |g| {
+        remove_node(g, DB);
+        remove_node(g, PORT0);
+        node_mut(g, PORT1)
+            .props
+            .insert("position".into(), CypherValue::Int(0));
+        cache = add_node(
+            g,
+            "Service",
+            &[
+                ("name", str("cache")),
+                ("image", str("redis:7")),
+                ("file", str("docker-compose.yml")),
+            ],
+        );
+        port = add_node(
+            g,
+            "Port",
+            &[
+                ("service", str("web")),
+                ("position", CypherValue::Int(1)),
+                ("mapping", str("8443:443")),
+            ],
+        );
+        add_rel(g, "EXPOSES", id(g, WEB), port, &[]);
+    });
+    let compose = text(&out, "docker-compose.yml");
+    assert!(!compose.contains("  db:\n"));
+    assert!(compose.contains("cache:"));
+    assert!(compose.contains("redis:7"));
+    assert!(!compose.contains("\"80:80\""));
+    assert!(compose.contains("\"443:443\""));
+    assert!(compose.contains("8443:443"));
+    assert_eq!(
+        new_key(&patch, cache),
+        "docker-compose.yml#$.services['cache']"
+    );
+    assert_eq!(
+        new_key(&patch, port),
+        "docker-compose.yml#$.services['web'].ports[1]"
+    );
+}

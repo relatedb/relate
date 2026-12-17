@@ -6,28 +6,26 @@
 //! is refused unless it is where the edits leave the row. Item drops and
 //! renames move later rows, which [`Moves`] follows.
 
+mod tree;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use indexmap::IndexMap;
-use relate_codec_yaml::{inline, Context, Edits, ListItem, Node, Syntax};
+use indexmap::map::Entry;
+use indexmap::{IndexMap, IndexSet};
+use relate_codec_yaml::{inline, Edits, ListItem, Node, Syntax};
 use relate_model::folder_codec::CodecError;
 use relate_model::CypherValue;
 
+use self::tree::{entry, merge, render, row_tree, Members, Tree};
 use super::{pin_file, unmovable, Batch, CellEdit, Cells, Placed, RowChange, Slot};
 use crate::declared::{same, written};
 use crate::keys::doc_key;
 use crate::path::{child, descend, spell_segs, Located, Seg, Step};
 use crate::refuse;
-use crate::rows::Doc;
-use crate::table::{Bound, DocCol, Wild};
+use crate::rows::{Doc, DocGroup};
+use crate::table::{Bound, Column, DocCol, Wild};
 
-/// A document group, as its rows path locates its rows.
-pub(super) struct DocBatch<'b, 'm> {
-    pub batch: Batch<'b, 'm>,
-    pub rows: &'b [Step],
-    pub columns: &'b [DocCol],
-    pub nodes: &'b [Located<'b>],
-}
+type DocBatch<'b, 'm> = Batch<'b, 'm, &'b DocGroup<'b>>;
 
 /// Writes every group of one document, and answers where its kept and
 /// new rows land.
@@ -74,95 +72,6 @@ impl Moves {
     }
 }
 
-type Members = IndexMap<String, Tree>;
-
-enum Tree {
-    Leaf(CypherValue),
-    Map(Members),
-}
-
-impl Tree {
-    fn set(&mut self, segs: &[Seg], value: CypherValue) -> Result<(), String> {
-        let taken = || "two columns write one member".to_string();
-        let Some((seg, rest)) = segs.split_first() else {
-            return match self {
-                Tree::Map(members) if members.is_empty() => {
-                    *self = Tree::Leaf(value);
-                    Ok(())
-                }
-                _ => Err(taken()),
-            };
-        };
-        let Seg::Member(name) = seg else {
-            return Err("only missing mapping members can be created".into());
-        };
-        let Tree::Map(members) = self else {
-            return Err(taken());
-        };
-        members
-            .entry(name.clone())
-            .or_insert_with(|| Tree::Map(Members::new()))
-            .set(rest, value)
-    }
-
-    fn merge(&mut self, other: Tree) -> Result<(), String> {
-        match (self, other) {
-            (Tree::Map(mine), Tree::Map(theirs)) => {
-                for (name, tree) in theirs {
-                    merge(mine, name, tree)?;
-                }
-                Ok(())
-            }
-            _ => Err("two changes write one member".into()),
-        }
-    }
-
-    fn render(&self, syntax: Syntax) -> Result<String, CodecError> {
-        match self {
-            Tree::Leaf(value) => render(value, syntax),
-            Tree::Map(members) => {
-                let members = members
-                    .iter()
-                    .map(|(name, tree)| entry(name, tree, Context::Flow, syntax))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(format!("{{{}}}", members.join(", ")))
-            }
-        }
-    }
-}
-
-/// `tree` added as member `name`, merged into what `members` holds there.
-fn merge(members: &mut Members, name: String, tree: Tree) -> Result<(), String> {
-    match members.get_mut(&name) {
-        Some(held) => held.merge(tree).map_err(|e| format!("'{name}': {e}")),
-        None => {
-            members.insert(name, tree);
-            Ok(())
-        }
-    }
-}
-
-fn render(value: &CypherValue, syntax: Syntax) -> Result<String, CodecError> {
-    match value {
-        CypherValue::List(items) => {
-            let items = items
-                .iter()
-                .map(|item| inline(item, Context::Flow, syntax))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(format!("[{}]", items.join(", ")))
-        }
-        value => inline(value, Context::Flow, syntax),
-    }
-}
-
-fn entry(name: &str, tree: &Tree, context: Context, syntax: Syntax) -> Result<String, CodecError> {
-    Ok(format!(
-        "{}: {}",
-        inline(&CypherValue::Str(name.to_string()), context, syntax)?,
-        tree.render(syntax)?
-    ))
-}
-
 /// A kept row's cell bound to a wildcard of its rows path, set to the
 /// name or index the row must hold there once the edits are made.
 struct Pin {
@@ -172,12 +81,48 @@ struct Pin {
     value: Option<CypherValue>,
 }
 
-/// What one collection gains and loses.
-struct Ops<'s> {
-    node: &'s Node,
-    drop: Vec<Seg>,
+#[derive(Default)]
+struct MapOps {
+    drop: IndexSet<String>,
     entries: Members,
+}
+
+#[derive(Default)]
+struct SeqOps {
+    drop: IndexSet<usize>,
     items: Vec<Tree>,
+}
+
+impl SeqOps {
+    fn push_item(&mut self, tree: Tree) -> usize {
+        let index = self.items.len();
+        self.items.push(tree);
+        index
+    }
+}
+
+/// What one collection gains and loses.
+enum CollectionOps<'s> {
+    Map { node: &'s Node, ops: MapOps },
+    Seq { node: &'s Node, ops: SeqOps },
+}
+
+impl<'s> CollectionOps<'s> {
+    fn for_node(node: &'s Node) -> Option<Self> {
+        if node.entries().is_some() {
+            Some(Self::Map {
+                node,
+                ops: MapOps::default(),
+            })
+        } else if node.items().is_some() {
+            Some(Self::Seq {
+                node,
+                ops: SeqOps::default(),
+            })
+        } else {
+            None
+        }
+    }
 }
 
 struct Writer<'s> {
@@ -185,7 +130,7 @@ struct Writer<'s> {
     doc: &'s Doc,
     /// The deleted rows, by their paths.
     gone: HashSet<Vec<Seg>>,
-    ops: IndexMap<Vec<Seg>, Ops<'s>>,
+    ops: IndexMap<Vec<Seg>, CollectionOps<'s>>,
     /// Each kept and new row's path before the moves.
     placed: Vec<(Slot, Vec<Seg>)>,
     pins: Vec<Pin>,
@@ -197,11 +142,8 @@ impl<'s> Writer<'s> {
         let gone = batches
             .iter()
             .flat_map(|b| {
-                b.batch
-                    .rows
-                    .clone()
-                    .zip(b.nodes)
-                    .filter(|(r, _)| matches!(b.batch.changes.rows[*r], RowChange::Delete))
+                b.at_rows(&b.kind.nodes)
+                    .filter(|(r, _)| matches!(b.changes.rows[*r], RowChange::Delete))
                     .map(|(_, at)| at.segs.clone())
             })
             .collect();
@@ -220,27 +162,57 @@ impl<'s> Writer<'s> {
         descend(&self.doc.node, segs).expect("a row and its collections are in its document")
     }
 
-    fn ops(&mut self, segs: &[Seg], node: &'s Node) -> &mut Ops<'s> {
-        self.ops.entry(segs.to_vec()).or_insert_with(|| Ops {
-            node,
-            drop: Vec::new(),
-            entries: Members::new(),
-            items: Vec::new(),
-        })
-    }
-
-    fn drop(&mut self, container: &[Seg], seg: &Seg) {
-        let node = self.held(container);
-        let ops = self.ops(container, node);
-        if !ops.drop.contains(seg) {
-            ops.drop.push(seg.clone());
+    fn ops_of(&mut self, segs: &[Seg], node: &'s Node) -> Option<&mut CollectionOps<'s>> {
+        match self.ops.entry(segs.to_vec()) {
+            Entry::Occupied(entry) => Some(entry.into_mut()),
+            Entry::Vacant(entry) => Some(entry.insert(CollectionOps::for_node(node)?)),
         }
     }
 
-    fn table(&mut self, edits: &mut Edits, part: &DocBatch) -> Result<(), CodecError> {
-        let batch = &part.batch;
+    fn map_ops(&mut self, segs: &[Seg], node: &'s Node) -> Option<&mut MapOps> {
+        match self.ops_of(segs, node)? {
+            CollectionOps::Map { ops, .. } => Some(ops),
+            CollectionOps::Seq { .. } => None,
+        }
+    }
+
+    fn seq_ops(&mut self, segs: &[Seg], node: &'s Node) -> Option<(usize, &mut SeqOps)> {
+        let existing = node.items()?.len();
+        match self.ops_of(segs, node)? {
+            CollectionOps::Seq { ops, .. } => Some((existing, ops)),
+            CollectionOps::Map { .. } => None,
+        }
+    }
+
+    fn drop(&mut self, container: &[Seg], seg: &Seg, what: &str) -> Result<(), CodecError> {
+        let node = self.held(container);
+        match seg {
+            Seg::Member(name) => {
+                let Some(ops) = self.map_ops(container, node) else {
+                    return Err(refuse(format!(
+                        "{what}: {} is not a mapping",
+                        spell_segs('$', container)
+                    )));
+                };
+                ops.drop.insert(name.clone());
+            }
+            Seg::Item(index) => {
+                let Some((_, ops)) = self.seq_ops(container, node) else {
+                    return Err(refuse(format!(
+                        "{what}: {} is not a list",
+                        spell_segs('$', container)
+                    )));
+                };
+                ops.drop.insert(*index);
+            }
+        }
+        Ok(())
+    }
+
+    fn table(&mut self, edits: &mut Edits, batch: &DocBatch) -> Result<(), CodecError> {
+        let part = batch.kind;
         let own_entry = |wild: &Wild| wild.bound == Bound::Key && wild.step + 1 == part.rows.len();
-        for (at, r) in part.nodes.iter().zip(batch.rows.clone()) {
+        for (r, at) in batch.at_rows(&part.nodes) {
             let key = doc_key(&batch.source.path, part.rows, &at.segs);
             match &batch.changes.rows[r] {
                 RowChange::Delete => {
@@ -249,13 +221,13 @@ impl<'s> Writer<'s> {
                 }
                 RowChange::Keep => {}
                 RowChange::Write(cells) => {
-                    for (c, (column, edit)) in part.columns.iter().zip(cells).enumerate() {
+                    for (column, edit) in part.columns.iter().zip(cells) {
                         if let CellEdit::Keep = edit {
                             continue;
                         }
-                        let what = format!("{key} column '{}'", batch.table.names[c]);
+                        let what = format!("{key} column '{}'", column.name);
                         let value = edit.value();
-                        match column {
+                        match &column.binding {
                             DocCol::Path(segs) => self.write(edits, at, segs, value, &what)?,
                             DocCol::Wild(wild) if own_entry(wild) => {
                                 self.rename(edits, at, value, &what)?
@@ -274,7 +246,7 @@ impl<'s> Writer<'s> {
             self.placed.push((Slot::Row(r), at.segs.clone()));
         }
         for &a in batch.new {
-            self.add(a, part)?;
+            self.add(a, batch)?;
         }
         Ok(())
     }
@@ -287,7 +259,7 @@ impl<'s> Writer<'s> {
         };
         let buried = (1..at.segs.len()).any(|n| self.gone.contains(&at.segs[..n]));
         if !buried {
-            self.drop(container, seg);
+            self.drop(container, seg, key)?;
         }
         Ok(())
     }
@@ -312,12 +284,12 @@ impl<'s> Writer<'s> {
             let Some(value) = value else {
                 return Ok(());
             };
-            if node.entries().is_none() {
+            let Some(ops) = self.map_ops(&segs, node) else {
                 return Err(refuse(format!(
                     "{what}: {} is not a mapping",
                     spell_segs('$', &segs)
                 )));
-            }
+            };
             let Seg::Member(name) = seg else {
                 return Err(refuse(format!(
                     "{what}: only missing mapping members can be created"
@@ -326,7 +298,6 @@ impl<'s> Writer<'s> {
             let mut tree = Tree::Map(Members::new());
             tree.set(&path[i + 1..], value.into_owned())
                 .map_err(|e| refuse(format!("{what}: {e}")))?;
-            let ops = self.ops(&segs, node);
             return merge(&mut ops.entries, name.clone(), tree)
                 .map_err(|e| refuse(format!("{what}: {e}")));
         }
@@ -335,10 +306,7 @@ impl<'s> Writer<'s> {
             .map(|(seg, container)| (self.held(container), seg));
         match (value, segs.split_last()) {
             (Some(value), _) => set(edits, node, parent, &value, self.doc.syntax, what),
-            (None, Some((seg, container))) if !path.is_empty() => {
-                self.drop(container, seg);
-                Ok(())
-            }
+            (None, Some((seg, container))) if !path.is_empty() => self.drop(container, seg, what),
             (None, _) => Err(refuse(format!(
                 "{what}: the row's own value cannot be removed"
             ))),
@@ -379,9 +347,10 @@ impl<'s> Writer<'s> {
         Ok(())
     }
 
-    fn add(&mut self, a: usize, part: &DocBatch) -> Result<(), CodecError> {
-        let table = part.batch.table;
-        let cells = &part.batch.changes.appends[a].row.cells;
+    fn add(&mut self, a: usize, batch: &DocBatch) -> Result<(), CodecError> {
+        let part = batch.kind;
+        let table = batch.table;
+        let cells = &batch.changes.appends[a].row.cells;
         let what = format!("a new row of table '{}'", table.id);
         let fixed = || {
             refuse(format!(
@@ -417,10 +386,9 @@ impl<'s> Writer<'s> {
         let last = match last {
             Step::Entries => {
                 let name = bindings.entry_name(n, outer.len())?;
-                if container.entries().is_none() {
+                let Some(ops) = self.map_ops(&segs, container) else {
                     return Err(refuse(format!("{what}: {} is not a mapping", place())));
-                }
-                let ops = self.ops(&segs, container);
+                };
                 if container.get(&name).is_some() || ops.entries.contains_key(&name) {
                     return Err(refuse(format!(
                         "{what}: {} already holds '{name}'",
@@ -431,12 +399,11 @@ impl<'s> Writer<'s> {
                 Seg::Member(name)
             }
             Step::Items => {
-                let Some(items) = container.items() else {
+                let Some((existing, ops)) = self.seq_ops(&segs, container) else {
                     return Err(refuse(format!("{what}: {} is not a list", place())));
                 };
-                let ops = self.ops(&segs, container);
-                ops.items.push(tree);
-                Seg::Item(items.len() + ops.items.len() - 1)
+                let offset = ops.push_item(tree);
+                Seg::Item(existing + offset)
             }
             Step::Member(_) | Step::Item(_) => return Err(fixed()),
         };
@@ -447,38 +414,35 @@ impl<'s> Writer<'s> {
 
     fn flush(mut self, edits: &mut Edits) -> Result<Placed, CodecError> {
         let syntax = self.doc.syntax;
-        for (segs, ops) in &self.ops {
-            let items = ops.drop.iter().filter_map(|seg| match seg {
-                Seg::Item(i) => Some(*i),
-                Seg::Member(_) => None,
-            });
-            self.moves
-                .drops
-                .entry(segs.clone())
-                .or_default()
-                .extend(items);
-        }
-        for (segs, ops) in std::mem::take(&mut self.ops) {
+        for (segs, ops) in self.ops {
             let what = format!("{}#{}", self.path, spell_segs('$', &segs));
-            let Ops {
-                node,
-                drop,
-                entries,
-                items,
-            } = ops;
-            for seg in &drop {
-                match seg {
-                    Seg::Member(name) => edits.remove(node, &what, name)?,
-                    Seg::Item(i) => edits.remove_item(node, &what, *i)?,
+            match ops {
+                CollectionOps::Map { node, ops } => {
+                    for name in &ops.drop {
+                        edits.remove(node, &what, name)?;
+                    }
+                    let added = ops
+                        .entries
+                        .iter()
+                        .map(|(name, tree)| entry(name, tree, node.content_context(), syntax))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    edits.append(node, &what, &added)?;
                 }
-            }
-            let added = entries
-                .iter()
-                .map(|(name, tree)| entry(name, tree, node.content_context(), syntax))
-                .collect::<Result<Vec<_>, _>>()?;
-            edits.append(node, &what, &added)?;
-            for tree in &items {
-                edits.push_item(node, &what, &tree.render(syntax)?)?;
+                CollectionOps::Seq { node, ops } => {
+                    if !ops.drop.is_empty() {
+                        self.moves
+                            .drops
+                            .entry(segs)
+                            .or_default()
+                            .extend(ops.drop.iter().copied());
+                    }
+                    for i in &ops.drop {
+                        edits.remove_item(node, &what, *i)?;
+                    }
+                    for tree in &ops.items {
+                        edits.push_item(node, &what, &tree.render(syntax)?)?;
+                    }
+                }
             }
         }
         for pin in &self.pins {
@@ -503,7 +467,7 @@ impl<'s> Writer<'s> {
 
 /// A new row's cells as the bindings of its rows path's wildcards.
 struct Bindings<'c, 'm> {
-    columns: &'c [DocCol],
+    columns: &'c [Column<DocCol>],
     cells: &'c Cells<'m>,
     what: &'c str,
 }
@@ -514,7 +478,8 @@ impl Bindings<'_, '_> {
         self.columns
             .iter()
             .zip(self.cells)
-            .find_map(|(c, edit)| (*c == DocCol::Wild(wild)).then(|| edit.value()).flatten())
+            .filter(|(c, _)| c.binding == DocCol::Wild(wild))
+            .find_map(|(_, edit)| edit.value())
     }
 
     fn unbound(&self, n: usize) -> CodecError {
@@ -584,12 +549,39 @@ fn set(
     }
 }
 
-fn row_tree(columns: &[DocCol], cells: &Cells) -> Result<Tree, String> {
-    let mut tree = Tree::Map(Members::new());
-    for (column, edit) in columns.iter().zip(cells) {
-        if let (DocCol::Path(segs), CellEdit::Set { value, .. }) = (column, edit) {
-            tree.set(segs, written(value).into_owned())?;
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collection_ops_classifies_mapping_sequence_and_scalar_nodes() {
+        let map_node = relate_codec_yaml::parse("m.yaml", "a: 1\n").unwrap();
+        let Some(CollectionOps::Map { mut ops, .. }) = CollectionOps::for_node(&map_node) else {
+            panic!("expected map ops");
+        };
+        ops.drop.insert("a".into());
+        ops.drop.insert("a".into());
+        ops.drop.insert("b".into());
+        ops.entries
+            .insert("c".into(), Tree::Leaf(CypherValue::Int(1)));
+        let dropped: Vec<&str> = ops.drop.iter().map(String::as_str).collect();
+        assert_eq!(dropped, ["a", "b"]);
+        assert_eq!(ops.entries.len(), 1);
+
+        let seq_node = relate_codec_yaml::parse("s.yaml", "- 1\n- 2\n").unwrap();
+        let Some(CollectionOps::Seq { mut ops, .. }) = CollectionOps::for_node(&seq_node) else {
+            panic!("expected seq ops");
+        };
+        ops.drop.insert(1);
+        ops.drop.insert(1);
+        ops.drop.insert(0);
+        assert_eq!(ops.push_item(Tree::Leaf(CypherValue::Int(10))), 0);
+        assert_eq!(ops.push_item(Tree::Leaf(CypherValue::Int(20))), 1);
+        let dropped: Vec<usize> = ops.drop.iter().copied().collect();
+        assert_eq!(dropped, [1, 0]);
+        assert_eq!(ops.items.len(), 2);
+
+        let scalar_node = relate_codec_yaml::parse("v.yaml", "42\n").unwrap();
+        assert!(CollectionOps::for_node(&scalar_node).is_none());
     }
-    Ok(tree)
 }

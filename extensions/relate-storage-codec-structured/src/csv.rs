@@ -25,10 +25,12 @@ pub(crate) struct Record {
 }
 
 #[derive(Debug)]
-pub(crate) struct Csv {
-    /// The header record; `None` for a file with no records.
-    pub header: Option<Record>,
-    pub records: Vec<Record>,
+pub(crate) enum Csv {
+    Empty,
+    Table {
+        header: Record,
+        records: Vec<Record>,
+    },
 }
 
 /// `path:line` of the byte at `pos` in `text`, lines counted from 1.
@@ -49,21 +51,21 @@ pub(crate) fn scan(path: &str, text: &str) -> Result<Csv, CodecError> {
         }
     }
     let mut records = records.into_iter();
-    let header = records.next();
+    let Some(header) = records.next() else {
+        return Ok(Csv::Empty);
+    };
     let records: Vec<Record> = records.collect();
-    if let Some(header) = &header {
-        for record in &records {
-            if record.fields.len() != header.fields.len() {
-                return Err(CodecError::malformed(format!(
-                    "{}: the record has {} fields, the header {}",
-                    locate(path, text, record.span.start),
-                    record.fields.len(),
-                    header.fields.len()
-                )));
-            }
+    for record in &records {
+        if record.fields.len() != header.fields.len() {
+            return Err(CodecError::malformed(format!(
+                "{}: the record has {} fields, the header {}",
+                locate(path, text, record.span.start),
+                record.fields.len(),
+                header.fields.len()
+            )));
         }
     }
-    Ok(Csv { header, records })
+    Ok(Csv::Table { header, records })
 }
 
 fn record(path: &str, text: &str, start: usize) -> Result<Record, CodecError> {
@@ -131,5 +133,31 @@ fn record(path: &str, text: &str, start: usize) -> Result<Record, CodecError> {
             next,
             fields,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_transitions_between_empty_header_only_and_populated_tables() {
+        assert!(matches!(scan("e.csv", "").unwrap(), Csv::Empty));
+        assert!(matches!(scan("e.csv", "\u{feff}").unwrap(), Csv::Empty));
+        assert!(matches!(scan("e.csv", "\r\n\n").unwrap(), Csv::Empty));
+
+        let Csv::Table { header, records } = scan("h.csv", "id,name\n").unwrap() else {
+            panic!("expected table");
+        };
+        assert_eq!(header.fields.len(), 2);
+        assert!(records.is_empty());
+
+        let Csv::Table { header, records } = scan("t.csv", "id,name\n1,Ada\n").unwrap() else {
+            panic!("expected table");
+        };
+        assert_eq!(header.fields.len(), 2);
+        assert_eq!(records.len(), 1);
+
+        assert!(scan("bad.csv", "id,name\n1\n").is_err());
     }
 }

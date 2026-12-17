@@ -172,6 +172,14 @@ fn csv_appends_keep_the_line_break_the_bom_and_a_missing_last_break() {
         "id,name\n1,Ada\n",
         "an empty file gains its header"
     );
+    let (_, out) = changed(&[file("people.csv", "id,name\n")], &person(), |g| {
+        add_node(g, "Person", &[("id", str("1")), ("full", str("Ada"))]);
+    });
+    assert_eq!(
+        text(&out, "people.csv"),
+        "id,name\n1,Ada\n",
+        "a header-only file keeps its header without duplicating it"
+    );
 }
 
 #[test]
@@ -397,4 +405,34 @@ fn two_tables_appending_to_one_file_separate_its_last_line_once() {
             "one break before the new rows, none between the tables' blocks"
         );
     }
+}
+
+#[test]
+fn two_csv_tables_with_different_headers_on_an_empty_file_refuse() {
+    let mapped = ontology(
+        json!({
+            "alpha": {"labels": {"identifier": "Alpha"}, "properties": {"id": {"type": "STRING"}}},
+            "beta": {"labels": {"identifier": "Beta"}, "properties": {"code": {"type": "STRING"}}}
+        }),
+        json!({}),
+        json!({
+            "alphas": {"source": "local", "columns": [{"name": "id"}],
+                "custom": {"relate": {"files": "shared.csv"}}},
+            "betas": {"source": "local", "columns": [{"name": "code"}],
+                "custom": {"relate": {"files": "shared.csv"}}}
+        }),
+        json!([
+            {"type": "NODE", "node": "alpha", "table": "alphas", "identifying_properties": ["id"],
+                "properties": {"id": {"column": "id"}}},
+            {"type": "NODE", "node": "beta", "table": "betas", "identifying_properties": ["code"],
+                "properties": {"code": {"column": "code"}}}
+        ]),
+    );
+    unsupported(
+        change(&[file("shared.csv", "")], &mapped, |g| {
+            add_node(g, "Alpha", &[("id", str("a1"))]);
+            add_node(g, "Beta", &[("code", str("b1"))]);
+        }),
+        "shared.csv: two CSV tables append different headers to an empty file",
+    );
 }

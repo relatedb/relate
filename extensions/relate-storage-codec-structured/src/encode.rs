@@ -12,7 +12,6 @@ mod render;
 mod text;
 
 use std::collections::HashMap;
-use std::ops::Range;
 
 use relate_model::folder_codec::{CodecError, EncodeGraph, FolderFile, FolderPatch, NodeKey};
 use relate_model::CypherValue;
@@ -68,6 +67,8 @@ pub(crate) struct Changes<'m> {
     /// One change per model row.
     pub rows: Vec<RowChange<'m>>,
     pub appends: Vec<Append<'m>>,
+    /// Per model group, the indices into `appends` targeting it.
+    pub by_group: Vec<Vec<usize>>,
 }
 
 /// A row the edits write: a model row, or an appended one.
@@ -81,13 +82,20 @@ pub(crate) enum Slot {
 pub(crate) type Placed = HashMap<Slot, Vec<Seg>>;
 
 /// One table's rows in one source, as a writer edits them: the model
-/// rows it holds and the appends that go in it.
-pub(crate) struct Batch<'b, 'm> {
+/// index of its first row, the appends that go in it, and its view payload.
+pub(crate) struct Batch<'b, 'm, K> {
     pub source: &'b Source,
     pub table: &'b Table,
-    pub rows: Range<usize>,
+    pub first: usize,
     pub changes: &'b Changes<'m>,
     pub new: &'b [usize],
+    pub kind: K,
+}
+
+impl<K> Batch<'_, '_, K> {
+    pub fn at_rows<'a, T>(&self, items: &'a [T]) -> impl Iterator<Item = (usize, &'a T)> {
+        (self.first..).zip(items)
+    }
 }
 
 pub(crate) fn encode(

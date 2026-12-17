@@ -186,7 +186,7 @@ impl<'p> Planner<'p> {
     /// The edits of `slot`'s cells; `None` for a deleted row, whose edits
     /// the delete supersedes.
     fn cells(&mut self, slot: Slot) -> Option<&mut Cells<'p>> {
-        let width = self.nodes.mapping.tables[self.table_of(slot)].names.len();
+        let width = self.nodes.mapping.tables[self.table_of(slot)].column_count();
         match slot {
             Slot::Row(r) => {
                 let change = &mut self.rows[r];
@@ -211,7 +211,7 @@ impl<'p> Planner<'p> {
         what: &str,
     ) -> Result<(), CodecError> {
         let mapping = self.nodes.mapping;
-        let name = &mapping.tables[self.table_of(slot)].names[column];
+        let name = mapping.tables[self.table_of(slot)].column_name(column);
         let edit = match value {
             Some(value) => CellEdit::Set { value, declared },
             None => CellEdit::Clear,
@@ -234,7 +234,7 @@ impl<'p> Planner<'p> {
     }
 
     fn append(&mut self, table: usize) -> usize {
-        let width = self.nodes.mapping.tables[table].names.len();
+        let width = self.nodes.mapping.tables[table].column_count();
         self.new.push(NewRow {
             table,
             cells: keep(width),
@@ -559,17 +559,25 @@ impl<'p> Planner<'p> {
                 }
             }
         }
-        let appends = new
-            .into_iter()
-            .map(|row| {
-                Ok(Append {
-                    source: nodes.file_for(&row)?,
-                    row,
-                })
-            })
-            .collect::<Result<_, CodecError>>()?;
+        let mut by_group = vec![Vec::new(); nodes.model.groups.len()];
+        let mut appends = Vec::with_capacity(new.len());
+        for row in new {
+            let source = nodes.file_for(&row)?;
+            let group = nodes
+                .model
+                .groups
+                .iter()
+                .position(|g| g.table == row.table && g.source == source)
+                .expect("a placed row's table and source name a model group");
+            by_group[group].push(appends.len());
+            appends.push(Append { source, row });
+        }
         Ok(Plan {
-            changes: Changes { rows, appends },
+            changes: Changes {
+                rows,
+                appends,
+                by_group,
+            },
             nodes,
         })
     }

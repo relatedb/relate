@@ -12,6 +12,7 @@ use crate::declared::Raw;
 use crate::keys::{show, KeyValue};
 use crate::mapping::{End, Mapping, Prop};
 use crate::rows::{self, Cells, Group, Source};
+use crate::table::Table;
 
 pub(crate) type Props = IndexMap<String, CypherValue>;
 
@@ -141,8 +142,8 @@ impl<'a> Model<'a> {
         let map = &mapping.nodes[m];
         let place = || self.place(r, sources);
         let owner = format!(":{}", map.label);
-        let names = &mapping.tables[map.table].names;
-        let props = props(&self.rows[r].cells, &map.props, names, &owner, place)?;
+        let table = &mapping.tables[map.table];
+        let props = props(&self.rows[r].cells, &map.props, table, &owner, place)?;
         let values = map
             .key
             .iter()
@@ -164,9 +165,13 @@ impl<'a> Model<'a> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let group = self.group(r);
-        let key = mapping.tables[group.table].key(
+        let key = table.key(
             &sources[group.source].path,
-            || group.segs(r),
+            || {
+                group
+                    .segs(r)
+                    .expect("a document table's group holds document rows")
+            },
             || Ok::<_, CodecError>(values.as_slice()),
         )?;
         Ok(Element {
@@ -194,13 +199,13 @@ impl<'a> Model<'a> {
         let mut links = Vec::new();
         for (m, rel) in mapping.rels.iter().enumerate() {
             let owner = format!(":{} relationship", rel.rel_type);
-            let names = &mapping.tables[rel.table].names;
+            let table = &mapping.tables[rel.table];
             for r in self.rows_of(rel.table) {
                 let fail = |detail: String| {
                     CodecError::malformed(format!("{}: {owner}: {detail}", self.place(r, sources)))
                 };
                 let join = |side: &str, end: &End| -> Result<Joined, CodecError> {
-                    let Some(values) = end_values(&self.rows[r].cells, end, names)
+                    let Some(values) = end_values(&self.rows[r].cells, end, table)
                         .map_err(|e| fail(format!("{side} {e}")))?
                     else {
                         return Ok(Joined::Empty);
@@ -218,7 +223,7 @@ impl<'a> Model<'a> {
                     (Joined::Node(start), Joined::Node(end)) => Join::Nodes {
                         start,
                         end,
-                        props: props(&self.rows[r].cells, &rel.props, names, &owner, || {
+                        props: props(&self.rows[r].cells, &rel.props, table, &owner, || {
                             self.place(r, sources)
                         })?,
                     },
@@ -310,7 +315,7 @@ fn read_rows<'a>(
 fn props(
     cells: &Cells,
     mapped: &[Prop],
-    names: &[String],
+    table: &Table,
     owner: &str,
     place: impl Fn() -> String,
 ) -> Result<Props, CodecError> {
@@ -325,7 +330,7 @@ fn props(
                 "{}: property '{}' of {owner} (column '{}'{item}) {}",
                 place(),
                 prop.name,
-                names[prop.column],
+                table.column_name(prop.column),
                 misfit.detail
             ))
         })?;
@@ -335,7 +340,7 @@ fn props(
 }
 
 /// The end key a row's end columns hold; `None` when every one is empty.
-fn end_values(cells: &Cells, end: &End, names: &[String]) -> Result<Option<Vec<KeyValue>>, String> {
+fn end_values(cells: &Cells, end: &End, table: &Table) -> Result<Option<Vec<KeyValue>>, String> {
     let held: Vec<Option<&Raw>> = end
         .columns
         .iter()
@@ -349,7 +354,11 @@ fn end_values(cells: &Cells, end: &End, names: &[String]) -> Result<Option<Vec<K
         .map(|(cell, column)| {
             let raw = cell.ok_or("key is partly empty")?;
             let value = column.declared.read(raw).map_err(|misfit| {
-                format!("key (column '{}') {}", names[column.column], misfit.detail)
+                format!(
+                    "key (column '{}') {}",
+                    table.column_name(column.column),
+                    misfit.detail
+                )
             })?;
             column
                 .kind

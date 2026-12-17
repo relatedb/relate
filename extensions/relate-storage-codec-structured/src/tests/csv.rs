@@ -1,27 +1,28 @@
 //! The CSV view: the byte-position scanner and rows read from it.
 
 use super::*;
-use crate::csv::scan;
+use crate::csv::{scan, Csv};
 
 #[test]
 fn the_scanner_keeps_every_field_span() {
     let text = "\u{feff}id,name\r\n1,\"Lovelace, \"\"Ada\"\"\"\r\n2,\r\n\r\n3,\"multi\nline\"";
-    let csv = scan("t.csv", text).unwrap();
-    let header = csv.header.unwrap();
+    let Csv::Table { header, records } = scan("t.csv", text).unwrap() else {
+        panic!("expected table");
+    };
     assert_eq!(header.span.start, 3);
     let names: Vec<&str> = header.fields.iter().map(|f| f.value.as_str()).collect();
     assert_eq!(names, ["id", "name"]);
-    assert_eq!(csv.records.len(), 3);
-    let quoted = &csv.records[0].fields[1];
+    assert_eq!(records.len(), 3);
+    let quoted = &records[0].fields[1];
     assert!(quoted.quoted);
     assert_eq!(quoted.value, "Lovelace, \"Ada\"");
     assert_eq!(&text[quoted.span.clone()], "\"Lovelace, \"\"Ada\"\"\"");
-    let first = &csv.records[0];
+    let first = &records[0];
     assert_eq!(&text[first.span.clone()], "1,\"Lovelace, \"\"Ada\"\"\"");
     assert_eq!(&text[first.span.end..first.next], "\r\n");
-    let empty = &csv.records[1].fields[1];
+    let empty = &records[1].fields[1];
     assert!(!empty.quoted && empty.value.is_empty() && empty.span.is_empty());
-    let last = &csv.records[2];
+    let last = &records[2];
     assert_eq!(last.fields[1].value, "multi\nline");
     assert_eq!(last.next, text.len());
 }
@@ -40,7 +41,7 @@ fn the_scanner_refuses_what_rfc_4180_does_not_spell() {
         "t.csv:3: the record has 1 fields, the header 2",
     );
     let empty = scan("t.csv", "").unwrap();
-    assert!(empty.header.is_none() && empty.records.is_empty());
+    assert!(matches!(empty, Csv::Empty));
 }
 
 fn items() -> CodecOntology {
