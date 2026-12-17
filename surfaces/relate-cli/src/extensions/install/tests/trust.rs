@@ -134,8 +134,10 @@ fn a_failed_rename_restores_the_recorded_pins() {
         &|_| Ok(route.clone()),
         &install_args(
             "greet",
-            InstallSource::Github(spec(GITHUB_TAG)),
-            Some(Approval::ReApprove),
+            InstallSource::Github {
+                spec: spec(GITHUB_TAG),
+                approval: Some(Approval::ReApprove),
+            },
         ),
         &mut trust,
         &staged,
@@ -211,8 +213,10 @@ fn a_failed_landing_restores_the_trust_store_to_its_prior_bytes() {
         &|_| Ok(route.clone()),
         &install_args(
             "greet",
-            InstallSource::Github(spec(GITHUB_TAG)),
-            Some(Approval::ReApprove),
+            InstallSource::Github {
+                spec: spec(GITHUB_TAG),
+                approval: Some(Approval::ReApprove),
+            },
         ),
         &mut trust,
         &staged,

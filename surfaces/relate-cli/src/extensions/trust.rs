@@ -19,6 +19,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::extensions::json_file::{read_optional_json, JsonFileError};
 use crate::extensions::provenance::Pin;
 
 /// The trust store's filename under the config dir (ADR-0449). The config
@@ -38,47 +39,17 @@ pub(crate) fn trust_path(config_dir: &Path) -> PathBuf {
 /// bypass the file exists to prevent).
 #[derive(Debug)]
 pub(crate) enum TrustError {
-    /// The store exists but could not be read.
-    Unreadable {
-        /// The store's path, as the refusal names it.
-        path: PathBuf,
-        /// The read failure.
-        source: std::io::Error,
-    },
-    /// The store could not be written — the write side's one failure,
-    /// naming the file the store already knows.
+    File(JsonFileError),
     Unwritable {
-        /// The store's path, as the refusal names it.
         path: PathBuf,
-        /// The write failure.
         source: std::io::Error,
-    },
-    /// The store's content does not decode.
-    Invalid {
-        /// The store's path, as the refusal names it.
-        path: PathBuf,
-        /// The decode failure, naming the offending entry.
-        source: serde_json::Error,
     },
 }
 
 impl std::fmt::Display for TrustError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unreadable { path, source } => {
-                write!(
-                    f,
-                    "cannot read the extension trust store {}: {source}",
-                    path.display()
-                )
-            }
-            Self::Invalid { path, source } => {
-                write!(
-                    f,
-                    "invalid extension trust store {}: {source}",
-                    path.display()
-                )
-            }
+            Self::File(error) => error.display_as(f, "extension trust store"),
             Self::Unwritable { path, source } => {
                 write!(
                     f,
@@ -87,6 +58,12 @@ impl std::fmt::Display for TrustError {
                 )
             }
         }
+    }
+}
+
+impl From<JsonFileError> for TrustError {
+    fn from(error: JsonFileError) -> Self {
+        Self::File(error)
     }
 }
 
@@ -104,26 +81,7 @@ impl TrustStore {
     /// state before the first `--github` install; anything else that
     /// fails to read or decode is a refusal naming the file.
     pub(crate) fn load(path: &Path) -> Result<Self, TrustError> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self {
-                    path: path.to_path_buf(),
-                    pins: BTreeMap::new(),
-                })
-            }
-            Err(source) => {
-                return Err(TrustError::Unreadable {
-                    path: path.to_path_buf(),
-                    source,
-                })
-            }
-        };
-        let pins: BTreeMap<String, Pin> =
-            serde_json::from_str(&text).map_err(|source| TrustError::Invalid {
-                path: path.to_path_buf(),
-                source,
-            })?;
+        let pins = read_optional_json::<BTreeMap<String, Pin>>(path)?.unwrap_or_default();
         Ok(Self {
             path: path.to_path_buf(),
             pins,
@@ -201,14 +159,8 @@ impl TrustStore {
     /// crash never leaves a half-written store (the same shape the
     /// package landing uses).
     pub(crate) fn write(&self) -> std::io::Result<()> {
-        let mut entries = String::new();
-        for (index, (name, pin)) in self.pins.iter().enumerate() {
-            if index > 0 {
-                entries.push(',');
-            }
-            entries.push_str(&format!("{}:{}", serde_json::json!(name), pin.write_json()));
-        }
-        let text = format!("{{{entries}}}\n");
+        let mut text = serde_json::to_string(&self.pins).expect("trust store serializes to JSON");
+        text.push('\n');
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }

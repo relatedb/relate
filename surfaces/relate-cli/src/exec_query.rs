@@ -119,7 +119,7 @@ pub(crate) fn exec_relate_query(
     // pointer exists for. The injected-writer form stays hint-free, so a
     // test's captured sinks are clean.
     if run.code != 0 {
-        crate::agent_feedback_cmd::write_hint(&mut io::stderr(), run.hint_code);
+        crate::agent_feedback_hint::write_hint(&mut io::stderr(), run.hint_code);
     }
     run
 }

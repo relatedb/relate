@@ -46,8 +46,8 @@ fn from_url_installs_the_accounted_set_with_the_marker_and_the_loud_line() {
     // The third-party marker: the tier the remote form lands at, the
     // source the URL as the invoker named it.
     let provenance = Provenance::read(&target).unwrap().expect("the marker");
-    assert_eq!(provenance.tier, Tier::ThirdParty);
-    assert_eq!(provenance.source, url);
+    assert_eq!(provenance.tier(), Tier::ThirdParty);
+    assert_eq!(provenance.source(), url);
     // No member-mode field exists on this tier: the executable lands with
     // the fixed 755 mode.
     #[cfg(unix)]

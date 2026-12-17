@@ -18,16 +18,11 @@ fn from_dir_installs_the_accounted_set_with_the_marker_and_the_loud_line() {
     assert_eq!(manifest.version(), "1.2.3");
     // The loud line (§6's shape, the local tier's source reference): the
     // version read back from what landed, the source as named.
+    let provenance = Provenance::read(&target)
+        .unwrap()
+        .expect("the install records a provenance marker");
     assert_eq!(
-        loud_line(
-            "greet",
-            "1.2.3",
-            &Provenance {
-                tier: Tier::Local,
-                source: source.display().to_string(),
-                pin: None
-            }
-        ),
+        loud_line("greet", manifest.version(), &provenance),
         format!(
             "installed local extension greet 1.2.3 from {}",
             source.display()

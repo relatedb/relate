@@ -81,14 +81,13 @@ fn run_raw_against(db: Database, lines: Vec<String>, commit: &str, caps: Caps) -
         script.push('\n');
     }
     let mut conn = db.connect_typed(Namespace::Neo4j).unwrap();
-    let mut session = Session::new(
+    let session = Session::new(
         BufReader::new(Cursor::new(script.into_bytes())),
         Vec::new(),
         caps,
         &command(commit, false),
     );
-    let result = session.drive(&db, &mut conn);
-    let out = session.into_out();
+    let (result, out) = session.drive_capturing(&db, &mut conn);
     let responses = String::from_utf8(out)
         .unwrap()
         .lines()
@@ -145,5 +144,6 @@ fn opened() -> Vec<Value> {
 // refusals and caps, and `framing` the deadline and the commit policy.
 // The helpers above are the one kit they share.
 mod framing;
+mod fsm_model;
 mod handshake;
 mod tools;

@@ -2,7 +2,7 @@
 
 use crate::help::HelpScope;
 
-use super::take_value;
+use super::{take_value, FlagMatch};
 
 #[derive(Default)]
 pub(crate) struct PreviewFlag {
@@ -20,13 +20,13 @@ impl PreviewFlag {
         args: &[String],
         i: &mut usize,
         scope: HelpScope,
-    ) -> bool {
+    ) -> FlagMatch {
         if arg != "--preview" {
-            return false;
+            return FlagMatch::Unknown;
         }
         let value = take_value(args, i, arg, scope, crate::parse_error::PREVIEW_HINT);
         self.push(value);
-        true
+        FlagMatch::Applied
     }
 
     pub(crate) fn finish(self) -> relate::ParsedPreview {

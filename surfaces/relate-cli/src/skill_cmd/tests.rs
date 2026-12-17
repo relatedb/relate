@@ -22,27 +22,33 @@ fn parse_skill_args_reads_the_grammar_in_any_order() {
     assert_eq!(
         parsed,
         SkillArgs {
-            action: SkillAction::Mutate(MutateAction::Install),
+            action: SkillAction::Mutate {
+                action: MutateAction::Install,
+                force: true,
+            },
             agent: Some("claude".to_string()),
-            force: true,
         }
     );
     let parsed = parse_skill_args(&args(&["remove", "--force", "--agent", "codex"])).unwrap();
     assert_eq!(
         parsed,
         SkillArgs {
-            action: SkillAction::Mutate(MutateAction::Remove),
+            action: SkillAction::Mutate {
+                action: MutateAction::Remove,
+                force: true,
+            },
             agent: Some("codex".to_string()),
-            force: true,
         }
     );
     let parsed = parse_skill_args(&args(&["install"])).unwrap();
     assert_eq!(
         parsed,
         SkillArgs {
-            action: SkillAction::Mutate(MutateAction::Install),
+            action: SkillAction::Mutate {
+                action: MutateAction::Install,
+                force: false,
+            },
             agent: None,
-            force: false,
         }
     );
 }

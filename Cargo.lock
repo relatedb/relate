@@ -3611,6 +3611,7 @@ dependencies = [
  "chrono",
  "flate2",
  "indexmap",
+ "kla",
  "libc",
  "relate",
  "relate-auth",

@@ -187,6 +187,26 @@ impl LifecycleCommand {
         }
     }
 
+    /// Whether a successful run of this command is eligible to resurface the
+    /// agent-feedback grant ask (LABS-1737): `skill install` and a real
+    /// `upgrade` (never `--check`).
+    #[cfg(any(feature = "skill", feature = "upgrade"))]
+    pub(crate) fn asks_feedback(&self) -> bool {
+        match self {
+            #[cfg(feature = "skill")]
+            Self::Skill { args } => matches!(
+                args.action,
+                crate::skill_cmd::SkillAction::Mutate {
+                    action: crate::skill_cmd::MutateAction::Install,
+                    ..
+                }
+            ),
+            #[cfg(feature = "upgrade")]
+            Self::Upgrade { opts } => !opts.check,
+            _ => false,
+        }
+    }
+
     /// Whether dispatching this command must not open the telemetry
     /// delivery window (ADR-0545 §5, ADR-0615): the `telemetry off`
     /// transition is the one carve-out — a run about to forbid delivery

@@ -132,28 +132,67 @@ pub(crate) fn parse_extension_args(rest: &[String]) -> Result<ExtensionAction, P
     }
 }
 
-/// The `install` grammar: one positional (the package name) and the
-/// source flags — `--github`, `--url` and `--from` are mutually exclusive
-/// (a usage error naming the pair, refused the moment the second flag
-/// arrives), `--version` is a usage error beside any of them (the source
-/// the flag names already determines the version, ADR-0431 §3), and the
-/// re-approval flags require `--github` (ADR-0449). Parsed identically
-/// in every build (ADR-0137): the typed
-/// [`InstallSource`](crate::extensions::install::InstallSource) is built
-/// at each source flag's site and parked in the one slot — never a
-/// nullable triple the grammar re-derives afterwards.
+/// One pre-approval source flag parked during `extension install` parsing:
+/// one variant per source flag (`--url`, `--from`, `--github`), carrying its
+/// flag spelling for once-only and pair refusals.
+#[derive(Clone)]
+enum SourceFlag {
+    Url(String),
+    From(String),
+    FromUrl(String),
+    Github(GithubSpec),
+}
+
+impl SourceFlag {
+    fn flag(&self) -> &'static str {
+        match self {
+            Self::Url(_) => "--url",
+            Self::From(_) | Self::FromUrl(_) => "--from",
+            Self::Github(_) => "--github",
+        }
+    }
+}
+
+fn resolve_source(
+    source: Option<SourceFlag>,
+    approval: Option<Approval>,
+    version: Option<String>,
+) -> Result<InstallSource, ParseError> {
+    let resolved = match (source, approval) {
+        (Some(SourceFlag::Github(spec)), approval) => InstallSource::Github { spec, approval },
+        (_, Some(_)) => {
+            return Err(
+                "extension install: --re-approve and --approve <commit-sha> only apply to \
+                 --github installs"
+                    .into(),
+            );
+        }
+        (Some(SourceFlag::Url(url)), None) => InstallSource::Url(url),
+        (Some(SourceFlag::From(dir)), None) => InstallSource::From(dir),
+        (Some(SourceFlag::FromUrl(url)), None) => InstallSource::FromUrl(url),
+        (None, None) => return Ok(InstallSource::Channel { version }),
+    };
+    if version.is_some() {
+        return Err(
+            "extension install: --version is not valid with --url, --from or --github \
+             (the named source already determines the version)"
+                .into(),
+        );
+    }
+    Ok(resolved)
+}
+
+/// The `install` grammar: one positional (the package name) and the source
+/// flags — `--github`, `--url` and `--from` are mutually exclusive,
+/// `--version` is invalid beside any of them, and re-approval flags require
+/// `--github` (ADR-0431 §3, ADR-0449). Source flags park in [`SourceFlag`]
+/// during the loop and assemble into [`InstallSource`] once in
+/// [`resolve_source`].
 fn parse_install(rest: &[String]) -> Result<ExtensionAction, ParseError> {
     use crate::parse_error::{flag_once, set_once};
     let mut name: Option<String> = None;
-    // The one source slot: the typed variant alone — the flag that named
-    // it is read back from the variant ([`InstallSource::install_flag`]),
-    // so the fact lives once. Exactly one source flag ever holds,
-    // refused at the second flag's site ([`set_source`]).
-    let mut source: Option<InstallSource> = None;
+    let mut source: Option<SourceFlag> = None;
     let mut version: Option<String> = None;
-    // The re-approval choice: one slot, so the impossible "both flags"
-    // state needs no exclusion branch ([`Approval`]); empty is the
-    // absence of either flag.
     let mut approval: Option<Approval> = None;
     let mut force = false;
     let mut args = rest.iter();
@@ -165,7 +204,7 @@ fn parse_install(rest: &[String]) -> Result<ExtensionAction, ParseError> {
                     "--url",
                     "a value (the package tarball URL)",
                 )?;
-                set_source(&mut source, InstallSource::Url(value.clone()))?;
+                set_source(&mut source, SourceFlag::Url(value.clone()))?;
             }
             "--from" => {
                 let value = crate::parse_error::flag_value(
@@ -173,15 +212,10 @@ fn parse_install(rest: &[String]) -> Result<ExtensionAction, ParseError> {
                     "--from",
                     "a value (a package directory, or the manifest's URL)",
                 )?;
-                // A value whose scheme is http(s) is the remote form
-                // (ADR-0431 §5) — the crate's one scheme test
-                // (`plaintext::is_http_scheme`) picks the variant at the
-                // grammar boundary, so the flow never re-sniffs the
-                // string.
                 let variant = if crate::plaintext::is_http_scheme(value) {
-                    InstallSource::FromUrl(value.clone())
+                    SourceFlag::FromUrl(value.clone())
                 } else {
-                    InstallSource::From(value.clone())
+                    SourceFlag::From(value.clone())
                 };
                 set_source(&mut source, variant)?;
             }
@@ -206,7 +240,7 @@ fn parse_install(rest: &[String]) -> Result<ExtensionAction, ParseError> {
                 )?;
                 let spec = GithubSpec::parse(value)
                     .map_err(|message| ParseError::from(format!("extension install: {message}")))?;
-                set_source(&mut source, InstallSource::Github(spec))?;
+                set_source(&mut source, SourceFlag::Github(spec))?;
             }
             "--re-approve" => set_approval(&mut approval, Approval::ReApprove)?,
             "--approve" => {
@@ -234,33 +268,14 @@ fn parse_install(rest: &[String]) -> Result<ExtensionAction, ParseError> {
             }
         }
     }
-    // A re-approval is a `--github` pin operation; it means nothing for
-    // the other sources, which have no recorded pin.
-    if approval.is_some() && !matches!(source, Some(InstallSource::Github(_))) {
-        return Err(
-            "extension install: --re-approve and --approve <commit-sha> only apply to \
-             --github installs"
-                .into(),
-        );
-    }
-    // The source the flag names already determines the version
-    // (ADR-0431 §3).
-    if version.is_some() && source.is_some() {
-        return Err(
-            "extension install: --version is not valid with --url, --from or --github \
-             (the named source already determines the version)"
-                .into(),
-        );
-    }
+    let source = resolve_source(source, approval, version)?;
     let Some(name) = name else {
         return Err("extension install requires a package name".into());
     };
-    let source = source.unwrap_or(InstallSource::Channel { version });
     Ok(ExtensionAction::Install(InstallArgs {
         name,
         source,
         force,
-        approval,
     }))
 }
 
@@ -312,27 +327,17 @@ fn park<T: Clone>(slot: &mut Option<T>, value: T) -> Result<(), (T, T)> {
 /// grammar's one spelling of that text. This is the source flags' own
 /// parking policy (the `--url`/`--from`/`--github` set); the other
 /// value flags park through [`set_once`].
-fn set_source(slot: &mut Option<InstallSource>, variant: InstallSource) -> Result<(), ParseError> {
+fn set_source(slot: &mut Option<SourceFlag>, variant: SourceFlag) -> Result<(), ParseError> {
     match park(slot, variant) {
         Ok(()) => Ok(()),
         Err((held, incoming)) => {
-            // The spelling is the variant's own
-            // ([`InstallSource::install_flag`]), so the once-only prose is
-            // the shared guard's ([`crate::parse_error::repeat_error`]).
-            let held_flag = held.install_flag().expect("a parked source names its flag");
-            let flag = incoming
-                .install_flag()
-                .expect("a source variant names its flag");
+            let held_flag = held.flag();
+            let flag = incoming.flag();
             if held_flag == flag {
                 return Err(crate::parse_error::repeat_error("extension install", flag));
             }
-            // The pair refusal names both flags in the grammar's canonical
-            // order — `--url` and `--from`, or `--github` against the other
-            // two — so the text is the same whichever flag arrived first.
-            // Which pair it is reads off the typed variants, never a flag
-            // literal.
-            let github_pair = matches!(held, InstallSource::Github(_))
-                || matches!(incoming, InstallSource::Github(_));
+            let github_pair =
+                matches!(held, SourceFlag::Github(_)) || matches!(incoming, SourceFlag::Github(_));
             let text = if github_pair {
                 "extension install: --github is mutually exclusive with --url and --from \
                  (each names the install source)"
@@ -572,14 +577,10 @@ fn trust_rows() -> Result<Vec<String>, String> {
 fn list_row(package: &crate::extensions::registry::PackageEntry) -> Result<String, String> {
     use crate::extensions::provenance::tier_label;
     let source = match Provenance::read(&package.package_dir).map_err(|e| e.to_string())? {
-        Some(Provenance {
-            tier,
-            source,
-            pin: _,
-        }) => format!(
+        Some(provenance) => format!(
             "{} {}",
-            tier_label(Some(tier)),
-            sanitize_error_text(&source)
+            tier_label(Some(provenance.tier())),
+            sanitize_error_text(provenance.source())
         ),
         None => tier_label(None).to_string(),
     };

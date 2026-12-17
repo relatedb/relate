@@ -143,32 +143,34 @@ fn serve_rejects_a_preverb_access_flag_naming_the_postverb_spelling() {
     assert_eq!(rider_conflict(HelpTopic::Serve.spec(), &[]), None);
 }
 
-/// REL8-2959's ordering pin, the `--version` half: a pending version
-/// exit is a no-side-effect exit the caller owns, so no rider conflict
-/// may precede it — `--version -d x clone …` parses (the version
-/// prints, the conflict never runs), where the conflict-first shape
-/// exited 2.
+fn parse_session(args: &[String]) -> SessionFlags {
+    match parse(args).invocation {
+        Invocation::Session(flags) => *flags,
+        Invocation::Help => panic!("expected session invocation, got Help for {args:?}"),
+        Invocation::Version { .. } => {
+            panic!("expected session invocation, got Version for {args:?}")
+        }
+        Invocation::Lifecycle(command) => {
+            panic!("expected session invocation, got Lifecycle({command:?}) for {args:?}")
+        }
+    }
+}
+
 #[test]
 fn a_pending_version_exit_wins_over_the_rider_conflict() {
-    let flags = parse(&argv(&["--version", "-d", "x", "clone", "a", "b"]));
-    assert!(flags.show_version, "the version exit must stay pending");
+    let parsed = parse(&argv(&["--version", "-d", "x", "clone", "a", "b"]));
     assert!(
-        matches!(flags.lifecycle, Some(LifecycleCommand::Clone { .. })),
-        "the rider-ridden clone line must parse, not exit 2 on the conflict"
+        matches!(parsed.invocation, Invocation::Version { mode: None }),
+        "the version exit must win without triggering the rider conflict"
     );
 }
 
-/// The store slot's presence is the flag's supplied-ness, not its value:
-/// an explicit `-d :memory:` stays a given sighting (it must redirect on
-/// a store-homing row), which a parked `":memory:"` default would have
-/// erased (REL8-2959).
 #[test]
 fn an_explicit_memory_target_is_a_given_store_sighting() {
-    let flags = parse(&argv(&["-d", ":memory:", "RETURN 1"]));
+    let flags = parse_session(&argv(&["-d", ":memory:", "RETURN 1"]));
     assert_eq!(flags.db_path.as_deref(), Some(":memory:"));
-    // And the one resolution reads the given spelling, not the default.
     assert_eq!(flags.db_target(), ":memory:");
-    assert_eq!(parse(&argv(&[])).db_target(), DEFAULT_DB_TARGET);
+    assert_eq!(parse_session(&argv(&[])).db_target(), DEFAULT_DB_TARGET);
 }
 
 fn argv(args: &[&str]) -> Vec<String> {
@@ -183,34 +185,29 @@ fn query_parses_statement_and_database_in_either_order() {
         argv(&["query", "RETURN 2", "--database", "/tmp/triha/my-db"]),
         argv(&["query", "--database", "/tmp/triha/my-db", "RETURN 2"]),
     ] {
-        let flags = parse(&args);
-        assert!(flags.lifecycle.is_none(), "{args:?}");
+        let flags = parse_session(&args);
         assert_eq!(flags.db_path.as_deref(), Some("/tmp/triha/my-db"));
-        assert_eq!(flags.query.as_deref(), Some("RETURN 2"));
+        assert_eq!(flags.query(), Some("RETURN 2"));
     }
 }
 
 #[test]
 fn query_leaves_the_database_slot_absent_and_the_statement_unset() {
-    let flags = parse(&argv(&["query"]));
-    assert!(flags.lifecycle.is_none());
-    assert!(flags.explicit_query);
-    // The slot's absence is `None` — the `:memory:` default resolves at
-    // the query path's store resolution, so "given" and "absent" stay
-    // distinct for the rider conflict (REL8-2959).
+    let flags = parse_session(&argv(&["query"]));
+    assert_eq!(flags.input, SessionInput::ExplicitQuery);
     assert_eq!(flags.db_path, None);
-    assert!(flags.query.is_none());
+    assert!(flags.query().is_none());
     assert_eq!(flags.db_target(), DEFAULT_DB_TARGET);
 
-    let bare = parse(&argv(&[]));
-    assert!(!bare.explicit_query);
-    assert!(bare.query.is_none());
+    let bare = parse_session(&argv(&[]));
+    assert_eq!(bare.input, SessionInput::Bare);
+    assert!(bare.query().is_none());
     assert_eq!(bare.db_path, None);
 }
 
 #[test]
 fn query_accepts_command_flag_and_session_flags() {
-    let flags = parse(&argv(&[
+    let flags = parse_session(&argv(&[
         "query",
         "-c",
         "RETURN 1",
@@ -219,35 +216,28 @@ fn query_accepts_command_flag_and_session_flags() {
         "--json",
     ]));
     assert_eq!(flags.db_path.as_deref(), Some("./db"));
-    assert_eq!(flags.query.as_deref(), Some("RETURN 1"));
+    assert_eq!(flags.query(), Some("RETURN 1"));
     assert_eq!(flags.mode, Some(Mode::Json));
 }
 
 #[test]
 fn classify_parses_only_in_the_query_verbs_scope() {
-    // ADR-0773: `--classify` rides the `query` statement-session verb, in
-    // either argument order, with or without a statement.
     for args in [
         argv(&["query", "--classify", "RETURN 2"]),
         argv(&["query", "RETURN 2", "--classify"]),
         argv(&["query", "--classify"]),
     ] {
-        let flags = parse(&args);
+        let flags = parse_session(&args);
         assert!(flags.classify, "{args:?}");
-        assert!(flags.explicit_query, "{args:?}");
+        assert_ne!(flags.input, SessionInput::Bare, "{args:?}");
     }
-    // The bare path-first form never sets it (its rejection is the
-    // unknown-flag exit, pinned by the e2e suite — `usage_error` exits
-    // the process, so no unit form exists).
-    let bare = parse(&argv(&["RETURN 2"]));
+    let bare = parse_session(&argv(&["RETURN 2"]));
     assert!(!bare.classify);
 }
 
 #[test]
 fn markdown_body_properties_flag_parses_the_one_grammar() {
-    // ADR-0460: the same SPEC grammar the env variable and the clone
-    // flag use — bare entries as the ordered default, Label= overrides.
-    let flags = parse(&argv(&[
+    let flags = parse_session(&argv(&[
         "--database",
         "./vault",
         "--markdown-body-properties",
@@ -260,34 +250,26 @@ fn markdown_body_properties_flag_parses_the_one_grammar() {
         config.per_label.get("Book").unwrap(),
         &vec!["summary", "review"]
     );
-    // A bad value is the flag's usage error (exit 2) through
-    // parse_value — the contract every value flag shares; the grammar's
-    // own rejection cases are unit-tested on
-    // `MarkdownBodyProperties::parse` in relate-storage.
 }
 
 #[test]
 fn database_flag_names_a_store_even_when_the_path_is_a_command_word() {
-    let dotted = parse(&argv(&["--database", "./query", "RETURN 1"]));
-    assert!(dotted.lifecycle.is_none());
+    let dotted = parse_session(&argv(&["--database", "./query", "RETURN 1"]));
     assert_eq!(dotted.db_path.as_deref(), Some("./query"));
-    assert_eq!(dotted.query.as_deref(), Some("RETURN 1"));
+    assert_eq!(dotted.query(), Some("RETURN 1"));
 
-    let word = parse(&argv(&["--database", "query", "RETURN 1"]));
-    assert!(word.lifecycle.is_none());
+    let word = parse_session(&argv(&["--database", "query", "RETURN 1"]));
     assert_eq!(word.db_path.as_deref(), Some("query"));
-    assert_eq!(word.query.as_deref(), Some("RETURN 1"));
+    assert_eq!(word.query(), Some("RETURN 1"));
 }
 
 #[test]
 fn end_of_options_keeps_a_command_word_as_a_statement() {
-    let flags = parse(&argv(&["--", "upgrade"]));
-    assert!(flags.lifecycle.is_none());
-    assert_eq!(flags.query.as_deref(), Some("upgrade"));
+    let flags = parse_session(&argv(&["--", "upgrade"]));
+    assert_eq!(flags.query(), Some("upgrade"));
 
-    let tail = parse(&argv(&["query", "clone"]));
-    assert!(tail.lifecycle.is_none());
-    assert_eq!(tail.query.as_deref(), Some("clone"));
+    let tail = parse_session(&argv(&["query", "clone"]));
+    assert_eq!(tail.query(), Some("clone"));
 }
 
 #[test]
@@ -297,37 +279,33 @@ fn short_database_flag_is_the_store() {
         argv(&["query", "-d", "/tmp/triha/my-db", "RETURN 2"]),
         argv(&["query", "RETURN 2", "-d", "/tmp/triha/my-db"]),
     ] {
-        let flags = parse(&args);
-        assert!(flags.lifecycle.is_none(), "{args:?}");
+        let flags = parse_session(&args);
         assert_eq!(flags.db_path.as_deref(), Some("/tmp/triha/my-db"));
-        assert_eq!(flags.query.as_deref(), Some("RETURN 2"));
+        assert_eq!(flags.query(), Some("RETURN 2"));
     }
 }
 
 #[test]
 fn format_is_an_alias_of_mode_and_toon_is_a_shortcut() {
-    // ADR-0239 (LABS-232).
-    let flags = parse(&argv(&["--format", "json", "RETURN 1"]));
+    let flags = parse_session(&argv(&["--format", "json", "RETURN 1"]));
     assert_eq!(flags.mode, Some(Mode::Json));
-    let flags = parse(&argv(&["query", "--format", "toon", "RETURN 1"]));
+    let flags = parse_session(&argv(&["query", "--format", "toon", "RETURN 1"]));
     assert_eq!(flags.mode, Some(Mode::Toon));
-    let flags = parse(&argv(&["--toon", "RETURN 1"]));
+    let flags = parse_session(&argv(&["--toon", "RETURN 1"]));
     assert_eq!(flags.mode, Some(Mode::Toon));
-    // Last output flag wins, across the alias family.
-    let flags = parse(&argv(&["--mode", "csv", "--format", "json", "RETURN 1"]));
+    let flags = parse_session(&argv(&["--mode", "csv", "--format", "json", "RETURN 1"]));
     assert_eq!(flags.mode, Some(Mode::Json));
 }
 
 #[test]
 fn timeout_parses_a_duration_and_zero_disables() {
-    // ADR-0241 (LABS-234).
-    let flags = parse(&argv(&["--timeout", "250ms", "RETURN 1"]));
+    let flags = parse_session(&argv(&["--timeout", "250ms", "RETURN 1"]));
     assert_eq!(flags.timeout, Some(std::time::Duration::from_millis(250)));
-    let flags = parse(&argv(&["query", "--timeout", "2m", "RETURN 1"]));
+    let flags = parse_session(&argv(&["query", "--timeout", "2m", "RETURN 1"]));
     assert_eq!(flags.timeout, Some(std::time::Duration::from_secs(120)));
-    let flags = parse(&argv(&["--timeout", "0", "RETURN 1"]));
+    let flags = parse_session(&argv(&["--timeout", "0", "RETURN 1"]));
     assert_eq!(flags.timeout, None);
-    let flags = parse(&argv(&["RETURN 1"]));
+    let flags = parse_session(&argv(&["RETURN 1"]));
     assert_eq!(flags.timeout, None);
 }
 
@@ -388,17 +366,17 @@ fn info_rejects_a_query_and_owns_its_verb() {
 
 #[test]
 fn a_help_token_in_the_tail_wins_over_the_rider_conflict() {
-    // REL8-2959's ordering: the conflict runs inside the lifecycle
-    // parse, after the help pre-scan — so a rider-ridden line with a
-    // help token in the tail prints the page. The parse RETURNS (the
-    // help exit is the caller's); a conflict would have exited 2 here.
     for args in [
         argv(&["-d", "x", "clone", "--help"]),
         argv(&["--read-only", "clone", "-h"]),
     ] {
-        let flags = parse(&args);
+        let parsed = parse(&args);
         assert!(
-            matches!(flags.lifecycle, Some(LifecycleCommand::Help { .. })),
+            matches!(
+                parsed.invocation,
+                Invocation::Lifecycle(command)
+                    if matches!(*command, LifecycleCommand::Help { .. })
+            ),
             "{args:?}: help must win over the rider conflict"
         );
     }
@@ -419,7 +397,6 @@ fn help_or_prescans_the_rest_for_both_help_spellings() {
             other => panic!("{rest:?}: expected help, got {other:?}"),
         }
     }
-    // No help token: the sub-parser runs.
     match help_or(topic, &["a".to_string()], || {
         LifecycleCommand::NotIncluded { command: "x" }
     }) {
@@ -428,45 +405,34 @@ fn help_or_prescans_the_rest_for_both_help_spellings() {
     }
 }
 
-/// ADR-0463: the expression cap takes the shared SIZE grammar plus the
-/// explicit `none` opt-out.
 #[test]
 fn expression_memory_limit_flag_parses_size_and_none() {
-    let flags = parse(&argv(&["--expression-memory-limit", "128mib", "RETURN 1"]));
+    let flags = parse_session(&argv(&["--expression-memory-limit", "128mib", "RETURN 1"]));
     assert_eq!(flags.knobs.expression_memory_limit, Some(128 << 20));
-    let flags = parse(&argv(&["--expression-memory-limit", "none", "RETURN 1"]));
+    let flags = parse_session(&argv(&["--expression-memory-limit", "none", "RETURN 1"]));
     assert_eq!(flags.knobs.expression_memory_limit, Some(0));
-    let flags = parse(&argv(&["--expression-memory-limit", "0", "RETURN 1"]));
+    let flags = parse_session(&argv(&["--expression-memory-limit", "0", "RETURN 1"]));
     assert_eq!(flags.knobs.expression_memory_limit, Some(0));
 }
 
-/// ADR-0081: the per-file LOAD CSV cap takes the shared SIZE grammar and
-/// the option's 1..=64 MiB range — both ends included. A bad value exits
-/// 2 at the arm (the enforcer's authored line), so the e2e suite owns
-/// that arm; this pins the accepted spellings.
 #[test]
 fn load_csv_max_bytes_flag_parses_size_and_the_range() {
-    let flags = parse(&argv(&["--load-csv-max-bytes", "16mib", "RETURN 1"]));
+    let flags = parse_session(&argv(&["--load-csv-max-bytes", "16mib", "RETURN 1"]));
     assert_eq!(flags.load_csv_max_bytes, Some(16 << 20));
-    let flags = parse(&argv(&["--load-csv-max-bytes", "20mb", "RETURN 1"]));
+    let flags = parse_session(&argv(&["--load-csv-max-bytes", "20mb", "RETURN 1"]));
     assert_eq!(flags.load_csv_max_bytes, Some(20_000_000));
-    let flags = parse(&argv(&["--load-csv-max-bytes", "1", "RETURN 1"]));
+    let flags = parse_session(&argv(&["--load-csv-max-bytes", "1", "RETURN 1"]));
     assert_eq!(flags.load_csv_max_bytes, Some(1));
-    let flags = parse(&argv(&["--load-csv-max-bytes", "64mib", "RETURN 1"]));
+    let flags = parse_session(&argv(&["--load-csv-max-bytes", "64mib", "RETURN 1"]));
     assert_eq!(
         flags.load_csv_max_bytes,
         Some(relate::LOAD_CSV_MAX_BYTES_CEILING)
     );
 }
 
-/// LABS-903 (ADR-0500): the `--load` source parses (value-taking,
-/// last-one-wins, in every build), and the memory-target load implies the
-/// ephemeral open through the one resolution — any other target keeps the
-/// access slot's, and a bare `:memory:` `--database` is the plain memory
-/// open.
 #[test]
 fn the_load_flag_parses_and_implies_the_ephemeral_mode_for_the_memory_target() {
-    let flags = parse(&argv(&[
+    let flags = parse_session(&argv(&[
         "--load",
         "a.rl",
         "--load",
@@ -481,10 +447,7 @@ fn the_load_flag_parses_and_implies_the_ephemeral_mode_for_the_memory_target() {
     assert_eq!(flags.db_path, None, "the target default is absence");
     assert_eq!(flags.open_mode(), relate::OpenMode::Ephemeral);
 
-    // Any other target keeps the access slot's resolution. (A `--read-only`
-    // beside a durable-target `--load` is a parse-time usage error — it
-    // exits, so it is pinned by the e2e suite, not here.)
-    let flags = parse(&argv(&[
+    let flags = parse_session(&argv(&[
         "--database",
         "out.rl",
         "--load",
@@ -493,72 +456,77 @@ fn the_load_flag_parses_and_implies_the_ephemeral_mode_for_the_memory_target() {
     ]));
     assert_eq!(flags.open_mode(), relate::OpenMode::Writable);
 
-    // A bare :memory: --database is the plain memory open, and a load-less
-    // run never implies anything.
-    let flags = parse(&argv(&["RETURN 1"]));
+    let flags = parse_session(&argv(&["RETURN 1"]));
     assert_eq!(flags.load, None);
     assert_eq!(flags.open_mode(), relate::OpenMode::Writable);
 }
 
 #[test]
 fn help_and_version_win_over_the_load_conflict() {
-    // Round 4, F-2-6: the end-of-parse conflict stage is one block under
-    // one precedence — `--help` (which breaks the parse loop) and
-    // `--version` are no-side-effect exits the caller owns, so the
-    // `--load` + `--read-only=live` conflict cannot exit 2 ahead of them.
-    // The pin is that parse RETURNS with the exit flag set — the previous
-    // shape died on the conflict's `usage_error` before reaching here.
-    let flags = parse(&argv(&["--load", "x.rl", "--read-only=live", "--help"]));
-    assert!(flags.show_help, "help must win over the --load conflict");
-    let flags = parse(&argv(&["--load", "x.rl", "--read-only=live", "--version"]));
-    assert!(
-        flags.show_version,
-        "version must win over the --load conflict"
-    );
-    // Without the exit flags the conflict still refuses (exit 2 through
-    // `usage_error`) — pinned end-to-end by the e2e suite; here the
-    // no-conflict shape stays parseable.
-    let flags = parse(&argv(&["--load", "x.rl"]));
+    let parsed = parse(&argv(&["--load", "x.rl", "--read-only=live", "--help"]));
+    assert_eq!(parsed.agent, None);
+    assert!(matches!(parsed.invocation, Invocation::Help));
+    let parsed = parse(&argv(&["--load", "x.rl", "--read-only=live", "--version"]));
+    assert!(matches!(
+        parsed.invocation,
+        Invocation::Version { mode: None }
+    ));
+    let flags = parse_session(&argv(&["--load", "x.rl"]));
     assert!(flags.load.as_deref() == Some("x.rl"));
-    // A lifecycle verb's own help page wins the same way: the conflict
-    // stage exempts the help-shaped commands (`Help`/`RunHelp`/
-    // `NotIncluded`) beside the two exit flags, so this parse returns
-    // the page instead of exiting 2 on the conflict.
-    let flags = parse(&argv(&[
-        "--load",
-        "x.rl",
-        "--read-only=live",
-        "serve",
-        "--help",
-    ]));
-    assert!(
-        flags
-            .lifecycle
-            .as_ref()
-            .is_some_and(LifecycleCommand::is_help_shaped),
-        "a verb's help page must win over the --load conflict"
-    );
+    assert!(matches!(
+        parse(&argv(&[
+            "--load",
+            "x.rl",
+            "--read-only=live",
+            "serve",
+            "--help",
+        ]))
+        .invocation,
+        Invocation::Lifecycle(command) if command.is_help_shaped()
+    ));
+}
+
+#[test]
+fn invocation_variants_enforce_mode_precedence() {
+    let parsed = parse(&argv(&["--version", "--help"]));
+    assert_eq!(parsed.agent, None);
+    assert!(matches!(parsed.invocation, Invocation::Help));
+
+    let parsed = parse(&argv(&["--agent-mode", "--help"]));
+    assert_eq!(parsed.agent, Some(true));
+    assert!(matches!(parsed.invocation, Invocation::Help));
+
+    assert!(matches!(
+        parse(&argv(&["--version", "--json"])).invocation,
+        Invocation::Version {
+            mode: Some(Mode::Json)
+        }
+    ));
+    assert!(matches!(
+        parse(&argv(&["--json", "--version"])).invocation,
+        Invocation::Version {
+            mode: Some(Mode::Json)
+        }
+    ));
+    let parsed = parse(&argv(&["--agent-mode", "query", "--help"]));
+    assert_eq!(parsed.agent, Some(true));
+    assert!(matches!(
+        parsed.invocation,
+        Invocation::Lifecycle(command)
+            if matches!(*command, LifecycleCommand::Help { topic: HelpTopic::Query })
+    ));
 }
 
 #[test]
 fn snapshot_format_parses_codecs() {
-    // ADR-0163: the flag's values are the codec names. An uncompiled
-    // choice parses and fails closed at open (ADR-0105), so parsing is
-    // unconditional here.
-    let flags = parse(&argv(&["--snapshot-format", "parquet"]));
+    let flags = parse_session(&argv(&["--snapshot-format", "parquet"]));
     assert_eq!(
         flags.snapshot_format,
         Some(SnapshotFormat::Builtin(relate::SnapshotCodecKind::Parquet))
     );
-    // A value no built-in spells, per build: with the extension system it
-    // is a codec extension's format, refused at the open when no installed
-    // codec declares it (`extensions::codec`, pinned in the
-    // folder-codec e2e suite); without it, the flag's own unknown-value
-    // error, whose expected list names every codec, never the codec
-    // parser's narrower set.
     #[cfg(feature = "extensions")]
     assert_eq!(
-        parse(&argv(&["--snapshot-format", "parquet-wdie"])).snapshot_format,
+        parse_session(&argv(&["--snapshot-format", "parquet-wdie"])).snapshot_format,
         Some(SnapshotFormat::Codec("parquet-wdie".to_string()))
     );
     #[cfg(not(feature = "extensions"))]
@@ -571,16 +539,14 @@ fn snapshot_format_parses_codecs() {
             "{err}"
         );
     }
-    // A codec spelling is unchanged, case-insensitive like the codec
-    // parser.
-    let flags = parse(&argv(&["--snapshot-format", "JSON"]));
+    let flags = parse_session(&argv(&["--snapshot-format", "JSON"]));
     assert_eq!(
         flags.snapshot_format,
         Some(SnapshotFormat::Builtin(relate::SnapshotCodecKind::Json))
     );
     #[cfg(feature = "extensions")]
     assert_eq!(
-        parse(&argv(&["--snapshot-format", "lines"])).snapshot_format,
+        parse_session(&argv(&["--snapshot-format", "lines"])).snapshot_format,
         Some(SnapshotFormat::Codec("lines".to_string()))
     );
     #[cfg(not(feature = "extensions"))]
@@ -607,11 +573,11 @@ fn a_repeated_preview_flag_accumulates() {
         ]),
         argv(&["--preview", "ontology,local-callables", "RETURN 1"]),
     ] {
-        let parsed = parse(&args);
+        let parsed = parse_session(&args);
         assert_eq!(parsed.preview.features(), expected, "{args:?}");
         assert!(parsed.preview.warnings().is_empty(), "{args:?}");
     }
-    let unknown = parse(&argv(&[
+    let unknown = parse_session(&argv(&[
         "--preview",
         "ontology,bogus",
         "--preview",

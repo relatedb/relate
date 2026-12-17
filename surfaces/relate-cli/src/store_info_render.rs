@@ -47,7 +47,6 @@ const NOTE_EXPERIMENTAL_CODEC: &str = "an experimental-codec store keeps the for
 /// compile.
 pub struct InfoReport {
     layout: StoreLayout,
-    superblock_version: Option<u32>,
     snapshot: SnapshotInfo,
     total_bytes: u64,
     wal_segments: u32,
@@ -132,10 +131,6 @@ impl InfoReport {
     /// The one layout × snapshot split. Every surface renders the result;
     /// none re-branches on `StoreInfo`.
     pub fn from_store_info(info: &StoreInfo) -> Self {
-        let superblock_version = match info.layout {
-            StoreLayout::NativeDir => None,
-            StoreLayout::Bundle { superblock_version } => Some(superblock_version),
-        };
         let snapshot = match &info.snapshot {
             StoreSnapshot::Parquet(manifest) => {
                 let nodes: u64 = manifest.node_parts.iter().map(|p| p.rows).sum();
@@ -182,10 +177,16 @@ impl InfoReport {
         };
         InfoReport {
             layout: info.layout,
-            superblock_version,
             snapshot,
             total_bytes: info.total_bytes,
             wal_segments: info.wal_segments,
+        }
+    }
+
+    fn superblock_version(&self) -> Option<u32> {
+        match self.layout {
+            StoreLayout::NativeDir => None,
+            StoreLayout::Bundle { superblock_version } => Some(superblock_version),
         }
     }
 
@@ -195,7 +196,7 @@ impl InfoReport {
     /// here. An envelope-codec store ends the block with the `note` line.
     pub fn store_lines(&self) -> Vec<(String, String)> {
         let mut lines = vec![("layout".to_string(), self.layout_label().to_string())];
-        if let Some(version) = self.superblock_version {
+        if let Some(version) = self.superblock_version() {
             lines.push(("superblock version".to_string(), version.to_string()));
         }
         // One dispatch over the snapshot shape: each arm pushes its fields
@@ -333,7 +334,7 @@ impl InfoReport {
         } = SnapshotJson::from(&self.snapshot);
         serde_json::json!({
             "layout": layout,
-            "superblock_version": self.superblock_version,
+            "superblock_version": self.superblock_version(),
             "codec": codec,
             "format_version": format_version,
             "checkpoint_lsn": checkpoint_lsn,
@@ -510,10 +511,15 @@ mod tests {
             checkpoint_lsn: 7,
             commit_ts: 42,
         });
+        assert_eq!(
+            InfoReport::from_store_info(&store).superblock_version(),
+            None
+        );
         store.layout = StoreLayout::Bundle {
             superblock_version: 2,
         };
         let report = InfoReport::from_store_info(&store);
+        assert_eq!(report.superblock_version(), Some(2));
         let lines = report.store_lines();
         assert_eq!(lines[0], ("layout".to_string(), ".rl bundle".to_string()));
         assert_eq!(

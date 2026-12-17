@@ -26,7 +26,10 @@ pub(crate) enum InstallSource {
     /// commit — the tag's commit and the platform asset's SHA256 are
     /// resolved and recorded, and the per-user trust store refuses a
     /// moved pin without an explicit re-approval.
-    Github(GithubSpec),
+    Github {
+        spec: GithubSpec,
+        approval: Option<Approval>,
+    },
     /// `--url URL` (§6): the explicit third-party trust act — the
     /// tarball at an https URL (or plain-http loopback) the invoker chose.
     Url(String),
@@ -42,27 +45,11 @@ pub(crate) enum InstallSource {
 }
 
 impl InstallSource {
-    /// The flag that names this source (ADR-0431 §3): the grammar's
-    /// once-only and pair refusals read the spelling from the variant
-    /// itself instead of carrying it alongside. `Channel` is the absence
-    /// of a source flag — the grammar never parks it.
-    pub(crate) fn install_flag(&self) -> Option<&'static str> {
-        match self {
-            Self::Url(_) => Some("--url"),
-            Self::From(_) | Self::FromUrl(_) => Some("--from"),
-            Self::Github(_) => Some("--github"),
-            Self::Channel { .. } => None,
-        }
-    }
-
-    /// The trust tier the source arrives by (ADR-0431 §7, ADR-0449): the
-    /// tier is the source — the channel's signature, the GitHub pin's
-    /// recorded commit, the URL's invocation, the directory's
-    /// provisioning.
+    /// The trust tier the source arrives by (ADR-0431 §7, ADR-0449).
     pub(crate) fn tier(&self) -> Tier {
         match self {
             Self::Channel { .. } => Tier::FirstParty,
-            Self::Github(_) => Tier::GithubPin,
+            Self::Github { .. } => Tier::GithubPin,
             Self::Url(_) | Self::FromUrl(_) => Tier::ThirdParty,
             Self::From(_) => Tier::Local,
         }
@@ -196,10 +183,6 @@ pub(crate) struct InstallArgs {
     /// `--force`: clobber a foreign target directory — one without the
     /// provenance marker (§3). Never a collision or cross-tier bypass.
     pub(crate) force: bool,
-    /// The `--re-approve` / `--approve <commit-sha>` choice (ADR-0449):
-    /// one value in place of the two flags' nullable pair, absent when
-    /// neither flag was given.
-    pub(crate) approval: Option<Approval>,
 }
 
 #[cfg(test)]
