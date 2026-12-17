@@ -167,3 +167,4 @@ the posting layout.
   streaming k-way merge, keeping ranges, regular expressions, phrase slop, and
   malformed/empty groups refused.
 - Stop-word gaps can equal the list-element gap: an `english` phrase with 100 removed stop words spans the same 101 positions as two adjacent list elements. Element boundaries are therefore tracked explicitly per field, and a phrase occurrence that spans one is not counted; the gap constant alone no longer separates elements. The cached corpus carries one `(document, position)` pair per non-first, non-empty list element.
+- [ADR-0938](./0938-fulltext-position-overflow-is-a-capacity-refusal.md) replaces the panic on a field past `u32::MAX` token positions with a typed capacity refusal (`CapacityKind::FulltextPositions`).

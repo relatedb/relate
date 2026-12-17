@@ -244,7 +244,7 @@ impl ParsedTerm<'_> {
         emit: &mut impl FnMut(Target) -> Result<()>,
     ) -> Result<()> {
         let tokens = tokenize(self.text);
-        if self.quoted && (tokens.len() > 1 || analyzer.analyze_positioned(self.text).len() > 1) {
+        if self.quoted && (tokens.len() > 1 || analyzer.analyze_positioned(self.text)?.len() > 1) {
             return Err(malformed(
                 self.raw,
                 "a `~` phrase slop suffix is not supported (escape with `\\~` or quote the term)",
@@ -266,7 +266,7 @@ impl ParsedTerm<'_> {
         analyzer: Analyzer,
         emit: &mut impl FnMut(Target) -> Result<()>,
     ) -> Result<()> {
-        let mut tokens = analyzer.analyze_positioned(self.text).into_iter();
+        let mut tokens = analyzer.analyze_positioned(self.text)?.into_iter();
         if self.quoted {
             let Some(first) = tokens.next() else {
                 return Ok(());

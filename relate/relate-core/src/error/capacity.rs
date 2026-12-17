@@ -52,6 +52,12 @@ pub enum CapacityKind {
     /// consumer walk recurses. `used` is the level the crossing stopped at
     /// — a lower bound of the plan's true depth — and `limit` the budget.
     PlanWire,
+    /// A fulltext field's token positions (ADR-0805, ADR-0938) outgrew the `u32`
+    /// position the postings store: one field — every element of a list
+    /// value, the inter-element gaps included — would reach a position past
+    /// [`u32::MAX`]. `used` is the position the analysis stopped at (a
+    /// lower bound of the field's true extent), `limit` the bound.
+    FulltextPositions,
 }
 
 /// The one rendering of the capacity contracts: the graph line keeps the
@@ -112,6 +118,12 @@ pub(super) fn capacity_detail(kind: CapacityKind, used: u64, limit: u64) -> Stri
              protecting against stack exhaustion — the statement itself \
              executed; only its plan document is refused. Split the \
              statement into shorter clause chains to see the plan."
+        ),
+        CapacityKind::FulltextPositions => format!(
+            "A fulltext field holds at least {used} token positions; the \
+             index addresses at most {limit} per field. This is a \
+             structural bound of the index, not a tunable limit — split the \
+             text across several properties."
         ),
     }
 }
@@ -214,6 +226,16 @@ impl super::Error {
             used,
             limit,
             kind: CapacityKind::PlanWire,
+        }
+    }
+
+    /// The ADR-0938 fulltext position refusal: one field's token positions
+    /// reached `counted`, over the `u32` position's structural `limit`.
+    pub fn capacity_fulltext_positions(counted: u64, limit: u64) -> Self {
+        Self::Capacity {
+            used: counted,
+            limit,
+            kind: CapacityKind::FulltextPositions,
         }
     }
 }

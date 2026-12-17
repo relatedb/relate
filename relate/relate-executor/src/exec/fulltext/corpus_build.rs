@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use relate_core::{PropertyMap, Value};
 
-use super::analyzer::FieldTokens;
+use super::analyzer::{position_of, FieldTokens};
 use super::Analyzer;
 use crate::exec::candidates::{index_population, node_population_ids};
 use crate::exec::parallel::{run_chunks_parallel, ChunkSource};
@@ -288,15 +288,21 @@ fn field_chunks(detail: &IndexDetailSpec, docs: usize, doc_base: u32) -> Vec<Fie
 /// documents per carried field, so a zero-term field must not reach them
 /// either (Lucene's own document count counts only documents with terms
 /// in the field).
-fn post_document(chunk: &mut FieldChunk, slot: usize, value: Option<&Value>, index: Analyzer) {
+fn post_document(
+    chunk: &mut FieldChunk,
+    slot: usize,
+    value: Option<&Value>,
+    index: Analyzer,
+) -> relate_core::Result<()> {
     let FieldTokens {
         mut tokens,
         element_starts,
     } = value
         .map(|value| index.value_positioned_tokens(value))
+        .transpose()?
         .unwrap_or_default();
     if tokens.is_empty() {
-        return;
+        return Ok(());
     }
     // The corpus's document index is a `u32` into `Corpus::docs`; a field
     // past `u32::MAX` tokens is far past the memo's byte ceiling — both
@@ -311,8 +317,7 @@ fn post_document(chunk: &mut FieldChunk, slot: usize, value: Option<&Value>, ind
         .extend(element_starts.into_iter().map(|pos| (doc, pos)));
     chunk.stats.docs += 1;
     chunk.stats.total_len += tokens.len();
-    let length =
-        u32::try_from(tokens.len()).expect("a fulltext field holds at most u32::MAX tokens");
+    let length = position_of(tokens.len())?;
     chunk.stats.lengths[slot] = length;
     // One posting per distinct term the document carries in the field,
     // beside its strictly ascending positions — `PositionedToken` orders
@@ -331,6 +336,7 @@ fn post_document(chunk: &mut FieldChunk, slot: usize, value: Option<&Value>, ind
         };
         term_postings.push_doc(doc, run.iter().map(|t| t.pos));
     }
+    Ok(())
 }
 
 /// The node arm's chunk: each field's values arrive in one batched read
@@ -360,7 +366,7 @@ fn build_chunk_nodes(
             if value.is_none() {
                 crate::exec::candidates::expect_enumerated_node(graph, ids[slot]);
             }
-            post_document(chunk, slot, value.as_ref(), index);
+            post_document(chunk, slot, value.as_ref(), index)?;
         }
         values.fill(None);
     }
@@ -379,7 +385,7 @@ fn build_chunk_records(
     for (slot, (_id, properties)) in records.iter().enumerate() {
         graph.cancel_tick()?;
         for chunk in chunks.iter_mut() {
-            post_document(chunk, slot, properties.get(&chunk.property), index);
+            post_document(chunk, slot, properties.get(&chunk.property), index)?;
         }
     }
     Ok(chunks)

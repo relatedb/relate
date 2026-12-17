@@ -171,7 +171,7 @@ impl WalkCorpus {
             for (field, property) in properties.iter().enumerate() {
                 let field_tokens = values
                     .get(property)
-                    .map(|value| analyzer.value_positioned_tokens(value))
+                    .map(|value| analyzer.value_positioned_tokens(value).unwrap())
                     .unwrap_or_default();
                 if field_tokens.tokens.is_empty() {
                     tokens.push(None);
