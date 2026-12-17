@@ -134,7 +134,7 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-surefire-plugin</artifactId>
-        <version>3.6.1</version>
+        <version>3.7.0</version>
         <configuration>
           <!-- Unit tests that load the bundled native extract it under
                target/, not into the developer's user cache. -->
@@ -145,9 +145,9 @@
       </plugin>
       <!-- The docs/api/java examples compile with the tests; PackagedJarIT
            runs BundledNative from them against the built jars.
-           3.6.2, not 3.8.0: the newer plugin requires Maven 3.9.0 and the
-           polyglot lane's image ships an older Maven. Bump this only with
-           the image's Maven. -->
+           Held at 3.6.2, the version this build was verified with. Newer
+           releases need Maven 3.9.0 (as surefire/failsafe 3.7 do), which the
+           polyglot image now ships, so this pin may move freely. -->
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>build-helper-maven-plugin</artifactId>
@@ -188,7 +188,7 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-failsafe-plugin</artifactId>
-        <version>3.6.1</version>
+        <version>3.7.0</version>
         <executions>
           <execution>
             <goals>
