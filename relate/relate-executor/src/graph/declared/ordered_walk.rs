@@ -165,18 +165,12 @@ impl OrderedPostedWalk {
     }
 }
 
-/// Outcome of advancing an [`OrderedPostedWalk`] to the next matching bucket.
-pub(super) enum WalkOutcome<T> {
-    Found(T),
-    Exhausted,
-    Gone,
-}
-
 /// What one step of an [`OrderedPostedWalk`] found.
-pub(crate) enum WalkStep {
-    /// The live ids of the next non-empty bucket, ascending by id.
-    Bucket(Vec<NodeId>),
-    /// The key order is exhausted: every posted node was offered.
+pub(crate) enum WalkOutcome<T> {
+    /// The next non-empty bucket's extracted value (live ids ascending by id
+    /// for [`Graph::next_ordered_bucket_at`], or an extremum answer).
+    Found(T),
+    /// The key order (or bounded window) is exhausted.
     Exhausted,
     /// The index pair no longer exists (dropped mid-walk): the walk cannot
     /// say what it still owes, so it is neither exhausted nor resumable.
@@ -252,9 +246,9 @@ impl Graph {
 
     /// Strict bounded twin of [`Self::ordered_posted_walk_from`]: walks
     /// `[lower, upper]` from the `direction` end and stops at the opposite end.
-    /// Declines (`None`) when either bound cannot convert to an [`OrderKey`],
-    /// the two bounds disagree on their extremum key family, or either bound's
-    /// variant does not match the index's single-variant key family.
+    /// Declines (`None`) when either bound cannot convert to an [`OrderKey`] or
+    /// either bound's variant does not match the index's single-variant key
+    /// family.
     pub(super) fn ordered_posted_walk_in_window(
         &self,
         label: &str,
@@ -266,11 +260,6 @@ impl Graph {
     ) -> Option<OrderedPostedWalk> {
         let lower_cursor = lower.to_cursor()?;
         let upper_cursor = upper.to_cursor()?;
-        if let (Some(lk), Some(uk)) = (lower_cursor.key(), upper_cursor.key()) {
-            if !lk.same_extremum_family(uk) {
-                return None;
-            }
-        }
         let pair = self.ordered_posted_pair(label, key)?;
         {
             let st = self.indexes.range_pairs.get(&pair)?;
@@ -333,10 +322,13 @@ impl Graph {
     /// stable sort over the id-ordered scan gives ties — and the walk moved
     /// past it. A bucket whose every id is stale at `ts` steps to its
     /// neighbor.
-    pub(crate) fn next_ordered_bucket_at(&self, walk: &mut OrderedPostedWalk) -> WalkStep {
+    pub(crate) fn next_ordered_bucket_at(
+        &self,
+        walk: &mut OrderedPostedWalk,
+    ) -> WalkOutcome<Vec<NodeId>> {
         let pair = walk.pair;
         let ts = walk.ts;
-        match self.advance_ordered_walk(walk, |key, ids| {
+        self.advance_ordered_walk(walk, |key, ids| {
             let mut live: Vec<NodeId> = ids
                 .into_iter()
                 .filter(|id| {
@@ -350,10 +342,6 @@ impl Graph {
                 live.sort_unstable();
                 Some(live)
             }
-        }) {
-            WalkOutcome::Found(live) => WalkStep::Bucket(live),
-            WalkOutcome::Exhausted => WalkStep::Exhausted,
-            WalkOutcome::Gone => WalkStep::Gone,
-        }
+        })
     }
 }

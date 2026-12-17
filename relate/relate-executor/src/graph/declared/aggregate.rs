@@ -17,6 +17,15 @@ use super::order::{order_key, Extremum, OrderKey};
 use super::ordered_walk::{OrderedWalkStart, WalkOutcome};
 use crate::graph::*;
 
+/// Result of inspecting one bucket's live ids for an extremum read.
+enum BucketAnswer {
+    /// First live value in the bucket matched the index's key variant.
+    Value(Value),
+    /// A live value under this key did not match the index's key variant
+    /// (e.g. a Float under an Int key): decline to the scan.
+    Disqualifies,
+}
+
 impl Graph {
     /// The smallest or largest value of `(label, key)` at `ts`, read from
     /// the range index's end keys: a key whose every posted id is dead,
@@ -68,15 +77,15 @@ impl Graph {
                 // to give.
                 Some(match (k, &v) {
                     (OrderKey::Int(_), Value::Int(_)) | (OrderKey::String(_), Value::String(_)) => {
-                        Some(v)
+                        BucketAnswer::Value(v)
                     }
-                    _ => None,
+                    _ => BucketAnswer::Disqualifies,
                 })
             })
         }) {
-            WalkOutcome::Found(value) => value,
+            WalkOutcome::Found(BucketAnswer::Value(value)) => Some(value),
+            WalkOutcome::Found(BucketAnswer::Disqualifies) | WalkOutcome::Gone => None,
             WalkOutcome::Exhausted => Some(Value::Null),
-            WalkOutcome::Gone => None,
         }
     }
 

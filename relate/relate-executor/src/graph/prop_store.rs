@@ -165,6 +165,17 @@ pub enum PropFold {
     Max,
 }
 
+impl PropFold {
+    /// The extremum direction for `Min`/`Max`, or `None` for `Count`.
+    pub(crate) fn extremum(self) -> Option<super::Extremum> {
+        match self {
+            PropFold::Min => Some(super::Extremum::Min),
+            PropFold::Max => Some(super::Extremum::Max),
+            PropFold::Count => None,
+        }
+    }
+}
+
 /// The property-read contract the executor's read boundary dispatches to.
 pub trait PropStore: Send + Sync + std::fmt::Debug {
     /// Point read: the value of `kid` on `id`, visible at `ts`. `None` is

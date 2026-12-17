@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::graph::test_support::out_of_window_local_datetime;
-use crate::graph::WalkStep;
+use crate::graph::WalkOutcome;
 
 #[test]
 fn range_index_orders_numbers() {
@@ -105,9 +105,9 @@ fn walked(g: &Graph, descending: bool) -> Option<Vec<Vec<NodeId>>> {
     let mut out = Vec::new();
     loop {
         match g.next_ordered_bucket_at(&mut walk) {
-            WalkStep::Bucket(bucket) => out.push(bucket),
-            WalkStep::Exhausted => break,
-            WalkStep::Gone => panic!("the pair vanished"),
+            WalkOutcome::Found(bucket) => out.push(bucket),
+            WalkOutcome::Exhausted => break,
+            WalkOutcome::Gone => panic!("the pair vanished"),
         }
     }
     Some(out)

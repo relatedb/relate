@@ -354,10 +354,8 @@ pub(crate) fn with_n_stage(cypher: &str) -> String {
     let pos = cypher
         .rfind(" RETURN ")
         .unwrap_or_else(|| panic!("the oracle rewrite must apply: {cypher}"));
-    let mut scan = String::with_capacity(cypher.len() + " WITH n".len());
-    scan.push_str(&cypher[..pos]);
-    scan.push_str(" WITH n");
-    scan.push_str(&cypher[pos..]);
+    let mut scan = cypher.to_string();
+    scan.insert_str(pos, " WITH n");
     scan
 }
 

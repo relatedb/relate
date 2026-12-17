@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashSet};
 use relate_core::{Result, Value};
 use relate_ir::{
     cannot_fail_over_bound_names, classify_aggregate, AggregateKind, BinaryOp, Clause, Expr,
-    MatchMode, OrderItem, PathPattern, PatternPayload, Projection, RelPattern,
+    MatchMode, OrderItem, PathPattern, PatternPayload, PlainMatch, Projection, RelPattern,
 };
 use relate_names::SmallName;
 
@@ -210,56 +210,12 @@ fn seek(
     Ok(halt.get())
 }
 
-struct PlainMatch<'a> {
-    patterns: &'a [PathPattern],
-    where_clause: Option<&'a Expr>,
-}
-
-impl PlainMatch<'_> {
-    /// The clause's `WHERE` as the residual list `patterns_exist` takes
-    /// — at most one element, so an `Option` in the decoded clause: the
-    /// one decode every fold reads.
-    fn wheres(&self) -> &[Expr] {
-        match self.where_clause {
-            Some(expr) => std::slice::from_ref(expr),
-            None => &[],
-        }
-    }
-}
-
-/// A non-optional, non-search `MATCH` in `DIFFERENT RELATIONSHIPS` mode.
-/// The one decoder of the plain-MATCH vocabulary (optional, search, walk
-/// mode): every eligibility in this module — the boolean-count span, the
-/// probe ladder's endpoint rung, the depth-first walk — reads it, never a
-/// second spelling of the discrimination.
-fn plain_match(clause: &Clause) -> Option<PlainMatch<'_>> {
-    let Clause::Match {
-        optional,
-        match_mode,
-        patterns,
-        where_clause,
-        search,
-        using_index: _,
-        using_join: _,
-    } = clause
-    else {
-        return None;
-    };
-    if *optional || search.is_some() || *match_mode != MatchMode::DifferentRelationships {
-        return None;
-    }
-    Some(PlainMatch {
-        patterns,
-        where_clause: where_clause.as_ref(),
-    })
-}
-
 /// The clause-list shape the `EXISTS` probe decodes: exactly one plain
-/// `MATCH` clause, optionally closed by a trailing `RETURN` that is
-/// existence-neutral ([`existence_neutral_return`]) — one output row per
-/// matched row whose projection cannot raise, so the body is non-empty
-/// exactly when the `MATCH` is. Relationship uniqueness is scoped to one
-/// clause, so the patterns of two clauses cannot be probed as one
+/// `MATCH` clause ([`Clause::plain_match_with_where`]), optionally closed by a
+/// trailing `RETURN` that is existence-neutral ([`existence_neutral_return`])
+/// — one output row per matched row whose projection cannot raise, so the body
+/// is non-empty exactly when the `MATCH` is. Relationship uniqueness is scoped
+/// to one clause, so the patterns of two clauses cannot be probed as one
 /// `DIFFERENT RELATIONSHIPS` list — the general engine answers multi-clause
 /// bodies.
 fn single_plain_match<'c>(
@@ -267,9 +223,9 @@ fn single_plain_match<'c>(
     params: &BTreeMap<String, Value>,
 ) -> Option<PlainMatch<'c>> {
     match clauses {
-        [clause] => plain_match(clause),
+        [clause] => clause.plain_match_with_where(),
         [match_clause, ret] => {
-            let plain = plain_match(match_clause)?;
+            let plain = match_clause.plain_match_with_where()?;
             existence_neutral_return(ret, plain.patterns, params).then_some(plain)
         }
         _ => None,
@@ -409,7 +365,7 @@ fn boolean_count_span<'a>(
     let [match_clause, ret] = clauses else {
         return None;
     };
-    let plain = plain_match(match_clause)?;
+    let plain = match_clause.plain_match_with_where()?;
     let Clause::Return {
         distinct,
         group_by,
@@ -491,7 +447,7 @@ pub(crate) fn try_fold_boolean_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedR
     // decides whether the counted expression is non-null.
     let pred = ExistencePred::Counted(span.counted);
     let mut hit = false;
-    let wheres = span.plain.wheres();
+    let wheres = span.plain.where_slice();
     for row in rows {
         graph.cancel_tick()?;
         match patterns_exist(
@@ -538,7 +494,7 @@ fn endpoint_rung(
     plain: &PlainMatch<'_>,
     params: &BTreeMap<String, Value>,
 ) -> Result<Option<bool>> {
-    if !plain.wheres().is_empty() {
+    if !plain.where_slice().is_empty() {
         return Ok(None);
     }
     let [pattern] = plain.patterns else {
@@ -578,7 +534,7 @@ pub(crate) fn probe_multi_pattern_exists(
     patterns_exist(
         ExecCtx::new(graph, params),
         plain.patterns,
-        plain.wheres(),
+        plain.where_slice(),
         row.clone(),
         ExistencePred::Any,
     )

@@ -8,7 +8,8 @@ use relate_core::{Result, Value};
 use relate_ir::{call_scope_imports, clause_read_vars, BinaryOp, Clause, Expr, PathPattern};
 use relate_names::SmallName;
 
-use crate::eval::expr_vars;
+use crate::eval::{expr_vars, key_of, orient};
+use crate::graph::OrderedWalkStart;
 use crate::overlay::ExecGraph;
 use crate::row::{row_bound, Row};
 
@@ -250,6 +251,45 @@ pub(crate) fn flatten_and_owned(expr: &Expr) -> Vec<Expr> {
     let mut refs = Vec::new();
     and_conjuncts(expr, &mut refs);
     refs.into_iter().cloned().collect()
+}
+
+/// Which side(s) of a property range a comparison conjunct constrains.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BoundSide {
+    /// `>` or `>=` (bounds the `Extremum::Min` end).
+    Lower,
+    /// `<` or `<=` (bounds the `Extremum::Max` end).
+    Upper,
+    /// `=` (bounds both ends inclusively).
+    Both,
+}
+
+/// Parse one comparison conjunct bounding `(var, key)` against an `Int` or
+/// `String` literal/parameter into `(side, bound)`.
+pub(super) fn parse_property_bound(
+    conjunct: &Expr,
+    var: &SmallName,
+    key: &SmallName,
+    params: &BTreeMap<String, Value>,
+) -> Option<(BoundSide, OrderedWalkStart)> {
+    let Expr::Binary { op, left, right } = conjunct else {
+        return None;
+    };
+    let (prop, bound, oriented_op) = orient(|e| key_of(e, var), left, right, *op)?;
+    if prop != key {
+        return None;
+    }
+    let (side, inclusive) = match oriented_op {
+        BinaryOp::Gt => (BoundSide::Lower, false),
+        BinaryOp::Gte => (BoundSide::Lower, true),
+        BinaryOp::Lt => (BoundSide::Upper, false),
+        BinaryOp::Lte => (BoundSide::Upper, true),
+        BinaryOp::Eq => (BoundSide::Both, true),
+        _ => return None,
+    };
+    let value = bound.seek_value(params)?;
+    let start = OrderedWalkStart::from_bound(value, inclusive)?;
+    Some((side, start))
 }
 
 /// The variables a projection (`RETURN` / `WITH`) still needs from the

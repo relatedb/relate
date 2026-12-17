@@ -7,16 +7,15 @@ use std::ops::ControlFlow;
 
 use relate_core::{NodeId, Result, Value};
 use relate_ir::{
-    key_of, orient, rejects_null_property, where_cannot_fail_over_vars, BinaryOp, Expr,
-    NodePattern, PathPattern,
+    rejects_null_property, where_cannot_fail_over_vars, Expr, NodePattern, PathPattern,
 };
 use relate_names::SmallName;
 
 use super::expr_safety::is_bare_node_scan_of;
 use super::order_basis::OrderBasis;
 use super::pattern_policies::RowFold;
-use super::pushdown::flatten_and_owned;
-use crate::graph::{Extremum, NodeScanRange, OrderedPostedWalk, OrderedWalkStart, WalkStep};
+use super::pushdown::{flatten_and_owned, parse_property_bound, BoundSide};
+use crate::graph::{Extremum, NodeScanRange, OrderedPostedWalk, OrderedWalkStart, WalkOutcome};
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::{extract_id_bounds, IdBounds};
 use crate::row::Row;
@@ -67,45 +66,6 @@ fn basis_property_key(basis: &OrderBasis) -> Option<&SmallName> {
         OrderBasis::Property { key, .. } => Some(key),
         OrderBasis::Id { .. } => None,
     }
-}
-
-/// Which side(s) of a property range a comparison conjunct constrains.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum BoundSide {
-    /// `>` or `>=` (bounds the `Extremum::Min` end).
-    Lower,
-    /// `<` or `<=` (bounds the `Extremum::Max` end).
-    Upper,
-    /// `=` (bounds both ends inclusively).
-    Both,
-}
-
-/// Parse one comparison conjunct bounding `(var, key)` against an `Int` or
-/// `String` literal/parameter into `(side, bound)`.
-pub(super) fn parse_property_bound(
-    conjunct: &Expr,
-    var: &SmallName,
-    key: &SmallName,
-    params: &BTreeMap<String, Value>,
-) -> Option<(BoundSide, OrderedWalkStart)> {
-    let Expr::Binary { op, left, right } = conjunct else {
-        return None;
-    };
-    let (prop, bound, oriented_op) = orient(|e| key_of(e, var), left, right, *op)?;
-    if prop != key {
-        return None;
-    }
-    let (side, inclusive) = match oriented_op {
-        BinaryOp::Gt => (BoundSide::Lower, false),
-        BinaryOp::Gte => (BoundSide::Lower, true),
-        BinaryOp::Lt => (BoundSide::Upper, false),
-        BinaryOp::Lte => (BoundSide::Upper, true),
-        BinaryOp::Eq => (BoundSide::Both, true),
-        _ => return None,
-    };
-    let value = bound.seek_value(params)?;
-    let start = OrderedWalkStart::from_bound(value, inclusive)?;
-    Some((side, start))
 }
 
 /// Extract the tightest starting cursor for an ordered range-index walk over
@@ -537,12 +497,12 @@ impl StartSource {
             StartSource::Ids(ids) if ids.is_empty() => Ok(None),
             StartSource::Ids(ids) => Ok(Some(std::mem::take(ids))),
             StartSource::Walk(walk) => match graph.base().next_ordered_bucket_at(walk) {
-                WalkStep::Bucket(bucket) => {
+                WalkOutcome::Found(bucket) => {
                     crate::ctx::count_node_reads(bucket.len() as u64);
                     Ok(Some(bucket))
                 }
-                WalkStep::Exhausted => Ok(None),
-                WalkStep::Gone => Err(relate_core::Error::internal(
+                WalkOutcome::Exhausted => Ok(None),
+                WalkOutcome::Gone => Err(relate_core::Error::internal(
                     "the range index an ordered walk was reading no longer exists",
                 )),
             },

@@ -29,9 +29,8 @@ use crate::overlay::RetainedTotal;
 use crate::row::Row;
 
 use super::order::order_on_columns;
-use super::ordered_source::{parse_property_bound, BoundSide};
 use super::project::return_result;
-use super::pushdown::and_conjuncts;
+use super::pushdown::{and_conjuncts, parse_property_bound, BoundSide};
 use super::scope::{projection_names, Scope};
 use super::shortcut_common::{
     finish_grouped_rows, grouped_row, is_node_count, match_return_pattern_with_where,
@@ -58,6 +57,9 @@ impl RangeWindow {
         conjuncts: &[&Expr],
         params: &BTreeMap<String, Value>,
     ) -> Option<Self> {
+        if conjuncts.is_empty() {
+            return None;
+        }
         let mut lower = OrderedWalkStart::Open;
         let mut upper = OrderedWalkStart::Open;
         for conjunct in conjuncts {
@@ -244,46 +246,36 @@ pub(super) fn recognize<'a>(
     for expr in [clause_where, inline_where].into_iter().flatten() {
         and_conjuncts(expr, &mut conjuncts);
     }
-    if conjuncts.is_empty() {
-        if let Some((count_at, key, page)) =
-            grouped_shape(var, items, order, skip.as_ref(), limit.as_ref())
-        {
-            return Some(Recognized {
-                label,
-                key,
-                items,
-                shape: Shape::Grouped { count_at, page },
-            });
-        }
+    let grouped = conjuncts
+        .is_empty()
+        .then(|| grouped_shape(var, items, order, skip.as_ref(), limit.as_ref()))
+        .flatten();
+    let (key, shape) = if let Some((count_at, key, page)) = grouped {
+        (key, Shape::Grouped { count_at, page })
+    } else {
         let (key, folds) = folds_shape(var, items, order, skip.as_ref(), limit.as_ref())?;
-        return Some(Recognized {
-            label,
-            key,
-            items,
-            shape: Shape::Folds(folds),
-        });
-    }
-    let (key, folds) = folds_shape(var, items, order, skip.as_ref(), limit.as_ref())?;
-    let extrema: Vec<BoundedFoldItem> = folds
-        .into_iter()
-        .map(|item| {
-            let extremum = match item.fold {
-                PropFold::Min => Extremum::Min,
-                PropFold::Max => Extremum::Max,
-                PropFold::Count => return None,
-            };
-            Some(BoundedFoldItem {
-                extremum,
-                name: item.name,
-            })
-        })
-        .collect::<Option<_>>()?;
-    let window = RangeWindow::from_conjuncts(var, key, &conjuncts, params)?;
+        let shape = if conjuncts.is_empty() {
+            Shape::Folds(folds)
+        } else {
+            let extrema = folds
+                .into_iter()
+                .map(|item| {
+                    Some(BoundedFoldItem {
+                        extremum: item.fold.extremum()?,
+                        name: item.name,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let window = RangeWindow::from_conjuncts(var, key, &conjuncts, params)?;
+            Shape::BoundedExtrema { extrema, window }
+        };
+        (key, shape)
+    };
     Some(Recognized {
         label,
         key,
         items,
-        shape: Shape::BoundedExtrema { extrema, window },
+        shape,
     })
 }
 
@@ -310,20 +302,20 @@ pub(super) fn index_aggregates_result(
     };
     let (label, key) = (label.to_string(), key.to_string());
     let ts = graph.snapshot_ts();
-    // The shape's reads, before any emission: the fold row, or the
-    // grouped rows with their page.
+    // The shape's reads, before any emission: the one-row fold/extremum
+    // answer, or the grouped rows with their page.
     let read = match shape {
         Shape::Folds(folds) => {
             let Some(row) = fold_values(ctx, &label, &key, ts, folds)? else {
                 return Ok(None);
             };
-            Read::Folds(row)
+            Read::Row(row)
         }
         Shape::BoundedExtrema { extrema, window } => {
-            let Some(row) = bounded_extrema_values(ctx, &label, &key, ts, extrema, &window) else {
+            let Some(row) = bounded_extrema_values(ctx, &label, &key, ts, extrema, &window)? else {
                 return Ok(None);
             };
-            Read::Folds(row)
+            Read::Row(row)
         }
         Shape::Grouped { count_at, page } => {
             let Some(rows) = group_values(ctx, &label, &key, ts, items, count_at)? else {
@@ -341,7 +333,7 @@ pub(super) fn index_aggregates_result(
         return Ok(None);
     }
     match read {
-        Read::Folds(row) => {
+        Read::Row(row) => {
             let mut rows: Vec<Row> = vec![row];
             let result = return_result(graph, items, clauses, &mut rows, scope)?;
             Ok(Some(result))
@@ -356,14 +348,30 @@ pub(super) fn index_aggregates_result(
 /// What a recognized shape read, before the exactness window closes and
 /// the emission runs.
 enum Read<'a> {
-    /// One row: each fold's value in its own named column — the
-    /// `FoldItem` pairing, never a second aligned vec.
-    Folds(Row),
+    /// One row: each fold or bounded-extremum answer in its named column.
+    Row(Row),
     /// The grouped rows and the statement's own paging.
     Grouped {
         rows: Vec<Row>,
         page: GroupedPage<'a>,
     },
+}
+
+/// Shared one-row folder: read one value per item, insert it under the item's
+/// output column name, and decline the whole row on the first miss.
+fn collect_fold_row<T>(
+    items: Vec<T>,
+    mut read: impl FnMut(&T) -> Result<Option<Value>>,
+    mut name_of: impl FnMut(T) -> String,
+) -> Result<Option<Row>> {
+    let mut row = Row::new();
+    for item in items {
+        let Some(value) = read(&item)? else {
+            return Ok(None);
+        };
+        row.insert(name_of(item), value);
+    }
+    Ok(Some(row))
 }
 
 /// The bounded-extrema statement's one row — each `min`/`max` read from its
@@ -376,21 +384,22 @@ fn bounded_extrema_values(
     ts: u64,
     extrema: Vec<BoundedFoldItem>,
     window: &RangeWindow,
-) -> Option<Row> {
+) -> Result<Option<Row>> {
     let base = ctx.graph.base();
-    let mut row = Row::new();
-    for item in extrema {
-        let value = base.range_extremum_in_window_at(
-            label,
-            key,
-            item.extremum,
-            &window.lower,
-            &window.upper,
-            ts,
-        )?;
-        row.insert(item.name, value);
-    }
-    Some(row)
+    collect_fold_row(
+        extrema,
+        |item| {
+            Ok(base.range_extremum_in_window_at(
+                label,
+                key,
+                item.extremum,
+                &window.lower,
+                &window.upper,
+                ts,
+            ))
+        },
+        |item| item.name,
+    )
 }
 
 /// The fold statement's one row — each fold's value inserted under its
@@ -405,7 +414,6 @@ fn fold_values(
     folds: Vec<FoldItem>,
 ) -> Result<Option<Row>> {
     let base = ctx.graph.base();
-    let mut row = Row::new();
     // ADR-0665 A/B (measured ordering): behind the declared postings, the
     // attached store's columnar fold — pre-built at attach, one pass over
     // the column — serves the shape no declared pair covers; its decline
@@ -420,33 +428,31 @@ fn fold_values(
         // The seam's acceptance protocol validated the answer (aligned,
         // one entry per ask) — a decline is the whole arm's.
         if let Some(values) = base.prop_store_folds(&labels, key, &wants, ts) {
+            let mut row = Row::new();
             for (item, value) in folds.iter().zip(values) {
                 row.insert(item.name.clone(), value);
             }
             return Ok(Some(row));
         }
     }
-    for item in folds {
-        let value = match item.fold {
-            PropFold::Min => base.range_extremum_at(label, key, Extremum::Min, ts),
-            PropFold::Max => base.range_extremum_at(label, key, Extremum::Max, ts),
-            PropFold::Count => {
+    collect_fold_row(
+        folds,
+        |item| match item.fold.extremum() {
+            Some(extremum) => Ok(base.range_extremum_at(label, key, extremum, ts)),
+            None => {
                 let mut count = 0u64;
                 // The walk's decline is the fold's decline — a swallowed
                 // `Ok(None)` would answer a silent zero.
-                base.for_each_posted_value_at(label, key, ts, |_| {
-                    count += 1;
-                    Ok(())
-                })?
-                .map(|()| count_value(count))
+                Ok(base
+                    .for_each_posted_value_at(label, key, ts, |_| {
+                        count += 1;
+                        Ok(())
+                    })?
+                    .map(|()| count_value(count)))
             }
-        };
-        let Some(value) = value else {
-            return Ok(None);
-        };
-        row.insert(item.name, value);
-    }
-    Ok(Some(row))
+        },
+        |item| item.name,
+    )
 }
 
 /// One row per distinct value of `key` (the first-seen representation, as
