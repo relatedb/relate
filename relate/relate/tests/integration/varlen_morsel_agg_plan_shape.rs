@@ -256,8 +256,8 @@ fn unsupported_varlen_shapes_decline_cleanly_to_walker() {
         "MATCH (p:Person {id: 1})-[:FOLLOWS*0..2]->(t:Person) RETURN t.country, count(t)",
         // named rel
         "MATCH (p:Person {id: 1})-[r:FOLLOWS*1..2]->(t:Person) RETURN t.country, count(t)",
-        // named path
-        "MATCH path = (p:Person {id: 1})-[:FOLLOWS*1..2]->(t:Person) RETURN t.country, count(path)",
+        // named path (materialized via nodes(path), so path elision cannot drop it)
+        "MATCH path = (p:Person {id: 1})-[:FOLLOWS*1..2]->(t:Person) RETURN t.country, count(nodes(path))",
         // collect(...) is non-parallel-mergeable and declines cleanly to Walker
         "MATCH (p:Person {id: 1})-[:FOLLOWS*1..2]->(t:Person) RETURN t.country, collect(t.id)",
     ] {
