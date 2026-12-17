@@ -115,6 +115,7 @@ mod explain_profile;
 mod filter_limit_early_stop;
 mod finish_discards_match_rows;
 mod float16_coordinate_types_gate;
+mod fold_set_into_create_node;
 mod folder_codec;
 mod folder_codec_gate;
 mod foreach_create_shadow;

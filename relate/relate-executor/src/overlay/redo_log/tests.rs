@@ -13,6 +13,25 @@ fn drop_index(name: &str) -> RedoOp {
     RedoOp::DropIndex { name: name.into() }
 }
 
+fn set_prop(id: i64, key: &str, value: Value) -> RedoOp {
+    RedoOp::SetNodeProp {
+        id: id.into(),
+        key: key.into(),
+        value,
+    }
+}
+
+fn remove_prop(id: i64, key: &str) -> RedoOp {
+    RedoOp::RemoveNodeProp {
+        id: id.into(),
+        key: key.into(),
+    }
+}
+
+fn delete_node(id: i64) -> RedoOp {
+    RedoOp::DeleteNode { id: id.into() }
+}
+
 #[test]
 fn catalog_ops_are_the_catalog_entries_in_log_order() {
     let mut log = RedoLog::default();
@@ -103,5 +122,173 @@ fn a_rollback_cursor_past_the_log_fails_loudly() {
         catalog: Vec::new(),
         validated: 0,
         validated_catalog: None,
+        fold_floor: 0,
     });
+}
+
+#[test]
+fn set_and_remove_node_prop_fold_into_same_statement_create_node() {
+    let mut log = RedoLog::default();
+
+    // Adjacent hot case
+    log.push(node(1));
+    log.push(set_prop(1, "a", Value::Int(10)));
+    log.push(set_prop(1, "b", Value::Int(20)));
+    assert_eq!(log.len(), 1);
+
+    // Non-adjacent multi-node case
+    log.push(node(2));
+    log.push(node(3));
+    log.push(set_prop(2, "x", Value::String("hello".into())));
+    log.push(set_prop(3, "y", Value::String("world".into())));
+    assert_eq!(log.len(), 3);
+
+    // Overwrite property
+    log.push(set_prop(1, "a", Value::Int(99)));
+    assert_eq!(log.len(), 3);
+
+    // Null removes property
+    log.push(set_prop(1, "b", Value::Null));
+    assert_eq!(log.len(), 3);
+
+    // RemoveNodeProp removes property
+    log.push(remove_prop(2, "x"));
+    assert_eq!(log.len(), 3);
+
+    let materialized = log.materialize();
+    assert_eq!(materialized.len(), 3);
+
+    match &materialized[0] {
+        RedoOp::CreateNode { id, properties, .. } => {
+            assert_eq!(*id, NodeId::from(1i64));
+            assert_eq!(properties.get("a"), Some(&Value::Int(99)));
+            assert_eq!(properties.get("b"), None);
+        }
+        other => panic!("expected CreateNode, got {other:?}"),
+    }
+
+    match &materialized[1] {
+        RedoOp::CreateNode { id, properties, .. } => {
+            assert_eq!(*id, NodeId::from(2i64));
+            assert!(properties.is_empty());
+        }
+        other => panic!("expected CreateNode, got {other:?}"),
+    }
+
+    match &materialized[2] {
+        RedoOp::CreateNode { id, properties, .. } => {
+            assert_eq!(*id, NodeId::from(3i64));
+            assert_eq!(properties.get("y"), Some(&Value::String("world".into())));
+        }
+        other => panic!("expected CreateNode, got {other:?}"),
+    }
+}
+
+#[test]
+fn does_not_fold_past_validated_cursor() {
+    let mut log = RedoLog::default();
+    log.push(node(1));
+    let (_, end) = log.unvalidated();
+    log.mark_validated(end);
+
+    log.push(set_prop(1, "a", Value::Int(1)));
+    assert_eq!(log.len(), 2);
+
+    let ops = log.materialize();
+    assert_eq!(ops.len(), 2);
+    match &ops[0] {
+        RedoOp::CreateNode { id, properties, .. } => {
+            assert_eq!(*id, NodeId::from(1i64));
+            assert!(properties.is_empty());
+        }
+        other => panic!("expected CreateNode, got {other:?}"),
+    }
+    assert_eq!(ops[1], set_prop(1, "a", Value::Int(1)));
+}
+
+#[test]
+fn does_not_fold_past_rollback_cursor_and_restores_cleanly() {
+    let mut log = RedoLog::default();
+    log.push(node(1));
+    let cursor = log.cursor();
+
+    log.push(set_prop(1, "a", Value::Int(1)));
+    assert_eq!(log.len(), 2);
+
+    log.restore_cursor(cursor);
+    assert_eq!(log.len(), 1);
+
+    let ops = log.materialize();
+    assert_eq!(ops.len(), 1);
+    match &ops[0] {
+        RedoOp::CreateNode { id, properties, .. } => {
+            assert_eq!(*id, NodeId::from(1i64));
+            assert!(properties.is_empty());
+        }
+        other => panic!("expected CreateNode, got {other:?}"),
+    }
+}
+
+#[test]
+fn does_not_fold_past_catalog_op() {
+    let mut log = RedoLog::default();
+    log.push(node(1));
+    log.push(drop_index("idx"));
+    log.push(set_prop(1, "a", Value::Int(1)));
+    assert_eq!(log.len(), 3);
+
+    let ops = log.materialize();
+    assert_eq!(ops.len(), 3);
+    match &ops[0] {
+        RedoOp::CreateNode { id, properties, .. } => {
+            assert_eq!(*id, NodeId::from(1i64));
+            assert!(properties.is_empty());
+        }
+        other => panic!("expected CreateNode, got {other:?}"),
+    }
+    assert_eq!(ops[1], drop_index("idx"));
+    assert_eq!(ops[2], set_prop(1, "a", Value::Int(1)));
+}
+
+#[test]
+fn does_not_fold_after_delete_node() {
+    let mut log = RedoLog::default();
+    log.push(node(1));
+    log.push(delete_node(1));
+    log.push(set_prop(1, "a", Value::Int(1)));
+    assert_eq!(log.len(), 3);
+
+    let ops = log.materialize();
+    assert_eq!(ops.len(), 3);
+    match &ops[0] {
+        RedoOp::CreateNode { id, properties, .. } => {
+            assert_eq!(*id, NodeId::from(1i64));
+            assert!(properties.is_empty());
+        }
+        other => panic!("expected CreateNode, got {other:?}"),
+    }
+    assert_eq!(ops[1], delete_node(1));
+    assert_eq!(ops[2], set_prop(1, "a", Value::Int(1)));
+}
+
+#[test]
+fn does_not_fold_past_ops_since_snapshot() {
+    let mut log = RedoLog::default();
+    log.push(node(1));
+    let snapshot = log.ops_since(0).unwrap();
+    assert_eq!(snapshot.len(), 1);
+
+    log.push(set_prop(1, "a", Value::Int(1)));
+    assert_eq!(log.len(), 2);
+
+    let ops = log.materialize();
+    assert_eq!(ops.len(), 2);
+    match &ops[0] {
+        RedoOp::CreateNode { id, properties, .. } => {
+            assert_eq!(*id, NodeId::from(1i64));
+            assert!(properties.is_empty());
+        }
+        other => panic!("expected CreateNode, got {other:?}"),
+    }
+    assert_eq!(ops[1], set_prop(1, "a", Value::Int(1)));
 }

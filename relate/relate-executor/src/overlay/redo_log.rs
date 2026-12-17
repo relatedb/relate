@@ -10,7 +10,8 @@
 //! fingerprint follows the same protocol: it is remembered only after a
 //! validation returned `Ok` (ADR-0174).
 
-use std::collections::HashSet;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::sync::Arc;
 
@@ -143,14 +144,83 @@ pub(super) struct RedoLog {
     /// no diff: its slice holds every write the scratch has made, each
     /// checked against the full current catalog.
     validated_catalog: Option<ValidatedCatalog>,
+    /// Maps each still-foldable `CreateNode` `NodeId` to its index in `ops`.
+    created_nodes: HashMap<NodeId, usize>,
+    /// Lower bound in `ops` below which entries must never be mutated in place.
+    fold_floor: Cell<usize>,
 }
 
 impl RedoLog {
-    pub(super) fn push(&mut self, op: RedoOp) {
-        if op.is_catalog() {
-            self.catalog.push(self.ops.len());
+    fn foldable_create_props(&mut self, id: NodeId) -> Option<&mut Arc<PropertyMap>> {
+        let floor = self.validated.max(self.fold_floor.get());
+        let target_idx = if self.ops.len() > floor
+            && matches!(
+                self.ops.last(),
+                Some(LiveRedo::CreateNode { id: last_id, .. }) if *last_id == id
+            ) {
+            self.ops.len() - 1
+        } else {
+            let &idx = self.created_nodes.get(&id)?;
+            if idx < floor {
+                return None;
+            }
+            idx
+        };
+
+        match self.ops.get_mut(target_idx) {
+            Some(LiveRedo::CreateNode { properties, .. }) => Some(properties),
+            _ => None,
         }
-        self.ops.push(LiveRedo::from_op(op));
+    }
+
+    pub(super) fn push(&mut self, op: RedoOp) {
+        match op {
+            RedoOp::SetNodeProp { id, key, value } => {
+                if let Some(properties) = self.foldable_create_props(id) {
+                    let map = Arc::make_mut(properties);
+                    if value.is_null() {
+                        map.remove(&key);
+                    } else {
+                        map.insert(key, value);
+                    }
+                    return;
+                }
+                self.ops.push(LiveRedo::Other(Box::new(RedoOp::SetNodeProp {
+                    id,
+                    key,
+                    value,
+                })));
+            }
+            RedoOp::RemoveNodeProp { id, key } => {
+                if let Some(properties) = self.foldable_create_props(id) {
+                    Arc::make_mut(properties).remove(&key);
+                    return;
+                }
+                self.ops
+                    .push(LiveRedo::Other(Box::new(RedoOp::RemoveNodeProp {
+                        id,
+                        key,
+                    })));
+            }
+            other => {
+                if let RedoOp::DeleteNode { id } = &other {
+                    self.created_nodes.remove(id);
+                }
+                let is_catalog = other.is_catalog();
+                let idx = self.ops.len();
+                if is_catalog {
+                    self.catalog.push(idx);
+                }
+                let live = LiveRedo::from_op(other);
+                if let LiveRedo::CreateNode { id, .. } = &live {
+                    self.created_nodes.insert(*id, idx);
+                }
+                self.ops.push(live);
+                if is_catalog {
+                    self.fold_floor.set(self.ops.len());
+                }
+            }
+        }
     }
 
     /// Bytes of the reserved redo buffer. Create slots are the compact
@@ -211,7 +281,11 @@ impl RedoLog {
     /// commit-cap tally) refuses it, because reading it as nothing would
     /// silently undercount. `from == len` is an ordinary empty delta.
     pub(super) fn ops_since(&self, from: usize) -> Option<Vec<RedoOp>> {
-        (from <= self.ops.len()).then(|| self.ops[from..].iter().map(LiveRedo::to_op).collect())
+        (from <= self.ops.len()).then(|| {
+            self.fold_floor
+                .set(self.fold_floor.get().max(self.ops.len()));
+            self.ops[from..].iter().map(LiveRedo::to_op).collect()
+        })
     }
 
     /// The ops appended after `cursor` — the ones a rollback to it would drop.
@@ -251,6 +325,7 @@ impl RedoLog {
             self.ops.len()
         );
         self.validated = end;
+        self.created_nodes.retain(|_, idx| *idx >= end);
     }
 
     /// The catalog the last successful validation ran against (ADR-0174).
@@ -271,11 +346,14 @@ impl RedoLog {
     /// a quadratic by-value copy on the no-sink path where each batch
     /// re-captures over an ever-growing log.
     pub(super) fn cursor(&self) -> RedoCursor {
+        let prev_floor = self.fold_floor.get();
+        self.fold_floor.set(prev_floor.max(self.ops.len()));
         RedoCursor {
             len: self.ops.len(),
             catalog: self.catalog.clone(),
             validated: self.validated,
             validated_catalog: self.validated_catalog.clone(),
+            fold_floor: prev_floor,
         }
     }
 
@@ -298,6 +376,8 @@ impl RedoLog {
             self.ops.len()
         );
         self.ops.truncate(cursor.len);
+        self.created_nodes.retain(|_, idx| *idx < cursor.len);
+        self.fold_floor.set(cursor.fold_floor);
         self.catalog = cursor.catalog;
         self.validated = cursor.validated;
         self.validated_catalog = cursor.validated_catalog;
@@ -312,6 +392,7 @@ pub(super) struct RedoCursor {
     catalog: Vec<usize>,
     validated: usize,
     validated_catalog: Option<ValidatedCatalog>,
+    fold_floor: usize,
 }
 
 #[cfg(test)]
