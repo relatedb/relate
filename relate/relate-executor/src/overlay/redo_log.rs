@@ -150,13 +150,16 @@ const fn fold_bucket_stride() -> u64 {
 }
 
 /// Explicit lifecycle state machine for [`FoldIndex`]:
-/// - `Empty`: no unsealed `CreateNode` exists yet (zero allocation; `SET`-only
-///   statements exit `try_fold` in one branch without scanning `ops`).
+/// - `Empty`: no unsealed `CreateNode` exists yet (`SET`-only statements exit
+///   `try_fold` in one branch without scanning `ops`).
 /// - `Lazy { unsealed_start }`: at least one unsealed `CreateNode` exists at or
 ///   after `unsealed_start`, and no additive `SetNodeProp` has arrived yet
-///   (zero `IdMap` hashing or growth on `CREATE`-only statements).
+///   (no hashing or map inserts on `CREATE`-only statements).
 /// - `Indexed`: `FoldIndex::nodes` holds the active foldable `CreateNode` slots
 ///   since the last seal.
+///
+/// Any retained `IdMap` capacity lives on `FoldIndex::nodes` and is priced by
+/// [`FoldIndex::resident_bytes`] in every state (zero before the first fold).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum FoldState {
     #[default]
@@ -189,9 +192,10 @@ struct FoldIndex {
     /// Active foldable `CreateNode` lifecycle; reset to [`FoldState::Empty`] by
     /// [`Self::seal`] so operations before a seal boundary cannot be folded into.
     state: FoldState,
-    /// Materialized map of still-foldable `CreateNode` slots; populated only
-    /// while `state == FoldState::Indexed` and cleared in place by [`Self::seal`]
-    /// so retained capacity stays charged consistently across seal boundaries.
+    /// Reusable `IdMap` buffer for active foldable `CreateNode` slots; empty in
+    /// `Empty`/`Lazy` states, populated by [`Self::materialize`] on transition
+    /// to `Indexed`, and cleared in place by [`Self::seal`] so retained
+    /// capacity stays charged consistently across seal boundaries.
     nodes: IdMap<NodeId, FoldTarget>,
     /// Cumulative property-map heap bytes billed for folded `CreateNode` payloads.
     billed_map_bytes: u64,
@@ -228,16 +232,21 @@ impl FoldIndex {
         self.state = FoldState::Empty;
     }
 
-    fn entry(&mut self, id: NodeId, ops: &[LiveRedo]) -> Option<FoldSlot<'_>> {
-        match self.state {
-            FoldState::Empty => return None,
-            FoldState::Lazy { unsealed_start } => {
-                for (offset, live) in ops[unsealed_start..].iter().enumerate() {
-                    apply_fold_op(&mut self.nodes, unsealed_start + offset, live);
-                }
-                self.state = FoldState::Indexed;
+    /// Transition `Lazy { unsealed_start }` to `Indexed` by replaying
+    /// `ops[unsealed_start..]` into `self.nodes` as one owned state step.
+    fn materialize(&mut self, ops: &[LiveRedo]) {
+        if let FoldState::Lazy { unsealed_start } = self.state {
+            for (offset, live) in ops[unsealed_start..].iter().enumerate() {
+                apply_fold_op(&mut self.nodes, unsealed_start + offset, live);
             }
-            FoldState::Indexed => {}
+            self.state = FoldState::Indexed;
+        }
+    }
+
+    fn entry(&mut self, id: NodeId, ops: &[LiveRedo]) -> Option<FoldSlot<'_>> {
+        self.materialize(ops);
+        if self.state != FoldState::Indexed {
+            return None;
         }
         self.nodes.get_mut(&id).map(|target| FoldSlot {
             target,
