@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use relate_core::{NodeId, Value};
+use relate_names::{LabelId, PropKeyId};
 
 use crate::group_key::GroupKey;
 
@@ -42,10 +43,6 @@ impl Graph {
             return Some(Vec::new());
         };
 
-        let lids = [lid];
-        let kvs = [(kid, probe.value)];
-        let mut walk = RecheckWalk::borrowed(self, &lids, &kvs, ts, cap);
-
         match probe.route {
             EqualityRoute::Scan => {
                 if consult == StoreConsult::Consult {
@@ -72,14 +69,33 @@ impl Graph {
                         return Some(ids);
                     }
                 }
-                self.postings_equality_each(lid, kid, &gk, |id| walk.visit(id));
-                Some(walk.finish())
+                self.recheck_pair(lid, kid, probe.value, ts, cap, |walk| {
+                    self.postings_equality_each(lid, kid, &gk, |id| walk.visit(id));
+                    Some(())
+                })
             }
-            EqualityRoute::Declared => {
-                self.range_equality_each(lid, kid, probe.value, |id| walk.visit(id))?;
-                Some(walk.finish())
-            }
+            EqualityRoute::Declared => self.recheck_pair(lid, kid, probe.value, ts, cap, |walk| {
+                self.range_equality_each(lid, kid, probe.value, |id| walk.visit(id))
+            }),
         }
+    }
+
+    /// Drive a stack-borrowed [`RecheckWalk`] over a single `(lid, kid) = value`
+    /// candidate stream, returning `None` if the stream declines to serve.
+    fn recheck_pair(
+        &self,
+        lid: LabelId,
+        kid: PropKeyId,
+        value: &Value,
+        ts: u64,
+        cap: Option<usize>,
+        drive: impl FnOnce(&mut RecheckWalk<'_, '_>) -> Option<()>,
+    ) -> Option<Vec<NodeId>> {
+        let lids = [lid];
+        let kvs = [(kid, value)];
+        let mut walk = RecheckWalk::borrowed(self, &lids, &kvs, ts, cap);
+        drive(&mut walk)?;
+        Some(walk.finish())
     }
 
     /// The single-property equality serve shared by capped and uncapped seeks
@@ -109,15 +125,12 @@ impl Graph {
         key: &str,
         value: &Value,
     ) -> EqualityRoute {
-        let (Some(lid), Some(kid)) = (self.interner.label_id(label), self.interner.key_id(key))
-        else {
-            return EqualityRoute::Scan;
-        };
-        if self.range_serves_pair(lid, kid) {
-            EqualityRoute::Declared
-        } else {
-            Self::postings_or_scan_route(std::slice::from_ref(value))
+        if let (Some(lid), Some(kid)) = (self.interner.label_id(label), self.interner.key_id(key)) {
+            if self.range_serves_pair(lid, kid) {
+                return EqualityRoute::Declared;
+            }
         }
+        Self::postings_or_scan_route(std::slice::from_ref(value))
     }
 
     pub(crate) fn lookup_single_prop_upto_at(

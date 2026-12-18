@@ -45,7 +45,7 @@ impl EqualityValues {
     fn indexable(&self) -> impl Iterator<Item = (&Value, GroupKey)> + '_ {
         self.as_slice()
             .iter()
-            .filter_map(|v| GroupKey::for_property_index(v).map(|gk| (v, gk)))
+            .filter_map(|v| GroupKey::for_equality_probe(v).map(|gk| (v, gk)))
     }
 
     pub(in crate::graph) fn indexable_values(&self) -> impl Iterator<Item = &Value> {

@@ -348,10 +348,8 @@ impl Graph {
     ) -> EqualityRoute {
         if self.range_serves_key(labels, key) {
             EqualityRoute::Declared
-        } else if self.smallest_serve_pair(labels, key).is_some() {
-            Self::postings_or_scan_route(values)
         } else {
-            EqualityRoute::Scan
+            Self::postings_or_scan_route(values)
         }
     }
 
@@ -404,7 +402,7 @@ impl Graph {
         let Some((key, value)) = props.first_key_value() else {
             return Vec::new();
         };
-        let Some(gk) = GroupKey::for_property_index(value) else {
+        let Some(gk) = GroupKey::for_equality_probe(value) else {
             return Vec::new();
         };
         let Some((lid, kid)) = self.smallest_serve_pair(labels, key) else {
