@@ -64,15 +64,7 @@ fn assert_search_plan(result: &relate::QueryResult, context: &str) {
 
 /// `(id, score bits)` rows in answer order for bit-identical differential checks.
 fn answer(c: &mut Connection, statement: &str, p: &BTreeMap<String, Value>) -> Vec<(i64, u64)> {
-    c.query_with_params(statement, p.clone())
-        .unwrap()
-        .rows
-        .iter()
-        .map(|row| match (&row[0], &row[1]) {
-            (Value::Int(id), Value::Float(s)) => (*id, s.to_bits()),
-            other => panic!("expected (int id, float score), got {other:?}"),
-        })
-        .collect()
+    common::fulltext::score_bits(&c.query_with_params(statement, p.clone()).unwrap().rows)
 }
 
 /// Uncommitted-overlay oracle: an unrelated uncommitted write inside a rolled-back

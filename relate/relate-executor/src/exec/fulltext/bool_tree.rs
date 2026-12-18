@@ -69,15 +69,41 @@ enum EvalNode {
     Group(EvalGroup),
 }
 
+impl EvalNode {
+    /// Whether this node can still admit a document given which leaves
+    /// have a live stream: a leaf needs its stream, a group defers to
+    /// [`EvalGroup::can_match`].
+    fn can_match(&self, live: &impl Fn(usize) -> bool) -> bool {
+        match self {
+            Self::Leaf(leaf) => live(*leaf),
+            Self::Group(group) => group.can_match(live),
+        }
+    }
+}
+
 impl EvalGroup {
-    /// Whether a required leaf of this group's own clauses has no source for
-    /// which `live` holds: the intersection is then empty whatever the other
-    /// clauses hold, so the merge need not read further.
-    pub(super) fn has_unsatisfiable_must(&self, live: impl Fn(usize) -> bool) -> bool {
-        self.clauses.iter().any(|clause| {
-            clause.occur == Occur::Must
-                && matches!(clause.node, EvalNode::Leaf(leaf) if !live(leaf))
-        })
+    /// Whether some required clause of this group cannot match: the
+    /// intersection is then empty whatever the other clauses hold, so the
+    /// merge need not read further. Only a required clause can veto the
+    /// whole query before the merge.
+    pub(super) fn has_unsatisfiable_must(&self, live: &impl Fn(usize) -> bool) -> bool {
+        self.clauses
+            .iter()
+            .any(|c| c.occur == Occur::Must && !c.node.can_match(live))
+    }
+
+    /// The necessary condition [`Self::eval`]'s admission rule imposes:
+    /// every `Must` can match, or - with no `Must` - some `Should` can. A
+    /// live stream is necessary, not sufficient (two live streams need not
+    /// share a document); a `MustNot` only ever excludes, so it is ignored.
+    fn can_match(&self, live: &impl Fn(usize) -> bool) -> bool {
+        if self.clauses.iter().any(|c| c.occur == Occur::Must) {
+            !self.has_unsatisfiable_must(live)
+        } else {
+            self.clauses
+                .iter()
+                .any(|c| c.occur == Occur::Should && c.node.can_match(live))
+        }
     }
 
     /// Evaluate Lucene `BooleanQuery` semantics for this group on the current

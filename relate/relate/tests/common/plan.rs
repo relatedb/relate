@@ -262,6 +262,22 @@ pub fn vector_scanning_node(result: &relate::QueryResult) -> &relate::PlanNode {
     .expect("an operator reports the vector scan")
 }
 
+/// The operator carrying the fulltext-scan group — the one operator that
+/// owns it.
+pub fn fulltext_scanning_node(result: &relate::QueryResult) -> &relate::PlanNode {
+    find_node_where(plan(result), |node| {
+        metrics(node).is_some_and(|m| m.fulltext_scan.ran())
+    })
+    .expect("an operator reports the fulltext scan")
+}
+
+/// The fulltext-scan counters of a PROFILE result.
+pub fn fulltext_scan(result: &relate::QueryResult) -> relate::FulltextScanCounters {
+    metrics(fulltext_scanning_node(result))
+        .unwrap()
+        .fulltext_scan
+}
+
 /// The operator carrying the `COMBINE` clause's per-source records
 /// (ADR-0897 §9) — the node a source-record probe and a wire-arg read
 /// share.

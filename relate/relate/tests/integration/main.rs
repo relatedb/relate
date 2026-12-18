@@ -130,6 +130,7 @@ mod fulltext_grouping_and_modifiers;
 mod fulltext_phrases;
 mod fulltext_prefix_directory;
 mod fulltext_query_strictness;
+mod fulltext_required_group_profile;
 mod fulltext_search_semantics;
 mod fulltext_term_resolution;
 mod function_catalogue_names;

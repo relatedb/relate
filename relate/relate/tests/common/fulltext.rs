@@ -61,10 +61,46 @@ impl AnalyzerOverride<'_> {
     }
 }
 
-/// The SEARCH-clause statement prefix for one fulltext query — the one
-/// spelling of the clause the family issues; the caller appends its own
+/// How a SEARCH clause spells its query operand: a quoted literal, or the
+/// `$q` parameter the caller binds. A spelling variant is a variant, not a
+/// second statement template.
+#[derive(Clone, Copy)]
+pub enum QuerySource<'a> {
+    /// `'<query>'` inline in the statement.
+    Literal(&'a str),
+    /// `$q`; the caller binds the parameter.
+    Param,
+}
+
+impl QuerySource<'_> {
+    fn operand(self) -> String {
+        match self {
+            Self::Literal(query) => format!("'{query}'"),
+            Self::Param => "$q".to_string(),
+        }
+    }
+}
+
+/// The SEARCH-clause statement prefix for one fulltext query operand — the
+/// one spelling of the clause the family issues; the caller appends its own
 /// projection. `analyzer` is the `WITH ANALYZER` slot; `Absent` omits the
 /// clause, so the query follows the index's own analyzer (ADR-0636).
+pub fn search_statement_from(
+    label: &str,
+    index: &str,
+    source: QuerySource<'_>,
+    analyzer: AnalyzerOverride<'_>,
+    limit: u32,
+) -> String {
+    let analyzer = analyzer.clause();
+    let operand = source.operand();
+    format!(
+        "MATCH (n:{label}) \
+         SEARCH n IN (FULLTEXT INDEX {index} FOR {operand}{analyzer} LIMIT {limit})"
+    )
+}
+
+/// [`search_statement_from`] with the query spelled inline.
 pub fn search_statement(
     label: &str,
     index: &str,
@@ -72,11 +108,18 @@ pub fn search_statement(
     analyzer: AnalyzerOverride<'_>,
     limit: u32,
 ) -> String {
-    let analyzer = analyzer.clause();
-    format!(
-        "MATCH (n:{label}) \
-         SEARCH n IN (FULLTEXT INDEX {index} FOR '{query}'{analyzer} LIMIT {limit})"
-    )
+    search_statement_from(label, index, QuerySource::Literal(query), analyzer, limit)
+}
+
+/// `(id, score bits)` rows in answer order — the bit-identical differential
+/// shape over a `RETURN id, score` projection.
+pub fn score_bits(rows: &[Vec<relate::Value>]) -> Vec<(i64, u64)> {
+    rows.iter()
+        .map(|row| match (&row[0], &row[1]) {
+            (relate::Value::Int(id), relate::Value::Float(s)) => (*id, s.to_bits()),
+            other => panic!("expected (int id, float score), got {other:?}"),
+        })
+        .collect()
 }
 
 /// The `db.index.fulltext.queryNodes` statement prefix — the one spelling

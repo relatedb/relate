@@ -119,7 +119,7 @@ pub(super) fn rank_streamed(
     // any posting entry is read.
     if compiled
         .eval
-        .has_unsatisfiable_must(|leaf| compiled.cursors.iter().any(|c| c.leaf == leaf))
+        .has_unsatisfiable_must(&|leaf| compiled.cursors.iter().any(|c| c.leaf == leaf))
     {
         return Ok(Vec::new());
     }
@@ -229,7 +229,7 @@ fn merge(
     // Positioning read each source's first entry; a required leaf none of
     // whose sources has a document (a phrase whose terms never line up)
     // ends the scan here.
-    if scan.eval_root.has_unsatisfiable_must(|leaf| {
+    if scan.eval_root.has_unsatisfiable_must(&|leaf| {
         cursors
             .iter()
             .zip(&frontier.heads)

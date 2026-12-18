@@ -63,6 +63,13 @@ fn every_clause_shape_reports_its_documented_work() {
         ("\"alpha beta\"", (1, 1)),
         ("\"beta alpha\"", (0, 0)),
         // Grouping parentheses and +/-/! modifiers: same leaf-read & admit work.
+        ("alpha AND (missing OR absent)", (0, 0)),
+        ("alpha AND (beta AND absent)", (0, 0)),
+        ("alpha AND (missing OR (absent AND gamma))", (0, 0)),
+        ("alpha AND (beta OR absent)", (4, 1)),
+        ("alpha OR (missing AND absent)", (2, 2)),
+        ("alpha AND (+beta -absent)", (4, 1)),
+        ("alpha AND (\"beta alpha\" OR absent)", (0, 0)),
         ("(alpha OR beta) AND gamma", (5, 0)),
         ("(alpha OR gamma) AND beta", (5, 1)),
         ("+alpha -beta", (4, 1)),
