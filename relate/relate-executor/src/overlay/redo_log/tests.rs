@@ -280,3 +280,24 @@ fn restoring_a_deleted_node_restores_its_fold_entry() {
         other => panic!("expected CreateNode, got {other:?}"),
     }
 }
+
+#[test]
+fn set_after_remove_does_not_reorder_before_remove() {
+    let mut log = RedoLog::default();
+    log.push(node(1));
+    log.push(set_prop(1, "a", Value::Int(1)));
+    assert_eq!(log.len(), 1);
+
+    // Removing retires the node's fold entry so a subsequent set replays in order.
+    log.push(remove_prop(1, "a"));
+    log.push(set_prop(1, "a", Value::Int(2)));
+    assert_eq!(log.len(), 3);
+
+    let ops = log.materialize();
+    assert_eq!(
+        ops[0],
+        RedoOp::create_node(1, Vec::new(), BTreeMap::from([("a".into(), Value::Int(1))]))
+    );
+    assert_eq!(ops[1], remove_prop(1, "a"));
+    assert_eq!(ops[2], set_prop(1, "a", Value::Int(2)));
+}

@@ -213,29 +213,57 @@ fn assert_case_8(conn: &mut Connection) {
 }
 
 type CaseFn = fn(&mut Connection);
-type Case = (&'static str, CaseFn, CaseFn);
+
+struct Case {
+    seed: CaseFn,
+    check: CaseFn,
+}
 
 const CASES: &[Case] = &[
-    ("case_1", seed_case_1, assert_case_1),
-    ("case_2", seed_case_2, assert_case_2),
-    ("case_3", seed_case_3, assert_case_3),
-    ("case_4", seed_case_4, assert_case_4),
-    ("case_5", seed_case_5, assert_case_5),
-    ("case_6", seed_case_6, assert_case_6),
-    ("case_7", seed_case_7, assert_case_7),
-    ("case_8", seed_case_8, assert_case_8),
+    Case {
+        seed: seed_case_1,
+        check: assert_case_1,
+    },
+    Case {
+        seed: seed_case_2,
+        check: assert_case_2,
+    },
+    Case {
+        seed: seed_case_3,
+        check: assert_case_3,
+    },
+    Case {
+        seed: seed_case_4,
+        check: assert_case_4,
+    },
+    Case {
+        seed: seed_case_5,
+        check: assert_case_5,
+    },
+    Case {
+        seed: seed_case_6,
+        check: assert_case_6,
+    },
+    Case {
+        seed: seed_case_7,
+        check: assert_case_7,
+    },
+    Case {
+        seed: seed_case_8,
+        check: assert_case_8,
+    },
 ];
 
 fn seed_all_cases(conn: &mut Connection) {
     setup_schema(conn);
-    for (_name, seed, _) in CASES {
-        seed(conn);
+    for case in CASES {
+        (case.seed)(conn);
     }
 }
 
 fn assert_all_cases(conn: &mut Connection) {
-    for (_name, _, check) in CASES {
-        check(conn);
+    for case in CASES {
+        (case.check)(conn);
     }
 }
 

@@ -175,6 +175,22 @@ impl RedoLog {
         Some(Arc::make_mut(properties))
     }
 
+    /// Returns the `NodeId` whose foldable `CreateNode` entry must be retired
+    /// when `op` is appended without folding (a delete, property removal, or
+    /// null property set): retiring the entry prevents a later `SetNodeProp`
+    /// from folding ahead of the removal and replaying out of order.
+    fn retires_fold_target(op: &RedoOp) -> Option<NodeId> {
+        match op {
+            RedoOp::DeleteNode { id } | RedoOp::RemoveNodeProp { id, .. } => Some(*id),
+            RedoOp::SetNodeProp { id, value, .. } if value.is_null() => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Attempt to fold an additive (`!value.is_null()`) `SetNodeProp` into the
+    /// node's unsealed `CreateNode`. Null sets and `RemoveNodeProp` are never
+    /// folded so `RedoLog::mentions(PropertyKey)` never drops a key mention
+    /// and subsequent sets cannot reorder ahead of a removal.
     fn try_fold(&mut self, op: RedoOp) -> Option<RedoOp> {
         match op {
             RedoOp::SetNodeProp { id, key, value } if !value.is_null() => {
@@ -194,20 +210,18 @@ impl RedoLog {
             return;
         };
 
-        if let RedoOp::DeleteNode { id } = &op {
-            self.created_nodes.remove(id);
+        if let Some(id) = Self::retires_fold_target(&op) {
+            self.created_nodes.remove(&id);
         }
         let is_catalog = op.is_catalog();
         let idx = self.ops.len();
-        if is_catalog {
-            self.catalog.push(idx);
-        }
         let live = LiveRedo::from_op(op);
         if let LiveRedo::CreateNode { id, .. } = &live {
             self.created_nodes.insert(*id, idx);
         }
         self.ops.push(live);
         if is_catalog {
+            self.catalog.push(idx);
             self.seal_foldable();
         }
     }
@@ -368,10 +382,16 @@ impl RedoLog {
         self.catalog.retain(|&i| i < cursor.len);
 
         // Rebuild `created_nodes` from the foldable suffix `ops[fold_floor..]`
-        // so a rolled-back `DeleteNode` restores its fold entry and `created_nodes`
-        // is 100% exact.
+        // so a rolled-back delete/remove restores its fold entry and `created_nodes`
+        // stays exact.
+        assert!(
+            self.state.fold_floor <= self.ops.len(),
+            "restored fold_floor {} past the redo log ({} ops)",
+            self.state.fold_floor,
+            self.ops.len()
+        );
         self.created_nodes.clear();
-        let start = self.state.fold_floor.min(self.ops.len());
+        let start = self.state.fold_floor;
         for (rel_idx, live) in self.ops[start..].iter().enumerate() {
             let idx = start + rel_idx;
             match live {
@@ -379,8 +399,8 @@ impl RedoLog {
                     self.created_nodes.insert(*id, idx);
                 }
                 LiveRedo::Other(op) => {
-                    if let RedoOp::DeleteNode { id } = op.as_ref() {
-                        self.created_nodes.remove(id);
+                    if let Some(id) = Self::retires_fold_target(op.as_ref()) {
+                        self.created_nodes.remove(&id);
                     }
                 }
             }
