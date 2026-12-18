@@ -795,29 +795,12 @@ impl Graph {
         prop_row_of(&nodes, id, ts, kid)
     }
 
-    /// The store's single-property equality arm for point seeks: avoids
-    /// allocating label and property key vectors when the attached store
-    /// answers for `(label, key, value)`.
-    pub(in crate::graph) fn store_single_prop_equality(
-        &self,
-        label: &str,
-        key: &str,
-        value: &Value,
-        ts: u64,
-        cap: Option<usize>,
-    ) -> Option<Vec<NodeId>> {
-        let store = self.serving_store(ts)?;
-        let (kid, lids) = self.resolved_serving(store, &[label], key)?;
-        let ids = store.equality(&lids, kid, std::slice::from_ref(value), cap)?;
-        store_answer(ids)
-    }
-
     /// The store's `=` / `IN` arm for the executor's equality serves. `cap`
     /// is the capped serve's stop (`cap + 1`); `None` answers in full. `None`
     /// leaves the lookup to the index route.
     pub(crate) fn prop_store_equality(
         &self,
-        labels: &[String],
+        labels: &[impl AsRef<str>],
         key: &str,
         values: &[Value],
         ts: u64,
@@ -929,16 +912,7 @@ impl Graph {
         if !store.carries(kid) {
             return None;
         }
-        let lids = self.interned_labels(labels)?;
+        let lids = self.intern_labels(labels)?;
         Some((kid, lids))
-    }
-
-    /// The interned ids of every label, or `None` when one was never
-    /// interned (no node carries it, so the answer is empty).
-    fn interned_labels(&self, labels: &[impl AsRef<str>]) -> Option<Vec<LabelId>> {
-        labels
-            .iter()
-            .map(|label| self.label_id(label.as_ref()))
-            .collect()
     }
 }

@@ -30,7 +30,8 @@ impl Graph {
         cap: Option<usize>,
         consult: StoreConsult,
     ) -> Option<Vec<NodeId>> {
-        if probe.value.is_null() || matches!(probe.value, Value::Float(f) if f.is_nan()) {
+        let gk = GroupKey::for_property_index(probe.value);
+        if probe.value.is_null() || gk.is_none() {
             return Some(Vec::new());
         }
 
@@ -44,30 +45,31 @@ impl Graph {
         match probe.route {
             EqualityRoute::Scan => {
                 if consult == StoreConsult::Consult {
-                    self.store_single_prop_equality(probe.label, probe.key, probe.value, ts, cap)
+                    self.prop_store_equality(
+                        &[probe.label],
+                        probe.key,
+                        std::slice::from_ref(probe.value),
+                        ts,
+                        cap,
+                    )
                 } else {
                     None
                 }
             }
             EqualityRoute::Postings => {
                 if self.store_preempts_cold_pair(consult, (lid, kid), ts) {
-                    if let Some(ids) = self.store_single_prop_equality(
-                        probe.label,
+                    if let Some(ids) = self.prop_store_equality(
+                        &[probe.label],
                         probe.key,
-                        probe.value,
+                        std::slice::from_ref(probe.value),
                         ts,
                         cap,
                     ) {
                         return Some(ids);
                     }
                 }
-                let Some(gk) = GroupKey::for_property_index(probe.value) else {
-                    return Some(Vec::new());
-                };
-                let lids = [lid];
-                let kv = (kid, probe.value);
-                let kvs = [kv];
-                let mut walk = self.recheck_walk(Some((&lids[..], &kvs[..])), ts, cap);
+                let gk = gk.expect("checked");
+                let mut walk = self.recheck_walk_single(lid, kid, probe.value, ts, cap);
                 self.with_prop_pair(lid, kid, |st| {
                     for &id in st.postings.ids(&gk) {
                         if walk.visit(id).is_break() {
@@ -78,10 +80,7 @@ impl Graph {
                 Some(walk.finish())
             }
             EqualityRoute::Declared => {
-                let lids = [lid];
-                let kv = (kid, probe.value);
-                let kvs = [kv];
-                let mut walk = self.recheck_walk(Some((&lids[..], &kvs[..])), ts, cap);
+                let mut walk = self.recheck_walk_single(lid, kid, probe.value, ts, cap);
                 self.range_equality_each(lid, kid, probe.value, |id| walk.visit(id))?;
                 Some(walk.finish())
             }
@@ -119,7 +118,7 @@ impl Graph {
         else {
             return EqualityRoute::Scan;
         };
-        if self.indexes.range_pairs.contains_key(&(lid, kid)) {
+        if self.range_serves_pair(lid, kid) {
             EqualityRoute::Declared
         } else {
             Self::postings_or_scan_route(std::slice::from_ref(value))

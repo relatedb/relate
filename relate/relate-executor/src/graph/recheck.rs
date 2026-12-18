@@ -13,20 +13,10 @@ use super::{visible_version, Graph};
 
 pub(in crate::graph) type PropRecheck<'a> = (PropKeyId, &'a Value);
 
-pub(in crate::graph) struct ResolvedRecheck<'a> {
-    target: Option<(Vec<LabelId>, Vec<PropRecheck<'a>>)>,
-    ts: u64,
-    cap: Option<usize>,
-}
-
-impl<'a> ResolvedRecheck<'a> {
-    pub(in crate::graph) fn walk<'g>(&self, graph: &'g Graph) -> RecheckWalk<'_, 'g> {
-        let target = self
-            .target
-            .as_ref()
-            .map(|(lids, kvs)| (lids.as_slice(), kvs.as_slice()));
-        graph.recheck_walk(target, self.ts, self.cap)
-    }
+enum RecheckTarget<'a> {
+    Single(LabelId, PropKeyId, &'a Value),
+    Multi(Vec<LabelId>, Vec<PropRecheck<'a>>),
+    Unmatched,
 }
 
 /// The fixed half of an equality re-check walk — what every examined
@@ -35,7 +25,7 @@ impl<'a> ResolvedRecheck<'a> {
 /// into interned slices for [`RecheckWalk`].
 pub(in crate::graph) struct RecheckSpec<'a> {
     /// Every pattern label and property, interned into slices and re-verified
-    /// per candidate by [`Graph::raw_node_matches_kvs`].
+    /// per candidate by [`raw_node_matches_kvs`].
     pub(in crate::graph) labels: &'a [String],
     pub(in crate::graph) props: &'a BTreeMap<String, Value>,
     /// The snapshot the re-check verifies against.
@@ -46,9 +36,9 @@ pub(in crate::graph) struct RecheckSpec<'a> {
 }
 
 impl<'a> RecheckSpec<'a> {
-    /// Intern all labels and property keys against `graph`, fail-closed
-    /// returning `None` if any label or property key was never interned.
-    pub(in crate::graph) fn resolve(&self, graph: &Graph) -> ResolvedRecheck<'a> {
+    /// Build a [`RecheckWalk`] directly from this specification, resolving
+    /// the pattern's labels and property keys against `graph`.
+    pub(in crate::graph) fn walk<'g>(&self, graph: &'g Graph) -> RecheckWalk<'a, 'g> {
         let target = (|| {
             let lids = graph.intern_labels(self.labels)?;
             let kvs = self
@@ -58,10 +48,16 @@ impl<'a> RecheckSpec<'a> {
                 .collect::<Option<Vec<_>>>()?;
             Some((lids, kvs))
         })();
-        ResolvedRecheck {
-            target,
+        RecheckWalk {
+            graph,
+            target: match target {
+                Some((lids, kvs)) => RecheckTarget::Multi(lids, kvs),
+                None => RecheckTarget::Unmatched,
+            },
             ts: self.ts,
             cap: self.cap,
+            matched: Vec::new(),
+            examined: 0,
         }
     }
 }
@@ -75,7 +71,7 @@ impl<'a> RecheckSpec<'a> {
 /// [`Self::visit`] and taking the answer from [`Self::finish`].
 pub(in crate::graph) struct RecheckWalk<'a, 'g> {
     graph: &'g Graph,
-    target: Option<(&'a [LabelId], &'a [PropRecheck<'a>])>,
+    target: RecheckTarget<'a>,
     ts: u64,
     cap: Option<usize>,
     matched: Vec<NodeId>,
@@ -86,9 +82,19 @@ impl RecheckWalk<'_, '_> {
     /// One examined candidate — the shared body; `Break` at the cap.
     pub(in crate::graph) fn visit(&mut self, id: NodeId) -> ControlFlow<()> {
         self.examined += 1;
-        let hit = self
-            .target
-            .is_some_and(|(lids, kvs)| self.graph.raw_node_matches_kvs(id, lids, kvs, self.ts));
+        let hit = match &self.target {
+            RecheckTarget::Single(lid, kid, value) => raw_node_matches_kvs(
+                self.graph,
+                id,
+                std::slice::from_ref(lid),
+                std::slice::from_ref(&(*kid, *value)),
+                self.ts,
+            ),
+            RecheckTarget::Multi(lids, kvs) => {
+                raw_node_matches_kvs(self.graph, id, lids, kvs, self.ts)
+            }
+            RecheckTarget::Unmatched => false,
+        };
         if hit {
             self.matched.push(id);
         }
@@ -110,46 +116,48 @@ impl RecheckWalk<'_, '_> {
 }
 
 impl Graph {
-    /// Begin one equality re-check walk over `target` slices at `ts` with `cap`.
-    pub(in crate::graph) fn recheck_walk<'a>(
+    /// Begin one equality re-check walk over a single label and property at `ts` with `cap`.
+    pub(in crate::graph) fn recheck_walk_single<'a>(
         &self,
-        target: Option<(&'a [LabelId], &'a [PropRecheck<'a>])>,
+        lid: LabelId,
+        kid: PropKeyId,
+        value: &'a Value,
         ts: u64,
         cap: Option<usize>,
     ) -> RecheckWalk<'a, '_> {
         RecheckWalk {
             graph: self,
-            target,
+            target: RecheckTarget::Single(lid, kid, value),
             ts,
             cap,
             matched: Vec::new(),
             examined: 0,
         }
     }
+}
 
-    /// Raw-version per-candidate re-check against multiple properties: true when
-    /// `id` has a visible version at `ts` carrying every label in `lids` and every
-    /// property in `kvs` passing `have.eq_non_null(v)`.
-    pub(in crate::graph) fn raw_node_matches_kvs(
-        &self,
-        id: NodeId,
-        lids: &[LabelId],
-        kvs: &[(PropKeyId, &Value)],
-        ts: u64,
-    ) -> bool {
-        self.nodes.get(&id).is_some_and(|vers| {
-            visible_version(&vers, ts).is_some_and(|ver| {
-                ver.live.has_labels(&self.interner, lids)
-                    && kvs.iter().all(|(kid, v)| {
-                        ver.live
-                            .props
-                            .view()
-                            .get(*kid)
-                            .is_some_and(|have| have.to_owned().eq_non_null(v))
-                    })
-            })
+/// Raw-version per-candidate re-check against multiple properties: true when
+/// `id` has a visible version at `ts` carrying every label in `lids` and every
+/// property in `kvs` passing `have.eq_non_null(v)`.
+fn raw_node_matches_kvs(
+    graph: &Graph,
+    id: NodeId,
+    lids: &[LabelId],
+    kvs: &[(PropKeyId, &Value)],
+    ts: u64,
+) -> bool {
+    graph.nodes.get(&id).is_some_and(|vers| {
+        visible_version(&vers, ts).is_some_and(|ver| {
+            ver.live.has_labels(&graph.interner, lids)
+                && kvs.iter().all(|(kid, v)| {
+                    ver.live
+                        .props
+                        .view()
+                        .get(*kid)
+                        .is_some_and(|have| have.to_owned().eq_non_null(v))
+                })
         })
-    }
+    })
 }
 
 #[cfg(test)]
@@ -277,8 +285,7 @@ mod tests {
                 ts,
                 cap: None,
             };
-            let resolved = spec.resolve(&g);
-            let mut walk = resolved.walk(&g);
+            let mut walk = spec.walk(&g);
             for &id in &all_candidates {
                 let _ = walk.visit(id);
             }
@@ -298,6 +305,26 @@ mod tests {
                 walk_hits, eager_hits,
                 "recheck_walk mismatch for labels={labels:?}, props={props:?}"
             );
+
+            // Verify recheck_walk_single matches when pattern has exactly one label and one prop
+            if labels.len() == 1 && props.len() == 1 {
+                let (key, val) = props.iter().next().unwrap();
+                let single_hits = match (g.interner.label_id(&labels[0]), g.interner.key_id(key)) {
+                    (Some(lid), Some(kid)) => {
+                        let mut single_walk = g.recheck_walk_single(lid, kid, val, ts, None);
+                        for &id in &all_candidates {
+                            let _ = single_walk.visit(id);
+                        }
+                        single_walk.finish()
+                    }
+                    _ => Vec::new(),
+                };
+                assert_eq!(
+                    single_hits, eager_hits,
+                    "recheck_walk_single mismatch for label={}, prop={}",
+                    labels[0], key
+                );
+            }
         }
     }
 }

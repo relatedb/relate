@@ -205,12 +205,22 @@ impl Graph {
         }
     }
 
+    /// True when a declared RANGE index covers `(lid, kid)`.
+    pub(in crate::graph) fn range_serves_pair(&self, lid: LabelId, kid: PropKeyId) -> bool {
+        self.indexes.range_pairs.contains_key(&(lid, kid))
+    }
+
     /// True when a declared RANGE index covers `(labels, key)` — the
     /// single-key form of [`Self::range_serves_equality`]'s map form,
     /// the WHERE-form seek's half of the route decision.
     pub(crate) fn range_serves_key(&self, labels: &[String], key: &str) -> bool {
-        self.indexed_labels(labels, key, &self.indexes.range_pairs)
-            .is_some()
+        let Some(kid) = self.interner.key_id(key) else {
+            return false;
+        };
+        labels
+            .iter()
+            .filter_map(|l| self.interner.label_id(l))
+            .any(|lid| self.range_serves_pair(lid, kid))
     }
 
     fn range_values_cardinality(
@@ -292,14 +302,13 @@ impl Graph {
         }
         let (_, lid, kid, value) = best?;
         let st = self.indexes.range_pairs.get(&(lid, kid))?;
-        let resolved = RecheckSpec {
+        let mut walk = RecheckSpec {
             labels,
             props,
             ts,
             cap: Some(cap),
         }
-        .resolve(self);
-        let mut walk = resolved.walk(self);
+        .walk(self);
         order::equality_each(&st, value, |id| walk.visit(id));
         Some(walk.finish())
     }

@@ -278,12 +278,10 @@ impl Graph {
 
     /// Whether the lazy equality postings can answer a keyed equality
     /// lookup's values — a pattern map's or an `IN` list's (ADR-0614):
-    /// the labels are non-empty (the pair engine keys on interned
-    /// labels; the label-less shape scans) and no value's identity is
-    /// narrower than its `=` class — a named-zone datetime, bare or
-    /// nested, whose DST fall-back halves are `=`-equal but key apart,
-    /// so an identity bucket would miss a partner the scan finds. The
-    /// route deciders ([`Self::map_equality_route`],
+    /// no value's identity is narrower than its `=` class — a named-zone
+    /// datetime, bare or nested, whose DST fall-back halves are `=`-equal
+    /// but key apart, so an identity bucket would miss a partner the scan
+    /// finds. The route deciders ([`Self::map_equality_route`],
     /// [`Self::values_equality_route`]) read this one predicate, so
     /// every route declines the same values by construction.
     /// Emptiness is each caller's own invariant — the map form always
@@ -291,14 +289,20 @@ impl Graph {
     /// empty answer — so the predicate states only what it decides. A
     /// NaN has no property-index key at all: the serve answers it
     /// empty (a NaN equals nothing), never by decline.
-    pub(in crate::graph) fn values_postings_serve(values: &[Value]) -> bool {
-        !values.iter().any(identity_narrower_than_eq)
+    pub(in crate::graph) fn values_postings_serve<'a>(
+        values: impl IntoIterator<Item = &'a Value>,
+    ) -> bool {
+        !values.into_iter().any(identity_narrower_than_eq)
     }
 
     /// Whether an equality lookup can be answered from the lazy postings
-    /// (ADR-0614): the caller must carry at least one label, and no
-    /// sought value has an identity narrower than its `=` class.
-    pub(in crate::graph) fn equality_postings_serve(labels: &[String], values: &[Value]) -> bool {
+    /// (ADR-0614): the labels are non-empty (the pair engine keys on
+    /// interned labels; the label-less shape scans), and no sought value
+    /// has an identity narrower than its `=` class.
+    pub(in crate::graph) fn equality_postings_serve<'a>(
+        labels: &[String],
+        values: impl IntoIterator<Item = &'a Value>,
+    ) -> bool {
         !labels.is_empty() && Self::values_postings_serve(values)
     }
 
@@ -315,11 +319,7 @@ impl Graph {
     ) -> EqualityRoute {
         if self.range_serves_equality(labels, props) {
             EqualityRoute::Declared
-        } else if !props.is_empty()
-            && props
-                .values()
-                .all(|v| Self::equality_postings_serve(labels, std::slice::from_ref(v)))
-        {
+        } else if !props.is_empty() && Self::equality_postings_serve(labels, props.values()) {
             EqualityRoute::Postings
         } else {
             EqualityRoute::Scan
@@ -410,14 +410,13 @@ impl Graph {
         let Some((lid, kid)) = self.smallest_serve_pair(labels, key) else {
             return Vec::new();
         };
-        let resolved = RecheckSpec {
+        let mut walk = RecheckSpec {
             labels,
             props,
             ts,
             cap,
         }
-        .resolve(self);
-        let mut walk = resolved.walk(self);
+        .walk(self);
         self.with_prop_pair(lid, kid, |st| {
             for id in st.postings.ids(&gk) {
                 if walk.visit(*id).is_break() {

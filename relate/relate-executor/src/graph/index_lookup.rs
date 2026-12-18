@@ -352,14 +352,13 @@ impl Graph {
         // the walk counts each examined posting itself, no cap on this
         // arm (`cap: None` makes the walk's `Break` unreachable — the
         // discard states it).
-        let resolved = RecheckSpec {
+        let mut walk = RecheckSpec {
             labels,
             props,
             ts,
             cap: None,
         }
-        .resolve(self);
-        let mut walk = resolved.walk(self);
+        .walk(self);
         for id in acc.unwrap_or_default() {
             let _ = walk.visit(id);
         }
@@ -452,8 +451,14 @@ impl Graph {
     /// label conjunction matches nothing. The one spelling of the rule
     /// the keyed lookup's label-only arm, the shortest-bucket choice,
     /// and `finish_ids`' re-check all read.
-    pub(in crate::graph) fn intern_labels(&self, labels: &[String]) -> Option<Vec<LabelId>> {
-        labels.iter().map(|l| self.interner.label_id(l)).collect()
+    pub(in crate::graph) fn intern_labels(
+        &self,
+        labels: &[impl AsRef<str>],
+    ) -> Option<Vec<LabelId>> {
+        labels
+            .iter()
+            .map(|l| self.interner.label_id(l.as_ref()))
+            .collect()
     }
 
     /// Raw-version per-candidate re-check shared by [`Self::finish_ids`] and
@@ -529,15 +534,14 @@ impl Graph {
     ) -> Vec<NodeId> {
         // One probe per examined node: counted, so a scan that finds few
         // matches in a large bucket reports the reads it performed —
-        // the shared walk body ([`Self::recheck_walk`]).
-        let resolved = RecheckSpec {
+        // the shared walk body ([`RecheckSpec::walk`]).
+        let mut walk = RecheckSpec {
             labels,
             props,
             ts,
             cap,
         }
-        .resolve(self);
-        let mut walk = resolved.walk(self);
+        .walk(self);
         // The id stream, one shape for both patterns: every node for a
         // label-less pattern, else the shortest interned label bucket —
         // its ids copied under one short guard and visited outside it,

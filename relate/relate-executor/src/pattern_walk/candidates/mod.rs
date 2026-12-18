@@ -785,6 +785,7 @@ fn map_thunk<'a>(
     }
 }
 
+/// Try a single-label single-property point seek, avoiding map evaluation and allocations.
 fn try_single_prop_scan(
     graph: &ExecGraph<'_>,
     np: &NodePattern,
