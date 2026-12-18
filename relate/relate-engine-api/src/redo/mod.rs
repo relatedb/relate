@@ -168,6 +168,41 @@ pub enum OntologyOp<'a> {
 }
 
 impl RedoOp {
+    /// Returns the node whose in-place `CreateNode` property fold must be
+    /// retired when this op is appended unfolded.
+    ///
+    /// Deletes, property removals, and null/unfolded property sets retire the
+    /// node so a later `SetNodeProp` cannot reorder ahead of the removal on
+    /// replay. `AddLabels` and `RemoveLabels` leave the property map intact and
+    /// therefore do not retire folding.
+    pub fn retires_node_fold(&self) -> Option<NodeId> {
+        match self {
+            Self::DeleteNode { id }
+            | Self::RemoveNodeProp { id, .. }
+            | Self::SetNodeProp { id, .. } => Some(*id),
+            Self::CreateNode { .. }
+            | Self::CreateRel { .. }
+            | Self::DeleteRel { .. }
+            | Self::SetRelProp { .. }
+            | Self::RemoveRelProp { .. }
+            | Self::AddLabels { .. }
+            | Self::RemoveLabels { .. }
+            | Self::CreateIndex { .. }
+            | Self::DropIndex { .. }
+            | Self::CreateConstraint { .. }
+            | Self::DropConstraint { .. }
+            | Self::CatalogIndexDetail { .. }
+            | Self::CatalogDerivedConstraint { .. }
+            | Self::PutDatabase { .. }
+            | Self::DropDatabase { .. }
+            | Self::PutGraphType { .. }
+            | Self::SetCurrentGraphType { .. }
+            | Self::PullIdentityPut { .. }
+            | Self::OntologySet { .. }
+            | Self::OntologyDrop { .. } => None,
+        }
+    }
+
     /// The [`RedoOp::CreateConstraint`] row for one catalog definition — the
     /// one crossing from the catalog shape to the durable op shape, so the
     /// field copies live once ([`RedoOp::constraint_def`] is its reader).

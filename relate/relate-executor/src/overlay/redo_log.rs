@@ -157,52 +157,52 @@ struct FoldIndex {
     billed_map_bytes: u64,
 }
 
+/// Mutable handle to one active [`FoldTarget`] and its owning `FoldIndex`'s
+/// byte tally, keeping the signed byte-update invariant inside [`FoldIndex`].
+struct FoldSlot<'a> {
+    target: &'a mut FoldTarget,
+    billed_map_bytes: &'a mut u64,
+}
+
+impl FoldSlot<'_> {
+    fn idx(&self) -> usize {
+        self.target.idx
+    }
+
+    fn bill(&mut self, after: u64) {
+        *self.billed_map_bytes = self
+            .billed_map_bytes
+            .saturating_sub(self.target.billed)
+            .saturating_add(after);
+        self.target.billed = after;
+    }
+}
+
 impl FoldIndex {
     fn seal(&mut self) {
         self.nodes.clear();
     }
 
-    fn entry(&mut self, id: NodeId) -> Option<(&mut FoldTarget, &mut u64)> {
-        self.nodes
-            .get_mut(&id)
-            .map(|target| (target, &mut self.billed_map_bytes))
+    fn entry(&mut self, id: NodeId) -> Option<FoldSlot<'_>> {
+        self.nodes.get_mut(&id).map(|target| FoldSlot {
+            target,
+            billed_map_bytes: &mut self.billed_map_bytes,
+        })
     }
 
     /// Update the fold map for a newly appended `live` op at `idx`: register
     /// new `CreateNode`s, and retire any node hit by a delete, property removal,
-    /// or null property set so later sets never reorder ahead of it.
+    /// or unfolded property set so later sets never reorder ahead of it.
     fn note_appended(&mut self, idx: usize, live: &LiveRedo) {
         match live {
             LiveRedo::CreateNode { id, .. } => {
                 self.nodes.insert(*id, FoldTarget { idx, billed: 0 });
             }
-            LiveRedo::Other(op) => match op.as_ref() {
-                RedoOp::DeleteNode { id }
-                | RedoOp::RemoveNodeProp { id, .. }
-                | RedoOp::SetNodeProp { id, .. } => {
-                    self.nodes.remove(id);
+            LiveRedo::Other(op) => {
+                if let Some(id) = op.retires_node_fold() {
+                    self.nodes.remove(&id);
                 }
-                RedoOp::CreateNode { .. }
-                | RedoOp::CreateRel { .. }
-                | RedoOp::DeleteRel { .. }
-                | RedoOp::SetRelProp { .. }
-                | RedoOp::RemoveRelProp { .. }
-                | RedoOp::AddLabels { .. }
-                | RedoOp::RemoveLabels { .. }
-                | RedoOp::CreateIndex { .. }
-                | RedoOp::DropIndex { .. }
-                | RedoOp::CreateConstraint { .. }
-                | RedoOp::DropConstraint { .. }
-                | RedoOp::CatalogIndexDetail { .. }
-                | RedoOp::CatalogDerivedConstraint { .. }
-                | RedoOp::PutDatabase { .. }
-                | RedoOp::DropDatabase { .. }
-                | RedoOp::PutGraphType { .. }
-                | RedoOp::SetCurrentGraphType { .. }
-                | RedoOp::PullIdentityPut { .. }
-                | RedoOp::OntologySet { .. }
-                | RedoOp::OntologyDrop { .. } => {}
-            },
+            }
         }
     }
 
@@ -232,18 +232,16 @@ impl RedoLog {
     fn try_fold(&mut self, op: RedoOp) -> Option<RedoOp> {
         match op {
             RedoOp::SetNodeProp { id, key, value } if !value.is_null() => {
-                let Some((target, billed_map_bytes)) = self.state.fold.entry(id) else {
+                let Some(mut slot) = self.state.fold.entry(id) else {
                     return Some(RedoOp::SetNodeProp { id, key, value });
                 };
-                let LiveRedo::CreateNode { properties, .. } = &mut self.ops[target.idx] else {
+                let LiveRedo::CreateNode { properties, .. } = &mut self.ops[slot.idx()] else {
                     unreachable!("a fold target's slot is its CreateNode");
                 };
                 let props = Arc::make_mut(properties);
                 props.insert(key, value);
-                let after = crate::workspace::created_property_delta(props);
-                if after > target.billed {
-                    *billed_map_bytes = billed_map_bytes.saturating_add(after - target.billed);
-                    target.billed = after;
+                if relate_core::tokens::workspace_accounting() {
+                    slot.bill(crate::workspace::created_property_delta(props));
                 }
                 None
             }
