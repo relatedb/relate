@@ -129,12 +129,31 @@ impl ValidatedCatalog {
     }
 }
 
-/// Cursor-restored validation and fold state.
+/// Cursor-restored validation and fold state. Live logs hold `RedoState<FoldIndex>`;
+/// rollback cursors hold `RedoState<FoldCursor>` so the field list has one definition.
 #[derive(Clone, Debug, Default)]
-struct RedoState {
+struct RedoState<F = FoldIndex> {
     validated: usize,
     validated_catalog: Option<ValidatedCatalog>,
-    fold: FoldIndex,
+    fold: F,
+}
+
+impl RedoState<FoldIndex> {
+    fn snapshot_and_seal(&mut self) -> RedoState<FoldCursor> {
+        let fold = self.fold.cursor_snapshot();
+        self.fold.seal();
+        RedoState {
+            validated: self.validated,
+            validated_catalog: self.validated_catalog.clone(),
+            fold,
+        }
+    }
+
+    fn restore(&mut self, snap: RedoState<FoldCursor>) {
+        self.validated = snap.validated;
+        self.validated_catalog = snap.validated_catalog;
+        self.fold.restore_snapshot(snap.fold);
+    }
 }
 
 /// Index entry for a still-foldable `CreateNode` in `ops`, tracking both its
@@ -182,13 +201,7 @@ struct FoldCursor {
 fn apply_fold_op(nodes: &mut IdMap<NodeId, FoldTarget>, idx: usize, live: &LiveRedo) {
     match live {
         LiveRedo::CreateNode { id, properties, .. } => {
-            let billed = if relate_core::tokens::workspace_accounting()
-                && Arc::strong_count(properties) == 1
-            {
-                crate::workspace::created_property_delta(properties)
-            } else {
-                0
-            };
+            let billed = crate::workspace::fold_billed_bytes(properties);
             nodes.insert(*id, FoldTarget { idx, billed });
         }
         LiveRedo::Other(op) => {
@@ -344,9 +357,7 @@ impl RedoLog {
                 };
                 let props = Arc::make_mut(properties);
                 props.insert(key, value);
-                if relate_core::tokens::workspace_accounting() {
-                    slot.bill(crate::workspace::created_property_delta(props));
-                }
+                slot.bill(crate::workspace::fold_billed_bytes(properties));
                 None
             }
             other => Some(other),
@@ -493,13 +504,9 @@ impl RedoLog {
     /// a quadratic by-value copy on the no-sink path where each batch
     /// re-captures over an ever-growing log.
     pub(super) fn cursor(&mut self) -> RedoCursor {
-        let fold = self.state.fold.cursor_snapshot();
-        self.state.fold.seal();
         RedoCursor {
             len: self.ops.len(),
-            validated: self.state.validated,
-            validated_catalog: self.state.validated_catalog.clone(),
-            fold,
+            state: self.state.snapshot_and_seal(),
         }
     }
 
@@ -522,9 +529,7 @@ impl RedoLog {
             self.ops.len()
         );
         self.ops.truncate(cursor.len);
-        self.state.validated = cursor.validated;
-        self.state.validated_catalog = cursor.validated_catalog;
-        self.state.fold.restore_snapshot(cursor.fold);
+        self.state.restore(cursor.state);
         self.catalog.retain(|&i| i < cursor.len);
     }
 }
@@ -534,9 +539,7 @@ impl RedoLog {
 #[derive(Clone, Debug)]
 pub(super) struct RedoCursor {
     len: usize,
-    validated: usize,
-    validated_catalog: Option<ValidatedCatalog>,
-    fold: FoldCursor,
+    state: RedoState<FoldCursor>,
 }
 
 #[cfg(test)]

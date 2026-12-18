@@ -669,6 +669,18 @@ pub(crate) fn created_property_delta(entries: &relate_core::PropertyMap) -> u64 
     created_property_bytes(entries)
 }
 
+/// Resident bytes billed for a folded `CreateNode`'s property map: zero when
+/// workspace accounting is inactive or the map is still shared with the
+/// scratch's entity table; otherwise the uniquely owned map's property bytes.
+pub(crate) fn fold_billed_bytes(properties: &std::sync::Arc<relate_core::PropertyMap>) -> u64 {
+    if relate_core::tokens::workspace_accounting() && std::sync::Arc::strong_count(properties) == 1
+    {
+        created_property_delta(properties)
+    } else {
+        0
+    }
+}
+
 pub(crate) fn created_label_bytes(labels: &[String]) -> u64 {
     buffer_bytes(labels.len(), size_of::<String>() as u64)
         + labels
