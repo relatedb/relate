@@ -137,7 +137,7 @@ fn v2_plan_node(value: &CypherValue, form: Form) -> relate::Result<Map<String, J
     // `records` is its counted rows; an operator whose rows the engine did
     // not count (ADR-0866) carries no `records` field: absence is the whole
     // "not counted" fact, never a fabricated number.
-    let time_ns = match node.metrics {
+    let time_ns = match node.metrics() {
         None => {
             out.insert(V2_DB_HITS.into(), json!(0));
             out.insert(V2_RECORDS.into(), json!(0));

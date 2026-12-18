@@ -8,13 +8,32 @@
 use crate::wire::plan_keys;
 use crate::{CypherValue, IndexMap};
 
+/// Assert `f` panics with a string payload containing `expected`.
+pub(crate) fn assert_panics_with(f: impl FnOnce() + std::panic::UnwindSafe, expected: &str) {
+    let err = std::panic::catch_unwind(f).expect_err("expected a plan wire rejection panic");
+    let msg = err
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| err.downcast_ref::<&str>().copied())
+        .expect("a plan wire rejection panics with a string payload");
+    assert!(
+        msg.contains(expected),
+        "expected panic containing {expected:?}, got {msg:?}"
+    );
+}
+
+/// The mutable top-level map of a hand-built wire value.
+pub(crate) fn map_mut(value: &mut CypherValue) -> &mut IndexMap<String, CypherValue> {
+    let CypherValue::Map(entries) = value else {
+        unreachable!("the fixture builds a map")
+    };
+    entries
+}
+
 /// The mutable args map of a hand-built wire node — the one unwrap
 /// preamble every fused/wire test shares, never a per-test copy.
 pub(crate) fn args_mut(node: &mut CypherValue) -> &mut IndexMap<String, CypherValue> {
-    let CypherValue::Map(entries) = node else {
-        unreachable!("the fixture builds a map")
-    };
-    let Some(CypherValue::Map(args)) = entries.get_mut(plan_keys::ARGS) else {
+    let Some(CypherValue::Map(args)) = map_mut(node).get_mut(plan_keys::ARGS) else {
         unreachable!("the fixture builds an args map")
     };
     args
@@ -45,11 +64,9 @@ pub(crate) fn plan_wire_node(
             };
             args.insert(key.to_string(), CypherValue::Int(value));
         }
-        args.insert(plan_keys::HOPS.to_string(), CypherValue::Int(0));
-        args.insert(plan_keys::NEIGHBOR_WALKS.to_string(), CypherValue::Int(0));
-        args.insert(plan_keys::NODE_READS.to_string(), CypherValue::Int(0));
-        args.insert(plan_keys::SEEK_TIME_NS.to_string(), CypherValue::Int(0));
-        args.insert(plan_keys::WALK_TIME_NS.to_string(), CypherValue::Int(0));
+        for key in plan_keys::PHASES_AND_READS_KEYS {
+            args.insert(key.to_string(), CypherValue::Int(0));
+        }
     }
     let mut map = IndexMap::new();
     map.insert(

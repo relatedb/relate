@@ -378,8 +378,8 @@ mod tests {
         let parsed = wire::plan_node_wire(&wire_value);
         let body = wire::plan_node_wire(&parsed.children[0]);
         assert_eq!(
-            body.body_of,
-            Some(parsed.id),
+            body.role,
+            wire::PlanNodeRole::BatchedBody { parent: parsed.id },
             "the body role survives the round trip"
         );
         assert!(
@@ -411,7 +411,7 @@ mod tests {
         let wire_value = relate_core::value_to_cypher(&node.to_value());
         let parsed = wire::plan_node_wire(&wire_value);
         assert_eq!(
-            parsed.metrics.expect("the node carries metrics").intx,
+            parsed.metrics().expect("the node carries metrics").intx,
             wire::PlanInTxWire {
                 batches: 4,
                 committed: 3,
@@ -455,20 +455,22 @@ mod tests {
     /// name table matches the typed vocabulary.
     #[test]
     fn to_value_emits_the_estimate_provenance_with_the_estimate() {
-        use relate_model::wire::{plan_node_wire, EstimateProvenance};
+        use relate_model::wire::{plan_node_wire, EstimateProvenance, RowEstimate};
         let estimated = PlanNode::new("AllNodesScan", "(n)".to_string(), Vec::new(), Vec::new())
             .with_estimate(7, EstimateProvenance::Defaulted);
         let wire = estimated.to_value();
         let cypher = relate_core::value_to_cypher(&wire);
         let node = plan_node_wire(&cypher);
-        assert_eq!(node.estimated_rows, Some(7));
         assert_eq!(
-            node.estimate_provenance,
-            Some(EstimateProvenance::Defaulted)
+            node.estimate,
+            Some(RowEstimate {
+                rows: 7,
+                provenance: EstimateProvenance::Defaulted,
+            })
         );
         let bare = PlanNode::new("AllNodesScan", "(n)".to_string(), Vec::new(), Vec::new());
         let bare_cypher = relate_core::value_to_cypher(&bare.to_value());
-        assert_eq!(plan_node_wire(&bare_cypher).estimate_provenance, None);
+        assert_eq!(plan_node_wire(&bare_cypher).estimate, None);
         // The spellings are pinned literally, through an exhaustive match: a
         // renamed wire name, or a new variant without a pinned name, fails here.
         for provenance in [

@@ -780,6 +780,7 @@ mod plan_combine;
 #[path = "plan_keys.rs"]
 pub mod plan_keys;
 
+pub use plan_args::{metric_i64, metric_u64, time_ns_ms};
 pub use plan_combine::{
     CombineSourceKind, PlanCombineSourceScan, PlanCombineSourceWire, PlanCombineWire,
 };
@@ -791,8 +792,8 @@ pub use plan_metrics_wire::{
     PlanVectorScanWire,
 };
 pub use plan_wire::{
-    metric_i64, metric_u64, plan_node_wire, plan_subtree_totals, profiled_facts, time_ns_ms,
-    PlanNodeWire, CYPHER_VERSION, NEO4J_PLANNER_IMPL, PLAN_UNAVAILABLE,
+    plan_node_wire, plan_subtree_totals, profiled_facts, PlanNodeRole, PlanNodeWire, RowEstimate,
+    CYPHER_VERSION, NEO4J_PLANNER_IMPL, PLAN_UNAVAILABLE,
 };
 
 // The typed plan-warning vocabulary (LABS-461: one warning type) — its

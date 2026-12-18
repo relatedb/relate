@@ -79,6 +79,8 @@ pub const PEAK_WORKING_SET_BYTES: &str = "PeakWorkingSetBytes";
 pub const HOPS: &str = "Hops";
 pub const NEIGHBOR_WALKS: &str = "NeighborWalks";
 pub const NODE_READS: &str = "NodeReads";
+/// The read-kind keys in canonical wire order.
+pub const READ_KIND_KEYS: [&str; 3] = [HOPS, NEIGHBOR_WALKS, NODE_READS];
 /// The phase times the read kinds' store work spent (LABS-448): the
 /// seek (candidate resolution and admission — the `Nodes` kind's
 /// work) and the walk (relationship traversal — the `Rels`/`Degree`
@@ -87,6 +89,16 @@ pub const NODE_READS: &str = "NodeReads";
 pub const SEEK_TIME_NS: &str = "SeekTimeNs";
 /// See [`SEEK_TIME_NS`].
 pub const WALK_TIME_NS: &str = "WalkTimeNs";
+/// The phase-time keys in canonical wire order.
+pub const PHASE_KEYS: [&str; 2] = [SEEK_TIME_NS, WALK_TIME_NS];
+/// The phase-time and read-kind keys together, derived from [`PHASE_KEYS`] and [`READ_KIND_KEYS`].
+pub const PHASES_AND_READS_KEYS: [&str; 5] = [
+    PHASE_KEYS[0],
+    PHASE_KEYS[1],
+    READ_KIND_KEYS[0],
+    READ_KIND_KEYS[1],
+    READ_KIND_KEYS[2],
+];
 /// The walk's chosen start (LABS-369): the pattern element index, its
 /// direction, and the reason class (`bound-pivot`, `cheapest`,
 /// `seek-anchored`, `index-0`) — the fact an opaque `Expand` hid.
@@ -444,6 +456,24 @@ pub const VERSION: &str = "version";
 /// See [`PLANNER_IMPL`]: Neo4j's `Memory` arg — the root mirrors this
 /// engine's row-materialization bytes under it (ADR-0357).
 pub const MEMORY: &str = "Memory";
+
+/// Profile-only ride-along key groups emitted exclusively on profiled executed nodes.
+pub const PROFILE_ONLY_GROUPS: &[&[&str]] = &[
+    &[START_ELEMENT, START_BACKWARD, START_REASON],
+    &[KERNEL_RUNG, KERNEL_HOPS],
+    &[BATCHED, ZONE_SKIPS, PEAK_WORKING_SET_BYTES],
+    &EXPAND_INTO_GROUP_KEYS,
+    &HASH_JOIN_GROUP_KEYS,
+    &VECTOR_SCAN_GROUP_KEYS,
+    &FULLTEXT_SCAN_GROUP_KEYS,
+    &COMBINE_FUSED_GROUP_KEYS,
+    &[COMBINE_SOURCES],
+    &FRONTIER_GROUP_KEYS,
+    &[FRONTIER_BUDGET_FRACTION, FRONTIER_DECLINE_REASON],
+    &MEMO_GROUP_KEYS,
+    &[MEMO_KINDS],
+    &IN_TX_GROUP_KEYS,
+];
 
 #[cfg(test)]
 mod tests {

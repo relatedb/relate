@@ -715,10 +715,10 @@ impl PlanWalk {
             operator: format!("{indent}{GLYPH_NODE}{}", node.operator_type),
             id: node.id,
             details: node.details.to_string(),
-            estimated: node.estimated_rows,
+            estimated: node.estimate.map(|e| e.rows),
             metrics: node
-                .metrics
-                .map(|metrics| profiled_facts(metrics, totals, node.id)),
+                .metrics()
+                .map(|metrics| profiled_facts(metrics.clone(), totals, node.id)),
             input_rows,
             is_root,
             warnings: node.warnings.iter().map(PlanWarning::message).collect(),
