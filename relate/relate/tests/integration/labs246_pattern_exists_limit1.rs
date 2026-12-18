@@ -21,82 +21,56 @@ fn labs246_ineligible_shapes_answer_existence_correctly() {
     )
     .unwrap();
 
-    let q = |conn: &mut relate::Connection, stmt: &str| common::rows::scalar_one(conn, stmt);
-
-    // two hops between row-bound endpoints — the probe only plans one rel
-    assert_eq!(
-        q(
-            &mut conn,
+    let cases: &[(&str, Value)] = &[
+        // two hops between row-bound endpoints — the probe only plans one rel
+        (
             "MATCH (a:A {name:'a'}), (b:B {name:'b'}) \
-             WITH a, b WHERE (a)-[:R]->()-[:R]->(b) RETURN count(*)"
+             WITH a, b WHERE (a)-[:R]->()-[:R]->(b) RETURN count(*)",
+            Value::Int(1),
         ),
-        Value::Int(1)
-    );
-    assert_eq!(
-        q(
-            &mut conn,
+        (
             "MATCH (a:A {name:'a'}), (b:B {name:'unreachable'}) \
-             WITH a, b WHERE (a)-[:R]->()-[:R]->(b) RETURN count(*)"
+             WITH a, b WHERE (a)-[:R]->()-[:R]->(b) RETURN count(*)",
+            Value::Int(0),
         ),
-        Value::Int(0)
-    );
-    assert_eq!(
-        q(
-            &mut conn,
+        (
             "MATCH (a:A {name:'a'}), (b:B {name:'unreachable'}) \
-             WITH a, b WHERE NOT (a)-[:R]->()-[:R]->(b) RETURN count(*)"
+             WITH a, b WHERE NOT (a)-[:R]->()-[:R]->(b) RETURN count(*)",
+            Value::Int(1),
         ),
-        Value::Int(1)
-    );
-    // var-length: also probe-ineligible
-    assert_eq!(
-        q(
-            &mut conn,
+        // var-length: also probe-ineligible
+        (
             "MATCH (a:A {name:'a'}), (b:B {name:'b'}) \
-             WITH a, b WHERE (a)-[:R*1..2]->(b) RETURN count(*)"
+             WITH a, b WHERE (a)-[:R*1..2]->(b) RETURN count(*)",
+            Value::Int(1),
         ),
-        Value::Int(1)
-    );
-    assert_eq!(
-        q(
-            &mut conn,
+        (
             "MATCH (a:A {name:'a'}), (b:B {name:'b'}) \
-             WITH a, b WHERE (a)-[:R*3..4]->(b) RETURN count(*)"
+             WITH a, b WHERE (a)-[:R*3..4]->(b) RETURN count(*)",
+            Value::Int(0),
         ),
-        Value::Int(0)
-    );
-    // both endpoints anonymous (no row-bound endpoint at all)
-    assert_eq!(
-        q(
-            &mut conn,
-            "MATCH (a:A {name:'lone'}) WHERE (:A)-[:R]->()-[:R]->(:B) RETURN count(*)"
+        // both endpoints anonymous (no row-bound endpoint at all)
+        (
+            "MATCH (a:A {name:'lone'}) WHERE (:A)-[:R]->()-[:R]->(:B) RETURN count(*)",
+            Value::Int(1),
         ),
-        Value::Int(1)
-    );
-    assert_eq!(
-        q(
-            &mut conn,
-            "MATCH (a:A {name:'lone'}) WHERE (:A)-[:R]->()-[:R]->(:A) RETURN count(*)"
+        (
+            "MATCH (a:A {name:'lone'}) WHERE (:A)-[:R]->()-[:R]->(:A) RETURN count(*)",
+            Value::Int(0),
         ),
-        Value::Int(0)
-    );
-    // EXISTS { } spelling of a probe-ineligible body
-    assert_eq!(
-        q(
-            &mut conn,
+        // EXISTS { } spelling of a probe-ineligible body
+        (
             "MATCH (a:A {name:'a'}), (b:B {name:'b'}) \
-             RETURN EXISTS { (a)-[:R]->()-[:R]->(b) }"
+             RETURN EXISTS { (a)-[:R]->()-[:R]->(b) }",
+            Value::Bool(true),
         ),
-        Value::Bool(true)
-    );
-    assert_eq!(
-        q(
-            &mut conn,
+        (
             "MATCH (a:A {name:'a'}), (b:B {name:'unreachable'}) \
-             RETURN EXISTS { (a)-[:R]->()-[:R]->(b) }"
+             RETURN EXISTS { (a)-[:R]->()-[:R]->(b) }",
+            Value::Bool(false),
         ),
-        Value::Bool(false)
-    );
+    ];
+    common::rows::assert_scalar_cases(&mut conn, cases);
 }
 
 #[test]

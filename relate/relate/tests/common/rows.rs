@@ -504,6 +504,15 @@ pub fn assert_comparison_cases(
     }
 }
 
+/// Run one `(statement, expected)` case table over a caller-owned
+/// connection: each statement must answer exactly its one scalar, and a
+/// failure names the statement.
+pub fn assert_scalar_cases(conn: &mut relate::Connection, cases: &[(&str, relate::Value)]) {
+    for (stmt, expected) in cases {
+        assert_eq!(&scalar_one(conn, stmt), expected, "{stmt}");
+    }
+}
+
 /// A `YIELD` of a column the procedure does not produce must fail
 /// validation with an `UnknownProcedureOutput` error naming the column.
 pub fn assert_unknown_output_fails(query: &str, unknown_column: &str) {

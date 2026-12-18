@@ -28,136 +28,40 @@ fn labs193_probe_results_match_the_walked_form() {
     conn.query("MATCH (c:U {name:'c'}), (x:X) CREATE (c)-[:BLOCKS]->(x)")
         .unwrap();
 
-    let q = |conn: &mut relate::Connection, stmt: &str| common::rows::scalar_one(conn, stmt);
-
-    // bound-bound, both spellings, negated
-    assert_eq!(
-        q(
-            &mut conn,
-            "MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (a)-[:FOLLOWS]->(m) RETURN count(*)"
-        ),
-        Value::Int(1)
-    );
-    assert_eq!(
-        q(
-            &mut conn,
-            "MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (m)<-[:FOLLOWS]-(a) RETURN count(*)"
-        ),
-        Value::Int(1)
-    );
-    assert_eq!(
-        q(
-            &mut conn,
-            "MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (a)-[:BLOCKS]->(m) RETURN count(*)"
-        ),
-        Value::Int(0)
-    );
-    assert_eq!(q(&mut conn, "MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE NOT (a)-[:FOLLOWS]->(m) RETURN count(*)"), Value::Int(0));
-
-    // rel types and properties
-    assert_eq!(q(&mut conn, "MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (a)-[:FOLLOWS {since: 2020}]->(m) RETURN count(*)"), Value::Int(1));
-    assert_eq!(q(&mut conn, "MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (a)-[:FOLLOWS {since: 2021}]->(m) RETURN count(*)"), Value::Int(0));
-    assert_eq!(q(&mut conn, "MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (a)-[:FOLLOWS|BLOCKS]->(m) RETURN count(*)"), Value::Int(1));
-
-    // anonymous endpoint pinned by its label
-    assert_eq!(
-        q(
-            &mut conn,
-            "MATCH (a:U {name:'a'}) WHERE (a)-[:FOLLOWS]->(:Me) RETURN count(*)"
-        ),
-        Value::Int(1)
-    );
-    assert_eq!(
-        q(
-            &mut conn,
-            "MATCH (a:U {name:'a'}) WHERE (:Me)<-[:FOLLOWS]-(a) RETURN count(*)"
-        ),
-        Value::Int(1)
-    );
-    // anonymous multi-candidate endpoint: checked per reached node from
-    // the bound side (LABS-249), never enumerated
-    assert_eq!(
-        q(
-            &mut conn,
-            "MATCH (m:Me) WHERE (m)<-[:FOLLOWS]-(:U) RETURN count(*)"
-        ),
-        Value::Int(1)
-    );
-
-    // node constraints on resolved endpoints
-    assert_eq!(q(&mut conn, "MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (a:U {name:'a'})-[:FOLLOWS]->(m) RETURN count(*)"), Value::Int(1));
-    assert_eq!(
-        q(
-            &mut conn,
-            "MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (a:X)-[:FOLLOWS]->(m) RETURN count(*)"
-        ),
-        Value::Int(0)
-    );
-
-    // undirected spelling — the only one exercising the Both side-choice
-    // and hop() with Direction::Both
-    assert_eq!(
-        q(
-            &mut conn,
-            "MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (a)-[:FOLLOWS]-(m) RETURN count(*)"
-        ),
-        Value::Int(1)
-    );
-    assert_eq!(
-        q(
-            &mut conn,
-            "MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (a)-[:BLOCKS]-(m) RETURN count(*)"
-        ),
-        Value::Int(0)
-    );
-    assert_eq!(
-        q(
-            &mut conn,
-            "MATCH (a:U {name:'a'}), (m:Me) WITH a, m RETURN EXISTS { (a)-[:FOLLOWS]-(m) }"
-        ),
-        Value::Bool(true)
-    );
-
-    // both endpoints anonymous but each pinned by its label
-    assert_eq!(
-        q(
-            &mut conn,
-            "MATCH (ou:U {name:'a'}) WHERE (:Me)<-[:FOLLOWS]-(:U) RETURN count(*)"
-        ),
-        Value::Int(1)
-    );
-
-    // the same variable on both ends
-    assert_eq!(
-        q(
-            &mut conn,
-            "MATCH (a:U {name:'a'}) WHERE (a)-[:FOLLOWS]->(a) RETURN count(*)"
-        ),
-        Value::Int(0)
-    );
-
-    // EXISTS { } form of the same shapes
-    assert_eq!(
-        q(
-            &mut conn,
-            "MATCH (a:U {name:'a'}), (m:Me) WITH a, m RETURN EXISTS { (a)-[:FOLLOWS]->(m) }"
-        ),
-        Value::Bool(true)
-    );
-    assert_eq!(
-        q(
-            &mut conn,
-            "MATCH (a:U {name:'a'}), (m:Me) WITH a, m RETURN EXISTS { (a)-[:BLOCKS]->(m) }"
-        ),
-        Value::Bool(false)
-    );
-    assert_eq!(
-        q(
-            &mut conn,
-            "MATCH (a:U {name:'a'}) RETURN EXISTS { (a)-[:FOLLOWS]->(:Me) }"
-        ),
-        Value::Bool(true)
-    );
+    let cases: &[(&str, Value)] = &[
+        // bound-bound, both spellings, negated
+        ("MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (a)-[:FOLLOWS]->(m) RETURN count(*)", Value::Int(1)),
+        ("MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (m)<-[:FOLLOWS]-(a) RETURN count(*)", Value::Int(1)),
+        ("MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (a)-[:BLOCKS]->(m) RETURN count(*)", Value::Int(0)),
+        ("MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE NOT (a)-[:FOLLOWS]->(m) RETURN count(*)", Value::Int(0)),
+        // rel types and properties
+        ("MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (a)-[:FOLLOWS {since: 2020}]->(m) RETURN count(*)", Value::Int(1)),
+        ("MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (a)-[:FOLLOWS {since: 2021}]->(m) RETURN count(*)", Value::Int(0)),
+        ("MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (a)-[:FOLLOWS|BLOCKS]->(m) RETURN count(*)", Value::Int(1)),
+        // anonymous endpoint pinned by its label
+        ("MATCH (a:U {name:'a'}) WHERE (a)-[:FOLLOWS]->(:Me) RETURN count(*)", Value::Int(1)),
+        ("MATCH (a:U {name:'a'}) WHERE (:Me)<-[:FOLLOWS]-(a) RETURN count(*)", Value::Int(1)),
+        // anonymous multi-candidate endpoint: checked per reached node from
+        // the bound side (LABS-249), never enumerated
+        ("MATCH (m:Me) WHERE (m)<-[:FOLLOWS]-(:U) RETURN count(*)", Value::Int(1)),
+        // node constraints on resolved endpoints
+        ("MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (a:U {name:'a'})-[:FOLLOWS]->(m) RETURN count(*)", Value::Int(1)),
+        ("MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (a:X)-[:FOLLOWS]->(m) RETURN count(*)", Value::Int(0)),
+        // undirected spelling — the only one exercising the Both side-choice
+        // and hop() with Direction::Both
+        ("MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (a)-[:FOLLOWS]-(m) RETURN count(*)", Value::Int(1)),
+        ("MATCH (a:U {name:'a'}), (m:Me) WITH a, m WHERE (a)-[:BLOCKS]-(m) RETURN count(*)", Value::Int(0)),
+        ("MATCH (a:U {name:'a'}), (m:Me) WITH a, m RETURN EXISTS { (a)-[:FOLLOWS]-(m) }", Value::Bool(true)),
+        // both endpoints anonymous but each pinned by its label
+        ("MATCH (ou:U {name:'a'}) WHERE (:Me)<-[:FOLLOWS]-(:U) RETURN count(*)", Value::Int(1)),
+        // the same variable on both ends
+        ("MATCH (a:U {name:'a'}) WHERE (a)-[:FOLLOWS]->(a) RETURN count(*)", Value::Int(0)),
+        // EXISTS { } form of the same shapes
+        ("MATCH (a:U {name:'a'}), (m:Me) WITH a, m RETURN EXISTS { (a)-[:FOLLOWS]->(m) }", Value::Bool(true)),
+        ("MATCH (a:U {name:'a'}), (m:Me) WITH a, m RETURN EXISTS { (a)-[:BLOCKS]->(m) }", Value::Bool(false)),
+        ("MATCH (a:U {name:'a'}) RETURN EXISTS { (a)-[:FOLLOWS]->(:Me) }", Value::Bool(true)),
+    ];
+    common::rows::assert_scalar_cases(&mut conn, cases);
 }
 
 #[test]

@@ -124,76 +124,59 @@ fn a_template_hit_rederives_the_unwind_element_binding() {
 
     // The veto covers every position that rejects the pinned kind, not
     // only property reads: a rejected-kinds builtin call too.
-    let mut conn = common::fixtures::connection();
-    let first = common::rows::run(&mut conn, "UNWIND [{a: 1}] AS t RETURN properties(t) AS v");
-    assert_eq!(first.plan_cache(), relate::PlanCacheOutcome::Miss);
-    let text = common::rows::err_text(conn.execute("UNWIND [1] AS t RETURN properties(t) AS v"));
-    assert!(
-        text.contains("properties() needs a node, relationship, or map"),
-        "the rejected-kinds call must recompile too: {text}"
+    assert_template_hit_is_vetoed(
+        "UNWIND [{a: 1}] AS t RETURN properties(t) AS v",
+        "UNWIND [1] AS t RETURN properties(t) AS v",
+        "properties() needs a node, relationship, or map",
+        "the rejected-kinds call must recompile too",
     );
 
     // And the binding propagates through a WITH/LET pass-through: the
     // veto must see the projected alias, not only the UNWIND alias.
-    let mut conn = common::fixtures::connection();
-    let first = common::rows::run(
-        &mut conn,
+    assert_template_hit_is_vetoed(
         "UNWIND [{a: 1}] AS t WITH t AS u RETURN u.x AS v",
-    );
-    assert_eq!(first.plan_cache(), relate::PlanCacheOutcome::Miss);
-    let text = common::rows::err_text(conn.execute("UNWIND [1] AS t WITH t AS u RETURN u.x AS v"));
-    assert!(
-        text.contains("InvalidArgumentType: property access on a non-map value"),
-        "the projected alias must veto the hit too: {text}"
+        "UNWIND [1] AS t WITH t AS u RETURN u.x AS v",
+        "InvalidArgumentType: property access on a non-map value",
+        "the projected alias must veto the hit too",
     );
 
     // And the var-length rel reuse gate: a list element admits, a map
     // element rejects — the hit must not serve the rejected shape.
-    let mut conn = common::fixtures::connection();
-    let first = common::rows::run(
-        &mut conn,
+    assert_template_hit_is_vetoed(
         "UNWIND [[1]] AS r MATCH p = ()-[r*1..2]->() RETURN p",
-    );
-    assert_eq!(first.plan_cache(), relate::PlanCacheOutcome::Miss);
-    let text = common::rows::err_text(
-        conn.execute("UNWIND [{a: 1}] AS r MATCH p = ()-[r*1..2]->() RETURN p"),
-    );
-    assert!(
-        text.contains("GroupVariableReuse"),
-        "the var-length reuse must recompile too: {text}"
+        "UNWIND [{a: 1}] AS r MATCH p = ()-[r*1..2]->() RETURN p",
+        "GroupVariableReuse",
+        "the var-length reuse must recompile too",
     );
 
     // A name re-bound by a later clause reads its LIVE binding (the last
     // one), never the stale earlier entry: `u` is map-typed at the UNWIND
     // but element-typed after the WITH.
-    let mut conn = common::fixtures::connection();
-    let first = common::rows::run(
-        &mut conn,
+    assert_template_hit_is_vetoed(
         "UNWIND [{a: 1}] AS u UNWIND [{b: 2}] AS t WITH t AS u RETURN u.x AS v",
-    );
-    assert_eq!(first.plan_cache(), relate::PlanCacheOutcome::Miss);
-    let text = common::rows::err_text(
-        conn.execute("UNWIND [{a: 1}] AS u UNWIND [1] AS t WITH t AS u RETURN u.x AS v"),
-    );
-    assert!(
-        text.contains("InvalidArgumentType: property access on a non-map value"),
-        "the shadowed alias must veto the hit: {text}"
+        "UNWIND [{a: 1}] AS u UNWIND [1] AS t WITH t AS u RETURN u.x AS v",
+        "InvalidArgumentType: property access on a non-map value",
+        "the shadowed alias must veto the hit",
     );
 
     // A WITH item reads the INCOMING scope, never an earlier item of the
     // same clause: `u` is element-typed after `x AS t` rebinds the name
     // the second item reads.
-    let mut conn = common::fixtures::connection();
-    let first = common::rows::run(
-        &mut conn,
+    assert_template_hit_is_vetoed(
         "UNWIND [{a: 1}] AS x UNWIND [{b: 2}] AS t WITH x AS t, t AS u RETURN u.x AS v",
+        "UNWIND [{a: 1}] AS x UNWIND [1] AS t WITH x AS t, t AS u RETURN u.x AS v",
+        "InvalidArgumentType: property access on a non-map value",
+        "the incoming-scope read must veto the hit",
     );
-    assert_eq!(first.plan_cache(), relate::PlanCacheOutcome::Miss);
-    let text = common::rows::err_text(
-        conn.execute("UNWIND [{a: 1}] AS x UNWIND [1] AS t WITH x AS t, t AS u RETURN u.x AS v"),
-    );
-    assert!(
-        text.contains("InvalidArgumentType: property access on a non-map value"),
-        "the incoming-scope read must veto the hit: {text}"
-    );
+}
+
+/// Admit `admitted` into the plan cache on a fresh connection (a template
+/// miss), then run `probe` — the same template — and expect it rejected with
+/// an error holding `needle`. `why` names the position under test; the
+/// `HitTemplate` proof stays with the first case above.
+fn assert_template_hit_is_vetoed(admitted: &str, probe: &str, needle: &str, why: &str) {
+    let mut conn = common::fixtures::connection();
+    let first = common::rows::run(&mut conn, admitted);
+    assert_eq!(first.plan_cache(), relate::PlanCacheOutcome::Miss, "{why}");
+    common::rows::assert_rejected(&mut conn, probe, needle);
 }
