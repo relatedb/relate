@@ -306,8 +306,7 @@ impl ExecGraph<'_> {
         let keys: Vec<String> = match entity {
             EntityId::Node(id) => self.node_prop_keys(id),
             EntityId::Rel(id) => self.rel_prop_keys(id),
-        }
-        .unwrap_or_default();
+        };
         self.with_grouped_writes(entity, || {
             replace_props(keys, map, |k, v| self.set_property(entity, k, v));
         });

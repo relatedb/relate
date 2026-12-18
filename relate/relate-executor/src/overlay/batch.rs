@@ -82,9 +82,6 @@ impl PerBatchState {
             &self.created_rels,
             &self.out_adj,
             &self.in_adj,
-            // The redo log is the WAL figure, kept out of the listing —
-            // each reader adds it back only where its own figure wants it.
-            0,
         )
     }
 

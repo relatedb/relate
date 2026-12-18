@@ -249,7 +249,6 @@ fn scratch_deltas_match_the_created_walk() {
                 &created_rels,
                 &out_adj,
                 &in_adj,
-                0,
             )
         );
     }
@@ -285,7 +284,6 @@ fn scratch_deltas_match_the_created_walk() {
                 &created_rels,
                 &out_adj,
                 &in_adj,
-                0,
             )
         );
     }
@@ -315,7 +313,6 @@ fn scratch_deltas_match_the_created_walk() {
             &created_rels,
             &out_adj,
             &in_adj,
-            0,
         )
     );
 
@@ -333,7 +330,6 @@ fn scratch_deltas_match_the_created_walk() {
             &created_rels,
             &out_adj,
             &in_adj,
-            0,
         )
     );
 
@@ -350,7 +346,6 @@ fn scratch_deltas_match_the_created_walk() {
             &created_rels,
             &out_adj,
             &in_adj,
-            0,
         )
     );
 
@@ -367,7 +362,6 @@ fn scratch_deltas_match_the_created_walk() {
             &created_rels,
             &out_adj,
             &in_adj,
-            0,
         )
     );
 
@@ -384,7 +378,6 @@ fn scratch_deltas_match_the_created_walk() {
             &created_rels,
             &out_adj,
             &in_adj,
-            0,
         )
     );
 }

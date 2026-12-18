@@ -474,7 +474,6 @@ pub(crate) fn scratch_created_bytes(
     created_rels: &HashSet<RelId>,
     out_adj: &HashMap<NodeId, Vec<RelId>>,
     in_adj: &HashMap<NodeId, Vec<RelId>>,
-    redo_bytes: u64,
 ) -> u64 {
     let mut bytes = buffer_bytes(created_nodes.len(), size_of::<NodeId>() as u64);
     bytes += buffer_bytes(created_rels.len(), size_of::<RelId>() as u64);
@@ -490,7 +489,6 @@ pub(crate) fn scratch_created_bytes(
     }
     bytes += adj_map_bytes(out_adj);
     bytes += adj_map_bytes(in_adj);
-    bytes += redo_bytes;
     bytes
 }
 

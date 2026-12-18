@@ -30,8 +30,7 @@ fn create_keeps_driving_rows_on_the_peak() {
         &s.batch.created_rels,
         &s.batch.out_adj,
         &s.batch.in_adj,
-        s.redo.reserved_bytes(),
-    );
+    ) + s.redo.reserved_bytes();
     let (_, peak, _) = relate_core::tokens::workspace_meter().unwrap();
     // The driving MATCH vector stays billed for the whole CREATE, on top
     // of the created nodes. 128 stub rows are several KB past the scratch.
