@@ -137,7 +137,7 @@ struct RedoState {
 }
 
 /// Index entry for a still-foldable `CreateNode` in `ops`, tracking both its
-/// slot index and the property-map bytes already billed to `FoldIndex::billed_bytes`.
+/// slot index and the property-map bytes already billed into `FoldIndex::billed_map_bytes`.
 #[derive(Clone, Copy, Debug)]
 struct FoldTarget {
     idx: usize,
@@ -162,17 +162,10 @@ impl FoldIndex {
         self.nodes.clear();
     }
 
-    fn target(&self, id: NodeId) -> Option<FoldTarget> {
-        self.nodes.get(&id).copied()
-    }
-
-    fn record_billed(&mut self, id: NodeId, after: u64) {
-        if let Some(target) = self.nodes.get_mut(&id) {
-            if after > target.billed {
-                self.billed_map_bytes = self.billed_map_bytes.saturating_add(after - target.billed);
-                target.billed = after;
-            }
-        }
+    fn entry(&mut self, id: NodeId) -> Option<(&mut FoldTarget, &mut u64)> {
+        self.nodes
+            .get_mut(&id)
+            .map(|target| (target, &mut self.billed_map_bytes))
     }
 
     /// Update the fold map for a newly appended `live` op at `idx`: register
@@ -189,7 +182,26 @@ impl FoldIndex {
                 | RedoOp::SetNodeProp { id, .. } => {
                     self.nodes.remove(id);
                 }
-                _ => {}
+                RedoOp::CreateNode { .. }
+                | RedoOp::CreateRel { .. }
+                | RedoOp::DeleteRel { .. }
+                | RedoOp::SetRelProp { .. }
+                | RedoOp::RemoveRelProp { .. }
+                | RedoOp::AddLabels { .. }
+                | RedoOp::RemoveLabels { .. }
+                | RedoOp::CreateIndex { .. }
+                | RedoOp::DropIndex { .. }
+                | RedoOp::CreateConstraint { .. }
+                | RedoOp::DropConstraint { .. }
+                | RedoOp::CatalogIndexDetail { .. }
+                | RedoOp::CatalogDerivedConstraint { .. }
+                | RedoOp::PutDatabase { .. }
+                | RedoOp::DropDatabase { .. }
+                | RedoOp::PutGraphType { .. }
+                | RedoOp::SetCurrentGraphType { .. }
+                | RedoOp::PullIdentityPut { .. }
+                | RedoOp::OntologySet { .. }
+                | RedoOp::OntologyDrop { .. } => {}
             },
         }
     }
@@ -220,17 +232,19 @@ impl RedoLog {
     fn try_fold(&mut self, op: RedoOp) -> Option<RedoOp> {
         match op {
             RedoOp::SetNodeProp { id, key, value } if !value.is_null() => {
-                let Some(target) = self.state.fold.target(id) else {
+                let Some((target, billed_map_bytes)) = self.state.fold.entry(id) else {
                     return Some(RedoOp::SetNodeProp { id, key, value });
                 };
-                let Some(LiveRedo::CreateNode { properties, .. }) = self.ops.get_mut(target.idx)
-                else {
-                    return Some(RedoOp::SetNodeProp { id, key, value });
+                let LiveRedo::CreateNode { properties, .. } = &mut self.ops[target.idx] else {
+                    unreachable!("a fold target's slot is its CreateNode");
                 };
                 let props = Arc::make_mut(properties);
                 props.insert(key, value);
                 let after = crate::workspace::created_property_delta(props);
-                self.state.fold.record_billed(id, after);
+                if after > target.billed {
+                    *billed_map_bytes = billed_map_bytes.saturating_add(after - target.billed);
+                    target.billed = after;
+                }
                 None
             }
             other => Some(other),
