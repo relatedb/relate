@@ -133,7 +133,7 @@ fn a_rollback_cursor_past_the_log_fails_loudly() {
 }
 
 #[test]
-fn set_and_remove_node_prop_fold_into_same_statement_create_node() {
+fn set_node_prop_folds_into_same_statement_create_node() {
     let mut log = RedoLog::default();
 
     // Adjacent hot case
@@ -149,26 +149,29 @@ fn set_and_remove_node_prop_fold_into_same_statement_create_node() {
     log.push(set_prop(3, "y", Value::String("world".into())));
     assert_eq!(log.len(), 3);
 
-    // Overwrite property
+    // Overwrite property: a: 10 -> a: 99
     log.push(set_prop(1, "a", Value::Int(99)));
     assert_eq!(log.len(), 3);
 
-    // Null removes property
+    // Null SetNodeProp is NOT folded, preserving mentions(PropertyKey)
     log.push(set_prop(1, "b", Value::Null));
-    assert_eq!(log.len(), 3);
+    assert_eq!(log.len(), 4);
 
-    // RemoveNodeProp removes property
+    // RemoveNodeProp is NOT folded, preserving mentions(PropertyKey)
     log.push(remove_prop(2, "x"));
-    assert_eq!(log.len(), 3);
+    assert_eq!(log.len(), 5);
+
+    assert!(log.mentions(crate::redo::CatalogName::PropertyKey("b")));
+    assert!(log.mentions(crate::redo::CatalogName::PropertyKey("x")));
 
     let materialized = log.materialize();
-    assert_eq!(materialized.len(), 3);
+    assert_eq!(materialized.len(), 5);
 
     match &materialized[0] {
         RedoOp::CreateNode { id, properties, .. } => {
             assert_eq!(*id, NodeId::from(1i64));
             assert_eq!(properties.get("a"), Some(&Value::Int(99)));
-            assert_eq!(properties.get("b"), None);
+            assert_eq!(properties.get("b"), Some(&Value::Int(20)));
         }
         other => panic!("expected CreateNode, got {other:?}"),
     }
@@ -176,7 +179,7 @@ fn set_and_remove_node_prop_fold_into_same_statement_create_node() {
     match &materialized[1] {
         RedoOp::CreateNode { id, properties, .. } => {
             assert_eq!(*id, NodeId::from(2i64));
-            assert!(properties.is_empty());
+            assert_eq!(properties.get("x"), Some(&Value::String("hello".into())));
         }
         other => panic!("expected CreateNode, got {other:?}"),
     }
@@ -188,6 +191,9 @@ fn set_and_remove_node_prop_fold_into_same_statement_create_node() {
         }
         other => panic!("expected CreateNode, got {other:?}"),
     }
+
+    assert_eq!(materialized[3], set_prop(1, "b", Value::Null));
+    assert_eq!(materialized[4], remove_prop(2, "x"));
 }
 
 #[test]

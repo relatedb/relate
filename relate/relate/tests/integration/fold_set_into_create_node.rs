@@ -1,4 +1,4 @@
-//! REL8-1419: fold SetNodeProp / RemoveNodeProp into same-statement CreateNode in RedoLog.
+//! REL8-1419: fold SetNodeProp into same-statement CreateNode in RedoLog.
 //!
 //! Differential & WAL replay equivalence integration test:
 //! - CREATE (n:K) SET n = $m
@@ -180,6 +180,18 @@ fn assert_case_7(conn: &mut Connection) {
     );
 }
 
+fn assert_k8_rows(conn: &mut Connection) {
+    let r_k8 = rows(conn, "MATCH (n:K8) RETURN n.key ORDER BY n.key");
+    assert_eq!(
+        r_k8,
+        vec![
+            vec![string("batch1")],
+            vec![string("batch2")],
+            vec![string("existing")],
+        ],
+    );
+}
+
 // Case 8: CALL { ... } IN TRANSACTIONS with ON ERROR CONTINUE rollback
 fn seed_case_8(conn: &mut Connection) {
     conn.query("CREATE (:K8 {key: 'existing'})").unwrap();
@@ -189,57 +201,46 @@ fn seed_case_8(conn: &mut Connection) {
     )
     .unwrap();
 
-    let r_k8 = rows(conn, "MATCH (n:K8) RETURN n.key ORDER BY n.key");
-    assert_eq!(
-        r_k8,
-        vec![
-            vec![string("batch1")],
-            vec![string("batch2")],
-            vec![string("existing")],
-        ]
-    );
+    assert_k8_rows(conn);
 }
 
 fn assert_case_8(conn: &mut Connection) {
-    assert_eq!(
-        rows(conn, "MATCH (n:K8) RETURN n.key ORDER BY n.key"),
-        vec![
-            vec![string("batch1")],
-            vec![string("batch2")],
-            vec![string("existing")],
-        ],
-    );
+    assert_k8_rows(conn);
     assert_eq!(
         rows(conn, "MATCH (n:K8 {key: 'batch1'}) RETURN n.key"),
         vec![vec![string("batch1")]],
     );
 }
 
+type CaseFn = fn(&mut Connection);
+type Case = (&'static str, CaseFn, CaseFn);
+
+const CASES: &[Case] = &[
+    ("case_1", seed_case_1, assert_case_1),
+    ("case_2", seed_case_2, assert_case_2),
+    ("case_3", seed_case_3, assert_case_3),
+    ("case_4", seed_case_4, assert_case_4),
+    ("case_5", seed_case_5, assert_case_5),
+    ("case_6", seed_case_6, assert_case_6),
+    ("case_7", seed_case_7, assert_case_7),
+    ("case_8", seed_case_8, assert_case_8),
+];
+
 fn seed_all_cases(conn: &mut Connection) {
     setup_schema(conn);
-    seed_case_1(conn);
-    seed_case_2(conn);
-    seed_case_3(conn);
-    seed_case_4(conn);
-    seed_case_5(conn);
-    seed_case_6(conn);
-    seed_case_7(conn);
-    seed_case_8(conn);
+    for (_name, seed, _) in CASES {
+        seed(conn);
+    }
 }
 
 fn assert_all_cases(conn: &mut Connection) {
-    assert_case_1(conn);
-    assert_case_2(conn);
-    assert_case_3(conn);
-    assert_case_4(conn);
-    assert_case_5(conn);
-    assert_case_6(conn);
-    assert_case_7(conn);
-    assert_case_8(conn);
+    for (_name, _, check) in CASES {
+        check(conn);
+    }
 }
 
 #[test]
-fn fold_set_and_remove_node_prop_into_create_node_wal_replay_equivalence() {
+fn fold_set_into_create_node_wal_replay_equivalence() {
     let dir = tempfile::tempdir().unwrap();
     let uri = dir.path().to_str().unwrap();
 

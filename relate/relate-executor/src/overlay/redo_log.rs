@@ -128,17 +128,29 @@ impl ValidatedCatalog {
     }
 }
 
+/// The mutable validation and fold floor state captured in [`RedoCursor`]
+/// and restored on rollback.
 #[derive(Clone, Debug, Default)]
-pub(super) struct RedoState {
-    pub(super) catalog: Vec<usize>,
-    pub(super) validated: usize,
-    pub(super) validated_catalog: Option<ValidatedCatalog>,
-    pub(super) fold_floor: usize,
+struct RedoState {
+    validated: usize,
+    validated_catalog: Option<ValidatedCatalog>,
+    /// Operations before `fold_floor` cannot be folded into (already sealed by
+    /// validation, cursor capture, or catalog ops).
+    ///
+    /// In the live log, `fold_floor` tracks the active fold boundary.
+    /// In a captured [`RedoCursor`], it preserves the floor as of cursor capture
+    /// (before [`RedoLog::cursor`] seals it to `ops.len()`), so that on
+    /// [`RedoLog::restore_cursor`], foldability is restored for ops created before
+    /// that boundary.
+    fold_floor: usize,
 }
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct RedoLog {
     ops: Vec<LiveRedo>,
+    /// Ascending positions in `ops` of the catalog ops
+    /// ([`RedoOp::is_catalog`]), so schema overlays replay only those.
+    catalog: Vec<usize>,
     state: RedoState,
     /// Maps each still-foldable `CreateNode` `NodeId` to its index in `ops`.
     created_nodes: HashMap<NodeId, usize>,
@@ -157,39 +169,29 @@ impl RedoLog {
             "created_nodes index {idx} below fold_floor {}",
             self.state.fold_floor
         );
-        match self.ops.get_mut(idx) {
-            Some(LiveRedo::CreateNode { properties, .. }) => Some(Arc::make_mut(properties)),
-            _ => unreachable!("created_nodes index {idx} must point at its CreateNode"),
-        }
+        let Some(LiveRedo::CreateNode { properties, .. }) = self.ops.get_mut(idx) else {
+            panic!("created_nodes index {idx} must point at its CreateNode");
+        };
+        Some(Arc::make_mut(properties))
     }
 
-    #[allow(clippy::result_large_err)]
-    fn try_fold(&mut self, op: RedoOp) -> std::result::Result<(), RedoOp> {
+    fn try_fold(&mut self, op: RedoOp) -> Option<RedoOp> {
         match op {
-            RedoOp::SetNodeProp { id, key, value } => {
+            RedoOp::SetNodeProp { id, key, value } if !value.is_null() => {
                 if let Some(props) = self.foldable_create_props(id) {
-                    super::writes::apply_property_value(props, key, value);
-                    Ok(())
+                    props.insert(key, value);
+                    None
                 } else {
-                    Err(RedoOp::SetNodeProp { id, key, value })
+                    Some(RedoOp::SetNodeProp { id, key, value })
                 }
             }
-            RedoOp::RemoveNodeProp { id, key } => {
-                if let Some(props) = self.foldable_create_props(id) {
-                    props.remove(&key);
-                    Ok(())
-                } else {
-                    Err(RedoOp::RemoveNodeProp { id, key })
-                }
-            }
-            other => Err(other),
+            other => Some(other),
         }
     }
 
     pub(super) fn push(&mut self, op: RedoOp) {
-        let op = match self.try_fold(op) {
-            Ok(()) => return,
-            Err(op) => op,
+        let Some(op) = self.try_fold(op) else {
+            return;
         };
 
         if let RedoOp::DeleteNode { id } = &op {
@@ -198,7 +200,7 @@ impl RedoLog {
         let is_catalog = op.is_catalog();
         let idx = self.ops.len();
         if is_catalog {
-            self.state.catalog.push(idx);
+            self.catalog.push(idx);
         }
         let live = LiveRedo::from_op(op);
         if let LiveRedo::CreateNode { id, .. } = &live {
@@ -246,13 +248,10 @@ impl RedoLog {
 
     /// The catalog ops, in log order (ADR-0172 §8).
     pub(super) fn catalog_ops(&self) -> impl Iterator<Item = &RedoOp> {
-        self.state
-            .catalog
-            .iter()
-            .filter_map(|&i| match &self.ops[i] {
-                LiveRedo::Other(op) => Some(op.as_ref()),
-                LiveRedo::CreateNode { .. } => None,
-            })
+        self.catalog.iter().filter_map(|&i| match &self.ops[i] {
+            LiveRedo::Other(op) => Some(op.as_ref()),
+            LiveRedo::CreateNode { .. } => None,
+        })
     }
 
     /// The last ontology op in the log, in commit order (ADR-0667): the
@@ -366,6 +365,7 @@ impl RedoLog {
         );
         self.ops.truncate(cursor.len);
         self.state = cursor.state;
+        self.catalog.retain(|&i| i < cursor.len);
 
         // Rebuild `created_nodes` from the foldable suffix `ops[fold_floor..]`
         // so a rolled-back `DeleteNode` restores its fold entry and `created_nodes`
@@ -392,8 +392,8 @@ impl RedoLog {
 /// restoring it truncates the live log instead of swapping in a clone.
 #[derive(Clone, Debug)]
 pub(super) struct RedoCursor {
-    pub(super) len: usize,
-    pub(super) state: RedoState,
+    len: usize,
+    state: RedoState,
 }
 
 #[cfg(test)]
