@@ -10,13 +10,14 @@
 //! fingerprint follows the same protocol: it is remembered only after a
 //! validation returned `Ok` (ADR-0174).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::mem::size_of;
 use std::sync::Arc;
 
 use relate_catalog::ConstraintDef;
 use relate_core::{NodeId, PropertyMap};
 
+use crate::hash_seed::IdMap;
 use crate::redo::RedoOp;
 
 /// In-log record. A create node is the common case and stays inline: id
@@ -144,12 +145,16 @@ struct FoldTarget {
     billed: u64,
 }
 
+const fn fold_bucket_stride() -> u64 {
+    (size_of::<NodeId>() + size_of::<FoldTarget>() + 1) as u64
+}
+
 /// Explicit state machine for [`FoldIndex`]:
 /// - `Empty`: no unsealed `CreateNode` exists yet (zero allocation; `SET`-only
 ///   statements exit `try_fold` in one branch without scanning `ops`).
 /// - `Lazy { unsealed_start }`: at least one unsealed `CreateNode` exists at or
 ///   after `unsealed_start`, and no additive `SetNodeProp` has arrived yet
-///   (zero `HashMap` allocation or hashing on `CREATE`-only statements).
+///   (zero `IdMap` allocation or hashing on `CREATE`-only statements).
 /// - `Indexed`: materialized index of still-foldable `CreateNode` slots since
 ///   the last seal.
 #[derive(Clone, Debug, Default)]
@@ -159,10 +164,10 @@ enum FoldState {
     Lazy {
         unsealed_start: usize,
     },
-    Indexed(HashMap<NodeId, FoldTarget>),
+    Indexed(IdMap<NodeId, FoldTarget>),
 }
 
-fn apply_fold_op(nodes: &mut HashMap<NodeId, FoldTarget>, idx: usize, live: &LiveRedo) {
+fn apply_fold_op(nodes: &mut IdMap<NodeId, FoldTarget>, idx: usize, live: &LiveRedo) {
     match live {
         LiveRedo::CreateNode { id, .. } => {
             nodes.insert(*id, FoldTarget { idx, billed: 0 });
@@ -176,18 +181,20 @@ fn apply_fold_op(nodes: &mut HashMap<NodeId, FoldTarget>, idx: usize, live: &Liv
 }
 
 impl FoldState {
-    fn materialize(&mut self, ops: &[LiveRedo]) -> Option<&mut HashMap<NodeId, FoldTarget>> {
+    fn materialize(&mut self, ops: &[LiveRedo]) {
         if let Self::Lazy { unsealed_start } = *self {
-            let mut nodes = HashMap::new();
+            let mut nodes = IdMap::default();
             for (offset, live) in ops[unsealed_start..].iter().enumerate() {
                 apply_fold_op(&mut nodes, unsealed_start + offset, live);
             }
             *self = Self::Indexed(nodes);
         }
+    }
+
+    fn index_mut(&mut self) -> Option<&mut IdMap<NodeId, FoldTarget>> {
         match self {
-            Self::Empty => None,
+            Self::Empty | Self::Lazy { .. } => None,
             Self::Indexed(nodes) => Some(nodes),
-            Self::Lazy { .. } => unreachable!("Lazy transitioned to Indexed above"),
         }
     }
 }
@@ -232,7 +239,8 @@ impl FoldIndex {
     }
 
     fn entry(&mut self, id: NodeId, ops: &[LiveRedo]) -> Option<FoldSlot<'_>> {
-        let nodes = self.state.materialize(ops)?;
+        self.state.materialize(ops);
+        let nodes = self.state.index_mut()?;
         nodes.get_mut(&id).map(|target| FoldSlot {
             target,
             billed_map_bytes: &mut self.billed_map_bytes,
@@ -259,10 +267,9 @@ impl FoldIndex {
     fn resident_bytes(&self) -> u64 {
         let map_bytes = match &self.state {
             FoldState::Empty | FoldState::Lazy { .. } => 0,
-            FoldState::Indexed(nodes) => crate::memory::vec_heap_exact(
-                nodes.capacity(),
-                (size_of::<NodeId>() + size_of::<FoldTarget>()) as u64,
-            ),
+            FoldState::Indexed(nodes) => {
+                crate::memory::id_map_heap(nodes.capacity(), fold_bucket_stride())
+            }
         };
         map_bytes + self.billed_map_bytes
     }
