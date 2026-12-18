@@ -122,10 +122,10 @@ impl Graph {
         ts: u64,
     ) -> Option<Vec<NodeId>> {
         let slice = values.as_slice();
-        let route = self.values_equality_route(labels, key, slice);
         if labels.len() == 1 && slice.len() == 1 {
-            return self.serve_single_prop_equality(route, &labels[0], key, &slice[0], ts, None);
+            return self.serve_single_prop_equality(&labels[0], key, &slice[0], ts, None);
         }
+        let route = self.values_equality_route(labels, key, slice);
         match route {
             EqualityRoute::Declared => self.lookup_range_values(labels, key, values, ts),
             EqualityRoute::Postings => Some(self.postings_equality_serve(labels, key, values, ts)),
@@ -213,13 +213,13 @@ impl Graph {
     /// True when a declared RANGE index covers `(labels, key)` — the
     /// single-key form of [`Self::range_serves_equality`]'s map form,
     /// the WHERE-form seek's half of the route decision.
-    pub(crate) fn range_serves_key<S: AsRef<str>>(&self, labels: &[S], key: &str) -> bool {
+    pub(crate) fn range_serves_key(&self, labels: &[String], key: &str) -> bool {
         let Some(kid) = self.interner.key_id(key) else {
             return false;
         };
         labels
             .iter()
-            .filter_map(|l| self.interner.label_id(l.as_ref()))
+            .filter_map(|l| self.interner.label_id(l))
             .any(|lid| self.range_serves_pair(lid, kid))
     }
 

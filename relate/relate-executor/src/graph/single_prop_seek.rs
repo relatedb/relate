@@ -1,82 +1,58 @@
 //! Single-property point seek at the executor's graph read boundary (REL8-3697).
-//! Fast paths for 1-label 1-property seeks avoiding map and string allocations.
-
-use std::collections::BTreeMap;
+//! Allocation-free indexed serve for 1-label 1-property equality probes.
 
 use relate_core::{NodeId, Value};
 use relate_names::{LabelId, PropKeyId};
 
 use crate::group_key::GroupKey;
 
-use super::index_postings::EqualityRoute;
 use super::prop_store::StoreConsult;
 use super::recheck::RecheckWalk;
 use super::Graph;
 
-/// Context for a single-label single-property equality point probe.
-pub(in crate::graph) struct SinglePropProbe<'a> {
-    pub(in crate::graph) label: &'a str,
-    pub(in crate::graph) key: &'a str,
-    pub(in crate::graph) value: &'a Value,
-    pub(in crate::graph) route: EqualityRoute,
-}
-
 impl Graph {
     /// Single-property index lookup at `ts`, ascending and deduplicated: fast
-    /// path for a 1-label 1-property point seek that avoids `BTreeMap`,
-    /// `HashSet`, and `String` allocations when an index covers the pair.
+    /// path for a 1-label 1-property point seek that interns `(label, key)`
+    /// once and avoids `BTreeMap`, `HashSet`, and `String` allocations when an
+    /// index or property store covers the pair.
     pub(in crate::graph) fn lookup_single_prop_indexed_at(
         &self,
-        probe: SinglePropProbe<'_>,
+        label: &str,
+        key: &str,
+        value: &Value,
         ts: u64,
         cap: Option<usize>,
         consult: StoreConsult,
     ) -> Option<Vec<NodeId>> {
-        let Some(gk) = GroupKey::for_equality_probe(probe.value) else {
+        let Some(gk) = GroupKey::for_equality_probe(value) else {
             return Some(Vec::new());
         };
 
-        let (Some(lid), Some(kid)) = (
-            self.interner.label_id(probe.label),
-            self.interner.key_id(probe.key),
-        ) else {
+        let (Some(lid), Some(kid)) = (self.interner.label_id(label), self.interner.key_id(key))
+        else {
             return Some(Vec::new());
         };
 
-        match probe.route {
-            EqualityRoute::Scan => {
-                if consult == StoreConsult::Consult {
-                    self.prop_store_equality(
-                        &[probe.label],
-                        probe.key,
-                        std::slice::from_ref(probe.value),
-                        ts,
-                        cap,
-                    )
-                } else {
-                    None
+        if self.range_serves_pair(lid, kid) {
+            self.recheck_pair(lid, kid, value, ts, cap, |walk| {
+                self.range_equality_each(lid, kid, value, |id| walk.visit(id))
+            })
+        } else if Self::values_postings_serve(std::slice::from_ref(value)) {
+            if self.store_preempts_cold_pair(consult, (lid, kid), ts) {
+                if let Some(ids) =
+                    self.prop_store_equality(&[label], key, std::slice::from_ref(value), ts, cap)
+                {
+                    return Some(ids);
                 }
             }
-            EqualityRoute::Postings => {
-                if self.store_preempts_cold_pair(consult, (lid, kid), ts) {
-                    if let Some(ids) = self.prop_store_equality(
-                        &[probe.label],
-                        probe.key,
-                        std::slice::from_ref(probe.value),
-                        ts,
-                        cap,
-                    ) {
-                        return Some(ids);
-                    }
-                }
-                self.recheck_pair(lid, kid, probe.value, ts, cap, |walk| {
-                    self.postings_equality_each(lid, kid, &gk, |id| walk.visit(id));
-                    Some(())
-                })
-            }
-            EqualityRoute::Declared => self.recheck_pair(lid, kid, probe.value, ts, cap, |walk| {
-                self.range_equality_each(lid, kid, probe.value, |id| walk.visit(id))
-            }),
+            self.recheck_pair(lid, kid, value, ts, cap, |walk| {
+                self.postings_equality_each(lid, kid, &gk, |id| walk.visit(id));
+                Some(())
+            })
+        } else if consult == StoreConsult::Consult {
+            self.prop_store_equality(&[label], key, std::slice::from_ref(value), ts, cap)
+        } else {
+            None
         }
     }
 
@@ -99,65 +75,16 @@ impl Graph {
     }
 
     /// The single-property equality serve shared by capped and uncapped seeks
-    /// ([`Self::lookup_equality_seek`], [`Self::lookup_equality_upto`]).
+    /// ([`Self::lookup_equality_seek`], [`Self::lookup_equality_upto`],
+    /// [`Self::lookup_single_prop_upto_at`]).
     pub(in crate::graph) fn serve_single_prop_equality(
         &self,
-        route: EqualityRoute,
         label: &str,
         key: &str,
         value: &Value,
         ts: u64,
         cap: Option<usize>,
     ) -> Option<Vec<NodeId>> {
-        let probe = SinglePropProbe {
-            label,
-            key,
-            value,
-            route,
-        };
-        self.lookup_single_prop_indexed_at(probe, ts, cap, StoreConsult::Consult)
-    }
-
-    pub(crate) fn lookup_single_prop_upto_at(
-        &self,
-        label: &str,
-        key: &str,
-        value: &Value,
-        ts: u64,
-        cap: Option<usize>,
-    ) -> Vec<NodeId> {
-        let route = self.values_equality_route(
-            std::slice::from_ref(&label),
-            key,
-            std::slice::from_ref(value),
-        );
-        let probe = SinglePropProbe {
-            label,
-            key,
-            value,
-            route,
-        };
-        if let Some(ids) = self.lookup_single_prop_indexed_at(probe, ts, cap, StoreConsult::Consult)
-        {
-            return ids;
-        }
-        self.node_candidates(
-            &[label.to_string()],
-            &BTreeMap::from([(key.to_string(), value.clone())]),
-            ts,
-            cap,
-            StoreConsult::Bypass,
-        )
-        .expect("one label and one property never take node_candidates' both-empty arm")
-    }
-
-    pub(crate) fn lookup_single_prop_at(
-        &self,
-        label: &str,
-        key: &str,
-        value: &Value,
-        ts: u64,
-    ) -> Vec<NodeId> {
-        self.lookup_single_prop_upto_at(label, key, value, ts, None)
+        self.lookup_single_prop_indexed_at(label, key, value, ts, cap, StoreConsult::Consult)
     }
 }

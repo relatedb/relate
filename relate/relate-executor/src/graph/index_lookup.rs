@@ -6,7 +6,6 @@ use super::declared::intersect_acc;
 use super::index_postings::EqualityRoute;
 use super::prop_store::StoreConsult;
 use super::recheck::RecheckSpec;
-use super::single_prop_seek::SinglePropProbe;
 use super::*;
 use relate_names::PropKeyId;
 
@@ -89,19 +88,49 @@ impl Graph {
         }
         if labels.len() == 1 && props.len() == 1 {
             let (key, value) = props.first_key_value().expect("len == 1");
-            let route = self.values_equality_route(labels, key, std::slice::from_ref(value));
-            let probe = SinglePropProbe {
-                label: &labels[0],
-                key,
-                value,
-                route,
-            };
-            if let Some(ids) = self.lookup_single_prop_indexed_at(probe, ts, cap, consult) {
+            if let Some(ids) =
+                self.lookup_single_prop_indexed_at(&labels[0], key, value, ts, cap, consult)
+            {
                 return Some(ids);
             }
             return self.node_candidates(labels, props, ts, cap, StoreConsult::Bypass);
         }
         self.node_candidates(labels, props, ts, cap, consult)
+    }
+
+    /// Capped single-label, single-property equality seek at `ts`, ascending
+    /// and deduplicated: rides the zero-alloc indexed path first and falls
+    /// back to `node_candidates` only when no index or store covers the pair.
+    pub(crate) fn lookup_single_prop_upto_at(
+        &self,
+        label: &str,
+        key: &str,
+        value: &Value,
+        ts: u64,
+        cap: Option<usize>,
+    ) -> Vec<NodeId> {
+        if let Some(ids) = self.serve_single_prop_equality(label, key, value, ts, cap) {
+            return ids;
+        }
+        self.node_candidates(
+            &[label.to_string()],
+            &BTreeMap::from([(key.to_string(), value.clone())]),
+            ts,
+            cap,
+            StoreConsult::Bypass,
+        )
+        .expect("one label and one property never take node_candidates' both-empty arm")
+    }
+
+    /// Uncapped single-label, single-property equality seek at `ts`.
+    pub(crate) fn lookup_single_prop_at(
+        &self,
+        label: &str,
+        key: &str,
+        value: &Value,
+        ts: u64,
+    ) -> Vec<NodeId> {
+        self.lookup_single_prop_upto_at(label, key, value, ts, None)
     }
 
     /// The capped `=` / `IN` point seek over one property: the ids whose
@@ -144,18 +173,11 @@ impl Graph {
         // is consulted for the whole list, and whether a store decline
         // hands the CALLER the single scan — never a bool beside a
         // re-test of the same enum.
-        let route = self.values_equality_route(labels, key, values);
         // Single-label, single-value equality rides the zero-alloc path directly.
         if labels.len() == 1 && values.len() == 1 {
-            return self.serve_single_prop_equality(
-                route,
-                &labels[0],
-                key,
-                &values[0],
-                ts,
-                Some(cap),
-            );
+            return self.serve_single_prop_equality(&labels[0], key, &values[0], ts, Some(cap));
         }
+        let route = self.values_equality_route(labels, key, values);
         match route {
             EqualityRoute::Scan => {
                 if let Some(ids) = self.prop_store_equality(labels, key, values, ts, Some(cap)) {

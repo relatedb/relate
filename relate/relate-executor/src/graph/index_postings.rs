@@ -299,8 +299,8 @@ impl Graph {
     /// (ADR-0614): the labels are non-empty (the pair engine keys on
     /// interned labels; the label-less shape scans), and no sought value
     /// has an identity narrower than its `=` class.
-    pub(in crate::graph) fn equality_postings_serve<'a, S: AsRef<str>>(
-        labels: &[S],
+    pub(in crate::graph) fn equality_postings_serve<'a>(
+        labels: &[String],
         values: impl IntoIterator<Item = &'a Value>,
     ) -> bool {
         !labels.is_empty() && Self::values_postings_serve(values)
@@ -327,12 +327,11 @@ impl Graph {
     }
 
     /// The route for a single-key `=`/`IN` seek (ADR-0614). Read by the
-    /// WHERE-form id seek and single-property point seek; the cardinality's
-    /// postings arm is `None` (ADR-0614 §6: the lazy bucket has no
-    /// count-without-build).
-    pub(in crate::graph) fn values_equality_route<S: AsRef<str>>(
+    /// WHERE-form id seek; the cardinality's postings arm is `None`
+    /// (ADR-0614 §6: the lazy bucket has no count-without-build).
+    pub(in crate::graph) fn values_equality_route(
         &self,
-        labels: &[S],
+        labels: &[String],
         key: &str,
         values: &[Value],
     ) -> EqualityRoute {
