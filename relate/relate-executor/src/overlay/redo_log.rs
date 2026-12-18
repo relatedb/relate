@@ -143,6 +143,9 @@ struct RedoState {
     /// [`RedoLog::restore_cursor`], foldability is restored for ops created before
     /// that boundary.
     fold_floor: usize,
+    /// Workspace bytes billed for property maps copied or grown in place by
+    /// folding `SetNodeProp` into a `CreateNode` (restored on rollback).
+    folded_prop_bytes: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -162,7 +165,7 @@ impl RedoLog {
         self.created_nodes.clear();
     }
 
-    fn foldable_create_props(&mut self, id: NodeId) -> Option<&mut PropertyMap> {
+    fn foldable_create_props(&mut self, id: NodeId) -> Option<&mut Arc<PropertyMap>> {
         let &idx = self.created_nodes.get(&id)?;
         debug_assert!(
             idx >= self.state.fold_floor,
@@ -172,7 +175,7 @@ impl RedoLog {
         let Some(LiveRedo::CreateNode { properties, .. }) = self.ops.get_mut(idx) else {
             panic!("created_nodes index {idx} must point at its CreateNode");
         };
-        Some(Arc::make_mut(properties))
+        Some(properties)
     }
 
     /// Returns the `NodeId` whose foldable `CreateNode` entry must be retired
@@ -187,6 +190,21 @@ impl RedoLog {
         }
     }
 
+    /// Single per-op maintenance rule for `created_nodes`, shared by `push`
+    /// and `restore_cursor`'s suffix rebuild.
+    fn index_created_node(created_nodes: &mut HashMap<NodeId, usize>, idx: usize, live: &LiveRedo) {
+        match live {
+            LiveRedo::CreateNode { id, .. } => {
+                created_nodes.insert(*id, idx);
+            }
+            LiveRedo::Other(op) => {
+                if let Some(id) = Self::retires_fold_target(op.as_ref()) {
+                    created_nodes.remove(&id);
+                }
+            }
+        }
+    }
+
     /// Attempt to fold an additive (`!value.is_null()`) `SetNodeProp` into the
     /// node's unsealed `CreateNode`. Null sets and `RemoveNodeProp` are never
     /// folded so `RedoLog::mentions(PropertyKey)` never drops a key mention
@@ -194,8 +212,20 @@ impl RedoLog {
     fn try_fold(&mut self, op: RedoOp) -> Option<RedoOp> {
         match op {
             RedoOp::SetNodeProp { id, key, value } if !value.is_null() => {
-                if let Some(props) = self.foldable_create_props(id) {
+                if let Some(properties) = self.foldable_create_props(id) {
+                    let was_shared = Arc::strong_count(properties) > 1;
+                    let props = Arc::make_mut(properties);
+                    let before = if was_shared {
+                        0
+                    } else {
+                        crate::workspace::created_property_bytes(props)
+                    };
                     props.insert(key, value);
+                    let after = crate::workspace::created_property_bytes(props);
+                    self.state.folded_prop_bytes = self
+                        .state
+                        .folded_prop_bytes
+                        .saturating_add(after.saturating_sub(before));
                     None
                 } else {
                     Some(RedoOp::SetNodeProp { id, key, value })
@@ -210,15 +240,10 @@ impl RedoLog {
             return;
         };
 
-        if let Some(id) = Self::retires_fold_target(&op) {
-            self.created_nodes.remove(&id);
-        }
         let is_catalog = op.is_catalog();
         let idx = self.ops.len();
         let live = LiveRedo::from_op(op);
-        if let LiveRedo::CreateNode { id, .. } = &live {
-            self.created_nodes.insert(*id, idx);
-        }
+        Self::index_created_node(&mut self.created_nodes, idx, &live);
         self.ops.push(live);
         if is_catalog {
             self.catalog.push(idx);
@@ -232,6 +257,7 @@ impl RedoLog {
         self.ops.capacity() as u64 * size_of::<LiveRedo>() as u64
             + self.created_nodes.capacity() as u64
                 * (size_of::<NodeId>() + size_of::<usize>()) as u64
+            + self.state.folded_prop_bytes
     }
 
     pub(super) fn len(&self) -> usize {
@@ -393,17 +419,7 @@ impl RedoLog {
         self.created_nodes.clear();
         let start = self.state.fold_floor;
         for (rel_idx, live) in self.ops[start..].iter().enumerate() {
-            let idx = start + rel_idx;
-            match live {
-                LiveRedo::CreateNode { id, .. } => {
-                    self.created_nodes.insert(*id, idx);
-                }
-                LiveRedo::Other(op) => {
-                    if let Some(id) = Self::retires_fold_target(op.as_ref()) {
-                        self.created_nodes.remove(&id);
-                    }
-                }
-            }
+            Self::index_created_node(&mut self.created_nodes, start + rel_idx, live);
         }
     }
 }
