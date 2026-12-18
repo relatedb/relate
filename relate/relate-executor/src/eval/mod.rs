@@ -18,7 +18,7 @@ use crate::ctx::EvalCtx;
 // (`crate::pattern_walk`, LABS-811) — one public path per item, no
 // re-export here.
 use crate::eval_walk::pattern_exists;
-use crate::exec::{eval_shortest, ShortestWant};
+use crate::exec::{eval_shortest, ShortestAsk};
 use crate::overlay::ExecGraph;
 use crate::row::{row_bound, Row};
 
@@ -622,7 +622,12 @@ pub fn eval(
             Ok(Value::Bool(pattern_exists(graph, row, path, params)?))
         }
         Expr::ShortestPath { all, path } => {
-            eval_shortest(graph, row, params, *all, path, ShortestWant::Path)
+            let ask = if *all {
+                ShortestAsk::AllPaths
+            } else {
+                ShortestAsk::OnePath
+            };
+            eval_shortest(graph, row, params, path, ask)
         }
         Expr::ExistsSubquery { query, origin } => {
             crate::exec::eval_exists_query(graph, row, params, query, origin.path_shadow())

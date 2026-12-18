@@ -157,16 +157,15 @@ struct Scan<'a, 'g> {
     filters: &'a [PreparedSearchFilter<'a>],
 }
 
-/// One document's per-leaf score accumulation over the cursors sitting on it,
-/// in ascending `(leaf, field, alternative)` order: a leaf's contribution is
-/// `0.0` plus its field sums in field order (each field sum `0.0` plus the
-/// field's alternatives in resolution order), multiplied by the leaf's boost.
-struct DocFold<'a> {
-    contribution: f64,
-    field_sum: f64,
-    /// The `(leaf, field)` of the last addend (`None` before the first).
-    leaf: Option<usize>,
+struct OpenLeaf {
+    leaf: usize,
     field: usize,
+    field_sum: f64,
+    contribution: f64,
+}
+
+struct DocFold<'a> {
+    open: Option<OpenLeaf>,
     leaf_boosts: &'a [f64],
     leaf_scores: &'a mut LeafScores,
 }
@@ -174,41 +173,39 @@ struct DocFold<'a> {
 impl<'a> DocFold<'a> {
     fn new(leaf_boosts: &'a [f64], leaf_scores: &'a mut LeafScores) -> Self {
         Self {
-            contribution: 0.0,
-            field_sum: 0.0,
-            leaf: None,
-            field: 0,
+            open: None,
             leaf_boosts,
             leaf_scores,
         }
     }
 
-    /// Fold in one cursor's addend; cursors arrive in ascending order.
     fn add(&mut self, leaf: usize, field: usize, addend: f64) {
-        if self.leaf != Some(leaf) {
-            self.close_leaf();
-        } else if field != self.field {
-            self.close_field();
+        match &mut self.open {
+            Some(open) if open.leaf == leaf => {
+                if open.field != field {
+                    open.contribution += open.field_sum;
+                    open.field = field;
+                    open.field_sum = 0.0;
+                }
+                open.field_sum += addend;
+            }
+            _ => {
+                self.close_leaf();
+                self.open = Some(OpenLeaf {
+                    leaf,
+                    field,
+                    field_sum: 0.0 + addend,
+                    contribution: 0.0,
+                });
+            }
         }
-        self.leaf = Some(leaf);
-        self.field = field;
-        self.field_sum += addend;
     }
 
-    /// Fold the open field sum into the current leaf's contribution.
-    fn close_field(&mut self) {
-        self.contribution += self.field_sum;
-        self.field_sum = 0.0;
-    }
-
-    /// Fold the open leaf's last field sum into its contribution and record
-    /// its boosted score for boolean-tree evaluation.
     fn close_leaf(&mut self) {
-        if let Some(leaf) = self.leaf.take() {
-            self.close_field();
-            let score = self.contribution * self.leaf_boosts[leaf];
-            self.leaf_scores.record(leaf, score);
-            self.contribution = 0.0;
+        if let Some(open) = self.open.take() {
+            let contribution = open.contribution + open.field_sum;
+            let score = contribution * self.leaf_boosts[open.leaf];
+            self.leaf_scores.record(open.leaf, score);
         }
     }
 
@@ -263,4 +260,28 @@ fn merge(
         })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doc_fold_accumulates_fields_and_leaves_in_order() {
+        let boosts = [2.0, 3.0];
+        let mut scores = LeafScores::new(boosts.len());
+        let mut fold = DocFold::new(&boosts, &mut scores);
+        fold.add(0, 0, 1.5);
+        fold.add(0, 0, 0.5);
+        fold.add(0, 1, 2.0);
+        fold.add(1, 0, 4.0);
+        fold.finish();
+        assert_eq!(scores.get(0), Some(8.0));
+        assert_eq!(scores.get(1), Some(12.0));
+
+        scores.clear();
+        DocFold::new(&boosts, &mut scores).finish();
+        assert_eq!(scores.get(0), None);
+        assert_eq!(scores.get(1), None);
+    }
 }

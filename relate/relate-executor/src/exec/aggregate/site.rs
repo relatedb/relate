@@ -19,7 +19,7 @@ use crate::workspace::buffer_growth;
 
 use super::bill::GroupBill;
 use super::growth::PagedVec;
-use super::pool::{SampleEnding, SortedPool};
+use super::pool::SortedPool;
 
 /// Groups whose lenient site failed to fold: the error is parked here and
 /// surfaces when the site is read. Sparse — empty unless an `ORDER BY` key
@@ -623,12 +623,9 @@ pub(super) fn finish_pooled(
     let Some(percentile) = percentile_input(graph, call, seed, params)? else {
         return Ok(Value::Null);
     };
-    // The sample's own ending, matched where it leaves the pool: only a
-    // non-numeric operand is this rejection. A parked pool has no ending
-    // here — its sites answer with the parked error before this.
-    match pool.ending {
-        SampleEnding::NonNumeric => return Err(call.name.with_str(needs_numbers)),
-        SampleEnding::Open => {}
-    }
-    percentile.rank_pooled(&pool.vals)
+    let vals = match pool {
+        SortedPool::NonNumeric => return Err(call.name.with_str(needs_numbers)),
+        SortedPool::Values(vals) => vals,
+    };
+    percentile.rank_pooled(vals)
 }

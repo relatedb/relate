@@ -117,6 +117,7 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
     ProcSignature::write("apoc.create.addLabels")
         .described("Compatibility (ADR-0699): adds the labels through Cypher's dynamic labels — `SET nodes:$(labels)`.")
         .writes()
+        .compat_rewritten()
         .args(&[
             ProcArgMeta::described("nodes", "The node to add the labels to.", "NODE"),
             ProcArgMeta::described("labels", "The labels to add.", "LIST<STRING>"),
@@ -125,6 +126,7 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
     ProcSignature::write("apoc.merge.relationship")
         .described("Compatibility (ADR-0699): merges through Cypher's dynamic relationship types — `MERGE (start)-[r:$(relType)]->(end) ON CREATE SET r += … ON MATCH SET r += …`. `identProps` is accepted and ignored (callers pass `{}`).")
         .writes()
+        .compat_rewritten()
         .args(&[
             ProcArgMeta::described("start", "The start node of the relationship.", "NODE"),
             ProcArgMeta::described("relType", "The type of the relationship.", "STRING"),
@@ -192,10 +194,11 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
         .admin()
         .works_on_system()
         .described("Clears all query caches.")
-        .executable(false),
+        .catalog_only(),
     ProcSignature::write("db.create.setNodeVectorProperty")
         .described("Compatibility (ADR-0699, ADR-0822): stores the embedding as a vector property of the default kind — the Cypher `SET node[key] = vector(vector, size(vector))` the dynamic property key expresses.")
         .writes()
+        .compat_rewritten()
         .args(&[
             ProcArgMeta::described("node", "The node on which the new property will be stored.", "NODE"),
             ProcArgMeta::described("key", "The name of the new property.", "STRING"),
@@ -204,6 +207,7 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
     ProcSignature::write("db.create.setRelationshipVectorProperty")
         .described("Compatibility (ADR-0699, ADR-0822): stores the embedding as a vector property of the default kind — the Cypher `SET relationship[key] = vector(vector, size(vector))` the dynamic property key expresses.")
         .writes()
+        .compat_rewritten()
         .args(&[
             ProcArgMeta::described(
                 "relationship",
@@ -219,10 +223,10 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
         .args(&[ProcArgMeta::new("newLabel", "STRING")]),
     ProcSignature::write("db.createProperty")
         .described("Create a Property")
-        .executable(false),
+        .catalog_only(),
     ProcSignature::write("db.createRelationshipType")
         .described("Create a RelationshipType")
-        .executable(false),
+        .catalog_only(),
     // No input
     // parameters, no return columns -- the reachable `::VOID`-
     // replacement (no suffix at all) case.
@@ -248,6 +252,7 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
     // CIP-224 `SEARCH` clause, exactly like their vector counterparts below.
     ProcSignature::read("db.index.fulltext.queryNodes")
         .works_on_system()
+        .diverted()
         .described(
             "Query the given full-text index. Returns the matching nodes and their Lucene query score, ordered by score.\n\
              Valid _key: value_ pairs for the `options` map are:\n\
@@ -267,6 +272,7 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
         .deprecated_by(DeprecatedBy::clause("SEARCH")),
     ProcSignature::read("db.index.fulltext.queryRelationships")
         .works_on_system()
+        .diverted()
         .described(
             "Query the given full-text index. Returns the matching relationships and their Lucene query score, ordered by score.\n\
              Valid _key: value_ pairs for the `options` map are:\n\
@@ -286,6 +292,7 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
         .deprecated_by(DeprecatedBy::clause("SEARCH")),
     // CIP-84/CIP-157: deprecated in favor of the CIP-224 `SEARCH` clause.
     ProcSignature::read("db.index.vector.queryNodes")
+        .diverted()
         .described(
             "Query the given node vector index.\n\
              Returns requested number of nearest neighbors to the provided query vector,\n\
@@ -299,6 +306,7 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
         ])
         .deprecated_by(DeprecatedBy::clause("SEARCH")),
     ProcSignature::read("db.index.vector.queryRelationships")
+        .diverted()
         .described(
             "Query the given relationship vector index.\n\
              Returns requested number of nearest neighbors to the provided query vector,\n\
@@ -325,7 +333,7 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
         .admin()
         .works_on_system()
         .described("List all locks at this database.")
-        .executable(false),
+        .catalog_only(),
     // ADR-0121 as amended by ADR-0227, revised by ADR-0667: the ontology
     // procedures. No database
     // argument — each acts on the session/USE-target database, which must
@@ -336,6 +344,7 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
     // `store_level: true` on set/drop alone is the store-op classification
     // the facade's statement-level gates read (ADR-0120 §3).
     ProcSignature::schema("db.ontology.apply")
+        .diverted()
         .described(
             "Apply the stored ontology of the current database to its graph type, replacing the existing \
              graph type: properties become property types, must_exist becomes NOT NULL, key/unique become \
@@ -358,10 +367,11 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
             ),
         ]),
     ProcSignature::schema("db.ontology.drop")
+        .diverted()
         .described("Remove the ontology document of the current database.")
-        .writes()
         .store_level(),
     ProcSignature::read("db.ontology.get")
+        .diverted()
         .described("Get the ontology document of the current database.")
         .args(&[ProcArgMeta::with_default(
             "format",
@@ -375,8 +385,8 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
             "STRING",
         )]),
     ProcSignature::schema("db.ontology.set")
+        .diverted()
         .described("Set the ontology document of the current database, replacing any existing ontology.")
-        .writes()
         .store_level()
         .args(&[ProcArgMeta::described(
             "ontology",
@@ -392,7 +402,7 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
         .admin()
         .works_on_system()
         .described("Triggers an index resample and waits for its completion. If the wait time is 0, it skips waiting. After that, the procedure clears query caches. Once the process is complete, queries are planned using the latest database statistics.")
-        .executable(false),
+        .catalog_only(),
     ProcSignature::read("db.propertyKeys")
         .works_on_system()
         .described("List all property keys in the database.")

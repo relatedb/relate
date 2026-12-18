@@ -540,12 +540,12 @@ mod tests {
             // store op; the store ops are void; `get` reads.
             assert_eq!(
                 matches!(proc, OntologyProc::Set | OntologyProc::Drop),
-                signature.store_level,
+                signature.is_store_level(),
                 "{name}: the store-op vocabulary must match the registry's store-level flag"
             );
             assert_eq!(
                 !matches!(proc, OntologyProc::Get),
-                signature.writes,
+                signature.writes_store(),
                 "{name}: every arm but get writes"
             );
             assert_eq!(
@@ -555,7 +555,7 @@ mod tests {
             );
             assert_eq!(
                 proc == OntologyProc::Apply,
-                signature.writes && !signature.is_void(),
+                signature.writes_store() && !signature.is_void(),
                 "{name}: apply is the one row-producing write"
             );
         }

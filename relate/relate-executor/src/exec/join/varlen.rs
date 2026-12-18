@@ -26,12 +26,12 @@ use crate::exec::profiling::count_hash_join;
 use crate::exec::pushdown::{flatten_and_owned, match_scope, MatchCap, Residual};
 use crate::exec::rider::{BindingSink, Rider};
 use crate::exec::sink::SinkProjection;
-use crate::hash_seed::IdMap;
 use crate::overlay::{ExecGraph, RetainedTotal};
 use crate::pattern_walk::UsedRels;
 use crate::row::Row;
 use crate::UsedSet;
 
+use super::build_storage::{merge_missing_columns, BuildStorage, ChargedBuildTable};
 use super::semi_mask::SemiMask;
 use super::{downstream_projection, internal_vars_unused_downstream, min_side_rows, row_node_id};
 
@@ -85,26 +85,23 @@ fn is_multiplicity_downstream(
     )
 }
 
-/// Charged hash build table keyed by the junction node id, shared across both
-/// build-varlen and build-fixed junction-split orientations.
+enum JunctionBuildMode {
+    Multiplicity,
+    Rows,
+}
+
 struct JunctionBuildTable {
-    multiplicity_only: bool,
-    disjoint_rels: bool,
-    counts: IdMap<NodeId, u64>,
-    by_key: IdMap<NodeId, Vec<(Row, UsedSet)>>,
-    charge: RetainedTotal,
-    build_rows: u64,
+    table: ChargedBuildTable<NodeId, (Row, UsedSet)>,
 }
 
 impl JunctionBuildTable {
-    fn new(graph: &ExecGraph<'_>, multiplicity_only: bool, disjoint_rels: bool) -> Result<Self> {
+    fn new(graph: &ExecGraph<'_>, mode: JunctionBuildMode) -> Result<Self> {
+        let storage = match mode {
+            JunctionBuildMode::Multiplicity => BuildStorage::multiplicity(),
+            JunctionBuildMode::Rows => BuildStorage::rows(),
+        };
         Ok(Self {
-            multiplicity_only,
-            disjoint_rels,
-            counts: IdMap::default(),
-            by_key: IdMap::default(),
-            charge: graph.retain_bytes(0)?,
-            build_rows: 0,
+            table: ChargedBuildTable::new(graph, storage)?,
         })
     }
 
@@ -115,49 +112,26 @@ impl JunctionBuildTable {
         row: Row,
         used: UsedSet,
     ) -> Result<()> {
-        self.build_rows += 1;
-        if self.multiplicity_only {
-            let existed = self.counts.contains_key(&key);
-            *self.counts.entry(key).or_default() += 1;
-            if !existed {
-                self.charge
-                    .add_bytes(graph, crate::workspace::map_entries_bytes(1))?;
-            }
-        } else {
-            self.charge.add_row(graph, row.values())?;
-            let existed = self.by_key.contains_key(&key);
-            self.by_key.entry(key).or_default().push((row, used));
-            if !existed {
-                self.charge
-                    .add_bytes(graph, crate::workspace::map_entries_bytes(1))?;
-            }
-        }
-        Ok(())
+        self.table
+            .land(graph, key, || (row, used), |(r, _)| r.values())
     }
 
     fn is_empty(&self) -> bool {
-        self.build_rows == 0
+        self.table.is_empty()
+    }
+
+    fn build_rows(&self) -> u64 {
+        self.table.build_rows()
     }
 
     fn distinct_keys(&self) -> Vec<NodeId> {
-        if self.multiplicity_only {
-            self.counts.keys().copied().collect()
-        } else {
-            self.by_key.keys().copied().collect()
-        }
+        self.table.distinct_keys()
     }
 
     fn distinct_len(&self) -> u64 {
-        if self.multiplicity_only {
-            self.counts.len() as u64
-        } else {
-            self.by_key.len() as u64
-        }
+        self.table.distinct_len()
     }
 
-    /// Probe `key` with one matched row from the opposite leg, check relationship
-    /// disjointness, merge bindings, and emit through `tail` into `out`.
-    /// Returns `Ok(true)` when `cap` is now full.
     fn emit_matches(
         &self,
         graph: &ExecGraph<'_>,
@@ -166,27 +140,27 @@ impl JunctionBuildTable {
         rel_disjoint: impl Fn(&UsedSet) -> bool,
         emit: &mut EmitState<'_, '_, '_>,
     ) -> Result<bool> {
-        if self.multiplicity_only {
-            if let Some(&count) = self.counts.get(&key) {
-                for _ in 0..count {
-                    if emit.push(graph, probe_row.clone())? {
-                        return Ok(true);
+        match self.table.storage() {
+            BuildStorage::Multiplicity(counts) => {
+                if let Some(&count) = counts.get(&key) {
+                    for _ in 0..count {
+                        if emit.push(graph, probe_row.clone())? {
+                            return Ok(true);
+                        }
                     }
                 }
             }
-        } else if let Some(matching_rows) = self.by_key.get(&key) {
-            for (b_row, b_used) in matching_rows {
-                if !self.disjoint_rels && !rel_disjoint(b_used) {
-                    continue;
-                }
-                let mut merged = probe_row.clone();
-                for (k, v) in b_row.iter() {
-                    if !merged.contains_key(k) {
-                        merged.insert(k.to_string(), v.clone());
+            BuildStorage::Rows(by_key) => {
+                if let Some(matching_rows) = by_key.get(&key) {
+                    for (b_row, b_used) in matching_rows {
+                        if !rel_disjoint(b_used) {
+                            continue;
+                        }
+                        let merged = merge_missing_columns(probe_row, b_row);
+                        if emit.push(graph, merged)? {
+                            return Ok(true);
+                        }
                     }
-                }
-                if emit.push(graph, merged)? {
-                    return Ok(true);
                 }
             }
         }
@@ -303,6 +277,7 @@ struct VarlenProbeSink<'a, 'out, 'cap, 'tail> {
     junction_var: &'a SmallName,
     semi_mask: &'a SemiMask,
     table: &'a JunctionBuildTable,
+    disjoint_rels: bool,
     emit: EmitState<'out, 'cap, 'tail>,
 }
 
@@ -312,11 +287,12 @@ impl BindingSink for VarlenProbeSink<'_, '_, '_, '_> {
         if !self.semi_mask.contains(c_id) {
             return Ok(());
         }
+        let disjoint_rels = self.disjoint_rels;
         let _ = self.table.emit_matches(
             graph,
             c_id,
             &fixed_row,
-            |b_used| used.is_disjoint(b_used),
+            |b_used| disjoint_rels || used.is_disjoint(b_used),
             &mut self.emit,
         )?;
         Ok(())
@@ -347,6 +323,55 @@ struct JunctionSplitJob<'a, 'cap, 'cap_data, 'proj, 'red> {
 }
 
 impl JunctionSplitJob<'_, '_, '_, '_, '_> {
+    fn build_mode(&self, leg: &PathPattern) -> JunctionBuildMode {
+        if self.disjoint_rels
+            && is_multiplicity_downstream(
+                leg,
+                self.junction_var,
+                &self.conjuncts,
+                self.projection,
+                self.reduce,
+            )
+        {
+            JunctionBuildMode::Multiplicity
+        } else {
+            JunctionBuildMode::Rows
+        }
+    }
+
+    fn build_table(
+        &self,
+        leg: &PathPattern,
+        conjuncts: &[Expr],
+        seed_input: &Row,
+    ) -> Result<JunctionBuildTable> {
+        let mut table = JunctionBuildTable::new(self.ctx.graph, self.build_mode(leg))?;
+        let filters = PathFilters::resolve(self.ctx.graph, leg, self.match_mode);
+        let patterns = [leg.clone()];
+        let scope = match_scope(self.ctx.graph, seed_input, &patterns);
+        let residual = Residual::partial(conjuncts, &scope);
+        let junction_var = self.junction_var;
+        let graph = self.ctx.graph;
+        let mut build_sink = |row: Row, used: UsedSet| -> Result<bool> {
+            let key = row_node_id(&row, junction_var);
+            table.insert(graph, key, row, used)?;
+            Ok(false)
+        };
+        let mut build_rider = Rider::Stream(&mut build_sink);
+        let _ = match_one_path(
+            self.ctx,
+            leg,
+            &filters,
+            seed_input.clone(),
+            UsedSet::default(),
+            self.match_mode,
+            &residual,
+            Some(&mut build_rider),
+            MatchTail::Carry,
+        )?;
+        Ok(table)
+    }
+
     /// Build the selective `fixed_leg` into a charged [`JunctionBuildTable`],
     /// then stream `var_leg` exclusively from the matched junction nodes.
     fn exec_build_fixed(mut self, seed_input: &Row, out: &mut Vec<Row>) -> Result<bool> {
@@ -378,40 +403,7 @@ impl JunctionSplitJob<'_, '_, '_, '_, '_> {
             relate_planner::reverse_path(&mut self.fixed_leg);
         }
 
-        let multiplicity_only = self.disjoint_rels
-            && is_multiplicity_downstream(
-                &self.fixed_leg,
-                self.junction_var,
-                &self.conjuncts,
-                self.projection,
-                self.reduce,
-            );
-        let mut table =
-            JunctionBuildTable::new(self.ctx.graph, multiplicity_only, self.disjoint_rels)?;
-
-        let fixed_filters = PathFilters::resolve(self.ctx.graph, &self.fixed_leg, self.match_mode);
-        let fixed_patterns = [self.fixed_leg.clone()];
-        let fixed_scope = match_scope(self.ctx.graph, seed_input, &fixed_patterns);
-        let fixed_residual = Residual::partial(&self.fixed_conjuncts, &fixed_scope);
-        let junction_var = self.junction_var;
-        let graph = self.ctx.graph;
-        let mut build_sink = |row: Row, used: UsedSet| -> Result<bool> {
-            let key = row_node_id(&row, junction_var);
-            table.insert(graph, key, row, used)?;
-            Ok(false)
-        };
-        let mut build_rider = Rider::Stream(&mut build_sink);
-        let _ = match_one_path(
-            self.ctx,
-            &self.fixed_leg,
-            &fixed_filters,
-            seed_input.clone(),
-            UsedSet::default(),
-            self.match_mode,
-            &fixed_residual,
-            Some(&mut build_rider),
-            MatchTail::Carry,
-        )?;
+        let table = self.build_table(&self.fixed_leg, &self.fixed_conjuncts, seed_input)?;
 
         #[cfg(test)]
         super::HASH_JOIN_ENGAGED.with(|c| c.set(c.get() + 1));
@@ -430,6 +422,7 @@ impl JunctionSplitJob<'_, '_, '_, '_, '_> {
         let var_patterns = [self.var_leg.clone()];
         let mut emit = EmitState::new(self.ctx.graph, self.reduce, self.filter, self.cap, out)?;
         let mut probe_rows: u64 = 0;
+        let graph = self.ctx.graph;
 
         for junction_id in junction_ids {
             self.ctx.graph.cancel_tick()?;
@@ -443,13 +436,14 @@ impl JunctionSplitJob<'_, '_, '_, '_, '_> {
             );
             let var_scope = match_scope(self.ctx.graph, &seed_row, &var_patterns);
             let var_residual = Residual::partial(&self.var_conjuncts, &var_scope);
+            let disjoint_rels = self.disjoint_rels;
             let mut probe_sink = |v_row: Row, v_used: UsedSet| -> Result<bool> {
                 probe_rows += 1;
                 table.emit_matches(
                     graph,
                     junction_id,
                     &v_row,
-                    |f_used| v_used.is_disjoint(f_used),
+                    |f_used| disjoint_rels || v_used.is_disjoint(f_used),
                     &mut emit,
                 )
             };
@@ -468,7 +462,7 @@ impl JunctionSplitJob<'_, '_, '_, '_, '_> {
         }
 
         count_hash_join(crate::metrics::HashJoinCounters {
-            build_rows: table.build_rows,
+            build_rows: table.build_rows(),
             probe_rows,
             semi_mask_rejected: 0,
         });
@@ -483,40 +477,7 @@ impl JunctionSplitJob<'_, '_, '_, '_, '_> {
             return Ok(false);
         };
 
-        let multiplicity_only = self.disjoint_rels
-            && is_multiplicity_downstream(
-                &self.var_leg,
-                self.junction_var,
-                &self.conjuncts,
-                self.projection,
-                self.reduce,
-            );
-        let mut table =
-            JunctionBuildTable::new(self.ctx.graph, multiplicity_only, self.disjoint_rels)?;
-
-        let var_filters = PathFilters::resolve(self.ctx.graph, &self.var_leg, self.match_mode);
-        let var_patterns = [self.var_leg.clone()];
-        let var_scope = match_scope(self.ctx.graph, &Row::new(), &var_patterns);
-        let var_residual = Residual::partial(&self.var_conjuncts, &var_scope);
-        let junction_var = self.junction_var;
-        let graph = self.ctx.graph;
-        let mut build_sink = |row: Row, used: UsedSet| -> Result<bool> {
-            let key = row_node_id(&row, junction_var);
-            table.insert(graph, key, row, used)?;
-            Ok(false)
-        };
-        let mut build_rider = Rider::Stream(&mut build_sink);
-        let _ = match_one_path(
-            self.ctx,
-            &self.var_leg,
-            &var_filters,
-            Row::new(),
-            UsedSet::default(),
-            self.match_mode,
-            &var_residual,
-            Some(&mut build_rider),
-            MatchTail::Carry,
-        )?;
+        let table = self.build_table(&self.var_leg, &self.var_conjuncts, &Row::new())?;
 
         if table.is_empty() {
             count_hash_join(crate::metrics::HashJoinCounters {
@@ -541,6 +502,7 @@ impl JunctionSplitJob<'_, '_, '_, '_, '_> {
             junction_var: self.junction_var,
             semi_mask: &semi_mask,
             table: &table,
+            disjoint_rels: self.disjoint_rels,
             emit: EmitState::new(self.ctx.graph, self.reduce, self.filter, self.cap, out)?,
         };
 

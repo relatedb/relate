@@ -7,6 +7,7 @@
 //! checking relationship uniqueness and residual predicates without buffering probe rows into
 //! an unbounded `Vec<Row>`.
 
+mod build_storage;
 pub(crate) mod cross;
 pub(crate) mod csr_intersect;
 pub(crate) mod fanout;

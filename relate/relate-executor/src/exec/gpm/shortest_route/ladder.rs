@@ -8,104 +8,108 @@ use crate::shortest::Search;
 
 use super::route::Route;
 
-/// A self-pair's shortest closed trail, resolved on first use.
-#[derive(Clone, Copy)]
-enum ClosedFloor {
-    Unresolved,
-    /// No closed trail runs through the node: no positive length holds one.
-    None,
-    /// The shortest closed trail has this length.
-    At(u32),
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ClosedPolicy {
+    Direct,
+    SkipToClosed,
 }
 
-/// The length cursor of one (s, e) pair's ladder, and the gate each length
-/// passes: the consumer's halt first, then the QPP endpoint admission — the
-/// pair's own fact, asked once at the first positive length (the zero-length
-/// path has no hop for the QPP to take) — and, when asked, for a self-pair
-/// the shortest closed trail through it: no positive length below it holds a
-/// trail, and none does when there is no closed trail. The ladder ends when
-/// [`LadderGate::next`] answers `None`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum PositiveGate {
+    Unchecked,
+    Admitted { closed: Option<u32> },
+    Exhausted,
+}
+
 pub(super) struct LadderGate {
     pair: (NodeId, NodeId),
-    /// The first length not yet yielded.
     cursor: u32,
-    /// The longest length the ladder may reach.
     max: u32,
-    endpoints_passed: bool,
-    closed: ClosedFloor,
-    /// Whether a self-pair's ladder starts at its shortest closed trail. The
-    /// counted selectors ask (their class walk costs a search per length).
-    /// The filtered ladder does not yet: resolving the floor reads one back
-    /// search per first hop, which its bounded self-loop cost test forbids
-    /// until the lookup stops at the first self-loop.
-    skip_to_closed: bool,
+    policy: ClosedPolicy,
+    gate: PositiveGate,
 }
 
 impl LadderGate {
-    /// A ladder over `pair` from length `min` to `max`.
     pub(super) fn new(pair: (NodeId, NodeId), min: u32, max: u32) -> Self {
         Self {
             pair,
             cursor: min,
             max,
-            endpoints_passed: false,
-            closed: ClosedFloor::Unresolved,
-            skip_to_closed: false,
+            policy: ClosedPolicy::Direct,
+            gate: PositiveGate::Unchecked,
         }
     }
 
-    /// A ladder that starts a self-pair at its shortest closed trail, ending
-    /// it when there is none.
     pub(super) fn skipping_to_closed(pair: (NodeId, NodeId), min: u32, max: u32) -> Self {
         Self {
-            skip_to_closed: true,
+            policy: ClosedPolicy::SkipToClosed,
             ..Self::new(pair, min, max)
         }
     }
 
-    /// The next length that can hold a trail; `None` ends the ladder.
     pub(super) fn next(&mut self, route: &Route<'_>) -> Result<Option<u32>> {
-        if route.halted() {
-            return Ok(None);
-        }
-        let Some(length) = self.runnable_from(route, self.cursor)? else {
-            return Ok(None);
-        };
-        if length > self.max {
-            return Ok(None);
-        }
-        self.cursor = length + 1;
-        Ok(Some(length))
+        let (s, e) = self.pair;
+        self.step_with(
+            route.halted(),
+            || route.qpp_endpoints_admitted(s, e),
+            || shortest_closed(route, s),
+        )
     }
 
-    /// The first length at or after `from` that can hold a trail.
-    fn runnable_from(&mut self, route: &Route<'_>, from: u32) -> Result<Option<u32>> {
+    pub(super) fn step_with(
+        &mut self,
+        halted: bool,
+        check_endpoints: impl FnOnce() -> Result<bool>,
+        check_closed: impl FnOnce() -> Result<Option<u32>>,
+    ) -> Result<Option<u32>> {
+        let next_len = if halted || self.cursor > self.max {
+            None
+        } else {
+            self.runnable_from(self.cursor, check_endpoints, check_closed)?
+                .filter(|&length| length <= self.max)
+        };
+        match next_len {
+            Some(length) => {
+                self.cursor = length + 1;
+                Ok(Some(length))
+            }
+            None => {
+                self.gate = PositiveGate::Exhausted;
+                Ok(None)
+            }
+        }
+    }
+
+    fn runnable_from(
+        &mut self,
+        from: u32,
+        check_endpoints: impl FnOnce() -> Result<bool>,
+        check_closed: impl FnOnce() -> Result<Option<u32>>,
+    ) -> Result<Option<u32>> {
         if from == 0 {
             return Ok(Some(0));
         }
         let (s, e) = self.pair;
-        if !self.endpoints_passed {
-            self.endpoints_passed = route.qpp_endpoints_admitted(s, e)?;
-            if !self.endpoints_passed {
-                return Ok(None);
-            }
-        }
-        if s != e || !self.skip_to_closed {
-            return Ok(Some(from));
-        }
-        let floor = match self.closed {
-            ClosedFloor::At(floor) => floor,
-            ClosedFloor::None => return Ok(None),
-            ClosedFloor::Unresolved => {
-                let Some(length) = shortest_closed(route, s)? else {
-                    self.closed = ClosedFloor::None;
+        match self.gate {
+            PositiveGate::Exhausted => Ok(None),
+            PositiveGate::Admitted { closed } => Ok(Some(closed.map_or(from, |f| from.max(f)))),
+            PositiveGate::Unchecked => {
+                if !check_endpoints()? {
+                    return Ok(None);
+                }
+                if s != e || self.policy == ClosedPolicy::Direct {
+                    self.gate = PositiveGate::Admitted { closed: None };
+                    return Ok(Some(from));
+                }
+                let Some(floor) = check_closed()? else {
                     return Ok(None);
                 };
-                self.closed = ClosedFloor::At(length);
-                length
+                self.gate = PositiveGate::Admitted {
+                    closed: Some(floor),
+                };
+                Ok(Some(from.max(floor)))
             }
-        };
-        Ok(Some(from.max(floor)))
+        }
     }
 }
 
@@ -172,3 +176,7 @@ fn shortest_closed(route: &Route<'_>, s: NodeId) -> Result<Option<u32>> {
         )),
     }
 }
+
+#[cfg(test)]
+#[path = "ladder_tests.rs"]
+mod tests;

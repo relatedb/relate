@@ -27,7 +27,7 @@ use relate_ir::{AggregateKind, Expr};
 use super::bill::GroupBill;
 use super::eval::FoldedGroup;
 use super::growth::{paged_buffer_growth, PagedVec};
-use super::pool::{shareable, Collecting, PoolSite, PoolState, SortedPool};
+use super::pool::{shareable, PoolSite, PoolState, SortedPool};
 use super::site::{Call, SiteColumn, SiteState};
 
 /// The one strict-raises/lenient-parks rule of an offer: a failure on a
@@ -171,7 +171,7 @@ impl<'e> AccTable<'e> {
                 // each through the readers the routing recorded — the
                 // reverse edge of the sites' pool reference, no scan — and
                 // end collecting the one way both endings share.
-                state.stop_collecting(Collecting::Parked);
+                state.park();
                 for reader in &pool.site.readers {
                     self.sites[*reader].park_failure(group, error.clone(), graph, bill)?;
                 }

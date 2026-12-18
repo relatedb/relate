@@ -17,12 +17,12 @@ use crate::ctx::ExecCtx;
 use super::agg_fold::{FoldOutput, FoldedReturn, Rank};
 use super::kernels::matcher::{self, Chain, HopBound, MAX_UNROLL_HOPS};
 use super::match_folds::FoldCtx;
-use super::morsel_agg::{classify_output_specs, finish_aggregate_sink, AggregateSink, SinkStorage};
+use super::morsel_agg::{classify_output_specs, finish_aggregate_sink, AggregateSink};
 use super::morsel_agg_driving::{
     compile_chain_or_split, has_bound_hop_exists, run_driving_rows, split_driving_start_eqs,
     DrivingStartSplit,
 };
-use super::morsel_agg_parallel::{into_partial, merge_partial_sink};
+use super::morsel_agg_parallel::{into_partial, try_merge_partial_sink, MergeOutcome};
 use super::morsel_agg_types::{AggSpec, KeySpec};
 use super::pushdown::flatten_and_owned;
 
@@ -203,14 +203,6 @@ fn run_arm<'a>(
     )
 }
 
-fn storage_kind(storage: &SinkStorage) -> u8 {
-    match storage {
-        SinkStorage::Ungrouped { .. } => 0,
-        SinkStorage::SingleNode { .. } => 1,
-        SinkStorage::General { .. } => 2,
-    }
-}
-
 /// Fold a single-pattern bounded var-length / 1-hop QPP `MATCH` + aggregate
 /// under `DifferentRelationships` by unrolling it into fixed-length
 /// `morsel_agg` arms and merging their partial sinks.
@@ -294,7 +286,6 @@ pub(super) fn try_fold_bounded_varlen(
     let Some(mut acc_sink) = run_arm(exec_ctx, first_arm, &first_chain, &conjuncts, ctx)? else {
         return Ok(None);
     };
-    let acc_kind = storage_kind(&acc_sink.storage);
 
     for arm in &compiled[1..] {
         let Some(chain) = compile_chain_or_split(
@@ -308,10 +299,12 @@ pub(super) fn try_fold_bounded_varlen(
         let Some(arm_sink) = run_arm(exec_ctx, arm, &chain, &conjuncts, ctx)? else {
             return Ok(None);
         };
-        if storage_kind(&arm_sink.storage) != acc_kind {
+        if matches!(
+            try_merge_partial_sink(&mut acc_sink, into_partial(arm_sink))?,
+            MergeOutcome::VariantsDiffer
+        ) {
             return Ok(None);
         }
-        merge_partial_sink(&mut acc_sink, into_partial(arm_sink))?;
     }
 
     Ok(Some(finish_aggregate_sink(

@@ -79,41 +79,43 @@ impl Inheritance {
     /// three-color DFS over the parent edges -- no recursion, so a deep
     /// chain cannot grow the stack.
     pub fn find_cycle(&self) -> Option<(String, String)> {
-        let mut state: BTreeMap<&str, u8> = BTreeMap::new(); // 0 white, 1 gray, 2 black
+        #[derive(Clone, Copy)]
+        enum VisitState {
+            Visiting,
+            Done,
+        }
+        let mut state: BTreeMap<&str, VisitState> = BTreeMap::new();
         for start in self.parents.keys() {
-            if state.get(start.as_str()).is_some_and(|&s| s != 0) {
+            if state.contains_key(start.as_str()) {
                 continue;
             }
-            // Stack of (label, next-parent-index): the DFS frames.
             let mut stack: Vec<(&str, usize)> = vec![(start.as_str(), 0)];
-            state.insert(start.as_str(), 1);
+            state.insert(start.as_str(), VisitState::Visiting);
             while let Some(&mut (label, ref mut index)) = stack.last_mut() {
                 let parents = match self.parents.get(label) {
                     Some(parents) => parents,
                     None => {
                         stack.pop();
-                        state.insert(label, 2);
+                        state.insert(label, VisitState::Done);
                         continue;
                     }
                 };
                 if *index >= parents.len() {
                     stack.pop();
-                    state.insert(label, 2);
+                    state.insert(label, VisitState::Done);
                     continue;
                 }
                 let parent = parents[*index].as_str();
                 *index += 1;
                 match state.get(parent) {
-                    None | Some(0) => {
-                        state.insert(parent, 1);
+                    None => {
+                        state.insert(parent, VisitState::Visiting);
                         stack.push((parent, 0));
                     }
-                    Some(1) => {
-                        // A gray parent closes a cycle: the edge on the
-                        // stack from the parent back to this child.
+                    Some(VisitState::Visiting) => {
                         return Some((label.to_string(), parent.to_string()));
                     }
-                    Some(_) => {}
+                    Some(VisitState::Done) => {}
                 }
             }
         }

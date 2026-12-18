@@ -40,60 +40,51 @@ impl BoundaryBytes {
     }
 }
 
-/// Owns the rewritten pattern buffer, the mode's anchor wrapper, and
-/// the deferred ASCII word-boundary sites, enforcing
-/// [`MAX_REWRITTEN_PATTERN_BYTES`] through one projection.
+struct Rewriting {
+    out: String,
+    copied: usize,
+    boundaries: Vec<BoundarySite>,
+    boundary_bytes: BoundaryBytes,
+}
+
+enum EmissionState {
+    Borrowed,
+    Rewriting(Rewriting),
+}
+
 struct Emission {
     mode: Mode,
-    /// Allocated only once a rewrite is due: the common search pattern
-    /// carries none of the constructs and is borrowed through. Under
-    /// [`Mode::Anchored`], the anchor prefix is emitted on the first
-    /// rewrite so finalization never copies the rewritten buffer twice.
-    out: String,
-    /// How much of `pattern` has been flushed into `out`; `0` iff no
-    /// rewrite has fired (every rewrite consumes at least one byte).
-    copied: usize,
-    /// ASCII word-boundary sites to splice for the final `engine`.
-    boundaries: Vec<BoundarySite>,
-    /// Cumulative bytes `boundaries` will expand to on each engine,
-    /// tracked incrementally so the size cap fires before allocating.
-    boundary_bytes: BoundaryBytes,
+    state: EmissionState,
 }
 
 impl Emission {
     fn new(mode: Mode) -> Self {
         Self {
             mode,
-            out: String::new(),
-            copied: 0,
-            boundaries: Vec::new(),
-            boundary_bytes: BoundaryBytes::default(),
+            state: EmissionState::Borrowed,
         }
     }
 
-    /// The one authoritative size-cap projection: accounts for the
-    /// current output buffer, any anchor prefix not yet emitted
-    /// (`copied == 0`), deferred boundary bytes for `engine`, the mode
-    /// suffix, and `additional` incoming bytes.
     fn check_budget(&self, engine: Engine, additional: usize) -> Result<usize, JavaRefusal> {
         let (prefix, suffix) = self.mode.wrapper();
-        let pending_prefix = if self.copied == 0 { prefix.len() } else { 0 };
-        let projected = self
-            .out
-            .len()
-            .saturating_add(pending_prefix)
-            .saturating_add(self.boundary_bytes.get(engine))
-            .saturating_add(suffix.len())
-            .saturating_add(additional);
+        let projected = match &self.state {
+            EmissionState::Borrowed => prefix
+                .len()
+                .saturating_add(suffix.len())
+                .saturating_add(additional),
+            EmissionState::Rewriting(rw) => rw
+                .out
+                .len()
+                .saturating_add(rw.boundary_bytes.get(engine))
+                .saturating_add(suffix.len())
+                .saturating_add(additional),
+        };
         if projected > MAX_REWRITTEN_PATTERN_BYTES {
             return Err(JavaRefusal::PatternTooLarge);
         }
         Ok(projected)
     }
 
-    /// Flushes `pattern[copied..at]` into `out` (emitting the mode
-    /// prefix on the first rewrite) and advances `copied` past
-    /// `at..at + len`, after verifying `next_bytes` fits the budget.
     fn splice(
         &mut self,
         pattern: &str,
@@ -101,21 +92,34 @@ impl Emission {
         len: usize,
         engine: Engine,
         next_bytes: usize,
-    ) -> Result<(), JavaRefusal> {
+    ) -> Result<&mut Rewriting, JavaRefusal> {
         debug_assert!(len > 0, "every rewrite consumes at least one pattern byte");
-        let is_first = self.copied == 0;
-        let flush = &pattern[self.copied..at];
+        let copied = match &self.state {
+            EmissionState::Borrowed => 0,
+            EmissionState::Rewriting(rw) => rw.copied,
+        };
+        let flush = &pattern[copied..at];
         self.check_budget(engine, flush.len().saturating_add(next_bytes))?;
-        if is_first {
-            self.out.push_str(self.mode.wrapper().0);
-        }
-        self.out.push_str(flush);
-        self.copied = at + len;
-        Ok(())
+        let rw = match &mut self.state {
+            EmissionState::Rewriting(rw) => rw,
+            slot @ EmissionState::Borrowed => {
+                *slot = EmissionState::Rewriting(Rewriting {
+                    out: String::from(self.mode.wrapper().0),
+                    copied: 0,
+                    boundaries: Vec::new(),
+                    boundary_bytes: BoundaryBytes::default(),
+                });
+                match slot {
+                    EmissionState::Rewriting(rw) => rw,
+                    EmissionState::Borrowed => unreachable!("Rewriting assigned above"),
+                }
+            }
+        };
+        rw.out.push_str(flush);
+        rw.copied = at + len;
+        Ok(rw)
     }
 
-    /// Replaces the `len` bytes at `at` with `spelling`, a no-op when
-    /// the spelling is the text itself.
     fn replace(
         &mut self,
         pattern: &str,
@@ -127,13 +131,11 @@ impl Emission {
         if pattern[at..at + len] == *spelling {
             return Ok(());
         }
-        self.splice(pattern, at, len, engine, spelling.len())?;
-        self.out.push_str(spelling);
+        let rw = self.splice(pattern, at, len, engine, spelling.len())?;
+        rw.out.push_str(spelling);
         Ok(())
     }
 
-    /// Records an ASCII word boundary at `at..at + len` to be resolved
-    /// for the final engine in [`finish`].
     fn record_boundary(
         &mut self,
         pattern: &str,
@@ -143,23 +145,24 @@ impl Emission {
         negated: bool,
     ) -> Result<(), JavaRefusal> {
         let added = ascii_boundary(negated, engine).len();
-        self.splice(pattern, at, len, engine, added)?;
-        self.boundary_bytes.record(negated);
-        self.boundaries.push(BoundarySite {
-            out_at: self.out.len(),
+        let rw = self.splice(pattern, at, len, engine, added)?;
+        rw.boundary_bytes.record(negated);
+        rw.boundaries.push(BoundarySite {
+            out_at: rw.out.len(),
             negated,
         });
         Ok(())
     }
 
-    /// Finalizes the rewritten pattern once the walk has settled on
-    /// `engine`, splicing any deferred ASCII word boundaries and
-    /// wrapping under `mode` in one pre-checked buffer.
-    fn finish<'p>(mut self, pattern: &'p str, engine: Engine) -> Result<Cow<'p, str>, JavaRefusal> {
+    fn finish<'p>(self, pattern: &'p str, engine: Engine) -> Result<Cow<'p, str>, JavaRefusal> {
+        let tail = match &self.state {
+            EmissionState::Borrowed => pattern,
+            EmissionState::Rewriting(rw) => &pattern[rw.copied..],
+        };
+        let total = self.check_budget(engine, tail.len())?;
         let (prefix, suffix) = self.mode.wrapper();
-        if self.copied == 0 {
-            let total = self.check_budget(engine, pattern.len())?;
-            return Ok(match self.mode {
+        match self.state {
+            EmissionState::Borrowed => Ok(match self.mode {
                 Mode::Search => Cow::Borrowed(pattern),
                 Mode::Anchored => {
                     let mut anchored = String::with_capacity(total);
@@ -168,37 +171,46 @@ impl Emission {
                     anchored.push_str(suffix);
                     Cow::Owned(anchored)
                 }
-            });
-        }
-        let tail = &pattern[self.copied..];
-        let total = self.check_budget(engine, tail.len())?;
-        if self.boundaries.is_empty() {
-            self.out.push_str(tail);
-            self.out.push_str(suffix);
-            Ok(Cow::Owned(self.out))
-        } else {
-            Ok(Cow::Owned(
-                self.splice_boundaries(tail, suffix, engine, total),
-            ))
+            }),
+            EmissionState::Rewriting(mut rw) => {
+                if rw.boundaries.is_empty() {
+                    rw.out.push_str(tail);
+                    rw.out.push_str(suffix);
+                    Ok(Cow::Owned(rw.out))
+                } else {
+                    Ok(Cow::Owned(splice_boundaries(
+                        &rw.out,
+                        &rw.boundaries,
+                        tail,
+                        suffix,
+                        engine,
+                        total,
+                    )))
+                }
+            }
         }
     }
+}
 
-    /// Splices deferred ASCII word-boundary spellings, the remaining
-    /// pattern `tail`, and the mode `suffix` into one buffer of exact
-    /// pre-checked capacity `total`.
-    fn splice_boundaries(&self, tail: &str, suffix: &str, engine: Engine, total: usize) -> String {
-        let mut resolved = String::with_capacity(total);
-        let mut cursor = 0;
-        for site in &self.boundaries {
-            resolved.push_str(&self.out[cursor..site.out_at]);
-            resolved.push_str(ascii_boundary(site.negated, engine));
-            cursor = site.out_at;
-        }
-        resolved.push_str(&self.out[cursor..]);
-        resolved.push_str(tail);
-        resolved.push_str(suffix);
-        resolved
+fn splice_boundaries(
+    out: &str,
+    boundaries: &[BoundarySite],
+    tail: &str,
+    suffix: &str,
+    engine: Engine,
+    total: usize,
+) -> String {
+    let mut resolved = String::with_capacity(total);
+    let mut cursor = 0;
+    for site in boundaries {
+        resolved.push_str(&out[cursor..site.out_at]);
+        resolved.push_str(ascii_boundary(site.negated, engine));
+        cursor = site.out_at;
     }
+    resolved.push_str(&out[cursor..]);
+    resolved.push_str(tail);
+    resolved.push_str(suffix);
+    resolved
 }
 
 /// The walk's state over one pattern.

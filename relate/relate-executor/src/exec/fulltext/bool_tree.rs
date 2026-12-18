@@ -45,6 +45,11 @@ impl LeafScores {
         self.scores[leaf] = Some(score);
     }
 
+    #[cfg(test)]
+    pub(super) fn get(&self, leaf: usize) -> Option<f64> {
+        self.scores[leaf]
+    }
+
     pub(super) fn clear(&mut self) {
         for leaf in self.touched.drain(..) {
             self.scores[leaf] = None;

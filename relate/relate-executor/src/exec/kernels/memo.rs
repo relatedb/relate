@@ -259,37 +259,97 @@ impl MemoStats {
     }
 }
 
-/// The memo's lifecycle: one field in place of the separate warm-up
-/// counter and disabled flag the earlier version carried, so they can no
-/// longer disagree. Whether the table has stopped growing is the
-/// [`MemoLedger`]'s fact, not a phase.
-#[derive(Clone, Copy, Debug)]
-enum Phase {
-    /// Below the policy's warm-up: the count of inputs answered by the
-    /// function so far, each run unmemoised with nothing allocated.
-    Warming(u32),
-    /// The table is in use and growing.
-    Active,
-    /// The hit-rate review dropped the table and the memo bypasses
-    /// itself.
+struct MemoActive<T: MemoTable> {
+    table: T,
+    ledger: MemoLedger,
+    reviewed: bool,
+}
+
+impl<T: MemoTable> MemoActive<T> {
+    fn probe(
+        &mut self,
+        policy: MemoPolicy,
+        stats: &mut MemoStats,
+        meter: &impl MemoMeter,
+        key: T::Key,
+        compute: impl FnOnce() -> Result<T::Value>,
+    ) -> Result<(T::Value, bool)> {
+        stats.probes += 1;
+        if let Some(known) = self.table.get(key) {
+            stats.hits += 1;
+            return Ok((known, false));
+        }
+        let fresh = compute()?;
+        let before = self.table.heap_bytes();
+        if !self.ledger.admits(before as u64, policy.max_bytes) {
+            stats.refused += 1;
+        } else {
+            self.table.insert(key, fresh.clone());
+            stats.inserts += 1;
+            self.ledger
+                .settle(meter, self.table.heap_bytes() as u64, before as u64);
+        }
+        let disable = if !self.reviewed && stats.probes >= u64::from(policy.window) {
+            self.reviewed = true;
+            stats.hits * 100 < stats.probes * u64::from(policy.min_hit_percent)
+        } else {
+            false
+        };
+        Ok((fresh, disable))
+    }
+}
+
+enum MemoPhase<T: MemoTable> {
+    Warming { seen: u32, live: MemoLive },
+    Active(MemoActive<T>),
     Disabled,
 }
 
-/// One stage's memo of a pure function over the table's keys — see the
-/// module docs for the contract the function must meet.
+impl<T: MemoTable> MemoPhase<T> {
+    fn probe(
+        &mut self,
+        policy: MemoPolicy,
+        stats: &mut MemoStats,
+        meter: &impl MemoMeter,
+        key: impl FnOnce() -> Option<T::Key>,
+        compute: impl FnOnce() -> Result<T::Value>,
+    ) -> Result<T::Value> {
+        let active = match &mut *self {
+            Self::Disabled => return compute(),
+            Self::Warming { seen, .. } if *seen < policy.warm_up => {
+                *seen += 1;
+                return compute();
+            }
+            Self::Active(active) => active,
+            slot @ Self::Warming { .. } => {
+                let Self::Warming { live, .. } = std::mem::replace(slot, Self::Disabled) else {
+                    unreachable!("matched Warming above");
+                };
+                *slot = Self::Active(MemoActive {
+                    table: T::default(),
+                    ledger: MemoLedger::new(live),
+                    reviewed: false,
+                });
+                match slot {
+                    Self::Active(active) => active,
+                    _ => unreachable!("Active assigned above"),
+                }
+            }
+        };
+        let Some(key) = key() else {
+            return compute();
+        };
+        let (value, disable) = active.probe(policy, stats, meter, key, compute)?;
+        if disable {
+            *self = Self::Disabled;
+        }
+        Ok(value)
+    }
+}
+
 pub(crate) struct Memo<T: MemoTable> {
     policy: MemoPolicy,
-    /// The lifecycle phase: warming, active or disabled. Whether a refusal
-    /// froze the table is the ledger's fact (`MemoLedger::admits`).
-    phase: Phase,
-    table: T,
-    /// The two-meter books of the table's bytes and the freeze a refusal
-    /// sets.
-    ledger: MemoLedger,
-    /// Whether the one hit-rate review has run. Kept apart from `phase`
-    /// because it is orthogonal: a memo can be reviewed while active or
-    /// frozen, so it is a latch, not a phase.
-    reviewed: bool,
+    phase: MemoPhase<T>,
     stats: MemoStats,
 }
 
@@ -309,20 +369,14 @@ impl<T: MemoTable> Memo<T> {
     /// A memo under `policy`, counting its bytes against the query's
     /// shared `live` total.
     pub(crate) fn new(policy: MemoPolicy, live: MemoLive) -> Self {
-        // A zero ceiling (a zero budget, ADR-0657) bypasses the memo from
-        // the first input: no table is allocated and the function runs as
-        // without a memo.
         let phase = if policy.max_bytes == 0 {
-            Phase::Disabled
+            MemoPhase::Disabled
         } else {
-            Phase::Warming(0)
+            MemoPhase::Warming { seen: 0, live }
         };
         Self {
             policy,
             phase,
-            table: T::default(),
-            ledger: MemoLedger::new(live),
-            reviewed: false,
             stats: MemoStats::default(),
         }
     }
@@ -349,61 +403,14 @@ impl<T: MemoTable> Memo<T> {
         key: impl FnOnce() -> Option<T::Key>,
         compute: impl FnOnce() -> Result<T::Value>,
     ) -> Result<T::Value> {
-        match self.phase {
-            Phase::Disabled => return compute(),
-            Phase::Warming(seen) if seen < self.policy.warm_up => {
-                self.phase = Phase::Warming(seen + 1);
-                return compute();
-            }
-            // The warm-up is done: this input, and every later one, is a
-            // probe.
-            Phase::Warming(_) => self.phase = Phase::Active,
-            Phase::Active => {}
-        }
-        let Some(key) = key() else {
-            return compute();
-        };
-        self.stats.probes += 1;
-        if let Some(known) = self.table.get(key) {
-            self.stats.hits += 1;
-            return Ok(known);
-        }
-        let fresh = compute()?;
-        self.remember(meter, key, fresh.clone());
-        self.review();
-        Ok(fresh)
+        self.phase
+            .probe(self.policy, &mut self.stats, meter, key, compute)
     }
 
-    /// Store an answer unless the memo is frozen or at its ceiling; charge
-    /// the table's growth to the meter, and freeze on a refusal (the
-    /// overshoot is at most one page).
-    fn remember(&mut self, meter: &impl MemoMeter, key: T::Key, value: T::Value) {
-        let before = self.table.heap_bytes();
-        if !self.ledger.admits(before as u64, self.policy.max_bytes) {
-            self.stats.refused += 1;
-            return;
-        }
-        self.table.insert(key, value);
-        self.stats.inserts += 1;
-        // The ledger settles the net: growth charges both meters, an
-        // unchanged allocation touches neither.
-        self.ledger
-            .settle(meter, self.table.heap_bytes() as u64, before as u64);
-    }
-
-    /// The one hit-rate review, after the policy's window of probes: a
-    /// memo whose answers are mostly used once drops its table and
-    /// bypasses itself.
-    fn review(&mut self) {
-        if self.reviewed || self.stats.probes < u64::from(self.policy.window) {
-            return;
-        }
-        self.reviewed = true;
-        let floor = u64::from(self.policy.min_hit_percent);
-        if self.stats.hits * 100 < self.stats.probes * floor {
-            self.table = T::default();
-            self.phase = Phase::Disabled;
-            self.ledger.release();
+    fn table_bytes(&self) -> usize {
+        match &self.phase {
+            MemoPhase::Active(active) => active.table.heap_bytes(),
+            MemoPhase::Warming { .. } | MemoPhase::Disabled => 0,
         }
     }
 
@@ -415,7 +422,7 @@ impl<T: MemoTable> Memo<T> {
         #[cfg(test)]
         STATS_READS.with(|reads| reads.set(reads.get() + 1));
         MemoStats {
-            bytes: self.table.heap_bytes() as u64,
+            bytes: self.table_bytes() as u64,
             disabled: self.is_disabled(),
             ..self.stats
         }
@@ -424,18 +431,17 @@ impl<T: MemoTable> Memo<T> {
     /// Whether the table has stopped growing.
     #[cfg(test)]
     fn is_frozen(&self) -> bool {
-        self.ledger.is_frozen()
+        matches!(&self.phase, MemoPhase::Active(active) if active.ledger.is_frozen())
     }
 
     /// Whether the memo bypasses itself (a zero ceiling or a failed review).
     fn is_disabled(&self) -> bool {
-        matches!(self.phase, Phase::Disabled)
+        matches!(self.phase, MemoPhase::Disabled)
     }
 
-    /// The table's exact allocation.
     #[cfg(test)]
     fn heap_bytes(&self) -> usize {
-        self.table.heap_bytes()
+        self.table_bytes()
     }
 }
 

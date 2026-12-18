@@ -256,7 +256,10 @@ fn procedure_row(signature: &crate::procedure_registry::ProcSignature) -> Row {
         "description".into(),
         CypherValue::Str(signature.description.to_string()),
     );
-    r.insert("mode".into(), CypherValue::Str(signature.mode.to_string()));
+    r.insert(
+        "mode".into(),
+        CypherValue::Str(signature.mode.as_str().to_string()),
+    );
     r.insert(
         "worksOnSystem".into(),
         CypherValue::Bool(signature.works_on_system),

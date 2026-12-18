@@ -308,7 +308,7 @@ pub(crate) fn declare_plan_names(graph: &ExecGraph<'_>, plan: &LogicalPlan) {
 
 use dispatch::run_clauses;
 use scope::{visible_keys, ExecScope, Scope};
-pub(crate) use shortest_eval::{eval_shortest, ShortestWant};
+pub(crate) use shortest_eval::{eval_shortest, ShortestAsk};
 use stage_walk::walk_statement;
 pub(crate) use subquery_eval::{eval_collect_query, eval_count_query, eval_exists_query};
 

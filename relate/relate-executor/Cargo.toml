@@ -79,3 +79,4 @@ tempfile = { workspace = true }
 # `relate-storage`, and its rand requirement unifies with the workspace's
 # rand (ADR-0360).
 proptest = { workspace = true }
+kla = { workspace = true }

@@ -674,7 +674,7 @@ mod tests {
         let signature =
             crate::procedure_registry::builtin_procedure_signature("db.schema.visualization")
                 .expect("db.schema.visualization is registered");
-        assert!(signature.executable);
+        assert!(signature.is_executable());
         assert!(signature.listed);
         let outputs: Vec<(&str, &str)> = signature
             .returns

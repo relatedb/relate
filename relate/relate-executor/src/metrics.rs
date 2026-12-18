@@ -254,7 +254,10 @@ impl VectorScanCounters {
 }
 
 mod fulltext_scan;
+mod in_tx;
 pub use fulltext_scan::FulltextScanCounters;
+pub use in_tx::InTxBatches;
+pub(crate) use in_tx::{InTxBatchEnd, InTxStats, ParkedRecord};
 
 /// The kind-typed scan facts of one COMBINE source record (ADR-0897 §9):
 /// the vector paths that served an index source of that kind, the fulltext
@@ -571,206 +574,26 @@ impl KernelRung {
     }
 }
 
-/// The batch chain's PROFILE facts for one clause, carried as one value so
-/// the record never holds a loose flag beside its counter.
+/// The batch scan/filter/project chain's PROFILE facts for one clause (ADR-0468, LABS-645).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct BatchFacts {
-    /// Whether the clause ran ADR-0468's batch scan/filter/project chain
-    /// over `Chunk` (LABS-359) — the PROFILE-visible fact that a
-    /// scan-shaped `MATCH` interior executed as batch operators. `false`
-    /// is every other clause, and every clause the chain declined.
-    pub ran: bool,
-    /// The batch filter's zone skips (LABS-645): how many conjunct-batch
-    /// evaluations the chunk's derived min/max zone metadata provably
-    /// replaced with the correct empty survivor set. `0` on every clause
-    /// the chain declined and every clause that skipped nothing.
-    pub zone_skips: u64,
-}
-
-/// The `CALL { … } IN TRANSACTIONS` batch facts one `CallSubquery`
-/// operator reports to PROFILE (REL8-2047): the batch counters — how many
-/// batches ran, how many committed, how many rolled back under the `ON
-/// ERROR` policy — and the per-batch maxima: the input batch's retained
-/// row bytes, the installed output's, the scratch the batch created
-/// (entities, adjacency and property state — the redo log excluded, its
-/// bytes are the WAL figure), and the redo log's reserved bytes at commit,
-/// the WAL payload the batch wrote. The counters are arm-local (not global
-/// counter snapshots): the batch loop notes each finished batch into the
-/// shared cell the clause's record reads once its consumer drains the
-/// stream. All-zero on every other clause, and on an unprofiled run.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct InTxBatches {
-    /// Batches that started a transaction.
-    pub batches: u64,
-    /// Batches that committed (both arms of the commit: a facade sink's
-    /// durable per-batch commit, and the statement-level boundary a
-    /// nested or explicit-transaction run closes with).
-    pub committed: u64,
-    /// Batches that rolled back — a handled failure under `ON ERROR
-    /// CONTINUE`/`BREAK`, or the failing batch of `ON ERROR FAIL`.
-    pub rolled_back: u64,
-    /// The largest input batch's retained row bytes.
-    pub peak_input_rows_bytes: u64,
-    /// The largest installed output's retained row bytes.
-    pub peak_output_rows_bytes: u64,
-    /// The most scratch bytes one batch created (redo excluded).
-    pub peak_scratch_bytes: u64,
-    /// The most redo-log bytes one batch carried at its commit — the WAL
-    /// payload it wrote.
-    pub peak_wal_bytes: u64,
-}
-
-/// The `CALL { … } IN TRANSACTIONS` arm's PROFILE facts (REL8-2047): the
-/// batch counters and per-batch maxima the batch loop notes as each batch
-/// finishes, in a cell shared between the arm's iterator (the writer) and
-/// the stream's parked record (the reader), so the clause's record —
-/// reported once the consumer drains or stops the stream, after every
-/// batch has run — carries them. One is built only when a PROFILE record
-/// is attached, so an unprofiled run never pays a cell write per batch.
-pub(crate) struct InTxStats {
-    facts: std::cell::Cell<InTxBatches>,
-}
-
-/// How one finished batch ended, as [`InTxStats::note_batch`] reads it —
-/// the counted outcome with the per-batch figures beside it, so a
-/// committed batch cannot note peaks without its WAL payload and a rolled
-/// back one cannot note an installed output it never handed over.
-pub(crate) enum InTxBatchEnd {
-    /// The batch committed: its output was installed and its redo became
-    /// the WAL payload — all four peaks are live.
-    Committed {
-        input_bytes: u64,
-        output_bytes: u64,
-        scratch_bytes: u64,
-        wal_bytes: u64,
-    },
-    /// The batch rolled back: its own rows are gone, so there is no
-    /// output or WAL figure — the input it held and the scratch it created
-    /// before the rollback are the peaks it still reached.
-    RolledBack {
-        input_bytes: u64,
-        scratch_bytes: u64,
+pub enum BatchFacts {
+    #[default]
+    Skipped,
+    Ran {
+        zone_skips: u64,
     },
 }
 
-impl InTxStats {
-    pub(crate) fn new() -> Self {
-        Self {
-            facts: std::cell::Cell::new(InTxBatches::default()),
+impl BatchFacts {
+    pub const fn ran(self) -> bool {
+        matches!(self, Self::Ran { .. })
+    }
+
+    pub const fn zone_skips(self) -> u64 {
+        match self {
+            Self::Skipped => 0,
+            Self::Ran { zone_skips } => zone_skips,
         }
-    }
-
-    /// Note one finished batch: the outcome counter beside the batch count,
-    /// each figure keeping the running maximum — the one write path the
-    /// batch loop takes per batch.
-    pub(crate) fn note_batch(&self, end: InTxBatchEnd) {
-        let mut facts = self.facts.get();
-        facts.batches += 1;
-        match end {
-            InTxBatchEnd::Committed {
-                input_bytes,
-                output_bytes,
-                scratch_bytes,
-                wal_bytes,
-            } => {
-                facts.committed += 1;
-                facts.peak_input_rows_bytes = facts.peak_input_rows_bytes.max(input_bytes);
-                facts.peak_output_rows_bytes = facts.peak_output_rows_bytes.max(output_bytes);
-                facts.peak_scratch_bytes = facts.peak_scratch_bytes.max(scratch_bytes);
-                facts.peak_wal_bytes = facts.peak_wal_bytes.max(wal_bytes);
-            }
-            InTxBatchEnd::RolledBack {
-                input_bytes,
-                scratch_bytes,
-            } => {
-                facts.rolled_back += 1;
-                facts.peak_input_rows_bytes = facts.peak_input_rows_bytes.max(input_bytes);
-                facts.peak_scratch_bytes = facts.peak_scratch_bytes.max(scratch_bytes);
-            }
-        }
-        self.facts.set(facts);
-    }
-
-    /// The accumulated facts — the clause record's read, once the stream
-    /// reports.
-    pub(crate) fn facts(&self) -> InTxBatches {
-        self.facts.get()
-    }
-}
-
-/// A parked stream's PROFILE record (REL8-2047): the site and clause the
-/// record keys, with the `CALL { … } IN TRANSACTIONS` arm's batch-facts
-/// cell riding inside — one optional value, so a cell without a record,
-/// or a record whose form has no batches, is unrepresentable. Every
-/// non-batched form builds one with [`Self::at`]; the arm's constructor
-/// attaches a cell through [`Self::with_intx`] — the one attaching site
-/// the type's API states, not a field any caller can assign.
-#[derive(Clone)]
-pub(crate) struct ParkedRecord<'a> {
-    /// The statement's PROFILE site — the sink and the `(stage, part)`
-    /// position its keys ride.
-    pub(crate) site: PlanMetricsSite<'a>,
-    /// The clause index the record keys.
-    pub(crate) clause: usize,
-    /// The arm's batch-facts cell, noted by the batch loop as each batch
-    /// finishes; absent on every other parked form. Private: presence is
-    /// decided by the constructor alone.
-    intx: Option<std::rc::Rc<InTxStats>>,
-}
-
-impl<'a> ParkedRecord<'a> {
-    /// The plain record every non-batched form parks — no cell attached.
-    pub(crate) fn at(site: PlanMetricsSite<'a>, clause: usize) -> Self {
-        Self {
-            site,
-            clause,
-            intx: None,
-        }
-    }
-
-    /// Attach the `IN TRANSACTIONS` arm's batch-facts cell — the one
-    /// attaching site (the arm's constructor, which keeps the writer
-    /// handle beside the record it hands the reader); no other form can,
-    /// so the cell's presence states "this record's clause runs batches".
-    pub(crate) fn with_intx(self, stats: std::rc::Rc<InTxStats>) -> Self {
-        Self {
-            intx: Some(stats),
-            ..self
-        }
-    }
-
-    /// The accumulated batch facts for the clause record's stamp — zeroed
-    /// on every record with no cell attached.
-    pub(crate) fn intx_facts(&self) -> InTxBatches {
-        self.intx
-            .as_deref()
-            .map(InTxStats::facts)
-            .unwrap_or_default()
-    }
-}
-
-impl InTxBatches {
-    /// Whether the arm ran any batch — the group's one presence rule: a
-    /// clause that ran none emits no `InTx*` key at all, so its absence is
-    /// the whole "no batches" fact (never a fabricated zero group).
-    pub fn ran(&self) -> bool {
-        self.batches > 0
-    }
-
-    /// The group's seven counts in `plan_keys::IN_TX_GROUP_KEYS`' order
-    /// (batches, committed, rolled back, peak input bytes, peak output
-    /// bytes, peak scratch bytes, peak WAL bytes) — the values the wire
-    /// emitter pairs with that one key table.
-    pub fn counters(&self) -> [u64; 7] {
-        [
-            self.batches,
-            self.committed,
-            self.rolled_back,
-            self.peak_input_rows_bytes,
-            self.peak_output_rows_bytes,
-            self.peak_scratch_bytes,
-            self.peak_wal_bytes,
-        ]
     }
 }
 
@@ -902,29 +725,15 @@ pub trait PlanMetricsSink {
 mod tests {
     use super::*;
 
-    /// REL8-2047: the batch-facts cell accumulates its counters and keeps
-    /// the running maxima — a smaller later batch never lowers a peak, and
-    /// a rolled-back batch counts without an output or WAL figure.
     #[test]
-    fn intx_stats_accumulate_counters_and_keep_maxima() {
-        let stats = InTxStats::new();
-        stats.note_batch(InTxBatchEnd::Committed {
-            input_bytes: 100,
-            output_bytes: 60,
-            scratch_bytes: 500,
-            wal_bytes: 200,
-        });
-        stats.note_batch(InTxBatchEnd::RolledBack {
-            input_bytes: 80,
-            scratch_bytes: 300,
-        });
-        let facts = stats.facts();
-        assert_eq!(facts.batches, 2);
-        assert_eq!(facts.committed, 1);
-        assert_eq!(facts.rolled_back, 1);
-        assert_eq!(facts.peak_input_rows_bytes, 100, "the larger input holds");
-        assert_eq!(facts.peak_output_rows_bytes, 60);
-        assert_eq!(facts.peak_scratch_bytes, 500, "the larger scratch holds");
-        assert_eq!(facts.peak_wal_bytes, 200);
+    fn batch_facts_enum_reports_ran_and_zone_skips() {
+        let skipped = BatchFacts::default();
+        assert_eq!(skipped, BatchFacts::Skipped);
+        assert!(!skipped.ran());
+        assert_eq!(skipped.zone_skips(), 0);
+
+        let ran = BatchFacts::Ran { zone_skips: 3 };
+        assert!(ran.ran());
+        assert_eq!(ran.zone_skips(), 3);
     }
 }
