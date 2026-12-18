@@ -15,7 +15,7 @@ use std::mem::size_of;
 use std::sync::Arc;
 
 use relate_catalog::ConstraintDef;
-use relate_core::{NodeId, PropertyMap};
+use relate_core::{NodeId, PropertyMap, Value};
 
 use crate::redo::RedoOp;
 
@@ -148,6 +148,22 @@ struct RedoState {
     folded_prop_bytes: u64,
 }
 
+/// Index entry for a still-foldable `CreateNode` in `ops`, tracking both its
+/// slot index and the property-map bytes already billed to `folded_prop_bytes`.
+#[derive(Clone, Copy, Debug)]
+struct FoldTarget {
+    idx: usize,
+    billed: u64,
+}
+
+/// One classification of how a non-create redo op interacts with in-place
+/// `CreateNode` folding.
+enum FoldEffect {
+    Additive(NodeId),
+    Retire(NodeId),
+    Neutral,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct RedoLog {
     ops: Vec<LiveRedo>,
@@ -155,8 +171,8 @@ pub(super) struct RedoLog {
     /// ([`RedoOp::is_catalog`]), so schema overlays replay only those.
     catalog: Vec<usize>,
     state: RedoState,
-    /// Maps each still-foldable `CreateNode` `NodeId` to its index in `ops`.
-    created_nodes: HashMap<NodeId, usize>,
+    /// Maps each still-foldable `CreateNode` `NodeId` to its slot and billed bytes.
+    created_nodes: HashMap<NodeId, FoldTarget>,
 }
 
 impl RedoLog {
@@ -165,8 +181,43 @@ impl RedoLog {
         self.created_nodes.clear();
     }
 
-    fn foldable_create_props(&mut self, id: NodeId) -> Option<&mut Arc<PropertyMap>> {
-        let &idx = self.created_nodes.get(&id)?;
+    fn fold_effect(op: &RedoOp) -> FoldEffect {
+        match op {
+            RedoOp::SetNodeProp { id, value, .. } if !value.is_null() => FoldEffect::Additive(*id),
+            RedoOp::DeleteNode { id }
+            | RedoOp::RemoveNodeProp { id, .. }
+            | RedoOp::SetNodeProp { id, .. } => FoldEffect::Retire(*id),
+            _ => FoldEffect::Neutral,
+        }
+    }
+
+    /// Single per-op maintenance rule for `created_nodes`, shared by `push`
+    /// and `restore_cursor`'s suffix rebuild.
+    fn index_created_node(
+        created_nodes: &mut HashMap<NodeId, FoldTarget>,
+        idx: usize,
+        live: &LiveRedo,
+    ) {
+        match live {
+            LiveRedo::CreateNode { id, .. } => {
+                created_nodes.insert(*id, FoldTarget { idx, billed: 0 });
+            }
+            LiveRedo::Other(op) => {
+                if let FoldEffect::Retire(id) = Self::fold_effect(op.as_ref()) {
+                    created_nodes.remove(&id);
+                }
+            }
+        }
+    }
+
+    /// Attempt to fold an additive (`!value.is_null()`) `SetNodeProp` into the
+    /// node's unsealed `CreateNode`, billing any new property-map heap bytes to
+    /// `state.folded_prop_bytes`.
+    fn fold_additive_prop(&mut self, id: NodeId, key: String, value: Value) -> bool {
+        let Some(target) = self.created_nodes.get_mut(&id) else {
+            return false;
+        };
+        let idx = target.idx;
         debug_assert!(
             idx >= self.state.fold_floor,
             "created_nodes index {idx} below fold_floor {}",
@@ -175,69 +226,30 @@ impl RedoLog {
         let Some(LiveRedo::CreateNode { properties, .. }) = self.ops.get_mut(idx) else {
             panic!("created_nodes index {idx} must point at its CreateNode");
         };
-        Some(properties)
-    }
-
-    /// Returns the `NodeId` whose foldable `CreateNode` entry must be retired
-    /// when `op` is appended without folding (a delete, property removal, or
-    /// null property set): retiring the entry prevents a later `SetNodeProp`
-    /// from folding ahead of the removal and replaying out of order.
-    fn retires_fold_target(op: &RedoOp) -> Option<NodeId> {
-        match op {
-            RedoOp::DeleteNode { id } | RedoOp::RemoveNodeProp { id, .. } => Some(*id),
-            RedoOp::SetNodeProp { id, value, .. } if value.is_null() => Some(*id),
-            _ => None,
+        let props = Arc::make_mut(properties);
+        props.insert(key, value);
+        let after = crate::workspace::created_property_delta(props);
+        if after > target.billed {
+            self.state.folded_prop_bytes = self
+                .state
+                .folded_prop_bytes
+                .saturating_add(after - target.billed);
+            target.billed = after;
         }
-    }
-
-    /// Single per-op maintenance rule for `created_nodes`, shared by `push`
-    /// and `restore_cursor`'s suffix rebuild.
-    fn index_created_node(created_nodes: &mut HashMap<NodeId, usize>, idx: usize, live: &LiveRedo) {
-        match live {
-            LiveRedo::CreateNode { id, .. } => {
-                created_nodes.insert(*id, idx);
-            }
-            LiveRedo::Other(op) => {
-                if let Some(id) = Self::retires_fold_target(op.as_ref()) {
-                    created_nodes.remove(&id);
-                }
-            }
-        }
-    }
-
-    /// Attempt to fold an additive (`!value.is_null()`) `SetNodeProp` into the
-    /// node's unsealed `CreateNode`. Null sets and `RemoveNodeProp` are never
-    /// folded so `RedoLog::mentions(PropertyKey)` never drops a key mention
-    /// and subsequent sets cannot reorder ahead of a removal.
-    fn try_fold(&mut self, op: RedoOp) -> Option<RedoOp> {
-        match op {
-            RedoOp::SetNodeProp { id, key, value } if !value.is_null() => {
-                if let Some(properties) = self.foldable_create_props(id) {
-                    let was_shared = Arc::strong_count(properties) > 1;
-                    let props = Arc::make_mut(properties);
-                    let before = if was_shared {
-                        0
-                    } else {
-                        crate::workspace::created_property_bytes(props)
-                    };
-                    props.insert(key, value);
-                    let after = crate::workspace::created_property_bytes(props);
-                    self.state.folded_prop_bytes = self
-                        .state
-                        .folded_prop_bytes
-                        .saturating_add(after.saturating_sub(before));
-                    None
-                } else {
-                    Some(RedoOp::SetNodeProp { id, key, value })
-                }
-            }
-            other => Some(other),
-        }
+        true
     }
 
     pub(super) fn push(&mut self, op: RedoOp) {
-        let Some(op) = self.try_fold(op) else {
-            return;
+        let op = match Self::fold_effect(&op) {
+            FoldEffect::Additive(id) if self.created_nodes.contains_key(&id) => match op {
+                RedoOp::SetNodeProp { id, key, value } => {
+                    let folded = self.fold_additive_prop(id, key, value);
+                    debug_assert!(folded);
+                    return;
+                }
+                _ => unreachable!("FoldEffect::Additive only matches SetNodeProp"),
+            },
+            FoldEffect::Additive(_) | FoldEffect::Retire(_) | FoldEffect::Neutral => op,
         };
 
         let is_catalog = op.is_catalog();
@@ -251,12 +263,12 @@ impl RedoLog {
         }
     }
 
-    /// Bytes of the reserved redo buffer. Create slots are the compact
-    /// record; the buffer is what stays resident while the statement runs.
+    /// Resident bytes of the redo log: op slots, the created-node index, and
+    /// property maps owned in place via folding.
     pub(super) fn reserved_bytes(&self) -> u64 {
         self.ops.capacity() as u64 * size_of::<LiveRedo>() as u64
             + self.created_nodes.capacity() as u64
-                * (size_of::<NodeId>() + size_of::<usize>()) as u64
+                * (size_of::<NodeId>() + size_of::<FoldTarget>()) as u64
             + self.state.folded_prop_bytes
     }
 
@@ -418,8 +430,8 @@ impl RedoLog {
         );
         self.created_nodes.clear();
         let start = self.state.fold_floor;
-        for (rel_idx, live) in self.ops[start..].iter().enumerate() {
-            Self::index_created_node(&mut self.created_nodes, start + rel_idx, live);
+        for (idx, live) in self.ops.iter().enumerate().skip(start) {
+            Self::index_created_node(&mut self.created_nodes, idx, live);
         }
     }
 }

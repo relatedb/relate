@@ -518,7 +518,7 @@ pub(crate) fn property_container_bytes(entries: &relate_core::PropertyMap) -> u6
     }
 }
 
-pub(crate) fn created_property_bytes(entries: &relate_core::PropertyMap) -> u64 {
+fn created_property_bytes(entries: &relate_core::PropertyMap) -> u64 {
     let mut bytes = property_container_bytes(entries);
     for (key, value) in entries {
         bytes += str_logical_bytes(key);
