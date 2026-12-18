@@ -144,56 +144,34 @@ struct FoldTarget {
     billed: u64,
 }
 
-/// Owns the in-place `CreateNode` fold subsystem: the immutability floor, the
-/// active foldable `CreateNode` map, and the property-map heap bytes billed for
-/// folded writes. Snapshotted whole inside [`RedoCursor`] before sealing so
-/// rollback restores targets and billed bytes atomically.
+/// Pure index of still-foldable `CreateNode` slots in [`RedoLog::ops`],
+/// tracking each target's slot index and billed property-map bytes.
+/// Snapshotted whole inside [`RedoCursor`] before sealing so rollback
+/// restores targets and billed bytes atomically.
 #[derive(Clone, Debug, Default)]
 struct FoldIndex {
-    /// Operations before `floor` cannot be folded into (sealed by validation,
-    /// cursor capture, or catalog ops).
-    floor: usize,
-    /// Maps each still-foldable `CreateNode` `NodeId` to its slot and billed bytes.
+    /// Active foldable `CreateNode` entries; cleared by [`Self::seal`] so
+    /// operations before a seal boundary cannot be folded into.
     nodes: HashMap<NodeId, FoldTarget>,
-    /// Property-map heap bytes owned in place by folded `CreateNode` entries.
-    billed_bytes: u64,
+    /// Cumulative property-map heap bytes billed for folded `CreateNode` payloads.
+    billed_map_bytes: u64,
 }
 
 impl FoldIndex {
-    fn seal(&mut self, ops_len: usize) {
-        self.floor = ops_len;
+    fn seal(&mut self) {
         self.nodes.clear();
     }
 
-    /// Attempt to fold an additive (`!value.is_null()`) `SetNodeProp` into its
-    /// unsealed `CreateNode`. Returns `None` when folded, or `Some(op)` to append.
-    /// Null sets and `RemoveNodeProp` never fold so `RedoLog::mentions(PropertyKey)`
-    /// preserves key mentions and later sets cannot reorder ahead of a removal.
-    fn try_fold(&mut self, ops: &mut [LiveRedo], op: RedoOp) -> Option<RedoOp> {
-        match op {
-            RedoOp::SetNodeProp { id, key, value } if !value.is_null() => {
-                let Some(target) = self.nodes.get_mut(&id) else {
-                    return Some(RedoOp::SetNodeProp { id, key, value });
-                };
-                let idx = target.idx;
-                debug_assert!(
-                    idx >= self.floor,
-                    "fold index {idx} below floor {}",
-                    self.floor
-                );
-                let Some(LiveRedo::CreateNode { properties, .. }) = ops.get_mut(idx) else {
-                    panic!("fold index {idx} must point at its CreateNode");
-                };
-                let props = Arc::make_mut(properties);
-                props.insert(key, value);
-                let after = crate::workspace::created_property_delta(props);
-                if after > target.billed {
-                    self.billed_bytes = self.billed_bytes.saturating_add(after - target.billed);
-                    target.billed = after;
-                }
-                None
+    fn target(&self, id: NodeId) -> Option<FoldTarget> {
+        self.nodes.get(&id).copied()
+    }
+
+    fn record_billed(&mut self, id: NodeId, after: u64) {
+        if let Some(target) = self.nodes.get_mut(&id) {
+            if after > target.billed {
+                self.billed_map_bytes = self.billed_map_bytes.saturating_add(after - target.billed);
+                target.billed = after;
             }
-            other => Some(other),
         }
     }
 
@@ -217,8 +195,10 @@ impl FoldIndex {
     }
 
     fn resident_bytes(&self) -> u64 {
-        self.nodes.capacity() as u64 * (size_of::<NodeId>() + size_of::<FoldTarget>()) as u64
-            + self.billed_bytes
+        crate::memory::vec_heap_exact(
+            self.nodes.capacity(),
+            (size_of::<NodeId>() + size_of::<FoldTarget>()) as u64,
+        ) + self.billed_map_bytes
     }
 }
 
@@ -232,8 +212,33 @@ pub(super) struct RedoLog {
 }
 
 impl RedoLog {
+    /// Attempt to fold an additive (`!value.is_null()`) `SetNodeProp` into its
+    /// unsealed `CreateNode` in `self.ops`. Returns `None` when folded, or
+    /// `Some(op)` to append. Null sets and `RemoveNodeProp` never fold so
+    /// `RedoLog::mentions(PropertyKey)` preserves key mentions and later sets
+    /// cannot reorder ahead of a removal.
+    fn try_fold(&mut self, op: RedoOp) -> Option<RedoOp> {
+        match op {
+            RedoOp::SetNodeProp { id, key, value } if !value.is_null() => {
+                let Some(target) = self.state.fold.target(id) else {
+                    return Some(RedoOp::SetNodeProp { id, key, value });
+                };
+                let Some(LiveRedo::CreateNode { properties, .. }) = self.ops.get_mut(target.idx)
+                else {
+                    return Some(RedoOp::SetNodeProp { id, key, value });
+                };
+                let props = Arc::make_mut(properties);
+                props.insert(key, value);
+                let after = crate::workspace::created_property_delta(props);
+                self.state.fold.record_billed(id, after);
+                None
+            }
+            other => Some(other),
+        }
+    }
+
     pub(super) fn push(&mut self, op: RedoOp) {
-        let Some(op) = self.state.fold.try_fold(&mut self.ops, op) else {
+        let Some(op) = self.try_fold(op) else {
             return;
         };
 
@@ -244,14 +249,15 @@ impl RedoLog {
         self.ops.push(live);
         if is_catalog {
             self.catalog.push(idx);
-            self.state.fold.seal(self.ops.len());
+            self.state.fold.seal();
         }
     }
 
     /// Resident bytes of the redo log: op slots, the created-node fold index,
     /// and property maps owned in place via folding.
     pub(super) fn reserved_bytes(&self) -> u64 {
-        self.ops.capacity() as u64 * size_of::<LiveRedo>() as u64 + self.state.fold.resident_bytes()
+        crate::memory::vec_heap_exact(self.ops.capacity(), size_of::<LiveRedo>() as u64)
+            + self.state.fold.resident_bytes()
     }
 
     pub(super) fn len(&self) -> usize {
@@ -350,7 +356,7 @@ impl RedoLog {
             self.ops.len()
         );
         self.state.validated = end;
-        self.state.fold.seal(self.ops.len());
+        self.state.fold.seal();
     }
 
     /// The catalog the last successful validation ran against (ADR-0174).
@@ -372,7 +378,7 @@ impl RedoLog {
     /// re-captures over an ever-growing log.
     pub(super) fn cursor(&mut self) -> RedoCursor {
         let prev_state = self.state.clone();
-        self.state.fold.seal(self.ops.len());
+        self.state.fold.seal();
         RedoCursor {
             len: self.ops.len(),
             state: prev_state,

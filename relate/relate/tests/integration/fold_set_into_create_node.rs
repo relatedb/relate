@@ -272,11 +272,13 @@ fn fold_set_into_create_node_wal_replay_equivalence() {
     let dir = tempfile::tempdir().unwrap();
     let uri = dir.path().to_str().unwrap();
 
-    // 1. Initial run on fresh DB
+    // 1. Initial run on fresh DB; drop without checkpointing so reopen replays the WAL.
     {
         let db = Database::open(uri).unwrap();
         let mut conn = db.connect().unwrap();
         seed_all_cases(&mut conn);
+        drop(conn);
+        db.leak_without_checkpoint();
     }
 
     // 2. Reopen from WAL without checkpointing!
