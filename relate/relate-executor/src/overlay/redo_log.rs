@@ -183,6 +183,21 @@ fn apply_fold_op(nodes: &mut IdMap<NodeId, FoldTarget>, idx: usize, live: &LiveR
     }
 }
 
+impl FoldState {
+    fn advance(self, nodes: &mut IdMap<NodeId, FoldTarget>, ops: &[LiveRedo]) -> Self {
+        match self {
+            Self::Empty => Self::Empty,
+            Self::Lazy { unsealed_start } => {
+                for (offset, live) in ops[unsealed_start..].iter().enumerate() {
+                    apply_fold_op(nodes, unsealed_start + offset, live);
+                }
+                Self::Indexed
+            }
+            Self::Indexed => Self::Indexed,
+        }
+    }
+}
+
 /// Pure index of still-foldable `CreateNode` slots in [`RedoLog::ops`],
 /// tracking each target's slot index and billed property-map bytes.
 /// Snapshotted whole inside [`RedoCursor`] before sealing so rollback
@@ -226,24 +241,15 @@ impl FoldIndex {
         self.state = FoldState::Empty;
     }
 
-    /// Replay `ops[unsealed_start..]` into `self.nodes` and flip to [`FoldState::Indexed`].
-    fn materialize(&mut self, unsealed_start: usize, ops: &[LiveRedo]) {
-        for (offset, live) in ops[unsealed_start..].iter().enumerate() {
-            apply_fold_op(&mut self.nodes, unsealed_start + offset, live);
-        }
-        self.state = FoldState::Indexed;
-    }
-
     fn entry(&mut self, id: NodeId, ops: &[LiveRedo]) -> Option<FoldSlot<'_>> {
+        self.state = self.state.advance(&mut self.nodes, ops);
         match self.state {
-            FoldState::Empty => return None,
-            FoldState::Lazy { unsealed_start } => self.materialize(unsealed_start, ops),
-            FoldState::Indexed => {}
+            FoldState::Empty | FoldState::Lazy { .. } => None,
+            FoldState::Indexed => self.nodes.get_mut(&id).map(|target| FoldSlot {
+                target,
+                billed_map_bytes: &mut self.billed_map_bytes,
+            }),
         }
-        self.nodes.get_mut(&id).map(|target| FoldSlot {
-            target,
-            billed_map_bytes: &mut self.billed_map_bytes,
-        })
     }
 
     /// Update the fold state for a newly appended `live` op at `idx`: record
