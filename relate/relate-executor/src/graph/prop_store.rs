@@ -786,6 +786,28 @@ impl Graph {
         prop_row_of(&nodes, id, ts, kid)
     }
 
+    /// The store's single-property equality arm for point seeks: avoids
+    /// allocating label and property key vectors when the attached store
+    /// answers for `(label, key, value)`.
+    pub(in crate::graph) fn store_single_prop_equality(
+        &self,
+        label: &str,
+        key: &str,
+        value: &Value,
+        ts: u64,
+        cap: Option<usize>,
+    ) -> Option<Vec<NodeId>> {
+        let store = self.serving_store(ts)?;
+        let kid = self.interned_id(key)?;
+        if !store.carries(kid) {
+            return None;
+        }
+        let lid = self.label_id(label)?;
+        let ids = store.equality(&[lid], kid, std::slice::from_ref(value), cap)?;
+        let ascending_dedup = ids.windows(2).all(|pair| pair[0] < pair[1]);
+        ascending_dedup.then_some(ids)
+    }
+
     /// The store's `=` / `IN` arm for the executor's equality serves. `cap`
     /// is the capped serve's stop (`cap + 1`); `None` answers in full. `None`
     /// leaves the lookup to the index route.

@@ -103,6 +103,7 @@ pub use pin::{DetachedPin, PinHandle, SnapshotPin};
 pub use vortex_store::{attach_vortex_store, VortexStore};
 mod range_seek;
 mod rebuild;
+mod recheck;
 mod redo_preflight;
 mod rel_postings;
 pub(crate) use range_seek::{range_holds, EqualityValues, RangeSeek};

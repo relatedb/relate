@@ -669,6 +669,23 @@ impl NodePattern {
         }
     }
 
+    /// Whether this node pattern constrains exactly one label and one property
+    /// entry in a literal map (`(:L {k: expr})`), returning the label name,
+    /// property key name, and property value expression.
+    pub fn single_label_single_prop(&self) -> Option<(&SmallName, &str, &Expr)> {
+        if self.labels.len() != 1 {
+            return None;
+        }
+        let Some(Expr::Map(entries)) = self.properties.as_ref() else {
+            return None;
+        };
+        if entries.len() != 1 {
+            return None;
+        }
+        let (k, expr) = &entries[0];
+        Some((&self.labels[0].0, k.as_str(), expr))
+    }
+
     /// The implicit anonymous boundary node of a synthesized quantified
     /// group — anonymous and unconstrained, exactly what `(()-[r:T]-()){m,n}`
     /// lowers for its `()`. The one spelling of the shape, at the type's

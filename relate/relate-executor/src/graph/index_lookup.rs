@@ -2,90 +2,13 @@
 //! label/equality candidate sets, the residual scan, and the plan-time
 //! cardinality reads. A sibling of `index.rs`.
 
-use std::ops::ControlFlow;
-
 use super::declared::intersect_acc;
 use super::index_postings::EqualityRoute;
 use super::prop_store::StoreConsult;
+use super::recheck::RecheckSpec;
+use super::single_prop_seek::SinglePropProbe;
 use super::*;
 use relate_names::PropKeyId;
-
-pub(in crate::graph) type PropRecheck<'a> = (PropKeyId, &'a Value);
-pub(in crate::graph) type ResolvedRecheck<'a> = (Vec<LabelId>, Vec<PropRecheck<'a>>);
-pub(in crate::graph) type RecheckTarget<'a> = Option<(&'a [LabelId], &'a [PropRecheck<'a>])>;
-
-/// The fixed half of an equality re-check walk — what every examined
-/// candidate is re-verified against, and the cap contract — bundled so
-/// caller-driven re-checks read one context per candidate before resolving
-/// into interned slices for [`RecheckWalk`].
-pub(in crate::graph) struct RecheckSpec<'a> {
-    /// Every pattern label and property, interned into slices and re-verified
-    /// per candidate by [`Graph::raw_node_matches_kvs`].
-    pub(in crate::graph) labels: &'a [String],
-    pub(in crate::graph) props: &'a BTreeMap<String, Value>,
-    /// The snapshot the re-check verifies against.
-    pub(in crate::graph) ts: u64,
-    /// The capped contract's stop: `Break` at the first `cap + 1`
-    /// matches ([`Graph::lookup_nodes_upto_at`]); `None` never breaks.
-    pub(in crate::graph) cap: Option<usize>,
-}
-
-impl<'a> RecheckSpec<'a> {
-    /// Intern all labels and property keys against `graph`, fail-closed
-    /// returning `None` if any label or property key was never interned.
-    pub(in crate::graph) fn resolve(&self, graph: &Graph) -> Option<ResolvedRecheck<'a>> {
-        let lids = graph.intern_labels(self.labels)?;
-        let kvs = self
-            .props
-            .iter()
-            .map(|(k, v)| graph.interner.key_id(k).map(|kid| (kid, v)))
-            .collect::<Option<Vec<_>>>()?;
-        Some((lids, kvs))
-    }
-}
-
-/// One equality re-check walk over an id stream: the hits and the
-/// examined count, carrying the shared per-candidate body (count the
-/// read, re-verify the snapshot with the canonical node predicate,
-/// record the hit, stop at the cap) and the closing count-and-sort.
-/// The caller supplies only the stream — a label bucket, a declared
-/// posting walk, or a lazy posting bucket — visiting each id through
-/// [`Self::visit`] and taking the answer from [`Self::finish`].
-pub(in crate::graph) struct RecheckWalk<'a, 'g> {
-    graph: &'g Graph,
-    target: RecheckTarget<'a>,
-    ts: u64,
-    cap: Option<usize>,
-    matched: Vec<NodeId>,
-    examined: u64,
-}
-
-impl RecheckWalk<'_, '_> {
-    /// One examined candidate — the shared body; `Break` at the cap.
-    pub(in crate::graph) fn visit(&mut self, id: NodeId) -> ControlFlow<()> {
-        self.examined += 1;
-        let hit = self
-            .target
-            .is_some_and(|(lids, kvs)| self.graph.raw_node_matches_kvs(id, lids, kvs, self.ts));
-        if hit {
-            self.matched.push(id);
-        }
-        if self.cap.is_some_and(|cap| self.matched.len() > cap) {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
-    }
-
-    /// The closing half: count the reads, sort the hits.
-    pub(in crate::graph) fn finish(self) -> Vec<NodeId> {
-        crate::ctx::count_node_reads(self.examined);
-        let mut matched = self.matched;
-        matched.sort_unstable();
-        matched.dedup();
-        matched
-    }
-}
 
 impl Graph {
     /// Approximate number of nodes carrying `label`: the label-index set
@@ -167,9 +90,13 @@ impl Graph {
         if labels.len() == 1 && props.len() == 1 {
             let (key, value) = props.first_key_value().expect("len == 1");
             let route = self.values_equality_route(labels, key, std::slice::from_ref(value));
-            if let Some(ids) =
-                self.lookup_single_prop_indexed_at(route, &labels[0], key, value, ts, cap, consult)
-            {
+            let probe = SinglePropProbe {
+                label: &labels[0],
+                key,
+                value,
+                route,
+            };
+            if let Some(ids) = self.lookup_single_prop_indexed_at(probe, ts, cap, consult) {
                 return Some(ids);
             }
         }
@@ -424,15 +351,13 @@ impl Graph {
         // the walk counts each examined posting itself, no cap on this
         // arm (`cap: None` makes the walk's `Break` unreachable — the
         // discard states it).
-        let spec = RecheckSpec {
+        let mut walk = RecheckSpec {
             labels,
             props,
             ts,
             cap: None,
-        };
-        let resolved = spec.resolve(self);
-        let target = resolved.as_ref().map(|(l, k)| (l.as_slice(), k.as_slice()));
-        let mut walk = self.recheck_walk(target, spec.ts, spec.cap);
+        }
+        .walk(self);
         for id in acc.unwrap_or_default() {
             let _ = walk.visit(id);
         }
@@ -485,23 +410,6 @@ impl Graph {
                     .get(k)
                     .is_some_and(|have| have.eq_non_null(v))
             })
-    }
-
-    /// Begin one equality re-check walk over `target` slices at `ts` with `cap`.
-    pub(in crate::graph) fn recheck_walk<'a>(
-        &self,
-        target: RecheckTarget<'a>,
-        ts: u64,
-        cap: Option<usize>,
-    ) -> RecheckWalk<'a, '_> {
-        RecheckWalk {
-            graph: self,
-            target,
-            ts,
-            cap,
-            matched: Vec::new(),
-            examined: 0,
-        }
     }
 
     /// The interned pattern label with the smallest label-index bucket —
@@ -644,15 +552,13 @@ impl Graph {
         // One probe per examined node: counted, so a scan that finds few
         // matches in a large bucket reports the reads it performed —
         // the shared walk body ([`Self::recheck_walk`]).
-        let spec = RecheckSpec {
+        let mut walk = RecheckSpec {
             labels,
             props,
             ts,
             cap,
-        };
-        let resolved = spec.resolve(self);
-        let target = resolved.as_ref().map(|(l, k)| (l.as_slice(), k.as_slice()));
-        let mut walk = self.recheck_walk(target, spec.ts, spec.cap);
+        }
+        .walk(self);
         // The id stream, one shape for both patterns: every node for a
         // label-less pattern, else the shortest interned label bucket —
         // its ids copied under one short guard and visited outside it,
@@ -695,157 +601,5 @@ impl Graph {
         ts: u64,
     ) -> Option<Vec<NodeId>> {
         self.lookup_text_prefix(labels, key, prefix, ts)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use relate_core::Value;
-    use std::collections::BTreeMap;
-
-    #[test]
-    fn recheck_walk_matches_node_matches_identically() {
-        let g = Graph::default();
-        g.begin_write().unwrap();
-        // Matching node
-        let n_match = g
-            .create_node(
-                vec!["A".into(), "B".into()],
-                BTreeMap::from([
-                    ("num".into(), Value::Int(1)),
-                    ("name".into(), Value::String("alice".into())),
-                    ("extra".into(), Value::Int(99)),
-                ]),
-            )
-            .unwrap();
-        // Matching node with float 1.0 (numeric equivalence: 1 == 1.0)
-        let n_float = g
-            .create_node(
-                vec!["A".into(), "B".into()],
-                BTreeMap::from([
-                    ("num".into(), Value::Float(1.0)),
-                    ("name".into(), Value::String("alice".into())),
-                ]),
-            )
-            .unwrap();
-        // Missing label ("B")
-        let n_miss_label = g
-            .create_node(
-                vec!["A".into()],
-                BTreeMap::from([
-                    ("num".into(), Value::Int(1)),
-                    ("name".into(), Value::String("alice".into())),
-                ]),
-            )
-            .unwrap();
-        // Missing property ("name")
-        let n_miss_prop = g
-            .create_node(
-                vec!["A".into(), "B".into()],
-                BTreeMap::from([("num".into(), Value::Int(1))]),
-            )
-            .unwrap();
-        // Non-matching property value
-        let n_wrong_val = g
-            .create_node(
-                vec!["A".into(), "B".into()],
-                BTreeMap::from([
-                    ("num".into(), Value::Int(2)),
-                    ("name".into(), Value::String("alice".into())),
-                ]),
-            )
-            .unwrap();
-        // Deleted node
-        let n_deleted = g
-            .create_node(
-                vec!["A".into(), "B".into()],
-                BTreeMap::from([
-                    ("num".into(), Value::Int(1)),
-                    ("name".into(), Value::String("alice".into())),
-                ]),
-            )
-            .unwrap();
-        g.commit_write();
-
-        g.begin_write().unwrap();
-        g.delete_node(n_deleted, true).unwrap();
-        g.commit_write();
-
-        let ts = g.commit_ts();
-        let all_candidates = vec![
-            n_match,
-            n_float,
-            n_miss_label,
-            n_miss_prop,
-            n_wrong_val,
-            n_deleted,
-        ];
-
-        let test_cases: Vec<(Vec<String>, BTreeMap<String, Value>)> = vec![
-            (
-                vec!["A".into(), "B".into()],
-                BTreeMap::from([
-                    ("num".into(), Value::Int(1)),
-                    ("name".into(), Value::String("alice".into())),
-                ]),
-            ),
-            // Pattern has label never interned in graph
-            (
-                vec!["UnknownLabel".into()],
-                BTreeMap::from([("num".into(), Value::Int(1))]),
-            ),
-            // Pattern has property key never interned in graph
-            (
-                vec!["A".into()],
-                BTreeMap::from([("unknown_key".into(), Value::Int(1))]),
-            ),
-            // Empty labels and empty properties (matches all live nodes)
-            (vec![], BTreeMap::new()),
-            // Only labels
-            (vec!["A".into()], BTreeMap::new()),
-            // Only properties
-            (
-                vec![],
-                BTreeMap::from([("name".into(), Value::String("alice".into()))]),
-            ),
-            // Property with Null sought (should match nothing since null is never eq_non_null)
-            (
-                vec!["A".into()],
-                BTreeMap::from([("num".into(), Value::Null)]),
-            ),
-        ];
-
-        for (labels, props) in test_cases {
-            let spec = RecheckSpec {
-                labels: &labels,
-                props: &props,
-                ts,
-                cap: None,
-            };
-            let resolved = spec.resolve(&g);
-            let target = resolved.as_ref().map(|(l, k)| (l.as_slice(), k.as_slice()));
-            let mut walk = g.recheck_walk(target, spec.ts, spec.cap);
-            for &id in &all_candidates {
-                let _ = walk.visit(id);
-            }
-            let walk_hits = walk.finish();
-
-            let mut eager_hits = Vec::new();
-            for &id in &all_candidates {
-                if let Some(n) = g.node_at(id, ts) {
-                    if Graph::node_matches(&n, &labels, &props) {
-                        eager_hits.push(id);
-                    }
-                }
-            }
-            eager_hits.sort_unstable();
-
-            assert_eq!(
-                walk_hits, eager_hits,
-                "mismatch for labels={:?}, props={:?}",
-                labels, props
-            );
-        }
     }
 }

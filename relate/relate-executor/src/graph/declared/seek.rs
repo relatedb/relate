@@ -10,9 +10,9 @@ use relate_core::{NodeId, Result, Value};
 use relate_ir::BinaryOp;
 use relate_names::{LabelId, PropKeyId};
 
-use super::index_lookup::RecheckSpec;
 use super::index_postings::EqualityRoute;
 use super::order::{self, SpatialSeek, StringIndex, StringSeek};
+use super::recheck::RecheckSpec;
 use super::{intersect_acc, point, text, DrainState};
 use crate::graph::range_seek::cmp_holds;
 use crate::graph::*;
@@ -292,15 +292,13 @@ impl Graph {
         }
         let (_, lid, kid, value) = best?;
         let st = self.indexes.range_pairs.get(&(lid, kid))?;
-        let spec = RecheckSpec {
+        let mut walk = RecheckSpec {
             labels,
             props,
             ts,
             cap: Some(cap),
-        };
-        let resolved = spec.resolve(self);
-        let target = resolved.as_ref().map(|(l, k)| (l.as_slice(), k.as_slice()));
-        let mut walk = self.recheck_walk(target, spec.ts, spec.cap);
+        }
+        .walk(self);
         order::equality_each(&st, value, |id| walk.visit(id));
         Some(walk.finish())
     }

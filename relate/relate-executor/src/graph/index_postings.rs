@@ -6,8 +6,8 @@
 
 use super::declared::DrainState;
 use super::index::PropPairIndex;
-use super::index_lookup::RecheckSpec;
 use super::pair_postings::PRESIZE_PREFIX;
+use super::recheck::RecheckSpec;
 use super::*;
 use relate_names::PropKeyId;
 
@@ -318,6 +318,25 @@ impl Graph {
         }
     }
 
+    /// Route for a resolved `(lid, kid)` pair and a set of values: Declared
+    /// if a declared range index covers the pair, Postings if the values
+    /// can be served by lazy postings (no identity narrower than eq),
+    /// otherwise Scan.
+    pub(in crate::graph) fn values_equality_route_for<'a>(
+        &self,
+        lid: LabelId,
+        kid: PropKeyId,
+        values: impl IntoIterator<Item = &'a Value>,
+    ) -> EqualityRoute {
+        if self.indexes.range_pairs.contains_key(&(lid, kid)) {
+            EqualityRoute::Declared
+        } else if !values.into_iter().any(identity_narrower_than_eq) {
+            EqualityRoute::Postings
+        } else {
+            EqualityRoute::Scan
+        }
+    }
+
     /// The route for a single-key `=`/`IN` seek (ADR-0614). Read by the
     /// WHERE-form id seek; the cardinality's postings arm is `None`
     /// (ADR-0614 §6: the lazy bucket has no count-without-build).
@@ -329,8 +348,8 @@ impl Graph {
     ) -> EqualityRoute {
         if self.range_serves_key(labels, key) {
             EqualityRoute::Declared
-        } else if Self::equality_postings_serve(labels, values.iter()) {
-            EqualityRoute::Postings
+        } else if let Some((lid, kid)) = self.smallest_serve_pair(labels, key) {
+            self.values_equality_route_for(lid, kid, values)
         } else {
             EqualityRoute::Scan
         }
@@ -391,15 +410,13 @@ impl Graph {
         let Some((lid, kid)) = self.smallest_serve_pair(labels, key) else {
             return Vec::new();
         };
-        let spec = RecheckSpec {
+        let mut walk = RecheckSpec {
             labels,
             props,
             ts,
             cap,
-        };
-        let resolved = spec.resolve(self);
-        let target = resolved.as_ref().map(|(l, k)| (l.as_slice(), k.as_slice()));
-        let mut walk = self.recheck_walk(target, spec.ts, spec.cap);
+        }
+        .walk(self);
         self.with_prop_pair(lid, kid, |st| {
             for id in st.postings.ids(&gk) {
                 if walk.visit(*id).is_break() {

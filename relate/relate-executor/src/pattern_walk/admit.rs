@@ -149,18 +149,11 @@ pub(crate) fn single_label_single_prop<'a>(
     np: &'a NodePattern,
     params: &BTreeMap<String, Value>,
 ) -> Result<Option<(&'a SmallName, &'a str, Value)>> {
-    if np.labels.len() != 1 {
-        return Ok(None);
-    }
-    let Some(Expr::Map(entries)) = np.properties.as_ref() else {
+    let Some((label, k, expr)) = np.single_label_single_prop() else {
         return Ok(None);
     };
-    if entries.len() != 1 {
-        return Ok(None);
-    }
-    let (k, expr) = &entries[0];
     let v = crate::props::prepare_property_value(eval(graph, row, expr, params)?)?;
-    Ok(Some((&np.labels[0].0, k.as_str(), v)))
+    Ok(Some((label, k, v)))
 }
 
 /// The eval walk engine's node admission, shared with the expression

@@ -465,3 +465,45 @@ fn rel_quantification_governs_single_hop_and_pattern_gates() {
     open_qpp.max = None;
     assert!(open_qpp.is_unbounded());
 }
+
+#[test]
+fn single_label_single_prop_matches_only_single_label_and_single_map_property() {
+    let mut np = node(&["A"], None);
+    assert_eq!(np.single_label_single_prop(), None);
+
+    np.properties = Some(super::Expr::Map(vec![(
+        "k".to_string(),
+        super::Expr::Int(42),
+    )]));
+    let (label, k, expr) = np.single_label_single_prop().unwrap();
+    label.with_str(|s| assert_eq!(s, "A"));
+    assert_eq!(k, "k");
+    assert_eq!(expr, &super::Expr::Int(42));
+
+    // Multiple properties
+    np.properties = Some(super::Expr::Map(vec![
+        ("k".to_string(), super::Expr::Int(42)),
+        ("k2".to_string(), super::Expr::Int(43)),
+    ]));
+    assert_eq!(np.single_label_single_prop(), None);
+
+    // Zero properties
+    np.properties = Some(super::Expr::Map(vec![]));
+    assert_eq!(np.single_label_single_prop(), None);
+
+    // Multiple labels
+    let mut np2 = node(&["A", "B"], None);
+    np2.properties = Some(super::Expr::Map(vec![(
+        "k".to_string(),
+        super::Expr::Int(42),
+    )]));
+    assert_eq!(np2.single_label_single_prop(), None);
+
+    // Zero labels
+    let mut np3 = node(&[], None);
+    np3.properties = Some(super::Expr::Map(vec![(
+        "k".to_string(),
+        super::Expr::Int(42),
+    )]));
+    assert_eq!(np3.single_label_single_prop(), None);
+}
