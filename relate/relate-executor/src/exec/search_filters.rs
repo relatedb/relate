@@ -185,12 +185,13 @@ fn entity_set_ids(value: &Value, kind: EntityKind) -> Result<HashSet<i64>> {
 }
 
 /// The id-set members of an `IdInSet` filter: the shared entity-member
-/// policy plus the one id rule of its own — an integer member is an id
-/// (the predicate compares ids, not entities, so an explicit integer is
+/// policy plus the one id rule of its own — an exactly integral number is an id
+/// (the predicate compares ids, not entities, so an explicit number is
 /// kind-agnostic).
 fn id_set_ids(value: &Value, kind: EntityKind) -> Result<HashSet<i64>> {
     set_ids(value, |item| match item {
         Value::Int(id) => Ok(Some(*id)),
+        Value::Float(f) => Ok(relate_model::canonical_key::f64_exact_i64(*f)),
         item => entity_member_id(item, kind),
     })
 }
@@ -430,6 +431,28 @@ mod tests {
         assert!(!passes(PreparedSearchFilter::Ids {
             ids: HashSet::from([1, 2])
         }));
+    }
+
+    #[test]
+    fn id_set_matches_numeric_in_without_rounding() {
+        let values = Value::List(
+            vec![
+                Value::Float(-0.0),
+                Value::Float(2.0),
+                Value::Float(3.5),
+                Value::Float(f64::NAN),
+                Value::Float(f64::INFINITY),
+                Value::Null,
+                Value::Float(9007199254740992.0),
+                Value::Int(4),
+            ]
+            .into(),
+        );
+        for kind in [EntityKind::Node, EntityKind::Relationship] {
+            let ids = id_set_ids(&values, kind).unwrap();
+            assert_eq!(ids, HashSet::from([0, 2, 4, 9007199254740992]));
+            assert!(entity_set_ids(&values, kind).unwrap().is_empty());
+        }
     }
 
     /// Entity-set extraction keeps only the index kind's own entities;

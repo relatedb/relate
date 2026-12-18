@@ -291,6 +291,7 @@ mod scan_agg_working_set;
 mod schema_procedures;
 mod sealed_adjacency_reopen;
 mod search_complex_patterns;
+mod search_inner_id_float_members;
 mod search_plan_narration;
 mod search_window;
 mod semantic_positions;
