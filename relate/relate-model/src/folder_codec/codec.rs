@@ -43,6 +43,9 @@ pub struct CodecInfo {
     /// graph type the store serves under (ADR-0837).
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub checks_loaded_graph: bool,
+    /// Opt-in bounded per-session cache for content-addressed file and ontology refs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session_cache: bool,
 }
 
 fn yes() -> bool {
@@ -67,6 +70,7 @@ impl CodecInfo {
             walks_hidden_files: false,
             view_file_names: Vec::new(),
             checks_loaded_graph: true,
+            session_cache: false,
         }
     }
 
@@ -150,6 +154,22 @@ pub trait FolderCodec: Send + Sync + fmt::Debug {
     /// that had none or whose key changed, and the codec's state as the
     /// checkpoint leaves it.
     fn encode(&self, input: EncodeInput<'_>) -> Result<Encoded, FolderCodecError>;
+
+    /// Prepares an incremental checkpoint encode, returning [`IncrementalPrepare::Declined`] by default.
+    fn prepare_incremental_encode(
+        &self,
+        _input: IncrementalPrepareInput<'_>,
+    ) -> Result<IncrementalPrepare, FolderCodecError> {
+        Ok(IncrementalPrepare::Declined)
+    }
+
+    /// Optional incremental encode over dirty nodes, returning [`IncrementalEncoded::Declined`] to fall back to [`Self::encode`].
+    fn encode_incremental(
+        &self,
+        _input: IncrementalEncodeInput<'_>,
+    ) -> Result<IncrementalEncoded, FolderCodecError> {
+        Ok(IncrementalEncoded::Declined)
+    }
 
     /// Whether a commit's `delta` can be encoded (ADR-0837 §1), called
     /// before the commit's WAL append on a [`RefusalPoint::Commit`] codec
@@ -237,6 +257,68 @@ pub struct EncodeInput<'a> {
     pub state: &'a CodecState,
     /// The `(label, property)` pairs a vector index covers.
     pub vector_properties: &'a BTreeSet<(String, String)>,
+}
+
+/// Inputs for [`FolderCodec::prepare_incremental_encode`].
+#[derive(Debug, Clone, Copy)]
+pub struct IncrementalPrepareInput<'a> {
+    /// Every existing codec data path currently present in the folder.
+    pub existing_paths: &'a BTreeSet<String>,
+    /// Engine ids of nodes created, deleted, or modified since the last checkpoint.
+    pub dirty_nodes: &'a BTreeSet<i64>,
+    /// Engine id to recorded codec key mapping from the previous sidecar manifest.
+    pub recorded_keys: &'a BTreeMap<i64, String>,
+    /// The graph to encode at the checkpoint cut.
+    pub graph: &'a EncodeGraph,
+    /// The codec's state as the last sidecar recorded it.
+    pub state: &'a CodecState,
+}
+
+/// Outcome of [`FolderCodec::prepare_incremental_encode`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IncrementalPrepare {
+    /// Incremental encode cannot handle this checkpoint; fall back to [`FolderCodec::encode`].
+    Declined,
+    /// Incremental encode can proceed after expanding dirty nodes and loading requested paths.
+    Ready {
+        /// Additional node ids whose files must be re-encoded alongside the base dirty set.
+        extra_dirty_nodes: BTreeSet<i64>,
+        /// Existing folder paths whose current bytes must be loaded before encoding.
+        paths_to_load: BTreeSet<String>,
+    },
+}
+
+/// Existing folder file state supplied to [`FolderCodec::encode_incremental`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExistingFile<'a> {
+    PathOnly,
+    Loaded(&'a [u8]),
+}
+
+/// Inputs for [`FolderCodec::encode_incremental`].
+#[derive(Debug, Clone, Copy)]
+pub struct IncrementalEncodeInput<'a> {
+    /// Every existing codec data path mapped to whether its current bytes were loaded.
+    pub existing: &'a BTreeMap<String, ExistingFile<'a>>,
+    /// Engine ids of nodes created, deleted, or modified since the last checkpoint.
+    pub dirty_nodes: &'a BTreeSet<i64>,
+    /// The graph to encode at the checkpoint cut.
+    pub graph: &'a EncodeGraph,
+    /// The store's committed ontology, when the codec requests it and the store has one.
+    pub ontology: Option<&'a CodecOntology>,
+    /// The codec's state as the last sidecar recorded it.
+    pub state: &'a CodecState,
+    /// The `(label, property)` pairs covered by a vector index.
+    pub vector_properties: &'a BTreeSet<(String, String)>,
+}
+
+/// Outcome of [`FolderCodec::encode_incremental`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum IncrementalEncoded {
+    /// Incremental encode produced a patch and updated state.
+    Encoded(Encoded),
+    /// Incremental encode cannot handle this checkpoint; fall back to [`FolderCodec::encode`].
+    Declined,
 }
 
 /// What an encode answers: the patch, and the codec's state as the

@@ -463,3 +463,62 @@ fn a_new_document_row_goes_in_the_file_it_names() {
         "a new :Dependency node: column 'package' names the file 'api/deps.json', which table 'deps' does not read",
     );
 }
+
+#[test]
+fn check_refuses_cross_file_elsewhere_resolution() {
+    let mut single_customer_ont = shop();
+    single_customer_ont.0["extensions"]["data_source_tables"]["customers"]["custom"] =
+        json!({"relate": {"files": "eu/customers.csv"}});
+    let part_files = [
+        file("eu/customers.csv", "id,name\n1,Ada\n"),
+        file("orders.csv", "id,customer,total\n0012,1,9.5\n0099,9,4.0\n"),
+    ];
+    let delta = GraphDelta {
+        nodes: vec![EncodeNode {
+            id: 500,
+            key: None,
+            labels: vec!["Customer".into()],
+            props: props(&[("id", CypherValue::Int(9)), ("name", str("Nine"))]),
+        }],
+        rels: Vec::new(),
+        endpoints: Vec::new(),
+        deleted: Vec::new(),
+    };
+    let answer = check_delta(
+        &["eu/customers.csv".into(), "orders.csv".into()],
+        &part_files,
+        &delta,
+        Some(&single_customer_ont),
+    );
+    unsupported(
+        answer,
+        "the edited files do not read back as the graph: (eu/customers.csv#9)-[:PLACED]->(orders.csv#0099) appears",
+    );
+}
+
+#[test]
+fn check_delta_admits_subset_with_endpoints_and_rels() {
+    let ont = shop();
+    let files = shop_files(ORDERS, ITEMS);
+    let decoded = decode(&files, &ont);
+    let graph = cut(&decoded);
+    let o12 = id(&graph, "orders.csv#0012");
+    let p1 = id(&graph, "products.csv#p-1");
+    let delta = GraphDelta {
+        nodes: vec![graph.nodes.iter().find(|n| n.id == p1).cloned().unwrap()],
+        rels: graph
+            .rels
+            .iter()
+            .filter(|r| r.start == p1 || r.end == p1)
+            .cloned()
+            .collect(),
+        endpoints: vec![NodeKey {
+            id: o12,
+            key: "orders.csv#0012".into(),
+        }],
+        deleted: Vec::new(),
+    };
+    let (paths, answer) = judged(&files, &ont, &delta);
+    assert!(!paths.is_empty());
+    assert_eq!(answer.unwrap(), CheckAnswer::Admit);
+}

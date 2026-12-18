@@ -14,6 +14,7 @@ REFERENCES:
   - "[[adr/0226-ontology-mappings]]"
   - "[[adr/0227-ontology-document-format]]"
   - "[[adr/0623-engine-sidecar-dir-rename]]"
+  - "[[adr/0947-incremental-folder-checkpoints-session-cache-and-drift-diagnostics]]"
 ---
 
 # ADR-0406: Markdown vault snapshot codec — the database runs on a folder of markdown files
@@ -623,3 +624,8 @@ those numbers.
   bounded before the apply, and the markdown codec switches to
   `RefusalPoint::Commit` so label-less writes are refused at commit before
   reaching the WAL.
+- [ADR-0947](./0947-incremental-folder-checkpoints-session-cache-and-drift-diagnostics.md)
+  replaces per-file serial barriers with batched durability barriers,
+  introduces stat-first single-pass census and incremental markdown
+  encoding over dirty and rekey-affected nodes, and adds bounded drifted
+  file paths and WAL-aware recovery guidance to §5's external-edit guards.

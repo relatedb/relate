@@ -239,6 +239,7 @@ fn codec_info_spells_every_declaration_off_its_default() {
         walks_hidden_files: true,
         view_file_names: vec!["index.md".into()],
         checks_loaded_graph: false,
+        session_cache: true,
         ..CodecInfo::new("markdown", "1.0.0")
     };
     assert_eq!(
@@ -251,7 +252,8 @@ fn codec_info_spells_every_declaration_off_its_default() {
             "refusalPoint": "checkpoint",
             "walksHiddenFiles": true,
             "viewFileNames": ["index.md"],
-            "checksLoadedGraph": false
+            "checksLoadedGraph": false,
+            "sessionCache": true
         })
     );
     round_trip(&info);
@@ -259,6 +261,18 @@ fn codec_info_spells_every_declaration_off_its_default() {
         json!({"name": "x", "version": "1", "fileExtensions": [], "extra": 1}),
     );
     assert!(refused.is_err());
+}
+
+#[test]
+fn session_cache_defaults_false_and_omits_on_wire() {
+    let info = CodecInfo::new("lines", "1");
+    assert!(!info.session_cache);
+    let encoded = serde_json::to_value(&info).unwrap();
+    assert!(encoded.get("sessionCache").is_none());
+    let decoded: CodecInfo =
+        serde_json::from_value(json!({"name": "lines", "version": "1", "fileExtensions": []}))
+            .unwrap();
+    assert!(!decoded.session_cache);
 }
 
 #[test]
@@ -452,5 +466,37 @@ fn a_codec_defaults_to_its_extensions_no_keys_and_no_legacy_identities() {
     assert_eq!(
         codec.legacy_rel_identities(&[rel.clone(), rel]).unwrap(),
         [None, None]
+    );
+    let existing = std::collections::BTreeMap::new();
+    let existing_paths = std::collections::BTreeSet::new();
+    let dirty_nodes = std::collections::BTreeSet::new();
+    let recorded_keys = std::collections::BTreeMap::new();
+    let graph = EncodeGraph::default();
+    let state = CodecState::default();
+    let vector_properties = std::collections::BTreeSet::new();
+    assert_eq!(
+        codec
+            .prepare_incremental_encode(IncrementalPrepareInput {
+                existing_paths: &existing_paths,
+                dirty_nodes: &dirty_nodes,
+                recorded_keys: &recorded_keys,
+                graph: &graph,
+                state: &state,
+            })
+            .unwrap(),
+        IncrementalPrepare::Declined
+    );
+    assert_eq!(
+        codec
+            .encode_incremental(IncrementalEncodeInput {
+                existing: &existing,
+                dirty_nodes: &dirty_nodes,
+                graph: &graph,
+                ontology: None,
+                state: &state,
+                vector_properties: &vector_properties,
+            })
+            .unwrap(),
+        IncrementalEncoded::Declined
     );
 }

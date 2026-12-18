@@ -40,8 +40,11 @@ pub(crate) use adoption::prepare_legacy_engine_dir_vfs;
 // them, so the wasm32 build has no importer.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use adoption::{adoption_refusal, adoption_rename_error, AdoptionVerdict, EngineEntry};
+#[cfg(test)]
+pub(in crate::codec) use checkpoint::changed_while_open;
 pub(in crate::codec) use checkpoint::{
-    apply_journaled, changed_while_open, guarded_census, ApplyFiles, GuardedFiles,
+    apply_journaled_delta, changed_while_open_at_lsn, stat_first_census, ApplyDelta, DeltaIntent,
+    GuardedFiles, StatFirstCensus,
 };
 pub(in crate::codec) use ids::{IdAssigner, IdKind};
 pub(in crate::codec) use journal::{pending_journal_paths, recover};
@@ -63,32 +66,23 @@ pub(crate) use manifest::{
     SidecarManifest,
 };
 pub(in crate::codec) use manifest::{probe_sidecar, read_manifest, write_manifest, FileStat};
-pub(in crate::codec) use vault::read::read_walked;
+pub(in crate::codec) use vault::read::{read_bytes, read_walked};
 #[cfg(test)]
 pub(in crate::codec) use vault::read::{take_read_workers, with_read_workers};
 #[cfg(not(target_arch = "wasm32"))]
 pub(in crate::codec) use vault::visible_sorted_entries;
-pub(in crate::codec) use vault::{file_name, vault_stats, VaultWalk, WalkedPath};
+#[cfg(test)]
+pub(in crate::codec) use vault::DRIFT_PATH_CAP;
+pub(in crate::codec) use vault::{file_name, vault_stats, DriftSummary, VaultWalk, WalkedPath};
 
-/// Whether the store changed on disk since the last checkpoint — the
-/// dirty-WAL open guard's predicate (ADR-0406 §5), through the one
-/// stat-first `vault_matches` form. `false` when there is no manifest
-/// yet. The walk runs under the class's admission set — the one the
-/// load's walk admitted (ADR-0804): an edited exclusion list between the
-/// checkpoint and this open shifts the admission, and a guard walking an
-/// older set would pass an older expectation over a differently-admitted
-/// base — the exact replay this guard exists to refuse.
-pub(in crate::codec) fn changed_since_checkpoint(
+pub(in crate::codec) fn drift_since_checkpoint(
     target: &StoreTarget,
     class: &FolderFiles<'_>,
-) -> Result<bool> {
+) -> Result<DriftSummary> {
     let Some(manifest) = read_manifest(target, class)? else {
-        return Ok(false);
+        return Ok(DriftSummary::default());
     };
-    Ok(!vault::vault_matches_stat_first(
-        &VaultWalk::new(&*target.vfs(), class),
-        &manifest,
-    )?)
+    vault::vault_drift_stat_first(&VaultWalk::new(&*target.vfs(), class), &manifest)
 }
 
 /// The folder store's dirty-WAL guard (ADR-0406 §5): with WAL records
@@ -99,12 +93,16 @@ pub(in crate::codec) fn check_open_guard(
     class: &FolderFiles<'_>,
     window: &ReplayWindow,
 ) -> Result<()> {
-    if window.wal_lsn > window.checkpoint_lsn && changed_since_checkpoint(target, class)? {
-        return Err(class.error(format!(
-            "the {} changed on disk while uncheckpointed writes were pending; reopen without \
-             the edits or recover from a checkpointed state",
-            class.noun()
-        )));
+    if window.wal_lsn > window.checkpoint_lsn {
+        let drift = drift_since_checkpoint(target, class)?;
+        if !drift.is_empty() {
+            return Err(class.error(format!(
+                "the {} changed on disk while uncheckpointed writes were pending ({drift}); \
+                 revert the external edits to replay the pending WAL, or remove {ENGINE_DIR}/wal/ \
+                 to discard uncheckpointed writes and load the files on disk",
+                class.noun()
+            )));
+        }
     }
     Ok(())
 }

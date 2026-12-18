@@ -40,8 +40,10 @@
 //! never a host path; what the child says on stderr goes to the host's
 //! own stderr, sanitized, never into an error a remote client reads.
 
+mod cache;
 mod session;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -55,11 +57,13 @@ use relate::folder_codec::{
 };
 use relate_formatter::sanitize_error_text;
 use relate_wire::codec::{
-    CodecRequest, DecodeResult, EncodeResult, ImplicitKeysResult, InitializeResult,
-    LegacyRelIdentitiesResult, SelectResult,
+    CheckParams, CodecRequest, DecodeParams, DecodeResult, EncodeParams, EncodeResult,
+    ImplicitKeysResult, InitializeResult, LegacyRelIdentitiesResult, SelectParams, SelectResult,
+    WireFile, WireOntology,
 };
 use serde::de::DeserializeOwned;
 
+use self::cache::{exchange_cached, settle, CallDigests};
 #[cfg(test)]
 use self::session::stderr_report;
 use self::session::{CallError, Session, Slot, SlotError, RESPAWN_BUDGET, RESPAWN_WINDOW};
@@ -115,6 +119,9 @@ fn describe(info: &CodecInfo) -> String {
     }
     if !info.checks_loaded_graph {
         text.push_str(", its loaded graph unchecked");
+    }
+    if info.session_cache {
+        text.push_str(", session cache");
     }
     text
 }
@@ -204,15 +211,31 @@ impl CodecBridge {
                 SlotError::Latched => FolderCodecError::Transport(self.latched_message()),
                 SlotError::Respawn(message) => FolderCodecError::Transport(message),
                 SlotError::Call(CallError::Refused(refusal)) => FolderCodecError::Codec(refusal),
-                SlotError::Call(CallError::Unsent(message) | CallError::Broken(message)) => {
-                    FolderCodecError::Transport(message)
-                }
+                SlotError::Call(
+                    CallError::CacheMiss(message)
+                    | CallError::Unsent(message)
+                    | CallError::Broken(message),
+                ) => FolderCodecError::Transport(message),
             })
     }
 
-    /// Run a required codec method on the store's session.
-    fn call<T: DeserializeOwned>(&self, request: CodecRequest<'_>) -> Result<T, FolderCodecError> {
-        self.run_call(|session| session.exchange(&request, self.launcher.deadline))
+    fn call_cached<'a, T: DeserializeOwned>(
+        &self,
+        files: &'a [FolderFile],
+        ontology: Option<&'a CodecOntology>,
+        build: impl Fn(Vec<WireFile<'a>>, WireOntology<'a>) -> CodecRequest<'a>,
+    ) -> Result<T, FolderCodecError> {
+        let deadline = self.launcher.deadline;
+        if !self.info.session_cache {
+            let inline_files = files.iter().map(WireFile::inline).collect();
+            let request = build(inline_files, WireOntology::from_option(ontology));
+            return self.run_call(|session| {
+                let outcome = session.exchange(&request, deadline);
+                settle(session, outcome, None)
+            });
+        }
+        let digests = CallDigests::compute(files, ontology);
+        self.run_call(|session| exchange_cached(session, deadline, &digests, build))
     }
 
     /// Run an optional codec method on the store's session: `None` when the
@@ -268,18 +291,38 @@ impl FolderCodec for CodecBridge {
         paths: &[String],
         ontology: Option<&CodecOntology>,
     ) -> Result<Vec<String>, FolderCodecError> {
-        self.call(CodecRequest::select(paths, ontology))
-            .map(|selected: SelectResult| selected.paths)
+        self.call_cached(&[], ontology, |_, ontology| {
+            CodecRequest::Select(SelectParams {
+                paths: Cow::Borrowed(paths),
+                ontology,
+            })
+        })
+        .map(|selected: SelectResult| selected.paths)
     }
 
     fn decode(&self, input: DecodeInput<'_>) -> Result<Decoded, FolderCodecError> {
-        self.call::<DecodeResult>(CodecRequest::decode(input))
-            .map(Decoded::from)
+        self.call_cached::<DecodeResult>(input.files, input.ontology, |files, ontology| {
+            CodecRequest::Decode(DecodeParams {
+                files,
+                ontology,
+                state: Cow::Borrowed(input.state),
+                value_encoding: input.value_encoding,
+            })
+        })
+        .map(Decoded::from)
     }
 
     fn encode(&self, input: EncodeInput<'_>) -> Result<Encoded, FolderCodecError> {
-        self.call::<EncodeResult>(CodecRequest::encode(input))
-            .map(Encoded::from)
+        self.call_cached::<EncodeResult>(input.files, input.ontology, |files, ontology| {
+            CodecRequest::Encode(EncodeParams {
+                files,
+                graph: Cow::Borrowed(input.graph),
+                ontology,
+                state: Cow::Borrowed(input.state),
+                vector_properties: Cow::Borrowed(input.vector_properties),
+            })
+        })
+        .map(Encoded::from)
     }
 
     fn check(
@@ -289,7 +332,14 @@ impl FolderCodec for CodecBridge {
         delta: &GraphDelta,
         ontology: Option<&CodecOntology>,
     ) -> Result<CheckAnswer, FolderCodecError> {
-        self.call(CodecRequest::check(paths, files, delta, ontology))
+        self.call_cached(files, ontology, |files, ontology| {
+            CodecRequest::Check(CheckParams {
+                paths: Cow::Borrowed(paths),
+                files,
+                delta: Cow::Borrowed(delta),
+                ontology,
+            })
+        })
     }
 
     fn implicit_keys(
@@ -498,5 +548,9 @@ fn file_sha256(path: &Path) -> std::io::Result<String> {
         .collect())
 }
 
+#[cfg(test)]
+mod cache_tests;
+#[cfg(all(test, unix))]
+mod e2e_tests;
 #[cfg(test)]
 mod tests;

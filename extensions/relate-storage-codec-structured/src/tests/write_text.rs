@@ -239,6 +239,14 @@ fn line_edits_the_template_cannot_read_back_refuse() {
         }),
         "the edited files do not read back as the graph: '.env##X' is missing",
     );
+    unsupported(
+        change(&files, &env_and_owners(), |g| {
+            node_mut(g, ".env#DB_URL")
+                .props
+                .insert("name".into(), str("A=B"));
+        }),
+        "the edited files do not read back as the graph:",
+    );
 }
 
 #[test]

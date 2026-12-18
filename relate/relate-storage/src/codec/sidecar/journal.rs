@@ -24,9 +24,9 @@ use super::super::paths::{
 };
 use super::layout::{ENGINE_DIR, JOURNAL_DIR, JOURNAL_INTENT, JOURNAL_PREIMAGE, JOURNAL_STAGED};
 use super::manifest::{read_manifest, write_manifest, SidecarManifest};
-use super::vault::{engine_entries, file_name, stats_match, vault_stats, VaultWalk};
+use super::vault::{engine_entries, file_name, stats_drift, vault_stats, VaultWalk};
 use crate::codec::folder::FolderFiles;
-use crate::vfs::{atomic_write, read_to_vec, virt_join, Vfs, VfsEntryKind};
+use crate::vfs::{atomic_write, atomic_write_batch, read_to_vec, virt_join, Vfs, VfsEntryKind};
 use crate::StoreTarget;
 use relate_core::Result;
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,10 +47,10 @@ pub(in crate::codec) fn recover(target: &StoreTarget, family: &FolderFiles<'_>) 
         // exactly the file class the intent's stats were recorded over.
         let exclusions = VaultExclusions::of(&intent.exclude);
         let files = VaultWalk::under(&*vfs, family, &exclusions).vault()?;
-        if stats_match(&vault_stats(&files), &intent, family) {
-            // Everything landed; publish the intent forward, its stats
-            // completed with the mtimes the apply would have recorded.
-            write_manifest(&*vfs, family, &intent.with_recorded_mtimes(&*vfs)?)?;
+        if stats_drift(&vault_stats(&files), &intent, family).is_empty() {
+            let paths: Vec<String> = intent.files.keys().cloned().collect();
+            let published = intent.with_recorded_mtimes(&*vfs, &paths)?;
+            write_manifest(&*vfs, family, &published)?;
         } else {
             let owned = Owned {
                 intent: &intent,
@@ -245,39 +245,36 @@ fn rollback(vfs: &dyn Vfs, owned: &Owned<'_>, class: &FolderFiles<'_>) -> Result
     let exclusions = VaultExclusions::of(&intent.exclude);
     let journaled = journaled_files(vfs, class)?;
     let preimage = read_preimage(vfs, class)?;
-    // One deletion predicate for both candidate classes — the intent's
-    // guarded files (which may name never-written paths, hence the
-    // exists check) and the on-disk view files the walk just proved
-    // exist: a path the crashed checkpoint created (absent from the
-    // journal and the pre-image) is removed; a file that predates the
-    // checkpoint is restored, never deleted.
-    let remove_created = |path: &str| -> Result<bool> {
+    let is_created = |path: &str| -> Result<bool> {
         Ok(!journaled.contains_key(path) && !preimage.contains(path) && vfs.exists(path)?)
     };
-    let mut created = Vec::new();
+    let mut created_guarded = Vec::new();
     for path in intent.files.keys() {
-        if remove_created(path)? {
-            created.push(path.clone());
+        if is_created(path)? {
+            created_guarded.push(path.clone());
         }
     }
-    for path in journaled.keys().chain(&created) {
-        owned.check(vfs, class, path)?;
+    for path in journaled.keys().chain(&created_guarded) {
+        if !class.is_view(path) {
+            owned.check(vfs, class, path)?;
+        }
     }
+    let mut created_views = Vec::new();
     for path in VaultWalk::under(vfs, class, &exclusions).view_paths()? {
-        if remove_created(&path)? {
-            created.push(path);
+        if is_created(&path)? {
+            created_views.push(path);
         }
     }
-    for (relpath, old) in &journaled {
-        // A journaled path that a later config edit moved under an
-        // exclusion still restores here: the rollback's job is the
-        // pre-crash bytes, and the next open's load applies the new
-        // exclusion to whatever is on disk.
-        atomic_write(vfs, relpath, old)?;
-    }
-    for path in &created {
-        vfs.remove_file(path)
-            .map_err(|e| class.error(format!("rolling back new file {path}: {e}")))?;
+    let restores: Vec<(&str, &[u8])> = journaled
+        .iter()
+        .map(|(relpath, old)| (relpath.as_str(), old.as_slice()))
+        .collect();
+    atomic_write_batch(vfs, &restores)?;
+    let mut to_remove = created_guarded;
+    to_remove.extend(created_views);
+    if !to_remove.is_empty() {
+        vfs.remove_files(&to_remove)
+            .map_err(|e| class.error(format!("rolling back new files: {e}")))?;
     }
     Ok(())
 }
@@ -352,36 +349,22 @@ fn collect_journaled(
     Ok(())
 }
 
-/// Stage the journal: copy the current content of every existing file
-/// the checkpoint will overwrite or delete, then write the intent
-/// atomically (its presence is the journal's commit point).
-pub(super) fn stage(
+pub(super) fn stage_prepared(
     target: &StoreTarget,
     class: &FolderFiles<'_>,
-    existing: &BTreeMap<String, Vec<u8>>,
+    preimage_paths: &[&str],
+    staged: &[(&str, &[u8])],
     manifest: &SidecarManifest,
 ) -> Result<()> {
     let vfs = target.vfs();
-    // atomic_write creates each written path's parent chain, so the
-    // journal directory materializes with the first staged file (the
-    // pre-image at the latest) — no separate create_dir_all pass.
-    for (path, old) in existing {
-        let touched = match manifest.files.get(path) {
-            Some(stat) => stat.differs_from(old),
-            None => true, // about to be deleted
-        };
-        if !touched {
-            continue;
-        }
-        let journal_path = virt_join(JOURNAL_STAGED, path);
-        atomic_write(&*vfs, &journal_path, old)?;
-    }
-    // The pre-image precedes the intent (the commit point): every
-    // existing path at the moment the checkpoint began.
-    let preimage: Vec<&String> = existing.keys().collect();
-    let preimage = serde_json::to_vec(&preimage)
+    let preimage = serde_json::to_vec(preimage_paths)
         .map_err(|e| class.error(format!("serializing checkpoint pre-image: {e}")))?;
-    atomic_write(&*vfs, JOURNAL_PREIMAGE, &preimage)?;
+    let mut batch: Vec<(String, &[u8])> = Vec::with_capacity(staged.len() + 1);
+    for &(path, old) in staged {
+        batch.push((virt_join(JOURNAL_STAGED, path), old));
+    }
+    batch.push((JOURNAL_PREIMAGE.to_string(), &preimage));
+    atomic_write_batch(&*vfs, &batch)?;
     let intent = serde_json::to_vec(manifest)
         .map_err(|e| class.error(format!("serializing checkpoint intent: {e}")))?;
     atomic_write(&*vfs, JOURNAL_INTENT, &intent)?;

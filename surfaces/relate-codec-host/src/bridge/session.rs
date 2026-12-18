@@ -12,6 +12,7 @@ use relate_wire::mcp::{RpcError, METHOD_NOT_FOUND};
 use relate_wire::read_cap::{write_line, DeadlineReader, LineArrival};
 use serde::de::DeserializeOwned;
 
+use super::cache::HostSessionCache;
 use crate::child::{self, ChildError, ChildProcess, Drain, PipedChild, Unjoined, Worker};
 
 /// How many fresh sessions a store's bridge may start within
@@ -114,6 +115,7 @@ impl Slot {
 
 pub(super) enum CallError {
     Refused(CodecError),
+    CacheMiss(String),
     Unsent(String),
     Broken(String),
 }
@@ -129,7 +131,7 @@ impl CallError {
     pub(super) fn into_message(self) -> String {
         match self {
             Self::Refused(refusal) => format!("the codec refused: {refusal}"),
-            Self::Unsent(message) | Self::Broken(message) => message,
+            Self::CacheMiss(message) | Self::Unsent(message) | Self::Broken(message) => message,
         }
     }
 }
@@ -164,7 +166,11 @@ pub(super) struct Session {
 }
 
 enum SessionState {
-    Live { child: ChildProcess, wire: Wire },
+    Live {
+        child: ChildProcess,
+        wire: Wire,
+        cache: Box<HostSessionCache>,
+    },
     TornDown,
 }
 
@@ -245,6 +251,7 @@ impl Session {
                     answers: DeadlineReader::spawn(stdout, MAX_CODEC_MESSAGE_BYTES),
                     next_id: 1,
                 },
+                cache: Box::new(HostSessionCache::default_bounded()),
             },
         })
     }
@@ -306,12 +313,22 @@ impl Session {
         })
     }
 
+    pub(super) fn with_cache<R>(
+        &mut self,
+        f: impl FnOnce(&mut HostSessionCache) -> R,
+    ) -> Option<R> {
+        match &mut self.state {
+            SessionState::Live { cache, .. } => Some(f(cache)),
+            SessionState::TornDown => None,
+        }
+    }
+
     pub(super) fn kill(&mut self) {
         self.shut_down(Shutdown::Kill);
     }
 
     fn shut_down(&mut self, how: Shutdown) {
-        let SessionState::Live { child, wire } =
+        let SessionState::Live { child, wire, .. } =
             std::mem::replace(&mut self.state, SessionState::TornDown)
         else {
             return;
@@ -351,6 +368,9 @@ fn decode_wire_error(error: CodecWireError) -> CallError {
             kind: refusal.kind,
             message: sanitize_error_text(&refusal.message),
         }),
+        CodecWireError::CacheMiss { message } => {
+            CallError::CacheMiss(sanitize_error_text(&message))
+        }
         other => CallError::Broken(sanitize_error_text(&other.to_string())),
     }
 }

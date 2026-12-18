@@ -31,19 +31,17 @@
 //! [`OutgoingLineError`], never a panic or an oversized line.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, Write};
 
 #[cfg(doc)]
-use relate_model::folder_codec::{CheckAnswer, FolderCodec};
+use relate_model::folder_codec::{CheckAnswer, CodecInfo, FolderCodec, FolderPatch};
 use relate_model::folder_codec::{
-    CodecError, CodecErrorKind, CodecGraph, CodecInfo, CodecNode, CodecOntology, CodecRel,
-    CodecSettings, CodecState, DecodeInput, Decoded, EncodeGraph, EncodeInput, Encoded,
-    FolderCodecError, FolderFile, FolderPatch, GraphDelta, NodeKey,
+    CodecError, CodecErrorKind, CodecOntology, CodecRel, CodecSettings, CodecState, DecodeInput,
+    EncodeInput, FolderCodecError, FolderFile, GraphDelta,
 };
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::value::RawValue;
 use serde_json::Value;
 
@@ -51,11 +49,23 @@ use crate::jsonrpc::{
     Response, ResponseError, RpcError, INVALID_PARAMS, JSONRPC_VERSION, METHOD_NOT_FOUND,
 };
 
+mod cache;
 mod loopback;
+mod params;
 mod session;
+mod wire;
 
+pub use cache::{BoundedLru, CacheKey, DEFAULT_SESSION_CACHE_BYTES};
 pub use loopback::Loopback;
+pub use params::{
+    CheckParams, DecodeParams, DecodeResult, EncodeParams, EncodeResult, ImplicitKeysParams,
+    ImplicitKeysResult, InitializeParams, InitializeResult, LegacyRelIdentitiesParams,
+    LegacyRelIdentitiesResult, SelectParams, SelectResult,
+};
 pub use session::serve;
+pub use wire::{
+    bytes_sha256, ontology_digest, ontology_sha256, CachedFileRef, WireFile, WireOntology,
+};
 
 /// The protocol both sides name in the `initialize` handshake.
 pub const CODEC_PROTOCOL: &str = "relate-codec/1";
@@ -77,6 +87,8 @@ pub const MAX_CODEC_ANSWER_VALUES: u64 = MAX_CODEC_MESSAGE_BYTES / 8;
 
 const CODEC_MALFORMED: i64 = -32001;
 const CODEC_UNSUPPORTED: i64 = -32002;
+/// JSON-RPC error code when a `sessionCache` child lacks a referenced file or ontology.
+pub const CODEC_CACHE_MISS: i64 = -32003;
 
 /// The wire's seven methods; [`Self::as_str`] is the one table of their
 /// names.
@@ -125,242 +137,6 @@ impl CodecMethod {
     }
 }
 
-/// The `initialize` params: the protocol the host speaks, and the
-/// codec's settings — absent while empty.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InitializeParams<'a> {
-    pub protocol: String,
-    #[serde(default, skip_serializing_if = "CodecSettings::is_empty")]
-    pub settings: Cow<'a, CodecSettings>,
-}
-
-/// The `initialize` result: the protocol the codec speaks and what it
-/// declares.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InitializeResult {
-    pub protocol: String,
-    pub codec: CodecInfo,
-}
-
-impl InitializeResult {
-    /// The codec's declarations, once its protocol is [`CODEC_PROTOCOL`].
-    pub fn into_info(self) -> Result<CodecInfo, CodecWireError> {
-        if self.protocol == CODEC_PROTOCOL {
-            Ok(self.codec)
-        } else {
-            Err(CodecWireError::ProtocolMismatch {
-                spoke: self.protocol,
-            })
-        }
-    }
-}
-
-/// The `select` params: every walked folder path the codec may read, and
-/// the store's ontology when the codec asked for it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SelectParams<'a> {
-    pub paths: Cow<'a, [String]>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ontology: Option<Cow<'a, CodecOntology>>,
-}
-
-/// The `select` result: the offered paths the codec reads.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SelectResult {
-    pub paths: Vec<String>,
-}
-
-/// The `decode` params: every folder file the codec reads, the store's
-/// ontology when the codec asked for it, the codec's state as the store's
-/// sidecar last recorded it (absent while empty), and the store's
-/// value-encoding marker — how a codec whose files carry the engine's
-/// tagged property values reads them.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct DecodeParams<'a> {
-    pub files: Cow<'a, [FolderFile]>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ontology: Option<Cow<'a, CodecOntology>>,
-    #[serde(default, skip_serializing_if = "CodecState::is_empty")]
-    pub state: Cow<'a, CodecState>,
-    pub value_encoding: u64,
-}
-
-impl DecodeParams<'_> {
-    /// The [`DecodeInput`] the params carry.
-    pub fn input(&self) -> DecodeInput<'_> {
-        DecodeInput {
-            files: &self.files,
-            ontology: self.ontology.as_deref(),
-            state: &self.state,
-            value_encoding: self.value_encoding,
-        }
-    }
-}
-
-/// The `decode` result: the keyed graph — [`CodecGraph`]'s `nodes` and
-/// `rels`, the members it answered before state rode the wire — and the
-/// codec's state as the load leaves it, absent while empty.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DecodeResult {
-    pub nodes: Vec<CodecNode>,
-    pub rels: Vec<CodecRel>,
-    #[serde(default, skip_serializing_if = "CodecState::is_empty")]
-    pub state: CodecState,
-}
-
-impl From<Decoded> for DecodeResult {
-    fn from(decoded: Decoded) -> Self {
-        let Decoded {
-            graph: CodecGraph { nodes, rels },
-            state,
-        } = decoded;
-        Self { nodes, rels, state }
-    }
-}
-
-impl From<DecodeResult> for Decoded {
-    fn from(result: DecodeResult) -> Self {
-        let DecodeResult { nodes, rels, state } = result;
-        Self {
-            graph: CodecGraph { nodes, rels },
-            state,
-        }
-    }
-}
-
-/// The `encode` params: the files as last loaded, the checkpoint cut, the
-/// store's ontology when the codec asked for it, the codec's state as the
-/// store's sidecar last recorded it, and the `(label, property)` pairs a
-/// vector index covers.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct EncodeParams<'a> {
-    pub files: Cow<'a, [FolderFile]>,
-    pub graph: Cow<'a, EncodeGraph>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ontology: Option<Cow<'a, CodecOntology>>,
-    #[serde(default, skip_serializing_if = "CodecState::is_empty")]
-    pub state: Cow<'a, CodecState>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub vector_properties: Cow<'a, BTreeSet<(String, String)>>,
-}
-
-impl EncodeParams<'_> {
-    /// The [`EncodeInput`] the params carry.
-    pub fn input(&self) -> EncodeInput<'_> {
-        EncodeInput {
-            files: &self.files,
-            graph: &self.graph,
-            ontology: self.ontology.as_deref(),
-            state: &self.state,
-            vector_properties: &self.vector_properties,
-        }
-    }
-}
-
-/// The `encode` result: the patch — [`FolderPatch`]'s `writes`, `deletes`
-/// and `keys`, the members it answered before state rode the wire — and
-/// the codec's state as the checkpoint leaves it, absent while empty.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EncodeResult {
-    pub writes: Vec<FolderFile>,
-    pub deletes: Vec<String>,
-    pub keys: Vec<NodeKey>,
-    #[serde(default, skip_serializing_if = "CodecState::is_empty")]
-    pub state: CodecState,
-}
-
-impl From<Encoded> for EncodeResult {
-    fn from(encoded: Encoded) -> Self {
-        let Encoded {
-            patch:
-                FolderPatch {
-                    writes,
-                    deletes,
-                    keys,
-                },
-            state,
-        } = encoded;
-        Self {
-            writes,
-            deletes,
-            keys,
-            state,
-        }
-    }
-}
-
-impl From<EncodeResult> for Encoded {
-    fn from(result: EncodeResult) -> Self {
-        let EncodeResult {
-            writes,
-            deletes,
-            keys,
-            state,
-        } = result;
-        Self {
-            patch: FolderPatch {
-                writes,
-                deletes,
-                keys,
-            },
-            state,
-        }
-    }
-}
-
-/// The `check` params: every path asked for so far (none on the first
-/// call), the files among them the folder holds, the pending delta, and
-/// the store's ontology when the codec asked for it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CheckParams<'a> {
-    pub paths: Cow<'a, [String]>,
-    pub files: Cow<'a, [FolderFile]>,
-    pub delta: Cow<'a, GraphDelta>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ontology: Option<Cow<'a, CodecOntology>>,
-}
-
-/// The `implicitKeys` params: the codec's state as the store's sidecar
-/// records it, absent while empty.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ImplicitKeysParams<'a> {
-    #[serde(default, skip_serializing_if = "CodecState::is_empty")]
-    pub state: Cow<'a, CodecState>,
-}
-
-/// The `implicitKeys` result: label → key property.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ImplicitKeysResult {
-    pub keys: BTreeMap<String, String>,
-}
-
-/// The `legacyRelIdentities` params: the decoded relationships the
-/// sidecar holds no id for under the host's identity.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LegacyRelIdentitiesParams<'a> {
-    pub rels: Cow<'a, [CodecRel]>,
-}
-
-/// The `legacyRelIdentities` result: one identity (`null`: none) per
-/// relationship, in order.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LegacyRelIdentitiesResult {
-    pub identities: Vec<Option<String>>,
-}
-
 /// One typed codec request: its `params` by method. The JSON-RPC
 /// `method` is [`Self::method`]'s name ([`CodecMethod::as_str`]); the
 /// variant serializes as its params alone.
@@ -397,15 +173,15 @@ impl<'a> CodecRequest<'a> {
     pub fn select(paths: &'a [String], ontology: Option<&'a CodecOntology>) -> Self {
         Self::Select(SelectParams {
             paths: Cow::Borrowed(paths),
-            ontology: ontology.map(Cow::Borrowed),
+            ontology: WireOntology::from_option(ontology),
         })
     }
 
     /// [`FolderCodec::decode`]'s call: every member of its input rides.
     pub fn decode(input: DecodeInput<'a>) -> Self {
         Self::Decode(DecodeParams {
-            files: Cow::Borrowed(input.files),
-            ontology: input.ontology.map(Cow::Borrowed),
+            files: input.files.iter().map(WireFile::inline).collect(),
+            ontology: WireOntology::from_option(input.ontology),
             state: Cow::Borrowed(input.state),
             value_encoding: input.value_encoding,
         })
@@ -414,9 +190,9 @@ impl<'a> CodecRequest<'a> {
     /// [`FolderCodec::encode`]'s call: every member of its input rides.
     pub fn encode(input: EncodeInput<'a>) -> Self {
         Self::Encode(EncodeParams {
-            files: Cow::Borrowed(input.files),
+            files: input.files.iter().map(WireFile::inline).collect(),
             graph: Cow::Borrowed(input.graph),
-            ontology: input.ontology.map(Cow::Borrowed),
+            ontology: WireOntology::from_option(input.ontology),
             state: Cow::Borrowed(input.state),
             vector_properties: Cow::Borrowed(input.vector_properties),
         })
@@ -431,9 +207,9 @@ impl<'a> CodecRequest<'a> {
     ) -> Self {
         Self::Check(CheckParams {
             paths: Cow::Borrowed(paths),
-            files: Cow::Borrowed(files),
+            files: files.iter().map(WireFile::inline).collect(),
             delta: Cow::Borrowed(delta),
-            ontology: ontology.map(Cow::Borrowed),
+            ontology: WireOntology::from_option(ontology),
         })
     }
 
@@ -585,6 +361,8 @@ pub enum CodecWireError {
     IdMismatch { expected: u64, got: Value },
     /// The codec refused the call.
     Codec(CodecError),
+    /// The child lacked a referenced cached file or ontology (`-32003`).
+    CacheMiss { message: String },
     /// A JSON-RPC error that is not a codec refusal.
     Rpc(RpcError),
     /// The codec speaks another protocol than [`CODEC_PROTOCOL`].
@@ -603,6 +381,7 @@ impl fmt::Display for CodecWireError {
                 "the codec answered id {got}, but the host sent id {expected}"
             ),
             Self::Codec(error) => write!(f, "the codec refused: {error}"),
+            Self::CacheMiss { message } => write!(f, "codec session cache miss: {message}"),
             Self::Rpc(error) => write!(
                 f,
                 "the codec answered error {}: {}",
@@ -673,6 +452,9 @@ fn decode_response_within<T: DeserializeOwned>(
                 kind,
                 message: error.message,
             }),
+            None if error.code == CODEC_CACHE_MISS => CodecWireError::CacheMiss {
+                message: error.message,
+            },
             None => CodecWireError::Rpc(error),
         }),
     }

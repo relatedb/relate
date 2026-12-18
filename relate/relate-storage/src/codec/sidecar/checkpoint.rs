@@ -2,129 +2,203 @@
 //! guarded census with its external-write guard, and the copy-on-write
 //! journaled apply that publishes the planned files and the manifest.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use relate_core::Result;
 
 use super::journal;
+use super::layout::ENGINE_DIR;
 use super::manifest::{read_manifest, write_manifest, SidecarManifest};
-use super::vault::{stats_match, vault_stats, VaultWalk};
+use super::vault::read::read_bytes;
+use super::vault::{walked_drift_stat_first, DriftSummary, VaultWalk, WalkedPath};
 use crate::codec::folder::FolderFiles;
-use crate::vfs::{atomic_write, Vfs};
+use crate::vfs::{atomic_write_batch, Vfs};
 use crate::StoreTarget;
 
 /// The guarded files by raw on-disk path, with their bytes.
 pub(in crate::codec) type GuardedFiles = BTreeMap<String, Vec<u8>>;
 
-/// The journaled apply's two file sets, each named by its role — the
-/// census the checkpoint read off disk and the files it plans — so the
-/// two same-shaped maps can never be exchanged at a call site.
-pub(in crate::codec) struct ApplyFiles<'a> {
-    /// The guarded files on disk before the apply (the census).
-    pub(in crate::codec) existing: &'a GuardedFiles,
-    /// The guarded files the apply publishes.
-    pub(in crate::codec) planned: &'a GuardedFiles,
+pub(in crate::codec) struct StatFirstCensus {
+    pub(in crate::codec) previous: Option<SidecarManifest>,
+    pub(in crate::codec) paths: Vec<WalkedPath>,
+    pub(in crate::codec) views: Vec<String>,
 }
 
-/// The folder store's census (ADR-0406 §5, ADR-0834 §6): read the
-/// sidecar, walk the guarded files keyed by raw on-disk path, and run
-/// the external-write guard — with a manifest, the guarded files must
-/// byte-match the last checkpoint; without one, everything the walk
-/// finds was loaded at open, so all of it is engine-owned for this
-/// first checkpoint. The walk runs under the class's admission set
-/// (ADR-0804); the caller recovered the journal first.
-pub(in crate::codec) fn guarded_census(
-    target: &StoreTarget,
-    class: &FolderFiles<'_>,
-) -> Result<(Option<SidecarManifest>, GuardedFiles)> {
-    let previous = read_manifest(target, class)?;
-    let existing = VaultWalk::new(&*target.vfs(), class).vault()?;
-    if let Some(previous) = &previous {
-        if !stats_match(&vault_stats(&existing), previous, class) {
-            return Err(changed_while_open(class));
+pub(in crate::codec) enum DeltaIntent<'a> {
+    Write(&'a str, &'a [u8]),
+    Delete(&'a str),
+}
+
+impl<'a> DeltaIntent<'a> {
+    fn path(&self) -> &'a str {
+        match self {
+            Self::Write(path, _) | Self::Delete(path) => path,
         }
     }
-    let by_path = existing
-        .into_iter()
-        .map(|f| (f.walked.path, f.bytes))
-        .collect();
-    Ok((previous, by_path))
+}
+
+pub(in crate::codec) struct ApplyDelta<'a> {
+    pub(in crate::codec) preimage_paths: &'a BTreeSet<String>,
+    pub(in crate::codec) intents: &'a [DeltaIntent<'a>],
+}
+
+fn wal_has_uncheckpointed_writes(target: &StoreTarget, checkpoint_lsn: u64) -> Result<bool> {
+    let (wal_vfs, wal_prefix) = target.wal_vfs();
+    let wal = crate::wal::Wal::open_readonly_checkpointed(
+        wal_vfs,
+        wal_prefix,
+        checkpoint_lsn,
+        relate_core::Error::WAL_PAYLOAD_CAP_BYTES,
+    )?;
+    Ok(wal.lsn > checkpoint_lsn)
+}
+
+pub(in crate::codec) fn stat_first_census(
+    target: &StoreTarget,
+    class: &FolderFiles<'_>,
+) -> Result<StatFirstCensus> {
+    let previous = read_manifest(target, class)?;
+    let vfs = target.vfs();
+    let (paths, views) = VaultWalk::new(&*vfs, class).walked_both()?;
+    if let Some(previous) = &previous {
+        let drift = walked_drift_stat_first(&*vfs, class, &paths, previous)?;
+        if !drift.is_empty() {
+            return Err(changed_while_open_at_lsn(
+                target,
+                class,
+                &drift,
+                previous.checkpoint_lsn,
+            )?);
+        }
+    }
+    Ok(StatFirstCensus {
+        previous,
+        paths,
+        views,
+    })
+}
+
+pub(in crate::codec) fn changed_while_open_at_lsn(
+    target: &StoreTarget,
+    class: &FolderFiles<'_>,
+    drift: &DriftSummary,
+    checkpoint_lsn: u64,
+) -> Result<relate_core::Error> {
+    Ok(changed_while_open(
+        class,
+        drift,
+        wal_has_uncheckpointed_writes(target, checkpoint_lsn)?,
+    ))
 }
 
 /// The external-write guard's refusal (ADR-0406 §5): a guarded file
 /// changed on disk while the store was open.
-pub(in crate::codec) fn changed_while_open(class: &FolderFiles<'_>) -> relate_core::Error {
-    class.error(format!(
-        "the {} changed on disk while the database was open; close the database, let your \
-         edits in, and reopen (concurrent writers are not merged)",
-        class.noun()
-    ))
+pub(in crate::codec) fn changed_while_open(
+    class: &FolderFiles<'_>,
+    drift: &DriftSummary,
+    wal_dirty: bool,
+) -> relate_core::Error {
+    let detail = if drift.is_empty() {
+        String::new()
+    } else {
+        format!(" ({drift})")
+    };
+    if wal_dirty {
+        class.error(format!(
+            "the {} changed on disk while the database was open{detail} with uncheckpointed \
+             writes pending in {ENGINE_DIR}/wal/; revert the external edits to checkpoint or \
+             reopen, or close the database and remove {ENGINE_DIR}/wal/ to discard uncheckpointed \
+             writes and load the files on disk (concurrent writers are not merged)",
+            class.noun()
+        ))
+    } else {
+        class.error(format!(
+            "the {} changed on disk while the database was open{detail}; close the database and \
+             reopen to load your edits (concurrent writers are not merged)",
+            class.noun()
+        ))
+    }
 }
 
-/// The folder store's journaled apply (ADR-0406 §5, ADR-0834 §6): the
-/// copy-on-write journal of everything about to be overwritten or
-/// deleted, the deletions (every existing file — a stale view among
-/// them — the plan does not hold), the writes (a file whose bytes are
-/// unchanged is skipped), the pruning of every directory the deletions
-/// emptied, the manifest published last, the schema text mirror the
-/// manifest reflects, then journal removal.
-pub(in crate::codec) fn apply_journaled(
+enum PreimageTarget<'a> {
+    Delete(&'a str),
+    Overwrite(&'a str, &'a [u8]),
+}
+
+impl<'a> PreimageTarget<'a> {
+    fn path(&self) -> &'a str {
+        match self {
+            Self::Delete(path) | Self::Overwrite(path, _) => path,
+        }
+    }
+}
+
+pub(in crate::codec) fn apply_journaled_delta(
     target: &StoreTarget,
     class: &FolderFiles<'_>,
     graph: &dyn relate_engine_api::GraphExport,
-    files: ApplyFiles<'_>,
+    delta: ApplyDelta<'_>,
     manifest: SidecarManifest,
-) -> Result<()> {
-    let ApplyFiles {
-        existing: existing_by_path,
-        planned,
-    } = files;
+) -> Result<SidecarManifest> {
     let vfs = target.vfs();
-    let vfs = &*vfs;
-    journal::stage(target, class, existing_by_path, &manifest)?;
-    // Deletions BEFORE writes: a case-only key rename plans
-    // `Person/Ada.md` over an existing `Person/ada.md` — on a
-    // case-insensitive filesystem the two spellings are one physical
-    // file, so deleting the stale spelling after the write would
-    // unlink the file the write just produced. Deleting first is the
-    // one order that is a rename on every filesystem, and the staged
-    // journal above restores the old bytes if a write fails after a
-    // deletion.
-    let deletable: Vec<String> = existing_by_path
-        .keys()
-        .filter(|path| !planned.contains_key(*path))
-        .cloned()
-        .collect();
-    for path in &deletable {
-        vfs.remove_file(path)
-            .map_err(|e| class.error(format!("removing {path}: {e}")))?;
-    }
-    for (path, bytes) in planned {
-        // The byte-identical skip compares against the pre-deletion
-        // census: an identical file was never stale, so it is still on
-        // disk exactly as planned.
-        match existing_by_path.get(path) {
-            Some(current) if current == bytes => {}
-            _ => atomic_write(vfs, path, bytes)?,
+    let mut seen = BTreeSet::new();
+    let mut deletable = Vec::new();
+    let mut targets: Vec<PreimageTarget<'_>> = Vec::with_capacity(delta.intents.len());
+    let mut to_write: Vec<(&str, &[u8])> = Vec::new();
+    for intent in delta.intents {
+        let path = intent.path();
+        if !seen.insert(path) {
+            return Err(class.error(format!("checkpoint delta names '{path}' more than once")));
+        }
+        match *intent {
+            DeltaIntent::Delete(path) => {
+                if !delta.preimage_paths.contains(path) {
+                    return Err(class.error(format!(
+                        "checkpoint delta deletes '{path}', which is not in the checkpoint pre-image"
+                    )));
+                }
+                deletable.push(path.to_owned());
+                targets.push(PreimageTarget::Delete(path));
+            }
+            DeltaIntent::Write(path, bytes) => {
+                if delta.preimage_paths.contains(path) {
+                    targets.push(PreimageTarget::Overwrite(path, bytes));
+                } else {
+                    to_write.push((path, bytes));
+                }
+            }
         }
     }
+    let to_read: Vec<&str> = targets.iter().map(PreimageTarget::path).collect();
+    let old_bytes = read_bytes(&*vfs, &to_read)?;
+    let mut staged: Vec<(&str, Vec<u8>)> = Vec::new();
+    for (target_item, old) in targets.into_iter().zip(old_bytes) {
+        match target_item {
+            PreimageTarget::Delete(path) => staged.push((path, old)),
+            PreimageTarget::Overwrite(path, new_bytes) => {
+                if old.as_slice() != new_bytes {
+                    staged.push((path, old));
+                    to_write.push((path, new_bytes));
+                }
+            }
+        }
+    }
+    to_write.sort_by_key(|(path, _)| *path);
+    let preimage: Vec<&str> = delta.preimage_paths.iter().map(String::as_str).collect();
+    let staged_refs: Vec<(&str, &[u8])> = staged.iter().map(|(p, b)| (*p, b.as_slice())).collect();
+    journal::stage_prepared(target, class, &preimage, &staged_refs, &manifest)?;
+    let vfs = &*vfs;
+    if !deletable.is_empty() {
+        vfs.remove_files(&deletable)
+            .map_err(|e| class.error(format!("removing files: {e}")))?;
+    }
+    atomic_write_batch(vfs, &to_write)?;
     prune_emptied_dirs(vfs, class, &deletable)?;
-    let manifest = manifest.with_recorded_mtimes(vfs)?;
+    let manifest = manifest.with_recorded_mtimes(vfs, to_write.iter().map(|(path, _)| *path))?;
     write_manifest(vfs, class, &manifest)?;
-    // The shared checkpoint tail (ADR-0481 §4/§5), through the one
-    // schema writer every codec's checkpoint shares — never a
-    // member-side rendering. The ontology document is read back off
-    // the manifest the apply just published (the same string the
-    // sidecar records), and the mirror sits under the hidden engine
-    // directory beside the sidecar, so the guarded walk, its guard
-    // stats, and the journal's staging never see it: like the sidecar
-    // itself, it is engine-owned state rewritten wholesale at every
-    // checkpoint (byte-identical on an unchanged store, so the
-    // idempotent re-checkpoint holds). The mirror lands before the
-    // journal is cleared — the ordering the ADR's crash window records.
     crate::schema_files::finish_checkpoint(target, graph, manifest.ontology.as_deref())?;
     journal::clear(target, class)?;
-    Ok(())
+    Ok(manifest)
 }
 
 /// Remove every directory the deletions left empty, deepest first, up to

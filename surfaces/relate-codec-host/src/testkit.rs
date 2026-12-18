@@ -2,8 +2,71 @@
 //! extensions directory, their manifests and their shell children.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use relate::folder_codec::{
+    CodecGraph, CodecInfo, CodecOntology, CodecState, DecodeInput, EncodeGraph, EncodeInput,
+    FolderCodec, FolderCodecError, FolderFile, FolderPatch,
+};
+use relate_wire::codec::CODEC_PROTOCOL;
+
+use crate::bridge::CodecBridge;
 use crate::registry::{CodecEntry, CodecRegistry, EXTENSIONS_DIR, MANIFEST_FILE};
+
+pub(crate) const FAST: Duration = Duration::from_secs(10);
+
+pub(crate) fn names_codec_info() -> CodecInfo {
+    CodecInfo {
+        file_extensions: vec!["names".into()],
+        ..CodecInfo::new("names-codec", "0.3.0")
+    }
+}
+
+pub(crate) fn stub_child(info: &CodecInfo, body: &str) -> String {
+    let response = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "protocol": CODEC_PROTOCOL,
+            "codec": info,
+        }
+    });
+    let line = serde_json::to_string(&response).expect("CodecInfo serializes to JSON");
+    let quoted = line.replace('\'', "'\\''");
+    format!("read -r line\necho '{quoted}'\n{body}\n")
+}
+
+pub(crate) fn decode(
+    bridge: &CodecBridge,
+    files: &[FolderFile],
+    ontology: Option<&CodecOntology>,
+) -> Result<CodecGraph, FolderCodecError> {
+    bridge
+        .decode(DecodeInput {
+            files,
+            ontology,
+            state: &CodecState::default(),
+            value_encoding: 0,
+        })
+        .map(|decoded| decoded.graph)
+}
+
+pub(crate) fn encode(
+    bridge: &CodecBridge,
+    files: &[FolderFile],
+    graph: &EncodeGraph,
+    ontology: Option<&CodecOntology>,
+) -> Result<FolderPatch, FolderCodecError> {
+    bridge
+        .encode(EncodeInput {
+            files,
+            graph,
+            ontology,
+            state: &CodecState::default(),
+            vector_properties: &Default::default(),
+        })
+        .map(|encoded| encoded.patch)
+}
 
 /// A codec manifest for `name` declaring `format`, its child `codec.sh`.
 pub(crate) fn codec_manifest(name: &str, format: &str) -> String {
@@ -15,13 +78,11 @@ pub(crate) fn codec_manifest(name: &str, format: &str) -> String {
 /// A codec child answering `initialize` as `name` `version`, then running
 /// `body` with the second request line in `$line`.
 pub(crate) fn codec_child_as(name: &str, version: &str, body: &str) -> String {
-    format!(
-        r#"read -r line
-echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocol":"relate-codec/1","codec":{{"name":"{name}","version":"{version}","fileExtensions":["names"]}}}}}}'
-read -r line || exit 0
-{body}
-"#
-    )
+    let info = CodecInfo {
+        file_extensions: vec!["names".into()],
+        ..CodecInfo::new(name, version)
+    };
+    stub_child(&info, &format!("read -r line || exit 0\n{body}"))
 }
 
 /// The extensions directory under `tmp`.

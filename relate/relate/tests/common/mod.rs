@@ -26,6 +26,7 @@ pub mod plan;
 pub mod rows;
 pub mod show_variants;
 pub mod store;
+pub mod tracking_codec;
 pub mod values;
 pub mod vault;
 pub mod vector;

@@ -16,15 +16,6 @@ impl io::Write for FailingWriter {
     }
 }
 
-fn answer_one<C: FolderCodec>(
-    session: &mut Session<C>,
-    line: &str,
-) -> (Result<(), SessionError>, String) {
-    let mut out = Vec::new();
-    let outcome = session.answer(line.as_bytes(), &mut out);
-    (outcome, String::from_utf8(out).unwrap())
-}
-
 fn assert_refused(
     outcome: Result<(), SessionError>,
     response: &str,
@@ -205,4 +196,27 @@ fn write_failure_transitions_initialized_session_to_failed() {
     let (after_write_err, after_write_err_out) =
         answer_one(&mut session, &select_line(3, &[], None));
     assert_failed_refusal(after_write_err, &after_write_err_out, 3);
+}
+
+#[test]
+fn non_cached_call_before_initialize_and_after_failure_uses_session_gate() {
+    let mut session = fake_session();
+    let req = CodecRequest::implicit_keys(&CodecState::default())
+        .to_line(1)
+        .unwrap();
+
+    let (first, first_out) = answer_one(&mut session, &req);
+    assert_refused(
+        first,
+        &first_out,
+        1,
+        INVALID_REQUEST,
+        "'implicitKeys' before 'initialize'",
+    );
+
+    let retry = CodecRequest::implicit_keys(&CodecState::default())
+        .to_line(2)
+        .unwrap();
+    let (second, second_out) = answer_one(&mut session, &retry);
+    assert_failed_refusal(second, &second_out, 2);
 }

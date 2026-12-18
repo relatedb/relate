@@ -255,7 +255,9 @@ closes:
 
 A codec refusal (JSON-RPC error `-32001` malformed, `-32002`
 unsupported) fails the call typed — the engine's codec-refused error,
-keeping the kind — and the session stays; any other failure is a
+keeping the kind — and the session stays; `-32003` (cache miss on a
+`sessionCache` child, [below](#session-cache)) also keeps the session
+and triggers one inline retry; any other failure is a
 transport failure and kills and reaps the child. A failed call fails the
 open, the commit, or the checkpoint before any file is touched. Every
 package- or store-authored name reaches the error text sanitized (control
@@ -362,6 +364,7 @@ member fails the handshake:
 | `walksHiddenFiles` | `false` | `true`: the walk offers hidden files too — an opt-in |
 | `viewFileNames` | `[]` | File names (any depth, ASCII case-insensitive) of the codec's generated views: never offered or guarded, rewritten by a patch that writes them, deleted at the checkpoint whose patch does not. Each is one plain file name — non-empty, no `/` or `\`, not `.` or `..`, no control character, none of the store's own files (`relate.yaml`, `relate.loaded.yaml`, `ontology.yaml`, `ontology.json`, any case) — else the handshake fails (`the codec declared the view file name '<name>': …`) |
 | `checksLoadedGraph` | `true` | `false`: the open does not check the decoded graph against the store's graph type |
+| `sessionCache` | `false` | `true`: the child keeps a bounded per-session cache of inline files and ontologies and accepts content-addressed `sha256` / `ontologySha256` references ([below](#session-cache)) |
 
 ### The ontology opt-in
 
@@ -418,6 +421,38 @@ the method's empty answer, the session kept:
 
 A Rust codec answers them through `FolderCodec::implicit_keys` and
 `FolderCodec::legacy_rel_identities`, both defaulted empty.
+
+### Session cache
+
+A codec may opt into content-addressed session caching to avoid
+re-sending unchanged file bytes and the store's ontology across calls on
+one live session. Every member is additive; a legacy codec that leaves
+`sessionCache` absent (`false`) always receives full inline file bytes
+and inline `ontology`, byte-for-byte unchanged:
+
+| Member | Where | Meaning |
+| --- | --- | --- |
+| `sessionCache` | `initialize` result, `codec` object | `true` opts into per-session caching (`relate_model::folder_codec::CodecInfo::session_cache`). Absent means `false`, and `false` is never written |
+| `files[]` | `decode`, `encode` and `check` params | Each entry (`relate_wire::codec::WireFile`) is either inline `{"path": "<path>", "bytes": "<base64>"}` or a content-addressed reference `{"path": "<path>", "sha256": "<64 lowercase hex digits>"}` naming the SHA-256 of the file's raw bytes. Carrying both `bytes` and `sha256`, an unknown field, or a digest that is not 64 hex digits is `-32602` invalid params |
+| `ontologySha256` | `select`, `decode`, `encode` and `check` params | 64 lowercase hex digits naming the SHA-256 of the canonical compact JSON encoding of `ontology` (object keys sorted lexicographically by UTF-8 byte order, no extraneous whitespace; `relate_wire::codec::ontology_sha256`). Mutually exclusive with `ontology` — carrying both is `-32602` invalid params |
+
+```json
+{"jsonrpc":"2.0","id":4,"method":"encode","params":{"files":[{"path":"people.csv","sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}],"graph":{"nodes":[],"rels":[]},"ontologySha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"}}
+{"jsonrpc":"2.0","id":4,"error":{"code":-32003,"message":"cache miss: file 'people.csv' (sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855)"}}
+{"jsonrpc":"2.0","id":5,"method":"encode","params":{"files":[{"path":"people.csv","bytes":""}],"graph":{"nodes":[],"rels":[]},"ontology":{}}}
+{"jsonrpc":"2.0","id":5,"result":{"writes":[],"deletes":[],"keys":[]}}
+```
+
+| Rule | Behavior |
+| --- | --- |
+| Population | Every inline file and inline ontology sent on a `sessionCache: true` session enters the child's bounded LRU cache (default 64 MiB `DEFAULT_SESSION_CACHE_BYTES`). Items larger than the cache budget are served inline without being retained |
+| Cache miss | If the child no longer holds a referenced file or ontology (e.g. after LRU eviction), it answers JSON-RPC error `-32003` (`relate_wire::codec::CODEC_CACHE_MISS`) and keeps the session open. The host drops the call's referenced digests from its session tracker and retries the call once on the same live session with full inline bytes and inline ontology. A `-32003` answer to a fully inline request fails as a transport error and kills the child |
+| Disabled | Sending a `sha256` file ref or `ontologySha256` to a child that did not declare `sessionCache: true` is `-32602` invalid params |
+| Respawn | The host scopes its tracked digests to one live child process; when the child exits or breaks and is respawned, the fresh session starts with an empty tracker and sends full inline bytes and inline ontology |
+
+A Rust codec served by `relate_wire::codec::serve` gets the bounded
+per-session cache, reference resolution, and `-32003` cache-miss answers
+automatically whenever its `CodecInfo::session_cache` is `true`.
 
 ### The commit gate
 

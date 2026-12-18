@@ -119,6 +119,7 @@ mod float16_coordinate_types_gate;
 mod fold_set_into_create_node;
 mod folder_codec;
 mod folder_codec_gate;
+mod folder_perf_drift_e2e;
 mod foreach_create_shadow;
 mod foreach_set_collected;
 mod full_graph_agg_plan_shape;

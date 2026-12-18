@@ -22,6 +22,7 @@ REFERENCES:
   - "[[adr/0863-folder-codec-file-selection-and-spec-mappings]]"
   - "[[adr/0877-markdown-is-the-built-in-folder-codec]]"
   - "[[adr/0896-a-store-names-its-folder-codec]]"
+  - "[[adr/0947-incremental-folder-checkpoints-session-cache-and-drift-diagnostics]]"
 ---
 
 # ADR-0834: The folder codec seam — a folder of files is a live writable store, read and written by one codec trait in process or behind relate-codec/1
@@ -147,3 +148,10 @@ external-write guard are the host's.
   codec can refuse a checkpoint but cannot corrupt a folder.
 - A checkpoint pipes the selected files and the cut, so the line cap bounds
   a codec store's folder size.
+
+## Later references
+
+- [ADR-0947](./0947-incremental-folder-checkpoints-session-cache-and-drift-diagnostics.md)
+  adds the optional `FolderCodec::encode_incremental` hook, batched
+  durability barriers, on-demand delta journal staging, and the additive
+  opt-in `sessionCache` capability on `relate-codec/1`.

@@ -1,47 +1,39 @@
-//! The commit check (ADR-0837 §1): the first call needs the files a
-//! delta touches, the next encodes the delta laid over them. A key in
-//! them naming a node in an unread file joins nothing ([`Scope::Part`]).
-//! A new node's row, and the row of a relationship mapped from a table of
-//! its own, go in the file [`Table::placement`] names; with none, no file
-//! the check can read decides the row, and it refuses.
-
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use relate_model::folder_codec::{
     CheckAnswer, CodecError, EncodeGraph, EncodeNode, EncodeRel, FolderFile, GraphDelta, NodeKey,
 };
 
-use crate::decode::{Model, Scope};
-use crate::encode::encode;
+use crate::cache::{CodecCache, CompiledMapping};
+use crate::decode::{Join, Model, Scope};
+use crate::encode::encode_with_model;
 use crate::mapping::{End, Host, Mapping, RelMap};
 use crate::refuse;
-use crate::rows::sources;
 use crate::table::Table;
 
 pub(crate) fn check(
     paths: &[String],
     files: &[FolderFile],
     delta: &GraphDelta,
-    mapping: &Mapping,
+    compiled: &CompiledMapping,
+    cache: &CodecCache,
 ) -> Result<CheckAnswer, CodecError> {
+    let mapping = &compiled.mapping;
+    let present: HashSet<&str> = paths.iter().map(String::as_str).collect();
     let missing: Vec<String> = reach(delta, mapping)?
         .into_iter()
-        .filter(|path| !paths.contains(path))
+        .filter(|path| !present.contains(path.as_str()))
         .collect();
     if !missing.is_empty() {
         return Ok(CheckAnswer::Need(missing));
     }
-    encode(
-        files,
-        &overlay(files, delta, mapping)?,
-        mapping,
-        Scope::Part,
-    )?;
+    let sources = cache.sources(files, compiled)?;
+    let model = Model::decode(&sources, mapping, Scope::Part)?;
+    let graph = overlay(&model, delta, mapping);
+    encode_with_model(&sources, &model, &graph, compiled, Scope::Part, cache)?;
     Ok(CheckAnswer::Admit)
 }
 
-/// A node the delta carries: written (with its properties), an endpoint
-/// of a written relationship (by its key), or neither.
 #[derive(Clone, Copy)]
 enum DeltaNode<'d> {
     Written(&'d EncodeNode),
@@ -49,17 +41,17 @@ enum DeltaNode<'d> {
     Absent,
 }
 
-fn delta_node(delta: &GraphDelta, id: i64) -> DeltaNode<'_> {
-    if let Some(node) = delta.nodes.iter().find(|node| node.id == id) {
-        return DeltaNode::Written(node);
+fn delta_index(delta: &GraphDelta) -> HashMap<i64, DeltaNode<'_>> {
+    let mut index = HashMap::with_capacity(delta.endpoints.len() + delta.nodes.len());
+    for endpoint in &delta.endpoints {
+        index.insert(endpoint.id, DeltaNode::Endpoint(endpoint));
     }
-    match delta.endpoints.iter().find(|node| node.id == id) {
-        Some(endpoint) => DeltaNode::Endpoint(endpoint),
-        None => DeltaNode::Absent,
+    for node in &delta.nodes {
+        index.insert(node.id, DeltaNode::Written(node));
     }
+    index
 }
 
-/// Every key the delta names, with its node id: written, endpoint and deleted nodes.
 fn delta_keys(delta: &GraphDelta) -> impl Iterator<Item = (&str, i64)> {
     delta
         .nodes
@@ -74,7 +66,6 @@ fn delta_keys(delta: &GraphDelta) -> impl Iterator<Item = (&str, i64)> {
         )
 }
 
-/// The file a new row of `table` goes in, before any file is read.
 fn place(table: &Table, named: Option<&str>, what: &str, noun: &str) -> Result<String, CodecError> {
     table.placement(named).map(String::from).ok_or_else(|| {
         refuse(format!(
@@ -85,7 +76,6 @@ fn place(table: &Table, named: Option<&str>, what: &str, noun: &str) -> Result<S
     })
 }
 
-/// The files a delta touches.
 fn reach(delta: &GraphDelta, mapping: &Mapping) -> Result<BTreeSet<String>, CodecError> {
     let mut paths: BTreeSet<String> = delta_keys(delta)
         .flat_map(|(key, _)| mapping.key_paths(key))
@@ -104,29 +94,30 @@ fn reach(delta: &GraphDelta, mapping: &Mapping) -> Result<BTreeSet<String>, Code
         }
         paths.insert(place(table, named, &what, "node")?);
     }
-    for rel in &delta.rels {
-        let (start, end) = (delta_node(delta, rel.start), delta_node(delta, rel.end));
-        let (starts, ends) = (end_nodes(mapping, start)?, end_nodes(mapping, end)?);
-        for map in &mapping.rels {
-            let fits = starts
-                .iter()
-                .any(|from| ends.iter().any(|to| map.fits(&rel.rel_type, from, to)));
-            if !fits || matches!(map.host, Host::Own { .. }) {
-                continue;
+    if !delta.rels.is_empty() {
+        let nodes = delta_index(delta);
+        for rel in &delta.rels {
+            let start = nodes.get(&rel.start).copied().unwrap_or(DeltaNode::Absent);
+            let end = nodes.get(&rel.end).copied().unwrap_or(DeltaNode::Absent);
+            let (starts, ends) = (end_nodes(mapping, start)?, end_nodes(mapping, end)?);
+            for map in &mapping.rels {
+                let fits = starts
+                    .iter()
+                    .any(|from| ends.iter().any(|to| map.fits(&rel.rel_type, from, to)));
+                if !fits || matches!(map.host, Host::Own { .. }) {
+                    continue;
+                }
+                let table = &mapping.tables[map.table];
+                let what = format!("a :{} relationship", map.rel_type);
+                let named = named_file(mapping, map, rel, [start, end])
+                    .map_err(|e| refuse(format!("{what}: {e}")))?;
+                paths.insert(place(table, named.as_deref(), &what, "relationship")?);
             }
-            let table = &mapping.tables[map.table];
-            let what = format!("a :{} relationship", map.rel_type);
-            let named = named_file(mapping, map, rel, [start, end])
-                .map_err(|e| refuse(format!("{what}: {e}")))?;
-            paths.insert(place(table, named.as_deref(), &what, "relationship")?);
         }
     }
     Ok(paths)
 }
 
-/// The nodes a relationship end may be mapped as, as encode maps it: a new
-/// node by its labels, a keyed one by every node map whose table claims its
-/// key file. Empty when the delta does not carry the end, which encode refuses.
 fn end_nodes<'m>(mapping: &'m Mapping, node: DeltaNode) -> Result<Vec<&'m str>, CodecError> {
     let key = match node {
         DeltaNode::Written(EncodeNode { key: Some(key), .. })
@@ -149,8 +140,6 @@ fn end_nodes<'m>(mapping: &'m Mapping, node: DeltaNode) -> Result<Vec<&'m str>, 
         .collect())
 }
 
-/// The file a relationship's row names in its table's `$file` column: the
-/// relationship's own property there, else the end key value it holds.
 fn named_file(
     mapping: &Mapping,
     map: &RelMap,
@@ -177,9 +166,6 @@ fn named_file(
     Ok(None)
 }
 
-/// The `i`-th key value of an end node as the path a table's `$file`
-/// column holds: a written node's property, or an endpoint's key file
-/// when its own table reads that value from `$file`.
 fn end_file(
     mapping: &Mapping,
     (table, column): (&Table, usize),
@@ -216,14 +202,7 @@ fn end_file(
     Ok(None)
 }
 
-/// The graph `files` decode to with `delta` laid over it, unnamed nodes on fresh ids.
-fn overlay(
-    files: &[FolderFile],
-    delta: &GraphDelta,
-    mapping: &Mapping,
-) -> Result<EncodeGraph, CodecError> {
-    let sources = sources(files, mapping)?;
-    let held = Model::decode(&sources, mapping, Scope::Part)?.graph(mapping);
+fn overlay(model: &Model<'_>, delta: &GraphDelta, mapping: &Mapping) -> EncodeGraph {
     let mut ids: HashMap<String, i64> = delta_keys(delta)
         .map(|(key, id)| (key.to_string(), id))
         .collect();
@@ -242,17 +221,24 @@ fn overlay(
         nodes: delta.nodes.clone(),
         rels: delta.rels.clone(),
     };
-    for node in held.nodes {
-        let id = *ids.entry(node.key.clone()).or_insert_with(|| {
-            next += 1;
-            next - 1
-        });
+    let mut elem_ids = Vec::with_capacity(model.elements.len());
+    for elem in &model.elements {
+        let id = match ids.get(elem.key) {
+            Some(&id) => id,
+            None => {
+                let id = next;
+                next += 1;
+                ids.insert(elem.key.to_string(), id);
+                id
+            }
+        };
+        elem_ids.push(id);
         if !written.contains(&id) {
             graph.nodes.push(EncodeNode {
                 id,
-                key: Some(node.key),
-                labels: node.labels,
-                props: node.props,
+                key: Some(elem.key.to_string()),
+                labels: vec![mapping.nodes[elem.map].label.clone()],
+                props: elem.props.clone(),
             });
         }
     }
@@ -262,19 +248,22 @@ fn overlay(
         .map(|rel| rel.id)
         .max()
         .map_or(0, |id| id + 1);
-    for rel in held.rels {
-        let (start, end) = (ids[&rel.start], ids[&rel.end]);
-        if written.contains(&start) || written.contains(&end) {
+    for link in &model.links {
+        let Join::Nodes { start, end, props } = &link.join else {
+            continue;
+        };
+        let (start_id, end_id) = (elem_ids[*start], elem_ids[*end]);
+        if written.contains(&start_id) || written.contains(&end_id) {
             continue;
         }
         graph.rels.push(EncodeRel {
             id: next_rel,
-            rel_type: rel.rel_type,
-            start,
-            end,
-            props: rel.props,
+            rel_type: mapping.rels[link.map].rel_type.clone(),
+            start: start_id,
+            end: end_id,
+            props: props.clone(),
         });
         next_rel += 1;
     }
-    Ok(graph)
+    graph
 }

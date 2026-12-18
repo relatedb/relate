@@ -328,14 +328,16 @@ impl SidecarManifest {
         serde_json::from_slice::<Self>(&bytes).map_or(true, |read| read != probe)
     }
 
-    /// The manifest with the published files' real mtimes recorded —
-    /// the one stat-recording tail both publications run (the apply's,
-    /// and a journal's roll-forward of an intent staged before its files
-    /// were written), so the next open's stat-first guard consults them
-    /// instead of re-reading every byte.
-    pub(in crate::codec) fn with_recorded_mtimes(mut self, vfs: &dyn Vfs) -> Result<Self> {
-        for (path, stat) in self.files.iter_mut() {
-            stat.mtime = vfs.metadata(path)?.mtime;
+    pub(in crate::codec) fn with_recorded_mtimes(
+        mut self,
+        vfs: &dyn Vfs,
+        paths: impl IntoIterator<Item: AsRef<str>>,
+    ) -> Result<Self> {
+        for path in paths {
+            let path = path.as_ref();
+            if let Some(stat) = self.files.get_mut(path) {
+                stat.mtime = vfs.metadata(path)?.mtime;
+            }
         }
         Ok(self)
     }

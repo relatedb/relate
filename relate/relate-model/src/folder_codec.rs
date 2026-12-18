@@ -23,7 +23,8 @@ pub mod value_marker;
 
 pub use codec::{
     is_codec_name, CodecInfo, CodecPin, CodecProvider, CodecResolveError, CodecSettings,
-    CodecState, DecodeInput, Decoded, EncodeInput, Encoded, FolderCodec,
+    CodecState, DecodeInput, Decoded, EncodeInput, Encoded, ExistingFile, FolderCodec,
+    IncrementalEncodeInput, IncrementalEncoded, IncrementalPrepare, IncrementalPrepareInput,
 };
 
 /// The filesystem component cap every folder codec produces within

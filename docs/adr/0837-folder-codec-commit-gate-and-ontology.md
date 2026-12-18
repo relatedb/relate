@@ -22,6 +22,7 @@ REFERENCES:
   - "[[adr/0834-folder-codec-extensions]]"
   - "[[adr/0877-markdown-is-the-built-in-folder-codec]]"
   - "[[adr/0896-a-store-names-its-folder-codec]]"
+  - "[[adr/0947-incremental-folder-checkpoints-session-cache-and-drift-diagnostics]]"
 ---
 
 # ADR-0837: Folder stores check commits against the writes pending since the checkpoint, and read their committed ontology and settings from one source
@@ -143,3 +144,12 @@ no ontology parser.
   the refusal names the key to fix.
 - An external edit to a file no check reads is caught by the next
   checkpoint's guard, not the commit's.
+
+## Later references
+
+- [ADR-0947](./0947-incremental-folder-checkpoints-session-cache-and-drift-diagnostics.md)
+  caches the validated `CodecOntology` across commit checks and checkpoints
+  while guarded store files remain unchanged, adds `relate-codec/1`
+  session-cache references for `check` and `encode`, and includes bounded
+  drifted file paths with WAL-aware recovery guidance in external-edit
+  refusals.

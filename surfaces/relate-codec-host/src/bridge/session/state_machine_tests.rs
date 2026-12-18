@@ -38,6 +38,10 @@ fn slot_transitions_between_running_stopped_and_latched() {
         run_keep(Err(CallError::Unsent("too big".into()))),
         Err(SlotError::Call(CallError::Unsent(_)))
     ));
+    assert!(matches!(
+        run_keep(Err(CallError::CacheMiss("evicted".into()))),
+        Err(SlotError::Call(CallError::CacheMiss(_)))
+    ));
     assert!(matches!(slot, Slot::Running { ref respawns, .. } if respawns.is_empty()));
 
     let broken = slot.run::<()>(
@@ -131,9 +135,11 @@ fn session_transitions_from_live_to_torn_down_and_is_idempotent() {
 
     let mut session = spawn_test_session(dir.path(), "idle.sh", "read -r _\n");
     assert!(matches!(session.state, SessionState::Live { .. }));
+    assert!(session.with_cache(|_| ()).is_some());
     assert!(session.usable());
     session.shut_down(Shutdown::Kill);
     assert!(matches!(session.state, SessionState::TornDown));
+    assert!(session.with_cache(|_| ()).is_none());
     assert!(!session.usable());
     session.shut_down(Shutdown::Close);
     session.shut_down(Shutdown::Kill);

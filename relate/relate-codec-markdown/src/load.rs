@@ -412,19 +412,11 @@ fn restore_embeddings(
         .map(|(index, node)| (node.key.clone(), index))
         .collect();
     for (embedding_key, value) in &record.embeddings {
-        let Some((vault_key, property)) = embedding_key.split_once('#') else {
-            return Err(md::vault_error(format!(
-                "malformed embedding key '{embedding_key}'"
-            )));
-        };
-        // The one tolerated skip: an embedding whose node file is gone —
-        // externally deleted while the engine was closed (ADR-0406 §5) —
-        // has nothing to restore onto, so the entry drops with its node.
-        let Some(&index) = by_key.get(vault_key) else {
+        let Some(&index) = by_key.get(&embedding_key.vault_key) else {
             continue;
         };
         let decoded =
-            decode_props([(&property.to_string(), value)], value_encoding).map_err(|e| {
+            decode_props([(&embedding_key.property, value)], value_encoding).map_err(|e| {
                 md::vault_error(format!(
                     "restoring embedding '{embedding_key}': {}",
                     storage(e)

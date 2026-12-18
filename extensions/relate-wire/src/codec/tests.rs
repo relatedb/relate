@@ -1,340 +1,26 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use super::session::{serve_session, Session, SessionError, TOO_LARGE_REFUSAL};
 use super::*;
 use crate::jsonrpc::{decode_request, decode_request_as, INTERNAL_ERROR, INVALID_REQUEST};
 use relate_model::folder_codec::{
-    CheckAnswer, CodecNode, CodecRel, EncodeNode, EncodeRel, FolderCodec, NodeKey, RefusalPoint,
+    CheckAnswer, CodecGraph, CodecInfo, CodecNode, CodecRel, Decoded, EncodeGraph, Encoded,
+    FolderCodec, FolderPatch, NodeKey, RefusalPoint,
 };
 use relate_model::{CypherValue, IndexMap};
 use serde_json::json;
 
-/// `value` as the raw params slice a request line carries.
-fn raw(value: Value) -> Box<RawValue> {
-    serde_json::value::to_raw_value(&value).unwrap()
-}
+mod budget;
+mod cache;
+mod loopback;
+mod lru;
+mod methods;
+mod session;
+mod state;
+mod support;
+mod wire;
 
-fn files() -> Vec<FolderFile> {
-    vec![FolderFile {
-        path: "a.txt".into(),
-        bytes: b"alpha\n".to_vec(),
-    }]
-}
-
-fn encode_graph() -> EncodeGraph {
-    EncodeGraph {
-        nodes: vec![
-            EncodeNode {
-                id: 0,
-                key: Some("a.txt".into()),
-                labels: vec!["File".into()],
-                props: IndexMap::from([("kernel".to_string(), CypherValue::Str("py".into()))]),
-            },
-            EncodeNode {
-                id: 1,
-                key: None,
-                labels: vec!["Line".into()],
-                props: IndexMap::new(),
-            },
-        ],
-        rels: vec![EncodeRel {
-            id: 0,
-            rel_type: "HAS_LINE".into(),
-            start: 0,
-            end: 1,
-            props: IndexMap::new(),
-        }],
-    }
-}
-
-fn info() -> CodecInfo {
-    CodecInfo {
-        file_extensions: vec!["txt".into()],
-        ..CodecInfo::new("lines", "0.1.0")
-    }
-}
-
-fn init_line(id: u64) -> String {
-    CodecRequest::initialize(&CodecSettings::default())
-        .to_line(id)
-        .unwrap()
-}
-
-fn delta() -> GraphDelta {
-    let EncodeGraph { nodes, rels } = encode_graph();
-    GraphDelta {
-        nodes,
-        rels,
-        endpoints: Vec::new(),
-        deleted: vec![NodeKey {
-            id: 4,
-            key: "a.txt#4".into(),
-        }],
-    }
-}
-
-fn check_line(id: u64, paths: &[String], files: &[FolderFile], delta: &GraphDelta) -> String {
-    CodecRequest::check(paths, files, delta, None)
-        .to_line(id)
-        .unwrap()
-}
-
-fn ontology() -> CodecOntology {
-    CodecOntology(json!({"nodes": {"svc": {"extensions": {"custom": {"acme": {}}}}}}))
-}
-
-fn encode_rels() -> Vec<CodecRel> {
-    ["KNOWS", "NEW"]
-        .map(|rel_type| CodecRel {
-            rel_type: rel_type.into(),
-            start: "a.txt".into(),
-            end: "b.txt".into(),
-            props: IndexMap::new(),
-        })
-        .to_vec()
-}
-
-fn select_paths() -> Vec<String> {
-    [
-        "a.txt",
-        ".env",
-        "CODEOWNERS",
-        "a.txt.bak",
-        "dir.txt/b",
-        "sub/c.txt",
-    ]
-    .map(String::from)
-    .to_vec()
-}
-
-fn select_line(id: u64, paths: &[String], ontology: Option<&CodecOntology>) -> String {
-    CodecRequest::select(paths, ontology).to_line(id).unwrap()
-}
-
-fn decode_line(id: u64, files: &[FolderFile], ontology: Option<&CodecOntology>) -> String {
-    CodecRequest::Decode(DecodeParams {
-        files: Cow::Borrowed(files),
-        ontology: ontology.map(Cow::Borrowed),
-        ..DecodeParams::default()
-    })
-    .to_line(id)
-    .unwrap()
-}
-
-fn encode_line(
-    id: u64,
-    files: &[FolderFile],
-    graph: &EncodeGraph,
-    ontology: Option<&CodecOntology>,
-) -> String {
-    CodecRequest::Encode(EncodeParams {
-        files: Cow::Borrowed(files),
-        graph: Cow::Borrowed(graph),
-        ontology: ontology.map(Cow::Borrowed),
-        ..EncodeParams::default()
-    })
-    .to_line(id)
-    .unwrap()
-}
-
-fn saw(ontology: Option<&CodecOntology>) -> IndexMap<String, CypherValue> {
-    IndexMap::from([(
-        "ontology".to_string(),
-        CypherValue::Bool(ontology.is_some()),
-    )])
-}
-
-#[derive(Debug)]
-struct Fake(CodecInfo);
-
-impl Fake {
-    fn new() -> Self {
-        Self(info())
-    }
-}
-
-/// Fake answers its state as it received it: the host's to keep. Its
-/// implicit keys are its state's `keys` member; a relationship's legacy
-/// identity is its type, `None` for a `NEW` one.
-impl FolderCodec for Fake {
-    fn info(&self) -> &CodecInfo {
-        &self.0
-    }
-
-    fn decode(&self, input: DecodeInput<'_>) -> Result<Decoded, FolderCodecError> {
-        let (files, ontology) = (input.files, input.ontology);
-        if files.is_empty() {
-            return Err(CodecError::malformed("no files").into());
-        }
-        let graph = CodecGraph {
-            nodes: files
-                .iter()
-                .map(|file| CodecNode {
-                    key: file.path.clone(),
-                    labels: vec!["File".into()],
-                    props: saw(ontology),
-                })
-                .collect(),
-            rels: vec![CodecRel {
-                rel_type: "SELF".into(),
-                start: files[0].path.clone(),
-                end: files[0].path.clone(),
-                props: IndexMap::new(),
-            }],
-        };
-        Ok(Decoded {
-            graph,
-            state: input.state.clone(),
-        })
-    }
-
-    fn encode(&self, input: EncodeInput<'_>) -> Result<Encoded, FolderCodecError> {
-        let (files, graph, ontology) = (input.files, input.graph, input.ontology);
-        if graph.nodes.iter().any(|node| node.labels.len() > 1) {
-            return Err(CodecError::unsupported("two labels").into());
-        }
-        let patch = FolderPatch {
-            writes: files.to_vec(),
-            deletes: match ontology {
-                Some(_) => vec!["mapped.txt".into()],
-                None => vec!["gone.txt".into()],
-            },
-            keys: graph
-                .nodes
-                .iter()
-                .filter(|node| node.key.is_none())
-                .map(|node| NodeKey {
-                    id: node.id,
-                    key: format!("a.txt#{}", node.id),
-                })
-                .collect(),
-        };
-        Ok(Encoded {
-            patch,
-            state: input.state.clone(),
-        })
-    }
-
-    fn check(
-        &self,
-        paths: &[String],
-        files: &[FolderFile],
-        delta: &GraphDelta,
-        _: Option<&CodecOntology>,
-    ) -> Result<CheckAnswer, FolderCodecError> {
-        if delta.nodes.iter().any(|node| node.labels.len() > 1) {
-            return Err(CodecError::unsupported("two labels").into());
-        }
-        Ok(match (paths.is_empty(), files.len()) {
-            (true, _) => CheckAnswer::Need(vec!["a.txt".into()]),
-            (false, 1) => CheckAnswer::Admit,
-            (false, _) => return Err(CodecError::malformed("a.txt is gone").into()),
-        })
-    }
-
-    fn implicit_keys(
-        &self,
-        state: &CodecState,
-    ) -> Result<BTreeMap<String, String>, FolderCodecError> {
-        match state.0.get("keys") {
-            None => Ok(BTreeMap::new()),
-            Some(keys) => serde_json::from_value(keys.clone())
-                .map_err(|e| FolderCodecError::Transport(e.to_string())),
-        }
-    }
-
-    fn legacy_rel_identities(
-        &self,
-        rels: &[CodecRel],
-    ) -> Result<Vec<Option<String>>, FolderCodecError> {
-        Ok(rels
-            .iter()
-            .map(|rel| (rel.rel_type != "NEW").then(|| rel.rel_type.clone()))
-            .collect())
-    }
-}
-
-/// A codec selecting by the ontology: `.env` and `CODEOWNERS` only when
-/// one arrives, nothing otherwise.
-#[derive(Debug)]
-struct Picky(CodecInfo);
-
-impl FolderCodec for Picky {
-    fn info(&self) -> &CodecInfo {
-        &self.0
-    }
-
-    fn select(
-        &self,
-        paths: &[String],
-        ontology: Option<&CodecOntology>,
-    ) -> Result<Vec<String>, FolderCodecError> {
-        if paths.iter().any(|path| path == "bad") {
-            return Err(CodecError::malformed("bad: unreadable name").into());
-        }
-        Ok(paths
-            .iter()
-            .filter(|path| ontology.is_some() && matches!(path.as_str(), ".env" | "CODEOWNERS"))
-            .cloned()
-            .collect())
-    }
-
-    fn decode(&self, _: DecodeInput<'_>) -> Result<Decoded, FolderCodecError> {
-        Ok(DecodeResult::default().into())
-    }
-
-    fn encode(&self, _: EncodeInput<'_>) -> Result<Encoded, FolderCodecError> {
-        Ok(EncodeResult::default().into())
-    }
-
-    fn check(
-        &self,
-        _: &[String],
-        _: &[FolderFile],
-        _: &GraphDelta,
-        _: Option<&CodecOntology>,
-    ) -> Result<CheckAnswer, FolderCodecError> {
-        Ok(CheckAnswer::Admit)
-    }
-}
-
-fn fake_session() -> Session<Fake> {
-    Session::new(Box::new(|_| Ok(Fake::new())), MAX_CODEC_MESSAGE_BYTES)
-}
-
-fn session(lines: &[String], cap: u64) -> (Result<(), String>, Vec<String>) {
-    session_with(Fake::new(), lines, cap)
-}
-
-fn session_with<C: FolderCodec + 'static>(
-    codec: C,
-    lines: &[String],
-    cap: u64,
-) -> (Result<(), String>, Vec<String>) {
-    session_opening(move |_| Ok(codec), lines, cap)
-}
-
-fn session_opening<C: FolderCodec>(
-    open: impl FnOnce(&CodecSettings) -> Result<C, FolderCodecError> + Send + 'static,
-    lines: &[String],
-    cap: u64,
-) -> (Result<(), String>, Vec<String>) {
-    let input = lines
-        .iter()
-        .map(|line| format!("{line}\n"))
-        .collect::<String>();
-    let mut out = Vec::new();
-    let outcome = serve_session(
-        input.as_bytes(),
-        &mut out,
-        Session::new(Box::new(open), cap),
-    )
-    .map_err(|e| e.to_string());
-    let answers = String::from_utf8(out)
-        .unwrap()
-        .lines()
-        .map(str::to_string)
-        .collect();
-    (outcome, answers)
-}
+use support::*;
 
 #[test]
 fn every_request_round_trips_through_the_line() {
@@ -357,39 +43,39 @@ fn every_request_round_trips_through_the_line() {
         CodecRequest::initialize(&settings),
         CodecRequest::Select(SelectParams {
             paths: Cow::Borrowed(&paths),
-            ontology: None,
+            ontology: WireOntology::None,
         }),
         CodecRequest::Select(SelectParams {
             paths: Cow::Borrowed(&paths),
-            ontology: Some(Cow::Borrowed(&ontology)),
+            ontology: WireOntology::inline(&ontology),
         }),
         CodecRequest::Decode(DecodeParams {
-            files: Cow::Borrowed(&files),
-            ontology: None,
+            files: inline_files(&files),
+            ontology: WireOntology::None,
             ..DecodeParams::default()
         }),
         CodecRequest::Decode(DecodeParams {
-            files: Cow::Borrowed(&files),
-            ontology: Some(Cow::Borrowed(&ontology)),
+            files: inline_files(&files),
+            ontology: WireOntology::inline(&ontology),
             ..DecodeParams::default()
         }),
         CodecRequest::Encode(EncodeParams {
-            files: Cow::Borrowed(&files),
+            files: inline_files(&files),
             graph: Cow::Borrowed(&graph),
-            ontology: None,
+            ontology: WireOntology::None,
             ..EncodeParams::default()
         }),
         CodecRequest::Encode(EncodeParams {
-            files: Cow::Borrowed(&files),
+            files: inline_files(&files),
             graph: Cow::Borrowed(&graph),
-            ontology: Some(Cow::Borrowed(&ontology)),
+            ontology: WireOntology::inline(&ontology),
             ..EncodeParams::default()
         }),
         CodecRequest::Check(CheckParams {
             paths: Cow::Borrowed(&paths),
-            files: Cow::Borrowed(&files),
+            files: inline_files(&files),
             delta: Cow::Owned(delta()),
-            ontology: Some(Cow::Borrowed(&ontology)),
+            ontology: WireOntology::inline(&ontology),
         }),
         CodecRequest::implicit_keys(&no_state),
         CodecRequest::implicit_keys(&state),
@@ -436,18 +122,34 @@ fn a_session_answers_every_method_with_its_typed_result() {
     let initialized: InitializeResult = decode_response(answers[0].as_bytes(), 1).unwrap();
     assert_eq!(initialized.into_info(), Ok(info()));
     let decoded: DecodeResult = decode_response(answers[1].as_bytes(), 2).unwrap();
-    let params = DecodeParams {
-        files: Cow::Borrowed(&files),
-        ..DecodeParams::default()
-    };
-    assert_eq!(decoded, Fake::new().decode(params.input()).unwrap().into());
+    let empty_state = CodecState::default();
+    let empty_vectors = BTreeSet::new();
+    assert_eq!(
+        decoded,
+        Fake::new()
+            .decode(DecodeInput {
+                files: &files,
+                ontology: None,
+                state: &empty_state,
+                value_encoding: 0,
+            })
+            .unwrap()
+            .into()
+    );
     let patch: EncodeResult = decode_response(answers[2].as_bytes(), 3).unwrap();
-    let params = EncodeParams {
-        files: Cow::Borrowed(&files),
-        graph: Cow::Borrowed(&graph),
-        ..EncodeParams::default()
-    };
-    assert_eq!(patch, Fake::new().encode(params.input()).unwrap().into());
+    assert_eq!(
+        patch,
+        Fake::new()
+            .encode(EncodeInput {
+                files: &files,
+                graph: &graph,
+                ontology: None,
+                state: &empty_state,
+                vector_properties: &empty_vectors,
+            })
+            .unwrap()
+            .into()
+    );
     assert_eq!(patch.keys[0].key, "a.txt#1");
 }
 
@@ -555,9 +257,9 @@ fn the_ontology_opt_in_is_absent_from_the_old_wire_shape() {
     assert_eq!(
         CodecRequest::from_parts("encode", Some(&*raw(old_encode))).unwrap(),
         CodecRequest::Encode(EncodeParams {
-            files: Cow::Owned(Vec::new()),
+            files: Vec::new(),
             graph: Cow::Owned(EncodeGraph::default()),
-            ontology: None,
+            ontology: WireOntology::None,
             ..EncodeParams::default()
         })
     );
@@ -720,9 +422,12 @@ fn an_outgoing_line_is_typed_when_it_cannot_encode_or_is_past_the_cap() {
         .props
         .insert("score".to_string(), CypherValue::Float(f64::NAN));
     let refused = CodecRequest::Encode(EncodeParams {
-        files: Cow::Owned(files()),
+        files: files()
+            .into_iter()
+            .map(|f| WireFile::Inline(Cow::Owned(f)))
+            .collect(),
         graph: Cow::Owned(graph),
-        ontology: None,
+        ontology: WireOntology::None,
         ..EncodeParams::default()
     })
     .to_line(1)
@@ -733,11 +438,11 @@ fn an_outgoing_line_is_typed_when_it_cannot_encode_or_is_past_the_cap() {
     );
 
     let big = CodecRequest::Decode(DecodeParams {
-        files: Cow::Owned(vec![FolderFile {
+        files: vec![WireFile::Inline(Cow::Owned(FolderFile {
             path: "a".into(),
             bytes: Vec::new(),
-        }]),
-        ontology: None,
+        }))],
+        ontology: WireOntology::None,
         ..DecodeParams::default()
     });
     let line = big.to_line(1).unwrap();
@@ -915,9 +620,3 @@ fn an_oversized_session_refusal_keeps_its_code_under_the_cap() {
         })) if message == TOO_LARGE_REFUSAL
     ));
 }
-
-mod budget;
-mod loopback;
-mod methods;
-mod session;
-mod state;

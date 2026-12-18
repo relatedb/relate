@@ -176,6 +176,14 @@ pub(crate) fn storage_context(error: Error, context: impl std::fmt::Display) -> 
     map_message(error, |message| format!("{context}: {message}"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn join_or_resume<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    match handle.join() {
+        Ok(outcome) => outcome,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
 /// How a filesystem URI opens its destination (ADR-0136 read-only,
 /// ADR-0161 exclusive create, ADR-0890 existing-only writable). One
 /// enum, not two booleans: the meaningless

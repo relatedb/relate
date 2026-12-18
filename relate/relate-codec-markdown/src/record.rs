@@ -31,6 +31,55 @@ pub struct LearnedSchema {
     pub folded_keys: BTreeSet<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EmbeddingKey {
+    pub vault_key: String,
+    pub property: String,
+}
+
+impl EmbeddingKey {
+    pub fn new(vault_key: impl Into<String>, property: impl Into<String>) -> Self {
+        Self {
+            vault_key: vault_key.into(),
+            property: property.into(),
+        }
+    }
+
+    pub fn parse(raw: &str) -> std::result::Result<Self, String> {
+        let Some((vault_key, property)) = raw.split_once('#') else {
+            return Err(format!("malformed embedding key '{raw}'"));
+        };
+        if vault_key.is_empty() || property.is_empty() {
+            return Err(format!("malformed embedding key '{raw}'"));
+        }
+        Ok(Self::new(vault_key, property))
+    }
+}
+
+impl std::fmt::Display for EmbeddingKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}#{}", self.vault_key, self.property)
+    }
+}
+
+impl Serialize for EmbeddingKey {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for EmbeddingKey {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
 /// The markdown codec's own sidecar keys.
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 pub struct MarkdownRecord {
@@ -45,7 +94,7 @@ pub struct MarkdownRecord {
     pub bodies: MarkdownBodyProperties,
     /// Embeddings (vector-indexed properties), keyed `"<vault key>#<property>"`.
     #[serde(default)]
-    pub embeddings: BTreeMap<String, serde_json::Value>,
+    pub embeddings: BTreeMap<EmbeddingKey, serde_json::Value>,
 }
 
 impl MarkdownRecord {

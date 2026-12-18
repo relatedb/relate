@@ -347,3 +347,5 @@ fn decode_canonicalizes_mixed_case_labels_before_inferring_and_records_keys() {
     assert_eq!(keys.get("Book").map(String::as_str), Some("slug"));
     assert!(!keys.contains_key("book"));
 }
+
+mod incremental;

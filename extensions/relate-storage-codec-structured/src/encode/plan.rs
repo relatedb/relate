@@ -1,16 +1,14 @@
-//! The plan: every graph node and relationship matched to its row, and
-//! what differs as cell edits, deleted rows and new rows.
+mod place;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use relate_model::folder_codec::{CodecError, EncodeGraph, EncodeNode, EncodeRel};
 use relate_model::CypherValue;
 
-use super::{Append, CellEdit, Cells, Changes, NewRow, Placed, RowChange, Slot};
-use crate::declared::Raw;
-use crate::declared::{same, Declared};
-use crate::decode::{Join, Model, Props};
-use crate::mapping::{End, Host, Mapping, Side};
+use super::{Append, CellEdit, Cells, Changes, NewRow, RowChange, Slot};
+use crate::declared::{same, Declared, Raw};
+use crate::decode::{Join, Model};
+use crate::mapping::{End, Host, Mapping};
 use crate::refuse;
 use crate::rows::Source;
 
@@ -20,7 +18,13 @@ enum Ref {
     New(usize),
 }
 
-/// A node the graph adds: its node map, and the new row it takes.
+enum RowPlan<'p> {
+    Keep,
+    DeferredNode(usize),
+    Write(Cells<'p>),
+    Delete,
+}
+
 struct Create<'p> {
     node: &'p EncodeNode,
     map: usize,
@@ -29,17 +33,12 @@ struct Create<'p> {
 
 type Rel<'p> = (Ref, Ref, &'p EncodeRel);
 
-/// A row-hosted relationship map's rows against the graph's relationships.
 struct Matched<'p> {
-    /// Held links and the relationship each one writes.
     pairs: Vec<(usize, Rel<'p>)>,
-    /// Held links no relationship matches.
     stale: Vec<usize>,
-    /// Relationships no held link matches.
     fresh: Vec<Rel<'p>>,
 }
 
-/// Every graph node matched to its row: a kept element, or a new row.
 struct Nodes<'p> {
     sources: &'p [Source],
     model: &'p Model<'p>,
@@ -102,14 +101,11 @@ impl<'p> Nodes<'p> {
     }
 }
 
-/// The changes the graph makes to the files, and where its nodes are.
 pub(super) struct Plan<'p> {
     pub changes: Changes<'p>,
     nodes: Nodes<'p>,
 }
 
-/// Matches every node and relationship of `graph` to its row, and plans
-/// what differs as changes.
 pub(super) fn plan<'p>(
     sources: &'p [Source],
     model: &'p Model<'p>,
@@ -124,7 +120,7 @@ pub(super) fn plan<'p>(
 
 struct Planner<'p> {
     nodes: Nodes<'p>,
-    rows: Vec<RowChange<'p>>,
+    rows: Vec<RowPlan<'p>>,
     new: Vec<NewRow<'p>>,
 }
 
@@ -139,18 +135,18 @@ impl<'p> Planner<'p> {
             .elements
             .iter()
             .enumerate()
-            .map(|(i, e)| (e.key.as_str(), i))
+            .map(|(i, e)| (e.key, i))
             .collect();
         let mut planner = Self {
             nodes: Nodes {
                 sources,
                 model,
                 mapping,
-                refs: HashMap::new(),
+                refs: HashMap::with_capacity(graph.nodes.len()),
                 node_of: vec![None; model.elements.len()],
                 creates: Vec::new(),
             },
-            rows: model.rows.iter().map(|_| RowChange::Keep).collect(),
+            rows: model.rows.iter().map(|_| RowPlan::Keep).collect(),
             new: Vec::new(),
         };
         for node in &graph.nodes {
@@ -183,22 +179,44 @@ impl<'p> Planner<'p> {
         }
     }
 
-    /// The edits of `slot`'s cells; `None` for a deleted row, whose edits
-    /// the delete supersedes.
-    fn cells(&mut self, slot: Slot) -> Option<&mut Cells<'p>> {
+    fn is_unchanged_row(&self, r: usize) -> bool {
+        matches!(self.rows[r], RowPlan::Keep | RowPlan::DeferredNode(_))
+    }
+
+    fn is_unchanged_ref(&self, at: Ref) -> bool {
+        match at {
+            Ref::Old(i) => self.is_unchanged_row(self.nodes.model.elements[i].row),
+            Ref::New(_) => false,
+        }
+    }
+
+    fn cells(&mut self, slot: Slot, what: &str) -> Result<&mut Cells<'p>, CodecError> {
         let width = self.nodes.mapping.tables[self.table_of(slot)].column_count();
         match slot {
             Slot::Row(r) => {
-                let change = &mut self.rows[r];
-                if let RowChange::Keep = change {
-                    *change = RowChange::Write(keep(width));
+                match self.rows[r] {
+                    RowPlan::Keep => {
+                        self.rows[r] = RowPlan::Write(keep(width));
+                    }
+                    RowPlan::DeferredNode(i) => {
+                        self.rows[r] = RowPlan::Write(keep(width));
+                        self.node_cells(Ref::Old(i))?;
+                    }
+                    RowPlan::Write(_) => {}
+                    RowPlan::Delete => {
+                        return Err(refuse(format!(
+                            "{what}: its row is being deleted and cannot be written"
+                        )));
+                    }
                 }
-                match change {
-                    RowChange::Write(cells) => Some(cells),
-                    RowChange::Delete | RowChange::Keep => None,
-                }
+                let RowPlan::Write(cells) = &mut self.rows[r] else {
+                    return Err(refuse(format!(
+                        "{what}: its row is being deleted and cannot be written"
+                    )));
+                };
+                Ok(cells)
             }
-            Slot::New(a) => Some(&mut self.new[a].cells),
+            Slot::New(a) => Ok(&mut self.new[a].cells),
         }
     }
 
@@ -216,9 +234,7 @@ impl<'p> Planner<'p> {
             Some(value) => CellEdit::Set { value, declared },
             None => CellEdit::Clear,
         };
-        let Some(cells) = self.cells(slot) else {
-            return Ok(());
-        };
+        let cells = self.cells(slot, what)?;
         let agree = match (&cells[column], &edit) {
             (CellEdit::Keep, _) | (CellEdit::Clear, CellEdit::Clear) => true,
             (CellEdit::Set { value: a, .. }, CellEdit::Set { value: b, .. }) => same(a, b),
@@ -267,10 +283,21 @@ impl<'p> Planner<'p> {
 
     fn match_nodes(&mut self) -> Result<(), CodecError> {
         let model = self.nodes.model;
+        let mapping = self.nodes.mapping;
         for (i, element) in model.elements.iter().enumerate() {
             match self.nodes.node_of[i] {
-                Some(_) => self.node_cells(Ref::Old(i))?,
-                None => self.rows[element.row] = RowChange::Delete,
+                Some(node) => {
+                    let map = &mapping.nodes[element.map];
+                    if map.can_skip_unchanged
+                        && node.labels == [map.label.as_str()]
+                        && super::same_props(element.props, &node.props)
+                    {
+                        self.rows[element.row] = RowPlan::DeferredNode(i);
+                    } else {
+                        self.node_cells(Ref::Old(i))?;
+                    }
+                }
+                None => self.rows[element.row] = RowPlan::Delete,
             }
         }
         for c in 0..self.nodes.creates.len() {
@@ -380,201 +407,41 @@ impl<'p> Planner<'p> {
         }
     }
 
-    fn own(
-        &mut self,
-        m: usize,
-        side: Side,
-        node_map: usize,
-        rels: Vec<Rel<'p>>,
-    ) -> Result<(), CodecError> {
-        let mapping = self.nodes.mapping;
-        let map = &mapping.rels[m];
-        let other_end = match side {
-            Side::From => &map.to,
-            Side::To => &map.from,
-        };
-        let mut held: HashMap<Ref, (Ref, &EncodeRel)> = HashMap::new();
-        for (start, end, rel) in rels {
-            let (own, other) = match side {
-                Side::From => (start, end),
-                Side::To => (end, start),
-            };
-            let what = self.nodes.describe_rel(start, end, &rel.rel_type);
-            if self.nodes.node_map(own) != node_map {
-                return Err(refuse(format!(
-                    "{what}: table '{}' holds it in its :{} rows, and {} is mapped from another table",
-                    mapping.tables[map.table].id,
-                    mapping.nodes[node_map].label,
-                    self.nodes.describe(own)
-                )));
-            }
-            if held.insert(own, (other, rel)).is_some() {
-                return Err(refuse(format!(
-                    "{}: its row holds one :{} relationship, and the graph gives it several",
-                    self.nodes.describe(own),
-                    map.rel_type
-                )));
-            }
-        }
-        let kept = (0..self.nodes.model.elements.len())
-            .filter(|&i| {
-                self.nodes.model.elements[i].map == node_map && self.nodes.node_of[i].is_some()
-            })
-            .map(Ref::Old);
-        let created = (0..self.nodes.creates.len())
-            .filter(|&c| self.nodes.creates[c].map == node_map)
-            .map(Ref::New);
-        let owners: Vec<Ref> = kept.chain(created).collect();
-        let elsewhere: HashSet<usize> = self
-            .nodes
-            .model
-            .links
-            .iter()
-            .filter(|l| l.map == m && matches!(l.join, Join::Elsewhere))
-            .map(|l| l.row)
-            .collect();
-        for own in owners {
-            let slot = self.nodes.slot(own);
-            let found = held.get(&own).copied();
-            if found.is_none() && matches!(slot, Slot::Row(r) if elsewhere.contains(&r)) {
-                continue;
-            }
-            let what = format!(
-                "{}'s :{} relationship",
-                self.nodes.describe(own),
-                map.rel_type
-            );
-            self.end_cells(slot, other_end, found.map(|(other, _)| other), &what)?;
-            self.rel_cells(slot, m, found.map(|(_, rel)| rel), &what)?;
-        }
-        Ok(())
-    }
-
-    /// The map's held links against `rels`: same ends and properties
-    /// first, then same ends.
-    fn matched(&self, m: usize, rels: Vec<Rel<'p>>) -> Matched<'p> {
-        let model = self.nodes.model;
-        let mut by_ends: HashMap<(Ref, Ref), Vec<(usize, &Props)>> = HashMap::new();
-        for (l, link) in model.links.iter().enumerate() {
-            if let (true, Join::Nodes { start, end, props }) = (link.map == m, &link.join) {
-                by_ends
-                    .entry((Ref::Old(*start), Ref::Old(*end)))
-                    .or_default()
-                    .push((l, props));
-            }
-        }
-        let mut pairs = Vec::new();
-        let mut rest = Vec::new();
-        for (start, end, rel) in rels {
-            let exact = by_ends.get_mut(&(start, end)).and_then(|held| {
-                let at = held
-                    .iter()
-                    .position(|(_, props)| super::same_props(props, &rel.props))?;
-                Some(held.remove(at).0)
-            });
-            match exact {
-                Some(l) => pairs.push((l, (start, end, rel))),
-                None => rest.push((start, end, rel)),
-            }
-        }
-        let mut fresh = Vec::new();
-        for (start, end, rel) in rest {
-            match by_ends.get_mut(&(start, end)).and_then(|held| held.pop()) {
-                Some((l, _)) => pairs.push((l, (start, end, rel))),
-                None => fresh.push((start, end, rel)),
-            }
-        }
-        Matched {
-            pairs,
-            stale: by_ends.into_values().flatten().map(|(l, _)| l).collect(),
-            fresh,
-        }
-    }
-
-    fn rows(&mut self, m: usize, rels: Vec<Rel<'p>>) -> Result<(), CodecError> {
-        let Matched {
-            pairs,
-            stale,
-            fresh,
-        } = self.matched(m, rels);
-        for l in stale {
-            self.rows[self.nodes.model.links[l].row] = RowChange::Delete;
-        }
-        for (l, rel) in pairs {
-            self.link_cells(Slot::Row(self.nodes.model.links[l].row), m, rel)?;
-        }
-        for rel in fresh {
-            let slot = Slot::New(self.append(self.nodes.mapping.rels[m].table));
-            self.link_cells(slot, m, rel)?;
-        }
-        Ok(())
-    }
-
-    fn shared(&mut self, m: usize, rels: Vec<Rel<'p>>) -> Result<(), CodecError> {
-        let Matched {
-            pairs,
-            stale,
-            fresh,
-        } = self.matched(m, rels);
-        if !(stale.is_empty() && fresh.is_empty()) {
-            let map = &self.nodes.mapping.rels[m];
-            return Err(refuse(format!(
-                "table '{}' keys a node neither end of :{} is; its rows cannot be added or removed",
-                self.nodes.mapping.tables[map.table].id, map.rel_type
-            )));
-        }
-        for (l, rel) in pairs {
-            self.link_cells(Slot::Row(self.nodes.model.links[l].row), m, rel)?;
-        }
-        Ok(())
-    }
-
-    fn link_cells(
-        &mut self,
-        slot: Slot,
-        m: usize,
-        (start, end, rel): Rel<'p>,
-    ) -> Result<(), CodecError> {
-        let map = &self.nodes.mapping.rels[m];
-        let what = self.nodes.describe_rel(start, end, &map.rel_type);
-        self.end_cells(slot, &map.from, Some(start), &what)?;
-        self.end_cells(slot, &map.to, Some(end), &what)?;
-        self.rel_cells(slot, m, Some(rel), &what)
-    }
-
-    /// The plan as changes: cell edits that leave a cell as it reads
-    /// kept, and every new row placed in its source.
     fn settle(self) -> Result<Plan<'p>, CodecError> {
-        let Planner {
-            nodes,
-            mut rows,
-            new,
-        } = self;
-        for (change, row) in rows.iter_mut().zip(&nodes.model.rows) {
-            if let RowChange::Write(cells) = change {
-                for (edit, held) in cells.iter_mut().zip(&row.cells) {
-                    if holds(held.as_ref(), edit) {
-                        *edit = CellEdit::Keep;
+        let Planner { nodes, rows, new } = self;
+        let settled_rows = rows
+            .into_iter()
+            .zip(&nodes.model.rows)
+            .map(|(plan_row, row)| match plan_row {
+                RowPlan::Keep | RowPlan::DeferredNode(_) => RowChange::Keep,
+                RowPlan::Delete => RowChange::Delete,
+                RowPlan::Write(mut cells) => {
+                    let mut any_change = false;
+                    for (edit, held) in cells.iter_mut().zip(row.cells) {
+                        if holds(held.as_ref(), edit) {
+                            *edit = CellEdit::Keep;
+                        } else if !matches!(edit, CellEdit::Keep) {
+                            any_change = true;
+                        }
+                    }
+                    if any_change {
+                        RowChange::Write(cells)
+                    } else {
+                        RowChange::Keep
                     }
                 }
-            }
-        }
+            })
+            .collect();
         let mut by_group = vec![Vec::new(); nodes.model.groups.len()];
         let mut appends = Vec::with_capacity(new.len());
         for row in new {
-            let source = nodes.file_for(&row)?;
-            let group = nodes
-                .model
-                .groups
-                .iter()
-                .position(|g| g.table == row.table && g.source == source)
-                .expect("a placed row's table and source name a model group");
+            let (group, source) = nodes.place_for(&row)?;
             by_group[group].push(appends.len());
             appends.push(Append { source, row });
         }
         Ok(Plan {
             changes: Changes {
-                rows,
+                rows: settled_rows,
                 appends,
                 by_group,
             },
@@ -583,86 +450,10 @@ impl<'p> Planner<'p> {
     }
 }
 
-impl Nodes<'_> {
-    fn file_for(&self, row: &NewRow) -> Result<usize, CodecError> {
-        let table = &self.mapping.tables[row.table];
-        let what = format!("a new row of table '{}'", table.id);
-        let named = match table.file_column() {
-            Some(c) => table
-                .named_file(c, row.cells[c].value())
-                .map_err(|e| refuse(format!("{what}: {e}")))?,
-            None => None,
-        };
-        let read: Vec<usize> = (0..self.sources.len())
-            .filter(|&s| table.claims(&self.sources[s].path))
-            .collect();
-        match (table.placement(named), read.as_slice()) {
-            (Some(path), _) => read
-                .iter()
-                .copied()
-                .find(|&s| self.sources[s].path == path)
-                .ok_or_else(|| {
-                    refuse(format!(
-                        "{what} goes in '{path}', which is not among the files read"
-                    ))
-                }),
-            (None, [one]) => Ok(*one),
-            (None, _) => Err(refuse(format!(
-                "{what} has no file to go in: the table reads {} files; map a $file column to name one",
-                read.len()
-            ))),
-        }
-    }
-}
-
-impl Plan<'_> {
-    /// The key node `id` has once the edits are made.
-    pub fn key(&self, id: i64, placed: &Placed) -> Result<String, CodecError> {
-        let nodes = &self.nodes;
-        let at = nodes.refs[&id];
-        let slot = nodes.slot(at);
-        let (table, source) = match slot {
-            Slot::Row(r) => {
-                let group = nodes.model.group(r);
-                (group.table, group.source)
-            }
-            Slot::New(a) => {
-                let append = &self.changes.appends[a];
-                (append.row.table, append.source)
-            }
-        };
-        let segs = || {
-            placed
-                .get(&slot)
-                .expect("the document writer places every kept and new row")
-                .as_slice()
-        };
-        let values = || {
-            let map = &nodes.mapping.nodes[nodes.node_map(at)];
-            map.key
-                .iter()
-                .zip(nodes.key_props(at)?)
-                .map(|(k, value)| {
-                    k.kind.value(&value).ok_or_else(|| {
-                        refuse(format!(
-                            "{}: key property '{}' holds no {}",
-                            nodes.describe(at),
-                            map.props[k.prop].name,
-                            k.kind.token()
-                        ))
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()
-        };
-        nodes.mapping.tables[table].key(&nodes.sources[source].path, segs, values)
-    }
-}
-
 fn keep<'m>(width: usize) -> Cells<'m> {
     (0..width).map(|_| CellEdit::Keep).collect()
 }
 
-/// Whether the edit leaves the cell as it reads.
 fn holds(held: Option<&Raw>, edit: &CellEdit) -> bool {
     match (held, edit) {
         (None, CellEdit::Clear) => true,
@@ -670,5 +461,103 @@ fn holds(held: Option<&Raw>, edit: &CellEdit) -> bool {
             declared.read(raw).is_ok_and(|v| same(&v, value))
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cache::{CodecCache, DEFAULT_FILE_CACHE_BYTES};
+    use crate::decode::Scope;
+    use crate::encode::render::{render, Rendered};
+    use crate::tests::{file, ontology};
+    use serde_json::json;
+
+    #[test]
+    fn settle_collapses_all_keep_writes_and_render_skips_untouched_sources() {
+        let ont = ontology(
+            json!({
+                "order": {
+                    "labels": {"identifier": "Order"},
+                    "properties": {"id": {"type": "STRING"}, "total": {"type": "FLOAT"}}
+                },
+                "note": {
+                    "labels": {"identifier": "Note"},
+                    "properties": {"id": {"type": "STRING"}, "body": {"type": "STRING"}}
+                }
+            }),
+            json!({}),
+            json!({
+                "orders.csv": {"source": "local", "columns": [{"name": "id"}, {"name": "total"}]},
+                "notes.csv": {"source": "local", "columns": [{"name": "id"}, {"name": "body"}]}
+            }),
+            json!([
+                {"type": "NODE", "node": "order", "table": "orders.csv", "identifying_properties": ["id"],
+                 "properties": {"id": {"column": "id"}, "total": {"column": "total"}}},
+                {"type": "NODE", "node": "note", "table": "notes.csv", "identifying_properties": ["id"],
+                 "properties": {"id": {"column": "id"}, "body": {"column": "body"}}}
+            ]),
+        );
+        let files = [
+            file("orders.csv", "id,total\no1,1e2\no2,9.5\n"),
+            file("notes.csv", "id,body\nn1,hello\n"),
+        ];
+        let cache = CodecCache::new(DEFAULT_FILE_CACHE_BYTES);
+        let compiled = cache.compile(Some(&ont)).unwrap();
+        let sources = cache.sources(&files, &compiled).unwrap();
+        let model = Model::decode(&sources, &compiled.mapping, Scope::Folder).unwrap();
+
+        let mut graph = EncodeGraph {
+            nodes: model
+                .elements
+                .iter()
+                .enumerate()
+                .map(|(i, e)| EncodeNode {
+                    id: i as i64,
+                    key: Some(e.key.to_string()),
+                    labels: vec![compiled.mapping.nodes[e.map].label.clone()],
+                    props: e.props.clone(),
+                })
+                .collect(),
+            rels: Vec::new(),
+        };
+
+        let mut planner = Planner::new(&sources, &model, &compiled.mapping, &graph).unwrap();
+        planner.match_nodes().unwrap();
+        assert!(matches!(planner.rows[0], RowPlan::DeferredNode(0)));
+        assert!(matches!(planner.rows[1], RowPlan::DeferredNode(1)));
+        assert!(matches!(planner.rows[2], RowPlan::DeferredNode(2)));
+        planner.cells(Slot::Row(0), "order").unwrap();
+        assert!(matches!(planner.rows[0], RowPlan::Write(_)));
+        let settled = planner.settle().unwrap();
+        assert!(settled
+            .changes
+            .rows
+            .iter()
+            .all(|r| matches!(r, RowChange::Keep)));
+        let (rendered, _) = render(&sources, &model, &compiled.mapping, &settled.changes).unwrap();
+        assert!(rendered
+            .iter()
+            .all(|(_, r)| matches!(r, Rendered::Unchanged)));
+
+        let mut delete_planner = Planner::new(&sources, &model, &compiled.mapping, &graph).unwrap();
+        delete_planner.rows[0] = RowPlan::Delete;
+        let err = delete_planner
+            .cells(Slot::Row(0), "order")
+            .err()
+            .expect("writing to a deleted row refuses");
+        assert!(err.message.contains("being deleted"), "{err}");
+
+        graph.nodes[0]
+            .props
+            .insert("total".into(), CypherValue::Float(250.0));
+        let edited_plan = plan(&sources, &model, &compiled.mapping, &graph).unwrap();
+        assert!(matches!(edited_plan.changes.rows[0], RowChange::Write(_)));
+        assert!(matches!(edited_plan.changes.rows[1], RowChange::Keep));
+        assert!(matches!(edited_plan.changes.rows[2], RowChange::Keep));
+        let (rendered, _) =
+            render(&sources, &model, &compiled.mapping, &edited_plan.changes).unwrap();
+        assert!(matches!(rendered[0].1, Rendered::Changed(_)));
+        assert!(matches!(rendered[1].1, Rendered::Unchanged));
     }
 }

@@ -18,6 +18,7 @@ mod docs;
 mod fixtures;
 mod joins;
 mod lines;
+mod perf;
 mod write_docs;
 mod write_text;
 
@@ -27,7 +28,12 @@ type Edit = Box<dyn Fn(&mut Value)>;
 const SCHEMA: &str = "https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json";
 
 /// A canonical ontology with one mapping list, `default`.
-fn ontology(nodes: Value, relationships: Value, tables: Value, mappings: Value) -> CodecOntology {
+pub(crate) fn ontology(
+    nodes: Value,
+    relationships: Value,
+    tables: Value,
+    mappings: Value,
+) -> CodecOntology {
     CodecOntology(json!({
         "schema": SCHEMA,
         "version": "1",
@@ -41,7 +47,7 @@ fn ontology(nodes: Value, relationships: Value, tables: Value, mappings: Value) 
     }))
 }
 
-fn file(path: &str, text: &str) -> FolderFile {
+pub(crate) fn file(path: &str, text: &str) -> FolderFile {
     FolderFile {
         path: path.into(),
         bytes: text.as_bytes().to_vec(),
@@ -58,7 +64,8 @@ fn codec<T>(result: Result<T, FolderCodecError>) -> Result<T, CodecError> {
     })
 }
 
-fn decode_files(
+fn decode_files_with(
+    instance: &StructuredCodec,
     files: &[FolderFile],
     ontology: Option<&CodecOntology>,
 ) -> Result<CodecGraph, CodecError> {
@@ -68,10 +75,18 @@ fn decode_files(
         state: &CodecState::default(),
         value_encoding: 0,
     };
-    codec(StructuredCodec.decode(input)).map(|decoded| decoded.graph)
+    codec(instance.decode(input)).map(|decoded| decoded.graph)
 }
 
-fn encode_files(
+fn decode_files(
+    files: &[FolderFile],
+    ontology: Option<&CodecOntology>,
+) -> Result<CodecGraph, CodecError> {
+    decode_files_with(&StructuredCodec::new(), files, ontology)
+}
+
+fn encode_files_with(
+    instance: &StructuredCodec,
     files: &[FolderFile],
     graph: &EncodeGraph,
     ontology: Option<&CodecOntology>,
@@ -83,7 +98,15 @@ fn encode_files(
         state: &CodecState::default(),
         vector_properties: &BTreeSet::new(),
     };
-    codec(StructuredCodec.encode(input)).map(|encoded| encoded.patch)
+    codec(instance.encode(input)).map(|encoded| encoded.patch)
+}
+
+fn encode_files(
+    files: &[FolderFile],
+    graph: &EncodeGraph,
+    ontology: Option<&CodecOntology>,
+) -> Result<FolderPatch, CodecError> {
+    encode_files_with(&StructuredCodec::new(), files, graph, ontology)
 }
 
 fn check_delta(
@@ -92,7 +115,7 @@ fn check_delta(
     delta: &GraphDelta,
     ontology: Option<&CodecOntology>,
 ) -> Result<CheckAnswer, CodecError> {
-    codec(StructuredCodec.check(paths, files, delta, ontology))
+    codec(StructuredCodec::new().check(paths, files, delta, ontology))
 }
 
 fn decode(files: &[FolderFile], ontology: &CodecOntology) -> CodecGraph {
@@ -432,10 +455,10 @@ fn select_answers_the_paths_a_table_glob_matches() {
     let offered: Vec<String> = [".env", "app/.env", "people.csv", "README.md", "CODEOWNERS"]
         .map(String::from)
         .to_vec();
-    let selected = codec(StructuredCodec.select(&offered, Some(&mapped))).unwrap();
+    let selected = codec(StructuredCodec::new().select(&offered, Some(&mapped))).unwrap();
     assert_eq!(selected, [".env", "app/.env"]);
     refused(
-        codec(StructuredCodec.select(&offered, None)),
+        codec(StructuredCodec::new().select(&offered, None)),
         "the store has none",
     );
 }
@@ -457,6 +480,7 @@ fn the_codec_asks_for_the_ontology() {
     assert!(info.wants_ontology);
     assert!(info.walks_hidden_files, ".env is one of its line formats");
     assert!(info.checks_loaded_graph);
+    assert!(info.session_cache);
     assert!(info.view_file_names.is_empty());
     assert_eq!(info.file_extensions, ["csv", "yaml", "yml", "json"]);
     let manifest: Value = serde_json::from_str(include_str!(concat!(

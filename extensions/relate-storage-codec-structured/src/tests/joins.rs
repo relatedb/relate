@@ -202,3 +202,57 @@ fn a_partly_empty_end_key_refuses() {
         "notes.csv:2: :ON relationship: to key is partly empty",
     );
 }
+
+#[test]
+fn write_refuses_ambiguous_cross_file_join_key() {
+    let mut multi_customer_files = shop_files(ORDERS, ITEMS);
+    multi_customer_files.push(file("us/customers.csv", "id,name\n7,Eve\n"));
+    unsupported(
+        change(&multi_customer_files, &shop(), |g| {
+            node_mut(g, "us/customers.csv#7")
+                .props
+                .insert("id".into(), CypherValue::Int(1));
+        }),
+        "orders.csv:2: :PLACED relationship: from key (1) names more than one :Customer",
+    );
+}
+
+#[test]
+fn write_refuses_half_empty_rel_row_dangling_end() {
+    let ont = ontology(
+        json!({
+            "person": {
+                "labels": {"identifier": "Person"},
+                "properties": {"id": {"type": "STRING"}}
+            }
+        }),
+        json!({
+            "knows": {
+                "type": "KNOWS",
+                "from": {"node": "person"},
+                "to": {"node": "person"}
+            }
+        }),
+        json!({
+            "people.csv": {"source": "local", "columns": [{"name": "id"}]},
+            "knows.csv": {"source": "local", "columns": [{"name": "a"}, {"name": "b"}]}
+        }),
+        json!([
+            {"type": "NODE", "node": "person", "table": "people.csv", "identifying_properties": ["id"],
+             "properties": {"id": {"column": "id"}}},
+            {"type": "RELATIONSHIP", "relationship": "knows", "table": "knows.csv",
+             "from_node_identifier": [{"node_property": "id", "relationship_column": "a"}],
+             "to_node_identifier": [{"node_property": "id", "relationship_column": "b"}]}
+        ]),
+    );
+    let files = [
+        file("people.csv", "id\nalice\nbob\n"),
+        file("knows.csv", "a,b\nalice,\n"),
+    ];
+    unsupported(
+        change(&files, &ont, |g| {
+            remove_node(g, "people.csv#alice");
+        }),
+        "knows.csv:2: :KNOWS relationship: from key ('alice') names no :Person",
+    );
+}

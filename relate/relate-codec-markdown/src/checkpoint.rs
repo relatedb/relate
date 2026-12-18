@@ -13,7 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use relate_core::{Error, Result};
 use relate_markdown as md;
 use relate_model::folder_codec::{
-    EncodeInput, EncodeNode, EncodeRel, FolderFile, FolderPatch, NodeKey, MAX_FOLDER_PATH_BYTES,
+    EncodeGraph, EncodeInput, EncodeNode, EncodeRel, Encoded, ExistingFile, FolderFile,
+    FolderPatch, IncrementalEncodeInput, IncrementalEncoded, NodeKey, MAX_FOLDER_PATH_BYTES,
 };
 use relate_model::{CypherValue, IndexMap};
 use serde_json::Value as Json;
@@ -22,13 +23,18 @@ use super::label_keys::{
     derive_key_name, extract_key_value, labelless_node_refusal, path_budget_refusal,
     refuse_body_property_key, view_name_refusal, Carrier, LabelKeyPlan,
 };
-use super::record::{LearnedSchema, MarkdownRecord};
+use super::record::{EmbeddingKey, LearnedSchema, MarkdownRecord};
 use super::vault::path_is_view;
 use super::views;
 use super::{
     infer_key_for_checkpoint, refusal_text, vault_key, MarkdownBodyProperties, NodePlan, Placement,
     NODE_FILE_SUFFIX, VAULT_LABEL,
 };
+
+mod incremental;
+
+pub(super) use incremental::prepare_incremental;
+use incremental::{resolve_unchanged_bodies, retain_untouched_embeddings, Decline, RekeyPlan};
 
 /// The checkpoint's wall clock, read once by the orchestrator — the
 /// derived views stay pure over plan + changes (the changelog's date
@@ -206,15 +212,23 @@ fn planned_path(dir: Option<&str>, name: &str) -> String {
     }
 }
 
+fn folded_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
+    paths.into_iter().map(md::fold_case).collect()
+}
+
+fn is_rekeyed(node: &EncodeNode, vault_key: &str) -> bool {
+    node.key.as_deref() != Some(vault_key)
+}
+
 fn placement(
     carrier: Carrier<'_>,
     primary: &str,
     name: &str,
-    paths: &PlanPaths<'_>,
+    existing_folded: &BTreeSet<String>,
 ) -> Result<(Placement, String)> {
     if super::is_root_label(primary) {
         let path = planned_path(None, name);
-        if !paths.existing_folded.contains(&md::fold_case(&path)) {
+        if !existing_folded.contains(&md::fold_case(&path)) {
             return Err(md::vault_unsupported(format!(
                 "{carrier} has the reserved root label :{VAULT_LABEL} but no existing root \
                  file; the engine never writes to the vault root — give it a real label \
@@ -236,21 +250,51 @@ fn placement(
     }
 }
 
+struct DerivedNode<'a> {
+    choice: KeyChoice<'a>,
+    placement: Placement,
+    path: String,
+    vault_key: String,
+}
+
+fn derive_node<'a>(
+    node: &'a EncodeNode,
+    label_keys: &LabelKeyPlan,
+    bodies: &MarkdownBodyProperties,
+    existing_folded: &BTreeSet<String>,
+) -> Result<DerivedNode<'a>> {
+    let choice = key_choice(node, label_keys, bodies)?;
+    let carrier = Carrier::Node(node.id);
+    let (placement, path) = placement(carrier, choice.primary, &choice.name, existing_folded)?;
+    let vault_key = vault_key(placement.link_label(), &choice.name);
+    Ok(DerivedNode {
+        choice,
+        placement,
+        path,
+        vault_key,
+    })
+}
+
 fn plan_node(
     node: &EncodeNode,
     label_keys: &mut LabelKeyPlan,
     paths: &mut PlanPaths<'_>,
     bodies: &MarkdownBodyProperties,
 ) -> Result<NodePlan> {
-    let KeyChoice {
-        primary,
-        key_name,
-        key_value,
-        name,
-        extra_labels,
-    } = key_choice(node, label_keys, bodies)?;
+    let DerivedNode {
+        choice:
+            KeyChoice {
+                primary,
+                key_name,
+                key_value,
+                name,
+                extra_labels,
+            },
+        placement,
+        path,
+        vault_key,
+    } = derive_node(node, label_keys, bodies, paths.existing_folded)?;
     let carrier = Carrier::Node(node.id);
-    let (placement, path) = placement(carrier, primary, &name, paths)?;
     if path.len() > MAX_FOLDER_PATH_BYTES {
         return Err(path_budget_refusal(carrier, primary, &key_name, path.len()));
     }
@@ -263,7 +307,6 @@ fn plan_node(
              filename would collide"
         )
     })?;
-    let vault_key = vault_key(placement.link_label(), &name);
     label_keys.enforce(node, primary, &name, &extra_labels)?;
     Ok(NodePlan {
         primary: primary.to_string(),
@@ -278,22 +321,34 @@ fn plan_node(
 /// Outgoing link lists by source node id, then relationship type.
 type LinksByStart = BTreeMap<i64, BTreeMap<String, Vec<md::LinkEntry>>>;
 
-/// The relationship plan, built in one pass over the relationships: each
-/// source node's outgoing link lists, sorted. A link list is a set
-/// (ADR-0406 §2), so two relationships of one source, type, target and
-/// properties would write one link: refused, never merged (ADR-0877).
-fn build_links(
+#[derive(Clone, Copy)]
+enum Scope<'a> {
+    All,
+    Only(&'a BTreeSet<i64>),
+}
+
+impl Scope<'_> {
+    fn contains(self, id: i64) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(ids) => ids.contains(&id),
+        }
+    }
+}
+
+fn build_links_for(
     relationships: &[EncodeRel],
     plans: &BTreeMap<i64, NodePlan>,
+    scope: Scope<'_>,
 ) -> Result<LinksByStart> {
     let mut links_by_start: LinksByStart = BTreeMap::new();
     for rel in relationships {
+        if !scope.contains(rel.start) {
+            continue;
+        }
         let end = plans
             .get(&rel.end)
             .expect("the plan loop keyed every node before its relationships");
-        // An empty property map converts to the empty map (the codec's
-        // converter iterates nothing) — no special case on either side
-        // of the codec.
         let entry = md::LinkEntry {
             target: md::LinkTarget::Full {
                 label: end.placement.link_label().to_string(),
@@ -330,103 +385,86 @@ fn build_links(
     Ok(links_by_start)
 }
 
-/// What rendering a label's node files produced: the planned files'
-/// bytes and the vector-indexed properties keyed for the sidecar's
-/// embeddings map.
-type RenderedNodes = (BTreeMap<String, Vec<u8>>, BTreeMap<String, Json>);
+struct RenderContext<'a> {
+    vector_props: &'a BTreeSet<(String, String)>,
+    rel_types: &'a BTreeSet<String>,
+    bodies: &'a MarkdownBodyProperties,
+    scope: Scope<'a>,
+}
 
-/// Render every node file into the planned map, lifting the
-/// vector-indexed properties into the sidecar's embeddings map — the
-/// render pass reads the plan; it never re-derives labels, keys, or
-/// paths.
+fn node_embeddings<'a>(
+    node: &'a EncodeNode,
+    primary: &'a str,
+    vector_props: &'a BTreeSet<(String, String)>,
+) -> impl Iterator<Item = &'a str> + 'a {
+    vector_props
+        .iter()
+        .filter(move |(label, _)| label.as_str() == primary)
+        .filter_map(|(_, property)| {
+            node.props
+                .get(property)
+                .is_some_and(|value| !matches!(value, CypherValue::Null))
+                .then_some(property.as_str())
+        })
+}
+
+fn render_node(
+    node: &EncodeNode,
+    plan: &NodePlan,
+    links: BTreeMap<String, Vec<md::LinkEntry>>,
+    ctx: &RenderContext<'_>,
+    embeddings: &mut BTreeMap<EmbeddingKey, Json>,
+) -> Result<Vec<u8>> {
+    let mut properties = json_props(&node.props, format_args!("node {}", node.id))?;
+    for property in node_embeddings(node, &plan.primary, ctx.vector_props) {
+        let value = properties
+            .remove(property)
+            .expect("node_embeddings only yields properties present on the node");
+        embeddings.insert(EmbeddingKey::new(&plan.vault_key, property), value);
+    }
+    let doc = md::NodeDoc {
+        primary_label: plan.primary.clone(),
+        extra_labels: plan.extra_labels.clone(),
+        properties: properties.into_iter().collect(),
+        links,
+    };
+    let rendered = md::render_node_doc(&doc, ctx.rel_types, ctx.bodies.resolve(&plan.primary))
+        .map_err(|e| md::vault_unsupported(format!("{}: {}", plan.path, refusal_text(&e))))?;
+    Ok(rendered.into_bytes())
+}
+
 fn render_node_files(
     nodes: &[EncodeNode],
     plans: &BTreeMap<i64, NodePlan>,
     mut links_by_start: LinksByStart,
-    vector_props: &BTreeSet<(String, String)>,
-    rel_types: &BTreeSet<String>,
-    bodies: &MarkdownBodyProperties,
-) -> Result<RenderedNodes> {
+    ctx: &RenderContext<'_>,
+    embeddings: &mut BTreeMap<EmbeddingKey, Json>,
+) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut planned: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let mut embeddings: BTreeMap<String, Json> = BTreeMap::new();
     for node in nodes {
+        if !ctx.scope.contains(node.id) {
+            continue;
+        }
         let plan = plans
             .get(&node.id)
             .expect("the plan loop planned every node");
-        let mut properties = json_props(&node.props, format_args!("node {}", node.id))?;
-        // The label's vector properties in the set's ascending order —
-        // the BTreeSet's ordering is the documented determinism (no
-        // second sort).
-        for property in vector_props
-            .iter()
-            .filter(|(label, _)| label.as_str() == plan.primary)
-            .map(|(_, property)| property)
-        {
-            if let Some(value) = properties.remove(property) {
-                if !value.is_null() {
-                    embeddings.insert(format!("{}#{property}", plan.vault_key), value);
-                }
-            }
-        }
-        let doc = md::NodeDoc {
-            primary_label: plan.primary.clone(),
-            extra_labels: plan.extra_labels.clone(),
-            properties: properties.into_iter().collect(),
-            links: links_by_start.remove(&node.id).unwrap_or_default(),
-        };
-        // The label's resolved body-property list (ADR-0460) — the
-        // same resolution the load side consulted, from the same
-        // configuration the open resolved.
-        let rendered = md::render_node_doc(&doc, rel_types, bodies.resolve(&plan.primary))
-            .map_err(|e| md::vault_unsupported(format!("{}: {}", plan.path, refusal_text(&e))))?;
-        planned.insert(plan.path.clone(), rendered.into_bytes());
+        let links = links_by_start.remove(&node.id).unwrap_or_default();
+        let bytes = render_node(node, plan, links, ctx, embeddings)?;
+        planned.insert(plan.path.clone(), bytes);
     }
-    Ok((planned, embeddings))
+    Ok(planned)
 }
 
-/// Encode the graph into the vault's files (ADR-0406 §5, ADR-0877): the
-/// learned schema regenerated, every node planned and rendered with its
-/// outgoing links, the vector-indexed properties lifted into the
-/// record's embeddings, the views regenerated over the plan and the
-/// changes since the files the host read. The patch writes every node
-/// file whose bytes change and every view, deletes every node file no
-/// node renders to, and keys every node whose vault key changed; the
-/// record carries the learned schema, the body configuration in the form
-/// the sidecar records and the embeddings.
-pub(super) fn encode(
-    input: &EncodeInput<'_>,
-    record: MarkdownRecord,
-    explicit_bodies: Option<&MarkdownBodyProperties>,
+fn finalize_patch(
+    nodes: &[EncodeNode],
+    plans: &BTreeMap<i64, NodePlan>,
+    changes: Vec<views::Change>,
+    mut planned: BTreeMap<String, Vec<u8>>,
+    learned: LearnedSchema,
+    recorded_bodies: MarkdownBodyProperties,
+    embeddings: BTreeMap<EmbeddingKey, Json>,
 ) -> Result<(FolderPatch, MarkdownRecord)> {
-    let (nodes, rels) = (&input.graph.nodes, &input.graph.rels);
-    let existing: BTreeMap<&str, &[u8]> = input
-        .files
-        .iter()
-        .map(|file| (file.path.as_str(), file.bytes.as_slice()))
-        .collect();
-    let existing_folded: BTreeSet<String> =
-        existing.keys().map(|path| md::fold_case(path)).collect();
-    let super::ResolvedBodies {
-        materialized: bodies,
-        recorded,
-    } = super::resolve_bodies(explicit_bodies, &record.bodies)?;
-    let learned = regenerate_learned(&record.learned, nodes, rels, &bodies)?;
-
-    let plans = plan_node_files(nodes, &learned, &existing_folded, &bodies)?;
-    let links_by_start = build_links(rels, &plans)?;
-    let (mut planned, embeddings) = render_node_files(
-        nodes,
-        &plans,
-        links_by_start,
-        input.vector_properties,
-        &learned.rel_types,
-        &bodies,
-    )?;
-    let changes = changes_since(&existing, &planned);
-    let views = views::render(&plans, &changes, checkpoint_millis()?);
-
-    // The one diff feeds the patch too: an added or changed node file
-    // is written, a removed one deleted, an unchanged one left alone.
+    let views = views::render(plans, &changes, checkpoint_millis()?);
     let mut writes: Vec<FolderFile> = Vec::new();
     let mut deletes: Vec<String> = Vec::new();
     for change in changes {
@@ -451,7 +489,7 @@ pub(super) fn encode(
                 .get(&node.id)
                 .expect("the plan loop planned every node")
                 .vault_key;
-            (node.key.as_deref() != Some(key.as_str())).then(|| NodeKey {
+            is_rekeyed(node, key).then(|| NodeKey {
                 id: node.id,
                 key: key.clone(),
             })
@@ -459,7 +497,7 @@ pub(super) fn encode(
         .collect();
     let record = MarkdownRecord {
         learned,
-        bodies: recorded,
+        bodies: recorded_bodies,
         embeddings,
     };
     Ok((
@@ -472,26 +510,193 @@ pub(super) fn encode(
     ))
 }
 
-/// The changelog input: which node files are new, gone, or changed
-/// relative to the files as the host read them.
-fn changes_since(
+enum ExistingMap<'a> {
+    Loaded(BTreeMap<&'a str, &'a [u8]>),
+    PathOnly {
+        files: &'a BTreeMap<String, ExistingFile<'a>>,
+        dirty_nodes: &'a BTreeSet<i64>,
+    },
+}
+
+impl<'a> ExistingMap<'a> {
+    fn loaded(files: &'a [FolderFile]) -> Self {
+        Self::Loaded(
+            files
+                .iter()
+                .map(|file| (file.path.as_str(), file.bytes.as_slice()))
+                .collect(),
+        )
+    }
+
+    fn folded_paths(&self) -> BTreeSet<String> {
+        match self {
+            Self::Loaded(files) => folded_paths(files.keys().copied()),
+            Self::PathOnly { files, .. } => folded_paths(files.keys().map(String::as_str)),
+        }
+    }
+
+    fn changes(
+        &self,
+        planned_paths: &BTreeSet<&str>,
+        rendered: &BTreeMap<String, Vec<u8>>,
+    ) -> std::result::Result<Vec<views::Change>, Decline> {
+        match self {
+            Self::Loaded(files) => Ok(changes_since_loaded(files, planned_paths, rendered)),
+            Self::PathOnly { files, .. } => changes_since_partial(files, planned_paths, rendered),
+        }
+    }
+}
+
+fn encode_with(
+    graph: &EncodeGraph,
+    vector_properties: &BTreeSet<(String, String)>,
+    record: MarkdownRecord,
+    explicit_bodies: Option<&MarkdownBodyProperties>,
+    existing: ExistingMap<'_>,
+) -> std::result::Result<(FolderPatch, MarkdownRecord), Decline> {
+    let (nodes, rels) = (&graph.nodes, &graph.rels);
+    let super::ResolvedBodies {
+        materialized: bodies,
+        recorded,
+    } = match &existing {
+        ExistingMap::Loaded(_) => super::resolve_bodies(explicit_bodies, &record.bodies)?,
+        ExistingMap::PathOnly { .. } => resolve_unchanged_bodies(explicit_bodies, &record.bodies)?,
+    };
+    let learned = regenerate_learned(&record.learned, nodes, rels, &bodies)?;
+    if matches!(existing, ExistingMap::PathOnly { .. }) && learned != record.learned {
+        return Err(Decline::Fallback);
+    }
+
+    let existing_folded = existing.folded_paths();
+    let plans = plan_node_files(nodes, &learned, &existing_folded, &bodies)?;
+
+    let render_set;
+    let (scope, mut embeddings) = match &existing {
+        ExistingMap::Loaded(_) => (Scope::All, BTreeMap::new()),
+        ExistingMap::PathOnly { files, dirty_nodes } => {
+            let rekey = RekeyPlan::from_plans(nodes, rels, &plans);
+            render_set = rekey.render_set(nodes, &plans, dirty_nodes, files);
+            let embeddings = retain_untouched_embeddings(
+                &record.embeddings,
+                nodes,
+                &plans,
+                &render_set,
+                vector_properties,
+            )?;
+            (Scope::Only(&render_set), embeddings)
+        }
+    };
+
+    let links_by_start = build_links_for(rels, &plans, scope)?;
+    let ctx = RenderContext {
+        vector_props: vector_properties,
+        rel_types: &learned.rel_types,
+        bodies: &bodies,
+        scope,
+    };
+    let rendered = render_node_files(nodes, &plans, links_by_start, &ctx, &mut embeddings)?;
+    let planned_paths: BTreeSet<&str> = plans.values().map(|plan| plan.path.as_str()).collect();
+    let changes = existing.changes(&planned_paths, &rendered)?;
+    Ok(finalize_patch(
+        nodes, &plans, changes, rendered, learned, recorded, embeddings,
+    )?)
+}
+
+pub(super) fn encode(
+    input: &EncodeInput<'_>,
+    record: MarkdownRecord,
+    explicit_bodies: Option<&MarkdownBodyProperties>,
+) -> Result<(FolderPatch, MarkdownRecord)> {
+    match encode_with(
+        input.graph,
+        input.vector_properties,
+        record,
+        explicit_bodies,
+        ExistingMap::loaded(input.files),
+    ) {
+        Ok(encoded) => Ok(encoded),
+        Err(Decline::Error(error)) => Err(error),
+        Err(Decline::Fallback) => Err(Error::storage(
+            "internal error: full markdown encode declined unexpectedly",
+        )),
+    }
+}
+
+pub(super) fn encode_incremental(
+    input: &IncrementalEncodeInput<'_>,
+    record: MarkdownRecord,
+    explicit_bodies: Option<&MarkdownBodyProperties>,
+) -> Result<IncrementalEncoded> {
+    match encode_with(
+        input.graph,
+        input.vector_properties,
+        record,
+        explicit_bodies,
+        ExistingMap::PathOnly {
+            files: input.existing,
+            dirty_nodes: input.dirty_nodes,
+        },
+    ) {
+        Ok((patch, record)) => Ok(IncrementalEncoded::Encoded(Encoded {
+            patch,
+            state: record.into_state(),
+        })),
+        Err(Decline::Fallback) => Ok(IncrementalEncoded::Declined),
+        Err(Decline::Error(error)) => Err(error),
+    }
+}
+
+fn append_removed<'a>(
+    existing_paths: impl Iterator<Item = &'a str>,
+    planned_paths: &BTreeSet<&str>,
+    changes: &mut Vec<views::Change>,
+) {
+    for path in existing_paths {
+        if !planned_paths.contains(path) {
+            changes.push(views::Change::Removed(path.to_string()));
+        }
+    }
+}
+
+fn changes_since_loaded(
     existing: &BTreeMap<&str, &[u8]>,
-    planned: &BTreeMap<String, Vec<u8>>,
+    planned_paths: &BTreeSet<&str>,
+    rendered: &BTreeMap<String, Vec<u8>>,
 ) -> Vec<views::Change> {
-    let mut changes: Vec<views::Change> = Vec::new();
-    for (path, bytes) in planned {
+    let mut changes = Vec::new();
+    for (path, bytes) in rendered {
         match existing.get(path.as_str()) {
             None => changes.push(views::Change::Added(path.clone())),
             Some(current) if *current != bytes.as_slice() => {
-                changes.push(views::Change::Changed(path.clone()))
+                changes.push(views::Change::Changed(path.clone()));
             }
             Some(_) => {}
         }
     }
-    for path in existing.keys() {
-        if !planned.contains_key(*path) {
-            changes.push(views::Change::Removed(path.to_string()));
+    append_removed(existing.keys().copied(), planned_paths, &mut changes);
+    changes
+}
+
+fn changes_since_partial(
+    existing: &BTreeMap<String, ExistingFile<'_>>,
+    planned_paths: &BTreeSet<&str>,
+    rendered: &BTreeMap<String, Vec<u8>>,
+) -> std::result::Result<Vec<views::Change>, Decline> {
+    let mut changes = Vec::new();
+    for (path, bytes) in rendered {
+        match existing.get(path.as_str()) {
+            None => changes.push(views::Change::Added(path.clone())),
+            Some(ExistingFile::PathOnly) => return Err(Decline::Fallback),
+            Some(ExistingFile::Loaded(current)) if *current != bytes.as_slice() => {
+                changes.push(views::Change::Changed(path.clone()));
+            }
+            Some(ExistingFile::Loaded(_)) => {}
         }
     }
-    changes
+    append_removed(
+        existing.keys().map(String::as_str),
+        planned_paths,
+        &mut changes,
+    );
+    Ok(changes)
 }

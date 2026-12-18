@@ -29,7 +29,7 @@ fn decode_carries_the_state_and_the_value_encoding() {
     let files = files();
     let state = state();
     let request = CodecRequest::Decode(DecodeParams {
-        files: Cow::Borrowed(&files),
+        files: inline_files(&files),
         state: Cow::Borrowed(&state),
         value_encoding: 2,
         ..DecodeParams::default()
@@ -46,7 +46,7 @@ fn encode_carries_the_state_and_the_vector_properties() {
     let graph = encode_graph();
     let (state, pairs) = (state(), vector_properties());
     let request = CodecRequest::Encode(EncodeParams {
-        files: Cow::Borrowed(&files),
+        files: inline_files(&files),
         graph: Cow::Borrowed(&graph),
         state: Cow::Borrowed(&state),
         vector_properties: Cow::Borrowed(&pairs),
@@ -66,7 +66,7 @@ fn encode_carries_the_state_and_the_vector_properties() {
 fn empty_members_are_absent_from_the_params() {
     let files = files();
     let (params, _) = round_trip(&CodecRequest::Decode(DecodeParams {
-        files: Cow::Borrowed(&files),
+        files: inline_files(&files),
         value_encoding: 4,
         ..DecodeParams::default()
     }));
@@ -154,7 +154,7 @@ fn a_session_answers_the_handlers_state() {
     let lines = [
         init_line(1),
         CodecRequest::Decode(DecodeParams {
-            files: Cow::Borrowed(&files),
+            files: inline_files(&files),
             state: Cow::Borrowed(&state),
             value_encoding: 2,
             ..DecodeParams::default()
@@ -162,7 +162,7 @@ fn a_session_answers_the_handlers_state() {
         .to_line(2)
         .unwrap(),
         CodecRequest::Encode(EncodeParams {
-            files: Cow::Borrowed(&files),
+            files: inline_files(&files),
             graph: Cow::Borrowed(&graph),
             state: Cow::Borrowed(&state),
             ..EncodeParams::default()

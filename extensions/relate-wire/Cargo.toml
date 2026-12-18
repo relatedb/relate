@@ -27,3 +27,4 @@ serde = { workspace = true }
 # `raw_value`: the codec child reads a request's `params` typed straight
 # from the line, never through a whole-message JSON tree.
 serde_json = { workspace = true, features = ["raw_value"] }
+sha2 = { workspace = true }

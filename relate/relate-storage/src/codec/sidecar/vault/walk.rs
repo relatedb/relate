@@ -148,6 +148,11 @@ impl<'a> VaultWalk<'a> {
         Ok(self.walked()?.paths)
     }
 
+    pub(in crate::codec) fn walked_both(&self) -> Result<(Vec<WalkedPath>, Vec<String>)> {
+        let walked = self.walked()?;
+        Ok((walked.paths, walked.views))
+    }
+
     /// The one entry enumeration this context binds its VFS and
     /// resolved admission set to: names sorted for deterministic
     /// order, hidden entries skipped unstated unless the class's scope

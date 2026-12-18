@@ -132,12 +132,16 @@ fn a_byte_identical_rewrite_with_a_fresh_mtime_is_not_a_change() {
     )
     .unwrap();
     assert!(
-        !changed_since_checkpoint(&store, &FolderFiles::of_store(&store)).unwrap(),
+        drift_since_checkpoint(&store, &FolderFiles::of_store(&store))
+            .unwrap()
+            .is_empty(),
         "a fresh mtime over identical bytes is not a change"
     );
     // A real content change still is.
     std::fs::write(&ada, b"changed").unwrap();
-    assert!(changed_since_checkpoint(&store, &FolderFiles::of_store(&store)).unwrap());
+    let drift = drift_since_checkpoint(&store, &FolderFiles::of_store(&store)).unwrap();
+    assert_eq!(drift.modified.paths, ["Person/Ada.md"]);
+    assert!(drift.added.is_empty() && drift.deleted.is_empty());
 }
 
 /// The pre-lease host-path probe never follows or blocks on a sidecar
@@ -456,3 +460,8 @@ fn the_vfs_probe_never_allocates_a_handles_reported_length() {
         .expect_err("the short read past the real bytes fails the probe");
     assert!(err.to_string().contains(ENGINE_DIR), "{err}");
 }
+
+mod census;
+mod drift;
+mod journal_apply;
+mod spy;

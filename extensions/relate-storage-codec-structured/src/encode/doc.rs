@@ -20,7 +20,7 @@ use self::tree::{entry, merge, render, row_tree, Members, Tree};
 use super::{pin_file, unmovable, Batch, CellEdit, Cells, Placed, RowChange, Slot};
 use crate::declared::{same, written};
 use crate::keys::doc_key;
-use crate::path::{child, descend, spell_segs, Located, Seg, Step};
+use crate::path::{child, descend, spell_segs, Seg, Step};
 use crate::refuse;
 use crate::rows::{Doc, DocGroup};
 use crate::table::{Bound, Column, DocCol, Wild};
@@ -142,9 +142,9 @@ impl<'s> Writer<'s> {
         let gone = batches
             .iter()
             .flat_map(|b| {
-                b.at_rows(&b.kind.nodes)
+                b.at_rows(b.kind.segs)
                     .filter(|(r, _)| matches!(b.changes.rows[*r], RowChange::Delete))
-                    .map(|(_, at)| at.segs.clone())
+                    .map(|(_, segs)| segs.clone())
             })
             .collect();
         Self {
@@ -212,11 +212,11 @@ impl<'s> Writer<'s> {
     fn table(&mut self, edits: &mut Edits, batch: &DocBatch) -> Result<(), CodecError> {
         let part = batch.kind;
         let own_entry = |wild: &Wild| wild.bound == Bound::Key && wild.step + 1 == part.rows.len();
-        for (r, at) in batch.at_rows(&part.nodes) {
-            let key = doc_key(&batch.source.path, part.rows, &at.segs);
+        for (r, segs) in batch.at_rows(part.segs) {
+            let key = doc_key(batch.source.path(), part.rows, segs);
             match &batch.changes.rows[r] {
                 RowChange::Delete => {
-                    self.delete(at, &key)?;
+                    self.delete(segs, &key)?;
                     continue;
                 }
                 RowChange::Keep => {}
@@ -228,22 +228,27 @@ impl<'s> Writer<'s> {
                         let what = format!("{key} column '{}'", column.name);
                         let value = edit.value();
                         match &column.binding {
-                            DocCol::Path(segs) => self.write(edits, at, segs, value, &what)?,
-                            DocCol::Wild(wild) if own_entry(wild) => {
-                                self.rename(edits, at, value, &what)?
+                            DocCol::Path(col_segs) => {
+                                self.write(edits, segs, col_segs, value, &what)?
                             }
+                            DocCol::Wild(wild) if own_entry(wild) => match segs.split_last() {
+                                Some((Seg::Member(old), container)) => {
+                                    self.rename(edits, container, old, value, &what)?
+                                }
+                                _ => return Err(unmovable(&what, &wild.to_string())),
+                            },
                             DocCol::Wild(wild) => self.pins.push(Pin {
                                 what,
                                 wild: *wild,
-                                segs: at.segs.clone(),
+                                segs: segs.clone(),
                                 value: value.cloned(),
                             }),
-                            DocCol::File => pin_file(edit, &batch.source.path, || what)?,
+                            DocCol::File => pin_file(edit, batch.source.path(), || what)?,
                         }
                     }
                 }
             }
-            self.placed.push((Slot::Row(r), at.segs.clone()));
+            self.placed.push((Slot::Row(r), segs.clone()));
         }
         for &a in batch.new {
             self.add(a, batch)?;
@@ -251,13 +256,13 @@ impl<'s> Writer<'s> {
         Ok(())
     }
 
-    fn delete(&mut self, at: &Located, key: &str) -> Result<(), CodecError> {
-        let Some((seg, container)) = at.segs.split_last() else {
+    fn delete(&mut self, segs: &[Seg], key: &str) -> Result<(), CodecError> {
+        let Some((seg, container)) = segs.split_last() else {
             return Err(refuse(format!(
                 "deleting '{key}' is not supported: its row is the whole file"
             )));
         };
-        let buried = (1..at.segs.len()).any(|n| self.gone.contains(&at.segs[..n]));
+        let buried = (1..segs.len()).any(|n| self.gone.contains(&segs[..n]));
         if !buried {
             self.drop(container, seg, key)?;
         }
@@ -267,13 +272,13 @@ impl<'s> Writer<'s> {
     fn write(
         &mut self,
         edits: &mut Edits,
-        at: &Located,
+        row_segs: &[Seg],
         path: &[Seg],
         value: Option<&CypherValue>,
         what: &str,
     ) -> Result<(), CodecError> {
         let value = value.map(written);
-        let mut segs = at.segs.clone();
+        let mut segs = row_segs.to_vec();
         let mut node = self.held(&segs);
         for (i, seg) in path.iter().enumerate() {
             if let Some(next) = child(node, seg) {
@@ -316,7 +321,8 @@ impl<'s> Writer<'s> {
     fn rename(
         &mut self,
         edits: &mut Edits,
-        at: &Located,
+        container: &[Seg],
+        old: &str,
         value: Option<&CypherValue>,
         what: &str,
     ) -> Result<(), CodecError> {
@@ -325,15 +331,14 @@ impl<'s> Writer<'s> {
                 "{what} names the row's entry; it takes a string"
             )));
         };
-        let Some((Seg::Member(old), container)) = at.segs.split_last() else {
-            unreachable!("$key binds an entry name")
-        };
         let map = self.held(container);
         let renames = self.moves.renames.entry(container.to_vec()).or_default();
         if map.get(new).is_some() || renames.values().any(|v| v == new) {
             return Err(refuse(format!("{what}: the name '{new}' is taken")));
         }
-        let entry = map.entry(old).expect("the row's entry is in its mapping");
+        let entry = map
+            .entry(old)
+            .ok_or_else(|| refuse(format!("{what}: entry '{old}' is missing")))?;
         edits.replace(
             entry.key(),
             what,
@@ -343,7 +348,7 @@ impl<'s> Writer<'s> {
                 self.doc.syntax,
             )?,
         )?;
-        renames.insert(old.clone(), new.clone());
+        renames.insert(old.to_string(), new.clone());
         Ok(())
     }
 

@@ -52,13 +52,13 @@ impl KeyKind {
 
 /// A declared property type from the canonical document (`FLOAT`,
 /// `LIST<DATE>`, `ANY`, …) and what decoding checks against it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Declared {
     token: &'static str,
     shape: Shape,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shape {
     Any,
     One(Leaf),
@@ -68,7 +68,7 @@ enum Shape {
 /// A scalar type: the four a file spells natively, the temporal kinds
 /// parsed from ISO text, and the declared types no file value fits
 /// (`POINT`, `UUID`, `VECTOR<…>`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Leaf {
     Boolean,
     String,

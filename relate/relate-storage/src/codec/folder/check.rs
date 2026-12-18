@@ -18,7 +18,7 @@ use super::{
     LoadedFolder,
 };
 use crate::codec::paths::{fold_path, RESERVED_ROOT_FILES};
-use crate::codec::sidecar::{changed_while_open, FileStat, GuardedFiles};
+use crate::codec::sidecar::{changed_while_open_at_lsn, DriftSummary, FileStat};
 use crate::vfs::read_to_vec;
 use crate::StoreTarget;
 
@@ -118,14 +118,20 @@ pub fn check_commit(
     let _io = open.hold_io(Some(cancel))?;
     let loaded = open.resolved()?;
     let class = FolderFiles::over(open, &loaded);
-    let store_files = guard_store_files(target, &class, &loaded.store_stats, charge)?;
-    let ontology = class.for_codec(|| class.committed(target, &store_files))?;
+    guard_store_files(
+        target,
+        &class,
+        &loaded.store_stats,
+        loaded.checkpoint.lsn,
+        charge,
+    )?;
+    let ontology = loaded.ontology.as_deref();
     let delta = delta(&loaded.keys, writes)?;
     let mut needed = Needed::default();
     for _ in 0..MAX_CHECK_CALLS {
         let answer = class
             .codec()
-            .check(&needed.paths, &needed.files, &delta, ontology.as_ref())
+            .check(&needed.paths, &needed.files, &delta, ontology)
             .map_err(|e| codec_failure(class.name(), "check", e))?;
         match answer {
             CheckAnswer::Admit => return Ok(()),
@@ -146,27 +152,30 @@ fn guard_store_files(
     target: &StoreTarget,
     class: &FolderFiles<'_>,
     recorded: &BTreeMap<String, FileStat>,
+    checkpoint_lsn: u64,
     charge: &mut WorkspaceCharge,
-) -> Result<GuardedFiles> {
-    let mut files = GuardedFiles::new();
+) -> Result<()> {
+    let mut folded = BTreeSet::new();
     for (path, stat) in recorded {
-        files.insert(
-            path.clone(),
-            read_unchanged(target, class, path, stat, charge)?,
-        );
+        let _ = read_unchanged(target, class, path, stat, checkpoint_lsn, charge)?;
+        folded.insert(fold_path(path));
     }
     let vfs = target.vfs();
-    let folded: BTreeSet<String> = files.keys().map(|path| fold_path(path)).collect();
     let unrecorded = RESERVED_ROOT_FILES
         .into_iter()
         .chain(class.locator.as_deref())
         .filter(|path| !folded.contains(&fold_path(path)));
     for path in unrecorded {
         if vfs.exists(path)? {
-            return Err(changed_while_open(class));
+            return Err(changed_while_open_at_lsn(
+                target,
+                class,
+                &DriftSummary::added(path),
+                checkpoint_lsn,
+            )?);
         }
     }
-    Ok(files)
+    Ok(())
 }
 
 /// A guarded file's bytes, read and matched against `stat`, its stat as
@@ -177,16 +186,27 @@ fn read_unchanged(
     class: &FolderFiles<'_>,
     path: &str,
     stat: &FileStat,
+    checkpoint_lsn: u64,
     charge: &mut WorkspaceCharge,
 ) -> Result<Vec<u8>> {
     let vfs = target.vfs();
     if !vfs.exists(path)? {
-        return Err(changed_while_open(class));
+        return Err(changed_while_open_at_lsn(
+            target,
+            class,
+            &DriftSummary::deleted(path),
+            checkpoint_lsn,
+        )?);
     }
     charge.grow(stat.len)?;
     let bytes = read_to_vec(&*vfs, path)?;
     if stat.differs_from(&bytes) {
-        return Err(changed_while_open(class));
+        return Err(changed_while_open_at_lsn(
+            target,
+            class,
+            &DriftSummary::modified(path),
+            checkpoint_lsn,
+        )?);
     }
     Ok(bytes)
 }
@@ -270,7 +290,14 @@ impl Needed {
             match loaded.stats.get(&path) {
                 Some(stat) => self.files.push(FolderFile {
                     path: path.clone(),
-                    bytes: read_unchanged(target, class, &path, stat, charge)?,
+                    bytes: read_unchanged(
+                        target,
+                        class,
+                        &path,
+                        stat,
+                        loaded.checkpoint.lsn,
+                        charge,
+                    )?,
                 }),
                 None if target.vfs().exists(&path)? => {
                     return Err(folder_error(

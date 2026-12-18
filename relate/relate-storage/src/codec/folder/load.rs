@@ -12,9 +12,10 @@ use relate_model::folder_codec::{
     CodecNode, CodecOntology, CodecRel, CodecState, DecodeInput, Decoded, FolderCodec, FolderFile,
 };
 
+use super::identity::{rel_identities, RelKey};
 use super::{
-    check_identity, codec_failure, folder_context, folder_error, rel_identities, require_open,
-    sorted_labels, FolderCheckpoint, FolderFiles, FolderKeys, LoadedFolder, RelKey, Selection,
+    check_identity, codec_failure, folder_context, folder_error, require_open, sorted_labels,
+    EncodeBaseline, FolderCheckpoint, FolderFiles, FolderKeys, LoadedFolder, Selection,
 };
 use crate::codec::committed_ontology::CommittedOntology;
 use crate::codec::convert::props_from_cypher;
@@ -107,6 +108,18 @@ pub(crate) fn load_with_checkpoint_lsn<G: SnapshotGraph>(
         },
     )?;
 
+    let expectation = Expectation {
+        files: stats.clone(),
+        nodes,
+        rels,
+        state,
+    };
+    let deferred = record_expectation(&class, sidecar.as_ref(), expectation);
+    let baseline = if deferred.is_some() {
+        EncodeBaseline::FullRequired
+    } else {
+        EncodeBaseline::for_manifest(manifest)
+    };
     let loaded = LoadedFolder::new(
         &class,
         FolderCheckpoint {
@@ -114,16 +127,11 @@ pub(crate) fn load_with_checkpoint_lsn<G: SnapshotGraph>(
             ts: manifest.commit_ts,
         },
         chosen,
-        stats.clone(),
+        stats,
         node_keys,
+        ontology.map(Arc::new),
+        baseline,
     );
-    let expectation = Expectation {
-        files: stats,
-        nodes,
-        rels,
-        state,
-    };
-    let deferred = record_expectation(&class, sidecar.as_ref(), expectation);
     let snapshot = LoadedSnapshot {
         graph,
         checkpoint_lsn: manifest.checkpoint_lsn,

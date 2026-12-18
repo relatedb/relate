@@ -1,5 +1,6 @@
 //! The CSV view: the byte-position scanner and rows read from it.
 
+use super::fixtures::{shop, shop_files, ITEMS, ORDERS};
 use super::*;
 use crate::csv::{scan, Csv};
 
@@ -194,5 +195,24 @@ fn a_single_key_value_never_spells_a_composite_key_or_a_document_path() {
             "grid.csv#a,b",
             "grid.csv#\\$,x"
         ]
+    );
+}
+
+#[test]
+fn csv_write_refuses_invalid_declared_type_and_duplicate_key_on_readback() {
+    let files = shop_files(ORDERS, ITEMS);
+    unsupported(
+        change(&files, &shop(), |g| {
+            node_mut(g, "orders.csv#0012")
+                .props
+                .insert("total".into(), str("not-a-float"));
+        }),
+        "orders.csv:2: property 'total' of :Order (column 'total') is declared FLOAT",
+    );
+    unsupported(
+        change(&files, &shop(), |g| {
+            add_node(g, "Product", &[("sku", str("p-1")), ("title", str("Dup"))]);
+        }),
+        "keys node 'products.csv#p-1'",
     );
 }

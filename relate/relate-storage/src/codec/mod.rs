@@ -638,18 +638,6 @@ mod experimental_tests;
 #[cfg(test)]
 mod tests;
 
-/// Join a scoped worker, resuming its panic in the caller — the one
-/// spelling of "a worker's panic is the parent's" the codec tree's
-/// parallel passes share (the Parquet shard load, the markdown vault
-/// walk, and the striped read). Only those native passes spawn workers.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn join_or_resume<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
-    match handle.join() {
-        Ok(outcome) => outcome,
-        Err(panic) => std::panic::resume_unwind(panic),
-    }
-}
-
 /// Run `f` with the thread-local test override `cell` set to `value`,
 /// and restore the override it replaced once `f` returns or panics, so
 /// overrides of one cell nest — the one override mechanics every codec

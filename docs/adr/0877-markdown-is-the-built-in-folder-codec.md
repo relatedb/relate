@@ -20,6 +20,7 @@ REFERENCES:
   - "[[adr/0834-folder-codec-extensions]]"
   - "[[adr/0837-folder-codec-commit-gate-and-ontology]]"
   - "[[adr/0863-folder-codec-file-selection-and-spec-mappings]]"
+  - "[[adr/0947-incremental-folder-checkpoints-session-cache-and-drift-diagnostics]]"
 ---
 
 # ADR-0877: Markdown is the built-in folder codec, in its own crate, served by the one folder host
@@ -138,3 +139,8 @@ cannot become an installed extension.
   ([ADR-0837](./0837-folder-codec-commit-gate-and-ontology.md) §1) so
   `MarkdownCodec::check` refuses label-less nodes before the WAL append
   without adding any markdown branch to the host.
+- [ADR-0947](./0947-incremental-folder-checkpoints-session-cache-and-drift-diagnostics.md)
+  implements `MarkdownCodec::encode_incremental` over dirty and
+  rekey-affected nodes beside the host's stat-first single-pass census and
+  on-demand delta journal staging, falling back to full encode on bootstrap,
+  load re-baseline, or config/schema changes.

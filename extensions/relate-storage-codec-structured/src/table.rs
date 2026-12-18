@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
 use ontology_graph_spec::model::custom::CustomMap;
 use ontology_graph_spec::model::source::Table as SpecTable;
@@ -14,7 +15,6 @@ use relate_model::CypherValue;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
-use crate::keys::{doc_key, text_key, KeyValue};
 use crate::lines::{holes, invertible, parse_template, Piece, Template};
 use crate::path::{parse_path, Binding, Seg, Step};
 
@@ -95,20 +95,22 @@ pub(crate) struct Column<B> {
     pub binding: B,
 }
 
+pub(crate) struct LinesView {
+    pub template: Template<usize>,
+    pub skip: Option<TextGlob>,
+    pub columns: Vec<Column<TextCol<Hole>>>,
+}
+
+pub(crate) struct DocView {
+    pub syntax: Syntax,
+    pub rows: Vec<Step>,
+    pub columns: Vec<Column<DocCol>>,
+}
+
 pub(crate) enum View {
-    Csv {
-        columns: Vec<Column<TextCol>>,
-    },
-    Lines {
-        template: Template<usize>,
-        skip: Option<TextGlob>,
-        columns: Vec<Column<TextCol<Hole>>>,
-    },
-    Doc {
-        syntax: Syntax,
-        rows: Vec<Step>,
-        columns: Vec<Column<DocCol>>,
-    },
+    Csv { columns: Vec<Column<TextCol>> },
+    Lines(Arc<LinesView>),
+    Doc(Arc<DocView>),
 }
 
 pub(crate) struct Table {
@@ -161,8 +163,8 @@ impl View {
     fn columns(&self) -> Columns<'_> {
         match self {
             Self::Csv { columns } => Columns::Csv(columns),
-            Self::Lines { columns, .. } => Columns::Lines(columns),
-            Self::Doc { columns, .. } => Columns::Doc(columns),
+            Self::Lines(view) => Columns::Lines(&view.columns),
+            Self::Doc(view) => Columns::Doc(&view.columns),
         }
     }
 }
@@ -214,20 +216,6 @@ impl Table {
                 bare_type_name(&cypher_to_value(other))
             )),
         }
-    }
-
-    /// A row's element key in the file `path`: a document row's by its
-    /// concrete rows path, a text row's by its key values.
-    pub fn key<'s, V: AsRef<[KeyValue]>, E>(
-        &self,
-        path: &str,
-        segs: impl FnOnce() -> &'s [Seg],
-        values: impl FnOnce() -> Result<V, E>,
-    ) -> Result<String, E> {
-        Ok(match &self.view {
-            View::Doc { rows, .. } => doc_key(path, rows, segs()),
-            View::Csv { .. } | View::Lines { .. } => text_key(path, values()?.as_ref()),
-        })
     }
 
     /// The file a new row goes in before any file is read: the one its
@@ -400,11 +388,11 @@ fn lines_view(relate: &TableRelate, declared: &[Declared]) -> Result<View, Strin
         ));
     }
     let (template, columns) = place_holes(parsed, declared)?;
-    Ok(View::Lines {
+    Ok(View::Lines(Arc::new(LinesView {
         template,
         skip: relate.skip.as_deref().map(TextGlob::compile),
         columns,
-    })
+    })))
 }
 
 type LineColumns = Vec<Column<TextCol<Hole>>>;
@@ -502,11 +490,11 @@ fn doc_view(syntax: Syntax, relate: &TableRelate, declared: &[Declared]) -> Resu
                 .map_err(|e| format!("column '{}': {e}", column.name))
         })
         .collect::<Result<_, _>>()?;
-    Ok(View::Doc {
+    Ok(View::Doc(Arc::new(DocView {
         syntax,
         rows,
         columns,
-    })
+    })))
 }
 
 /// A document column's binding checked against the rows path's

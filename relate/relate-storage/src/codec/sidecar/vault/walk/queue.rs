@@ -12,7 +12,7 @@ use relate_core::Result;
 
 impl VaultWalk<'_> {
     /// The concurrent traversal: a shared queue of unvisited
-    /// directories, one worker per [`IO_WORKER_CAP`](super::super::IO_WORKER_CAP) slot, each worker
+    /// directories, one worker per [`IO_WORKER_CAP`](crate::vfs::IO_WORKER_CAP) slot, each worker
     /// serially classifying what it pops (the walk's own entry
     /// enumeration — sorted names, hidden and excluded paths skipped,
     /// symlinks refused — never a parallel copy) into both halves of
@@ -78,7 +78,7 @@ impl VaultWalk<'_> {
             // visit-order-first failure; the fold keeps the least of
             // them under the same comparison.
             for handle in handles {
-                let WorkerWalk { walked, failed } = crate::codec::join_or_resume(handle);
+                let WorkerWalk { walked, failed } = crate::join_or_resume(handle);
                 merged.paths.extend(walked.paths);
                 merged.views.extend(walked.views);
                 if let Some(failure) = failed {
@@ -144,7 +144,7 @@ fn keep_first_failure(slot: &mut Option<FirstFailure>, failure: FirstFailure) {
 pub(super) fn walk_workers() -> usize {
     std::thread::available_parallelism()
         .map_or(1, |n| n.get())
-        .clamp(1, super::super::IO_WORKER_CAP)
+        .clamp(1, crate::vfs::IO_WORKER_CAP)
 }
 
 /// The serial pass's depth-first preorder over sorted children, as a

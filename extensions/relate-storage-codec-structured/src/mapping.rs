@@ -4,6 +4,8 @@
 //! Graph Spec's typed model and its mappings pass the spec's `mappable`
 //! rules first; the compile then checks what the codec itself needs.
 
+use std::collections::HashMap;
+
 use indexmap::{IndexMap, IndexSet};
 use ontology_graph_spec::model::mapping::{
     IdentifierMapping, Mapping as SpecMapping, NodeMapping, PropertyMapping, RelationshipMapping,
@@ -39,6 +41,7 @@ pub(crate) struct NodeMap {
     pub props: Vec<Prop>,
     /// The key properties, in key order.
     pub key: Vec<KeyProp>,
+    pub can_skip_unchanged: bool,
 }
 
 impl NodeMap {
@@ -90,6 +93,7 @@ pub(crate) struct RelMap {
     pub to: End,
     pub props: Vec<Prop>,
     pub host: Host,
+    pub can_skip_unchanged: bool,
 }
 
 impl RelMap {
@@ -103,6 +107,7 @@ pub(crate) struct Mapping {
     pub tables: Vec<Table>,
     pub nodes: Vec<NodeMap>,
     pub rels: Vec<RelMap>,
+    pub node_map_of_table: Vec<Option<usize>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -112,14 +117,14 @@ struct GraphRelate {
 }
 
 impl Mapping {
+    pub fn missing_ontology() -> CodecError {
+        CodecError::malformed(
+            "the structured codec maps files through the store's ontology, and the store has none",
+        )
+    }
+
     pub fn compile(ontology: Option<&CodecOntology>) -> Result<Self, CodecError> {
-        let document = &ontology
-            .ok_or_else(|| {
-                CodecError::malformed(
-                    "the structured codec maps files through the store's ontology, and the store has none",
-                )
-            })?
-            .0;
+        let document = &ontology.ok_or_else(Self::missing_ontology)?.0;
         let model = model(document)?;
         refuse_custom_structured(&model)?;
         let extensions = &model.extensions;
@@ -158,10 +163,19 @@ impl Mapping {
             let at = format!("{at} (RELATIONSHIP '{}')", raw.relationship);
             compiler.rel(raw).map_err(|e| fail(&at, e))?;
         }
+        let tables: Vec<Table> = compiler.tables.into_values().collect();
+        let nodes = compiler.nodes;
+        let mut rels = compiler.rels;
+        let mut node_map_of_table = vec![None; tables.len()];
+        for (m, node) in nodes.iter().enumerate() {
+            node_map_of_table[node.table] = Some(m);
+        }
+        compute_skip_unchanged(&nodes, &mut rels, &node_map_of_table);
         Ok(Self {
-            tables: compiler.tables.into_values().collect(),
-            nodes: compiler.nodes,
-            rels: compiler.rels,
+            tables,
+            nodes,
+            rels,
+            node_map_of_table,
         })
     }
 
@@ -222,6 +236,57 @@ fn model(document: &Value) -> Result<GraphModel, CodecError> {
 
 fn fail(at: &str, detail: String) -> CodecError {
     CodecError::malformed(format!("{at}: {detail}"))
+}
+
+fn compute_skip_unchanged(
+    nodes: &[NodeMap],
+    rels: &mut [RelMap],
+    node_map_of_table: &[Option<usize>],
+) {
+    let mut table_rel_count = vec![0usize; node_map_of_table.len()];
+    for rel in rels.iter() {
+        table_rel_count[rel.table] += 1;
+    }
+    for rel in rels.iter_mut() {
+        if table_rel_count[rel.table] != 1 {
+            continue;
+        }
+        let node_cols = node_map_of_table[rel.table]
+            .into_iter()
+            .flat_map(|nm| nodes[nm].props.iter().map(|p| (p.column, &p.declared)));
+        let prop_cols = rel.props.iter().map(|p| (p.column, &p.declared));
+        rel.can_skip_unchanged = match rel.host {
+            Host::Own { side, .. } => {
+                let other = match side {
+                    Side::From => &rel.to,
+                    Side::To => &rel.from,
+                };
+                compatible_columns(
+                    node_cols
+                        .chain(prop_cols)
+                        .chain(other.columns.iter().map(|c| (c.column, &c.declared))),
+                )
+            }
+            Host::Rows | Host::Shared => compatible_columns(
+                node_cols
+                    .chain(prop_cols)
+                    .chain(rel.from.columns.iter().map(|c| (c.column, &c.declared)))
+                    .chain(rel.to.columns.iter().map(|c| (c.column, &c.declared))),
+            ),
+        };
+    }
+}
+
+fn compatible_columns<'a>(items: impl Iterator<Item = (usize, &'a Declared)>) -> bool {
+    let mut seen: HashMap<usize, &Declared> = HashMap::new();
+    for (col, decl) in items {
+        if let Some(prev) = seen.insert(col, decl) {
+            if prev != decl {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn refuse_custom_structured(model: &GraphModel) -> Result<(), CodecError> {
@@ -371,12 +436,14 @@ impl Compiler<'_> {
             }
             key.push(KeyProp { prop, kind });
         }
+        let can_skip_unchanged = compatible_columns(props.iter().map(|p| (p.column, &p.declared)));
         let map = NodeMap {
             node: raw.node.clone(),
             label,
             table,
             props,
             key,
+            can_skip_unchanged,
         };
         if let Some(other) = self.nodes.iter().find(|n| n.node == raw.node) {
             if !other.key_names().eq(map.key_names()) {
@@ -470,6 +537,7 @@ impl Compiler<'_> {
             to,
             props,
             host,
+            can_skip_unchanged: false,
         });
         Ok(())
     }

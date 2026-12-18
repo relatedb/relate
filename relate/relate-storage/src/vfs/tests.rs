@@ -20,8 +20,8 @@ fn is_bundle_path_accepts_the_bundle_extension_and_its_legacy_spelling() {
 // These wrappers deliberately claim durable storage while omitting one or
 // both directory-persistence methods. The underlying bytes remain usable
 // so an atomic write can reach the post-rename error path.
-struct MissingDirectoryBarriers {
-    inner: MemoryVfs,
+pub(super) struct MissingDirectoryBarriers {
+    pub(super) inner: MemoryVfs,
 }
 
 impl Vfs for MissingDirectoryBarriers {
@@ -54,7 +54,7 @@ impl Vfs for MissingDirectoryBarriers {
     }
 }
 
-struct MissingSync(MissingDirectoryBarriers);
+pub(super) struct MissingSync(pub(super) MissingDirectoryBarriers);
 
 impl Vfs for MissingSync {
     fn durable(&self) -> bool {
@@ -112,12 +112,13 @@ type CollisionHook<'a> = Box<dyn Fn(&str) + Send + Sync + 'a>;
 /// at every site, and a collection of them so a scenario can fail several
 /// stages at once (rename AND cleanup).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum FaultStage {
+pub(super) enum FaultStage {
     Parents,
     ExclusiveOpen,
     Collision,
     Write,
     FileSync,
+    DurabilityBarrier,
     Close,
     Rename,
     DirSync,
@@ -126,13 +127,14 @@ enum FaultStage {
 }
 
 impl FaultStage {
-    const fn name(self) -> &'static str {
+    pub(super) const fn name(self) -> &'static str {
         match self {
             Self::Parents => "parents",
             Self::ExclusiveOpen => "exclusive_open",
             Self::Collision => "collision",
             Self::Write => "write",
             Self::FileSync => "file_sync",
+            Self::DurabilityBarrier => "durability_barrier",
             Self::Close => "close",
             Self::Rename => "rename",
             Self::DirSync => "dir_sync",
@@ -161,7 +163,7 @@ fn fire(events: &Mutex<Vec<FaultStage>>, fail: &[FaultStage], stage: FaultStage)
     inject(fail, stage)
 }
 
-struct FaultVfs<'a> {
+pub(super) struct FaultVfs<'a> {
     inner: &'a dyn Vfs,
     events: Arc<Mutex<Vec<FaultStage>>>,
     fail: FaultStages,
@@ -170,7 +172,7 @@ struct FaultVfs<'a> {
 }
 
 impl<'a> FaultVfs<'a> {
-    fn new(inner: &'a dyn Vfs, fail: &[FaultStage]) -> Self {
+    pub(super) fn new(inner: &'a dyn Vfs, fail: &[FaultStage]) -> Self {
         Self {
             inner,
             events: Arc::new(Mutex::new(Vec::new())),
@@ -184,7 +186,7 @@ impl<'a> FaultVfs<'a> {
         fire(&self.events, &self.fail, stage)
     }
 
-    fn trace(&self) -> Vec<FaultStage> {
+    pub(super) fn trace(&self) -> Vec<FaultStage> {
         self.events.lock().unwrap().clone()
     }
 }
@@ -216,6 +218,10 @@ impl VfsFile for FaultFile {
     fn sync_all(&mut self) -> Result<()> {
         fire(&self.events, &self.fail, FaultStage::FileSync)?;
         self.inner.as_mut().unwrap().sync_all()
+    }
+    fn durability_barrier(&mut self) -> Result<()> {
+        fire(&self.events, &self.fail, FaultStage::DurabilityBarrier)?;
+        self.inner.as_mut().unwrap().durability_barrier()
     }
     fn len(&self) -> Result<u64> {
         self.inner.as_ref().unwrap().len()

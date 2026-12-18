@@ -34,7 +34,9 @@ use relate_core::{Error, Result};
 use relate_markdown as md;
 use relate_model::folder_codec::{
     CheckAnswer, CodecError, CodecInfo, CodecOntology, CodecRel, CodecState, DecodeInput, Decoded,
-    EncodeInput, Encoded, FolderCodec, FolderCodecError, FolderFile, GraphDelta, RefusalPoint,
+    EncodeInput, Encoded, FolderCodec, FolderCodecError, FolderFile, GraphDelta,
+    IncrementalEncodeInput, IncrementalEncoded, IncrementalPrepare, IncrementalPrepareInput,
+    RefusalPoint,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
@@ -42,7 +44,7 @@ use serde_json::Value as Json;
 #[doc(hidden)]
 pub use label_keys::key_property_remedy;
 #[doc(hidden)]
-pub use record::{LearnedSchema, MarkdownRecord};
+pub use record::{EmbeddingKey, LearnedSchema, MarkdownRecord};
 
 /// The markdown vault's body-property configuration (ADR-0460): an
 /// ordered default list plus per-label overrides, the one carrier the
@@ -535,6 +537,22 @@ impl FolderCodec for MarkdownCodec {
             patch,
             state: record.into_state(),
         })
+    }
+
+    fn prepare_incremental_encode(
+        &self,
+        input: IncrementalPrepareInput<'_>,
+    ) -> std::result::Result<IncrementalPrepare, FolderCodecError> {
+        let record = MarkdownRecord::of(input.state).map_err(refusal)?;
+        checkpoint::prepare_incremental(&input, &record, self.bodies.as_ref()).map_err(refusal)
+    }
+
+    fn encode_incremental(
+        &self,
+        input: IncrementalEncodeInput<'_>,
+    ) -> std::result::Result<IncrementalEncoded, FolderCodecError> {
+        let record = MarkdownRecord::of(input.state).map_err(refusal)?;
+        checkpoint::encode_incremental(&input, record, self.bodies.as_ref()).map_err(refusal)
     }
 
     fn check(

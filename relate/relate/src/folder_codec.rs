@@ -4,7 +4,9 @@ pub use relate_model::folder_codec::{
     is_codec_name, value_marker, CheckAnswer, CodecError, CodecErrorKind, CodecGraph, CodecInfo,
     CodecNode, CodecOntology, CodecPin, CodecProvider, CodecRel, CodecResolveError, CodecSettings,
     CodecState, DecodeInput, Decoded, EncodeGraph, EncodeInput, EncodeNode, EncodeRel, Encoded,
-    FolderCodec, FolderCodecError, FolderFile, FolderPatch, GraphDelta, NodeKey, RefusalPoint,
+    ExistingFile, FolderCodec, FolderCodecError, FolderFile, FolderPatch, GraphDelta,
+    IncrementalEncodeInput, IncrementalEncoded, IncrementalPrepare, IncrementalPrepareInput,
+    NodeKey, RefusalPoint,
 };
 pub use relate_model::{CypherValue, IndexMap};
 pub use relate_storage::{check_view_file_name, ViewNameRefusal};

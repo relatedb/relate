@@ -16,10 +16,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use relate_core::{CancelToken, CancellableGuard, CancellableLock, OnPanic, Result};
 use relate_engine_api::{GraphExport, RedoOp};
 
-use relate_model::folder_codec::FolderCodec;
+use relate_model::folder_codec::{CodecOntology, FolderCodec};
 
-use super::{folder_error, FileStat, FolderFiles, FolderTouch, SidecarCodec};
+use super::{folder_error, vector_properties_of, FileStat, FolderFiles, FolderTouch, SidecarCodec};
 use crate::codec::exclude::VaultExclusions;
+use crate::codec::sidecar::SidecarManifest;
 use crate::{SnapshotCodecKind, StoreTarget};
 
 /// The folder codec's open configuration: the codec, and the state the
@@ -71,6 +72,28 @@ pub(super) struct FolderCheckpoint {
     pub(super) ts: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum EncodeBaseline {
+    FullRequired,
+    Incremental {
+        vector_properties: Arc<BTreeSet<(String, String)>>,
+    },
+}
+
+impl EncodeBaseline {
+    pub(super) fn for_manifest(manifest: &SidecarManifest) -> Self {
+        match &manifest.theater {
+            Some(theater) => Self::Incremental {
+                vector_properties: Arc::new(vector_properties_of(
+                    manifest.catalog.indexes.iter().map(|i| i.name.as_str()),
+                    theater,
+                )),
+            },
+            None => Self::FullRequired,
+        }
+    }
+}
+
 /// One load's resolution, written whole under one lock and moved on by
 /// every checkpoint: the locator, the exclusion list, the selection and
 /// its files' guard stats, the store's own files' guard stats, every
@@ -84,6 +107,8 @@ pub(super) struct LoadedFolder {
     pub(super) stats: Arc<BTreeMap<String, FileStat>>,
     pub(super) store_stats: Arc<BTreeMap<String, FileStat>>,
     pub(super) keys: Arc<BTreeMap<i64, String>>,
+    pub(super) ontology: Option<Arc<CodecOntology>>,
+    pub(super) baseline: EncodeBaseline,
 }
 
 impl LoadedFolder {
@@ -95,6 +120,8 @@ impl LoadedFolder {
         selection: Arc<BTreeSet<String>>,
         stats: BTreeMap<String, FileStat>,
         keys: BTreeMap<i64, String>,
+        ontology: Option<Arc<CodecOntology>>,
+        baseline: EncodeBaseline,
     ) -> Self {
         let (store, data): (BTreeMap<_, _>, BTreeMap<_, _>) = stats
             .into_iter()
@@ -107,6 +134,8 @@ impl LoadedFolder {
             stats: Arc::new(data),
             store_stats: Arc::new(store),
             keys: Arc::new(keys),
+            ontology,
+            baseline,
         }
     }
 }
@@ -280,6 +309,10 @@ impl FolderOpen {
         let mut nodes: BTreeSet<i64> = self.pending().keys().copied().collect();
         nodes.extend(touch.nodes());
         nodes
+    }
+
+    pub(super) fn pending_ids(&self) -> BTreeSet<i64> {
+        self.pending().keys().copied().collect()
     }
 }
 

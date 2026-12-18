@@ -12,48 +12,56 @@ use relate_core::Result;
 
 /// Read every walked path, in stripes when the vault is large enough.
 pub(in crate::codec) fn read_walked(vfs: &dyn Vfs, paths: &[WalkedPath]) -> Result<Vec<VaultFile>> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let workers = read_workers(paths.len());
-        if workers > 1 {
-            return read_striped(vfs, paths, workers);
-        }
-    }
-    read_serial(vfs, paths)
+    let bytes = read_paths(vfs, paths, |walked| walked.path.as_str())?;
+    Ok(paths
+        .iter()
+        .zip(bytes)
+        .map(|(walked, bytes)| VaultFile {
+            walked: walked.clone(),
+            bytes,
+        })
+        .collect())
 }
 
-/// The fewest files that make one read worker worth its spawn.
-#[cfg(not(target_arch = "wasm32"))]
-const READ_STRIPE: usize = 16;
+pub(in crate::codec) fn read_bytes(vfs: &dyn Vfs, paths: &[&str]) -> Result<Vec<Vec<u8>>> {
+    read_paths(vfs, paths, |path| *path)
+}
 
-/// The concurrent vault read's worker count: up to the walk's one
-/// I/O worker ceiling ([`super::IO_WORKER_CAP`]), never more than the
-/// stripe count the vault sizes — a vault of fewer than two
-/// `READ_STRIPE` stripes reads serially, so a small store never pays
-/// a spawn.
+fn read_paths<T: Sync>(
+    vfs: &dyn Vfs,
+    items: &[T],
+    path_of: impl Fn(&T) -> &str + Sync,
+) -> Result<Vec<Vec<u8>>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let workers = read_workers(items.len());
+        if workers > 1 {
+            return read_striped(vfs, items, &path_of, workers);
+        }
+    }
+    read_serial(vfs, items, &path_of)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn read_workers(paths: usize) -> usize {
     #[cfg(test)]
     if let Some(forced) = forced_read_workers() {
         return forced;
     }
-    let stripes = paths.div_ceil(READ_STRIPE);
-    super::IO_WORKER_CAP.min(stripes).max(1)
+    crate::vfs::io_workers(paths)
 }
 
 /// The serial read pass — the one path wasm32 and small vaults take,
 /// and the pass every stripe worker runs over its slice: the first
 /// failing read fails the run, in path order.
-fn read_serial(vfs: &dyn Vfs, paths: &[WalkedPath]) -> Result<Vec<VaultFile>> {
-    let mut files = Vec::with_capacity(paths.len());
-    for walked in paths {
-        let bytes = read_to_vec(vfs, &walked.path)?;
-        // The walked model's field list lives in its one home: the
-        // entry rides into its file by clone, never re-listed here.
-        files.push(VaultFile {
-            walked: walked.clone(),
-            bytes,
-        });
+fn read_serial<T>(
+    vfs: &dyn Vfs,
+    items: &[T],
+    path_of: &(impl Fn(&T) -> &str + ?Sized),
+) -> Result<Vec<Vec<u8>>> {
+    let mut files = Vec::with_capacity(items.len());
+    for item in items {
+        files.push(read_to_vec(vfs, path_of(item))?);
     }
     Ok(files)
 }
@@ -65,42 +73,31 @@ fn read_serial(vfs: &dyn Vfs, paths: &[WalkedPath]) -> Result<Vec<VaultFile>> {
 /// reports only its own first failure, so the first failure across
 /// the fold is the serial pass's first failing path.
 #[cfg(not(target_arch = "wasm32"))]
-fn read_striped(vfs: &dyn Vfs, paths: &[WalkedPath], workers: usize) -> Result<Vec<VaultFile>> {
-    // An empty path list folds to one (empty) stripe — `chunks`
-    // refuses a zero size, so the precondition is owned here, not
-    // assumed of the caller.
-    let stripe = paths.len().div_ceil(workers).max(1);
+fn read_striped<T: Sync>(
+    vfs: &dyn Vfs,
+    items: &[T],
+    path_of: &(impl Fn(&T) -> &str + Sync),
+    workers: usize,
+) -> Result<Vec<Vec<u8>>> {
+    let stripe = items.len().div_ceil(workers).max(1);
     let outcomes = std::thread::scope(|scope| {
-        let handles: Vec<_> = paths
+        let handles: Vec<_> = items
             .chunks(stripe)
-            .map(|chunk| scope.spawn(move || read_serial(vfs, chunk)))
+            .map(|chunk| scope.spawn(move || read_serial(vfs, chunk, path_of)))
             .collect();
         handles
             .into_iter()
-            .map(crate::codec::join_or_resume)
+            .map(crate::join_or_resume)
             .collect::<Vec<_>>()
     });
-    // The seam's proof-of-run count is the stripes that actually ran —
-    // `outcomes.len()`, the folded spawn count — never the requested
-    // worker count, which a short vault never reaches (fewer files
-    // than workers spawn fewer stripes).
     #[cfg(test)]
     READ_WORKERS_RUN.with(|spawned| spawned.set(spawned.get() + outcomes.len()));
-    // The fold: stripes arrive in path order and each held its own
-    // files in path order, so the files land in path order and the
-    // first failure across the fold is the serial pass's first.
-    let mut files = Vec::with_capacity(paths.len());
+    let mut files = Vec::with_capacity(items.len());
     for outcome in outcomes {
         let mut stripe = outcome?;
         files.append(&mut stripe);
     }
-    debug_assert!(
-        files
-            .iter()
-            .map(|file| file.walked.path.as_str())
-            .eq(paths.iter().map(|walked| walked.path.as_str())),
-        "the striped fold returns exactly the walked paths, in walk order"
-    );
+    debug_assert_eq!(files.len(), items.len());
     Ok(files)
 }
 

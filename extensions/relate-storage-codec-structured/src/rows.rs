@@ -1,46 +1,43 @@
-//! Mapped files read through their tables' views. Each table's rows in
-//! one file are a group, every row located as its view reads it.
-
 mod csv;
 mod source;
 
 use std::ops::Range;
 
-use relate_codec_yaml::Node;
+use relate_codec_yaml::{Node, Syntax};
 use relate_model::folder_codec::CodecError;
 use relate_model::CypherValue;
 
-pub(crate) use self::csv::Layout;
-pub(crate) use self::source::{sources, Doc, Source};
+pub(crate) use self::csv::CachedCsvLayout;
+pub(crate) use self::source::{
+    claimed_files, decode_row_props, merge_doc_syntax, CachedElement, CachedFile, CachedKind,
+    CachedTable, Doc, FileIndex, Props, Source, SourceIndex,
+};
 use crate::declared::Raw;
 use crate::keys::doc_key;
-use crate::lines::{self, Line, Template};
+use crate::lines::{Line, Template};
 use crate::path::{descend, select, spell_segs, Located, Seg, Step};
-use crate::table::{Column, DocCol, Hole, Table, TextCol, View};
+use crate::table::{Column, DocCol, Hole, Table, TextCol};
 
-/// One cell per table column; `None` where the row holds none.
 pub(crate) type Cells = Vec<Option<Raw>>;
 
 pub(crate) enum TextKind<'a> {
     Csv {
-        layout: Layout<'a>,
+        layout: &'a CachedCsvLayout,
     },
     Lines {
         template: &'a Template<usize>,
         columns: &'a [Column<TextCol<Hole>>],
-        lines: Vec<Line>,
+        lines: &'a [Line],
     },
 }
 
 pub(crate) struct DocGroup<'a> {
-    pub doc: &'a Doc,
+    pub syntax: Syntax,
     pub rows: &'a [Step],
     pub columns: &'a [Column<DocCol>],
-    pub nodes: Vec<Located<'a>>,
+    pub segs: &'a [Vec<Seg>],
 }
 
-/// A group's rows as its view locates them: CSV records (all of the
-/// scan's), template lines, or the nodes the rows path selects.
 pub(crate) enum Kind<'a> {
     Text(TextKind<'a>),
     Doc(DocGroup<'a>),
@@ -51,141 +48,123 @@ impl Kind<'_> {
         match self {
             Self::Text(TextKind::Csv { layout }) => layout.records().len(),
             Self::Text(TextKind::Lines { lines, .. }) => lines.len(),
-            Self::Doc(group) => group.nodes.len(),
+            Self::Doc(group) => group.segs.len(),
         }
     }
 }
 
-/// One table's rows in one file.
 pub(crate) struct Group<'a> {
     pub table: usize,
-    pub source: usize,
-    /// The model index of its first row; the rest follow in order.
+    pub source: SourceIndex,
     pub first: usize,
     pub kind: Kind<'a>,
 }
 
-impl Group<'_> {
-    /// Row `r`'s concrete path in its document; `None` for a text row.
-    pub fn segs(&self, r: usize) -> Option<&[Seg]> {
-        match &self.kind {
-            Kind::Doc(group) => Some(&group.nodes[r - self.first].segs),
-            Kind::Text(_) => None,
+impl<'a> Group<'a> {
+    pub fn from_cached(
+        source: SourceIndex,
+        t: usize,
+        cached: &'a CachedTable,
+        first: usize,
+    ) -> Self {
+        let kind = match &cached.kind {
+            CachedKind::Csv(layout) => Kind::Text(TextKind::Csv { layout }),
+            CachedKind::Lines { view, lines } => Kind::Text(TextKind::Lines {
+                template: &view.template,
+                columns: &view.columns,
+                lines,
+            }),
+            CachedKind::Doc { view, segs } => Kind::Doc(DocGroup {
+                syntax: view.syntax,
+                rows: &view.rows,
+                columns: &view.columns,
+                segs,
+            }),
+        };
+        Self {
+            table: t,
+            source,
+            first,
+            kind,
         }
+    }
+
+    pub fn doc_segs(&self, r: usize) -> Option<&[Seg]> {
+        let Kind::Doc(group) = &self.kind else {
+            return None;
+        };
+        let idx = r.checked_sub(self.first)?;
+        group.segs.get(idx).map(Vec::as_slice)
     }
 
     pub fn rows(&self) -> Range<usize> {
         self.first..self.first + self.kind.len()
     }
 
-    /// Where row `r` lies, for a message: `file:line`, or a document row's key.
     pub fn place(&self, r: usize, sources: &[Source]) -> String {
-        let source = &sources[self.source];
+        let source = &sources[self.source.0];
         let i = r - self.first;
         match &self.kind {
             Kind::Text(TextKind::Csv { layout }) => source.at(layout.records()[i].span.start),
             Kind::Text(TextKind::Lines { lines, .. }) => source.at(lines[i].span.start),
-            Kind::Doc(group) => doc_key(&source.path, group.rows, &group.nodes[i].segs),
+            Kind::Doc(group) => doc_key(source.path(), group.rows, &group.segs[i]),
         }
     }
 }
 
-/// Every row of `table` (the `t`-th) in `sources[source]`, numbered from
-/// `first`: the group, and each row's cells.
-pub(crate) fn read<'a>(
-    sources: &'a [Source],
-    source: usize,
-    t: usize,
-    table: &'a Table,
-    first: usize,
-) -> Result<(Group<'a>, Vec<Cells>), CodecError> {
-    let src = &sources[source];
-    let (kind, cells) = match &table.view {
-        View::Csv { columns } => self::csv::csv_rows(src, table, columns)?,
-        View::Lines {
-            template,
-            skip,
-            columns,
-        } => {
-            let lines = lines::scan(&src.text, template, skip.as_ref());
-            let cells = lines
-                .iter()
-                .map(|line| line_cells(src, line, columns))
-                .collect();
-            let kind = Kind::Text(TextKind::Lines {
-                template,
-                columns,
-                lines,
-            });
-            (kind, cells)
-        }
-        View::Doc { rows, columns, .. } => doc_rows(src, table, rows, columns)?,
-    };
-    let group = Group {
-        table: t,
-        source,
-        first,
-        kind,
-    };
-    Ok((group, cells))
+pub(super) fn file_cell(path: &str) -> Option<Raw> {
+    Some(Raw::Text(path.to_string()))
 }
 
-fn file_cell(src: &Source) -> Option<Raw> {
-    Some(Raw::Text(src.path.clone()))
-}
-
-fn line_cells(src: &Source, line: &Line, columns: &[Column<TextCol<Hole>>]) -> Cells {
+pub(super) fn line_cells(
+    path: &str,
+    text: &str,
+    line: &Line,
+    columns: &[Column<TextCol<Hole>>],
+) -> Cells {
     columns
         .iter()
         .map(|column| match column.binding {
             TextCol::Field(Hole(hole)) => {
-                let text = &src.text[line.holes[hole].clone()];
-                (!text.is_empty()).then(|| Raw::Text(text.to_string()))
+                let slice = &text[line.holes[hole].clone()];
+                (!slice.is_empty()).then(|| Raw::Text(slice.to_string()))
             }
-            TextCol::File => file_cell(src),
+            TextCol::File => file_cell(path),
         })
         .collect()
 }
 
-fn doc_rows<'a>(
-    src: &'a Source,
+pub(super) fn doc_rows_from_node(
+    path: &str,
+    doc_node: &Node,
     table: &Table,
-    rows: &'a [Step],
-    columns: &'a [Column<DocCol>],
-) -> Result<(Kind<'a>, Vec<Cells>), CodecError> {
-    let doc = src.doc()?;
-    let path = src.path.as_str();
+    rows: &[Step],
+    columns: &[Column<DocCol>],
+) -> Result<(Vec<Vec<Seg>>, Vec<Cells>), CodecError> {
     let fail = |at: String, detail: String| CodecError::malformed(format!("{at}: {detail}"));
     let nodes =
-        select(&doc.node, rows).map_err(|e| fail(format!("{path} (table '{}')", table.id), e))?;
-    let mut out = Vec::new();
-    for located in &nodes {
-        let key = doc_key(path, rows, &located.segs);
-        let mut cells = Vec::new();
+        select(doc_node, rows).map_err(|e| fail(format!("{path} (table '{}')", table.id), e))?;
+    let mut segs_out = Vec::with_capacity(nodes.len());
+    let mut cells_out = Vec::with_capacity(nodes.len());
+    for located in nodes {
+        let mut cells = Vec::with_capacity(columns.len());
         for column in columns {
             cells.push(match &column.binding {
-                DocCol::Path(segs) => {
+                DocCol::Path(segs) => cell(&located, segs).map_err(|e| {
+                    let key = doc_key(path, rows, &located.segs);
                     let at = format!("{key}{}", &spell_segs('@', segs)[1..]);
-                    cell(located, segs)
-                        .map_err(|e| fail(at, format!("column '{}' {e}", column.name)))?
-                }
+                    fail(at, format!("column '{}' {e}", column.name))
+                })?,
                 DocCol::Wild(wild) => Some(bound(&located.segs[wild.step])),
-                DocCol::File => file_cell(src),
+                DocCol::File => file_cell(path),
             });
         }
-        out.push(cells);
+        segs_out.push(located.segs);
+        cells_out.push(cells);
     }
-    let kind = Kind::Doc(DocGroup {
-        doc,
-        rows,
-        columns,
-        nodes,
-    });
-    Ok((kind, out))
+    Ok((segs_out, cells_out))
 }
 
-/// The cell a wildcard binds: the entry name a `.*` step selected, or the
-/// item index a `[*]` step did.
 fn bound(seg: &Seg) -> Raw {
     match seg {
         Seg::Member(name) => Raw::Text(name.clone()),
@@ -195,8 +174,6 @@ fn bound(seg: &Seg) -> Raw {
     }
 }
 
-/// The cell `segs` names under a document row: a scalar, or a list of
-/// scalars; `None` when absent or null.
 fn cell(row: &Located, segs: &[Seg]) -> Result<Option<Raw>, String> {
     let Some(node) = descend(row.node, segs) else {
         return Ok(None);
@@ -216,5 +193,43 @@ fn scalar(node: &Node) -> Result<Option<CypherValue>, String> {
         Some(value) => Ok(Some(value)),
         None if node.items().is_some() => Err("holds a nested list".into()),
         None => Err("holds a mapping".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doc_segs_returns_none_for_text_groups_and_out_of_range_rows() {
+        let segs = vec![vec![Seg::Member("a".into())], vec![Seg::Item(1)]];
+        let doc_group = Group {
+            table: 0,
+            source: SourceIndex(0),
+            first: 5,
+            kind: Kind::Doc(DocGroup {
+                syntax: Syntax::Yaml,
+                rows: &[],
+                columns: &[],
+                segs: &segs,
+            }),
+        };
+        assert_eq!(doc_group.doc_segs(4), None);
+        assert_eq!(doc_group.doc_segs(5), Some(segs[0].as_slice()));
+        assert_eq!(doc_group.doc_segs(6), Some(segs[1].as_slice()));
+        assert_eq!(doc_group.doc_segs(7), None);
+
+        let template = Template::new();
+        let text_group = Group {
+            table: 0,
+            source: SourceIndex(0),
+            first: 0,
+            kind: Kind::Text(TextKind::Lines {
+                template: &template,
+                columns: &[],
+                lines: &[],
+            }),
+        };
+        assert_eq!(text_group.doc_segs(0), None);
     }
 }

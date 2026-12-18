@@ -22,13 +22,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use relate_core::{Error, Node, PropertyMap, Relationship, Result};
+use relate_core::{Error, Node, Relationship, Result};
+use relate_engine_api::{CheckpointTheater, IndexDetailSpec, IndexKindSpec};
 use relate_model::folder_codec::{
     CodecOntology, EncodeGraph, EncodeNode, EncodeRel, FolderCodec, FolderCodecError, FolderFile,
 };
 
 use super::committed_ontology::{read_committed, read_committed_guarded, CommittedOntology};
-use super::convert::{props_to_cypher_json, props_to_exchange};
+use super::convert::props_to_exchange;
 use super::exclude::VaultExclusions;
 use super::paths::{
     check_patch_path, check_write_path, fold_path, is_hidden_name, is_printable_name,
@@ -587,6 +588,10 @@ impl StoreTarget {
             .iter()
             .map(|(key, id)| (*id, key.clone()))
             .collect();
+        let baseline = EncodeBaseline::for_manifest(&manifest);
+        let ontology = class
+            .for_codec(|| read_committed(&*self.vfs(), class.locator.as_deref()))?
+            .map(Arc::new);
         open.record_checkpoint(LoadedFolder::new(
             &class,
             FolderCheckpoint {
@@ -596,6 +601,8 @@ impl StoreTarget {
             Arc::new(selection),
             manifest.files,
             keys,
+            ontology,
+            baseline,
         ));
         Ok(())
     }
@@ -612,65 +619,6 @@ impl StoreTarget {
             _ => Ok(()),
         }
     }
-}
-
-/// A relationship's identity inputs (ADR-0834 §4): its endpoint keys,
-/// its type and its persisted properties. The derived order ranks equal
-/// triples by their properties, so load and checkpoint reach the same
-/// identity whatever order the codec emits relationships in.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct RelKey<'a> {
-    start: &'a str,
-    rel_type: &'a str,
-    end: &'a str,
-    props: String,
-}
-
-impl<'a> RelKey<'a> {
-    /// The one constructor: the properties as persisted, keys sorted at
-    /// every level.
-    fn new(start: &'a str, rel_type: &'a str, end: &'a str, props: &PropertyMap) -> Result<Self> {
-        let mut json = serde_json::Value::Object(props_to_cypher_json(props)?);
-        json.sort_all_objects();
-        Ok(Self {
-            start,
-            rel_type,
-            end,
-            props: json.to_string(),
-        })
-    }
-
-    fn rel_type(&self) -> &'a str {
-        self.rel_type
-    }
-
-    fn triple(&self) -> (&'a str, &'a str, &'a str) {
-        (self.start, self.rel_type, self.end)
-    }
-
-    /// The identity string the sidecar keys the relationship's id by:
-    /// the triple and the ordinal among equal triples, JSON-encoded, so
-    /// no key or type spelling can make two identities collide.
-    fn identity(&self, ordinal: usize) -> String {
-        serde_json::to_string(&(self.start, self.rel_type, self.end, ordinal))
-            .expect("strings and an integer always serialize")
-    }
-}
-
-/// The identities of `rels`, in their order. An ordinal ranks a
-/// relationship among its equal triples by its persisted properties,
-/// then by position, so only fully identical relationships fall back to
-/// position.
-fn rel_identities(rels: &[&RelKey<'_>]) -> Vec<String> {
-    let mut order: Vec<usize> = (0..rels.len()).collect();
-    order.sort_by(|&a, &b| rels[a].cmp(rels[b]).then(a.cmp(&b)));
-    let mut identities = vec![String::new(); rels.len()];
-    for run in order.chunk_by(|&a, &b| rels[a].triple() == rels[b].triple()) {
-        for (ordinal, &index) in run.iter().enumerate() {
-            identities[index] = rels[index].identity(ordinal);
-        }
-    }
-    identities
 }
 
 /// The graph the codec encodes: every node with its id and the key the
@@ -753,6 +701,19 @@ fn check_codec_path_with(
     Ok(())
 }
 
+fn vector_properties_of<'a>(
+    index_names: impl IntoIterator<Item = &'a str>,
+    theater: &CheckpointTheater,
+) -> BTreeSet<(String, String)> {
+    index_names
+        .into_iter()
+        .filter_map(|name| theater.index_detail(name))
+        .flat_map(IndexDetailSpec::covered_pairs)
+        .filter(|(_, _, kind)| *kind == IndexKindSpec::Vector)
+        .map(|(label, property, _)| (label.to_owned(), property.to_owned()))
+        .collect()
+}
+
 fn sorted_labels(labels: &[String]) -> Vec<String> {
     let mut labels = labels.to_vec();
     labels.sort();
@@ -761,13 +722,14 @@ fn sorted_labels(labels: &[String]) -> Vec<String> {
 }
 mod check;
 mod encode;
+mod identity;
 mod load;
 mod state;
 
 pub use check::{check_commit, FolderTouch, PendingWrites};
 pub(crate) use encode::checkpoint_at;
 pub(crate) use load::load_with_checkpoint_lsn;
-use state::{FolderCheckpoint, LoadedFolder};
+use state::{EncodeBaseline, FolderCheckpoint, LoadedFolder};
 pub use state::{FolderKeys, FolderOpen};
 
 #[cfg(test)]

@@ -1,10 +1,4 @@
-//! The `structured` folder codec (ADR-0863): CSV, line, JSON and YAML
-//! files as a graph, through the store ontology's own
-//! `extensions.data_source_tables` and `extensions.data_source_mappings`.
-//! Every table is a view over the files its glob selects; node mappings
-//! key its rows, relationship mappings join them. Every commit is checked
-//! against the files it touches before it lands (ADR-0837 §1).
-
+mod cache;
 mod check;
 mod csv;
 mod declared;
@@ -17,6 +11,7 @@ mod path;
 mod rows;
 mod table;
 
+use std::fmt;
 use std::sync::LazyLock;
 
 use relate_model::folder_codec::{
@@ -25,28 +20,22 @@ use relate_model::folder_codec::{
     RefusalPoint,
 };
 
+use crate::cache::{CodecCache, DEFAULT_FILE_CACHE_BYTES};
 use crate::decode::{Model, Scope};
-use crate::mapping::Mapping;
-use crate::rows::sources;
 use crate::table::EXTENSIONS;
 
 pub(crate) const NAME: &str = "storage-codec-structured";
-/// The package version the committed manifest names — the `initialize`
-/// answer a host checks it against (ADR-0834 §5).
 pub(crate) const VERSION: &str = "0.1.0";
 
-/// What the codec declares: it reads the store's ontology, refuses at
-/// commit, and has the walk offer hidden files — `.env` is one of its
-/// line formats (ADR-0863, ADR-0896 §7).
 static INFO: LazyLock<CodecInfo> = LazyLock::new(|| CodecInfo {
     file_extensions: EXTENSIONS.iter().map(|(ext, _)| ext.to_string()).collect(),
     wants_ontology: true,
     refusal_point: RefusalPoint::Commit,
     walks_hidden_files: true,
+    session_cache: true,
     ..CodecInfo::new(NAME, VERSION)
 });
 
-/// A graph change the files cannot hold: the codec's one unsupported refusal.
 pub(crate) fn refuse(detail: impl std::fmt::Display) -> CodecError {
     CodecError::unsupported(detail.to_string())
 }
@@ -55,22 +44,51 @@ pub fn info() -> &'static CodecInfo {
     &INFO
 }
 
-/// The `structured` codec. It keeps no codec state: every answer carries
-/// an empty one, and the recorded one goes unread.
-#[derive(Debug)]
-pub struct StructuredCodec;
+/// The `structured` folder codec.
+pub struct StructuredCodec {
+    cache: CodecCache,
+}
+
+impl fmt::Debug for StructuredCodec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StructuredCodec")
+    }
+}
+
+impl Default for StructuredCodec {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl StructuredCodec {
-    /// The codec the `initialize` handshake builds: its mapping lives in
-    /// the store's ontology, so any settings it is handed refuse the
-    /// handshake.
+    /// Creates a `StructuredCodec` with default bounded caches.
+    pub fn new() -> Self {
+        Self {
+            cache: CodecCache::new(DEFAULT_FILE_CACHE_BYTES),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_cache_cap(max_bytes: usize) -> Self {
+        Self {
+            cache: CodecCache::new(max_bytes),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cache_stats(&self) -> (usize, usize) {
+        self.cache.stats()
+    }
+
+    /// Opens the codec during the `initialize` handshake.
     pub fn open(settings: &CodecSettings) -> Result<Self, FolderCodecError> {
         match settings.0.keys().next() {
             Some(name) => Err(CodecError::malformed(format!(
                 "the structured codec takes no settings, not '{name}'"
             ))
             .into()),
-            None => Ok(Self),
+            None => Ok(Self::new()),
         }
     }
 }
@@ -85,31 +103,34 @@ impl FolderCodec for StructuredCodec {
         paths: &[String],
         ontology: Option<&CodecOntology>,
     ) -> Result<Vec<String>, FolderCodecError> {
-        let mapping = Mapping::compile(ontology)?;
+        let compiled = self.cache.compile(ontology)?;
         Ok(paths
             .iter()
-            .filter(|path| mapping.claims(path))
+            .filter(|path| compiled.mapping.claims(path))
             .cloned()
             .collect())
     }
 
-    /// No state is read, and its values carry no engine tagging, so the
-    /// value-encoding marker goes unread too.
     fn decode(&self, input: DecodeInput<'_>) -> Result<Decoded, FolderCodecError> {
-        let mapping = Mapping::compile(input.ontology)?;
-        let sources = sources(input.files, &mapping)?;
+        let compiled = self.cache.compile(input.ontology)?;
+        let sources = self.cache.sources(input.files, &compiled)?;
         Ok(Decoded {
-            graph: Model::decode(&sources, &mapping, Scope::Folder)?.graph(&mapping),
+            graph: Model::decode(&sources, &compiled.mapping, Scope::Folder)?
+                .graph(&compiled.mapping),
             state: CodecState::default(),
         })
     }
 
-    /// No state, as [`Self::decode`]; no vector-indexed property is
-    /// written any differently.
     fn encode(&self, input: EncodeInput<'_>) -> Result<Encoded, FolderCodecError> {
-        let mapping = Mapping::compile(input.ontology)?;
+        let compiled = self.cache.compile(input.ontology)?;
         Ok(Encoded {
-            patch: encode::encode(input.files, input.graph, &mapping, Scope::Folder)?,
+            patch: encode::encode(
+                input.files,
+                input.graph,
+                &compiled,
+                Scope::Folder,
+                &self.cache,
+            )?,
             state: CodecState::default(),
         })
     }
@@ -121,12 +142,8 @@ impl FolderCodec for StructuredCodec {
         delta: &GraphDelta,
         ontology: Option<&CodecOntology>,
     ) -> Result<CheckAnswer, FolderCodecError> {
-        Ok(check::check(
-            paths,
-            files,
-            delta,
-            &Mapping::compile(ontology)?,
-        )?)
+        let compiled = self.cache.compile(ontology)?;
+        Ok(check::check(paths, files, delta, &compiled, &self.cache)?)
     }
 }
 

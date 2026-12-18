@@ -12,30 +12,20 @@
 //! walk guards — and which it enumerates at all — is the store's
 //! [`FolderFiles`](crate::codec::folder::FolderFiles).
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::fmt;
 
 use super::manifest::{FileStat, SidecarManifest};
 use crate::codec::folder::FolderFiles;
-use crate::vfs::{read_to_vec, VfsMeta};
-use relate_core::Result;
+use crate::vfs::{read_to_vec, Vfs, VfsMeta};
+use relate_core::{escape_unsafe_output, Result};
 
 mod walk;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(in crate::codec) use walk::visible_sorted_entries;
 pub(in crate::codec) use walk::{engine_entries, VaultWalk};
-
-/// The walk's I/O worker ceiling — the one policy the concurrent walk
-/// and the striped read (`read`) both consult, so it lives here, the
-/// lowest module the two sibling consumers share. Both passes are
-/// syscall-bound (one stat or open/read chain per entry or file), so
-/// the kernel, not the core count, is the wall: warm, eight
-/// concurrent workers measured no better than four and sixteen
-/// measurably worse; cold, what matters is queue depth against
-/// per-file disk latency, and eight keeps the warm passes at their
-/// floor while the cold ones get the depth.
-#[cfg(not(target_arch = "wasm32"))]
-const IO_WORKER_CAP: usize = 8;
 
 /// One walked guarded entry: its path and the stat the walk's own
 /// metadata fetch captured — the bytes-free shape the walk context's
@@ -76,75 +66,221 @@ fn guarded_by(manifest: &SidecarManifest, class: &FolderFiles<'_>, path: &str) -
     manifest.guards_store_files || !class.is_store_file(path)
 }
 
-/// ADR-0406 §5's one predicate — the store's guarded files match the
-/// manifest's expectation — consulted by the checkpoint external-write
-/// guard and journal recovery, so both roles provably share one
-/// definition, compared over the files the manifest guards
-/// ([`guarded_by`]).
-pub(in crate::codec) fn stats_match(
+pub(in crate::codec) const DRIFT_PATH_CAP: usize = 5;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::codec) struct Bucket {
+    pub(in crate::codec) paths: Vec<String>,
+    pub(in crate::codec) more: usize,
+}
+
+impl Bucket {
+    pub(in crate::codec) fn is_empty(&self) -> bool {
+        self.paths.is_empty()
+    }
+
+    fn is_full(&self) -> bool {
+        self.paths.len() >= DRIFT_PATH_CAP
+    }
+
+    fn single(path: impl Into<String>) -> Self {
+        Self {
+            paths: vec![path.into()],
+            more: 0,
+        }
+    }
+
+    fn push(&mut self, path: &str) {
+        if self.paths.len() < DRIFT_PATH_CAP {
+            self.paths.push(path.to_owned());
+        } else {
+            self.more += 1;
+        }
+    }
+
+    fn write(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        label: &str,
+        truncated: bool,
+        first: &mut bool,
+    ) -> fmt::Result {
+        if self.paths.is_empty() {
+            return Ok(());
+        }
+        if !*first {
+            f.write_str("; ")?;
+        }
+        *first = false;
+        write!(f, "{label}: ")?;
+        for (i, path) in self.paths.iter().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            f.write_str(&escape_unsafe_output(path))?;
+        }
+        if truncated {
+            f.write_str(" (+more)")?;
+        } else if self.more > 0 {
+            write!(f, " (+{} more)", self.more)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::codec) struct DriftSummary {
+    pub(in crate::codec) added: Bucket,
+    pub(in crate::codec) modified: Bucket,
+    pub(in crate::codec) deleted: Bucket,
+    pub(in crate::codec) truncated_scan: bool,
+}
+
+impl DriftSummary {
+    pub(in crate::codec) fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.modified.is_empty() && self.deleted.is_empty()
+    }
+
+    pub(in crate::codec) fn added(path: impl Into<String>) -> Self {
+        Self {
+            added: Bucket::single(path),
+            ..Self::default()
+        }
+    }
+
+    pub(in crate::codec) fn modified(path: impl Into<String>) -> Self {
+        Self {
+            modified: Bucket::single(path),
+            ..Self::default()
+        }
+    }
+
+    pub(in crate::codec) fn deleted(path: impl Into<String>) -> Self {
+        Self {
+            deleted: Bucket::single(path),
+            ..Self::default()
+        }
+    }
+}
+
+impl fmt::Display for DriftSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut first = true;
+        self.added.write(f, "added", false, &mut first)?;
+        self.modified
+            .write(f, "modified", self.truncated_scan, &mut first)?;
+        self.deleted.write(f, "deleted", false, &mut first)?;
+        Ok(())
+    }
+}
+
+enum EntryDiff {
+    Unchanged,
+    Modified,
+}
+
+fn drift_merge<'a, A, E>(
+    actual: impl IntoIterator<Item = (&'a str, A)>,
+    manifest: &SidecarManifest,
+    class: &FolderFiles<'_>,
+    mut check_equal: impl FnMut(&str, A, &FileStat) -> std::result::Result<EntryDiff, E>,
+) -> std::result::Result<DriftSummary, E> {
+    let mut drift = DriftSummary::default();
+    let mut actual = actual
+        .into_iter()
+        .filter(|(path, _)| guarded_by(manifest, class, path))
+        .peekable();
+    let mut expected = manifest.files.iter().peekable();
+    loop {
+        let ord = match (actual.peek(), expected.peek()) {
+            (Some((a_path, _)), Some((e_path, _))) => (*a_path).cmp(e_path.as_str()),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => break,
+        };
+        match ord {
+            Ordering::Less => {
+                let (a_path, _) = actual.next().expect("peeked actual entry");
+                drift.added.push(a_path);
+            }
+            Ordering::Greater => {
+                let (e_path, _) = expected.next().expect("peeked expected entry");
+                drift.deleted.push(e_path);
+            }
+            Ordering::Equal => {
+                let (a_path, a_val) = actual.next().expect("peeked actual entry");
+                let (_, e_stat) = expected.next().expect("peeked expected entry");
+                if drift.modified.is_full() {
+                    drift.truncated_scan = true;
+                } else {
+                    match check_equal(a_path, a_val, e_stat)? {
+                        EntryDiff::Unchanged => {}
+                        EntryDiff::Modified => drift.modified.push(a_path),
+                    }
+                }
+            }
+        }
+    }
+    Ok(drift)
+}
+
+pub(in crate::codec) fn stats_drift(
     stats: &BTreeMap<String, FileStat>,
     manifest: &SidecarManifest,
     class: &FolderFiles<'_>,
-) -> bool {
-    stats
-        .iter()
-        .filter(|(path, _)| guarded_by(manifest, class, path))
-        .eq(manifest.files.iter())
+) -> DriftSummary {
+    let Ok(drift) = drift_merge(
+        stats.iter().map(|(path, stat)| (path.as_str(), stat)),
+        manifest,
+        class,
+        |_, a_stat, e_stat| {
+            Ok::<_, std::convert::Infallible>(if a_stat != e_stat {
+                EntryDiff::Modified
+            } else {
+                EntryDiff::Unchanged
+            })
+        },
+    );
+    drift
 }
 
-/// The stat-first form of the guard predicate (ADR-0406 §5), beside
-/// its sibling [`stats_match`] — the guard's one home: a file whose
-/// recorded length and mtime both match is unchanged without reading a
-/// byte; only when the VFS reports no mtime (or the recorded one is
-/// absent) does the comparison fall back to the crc. The walk runs
-/// under `walk`'s exclusion set — the one the caller resolved for the
-/// comparison it is making — so an excluded file's edits are invisible
-/// to the guard: not store content, not drift.
-pub(super) fn vault_matches_stat_first(
+pub(in crate::codec) fn walked_drift_stat_first(
+    vfs: &dyn Vfs,
+    class: &FolderFiles<'_>,
+    walked: &[WalkedPath],
+    manifest: &SidecarManifest,
+) -> Result<DriftSummary> {
+    debug_assert!(walked.windows(2).all(|pair| pair[0].path < pair[1].path));
+    drift_merge(
+        walked.iter().map(|entry| (entry.path.as_str(), entry.meta)),
+        manifest,
+        class,
+        |path, meta, e_stat| {
+            if meta.len != e_stat.len {
+                Ok(EntryDiff::Modified)
+            } else if matches!(
+                (e_stat.mtime, meta.mtime),
+                (Some(recorded), Some(current)) if recorded == current
+            ) {
+                Ok(EntryDiff::Unchanged)
+            } else {
+                let bytes = read_to_vec(vfs, path)?;
+                Ok(if e_stat.differs_from(&bytes) {
+                    EntryDiff::Modified
+                } else {
+                    EntryDiff::Unchanged
+                })
+            }
+        },
+    )
+}
+
+pub(super) fn vault_drift_stat_first(
     walk: &VaultWalk<'_>,
     manifest: &SidecarManifest,
-) -> Result<bool> {
-    // The file SET must match first: a file added to the store shifts
-    // every path-order node id, so replaying id-based redo over it is
-    // the exact corruption ADR-0406 §5 refuses — the paths-only walk
-    // detects it without reading a byte. The walk's result is
-    // path-sorted and the manifest's files map is a BTreeMap, so the
-    // set check is one comparison of the two ordered sequences — no
-    // collected map, no per-file re-proof.
-    let walked: Vec<WalkedPath> = walk
-        .paths()?
-        .into_iter()
-        .filter(|walked| guarded_by(manifest, walk.class(), &walked.path))
-        .collect();
-    let same_set = walked
-        .iter()
-        .map(|walked| walked.path.as_str())
-        .eq(manifest.files.keys().map(String::as_str));
-    if !same_set {
-        return Ok(false);
-    }
-    // The ordered equality above pairs every walked entry with its
-    // manifest stat — zip, never a lookup that could miss.
-    for (walked, (path, stat)) in walked.iter().zip(&manifest.files) {
-        if walked.meta.len != stat.len {
-            return Ok(false);
-        }
-        // The mtime is advisory, never a verdict: a mismatch — a fresh
-        // write of identical bytes — falls through to the crc, the one
-        // content-based definition of "changed" (FileStat::eq), shared
-        // with the backends that report no mtime at all.
-        if let (Some(recorded), Some(current)) = (stat.mtime, walked.meta.mtime) {
-            if recorded == current {
-                continue;
-            }
-        }
-        // No mtime to consult — or a mismatch to prove: the crc.
-        let bytes = read_to_vec(walk.vfs(), path)?;
-        if stat.differs_from(&bytes) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+) -> Result<DriftSummary> {
+    let walked = walk.paths()?;
+    walked_drift_stat_first(walk.vfs(), walk.class(), &walked, manifest)
 }
 
 /// The guard stats of the walked files (a codec's views are never
