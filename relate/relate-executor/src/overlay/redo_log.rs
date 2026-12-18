@@ -149,22 +149,22 @@ const fn fold_bucket_stride() -> u64 {
     (size_of::<NodeId>() + size_of::<FoldTarget>() + 1) as u64
 }
 
-/// Explicit state machine for [`FoldIndex`]:
+/// Explicit lifecycle state machine for [`FoldIndex`]:
 /// - `Empty`: no unsealed `CreateNode` exists yet (zero allocation; `SET`-only
 ///   statements exit `try_fold` in one branch without scanning `ops`).
 /// - `Lazy { unsealed_start }`: at least one unsealed `CreateNode` exists at or
 ///   after `unsealed_start`, and no additive `SetNodeProp` has arrived yet
-///   (zero `IdMap` allocation or hashing on `CREATE`-only statements).
-/// - `Indexed`: materialized index of still-foldable `CreateNode` slots since
-///   the last seal.
-#[derive(Clone, Debug, Default)]
+///   (zero `IdMap` hashing or growth on `CREATE`-only statements).
+/// - `Indexed`: `FoldIndex::nodes` holds the active foldable `CreateNode` slots
+///   since the last seal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum FoldState {
     #[default]
     Empty,
     Lazy {
         unsealed_start: usize,
     },
-    Indexed(IdMap<NodeId, FoldTarget>),
+    Indexed,
 }
 
 fn apply_fold_op(nodes: &mut IdMap<NodeId, FoldTarget>, idx: usize, live: &LiveRedo) {
@@ -180,41 +180,19 @@ fn apply_fold_op(nodes: &mut IdMap<NodeId, FoldTarget>, idx: usize, live: &LiveR
     }
 }
 
-impl FoldState {
-    fn materialize(&mut self, ops: &[LiveRedo]) {
-        if let Self::Lazy { unsealed_start } = *self {
-            let mut nodes = IdMap::default();
-            for (offset, live) in ops[unsealed_start..].iter().enumerate() {
-                apply_fold_op(&mut nodes, unsealed_start + offset, live);
-            }
-            *self = Self::Indexed(nodes);
-        }
-    }
-
-    fn index(&self) -> Option<&IdMap<NodeId, FoldTarget>> {
-        match self {
-            Self::Empty | Self::Lazy { .. } => None,
-            Self::Indexed(nodes) => Some(nodes),
-        }
-    }
-
-    fn index_mut(&mut self) -> Option<&mut IdMap<NodeId, FoldTarget>> {
-        match self {
-            Self::Empty | Self::Lazy { .. } => None,
-            Self::Indexed(nodes) => Some(nodes),
-        }
-    }
-}
-
 /// Pure index of still-foldable `CreateNode` slots in [`RedoLog::ops`],
 /// tracking each target's slot index and billed property-map bytes.
 /// Snapshotted whole inside [`RedoCursor`] before sealing so rollback
 /// restores targets and billed bytes atomically.
 #[derive(Clone, Debug, Default)]
 struct FoldIndex {
-    /// Active foldable `CreateNode` state; cleared by [`Self::seal`] so
-    /// operations before a seal boundary cannot be folded into.
+    /// Active foldable `CreateNode` lifecycle; reset to [`FoldState::Empty`] by
+    /// [`Self::seal`] so operations before a seal boundary cannot be folded into.
     state: FoldState,
+    /// Materialized map of still-foldable `CreateNode` slots; populated only
+    /// while `state == FoldState::Indexed` and cleared in place by [`Self::seal`]
+    /// so retained capacity stays charged consistently across seal boundaries.
+    nodes: IdMap<NodeId, FoldTarget>,
     /// Cumulative property-map heap bytes billed for folded `CreateNode` payloads.
     billed_map_bytes: u64,
 }
@@ -241,30 +219,37 @@ impl FoldSlot<'_> {
 }
 
 impl FoldIndex {
-    /// Clear all foldable targets at a seal boundary. An already-materialized
-    /// `IdMap` clears in place so its workspace reservation stays invariant
-    /// across `seal()` and later `CREATE ... SET` batches reuse the allocation.
+    /// Clear all foldable targets and return to [`FoldState::Empty`]. Any
+    /// already-allocated `IdMap` clears in place so its workspace reservation
+    /// stays invariant across `seal()` and later `CREATE ... SET` batches reuse
+    /// the buffer while `CREATE`-only batches stay hashing-free in `Lazy`.
     fn seal(&mut self) {
-        match &mut self.state {
-            FoldState::Empty | FoldState::Lazy { .. } => self.state = FoldState::Empty,
-            FoldState::Indexed(nodes) => nodes.clear(),
-        }
+        self.nodes.clear();
+        self.state = FoldState::Empty;
     }
 
     fn entry(&mut self, id: NodeId, ops: &[LiveRedo]) -> Option<FoldSlot<'_>> {
-        self.state.materialize(ops);
-        let nodes = self.state.index_mut()?;
-        nodes.get_mut(&id).map(|target| FoldSlot {
+        match self.state {
+            FoldState::Empty => return None,
+            FoldState::Lazy { unsealed_start } => {
+                for (offset, live) in ops[unsealed_start..].iter().enumerate() {
+                    apply_fold_op(&mut self.nodes, unsealed_start + offset, live);
+                }
+                self.state = FoldState::Indexed;
+            }
+            FoldState::Indexed => {}
+        }
+        self.nodes.get_mut(&id).map(|target| FoldSlot {
             target,
             billed_map_bytes: &mut self.billed_map_bytes,
         })
     }
 
     /// Update the fold state for a newly appended `live` op at `idx`: record
-    /// the first unsealed `CreateNode` lazily, or maintain the materialized map
-    /// once folding is active.
+    /// the first unsealed `CreateNode` lazily, or maintain `nodes` once folding
+    /// is active.
     fn note_appended(&mut self, idx: usize, live: &LiveRedo) {
-        match &mut self.state {
+        match self.state {
             FoldState::Empty => {
                 if matches!(live, LiveRedo::CreateNode { .. }) {
                     self.state = FoldState::Lazy {
@@ -273,15 +258,13 @@ impl FoldIndex {
                 }
             }
             FoldState::Lazy { .. } => {}
-            FoldState::Indexed(nodes) => apply_fold_op(nodes, idx, live),
+            FoldState::Indexed => apply_fold_op(&mut self.nodes, idx, live),
         }
     }
 
     fn resident_bytes(&self) -> u64 {
-        let map_bytes = self.state.index().map_or(0, |nodes| {
-            crate::memory::id_map_heap(nodes.capacity(), fold_bucket_stride())
-        });
-        map_bytes + self.billed_map_bytes
+        crate::memory::id_map_heap(self.nodes.capacity(), fold_bucket_stride())
+            + self.billed_map_bytes
     }
 }
 
