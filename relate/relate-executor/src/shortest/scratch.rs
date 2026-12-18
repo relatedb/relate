@@ -256,6 +256,74 @@ pub(crate) struct BfsScratch {
     state: Option<Box<BfsScratchState>>,
 }
 
+enum BfsStorage {
+    Sparse { total_visited: usize },
+    Dense(DensePair),
+    DenseRefused,
+}
+
+impl Default for BfsStorage {
+    fn default() -> Self {
+        Self::Sparse { total_visited: 0 }
+    }
+}
+
+impl BfsStorage {
+    fn select_dense(&mut self, span: usize, allow_dense: bool) -> Option<&mut DensePair> {
+        self.select_dense_with(span, allow_dense, DensePair::try_new)
+    }
+
+    fn select_dense_with(
+        &mut self,
+        span: usize,
+        allow_dense: bool,
+        try_alloc: impl FnOnce(usize) -> Option<DensePair>,
+    ) -> Option<&mut DensePair> {
+        if !allow_dense || span == 0 {
+            return None;
+        }
+        match self {
+            Self::Dense(pair) => {
+                if span <= pair.len() {
+                    pair.reset();
+                    note_dense_reset();
+                    Some(pair)
+                } else {
+                    None
+                }
+            }
+            Self::DenseRefused => None,
+            Self::Sparse { total_visited } => {
+                if !should_promote(span, *total_visited) {
+                    return None;
+                }
+                match try_alloc(span) {
+                    Some(pair) => {
+                        *self = Self::Dense(pair);
+                        note_dense_promotion();
+                        match self {
+                            Self::Dense(pair) => Some(pair),
+                            Self::Sparse { .. } | Self::DenseRefused => {
+                                unreachable!("BfsStorage was just promoted to Dense")
+                            }
+                        }
+                    }
+                    None => {
+                        *self = Self::DenseRefused;
+                        None
+                    }
+                }
+            }
+        }
+    }
+
+    fn record_visited(&mut self, visited: usize) {
+        if let Self::Sparse { total_visited } = self {
+            *total_visited = total_visited.saturating_add(visited);
+        }
+    }
+}
+
 #[derive(Default)]
 struct BfsScratchState {
     hop_buf: HopBuf,
@@ -263,10 +331,8 @@ struct BfsScratchState {
     back_q: VecDeque<(NodeId, u32)>,
     front_map: Tree,
     back_map: Tree,
-    dense: Option<DensePair>,
+    storage: BfsStorage,
     runs: u32,
-    total_visited: usize,
-    dense_refused: bool,
 }
 
 impl BfsScratch {
@@ -294,46 +360,20 @@ impl BfsScratch {
         state.front_q.clear();
         state.back_q.clear();
 
-        let use_dense = if !allow_dense || span == 0 {
-            false
-        } else if let Some(pair) = state.dense.as_mut() {
-            if span <= pair.len() {
-                pair.reset();
-                note_dense_reset();
-                true
+        let (front_tree, back_tree) =
+            if let Some(pair) = state.storage.select_dense(span, allow_dense) {
+                (
+                    TreeView::Dense(&mut pair.front),
+                    TreeView::Dense(&mut pair.back),
+                )
             } else {
-                false
-            }
-        } else if !state.dense_refused && should_promote(span, state.total_visited) {
-            match DensePair::try_new(span) {
-                Some(pair) => {
-                    state.dense = Some(pair);
-                    note_dense_promotion();
-                    true
-                }
-                None => {
-                    state.dense_refused = true;
-                    false
-                }
-            }
-        } else {
-            false
-        };
-
-        let (front_tree, back_tree) = if use_dense {
-            let pair = state.dense.as_mut().expect("dense pair present");
-            (
-                TreeView::Dense(&mut pair.front),
-                TreeView::Dense(&mut pair.back),
-            )
-        } else {
-            state.front_map.clear();
-            state.back_map.clear();
-            (
-                TreeView::Sparse(&mut state.front_map),
-                TreeView::Sparse(&mut state.back_map),
-            )
-        };
+                state.front_map.clear();
+                state.back_map.clear();
+                (
+                    TreeView::Sparse(&mut state.front_map),
+                    TreeView::Sparse(&mut state.back_map),
+                )
+            };
 
         BidirBorrow {
             hop_buf: &mut state.hop_buf,
@@ -349,7 +389,7 @@ impl BfsScratch {
     pub(super) fn finish_bidir(&mut self, visited: usize) {
         let state = self.state_mut();
         state.runs = state.runs.saturating_add(1);
-        state.total_visited = state.total_visited.saturating_add(visited);
+        state.storage.record_visited(visited);
     }
 }
 
@@ -530,3 +570,6 @@ mod tests {
         assert_eq!(resets, 1);
     }
 }
+
+#[cfg(test)]
+mod model_check;

@@ -8,7 +8,7 @@ use relate_core::{NodeId, RelId, Result};
 
 use crate::hash_seed::IdMap;
 
-use super::dag::{CountOutcome, Dag, Layer, PathMode, ShortestCount, TrailOrder};
+use super::dag::{CountOutcome, Dag, Layer, ShortestCount, TrailOrder};
 use super::{FrontierEdges, Search};
 
 #[cfg(test)]
@@ -39,9 +39,9 @@ struct Grown {
 }
 
 impl Grown {
-    fn new(origin: NodeId, mode: PathMode) -> Self {
+    fn new(origin: NodeId, all: bool) -> Self {
         Self {
-            dag: Dag::new(origin, mode),
+            dag: Dag::new(origin, all),
             frontier: vec![origin],
             depth: 0,
             frontier_edges: FrontierEdges::default(),
@@ -105,7 +105,7 @@ impl Search<'_, '_> {
         mut stop: impl FnMut(NodeId, u32) -> Result<bool>,
         mut on_layer: impl FnMut(Layer<'_>) -> Result<bool>,
     ) -> Result<Dag> {
-        let mut grown = Grown::new(origin, PathMode::from_all(self.all));
+        let mut grown = Grown::new(origin, self.all);
         let mut stopped = stop(origin, 0)?;
         let mut halted = on_layer(grown.dag.layer(&[origin]))?;
         while !stopped && !halted && grown.depth < self.max {
@@ -271,8 +271,8 @@ impl Search<'_, '_> {
             ));
         }
         let back = self.reversed();
-        let mut from_start = Grown::new(start, PathMode::All);
-        let mut from_end = Grown::new(end, PathMode::All);
+        let mut from_start = Grown::new(start, true);
+        let mut from_end = Grown::new(end, true);
         loop {
             if from_start.frontier.is_empty() || from_end.frontier.is_empty() {
                 return Ok(None);

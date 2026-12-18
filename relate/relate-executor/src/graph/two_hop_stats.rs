@@ -17,6 +17,7 @@
 //! keys absent from the table return `None` rather than falsely claiming `0`.
 
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 
 use relate_core::NodeId;
 use relate_names::RelTypeId;
@@ -79,50 +80,48 @@ impl TwoHopKey {
 
 /// Bounded exact two-hop (Markov-2) middle-node count table.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(super) struct TwoHopTable {
-    entries: HashMap<TwoHopKey, u128>,
-    built: bool,
-    truncated: bool,
+pub(super) enum TwoHopTable {
+    #[default]
+    Unbuilt,
+    Built(HashMap<TwoHopKey, u128>),
+    Truncated,
 }
 
 impl TwoHopTable {
     /// Construct an empty, marked-built table ready to accumulate node counts.
     pub(super) fn new_built() -> Self {
-        Self {
-            entries: HashMap::new(),
-            built: true,
-            truncated: false,
-        }
+        Self::Built(HashMap::new())
     }
 
     /// Whether the table has been populated by a seal or wholesale rebuild.
     pub(super) fn is_built(&self) -> bool {
-        self.built
+        !matches!(self, Self::Unbuilt)
     }
 
     /// Whether the entry or per-node work cap was hit during build.
+    #[cfg(test)]
     pub(super) fn is_truncated(&self) -> bool {
-        self.truncated
+        matches!(self, Self::Truncated)
     }
 
     /// Number of distinct entries stored in the table.
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
-        self.entries.len()
+        match self {
+            Self::Built(entries) => entries.len(),
+            Self::Unbuilt | Self::Truncated => 0,
+        }
     }
 
     fn mark_truncated(&mut self) {
-        self.truncated = true;
-        // Drop partial prefix sums so callers never observe an undercounted
-        // figure after short-circuiting remaining nodes.
-        self.entries.clear();
+        *self = Self::Truncated;
     }
 
     /// Look up one two-hop count.
-    /// - Returns `None` if the table has not been built yet, or if the key is
-    ///   absent and the table was truncated.
-    /// - Returns `Some(0)` if the table is complete (`!truncated`) and the key
-    ///   has no matching two-hop paths.
+    /// - Returns `None` if the table has not been built yet, or if the table
+    ///   was truncated.
+    /// - Returns `Some(0)` if the table is complete (`Built`) and the key has
+    ///   no matching two-hop paths.
     pub(super) fn get(
         &self,
         shape: TwoHopShape,
@@ -130,32 +129,32 @@ impl TwoHopTable {
         first_type: RelTypeId,
         second_type: RelTypeId,
     ) -> Option<u128> {
-        if !self.built {
-            return None;
-        }
-        let key = TwoHopKey::new(shape, mid_label, first_type, second_type);
-        if let Some(&count) = self.entries.get(&key) {
-            Some(count)
-        } else if self.truncated {
-            None
-        } else {
-            Some(0)
+        match self {
+            Self::Unbuilt | Self::Truncated => None,
+            Self::Built(entries) => {
+                let key = TwoHopKey::new(shape, mid_label, first_type, second_type);
+                Some(entries.get(&key).copied().unwrap_or(0))
+            }
         }
     }
 
-    fn add_entry(&mut self, key: TwoHopKey, delta: u128) {
-        if delta == 0 || self.truncated {
-            return;
+    fn add_entry(&mut self, key: TwoHopKey, delta: u128) -> ControlFlow<()> {
+        if delta == 0 {
+            return ControlFlow::Continue(());
         }
-        if let Some(slot) = self.entries.get_mut(&key) {
+        let Self::Built(entries) = self else {
+            return ControlFlow::Break(());
+        };
+        if let Some(slot) = entries.get_mut(&key) {
             *slot = slot.saturating_add(delta);
-            return;
+            return ControlFlow::Continue(());
         }
-        if self.entries.len() >= MAX_TWO_HOP_ENTRIES {
+        if entries.len() >= MAX_TWO_HOP_ENTRIES {
             self.mark_truncated();
-            return;
+            return ControlFlow::Break(());
         }
-        self.entries.insert(key, delta);
+        entries.insert(key, delta);
+        ControlFlow::Continue(())
     }
 
     fn add_for_labels(
@@ -165,91 +164,67 @@ impl TwoHopTable {
         first_type: RelTypeId,
         second_type: RelTypeId,
         delta: u128,
-    ) {
-        if delta == 0 || self.truncated {
-            return;
-        }
-        // Record the unlabeled (all-middle-nodes) aggregate first so it has
-        // priority if the table ever approaches MAX_TWO_HOP_ENTRIES.
-        self.add_entry(TwoHopKey::new(shape, None, first_type, second_type), delta);
+    ) -> ControlFlow<()> {
+        self.add_entry(TwoHopKey::new(shape, None, first_type, second_type), delta)?;
         for &label in labels {
-            if self.truncated {
-                return;
-            }
             self.add_entry(
                 TwoHopKey::new(shape, Some(label), first_type, second_type),
                 delta,
-            );
+            )?;
         }
+        ControlFlow::Continue(())
+    }
+
+    fn accumulate(
+        &mut self,
+        shape: TwoHopShape,
+        labels: &[relate_names::LabelId],
+        pairs: impl Iterator<Item = ((RelTypeId, u64), (RelTypeId, u64))>,
+    ) -> ControlFlow<()> {
+        for ((t1, d1), (t2, d2)) in pairs {
+            if d1 == 0 || d2 == 0 {
+                continue;
+            }
+            let prod = u128::from(d1).saturating_mul(u128::from(d2));
+            self.add_for_labels(shape, labels, t1, t2, prod)?;
+        }
+        ControlFlow::Continue(())
     }
 
     /// Accumulate one middle node's contributions across all three two-hop
     /// shapes. `in_degs` and `out_degs` must each contain at most one entry per
-    /// distinct `type_id` for this node. Short-circuits immediately if the
-    /// table is already truncated or the node exceeds per-node type/label caps.
+    /// distinct `type_id` for this node. Returns `ControlFlow::Break(())` if
+    /// the table is not built or becomes truncated.
     pub(super) fn record_node(
         &mut self,
         labels: &[relate_names::LabelId],
         in_degs: &[(RelTypeId, u64)],
         out_degs: &[(RelTypeId, u64)],
-    ) {
-        if self.truncated {
-            return;
+    ) -> ControlFlow<()> {
+        if !matches!(self, Self::Built(_)) {
+            return ControlFlow::Break(());
         }
         if labels.len() > MAX_TWO_HOP_NODE_LABELS
             || in_degs.len().saturating_add(out_degs.len()) > MAX_TWO_HOP_NODE_TYPES
         {
             self.mark_truncated();
-            return;
+            return ControlFlow::Break(());
         }
-        // InOut: ()-[:t1]->(m)-[:t2]->()
-        for &(t1, d_in) in in_degs {
-            if d_in == 0 {
-                continue;
-            }
-            for &(t2, d_out) in out_degs {
-                if self.truncated {
-                    return;
-                }
-                if d_out == 0 {
-                    continue;
-                }
-                let prod = u128::from(d_in).saturating_mul(u128::from(d_out));
-                self.add_for_labels(TwoHopShape::InOut, labels, t1, t2, prod);
-            }
-        }
-        // OutOut: ()<-[:t1]-(m)-[:t2]->() (symmetric: i <= j covers every pair once)
-        for (i, &(t1, d1)) in out_degs.iter().enumerate() {
-            if d1 == 0 {
-                continue;
-            }
-            for &(t2, d2) in &out_degs[i..] {
-                if self.truncated {
-                    return;
-                }
-                if d2 == 0 {
-                    continue;
-                }
-                let prod = u128::from(d1).saturating_mul(u128::from(d2));
-                self.add_for_labels(TwoHopShape::OutOut, labels, t1, t2, prod);
-            }
-        }
-        // InIn: ()-[:t1]->(m)<-[:t2]-() (symmetric: i <= j covers every pair once)
-        for (i, &(t1, d1)) in in_degs.iter().enumerate() {
-            if d1 == 0 {
-                continue;
-            }
-            for &(t2, d2) in &in_degs[i..] {
-                if self.truncated {
-                    return;
-                }
-                if d2 == 0 {
-                    continue;
-                }
-                let prod = u128::from(d1).saturating_mul(u128::from(d2));
-                self.add_for_labels(TwoHopShape::InIn, labels, t1, t2, prod);
-            }
-        }
+        let in_out = in_degs
+            .iter()
+            .copied()
+            .flat_map(|a| out_degs.iter().copied().map(move |b| (a, b)));
+        self.accumulate(TwoHopShape::InOut, labels, in_out)?;
+        let out_out = out_degs
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &a)| out_degs[i..].iter().copied().map(move |b| (a, b)));
+        self.accumulate(TwoHopShape::OutOut, labels, out_out)?;
+        let in_in = in_degs
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &a)| in_degs[i..].iter().copied().map(move |b| (a, b)));
+        self.accumulate(TwoHopShape::InIn, labels, in_in)
     }
 
     /// Build a complete [`TwoHopTable`] from the wholesale rebuild's exact
@@ -287,11 +262,13 @@ impl TwoHopTable {
         }
         let mut table = Self::new_built();
         for (node, degs) in &per_node {
-            if table.is_truncated() {
+            let node_labels = labels.get(*node);
+            if table
+                .record_node(node_labels, &degs.incoming, &degs.outgoing)
+                .is_break()
+            {
                 break;
             }
-            let node_labels = labels.get(*node);
-            table.record_node(node_labels, &degs.incoming, &degs.outgoing);
         }
         table
     }
@@ -305,9 +282,6 @@ impl Graph {
         let mut table = TwoHopTable::new_built();
         let node_ids = self.nodes.keys();
         for node in node_ids {
-            if table.is_truncated() {
-                break;
-            }
             let live_labels = {
                 let Some(vers) = self.nodes.get(&node) else {
                     continue;
@@ -322,7 +296,12 @@ impl Graph {
             if in_degs.is_empty() && out_degs.is_empty() {
                 continue;
             }
-            table.record_node(&live_labels, &in_degs, &out_degs);
+            if table
+                .record_node(&live_labels, &in_degs, &out_degs)
+                .is_break()
+            {
+                break;
+            }
         }
         *self.two_hop_stats.lock().unwrap() = table;
     }

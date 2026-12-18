@@ -301,3 +301,40 @@ fn set_after_remove_does_not_reorder_before_remove() {
     assert_eq!(ops[1], remove_prop(1, "a"));
     assert_eq!(ops[2], set_prop(1, "a", Value::Int(2)));
 }
+
+#[test]
+fn cursor_restores_validated_watermark_together() {
+    let mut log = RedoLog::default();
+    assert!(log.validated_catalog().is_none());
+    log.push(node(1));
+    let before = log.cursor();
+    let (_, end) = log.unvalidated();
+    let cat = ValidatedCatalog::new(vec![relate_catalog::ConstraintDef {
+        name: "uniq_person_id".into(),
+        relationship: false,
+        label: "Person".into(),
+        properties: vec!["id".into()],
+        kind: "unique".into(),
+        property_type: None,
+        enforced_label: None,
+    }]);
+    log.remember_validated_catalog(cat.clone());
+    log.mark_validated(end);
+    assert_eq!(log.validated_catalog(), Some(&cat));
+    assert_eq!(log.unvalidated(), (vec![], 1));
+
+    log.push(node(2));
+    log.restore_cursor(before);
+    assert!(log.validated_catalog().is_none());
+    assert_eq!(log.unvalidated(), (vec![node(1)], 1));
+}
+
+#[test]
+fn cursor_only_mark_does_not_fabricate_catalog() {
+    let mut log = RedoLog::default();
+    log.push(node(1));
+    let (_, end) = log.unvalidated();
+    log.mark_validated(end);
+    assert!(log.validated_catalog().is_none());
+    assert_eq!(log.unvalidated(), (vec![], 1));
+}

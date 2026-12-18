@@ -76,7 +76,7 @@ fn write_timestamp_sentinel_rejected_before_changing_graph_state() {
         .unwrap();
     let pending_ts = graph.pending_commit_ts();
     let stats = graph.stats.lock().unwrap().nodes_created;
-    let redo = graph.pending_redo.lock().unwrap().clone();
+    let redo = graph.pending_redo_snapshot();
     graph.set_commit_ts(u64::MAX - 1);
 
     for err in [
@@ -89,8 +89,8 @@ fn write_timestamp_sentinel_rejected_before_changing_graph_state() {
         assert!(graph.in_write_window());
         assert_eq!(graph.pending_commit_ts(), pending_ts);
         assert_eq!(graph.stats.lock().unwrap().nodes_created, stats);
-        assert_eq!(*graph.pending_redo.lock().unwrap(), redo);
-        assert!(graph.record_redo.load(Ordering::Acquire));
+        assert_eq!(graph.pending_redo_snapshot(), redo);
+        assert!(graph.recording());
         assert_eq!(graph.commit_ts(), u64::MAX - 1);
     }
 
@@ -123,7 +123,7 @@ fn apply_redo_rejects_max_timestamp_before_installing_any_ops() {
     assert_eq!(graph.commit_ts(), 0);
     assert_eq!(graph.next_node_id(), 0);
     assert!(graph.all_node_ids().is_empty());
-    assert!(graph.pending_redo.lock().unwrap().is_empty());
+    assert!(graph.pending_redo_snapshot().is_empty());
 
     graph.apply_redo(ops, u64::MAX - 1).unwrap();
     assert_eq!(graph.commit_ts(), u64::MAX - 1);

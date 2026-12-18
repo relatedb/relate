@@ -9,7 +9,7 @@ use relate_planner::KeyStats;
 
 use super::accum::Accum;
 use super::gate::{gated, KeyClass};
-use super::{Phase, STALE_DIVISOR};
+use super::STALE_DIVISOR;
 use crate::graph::Graph;
 use crate::hash_seed::FxBuildHasher;
 
@@ -141,24 +141,15 @@ impl Graph {
             return;
         };
         let stale_after = (rows / STALE_DIVISOR).max(super::MIN_STALE_WRITES);
-        if label_state.writes > stale_after {
-            label_state.writes = 0;
+        if !label_state.finish_build(stale_after) {
+            return;
         }
-        // Lock order: the label's state, then the ledger, then the consult
-        // map. The ledger alone records which keys are published, so an
-        // eviction needs no other label's state.
         let mut ledger = state.ledger.lock().expect("ledger lock");
-        // Whether a consult can now answer differently: an admitted key is
-        // published (evicting another label's keys to make room, if need be).
         let mut changed = false;
         for (key, class, stats) in finished {
             changed |= ledger.publish(&state.published, (label, key), class, stats);
         }
         drop(ledger);
-        label_state.stale_after = stale_after;
-        label_state.phase = Phase::Built;
-        // After the published map changed (the epoch's contract); a label
-        // that published nothing leaves every answer as it was.
         if changed {
             state.bump_epoch();
         }

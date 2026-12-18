@@ -4,15 +4,16 @@
 //! ([`super::SealedArena`], ADR-0551 / ADR-0599).
 
 use std::mem::size_of;
+use std::num::NonZeroU32;
 
 use relate_core::RelId;
 use relate_names::RelTypeId;
 
-use crate::UsedSet;
-
+#[cfg(test)]
+use super::Tombstone;
 use super::{
-    hop_count, merge_chunk, reclaim, SealedRegion, Supersede, Tombstone, COMPACTION_DELTA_FLOOR,
-    PHYSICAL_READ_TS, RESTORE_SEAL_HOPS, STABILITY_SEAL_FLOOR,
+    hop_count, merge_chunk, SealedRegion, Supersede, COMPACTION_DELTA_FLOOR, PHYSICAL_READ_TS,
+    RESTORE_SEAL_HOPS, STABILITY_SEAL_FLOOR,
 };
 
 /// One hop in a typed chunk, as the chunk stores it: the rel id and its
@@ -67,6 +68,41 @@ impl From<Hop> for AdjHop {
     }
 }
 
+/// Two-pass stability baseline for the adaptive seal floor: `Unnoted` until
+/// noted inside the stability band, `Noted { len }` after one pass, and
+/// `Held { len }` once a second pass observes the same length; `reset` clears
+/// back to `Unnoted`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ChunkStability {
+    #[default]
+    Unnoted,
+    Noted {
+        len: NonZeroU32,
+    },
+    Held {
+        len: NonZeroU32,
+    },
+}
+
+impl ChunkStability {
+    fn note(&mut self, len: usize) {
+        let Some(len) = NonZeroU32::new(hop_count(len)) else {
+            *self = Self::Unnoted;
+            return;
+        };
+        *self = match *self {
+            Self::Noted { len: prev } | Self::Held { len: prev } if prev == len => {
+                Self::Held { len }
+            }
+            Self::Unnoted | Self::Noted { .. } | Self::Held { .. } => Self::Noted { len },
+        };
+    }
+
+    fn is_held_at(self, len: usize) -> bool {
+        matches!(self, Self::Held { len: held } if held.get() as usize == len)
+    }
+}
+
 /// One typed chunk of the delta tier: the header — `type_id` plus the
 /// presence boundary in the 4 bytes of padding the old `(u32, Vec)`
 /// tuple always carried — and the raw hop vector.
@@ -74,17 +110,11 @@ impl From<Hop> for AdjHop {
 /// `absent` counts the leading hops with no ts: `cmp_ts_desc` orders
 /// missing-ts hops first, so absence is always a prefix and the boundary
 /// is the chunk's whole presence state — `0` is all-present,
-/// `hops.len()` is all-absent, and between them the mixed chunk (a
-/// per-hop bitmap would spill a `Vec<u64>` — one word even for a
-/// ≤64-hop chunk — to say strictly less).
+/// `hops.len()` is all-absent, and between them the mixed chunk.
 ///
-/// `noted_len` + `held` are the two-pass stability baseline the adaptive
-/// seal floor reads: the hop count the previous fold pass noted, and
-/// whether a second pass found the same length — a chunk at the same
-/// length two passes running has stopped growing, so the
-/// [`STABILITY_SEAL_FLOOR`] arm seals it below the knee. The stride is
-/// 40 B — the u32 count and the bool fit the padding before the hop
-/// vector's own word — the entry size the floor arithmetic charts.
+/// `stability` tracks the two-pass stability baseline read by the adaptive
+/// seal floor (`STABILITY_SEAL_FLOOR`). The stride is 40 B — the entry size
+/// the floor arithmetic charts.
 #[derive(Clone, Debug)]
 pub(crate) struct DeltaChunk {
     pub type_id: RelTypeId,
@@ -94,15 +124,8 @@ pub(crate) struct DeltaChunk {
     /// [`Self::take_hops`]) and read through [`Self::absent_len`], so no
     /// outside writer can move `hops` and the boundary independently.
     absent: u32,
-    /// Hop count at the previous fold pass — 0 until first noted, which
-    /// no non-empty chunk equals, so an unnoted chunk is never
-    /// stability-sealed. Private: the baseline is written only by
-    /// [`DeltaChunk::set_baseline`].
-    noted_len: u32,
-    /// Whether the chunk held its noted length across a second pass —
-    /// what tells a chunk that paused for one interval from one that
-    /// stopped growing: only the latter seals.
-    held: bool,
+    /// Two-pass stability state for the adaptive seal floor.
+    stability: ChunkStability,
     pub hops: Vec<AdjHop>,
 }
 
@@ -115,8 +138,7 @@ impl DeltaChunk {
         Self {
             type_id,
             absent: 0,
-            noted_len: 0,
-            held: false,
+            stability: ChunkStability::Unnoted,
             hops: Vec::new(),
         }
     }
@@ -166,50 +188,21 @@ impl DeltaChunk {
         }
     }
 
-    /// Note the next pass's baseline — the one derivation of the hold: a
-    /// second pass at the same length, and 0 never holds (no non-empty
-    /// chunk equals it), so a reset to 0 clears both. `len` is
-    /// `arena::hop_count`-bounded.
     fn set_baseline(&mut self, len: usize) {
-        let len = hop_count(len);
-        self.held = len != 0 && self.noted_len == len;
-        self.noted_len = len;
+        self.stability.note(len);
     }
 
-    /// Whether the chunk is stability-eligible: at or above the stability
-    /// floor, at the length the previous pass noted, and held across a
-    /// second pass. The due rule's below-knee arm and the fold's below-floor
-    /// guard read this one fact, so a chunk the pass marked due for its
-    /// held length is never turned back at the guard.
-    fn stability_due(&self) -> bool {
-        self.hops.len() >= STABILITY_SEAL_FLOOR
-            && self.noted_len as usize == self.hops.len()
-            && self.held
+    pub(super) fn mark_sealed(&mut self) {
+        self.stability = ChunkStability::Unnoted;
     }
 
-    /// Whether this chunk is in the adaptive floor's band: the floor gates
-    /// it (no sealed hop stream to ratio against), and it sits at or above
-    /// the stability floor — a shorter chunk's baseline could never be
-    /// read, so it takes none — and below the knee.
-    /// [`TypedAdj::has_fold_work`] selects a node by this predicate and
-    /// [`TypedAdj::note_stable`] notes by it — one spelling, so the pass's
-    /// selector and the set it notes cannot drift apart.
-    fn in_stability_band(&self, sealed_len: usize) -> bool {
-        sealed_len == 0
-            && self.hops.len() >= STABILITY_SEAL_FLOOR
-            && self.hops.len() < COMPACTION_DELTA_FLOOR
+    fn in_stability_band(&self) -> bool {
+        self.hops.len() >= STABILITY_SEAL_FLOOR && self.hops.len() < COMPACTION_DELTA_FLOOR
     }
 
-    /// Whether the floor gate admits this chunk's fold — the chunk has no
-    /// sealed hop stream to ratio against, and it folds rather than waits:
-    /// at the knee's [`COMPACTION_DELTA_FLOOR`], or at the adaptive
-    /// [`STABILITY_SEAL_FLOOR`] because its length held across two passes.
-    /// The one spelling of the floor's admission: the due predicate's
-    /// floor arm reads it as the reason a chunk is due, and the fold's
-    /// action as the reason the fold merges instead of reclaiming
-    /// tombstones.
     fn floor_admits_fold(&self) -> bool {
-        self.hops.len() >= COMPACTION_DELTA_FLOOR || self.stability_due()
+        self.hops.len() >= COMPACTION_DELTA_FLOOR
+            || (self.in_stability_band() && self.stability.is_held_at(self.hops.len()))
     }
 
     /// The chunk's hops with ts presence resolved, in chunk order.
@@ -248,89 +241,7 @@ impl DeltaChunk {
     }
 }
 
-/// What a fold pass does with one selected chunk — the decision the
-/// selection makes, handed to the fold so the two never re-derive it.
-#[derive(Clone, Copy, Debug)]
-enum FoldAction {
-    /// Merge the chunk's delta into its sealed stream, reclaiming what the
-    /// horizon frees.
-    Fold,
-    /// The below-floor zero-hop region: reclaim only the tombstones that
-    /// name no position any more, the delta hops stay.
-    Reclaim,
-}
-
-/// One chunk a fold pass takes: its type, and the action the fold takes on
-/// it — the pair [`TypedAdj::due_chunks`] hands to
-/// [`TypedAdj::fold_due`]. The fields are private: a candidate is a
-/// decision token, read only by the selection that builds it and the fold
-/// that consumes it.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct FoldCandidate {
-    type_id: RelTypeId,
-    action: FoldAction,
-}
-
-/// The action the fold takes on `chunk` at `horizon`, or `None` when the
-/// chunk is not due (ADR-0551): a never-sealed chunk at the floor — the
-/// knee's 32, or the adaptive [`STABILITY_SEAL_FLOOR`] for a chunk whose
-/// length held across two passes — a delta past 25% of the sealed
-/// hops, or a tombstone reclaimable at the GC horizon. One walk over the
-/// chunk's sealed facts decides both, so due-ness and the action cannot
-/// drift apart. A free function because it reads the chunk and the sealed
-/// region together: the chunk's own policies stay self-only
-/// ([`DeltaChunk::floor_admits_fold`]), the region-aware ones live with
-/// [`TypedAdj`]'s.
-fn due_action(
-    chunk: &DeltaChunk,
-    sealed: Option<SealedRegion<'_>>,
-    horizon: u64,
-) -> Option<FoldAction> {
-    let type_id = chunk.type_id;
-    let delta = chunk.hops.len();
-    if let Some(region) = sealed {
-        if region.has_chunk(type_id) {
-            // A tombstone reclaimable at the horizon folds, a zero-hop
-            // chunk's too: nothing else would ever reclaim it. A zero-hop
-            // region the floor does not admit has no stream to merge, so
-            // its reclaim is the fold's only work — the one Reclaim.
-            if region.reclaimable(type_id, horizon) {
-                let sealed_len = region.chunk_len(type_id);
-                return Some(if sealed_len == 0 && !chunk.floor_admits_fold() {
-                    FoldAction::Reclaim
-                } else {
-                    FoldAction::Fold
-                });
-            }
-            let len = region.chunk_len(type_id);
-            if len > 0 {
-                return (delta * 4 > len).then_some(FoldAction::Fold);
-            }
-        }
-    }
-    // No chunk, or a zero-hop one (a never-sealed type that only recorded
-    // a tombstone): the floor still gates the first seal (the ratio
-    // against 0 sealed hops would seal every later hop on its own).
-    chunk.floor_admits_fold().then_some(FoldAction::Fold)
-}
-
-/// The tombstones that still name a position, as the fold's two arms read
-/// them: one whose id is in the sealed stream, or a delete's whose live
-/// delta hop it will hide once that hop folds in. The reclaim arm passes an
-/// empty sealed set — nothing is sealed for a type it reclaims — which
-/// leaves exactly its own rule.
-fn live_tombstones(
-    tombstones: Vec<Tombstone>,
-    sealed_ids: &UsedSet,
-    delta_ids: &UsedSet,
-) -> Vec<Tombstone> {
-    tombstones
-        .into_iter()
-        .filter(|t| {
-            sealed_ids.contains(&t.id) || (t.deleted.is_some() && delta_ids.contains(&t.id))
-        })
-        .collect()
-}
+mod fold;
 
 /// Heap of one node's adjacency chunks and hop buffers — beside the two
 /// strides it prices. The chunk-vector header is the id slot (ADR-0532),
@@ -684,173 +595,6 @@ impl TypedAdj {
                 &mut f,
             );
         }
-    }
-
-    /// The chunks the pass folds at `horizon`, each with the action the
-    /// fold takes on it. The caller takes the node's sealed region only
-    /// when this is non-empty, so a node that never folds has no entry.
-    pub(crate) fn due_chunks(
-        &self,
-        sealed: Option<SealedRegion<'_>>,
-        horizon: u64,
-    ) -> Vec<FoldCandidate> {
-        self.chunks
-            .iter()
-            .filter_map(|c| {
-                due_action(c, sealed, horizon).map(|action| FoldCandidate {
-                    type_id: c.type_id,
-                    action,
-                })
-            })
-            .collect()
-    }
-
-    /// Note every banded chunk's current length as its stability baseline —
-    /// the value the next pass's [`due_action`] compares against; the hold
-    /// against the previous note is [`DeltaChunk::set_baseline`]'s own
-    /// derivation. A chunk outside the band (ratio-gated, empty, or at the
-    /// knee) needs no baseline.
-    pub(crate) fn note_stable(&mut self, sealed: Option<SealedRegion<'_>>) {
-        for chunk in &mut self.chunks {
-            let sealed_len = Self::sealed_len(sealed, chunk.type_id);
-            if chunk.in_stability_band(sealed_len) {
-                chunk.set_baseline(chunk.hops.len());
-            }
-        }
-    }
-
-    /// Whether this node has anything to do at `horizon`: chunks the fold
-    /// would take, or stability baselines to note — the one spelling of the
-    /// pass's visit rule, so the graph side only asks and walks. One
-    /// non-allocating walk: the candidates themselves are produced once,
-    /// under the write guard, by [`Self::fold_at`].
-    pub(crate) fn has_fold_work(&self, sealed: Option<SealedRegion<'_>>, horizon: u64) -> bool {
-        self.chunks.iter().any(|c| {
-            due_action(c, sealed, horizon).is_some()
-                || c.in_stability_band(Self::sealed_len(sealed, c.type_id))
-        })
-    }
-
-    /// The node's whole fold pass at `horizon`, under the caller's write
-    /// guard: select, fold, then note the survivors' lengths — the value
-    /// the next pass's adaptive floor reads.
-    pub(crate) fn fold_at(&mut self, sealed: SealedRegion<'_>, horizon: u64) {
-        let candidates = self.due_chunks(Some(sealed), horizon);
-        self.fold_due(sealed, &candidates, horizon);
-        self.note_stable(Some(sealed));
-    }
-
-    /// Fold the selected chunks. Returns whether anything was folded.
-    fn fold_due(
-        &mut self,
-        sealed: SealedRegion<'_>,
-        candidates: &[FoldCandidate],
-        horizon: u64,
-    ) -> bool {
-        let mut changed = false;
-        for candidate in candidates {
-            // A selected chunk is still there when its turn comes:
-            // `fold_chunk` removes only the chunk it just folded, and the
-            // selection holds each type id once.
-            let ci = self
-                .chunks
-                .iter()
-                .position(|c| c.type_id == candidate.type_id)
-                .expect("a selected chunk is still present");
-            // The action dispatch happens where it is held: the reclaim is
-            // the sibling method's whole work and runs before any take, the
-            // fold has no early arm of its own.
-            changed |= match candidate.action {
-                FoldAction::Reclaim => self.reclaim_orphans(sealed, ci),
-                FoldAction::Fold => self.fold_chunk(sealed, ci, horizon),
-            };
-        }
-        changed
-    }
-
-    /// Fold the chunk at `ci` into its sealed stream. An empty delta with
-    /// no reclaimable tombstone is a true no-op (no re-encode, ADR-0551).
-    fn fold_chunk(&mut self, sealed: SealedRegion<'_>, ci: usize, horizon: u64) -> bool {
-        // The chunk's own header, read once: the delta writes go through
-        // `ci` and the sealed ones through this type id, so the two can
-        // never name different types.
-        let type_id = self.chunks[ci].type_id;
-        let mut delta = self.chunks[ci].take_hops();
-        // `decoded` and `tombstones` answer empty for a type with no sealed
-        // entry, so the absence contract needs no branch here.
-        let (mut hops, tombstones) = (sealed.decoded(type_id), sealed.tombstones(type_id));
-
-        if hops.is_empty() && delta.is_empty() && tombstones.is_empty() {
-            return false;
-        }
-        let (sealed_hops, sealed_tombstones) = (hops.len(), tombstones.len());
-        let kept = reclaim(&mut hops, &mut delta, tombstones, horizon);
-        let sealed_ids: UsedSet = hops.iter().map(|h| h.id).collect();
-        let delta_ids: UsedSet = delta.iter().map(|h| h.id).collect();
-        let kept = live_tombstones(kept, &sealed_ids, &delta_ids);
-        // A tombstone whose sealed stamp is below its delete stamp cannot
-        // fold with the id's live delta hop: it would hide the hop from
-        // every reader at or after the sealed stamp, and a reader between
-        // the two stamps still needs it. That is a reposition (no delete
-        // stamp), or a delete that followed one. A delete that superseded
-        // the sealed position itself hides the hop no earlier than its own
-        // delete, so the hop folds in under its tombstone (and the reclaim
-        // drops both at the horizon).
-        let reclaimed = hops.len() != sealed_hops || kept.len() != sealed_tombstones;
-        if kept
-            .iter()
-            .any(|t| t.deleted != Some(t.xmax) && delta_ids.contains(&t.id))
-        {
-            // The reclaim still applies to the sealed stream; only the delta
-            // hop waits for its own delete stamp, so its hops stay delta.
-            let written = reclaimed && sealed.put_chunk(type_id, &hops, kept);
-            self.chunks[ci].set_hops(delta);
-            return written;
-        }
-        hops.extend_from_slice(&delta);
-        hops.sort_unstable_by(cmp_ts_desc);
-        if !sealed.put_chunk(type_id, &hops, kept) {
-            // The walls refused the append (ADR-0599): the sealed stream is
-            // untouched, and `hops` carries its old hops merged in, so the
-            // delta goes back exactly as it came — never re-derived from
-            // the merged list, which would duplicate the sealed hops.
-            self.chunks[ci].set_hops(delta);
-            return false;
-        }
-        if hops.is_empty() {
-            // Fully reclaimed: the layout does not depend on when the fold
-            // fired, and the type's iteration slot goes with it.
-            self.chunks.remove(ci);
-        } else {
-            // The fold consumed the chunk's hops into the sealed stream, so
-            // its stability baseline — the noted length and its hold — goes
-            // with them: a chunk that grows again starts unnoted and must
-            // hold its new length across two passes before it seals on
-            // stability.
-            self.chunks[ci].set_baseline(0);
-        }
-        true
-    }
-
-    /// The reclaim arm's work ([`FoldAction::Reclaim`]): a zero-hop region
-    /// is a never-sealed type that only recorded tombstones, so below the
-    /// floor the fold is the reclaim of the tombstones that name no
-    /// position any more — a hop the chain GC already pruned — and the
-    /// region goes with the last one. The delta hops stay in the chunk,
-    /// read in place: this arm never takes them.
-    fn reclaim_orphans(&mut self, sealed: SealedRegion<'_>, ci: usize) -> bool {
-        let type_id = self.chunks[ci].type_id;
-        let tombstones = sealed.tombstones(type_id);
-        let sealed_tombstones = tombstones.len();
-        let delta_ids: UsedSet = self.chunks[ci].hops.iter().map(|h| h.id).collect();
-        // Nothing is sealed for this type, so only a delete's tombstone can
-        // still name a position.
-        let kept = live_tombstones(tombstones, &UsedSet::default(), &delta_ids);
-        if kept.len() == sealed_tombstones {
-            // Nothing to reclaim: the region stays exactly as it was.
-            return false;
-        }
-        sealed.put_chunk(type_id, &[], kept)
     }
 
     /// The mut twin of [`Self::chunk_ref`] — the one find-chunk spelling the

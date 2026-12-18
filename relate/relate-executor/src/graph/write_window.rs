@@ -7,6 +7,252 @@
 
 use super::*;
 
+const NO_ACTIVE_WRITE: u64 = u64::MAX;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::graph) enum RestoreGate {
+    Open,
+    Closed,
+}
+
+#[derive(Debug)]
+pub(in crate::graph) enum RedoMode {
+    Recording(Vec<RedoOp>),
+    Replaying,
+}
+
+#[derive(Debug, Default)]
+pub(in crate::graph) enum WritePhase {
+    #[default]
+    Restoring,
+    Idle,
+    Writing {
+        redo: RedoMode,
+        return_to: RestoreGate,
+    },
+}
+
+impl WritePhase {
+    pub(super) fn check_restoring(&self) -> Result<()> {
+        match self {
+            Self::Restoring => Ok(()),
+            Self::Writing { .. } => Err(relate_core::Error::storage(
+                "checkpoint restore while a write is open",
+            )),
+            Self::Idle => Err(relate_core::Error::storage(
+                "checkpoint restore into a graph with committed writes",
+            )),
+        }
+    }
+
+    pub(super) fn close_restoring(&mut self) {
+        if matches!(self, Self::Restoring) {
+            *self = Self::Idle;
+        }
+    }
+
+    pub(super) fn begin_write(&mut self, write_ts: u64) -> Result<()> {
+        if write_ts == NO_ACTIVE_WRITE {
+            return Err(relate_core::Error::execution("write timestamp exhausted"));
+        }
+        let return_to = match *self {
+            Self::Restoring => RestoreGate::Open,
+            Self::Idle => RestoreGate::Closed,
+            Self::Writing { .. } => {
+                return Err(relate_core::Error::execution("write window already open"));
+            }
+        };
+        *self = Self::Writing {
+            redo: RedoMode::Recording(Vec::new()),
+            return_to,
+        };
+        Ok(())
+    }
+
+    pub(super) fn begin_replay(&mut self, commit_ts: u64) -> Result<()> {
+        if commit_ts == NO_ACTIVE_WRITE {
+            return Err(relate_core::Error::execution("write timestamp exhausted"));
+        }
+        let return_to = match *self {
+            Self::Restoring => RestoreGate::Open,
+            Self::Idle => RestoreGate::Closed,
+            Self::Writing { return_to, .. } => return_to,
+        };
+        *self = Self::Writing {
+            redo: RedoMode::Replaying,
+            return_to,
+        };
+        Ok(())
+    }
+
+    pub(super) fn finish_commit(&mut self) {
+        *self = Self::Idle;
+    }
+
+    pub(super) fn finish_abort(&mut self) {
+        if let Self::Writing { return_to, .. } = *self {
+            *self = match return_to {
+                RestoreGate::Open => Self::Restoring,
+                RestoreGate::Closed => Self::Idle,
+            };
+        }
+    }
+
+    pub(super) fn recording_ops(&self) -> Option<&[RedoOp]> {
+        match self {
+            Self::Writing {
+                redo: RedoMode::Recording(ops),
+                ..
+            } => Some(ops.as_slice()),
+            Self::Restoring
+            | Self::Idle
+            | Self::Writing {
+                redo: RedoMode::Replaying,
+                ..
+            } => None,
+        }
+    }
+
+    pub(super) fn recording_ops_mut(&mut self) -> Option<&mut Vec<RedoOp>> {
+        match self {
+            Self::Writing {
+                redo: RedoMode::Recording(ops),
+                ..
+            } => Some(ops),
+            Self::Restoring
+            | Self::Idle
+            | Self::Writing {
+                redo: RedoMode::Replaying,
+                ..
+            } => None,
+        }
+    }
+
+    pub(super) fn is_recording(&self) -> bool {
+        self.recording_ops().is_some()
+    }
+
+    pub(super) fn push_redo(&mut self, op: RedoOp) {
+        if let Some(ops) = self.recording_ops_mut() {
+            ops.push(op);
+        }
+    }
+
+    pub(super) fn take_redo(&mut self) -> Vec<RedoOp> {
+        self.recording_ops_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn deleted_rel_ids(&self) -> Vec<RelId> {
+        self.recording_ops()
+            .into_iter()
+            .flatten()
+            .filter_map(|op| match op {
+                RedoOp::DeleteRel { id } => Some(*id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_writing(&self) -> bool {
+        matches!(self, Self::Writing { .. })
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_redo_snapshot(&self) -> Vec<RedoOp> {
+        self.recording_ops().unwrap_or(&[]).to_vec()
+    }
+}
+
+/// Synchronized holder for [`WritePhase`] and the lock-free active write
+/// timestamp (`NO_ACTIVE_WRITE` when no write window is open).
+#[derive(Debug)]
+pub(in crate::graph) struct WriteWindow {
+    phase: RwLock<WritePhase>,
+    active_ts: AtomicU64,
+}
+
+impl Default for WriteWindow {
+    fn default() -> Self {
+        Self {
+            phase: RwLock::new(WritePhase::Restoring),
+            active_ts: AtomicU64::new(NO_ACTIVE_WRITE),
+        }
+    }
+}
+
+impl WriteWindow {
+    pub(super) fn is_writing(&self) -> bool {
+        self.active_ts.load(Ordering::Acquire) != NO_ACTIVE_WRITE
+    }
+
+    pub(super) fn active_write_ts(&self) -> Option<u64> {
+        let ts = self.active_ts.load(Ordering::Acquire);
+        (ts != NO_ACTIVE_WRITE).then_some(ts)
+    }
+
+    pub(super) fn check_restoring(&self) -> Result<()> {
+        self.phase.read().unwrap().check_restoring()
+    }
+
+    pub(super) fn close_restoring(&self) {
+        self.phase.write().unwrap().close_restoring();
+    }
+
+    pub(super) fn begin_write(&self, write_ts: u64) -> Result<()> {
+        let mut phase = self.phase.write().unwrap();
+        phase.begin_write(write_ts)?;
+        self.active_ts.store(write_ts, Ordering::Release);
+        Ok(())
+    }
+
+    pub(super) fn begin_replay(&self, commit_ts: u64) -> Result<()> {
+        let mut phase = self.phase.write().unwrap();
+        phase.begin_replay(commit_ts)?;
+        self.active_ts.store(commit_ts, Ordering::Release);
+        Ok(())
+    }
+
+    pub(super) fn finish_commit(&self) {
+        let mut phase = self.phase.write().unwrap();
+        phase.finish_commit();
+        self.active_ts.store(NO_ACTIVE_WRITE, Ordering::Release);
+    }
+
+    pub(super) fn finish_abort(&self) {
+        let mut phase = self.phase.write().unwrap();
+        phase.finish_abort();
+        self.active_ts.store(NO_ACTIVE_WRITE, Ordering::Release);
+    }
+
+    pub(super) fn is_recording(&self) -> bool {
+        self.is_writing() && self.phase.read().unwrap().is_recording()
+    }
+
+    pub(super) fn push_redo(&self, op: RedoOp) {
+        if self.is_writing() {
+            self.phase.write().unwrap().push_redo(op);
+        }
+    }
+
+    pub(super) fn take_redo(&self) -> Vec<RedoOp> {
+        self.phase.write().unwrap().take_redo()
+    }
+
+    pub(super) fn commit_payload(&self) -> Option<(u64, Vec<RelId>)> {
+        let phase = self.phase.read().unwrap();
+        let ts = self.active_write_ts()?;
+        Some((ts, phase.deleted_rel_ids()))
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_redo_snapshot(&self) -> Vec<RedoOp> {
+        self.phase.read().unwrap().pending_redo_snapshot()
+    }
+}
+
 impl Graph {
     /// Begin a write statement: versions get xmin = commit_ts+1 until publish.
     /// Returns `Execution` if the next timestamp is the unsupported sentinel.
@@ -23,24 +269,31 @@ impl Graph {
     /// Begin a write with an explicit txn id (ADR-0015 optimistic snapshot).
     /// Returns `Execution` if `write_ts` is the unsupported sentinel.
     pub fn begin_write_at(&self, write_ts: u64) -> Result<()> {
-        if write_ts == u64::MAX {
-            return Err(relate_core::Error::execution("write timestamp exhausted"));
-        }
+        self.write_window.begin_write(write_ts)?;
         self.write_epoch.fetch_add(1, Ordering::Release);
-        self.in_write.store(true, Ordering::Release);
-        self.write_ts.store(write_ts, Ordering::Release);
-        self.pending_redo.lock().unwrap().clear();
-        self.record_redo.store(true, Ordering::Release);
         self.reset_stats();
         Ok(())
     }
 
+    pub(super) fn begin_replay(&self, commit_ts: u64) -> Result<()> {
+        self.write_window.begin_replay(commit_ts)?;
+        self.write_epoch.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
     pub fn pending_commit_ts(&self) -> u64 {
-        self.write_ts.load(Ordering::Acquire)
+        self.write_window
+            .active_write_ts()
+            .unwrap_or_else(|| self.commit_ts())
     }
 
     pub fn take_redo(&self) -> Vec<RedoOp> {
-        std::mem::take(&mut *self.pending_redo.lock().unwrap())
+        self.write_window.take_redo()
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_redo_snapshot(&self) -> Vec<RedoOp> {
+        self.write_window.pending_redo_snapshot()
     }
 
     /// The write window's one close: publish `commit_ts`, feed the
@@ -60,17 +313,7 @@ impl Graph {
         // newer delta version, exactly as before.
         self.publish_to_prop_store(commit_ts);
         self.set_commit_ts(commit_ts);
-        self.close_window();
-        self.close_restoring();
-    }
-
-    /// Drop the in-flight flag and the buffered redo — the half of the
-    /// window's end a commit and an abort share. An abort leaves the restore
-    /// phase alone: it never opened a load, and the phase is the load's
-    /// guard, not the write's.
-    fn close_window(&self) {
-        self.in_write.store(false, Ordering::Release);
-        self.pending_redo.lock().unwrap().clear();
+        self.write_window.finish_commit();
     }
 
     /// Publish after WAL fsync.
@@ -79,17 +322,10 @@ impl Graph {
         // buffer before the window's close clears it — reclaimed below
         // once no pinned snapshot can see them. The apply path collects
         // its own (its redo recorder is off) and reclaims at its tail.
-        let deleted: Vec<RelId> = self
-            .pending_redo
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|op| match op {
-                RedoOp::DeleteRel { id } => Some(*id),
-                _ => None,
-            })
-            .collect();
-        self.end_write(self.write_ts.load(Ordering::Acquire));
+        let Some((commit_ts, deleted)) = self.write_window.commit_payload() else {
+            return;
+        };
+        self.end_write(commit_ts);
         self.reclaim_unpinned_rel_deletes(&deleted);
     }
 
@@ -138,7 +374,10 @@ impl Graph {
     }
 
     pub fn abort_write(&self) {
-        let ts = self.write_ts.load(Ordering::Acquire);
+        self.abort_write_at(self.pending_commit_ts());
+    }
+
+    pub(super) fn abort_write_at(&self, ts: u64) {
         self.nodes.retain(|_, vers| vers.abort(ts));
         self.rels.retain(|_, vers| vers.abort(ts));
         // An aborted write never reaches the attached store's feed.
@@ -148,6 +387,6 @@ impl Graph {
         self.rebuild_property_counts();
         self.rebuild_indexes();
         self.write_epoch.fetch_add(1, Ordering::Release);
-        self.close_window();
+        self.write_window.finish_abort();
     }
 }

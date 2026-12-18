@@ -5,32 +5,27 @@
 use relate_names::PropKeyId;
 use rustc_hash::FxHashMap;
 
-use super::{Column, ColumnState, NodeId, Val};
+use super::{FaithfulColumn, NodeId, Val};
 
-/// Move the gathered values into per-key `(value, row)` entries in value
-/// order. The column arrays are already built, so the values have no other
-/// reader.
 pub(super) fn side_index(
-    columns: &mut FxHashMap<PropKeyId, Column>,
+    columns: FxHashMap<PropKeyId, FaithfulColumn>,
 ) -> FxHashMap<PropKeyId, Vec<(Val, NodeId)>> {
     let mut side: FxHashMap<PropKeyId, Vec<(Val, NodeId)>> = FxHashMap::default();
-    for (kid, column) in columns.iter_mut() {
-        let mut entries: Vec<(Val, NodeId)> =
-            match std::mem::replace(&mut column.state, ColumnState::Empty) {
-                ColumnState::Int(values) => values
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(row, value)| value.map(|value| (Val::Int(value), row as NodeId)))
-                    .collect(),
-                ColumnState::Str(values) => values
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(row, value)| value.map(|value| (Val::Str(value), row as NodeId)))
-                    .collect(),
-                ColumnState::Empty | ColumnState::Poisoned => Vec::new(),
-            };
+    for (kid, state) in columns {
+        let mut entries: Vec<(Val, NodeId)> = match state {
+            FaithfulColumn::Int(values) => values
+                .into_iter()
+                .enumerate()
+                .filter_map(|(row, value)| value.map(|value| (Val::Int(value), row as NodeId)))
+                .collect(),
+            FaithfulColumn::Str(values) => values
+                .into_iter()
+                .enumerate()
+                .filter_map(|(row, value)| value.map(|value| (Val::Str(value), row as NodeId)))
+                .collect(),
+        };
         entries.sort_by(|a, b| a.0.cmp(&b.0));
-        side.insert(*kid, entries);
+        side.insert(kid, entries);
     }
     side
 }

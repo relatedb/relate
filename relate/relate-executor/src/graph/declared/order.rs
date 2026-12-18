@@ -584,67 +584,84 @@ where
 }
 
 pub(super) fn insert_order(st: &mut RangeIndex, value: &Value, id: NodeId) {
-    // The one posting-destination classification, consulted by the
-    // posting arms and the live reconciliation alike. Two contracts
-    // follow: the forward maps and `unbounded` are the per-version
-    // superset (ADR-0018; `unbounded` gates comparison seeks at ANY
-    // statement snapshot, so a superseded out-of-window temporal must
-    // keep its mark), while `unposted` — the aggregate reads'
-    // exactness-window mark — is written only by the drain's
-    // `reconcile_live`, from the live value.
     let d = Destinations::of(value);
-    if let Some(k) = d.order {
-        post(&mut st.by_node, &mut st.order, id, k);
+    match d.range {
+        RangeTarget::Ordered(k) => post(&mut st.by_node, &mut st.order, id, k),
+        RangeTarget::Unbounded => {
+            st.unbounded.insert(id);
+        }
+        RangeTarget::None => {}
     }
-    if d.unbounded {
-        st.unbounded.insert(id);
-    }
-    if let Some(gk) = d.eq {
+    if let Some(gk) = d.eq_side {
         post(&mut st.eq_by_node, &mut st.eq_only, id, gk);
     }
 }
 
-/// Where one value lands in the index's maps — the one classification,
-/// computed once per value and consumed by [`insert_order`]'s posting
-/// arms and [`RangeIndex::reconcile_live`]'s reach question alike. The
-/// destinations are independent, not exclusive: a zoned DateTime posts
-/// `order` AND `eq_only`, an out-of-window temporal posts `unbounded`
-/// AND `eq_only`. A NaN (alone or inside a list or map) is the one value
-/// with no destination at all.
+/// How a value participates in the ordered range map.
+enum RangeTarget {
+    /// A temporal outside the order-key window: posts nothing in `order`, marks
+    /// `unbounded` so comparison seeks decline, and still uses `eq_only` for `=`.
+    Unbounded,
+    /// A sortable value keyed in `order`; answers `=` directly unless its order
+    /// key is finer than the index identity (zoned `DateTime`).
+    Ordered(OrderKey),
+    /// Carries no order key and is not an out-of-window temporal.
+    None,
+}
+
+/// Which map answers `=` for a value — shared by posting (`Destinations::of`)
+/// and lookup (`equality_postings`).
+enum EqualityTarget {
+    /// Served directly from `RangeIndex::order` under the value's `OrderKey`.
+    Order(OrderKey),
+    /// Served from `RangeIndex::eq_only` under the value's `GroupKey`.
+    SideMap(GroupKey),
+    /// Unpostable (e.g. NaN alone or nested).
+    None,
+}
+
+/// Where one value lands across `RangeIndex`'s maps: computed once per value
+/// for both `insert_order` and `RangeIndex::reconcile_live`. A zoned `DateTime`
+/// posts to both `order` and `eq_only`; an out-of-window temporal marks
+/// `unbounded` and posts to `eq_only`; a NaN reaches no map.
 struct Destinations {
-    /// Its own order key, when the value sorts.
-    order: Option<OrderKey>,
-    /// A temporal outside the order window.
-    unbounded: bool,
-    /// Its index identity, when `=` needs the side map.
-    eq: Option<GroupKey>,
+    range: RangeTarget,
+    eq_side: Option<GroupKey>,
 }
 
 impl Destinations {
-    /// The admission is decided here, in the direction the predicate
-    /// reads: the `eq_only` copy is admitted when there is no order key
-    /// or the key is finer than the `=` identity
-    /// ([`order_key_finer_than_equality`] — a zoned `DateTime` orders by
-    /// instant, so its key cannot answer `=` alone). Each field is then a
-    /// real destination and `reaches_a_map` stays exact.
-    fn of(value: &Value) -> Self {
-        let order = order_key(value);
-        Destinations {
-            eq: if order.is_none() || order_key_finer_than_equality(value) {
-                GroupKey::for_property_index(value)
-            } else {
-                None
-            },
-            // The order key is derived once: an out-of-window temporal is
-            // one that has no key, read off the `order` already bound.
-            unbounded: matches!(value, Value::Temporal(_)) && order.is_none(),
-            order,
+    fn classify_equality(value: &Value, order: Option<OrderKey>) -> EqualityTarget {
+        if !order_key_finer_than_equality(value) {
+            if let Some(key) = order {
+                return EqualityTarget::Order(key);
+            }
+        }
+        match GroupKey::for_property_index(value) {
+            Some(gk) => EqualityTarget::SideMap(gk),
+            None => EqualityTarget::None,
         }
     }
 
-    /// Whether the value reaches any of the index's maps.
+    fn equality_target(value: &Value) -> EqualityTarget {
+        Self::classify_equality(value, order_key(value))
+    }
+
+    fn of(value: &Value) -> Self {
+        let order = order_key(value);
+        let range = match order.clone() {
+            Some(key) => RangeTarget::Ordered(key),
+            None if matches!(value, Value::Temporal(_)) => RangeTarget::Unbounded,
+            None => RangeTarget::None,
+        };
+        let eq_side = match Self::classify_equality(value, order) {
+            EqualityTarget::SideMap(gk) => Some(gk),
+            EqualityTarget::Order(_) | EqualityTarget::None => None,
+        };
+        Destinations { range, eq_side }
+    }
+
     fn reaches_a_map(&self) -> bool {
-        self.order.is_some() || self.unbounded || self.eq.is_some()
+        !matches!(self.range, RangeTarget::None) || self.eq_side.is_some()
     }
 }
 
@@ -698,12 +715,11 @@ fn order_key_finer_than_equality(value: &Value) -> bool {
 }
 
 fn equality_postings<'a>(st: &'a RangeIndex, value: &Value) -> Option<&'a Postings> {
-    if !order_key_finer_than_equality(value) {
-        if let Some(k) = order_key(value) {
-            return st.order.get(&k);
-        }
+    match Destinations::equality_target(value) {
+        EqualityTarget::Order(key) => st.order.get(&key),
+        EqualityTarget::SideMap(gk) => st.eq_only.get(&gk),
+        EqualityTarget::None => None,
     }
-    st.eq_only.get(&GroupKey::for_property_index(value)?)
 }
 
 pub(super) fn collect_range(

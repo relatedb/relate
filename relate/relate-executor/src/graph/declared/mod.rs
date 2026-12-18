@@ -142,7 +142,7 @@ impl Graph {
         self.indexes
             .gram_pairs
             .get(&pk)
-            .map(|st| (st.grams.len(), st.dirty.len()))
+            .map(|st| (st.gram_count(), st.dirty_len()))
     }
 
     pub(super) fn materialize_detail(&self, detail: &IndexDetailSpec) {
@@ -371,7 +371,7 @@ impl Graph {
     pub(super) fn declared_index_census(&self) -> DeclaredCensus {
         use std::mem::size_of;
 
-        use crate::memory::{hashset_i64_bytes, vec_heap, OVERHEAD_MAP_ENTRY};
+        use crate::memory::{hashset_i64_bytes, vec_heap, OVERHEAD_MAP_ENTRY, OVERHEAD_POSTING};
 
         let mut c = DeclaredCensus::default();
         for pair in self.indexes.range_pairs.iter() {
@@ -405,9 +405,9 @@ impl Graph {
         }
         for pair in self.indexes.gram_pairs.iter() {
             c.text_pairs += 1;
-            let grams = pair.value().grams.len() as u64;
+            let grams = pair.value().gram_count() as u64;
             c.text_grams += grams;
-            c.text_bytes += grams * 8;
+            c.text_bytes += grams * OVERHEAD_POSTING;
         }
         for pair in self.indexes.point_pairs.iter() {
             c.point_pairs += 1;
@@ -461,8 +461,8 @@ mod tests {
         text::gram_insert(&mut st, &Arc::from("abc"), 10);
         text::gram_insert(&mut st, &Arc::from("zzz"), 11);
         text::gram_remove_node(&mut st, 10);
-        assert!(st.grams.values().all(|ids| !ids.holds(10)));
-        assert!(st.grams.values().any(|ids| ids.holds(11)));
+        assert!(!st.any_gram_holds(10));
+        assert!(st.any_gram_holds(11));
     }
 
     /// `finish_ids` re-checks posted candidates on the raw version (LABS-853):

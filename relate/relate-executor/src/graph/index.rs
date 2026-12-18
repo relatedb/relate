@@ -5,18 +5,8 @@ use relate_names::PropKeyId;
 use super::build_counter::BuildCounter;
 use super::*;
 
-/// Lazily materialized equality postings for one `(class, key)` pair
-/// (ADR-0063): the postings are a **superset** of true matches — stale ids
-/// from overwritten/deleted versions are filtered by the seek's residual
-/// snapshot re-verification (ADR-0018). A pair exists only after an
-/// equality seek materialized it; writes to unmaterialized pairs cost
-/// nothing, writes after materialization dirty-mark the entity. A node
-/// pair's class is a label id; a relationship pair's class is a type id
-/// (ADR-0185); the ids share `NodeId`'s/`RelId`'s `i64` shape.
 #[derive(Debug, Default)]
-pub(super) struct PropPairIndex {
-    /// True once the pair has been built from the label index at least once.
-    pub(super) built: bool,
+pub(super) struct BuiltPropPair {
     /// Property value → ids that have carried it for this pair.
     pub(super) postings: super::pair_postings::PairPostings,
     /// Ids whose **current** version carries a value the pair cannot post
@@ -28,6 +18,34 @@ pub(super) struct PropPairIndex {
     pub(super) unposted: super::unposted::UnpostedMark,
     /// Ids written since `postings` was last brought current for this pair.
     pub(super) dirty: HashSet<NodeId>,
+}
+
+/// Lazily materialized equality postings for one `(class, key)` pair
+/// (ADR-0063): the postings are a **superset** of true matches — stale ids
+/// from overwritten/deleted versions are filtered by the seek's residual
+/// snapshot re-verification (ADR-0018). A pair exists only after an
+/// equality seek materialized it; writes to unmaterialized pairs cost
+/// nothing, writes after materialization dirty-mark the entity. A node
+/// pair's class is a label id; a relationship pair's class is a type id
+/// (ADR-0185); the ids share `NodeId`'s/`RelId`'s `i64` shape.
+#[derive(Debug, Default)]
+pub(super) enum PropPairIndex {
+    #[default]
+    Unbuilt,
+    Built(Box<BuiltPropPair>),
+}
+
+impl PropPairIndex {
+    pub(super) fn is_built(&self) -> bool {
+        matches!(self, Self::Built(_))
+    }
+
+    pub(super) fn built_mut(&mut self) -> Option<&mut BuiltPropPair> {
+        match self {
+            Self::Built(built) => Some(built),
+            Self::Unbuilt => None,
+        }
+    }
 }
 
 /// Uncharged, lazily built cross-statement query caches on a [`Graph`]: each
@@ -149,8 +167,8 @@ pub(super) fn dirty_mark_built<K: Eq + std::hash::Hash + Copy>(
     id: NodeId,
 ) {
     if let Some(mut st) = pairs.get_mut(&key) {
-        if st.built {
-            st.dirty.insert(id);
+        if let Some(built) = st.built_mut() {
+            built.dirty.insert(id);
         }
     }
 }

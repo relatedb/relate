@@ -5,7 +5,7 @@
 //! orchestration.
 
 use super::declared::DrainState;
-use super::index::PropPairIndex;
+use super::index::{BuiltPropPair, PropPairIndex};
 use super::pair_postings::PRESIZE_PREFIX;
 use super::recheck::RecheckSpec;
 use super::*;
@@ -67,31 +67,21 @@ impl PairVersion {
     }
 }
 
-/// Feed `ids` to the pair ascending, so each bucket's sorted id vector
-/// grows by append — the one owner of that ordering for a build and a drain.
-fn feed_sorted(mut ids: Vec<i64>, st: &mut PropPairIndex, feed: &impl Fn(i64, &mut PropPairIndex)) {
+fn feed_sorted(mut ids: Vec<i64>, st: &mut BuiltPropPair, feed: &impl Fn(i64, &mut BuiltPropPair)) {
     ids.sort_unstable();
     feed_ascending(&ids, st, feed);
 }
 
-/// Feed already-ascending `ids` in order: the one feed loop under
-/// [`feed_sorted`] and [`feed_build`].
-fn feed_ascending(ids: &[i64], st: &mut PropPairIndex, feed: &impl Fn(i64, &mut PropPairIndex)) {
+fn feed_ascending(ids: &[i64], st: &mut BuiltPropPair, feed: &impl Fn(i64, &mut BuiltPropPair)) {
     for &id in ids {
         feed(id, st);
     }
 }
 
-/// [`feed_sorted`] for the pair's first build: after the first
-/// [`PRESIZE_PREFIX`] candidates the postings size their table once, from
-/// the key statistics' `distinct` count when one is published and from the
-/// prefix's sample otherwise ([`PairPostings::presize`]), so the build's
-/// table never doubles beside its predecessor. The drain keeps
-/// [`feed_sorted`]: it is small.
 fn feed_build(
     mut ids: Vec<i64>,
-    st: &mut PropPairIndex,
-    feed: &impl Fn(i64, &mut PropPairIndex),
+    st: &mut BuiltPropPair,
+    feed: &impl Fn(i64, &mut BuiltPropPair),
     distinct: Option<u64>,
 ) {
     ids.sort_unstable();
@@ -146,32 +136,28 @@ impl Graph {
         pairs: &CoreMap<(K, PropKeyId), PropPairIndex>,
         pair: (K, PropKeyId),
         candidates: impl Fn() -> Vec<i64>,
-        // The pair kind's one feed: post one candidate's every version,
-        // and — where the pair keeps a trust mark — reconcile it from the
-        // live version. The node pairs do; the relationship pairs post
-        // alone.
-        feed: impl Fn(i64, &mut PropPairIndex),
-        // The key's published distinct count, asked only when the pair is
-        // built: the node pairs answer from the key statistics, the
-        // relationship pairs have none.
+        feed: impl Fn(i64, &mut BuiltPropPair),
         distinct: impl FnOnce() -> Option<u64>,
-        read: impl FnOnce(&PropPairIndex) -> R,
+        read: impl FnOnce(&BuiltPropPair) -> R,
     ) -> R {
-        let mut st = pairs.entry(pair).or_default();
-        if !st.built {
-            feed_build(candidates(), &mut st, &feed, distinct());
-            st.built = true;
-            st.postings.shrink_to_fit();
+        let mut entry = pairs.entry(pair).or_default();
+        match &mut *entry {
+            PropPairIndex::Built(built) => {
+                if !built.dirty.is_empty() {
+                    let ids: Vec<i64> = std::mem::take(&mut built.dirty).into_iter().collect();
+                    feed_sorted(ids, built, &feed);
+                }
+                read(built)
+            }
+            slot @ PropPairIndex::Unbuilt => {
+                let mut built = BuiltPropPair::default();
+                feed_build(candidates(), &mut built, &feed, distinct());
+                built.postings.shrink_to_fit();
+                let result = read(&built);
+                *slot = PropPairIndex::Built(Box::new(built));
+                result
+            }
         }
-        if !st.dirty.is_empty() {
-            let ids: Vec<i64> = std::mem::take(&mut st.dirty).into_iter().collect();
-            // The feed owns the remove-then-post order (the node pairs' is
-            // `post_pair_node`'s): a live version that carries no value for
-            // the pair leaves whatever a stale version marked cleared, not
-            // trusted.
-            feed_sorted(ids, &mut st, &feed);
-        }
-        read(&st)
     }
 
     /// Prune `id` from the built pairs of `pairs` (ADR-0063, ADR-0185): for
@@ -194,16 +180,14 @@ impl Graph {
                 keep.insert((class, kid, gk));
             });
         }
-        // `unpost` is idempotent, so a triple a dead version repeats is
-        // pruned once and a no-op after.
         for v in dead {
             triples(v, &mut |class, kid, gk| {
                 if keep.contains(&(class, kid, gk.clone())) {
                     return;
                 }
                 if let Some(mut st) = pairs.get_mut(&(class, kid)) {
-                    if st.built {
-                        st.postings.unpost(&gk, id);
+                    if let Some(built) = st.built_mut() {
+                        built.postings.unpost(&gk, id);
                     }
                 }
             });
@@ -217,7 +201,7 @@ impl Graph {
         self.indexes
             .prop_pairs
             .get(&pair)
-            .is_some_and(|st| st.built)
+            .is_some_and(|st| st.is_built())
     }
 
     /// Build `(label_id, key_id)` from the label index on first use, drain
@@ -230,7 +214,7 @@ impl Graph {
         &self,
         lid: LabelId,
         kid: PropKeyId,
-        read: impl FnOnce(&PropPairIndex) -> R,
+        read: impl FnOnce(&BuiltPropPair) -> R,
     ) -> R {
         self.with_pair(
             &self.indexes.prop_pairs,
@@ -521,12 +505,14 @@ impl Graph {
 /// run. Its posting policy is the lazy superset: `remove_node` does not
 /// unpost (stale versions' buckets are pruned by `drop_unused_pairs`),
 /// it only drops the trust mark the reconcile restates.
-impl DrainState for PropPairIndex {
+impl DrainState for BuiltPropPair {
     fn dirty_mut(&mut self) -> &mut HashSet<NodeId> {
         &mut self.dirty
     }
     fn insert(&mut self, id: NodeId, value: &Value) {
-        prop_pair_post(self, id, GroupKey::for_property_index(value).as_ref());
+        if let Some(gk) = GroupKey::for_property_index(value) {
+            self.postings.post(&gk, id);
+        }
     }
     fn remove_node(&mut self, id: NodeId) {
         self.unposted.clear(id);
@@ -534,16 +520,6 @@ impl DrainState for PropPairIndex {
     fn reconcile_live(&mut self, id: NodeId, live: Option<&Value>) {
         let unpostable = live.is_some_and(|v| GroupKey::for_property_index(v).is_none());
         self.unposted.restate(id, unpostable);
-    }
-}
-
-/// The one posting step both pair feeds take — the identity computed by
-/// the caller, which the node feed also needs for the trust mark. The
-/// `unposted` mark is never decided here: only the live reconciliation
-/// writes it (a superseded NaN must not poison the pair).
-pub(super) fn prop_pair_post(st: &mut PropPairIndex, id: NodeId, gk: Option<&GroupKey>) {
-    if let Some(gk) = gk {
-        st.postings.post(gk, id);
     }
 }
 

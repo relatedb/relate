@@ -79,6 +79,13 @@ impl LiveRedo {
         }
     }
 
+    fn as_catalog_op(&self) -> Option<&RedoOp> {
+        match self {
+            Self::Other(op) if op.is_catalog() => Some(op.as_ref()),
+            Self::CreateNode { .. } | Self::Other(_) => None,
+        }
+    }
+
     fn into_op(self) -> RedoOp {
         match self {
             Self::CreateNode {
@@ -128,11 +135,20 @@ impl ValidatedCatalog {
     }
 }
 
+/// Validation watermark of the redo log: the validated prefix end and the
+/// shared catalog snapshot (when a catalog validation has been recorded).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ValidatedWatermark {
+    end: usize,
+    catalog: Option<Arc<ValidatedCatalog>>,
+}
+
 /// Cursor-restored validation and fold state.
 #[derive(Clone, Debug, Default)]
 struct RedoState {
-    validated: usize,
-    validated_catalog: Option<ValidatedCatalog>,
+    /// Validation cursor and catalog watermark; `None` until the first
+    /// validation records a catalog or advances the cursor.
+    validated: Option<ValidatedWatermark>,
     fold: FoldIndex,
 }
 
@@ -300,10 +316,9 @@ impl RedoLog {
 
     /// The catalog ops, in log order (ADR-0172 §8).
     pub(super) fn catalog_ops(&self) -> impl Iterator<Item = &RedoOp> {
-        self.catalog.iter().filter_map(|&i| match &self.ops[i] {
-            LiveRedo::Other(op) => Some(op.as_ref()),
-            LiveRedo::CreateNode { .. } => None,
-        })
+        self.catalog
+            .iter()
+            .filter_map(|&i| self.ops[i].as_catalog_op())
     }
 
     /// The last ontology op in the log, in commit order (ADR-0667): the
@@ -340,20 +355,21 @@ impl RedoLog {
             .expect("a rollback cursor is within the live redo log")
     }
 
+    fn validated_end(&self) -> usize {
+        self.state.validated.as_ref().map_or(0, |wm| wm.end)
+    }
+
     /// The ops appended since the last [`Self::mark_validated`], and the log
     /// position just past them: the `end` to mark once they validate.
     pub(super) fn unvalidated(&self) -> (Vec<RedoOp>, usize) {
+        let end = self.validated_end();
         debug_assert!(
-            self.state.validated <= self.ops.len(),
-            "validation cursor {} past the redo log ({} ops)",
-            self.state.validated,
+            end <= self.ops.len(),
+            "validation cursor {end} past the redo log ({} ops)",
             self.ops.len()
         );
         (
-            self.ops[self.state.validated..]
-                .iter()
-                .map(LiveRedo::to_op)
-                .collect(),
+            self.ops[end..].iter().map(LiveRedo::to_op).collect(),
             self.ops.len(),
         )
     }
@@ -361,33 +377,45 @@ impl RedoLog {
     /// Advance the validation cursor to `end`, a position
     /// [`Self::unvalidated`] returned, after that slice validated `Ok`.
     pub(super) fn mark_validated(&mut self, end: usize) {
+        let prev = self.validated_end();
         debug_assert!(
-            self.state.validated <= end && end <= self.ops.len(),
-            "mark_validated({end}) outside {}..={}",
-            self.state.validated,
+            prev <= end && end <= self.ops.len(),
+            "mark_validated({end}) outside {prev}..={}",
             self.ops.len()
         );
-        self.state.validated = end;
+        match &mut self.state.validated {
+            Some(wm) => wm.end = end,
+            None => {
+                self.state.validated = Some(ValidatedWatermark { end, catalog: None });
+            }
+        }
         self.state.fold.seal();
     }
 
     /// The catalog the last successful validation ran against (ADR-0174).
     pub(super) fn validated_catalog(&self) -> Option<&ValidatedCatalog> {
-        self.state.validated_catalog.as_ref()
+        self.state.validated.as_ref()?.catalog.as_deref()
     }
 
     /// Remember `catalog` as what the scratch's validations have checked,
     /// after one returned `Ok` (ADR-0174) — the validate-then-mark
     /// protocol of [`Self::mark_validated`].
     pub(super) fn remember_validated_catalog(&mut self, catalog: ValidatedCatalog) {
-        self.state.validated_catalog = Some(catalog);
+        let catalog = Some(Arc::new(catalog));
+        match &mut self.state.validated {
+            Some(wm) => wm.catalog = catalog,
+            None => {
+                self.state.validated = Some(ValidatedWatermark { end: 0, catalog });
+            }
+        }
     }
 
     /// Cursor a rollback restores. The op vec stays with the live log so a
     /// failed `CALL { … } IN TRANSACTIONS` batch does not keep a second
     /// copy — and so per-batch capture is O(1) in the accumulated ops, not
     /// a quadratic by-value copy on the no-sink path where each batch
-    /// re-captures over an ever-growing log.
+    /// re-captures over an ever-growing log. `catalog` positions are ascending
+    /// in `ops`, so [`Self::restore_cursor`] truncates them in place by `len`.
     pub(super) fn cursor(&mut self) -> RedoCursor {
         let prev_state = self.state.clone();
         self.state.fold.seal();
@@ -404,11 +432,6 @@ impl RedoLog {
     /// ([`super::scratch::StatementState`]), so nothing derives it from the
     /// cursor again.
     pub(super) fn restore_cursor(&mut self, cursor: RedoCursor) {
-        // A cursor comes from this log and the log only grows within a batch,
-        // so its position is always within the live op vec. A breach is a
-        // rollback contract break, not a smaller rollback: `truncate` would
-        // silently drop nothing and leave the failed batch's ops in the log,
-        // so it fails loudly here instead.
         assert!(
             cursor.len <= self.ops.len(),
             "rollback cursor {} past the redo log ({} ops)",
@@ -417,12 +440,13 @@ impl RedoLog {
         );
         self.ops.truncate(cursor.len);
         self.state = cursor.state;
-        self.catalog.retain(|&i| i < cursor.len);
+        let keep_catalog = self.catalog.partition_point(|&pos| pos < cursor.len);
+        self.catalog.truncate(keep_catalog);
     }
 }
 
 /// Pre-batch redo position. Owned separately from [`RedoLog::ops`] so
-/// restoring it truncates the live log instead of swapping in a clone.
+/// restoring it truncates the live log and catalog index in place in O(1) capture.
 #[derive(Clone, Debug)]
 pub(super) struct RedoCursor {
     len: usize,

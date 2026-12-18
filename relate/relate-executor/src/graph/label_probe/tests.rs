@@ -1,5 +1,3 @@
-//! ADR-0171: the graph reads behind the label probe.
-
 use std::collections::BTreeMap;
 
 use crate::graph::Graph;

@@ -30,14 +30,14 @@ fn remove_labels_no_op_shapes_push_no_version_and_no_wal_row() {
     // A name never interned at all: ditto.
     g.remove_labels(a, &["Ghost".into()]);
     assert_eq!(g.node_chain_len(a), chain);
-    assert!(g.pending_redo.lock().unwrap().is_empty());
+    assert!(g.pending_redo_snapshot().is_empty());
 
     // The effect still lands: a carried label pushes its version and its
     // effect-recording WAL row.
     g.remove_labels(a, &["A".into()]);
     assert_eq!(g.node_chain_len(a), chain + 1);
     assert_eq!(
-        g.pending_redo.lock().unwrap().clone(),
+        g.pending_redo_snapshot(),
         vec![RedoOp::remove_labels(a, vec!["A".to_string()])]
     );
     g.commit_write();
@@ -46,7 +46,7 @@ fn remove_labels_no_op_shapes_push_no_version_and_no_wal_row() {
     // A missing node: the same no trace, no panic.
     g.begin_write().unwrap();
     g.remove_labels(9999, &["Foo".into()]);
-    assert!(g.pending_redo.lock().unwrap().is_empty());
+    assert!(g.pending_redo_snapshot().is_empty());
     g.commit_write();
 }
 

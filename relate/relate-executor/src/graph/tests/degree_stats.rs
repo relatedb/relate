@@ -366,8 +366,7 @@ fn two_hop_table_respects_max_entries_cap_and_marks_truncated() {
         let out_degs: Vec<(relate_names::RelTypeId, u64)> = (base..base + 30)
             .map(|t| (relate_names::RelTypeId::from_raw(t), 2))
             .collect();
-        table.record_node(&[], &[], &out_degs);
-        if table.is_truncated() {
+        if table.record_node(&[], &[], &out_degs).is_break() {
             break;
         }
     }
@@ -392,7 +391,9 @@ fn two_hop_table_short_circuits_adversarial_node_caps() {
     let many_types: Vec<(relate_names::RelTypeId, u64)> = (1..=(MAX_TWO_HOP_NODE_TYPES as u32 + 1))
         .map(|t| (relate_names::RelTypeId::from_raw(t), 1))
         .collect();
-    wide_types.record_node(&[relate_names::LabelId::from_raw(1)], &[], &many_types);
+    assert!(wide_types
+        .record_node(&[relate_names::LabelId::from_raw(1)], &[], &many_types)
+        .is_break());
     assert!(wide_types.is_truncated());
     assert_eq!(wide_types.len(), 0);
     assert_eq!(
@@ -406,7 +407,9 @@ fn two_hop_table_short_circuits_adversarial_node_caps() {
     let many_labels: Vec<relate_names::LabelId> = (1..=(MAX_TWO_HOP_NODE_LABELS as u32 + 1))
         .map(relate_names::LabelId::from_raw)
         .collect();
-    wide_labels.record_node(&many_labels, &[(rt(1), 2)], &[(rt(2), 3)]);
+    assert!(wide_labels
+        .record_node(&many_labels, &[(rt(1), 2)], &[(rt(2), 3)])
+        .is_break());
     assert!(wide_labels.is_truncated());
     assert_eq!(wide_labels.len(), 0);
     assert_eq!(

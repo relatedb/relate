@@ -242,7 +242,7 @@ impl Graph {
     }
 
     pub(in crate::graph) fn cow_node(&self, id: NodeId) -> Option<LiveNode> {
-        cow(&self.write_ts, &self.nodes, id)
+        cow(self.read_ts(), &self.nodes, id)
     }
 
     pub(in crate::graph) fn put_node(&self, id: NodeId, live: LiveNode) {
@@ -257,7 +257,7 @@ impl Graph {
     }
 
     pub(in crate::graph) fn cow_rel(&self, id: RelId) -> Option<LiveRel> {
-        cow(&self.write_ts, &self.rels, id)
+        cow(self.read_ts(), &self.rels, id)
     }
 
     pub(in crate::graph) fn put_rel(&self, id: RelId, live: LiveRel) {
@@ -445,15 +445,10 @@ impl Graph {
         Ok(())
     }
 
-    /// Tombstone timestamp for a delete: the write ts while in a write,
-    /// else the commit ts clamped to ≥ 1 so the tombstone is never the
-    /// "no tombstone" sentinel 0. Both MVCC delete paths share this rule.
+    /// Tombstone timestamp for a delete: the active write ts or commit ts,
+    /// clamped to ≥ 1 so the tombstone is never the "no tombstone" sentinel 0.
     pub(in crate::graph) fn tombstone_ts(&self) -> u64 {
-        if self.in_write.load(Ordering::Acquire) {
-            self.write_ts.load(Ordering::Acquire)
-        } else {
-            self.commit_ts().max(1)
-        }
+        self.pending_commit_ts().max(1)
     }
 
     pub fn delete_rel(&self, id: RelId) {

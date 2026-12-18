@@ -330,16 +330,28 @@ pub trait PropStore: Send + Sync + std::fmt::Debug {
 
 /// One changed row a publication hands the attached store — the
 /// delta-overlay feed (ADR-0665's versioning step 1): the row's committed
-/// state at the publication's `ts`. `props` is the row's FULL property
-/// state by interned key (a key the store carries that is absent here is
-/// absent at `ts` — the row state, not a patch); `labels` are the interned
-/// label ids it carries; `deleted` is the tombstone for a row the commit
-/// removed.
-pub struct PublishedRow {
-    pub id: NodeId,
-    pub labels: Vec<LabelId>,
-    pub props: Vec<(PropKeyId, Value)>,
-    pub deleted: bool,
+/// state at the publication's `ts`. `Live` carries the row's full property
+/// state by interned key and its interned label ids; `Deleted` is the
+/// tombstone for a row the commit removed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PublishedRow {
+    Live {
+        id: NodeId,
+        labels: Vec<LabelId>,
+        props: Vec<(PropKeyId, Value)>,
+    },
+    Deleted {
+        id: NodeId,
+    },
+}
+
+impl PublishedRow {
+    /// The node id this published row describes.
+    pub fn id(&self) -> NodeId {
+        match self {
+            Self::Live { id, .. } | Self::Deleted { id } => *id,
+        }
+    }
 }
 
 /// The seam's one point-read resolution, stated once beside the trait it
@@ -884,7 +896,7 @@ impl Graph {
         for id in ids {
             let vers = self.nodes.get(&id);
             match vers.as_ref().and_then(|vers| visible_version(vers, ts)) {
-                Some(v) => rows.push(PublishedRow {
+                Some(v) => rows.push(PublishedRow::Live {
                     id,
                     labels: v.live.label_ids(&self.interner).to_vec(),
                     props: v
@@ -893,14 +905,8 @@ impl Graph {
                         .iter()
                         .map(|(kid, value)| (kid, value.to_owned()))
                         .collect(),
-                    deleted: false,
                 }),
-                None => rows.push(PublishedRow {
-                    id,
-                    labels: Vec::new(),
-                    props: Vec::new(),
-                    deleted: true,
-                }),
+                None => rows.push(PublishedRow::Deleted { id }),
             }
         }
         store.on_publication(ts, &rows);

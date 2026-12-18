@@ -1,6 +1,42 @@
 use super::*;
 use crate::redo::PullKind;
 
+#[derive(Clone, Copy)]
+enum ReplayClose {
+    Commit,
+    Abort,
+}
+
+struct ReplayGuard<'a> {
+    graph: &'a Graph,
+    commit_ts: u64,
+    close: ReplayClose,
+}
+
+impl<'a> ReplayGuard<'a> {
+    fn enter(graph: &'a Graph, commit_ts: u64) -> Result<Self> {
+        graph.begin_replay(commit_ts)?;
+        Ok(Self {
+            graph,
+            commit_ts,
+            close: ReplayClose::Abort,
+        })
+    }
+
+    fn commit(mut self) {
+        self.close = ReplayClose::Commit;
+    }
+}
+
+impl Drop for ReplayGuard<'_> {
+    fn drop(&mut self) {
+        match self.close {
+            ReplayClose::Commit => self.graph.end_write(self.commit_ts),
+            ReplayClose::Abort => self.graph.abort_write_at(self.commit_ts),
+        }
+    }
+}
+
 impl Graph {
     pub fn apply_redo(&self, ops: Vec<RedoOp>, commit_ts: u64) -> Result<()> {
         self.validate_redo_applicability(&ops, commit_ts)?;
@@ -54,9 +90,7 @@ impl Graph {
         commit_ts: u64,
         advance_pin: Option<PinHandle>,
     ) -> Result<()> {
-        self.in_write.store(true, Ordering::Release);
-        self.write_ts.store(commit_ts, Ordering::Release);
-        self.record_redo.store(false, Ordering::Release);
+        let guard = ReplayGuard::enter(self, commit_ts)?;
         // ADR-0850: the commit's relationship deletes are collected for
         // the reclaim pass below. Replay takes it too: a replayed
         // delete's chain is dead at the replay's own horizon, and
@@ -285,8 +319,7 @@ impl Graph {
                 }
             }
         }
-        self.end_write(commit_ts);
-        self.record_redo.store(true, Ordering::Release);
+        guard.commit();
         // Defer any pin-advance error until after both reclaim passes finish so
         // commit-time deletes and label suspects are still drained before
         // surfacing the failure (ADR-0595, ADR-0850).

@@ -40,35 +40,22 @@ pub(crate) enum TrailOrder {
     TargetFirst,
 }
 
-/// Whether a predecessor DAG retains only the first shortest predecessor per
-/// node or every same-depth shortest predecessor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PathMode {
-    First,
-    All,
-}
-
-impl PathMode {
-    pub(super) fn from_all(all: bool) -> Self {
-        if all {
-            Self::All
-        } else {
-            Self::First
-        }
-    }
+enum DagMode {
+    Single,
+    All {
+        more: IdMap<NodeId, Vec<(NodeId, RelId)>>,
+    },
 }
 
 /// A layered search's result: the shortest-path predecessors of every node
 /// it reached.
 pub(crate) struct Dag {
     origin: NodeId,
-    mode: PathMode,
+    mode: DagMode,
     /// Depth and first predecessor of each reached node other than the
     /// origin. The origin is never a member: a hop back to it is ignored
     /// at admission, so every entry carries a real first predecessor.
     first: IdMap<NodeId, (u32, (NodeId, RelId))>,
-    /// Later same-depth predecessors; populated only when `mode == PathMode::All`.
-    more: IdMap<NodeId, Vec<(NodeId, RelId)>>,
 }
 
 /// One completed layer of a layered search, handed to the `on_layer`
@@ -107,10 +94,7 @@ impl Layer<'_> {
     }
 
     /// Shortest depth and multiplicity from the search's origin to `target`
-    /// without constructing any trail. For a [`PathMode::First`] DAG, returns
-    /// `count = 1` in O(1); for a [`PathMode::All`] DAG, counts over the
-    /// predecessor DAG using `memo` (amortized O(|V_dag| + |E_dag|) across
-    /// the fan).
+    /// without constructing any trail.
     pub(crate) fn count_and_depth(
         &self,
         graph: &ExecGraph<'_>,
@@ -122,30 +106,71 @@ impl Layer<'_> {
             self.nodes.contains(&target),
             "Layer::count_and_depth: {target} is not a node of this layer"
         );
-        let Some(depth) = self.dag.depth(target) else {
-            return Ok(CountOutcome::None);
-        };
-        if self.dag.mode == PathMode::First {
-            return Ok(CountOutcome::Some(ShortestCount { depth, count: 1 }));
-        }
-        match self.dag.count_ways(graph, target, memo, charge)? {
-            Some(0) => Ok(CountOutcome::None),
-            Some(count) => Ok(CountOutcome::Some(ShortestCount { depth, count })),
-            None => Ok(CountOutcome::Overflow),
-        }
+        self.dag.count_outcome(graph, target, memo, charge)
     }
 }
 
 impl Dag {
-    /// Empty predecessor DAG rooted at `origin` under `mode`.
-    pub(super) fn new(origin: NodeId, mode: PathMode) -> Self {
-        // Dense engine-id keys: the dense-id hasher rule (ADR-0355,
-        // LABS-337), `hash_seed::IdMap`.
+    /// Empty predecessor DAG rooted at `origin`; retains every same-depth
+    /// shortest predecessor when `all` is set, or only the first otherwise.
+    pub(super) fn new(origin: NodeId, all: bool) -> Self {
+        let mode = if all {
+            DagMode::All {
+                more: IdMap::default(),
+            }
+        } else {
+            DagMode::Single
+        };
         Self {
             origin,
             mode,
             first: IdMap::default(),
-            more: IdMap::default(),
+        }
+    }
+
+    fn extras(&self, node: NodeId) -> &[(NodeId, RelId)] {
+        match &self.mode {
+            DagMode::Single => &[],
+            DagMode::All { more } => more.get(&node).map(Vec::as_slice).unwrap_or(&[]),
+        }
+    }
+
+    fn predecessors(&self, node: NodeId) -> impl Iterator<Item = (NodeId, RelId)> + '_ {
+        let first = self
+            .first
+            .get(&node)
+            .expect("non-origin node in DAG has a first predecessor")
+            .1;
+        std::iter::once(first).chain(self.extras(node).iter().copied())
+    }
+
+    fn ways(&self, pred: NodeId, memo: &IdMap<NodeId, u128>) -> u128 {
+        if pred == self.origin {
+            1
+        } else {
+            *memo
+                .get(&pred)
+                .expect("post-order DFS computed predecessor before node")
+        }
+    }
+
+    fn count_outcome(
+        &self,
+        graph: &ExecGraph<'_>,
+        target: NodeId,
+        memo: &mut IdMap<NodeId, u128>,
+        charge: &mut WorkspaceCharge,
+    ) -> Result<CountOutcome> {
+        let Some(depth) = self.depth(target) else {
+            return Ok(CountOutcome::None);
+        };
+        match &self.mode {
+            DagMode::Single => Ok(CountOutcome::Some(ShortestCount { depth, count: 1 })),
+            DagMode::All { .. } => match self.count_ways(graph, target, memo, charge)? {
+                Some(0) => Ok(CountOutcome::None),
+                Some(count) => Ok(CountOutcome::Some(ShortestCount { depth, count })),
+                None => Ok(CountOutcome::Overflow),
+            },
         }
     }
 
@@ -183,11 +208,14 @@ impl Dag {
                 v.insert((depth, (from, rid)));
                 Ok(true)
             }
-            Entry::Occupied(o) if self.mode == PathMode::All && o.get().0 == depth => {
-                self.more.entry(to).or_default().push((from, rid));
+            Entry::Occupied(o) => {
+                if o.get().0 == depth {
+                    if let DagMode::All { more } = &mut self.mode {
+                        more.entry(to).or_default().push((from, rid));
+                    }
+                }
                 Ok(false)
             }
-            Entry::Occupied(_) => Ok(false),
         }
     }
 
@@ -232,54 +260,40 @@ impl Dag {
         if let Some(&ways) = memo.get(&target) {
             return Ok(Some(ways));
         }
-        let mut stack: Vec<(NodeId, bool)> = vec![(target, false)];
-        while let Some((node, ready)) = stack.pop() {
+        enum DfsFrame {
+            Expand(NodeId),
+            Reduce(NodeId),
+        }
+        let mut stack = vec![DfsFrame::Expand(target)];
+        while let Some(frame) = stack.pop() {
             graph.cancel_tick()?;
-            if node == self.origin || memo.contains_key(&node) {
-                continue;
-            }
-            let &(_, (first_pred, _)) = self
-                .first
-                .get(&node)
-                .expect("non-origin node pushed to stack is present in Dag::first");
-            if !ready {
-                stack.push((node, true));
-                if first_pred != self.origin && !memo.contains_key(&first_pred) {
-                    stack.push((first_pred, false));
-                }
-                if let Some(extras) = self.more.get(&node) {
-                    for &(pred, _) in extras {
+            match frame {
+                DfsFrame::Expand(node) => {
+                    if node == self.origin || memo.contains_key(&node) {
+                        continue;
+                    }
+                    stack.push(DfsFrame::Reduce(node));
+                    for (pred, _) in self.predecessors(node) {
                         if pred != self.origin && !memo.contains_key(&pred) {
-                            stack.push((pred, false));
+                            stack.push(DfsFrame::Expand(pred));
                         }
                     }
                 }
-            } else {
-                let mut sum: u128 = if first_pred == self.origin {
-                    1
-                } else {
-                    *memo
-                        .get(&first_pred)
-                        .expect("post-order DFS computed predecessor before node")
-                };
-                if let Some(extras) = self.more.get(&node) {
-                    for &(pred, _) in extras {
-                        let w = if pred == self.origin {
-                            1
-                        } else {
-                            *memo
-                                .get(&pred)
-                                .expect("post-order DFS computed predecessor before node")
-                        };
-                        match sum.checked_add(w) {
+                DfsFrame::Reduce(node) => {
+                    if node == self.origin || memo.contains_key(&node) {
+                        continue;
+                    }
+                    let mut sum: u128 = 0;
+                    for (pred, _) in self.predecessors(node) {
+                        match sum.checked_add(self.ways(pred, memo)) {
                             Some(next) => sum = next,
                             None => return Ok(None),
                         }
                     }
-                }
-                memo.insert(node, sum);
-                if memo.len().is_power_of_two() {
-                    charge.resize_with(|| map_entries_bytes(memo.len()))?;
+                    memo.insert(node, sum);
+                    if memo.len().is_power_of_two() {
+                        charge.resize_with(|| map_entries_bytes(memo.len()))?;
+                    }
                 }
             }
         }
@@ -332,12 +346,8 @@ impl Dag {
                 }
             }
         }
-        let frame_for = |node: NodeId, first: (NodeId, RelId)| {
-            FrameCursor::First(
-                first,
-                self.more.get(&node).map(Vec::as_slice).unwrap_or(&[]),
-            )
-        };
+        let frame_for =
+            |node: NodeId, first: (NodeId, RelId)| FrameCursor::First(first, self.extras(node));
         let mut stack = vec![frame_for(target, first_edge)];
         let mut rev_buf: Vec<RelId> = Vec::new();
         let mut fwd_buf: Vec<RelId> = Vec::new();
@@ -380,5 +390,59 @@ impl Dag {
             Ok(false)
         })?;
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::Graph;
+
+    fn build_diamond(all: bool) -> Dag {
+        let mut dag = Dag::new(0, all);
+        assert!(dag.record_arrival(0, 1, 10, 1, || Ok(true)).unwrap());
+        assert!(dag.record_arrival(0, 2, 11, 1, || Ok(true)).unwrap());
+        assert!(dag.record_arrival(1, 3, 12, 2, || Ok(true)).unwrap());
+        assert!(!dag.record_arrival(2, 3, 13, 2, || Ok(true)).unwrap());
+        dag
+    }
+
+    #[test]
+    fn single_mode_keeps_only_the_first_arrival() {
+        let g = Graph::default();
+        let view = ExecGraph::read(&g);
+        let single = build_diamond(false);
+        assert!(single.extras(3).is_empty());
+
+        let mut memo = IdMap::default();
+        let mut charge = WorkspaceCharge::empty();
+        assert_eq!(
+            single
+                .layer(&[3])
+                .count_and_depth(&view, 3, &mut memo, &mut charge)
+                .unwrap(),
+            CountOutcome::Some(ShortestCount { depth: 2, count: 1 })
+        );
+    }
+
+    #[test]
+    fn all_mode_counts_the_diamond_and_streams_both_trails() {
+        let g = Graph::default();
+        let view = ExecGraph::read(&g);
+        let all = build_diamond(true);
+        assert_eq!(all.extras(3), &[(2, 13)]);
+
+        let mut memo = IdMap::default();
+        let mut charge = WorkspaceCharge::empty();
+        assert_eq!(
+            all.layer(&[3])
+                .count_and_depth(&view, 3, &mut memo, &mut charge)
+                .unwrap(),
+            CountOutcome::Some(ShortestCount { depth: 2, count: 2 })
+        );
+        assert_eq!(
+            all.trails(&view, 3).unwrap(),
+            vec![vec![10, 12], vec![11, 13]]
+        );
     }
 }
