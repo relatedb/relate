@@ -3,6 +3,7 @@
 //! Evaluates candidate nodes against the fixed predicate (labels and properties)
 //! at a given snapshot timestamp, applying the read counter and optional cap.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
@@ -12,12 +13,7 @@ use relate_names::{LabelId, PropKeyId};
 use super::{visible_version, Graph};
 
 pub(in crate::graph) type PropRecheck<'a> = (PropKeyId, &'a Value);
-
-enum RecheckTarget<'a> {
-    Single(LabelId, PropKeyId, &'a Value),
-    Multi(Vec<LabelId>, Vec<PropRecheck<'a>>),
-    Unmatched,
-}
+pub(in crate::graph) type ResolvedTarget<'a> = (Cow<'a, [LabelId]>, Cow<'a, [PropRecheck<'a>]>);
 
 /// The fixed half of an equality re-check walk — what every examined
 /// candidate is re-verified against, and the cap contract — bundled so
@@ -46,19 +42,9 @@ impl<'a> RecheckSpec<'a> {
                 .iter()
                 .map(|(k, v)| graph.interner.key_id(k).map(|kid| (kid, v)))
                 .collect::<Option<Vec<_>>>()?;
-            Some((lids, kvs))
+            Some((Cow::Owned(lids), Cow::Owned(kvs)))
         })();
-        RecheckWalk {
-            graph,
-            target: match target {
-                Some((lids, kvs)) => RecheckTarget::Multi(lids, kvs),
-                None => RecheckTarget::Unmatched,
-            },
-            ts: self.ts,
-            cap: self.cap,
-            matched: Vec::new(),
-            examined: 0,
-        }
+        RecheckWalk::new(graph, target, self.ts, self.cap)
     }
 }
 
@@ -71,30 +57,39 @@ impl<'a> RecheckSpec<'a> {
 /// [`Self::visit`] and taking the answer from [`Self::finish`].
 pub(in crate::graph) struct RecheckWalk<'a, 'g> {
     graph: &'g Graph,
-    target: RecheckTarget<'a>,
+    target: Option<ResolvedTarget<'a>>,
     ts: u64,
     cap: Option<usize>,
     matched: Vec<NodeId>,
     examined: u64,
 }
 
-impl RecheckWalk<'_, '_> {
+impl<'a, 'g> RecheckWalk<'a, 'g> {
+    /// Construct a walk against an already-resolved label and property target
+    /// (`None` fails closed: every candidate misses).
+    pub(in crate::graph) fn new(
+        graph: &'g Graph,
+        target: Option<ResolvedTarget<'a>>,
+        ts: u64,
+        cap: Option<usize>,
+    ) -> Self {
+        Self {
+            graph,
+            target,
+            ts,
+            cap,
+            matched: Vec::new(),
+            examined: 0,
+        }
+    }
+
     /// One examined candidate — the shared body; `Break` at the cap.
     pub(in crate::graph) fn visit(&mut self, id: NodeId) -> ControlFlow<()> {
         self.examined += 1;
-        let hit = match &self.target {
-            RecheckTarget::Single(lid, kid, value) => raw_node_matches_kvs(
-                self.graph,
-                id,
-                std::slice::from_ref(lid),
-                std::slice::from_ref(&(*kid, *value)),
-                self.ts,
-            ),
-            RecheckTarget::Multi(lids, kvs) => {
-                raw_node_matches_kvs(self.graph, id, lids, kvs, self.ts)
-            }
-            RecheckTarget::Unmatched => false,
-        };
+        let hit = self
+            .target
+            .as_ref()
+            .is_some_and(|(lids, kvs)| raw_node_matches_kvs(self.graph, id, lids, kvs, self.ts));
         if hit {
             self.matched.push(id);
         }
@@ -112,27 +107,6 @@ impl RecheckWalk<'_, '_> {
         matched.sort_unstable();
         matched.dedup();
         matched
-    }
-}
-
-impl Graph {
-    /// Begin one equality re-check walk over a single label and property at `ts` with `cap`.
-    pub(in crate::graph) fn recheck_walk_single<'a>(
-        &self,
-        lid: LabelId,
-        kid: PropKeyId,
-        value: &'a Value,
-        ts: u64,
-        cap: Option<usize>,
-    ) -> RecheckWalk<'a, '_> {
-        RecheckWalk {
-            graph: self,
-            target: RecheckTarget::Single(lid, kid, value),
-            ts,
-            cap,
-            matched: Vec::new(),
-            examined: 0,
-        }
     }
 }
 
@@ -306,24 +280,31 @@ mod tests {
                 "recheck_walk mismatch for labels={labels:?}, props={props:?}"
             );
 
-            // Verify recheck_walk_single matches when pattern has exactly one label and one prop
+            // Verify borrowed single-prop RecheckWalk matches when pattern has one interned label and prop
             if labels.len() == 1 && props.len() == 1 {
                 let (key, val) = props.iter().next().unwrap();
-                let single_hits = match (g.interner.label_id(&labels[0]), g.interner.key_id(key)) {
-                    (Some(lid), Some(kid)) => {
-                        let mut single_walk = g.recheck_walk_single(lid, kid, val, ts, None);
-                        for &id in &all_candidates {
-                            let _ = single_walk.visit(id);
-                        }
-                        single_walk.finish()
+                if let (Some(lid), Some(kid)) =
+                    (g.interner.label_id(&labels[0]), g.interner.key_id(key))
+                {
+                    let lids = [lid];
+                    let kvs = [(kid, val)];
+                    let mut single_walk = RecheckWalk::new(
+                        &g,
+                        Some((Cow::Borrowed(&lids), Cow::Borrowed(&kvs))),
+                        ts,
+                        None,
+                    );
+                    for &id in &all_candidates {
+                        let _ = single_walk.visit(id);
                     }
-                    _ => Vec::new(),
-                };
-                assert_eq!(
-                    single_hits, eager_hits,
-                    "recheck_walk_single mismatch for label={}, prop={}",
-                    labels[0], key
-                );
+                    assert_eq!(
+                        single_walk.finish(),
+                        eager_hits,
+                        "single-prop RecheckWalk mismatch for label={}, prop={}",
+                        labels[0],
+                        key
+                    );
+                }
             }
         }
     }
