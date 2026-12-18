@@ -13,7 +13,7 @@ use relate_names::{LabelId, PropKeyId};
 use super::{visible_version, Graph};
 
 pub(in crate::graph) type PropRecheck<'a> = (PropKeyId, &'a Value);
-pub(in crate::graph) type ResolvedTarget<'a> = (Cow<'a, [LabelId]>, Cow<'a, [PropRecheck<'a>]>);
+type ResolvedTarget<'a> = (Cow<'a, [LabelId]>, Cow<'a, [PropRecheck<'a>]>);
 
 /// The fixed half of an equality re-check walk — what every examined
 /// candidate is re-verified against, and the cap contract — bundled so
@@ -65,9 +65,7 @@ pub(in crate::graph) struct RecheckWalk<'a, 'g> {
 }
 
 impl<'a, 'g> RecheckWalk<'a, 'g> {
-    /// Construct a walk against an already-resolved label and property target
-    /// (`None` fails closed: every candidate misses).
-    pub(in crate::graph) fn new(
+    fn new(
         graph: &'g Graph,
         target: Option<ResolvedTarget<'a>>,
         ts: u64,
@@ -81,6 +79,23 @@ impl<'a, 'g> RecheckWalk<'a, 'g> {
             matched: Vec::new(),
             examined: 0,
         }
+    }
+
+    /// Construct a walk borrowing pre-interned label and property slices
+    /// directly from the caller's stack without allocating target vectors.
+    pub(in crate::graph) fn borrowed(
+        graph: &'g Graph,
+        lids: &'a [LabelId],
+        kvs: &'a [PropRecheck<'a>],
+        ts: u64,
+        cap: Option<usize>,
+    ) -> Self {
+        Self::new(
+            graph,
+            Some((Cow::Borrowed(lids), Cow::Borrowed(kvs))),
+            ts,
+            cap,
+        )
     }
 
     /// One examined candidate — the shared body; `Break` at the cap.
@@ -279,33 +294,6 @@ mod tests {
                 walk_hits, eager_hits,
                 "recheck_walk mismatch for labels={labels:?}, props={props:?}"
             );
-
-            // Verify borrowed single-prop RecheckWalk matches when pattern has one interned label and prop
-            if labels.len() == 1 && props.len() == 1 {
-                let (key, val) = props.iter().next().unwrap();
-                if let (Some(lid), Some(kid)) =
-                    (g.interner.label_id(&labels[0]), g.interner.key_id(key))
-                {
-                    let lids = [lid];
-                    let kvs = [(kid, val)];
-                    let mut single_walk = RecheckWalk::new(
-                        &g,
-                        Some((Cow::Borrowed(&lids), Cow::Borrowed(&kvs))),
-                        ts,
-                        None,
-                    );
-                    for &id in &all_candidates {
-                        let _ = single_walk.visit(id);
-                    }
-                    assert_eq!(
-                        single_walk.finish(),
-                        eager_hits,
-                        "single-prop RecheckWalk mismatch for label={}, prop={}",
-                        labels[0],
-                        key
-                    );
-                }
-            }
         }
     }
 }

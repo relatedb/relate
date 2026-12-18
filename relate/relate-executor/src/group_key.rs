@@ -338,6 +338,16 @@ impl GroupKey {
         Some(GroupKey(norm(value)))
     }
 
+    /// Property-index key for an equality probe: `None` when `value` equals
+    /// nothing under Cypher equality (`null`, `NaN`, or any container nested
+    /// with either), so callers can answer empty without a second guard.
+    pub(crate) fn for_equality_probe(value: &Value) -> Option<Self> {
+        if !value.eq_non_null(value) {
+            return None;
+        }
+        Some(GroupKey(norm(value)))
+    }
+
     /// [`Self::for_property_index`]'s [`Self::logical_bytes`] over a packed
     /// read, without building the key: a scalar or a temporal is priced
     /// from its tag and length (no allocation, no JSON parse — every

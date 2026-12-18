@@ -1,7 +1,6 @@
 //! Single-property point seek at the executor's graph read boundary (REL8-3697).
 //! Fast paths for 1-label 1-property seeks avoiding map and string allocations.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use relate_core::{NodeId, Value};
@@ -32,9 +31,9 @@ impl Graph {
         cap: Option<usize>,
         consult: StoreConsult,
     ) -> Option<Vec<NodeId>> {
-        if !probe.value.eq_non_null(probe.value) {
+        let Some(gk) = GroupKey::for_equality_probe(probe.value) else {
             return Some(Vec::new());
-        }
+        };
 
         let (Some(lid), Some(kid)) = (
             self.interner.label_id(probe.label),
@@ -42,6 +41,10 @@ impl Graph {
         ) else {
             return Some(Vec::new());
         };
+
+        let lids = [lid];
+        let kvs = [(kid, probe.value)];
+        let mut walk = RecheckWalk::borrowed(self, &lids, &kvs, ts, cap);
 
         match probe.route {
             EqualityRoute::Scan => {
@@ -69,35 +72,10 @@ impl Graph {
                         return Some(ids);
                     }
                 }
-                let Some(gk) = GroupKey::for_property_index(probe.value) else {
-                    return Some(Vec::new());
-                };
-                let lids = [lid];
-                let kvs = [(kid, probe.value)];
-                let mut walk = RecheckWalk::new(
-                    self,
-                    Some((Cow::Borrowed(&lids), Cow::Borrowed(&kvs))),
-                    ts,
-                    cap,
-                );
-                self.with_prop_pair(lid, kid, |st| {
-                    for &id in st.postings.ids(&gk) {
-                        if walk.visit(id).is_break() {
-                            break;
-                        }
-                    }
-                });
+                self.postings_equality_each(lid, kid, &gk, |id| walk.visit(id));
                 Some(walk.finish())
             }
             EqualityRoute::Declared => {
-                let lids = [lid];
-                let kvs = [(kid, probe.value)];
-                let mut walk = RecheckWalk::new(
-                    self,
-                    Some((Cow::Borrowed(&lids), Cow::Borrowed(&kvs))),
-                    ts,
-                    cap,
-                );
                 self.range_equality_each(lid, kid, probe.value, |id| walk.visit(id))?;
                 Some(walk.finish())
             }

@@ -417,14 +417,26 @@ impl Graph {
             cap,
         }
         .walk(self);
+        self.postings_equality_each(lid, kid, &gk, |id| walk.visit(id));
+        walk.finish()
+    }
+
+    /// Visit each candidate id in `(lid, kid)`'s lazy equality posting bucket
+    /// for `gk`, stopping early when `visit` returns `Break(())`.
+    pub(super) fn postings_equality_each(
+        &self,
+        lid: LabelId,
+        kid: PropKeyId,
+        gk: &GroupKey,
+        mut visit: impl FnMut(NodeId) -> std::ops::ControlFlow<()>,
+    ) {
         self.with_prop_pair(lid, kid, |st| {
-            for id in st.postings.ids(&gk) {
-                if walk.visit(*id).is_break() {
+            for &id in st.postings.ids(gk) {
+                if visit(id).is_break() {
                     break;
                 }
             }
         });
-        walk.finish()
     }
 
     /// The single-key `=`/`IN` serve from the lazy equality postings
