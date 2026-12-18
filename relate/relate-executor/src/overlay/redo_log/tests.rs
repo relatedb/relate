@@ -301,3 +301,62 @@ fn set_after_remove_does_not_reorder_before_remove() {
     assert_eq!(ops[1], remove_prop(1, "a"));
     assert_eq!(ops[2], set_prop(1, "a", Value::Int(2)));
 }
+
+#[test]
+fn create_only_and_set_only_logs_never_allocate_fold_map() {
+    let mut create_only = RedoLog::default();
+    for id in 1..=128 {
+        create_only.push(node(id));
+    }
+    assert!(matches!(
+        create_only.state.fold.state,
+        FoldState::Lazy { unsealed_start: 0 }
+    ));
+    assert_eq!(create_only.state.fold.resident_bytes(), 0);
+
+    let mut set_only = RedoLog::default();
+    for id in 1..=128 {
+        set_only.push(set_prop(id, "k", Value::Int(id)));
+    }
+    assert!(matches!(set_only.state.fold.state, FoldState::Empty));
+    assert_eq!(set_only.state.fold.resident_bytes(), 0);
+}
+
+#[test]
+fn lazy_materialization_honors_prior_retirements_and_seal_drops_map() {
+    let mut log = RedoLog::default();
+    log.push(node(1));
+    log.push(node(2));
+    // Retired while still in Lazy state before any additive SetNodeProp arrives.
+    log.push(remove_prop(1, "a"));
+    assert!(matches!(
+        log.state.fold.state,
+        FoldState::Lazy { unsealed_start: 0 }
+    ));
+
+    // First additive SetNodeProp materializes the index from ops[0..]:
+    // node 1 was retired by remove_prop so it does not fold; node 2 still folds.
+    log.push(set_prop(1, "a", Value::Int(1)));
+    log.push(set_prop(2, "b", Value::Int(2)));
+    assert!(matches!(log.state.fold.state, FoldState::Indexed(_)));
+    assert!(log.state.fold.resident_bytes() > 0);
+    assert_eq!(log.len(), 4);
+
+    let ops = log.materialize();
+    assert_eq!(ops[0], node(1));
+    assert_eq!(
+        ops[1],
+        RedoOp::create_node(2, Vec::new(), BTreeMap::from([("b".into(), Value::Int(2))]))
+    );
+    assert_eq!(ops[2], remove_prop(1, "a"));
+    assert_eq!(ops[3], set_prop(1, "a", Value::Int(1)));
+
+    // Sealing drops the materialized HashMap and returns to Empty.
+    let (_, end) = log.unvalidated();
+    log.mark_validated(end);
+    assert!(matches!(log.state.fold.state, FoldState::Empty));
+    assert_eq!(
+        log.state.fold.resident_bytes(),
+        log.state.fold.billed_map_bytes
+    );
+}
