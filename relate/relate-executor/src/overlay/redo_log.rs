@@ -15,7 +15,7 @@ use std::mem::size_of;
 use std::sync::Arc;
 
 use relate_catalog::ConstraintDef;
-use relate_core::{NodeId, PropertyMap};
+use relate_core::{NodeId, PropertyMap, Value};
 
 use crate::hash_seed::IdMap;
 use crate::redo::RedoOp;
@@ -223,6 +223,15 @@ impl FoldState {
             Self::Indexed { nodes, .. } => Some(nodes),
         }
     }
+
+    fn unsealed_start(&self) -> Option<usize> {
+        match self {
+            Self::Empty => None,
+            Self::Lazy { unsealed_start } | Self::Indexed { unsealed_start, .. } => {
+                Some(*unsealed_start)
+            }
+        }
+    }
 }
 
 /// Pure index of still-foldable `CreateNode` slot indices in [`RedoLog::ops`],
@@ -244,14 +253,8 @@ impl FoldIndex {
     }
 
     fn cursor_snapshot(&self) -> FoldCursor {
-        let unsealed_start = match &self.state {
-            FoldState::Empty => None,
-            FoldState::Lazy { unsealed_start } | FoldState::Indexed { unsealed_start, .. } => {
-                Some(*unsealed_start)
-            }
-        };
         FoldCursor {
-            unsealed_start,
+            unsealed_start: self.state.unsealed_start(),
             billed_map_bytes: self.billed_map_bytes,
         }
     }
@@ -264,16 +267,46 @@ impl FoldIndex {
         self.billed_map_bytes = snap.billed_map_bytes;
     }
 
-    fn slot(&mut self, id: NodeId, ops: &[LiveRedo]) -> Option<usize> {
+    /// Fold an additive `SetNodeProp` into its unsealed `CreateNode` in `ops`,
+    /// returning `None` when folded or `Some((key, value))` when the node has no foldable slot.
+    fn fold_set(
+        &mut self,
+        ops: &mut [LiveRedo],
+        id: NodeId,
+        key: String,
+        value: Value,
+    ) -> Option<(String, Value)> {
         self.state.materialize(ops);
-        self.state.index()?.get(&id).copied()
-    }
-
-    fn record_billed_delta(&mut self, before: u64, after: u64) {
-        self.billed_map_bytes = self
-            .billed_map_bytes
-            .saturating_sub(before)
-            .saturating_add(after);
+        let Some(&idx) = self.state.index().and_then(|nodes| nodes.get(&id)) else {
+            return Some((key, value));
+        };
+        let LiveRedo::CreateNode { properties, .. } = &mut ops[idx] else {
+            unreachable!("a fold target's slot is its CreateNode");
+        };
+        let accounting = relate_core::tokens::workspace_accounting();
+        let added = if let Some(props) = Arc::get_mut(properties) {
+            let before = if accounting {
+                crate::workspace::created_property_delta(props)
+            } else {
+                0
+            };
+            props.insert(key, value);
+            if accounting {
+                crate::workspace::created_property_delta(props).saturating_sub(before)
+            } else {
+                0
+            }
+        } else {
+            let props = Arc::make_mut(properties);
+            props.insert(key, value);
+            if accounting {
+                crate::workspace::created_property_delta(props)
+            } else {
+                0
+            }
+        };
+        self.billed_map_bytes = self.billed_map_bytes.saturating_add(added);
+        None
     }
 
     /// Update the fold state for a newly appended `live` op at `idx`: record
@@ -294,12 +327,9 @@ impl FoldIndex {
     }
 
     fn resident_bytes(&self) -> u64 {
-        let map_bytes = match &self.state {
-            FoldState::Empty | FoldState::Lazy { .. } => 0,
-            FoldState::Indexed { nodes, .. } => {
-                crate::memory::id_map_heap(nodes.capacity(), fold_bucket_stride())
-            }
-        };
+        let map_bytes = self.state.index().map_or(0, |nodes| {
+            crate::memory::id_map_heap(nodes.capacity(), fold_bucket_stride())
+        });
         map_bytes + self.billed_map_bytes
     }
 }
@@ -321,20 +351,11 @@ impl RedoLog {
     /// cannot reorder ahead of a removal.
     fn try_fold(&mut self, op: RedoOp) -> Option<RedoOp> {
         match op {
-            RedoOp::SetNodeProp { id, key, value } if !value.is_null() => {
-                let Some(idx) = self.state.fold.slot(id, &self.ops) else {
-                    return Some(RedoOp::SetNodeProp { id, key, value });
-                };
-                let LiveRedo::CreateNode { properties, .. } = &mut self.ops[idx] else {
-                    unreachable!("a fold target's slot is its CreateNode");
-                };
-                let before = crate::workspace::fold_billed_bytes(properties);
-                let props = Arc::make_mut(properties);
-                props.insert(key, value);
-                let after = crate::workspace::fold_billed_bytes(properties);
-                self.state.fold.record_billed_delta(before, after);
-                None
-            }
+            RedoOp::SetNodeProp { id, key, value } if !value.is_null() => self
+                .state
+                .fold
+                .fold_set(&mut self.ops, id, key, value)
+                .map(|(key, value)| RedoOp::SetNodeProp { id, key, value }),
             other => Some(other),
         }
     }
