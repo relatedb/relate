@@ -13,7 +13,9 @@
 //! Persist to a temp WAL store, reopen from WAL, verify exact node labels, properties, and
 //! index lookup results survive WAL replay identically!
 
-use crate::common::{
+use crate::common;
+
+use common::{
     rows::rows,
     values::{int, map, params, string},
 };
