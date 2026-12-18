@@ -83,7 +83,7 @@ pub(super) fn direct_search_rows(
                 }
                 // The candidate survives the whole MATCH: the SKIP window
                 // consumes its leading survivors, the LIMIT keeps the rest.
-                if skipped < window.skip {
+                if skipped < window.skip() {
                     skipped += 1;
                     continue;
                 }

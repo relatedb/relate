@@ -39,17 +39,66 @@ use super::rider::BindingSink;
 /// reads to a tiny fixed slice instead of scanning a 1k block).
 const REL_ID_SCAN_CHUNK: usize = 64;
 
-/// Resolved scan plan for a single-hop relationship id-ordered / id-range walk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RelIdScanMode {
+    OrderedUnfiltered {
+        direction: Extremum,
+    },
+    Ordered {
+        direction: Extremum,
+        bounds: Option<IdBounds>,
+    },
+    IdRange(IdBounds),
+}
+
+impl RelIdScanMode {
+    fn is_ordered(self) -> bool {
+        matches!(self, Self::OrderedUnfiltered { .. } | Self::Ordered { .. })
+    }
+
+    fn descending(self) -> bool {
+        matches!(
+            self,
+            Self::OrderedUnfiltered {
+                direction: Extremum::Max
+            } | Self::Ordered {
+                direction: Extremum::Max,
+                ..
+            }
+        )
+    }
+
+    fn bounds(self) -> Option<IdBounds> {
+        match self {
+            Self::OrderedUnfiltered { .. } => None,
+            Self::Ordered { bounds, .. } => bounds,
+            Self::IdRange(bounds) => Some(bounds),
+        }
+    }
+
+    fn allows_dense_skip(self) -> bool {
+        matches!(self, Self::OrderedUnfiltered { .. })
+    }
+
+    fn scan_range(self, span: usize) -> NodeScanRange {
+        match self.bounds() {
+            Some(b) => b.to_scan_range(span),
+            None => NodeScanRange {
+                start: 0,
+                end: span,
+                include_overflow: true,
+            },
+        }
+    }
+}
+
 struct RelIdScanPlan<'a> {
     left_np: &'a NodePattern,
     right_np: &'a NodePattern,
     rp: &'a RelPattern,
     rel_filter: &'a RelFilter,
-    ordered: bool,
-    descending: bool,
-    bounds: Option<IdBounds>,
+    mode: RelIdScanMode,
     single_type_id: Option<RelTypeId>,
-    purely_unfiltered: bool,
 }
 
 /// Whether `match_clause` should leave this clause to the walker so
@@ -160,7 +209,7 @@ fn resolve_plan<'a>(
         })
         .flatten();
 
-    let (ordered, descending) = if let Some(dir) = ordered_dir {
+    let mode = if let Some(direction) = ordered_dir {
         let own_vars: Vec<&SmallName> = [
             Some(rvar),
             left_np.variable.as_ref(),
@@ -175,42 +224,41 @@ fn resolve_plan<'a>(
         {
             return None;
         }
-        (true, matches!(dir, Extremum::Max))
-    } else if bounds.is_some() && !left_np.declares_shape() && !right_np.declares_shape() {
-        (false, false)
+        let purely_unfiltered = bounds.is_none()
+            && conjuncts.is_empty()
+            && rp.types.is_empty()
+            && rp.type_expr.is_none()
+            && rp.properties.is_none()
+            && rp.direction != Direction::Both
+            && left_np.is_unconstrained()
+            && right_np.is_unconstrained()
+            && left_np
+                .variable
+                .as_ref()
+                .zip(right_np.variable.as_ref())
+                .is_none_or(|(l, r)| l != r);
+        if purely_unfiltered {
+            RelIdScanMode::OrderedUnfiltered { direction }
+        } else {
+            RelIdScanMode::Ordered { direction, bounds }
+        }
     } else {
-        return None;
+        let bounds = bounds.filter(|_| !left_np.declares_shape() && !right_np.declares_shape())?;
+        RelIdScanMode::IdRange(bounds)
     };
 
     let single_type_id = match &rel_filter.types {
         crate::store::RelTypes::Only(ts) if ts.len() == 1 && rp.type_expr.is_none() => ts[0].id,
         _ => None,
     };
-    let purely_unfiltered = ordered
-        && bounds.is_none()
-        && conjuncts.is_empty()
-        && rp.types.is_empty()
-        && rp.type_expr.is_none()
-        && rp.properties.is_none()
-        && rp.direction != Direction::Both
-        && left_np.is_unconstrained()
-        && right_np.is_unconstrained()
-        && left_np
-            .variable
-            .as_ref()
-            .zip(right_np.variable.as_ref())
-            .is_none_or(|(l, r)| l != r);
 
     Some(RelIdScanPlan {
         left_np,
         right_np,
         rp,
         rel_filter,
-        ordered,
-        descending,
-        bounds,
+        mode,
         single_type_id,
-        purely_unfiltered,
     })
 }
 
@@ -225,25 +273,18 @@ fn stream_plan(
     let graph = ctx.graph;
     let params = ctx.params;
     let span = graph.base().rel_scan_span();
-    let mut range = match plan.bounds {
-        Some(b) => b.to_scan_range(span),
-        None => NodeScanRange {
-            start: 0,
-            end: span,
-            include_overflow: true,
-        },
-    };
-    if plan.purely_unfiltered && used.len() == 0 {
+    let mode = plan.mode;
+    let descending = mode.descending();
+    let ordered = mode.is_ordered();
+    let bounds = mode.bounds();
+    let mut range = mode.scan_range(span);
+    if mode.allows_dense_skip() && used.len() == 0 {
         if let Some(dense_span) = graph.exact_dense_rel_span() {
             let jumped = sink.scan_caps().claim_dense_skip(dense_span);
-            range.skip_leading(jumped, plan.descending);
+            range.skip_leading(jumped, descending);
         }
     }
 
-    // Derive the clause-WHERE conjuncts whose free variables are all bound
-    // once this single-hop pattern binds `(left, r, right)`, so multi-pattern
-    // clauses (`MATCH (a)-[r]->(b), (c) WHERE id(r) > $a AND c.k = 1`) never
-    // evaluate predicates over later patterns on this partial row.
     let ready = {
         let mut probe_row = row.clone();
         for var in [
@@ -274,14 +315,14 @@ fn stream_plan(
         range,
         REL_ID_SCAN_CHUNK,
         plan.single_type_id,
-        plan.descending,
+        descending,
         |chunk| {
             for &rid in chunk {
                 graph.cancel_tick()?;
-                if sink.halted() || (plan.ordered && sink.scan_caps().order_saturated()) {
+                if sink.halted() || (ordered && sink.scan_caps().order_saturated()) {
                     return Ok(ControlFlow::Break(()));
                 }
-                if plan.bounds.is_some_and(|b| !b.contains(rid)) || used.contains(rid) {
+                if bounds.is_some_and(|b| !b.contains(rid)) || used.contains(rid) {
                     continue;
                 }
                 if plan.single_type_id.is_none()
@@ -323,16 +364,13 @@ fn stream_plan(
                     if let Some(var) = plan.right_np.variable.as_ref() {
                         row2.insert(var.to_string(), bind_node_stub(graph, right_id));
                     }
-                    // The scan binds the whole single-hop path, so the
-                    // residual's own completion decides: an earlier comma
-                    // pattern's raising conjunct defers to the clause.
                     if !conjuncts_hold_at(graph, &row2, &ready, params, residual.completion())? {
                         continue;
                     }
                     let mut used2 = used.clone();
                     used2.insert(rid);
                     sink.offer(graph, row2, &used2)?;
-                    if sink.halted() || (plan.ordered && sink.scan_caps().order_saturated()) {
+                    if sink.halted() || (ordered && sink.scan_caps().order_saturated()) {
                         return Ok(ControlFlow::Break(()));
                     }
                 }
@@ -340,4 +378,46 @@ fn stream_plan(
             Ok(ControlFlow::Continue(()))
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RelIdScanMode;
+    use crate::graph::Extremum;
+    use crate::pattern_walk::IdBounds;
+
+    #[test]
+    fn rel_id_scan_mode_enforces_variant_invariants() {
+        let unfiltered_asc = RelIdScanMode::OrderedUnfiltered {
+            direction: Extremum::Min,
+        };
+        assert!(unfiltered_asc.is_ordered());
+        assert!(!unfiltered_asc.descending());
+        assert!(unfiltered_asc.bounds().is_none());
+        assert!(unfiltered_asc.allows_dense_skip());
+        assert_eq!(unfiltered_asc.scan_range(10).end, 10);
+
+        let unfiltered_desc = RelIdScanMode::OrderedUnfiltered {
+            direction: Extremum::Max,
+        };
+        assert!(unfiltered_desc.is_ordered());
+        assert!(unfiltered_desc.descending());
+        assert!(unfiltered_desc.allows_dense_skip());
+
+        let bounds = IdBounds::default();
+        let ordered = RelIdScanMode::Ordered {
+            direction: Extremum::Max,
+            bounds: Some(bounds),
+        };
+        assert!(ordered.is_ordered());
+        assert!(ordered.descending());
+        assert!(ordered.bounds().is_some());
+        assert!(!ordered.allows_dense_skip());
+
+        let range = RelIdScanMode::IdRange(bounds);
+        assert!(!range.is_ordered());
+        assert!(!range.descending());
+        assert!(range.bounds().is_some());
+        assert!(!range.allows_dense_skip());
+    }
 }

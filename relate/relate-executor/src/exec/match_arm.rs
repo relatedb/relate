@@ -17,51 +17,28 @@ use crate::overlay::ExecGraph;
 use crate::row::Row;
 
 use super::agg_fold::FoldedResult;
-use super::aggregate::Aggregation;
 use super::classification::ClassSlots;
+use super::dispatch::ClauseCarrier;
 use super::ladder_facts::{LadderFacts, MatchClauseInputs, MatchOperator};
-use super::match_chain::{open_match_consumer, Landing, LandingKind, MatchConsumer};
+use super::match_chain::{open_match_consumer, Landing, MatchConsumer};
 use super::match_clause::{charge_finished_container, run_match_operator_ladder, LadderRun};
 use super::match_folds::try_match_folds;
 use super::pattern_policies::{MatchReduce, ReduceSink};
 use super::profile_tick::{record_fused_clauses, StreamedClause};
-use super::project::RowSource;
 use super::pushdown::{live_from, match_limit_cap, trim_rows};
 use super::scope::Scope;
 use super::search::search_match_clause;
 use super::sink::sinkable_projection;
 use super::{QueryResult, StageDelta};
 
-/// What one `MATCH` clause leaves the dispatch loop: its output rows and the
-/// loop-carried facts the clause decided.
 pub(super) struct MatchArm<'a> {
-    pub(super) rows: Vec<Row>,
-    /// The part's result when a fold answered the `MATCH` outright.
+    pub(super) carrier: ClauseCarrier<'a>,
     pub(super) last_result: Option<QueryResult>,
-    /// Extra clauses past this one the arm consumed (0 for the ordinary
-    /// one-clause advance).
     pub(super) skip: usize,
-    /// The operator ladder's facts (LABS-1117, LABS-1437); `None` when no
-    /// `MATCH` operator ran (a fold answered it).
     pub(super) ladder: Option<LadderFacts>,
-    /// The aggregation a streamed `MATCH` fed, waiting for its consumer.
-    pub(super) folded: Option<Aggregation<'a>>,
-    /// Whether the rows already carry the next projection's columns.
-    pub(super) rows_source: RowSource,
-    /// The whole fact a streamed consumer took as rows were emitted — the
-    /// rows that flowed through and the bytes this clause is accountable
-    /// for holding — the fact the dispatcher's tick reads when its own
-    /// output rows hold only what the run left behind.
     pub(super) streamed: Option<StreamedClause>,
 }
 
-/// Run the `MATCH` at `clauses[i]`. A consumer that can take the rows as
-/// they are emitted (the following aggregation, or the run of stages
-/// `match_chain.rs`) streams them — PROFILE included: `profile`, the
-/// statement's PROFILE site when one is attached, rides the run so every
-/// consumed stage records its own facts, and the tick observes the head
-/// clause through [`MatchArm::streamed`] instead of the clause holding
-/// its output for attribution.
 pub(super) fn exec_match_arm<'a>(
     ctx: ExecCtx<'a>,
     mut rows: Vec<Row>,
@@ -87,32 +64,18 @@ pub(super) fn exec_match_arm<'a>(
         unreachable!("exec_match_arm is dispatched on a MATCH clause")
     };
     let (optional, match_mode) = (*optional, *match_mode);
-    // Pre-dispatch static and parameter-only pattern validation (51N23
-    // self-endpoint shortest-path rejection and selector count parameter
-    // validation) — per entering row, matching `dispatch::zero_row`'s one
-    // validation entry point.
     if !rows.is_empty() {
         super::validate_match_patterns(patterns, params)?;
-        // ADR-0895: the filters that start when an outer row enters.
         super::closed_conjuncts::check_entering_row_closed_conjuncts(ctx, &clauses[i], i)?;
     }
     let mut out = MatchArm {
-        rows: Vec::new(),
+        carrier: ClauseCarrier::empty(),
         last_result: None,
         skip: 0,
         ladder: None,
-        folded: None,
-        rows_source: RowSource::Bindings,
         streamed: None,
     };
     if let Some(search) = search {
-        // The SEARCH walk takes the same consumer as the ladder's
-        // `MATCH`: a following aggregation (or a run of stages) folds
-        // each matched row as it is produced, so the clause's whole
-        // output is never held (ADR-0555, ADR-0660's `expand`
-        // disposition). An `OPTIONAL` SEARCH keeps the held path: its
-        // null row is the input row, which the consumer's landing does
-        // not carry.
         let consumer = if optional {
             None
         } else {
@@ -137,53 +100,17 @@ pub(super) fn exec_match_arm<'a>(
             search,
             consumer.as_ref().map(MatchConsumer::as_fold),
         )?;
-        // A SEARCH MATCH resolves its candidate window from
-        // the vector index and then walks the pattern with the
-        // per-row `match_clause` directly (`exec/search.rs`),
-        // never the ladder — its rung is the walker (LABS-1117).
         out.ladder = Some(LadderFacts::walker());
         if let Some(consumer) = consumer {
-            let (
-                observed,
-                Landing {
-                    offered,
-                    consumed,
-                    kind,
-                },
-            ) = consumer.finish(graph)?;
-            out.skip = consumed;
-            out.streamed = Some(StreamedClause {
-                rows: Some(offered),
-                downstream: observed.unwrap_or_default(),
-            });
-            match kind {
-                LandingKind::Folded(aggregation) => out.folded = Some(*aggregation),
-                LandingKind::Rows {
-                    rows: landed,
-                    source,
-                } => {
-                    rows = landed;
-                    out.rows_source = source;
-                }
-            }
+            finish_consumer_landing(graph, &mut out, consumer, 0)?;
         } else {
             if let Some(live) = live_from(&clauses[i + 1..]) {
                 trim_rows(graph, &mut rows, &live);
             }
-            // The same ADR-0463 (LABS-781) MATCH-container charge
-            // as the ladder landing below, through the one bulk
-            // spelling — the SEARCH arm's own ownership statement:
-            // it reports the walker's rung, but its walker runs
-            // are per-candidate, so the clause-level container is
-            // only whole — and only chargeable — here, and this
-            // arm charges it itself rather than arriving charged.
             charge_finished_container(graph, &rows)?;
+            out.carrier = ClauseCarrier::held(rows);
         }
     } else {
-        // ADR-0749: when the planner selected WcojIntersect, try its zero-row
-        // counting fold first; if declined (non-count RETURN, grouped agg, LIMIT),
-        // skip the single-pattern aggregate folds so execution enters
-        // `try_wcoj_intersect` in the operator ladder directly.
         let wcoj_planned = planned_strategy == Some(MatchStrategy::WcojIntersect)
             && !super::join::intersect::wcoj_disabled();
         let wcoj_folded = if !optional && wcoj_planned {
@@ -196,12 +123,6 @@ pub(super) fn exec_match_arm<'a>(
         } else {
             None
         };
-        // ADR-0737: when the planner selected HashJoinCrossClause, skip the
-        // aggregate-fold shortcuts (such as morsel_agg) so execution enters
-        // try_cross_clause_hash_join directly. Do NOT skip `try_match_folds`
-        // for WcojIntersect when `try_fold_wcoj_count` declined: existence
-        // folds like `COUNT(DISTINCT c.ID) > 0` short-circuit on the first
-        // match in O(1), whereas full WCOJ enumeration would walk the whole graph.
         let skip_folds_for_join =
             planned_strategy == Some(MatchStrategy::HashJoinCrossClause) && !hash_join_disabled();
         let folded = if let Some(folded) = wcoj_folded {
@@ -236,10 +157,6 @@ pub(super) fn exec_match_arm<'a>(
                 }
                 if folded.consumed_after > 0 {
                     let row_count = returned_row_count.unwrap_or(rows.len() as u64);
-                    // The fold never materialized intermediate MATCH rows:
-                    // only the terminal folded clause retains the output rows.
-                    // The MATCH itself streamed what the fold counted, when
-                    // the fold knows it (#1580), not the folded row count.
                     out.streamed = Some(StreamedClause {
                         rows: folded.matched_rows,
                         downstream: StageDelta::default(),
@@ -254,15 +171,9 @@ pub(super) fn exec_match_arm<'a>(
                         );
                     }
                 }
+                out.carrier = ClauseCarrier::held(rows);
             }
             None => {
-                // Multi-MATCH WCOJ fusion (k >= 2 consecutive plain MATCH
-                // clauses): when the planner selected WcojIntersect and the
-                // counting fold declined (non-count RETURN, grouped agg,
-                // OPTIONAL MATCH, WITH, LIMIT), stream the fused run directly
-                // into the downstream cap/consumer/projection at `i + k - 1`.
-                // If declined at runtime (e.g. `rows.len() != 1`), fall back
-                // cleanly to the single-clause operator ladder below.
                 if !optional && wcoj_planned {
                     if let Some(fused_arm) =
                         try_fused_wcoj_arm(ctx, &rows, clauses, i, slots, scope, profile)?
@@ -270,83 +181,58 @@ pub(super) fn exec_match_arm<'a>(
                         return Ok(fused_arm);
                     }
                 }
-                // The MATCH's own WHERE no longer disarms the
-                // plain LIMIT pull-in (LABS-853):
-                // `match_limit_cap` states the WHERE policy,
-                // and `match_clause` filters in the sink ahead
-                // of the count.
                 let clause = MatchClauseInputs {
                     optional,
                     match_mode,
                     patterns,
                     where_clause: where_clause.as_ref(),
                 };
-                let MatchTailPlan {
-                    cap,
-                    consumer,
-                    projection,
-                } = open_match_tail(ctx, clauses, i, &clause, &rows, slots, scope, profile)?;
-                // The operator ladder — batch chain
-                // (ADR-0468), contracted kernel (ADR-0473),
-                // per-row walker, first taker owns the clause
-                // — lives in `match_clause.rs`, one place with
-                // one admission gate.
-                let LadderRun {
-                    rows: ladder_rows,
-                    facts,
-                } = run_match_operator_ladder(
-                    ctx,
-                    rows,
-                    clause,
-                    cap,
-                    projection.as_ref(),
-                    &clauses[i + 1..],
-                    consumer.as_ref().map(MatchConsumer::as_fold),
-                    planned_strategy,
-                    None,
-                )?;
-                rows = ladder_rows;
-                let streamed = consumer.is_some();
-                // The ladder's one returned value; the tick
-                // projects both PROFILE facts from it below.
-                out.ladder = Some(facts);
-                finish_match_landing(
-                    graph,
-                    &mut out,
-                    &mut rows,
-                    consumer,
-                    projection.is_some(),
-                    &clauses[i + 1..],
-                    0,
-                )?;
-                // ADR-0463 (LABS-781,
-                // OPLANE_REQ-00345609): the MATCH output
-                // container is a retaining container. The
-                // operators that charge at their own
-                // emission points (the walker, the frontier
-                // row rung) arrive charged; the rest hand
-                // this layer a finished container, whose
-                // rows charge here — the one ownership
-                // predicate decides which, never an
-                // exclusion list re-derived from operator
-                // identity. The refusal fires at ~the cap
-                // with the crossing row's honest figure.
-                if !streamed && facts.operator.hands_dispatch_a_finished_container() {
-                    charge_finished_container(graph, &rows)?;
+                let tail = open_match_tail(ctx, clauses, i, &clause, &rows, slots, scope, profile)?;
+                let mut ladder_facts = None;
+                let landed =
+                    run_and_land_tail(graph, tail, &clauses[i + 1..], 0, &mut out, |run_mode| {
+                        let (cap, projection, fold) = match run_mode {
+                            TailRun::Fold(fold) => (None, None, Some(fold)),
+                            TailRun::Direct { cap, projection } => {
+                                (cap.map(|c| *c), projection, None)
+                            }
+                        };
+                        let LadderRun {
+                            rows: ladder_rows,
+                            facts,
+                        } = run_match_operator_ladder(
+                            ctx,
+                            rows,
+                            clause,
+                            cap,
+                            projection,
+                            &clauses[i + 1..],
+                            fold,
+                            planned_strategy,
+                            None,
+                        )?;
+                        ladder_facts = Some(facts);
+                        Ok(Some(ladder_rows))
+                    })?;
+                out.ladder = ladder_facts;
+                if matches!(landed, Some(TailLanded::Direct))
+                    && ladder_facts
+                        .is_some_and(|f| f.operator.hands_dispatch_a_finished_container())
+                {
+                    charge_finished_container(graph, out.carrier.probe())?;
                 }
             }
         }
     }
-    out.rows = rows;
     Ok(out)
 }
 
-/// Tail-consumer and projection setup shared between single-clause and fused
-/// multi-`MATCH` arms.
-struct MatchTailPlan<'a> {
-    cap: Option<super::pushdown::MatchCap<'a>>,
-    consumer: Option<MatchConsumer<'a>>,
-    projection: Option<super::sink::SinkProjection<'a>>,
+enum MatchTailPlan<'a> {
+    Consumer(Box<MatchConsumer<'a>>),
+    Direct {
+        cap: Option<Box<super::pushdown::MatchCap<'a>>>,
+        projection: Option<Box<super::sink::SinkProjection<'a>>>,
+    },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -374,82 +260,109 @@ fn open_match_tail<'a>(
             Some(entering),
         )?
     };
-    let consumer = if cap.is_none() {
-        open_match_consumer(
+    if cap.is_none() {
+        if let Some(consumer) = open_match_consumer(
             ctx.at_clause_offset(last_idx),
             &clauses[last_idx..],
             slots,
             last_idx,
             scope,
             profile.map(|site| ParkedRecord::at(site, last_idx)),
-        )?
-    } else {
-        None
-    };
-    let projection = if consumer.is_none() {
-        clauses
-            .get(last_idx + 1)
-            .and_then(|next| sinkable_projection(graph, next))
-    } else {
-        None
-    };
-    Ok(MatchTailPlan {
-        cap,
-        consumer,
+        )? {
+            return Ok(MatchTailPlan::Consumer(Box::new(consumer)));
+        }
+    }
+    let projection = clauses
+        .get(last_idx + 1)
+        .and_then(|next| sinkable_projection(graph, next))
+        .map(Box::new);
+    Ok(MatchTailPlan::Direct {
+        cap: cap.map(Box::new),
         projection,
     })
 }
 
-/// Shared landing policy for both single-clause (`skip_base == 0`) and fused
-/// multi-`MATCH` (`skip_base == k - 1`) arms: finishes any downstream consumer,
-/// records `out.skip` / `out.streamed` / `out.folded` / `out.rows_source`, or
-/// trims live columns when unstreamed.
-fn finish_match_landing<'a>(
+enum TailRun<'a> {
+    Fold(&'a dyn super::pattern_policies::RowFold),
+    Direct {
+        cap: Option<Box<super::pushdown::MatchCap<'a>>>,
+        projection: Option<&'a super::sink::SinkProjection<'a>>,
+    },
+}
+
+enum TailLanded {
+    Consumer,
+    Direct,
+}
+
+fn run_and_land_tail<'a>(
+    graph: &ExecGraph<'_>,
+    tail: MatchTailPlan<'a>,
+    tail_clauses: &[Clause],
+    skip_base: usize,
+    out: &mut MatchArm<'a>,
+    run: impl FnOnce(TailRun<'_>) -> Result<Option<Vec<Row>>>,
+) -> Result<Option<TailLanded>> {
+    match tail {
+        MatchTailPlan::Consumer(consumer) => {
+            if run(TailRun::Fold(consumer.as_fold()))?.is_none() {
+                return Ok(None);
+            }
+            finish_consumer_landing(graph, out, *consumer, skip_base)?;
+            Ok(Some(TailLanded::Consumer))
+        }
+        MatchTailPlan::Direct { cap, projection } => {
+            let Some(mut rows) = run(TailRun::Direct {
+                cap,
+                projection: projection.as_deref(),
+            })?
+            else {
+                return Ok(None);
+            };
+            finish_direct_landing(graph, out, &mut rows, projection.as_deref(), tail_clauses);
+            Ok(Some(TailLanded::Direct))
+        }
+    }
+}
+
+fn finish_consumer_landing<'a>(
+    graph: &ExecGraph<'_>,
+    out: &mut MatchArm<'a>,
+    consumer: MatchConsumer<'a>,
+    skip_base: usize,
+) -> Result<()> {
+    let (
+        observed,
+        Landing {
+            offered,
+            consumed,
+            kind,
+        },
+    ) = consumer.finish(graph)?;
+    out.skip = skip_base + consumed;
+    out.streamed = Some(StreamedClause {
+        rows: Some(offered),
+        downstream: observed.unwrap_or_default(),
+    });
+    out.carrier = ClauseCarrier::from_landing(kind);
+    Ok(())
+}
+
+fn finish_direct_landing<'a>(
     graph: &ExecGraph<'_>,
     out: &mut MatchArm<'a>,
     rows: &mut Vec<Row>,
-    consumer: Option<MatchConsumer<'a>>,
-    has_projection: bool,
+    projection: Option<&super::sink::SinkProjection<'_>>,
     tail_clauses: &[Clause],
-    skip_base: usize,
-) -> Result<()> {
-    if let Some(consumer) = consumer {
-        let (
-            observed,
-            Landing {
-                offered,
-                consumed,
-                kind,
-            },
-        ) = consumer.finish(graph)?;
-        out.skip = skip_base + consumed;
-        out.streamed = Some(StreamedClause {
-            rows: Some(offered),
-            // No chain evidence — a directly fed fold — is the
-            // default delta: nothing to subtract.
-            downstream: observed.unwrap_or_default(),
-        });
-        match kind {
-            LandingKind::Folded(aggregation) => {
-                out.folded = Some(*aggregation);
-            }
-            LandingKind::Rows {
-                rows: landed,
-                source,
-            } => {
-                *rows = landed;
-                out.rows_source = source;
-            }
+) {
+    if projection.is_some() {
+        out.carrier = ClauseCarrier::SinkProjected(std::mem::take(rows));
+    } else {
+        if let Some(live) = live_from(tail_clauses) {
+            trim_rows(graph, rows, &live);
         }
-    } else if has_projection {
-        out.rows_source = RowSource::SinkProjected;
-    } else if let Some(live) = live_from(tail_clauses) {
-        // A sink projection already dropped the bindings the next clause
-        // does not name. Trimming here would keep the pre-projection
-        // variables and discard the output columns.
-        trim_rows(graph, rows, &live);
+        out.carrier = ClauseCarrier::held(std::mem::take(rows));
     }
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -477,10 +390,6 @@ fn try_fused_wcoj_arm<'a>(
     }
 
     let last_idx = i + k - 1;
-    // Stand down when the tail is a boolean-count existence probe
-    // (`count(DISTINCT x) > 0` / `>= 1`) so the streaming chain +
-    // `try_fold_boolean_count` short-circuits on the first hit in `O(1)`
-    // instead of enumerating the full fused WCOJ.
     if super::exists_probe::is_boolean_count_span(&clauses[last_idx..], params) {
         return Ok(None);
     }
@@ -491,11 +400,7 @@ fn try_fused_wcoj_arm<'a>(
         patterns: &[],
         where_clause: run.where_clauses.first().copied(),
     };
-    let MatchTailPlan {
-        mut cap,
-        consumer,
-        projection,
-    } = open_match_tail(
+    let tail = open_match_tail(
         ctx,
         clauses,
         last_idx,
@@ -505,65 +410,69 @@ fn try_fused_wcoj_arm<'a>(
         scope,
         profile,
     )?;
-    let fold = consumer.as_ref().map(MatchConsumer::as_fold);
-    let reduce = (projection.is_some() || fold.is_some()).then_some(MatchReduce {
-        sink: ReduceSink::select(projection.as_ref(), fold),
-        patterns: &[],
-        where_clause: None,
-        params,
-        single_input: true,
-    });
-
-    let mut out_rows = Vec::new();
-    let mut charge = graph.retain_bytes(0)?;
-    let engaged = super::join::wcoj_entry::try_wcoj_intersect_fused(
-        ctx,
-        rows,
-        &run,
-        &plan,
-        cap.as_mut(),
-        reduce.as_ref(),
-        |finished| {
-            charge.add_row(graph, finished.values())?;
-            out_rows.push(finished);
-            Ok(ControlFlow::Continue(()))
-        },
-    )?;
-    if !engaged {
-        return Ok(None);
-    }
 
     let mut out = MatchArm {
-        rows: Vec::new(),
+        carrier: ClauseCarrier::empty(),
         last_result: None,
         skip: k - 1,
         ladder: Some(LadderFacts::walker()),
-        folded: None,
-        rows_source: RowSource::Bindings,
         streamed: None,
     };
-    finish_match_landing(
-        graph,
-        &mut out,
-        &mut out_rows,
-        consumer,
-        projection.is_some(),
-        tail_clauses,
-        k - 1,
-    )?;
-    // Clauses `i + 1 ..= last_idx` ran fused inside the head clause's WCOJ
-    // traversal: record their PROFILE metrics beside any downstream chain
-    // stages that `finish_match_landing` already reported.
+    let landed = run_and_land_tail(graph, tail, tail_clauses, k - 1, &mut out, |run_mode| {
+        let (mut cap, reduce) = match run_mode {
+            TailRun::Fold(fold) => (
+                None,
+                Some(MatchReduce {
+                    sink: ReduceSink::select(None, Some(fold)),
+                    patterns: &[],
+                    where_clause: None,
+                    params,
+                    single_input: true,
+                }),
+            ),
+            TailRun::Direct { cap, projection } => (
+                cap,
+                projection.map(|proj| MatchReduce {
+                    sink: ReduceSink::select(Some(proj), None),
+                    patterns: &[],
+                    where_clause: None,
+                    params,
+                    single_input: true,
+                }),
+            ),
+        };
+        let mut out_rows = Vec::new();
+        let mut charge = graph.retain_bytes(0)?;
+        let engaged = super::join::wcoj_entry::try_wcoj_intersect_fused(
+            ctx,
+            rows,
+            &run,
+            &plan,
+            cap.as_deref_mut(),
+            reduce.as_ref(),
+            |finished| {
+                charge.add_row(graph, finished.values())?;
+                out_rows.push(finished);
+                Ok(ControlFlow::Continue(()))
+            },
+        )?;
+        Ok(engaged.then_some(out_rows))
+    })?;
+    if landed.is_none() {
+        return Ok(None);
+    }
+
     let (fused_rows, fused_memory_bytes) = match out.streamed {
         Some(StreamedClause { rows, .. }) => (rows, 0),
         None => {
-            let row_count = out_rows.len() as u64;
+            let landed = out.carrier.probe();
+            let row_count = landed.len() as u64;
             out.streamed = Some(StreamedClause {
                 rows: Some(row_count),
                 downstream: StageDelta::default(),
             });
             let mem = if profile.is_some() {
-                rows_logical_bytes(&out_rows)
+                rows_logical_bytes(landed)
             } else {
                 0
             };
@@ -573,7 +482,6 @@ fn try_fused_wcoj_arm<'a>(
     if let Some(site) = profile {
         record_fused_clauses(site, i + 1, last_idx, fused_rows, fused_memory_bytes);
     }
-    out.rows = out_rows;
     Ok(Some(out))
 }
 
@@ -585,5 +493,41 @@ pub(super) fn hash_join_disabled() -> bool {
     #[cfg(not(test))]
     {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use relate_core::Value;
+
+    use crate::exec::test_support::{exec_autocommit, exec_cypher_on};
+    use crate::graph::Graph;
+    use crate::overlay::ExecGraph;
+
+    #[test]
+    fn match_tail_plan_covers_consumer_direct_projection_and_cap_paths() {
+        let graph = Graph::default();
+        exec_autocommit(
+            &graph,
+            "CREATE (:Item {v: 1}), (:Item {v: 2}), (:Item {v: 3})",
+        )
+        .unwrap();
+        let view = ExecGraph::read(&graph);
+
+        let agg = exec_cypher_on(&view, "MATCH (n:Item) RETURN count(n) AS c");
+        assert_eq!(agg.rows, vec![vec![Value::Int(3)]]);
+
+        let proj = exec_cypher_on(&view, "MATCH (n:Item) RETURN n.v AS v ORDER BY v");
+        assert_eq!(
+            proj.rows,
+            vec![
+                vec![Value::Int(1)],
+                vec![Value::Int(2)],
+                vec![Value::Int(3)],
+            ]
+        );
+
+        let capped = exec_cypher_on(&view, "MATCH (n:Item) RETURN n.v AS v LIMIT 2");
+        assert_eq!(capped.rows.len(), 2);
     }
 }

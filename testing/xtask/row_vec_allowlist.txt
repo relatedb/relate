@@ -19,7 +19,6 @@ exec/procedures/mod.rs::exec_call_clause # the dispatcher's CALL arm: the parked
 exec/procedures/ontology.rs::exec_ontology_write_call # the ontology writes' materializing run: the driving rows passed through, the one pad row (the read variant composes its source and streams)
 exec/compose.rs::compose_into # the CALL composition's materializing form over the feed spine: the consumer that cannot fold holds these rows, and ADR-0463 charges them
 exec/stream.rs::drain # the held stream's one handoff to a not-yet-migrated clause arm (ADR-0660 incremental migration); gone once the arms are transformers
-exec/stream.rs::held_or_stopped # the stopped-stream handoff's one reshape: collects the stream's own already-held rows (charged where they were held) for drain, materialize and into_held — a stopped stream answers an empty Vec, never the stopped rows; no new container
 exec/join/mod.rs::hash_join_answer # the join's reduced answer rows — the clause arm's materializing landing (match_paths' own); the fan-out itself streams batch by batch, only the reduced output collects
 exec/join/cross.rs::try_cross_clause_hash_join # cross-clause hash join answer rows matching match_clause landing (ADR-0732)
 exec/morsel_pipeline_sink.rs::try_morsel_match_rows # the rows-mode sink's final page: the same rows the old KernelOutput::Rows materialized (SinkMode::Rows held them), the clause's complete output, halt-capped at `want` when the plain cap rides
@@ -49,7 +48,6 @@ exec/clause_arms.rs::exec_set # clause arm materializes its output rows; to be r
 exec/index_aggregates.rs::group_values # one row per distinct value, bounded by the charged first-seen group table (ADR-0611)
 exec/shortcut_common.rs::into_rows # the charged CountedGroups table's emission: one row per distinct group (the label-set and index-aggregate folds)
 exec/dispatch/handoff.rs::drain_across_boundary # ADR-0793 eager boundary extracted from run_clause_loop: drains pending write batches before a graph-reading clause, charged per ADR-0463
-exec/dispatch/mod.rs::dispatch_clause # per-clause arm match extracted from run_clause_loop: wraps materializing clause arms in RowStream::held; to be replaced by streaming
 exec/dispatch/mod.rs::run_clauses # clause driver hands its driving table to the next clause; to be replaced by streaming
 exec/dispatch/mod.rs::run_clauses_mode # clause driver hands its driving table to the next clause; to be replaced by streaming
 exec/dispatch/mod.rs::run_clause_loop # clause-loop body extracted from run_clauses_mode; wraps initial rows in RowStream::held and drains final stream
@@ -73,12 +71,12 @@ exec/order.rs::take_parked_top_k # ORDER BY / SKIP / LIMIT buffer bounded by the
 exec/project.rs::aggregate_rows # projection/filter stage materializes its rows; to be replaced by streaming
 eval/predicates.rs::filter_rows_where # projection/filter stage materializes its rows; to be replaced by streaming
 eval/predicates.rs::filter_rows_where_clause # the optional-WHERE twin of filter_rows_where: same stage, same materialization, to be replaced by streaming with it
-exec/post_merge.rs::filter_parked_having # the aggregate-predicate (HAVING) twin of filter_rows_where_clause: same tail stage, same materialization, to be replaced by streaming with it
-exec/post_merge.rs::output_rows # the tail's output stage: the star shape's unparked rows, or the declared-column rebuild, to be replaced by streaming
+exec/post_merge_tail.rs::filter_parked_having # the aggregate-predicate (HAVING) twin of filter_rows_where_clause: same tail stage, same materialization, to be replaced by streaming with it
+exec/post_merge_tail.rs::output_rows # the tail's output stage: the star shape's unparked rows, or the declared-column rebuild, to be replaced by streaming
 exec/project.rs::project_rows # projection/filter stage materializes its rows; to be replaced by streaming
 exec/project.rs::project_classed # projection/filter stage materializes its rows; the pre-classed body carved out of the allowlisted project_rows, to be replaced by streaming
 exec/project.rs::project_scoped_batch # the scoped WITH's one per-batch projection (the streaming `stream_with`'s and the chain stage's shared spelling): each batch (at most one BATCH_ROWS, ADR-0555) is wrapped held for `project_classed` and answered as one projected batch — no container grows with the input
-exec/post_merge.rs::retain_distinct # projection/filter stage materializes its rows; to be replaced by streaming
+exec/post_merge_tail.rs::retain_distinct # projection/filter stage materializes its rows; to be replaced by streaming
 exec/search.rs::search_match_clause # emits each matched row into a folding consumer; the returned vector is the un-streamed clause's held form (ADR-0660)
 exec/search/deferred.rs::deferred_search_rows # clause arm materializes its output rows; to be replaced by streaming
 exec/search/direct.rs::direct_search_rows # clause arm materializes its output rows; to be replaced by streaming
@@ -87,10 +85,10 @@ exec/search/direct.rs::pre_bound_search_rows # the pre-bound clause arm: at most
 exec/feed.rs::held_rows # the materializing drain both the feed's own form and the CALL composition share; the ADR-0463 charge guards it
 exec/feed.rs::materialize # the feed spine's materializing form: the consumer that cannot fold holds these rows, and ADR-0463 charges them
 exec/stream.rs::materialize # the stream's materializing form: delegates to StreamedFeed::materialize or the charged drain loop for collecting consumers
-exec/stream.rs::into_held # the held stream's container read for the sink-projected feed: the sink's own rows, charged where they were built
 show_catalog.rs::function_catalog_rows # bounded catalog/admin/procedure result, not graph-sized
 show_catalog.rs::procedure_catalog_rows # bounded catalog/admin/procedure result, not graph-sized
 exec/top_k.rs::finish # returns the ordered window's own rows — at most `skip + limit`, the bounded top-k container itself (ADR-0555 §3)
 exec/post_merge.rs::finish # the landing sink: the window's bounded rows on the ordered-LIMIT shape, the pass-through's answered page, the retaining Vec otherwise
+exec/post_merge_tail.rs::finish # LandedTail::finish moved from post_merge.rs into post_merge_tail.rs to keep post_merge.rs under 1k lines
 exec/post_merge.rs::adopt # the same landing's container method, the body of that one entry point
 exec/call/feed.rs::rows_for # the shared body's merged view of ONE outer row — bounded by the single body result (ADR-0555)

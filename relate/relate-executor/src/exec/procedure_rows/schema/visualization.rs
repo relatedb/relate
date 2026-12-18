@@ -43,19 +43,13 @@ pub(crate) fn schema_visualization_rows(
     if options.is_some_and(Value::is_null) {
         return Vec::new();
     }
-    // The CALL contract (`matches_normalized_type` over the signature's
-    // `BOOLEAN|MAP`) admits exactly these shapes. `true` (and the omitted
-    // argument, and the legacy options MAP whose contents are ignored,
-    // ADR-0166) reports the full synthesized schema; `false` reports only
-    // the label combinations that exist in the data.
-    let include_synthesized = match options {
-        Some(Value::Bool(include)) => *include,
-        Some(Value::Map(_)) | None => true,
-        // Not reachable through `CALL`: `exec_registry_call` checks every
-        // argument against the signature's `BOOLEAN|MAP` before rows are
-        // produced. Fail closed on the reduced (non-synthesized) schema
-        // rather than guessing the whole one.
-        Some(_) => false,
+    // The CALL contract (`matches_normalized_type` over `BOOLEAN|MAP`) checks
+    // every argument before this producer runs; any non-matching value fails
+    // closed on the reduced (observed) schema.
+    let acc = match options {
+        Some(Value::Bool(true)) | Some(Value::Map(_)) | None => TripleAcc::synthesized(),
+        Some(Value::Bool(false)) => TripleAcc::observed(),
+        Some(_) => TripleAcc::observed(),
     };
     let mut labels = BTreeSet::new();
     for id in graph.all_node_ids() {
@@ -69,7 +63,7 @@ pub(crate) fn schema_visualization_rows(
     let (nodes, label_node_id) = label_nodes(graph, &labels, &mut counter);
     let relationships = relationship_values(
         &label_node_id,
-        relationship_triples(graph, include_synthesized),
+        relationship_triples(graph, acc),
         &mut counter,
     );
 
@@ -120,27 +114,65 @@ fn label_nodes(
     (nodes, label_node_id)
 }
 
-/// The (startLabel, relType, endLabel) triples the relationship phase
-/// emits, scanning the stored relationships once and building only the
-/// containers the mode reads.
-///
-/// Synthesized: the per-type CARTESIAN PRODUCT of every label starting a
-/// rel of the type and every label ending one, not just the pairs present
-/// in data (LABS-257 follow-up; verified empirically against the 2026.09
-/// reference: a chain `(:A)-[:NEXT]->(:B)-[:NEXT]->(:C)` yields A→B, B→B,
-/// B→C, and A→C, and contact-tracing's PART_OF chain over
-/// {Place, Region, Country} × {Region, Country, Continent} yields all 9). A
-/// multi-label endpoint contributes every label of its node.
-///
-/// Observed (`include_synthesized == false`): the combinations that exist
-/// in the data — every stored relationship contributes the product of its
-/// start node's labels with its end node's labels, so a multi-label
-/// endpoint still expands to each of its labels (Neo4j's
-/// `db.schema.visualization(false)` source).
-fn relationship_triples(graph: &ExecGraph<'_>, include_synthesized: bool) -> BTreeSet<Triple> {
-    let mut start_labels: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut end_labels: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut observed: BTreeSet<Triple> = BTreeSet::new();
+enum TripleAcc {
+    Synthesized(BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>),
+    Observed(BTreeSet<Triple>),
+}
+
+impl TripleAcc {
+    fn synthesized() -> Self {
+        Self::Synthesized(BTreeMap::new())
+    }
+
+    fn observed() -> Self {
+        Self::Observed(BTreeSet::new())
+    }
+
+    fn record(
+        &mut self,
+        rel_type: String,
+        start_node_labels: Vec<String>,
+        end_node_labels: Vec<String>,
+    ) {
+        match self {
+            Self::Synthesized(by_type) => {
+                let (starts, ends) = by_type.entry(rel_type).or_default();
+                starts.extend(start_node_labels);
+                ends.extend(end_node_labels);
+            }
+            Self::Observed(observed) => {
+                for label in &start_node_labels {
+                    for end_label in &end_node_labels {
+                        observed.insert((label.clone(), rel_type.clone(), end_label.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    fn into_triples(self) -> BTreeSet<Triple> {
+        match self {
+            Self::Observed(observed) => observed,
+            Self::Synthesized(by_type) => {
+                let mut triples = BTreeSet::new();
+                for (rel_type, (starts, ends)) in &by_type {
+                    for start_label in starts {
+                        for end_label in ends {
+                            triples.insert((
+                                start_label.clone(),
+                                rel_type.clone(),
+                                end_label.clone(),
+                            ));
+                        }
+                    }
+                }
+                triples
+            }
+        }
+    }
+}
+
+fn relationship_triples(graph: &ExecGraph<'_>, mut acc: TripleAcc) -> BTreeSet<Triple> {
     for id in graph.all_rel_ids() {
         let Some(rel_type) = graph.rel_type(id) else {
             continue;
@@ -150,39 +182,9 @@ fn relationship_triples(graph: &ExecGraph<'_>, include_synthesized: bool) -> BTr
         };
         let start_node_labels = graph.node_labels(start).unwrap_or_default();
         let end_node_labels = graph.node_labels(end).unwrap_or_default();
-        if include_synthesized {
-            start_labels
-                .entry(rel_type.clone())
-                .or_default()
-                .extend(start_node_labels);
-            end_labels
-                .entry(rel_type)
-                .or_default()
-                .extend(end_node_labels);
-        } else {
-            for label in &start_node_labels {
-                for end_label in &end_node_labels {
-                    observed.insert((label.clone(), rel_type.clone(), end_label.clone()));
-                }
-            }
-        }
+        acc.record(rel_type, start_node_labels, end_node_labels);
     }
-    if !include_synthesized {
-        return observed;
-    }
-    let mut triples = BTreeSet::new();
-    for (rel_type, starts) in &start_labels {
-        for start_label in starts {
-            for end_label in end_labels
-                .get(rel_type)
-                .into_iter()
-                .flat_map(|ends| ends.iter())
-            {
-                triples.insert((start_label.clone(), rel_type.clone(), end_label.clone()));
-            }
-        }
-    }
-    triples
+    acc.into_triples()
 }
 
 /// One virtual relationship per triple, ids continuing from `counter`.
@@ -739,6 +741,26 @@ mod tests {
                 ("B".to_string(), "C".to_string()),
             ],
             "the cartesian product of start labels × end labels"
+        );
+    }
+
+    #[test]
+    fn triple_acc_observed_emits_only_data_pairs_not_cartesian_product() {
+        let mut synth = TripleAcc::synthesized();
+        synth.record("NEXT".into(), vec!["A".into()], vec!["B".into()]);
+        synth.record("NEXT".into(), vec!["B".into()], vec!["C".into()]);
+        assert_eq!(synth.into_triples().len(), 4);
+
+        let mut observed = TripleAcc::observed();
+        observed.record("NEXT".into(), vec!["A".into()], vec!["B".into()]);
+        observed.record("NEXT".into(), vec!["B".into()], vec!["C".into()]);
+        let triples = observed.into_triples();
+        assert_eq!(
+            triples,
+            BTreeSet::from([
+                ("A".to_string(), "NEXT".to_string(), "B".to_string()),
+                ("B".to_string(), "NEXT".to_string(), "C".to_string()),
+            ])
         );
     }
 }

@@ -217,3 +217,39 @@ fn a_pre_bound_limit_zero_window_answers_before_the_index_is_read() {
 fn a_direct_limit_zero_window_answers_before_the_index_is_read() {
     assert_limit_zero_answers_before_index_read("MATCH ()-[r:KNOWS]->()");
 }
+
+#[test]
+fn search_window_paged_and_unbounded_invariants() {
+    let paged = SearchWindow::Paged { skip: 2, limit: 3 };
+    assert_eq!(paged.skip(), 2);
+    assert_eq!(paged.limit(), Some(3));
+    assert!(!paged.satisfied(2));
+    assert!(paged.satisfied(3));
+    assert!(paged.empty_for_one_entity());
+    assert!(!paged.has_enough_survivors(4));
+    assert!(paged.has_enough_survivors(5));
+    assert_eq!(paged.widen_base(), 3);
+    assert_eq!(paged.widen_base_with_skip(), 5);
+
+    let zero = SearchWindow::Paged { skip: 0, limit: 0 };
+    assert!(zero.satisfied(0));
+    assert!(zero.empty_for_one_entity());
+
+    let one = SearchWindow::Paged { skip: 0, limit: 1 };
+    assert!(!one.empty_for_one_entity());
+
+    let unbounded = SearchWindow::Unbounded;
+    assert_eq!(unbounded.skip(), 0);
+    assert_eq!(unbounded.limit(), None);
+    assert!(!unbounded.satisfied(usize::MAX));
+    assert!(!unbounded.empty_for_one_entity());
+    assert!(!unbounded.has_enough_survivors(100));
+    assert_eq!(unbounded.widen_base(), 1);
+    assert_eq!(unbounded.widen_base_with_skip(), 1);
+
+    let mut top = unbounded.top_window(0, 3);
+    top.push(1.0, 10);
+    top.push(3.0, 20);
+    top.push(2.0, 30);
+    assert_eq!(top.into_sorted_rows().len(), 3);
+}
