@@ -15,7 +15,7 @@ use std::mem::size_of;
 use std::sync::Arc;
 
 use relate_catalog::ConstraintDef;
-use relate_core::{NodeId, PropertyMap, Value};
+use relate_core::{NodeId, PropertyMap};
 
 use crate::redo::RedoOp;
 
@@ -128,40 +128,98 @@ impl ValidatedCatalog {
     }
 }
 
-/// The mutable validation and fold floor state captured in [`RedoCursor`]
-/// and restored on rollback.
+/// Cursor-restored validation and fold state.
 #[derive(Clone, Debug, Default)]
 struct RedoState {
     validated: usize,
     validated_catalog: Option<ValidatedCatalog>,
-    /// Operations before `fold_floor` cannot be folded into (already sealed by
-    /// validation, cursor capture, or catalog ops).
-    ///
-    /// In the live log, `fold_floor` tracks the active fold boundary.
-    /// In a captured [`RedoCursor`], it preserves the floor as of cursor capture
-    /// (before [`RedoLog::cursor`] seals it to `ops.len()`), so that on
-    /// [`RedoLog::restore_cursor`], foldability is restored for ops created before
-    /// that boundary.
-    fold_floor: usize,
-    /// Workspace bytes billed for property maps copied or grown in place by
-    /// folding `SetNodeProp` into a `CreateNode` (restored on rollback).
-    folded_prop_bytes: u64,
+    fold: FoldIndex,
 }
 
 /// Index entry for a still-foldable `CreateNode` in `ops`, tracking both its
-/// slot index and the property-map bytes already billed to `folded_prop_bytes`.
+/// slot index and the property-map bytes already billed to `FoldIndex::billed_bytes`.
 #[derive(Clone, Copy, Debug)]
 struct FoldTarget {
     idx: usize,
     billed: u64,
 }
 
-/// One classification of how a non-create redo op interacts with in-place
-/// `CreateNode` folding.
-enum FoldEffect {
-    Additive(NodeId),
-    Retire(NodeId),
-    Neutral,
+/// Owns the in-place `CreateNode` fold subsystem: the immutability floor, the
+/// active foldable `CreateNode` map, and the property-map heap bytes billed for
+/// folded writes. Snapshotted whole inside [`RedoCursor`] before sealing so
+/// rollback restores targets and billed bytes atomically.
+#[derive(Clone, Debug, Default)]
+struct FoldIndex {
+    /// Operations before `floor` cannot be folded into (sealed by validation,
+    /// cursor capture, or catalog ops).
+    floor: usize,
+    /// Maps each still-foldable `CreateNode` `NodeId` to its slot and billed bytes.
+    nodes: HashMap<NodeId, FoldTarget>,
+    /// Property-map heap bytes owned in place by folded `CreateNode` entries.
+    billed_bytes: u64,
+}
+
+impl FoldIndex {
+    fn seal(&mut self, ops_len: usize) {
+        self.floor = ops_len;
+        self.nodes.clear();
+    }
+
+    /// Attempt to fold an additive (`!value.is_null()`) `SetNodeProp` into its
+    /// unsealed `CreateNode`. Returns `None` when folded, or `Some(op)` to append.
+    /// Null sets and `RemoveNodeProp` never fold so `RedoLog::mentions(PropertyKey)`
+    /// preserves key mentions and later sets cannot reorder ahead of a removal.
+    fn try_fold(&mut self, ops: &mut [LiveRedo], op: RedoOp) -> Option<RedoOp> {
+        match op {
+            RedoOp::SetNodeProp { id, key, value } if !value.is_null() => {
+                let Some(target) = self.nodes.get_mut(&id) else {
+                    return Some(RedoOp::SetNodeProp { id, key, value });
+                };
+                let idx = target.idx;
+                debug_assert!(
+                    idx >= self.floor,
+                    "fold index {idx} below floor {}",
+                    self.floor
+                );
+                let Some(LiveRedo::CreateNode { properties, .. }) = ops.get_mut(idx) else {
+                    panic!("fold index {idx} must point at its CreateNode");
+                };
+                let props = Arc::make_mut(properties);
+                props.insert(key, value);
+                let after = crate::workspace::created_property_delta(props);
+                if after > target.billed {
+                    self.billed_bytes = self.billed_bytes.saturating_add(after - target.billed);
+                    target.billed = after;
+                }
+                None
+            }
+            other => Some(other),
+        }
+    }
+
+    /// Update the fold map for a newly appended `live` op at `idx`: register
+    /// new `CreateNode`s, and retire any node hit by a delete, property removal,
+    /// or null property set so later sets never reorder ahead of it.
+    fn note_appended(&mut self, idx: usize, live: &LiveRedo) {
+        match live {
+            LiveRedo::CreateNode { id, .. } => {
+                self.nodes.insert(*id, FoldTarget { idx, billed: 0 });
+            }
+            LiveRedo::Other(op) => match op.as_ref() {
+                RedoOp::DeleteNode { id }
+                | RedoOp::RemoveNodeProp { id, .. }
+                | RedoOp::SetNodeProp { id, .. } => {
+                    self.nodes.remove(id);
+                }
+                _ => {}
+            },
+        }
+    }
+
+    fn resident_bytes(&self) -> u64 {
+        self.nodes.capacity() as u64 * (size_of::<NodeId>() + size_of::<FoldTarget>()) as u64
+            + self.billed_bytes
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -171,105 +229,29 @@ pub(super) struct RedoLog {
     /// ([`RedoOp::is_catalog`]), so schema overlays replay only those.
     catalog: Vec<usize>,
     state: RedoState,
-    /// Maps each still-foldable `CreateNode` `NodeId` to its slot and billed bytes.
-    created_nodes: HashMap<NodeId, FoldTarget>,
 }
 
 impl RedoLog {
-    fn seal_foldable(&mut self) {
-        self.state.fold_floor = self.ops.len();
-        self.created_nodes.clear();
-    }
-
-    fn fold_effect(op: &RedoOp) -> FoldEffect {
-        match op {
-            RedoOp::SetNodeProp { id, value, .. } if !value.is_null() => FoldEffect::Additive(*id),
-            RedoOp::DeleteNode { id }
-            | RedoOp::RemoveNodeProp { id, .. }
-            | RedoOp::SetNodeProp { id, .. } => FoldEffect::Retire(*id),
-            _ => FoldEffect::Neutral,
-        }
-    }
-
-    /// Single per-op maintenance rule for `created_nodes`, shared by `push`
-    /// and `restore_cursor`'s suffix rebuild.
-    fn index_created_node(
-        created_nodes: &mut HashMap<NodeId, FoldTarget>,
-        idx: usize,
-        live: &LiveRedo,
-    ) {
-        match live {
-            LiveRedo::CreateNode { id, .. } => {
-                created_nodes.insert(*id, FoldTarget { idx, billed: 0 });
-            }
-            LiveRedo::Other(op) => {
-                if let FoldEffect::Retire(id) = Self::fold_effect(op.as_ref()) {
-                    created_nodes.remove(&id);
-                }
-            }
-        }
-    }
-
-    /// Attempt to fold an additive (`!value.is_null()`) `SetNodeProp` into the
-    /// node's unsealed `CreateNode`, billing any new property-map heap bytes to
-    /// `state.folded_prop_bytes`.
-    fn fold_additive_prop(&mut self, id: NodeId, key: String, value: Value) -> bool {
-        let Some(target) = self.created_nodes.get_mut(&id) else {
-            return false;
-        };
-        let idx = target.idx;
-        debug_assert!(
-            idx >= self.state.fold_floor,
-            "created_nodes index {idx} below fold_floor {}",
-            self.state.fold_floor
-        );
-        let Some(LiveRedo::CreateNode { properties, .. }) = self.ops.get_mut(idx) else {
-            panic!("created_nodes index {idx} must point at its CreateNode");
-        };
-        let props = Arc::make_mut(properties);
-        props.insert(key, value);
-        let after = crate::workspace::created_property_delta(props);
-        if after > target.billed {
-            self.state.folded_prop_bytes = self
-                .state
-                .folded_prop_bytes
-                .saturating_add(after - target.billed);
-            target.billed = after;
-        }
-        true
-    }
-
     pub(super) fn push(&mut self, op: RedoOp) {
-        let op = match Self::fold_effect(&op) {
-            FoldEffect::Additive(id) if self.created_nodes.contains_key(&id) => match op {
-                RedoOp::SetNodeProp { id, key, value } => {
-                    let folded = self.fold_additive_prop(id, key, value);
-                    debug_assert!(folded);
-                    return;
-                }
-                _ => unreachable!("FoldEffect::Additive only matches SetNodeProp"),
-            },
-            FoldEffect::Additive(_) | FoldEffect::Retire(_) | FoldEffect::Neutral => op,
+        let Some(op) = self.state.fold.try_fold(&mut self.ops, op) else {
+            return;
         };
 
         let is_catalog = op.is_catalog();
         let idx = self.ops.len();
         let live = LiveRedo::from_op(op);
-        Self::index_created_node(&mut self.created_nodes, idx, &live);
+        self.state.fold.note_appended(idx, &live);
         self.ops.push(live);
         if is_catalog {
             self.catalog.push(idx);
-            self.seal_foldable();
+            self.state.fold.seal(self.ops.len());
         }
     }
 
-    /// Resident bytes of the redo log: op slots, the created-node index, and
-    /// property maps owned in place via folding.
+    /// Resident bytes of the redo log: op slots, the created-node fold index,
+    /// and property maps owned in place via folding.
     pub(super) fn reserved_bytes(&self) -> u64 {
-        self.ops.capacity() as u64 * size_of::<LiveRedo>() as u64
-            + self.created_nodes.capacity() as u64
-                * (size_of::<NodeId>() + size_of::<FoldTarget>()) as u64
-            + self.state.folded_prop_bytes
+        self.ops.capacity() as u64 * size_of::<LiveRedo>() as u64 + self.state.fold.resident_bytes()
     }
 
     pub(super) fn len(&self) -> usize {
@@ -368,7 +350,7 @@ impl RedoLog {
             self.ops.len()
         );
         self.state.validated = end;
-        self.seal_foldable();
+        self.state.fold.seal(self.ops.len());
     }
 
     /// The catalog the last successful validation ran against (ADR-0174).
@@ -390,7 +372,7 @@ impl RedoLog {
     /// re-captures over an ever-growing log.
     pub(super) fn cursor(&mut self) -> RedoCursor {
         let prev_state = self.state.clone();
-        self.seal_foldable();
+        self.state.fold.seal(self.ops.len());
         RedoCursor {
             len: self.ops.len(),
             state: prev_state,
@@ -418,21 +400,6 @@ impl RedoLog {
         self.ops.truncate(cursor.len);
         self.state = cursor.state;
         self.catalog.retain(|&i| i < cursor.len);
-
-        // Rebuild `created_nodes` from the foldable suffix `ops[fold_floor..]`
-        // so a rolled-back delete/remove restores its fold entry and `created_nodes`
-        // stays exact.
-        assert!(
-            self.state.fold_floor <= self.ops.len(),
-            "restored fold_floor {} past the redo log ({} ops)",
-            self.state.fold_floor,
-            self.ops.len()
-        );
-        self.created_nodes.clear();
-        let start = self.state.fold_floor;
-        for (idx, live) in self.ops.iter().enumerate().skip(start) {
-            Self::index_created_node(&mut self.created_nodes, idx, live);
-        }
     }
 }
 
