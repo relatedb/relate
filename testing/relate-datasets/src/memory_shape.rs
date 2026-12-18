@@ -231,8 +231,6 @@ fn measure_shape(
     let store = store_root.join(shape.to_string());
     let bolt_store = store_root.join(format!("{shape}-bolt"));
     let indexes = cfg.indexes;
-    let attributes = cfg.attributes;
-    let limit = cfg.logical_target_bytes;
     progress("");
     progress(&format!(
         "[{nth}/{total_shapes}] {} {}",
@@ -245,68 +243,17 @@ fn measure_shape(
         target.nodes, target.rels
     ));
 
-    let probe_started = Instant::now();
-    let (logical_bytes, disk_bytes, nodes, relationships) =
-        probe_store(shape, limit, &store, live, &mut |run_one| {
-            fill_to_target(
-                shape,
-                attributes,
-                indexes,
-                limit,
-                live,
-                FillPhase::Probe,
-                run_one,
-            )
-        })?;
-    progress(&format!(
-        "      probe done   {nodes:>8} nodes   {relationships:>8} rels   logical {:>10}   disk {:>10}   {}",
-        crate::memory_controls::format_mem(logical_bytes),
-        crate::memory_controls::format_mem(disk_bytes),
-        format_elapsed(probe_started.elapsed())
-    ));
-
-    mark(live, FillPhase::Bolt, "starting relate serve")?;
-    reset_store(&bolt_store)?;
-    let server = ServeChild::spawn_bolt(&cfg.bolt_bin, &bolt_store, limit)?;
-    clear_active(live)?;
-    announce(FillPhase::Bolt, &format!("listening {}", server.addr));
-    let bolt_started = Instant::now();
-    let mut session = Session::connect(&server.addr)?;
-    let bolted = fill_to_target(
+    let (logical_bytes, disk_bytes, nodes, relationships) = probe_phase(cfg, shape, &store, live)?;
+    let (rss_bytes, peak_rss_bytes) = bolt_phase(
+        cfg,
         shape,
-        attributes,
-        indexes,
-        limit,
+        &bolt_store,
         live,
-        FillPhase::Bolt,
-        |statement| {
-            session
-                .run(statement)
-                .map(|_| ())
-                .map_err(|err| format!("{err}\n{}", server.log_tail()))
+        Filled {
+            nodes,
+            rels: relationships,
         },
     )?;
-    if bolted.nodes != nodes || bolted.rels != relationships {
-        return Err(format!(
-            "{} bolt load stopped at {} nodes and {} rels; the in-process load stopped at {nodes} nodes and {relationships} rels",
-            shape.as_str(),
-            bolted.nodes,
-            bolted.rels
-        ));
-    }
-    session
-        .goodbye()
-        .map_err(|err| format!("{err}\n{}", server.log_tail()))?;
-    announce(FillPhase::Bolt, "sampling rss");
-    let (rss_bytes, peak_rss_bytes) = sample_child_rss(server.pid())?;
-    progress(&format!(
-        "      bolt  done                         rss   {:>10}   peak {:>10}   {}",
-        crate::memory_controls::format_mem(rss_bytes),
-        crate::memory_controls::format_mem(peak_rss_bytes),
-        format_elapsed(bolt_started.elapsed())
-    ));
-    drop(server);
-    reset_store(&bolt_store)?;
     Ok(ShapeSample {
         shape: shape.as_str().into(),
         index: indexes.token(),
@@ -323,6 +270,98 @@ fn measure_shape(
     })
 }
 
+/// The in-process leg: fill a fresh store to the shape's target, checkpoint
+/// and measure it: `(logical, disk, nodes, rels)`.
+fn probe_phase(
+    cfg: &MemoryShapeConfig,
+    shape: GraphShape,
+    store: &Path,
+    live: &Mutex<Live>,
+) -> Result<(u64, u64, u64, u64), String> {
+    let probe_started = Instant::now();
+    let (logical_bytes, disk_bytes, nodes, relationships) = probe_store(
+        shape,
+        cfg.logical_target_bytes,
+        store,
+        live,
+        &mut |run_one| {
+            fill_to_target(
+                shape,
+                cfg.attributes,
+                cfg.indexes,
+                cfg.logical_target_bytes,
+                live,
+                FillPhase::Probe,
+                run_one,
+            )
+        },
+    )?;
+    progress(&format!(
+        "      probe done   {nodes:>8} nodes   {relationships:>8} rels   logical {:>10}   disk {:>10}   {}",
+        crate::memory_controls::format_mem(logical_bytes),
+        crate::memory_controls::format_mem(disk_bytes),
+        format_elapsed(probe_started.elapsed())
+    ));
+    Ok((logical_bytes, disk_bytes, nodes, relationships))
+}
+
+/// The Bolt leg: replay the same fill through a `relate serve` child, check it
+/// stopped where the in-process load did, and sample the child's RSS:
+/// `(rss, peak)`.
+fn bolt_phase(
+    cfg: &MemoryShapeConfig,
+    shape: GraphShape,
+    bolt_store: &Path,
+    live: &Mutex<Live>,
+    probed: Filled,
+) -> Result<(u64, u64), String> {
+    mark(live, FillPhase::Bolt, "starting relate serve")?;
+    reset_store(bolt_store)?;
+    let server = ServeChild::spawn_bolt(&cfg.bolt_bin, bolt_store, cfg.logical_target_bytes)?;
+    clear_active(live)?;
+    announce(FillPhase::Bolt, &format!("listening {}", server.addr));
+    let bolt_started = Instant::now();
+    let mut session = Session::connect(&server.addr)?;
+    let bolted = fill_to_target(
+        shape,
+        cfg.attributes,
+        cfg.indexes,
+        cfg.logical_target_bytes,
+        live,
+        FillPhase::Bolt,
+        |statement| {
+            session
+                .run(statement)
+                .map(|_| ())
+                .map_err(|err| format!("{err}\n{}", server.log_tail()))
+        },
+    )?;
+    if bolted.nodes != probed.nodes || bolted.rels != probed.rels {
+        return Err(format!(
+            "{} bolt load stopped at {} nodes and {} rels; the in-process load stopped at {} nodes and {} rels",
+            shape.as_str(),
+            bolted.nodes,
+            bolted.rels,
+            probed.nodes,
+            probed.rels
+        ));
+    }
+    session
+        .goodbye()
+        .map_err(|err| format!("{err}\n{}", server.log_tail()))?;
+    announce(FillPhase::Bolt, "sampling rss");
+    let (rss_bytes, peak_rss_bytes) = sample_child_rss(server.pid())?;
+    progress(&format!(
+        "      bolt  done                         rss   {:>10}   peak {:>10}   {}",
+        crate::memory_controls::format_mem(rss_bytes),
+        crate::memory_controls::format_mem(peak_rss_bytes),
+        format_elapsed(bolt_started.elapsed())
+    ));
+    drop(server);
+    reset_store(bolt_store)?;
+    Ok((rss_bytes, peak_rss_bytes))
+}
+
 /// Fill the probe's store through `run_one`, one statement at a time.
 type ProbeFill<'a> =
     &'a mut dyn FnMut(&mut dyn FnMut(&str) -> Result<(), String>) -> Result<Filled, String>;
@@ -330,7 +369,7 @@ type ProbeFill<'a> =
 /// Open a fresh store under `limit`, fill it with `fill`, verify the counts,
 /// checkpoint, and measure it: `(used, disk, nodes, rels)`. The fill policy
 /// is the caller's: the run composes [`fill_to_target`], the capacity tests
-/// compose [`fill_until_capacity`].
+/// compose `fill_until_capacity` (in the tests).
 fn probe_store(
     shape: GraphShape,
     limit: u64,
@@ -571,94 +610,6 @@ fn fill_to_target(
             }
         }
     }
-}
-
-/// Write batches until the database returns `capacity exceeded`.
-///
-/// The rejected batch is not committed. A ring closes with one relationship
-/// when that still fits. `base` writes nothing and does not hit the limit.
-#[cfg(test)]
-fn fill_until_capacity(
-    shape: GraphShape,
-    attributes: u32,
-    indexes: IndexCounts,
-    limit: u64,
-    live: &Mutex<Live>,
-    phase: FillPhase,
-    mut run_one: impl FnMut(&str) -> Result<(), String>,
-) -> Result<Filled, String> {
-    let max_nodes = if shape == GraphShape::Base {
-        None
-    } else {
-        Some(
-            crate::shapes::census(
-                shape,
-                ShapeScale::Large {
-                    logical_bytes: limit,
-                },
-                IndexCounts::NONE,
-                attributes,
-            )?
-            .nodes
-            .saturating_mul(8)
-            .max(1),
-        )
-    };
-    begin_phase(live, phase)?;
-    let mut cursor = FillCursor::new(shape, attributes, indexes);
-    let mut n = 0usize;
-    while let Some(statement) = cursor.next_statement()? {
-        n += 1;
-        match run_statement(&mut cursor, live, phase, n, &statement, &mut run_one)? {
-            StatementOutcome::Acked => {
-                if max_nodes.is_some_and(|max| cursor.nodes > max) {
-                    return Err(format!(
-                        "{} reached {} nodes without the {limit} byte memory limit",
-                        shape.as_str(),
-                        cursor.nodes
-                    ));
-                }
-            }
-            StatementOutcome::CapacityRejected => {
-                progress(&format!(
-                    "      {phase:<5} stopped at the memory limit after {n} statements"
-                ));
-                if let Some(wrap) = cursor.close_ring() {
-                    // A closing edge the limit also rejects is expected: the
-                    // cursor rolled it back and the ring stays open, which is
-                    // the measured shape at the limit.
-                    if let StatementOutcome::CapacityRejected =
-                        run_and_settle(&mut cursor, &wrap, &mut run_one)?
-                    {
-                        progress(&format!(
-                            "      {phase:<5} the ring's closing edge also hit the memory limit"
-                        ));
-                    }
-                }
-                return Ok(Filled {
-                    nodes: cursor.nodes,
-                    rels: cursor.rels,
-                });
-            }
-        }
-    }
-    clear_active(live)?;
-    if n == 0 {
-        progress(&format!("      {phase:<5} no statements"));
-    }
-    // `max_nodes` is the one carrier of "this shape is bounded" (decided
-    // once at construction): a bounded shape that stops before its census
-    // target is a fill failure, the unbounded probe shape is done.
-    if max_nodes.is_some() {
-        return Err(format!(
-            "{} produced no further statements before the {limit} byte memory limit",
-            shape.as_str()
-        ));
-    }
-    Ok(Filled {
-        nodes: cursor.nodes,
-        rels: cursor.rels,
-    })
 }
 
 fn is_capacity(err: &str) -> bool {
