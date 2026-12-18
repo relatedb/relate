@@ -94,7 +94,7 @@ fn resolve_call_contract(graph: &Graph, name: &relate_names::SmallName) -> Resul
     }
     let signature = name
         .with_str(relate_executor::builtin_procedure_signature)
-        .filter(|signature| signature.executable)
+        .filter(|signature| signature.is_executable())
         // Text render (the not-found error path, cold).
         .ok_or_else(|| Error::procedure_not_found(name.to_string().as_str()))?;
     let (arg_names, arg_types): (Vec<_>, Vec<_>) = signature

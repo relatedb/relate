@@ -107,7 +107,7 @@ impl<'a> ClauseVisitor<'a, Error> for SubqueryLeafWalker<'_> {
                     match parts_output_names(
                         &stage.parts,
                         self.stage_seed.clone(),
-                        &no_excluded_imports(),
+                        no_excluded_imports(),
                     ) {
                         Ok(exported) => self.stage_seed = exported,
                         Err(err) => return ControlFlow::Break(err),

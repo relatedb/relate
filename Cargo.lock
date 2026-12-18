@@ -3508,6 +3508,7 @@ version = "1.7.1"
 dependencies = [
  "crc32fast",
  "indexmap",
+ "kla",
  "libc",
  "mimalloc",
  "relate-catalog",
@@ -3611,6 +3612,7 @@ dependencies = [
  "chrono",
  "flate2",
  "indexmap",
+ "kla",
  "libc",
  "relate",
  "relate-auth",
@@ -3792,6 +3794,7 @@ dependencies = [
  "dashmap",
  "fancy-regex 0.21.0",
  "indexmap",
+ "kla",
  "proptest",
  "rand 0.9.5",
  "regex",
@@ -3868,6 +3871,7 @@ dependencies = [
 name = "relate-front"
 version = "1.7.1"
 dependencies = [
+ "kla",
  "relate-core",
  "relate-error",
  "relate-ir",
@@ -4062,6 +4066,7 @@ dependencies = [
 name = "relate-parser"
 version = "1.7.1"
 dependencies = [
+ "kla",
  "relate-model",
  "relate-names",
  "relate-test-support",
@@ -4072,6 +4077,7 @@ dependencies = [
 name = "relate-planner"
 version = "1.7.1"
 dependencies = [
+ "kla",
  "relate-catalog",
  "relate-core",
  "relate-front",

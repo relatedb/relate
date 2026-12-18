@@ -51,7 +51,7 @@ fn assert_fixture_index_signature_verifies() {
 /// headers, and the staging dir so callers can inspect landed files or
 /// assert staging stayed empty.
 struct ChannelRun {
-    outcome: Result<(crate::extensions::provenance::SourceFacts, Manifest), InstallError>,
+    outcome: Result<(String, Manifest), InstallError>,
     heads: Vec<String>,
     _world: World,
     staged: PathBuf,
@@ -112,12 +112,8 @@ fn a_first_party_style_signed_index_installs_the_package_behind_the_gate() {
             .expect("the fixture index decodes"),
     );
     let run = run_channel_install(&index, "greet", GREET_TARBALL.to_vec());
-    let (provenance, manifest) = run.outcome.expect("the install lands");
-
-    // The adapter hands back the channel tag (§7's source reference; the
-    // loud line renders it, pinned above) — the tier is the source's own
-    // (`InstallSource::tier`), stamped by the install.
-    assert_eq!(provenance.source, "relate-extensions-greet-1.2.3");
+    let (source, manifest) = run.outcome.expect("the install lands");
+    assert_eq!(source, "relate-extensions-greet-1.2.3");
     // The staged package holds exactly the accounted set, the executable
     // with its exec bit from the member mode (§2).
     assert!(run.staged.join("extension.json").is_file());
@@ -223,12 +219,10 @@ fn assert_first_party_channel_install(manifest_text: &str) -> Manifest {
     let name = manifest.name();
     let sha256 = crate::release_channel::sha256_hex(&artifact);
     let run = run_package_channel_install(&manifest, &sha256, artifact);
-    let (provenance, landed) = run.outcome.expect("the channel install lands");
+    let (source, landed) = run.outcome.expect("the channel install lands");
 
-    // The channel tag is the source reference (§7); the tier is the
-    // source's own, stamped by the install.
     assert_eq!(
-        provenance.source,
+        source,
         format!("relate-extensions-{name}-{}", manifest.version())
     );
     // The staged package is the crate's own manifest plus the executable

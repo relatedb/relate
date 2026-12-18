@@ -4,14 +4,12 @@
 //! plan-descent seam set (the walks and their derived predicates) lives
 //! in [`walk`], reachable through this module's re-exports.
 
-use std::collections::BTreeMap;
-
 use relate_core::Result;
 use relate_ir::{Clause, Expr, Query, ValueClause};
 use relate_names::TokenResolver;
 
 use crate::names::stage_output_names;
-use crate::order::{plan_match_strategies, MatchStrategy};
+use crate::order::{plan_part_match_strategies, MatchStrategy};
 use crate::pattern::pattern_contains_dynamic_operands;
 use crate::rewrite;
 use crate::stats::{NoPatternStats, PatternStats, StatsMemo};
@@ -30,25 +28,23 @@ pub(crate) use walk::{
 };
 
 /// One `UNION` arm of a plan stage: the part's clause pipeline with its
-/// brace-isolated VALUE definitions — the plan-side twin of
-/// `relate_ir::SingleQuery`, so the pairing the IR types survives into
-/// the plan and no consumer re-correlates index-aligned sibling
-/// vectors.
+/// brace-isolated VALUE definitions and index-aligned planned `MATCH`
+/// strategies.
 #[derive(Debug, Clone)]
 pub struct PlanPart {
     pub value_defs: Vec<ValueClause>,
     pub clauses: Vec<Clause>,
+    pub planned_matches: Vec<Option<MatchStrategy>>,
 }
 
-/// Planner-selected physical `MatchStrategy` per `(part_idx, clause_idx)`
-/// for `MATCH` clauses in this stage (ADR-0737) — the one spelling of the
-/// table's type every reader (the executor's context view, the plan
-/// tree's per-part strategies) borrows.
-pub type MatchStrategyMap = BTreeMap<(usize, usize), MatchStrategy>;
-
-/// Planner-cached WCOJ plans per `(part_idx, clause_idx)` for `MATCH` clauses
-/// selected as [`MatchStrategy::WcojIntersect`].
-pub type WcojPlanMap = BTreeMap<(usize, usize), crate::order::CachedWcojPlan>;
+impl PlanPart {
+    /// Look up the planned [`MatchStrategy`] for `clause_idx` in this part.
+    pub fn match_strategy(&self, clause_idx: usize) -> Option<&MatchStrategy> {
+        self.planned_matches
+            .get(clause_idx)
+            .and_then(Option::as_ref)
+    }
+}
 
 /// Logical plan is a pipeline of clauses (plus UNION).
 ///
@@ -80,12 +76,6 @@ pub struct LogicalPlan {
     /// Always `None` on nested `NEXT`-stage plans; the top-level plan's
     /// resolution walks the whole statement.
     pub use_target: Option<relate_core::ListedNamespace>,
-    /// Planner-selected physical `MatchStrategy` per `(part_idx, clause_idx)`
-    /// for `MATCH` clauses in this stage (ADR-0737).
-    pub match_strategies: MatchStrategyMap,
-    /// Planner-cached WCOJ vertex orderings per `(part_idx, clause_idx)` for
-    /// `MATCH` clauses planned as `MatchStrategy::WcojIntersect`.
-    pub wcoj_plans: WcojPlanMap,
 }
 
 impl LogicalPlan {
@@ -118,8 +108,8 @@ impl LogicalPlan {
 
     /// Look up the planned [`MatchStrategy`] for `clause_idx` in `part_idx` of
     /// this stage, if one was selected.
-    pub fn match_strategy(&self, part_idx: usize, clause_idx: usize) -> Option<MatchStrategy> {
-        self.match_strategies.get(&(part_idx, clause_idx)).copied()
+    pub fn match_strategy(&self, part_idx: usize, clause_idx: usize) -> Option<&MatchStrategy> {
+        self.parts.get(part_idx)?.match_strategy(clause_idx)
     }
 
     /// Look up the cached [`crate::order::CachedWcojPlan`] for `clause_idx` in
@@ -129,7 +119,8 @@ impl LogicalPlan {
         part_idx: usize,
         clause_idx: usize,
     ) -> Option<&crate::order::CachedWcojPlan> {
-        self.wcoj_plans.get(&(part_idx, clause_idx))
+        self.match_strategy(part_idx, clause_idx)
+            .and_then(MatchStrategy::wcoj_plan)
     }
 
     /// Every stage of this plan, top-level first: the plan itself, then each
@@ -192,7 +183,7 @@ pub fn plan_output_names(plan: &LogicalPlan) -> Result<Vec<String>> {
         stage_output_names(
             stage.parts.iter().map(|part| part.clauses.as_slice()),
             names,
-            &crate::names::no_excluded_imports(),
+            crate::names::no_excluded_imports(),
         )
     })
 }
@@ -215,6 +206,27 @@ pub fn plan_contains_in_transactions(plan: &LogicalPlan) -> bool {
     plan_any_clause(plan, &mut crate::clause_kind::clause_is_in_transactions)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum CreateOnlyState {
+    NoneSeen,
+    HasCreate,
+    Refused,
+}
+
+impl CreateOnlyState {
+    pub(crate) fn step(self, role: crate::clause_kind::CreateOnlyRole) -> Self {
+        match (self, role) {
+            (Self::Refused, _) | (_, crate::clause_kind::CreateOnlyRole::Refuse) => Self::Refused,
+            (_, crate::clause_kind::CreateOnlyRole::Create) => Self::HasCreate,
+            (state, crate::clause_kind::CreateOnlyRole::Neutral) => state,
+        }
+    }
+
+    pub(crate) fn is_eligible(self) -> bool {
+        matches!(self, Self::HasCreate)
+    }
+}
+
 /// Whether `plan` may join a pipelined write batch (ADR-0642): the
 /// statement's only mutating clause is `CREATE`, it produces no rows, and it
 /// is a single part with no `UNION` and no `NEXT`. The Bolt session opens one
@@ -232,17 +244,11 @@ pub fn plan_is_create_only(plan: &LogicalPlan) -> bool {
     if plan.single_part().is_none() {
         return false;
     }
-    let mut has_create = false;
-    let mut eligible = true;
-    walk_plan_clauses(
-        plan,
-        &mut |clause| match crate::clause_kind::clause_create_only_role(clause) {
-            crate::clause_kind::CreateOnlyRole::Create => has_create = true,
-            crate::clause_kind::CreateOnlyRole::Neutral => {}
-            crate::clause_kind::CreateOnlyRole::Refuse => eligible = false,
-        },
-    );
-    eligible && has_create
+    let mut state = CreateOnlyState::NoneSeen;
+    walk_plan_clauses(plan, &mut |clause| {
+        state = state.step(crate::clause_kind::clause_create_only_role(clause));
+    });
+    state.is_eligible()
 }
 
 /// Whether a plan references any **dynamic name operand** — a dynamic
@@ -405,24 +411,25 @@ fn plan_stages(query: Query, stats: &dyn PatternStats, entering_rows: bool) -> L
         authored_alias_calls,
     } = query;
     let stage_has_value_defs = !value_defs.is_empty();
-    let mut parts: Vec<PlanPart> = parts
+    let parts: Vec<PlanPart> = parts
         .into_iter()
-        .map(|part| PlanPart {
-            value_defs: part.value_defs,
-            clauses: part.clauses,
+        .map(|mut part| {
+            rewrite_part_pipeline(
+                &mut part.clauses,
+                PartFacts {
+                    entering_rows,
+                    has_value_consts: stage_has_value_defs || !part.value_defs.is_empty(),
+                },
+                stats,
+            );
+            let planned_matches = plan_part_match_strategies(&part.clauses, stats);
+            PlanPart {
+                value_defs: part.value_defs,
+                clauses: part.clauses,
+                planned_matches,
+            }
         })
         .collect();
-    for part in &mut parts {
-        rewrite_part_pipeline(
-            &mut part.clauses,
-            PartFacts {
-                entering_rows,
-                has_value_consts: stage_has_value_defs || !part.value_defs.is_empty(),
-            },
-            stats,
-        );
-    }
-    let (match_strategies, wcoj_plans) = plan_match_strategies(&parts, stats);
     let next = next.map(|next| Box::new(plan_stages(*next, stats, true)));
     LogicalPlan {
         value_defs,
@@ -431,8 +438,6 @@ fn plan_stages(query: Query, stats: &dyn PatternStats, entering_rows: bool) -> L
         next,
         authored_alias_calls,
         use_target: None,
-        match_strategies,
-        wcoj_plans,
     }
 }
 
@@ -584,6 +589,43 @@ mod create_only_tests {
         ] {
             assert!(!create_only(cypher), "{cypher}");
         }
+    }
+
+    #[test]
+    fn create_only_state_transitions() {
+        use crate::clause_kind::CreateOnlyRole;
+
+        assert!(!CreateOnlyState::NoneSeen.is_eligible());
+        assert!(CreateOnlyState::HasCreate.is_eligible());
+        assert!(!CreateOnlyState::Refused.is_eligible());
+
+        let state = CreateOnlyState::NoneSeen
+            .step(CreateOnlyRole::Neutral)
+            .step(CreateOnlyRole::Create)
+            .step(CreateOnlyRole::Neutral);
+        assert_eq!(state, CreateOnlyState::HasCreate);
+
+        let refused = state
+            .step(CreateOnlyRole::Refuse)
+            .step(CreateOnlyRole::Create);
+        assert_eq!(refused, CreateOnlyState::Refused);
+    }
+
+    #[test]
+    fn planned_match_couples_wcoj_strategy_with_cached_plan() {
+        let cyclic = plan_of("MATCH (a)-[:R]->(b)-[:R]->(c)-[:R]->(a) RETURN a");
+        assert!(matches!(
+            cyclic.match_strategy(0, 0),
+            Some(MatchStrategy::WcojIntersect(_))
+        ));
+        assert!(cyclic.wcoj_plan(0, 0).is_some());
+
+        let acyclic = plan_of("MATCH (a)-[:R]->(b) RETURN a");
+        assert_eq!(
+            acyclic.match_strategy(0, 0),
+            Some(&MatchStrategy::MorselPipeline)
+        );
+        assert!(acyclic.wcoj_plan(0, 0).is_none());
     }
 }
 

@@ -34,9 +34,8 @@ fn body_imports_other_outer(query: &Query, env: &Env, shadowed: &SmallName) -> b
 /// binds. `RETURN x` and `RETURN x AS x` are references to the imported
 /// binding (the `AllowSelfAlias` pass-through policy), so they are legal.
 pub(crate) fn reject_shadowing_projections(query: &Query, imported: &[String]) -> Result<()> {
-    let mut stage = Some(query);
-    while let Some(query) = stage {
-        for part in &query.parts {
+    for stage in query.stages() {
+        for part in &stage.parts {
             for clause in &part.clauses {
                 let items = match clause {
                     Clause::With { items, .. } | Clause::Return { items, .. } => items,
@@ -56,7 +55,6 @@ pub(crate) fn reject_shadowing_projections(query: &Query, imported: &[String]) -
                 }
             }
         }
-        stage = query.next.as_deref();
     }
     Ok(())
 }
@@ -73,17 +71,15 @@ pub(super) fn reject_projection_shadowing(query: &Query, imported: &[String]) ->
     // `EXISTS { … RETURN a, b NEXT … }` is 42N07). Only mid-chain stages are
     // checked — the final stage's export is the subquery expression's own
     // value.
-    let mut stage = query;
-    while let Some(next) = stage.next.as_deref() {
+    for stage in query.stages().take_while(|stage| stage.next.is_some()) {
         let exported = crate::names::parts_output_names(
             &stage.parts,
             Vec::new(),
-            &crate::names::no_excluded_imports(),
+            crate::names::no_excluded_imports(),
         )?;
         if let Some(name) = exported.iter().find(|n| imported.contains(*n)) {
             return Err(shadowing_error(&SmallName::from_name(name.as_str())));
         }
-        stage = next;
     }
     // 42N07: no projection item may re-declare an outer name. A bare
     // pass-through (`RETURN x`, `RETURN x AS x`) is a reference to the

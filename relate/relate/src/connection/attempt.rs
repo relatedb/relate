@@ -128,7 +128,7 @@ impl Connection {
         };
         let stream_engaged = run.stream.as_ref().is_some_and(|stream| stream.engaged());
         let retryable = completed.plan_cache.served_from_cache()
-            && self.txn.is_none()
+            && !self.txn.is_open()
             && !stream_engaged
             && completed
                 .outcome

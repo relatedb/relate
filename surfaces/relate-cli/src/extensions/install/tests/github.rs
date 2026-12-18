@@ -60,10 +60,9 @@ fn a_github_install_resolves_the_pin_records_it_and_lands() {
     assert!(target.join("run.sh").is_file());
     assert_eq!(
         Provenance::read(&target).unwrap(),
-        Some(Provenance {
-            tier: Tier::GithubPin,
+        Some(Provenance::GithubPin {
             source: format!("owner/repo@{GITHUB_TAG}"),
-            pin: Some(expected),
+            pin: expected,
         })
     );
     // The trust store is the config dir's file, not a hardcoded path.
@@ -566,10 +565,9 @@ fn the_github_loud_line_names_the_repo_the_tag_and_the_commit() {
         loud_line(
             "greet",
             "1.2.3",
-            &Provenance {
-                tier: Tier::GithubPin,
+            &Provenance::GithubPin {
                 source: "owner/repo@v1.2.3".to_string(),
-                pin: Some(pin),
+                pin,
             }
         ),
         format!(

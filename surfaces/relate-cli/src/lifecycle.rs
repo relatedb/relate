@@ -87,7 +87,9 @@ pub(crate) fn run_lifecycle_command(
     // words are not visible commands, so their hints carry no --command).
     let name = cmd.name();
     let action_label = cmd.action_label();
-    agent_feedback_cmd::set_run_command(name);
+    #[cfg(any(feature = "skill", feature = "upgrade"))]
+    let asks_feedback = cmd.asks_feedback();
+    crate::agent_feedback_hint::set_run_command(name);
     match cmd {
         // A per-command `--help` (after a compiled-in command word) prints
         // the command's help page and exits 0 through the shared flush path:
@@ -115,24 +117,14 @@ pub(crate) fn run_lifecycle_command(
         }
         #[cfg(feature = "skill")]
         LifecycleCommand::Skill { args } => {
-            // The typed action, captured before run() consumes the args: the
-            // ask gate reads the variant, the telemetry word derives from it
-            // (LABS-1737).
-            let asking_run = matches!(
-                args.action,
-                skill_cmd::SkillAction::Mutate(skill_cmd::MutateAction::Install)
-            );
             let exit_code = skill_cmd::run(args);
-            feedback_ask::ask_after_command(exit_code, surface, asking_run);
+            feedback_ask::ask_after_command(exit_code, surface, asks_feedback);
             finish_command(telemetry, name, action_label, exit_code);
         }
         #[cfg(feature = "upgrade")]
         LifecycleCommand::Upgrade { opts } => {
-            // LABS-1737: a real upgrade (never a --check) is the windowed
-            // ask's resurface surface; the gate lives in the ask module.
-            let check = opts.check;
             let exit_code = upgrade_cmd::run(opts);
-            feedback_ask::ask_after_command(exit_code, surface, !check);
+            feedback_ask::ask_after_command(exit_code, surface, asks_feedback);
             finish_command(telemetry, name, action_label, exit_code);
         }
         LifecycleCommand::Feedback { args } => {

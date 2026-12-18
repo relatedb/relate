@@ -10,14 +10,15 @@ use std::collections::BTreeMap;
 use relate_core::tokens::WorkspaceCharge;
 use relate_core::{Result, Value};
 
+use crate::exec::stream::RowStream;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
 /// A batch's rows with the workspace reservation that must outlive them —
 /// the pair's invariant in its shape, so no `_`-prefixed binding can
 /// silently drop the charge while the rows are still live. One type for
-/// both sides of the arm: the input batch [`pull_batch`] pulls and a
-/// batch's output [`run_batch`] produces, so the rows and the charge that
+/// both sides of the arm: the input batch [`ChargedRows::fill`] pulls and a
+/// batch's output `run_batch` produces, so the rows and the charge that
 /// bounds them are never two independent bindings a caller can let drift.
 pub(super) struct ChargedRows {
     rows: Vec<Row>,
@@ -30,6 +31,25 @@ impl ChargedRows {
             rows: Vec::new(),
             charge: WorkspaceCharge::empty(),
         }
+    }
+
+    pub(super) fn fill(
+        input: &mut RowStream<'_>,
+        first: Option<Row>,
+        bound: usize,
+        mut map: impl FnMut(Row) -> Result<Row>,
+    ) -> Result<Self> {
+        let mut batch = Self::new();
+        if let Some(first) = first {
+            batch.push(map(first)?)?;
+        }
+        while batch.rows().len() < bound {
+            let Some(row) = input.next_row()? else {
+                break;
+            };
+            batch.push(map(row)?)?;
+        }
+        Ok(batch)
     }
 
     /// A container over rows already in hand, measured on construction —

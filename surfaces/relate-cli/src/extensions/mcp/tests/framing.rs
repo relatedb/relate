@@ -15,14 +15,15 @@ fn a_silent_child_fails_the_session_on_the_read_deadline() {
     let (reader, _writer) = std::io::pipe().expect("a test pipe opens");
     let db = Database::open(":memory:").unwrap();
     let mut conn = db.connect_typed(Namespace::Neo4j).unwrap();
-    let mut session = Session::new(
+    let session = Session::new(
         BufReader::new(reader),
         Vec::new(),
         caps(),
         &command("per-batch", false),
     )
     .with_read_deadline(Duration::from_millis(50));
-    let error = session.drive(&db, &mut conn).unwrap_err();
+    let (result, _) = session.drive_capturing(&db, &mut conn);
+    let error = result.unwrap_err();
     assert_eq!(
         error.to_string(),
         "the extension wrote no MCP request within 50ms"
@@ -58,16 +59,16 @@ fn a_child_may_exceed_the_deadline_after_the_handshake() {
     });
     let db = Database::open(":memory:").unwrap();
     let mut conn = db.connect_typed(Namespace::Neo4j).unwrap();
-    let mut session = Session::new(
+    let session = Session::new(
         BufReader::new(reader),
         Vec::new(),
         caps(),
         &command("per-batch", false),
     )
     .with_read_deadline(deadline);
-    let result = session.drive(&db, &mut conn);
+    let (result, out) = session.drive_capturing(&db, &mut conn);
     assert!(result.is_ok(), "{result:?}");
-    let responses: Vec<Value> = String::from_utf8(session.into_out())
+    let responses: Vec<Value> = String::from_utf8(out)
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
@@ -185,25 +186,19 @@ fn a_failed_exit_is_classified_inside_the_frame() {
     script.push('\n');
     let db = Database::open(":memory:").unwrap();
     let mut conn = db.connect_typed(Namespace::Neo4j).unwrap();
-    let mut session = Session::new(
+    let session = Session::new(
         BufReader::new(Cursor::new(script.into_bytes())),
         Vec::new(),
         Caps::MOUNT,
         &command("whole-import", false),
     );
-    session.set_end(Box::new(|end| {
-        assert_eq!(
-            end,
-            SessionEnd::Complete,
-            "a clean stream classifies its exit"
-        );
+    let result = session.drive_with_complete(&db, &mut conn, |_out| {
         Err(relate_codec_host::child::ChildError::ExitFailed {
             code: 1,
             stderr: String::new(),
         }
         .into())
-    }));
-    let result = session.drive(&db, &mut conn);
+    });
     assert_eq!(
         result.unwrap_err().to_string(),
         "the extension child exited with 1"

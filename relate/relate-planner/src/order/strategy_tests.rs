@@ -96,6 +96,7 @@ pub(super) fn plan_strategy(
     let query = relate_front::parse_and_lower(cypher).expect("valid cypher");
     let plan = plan_with_stats(query, &mut |_| false, stats).expect("valid plan");
     plan.match_strategy(0, clause_idx)
+        .cloned()
         .expect("MATCH clause has a strategy")
 }
 
@@ -299,9 +300,8 @@ fn wcoj_intersect_selected_on_cyclic_patterns_and_declined_on_acyclic_or_guarded
         "MATCH (a:Person)-[:KNOWS]->(b:Person) MATCH (b)-[:KNOWS]->(c:Person) MATCH (c)-[:KNOWS]->(a) MATCH (x:Country) RETURN a, b, c, x",
     ];
     for q in cyclic {
-        assert_eq!(
-            plan_strategy(q, 0, &stats),
-            MatchStrategy::WcojIntersect,
+        assert!(
+            matches!(plan_strategy(q, 0, &stats), MatchStrategy::WcojIntersect(_)),
             "expected WcojIntersect for: {q}"
         );
     }
@@ -321,9 +321,8 @@ fn wcoj_intersect_selected_on_cyclic_patterns_and_declined_on_acyclic_or_guarded
         "MATCH (a)-[:T1&T2]->(b)-[:T1]->(c)-[:T2]->(a) RETURN count(*)",
     ];
     for q in non_wcoj {
-        assert_ne!(
-            plan_strategy(q, 0, &stats),
-            MatchStrategy::WcojIntersect,
+        assert!(
+            !matches!(plan_strategy(q, 0, &stats), MatchStrategy::WcojIntersect(_)),
             "expected non-WcojIntersect for: {q}"
         );
     }

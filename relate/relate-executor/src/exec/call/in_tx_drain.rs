@@ -47,16 +47,9 @@ impl ResidualDrain {
         input: &mut RowStream<'_>,
         status_name: Option<&str>,
     ) -> Result<Option<ChargedRows>> {
-        // The canonical fill: every row is billed as it lands (push
-        // re-measures), the same spelling pull_batch uses for a
-        // statement-sized batch.
-        let mut batch = ChargedRows::new();
-        while batch.rows().len() < DRAIN_BATCH {
-            let Some(row) = input.next_row()? else {
-                break;
-            };
-            batch.push(self.null_pad_residual(graph, spec, row)?)?;
-        }
+        let mut batch = ChargedRows::fill(input, None, DRAIN_BATCH, |row| {
+            self.null_pad_residual(graph, spec, row)
+        })?;
         if batch.rows().is_empty() {
             return Ok(None);
         }

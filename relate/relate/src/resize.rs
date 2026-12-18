@@ -21,7 +21,7 @@ use relate_storage::take_writer_lease;
 
 use crate::checkpoint::begin_publication;
 use crate::follow;
-use crate::shared::{start_follow_thread, start_writer_timers};
+use crate::shared::{start_follow_thread, start_writer_timers, DrainGuard};
 use crate::{Database, Result, Shared};
 
 /// How long [`Database::demote`] waits for the group-commit queue to empty
@@ -65,17 +65,14 @@ fn stop_timers(shared: &Arc<Shared>) -> Result<()> {
 /// Poll the group-commit queue until it is both leaderless and empty, or
 /// `DRAIN_TIMEOUT` elapses. Called only after `draining` is set, so no new
 /// commit can join the queue while this waits.
-fn wait_for_drain(shared: &Shared) -> Result<bool> {
+fn wait_for_drain(shared: &Shared) -> bool {
     let started = Instant::now();
     loop {
-        {
-            let gc = shared.group.lock()?;
-            if gc.is_quiescent() {
-                return Ok(true);
-            }
+        if shared.lock_group().is_quiescent() {
+            return true;
         }
         if started.elapsed() > DRAIN_TIMEOUT {
-            return Ok(false);
+            return false;
         }
         std::thread::sleep(DRAIN_POLL);
     }
@@ -128,7 +125,16 @@ fn promote_inner(shared: &Arc<Shared>) -> Result<()> {
             return Err(err);
         }
     }
-    shared.writable.store(true, Ordering::Release);
+    if let Err(role) = shared.write_role.try_promote() {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            *shared.writer_lease.lock()? = None;
+        }
+        restart_follow(shared);
+        return Err(Error::internal(format!(
+            "cannot promote writer from unexpected role {role:?}"
+        )));
+    }
     shared.persist_on_drop.store(true, Ordering::Release);
     restart_timers(shared);
     Ok(())
@@ -183,8 +189,8 @@ fn adopt_writer(shared: &Shared) -> Result<()> {
 /// the writer lease is still held and `writable` is still `true`: the
 /// timers this handle needs as the writer are restarted before returning,
 /// so a failed demote leaves the writer exactly as it was.
-fn demote_inner(shared: &Arc<Shared>) -> Result<()> {
-    if !wait_for_drain(shared)? {
+fn demote_inner(shared: &Arc<Shared>, drain: DrainGuard<'_>) -> Result<()> {
+    if !wait_for_drain(shared) {
         return Err(Error::internal(
             "demote timed out waiting for in-flight commits to finish",
         ));
@@ -215,7 +221,7 @@ fn demote_inner(shared: &Arc<Shared>) -> Result<()> {
         *shared.writer_lease.lock()? = None;
     }
     shared.persist_on_drop.store(false, Ordering::Release);
-    shared.writable.store(false, Ordering::Release);
+    drain.complete();
     drop(publication);
     Ok(())
 }
@@ -264,7 +270,7 @@ impl Database {
                 "promote cannot make a read-only open the writer",
             ));
         }
-        if shared.writable.load(Ordering::Acquire) {
+        if shared.write_role.is_writer() {
             return Ok(());
         }
         if let Err(err) = shared.follow_ctl.stop_and_join() {
@@ -305,7 +311,7 @@ impl Database {
     pub fn demote(&self) -> Result<()> {
         let shared = &self.inner;
         let _role = shared.role.lock()?;
-        if !shared.writable.load(Ordering::Acquire) {
+        if shared.write_role.is_read_only() {
             return Ok(());
         }
         if shared.store.filesystem_dir().is_none() {
@@ -313,10 +319,11 @@ impl Database {
                 "demote is only supported for native directory databases",
             ));
         }
-        shared.draining.store(true, Ordering::Release);
-        let result = demote_inner(shared);
-        shared.draining.store(false, Ordering::Release);
-        result?;
+        let drain = shared
+            .write_role
+            .begin_drain()
+            .map_err(|role| Error::internal(format!("cannot begin demote drain from {role:?}")))?;
+        demote_inner(shared, drain)?;
         restart_follow(shared);
         Ok(())
     }
@@ -326,6 +333,6 @@ impl Database {
     /// (ADR-0440). A client implementing embedded Relate can read this
     /// while it still serves the open handle.
     pub fn is_draining(&self) -> bool {
-        self.inner.draining.load(Ordering::Acquire)
+        self.inner.write_role.is_draining()
     }
 }

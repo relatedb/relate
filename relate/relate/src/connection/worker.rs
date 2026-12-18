@@ -268,7 +268,7 @@ impl Drop for Connection {
             // worker is idle here: a query holds `&mut self` until it returns.
             self.query_worker.take();
         }
-        if let Some(txn) = self.txn.take() {
+        if let Some(txn) = self.txn.take_open() {
             self.inner.graph.release_pin(txn.pin);
         }
     }

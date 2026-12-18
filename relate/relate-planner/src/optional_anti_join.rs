@@ -255,16 +255,7 @@ pub(crate) fn fuse_optional_match_anti_join(clauses: &mut Vec<Clause>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan_of;
-
-    fn plan_clauses(cypher: &str) -> Vec<Clause> {
-        plan_of(cypher)
-            .parts
-            .into_iter()
-            .next()
-            .expect("one part")
-            .clauses
-    }
+    use crate::plan_clauses;
 
     #[test]
     fn fuses_pokec_q39_optional_match_anti_join_and_elides_dead_with() {

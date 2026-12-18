@@ -28,7 +28,6 @@
 
 use relate_ir::{Clause, Expr};
 
-use crate::clause_kind::clause_is_droppable_data_write;
 use crate::literal::is_const_false;
 
 /// Whether an optional `WHERE` is the constant `false`.
@@ -37,121 +36,169 @@ fn filters_everything(predicate: Option<&Expr>) -> bool {
 }
 
 /// What is known about the row stream reaching the next clause.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stream {
-    /// Rows may arrive.
-    Live,
-    /// Provably no rows.
-    Dead,
-    /// Provably no rows, and a dead write was passed: a later `MATCH` or
-    /// `WITH` starts a live stream again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Stream {
+    /// Rows may arrive; `optional` records an `OPTIONAL MATCH` in the current run.
+    Live { optional: bool },
+    /// Provably no rows; `optional` records an `OPTIONAL MATCH` in the current run.
+    Dead { optional: bool },
+    /// Provably no rows after passing a dead write; a later `MATCH` or `WITH` restarts live.
     DeadAfterWrite,
 }
 
 impl Stream {
-    /// The stream a `MATCH` or `WITH` sees: a dead write ends the dead run.
-    fn restarted(self) -> Self {
-        match self {
-            Self::DeadAfterWrite => Self::Live,
-            other => other,
+    pub(crate) const LIVE: Self = Self::Live { optional: false };
+    pub(crate) const DEAD: Self = Self::Dead { optional: false };
+
+    fn after_match(self, optional: bool, emptied: bool) -> Self {
+        match (self, optional, emptied) {
+            (Self::Live { .. } | Self::DeadAfterWrite, true, _) => Self::Live { optional: true },
+            (Self::Dead { .. }, true, _) => Self::Dead { optional: true },
+            (Self::Live { optional: opt }, false, false) => Self::Live { optional: opt },
+            (Self::Live { optional: opt }, false, true)
+            | (Self::Dead { optional: opt }, false, _) => Self::Dead { optional: opt },
+            (Self::DeadAfterWrite, false, false) => Self::LIVE,
+            (Self::DeadAfterWrite, false, true) => Self::DEAD,
         }
     }
 
-    /// The stream after a filter: `emptied` when its predicate is constant
-    /// `false`.
-    fn filtered(self, emptied: bool) -> Self {
-        if emptied {
-            Self::Dead
-        } else {
-            self
+    fn after_pass_through_with(self, emptied: bool) -> Self {
+        match self {
+            Self::Live { optional: true } | Self::Dead { optional: true } => Self::LIVE,
+            Self::Live { optional: false } | Self::DeadAfterWrite => {
+                if emptied {
+                    Self::DEAD
+                } else {
+                    Self::LIVE
+                }
+            }
+            Self::Dead { optional: false } => Self::DEAD,
         }
     }
 }
 
-/// The row-stream state of one part, advanced clause by clause. Disabled
-/// ([`DeadWrites::disabled`]) it follows nothing and calls no write dead.
-#[derive(Debug)]
-pub(crate) struct DeadWrites {
-    enabled: bool,
-    stream: Stream,
-    /// An `OPTIONAL MATCH` is in the current run, so a `WITH` after it
-    /// never empties the stream.
-    optional: bool,
+/// The row-stream state of one part, advanced clause by clause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum DeadWrites {
+    Disabled,
+    Enabled(Stream),
 }
 
 impl DeadWrites {
     pub(crate) fn enabled() -> Self {
-        Self {
-            enabled: true,
-            stream: Stream::Live,
-            optional: false,
-        }
-    }
-
-    /// Provably no rows from here on, as after `CALL … WHERE false`.
-    fn dead() -> Self {
-        Self {
-            stream: Stream::Dead,
-            ..Self::enabled()
-        }
+        Self::Enabled(Stream::LIVE)
     }
 
     pub(crate) fn disabled() -> Self {
-        Self {
-            enabled: false,
-            ..Self::enabled()
-        }
+        Self::Disabled
     }
 
     /// Advance past `clause`. `true` when it is a data write on a
     /// provably empty stream, so it contributes no write to the
     /// statement.
     pub(crate) fn step(&mut self, clause: &Clause) -> bool {
-        if !self.enabled {
+        let Self::Enabled(stream) = self else {
             return false;
-        }
-        if clause_is_droppable_data_write(clause) {
-            let dead = self.stream != Stream::Live;
-            if dead {
-                self.stream = Stream::DeadAfterWrite;
-                self.optional = false;
-            }
-            return dead;
-        }
+        };
         match clause {
+            Clause::Create { .. }
+            | Clause::Set { .. }
+            | Clause::Remove { .. }
+            | Clause::Delete { .. } => {
+                return match *stream {
+                    Stream::Live { .. } => false,
+                    Stream::Dead { .. } | Stream::DeadAfterWrite => {
+                        *stream = Stream::DeadAfterWrite;
+                        true
+                    }
+                };
+            }
             Clause::Match {
                 optional,
                 where_clause,
                 ..
             } => {
-                self.stream = self.stream.restarted();
-                if *optional {
-                    self.optional = true;
-                } else {
-                    self.stream = self
-                        .stream
-                        .filtered(filters_everything(where_clause.as_ref()));
-                }
+                *stream = stream.after_match(*optional, filters_everything(where_clause.as_ref()));
             }
             Clause::With { .. } => match clause.pass_through_with() {
-                Some(with) if !self.optional => {
-                    self.stream = self
-                        .stream
-                        .restarted()
-                        .filtered(filters_everything(with.where_clause));
+                Some(with) => {
+                    *stream = stream.after_pass_through_with(filters_everything(with.where_clause));
                 }
-                _ => *self = Self::enabled(),
+                None => *stream = Stream::LIVE,
             },
             Clause::Call {
                 optional: false,
                 where_clause,
                 ..
             } if filters_everything(where_clause.as_ref()) => {
-                *self = Self::dead();
+                *stream = Stream::DEAD;
             }
             Clause::Return { .. } | Clause::Finish | Clause::Use { .. } => {}
-            _ => *self = Self::enabled(),
+            Clause::Call { .. }
+            | Clause::Unwind { .. }
+            | Clause::Merge { .. }
+            | Clause::LoadCsv { .. }
+            | Clause::CallSubquery { .. }
+            | Clause::Conditional { .. }
+            | Clause::Foreach { .. }
+            | Clause::Catalog(_)
+            | Clause::CreateIndex { .. }
+            | Clause::DropIndex { .. }
+            | Clause::ShowIndexes => *stream = Stream::LIVE,
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clauses_of;
+
+    #[test]
+    fn disabled_never_drops_writes() {
+        let mut tracker = DeadWrites::disabled();
+        for clause in &clauses_of("MATCH (n) WHERE false CREATE (:Z)") {
+            assert!(!tracker.step(clause));
+            assert_eq!(tracker, DeadWrites::Disabled);
+        }
+    }
+
+    #[test]
+    fn dead_write_transitions_to_dead_after_write_and_restarts_on_match() {
+        let clauses =
+            clauses_of("MATCH (n) WHERE false CREATE (:A) CREATE (:B) MATCH (m) CREATE (:C)");
+        let mut tracker = DeadWrites::enabled();
+        assert!(!tracker.step(&clauses[0]));
+        assert_eq!(tracker, DeadWrites::Enabled(Stream::DEAD));
+        assert!(tracker.step(&clauses[1]));
+        assert_eq!(tracker, DeadWrites::Enabled(Stream::DeadAfterWrite));
+        assert!(tracker.step(&clauses[2]));
+        assert_eq!(tracker, DeadWrites::Enabled(Stream::DeadAfterWrite));
+        assert!(!tracker.step(&clauses[3]));
+        assert_eq!(tracker, DeadWrites::Enabled(Stream::LIVE));
+        assert!(!tracker.step(&clauses[4]));
+        assert_eq!(tracker, DeadWrites::Enabled(Stream::LIVE));
+    }
+
+    #[test]
+    fn optional_match_prevents_pass_through_with_from_emptying_or_preserving_dead() {
+        let clauses = clauses_of(
+            "MATCH (n) WHERE false OPTIONAL MATCH (n)--(m) WITH n, m WHERE false CREATE (:A)",
+        );
+        let mut tracker = DeadWrites::enabled();
+        assert!(!tracker.step(&clauses[0]));
+        assert_eq!(
+            tracker,
+            DeadWrites::Enabled(Stream::Dead { optional: false })
+        );
+        assert!(!tracker.step(&clauses[1]));
+        assert_eq!(
+            tracker,
+            DeadWrites::Enabled(Stream::Dead { optional: true })
+        );
+        assert!(!tracker.step(&clauses[2]));
+        assert_eq!(tracker, DeadWrites::Enabled(Stream::LIVE));
+        assert!(!tracker.step(&clauses[3]));
     }
 }

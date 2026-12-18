@@ -37,6 +37,8 @@ pub(crate) mod node_map;
 // puts in front of its admission.
 pub(crate) mod construct_memo;
 pub(crate) mod memo;
+#[cfg(test)]
+mod memo_kla_tests;
 pub(crate) mod value_hash;
 
 // The diagnostic engine switch's routing pins (ADR-0519): the forced

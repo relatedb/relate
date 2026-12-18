@@ -581,8 +581,14 @@ fn test_parse_oversized_hop_and_path_bounds_are_errors() {
     let PatternElement::Relationship(rp) = &m.pattern[0].elements[1] else {
         panic!("expected relationship");
     };
-    assert_eq!(rp.min_hops, Some(2));
-    assert_eq!(rp.max_hops, Some(5));
+    assert!(matches!(
+        rp.length,
+        relate_parser::RelLength::VarLen {
+            min: 2,
+            max: Some(5),
+            ..
+        }
+    ));
 }
 
 #[test]

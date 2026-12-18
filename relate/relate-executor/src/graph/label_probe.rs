@@ -48,31 +48,105 @@ fn count_label_probe_check() {}
 /// copy of that label doubles it (ADR-0171's lock-order rounds).
 const FIRST_COPY: usize = 64;
 
-/// What one scratch has learned about one label at its snapshot (ADR-0171's
-/// memo). The memo's `complete` is `whole && pending.is_empty()`: every id
-/// of a whole-set copy has been checked, so `visible` is `S`.
-struct LabelMemo {
-    /// Ids already inspected.
-    checked: HashSet<NodeId>,
-    /// Ids copied but not yet checked, in copy order.
-    pending: VecDeque<NodeId>,
-    /// Checked ids whose version visible at the snapshot carries the label.
-    /// Signed like the `k = need - D` it is compared with.
-    visible: i64,
-    /// The latest copy took the whole set.
-    whole: bool,
-    /// Size of the next copy.
-    next_copy: usize,
+enum LabelMemo {
+    Probing {
+        checked: HashSet<NodeId>,
+        pending: VecDeque<NodeId>,
+        visible: i64,
+        next_copy: usize,
+    },
+    FinalDrain {
+        checked: HashSet<NodeId>,
+        pending: VecDeque<NodeId>,
+        visible: i64,
+    },
+    Complete {
+        visible: i64,
+    },
 }
 
 impl LabelMemo {
     fn new() -> Self {
-        Self {
+        Self::Probing {
             checked: HashSet::new(),
             pending: VecDeque::new(),
             visible: 0,
-            whole: false,
             next_copy: FIRST_COPY,
+        }
+    }
+
+    fn drain_pending(
+        checked: &mut HashSet<NodeId>,
+        pending: &mut VecDeque<NodeId>,
+        visible: &mut i64,
+        k: i64,
+        check_node: &mut impl FnMut(NodeId) -> bool,
+    ) -> bool {
+        while *visible < k {
+            let Some(id) = pending.pop_front() else {
+                return false;
+            };
+            checked.insert(id);
+            if check_node(id) {
+                *visible += 1;
+            }
+        }
+        true
+    }
+
+    fn probe_below(
+        &mut self,
+        k: i64,
+        mut copy: impl FnMut(usize) -> (Vec<NodeId>, bool),
+        mut check_node: impl FnMut(NodeId) -> bool,
+    ) -> Option<i64> {
+        loop {
+            match self {
+                Self::Complete { visible } => {
+                    return (*visible < k).then_some(*visible);
+                }
+                Self::FinalDrain {
+                    checked,
+                    pending,
+                    visible,
+                } => {
+                    if Self::drain_pending(checked, pending, visible, k, &mut check_node) {
+                        return None;
+                    }
+                    let exact = *visible;
+                    *self = Self::Complete { visible: exact };
+                    return Some(exact);
+                }
+                Self::Probing {
+                    checked,
+                    pending,
+                    visible,
+                    next_copy,
+                } => {
+                    if Self::drain_pending(checked, pending, visible, k, &mut check_node) {
+                        return None;
+                    }
+                    let (ids, whole) = copy(*next_copy);
+                    let fresh: VecDeque<NodeId> =
+                        ids.into_iter().filter(|id| !checked.contains(id)).collect();
+                    if whole {
+                        let visible = *visible;
+                        if fresh.is_empty() {
+                            *self = Self::Complete { visible };
+                            return Some(visible);
+                        }
+                        let checked = std::mem::take(checked);
+                        *self = Self::FinalDrain {
+                            checked,
+                            pending: fresh,
+                            visible,
+                        };
+                    } else {
+                        *next_copy = next_copy.saturating_mul(2);
+                        *pending = fresh;
+                    }
+                }
+            }
         }
     }
 }
@@ -150,28 +224,14 @@ impl LabelProbe {
         };
         let mut memos = self.memos();
         let memo = memos.entry(lid).or_insert_with(LabelMemo::new);
-        loop {
-            if memo.visible >= k {
-                return None;
-            }
-            if let Some(id) = memo.pending.pop_front() {
-                memo.checked.insert(id);
+        memo.probe_below(
+            k,
+            |cap| graph.label_index_copy(lid, cap),
+            |id| {
                 count_label_probe_check();
-                if graph.node_carries_label_at(id, lid, self.snapshot_ts) {
-                    memo.visible += 1;
-                }
-            } else if memo.whole {
-                return Some(memo.visible);
-            } else {
-                let (ids, whole) = graph.label_index_copy(lid, memo.next_copy);
-                memo.next_copy = memo.next_copy.saturating_mul(2);
-                memo.whole = whole;
-                memo.pending = ids
-                    .into_iter()
-                    .filter(|id| !memo.checked.contains(id))
-                    .collect();
-            }
-        }
+                graph.node_carries_label_at(id, lid, self.snapshot_ts)
+            },
+        )
     }
 }
 
@@ -451,5 +511,7 @@ impl Graph {
     }
 }
 
+#[cfg(test)]
+mod model_check;
 #[cfg(test)]
 mod tests;

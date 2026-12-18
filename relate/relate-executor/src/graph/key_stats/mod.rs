@@ -55,6 +55,8 @@ mod ledger;
 mod sketch;
 
 #[cfg(test)]
+mod model_check;
+#[cfg(test)]
 mod tests;
 
 use ledger::Ledger;
@@ -110,27 +112,84 @@ fn approx_bytes(stats: &KeyStats) -> usize {
         + held.chain(heavy).map(value_payload_bytes).sum::<usize>()
 }
 
-/// Where a label stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
-    /// A consult asked for it; the pump has not claimed it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum LabelState {
     Requested,
-    /// The pump is scanning it.
-    Building,
-    /// Published.
-    Built,
-    /// Built once, then written past the threshold; the next consult
-    /// requests a rebuild.
+    Building { writes: u64 },
+    Built { writes: u64, stale_after: u64 },
     Stale,
 }
 
-#[derive(Debug)]
-struct LabelState {
-    phase: Phase,
-    /// Writes since the build began (or, while built, since it published).
-    writes: u64,
-    /// Writes a built label tolerates before it turns stale.
-    stale_after: u64,
+impl LabelState {
+    fn is_requested(self) -> bool {
+        matches!(self, Self::Requested)
+    }
+
+    fn request(&mut self) -> bool {
+        match *self {
+            Self::Stale => {
+                *self = Self::Requested;
+                true
+            }
+            Self::Requested | Self::Building { .. } | Self::Built { .. } => false,
+        }
+    }
+
+    fn claim(&mut self) -> bool {
+        match *self {
+            Self::Requested => {
+                *self = Self::Building { writes: 0 };
+                true
+            }
+            Self::Building { .. } | Self::Built { .. } | Self::Stale => false,
+        }
+    }
+
+    fn unclaim(&mut self) -> bool {
+        match *self {
+            Self::Building { .. } => {
+                *self = Self::Requested;
+                true
+            }
+            Self::Requested | Self::Built { .. } | Self::Stale => false,
+        }
+    }
+
+    fn note_write(&mut self) -> bool {
+        match self {
+            Self::Built {
+                writes,
+                stale_after,
+            } => {
+                *writes += 1;
+                if *writes > *stale_after {
+                    *self = Self::Stale;
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::Building { writes } => {
+                *writes += 1;
+                false
+            }
+            Self::Requested | Self::Stale => false,
+        }
+    }
+
+    fn finish_build(&mut self, stale_after: u64) -> bool {
+        match *self {
+            Self::Building { writes } => {
+                let carried = if writes > stale_after { 0 } else { writes };
+                *self = Self::Built {
+                    writes: carried,
+                    stale_after,
+                };
+                true
+            }
+            Self::Requested | Self::Built { .. } | Self::Stale => false,
+        }
+    }
 }
 
 /// All key-statistics state, one bundle in [`super::index::Indexes`].
@@ -187,20 +246,12 @@ impl KeyStatsState {
     fn request(&self, label: LabelId) {
         match self.labels.entry(label) {
             dashmap::mapref::entry::Entry::Vacant(slot) => {
-                // The entry's shard stays locked while the counters move, so
-                // `clear` removes an entry and its counts as one step.
-                let _held = slot.insert(LabelState {
-                    phase: Phase::Requested,
-                    writes: 0,
-                    stale_after: MIN_STALE_WRITES,
-                });
+                let _held = slot.insert(LabelState::Requested);
                 self.active.fetch_add(1, Ordering::Relaxed);
                 self.requested.fetch_add(1, Ordering::Relaxed);
             }
             dashmap::mapref::entry::Entry::Occupied(mut slot) => {
-                let state = slot.get_mut();
-                if state.phase == Phase::Stale {
-                    state.phase = Phase::Requested;
+                if slot.get_mut().request() {
                     self.requested.fetch_add(1, Ordering::Relaxed);
                 }
             }
@@ -215,21 +266,11 @@ impl KeyStatsState {
         let Some(mut state) = self.labels.get_mut(&label) else {
             return;
         };
-        match state.phase {
-            Phase::Built => {
-                state.writes += 1;
-                if state.writes > state.stale_after {
-                    let dropped = self.evict_label(label);
-                    state.phase = Phase::Stale;
-                    // Once per transition, not per write, and only when
-                    // published statistics actually went away.
-                    if dropped {
-                        self.bump_epoch();
-                    }
-                }
+        if state.note_write() {
+            let dropped = self.evict_label(label);
+            if dropped {
+                self.bump_epoch();
             }
-            Phase::Building => state.writes += 1,
-            Phase::Requested | Phase::Stale => {}
         }
     }
 
@@ -254,23 +295,13 @@ impl KeyStatsState {
         if !self.has_requests() {
             return None;
         }
-        let candidates: Vec<LabelId> = self
-            .labels
-            .iter()
-            .filter(|e| e.phase == Phase::Requested)
-            .map(|e| *e.key())
-            .collect();
-        candidates.into_iter().find(|label| {
-            self.labels.get_mut(label).is_some_and(|mut s| {
-                let claimed = s.phase == Phase::Requested;
-                if claimed {
-                    s.phase = Phase::Building;
-                    s.writes = 0;
-                    self.requested.fetch_sub(1, Ordering::Relaxed);
-                }
-                claimed
-            })
-        })
+        for mut entry in self.labels.iter_mut() {
+            if entry.value_mut().claim() {
+                self.requested.fetch_sub(1, Ordering::Relaxed);
+                return Some(*entry.key());
+            }
+        }
+        None
     }
 
     /// Give a claimed label back to the queue: its scan was abandoned, so
@@ -279,8 +310,7 @@ impl KeyStatsState {
         let Some(mut state) = self.labels.get_mut(&label) else {
             return;
         };
-        if state.phase == Phase::Building {
-            state.phase = Phase::Requested;
+        if state.unclaim() {
             self.requested.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -294,7 +324,7 @@ impl KeyStatsState {
         let (mut removed, mut requested) = (0usize, 0usize);
         self.labels.retain(|_, state| {
             removed += 1;
-            requested += usize::from(state.phase == Phase::Requested);
+            requested += usize::from(state.is_requested());
             false
         });
         self.active.fetch_sub(removed, Ordering::Relaxed);
@@ -311,11 +341,7 @@ impl KeyStatsState {
     /// while no request, claim or clear is in flight.
     #[cfg(test)]
     fn counters_agree(&self) -> bool {
-        let requested = self
-            .labels
-            .iter()
-            .filter(|e| e.phase == Phase::Requested)
-            .count();
+        let requested = self.labels.iter().filter(|e| e.is_requested()).count();
         self.active.load(Ordering::Relaxed) == self.labels.len()
             && self.requested.load(Ordering::Relaxed) == requested
     }

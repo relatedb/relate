@@ -46,8 +46,6 @@ fn empty_plan() -> LogicalPlan {
         next: None,
         authored_alias_calls: Vec::new(),
         use_target: None,
-        match_strategies: relate_planner::MatchStrategyMap::new(),
-        wcoj_plans: relate_planner::WcojPlanMap::new(),
     }
 }
 

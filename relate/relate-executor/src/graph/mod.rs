@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -56,6 +56,9 @@ mod adjacency;
 mod apply_redo;
 mod homogeneity;
 mod write_window;
+use write_window::WriteWindow;
+#[cfg(test)]
+mod write_phase_tests;
 // The research-only heap-census harness (ADR-0476 quarantine shape): the
 // testing example of the same name reads it through the research feature.
 // Private module with root re-exports only (one public path per item).
@@ -82,6 +85,8 @@ mod index_lookup;
 mod index_postings;
 mod key_stats;
 mod two_hop_stats;
+#[cfg(test)]
+mod two_hop_stats_tests;
 pub(crate) use key_stats::{
     heavy_count as key_heavy_count, is_admitted as key_value_admitted, PublishedKeyStats,
 };
@@ -353,9 +358,8 @@ fn adj_value() -> u64 {
     std::mem::size_of::<TypedAdj>() as u64
 }
 
-/// Copy-on-write over `id`'s slot ([`Chain::cow`]) at the write timestamp.
-fn cow<Live: Clone>(write_ts: &AtomicU64, map: &IdVec<Chain<Live>>, id: i64) -> Option<Live> {
-    let ts = write_ts.load(Ordering::Acquire);
+/// Copy-on-write over `id`'s slot ([`Chain::cow`]) at `ts`.
+fn cow<Live: Clone>(ts: u64, map: &IdVec<Chain<Live>>, id: i64) -> Option<Live> {
     map.get_mut(&id)?.cow(ts)
 }
 
@@ -385,21 +389,12 @@ pub struct Graph {
     next_rel_id: AtomicI64,
     /// Last published commit (ADR-0012 / ADR-0013). Stored after apply (ADR-0018).
     published_ts: AtomicU64,
-    write_ts: AtomicU64,
     /// Monotonic counter incremented on every write start and abort rebuild so
     /// optimistic degree-count readers detect any intervening write without
     /// ABA races (ADR-0739).
     write_epoch: AtomicU64,
-    in_write: AtomicBool,
-    /// The graph's restore phase: one latch, born open and closed once by
-    /// `graph/restore.rs::close_restoring` (`finish_restore`, a published
-    /// commit, a redo apply). Checkpoint rows install only while it is open
-    /// (`graph/restore.rs::check_restoring`). The phase is the refusal's
-    /// evidence, never a slot's version-chain shape: a committed
-    /// single-version write leaves an `Inline` chain, indistinguishable
-    /// from an earlier row of an overlapping legacy part (ADR-0183).
-    restoring: AtomicBool,
-    record_redo: AtomicBool,
+    /// Explicit restore/idle/write lifecycle and buffered redo log.
+    write_window: WriteWindow,
     nodes: IdVec<Chain<LiveNode>>,
     rels: IdVec<Chain<LiveRel>>,
     out_adj: IdVec<TypedAdj>,
@@ -472,7 +467,6 @@ pub struct Graph {
     /// per-row start-selection estimate must not resample per row. See
     /// [`ContainsMemo`] for the epoch reset and the cap.
     contains_memo: Mutex<ContainsMemo>,
-    pending_redo: Mutex<Vec<RedoOp>>,
     /// Source-scoped pull identity (ADR-0080).
     pull_identity: PullIdentityIndex,
     /// ADR-0687: the interned tokens the applied writes changed since the
@@ -502,11 +496,8 @@ impl Default for Graph {
             next_node_id: AtomicI64::new(0),
             next_rel_id: AtomicI64::new(0),
             published_ts: AtomicU64::new(0),
-            write_ts: AtomicU64::new(0),
             write_epoch: AtomicU64::new(0),
-            in_write: AtomicBool::new(false),
-            restoring: AtomicBool::new(true),
-            record_redo: AtomicBool::new(true),
+            write_window: WriteWindow::default(),
             nodes: IdVec::default(),
             rels: IdVec::default(),
             out_adj: IdVec::default(),
@@ -526,7 +517,6 @@ impl Default for Graph {
             contains_memo: Mutex::new(ContainsMemo::default()),
             legacy_unenforced: Mutex::new(HashMap::new()),
             stats: Mutex::new(QueryStats::default()),
-            pending_redo: Mutex::new(Vec::new()),
             pull_identity: PullIdentityIndex::default(),
             changed_tokens: Mutex::new(AppliedTokenChanges::default()),
             dirty_nodes: Mutex::new(HashSet::new()),
@@ -625,7 +615,7 @@ impl Graph {
     /// concurrent reader must not answer from them (the count-only
     /// short-circuit's exactness precondition, LABS-370 v1 follow-up).
     pub(crate) fn in_write_window(&self) -> bool {
-        self.in_write.load(Ordering::Acquire)
+        self.write_window.is_writing()
     }
 
     /// Snapshot of monotonic `write_epoch` used to verify that no write
@@ -683,11 +673,7 @@ impl Graph {
     }
 
     fn read_ts(&self) -> u64 {
-        if self.in_write.load(Ordering::Acquire) {
-            self.write_ts.load(Ordering::Acquire)
-        } else {
-            self.commit_ts()
-        }
+        self.pending_commit_ts()
     }
 
     fn alloc_node_id(&self) -> Result<NodeId> {
@@ -872,15 +858,12 @@ impl Graph {
         self.rels.upper_len()
     }
 
-    /// True inside a write that records redo; replay (`apply_redo_inner`) does not.
     fn recording(&self) -> bool {
-        self.in_write.load(Ordering::Acquire) && self.record_redo.load(Ordering::Acquire)
+        self.write_window.is_recording()
     }
 
     fn push_redo(&self, op: RedoOp) {
-        if self.recording() {
-            self.pending_redo.lock().unwrap().push(op);
-        }
+        self.write_window.push_redo(op);
     }
 
     fn bump_stats(&self, f: impl FnOnce(&mut QueryStats)) {
@@ -888,16 +871,12 @@ impl Graph {
     }
 
     fn xmin_for_install(&self) -> u64 {
-        if self.in_write.load(Ordering::Acquire) {
-            self.write_ts.load(Ordering::Acquire)
+        let ts = self.pending_commit_ts();
+        if ts == 0 {
+            self.set_commit_ts(1);
+            1
         } else {
-            let ts = self.commit_ts();
-            if ts == 0 {
-                self.set_commit_ts(1);
-                1
-            } else {
-                ts
-            }
+            ts
         }
     }
 }

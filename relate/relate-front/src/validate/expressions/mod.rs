@@ -549,56 +549,58 @@ fn validate_merge_clause(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MergeExprPosition {
+    PatternProperty,
+    SetValue,
+}
+
+impl MergeExprPosition {
+    fn is_forbidden_subquery(self, kind: &ExprKind) -> bool {
+        match kind {
+            ExprKind::ExistsSubquery(_)
+            | ExprKind::CountSubquery(_)
+            | ExprKind::CollectSubquery(_) => true,
+            ExprKind::PatternComprehension(_) => matches!(self, Self::SetValue),
+            _ => false,
+        }
+    }
+}
+
+fn check_merge_expr_for_subquery(
+    expr: &Expr,
+    position: MergeExprPosition,
+) -> Result<(), EngineError> {
+    walk_expr(expr, &mut |node| {
+        if position.is_forbidden_subquery(&node.kind) {
+            return Err(EngineError::semantic(
+                ErrorKind::UnexpectedSyntax,
+                "Subquery expressions are not allowed in a MERGE clause.".to_string(),
+            )
+            .located(node.span));
+        }
+        Ok(())
+    })
+}
+
 /// 42001: a MERGE clause admits no subquery expression — neither in a
 /// pattern element's property map nor in an `ON CREATE`/`ON MATCH SET` value
 /// (live 2026.10: "Subquery expressions are not allowed in a MERGE clause.").
 /// One walk over both value positions, so the rule cannot drift between them.
 fn reject_merge_subquery_expressions(mc: &relate_parser::MergeClause) -> Result<(), EngineError> {
-    // A pattern comprehension is a legal property value inside a MERGE
-    // pattern (live 2026.10 evaluates it before the merge), but not inside
-    // an ON CREATE/ON MATCH SET value; an EXISTS/COUNT/COLLECT subquery is
-    // rejected in both positions.
-    let check = |expr: &Expr, set_value: bool| -> Result<(), EngineError> {
-        let mut found = false;
-        let mut found_at = None;
-        walk_expr(expr, &mut |node| {
-            let hit = matches!(
-                &node.kind,
-                ExprKind::ExistsSubquery(_)
-                    | ExprKind::CountSubquery(_)
-                    | ExprKind::CollectSubquery(_)
-            ) || (set_value && matches!(&node.kind, ExprKind::PatternComprehension(_)));
-            if hit && !found {
-                found_at = node.span;
-            }
-            found |= hit;
-            Ok(())
-        })?;
-        if found {
-            return Err(EngineError::semantic(
-                ErrorKind::UnexpectedSyntax,
-                "Subquery expressions are not allowed in a MERGE clause.".to_string(),
-            )
-            .located(found_at));
-        }
-        Ok(())
-    };
     for elem in &mc.pattern.elements {
-        let (properties, properties_param) = match elem {
-            PatternElement::Node(np) => (&np.properties, np.properties_param.as_ref()),
-            PatternElement::Relationship(rp) => (&rp.properties, rp.properties_param.as_ref()),
+        let properties = match elem {
+            PatternElement::Node(np) => &np.properties,
+            PatternElement::Relationship(rp) => &rp.properties,
             PatternElement::Quantified(_) => continue,
         };
-        for (_, value) in properties {
-            check(value, false)?;
-        }
-        if let Some(param) = properties_param {
-            check(param, false)?;
+        for value in properties.exprs() {
+            check_merge_expr_for_subquery(value, MergeExprPosition::PatternProperty)?;
         }
     }
     for item in mc.on_create.iter().chain(&mc.on_match) {
-        if let Some(value) = &item.value {
-            check(value, true)?;
+        if let Some(value) = item.value() {
+            check_merge_expr_for_subquery(value, MergeExprPosition::SetValue)?;
         }
     }
     Ok(())
@@ -613,17 +615,21 @@ fn check_set_items(
     scope: &impl NameSet,
 ) -> Result<(), EngineError> {
     for item in items {
-        if let Some(val) = &item.value {
-            super::pattern::check_no_pattern_in_value_position(val, "SET values")?;
-            check_expr_vars_defined(val, scope)?;
+        if let Some(value) = item.value() {
+            super::pattern::check_no_pattern_in_value_position(value, "SET values")?;
+            check_expr_vars_defined(value, scope)?;
         }
-        check_write_item(
-            &item.labels,
-            item.property.as_ref(),
-            item.variable.as_ref(),
-            scope,
-        )
-        .map_err(|error| error.located(item.span.0))?;
+        let check_target = match &item.kind {
+            relate_parser::SetItemKind::Property { target, .. } => {
+                check_property_root_defined(target, scope)
+            }
+            relate_parser::SetItemKind::Variable { variable, .. } => {
+                check_name_defined(variable, scope)
+            }
+            relate_parser::SetItemKind::Labels(set) => check_label_set_target(set, scope),
+            relate_parser::SetItemKind::LabelsFunction { .. } => Ok(()),
+        };
+        check_target.map_err(|error| error.located(item.span.0))?;
     }
     Ok(())
 }
@@ -635,33 +641,31 @@ fn validate_remove_clause(
     scope: &ExprScope,
 ) -> Result<(), EngineError> {
     for item in &rc.items {
-        check_write_item(
-            &item.labels,
-            item.property.as_ref(),
-            item.variable.as_ref(),
-            scope,
-        )
-        .map_err(|error| error.located(item.span.0))?;
+        let check_target = match &item.kind {
+            relate_parser::RemoveItemKind::Property(prop) => {
+                check_property_root_defined(prop, scope)
+            }
+            relate_parser::RemoveItemKind::Labels(set) => check_label_set_target(set, scope),
+        };
+        check_target.map_err(|error| error.located(item.span.0))?;
     }
     Ok(())
 }
 
-/// The write-item target rule SET and REMOVE share: the item's dynamic
-/// label expressions must be bound, and so must its target — a property
-/// access's variable root or a bare variable.
-fn check_write_item(
-    labels: &[relate_parser::LabelExpr],
-    property: Option<&relate_parser::PropertyAccess>,
-    variable: Option<&SmallName>,
+fn check_label_set_target(
+    set: &relate_parser::LabelSet,
     scope: &impl NameSet,
 ) -> Result<(), EngineError> {
-    check_dynamic_label_expressions(labels, scope)?;
-    if let Some(prop) = property {
-        if let ExprKind::Variable(var_name) = &prop.expr.kind {
-            check_name_defined(var_name, scope)?;
-        }
-    } else if let Some(var_name) = variable {
-        check_name_defined(var_name, scope)?;
+    check_dynamic_label_expressions(&set.labels, scope)?;
+    check_name_defined(&set.variable, scope)
+}
+
+fn check_property_root_defined(
+    prop: &relate_parser::PropertyAccess,
+    scope: &impl NameSet,
+) -> Result<(), EngineError> {
+    if let Some(var_name) = find_root_variable(&prop.expr) {
+        check_name_defined(&var_name, scope)?;
     }
     Ok(())
 }

@@ -54,11 +54,12 @@ fn test_parse_match_with_properties() {
     match &stmt.clauses[0] {
         Clause::Match(m) => match &m.pattern[0].elements[0] {
             PatternElement::Node(n) => {
-                assert!(n.has_properties);
-                assert_eq!(n.properties.len(), 1);
-                assert_eq!(n.properties[0].0, "name");
+                assert!(n.properties.is_present());
+                let entries = n.properties.map_entries();
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].0, "name");
                 assert_eq!(
-                    n.properties[0].1,
+                    entries[0].1,
                     Expr::unspanned(ExprKind::Literal(LiteralValue::String("Alice".into())))
                 );
             }
@@ -468,8 +469,14 @@ fn test_parse_variable_length_rel() {
     match &stmt.clauses[0] {
         Clause::Match(m) => match &m.pattern[0].elements[1] {
             PatternElement::Relationship(r) => {
-                assert_eq!(r.min_hops, Some(1));
-                assert_eq!(r.max_hops, Some(3));
+                assert!(matches!(
+                    r.length,
+                    RelLength::VarLen {
+                        min: 1,
+                        max: Some(3),
+                        ..
+                    }
+                ));
             }
             _ => panic!("expected relationship"),
         },
@@ -545,8 +552,14 @@ fn test_parse_bare_star_rel() {
     match &stmt.clauses[0] {
         Clause::Match(m) => match &m.pattern[0].elements[1] {
             PatternElement::Relationship(r) => {
-                assert_eq!(r.min_hops, Some(1));
-                assert!(r.max_hops.is_none());
+                assert!(matches!(
+                    r.length,
+                    RelLength::VarLen {
+                        min: 1,
+                        max: None,
+                        ..
+                    }
+                ));
             }
             _ => panic!("expected relationship"),
         },
@@ -569,10 +582,15 @@ fn test_parse_legacy_hop_bounds_all_spellings() {
         let stmt = parse(q).unwrap();
         match &stmt.clauses[0] {
             Clause::Match(m) => match &m.pattern[0].elements[1] {
-                PatternElement::Relationship(r) => {
-                    assert_eq!(r.min_hops, Some(want_min), "{q}: min_hops");
-                    assert_eq!(r.max_hops, want_max, "{q}: max_hops");
-                }
+                PatternElement::Relationship(r) => match r.length {
+                    RelLength::VarLen { min, max, .. } => {
+                        assert_eq!(min, want_min, "{q}: min");
+                        assert_eq!(max, want_max, "{q}: max");
+                    }
+                    RelLength::Single | RelLength::Quantified { .. } => {
+                        panic!("{q}: expected VarLen")
+                    }
+                },
                 _ => panic!("{q}: expected relationship"),
             },
             _ => panic!("{q}: expected match"),
@@ -659,8 +677,14 @@ fn test_inline_where_on_legacy_var_length_accepted() {
     match &stmt.clauses[0] {
         Clause::Match(m) => match &m.pattern[0].elements[1] {
             PatternElement::Relationship(r) => {
-                assert_eq!(r.min_hops, Some(1));
-                assert_eq!(r.max_hops, Some(5));
+                assert!(matches!(
+                    r.length,
+                    RelLength::VarLen {
+                        min: 1,
+                        max: Some(5),
+                        ..
+                    }
+                ));
                 assert!(r.where_expr.is_some());
             }
             other => panic!("expected relationship, got {other:?}"),

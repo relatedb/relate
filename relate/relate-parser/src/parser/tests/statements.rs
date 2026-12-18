@@ -83,9 +83,16 @@ fn test_parse_set() {
         Clause::Set(s) => {
             assert_eq!(s.items.len(), 2);
             // First item: property set
-            assert!(s.items[0].property.is_some());
+            assert!(matches!(s.items[0].kind, SetItemKind::Property { .. }));
             // Second item: label set
-            assert_eq!(s.items[1].labels, vec![LabelExpr::Label("Person".into())]);
+            assert_eq!(
+                s.items[1].kind,
+                SetItemKind::Labels(LabelSet {
+                    variable: "n".into(),
+                    labels: vec![LabelExpr::Label("Person".into())],
+                    syntax: LabelSetSyntax::Colon,
+                })
+            );
         }
         _ => panic!("expected set"),
     }
@@ -578,7 +585,7 @@ fn test_parse_yield_all() {
     let stmt = parse("CALL db.labels() YIELD *").unwrap();
     match &stmt.clauses[0] {
         Clause::CallProcedure(c) => {
-            assert!(c.yields.all);
+            assert_eq!(c.yields, YieldList::Star);
         }
         _ => panic!("expected call procedure"),
     }
@@ -595,8 +602,14 @@ fn test_parse_set_merge_props() {
     let stmt = parse("MATCH (n) SET n += {age: 30}").unwrap();
     match &stmt.clauses[1] {
         Clause::Set(s) => {
-            assert!(s.items[0].merge);
-            assert!(s.items[0].variable.is_some());
+            assert!(matches!(
+                &s.items[0].kind,
+                SetItemKind::Variable {
+                    variable,
+                    op: VariableSetOp::Merge,
+                    ..
+                } if variable == "n"
+            ));
         }
         _ => panic!("expected set"),
     }

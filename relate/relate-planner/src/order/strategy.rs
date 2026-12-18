@@ -17,7 +17,7 @@ use crate::stats::PatternStats;
 use super::cross_clause::{cross_clause_hash_join_pays, nested_expand_edges};
 use super::estimate::{endpoint_estimate, where_conjuncts_of, Basis, Estimate};
 use super::junction::junction_split_pays;
-use super::wcoj::{collect_fused_wcoj_run, plan_wcoj};
+use super::wcoj::{collect_fused_wcoj_run, CachedWcojPlan};
 use super::{can_reverse_path, direction_cost, seed_on_rel_start, seed_rows, walk_cost};
 
 /// Minimum side-A / incoming row count before a hash join pays for itself.
@@ -26,8 +26,8 @@ pub const HASH_JOIN_MIN_SIDE_ROWS: u128 = 128;
 /// Unmeasured cost margin gate against guess prices in two-pattern joins.
 const HASH_JOIN_GUESS_MARGIN: u128 = 2;
 
-/// Planner-selected physical execution strategy for one `MATCH` clause.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Planner-selected physical execution strategy for one `MATCH` clause (ADR-0737).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MatchStrategy {
     /// Fixed-length single-pattern morsel pipeline or batched scan/expand.
     MorselPipeline,
@@ -40,46 +40,75 @@ pub enum MatchStrategy {
     /// Junction-split hash join separating a selective fixed leg from a var-length/QPP leg.
     HashJoinJunctionSplit,
     /// Worst-Case Optimal Join multi-way sorted CSR intersection on cyclic patterns (ADR-0749).
-    WcojIntersect,
+    WcojIntersect(CachedWcojPlan),
     /// Per-row pattern walker (OPTIONAL, SEARCH, REPEATABLE ELEMENTS, shortestPath,
     /// multi-pattern cartesian, or complex GPM).
     Walker,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WithErasurePosition {
+    First,
+    Second,
+}
+
 impl MatchStrategy {
     /// Canonical display name rendered in `EXPLAIN` plan details.
-    pub fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> &'static str {
         match self {
             Self::MorselPipeline => "MorselPipeline",
             Self::FrontierNfa => "FrontierNfa",
             Self::HashJoinTwoPattern => "HashJoinTwoPattern",
             Self::HashJoinCrossClause => "HashJoinCrossClause",
             Self::HashJoinJunctionSplit => "HashJoinJunctionSplit",
-            Self::WcojIntersect => "WcojIntersect",
+            Self::WcojIntersect(_) => "WcojIntersect",
             Self::Walker => "Walker",
+        }
+    }
+
+    pub fn wcoj_plan(&self) -> Option<&CachedWcojPlan> {
+        match self {
+            Self::WcojIntersect(plan) => Some(plan),
+            Self::MorselPipeline
+            | Self::FrontierNfa
+            | Self::HashJoinTwoPattern
+            | Self::HashJoinCrossClause
+            | Self::HashJoinJunctionSplit
+            | Self::Walker => None,
+        }
+    }
+
+    /// Whether erasing an intervening pass-through `WITH` preserves this planned
+    /// strategy at `position` (`First` before the `WITH`, `Second` after it).
+    pub(crate) fn survives_with_erasure(&self, position: WithErasurePosition) -> bool {
+        match (self, position) {
+            (Self::WcojIntersect(_) | Self::HashJoinTwoPattern, _)
+            | (Self::HashJoinCrossClause, WithErasurePosition::Second) => false,
+            (Self::HashJoinCrossClause, WithErasurePosition::First)
+            | (
+                Self::MorselPipeline
+                | Self::FrontierNfa
+                | Self::HashJoinJunctionSplit
+                | Self::Walker,
+                _,
+            ) => true,
         }
     }
 }
 
-/// Populate the per-`(part_idx, clause_idx)` `MatchStrategy` and cached
-/// `WcojPlan` maps for one stage's parts — [`crate::plan::MatchStrategyMap`]
-/// and [`crate::plan::WcojPlanMap`].
-pub(crate) fn plan_match_strategies(
-    parts: &[crate::plan::PlanPart],
+/// Compute the index-aligned [`MatchStrategy`] vector for one part's clauses.
+pub(crate) fn plan_part_match_strategies(
+    clauses: &[Clause],
     stats: &dyn PatternStats,
-) -> (crate::plan::MatchStrategyMap, crate::plan::WcojPlanMap) {
-    let mut strategies = crate::plan::MatchStrategyMap::new();
-    let mut wcoj_plans = crate::plan::WcojPlanMap::new();
-    for (part_idx, part) in parts.iter().enumerate() {
-        let _ = plan_part_strategies_with_bounds(
-            part_idx,
-            &part.clauses,
-            stats,
-            &mut strategies,
-            Some(&mut wcoj_plans),
-        );
-    }
-    (strategies, wcoj_plans)
+) -> Vec<Option<MatchStrategy>> {
+    let mut strategies = Vec::with_capacity(clauses.len());
+    walk_part_strategies(clauses, stats, &mut |_, strategy| strategies.push(strategy));
+    assert_eq!(
+        strategies.len(),
+        clauses.len(),
+        "one planned strategy slot per clause"
+    );
+    strategies
 }
 
 pub(super) struct ClauseState {
@@ -192,28 +221,50 @@ pub(crate) fn plan_clause_strategies(
     clauses: &[Clause],
     stats: &dyn PatternStats,
 ) -> Vec<ClausePlan> {
-    let mut map = crate::plan::MatchStrategyMap::new();
-    let bounds = plan_part_strategies_with_bounds(0, clauses, stats, &mut map, None);
-    bounds
-        .into_iter()
-        .enumerate()
-        .map(|(idx, bound)| ClausePlan {
-            strategy: map.get(&(0, idx)).copied(),
-            bound,
-        })
-        .collect()
+    let mut plans = Vec::with_capacity(clauses.len());
+    walk_part_strategies(clauses, stats, &mut |bound, strategy| {
+        plans.push(ClausePlan {
+            strategy,
+            bound: bound.clone(),
+        });
+    });
+    assert_eq!(plans.len(), clauses.len(), "one clause plan per clause");
+    plans
 }
 
-fn plan_part_strategies_with_bounds(
-    part_idx: usize,
+fn select_match_for_clause(
+    clause: &Clause,
+    scope: &ClauseState,
+    stats: &dyn PatternStats,
+) -> Option<MatchStrategy> {
+    let Clause::Match {
+        optional,
+        match_mode,
+        patterns,
+        where_clause,
+        search,
+        ..
+    } = clause
+    else {
+        return None;
+    };
+    Some(select_match_strategy(
+        *optional,
+        *match_mode,
+        patterns,
+        where_clause.as_ref(),
+        search.is_some(),
+        scope,
+        stats,
+    ))
+}
+
+fn walk_part_strategies(
     clauses: &[Clause],
     stats: &dyn PatternStats,
-    out: &mut crate::plan::MatchStrategyMap,
-    mut wcoj_out: Option<&mut crate::plan::WcojPlanMap>,
-) -> Vec<HashSet<String>> {
+    on_clause: &mut impl FnMut(&HashSet<String>, Option<MatchStrategy>),
+) {
     let mut state = ClauseState::new();
-    let mut bounds_out: Vec<HashSet<String>> = Vec::with_capacity(clauses.len());
-
     let mut clause_idx = 0usize;
     while clause_idx < clauses.len() {
         let clause = &clauses[clause_idx];
@@ -228,42 +279,17 @@ fn plan_part_strategies_with_bounds(
             if let Some((run, plan)) =
                 collect_fused_wcoj_run(&clauses[clause_idx..], &state.bound, stats)
             {
-                out.insert((part_idx, clause_idx), MatchStrategy::WcojIntersect);
-                if let Some(wcoj_map) = wcoj_out.as_deref_mut() {
-                    wcoj_map.insert(
-                        (part_idx, clause_idx),
-                        super::wcoj::CachedWcojPlan {
-                            clause_count: run.clause_count,
-                            plan,
-                        },
-                    );
-                }
-                bounds_out.push(state.bound.clone());
+                on_clause(
+                    &state.bound,
+                    Some(MatchStrategy::WcojIntersect(CachedWcojPlan {
+                        clause_count: run.clause_count,
+                        plan,
+                    })),
+                );
                 state.advance(clause, stats);
-                for offset in 1..run.clause_count {
-                    let idx = clause_idx + offset;
-                    let trailing = &clauses[idx];
-                    bounds_out.push(state.bound.clone());
-                    if let Clause::Match {
-                        optional,
-                        match_mode,
-                        patterns,
-                        where_clause,
-                        search,
-                        ..
-                    } = trailing
-                    {
-                        let fallback = select_match_strategy(
-                            *optional,
-                            *match_mode,
-                            patterns,
-                            where_clause.as_ref(),
-                            search.is_some(),
-                            &state,
-                            stats,
-                        );
-                        out.insert((part_idx, idx), fallback);
-                    }
+                for trailing in &clauses[clause_idx + 1..clause_idx + run.clause_count] {
+                    let fallback = select_match_for_clause(trailing, &state, stats);
+                    on_clause(&state.bound, fallback);
                     state.advance(trailing, stats);
                 }
                 clause_idx += run.clause_count;
@@ -271,31 +297,11 @@ fn plan_part_strategies_with_bounds(
             }
         }
 
-        bounds_out.push(state.bound.clone());
-        if let Clause::Match {
-            optional,
-            match_mode,
-            patterns,
-            where_clause,
-            search,
-            ..
-        } = clause
-        {
-            let strategy = select_match_strategy(
-                *optional,
-                *match_mode,
-                patterns,
-                where_clause.as_ref(),
-                search.is_some(),
-                &state,
-                stats,
-            );
-            out.insert((part_idx, clause_idx), strategy);
-        }
+        let strategy = select_match_for_clause(clause, &state, stats);
+        on_clause(&state.bound, strategy);
         state.advance(clause, stats);
         clause_idx += 1;
     }
-    bounds_out
 }
 
 fn select_match_strategy(
@@ -317,13 +323,6 @@ fn select_match_strategy(
         return MatchStrategy::Walker;
     }
 
-    // 0. Cyclic fixed-length patterns (triangles, 4-cycles, diamonds, cliques):
-    // WCOJ multi-way CSR Intersect handles both DifferentRelationships and
-    // RepeatableElements (ADR-0749).
-    if !has_varlen && plan_wcoj(patterns, where_clause, &scope.bound, stats).is_some() {
-        return MatchStrategy::WcojIntersect;
-    }
-
     if match_mode == MatchMode::RepeatableElements {
         return if has_varlen && patterns.len() == 1 {
             MatchStrategy::FrontierNfa
@@ -334,45 +333,40 @@ fn select_match_strategy(
 
     let conjuncts = where_conjuncts_of(where_clause);
 
-    // 1. Mixed fixed + varlen single pattern: cost-based JunctionSplit vs FrontierNfa.
-    // Align row-count eligibility with the executor's build-fixed (1 row) and
-    // build-varlen (>= HASH_JOIN_MIN_SIDE_ROWS) entry points so EXPLAIN never
-    // promises a junction split that 2..127 rows would decline at runtime.
-    if patterns.len() == 1 && has_varlen {
-        let rows_eligible = scope
-            .est_rows
-            .is_none_or(|r| r == 1 || r >= HASH_JOIN_MIN_SIDE_ROWS);
-        if rows_eligible && junction_split_pays(&patterns[0], &conjuncts, &scope.bound, stats) {
-            return MatchStrategy::HashJoinJunctionSplit;
+    match patterns {
+        // 1. Mixed fixed + varlen single pattern: cost-based JunctionSplit vs FrontierNfa.
+        [pat] if has_varlen => {
+            let rows_eligible = scope
+                .est_rows
+                .is_none_or(|r| r == 1 || r >= HASH_JOIN_MIN_SIDE_ROWS);
+            if rows_eligible && junction_split_pays(pat, &conjuncts, &scope.bound, stats) {
+                MatchStrategy::HashJoinJunctionSplit
+            } else {
+                MatchStrategy::FrontierNfa
+            }
         }
-        return MatchStrategy::FrontierNfa;
-    }
-
-    // 2. Multi-pattern two-way join: cost-based HashJoinTwoPattern vs Walker.
-    if patterns.len() == 2 {
-        if two_pattern_hash_join_pays(patterns, &conjuncts, &scope.bound, stats) {
-            return MatchStrategy::HashJoinTwoPattern;
+        // 2. Multi-pattern two-way join: cost-based HashJoinTwoPattern vs Walker.
+        [_, _] => {
+            if two_pattern_hash_join_pays(patterns, &conjuncts, &scope.bound, stats) {
+                MatchStrategy::HashJoinTwoPattern
+            } else {
+                MatchStrategy::Walker
+            }
         }
-        return MatchStrategy::Walker;
-    }
-
-    if patterns.len() > 2 {
-        return MatchStrategy::Walker;
-    }
-
-    let pat = &patterns[0];
-    if pat.needs_gpm() {
-        return MatchStrategy::Walker;
-    }
-
-    // 3. Cross-clause HashJoin across MATCH ... WITH ... MATCH.
-    if let Some(input_rows) = scope.est_rows {
-        if cross_clause_hash_join_pays(pat, &conjuncts, scope, input_rows, stats) {
-            return MatchStrategy::HashJoinCrossClause;
+        // 3. Single fixed-length pattern: CrossClause HashJoin vs MorselPipeline.
+        [pat] => {
+            if pat.needs_gpm() {
+                return MatchStrategy::Walker;
+            }
+            if let Some(input_rows) = scope.est_rows {
+                if cross_clause_hash_join_pays(pat, &conjuncts, scope, input_rows, stats) {
+                    return MatchStrategy::HashJoinCrossClause;
+                }
+            }
+            MatchStrategy::MorselPipeline
         }
+        _ => MatchStrategy::Walker,
     }
-
-    MatchStrategy::MorselPipeline
 }
 
 fn two_pattern_hash_join_pays(

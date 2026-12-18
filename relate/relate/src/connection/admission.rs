@@ -236,7 +236,7 @@ impl Connection {
         self.inner.check_healthy()?;
         // The failed-transaction gate: the one spelling of the refusal
         // (txn.rs), every statement path's own.
-        if let Some(txn) = self.txn.as_ref() {
+        if let Some(txn) = self.txn.open() {
             txn.refuse_if_failed()?;
         }
         // ADR-0371: the store's RELATE_PREVIEW-resolved set threads

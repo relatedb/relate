@@ -491,13 +491,8 @@ fn rewrite_expr_subqueries(
 
 #[cfg(test)]
 mod tests {
+    use crate::plan_clauses;
     use relate_ir::{BinaryOp, Clause, Expr};
-
-    fn plan_clauses(cypher: &str) -> Vec<Clause> {
-        let ir = relate_front::parse_and_lower(cypher).expect("parse_and_lower");
-        let plan = crate::plan(ir, &mut |_| false).expect("plan");
-        plan.parts.into_iter().next().unwrap().clauses
-    }
 
     #[test]
     fn pushes_passthrough_with_where_into_preceding_match_and_folds() {

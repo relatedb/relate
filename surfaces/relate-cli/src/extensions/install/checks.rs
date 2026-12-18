@@ -166,17 +166,17 @@ fn decide_marked_dir(
     incoming: Tier,
     force: bool,
 ) -> Result<(), InstallError> {
-    match Provenance::read(marker_dir).map_err(|e| e.to_string()) {
-        Err(text) => Err(InstallError::Runtime(text)),
-        Ok(Some(provenance)) if provenance.tier != incoming => Err(cross_tier_refusal(
+    let provenance =
+        Provenance::read(marker_dir).map_err(|e| InstallError::Runtime(e.to_string()))?;
+    match provenance {
+        Some(provenance) if provenance.tier() != incoming => Err(cross_tier_refusal(
             name,
-            provenance.tier,
+            provenance.tier(),
             incoming,
-            &provenance.source,
+            provenance.source(),
         )),
-        // Same tier, same name: the clean replace (§3).
-        Ok(Some(_)) => Ok(()),
-        Ok(None) => foreign_target(foreign_dir, force),
+        Some(_) => Ok(()),
+        None => foreign_target(foreign_dir, force),
     }
 }
 

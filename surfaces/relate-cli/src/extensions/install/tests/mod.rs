@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use super::sources::install_from_index;
 use super::*;
 use crate::extensions::manifest::Manifest;
-use crate::extensions::provenance::MARKER_FILE;
+use crate::extensions::provenance::{Tier, MARKER_FILE};
 use crate::extensions::registry::PackageRegistry;
 use crate::extensions::source::{Approval, GithubSpec};
 
@@ -147,12 +147,11 @@ fn write_package(dir: &Path, manifest: &str) -> (PathBuf, PathBuf) {
 
 /// The one `InstallArgs` literal the fixtures build: every flow entry
 /// delegates here, so a field the grammar adds is threaded once.
-fn install_args(name: &str, source: InstallSource, approval: Option<Approval>) -> InstallArgs {
+fn install_args(name: &str, source: InstallSource) -> InstallArgs {
     InstallArgs {
         name: name.to_string(),
         source,
         force: false,
-        approval,
     }
 }
 
@@ -173,11 +172,7 @@ fn install_from(world: &World, name: &str, source: &Path) -> Result<(), InstallE
     install_with(
         world,
         &GithubRoute::from_env,
-        install_args(
-            name,
-            InstallSource::From(source.display().to_string()),
-            None,
-        ),
+        install_args(name, InstallSource::From(source.display().to_string())),
     )
 }
 
@@ -188,7 +183,7 @@ fn install_from_remote(world: &World, name: &str, url: &str) -> Result<(), Insta
     install_with(
         world,
         &GithubRoute::from_env,
-        install_args(name, InstallSource::FromUrl(url.to_string()), None),
+        install_args(name, InstallSource::FromUrl(url.to_string())),
     )
 }
 
@@ -207,7 +202,7 @@ fn install_github(
     install_with(
         world,
         &|_| Ok(route.clone()),
-        install_args(name, InstallSource::Github(spec), approval),
+        install_args(name, InstallSource::Github { spec, approval }),
     )
 }
 

@@ -40,6 +40,8 @@ pub struct Report {
     pub rejected: Vec<Rejected>,
     pub rejected_total: u64,
     pub indexes: Vec<String>,
+    /// The id indexes that are the owned index of a uniqueness constraint.
+    pub constraints: Vec<String>,
     pub schema: Vec<GroupSchema>,
     /// The graph type installed (or, under `--check`, that would be), when
     /// `--graph-type` was set (ADR-0751).
@@ -100,6 +102,7 @@ impl Report {
             "nodes_by_label": self.nodes_by_label,
             "relationships_by_type": self.relationships_by_type,
             "indexes": self.indexes,
+            "constraints": self.constraints,
             "schema": schema,
             "rejected": {"total": self.rejected_total, "rows": listed, "truncated": truncated},
             "elapsed_ms": self.elapsed_ms,

@@ -90,10 +90,8 @@ fn a_same_tier_reinstall_replaces_cleanly() {
     world.install_fixture(
         "greet",
         &manifest_text("greet", "1.0.0"),
-        Some(&Provenance {
-            tier: Tier::Local,
+        Some(&Provenance::Local {
             source: "/elsewhere/pkg".to_string(),
-            pin: None,
         }),
     );
     check_target(
@@ -111,10 +109,8 @@ fn a_cross_tier_reinstall_refuses_naming_both_sides() {
     // §7: a first-party package can never be replaced by a third-party
     // one, or the reverse, without an explicit remove.
     let world = World::new();
-    let provenance = Provenance {
-        tier: Tier::ThirdParty,
+    let provenance = Provenance::ThirdParty {
         source: "https://example.test/greet.tar.gz".to_string(),
-        pin: None,
     };
     world.install_fixture("greet", &manifest_text("greet", "1.0.0"), Some(&provenance));
     let err = refusal(check_target(
@@ -166,21 +162,15 @@ fn a_tier_crossing_replace_refuses_at_land_time_even_though_check_target_saw_the
     world.install_fixture(
         "greet",
         &manifest_text("greet", "1.0.0"),
-        Some(&Provenance {
-            tier: Tier::FirstParty,
+        Some(&Provenance::FirstParty {
             source: "relate-extensions-greet-1.0.0".to_string(),
-            pin: None,
         }),
     );
     let source = world.source_package("greet", "2.0.0");
     let staged = staging_dir(&world);
     let trust_file = world.trust_file();
     let mut trust = TrustStore::load(&trust_file).unwrap();
-    let args = install_args(
-        "greet",
-        InstallSource::From(source.display().to_string()),
-        None,
-    );
+    let args = install_args("greet", InstallSource::From(source.display().to_string()));
 
     let err = stage_and_land(
         &world.extensions_dir(),
@@ -203,7 +193,7 @@ fn a_tier_crossing_replace_refuses_at_land_time_even_though_check_target_saw_the
     let provenance = Provenance::read(&target)
         .unwrap()
         .expect("the marker is back in place");
-    assert_eq!(provenance.tier, Tier::FirstParty);
+    assert_eq!(provenance.tier(), Tier::FirstParty);
     let manifest: Manifest =
         serde_json::from_str(&std::fs::read_to_string(target.join("extension.json")).unwrap())
             .unwrap();
@@ -225,10 +215,8 @@ fn a_name_claimed_from_another_directory_is_a_true_collision() {
     world.install_fixture(
         "greet-copy",
         &manifest_text("greet", "1.0.0"),
-        Some(&Provenance {
-            tier: Tier::Local,
+        Some(&Provenance::Local {
             source: "/x".to_string(),
-            pin: None,
         }),
     );
     let err = refusal(check_target(
@@ -278,10 +266,8 @@ fn the_loud_line_names_the_tier_the_version_and_the_source() {
         loud_line(
             "git-to-graph",
             "1.0.0",
-            &Provenance {
-                tier: Tier::FirstParty,
+            &Provenance::FirstParty {
                 source: "relate-extensions-git-to-graph-1.0.0".to_string(),
-                pin: None
             }
         ),
         "installed first-party extension git-to-graph 1.0.0 from the signed channel \
@@ -291,10 +277,8 @@ fn the_loud_line_names_the_tier_the_version_and_the_source() {
         loud_line(
             "greet",
             "1.2.3",
-            &Provenance {
-                tier: Tier::ThirdParty,
+            &Provenance::ThirdParty {
                 source: "https://example.test/greet.tar.gz".to_string(),
-                pin: None
             }
         ),
         "installed third-party extension greet 1.2.3 from https://example.test/greet.tar.gz"

@@ -167,7 +167,10 @@ fn show_procedures_hides_the_ontology_family_while_the_preview_is_disabled() {
             .iter()
             .find(|row| name_of(row) == signature.name)
             .unwrap_or_else(|| panic!("{} must be listed while enabled", signature.name));
-        assert_eq!(row["mode"], CypherValue::Str(signature.mode.to_string()));
+        assert_eq!(
+            row["mode"],
+            CypherValue::Str(signature.mode.as_str().to_string())
+        );
         assert_eq!(
             row["description"],
             CypherValue::Str(signature.description.to_string())

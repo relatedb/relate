@@ -267,38 +267,11 @@ impl Graph {
         self.invalidate_schema_snapshot();
     }
 
-    /// A checkpoint load's entry: take the graph's restore phase for a
-    /// slice. The phase is one latch — born open, closed once by
-    /// [`Self::close_restoring`] — so every later slice of the same load
-    /// takes the same open latch; a graph that left it is refused in
-    /// [`Self::check_restoring`].
     fn begin_restoring(&self) -> Result<()> {
-        if self.in_write.load(Ordering::Acquire) {
-            return Err(relate_core::Error::storage(
-                "checkpoint restore while a write is open",
-            ));
-        }
-        self.check_restoring()
+        self.write_window.check_restoring()
     }
 
-    /// The latch's read half: refuse a load the graph no longer accepts —
-    /// the restore phase closed by `finish_restore` or a published commit.
-    /// The phase, never a slot's version-chain shape, is the evidence: a
-    /// committed single-version write leaves the `Inline` chain a restored
-    /// row itself holds, and shape cannot tell the two apart.
-    fn check_restoring(&self) -> Result<()> {
-        if !self.restoring.load(Ordering::Acquire) {
-            return Err(relate_core::Error::storage(
-                "checkpoint restore into a graph with committed writes",
-            ));
-        }
-        Ok(())
-    }
-
-    /// The latch's one transition: open -> closed, final. Every entry that
-    /// ends the restore phase — [`Self::finish_restore`], a published
-    /// commit, a redo apply — closes through here.
     pub(super) fn close_restoring(&self) {
-        self.restoring.store(false, Ordering::Release);
+        self.write_window.close_restoring();
     }
 }

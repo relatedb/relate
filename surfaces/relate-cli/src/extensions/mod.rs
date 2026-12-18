@@ -39,6 +39,7 @@
 pub(crate) mod check;
 pub(crate) mod codec;
 pub(crate) mod host;
+pub(crate) mod json_file;
 /// The canonical bash MCP client kit a bash package inlines (ADR-0447 §4):
 /// one reader of `docs/api/extensions/examples/mcp-client.sh`, shared by the
 /// `extension init` scaffold and the fixture kit.

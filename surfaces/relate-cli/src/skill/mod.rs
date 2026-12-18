@@ -40,7 +40,7 @@ const MAX_SKILL_MD_BYTES: u64 = 64 * 1024;
 /// (ADR-0261 / ADR-0262). The marker and the `name: relate` frontmatter
 /// are relate's own signals; anything else at the path is user-authored
 /// and untouchable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SkillDirState {
     /// The destination does not exist (safe to create fresh).
     Missing,
@@ -57,6 +57,8 @@ pub enum SkillDirState {
 }
 
 impl SkillDirState {
+    #[cfg(all(test, feature = "upgrade"))]
+    pub(crate) const ALL: [Self; 4] = [Self::Missing, Self::Owned, Self::Legacy, Self::Foreign];
     /// ADR-0262 install permission: install **adopts** a recognizable but
     /// unmarked relate bundle, so `Missing` (safe to create fresh),
     /// `Owned`, and `Legacy` are installable without `--force`; `Foreign` —

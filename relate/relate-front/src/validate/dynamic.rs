@@ -359,10 +359,7 @@ fn walk_clause_operands(clauses: &[Clause], env: &mut OperandEnv<'_>) -> Result<
             }
             Clause::Remove(rc) => {
                 for item in &rc.items {
-                    check_property_key(item.property.as_ref(), env)?;
-                    for label in &item.labels {
-                        check_label_operands(label, env)?;
-                    }
+                    check_remove_item_operands(item, env)?;
                 }
             }
             Clause::With(wc) => {
@@ -459,25 +456,38 @@ fn walk_clause_operands(clauses: &[Clause], env: &mut OperandEnv<'_>) -> Result<
 }
 
 fn check_set_item_operands(item: &SetItem, env: &OperandEnv<'_>) -> Result<(), EngineError> {
-    check_property_key(item.property.as_ref(), env)?;
-    for label in &item.labels {
-        check_label_operands(label, env)?;
-    }
-    // `SET labels(n) = <expr>` resolves its value through the dynamic-label
-    // rule, exactly like a dynamic label atom.
-    if item.labels_function.is_some() {
-        if let Some(value) = &item.value {
-            check_operand(value, DynamicNameToken::Label, env)?;
+    match &item.kind {
+        relate_parser::SetItemKind::Property { target, .. } => check_property_key(target, env),
+        relate_parser::SetItemKind::Variable { .. } => Ok(()),
+        relate_parser::SetItemKind::Labels(set) => check_label_list_operands(&set.labels, env),
+        relate_parser::SetItemKind::LabelsFunction { value, .. } => {
+            check_operand(value, DynamicNameToken::Label, env)
         }
+    }
+}
+
+fn check_remove_item_operands(
+    item: &relate_parser::RemoveItem,
+    env: &OperandEnv<'_>,
+) -> Result<(), EngineError> {
+    match &item.kind {
+        relate_parser::RemoveItemKind::Property(property) => check_property_key(property, env),
+        relate_parser::RemoveItemKind::Labels(set) => check_label_list_operands(&set.labels, env),
+    }
+}
+
+fn check_label_list_operands(
+    labels: &[LabelExpr],
+    env: &OperandEnv<'_>,
+) -> Result<(), EngineError> {
+    for label in labels {
+        check_label_operands(label, env)?;
     }
     Ok(())
 }
 
-fn check_property_key(
-    property: Option<&PropertyAccess>,
-    env: &OperandEnv<'_>,
-) -> Result<(), EngineError> {
-    let Some(key) = property.and_then(|p| p.key_expr.as_ref()) else {
+fn check_property_key(property: &PropertyAccess, env: &OperandEnv<'_>) -> Result<(), EngineError> {
+    let Some(key) = property.dynamic_key() else {
         return Ok(());
     };
     check_operand(key, DynamicNameToken::PropertyKey, env)

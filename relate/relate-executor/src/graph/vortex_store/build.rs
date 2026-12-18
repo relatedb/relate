@@ -22,7 +22,7 @@ use vortex::io::session::RuntimeSessionExt;
 use vortex::session::VortexSession;
 use vortex::VortexSessionDefault;
 
-use super::{column_name, vortex_error, BitSet, Column, ColumnState, Graph};
+use super::{column_name, vortex_error, BitSet, ColumnState, FaithfulColumn, Graph};
 
 /// The struct's one guaranteed child, so a property-less graph still
 /// seals a valid one-field struct — nothing reads it back (the surviving
@@ -44,7 +44,7 @@ const MAX_DENSE_CELLS: usize = 1 << 24;
 pub(super) struct Gathered {
     pub(super) visible: BitSet,
     pub(super) label_bits: FxHashMap<LabelId, BitSet>,
-    pub(super) columns: FxHashMap<PropKeyId, Column>,
+    pub(super) columns: FxHashMap<PropKeyId, ColumnState>,
 }
 
 /// The store's one admission check, owning its own derivation: the
@@ -83,7 +83,7 @@ pub(super) fn gather(
 ) -> Result<Gathered> {
     let mut visible = BitSet::new(row_count);
     let mut label_bits: FxHashMap<LabelId, BitSet> = FxHashMap::default();
-    let mut columns: FxHashMap<PropKeyId, Column> = FxHashMap::default();
+    let mut columns: FxHashMap<PropKeyId, ColumnState> = FxHashMap::default();
     for id in ids {
         let row = id as usize;
         visible.set(row);
@@ -115,11 +115,7 @@ pub(super) fn gather(
             if !columns.contains_key(&kid) {
                 admit_dense(row_count, label_bits.len() + columns.len() + 1)?;
             }
-            columns
-                .entry(kid)
-                .or_default()
-                .state
-                .push(row, value, row_count);
+            columns.entry(kid).or_default().push(row, value, row_count);
         }
     }
     Ok(Gathered {
@@ -146,7 +142,7 @@ pub(super) fn admit_dense(row_count: usize, structures: usize) -> Result<()> {
 /// child builder is chosen by the column's own state, so a value of the
 /// wrong type has no path into it.
 pub(super) fn columnar_table(
-    columns: &FxHashMap<PropKeyId, Column>,
+    columns: &FxHashMap<PropKeyId, FaithfulColumn>,
     row_count: usize,
 ) -> Result<ArrayRef> {
     let mut kids: Vec<PropKeyId> = columns.keys().copied().collect();
@@ -159,14 +155,9 @@ pub(super) fn columnar_table(
     .into_array()];
     for kid in &kids {
         names.push(column_name(*kid));
-        children.push(match &columns[kid].state {
-            ColumnState::Int(values) => int_column(values),
-            ColumnState::Str(values) => str_column(values),
-            ColumnState::Empty | ColumnState::Poisoned => {
-                return Err(vortex_error(format!(
-                    "key {kid:?} reached the table without a faithful column state"
-                )))
-            }
+        children.push(match &columns[kid] {
+            FaithfulColumn::Int(values) => int_column(values),
+            FaithfulColumn::Str(values) => str_column(values),
         });
     }
     let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();

@@ -198,3 +198,402 @@ fn a_producer_error_ends_the_stream() {
         .expect("the ended stream yields nothing")
         .is_none());
 }
+
+#[test]
+fn held_stream_preserves_is_held_after_stop_and_drain() {
+    let mut stopped = RowStream::held(vec![Row::new()]);
+    assert!(stopped.is_held());
+    stopped.stop().expect("held stop is infallible");
+    assert!(stopped.is_held());
+    assert!(stopped.probe().is_empty());
+    assert!(stopped.pending().is_none());
+    assert!(!stopped.settle_due().is_due());
+
+    let mut drained = RowStream::held(vec![Row::new(), Row::new()]);
+    assert_eq!(drained.drain().expect("held drain is infallible").len(), 2);
+    assert!(drained.is_held());
+    assert!(drained.drain().expect("second drain is empty").is_empty());
+}
+
+mod stream_kla_model {
+    use super::StreamState;
+    use kla::{Disabled, Explore, Fair, Machine};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub(super) enum SourceKind {
+        Produced,
+        Completing,
+        Generator,
+        Mapped,
+    }
+
+    impl SourceKind {
+        fn stops_upstream(self) -> bool {
+            matches!(self, Self::Mapped | Self::Generator)
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub(super) struct MockSource {
+        kind: SourceKind,
+        remaining: u8,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub(super) struct MockPending {
+        pub(super) writes: bool,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub(super) enum StreamEvent {
+        NextOk,
+        NextErr,
+        Stop,
+        NotePending { writes: bool },
+        TakePending,
+        Drain,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum StreamOut {
+        Row,
+        Eof,
+        Err,
+        Stopped,
+        Drained,
+        Noted,
+        TookPending(bool),
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub(super) struct StreamModel {
+        pub(super) state: StreamState<u8, MockSource, MockPending, bool>,
+        initial_held: bool,
+        initial_completing: bool,
+        pub(super) upstream_stopped: bool,
+        completing_remaining: u8,
+        pub(super) error_seen: bool,
+        notes_done: u8,
+        takes_done: u8,
+    }
+
+    impl StreamModel {
+        pub(super) fn held(rows: u8) -> Self {
+            Self {
+                state: StreamState::Held(rows),
+                initial_held: true,
+                initial_completing: false,
+                upstream_stopped: false,
+                completing_remaining: 0,
+                error_seen: false,
+                notes_done: 0,
+                takes_done: 0,
+            }
+        }
+
+        pub(super) fn live(kind: SourceKind, remaining: u8, pending: Option<MockPending>) -> Self {
+            Self {
+                state: StreamState::Live {
+                    source: MockSource { kind, remaining },
+                    pending,
+                },
+                initial_held: false,
+                initial_completing: kind == SourceKind::Completing,
+                upstream_stopped: false,
+                completing_remaining: if kind == SourceKind::Completing {
+                    remaining
+                } else {
+                    0
+                },
+                error_seen: false,
+                notes_done: 0,
+                takes_done: 0,
+            }
+        }
+
+        pub(super) fn is_stopped(&self) -> bool {
+            matches!(self.state, StreamState::Stopped { .. })
+        }
+
+        pub(super) fn is_terminal(&self) -> bool {
+            matches!(
+                self.state,
+                StreamState::Exhausted { .. } | StreamState::Stopped { .. }
+            )
+        }
+    }
+
+    impl Machine for StreamModel {
+        type Event = StreamEvent;
+        type Output = StreamOut;
+
+        fn step(
+            &mut self,
+            event: Self::Event,
+            out: &mut Vec<Self::Output>,
+        ) -> std::result::Result<(), Disabled> {
+            match event {
+                StreamEvent::NotePending { writes } => {
+                    if self.notes_done >= 1 {
+                        return Err(Disabled);
+                    }
+                    self.notes_done += 1;
+                    self.state.add_pending(MockPending { writes }, |c, n| {
+                        c.writes |= n.writes;
+                    });
+                    out.push(StreamOut::Noted);
+                    Ok(())
+                }
+                StreamEvent::TakePending => {
+                    if self.takes_done >= 1 {
+                        return Err(Disabled);
+                    }
+                    self.takes_done += 1;
+                    let took = self.state.take_pending().is_some();
+                    out.push(StreamOut::TookPending(took));
+                    Ok(())
+                }
+                StreamEvent::NextOk => match &mut self.state {
+                    StreamState::Stopped { .. } => Err(Disabled),
+                    StreamState::Exhausted { .. } => {
+                        out.push(StreamOut::Eof);
+                        Err(Disabled)
+                    }
+                    StreamState::Held(rem) => {
+                        if *rem > 0 {
+                            *rem -= 1;
+                            out.push(StreamOut::Row);
+                        } else {
+                            self.state.mark_stopped(true);
+                            out.push(StreamOut::Eof);
+                        }
+                        Ok(())
+                    }
+                    StreamState::Live { source, .. } => {
+                        if source.remaining > 0 {
+                            source.remaining -= 1;
+                            if source.kind == SourceKind::Completing {
+                                self.completing_remaining = source.remaining;
+                            }
+                            out.push(StreamOut::Row);
+                        } else {
+                            self.state.exhaust_live(|p| p.writes, false);
+                            out.push(StreamOut::Eof);
+                        }
+                        Ok(())
+                    }
+                },
+                StreamEvent::NextErr => match &self.state {
+                    StreamState::Live { .. } => {
+                        self.state.mark_stopped(false);
+                        self.error_seen = true;
+                        out.push(StreamOut::Err);
+                        Ok(())
+                    }
+                    StreamState::Held(_)
+                    | StreamState::Exhausted { .. }
+                    | StreamState::Stopped { .. } => Err(Disabled),
+                },
+                StreamEvent::Stop => match &self.state {
+                    StreamState::Stopped { .. } => Err(Disabled),
+                    StreamState::Exhausted { .. } => {
+                        self.state.mark_stopped(false);
+                        out.push(StreamOut::Stopped);
+                        Ok(())
+                    }
+                    StreamState::Held(_) => {
+                        self.state.mark_stopped(true);
+                        out.push(StreamOut::Stopped);
+                        Ok(())
+                    }
+                    StreamState::Live { source, .. } => {
+                        if source.kind == SourceKind::Completing {
+                            self.completing_remaining = 0;
+                            self.state.exhaust_live(|p| p.writes, false);
+                            self.state.mark_stopped(false);
+                        } else {
+                            let stops_upstream = source.kind.stops_upstream();
+                            let _ = self.state.stop_live();
+                            if stops_upstream {
+                                self.upstream_stopped = true;
+                            }
+                        }
+                        out.push(StreamOut::Stopped);
+                        Ok(())
+                    }
+                },
+                StreamEvent::Drain => match &self.state {
+                    StreamState::Stopped { .. } | StreamState::Exhausted { .. } => Err(Disabled),
+                    StreamState::Held(_) => {
+                        let _ = self.state.stop_held();
+                        out.push(StreamOut::Drained);
+                        Ok(())
+                    }
+                    StreamState::Live { source, .. } => {
+                        if source.kind == SourceKind::Completing {
+                            self.completing_remaining = 0;
+                        }
+                        self.state.exhaust_live(|p| p.writes, false);
+                        out.push(StreamOut::Drained);
+                        Ok(())
+                    }
+                },
+            }
+        }
+
+        fn invariant(&self) -> std::result::Result<(), &'static str> {
+            if self.state.is_held() != self.initial_held {
+                return Err("IsHeldChangedAcrossLifecycle");
+            }
+            match &self.state {
+                StreamState::Held(_) => {
+                    if self.state.pending().is_some() || self.state.settle_due(|p| p.writes, false)
+                    {
+                        return Err("HeldCarriesPendingOrSettle");
+                    }
+                }
+                StreamState::Exhausted { .. } => {
+                    if self.state.pending().is_some() {
+                        return Err("ExhaustedCarriesPending");
+                    }
+                }
+                StreamState::Stopped { was_held } => {
+                    if *was_held != self.initial_held {
+                        return Err("StoppedWasHeldMismatch");
+                    }
+                    if self.state.pending().is_some() || self.state.settle_due(|p| p.writes, false)
+                    {
+                        return Err("StoppedCarriesPendingOrSettle");
+                    }
+                    if self.initial_completing && !self.error_seen && self.completing_remaining > 0
+                    {
+                        return Err("CompletingStoppedWithWorkRemaining");
+                    }
+                }
+                StreamState::Live { .. } => {}
+            }
+            Ok(())
+        }
+    }
+
+    impl Explore for StreamModel {
+        fn events(&self, out: &mut Vec<Self::Event>) {
+            if self.notes_done < 1 {
+                out.push(StreamEvent::NotePending { writes: true });
+            }
+            if self.takes_done < 1 {
+                out.push(StreamEvent::TakePending);
+            }
+            if !self.is_stopped() {
+                out.push(StreamEvent::Stop);
+            }
+            if !self.is_terminal() {
+                out.push(StreamEvent::NextOk);
+                out.push(StreamEvent::Drain);
+                if matches!(self.state, StreamState::Live { .. }) {
+                    out.push(StreamEvent::NextErr);
+                }
+            }
+        }
+
+        fn transition(
+            &self,
+            event: &Self::Event,
+            next: &Self,
+            _out: &[Self::Output],
+        ) -> std::result::Result<(), &'static str> {
+            if self.is_stopped() && !next.is_stopped() {
+                return Err("LeftStoppedState");
+            }
+            if matches!(event, StreamEvent::NextErr) && !next.is_stopped() {
+                return Err("ErrorDidNotStopStream");
+            }
+            if matches!(self.state, StreamState::Exhausted { .. })
+                && matches!(next.state, StreamState::Live { .. } | StreamState::Held(_))
+            {
+                return Err("ExhaustedReopened");
+            }
+            Ok(())
+        }
+
+        fn quiet(&self) -> std::result::Result<(), &'static str> {
+            if self.is_stopped() && self.notes_done == 1 && self.takes_done == 1 {
+                Ok(())
+            } else {
+                Err("UnexpectedDeadlock")
+            }
+        }
+    }
+
+    impl Fair for StreamModel {
+        type Class = StreamEvent;
+
+        fn fairness(&self, event: &Self::Event) -> Option<Self::Class> {
+            Some(*event)
+        }
+
+        fn strong(_class: &Self::Class) -> bool {
+            false
+        }
+    }
+}
+
+#[test]
+fn kla_stream_state_safety_reachability_and_liveness() {
+    use kla::Property;
+    use stream_kla_model::{MockPending, SourceKind, StreamModel};
+
+    let props = [
+        Property::eventually("EventuallyTerminal", |m: &StreamModel| m.is_terminal()),
+        Property::eventually("EventuallyStopped", |m: &StreamModel| m.is_stopped()),
+        Property::settles("StoppedSettles", |m: &StreamModel| m.is_stopped()),
+        Property::steps_settle("StoppedIsAbsorbing", |a: &StreamModel, b: &StreamModel| {
+            !a.is_stopped() || b.is_stopped()
+        }),
+    ];
+
+    let held = StreamModel::held(2);
+    let stats = kla::checker(held.clone()).exact().check().unwrap();
+    assert!(stats.distinct > 3);
+    kla::checker(held).exact().live(&props).unwrap();
+
+    for kind in [
+        SourceKind::Produced,
+        SourceKind::Completing,
+        SourceKind::Generator,
+        SourceKind::Mapped,
+    ] {
+        let init = StreamModel::live(kind, 2, Some(MockPending { writes: true }));
+        let stats = kla::checker(init.clone()).exact().check().unwrap();
+        assert!(stats.distinct > 5);
+        kla::checker(init.clone()).exact().live(&props).unwrap();
+
+        assert!(
+            kla::checker(init.clone())
+                .exact()
+                .find(|m, _| matches!(m.state, StreamState::Exhausted { settle: true }))
+                .unwrap()
+                .is_some(),
+            "Exhausted must preserve settle_due from writing Live pending"
+        );
+        assert!(
+            kla::checker(init.clone())
+                .exact()
+                .find(|m, _| m.error_seen
+                    && matches!(m.state, StreamState::Stopped { was_held: false }))
+                .unwrap()
+                .is_some(),
+            "Live error must transition to Stopped"
+        );
+        if matches!(kind, SourceKind::Mapped | SourceKind::Generator) {
+            assert!(
+                kla::checker(init)
+                    .exact()
+                    .find(|m, _| m.upstream_stopped && m.is_stopped())
+                    .unwrap()
+                    .is_some(),
+                "Mapped/Generator Stop must stop upstream"
+            );
+        }
+    }
+}

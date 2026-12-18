@@ -407,7 +407,7 @@ fn ensure_writable_refuses_retryably_only_while_draining() {
     let shared = follower.shared();
     assert!(crate::ensure_writable(&shared).is_ok());
 
-    shared.draining.store(true, Ordering::Release);
+    let drain = shared.write_role.begin_drain().unwrap();
     let err = crate::ensure_writable(&shared).unwrap_err();
     assert!(matches!(
         err,
@@ -421,7 +421,7 @@ fn ensure_writable_refuses_retryably_only_while_draining() {
     // underneath — demote has not released the lease yet, matching the
     // plan's "Ready until the drain finishes" contract.
     assert!(!follower.is_read_only());
-    shared.draining.store(false, Ordering::Release);
+    drop(drain);
 
     assert!(crate::ensure_writable(&shared).is_ok());
 }

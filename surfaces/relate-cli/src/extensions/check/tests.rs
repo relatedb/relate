@@ -647,9 +647,14 @@ mod pin_report {
             Some("{\"tier\":\"github-pin\",\"source\":\"owner/repo@v1.2.3\"}\n"),
             "exit 0\n",
         );
-        assert_eq!(
-            line_for(&tmp, None),
-            "pin: unknown (the provenance marker records the github-pin tier without a pin)"
+        let line = line_for(&tmp, None);
+        assert!(
+            line.starts_with("pin: unknown (invalid provenance marker "),
+            "{line}"
+        );
+        assert!(
+            line.contains("records the github-pin tier without a pin"),
+            "{line}"
         );
     }
 

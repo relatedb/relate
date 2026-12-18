@@ -2,7 +2,7 @@
 //! trait, and the public point read dispatches into it.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use relate_core::{NodeId, Value};
 
@@ -28,6 +28,28 @@ impl PropStore for OneKey {
 
     // A test store holds no versions: publications change nothing it serves.
     fn on_publication(&self, _ts: u64, _rows: &[PublishedRow]) {}
+}
+
+/// A store double that records every publication batch handed to `on_publication`.
+#[derive(Debug, Default)]
+struct Capture(Mutex<Vec<(u64, Vec<PublishedRow>)>>);
+
+impl PropStore for Capture {
+    fn point(&self, _ts: u64, _id: NodeId, _kid: relate_names::PropKeyId) -> Option<Value> {
+        None
+    }
+
+    fn carries(&self, _kid: relate_names::PropKeyId) -> bool {
+        false
+    }
+
+    fn serves_at(&self, _ts: u64) -> bool {
+        false
+    }
+
+    fn on_publication(&self, ts: u64, rows: &[PublishedRow]) {
+        self.0.lock().unwrap().push((ts, rows.to_vec()));
+    }
 }
 
 #[test]
@@ -204,4 +226,34 @@ fn a_batch_of_int_properties_allocates_nothing_per_row() {
     assert_eq!(home.capacity(), grown, "the scratch is reused, not regrown");
     assert_eq!(outs[0][5], Some(Value::Int(5)));
     assert_eq!(outs[1][5], Some(Value::Bool(false)));
+}
+
+#[test]
+fn publication_feed_emits_live_and_deleted_variants() {
+    let graph = Graph::default();
+    let capture = Arc::new(Capture::default());
+    assert!(graph.attach_prop_store(capture.clone()));
+
+    graph.begin_write().unwrap();
+    let id = graph
+        .create_node(
+            vec!["P".into()],
+            BTreeMap::from([("k".into(), Value::Int(7))]),
+        )
+        .unwrap();
+    graph.commit_write();
+
+    graph.begin_write().unwrap();
+    graph.delete_node(id, false).unwrap();
+    graph.commit_write();
+
+    let feed = capture.0.lock().unwrap();
+    assert_eq!(feed.len(), 2);
+    assert!(matches!(
+        &feed[0].1[..],
+        [PublishedRow::Live { id: row_id, labels, props }]
+            if *row_id == id && labels.len() == 1 && props.len() == 1
+    ));
+    assert_eq!(feed[1].1, vec![PublishedRow::Deleted { id }]);
+    assert_eq!(feed[1].1[0].id(), id);
 }

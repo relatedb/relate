@@ -13,34 +13,20 @@ use crate::row::Row;
 use super::items::{bind_element, list_argument};
 use super::{bool_or_null, eval, fold_quantifier, into_items};
 
-/// How the fold advances its accumulator, classified once from the update
-/// expression ([`AccUpdate::classify`]) — one decision, never re-derived per
-/// element.
 #[derive(Clone, Copy)]
 enum AccUpdate<'e> {
-    /// Exactly `[<accumulator>]` — the canonical wrap whose container depth
-    /// grows by exactly one per iteration. The reduce loops track that depth
-    /// incrementally and build the list through
-    /// [`Value::checked_list_with_depth`], so they never re-walk the
-    /// accumulator (ADR-0462).
-    Wrap,
-    /// `<accumulator> + <rhs>` — the fold evaluates `rhs`, then hands a list
-    /// accumulator to `+` unshared so it grows in place instead of being
-    /// copied per element (REL8-2699).
-    Append(&'e Expr),
-    /// Any other shape uses the general evaluator, whose checked
-    /// constructors enforce the cap.
+    Wrap { acc_depth: u32 },
+    Append { rhs: &'e Expr, acc_depth: u32 },
     General,
 }
 
 impl<'e> AccUpdate<'e> {
-    /// `initial` is the starting accumulator: the append path only ever runs
-    /// from a list whose level `start` measured, so any other start is
-    /// `General`.
     fn classify(expression: &'e Expr, accumulator: &SmallName, initial: &Value) -> Self {
         match expression {
             Expr::List(elems) if matches!(elems.as_slice(), [Expr::Variable(name)] if name == accumulator) => {
-                Self::Wrap
+                Self::Wrap {
+                    acc_depth: initial.depth(),
+                }
             }
             Expr::Binary {
                 op: BinaryOp::Add,
@@ -49,7 +35,10 @@ impl<'e> AccUpdate<'e> {
             } if matches!(initial, Value::List(_))
                 && matches!(&**left, Expr::Variable(name) if name == accumulator) =>
             {
-                Self::Append(right)
+                Self::Append {
+                    rhs: right,
+                    acc_depth: initial.depth(),
+                }
             }
             _ => Self::General,
         }
@@ -219,7 +208,6 @@ pub(crate) fn eval_all_reduce(
 pub(crate) struct AllReduceFold<'e> {
     acc: Value,
     started_as_integer: bool,
-    acc_depth: u32,
     update: AccUpdate<'e>,
     acc_name: String,
     ident_name: String,
@@ -257,7 +245,6 @@ impl<'e> AllReduceFold<'e> {
     ) -> Self {
         Self {
             started_as_integer: matches!(acc, Value::Int(_)),
-            acc_depth: acc.depth(),
             update: AccUpdate::classify(expression, accumulator, &acc),
             acc_name: accumulator.to_string(),
             ident_name: ident.to_string(),
@@ -293,24 +280,16 @@ impl<'e> AllReduceFold<'e> {
         let before = accumulator_allocation_bytes(&self.acc);
         inner.insert(self.acc_name.clone(), self.acc.clone());
         inner.insert(self.ident_name.clone(), element.clone());
-        let next = match self.update {
-            AccUpdate::Wrap => {
-                // ADR-0462: the canonical wrap grows one container level per
-                // element; the depth is tracked incrementally and the list is
-                // built with the known-child-depth constructor.
+        let next = match &mut self.update {
+            AccUpdate::Wrap { acc_depth } => {
                 let acc = std::mem::replace(&mut self.acc, Value::Null);
-                wrap_acc_once(acc, &mut self.acc_depth)?
+                wrap_acc_once(acc, acc_depth)?
             }
-            AccUpdate::Append(rhs) => {
-                // REL8-2699: evaluate the right operand with the accumulator
-                // bound, then drop the row's reference and the fold's own so
-                // `+` extends the list in place (`Arc::unwrap_or_clone`).
+            AccUpdate::Append { rhs, acc_depth } => {
                 let r = eval(graph, inner, rhs, params)?;
                 inner.insert(self.acc_name.clone(), Value::Null);
                 let acc = std::mem::replace(&mut self.acc, Value::Null);
-                let next = append_acc_once(graph, acc, r, &mut self.acc_depth)?;
-                // A non-list result (a NULL operand) ends the tracked path:
-                // the level no longer describes the accumulator.
+                let next = append_acc_once(graph, acc, r, acc_depth)?;
                 if !matches!(next, Value::List(_)) {
                     self.update = AccUpdate::General;
                 }

@@ -51,13 +51,13 @@ use std::num::NonZeroU16;
 
 use crate::agg::{aggregate_kind, misshapen_aggregate, AggregateKind};
 use crate::ast::tree::unparen;
-use relate_core::{temporal::TemporalKind, LiteralValueKind, StaticArgKind, Value};
+use relate_core::{temporal::TemporalKind, LiteralValueKind, StaticArgKind};
 use relate_names::SmallName;
 use relate_parser::{Expr, ExprKind, SubscriptExpr};
 
 use super::static_literal::{
-    is_negate_operator, is_unary_plus_operator, static_literal_type, static_value, ArithmeticOp,
-    BOOLEAN_OR_NULL,
+    is_negate_operator, is_unary_plus_operator, static_literal_type, static_string_value,
+    ArithmeticOp, BOOLEAN_OR_NULL,
 };
 
 pub(super) mod operand;
@@ -466,30 +466,13 @@ pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedTy
         // A static field read off a LOAD CSV row: every value of the row
         // is a String, so the read derives String. Any other property
         // read stays undecided.
-        ExprKind::Property(access)
-            if access.key_expr.is_none()
-                && matches!(&unparen(&access.expr).kind,
-                    ExprKind::Variable(name) if env(name) == Some(DerivedType::CsvRow)
-                ) =>
-        {
-            Some(DerivedType::Kind(StaticArgKind::String))
-        }
-        // The `.k` spelling of a map literal's constant-key read: the
-        // same entry resolution the subscript spelling reads (live
-        // 2026.10.2: `{k: 'a'}.k * 2` names String, inline and through
-        // an alias); and a property read on an entity — a pattern
-        // binding, an alias of one — derives the property domain, the
-        // type `collect()`'s candidate listing reads (ADR-0803, live
-        // 2026.10.2: `MATCH (n) RETURN collect(n.x) * 2` and the
-        // alias-carried form list the twenty-five candidates). Every
-        // other base — unknown, a scalar, a list, a path, an absent
-        // map entry — stays undecided: the runtime's and other rules'
-        // to answer.
-        ExprKind::Property(access) if access.key_expr.is_none() => {
+        ExprKind::Property(access) => {
+            let property = access.static_property()?;
             match derived_type_in(&access.expr, env) {
-                Some(DerivedType::MapEntries(entries)) => access
-                    .property
-                    .with_str(|key| map_entry_type(&entries, key)),
+                Some(DerivedType::CsvRow) => Some(DerivedType::Kind(StaticArgKind::String)),
+                Some(DerivedType::MapEntries(entries)) => {
+                    property.with_str(|key| map_entry_type(&entries, key))
+                }
                 Some(DerivedType::Kind(StaticArgKind::Node | StaticArgKind::Relationship)) => {
                     Some(DerivedType::PropertyDomain)
                 }
@@ -532,7 +515,7 @@ pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedTy
                             StaticArgKind::List(element) => element,
                             _ => None,
                         })?;
-                Some(DerivedType::Kind(if sub.slice {
+                Some(DerivedType::Kind(if sub.kind.is_slice() {
                     StaticArgKind::List(Some(element))
                 } else {
                     *element
@@ -726,9 +709,7 @@ fn map_entry_type(entries: &[(SmallName, DerivedType)], key: &str) -> Option<Der
 /// non-literal base decline — the per-row path the reference keeps too
 /// (live 2026.10.2).
 fn map_key_subscript(sub: &SubscriptExpr, base: Option<&DerivedType>) -> Option<DerivedType> {
-    let Some(Value::String(key)) = static_value(unparen(sub.index.as_ref()?)) else {
-        return None;
-    };
+    let key = static_string_value(sub.kind.index()?)?;
     match base? {
         DerivedType::MapEntries(entries) => map_entry_type(entries, &key),
         _ => None,

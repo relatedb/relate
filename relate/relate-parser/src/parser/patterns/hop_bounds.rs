@@ -62,7 +62,7 @@ impl<'a> Parser<'a> {
     /// `IntegerOverflow`.
     fn resolve_hop_parameter(&mut self, tok: &Token<'a>, what: &str) -> ParseResult<u32> {
         let name = tok.literal.as_ref();
-        let Some(args) = self.hop_args else {
+        let Some(arg) = self.hop_params.lookup(name) else {
             return Err(self
                 .error_at_token(
                     tok,
@@ -72,7 +72,7 @@ impl<'a> Parser<'a> {
                 )
                 .with_detail("ParameterMissing"));
         };
-        let value = match args(name) {
+        let value = match arg {
             HopArg::Int(value) => value,
             HopArg::Unbound => {
                 return Err(self
@@ -117,11 +117,7 @@ impl<'a> Parser<'a> {
             )
             .with_detail("IntegerOverflow")
         })?;
-        self.hop_param_bounds
-            .push(crate::parser::hop_args::ResolvedHopParam {
-                name: name.to_owned(),
-                value: bound,
-            });
+        self.hop_params.record(name.to_owned(), bound);
         Ok(bound)
     }
 }

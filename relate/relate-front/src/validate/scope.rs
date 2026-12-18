@@ -21,7 +21,6 @@
 //! scope-clause checks on it.
 
 use crate::ident_hash::{IdentHashMap, IdentHashSet};
-use relate_model::HasSpan;
 use relate_names::SmallName;
 
 use relate_error::{EngineError, ErrorKind};
@@ -59,7 +58,7 @@ use crate::call_scope::{
     duplicate_outer_variable, leading_import, LeadingImport, LegacyImportForm,
 };
 use crate::output_vars::{compute_subquery_output_vars, compute_subquery_output_vars_seeded};
-use crate::show_columns::{catalog_output_names, is_catalog_clause};
+use crate::show_columns::{catalog_output_columns_with_spans, is_catalog_clause};
 
 /// The one clause-scope lookup under an expression-local binder-shadow
 /// set: a binder-shadowed name is undecided (the bound element's kind is
@@ -95,7 +94,7 @@ fn reuse_error_kind(new_type: VarType) -> ErrorKind {
 /// constraints walk's kind-tagged scope (the paren-entity gate's carrier)
 /// reads it per clause — a name absent from that carrier is a value, a
 /// name holding one of the three entity kinds is an entity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum VarType {
     Node,
     Relationship,
@@ -298,16 +297,14 @@ fn validate_variable_types_in_clauses(
             Clause::Merge(mc) => apply_merge(mc, scope)?,
             Clause::CallProcedure(cp) => check_yield_names_not_bound(
                 cp.yields
-                    .items
+                    .items()
                     .iter()
                     .map(|item| (item.effective_name(), item.output_span())),
                 scope,
             )?,
             Clause::CallSubquery(csq) => apply_call_subquery(csq, scope)?,
             c if is_catalog_clause(c) => {
-                let names = catalog_output_names(c);
-                let spans = catalog_output_spans(c, names.len());
-                check_yield_names_not_bound(names.zip(spans), scope)?;
+                check_yield_names_not_bound(catalog_output_columns_with_spans(c), scope)?;
             }
             Clause::Foreach(f) => apply_foreach(f, scope)?,
             _ => {}
@@ -518,17 +515,6 @@ fn apply_foreach(f: &ForeachClause, scope: &TypeScope) -> Result<(), EngineError
     body.shadowable = body.entries.keys().cloned().collect();
     body.shadowable.remove(&f.variable);
     validate_variable_types_in_clauses(&f.clauses, &mut body)
-}
-
-/// Where each of a catalog command's `n` output columns was written: the
-/// `YIELD` items' own names when it names them, else the clause itself.
-fn catalog_output_spans(clause: &Clause, n: usize) -> Vec<Option<relate_model::Span>> {
-    match crate::show_columns::catalog_info(clause).map(|info| info.yields) {
-        Some(yields) if yields.mode() == relate_parser::YieldMode::Named => {
-            yields.items.iter().map(|item| item.output_span()).collect()
-        }
-        _ => vec![clause.span(); n],
-    }
 }
 
 /// The one yield-binding policy of `validate_variable_types`, shared by a

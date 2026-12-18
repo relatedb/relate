@@ -86,9 +86,7 @@ fn test_qpp_quantified_relationship_form5_lowers_to_var_length_rel_pattern() {
     match &stmt.clauses[0] {
         Clause::Match(mc) => match &mc.pattern[0].elements[1] {
             PatternElement::Relationship(rp) => {
-                assert!(rp.quantified);
-                assert_eq!(rp.min_hops, Some(0));
-                assert_eq!(rp.max_hops, None);
+                assert_eq!(rp.length, RelLength::Quantified { min: 0, max: None });
             }
             other => panic!("expected a Relationship element, got {other:?}"),
         },

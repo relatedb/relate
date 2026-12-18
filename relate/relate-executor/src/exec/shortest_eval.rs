@@ -17,21 +17,16 @@ use crate::overlay::ExecGraph;
 use crate::row::Row;
 
 #[derive(Clone, Copy)]
-pub(crate) enum ShortestWant {
-    Path,
-    Length,
+pub(crate) enum ShortestAsk {
+    OnePath,
+    OneLength,
+    AllPaths,
 }
 
-/// The internal name an anonymous expression pattern binds its path under:
-/// both engines bind only a named path, and the fold reads it back.
 const ANONYMOUS_PATH: &str = "__shortest_path";
 
-/// `path` with a name to bind, and that name — the one spelling both the
-/// route and the enumeration fallback read the path value through. A
-/// pattern the user named keeps its own name (and is not cloned).
 fn named_path(path: &PathPattern) -> (String, std::borrow::Cow<'_, PathPattern>) {
     match &path.variable {
-        // The carried path name renders once (a row bind feed).
         Some(n) => (n.to_string(), std::borrow::Cow::Borrowed(path)),
         None => (
             ANONYMOUS_PATH.to_string(),
@@ -45,34 +40,51 @@ fn named_path(path: &PathPattern) -> (String, std::borrow::Cow<'_, PathPattern>)
 }
 
 /// The shortest paths seen so far: the one winner for `shortestPath`
-/// (witness among equals unspecified), every path of the minimum length
-/// for `allShortestPaths`.
-struct Shortest {
-    all: bool,
-    len: usize,
-    paths: Vec<Value>,
+/// (witness among equals unspecified), or every minimum-length path for
+/// `allShortestPaths`.
+enum Shortest {
+    OnePath(Option<(usize, Value)>),
+    OneLength(Option<usize>),
+    AllPaths(Option<(usize, Vec<Value>)>),
 }
 
 impl Shortest {
-    fn new(all: bool) -> Self {
-        Self {
-            all,
-            len: 0,
-            paths: Vec::new(),
+    fn for_ask(ask: ShortestAsk) -> Self {
+        match ask {
+            ShortestAsk::OnePath => Self::OnePath(None),
+            ShortestAsk::OneLength => Self::OneLength(None),
+            ShortestAsk::AllPaths => Self::AllPaths(None),
         }
     }
 
     fn offer(&mut self, path: Value, len: usize) {
-        if self.paths.is_empty() || len < self.len {
-            self.len = len;
-            self.paths.clear();
-            self.paths.push(path);
-        } else if self.all && len == self.len {
-            self.paths.push(path);
+        match self {
+            Self::OnePath(slot) => match slot {
+                None => *slot = Some((len, path)),
+                Some((best, current)) if len < *best => {
+                    *best = len;
+                    *current = path;
+                }
+                Some(_) => {}
+            },
+            Self::OneLength(slot) => match slot {
+                None => *slot = Some(len),
+                Some(best) if len < *best => *best = len,
+                Some(_) => {}
+            },
+            Self::AllPaths(slot) => match slot {
+                None => *slot = Some((len, vec![path])),
+                Some((best, paths)) if len < *best => {
+                    *best = len;
+                    paths.clear();
+                    paths.push(path);
+                }
+                Some((best, paths)) if len == *best => paths.push(path),
+                Some(_) => {}
+            },
         }
     }
 
-    /// Offer the path `row` binds under `name`, if it binds one.
     fn offer_row(&mut self, name: &str, mut row: Row) {
         if let Some(Value::Path(p)) = row.swap_remove(name) {
             let len = p.rels.len();
@@ -80,19 +92,12 @@ impl Shortest {
         }
     }
 
-    /// The answer in the shape `want` asks: the path (or list of paths),
-    /// or its length (the list's count for `allShortestPaths`); null when
-    /// no path was seen. Decided by the tracked `all` and the path's own
-    /// relationship count, never by sniffing the built value.
-    fn into_value(mut self, want: ShortestWant) -> Value {
-        if self.paths.is_empty() {
-            return Value::Null;
-        }
-        match (want, self.all) {
-            (ShortestWant::Path, true) => Value::List(self.paths.into()),
-            (ShortestWant::Path, false) => self.paths.swap_remove(0),
-            (ShortestWant::Length, true) => Value::Int(self.paths.len() as i64),
-            (ShortestWant::Length, false) => Value::Int(self.len as i64),
+    fn into_value(self) -> Value {
+        match self {
+            Self::OnePath(None) | Self::OneLength(None) | Self::AllPaths(None) => Value::Null,
+            Self::OnePath(Some((_, path))) => path,
+            Self::OneLength(Some(len)) => Value::Int(len as i64),
+            Self::AllPaths(Some((_, paths))) => Value::List(paths.into()),
         }
     }
 }
@@ -101,25 +106,63 @@ pub(crate) fn eval_shortest(
     graph: &ExecGraph<'_>,
     row: &Row,
     params: &BTreeMap<String, Value>,
-    all: bool,
     path: &PathPattern,
-    want: ShortestWant,
+    ask: ShortestAsk,
 ) -> Result<Value> {
     let (name, path) = named_path(path);
-    let mut best = Shortest::new(all);
+    let mut best = Shortest::for_ask(ask);
     let routed = fold_shortest_route(ExecCtx::new(graph, params), &path, row, &mut |r| {
         best.offer_row(&name, r);
         Ok(())
     })?;
     if !routed {
-        // The fallback for every shape the route declines (a minimum above
-        // one, a multi-relationship or quantified body, a predicate the
-        // search cannot decide): enumerate the pattern's rows and keep the
-        // shortest, into the same accumulator.
         fold_pattern_rows(graph, row, &path, params, &mut |r| {
             best.offer_row(&name, r);
             Ok(())
         })?;
     }
-    Ok(best.into_value(want))
+    Ok(best.into_value())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortest_transitions_cover_empty_one_and_all() {
+        assert_eq!(
+            Shortest::for_ask(ShortestAsk::OnePath).into_value(),
+            Value::Null
+        );
+        assert_eq!(
+            Shortest::for_ask(ShortestAsk::OneLength).into_value(),
+            Value::Null
+        );
+        assert_eq!(
+            Shortest::for_ask(ShortestAsk::AllPaths).into_value(),
+            Value::Null
+        );
+
+        let mut one = Shortest::for_ask(ShortestAsk::OnePath);
+        one.offer(Value::Int(10), 3);
+        one.offer(Value::Int(20), 3);
+        one.offer(Value::Int(30), 1);
+        one.offer(Value::Int(40), 2);
+        assert_eq!(one.into_value(), Value::Int(30));
+
+        let mut one_len = Shortest::for_ask(ShortestAsk::OneLength);
+        one_len.offer(Value::Int(1), 4);
+        one_len.offer(Value::Int(2), 2);
+        assert_eq!(one_len.into_value(), Value::Int(2));
+
+        let mut all = Shortest::for_ask(ShortestAsk::AllPaths);
+        all.offer(Value::Int(1), 3);
+        all.offer(Value::Int(2), 2);
+        all.offer(Value::Int(3), 2);
+        all.offer(Value::Int(4), 5);
+        assert_eq!(
+            all.into_value(),
+            Value::List(vec![Value::Int(2), Value::Int(3)].into())
+        );
+    }
 }

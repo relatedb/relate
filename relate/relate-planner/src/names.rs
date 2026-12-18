@@ -121,8 +121,9 @@ fn push_imports_through_stage(part: &mut SingleQuery, imported: &[String], expor
 /// The `excluded_imports` argument of a stage with no CIP-218 star
 /// exclusion: a plain stage, a planned statement's output names, a
 /// projection-shadowing probe. The one spelling of the empty set.
-pub(crate) fn no_excluded_imports() -> HashSet<String> {
-    HashSet::new()
+pub(crate) fn no_excluded_imports() -> &'static HashSet<String> {
+    static EMPTY: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(HashSet::new)
 }
 
 /// Output names of a single query stage (its `parts`, ignoring `next`).
@@ -337,7 +338,7 @@ pub(crate) fn terminal_query_return_items<'a>(
 /// whole clause, so a `RETURN *` expands only what the arm itself
 /// introduces, never the enclosing scope the branch shares.
 pub fn branch_arm_declared_columns(clauses: &[Clause]) -> Result<Vec<String>> {
-    part_output_names(clauses, Vec::new(), &no_excluded_imports())
+    part_output_names(clauses, Vec::new(), no_excluded_imports())
 }
 
 /// Running scope names at the end of `clauses` (stopping before any

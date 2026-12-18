@@ -75,28 +75,61 @@ pub(super) fn optional_fraction(
     )
 }
 
-/// The rides-the-metric-set group policy (one loud spelling, never a
-/// hand-rolled copy per field family): the keys' values are an
-/// all-or-none group of non-negative integers, present only when the
-/// metric set is — a partial group, a group without metrics, or a
-/// negative value is a wire-contract break kept loud. `None` when the
-/// whole group is absent (an EXPLAIN node).
-pub(super) fn metric_set_ints<const N: usize>(
+/// Required all-or-none group read on a PROFILE node: panics if absent,
+/// partial, or carrying a non-integer / negative value.
+pub(super) fn metric_group_required<const N: usize>(
     args: &crate::IndexMap<String, CypherValue>,
     keys: [&str; N],
-    has_metrics: bool,
-) -> Option<[i64; N]> {
-    match (has_metrics, metric_group_ints(args, keys)) {
-        (false, None) => None,
-        (true, Some(values)) => Some(values),
-        (false, Some(_)) => panic!(
-            "plan wire {keys:?} are present without the metric fields \
-             (all-or-none group policy)"
+) -> [i64; N] {
+    metric_group_ints(args, keys).unwrap_or_else(|| {
+        panic!("plan wire {keys:?} are absent from the metric fields (all-or-none group policy)")
+    })
+}
+
+/// The wire form's one width policy for metric integers: saturate at
+/// `i64::MAX` — one policy for every metric field (rows and time
+/// alike), never an unchecked cast on one and a clamp on the other.
+pub fn metric_i64(value: u128) -> i64 {
+    value.min(i64::MAX as u128) as i64
+}
+
+/// The consumer side of the metric width policy: a wire metric is
+/// non-negative when present (the producer saturates), so the
+/// one conversion every metric cell reads goes through here — never a
+/// bare `as` cast at a call site.
+pub fn metric_u64(value: i64) -> u64 {
+    value.max(0) as u64
+}
+
+/// The one nanoseconds-to-milliseconds conversion, as a float: every
+/// millisecond presentation reads it — the table cell's `{:.3}` render,
+/// the HTTP v2 node's `time` field, the agent document's `time_ms` and
+/// `total_time_ms` — so the spellings cannot drift (and none truncates
+/// a sub-millisecond operator to 0).
+pub fn time_ns_ms(time_ns: i64) -> f64 {
+    metric_u64(time_ns) as f64 / 1e6
+}
+
+/// Optional vocabulary-backed string arg: absent returns `None`; a string
+/// must appear in `vocab` and resolves to its `'static` spelling.
+pub(super) fn vocabulary_name(
+    args: &crate::IndexMap<String, CypherValue>,
+    key: &str,
+    vocab: &'static [&'static str],
+    adr: &str,
+) -> Option<&'static str> {
+    match args.get(key) {
+        None => None,
+        Some(CypherValue::Str(value)) => Some(
+            vocab
+                .iter()
+                .copied()
+                .find(|name| *name == value.as_str())
+                .unwrap_or_else(|| {
+                    panic!("plan wire {key} is one of {vocab:?} ({adr}), got {value:?}")
+                }),
         ),
-        (true, None) => panic!(
-            "plan wire {keys:?} are absent from the metric fields \
-             (all-or-none group policy)"
-        ),
+        other => panic!("plan wire {key} is a string when present ({adr}), got {other:?}"),
     }
 }
 

@@ -61,10 +61,10 @@ fn smallest_created_read(
 /// labels or a property map. A bare element variable may instead be a
 /// reference to an outer binding the caller cannot see (a nested body's
 /// correlated scope), so the conservative tier does not count it as created
-/// (ADR-0513 §Consequences). `has_properties` is the parser's one marker for
+/// (ADR-0513 §Consequences). `properties.is_present()` is the parser's one marker for
 /// a `{…}`/`$param` map, so the property list adds nothing.
 pub(crate) fn declares_shape(node: &NodePattern) -> bool {
-    node.label_expr.is_some() || node.has_properties
+    node.label_expr.is_some() || node.properties.is_present()
 }
 
 /// The tier a 42I58 self-reference scan runs at: one value carrying every
@@ -291,12 +291,8 @@ impl ReadCollector {
     /// expression the rule checks against the clause's created names.
     fn element(&mut self, element: &PatternElement) -> Result<(), EngineError> {
         match element {
-            PatternElement::Node(node) => {
-                self.element_properties(&node.properties, node.properties_param.as_ref())
-            }
-            PatternElement::Relationship(rel) => {
-                self.element_properties(&rel.properties, rel.properties_param.as_ref())
-            }
+            PatternElement::Node(node) => self.element_properties(&node.properties),
+            PatternElement::Relationship(rel) => self.element_properties(&rel.properties),
             PatternElement::Quantified(quantified) => {
                 for inner in &quantified.elements {
                     self.element(inner)?;
@@ -308,14 +304,10 @@ impl ReadCollector {
 
     fn element_properties(
         &mut self,
-        properties: &[(SmallName, Expr)],
-        properties_param: Option<&Expr>,
+        properties: &relate_parser::PatternProperties,
     ) -> Result<(), EngineError> {
-        for (_, value) in properties {
+        for value in properties.exprs() {
             self.expr(value)?;
-        }
-        if let Some(param) = properties_param {
-            self.expr(param)?;
         }
         Ok(())
     }

@@ -338,8 +338,7 @@ impl<'a> Parser<'a> {
                                 self.node(
                                     ExprKind::Property(Box::new(PropertyAccess {
                                         expr,
-                                        property: prop_name,
-                                        key_expr: None,
+                                        key: PropertyKey::Static(prop_name),
                                     })),
                                     dot_at,
                                 ),
@@ -380,10 +379,10 @@ impl<'a> Parser<'a> {
                             self.node(
                                 ExprKind::Subscript(Box::new(SubscriptExpr {
                                     expr,
-                                    index: None,
-                                    from: None,
-                                    to: Some(to),
-                                    slice: true,
+                                    kind: SubscriptKind::Slice {
+                                        from: None,
+                                        to: Some(to),
+                                    },
                                 })),
                                 bracket_at,
                             ),
@@ -414,10 +413,10 @@ impl<'a> Parser<'a> {
                             self.node(
                                 ExprKind::Subscript(Box::new(SubscriptExpr {
                                     expr,
-                                    index: None,
-                                    from: Some(first),
-                                    to,
-                                    slice: true,
+                                    kind: SubscriptKind::Slice {
+                                        from: Some(first),
+                                        to,
+                                    },
                                 })),
                                 bracket_at,
                             ),
@@ -429,10 +428,7 @@ impl<'a> Parser<'a> {
                             self.node(
                                 ExprKind::Subscript(Box::new(SubscriptExpr {
                                     expr,
-                                    index: Some(first),
-                                    from: None,
-                                    to: None,
-                                    slice: false,
+                                    kind: SubscriptKind::Index(first),
                                 })),
                                 bracket_at,
                             ),
@@ -523,7 +519,7 @@ impl<'a> Parser<'a> {
 }
 
 /// Append one `.segment` to a dotted namespace / function-call path.
-fn append_ns_segment(path: &mut String, segment: &SmallName) {
+pub(in crate::parser) fn append_ns_segment(path: &mut String, segment: &SmallName) {
     path.push('.');
     segment.with_str(|seg| path.push_str(seg));
 }

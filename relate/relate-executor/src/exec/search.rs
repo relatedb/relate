@@ -193,54 +193,54 @@ fn search_spec_candidates(
     }
 }
 
-/// The clause's own window as a named pair — `skip` before `limit`,
-/// never a positional tuple at a call site. The `limit` field's one
-/// sentinel: `usize::MAX` is an absent fused LIMIT ("keep every fused
-/// result"), built only by [`SearchWindow::unbounded`] and documented
-/// there — an index source's LIMIT is mandatory, so every other
-/// `SearchWindow` carries a real bound.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct SearchWindow {
-    pub(super) skip: usize,
-    pub(super) limit: usize,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SearchWindow {
+    Paged { skip: usize, limit: usize },
+    Unbounded,
 }
 
 impl SearchWindow {
-    /// The absent fused LIMIT: keep every fused result. The one
-    /// constructor of the `usize::MAX` sentinel.
-    fn unbounded() -> Self {
-        Self {
-            skip: 0,
-            limit: usize::MAX,
+    pub(super) fn skip(self) -> usize {
+        match self {
+            Self::Paged { skip, .. } => skip,
+            Self::Unbounded => 0,
         }
     }
 
-    /// The window is satisfied once `survivors` entities have been kept:
-    /// the one spelling of "enough survivors", LIMIT 0 included (satisfied
-    /// before any candidate is seen).
-    fn satisfied(self, survivors: usize) -> bool {
-        survivors >= self.limit
+    pub(super) fn limit(self) -> Option<usize> {
+        match self {
+            Self::Paged { limit, .. } => Some(limit),
+            Self::Unbounded => None,
+        }
     }
 
-    /// The window a pre-bound entity can never fill: a SKIP window consumes
-    /// the one entity that could survive, and a LIMIT-0 window keeps
-    /// nothing, so the answer is empty without fetching.
-    fn empty_for_one_entity(self) -> bool {
-        self.skip > 0 || self.satisfied(0)
+    pub(super) fn satisfied(self, survivors: usize) -> bool {
+        self.limit().is_some_and(|limit| survivors >= limit)
+    }
+
+    pub(super) fn empty_for_one_entity(self) -> bool {
+        self.skip() > 0 || self.satisfied(0)
+    }
+
+    pub(super) fn has_enough_survivors(self, survivors: usize) -> bool {
+        self.limit()
+            .is_some_and(|limit| survivors >= self.skip().saturating_add(limit))
+    }
+
+    pub(super) fn widen_base(self) -> usize {
+        self.limit().unwrap_or(1)
+    }
+
+    pub(super) fn widen_base_with_skip(self) -> usize {
+        self.limit()
+            .map_or(1, |limit| self.skip().saturating_add(limit))
+    }
+
+    pub(super) fn top_window(self, skip: usize, total: usize) -> super::candidates::TopWindow {
+        super::candidates::TopWindow::new(skip, self.limit().unwrap_or(total))
     }
 }
 
-/// The clause's own window — the SKIP and LIMIT a source specification
-/// states, evaluated against the input row (never a pattern binding: the
-/// front rejects window expressions that read one). The one spelling of
-/// the window statement: every fetch is handed the window its caller
-/// stated once for that row, so no path re-derives it per growth round.
-/// An index source's window is its optional SKIP (fulltext-only; the
-/// front rejects SKIP on a VECTOR source — the scan never applies it,
-/// the SKIP window pages over the entities the whole MATCH keeps in the
-/// caller's loop) beside its mandatory LIMIT; a combined specification's
-/// own window is its optional LIMIT with no SKIP (its sources' SKIP
-/// pages their own ranked lists before the fusion).
 fn spec_window(env: &SearchEnv<'_>, input: &Row, spec: &SearchSpec) -> Result<SearchWindow> {
     let ExecCtx { graph, params, .. } = env.ctx;
     match spec {
@@ -250,23 +250,18 @@ fn spec_window(env: &SearchEnv<'_>, input: &Row, spec: &SearchSpec) -> Result<Se
                 Some(expr) => eval_window_int(graph, input, expr.as_ref(), params, "SKIP/OFFSET")?,
                 None => 0,
             };
-            Ok(SearchWindow { skip, limit })
+            Ok(SearchWindow::Paged { skip, limit })
         }
         SearchSpec::Combine(combine) => {
             let limit = match &combine.limit_expr {
                 Some(expr) => eval_window_int(graph, input, expr, params, "LIMIT")?,
-                None => return Ok(SearchWindow::unbounded()),
+                None => return Ok(SearchWindow::Unbounded),
             };
-            Ok(SearchWindow { skip: 0, limit })
+            Ok(SearchWindow::Paged { skip: 0, limit })
         }
     }
 }
 
-/// One `<index specification clause>`'s candidates for one
-/// incoming row -- the pre-CIP-278 top-level index behavior, unchanged,
-/// now also serving as a weighted source inside a COMBINE. The window is
-/// the caller's once-stated [`SearchWindow`] for this row (see
-/// [`spec_window`]).
 fn search_index_candidates(
     env: &SearchEnv<'_>,
     input: &Row,
@@ -276,18 +271,12 @@ fn search_index_candidates(
     binding_var: &SmallName,
 ) -> Result<Option<SpecCandidates>> {
     let ExecCtx { graph, params, .. } = env.ctx;
-    // The fetch depth spans the source's own SKIP and LIMIT plus the
-    // caller's growth demand: the growth loops need skip+limit survivors
-    // from the fetched list, and a COMBINE source's list is paged raw
-    // (its SKIP drops the fetched prefix, so the fetch must reach
-    // skip+limit deep to keep `limit` entries — the rank semantics the
-    // fusion counts on). The clause's LIMIT stays the number of survivors
-    // it keeps. The window stays in its named shape — `skip` and `limit`
-    // read as fields at their use sites, the family's one policy.
-    let fetch_depth = window
-        .skip
-        .saturating_add(window.limit)
-        .saturating_add(extra_candidates);
+    let SearchWindow::Paged { skip, limit } = window else {
+        return Err(Error::internal(
+            "index search source requires a bounded window",
+        ));
+    };
+    let fetch_depth = skip.saturating_add(limit).saturating_add(extra_candidates);
     // The FOR expression is the query for both kinds — evaluated once,
     // each arm only interprets the resulting value.
     let query = eval(graph, input, &index.for_expr, params)?;

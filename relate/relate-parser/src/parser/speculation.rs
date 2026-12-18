@@ -131,6 +131,16 @@ impl Speculation {
     }
 }
 
+fn replayed_node_pattern() -> NodePattern {
+    NodePattern {
+        variable: None,
+        variable_span: relate_model::SourceSpan::default(),
+        label_expr: None,
+        properties: crate::ast::PatternProperties::None,
+        where_expr: None,
+    }
+}
+
 impl<'a> Parser<'a> {
     /// The one always-restore speculation policy: snapshot the token
     /// position and the clause-level side-effect flags, run `f`,
@@ -176,7 +186,10 @@ impl<'a> Parser<'a> {
         let key = VerdictKey {
             pos: self.pos,
             gate,
-            comprehension_where: self.comprehension_where,
+            comprehension_where: self
+                .comprehension_where
+                .as_ref()
+                .map(super::comprehension_where::ActiveComprehensionWhere::context),
         };
         if let Some(verdict) = self.speculation.verdict(key) {
             return verdict;
@@ -201,15 +214,7 @@ impl<'a> Parser<'a> {
         let cached = self.speculation.take_tree(self.pos)?;
         self.restore_pos(cached.end_pos);
         self.side_effects.absorb(&cached.footprint);
-        Some(NodePattern {
-            variable: None,
-            variable_span: relate_model::SourceSpan::default(),
-            label_expr: None,
-            properties: Vec::new(),
-            has_properties: false,
-            properties_param: None,
-            where_expr: None,
-        })
+        Some(replayed_node_pattern())
     }
 
     /// Record the just-parsed node pattern's verdict for `start` when a

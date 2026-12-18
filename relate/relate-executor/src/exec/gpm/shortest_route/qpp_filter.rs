@@ -25,26 +25,23 @@ use super::memoised_verdicts;
 use super::note_qpp_plan;
 use super::predicate_scope::predicates_row_invariant;
 
-/// Lazy bytecode state: unparsed constants until the first candidate
-/// actually reaches this node's property evaluation, matching walker error
-/// semantics when zero interior nodes are visited.
-struct LazyBytecode {
-    code: NodeBytecode,
-    prep: Option<PreparedBytecode<'static>>,
+enum LazyBytecode {
+    Unprepared(NodeBytecode),
+    Prepared(PreparedBytecode<'static>),
 }
 
 impl LazyBytecode {
     fn new(code: NodeBytecode) -> Self {
-        Self { code, prep: None }
+        Self::Unprepared(code)
     }
 
     fn admits(&mut self, ctx: ExecCtx<'_>, id: NodeId) -> Result<bool> {
-        let prep = match &mut self.prep {
-            Some(prep) => prep,
-            slot @ None => {
-                *slot = Some(self.code.clone().prepare_owned(ctx)?);
-                slot.as_mut().expect("assigned above")
-            }
+        if let Self::Unprepared(code) = self {
+            let prepared = code.clone().prepare_owned(ctx)?;
+            *self = Self::Prepared(prepared);
+        }
+        let Self::Prepared(prep) = self else {
+            unreachable!("prepared above");
         };
         prep.admits(ctx, id)
     }

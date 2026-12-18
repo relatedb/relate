@@ -105,18 +105,12 @@ pub(crate) struct Shared {
     pub(crate) system: LiveQuery,
     /// The resolved open-time knobs.
     pub(crate) resolved: OpenResolved,
-    /// The live writable/follower fact (ADR-0440). Starts at
-    /// `!resolved.mode.is_read_only()`; `Database::promote` sets it, `demote`
-    /// clears it. Every write path's `ensure_writable` reads this, not
-    /// `resolved.mode` — that field is the fixed open-time mode.
-    pub(crate) writable: AtomicBool,
-    /// Set for the span of `Database::demote` between closing new-write
-    /// admission and the writer lease actually releasing (ADR-0440): a
-    /// write that arrives in that window gets the retryable
-    /// `writer-draining` `ResourceLimit`, never a plain `Capacity`-style
-    /// refusal, so a client's retry lands on the newly promoted writer
-    /// instead of failing the statement outright.
-    pub(crate) draining: AtomicBool,
+    /// The live writer/draining/follower role (ADR-0440). Starts at
+    /// `WriteRole::Writable` or `WriteRole::ReadOnly` from `resolved.mode`;
+    /// `Database::promote` transitions `ReadOnly -> Writable` and `demote`
+    /// transitions `Writable -> Draining -> ReadOnly` (restoring `Writable` on
+    /// error or unwind via `DrainGuard`).
+    pub(crate) write_role: AtomicWriteRole,
     /// Serializes [`Database::promote`] and [`Database::demote`] so one
     /// role change finishes, including its follow-thread repair, before
     /// the next begins.
@@ -267,13 +261,10 @@ pub(crate) fn report_trimmed_tail(tail: &relate_storage::TrimmedTail) {
 /// non-writable handle (frozen read-only, or a follower that was never
 /// promoted) refuses non-retryably as before.
 pub(crate) fn ensure_writable(shared: &Shared) -> Result<()> {
-    if shared.draining.load(Ordering::Acquire) {
-        return Err(Error::resource_limit(Error::WRITER_DRAINING, 0, true));
-    }
-    if shared.writable.load(Ordering::Acquire) {
-        Ok(())
-    } else {
-        Err(ce_messages::read_only_write())
+    match shared.write_role.load() {
+        WriteRole::Writable => Ok(()),
+        WriteRole::Draining => Err(Error::resource_limit(Error::WRITER_DRAINING, 0, true)),
+        WriteRole::ReadOnly => Err(ce_messages::read_only_write()),
     }
 }
 
@@ -294,7 +285,11 @@ impl Shared {
         let mut system = engines::in_memory(Graph::default());
         system.set_namespace(Namespace::System);
         system.share_services_from(&graph);
-        let writable = !open.resolved.mode.is_read_only();
+        let write_role = if open.resolved.mode.is_read_only() {
+            WriteRole::ReadOnly
+        } else {
+            WriteRole::Writable
+        };
         let safe_lsn = wal.lsn;
         let safe_ts = graph.commit_ts();
         let next_txn_id = AtomicU64::new(graph.commit_ts().saturating_add(1));
@@ -306,8 +301,7 @@ impl Shared {
             graph: GraphCell::new(graph),
             system,
             resolved: open.resolved,
-            writable: AtomicBool::new(writable),
-            draining: AtomicBool::new(false),
+            write_role: AtomicWriteRole::new(write_role),
             role: Mutex::new(()),
             #[cfg(not(target_arch = "wasm32"))]
             writer_lease: Mutex::new(None),
@@ -419,6 +413,14 @@ impl Shared {
         self.lock_token_changes()
             .record(&changes, self.stats_generation.current());
         self.has_pending_key_stats.store(true, Ordering::Release);
+    }
+
+    /// Lock the group-commit queue under one poison-recovering policy: critical
+    /// sections only push, drain, or check emptiness, never panicking mid-update.
+    pub(crate) fn lock_group(&self) -> MutexGuard<'_, GroupCommit> {
+        self.group
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Lock the store's per-token change table (ADR-0687), recovering from a
@@ -756,6 +758,7 @@ pub(crate) mod capacity;
 mod follow_health;
 mod load;
 mod open_resolved;
+mod write_role;
 
 pub(crate) use background::{join_worker, start_follow_thread, start_writer_timers, BgWorker};
 pub(crate) use follow_health::{
@@ -763,6 +766,7 @@ pub(crate) use follow_health::{
 };
 pub(crate) use load::{check_loaded_folder, check_loaded_graph};
 pub(crate) use open_resolved::{OpenResolved, SharedOpenState};
+pub(crate) use write_role::{AtomicWriteRole, DrainGuard, WriteRole};
 
 #[cfg(test)]
 mod tests;

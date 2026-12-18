@@ -75,23 +75,11 @@ pub(super) fn grow_candidates(
         if matches!(take(fresh)?, Round::Done) || !fetched.may_widen {
             break;
         }
-        extra = widen_extra(extra, window.limit);
+        extra = widen_extra(extra, window.widen_base());
     }
     Ok(())
 }
 
-/// The top-K completion test, stated once for both paths: the loop ends
-/// when the index cannot widen or enough candidates have a surviving
-/// row. Both scans always grow (a candidate may sit arbitrarily deep in
-/// the ranking), so no caller states a grows guard beside the test.
-pub(super) fn top_k_complete(may_widen: bool, survivors: usize, needed: usize) -> bool {
-    !may_widen || survivors >= needed
-}
-
-/// The next growth round's extra-candidate budget: geometric doubling
-/// from `base`, clamped to at least 1 — the guarantee is this helper's
-/// own, so no caller compensates with its own floor — so the window
-/// grows toward the index's depth in logarithmic rounds.
 pub(super) fn widen_extra(extra: usize, base: usize) -> usize {
     extra.saturating_add(extra).max(base.max(1))
 }

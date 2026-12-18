@@ -5,7 +5,7 @@
 //! consecutive eligible CREATE-only auto-commit statements sharing one WAL
 //! commit at the framed batch's end).
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -24,58 +24,300 @@ mod commit;
 #[cfg(test)]
 mod tests;
 
-/// Why an open transaction exists (ADR-0642). The explicit `begin()`
-/// transaction is the user's: it commits at COMMIT and fails for good on a
-/// statement error. The pipelined write batch is the Bolt session's: it
-/// absorbs consecutive eligible CREATE-only auto-commit statements of one
-/// framed message batch, commits once at that batch's end, and gives up only
-/// the failing statement's own redo — so `in_transaction` stays false and a
-/// statement error rolls the statement back instead of failing the batch.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Selector naming which owner (`Explicit` user transaction vs `Batch`
+/// pipelined write batch) is asking to commit or drain `Connection::txn`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum TxnMode {
     Explicit,
     Batch,
 }
 
 impl TxnMode {
-    /// Whether this mode is the pipelined write batch (ADR-0642) — the one
-    /// batch-vs-explicit predicate `write_batch_open`, `in_transaction` and
-    /// the batch statement-failure policy read, so no site compares the mode
-    /// to a variant directly.
-    fn is_batch(self) -> bool {
-        matches!(self, TxnMode::Batch)
+    fn defers_existence(self) -> bool {
+        match self {
+            Self::Explicit => true,
+            Self::Batch => false,
+        }
+    }
+}
+
+/// Exclusive transaction and pipelined write-batch slot on [`Connection`]:
+/// keeps `Idle`, `Explicit`, `BatchArmed`, `BatchOpen`, and `BatchFailed`
+/// mutually exclusive.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum TxnSlot<T = Box<OpenTxn>, E = Error> {
+    Idle,
+    Explicit(T),
+    BatchArmed,
+    BatchOpen(T),
+    BatchFailed(E),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BatchCommitAction<E> {
+    Noop,
+    ReportFailed(E),
+    CommitOpen,
+}
+
+/// Exclusive reservation proving `Connection::txn` is eligible to install a
+/// `mode` transaction; consumes itself infallibly via [`Self::install`].
+pub(crate) struct ReservedSlot<'a, T, E> {
+    slot: &'a mut TxnSlot<T, E>,
+    mode: TxnMode,
+}
+
+impl<T, E> ReservedSlot<'_, T, E> {
+    pub(crate) fn install(self, txn: T) {
+        *self.slot = match self.mode {
+            TxnMode::Explicit => TxnSlot::Explicit(txn),
+            TxnMode::Batch => TxnSlot::BatchOpen(txn),
+        };
+    }
+}
+
+impl<T, E> TxnSlot<T, E> {
+    pub(crate) fn mode(&self) -> Option<TxnMode> {
+        match self {
+            Self::Explicit(_) => Some(TxnMode::Explicit),
+            Self::BatchOpen(_) => Some(TxnMode::Batch),
+            Self::Idle | Self::BatchArmed | Self::BatchFailed(_) => None,
+        }
     }
 
-    /// Whether a transaction in this mode is the one `mode`'s commit
-    /// consumes: `commit` never consumes the pipelined write batch, and the
-    /// batch's commit never consumes the user's transaction (ADR-0642) —
-    /// the one owner check, so no site compares the modes directly.
-    fn commits_as(self, mode: TxnMode) -> bool {
-        self == mode
+    pub(crate) fn open(&self) -> Option<&T> {
+        match self {
+            Self::Explicit(txn) | Self::BatchOpen(txn) => Some(txn),
+            Self::Idle | Self::BatchArmed | Self::BatchFailed(_) => None,
+        }
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.open().is_some()
+    }
+
+    pub(crate) fn is_explicit(&self) -> bool {
+        self.mode() == Some(TxnMode::Explicit)
+    }
+
+    pub(crate) fn is_batch_armed_or_open(&self) -> bool {
+        matches!(self, Self::BatchArmed | Self::BatchOpen(_))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_batch_error(&self) -> bool {
+        matches!(self, Self::BatchFailed(_))
+    }
+
+    pub(crate) fn ref_for_mode(&self, mode: TxnMode) -> Option<&T> {
+        self.open().filter(|_| self.mode() == Some(mode))
+    }
+
+    fn take_if(&mut self, keep: impl FnOnce(&Self) -> bool) -> Option<T> {
+        if !keep(self) {
+            return None;
+        }
+        match std::mem::replace(self, Self::Idle) {
+            Self::Explicit(txn) | Self::BatchOpen(txn) => Some(txn),
+            other @ (Self::Idle | Self::BatchArmed | Self::BatchFailed(_)) => {
+                *self = other;
+                None
+            }
+        }
+    }
+
+    pub(crate) fn take_open(&mut self) -> Option<T> {
+        self.take_if(|_| true)
+    }
+
+    pub(crate) fn take_explicit(&mut self) -> Option<T> {
+        self.take_for_mode(TxnMode::Explicit)
+    }
+
+    pub(crate) fn take_for_mode(&mut self, mode: TxnMode) -> Option<T> {
+        self.take_if(|slot| slot.mode() == Some(mode))
+    }
+
+    pub(crate) fn arm_write_batch(&mut self) {
+        match self {
+            Self::Idle | Self::BatchFailed(_) | Self::BatchArmed => *self = Self::BatchArmed,
+            Self::Explicit(_) | Self::BatchOpen(_) => {}
+        }
+    }
+
+    pub(crate) fn reserve_install(&mut self, mode: TxnMode) -> Option<ReservedSlot<'_, T, E>> {
+        let allowed = match (mode, &*self) {
+            (TxnMode::Explicit, Self::Idle) | (TxnMode::Batch, Self::BatchArmed) => true,
+            (
+                TxnMode::Explicit,
+                Self::Explicit(_) | Self::BatchArmed | Self::BatchOpen(_) | Self::BatchFailed(_),
+            )
+            | (
+                TxnMode::Batch,
+                Self::Idle | Self::Explicit(_) | Self::BatchOpen(_) | Self::BatchFailed(_),
+            ) => false,
+        };
+        allowed.then_some(ReservedSlot { slot: self, mode })
+    }
+
+    pub(crate) fn disarm_or_take_batch_error(&mut self) -> BatchCommitAction<E> {
+        match std::mem::replace(self, Self::Idle) {
+            Self::Idle | Self::BatchArmed => BatchCommitAction::Noop,
+            Self::Explicit(txn) => {
+                *self = Self::Explicit(txn);
+                BatchCommitAction::Noop
+            }
+            Self::BatchFailed(error) => BatchCommitAction::ReportFailed(error),
+            Self::BatchOpen(txn) => {
+                *self = Self::BatchOpen(txn);
+                BatchCommitAction::CommitOpen
+            }
+        }
+    }
+
+    pub(crate) fn fail_batch(&mut self, error: E) -> Option<T> {
+        match std::mem::replace(self, Self::BatchFailed(error)) {
+            Self::BatchOpen(txn) => Some(txn),
+            Self::Explicit(txn) => {
+                *self = Self::Explicit(txn);
+                None
+            }
+            Self::Idle | Self::BatchArmed | Self::BatchFailed(_) => None,
+        }
+    }
+}
+
+/// Phase-specific transaction kind data: `Explicit` carries its read-only
+/// flag and mixing history; `Batch` carries only its active statement rollback
+/// pre-state (never `read_only` or `mix_class`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum TxnKind<Pre = Box<BatchPreState>> {
+    Explicit {
+        read_only: bool,
+        mix_class: MixClass,
+    },
+    Batch {
+        pre_state: Option<Pre>,
+    },
+}
+
+impl<Pre> TxnKind<Pre> {
+    pub(crate) fn explicit(read_only: bool) -> Self {
+        Self::Explicit {
+            read_only,
+            mix_class: MixClass::None,
+        }
+    }
+
+    pub(crate) fn batch() -> Self {
+        Self::Batch { pre_state: None }
+    }
+
+    fn mode(&self) -> TxnMode {
+        match self {
+            Self::Explicit { .. } => TxnMode::Explicit,
+            Self::Batch { .. } => TxnMode::Batch,
+        }
+    }
+}
+
+/// Health of an open transaction: either `Active` with its kind-specific state,
+/// or terminally `Failed(E)` with no active statement pre-state.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum TxnHealth<Pre = Box<BatchPreState>, E = Error> {
+    Active(TxnKind<Pre>),
+    Failed(E),
+}
+
+impl<Pre, E> TxnHealth<Pre, E> {
+    #[cfg(test)]
+    pub(crate) fn explicit(read_only: bool) -> Self {
+        Self::Active(TxnKind::explicit(read_only))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn batch() -> Self {
+        Self::Active(TxnKind::batch())
+    }
+
+    pub(crate) fn is_read_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Active(TxnKind::Explicit {
+                read_only: true,
+                ..
+            })
+        )
+    }
+
+    pub(crate) fn mix_class(&self) -> MixClass {
+        match self {
+            Self::Active(TxnKind::Explicit { mix_class, .. }) => *mix_class,
+            Self::Active(TxnKind::Batch { .. }) | Self::Failed(_) => MixClass::None,
+        }
+    }
+
+    pub(crate) fn record_mix_class(&mut self, class: MixClass) {
+        if matches!(class, MixClass::None) {
+            return;
+        }
+        if let Self::Active(TxnKind::Explicit { mix_class, .. }) = self {
+            *mix_class = class;
+        }
+    }
+
+    pub(crate) fn refuse_if_failed(&self) -> std::result::Result<(), &E> {
+        match self {
+            Self::Active(_) => Ok(()),
+            Self::Failed(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn begin_batch_statement(&mut self, capture: impl FnOnce() -> Pre) {
+        if let Self::Active(TxnKind::Batch { pre_state }) = self {
+            *pre_state = Some(capture());
+        }
+    }
+
+    pub(crate) fn finish_statement_ok(&mut self, class: MixClass) {
+        match self {
+            Self::Active(TxnKind::Explicit { .. }) => self.record_mix_class(class),
+            Self::Active(TxnKind::Batch { pre_state }) => {
+                *pre_state = None;
+            }
+            Self::Failed(_) => {}
+        }
+    }
+
+    pub(crate) fn abort_statement(
+        &mut self,
+        explicit_err: impl FnOnce() -> E,
+        rollback_batch: impl FnOnce(Pre) -> std::result::Result<(), E>,
+    ) {
+        match self {
+            Self::Active(TxnKind::Explicit { .. }) => {
+                *self = Self::Failed(explicit_err());
+            }
+            Self::Active(TxnKind::Batch { pre_state }) => {
+                if let Some(pre) = pre_state.take() {
+                    if let Err(error) = rollback_batch(pre) {
+                        *self = Self::Failed(error);
+                    }
+                }
+            }
+            Self::Failed(_) => {}
+        }
     }
 }
 
 /// A connection-scoped explicit transaction (ADR-0028), or the pipelined
-/// write batch ([`TxnMode::Batch`], ADR-0642) that runs on the same state.
+/// write batch (ADR-0642) that runs on the same overlay state.
 pub(crate) struct OpenTxn {
-    mode: TxnMode,
-    /// The transaction was opened read-only (ADR-0887): its statements run
-    /// under the read access mode until it ends, whatever the connection's
-    /// own mode is — a narrowing only, the connection's mode is untouched.
-    read_only: bool,
+    health: RefCell<TxnHealth>,
     txn_id: u64,
     /// The transaction's write overlay; `pull_local_alive` and `dispatch`
     /// in the parent module read it too.
     pub(super) scratch: RefCell<WriteScratch>,
-    /// The transaction's terminal failure — the one carrier of "this
-    /// transaction is uncommittable", the fact [`OpenTxn::refuse_if_failed`]
-    /// gates every statement on. The explicit mode stores its authored
-    /// refusal ("transaction failed; rollback required", via `fail`);
-    /// a batch stores its unrecoverable rollback cause (ADR-0642 §3, via
-    /// `abort_statement`'s batch arm) — a batch has no ROLLBACK, so its
-    /// refusal names the cause, never the explicit mode's rollback demand.
-    /// `None` while the transaction is still committable.
-    failure: RefCell<Option<Error>>,
     /// The transaction's snapshot pin: the connection's `Drop` releases
     /// it after joining the worker, a rollback or a commit on its way out.
     pub(super) pin: DetachedPin,
@@ -91,20 +333,6 @@ pub(crate) struct OpenTxn {
     /// read by `tx.getMetaData` in every later statement and dropped with
     /// the transaction, so a commit or rollback ends it.
     metadata: TxMetadata,
-    /// The explicit transaction's statement-history mixing class
-    /// (ADR-0667): the class of the successful statements it has run —
-    /// a read or a schema command is [`MixClass::None`] and records
-    /// nothing. One cell, not a flag per class: the mixing gate at
-    /// admission (`gates_classify_under_guard`) refuses a statement of
-    /// the other class, so the transaction's statements all carry one
-    /// class and the recorded value never changes once set. The gate
-    /// reads it; `settle_statement` records the successful statement's
-    /// class. The history is the explicit mode's business alone
-    /// (ADR-0667's rule is the explicit-transaction one): a pipelined
-    /// write batch records nothing — [`Self::settle_statement`]
-    /// records only under [`InFlight::Explicit`] — so a batch's statements
-    /// never consult, and never trip, a mixing history.
-    mix_class: Cell<MixClass>,
     /// The running tally of the transaction's prospective commit record
     /// (LABS-858). An explicit transaction commits as one WAL record, so
     /// its size is bounded by the store's resolved payload cap (ADR-0650,
@@ -119,60 +347,32 @@ pub(crate) struct OpenTxn {
     /// statement's clock pin carries it, so `<kind>.transaction()` is one
     /// instant for the whole transaction.
     clock: TransactionClock,
-    /// The in-flight statement's pre-state (ADR-0642), one value with three
-    /// states: set before the statement runs and taken by the one
-    /// statement-failure epilogue ([`OpenTxn::abort_statement`]). The
-    /// batch-vs-explicit decision is taken once, when the statement begins —
-    /// the epilogues match the value, they do not re-read the mode. A
-    /// [`StatementMark`], not a [`ScratchCheckpoint`]: the batch admits only
-    /// CREATE-only statements, so the mark's O(statement) image undoes exactly
-    /// as much as the full batch clone would.
-    in_flight: RefCell<InFlight>,
 }
 
 impl OpenTxn {
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.health.borrow().is_read_only()
+    }
+
     /// The mixing class a successful statement of this transaction
     /// performed (ADR-0667) — the history half of the mixing gate.
     pub(crate) fn mix_class_performed(&self) -> MixClass {
-        self.mix_class.get()
+        self.health.borrow().mix_class()
     }
 
     /// Record a successful statement's transaction-mixing class into the
-    /// history (ADR-0667): the class comes from the admission's
-    /// `ResultStamp`, and a failed statement never reaches here (the
-    /// transaction is failed and admits nothing further). `None` records
-    /// nothing — a read or schema command leaves the history alone — and
-    /// the mixing gate has already refused the other class, so the
-    /// recorded value never changes once set.
-    /// ADR-0667's mixing history is the explicit transaction's rule: a
-    /// pipelined write batch shares this `OpenTxn` but keeps no history —
-    /// the cell stays [`MixClass::None`] for its whole life, so the
-    /// admission gate's mixing arm never refuses a batch statement. The
-    /// caller is [`Self::settle_statement`], which records only a
-    /// statement whose in-flight value is [`InFlight::Explicit`].
+    /// history (ADR-0667).
+    #[cfg(test)]
     pub(crate) fn record_statement_class(&self, class: MixClass) {
-        if !matches!(class, MixClass::None) {
-            self.mix_class.set(class);
-        }
+        self.health.borrow_mut().record_mix_class(class);
     }
 
     /// Refuse the statement that takes the transaction's prospective commit
     /// record over `payload_cap` (the store's resolved cap, ADR-0650), with
-    /// the same refusal the commit would have produced (ADR-0494). Each op
-    /// is encoded once, as
-    /// the statement that appended it returns, so a statement that stays
-    /// under the cap never re-encodes what it already counted. The tally
-    /// owns the resume position (its own op count), so there is no second
-    /// cursor beside it to keep in step.
+    /// the same refusal the commit would have produced (ADR-0494).
     fn check_commit_cap(&self, payload_cap: u64) -> Result<()> {
         let scratch = self.scratch.borrow();
         let cursor = self.cap_tally.borrow().ops_count();
-        // The log only grows while a transaction is open: the one path that
-        // rolls a batch back, `CALL { … } IN TRANSACTIONS`, is refused
-        // inside an explicit transaction. A position past the end is an
-        // invariant breach — refused loudly, never read as an empty delta
-        // (which would silently undercount the record the commit will
-        // encode).
         let delta = scratch.redo_since(cursor).ok_or_else(|| {
             Error::storage(format!(
                 "redo log shrank under the commit-cap cursor (position {cursor})"
@@ -189,119 +389,52 @@ impl OpenTxn {
 
     /// The failed-transaction gate: the one spelling of the refusal
     /// every statement path raises before touching a failed transaction.
-    /// The stored refusal names the mode's own failure — the explicit
-    /// mode's rollback demand, or the batch's rollback cause.
     pub(super) fn refuse_if_failed(&self) -> Result<()> {
-        if let Some(error) = self.failure.borrow().as_ref() {
-            return Err(error.clone());
-        }
-        Ok(())
+        self.health
+            .borrow()
+            .refuse_if_failed()
+            .map_err(Clone::clone)
     }
 
-    /// Mark the transaction failed: the one failure epilogue shared by
-    /// [`Connection::fail_txn`] and the in-transaction statement path.
-    /// Stores the explicit mode's authored refusal.
-    pub(super) fn fail(&self) {
-        *self.failure.borrow_mut() = Some(Error::semantic("transaction failed; rollback required"));
-    }
-
-    /// ADR-0642: the statement's pre-state is captured before it runs, so any
-    /// failure — including a worker panic that never returns to
-    /// `query_in_txn`'s own settle — can restore it. The one place the
-    /// batch-vs-explicit decision is read: the epilogues match the value.
+    /// ADR-0642: capture the batch statement's pre-state before it runs, so
+    /// any failure — including a worker panic — can restore it.
     fn begin_statement(&self) {
-        *self.in_flight.borrow_mut() = if self.mode.is_batch() {
-            InFlight::Batch(Box::new(BatchPreState {
+        self.health.borrow_mut().begin_batch_statement(|| {
+            Box::new(BatchPreState {
                 mark: self.scratch.borrow_mut().mark_statement(),
                 tally: self.cap_tally.borrow().clone(),
-            }))
-        } else {
-            InFlight::Explicit
-        };
+            })
+        });
     }
 
-    /// The one statement-failure epilogue (ADR-0642, ADR-0028), matching the
-    /// value [`Self::begin_statement`] left: a batched statement's partial
-    /// redo must not stay in the batch (auto-commit would have discarded it),
-    /// so its captured scratch is restored and the cap tally rewound to its
-    /// captured value — the restored log is exactly as long as the tally's
-    /// cursor again, so the next statement counts only its own ops, never the
-    /// batch's whole redo — while the batch stays alive. An explicit
-    /// transaction fails for good. Between statements it is inert.
+    /// The one statement-failure epilogue (ADR-0642, ADR-0028).
     fn abort_statement(&self) {
-        self.abort_in_flight(self.take_in_flight());
-    }
-
-    /// Take the in-flight value, leaving the between-statements state.
-    fn take_in_flight(&self) -> InFlight {
-        std::mem::replace(&mut *self.in_flight.borrow_mut(), InFlight::Idle)
-    }
-
-    /// [`Self::abort_statement`]'s body over a value already taken.
-    fn abort_in_flight(&self, in_flight: InFlight) {
-        match in_flight {
-            InFlight::Batch(pre) => {
+        self.health.borrow_mut().abort_statement(
+            || Error::semantic("transaction failed; rollback required"),
+            |pre| {
                 let BatchPreState { mark, tally } = *pre;
-                // A rollback this mark cannot finish fails the batch instead:
-                // its commit then refuses and the session closes, rather than
-                // the failed statement's writes riding the batch to durability.
-                match self.scratch.borrow_mut().rollback_statement(mark) {
-                    Ok(()) => *self.cap_tally.borrow_mut() = tally,
-                    Err(error) => *self.failure.borrow_mut() = Some(error),
-                }
-            }
-            InFlight::Explicit => self.fail(),
-            // A statement that failed before it began — a planning error, a
-            // panicking worker — never reached `begin_statement`, so the
-            // value says nothing about the mode: an explicit transaction
-            // still fails for good, and a batch has nothing to roll back.
-            InFlight::Idle => {
-                if !self.mode.is_batch() {
-                    self.fail();
-                }
-            }
-        }
+                self.scratch.borrow_mut().rollback_statement(mark)?;
+                *self.cap_tally.borrow_mut() = tally;
+                Ok(())
+            },
+        );
     }
 
-    /// The statement epilogue: a failure hands over to
-    /// [`Self::abort_statement`]; a success commits the statement's work
-    /// into the batch (its captured pre-state is simply dropped) and —
-    /// for an explicit transaction — joins the mixing history
-    /// (ADR-0667). The one place the success outcome is discriminated.
+    /// The statement epilogue: failure hands over to [`Self::abort_statement`];
+    /// success clears a batch's pre-state or records an explicit transaction's
+    /// mixing class (ADR-0667).
     fn settle_statement(&self, result: Result<ExecResult>, class: MixClass) -> Result<ExecResult> {
-        let in_flight = self.take_in_flight();
-        match (&result, in_flight) {
-            (Err(_), in_flight) => self.abort_in_flight(in_flight),
-            (Ok(_), InFlight::Explicit) => self.record_statement_class(class),
-            // A batch keeps no history (ADR-0667); `Idle` cannot follow a
-            // `begin_statement`, so a success there has nothing to record.
-            (Ok(_), InFlight::Batch(_) | InFlight::Idle) => {}
+        match &result {
+            Err(_) => self.abort_statement(),
+            Ok(_) => self.health.borrow_mut().finish_statement_ok(class),
         }
         result
     }
 }
 
-/// One statement's in-flight pre-state (ADR-0642), the value
-/// [`OpenTxn::begin_statement`] leaves and its epilogues take. The
-/// batch-vs-explicit choice is made once, at construction; the epilogues
-/// match the value instead of re-reading [`OpenTxn::mode`].
-enum InFlight {
-    /// Between statements: nothing to restore.
-    Idle,
-    /// An explicit transaction's statement: no rollback image, and a failure
-    /// fails the transaction for good.
-    Explicit,
-    /// A batched statement's pre-state, restored on failure. Boxed: the mark
-    /// is a cursor plus the statement state, and the two data-free variants
-    /// should not pay for it in every `InFlight` value.
-    Batch(Box<BatchPreState>),
-}
-
 /// What a batched statement's failure restores: the scratch mark and the
-/// commit-cap tally as they stood before the statement ran. The tally covers
-/// the whole log at that point (the cap check settles after every
-/// statement), so restoring both leaves them in step again.
-struct BatchPreState {
+/// commit-cap tally as they stood before the statement ran.
+pub(crate) struct BatchPreState {
     mark: StatementMark,
     tally: PayloadTally,
 }
@@ -332,8 +465,7 @@ impl Connection {
     /// an armed pipelined batch (ADR-0642) ends first, so its statements are
     /// committed before the user's transaction starts.
     pub fn begin(&mut self) -> Result<()> {
-        self.commit_write_batch()?;
-        self.begin_mode(TxnMode::Explicit, false)
+        self.begin_explicit(false)
     }
 
     /// Start an explicit transaction whose statements all run under the read
@@ -353,24 +485,30 @@ impl Connection {
     /// conn.query("CREATE (:N)").unwrap(); // the mode ended with the transaction
     /// ```
     pub fn begin_read_only(&mut self) -> Result<()> {
+        self.begin_explicit(true)
+    }
+
+    fn begin_explicit(&mut self, read_only: bool) -> Result<()> {
         self.commit_write_batch()?;
-        self.begin_mode(TxnMode::Explicit, true)
+        self.begin_with(TxnKind::explicit(read_only))
     }
 
     /// Whether the open transaction was started read-only
     /// ([`Self::begin_read_only`]).
     pub(crate) fn txn_is_read_only(&self) -> bool {
-        self.txn.as_ref().is_some_and(|txn| txn.read_only)
+        self.txn.open().is_some_and(|txn| txn.is_read_only())
     }
 
-    /// Open the connection's one transaction state in `mode`: the
-    /// explicit-transaction `begin` and the pipelined batch's lazy open
-    /// (ADR-0642) share every step but the mode.
-    fn begin_mode(&mut self, mode: TxnMode, read_only: bool) -> Result<()> {
+    /// Open the connection's one transaction state: the explicit-transaction
+    /// `begin` and the pipelined batch's lazy open (ADR-0642) share every step
+    /// except their initial [`TxnKind`] and [`TxnSlot`] target variant.
+    fn begin_with(&mut self, kind: TxnKind) -> Result<()> {
         let _read = self.inner.read_guard()?;
-        if self.txn.is_some() {
-            return Err(Error::semantic("already in a transaction"));
-        }
+        let mode = kind.mode();
+        let reserved = self
+            .txn
+            .reserve_install(mode)
+            .ok_or_else(|| Error::semantic("already in a transaction"))?;
         let pin = self.inner.graph.pin_now()?;
         let snapshot_ts = pin.ts();
         let pin = pin.detach();
@@ -382,23 +520,19 @@ impl Connection {
         );
         // ADR-0797: the user's transaction checks property existence at its
         // commit; the pipelined batch's statements are each auto-commit.
-        if !mode.is_batch() {
+        if mode.defers_existence() {
             scratch.defer_existence_to_commit();
         }
-        self.txn = Some(OpenTxn {
-            mode,
-            read_only,
+        reserved.install(Box::new(OpenTxn {
+            health: RefCell::new(TxnHealth::Active(kind)),
             txn_id,
             scratch: RefCell::new(scratch),
-            failure: RefCell::new(None),
             pin,
             ontology_document: self.inner.ontology.get(),
             metadata: TxMetadata::default(),
-            mix_class: Cell::new(MixClass::None),
             cap_tally: RefCell::new(PayloadTally::default()),
             clock: TransactionClock::begin(),
-            in_flight: RefCell::new(InFlight::Idle),
-        });
+        }));
         Ok(())
     }
 
@@ -413,8 +547,7 @@ impl Connection {
     /// error belongs to the batch that produced it, so a caller that ignored
     /// it does not meet it again on an unrelated batch.
     pub fn begin_write_batch(&mut self) {
-        self.write_batch_armed = true;
-        self.batch_commit_error.borrow_mut().take();
+        self.txn.arm_write_batch();
     }
 
     /// End the armed pipelined write batch (ADR-0642): commit its statements'
@@ -427,80 +560,49 @@ impl Connection {
     /// wire, so the batch's end must not read as clean — the session answers
     /// the re-reported error by closing the connection.
     pub fn commit_write_batch(&mut self) -> Result<Option<String>> {
-        self.write_batch_armed = false;
-        if let Some(error) = self.batch_commit_error.borrow_mut().take() {
-            return Err(error);
+        match self.txn.disarm_or_take_batch_error() {
+            BatchCommitAction::Noop => Ok(None),
+            BatchCommitAction::ReportFailed(error) => Err(error),
+            BatchCommitAction::CommitOpen => {
+                let result = self.commit_mode(TxnMode::Batch, &CancelToken::new());
+                if let Err(error) = &result {
+                    if let Some(txn) = self.txn.fail_batch(error.clone()) {
+                        self.inner.graph.release_pin(txn.pin);
+                    }
+                }
+                result
+            }
         }
-        if !self.write_batch_open() {
-            return Ok(None);
-        }
-        let result = self.commit_mode(TxnMode::Batch, &CancelToken::new());
-        if let Err(error) = &result {
-            *self.batch_commit_error.borrow_mut() = Some(error.clone());
-        }
-        result
-    }
-
-    /// The open transaction's mode, if any — the one read of `OpenTxn::mode`
-    /// that [`Self::write_batch_open`] and [`Self::in_transaction`] share.
-    fn txn_mode(&self) -> Option<TxnMode> {
-        self.txn.as_ref().map(|txn| txn.mode)
     }
 
     /// Apply the pipelined write batch policy (ADR-0642) to `logical`: an
     /// armed batch opens on the first eligible CREATE-only auto-commit
     /// statement, and any other statement ends it (committing what it holds)
-    /// so the statement runs on the committed state it expects. One policy,
-    /// one predicate — the same answer decides both edges. It lives here with
-    /// the batch's other verbs, because it is transaction lifecycle: it opens
-    /// and commits `self.txn`.
+    /// so the statement runs on the committed state it expects.
     pub(super) fn write_batch_policy(&mut self, logical: &LogicalPlan) -> Result<()> {
-        // A statement outside any batch keeps the per-statement path
-        // (ADR-0642 §4) without asking whether it would have been eligible.
-        if !self.write_batch_armed && !self.write_batch_open() {
+        if !self.txn.is_batch_armed_or_open() {
             return Ok(());
         }
         if relate_planner::plan_is_create_only(logical) {
-            // The whole open precondition — armed, and no transaction of any
-            // mode open — is `open_write_batch`'s alone.
             self.open_write_batch()?;
         } else {
-            // A leading ineligible statement closes a batch that never
-            // opened too: the rest of the framed batch commits per statement
-            // (ADR-0642 §1).
             self.commit_write_batch()?;
         }
         Ok(())
     }
 
-    /// Whether the connection's open transaction is the pipelined write batch
-    /// (ADR-0642) — the one batch-open predicate the commit, the dispatch
-    /// policy and the failure epilogue share.
-    pub(super) fn write_batch_open(&self) -> bool {
-        self.txn_mode().is_some_and(TxnMode::is_batch)
-    }
-
-    /// Open the pipelined batch's transaction (ADR-0642). The statement
-    /// dispatch calls it for the first eligible statement of an armed batch;
-    /// inside an open transaction of any mode it is a no-op, since that
-    /// transaction already commits once — and a batch opens only when one
-    /// was armed. The whole open precondition lives here; the caller does
-    /// not re-derive either half. A store whose commit gate admits no
-    /// batch ([`crate::commit::CommitGate::checks`],
-    /// a folder store) never opens one: each statement commits on its own.
+    /// Open the pipelined batch's transaction (ADR-0642).
     pub(super) fn open_write_batch(&mut self) -> Result<()> {
-        if self.txn.is_some() || !self.write_batch_armed || self.inner.commit_gate.checks() {
+        if !matches!(self.txn, TxnSlot::BatchArmed) || self.inner.commit_gate.checks() {
             return Ok(());
         }
-        self.begin_mode(TxnMode::Batch, false)
+        self.begin_with(TxnKind::batch())
     }
 
     /// Whether this statement runs as an auto-commit write — the routing
-    /// fact's one home: a write route with no transaction open. The
-    /// dispatch arm and the row-charge exemption both read this predicate;
-    /// neither re-derives the conjunction as control flow.
+    /// fact's one home: a write route with no transaction open.
     pub(super) fn auto_commit_write(&self, write_route: bool) -> bool {
-        write_route && self.txn.is_none()
+        write_route && !self.txn.is_open()
     }
 
     /// Discard uncommitted writes. Connection drop is implicit rollback.
@@ -511,7 +613,7 @@ impl Connection {
     /// transaction to discard.
     pub fn rollback(&mut self) -> Result<()> {
         self.commit_write_batch()?;
-        let Some(txn) = self.txn.take() else {
+        let Some(txn) = self.txn.take_explicit() else {
             return Err(Error::semantic("no transaction"));
         };
         self.inner.graph.release_pin(txn.pin);
@@ -523,17 +625,13 @@ impl Connection {
     /// `in_transaction` stays false for it and no protocol state (the RUN
     /// `qid`, the transaction breach checks, the `db` selection) sees it.
     pub fn in_transaction(&self) -> bool {
-        self.txn_mode().is_some_and(|mode| !mode.is_batch())
+        self.txn.is_explicit()
     }
 
     /// The failure epilogue for the statement paths a statement error never
-    /// reaches — a panicking or unspawnable worker (ADR-0028): the same
-    /// mode-aware statement settlement [`Self::query_in_txn`] applies, so a
-    /// batched statement's partial redo is rolled back (its captured
-    /// pre-state restored; the batch keeps its earlier statements,
-    /// ADR-0642) and an explicit transaction fails for good.
+    /// reaches — a panicking or unspawnable worker (ADR-0028).
     pub(super) fn fail_txn(&mut self) {
-        if let Some(txn) = self.txn.as_mut() {
+        if let Some(txn) = self.txn.open() {
             txn.abort_statement();
         }
     }

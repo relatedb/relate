@@ -253,76 +253,136 @@ fn skipped_expr_edge(expr: &Expr) -> Option<usize> {
     }
 }
 
+#[cfg_attr(test, derive(Clone, Copy, Debug, PartialEq, Eq))]
+enum EdgeStep {
+    Outer,
+    Opened,
+    Inner,
+}
+
+#[cfg_attr(test, derive(Clone, Debug, PartialEq, Eq, Hash))]
+enum ScopePhase<'a> {
+    None,
+    Pending {
+        remaining_outer: usize,
+        binders: Vec<&'a SmallName>,
+    },
+    Opened {
+        count: usize,
+    },
+}
+
+impl<'a> ScopePhase<'a> {
+    fn from_scope(scope: Option<BinderScope<'a>>) -> Self {
+        match scope {
+            None => Self::None,
+            Some(BinderScope { outer, binders }) => Self::Pending {
+                remaining_outer: outer,
+                binders,
+            },
+        }
+    }
+
+    fn on_expr_edge(
+        &mut self,
+        visitor: &mut dyn ScopedExprVisitor,
+    ) -> Result<EdgeStep, EngineError> {
+        match self {
+            Self::None => Ok(EdgeStep::Outer),
+            Self::Opened { .. } => Ok(EdgeStep::Inner),
+            Self::Pending {
+                remaining_outer, ..
+            } if *remaining_outer > 0 => {
+                *remaining_outer -= 1;
+                Ok(EdgeStep::Outer)
+            }
+            Self::Pending { binders, .. } => {
+                let binders = std::mem::take(binders);
+                let mut bound = 0;
+                for name in &binders {
+                    if let Err(err) = visitor.bind_name(name) {
+                        *self = Self::Opened { count: bound };
+                        return Err(err);
+                    }
+                    bound += 1;
+                }
+                *self = Self::Opened { count: bound };
+                Ok(EdgeStep::Opened)
+            }
+        }
+    }
+
+    fn close(self, visitor: &mut dyn ScopedExprVisitor) -> Result<(), EngineError> {
+        match self {
+            Self::None | Self::Pending { .. } => Ok(()),
+            Self::Opened { count } => {
+                for _ in 0..count {
+                    visitor.unbind_name()?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn emit_node_reads(expr: &Expr, visitor: &mut dyn ScopedExprVisitor) -> Result<(), EngineError> {
+    match &expr.kind {
+        ExprKind::PatternComprehension(pc) => {
+            for name in pattern_vars(std::slice::from_ref(&pc.pattern)) {
+                visitor.read_name(name)?;
+            }
+        }
+        ExprKind::ShortestPath(sp) => {
+            for name in pattern_vars(std::slice::from_ref(&sp.pattern)) {
+                visitor.read_name(name)?;
+            }
+        }
+        ExprKind::PatternPredicate(pp) => {
+            for name in pattern_vars(std::slice::from_ref(&pp.pattern)) {
+                visitor.read_name(name)?;
+            }
+        }
+        ExprKind::MapProjection(projection) => {
+            for item in &projection.items {
+                if let relate_parser::MapProjectionItem::Variable(name) = item {
+                    visitor.read_name(name)?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn walk_expr_scoped_at(
     expr: &Expr,
     depth: usize,
     visitor: &mut dyn ScopedExprVisitor,
 ) -> Result<(), EngineError> {
-    use relate_parser::MapProjectionItem;
     if depth > MAX_NESTING_DEPTH {
         return Err(nesting_depth_error());
     }
     visitor.enter_expr(expr)?;
-    let scope = binder_scope(expr);
+    emit_node_reads(expr, visitor)?;
+    let mut phase = ScopePhase::from_scope(binder_scope(expr));
     let skip = skipped_expr_edge(expr);
-    let mut opened = false;
     let mut expr_edges = 0usize;
-    // Open the binders once the node's outer edges are behind us.
-    let open =
-        |visitor: &mut dyn ScopedExprVisitor, opened: &mut bool| -> Result<(), EngineError> {
-            if !*opened {
-                *opened = true;
-                if let Some(scope) = &scope {
-                    for name in &scope.binders {
-                        visitor.bind_name(name)?;
-                    }
-                }
-            }
-            Ok(())
-        };
-    expr.try_for_each_edge(|edge| match edge {
+    let walked = expr.try_for_each_edge(|edge| match edge {
         ExprEdge::Expr(child) => {
             let index = expr_edges;
             expr_edges += 1;
-            if scope.as_ref().is_some_and(|s| index >= s.outer) {
-                open(visitor, &mut opened)?;
-            }
+            phase.on_expr_edge(visitor)?;
             if skip == Some(index) {
                 return Ok(());
             }
             walk_expr_scoped_at(child, depth + 1, visitor)
         }
-        // A pattern predicate's, `shortestPath()`'s and a pattern
-        // comprehension's embedded expressions are the pattern walk's own
-        // reach; only their pattern variables are reads here. A variable
-        // that is already bound is a reference, not a fresh binding.
-        ExprEdge::Pattern(pattern) => {
-            for name in pattern_vars(std::slice::from_ref(pattern)) {
-                visitor.read_name(name)?;
-            }
-            Ok(())
-        }
-        // A subquery body reads the enclosing scope: a name it mentions is
-        // the outer entity, exactly as a `MATCH` on it inside the subquery
-        // would be. The body's own scope model is the visitor's.
         ExprEdge::Subquery(statement) => visitor.subquery_body(statement),
-        // The label expression is the dynamic-label half's own walk.
-        ExprEdge::Label(_) => Ok(()),
-    })?;
-    if let ExprKind::MapProjection(projection) = &expr.kind {
-        // A bare `Variable` selector pulls a same-named variable from the
-        // surrounding scope, so it is a read of that variable.
-        for item in &projection.items {
-            if let MapProjectionItem::Variable(name) = item {
-                visitor.read_name(name)?;
-            }
-        }
-    }
-    if let Some(scope) = &scope {
-        open(visitor, &mut opened)?;
-        for _ in &scope.binders {
-            visitor.unbind_name()?;
-        }
-    }
-    Ok(())
+        ExprEdge::Pattern(_) | ExprEdge::Label(_) => Ok(()),
+    });
+    let closed = phase.close(visitor);
+    walked.and(closed)
 }
+
+#[cfg(test)]
+mod tests;

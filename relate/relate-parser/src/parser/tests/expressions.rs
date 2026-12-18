@@ -503,7 +503,7 @@ fn test_parse_property_access() {
     match &stmt.clauses[0] {
         Clause::Return(r) => match &r.items[0].expr.kind {
             ExprKind::Property(p) => {
-                assert_eq!(p.property, "name");
+                assert_eq!(p.static_property(), Some(&SmallName::from_name("name")));
             }
             _ => panic!("expected property access"),
         },
@@ -545,8 +545,7 @@ fn test_parse_subscript() {
     match &stmt.clauses[0] {
         Clause::Return(r) => match &r.items[0].expr.kind {
             ExprKind::Subscript(s) => {
-                assert!(!s.slice);
-                assert!(s.index.is_some());
+                assert!(matches!(s.kind, SubscriptKind::Index(_)));
             }
             _ => panic!("expected subscript"),
         },
@@ -560,9 +559,13 @@ fn test_parse_slice() {
     match &stmt.clauses[0] {
         Clause::Return(r) => match &r.items[0].expr.kind {
             ExprKind::Subscript(s) => {
-                assert!(s.slice);
-                assert!(s.from.is_some());
-                assert!(s.to.is_some());
+                assert!(matches!(
+                    s.kind,
+                    SubscriptKind::Slice {
+                        from: Some(_),
+                        to: Some(_)
+                    }
+                ));
             }
             _ => panic!("expected subscript"),
         },
@@ -651,7 +654,7 @@ fn test_parse_quantifier() {
     match &stmt.clauses[0] {
         Clause::Return(r) => match &r.items[0].expr.kind {
             ExprKind::Quantifier(q) => {
-                assert_eq!(q.quantifier, "all");
+                assert_eq!(q.quantifier, QuantifierKind::All);
                 assert_eq!(q.variable, "x");
                 assert!(q.predicate.is_some());
             }

@@ -56,7 +56,7 @@ on a laptop, with a peak of 8.9 GB resident memory, for a 5.5 GB store; the
 report's `rejected.total` (73 266 781) counts the rows skipped for an empty
 endpoint, and `--max-rows` lists them.
 
-Each id column becomes a range index (`Tag(uuid)`, `User(uuid)`, `Post(uuid)`).
+Each id column becomes a uniqueness constraint with its range index (`Tag(uuid)`, `User(uuid)`, `Post(uuid)`).
 `badges`, `comments` and `votes` follow the same pattern, for example
 `--nodes 'Badge={uuid:ID(Badge)=Id; name=Name; class=Class; tag_based=TagBased},source/badges.parquet'`
 with `--relationships 'EARNED={:START_ID(User)=UserId; :END_ID(Badge)=Id},source/badges.parquet'`.

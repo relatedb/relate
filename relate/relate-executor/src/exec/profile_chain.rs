@@ -44,18 +44,22 @@ pub(crate) fn clause_record(
     start: Option<WalkStart>,
     ladder: Option<LadderFacts>,
 ) -> ClauseMetricsRecord {
-    let (batched, kernel, frontier_decline) = match ladder {
-        None => (false, None, None),
+    let (batch, kernel, frontier_decline) = match ladder {
+        None => (BatchFacts::Skipped, None, None),
         Some(LadderFacts {
-            operator,
+            operator: MatchOperator::BatchChain,
             frontier_decline,
-        }) => {
-            let (batched, kernel) = match operator {
-                MatchOperator::BatchChain => (true, None),
-                MatchOperator::Rung(rung) => (false, Some(rung)),
-            };
-            (batched, kernel, frontier_decline)
-        }
+        }) => (
+            BatchFacts::Ran {
+                zone_skips: own.zone_skips.get(),
+            },
+            None,
+            frontier_decline,
+        ),
+        Some(LadderFacts {
+            operator: MatchOperator::Rung(rung),
+            frontier_decline,
+        }) => (BatchFacts::Skipped, Some(rung), frontier_decline),
     };
     ClauseMetricsRecord {
         stage: site.stage,
@@ -72,10 +76,7 @@ pub(crate) fn clause_record(
         phases: own.phases,
         start,
         kernel,
-        batch: BatchFacts {
-            ran: batched,
-            zone_skips: own.zone_skips.get(),
-        },
+        batch,
         frontier: own.frontier,
         frontier_decline,
         memo: own.memo,

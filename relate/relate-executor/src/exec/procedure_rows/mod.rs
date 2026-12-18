@@ -34,7 +34,7 @@ use schema::{
 /// void-terminal fact, so no other path re-spells "executable".
 pub(crate) fn executable_signature(name: &str) -> Option<&'static ProcSignature> {
     crate::procedure_registry::builtin_procedure_signature(name)
-        .filter(|signature| signature.executable)
+        .filter(|signature| signature.is_executable())
 }
 
 /// The metadata a signature declares — argument names/types and YIELD columns
@@ -95,35 +95,20 @@ pub(crate) fn builtin_procedure_rows(
     principal: Option<&str>,
     args: &BTreeMap<String, Value>,
 ) -> Result<Vec<BTreeMap<String, Value>>> {
-    // A compat callable (ADR-0699) never reaches this dispatch: the
-    // front-end rewrites its CALL into a Cypher body before lowering —
-    // membership is the front table's one fact, read here by name. A row
-    // arriving here means the injection was bypassed, and this guard
-    // answers it with an authored error rather than falling through to
-    // the no-producer table error below (a void compat call never gets
-    // this far: the resolver classifies it `CallResolution::Void` first).
-    if relate_front::compat_callables::is_compat_callable(signature.name) {
-        return Err(compat_rewrite_bypassed(signature.name));
-    }
-    // A void procedure — the signature declares no return columns
-    // (`tx.setMetaData`, `db.createLabel`, `db.awaitIndexes`) — is a unit
-    // operation with no rows, unless its row declares a producer for the
-    // call's own contract errors (`db.awaitIndex`) or its effect
-    // (`tx.setMetaData`).
-    if signature.is_void() && signature.rows.is_none() {
-        return Ok(Vec::new());
-    }
-    // The registry row owns which producer answers it, so a row-declaring
-    // signature without one is a table error rather than a silent zero-row
-    // answer, and the producer table cannot drift into a second name-keyed
-    // list.
-    let producer = signature.rows.ok_or_else(|| {
-        Error::internal(format!(
+    match signature.dispatch {
+        crate::procedure_registry::ProcDispatch::CompatRewritten => {
+            Err(compat_rewrite_bypassed(signature.name))
+        }
+        crate::procedure_registry::ProcDispatch::VoidNoOp => Ok(Vec::new()),
+        crate::procedure_registry::ProcDispatch::RowProducer(producer) => {
+            producer.produce(graph, principal, args)
+        }
+        crate::procedure_registry::ProcDispatch::CatalogOnly
+        | crate::procedure_registry::ProcDispatch::Diverted => Err(Error::internal(format!(
             "builtin procedure '{}' declares return columns but has no row producer",
             signature.name
-        ))
-    })?;
-    producer.produce(graph, principal, args)
+        ))),
+    }
 }
 
 impl crate::procedure_registry::RowProducer {
@@ -423,7 +408,7 @@ mod tests {
         let catalog_only =
             crate::procedure_registry::builtin_procedure_signature("db.clearQueryCaches")
                 .expect("the catalog-only row is registered");
-        assert!(catalog_only.listed && !catalog_only.executable);
+        assert!(catalog_only.listed && !catalog_only.is_executable());
         assert!(executable_signature("db.clearQueryCaches").is_none());
     }
 
@@ -485,7 +470,7 @@ mod tests {
             "db.index.fulltext.listAvailableAnalyzers",
         )
         .expect("registered");
-        assert!(signature.executable && signature.works_on_system);
+        assert!(signature.is_executable() && signature.works_on_system);
 
         let rows = rows(&graph, "db.index.fulltext.listAvailableAnalyzers");
         assert_eq!(rows.len(), 45);

@@ -83,7 +83,7 @@ pub(crate) fn run_match_operator_ladder(
     projection: Option<&SinkProjection<'_>>,
     suffix: &[Clause],
     fold: Option<&dyn RowFold>,
-    planned_strategy: Option<MatchStrategy>,
+    planned_strategy: Option<&MatchStrategy>,
     cache: Option<&MatchStageCache<'_>>,
 ) -> Result<LadderRun> {
     let MatchClauseInputs {
@@ -105,8 +105,8 @@ pub(crate) fn run_match_operator_ladder(
     // ADR-0737 / ADR-0749: partition join candidates once from the planner's strategy
     // into pre-frontier (when cost-based selection chose a join/WCOJ ahead of
     // FrontierNfa/kernels) and post-kernel fallback.
-    let (pre_joins, post_joins) = join_schedule(planned_strategy);
-    if !pre_joins.is_empty() {
+    let schedule = join_schedule(planned_strategy);
+    if let Some(trial) = schedule.before_frontier {
         let reduce = build_match_reduce(
             ctx.params,
             patterns,
@@ -117,14 +117,13 @@ pub(crate) fn run_match_operator_ladder(
             fold,
         );
         if let Some(rows) = try_join_ladder(
-            pre_joins,
+            std::slice::from_ref(&trial),
             ctx,
             &rows,
             clause,
             cap.as_mut(),
             projection,
             reduce.as_ref(),
-            planned_strategy,
         )? {
             return Ok(LadderRun {
                 rows,
@@ -286,14 +285,13 @@ pub(crate) fn run_match_operator_ladder(
         fold,
     );
     if let Some(rows) = try_join_ladder(
-        post_joins,
+        schedule.after_kernels,
         ctx,
         &rows,
         clause,
         cap.as_mut(),
         projection,
         reduce.as_ref(),
-        planned_strategy,
     )? {
         return Ok(LadderRun {
             rows,
@@ -374,24 +372,47 @@ fn walk_clause(
 }
 
 #[derive(Clone, Copy)]
-enum JoinCandidate {
-    CrossClause,
-    JunctionSplit,
-    WcojIntersect,
+enum JoinTrial<'a> {
+    CrossClause { planned: bool },
+    JunctionSplit { planned: bool },
+    WcojIntersect(&'a relate_planner::CachedWcojPlan),
 }
 
-fn join_schedule(
-    planned: Option<MatchStrategy>,
-) -> (&'static [JoinCandidate], &'static [JoinCandidate]) {
-    const CROSS: &[JoinCandidate] = &[JoinCandidate::CrossClause];
-    const JUNCTION: &[JoinCandidate] = &[JoinCandidate::JunctionSplit];
-    const WCOJ: &[JoinCandidate] = &[JoinCandidate::WcojIntersect];
-    const BOTH: &[JoinCandidate] = &[JoinCandidate::CrossClause, JoinCandidate::JunctionSplit];
+struct JoinSchedule<'a> {
+    before_frontier: Option<JoinTrial<'a>>,
+    after_kernels: &'static [JoinTrial<'static>],
+}
+
+fn join_schedule(planned: Option<&MatchStrategy>) -> JoinSchedule<'_> {
+    const FALLBACK_CROSS: &[JoinTrial<'static>] = &[JoinTrial::CrossClause { planned: false }];
+    const FALLBACK_JUNCTION: &[JoinTrial<'static>] = &[JoinTrial::JunctionSplit { planned: false }];
+    const FALLBACK_BOTH: &[JoinTrial<'static>] = &[
+        JoinTrial::CrossClause { planned: false },
+        JoinTrial::JunctionSplit { planned: false },
+    ];
     match planned {
-        Some(MatchStrategy::HashJoinJunctionSplit) => (JUNCTION, CROSS),
-        Some(MatchStrategy::HashJoinCrossClause) => (CROSS, JUNCTION),
-        Some(MatchStrategy::WcojIntersect) => (WCOJ, BOTH),
-        _ => (&[], BOTH),
+        Some(MatchStrategy::HashJoinJunctionSplit) => JoinSchedule {
+            before_frontier: Some(JoinTrial::JunctionSplit { planned: true }),
+            after_kernels: FALLBACK_CROSS,
+        },
+        Some(MatchStrategy::HashJoinCrossClause) => JoinSchedule {
+            before_frontier: Some(JoinTrial::CrossClause { planned: true }),
+            after_kernels: FALLBACK_JUNCTION,
+        },
+        Some(MatchStrategy::WcojIntersect(cached)) => JoinSchedule {
+            before_frontier: Some(JoinTrial::WcojIntersect(cached)),
+            after_kernels: FALLBACK_BOTH,
+        },
+        Some(
+            MatchStrategy::MorselPipeline
+            | MatchStrategy::FrontierNfa
+            | MatchStrategy::HashJoinTwoPattern
+            | MatchStrategy::Walker,
+        )
+        | None => JoinSchedule {
+            before_frontier: None,
+            after_kernels: FALLBACK_BOTH,
+        },
     }
 }
 
@@ -415,37 +436,40 @@ fn build_match_reduce<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn try_join_ladder(
-    candidates: &[JoinCandidate],
+fn try_join_ladder<'a>(
+    candidates: &[JoinTrial<'a>],
     ctx: ExecCtx<'_>,
     rows: &[Row],
     clause: MatchClauseInputs<'_>,
     mut cap: Option<&mut MatchCap<'_>>,
     projection: Option<&SinkProjection<'_>>,
     reduce: Option<&MatchReduce<'_>>,
-    planned_strategy: Option<MatchStrategy>,
 ) -> Result<Option<Vec<Row>>> {
     for &candidate in candidates {
         let hit = match candidate {
-            JoinCandidate::CrossClause => super::hash_join_cross::try_cross_clause_hash_join(
-                ctx,
-                rows,
-                clause,
-                cap.as_deref_mut(),
-                projection,
-                reduce,
-                planned_strategy,
-            )?,
-            JoinCandidate::JunctionSplit => super::hash_join_varlen::try_junction_split_hash_join(
-                ctx,
-                rows,
-                clause,
-                cap.as_deref_mut(),
-                projection,
-                reduce,
-                planned_strategy,
-            )?,
-            JoinCandidate::WcojIntersect => {
+            JoinTrial::CrossClause { planned } => {
+                super::hash_join_cross::try_cross_clause_hash_join(
+                    ctx,
+                    rows,
+                    clause,
+                    cap.as_deref_mut(),
+                    projection,
+                    reduce,
+                    planned,
+                )?
+            }
+            JoinTrial::JunctionSplit { planned } => {
+                super::hash_join_varlen::try_junction_split_hash_join(
+                    ctx,
+                    rows,
+                    clause,
+                    cap.as_deref_mut(),
+                    projection,
+                    reduce,
+                    planned,
+                )?
+            }
+            JoinTrial::WcojIntersect(cached) => {
                 let mut out = Vec::new();
                 let mut charge = ctx.graph.retain_bytes(0)?;
                 let engaged = super::join::wcoj_entry::try_wcoj_intersect(
@@ -454,7 +478,7 @@ fn try_join_ladder(
                     clause,
                     cap.as_deref_mut(),
                     reduce,
-                    planned_strategy,
+                    cached,
                     |finished| {
                         charge.add_row(ctx.graph, finished.values())?;
                         out.push(finished);

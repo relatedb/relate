@@ -115,12 +115,12 @@ fn reject_shortest_path_shape(
         )
         .located(at));
     };
-    if rel.min_hops.is_some_and(|min| min > 1) {
+    if rel.length.min().is_some_and(|min| min > 1) {
         return Err(EngineError::semantic(
             ErrorKind::InvalidPatternCharacter,
             format!("{name}(...) does not support a minimal length different from 0 or 1"),
         )
-        .located(rel.min_hops_span.0.or(at)));
+        .located(rel.length.min_span().or(at)));
     }
     Ok(())
 }
@@ -242,7 +242,9 @@ fn reject_legacy_var_length_type_expression(path: &PatternPath) -> Result<(), En
     fn walk(elements: &[PatternElement]) -> Result<(), EngineError> {
         for element in elements {
             match element {
-                PatternElement::Relationship(rp) if !rp.quantified && rp.min_hops.is_some() => {
+                PatternElement::Relationship(rp)
+                    if matches!(rp.length, relate_parser::RelLength::VarLen { .. }) =>
+                {
                     if let Some(expr) = rp
                         .type_expr
                         .as_ref()
@@ -289,7 +291,7 @@ fn reject_shortest_path_property_map(
     at: Option<Span>,
 ) -> Result<(), EngineError> {
     let has_properties = path.elements.iter().any(|element| match element {
-        PatternElement::Relationship(rel) => rel.has_properties,
+        PatternElement::Relationship(rel) => rel.properties.is_present(),
         PatternElement::Node(_) | PatternElement::Quantified(_) => false,
     });
     if has_properties {

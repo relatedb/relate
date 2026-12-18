@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use relate_core::{ce_messages, ListedNamespace, Namespace};
-use relate_executor::ExecGraph;
 
 use crate::query_worker::Heartbeat;
 use crate::{CancelToken, PullKind, QueryResult, Result, Shared, Value};
@@ -35,7 +34,9 @@ mod worker;
 pub use cancel_handle::CancelHandle;
 pub use outcome::{Executed, ExecutionFailure};
 pub use stream::StreamEvent;
-use txn::OpenTxn;
+pub(crate) use txn::TxnSlot;
+#[cfg(test)]
+pub(crate) use txn::{BatchCommitAction, TxnHealth, TxnKind, TxnMode};
 
 /// Test hook for the processing-memory load test (ADR-0333). Unset in
 /// production, so admission does not sleep. A positive value holds the
@@ -91,18 +92,10 @@ pub enum AccessMode {
 /// statements run in when they carry no `USE` clause (ADR-0116 §3).
 pub struct Connection {
     pub(crate) inner: Arc<Shared>,
-    pub(crate) txn: Option<OpenTxn>,
-    /// Whether a surface armed the pipelined write batch (ADR-0642): the
-    /// next eligible CREATE-only auto-commit statement opens the batch and
-    /// shares its commit. The Bolt session arms it per framed message batch.
-    pub(crate) write_batch_armed: bool,
-    /// The pipelined write batch's commit failure, if one is outstanding
-    /// (ADR-0642): a statement that could not join the batch ends it, and if
-    /// that commit fails the batch's earlier statements have already answered
-    /// SUCCESS on the wire — so the failure is not the joining statement's to
-    /// report alone. [`Connection::commit_write_batch`] re-reports it at the
-    /// batch's end, which is where the session closes the connection.
-    pub(crate) batch_commit_error: std::cell::RefCell<Option<relate_core::Error>>,
+    /// The connection's exclusive transaction / pipelined write-batch slot
+    /// (ADR-0028, ADR-0642): idle, explicit transaction, armed batch, open
+    /// batch, or unreported batch commit failure.
+    pub(crate) txn: TxnSlot,
     /// ADR-0273: the authenticated principal a surface verified for this
     /// connection (the Bolt server sets it after a validated HELLO).
     /// Display-only: read by `dbms.showCurrentUser`; it confers no
@@ -167,9 +160,7 @@ use outcome::QueryOutcome;
 pub(crate) fn fresh(inner: Arc<Shared>, namespace: ListedNamespace) -> Connection {
     Connection {
         inner,
-        txn: None,
-        write_batch_armed: false,
-        batch_commit_error: std::cell::RefCell::new(None),
+        txn: TxnSlot::Idle,
         principal: None,
         namespace,
         #[cfg(not(target_arch = "wasm32"))]
@@ -603,17 +594,17 @@ impl Connection {
         Ok(self.pull_local_alive(kind, local).then_some(local))
     }
 
+    pub(super) fn overlay_scratch(
+        &self,
+    ) -> Option<&std::cell::RefCell<relate_executor::WriteScratch>> {
+        self.txn.open().map(|txn| &txn.scratch)
+    }
+
     fn pull_local_alive(&self, kind: PullKind, id: i64) -> bool {
-        if let Some(txn) = &self.txn {
-            let view = ExecGraph::write(&self.inner.graph, &txn.scratch);
-            return match kind {
-                PullKind::Node => view.node_exists(id),
-                PullKind::Rel => view.rel_exists(id),
-            };
-        }
+        let view = Self::statement_view(&self.inner.graph, self.overlay_scratch());
         match kind {
-            PullKind::Node => self.inner.graph.node_exists(id),
-            PullKind::Rel => self.inner.graph.rel_exists(id),
+            PullKind::Node => view.node_exists(id),
+            PullKind::Rel => view.rel_exists(id),
         }
     }
 

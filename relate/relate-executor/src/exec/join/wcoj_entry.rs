@@ -10,9 +10,7 @@ use relate_core::{NodeId, Result};
 use relate_ir::{
     classify_aggregate, AggregateKind, Clause, Expr, MatchMode, PathPattern, Projection,
 };
-use relate_planner::{
-    collect_fused_wcoj_run, plan_wcoj_fused, FusedWcojRun, MatchStrategy, WcojPlan,
-};
+use relate_planner::{collect_fused_wcoj_run, plan_wcoj_fused, FusedWcojRun, WcojPlan};
 
 use crate::ctx::ExecCtx;
 use crate::exec::agg_fold::FoldedReturn;
@@ -83,13 +81,7 @@ pub(crate) fn resolve_fused_wcoj<'a>(
     bound: &HashSet<String>,
 ) -> Option<(FusedWcojRun<'a>, Cow<'a, WcojPlan>)> {
     if let Some(cached) = ctx.wcoj_plan(clause_idx) {
-        let disjoint = bound.is_empty()
-            || cached.plan.vertices.iter().all(|v| {
-                v.variable
-                    .as_ref()
-                    .is_none_or(|name| name.with_str(|s| !bound.contains(s)))
-            });
-        if disjoint {
+        if cached.is_disjoint_from(bound) {
             if let Some(run) =
                 FusedWcojRun::from_clauses(&clauses[clause_idx..], cached.clause_count)
             {
@@ -357,13 +349,10 @@ pub(crate) fn try_wcoj_intersect<'a>(
     clause: MatchClauseInputs<'a>,
     cap: Option<&mut MatchCap<'_>>,
     reduce: Option<&'a MatchReduce<'a>>,
-    planned_strategy: Option<MatchStrategy>,
+    cached: &relate_planner::CachedWcojPlan,
     on_row: impl FnMut(Row) -> Result<ControlFlow<()>>,
 ) -> Result<bool> {
     if wcoj_disabled() || clause.optional {
-        return Ok(false);
-    }
-    if planned_strategy != Some(MatchStrategy::WcojIntersect) {
         return Ok(false);
     }
     let [entering] = rows else {
@@ -374,15 +363,8 @@ pub(crate) fn try_wcoj_intersect<'a>(
     let pat_refs: Vec<&PathPattern> = clause.patterns.iter().collect();
     let wheres: Vec<&Expr> = clause.where_clause.into_iter().collect();
 
-    let cached_single = ctx.wcoj_plan(0).filter(|cached| {
-        cached.clause_count == 1
-            && (bound.is_empty()
-                || cached.plan.vertices.iter().all(|v| {
-                    v.variable
-                        .as_ref()
-                        .is_none_or(|name| name.with_str(|s| !bound.contains(s)))
-                }))
-    });
+    let cached_single =
+        (cached.clause_count == 1 && cached.is_disjoint_from(&bound)).then_some(cached);
     let plan: Cow<'_, WcojPlan> = if let Some(cached) = cached_single {
         Cow::Borrowed(&cached.plan)
     } else {

@@ -27,28 +27,12 @@ pub(super) enum ClassAtom {
     Set,
 }
 
-/// Range-operator and leading-caret state inside one character-class
-/// nesting level.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ClassState {
-    /// Immediately after an un-negated `[` with no class element or
-    /// `(?x)` trivia emitted yet. An empty `\Q\E` leaves this state
-    /// intact so `[\Q\E^a]` negates the class, matching Java's
-    /// pre-parse `\Q\E` removal.
     AfterOpen,
-    /// Immediately after an un-negated `[` followed only by skipped
-    /// `(?x)` whitespace/comments: a subsequent `^` is a literal
-    /// member in Java, not class negation, so it must be escaped as
-    /// `\^`.
     AfterOpenTrivia,
-    /// No preceding member that can start a range (immediately after `[^`,
-    /// just finished a range, after `&&`/`~~`, or after a set escape).
     Start,
-    /// Just parsed a single member that can start a range if followed
-    /// by an unescaped `-`.
     AfterMember,
-    /// Saw an unescaped `-` right after a member: the next member ends
-    /// that range.
     PendingRange,
 }
 
@@ -85,89 +69,111 @@ impl ClassState {
     }
 }
 
-/// Character-class nesting stack: Java classes nest (`[a[b-c]]`), and
-/// each nesting level tracks its own range and leading-caret state. An
-/// unbalanced bracket is left to the engines' own rejection.
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+enum ClassContext {
+    #[default]
+    Outside,
+    Inside {
+        top: ClassState,
+        outer: Vec<ClassState>,
+        in_quote: bool,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) struct ClassStack {
-    levels: Vec<ClassState>,
-    /// Whether the walk is currently inside a `\Q…\E` quoted span
-    /// within a character class. Invariant: `in_quote` is only ever
-    /// `true` while `levels` is non-empty (inside a class, `[` and `]`
-    /// are quoted and cannot open or close a class).
-    in_quote: bool,
+    ctx: ClassContext,
 }
 
 impl ClassStack {
-    /// Whether the walk is currently inside a character class.
     pub(super) fn context(&self) -> SpanContext {
-        SpanContext::at(self.levels.len())
-    }
-
-    /// Whether the walk is currently inside a `\Q…\E` span within a
-    /// character class.
-    pub(super) fn in_quote(&self) -> bool {
-        self.in_quote
-    }
-
-    /// Enters a `\Q…\E` quoted span inside the current character class.
-    pub(super) fn enter_quote(&mut self) {
-        self.in_quote = true;
-    }
-
-    /// Leaves the active `\Q…\E` quoted span inside the current character
-    /// class.
-    pub(super) fn leave_quote(&mut self) {
-        self.in_quote = false;
-    }
-
-    /// Enters a new character class (`negated` when `[^` was consumed).
-    pub(super) fn open(&mut self, negated: bool) {
-        self.levels.push(if negated {
-            ClassState::Start
-        } else {
-            ClassState::AfterOpen
-        });
-    }
-
-    /// Leaves the innermost character class (a nested class counts as a
-    /// set atom in its enclosing class).
-    pub(super) fn close(&mut self) {
-        self.levels.pop();
-        self.apply_atom(ClassAtom::Set);
-    }
-
-    /// Whether the next member closes a pending `-` range.
-    pub(super) fn ends_range(&self) -> bool {
-        self.levels.last() == Some(&ClassState::PendingRange)
-    }
-
-    /// Whether no preceding member can start a range at the current
-    /// position (so a bare `-` is a literal member, not a range operator).
-    fn at_start(&self) -> bool {
-        self.levels.last().is_some_and(|s| s.at_start())
-    }
-
-    /// Whether a `^` at the current position was preceded by skipped
-    /// `(?x)` trivia right after `[` and must be escaped as `\^` to stay
-    /// a literal member.
-    pub(super) fn escapes_leading_caret(&self) -> bool {
-        self.levels.last() == Some(&ClassState::AfterOpenTrivia)
-    }
-
-    /// Whether an unquoted `^` at the current position acts as class
-    /// negation right after `[` (including after an empty `\Q\E`).
-    pub(super) fn is_leading_negation(&self) -> bool {
-        self.levels.last() == Some(&ClassState::AfterOpen)
-    }
-
-    fn transition(&mut self, next: impl FnOnce(ClassState) -> ClassState) {
-        if let Some(state) = self.levels.last_mut() {
-            *state = next(*state);
+        match self.ctx {
+            ClassContext::Outside => SpanContext::TopLevel,
+            ClassContext::Inside { .. } => SpanContext::InClass,
         }
     }
 
-    /// Records skipped `(?x)` trivia inside the current class.
+    pub(super) fn in_quote(&self) -> bool {
+        matches!(self.ctx, ClassContext::Inside { in_quote: true, .. })
+    }
+
+    fn set_in_quote(&mut self, quoted: bool) {
+        if let ClassContext::Inside { in_quote, .. } = &mut self.ctx {
+            *in_quote = quoted;
+        }
+    }
+
+    pub(super) fn enter_quote(&mut self) {
+        self.set_in_quote(true);
+    }
+
+    pub(super) fn leave_quote(&mut self) {
+        self.set_in_quote(false);
+    }
+
+    pub(super) fn open(&mut self, negated: bool) {
+        let initial = if negated {
+            ClassState::Start
+        } else {
+            ClassState::AfterOpen
+        };
+        match &mut self.ctx {
+            ClassContext::Outside => {
+                self.ctx = ClassContext::Inside {
+                    top: initial,
+                    outer: Vec::new(),
+                    in_quote: false,
+                };
+            }
+            ClassContext::Inside { top, outer, .. } => {
+                outer.push(*top);
+                *top = initial;
+            }
+        }
+    }
+
+    pub(super) fn close(&mut self) {
+        match &mut self.ctx {
+            ClassContext::Outside => {}
+            ClassContext::Inside { top, outer, .. } => match outer.pop() {
+                Some(prev) => {
+                    *top = prev;
+                    self.apply_atom(ClassAtom::Set);
+                }
+                None => self.ctx = ClassContext::Outside,
+            },
+        }
+    }
+
+    fn top(&self) -> Option<ClassState> {
+        match self.ctx {
+            ClassContext::Outside => None,
+            ClassContext::Inside { top, .. } => Some(top),
+        }
+    }
+
+    pub(super) fn ends_range(&self) -> bool {
+        self.top() == Some(ClassState::PendingRange)
+    }
+
+    fn at_start(&self) -> bool {
+        self.top().is_some_and(ClassState::at_start)
+    }
+
+    pub(super) fn escapes_leading_caret(&self) -> bool {
+        self.top() == Some(ClassState::AfterOpenTrivia)
+    }
+
+    pub(super) fn is_leading_negation(&self) -> bool {
+        self.top() == Some(ClassState::AfterOpen)
+    }
+
+    fn transition(&mut self, next: impl FnOnce(ClassState) -> ClassState) {
+        if let ClassContext::Inside { top, .. } = &mut self.ctx {
+            *top = next(*top);
+        }
+    }
+
     pub(super) fn note_trivia(&mut self) {
         self.transition(|state| match state {
             ClassState::AfterOpen => ClassState::AfterOpenTrivia,
@@ -194,16 +200,6 @@ impl ClassStack {
         }
     }
 
-    /// The folded spelling of the member, or range, at the start of
-    /// `rest`, with the bytes it covers — `None` when nothing there needs
-    /// folding (a member that is no ASCII letter, a range covering none),
-    /// so the walk reads the text on. Reads and updates this stack's
-    /// range and quote state internally: when a `-` range is pending, the
-    /// member ends it and cannot start a new one. When `flags.comments`
-    /// (`(?x)`) is set, whitespace and `#` comments around `-` are
-    /// skipped and consumed as part of the folded range; `\Q…\E` quote
-    /// boundaries abutting `-` are crossed cleanly so `[\Qb\E-c]`,
-    /// `[a-\Qb\E]`, `[\Qab\E-z]`, and `[a-\Qcd\E]` fold as true ranges.
     pub(super) fn fold_member(
         &mut self,
         rest: &str,
@@ -214,12 +210,12 @@ impl ClassStack {
         };
         if !self.ends_range() {
             if let Some((high, tail_len, end_in_quote)) =
-                range_tail(&rest[low_len..], self.in_quote, flags)?
+                range_tail(&rest[low_len..], self.in_quote(), flags)?
             {
                 let Some(spelling) = fold_range(low, high) else {
                     return Ok(None);
                 };
-                self.in_quote = end_in_quote;
+                self.set_in_quote(end_in_quote);
                 self.apply_atom(ClassAtom::Set);
                 return Ok(Some((spelling, low_len + tail_len)));
             }
@@ -234,19 +230,15 @@ impl ClassStack {
         Ok(None)
     }
 
-    /// Reads the member at the start of `rest` for [`fold_member`],
-    /// returning `(char, byte_len, range_only)`. `range_only` is `true`
-    /// for a leading literal `-` (`[--B]`) or a `\v` range start
-    /// (`[\v-C]`), which participate in range folding only when a range
-    /// tail actually follows.
     fn leading_member(&self, rest: &str) -> Result<Option<(char, usize, bool)>, JavaRefusal> {
-        if !self.in_quote && self.is_leading_negation() && rest.starts_with('^') {
+        let in_quote = self.in_quote();
+        if !in_quote && self.is_leading_negation() && rest.starts_with('^') {
             return Ok(None);
         }
-        if let Some((c, len)) = read_member(rest, self.in_quote)? {
+        if let Some((c, len)) = read_member(rest, in_quote)? {
             return Ok(Some((c, len, false)));
         }
-        if !self.in_quote && !self.ends_range() {
+        if !in_quote && !self.ends_range() {
             if self.at_start() && rest.starts_with('-') {
                 return Ok(Some(('-', 1, true)));
             }
@@ -405,4 +397,183 @@ fn fold_range(low: char, high: char) -> Option<String> {
         push_hex(&mut spelled, to);
     }
     Some(spelled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kla::{Disabled, Explore, Fair, Machine, Property};
+
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    struct ClassModel {
+        max_depth: usize,
+        remaining_steps: u8,
+        stack: ClassStack,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    enum ClassEvent {
+        OpenPlain,
+        OpenNegated,
+        Close,
+        EnterQuote,
+        LeaveQuote,
+        Trivia,
+        Member,
+        Dash,
+        Reset,
+    }
+
+    impl ClassModel {
+        fn new(max_depth: usize, steps: u8) -> Self {
+            Self {
+                max_depth,
+                remaining_steps: steps,
+                stack: ClassStack::default(),
+            }
+        }
+
+        fn depth(&self) -> usize {
+            match &self.stack.ctx {
+                ClassContext::Outside => 0,
+                ClassContext::Inside { outer, .. } => 1 + outer.len(),
+            }
+        }
+    }
+
+    impl Machine for ClassModel {
+        type Event = ClassEvent;
+        type Output = ();
+
+        fn step(
+            &mut self,
+            event: Self::Event,
+            _out: &mut Vec<Self::Output>,
+        ) -> Result<(), Disabled> {
+            self.remaining_steps = self.remaining_steps.saturating_sub(1);
+            match event {
+                ClassEvent::OpenPlain => self.stack.open(false),
+                ClassEvent::OpenNegated => self.stack.open(true),
+                ClassEvent::Close => self.stack.close(),
+                ClassEvent::EnterQuote => self.stack.enter_quote(),
+                ClassEvent::LeaveQuote => self.stack.leave_quote(),
+                ClassEvent::Trivia => self.stack.note_trivia(),
+                ClassEvent::Member => self.stack.note_member(),
+                ClassEvent::Dash => self.stack.note_dash(),
+                ClassEvent::Reset => self.stack.reset(),
+            }
+            Ok(())
+        }
+
+        fn invariant(&self) -> Result<(), &'static str> {
+            if self.depth() > self.max_depth {
+                return Err("InsideLevelsOutOfBounds");
+            }
+            Ok(())
+        }
+    }
+
+    impl Explore for ClassModel {
+        fn events(&self, out: &mut Vec<Self::Event>) {
+            if self.remaining_steps == 0 {
+                if self.stack.in_quote() {
+                    out.push(ClassEvent::LeaveQuote);
+                } else if self.depth() > 0 {
+                    out.push(ClassEvent::Close);
+                }
+                return;
+            }
+            match &self.stack.ctx {
+                ClassContext::Outside => {
+                    out.push(ClassEvent::OpenPlain);
+                    out.push(ClassEvent::OpenNegated);
+                }
+                ClassContext::Inside { in_quote: true, .. } => {
+                    out.push(ClassEvent::LeaveQuote);
+                    out.push(ClassEvent::Member);
+                }
+                ClassContext::Inside {
+                    in_quote: false, ..
+                } => {
+                    out.push(ClassEvent::Close);
+                    out.push(ClassEvent::EnterQuote);
+                    out.push(ClassEvent::Trivia);
+                    out.push(ClassEvent::Member);
+                    out.push(ClassEvent::Dash);
+                    out.push(ClassEvent::Reset);
+                    if self.depth() < self.max_depth {
+                        out.push(ClassEvent::OpenPlain);
+                        out.push(ClassEvent::OpenNegated);
+                    }
+                }
+            }
+        }
+
+        fn quiet(&self) -> Result<(), &'static str> {
+            if self.remaining_steps == 0 && matches!(self.stack.ctx, ClassContext::Outside) {
+                Ok(())
+            } else {
+                Err("UnexpectedDeadlock")
+            }
+        }
+    }
+
+    impl Fair for ClassModel {
+        type Class = ClassEvent;
+
+        fn fairness(&self, event: &Self::Event) -> Option<Self::Class> {
+            Some(*event)
+        }
+
+        fn strong(_class: &Self::Class) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn kla_class_context_safety_reachability_and_liveness() {
+        let props = [Property::eventually(
+            "EventuallyReturnsOutside",
+            |m: &ClassModel| m.remaining_steps == 0 && matches!(m.stack.ctx, ClassContext::Outside),
+        )];
+
+        let init = ClassModel::new(2, 4);
+        let stats = kla::checker(init.clone()).exact().check().unwrap();
+        assert!(stats.distinct > 20);
+        kla::checker(init.clone()).exact().live(&props).unwrap();
+
+        assert!(
+            kla::checker(init.clone())
+                .exact()
+                .find(|m, _| matches!(
+                    &m.stack.ctx,
+                    ClassContext::Inside {
+                        outer,
+                        in_quote: true,
+                        ..
+                    } if outer.len() == 1
+                ))
+                .unwrap()
+                .is_some(),
+            "must reach nested Inside with in_quote"
+        );
+        assert!(
+            kla::checker(init)
+                .exact()
+                .find(|m, _| m.stack.ends_range())
+                .unwrap()
+                .is_some(),
+            "must reach PendingRange"
+        );
+    }
+
+    #[test]
+    fn quote_and_close_while_outside_are_no_ops() {
+        let mut stack = ClassStack::default();
+        stack.enter_quote();
+        assert!(!stack.in_quote());
+        assert_eq!(stack.context(), SpanContext::TopLevel);
+        stack.close();
+        assert_eq!(stack.context(), SpanContext::TopLevel);
+    }
 }

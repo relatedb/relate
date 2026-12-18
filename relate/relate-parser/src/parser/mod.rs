@@ -9,7 +9,8 @@ mod hop_args;
 mod side_effects;
 mod speculation;
 
-use comprehension_where::{ComprehensionWhereContext, PipeScan};
+use comprehension_where::ActiveComprehensionWhere;
+use hop_args::HopParamState;
 pub use hop_args::{HopArg, HopArgs, ParsedStatement, ResolvedHopParam};
 use side_effects::{LabelMixFlags, LabelMixTarget, LabelSpecFacts, PatternSideEffectFlags};
 use speculation::{ProbeGate, Speculation};
@@ -120,11 +121,9 @@ pub fn parse_with_hop_args<'a>(
     hop_args: HopArgs<'a>,
 ) -> ParseResult<ParsedStatement> {
     let mut parser = Parser::new(input, "query text", options)?;
-    parser.hop_args = Some(hop_args);
+    parser.hop_params = HopParamState::bound(hop_args);
     let statement = parser.parse()?;
-    let mut hop_param_bounds = parser.hop_param_bounds;
-    hop_param_bounds.sort_by(|a, b| a.name.cmp(&b.name));
-    hop_param_bounds.dedup_by(|a, b| a.name == b.name);
+    let hop_param_bounds = parser.hop_params.into_canonical_bounds();
     Ok(ParsedStatement {
         statement,
         hop_param_bounds,
@@ -303,27 +302,9 @@ struct Parser<'a> {
     /// the `statement_depth` cap never engages on that cycle (LABS-69).
     /// Capped at [`MAX_NESTING_DEPTH`].
     clause_depth: u32,
-    /// The comprehension-WHERE context currently active, if any: which
-    /// comprehension's `WHERE`-part expression (or `IN` source
-    /// expression) is being parsed — carrying the construct's closer
-    /// token and opener index that the pipe classification's one-pass
-    /// scan reads (see [`ComprehensionWhereContext`]) — one state with
-    /// one lifecycle owner, [`Parser::with_comprehension_where`].
-    /// While a context is active a bare `|` is genuinely ambiguous: it
-    /// could continue a label-expression disjunction (`x:A|B`), continue
-    /// a `<value type>` union (`IS :: STRING | INTEGER`) or be the
-    /// comprehension's own map-expression separator (`WHERE x:A |
-    /// expr]`). `parse_label_or` and the type-union loop
-    /// (`parse_value_type_at_current_depth`) resolve that through the one
-    /// shared mechanism, [`Parser::ambiguous_pipe_continuation`], which
-    /// consults this state before committing to the disjunction/union
-    /// reading.
-    comprehension_where: Option<ComprehensionWhereContext>,
-    /// The one-pass pipe scan of the active comprehension-WHERE context
-    /// (see [`comprehension_where::PipeScan`]): computed at context entry,
-    /// restored with the context — the per-pipe classification is a
-    /// lookup into it.
-    comprehension_pipe_scan: Option<PipeScan>,
+    /// The active comprehension-WHERE context and its one-pass pipe scan,
+    /// owned as one unit by [`Parser::with_comprehension_where`].
+    comprehension_where: Option<ActiveComprehensionWhere>,
     /// Depth of `EXISTS { … }` bodies currently being parsed. An unbounded
     /// quantified path pattern under REPEATABLE ELEMENTS is safe inside an
     /// existence probe (the probe stops at the first row) and is accepted
@@ -348,13 +329,9 @@ struct Parser<'a> {
     /// entry point's options; never mutated mid-parse, so nested and
     /// speculative parses all observe one dialect.
     options: crate::lexer::ParseOptions,
-    /// The statement's bound parameters as far as a variable-length hop
-    /// bound needs them (ADR-0869): `None` outside the parameterized entry.
-    hop_args: Option<HopArgs<'a>>,
-    /// Variable-length hop bounds resolved from bound parameters during this
-    /// parse (ADR-0869, REL8-3435), so the plan cache can key variants on
-    /// their resolved bounds.
-    hop_param_bounds: Vec<ResolvedHopParam>,
+    /// Parameterized hop-bound state (ADR-0869, REL8-3435): `Unbound`
+    /// outside [`parse_with_hop_args`].
+    hop_params: HopParamState<'a>,
     /// Whether token offsets are statement positions, so expression nodes
     /// carry spans (ADR-0800). `false` only for an interpolation embed's
     /// fragment, lexed apart from the statement with its escapes resolved:
@@ -493,13 +470,11 @@ impl<'a> Parser<'a> {
             expr_depth: 0,
             clause_depth: 0,
             comprehension_where: None,
-            comprehension_pipe_scan: None,
             exists_subquery_depth: 0,
             speculation: Speculation::default(),
             pattern_element_depth: 0,
             options,
-            hop_args: None,
-            hop_param_bounds: Vec::new(),
+            hop_params: HopParamState::Unbound,
             spans: true,
         })
     }
@@ -628,7 +603,11 @@ impl<'a> Parser<'a> {
         match &expr.kind {
             ExprKind::Variable(name) => Some(name.with_str(str::to_owned)),
             ExprKind::Property(prop) => {
-                Self::extract_namespace(&prop.expr).map(|ns| format!("{}.{}", ns, prop.property))
+                let name = prop.static_property()?;
+                Self::extract_namespace(&prop.expr).map(|mut ns| {
+                    expressions::postfix::append_ns_segment(&mut ns, name);
+                    ns
+                })
             }
             _ => None,
         }
@@ -870,17 +849,21 @@ use map_key::MapKeyGrammar;
 #[cfg(test)]
 mod tests;
 
+fn any_quantified_or_rel(elements: &[PatternElement], rel_pred: fn(&RelPattern) -> bool) -> bool {
+    elements.iter().any(|e| match e {
+        PatternElement::Quantified(_) => true,
+        PatternElement::Relationship(rp) => rel_pred(rp),
+        PatternElement::Node(_) => false,
+    })
+}
+
 /// True if any element of a quantified path pattern's operand is itself
 /// quantified -- directly (`PatternElement::Quantified`) or via a
 /// variable-length/quantified relationship (`RelPattern` with hop bounds,
 /// whether legacy `*min..max` or the CIP-28 postfix form) -- which CIP-28
 /// forbids (no nested quantification).
 fn contains_quantification(elements: &[PatternElement]) -> bool {
-    elements.iter().any(|e| match e {
-        PatternElement::Quantified(_) => true,
-        PatternElement::Relationship(rp) => rp.is_variable_length(),
-        PatternElement::Node(_) => false,
-    })
+    any_quantified_or_rel(elements, RelPattern::is_variable_length)
 }
 
 /// True if `elements` contains a *GPM-syntax* quantification -- a
@@ -891,11 +874,7 @@ fn contains_quantification(elements: &[PatternElement]) -> bool {
 /// scenario 7). Used to reject `QuantifiedPathPatternInShortestPath`
 /// (scenario 6).
 fn contains_gpm_quantification(elements: &[PatternElement]) -> bool {
-    elements.iter().any(|e| match e {
-        PatternElement::Quantified(_) => true,
-        PatternElement::Relationship(rp) => rp.quantified,
-        PatternElement::Node(_) => false,
-    })
+    any_quantified_or_rel(elements, RelPattern::is_quantified)
 }
 
 // Test-only probe for the CIP-272 map-comprehension lookahead: counts the

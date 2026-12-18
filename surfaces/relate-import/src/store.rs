@@ -4,21 +4,20 @@
 
 use std::path::Path;
 
-use relate_catalog::IndexDef;
 use relate_engine_api::GraphExport;
 use relate_storage::{checkpoint_at, init_empty_wal, parse_uri_creating};
 
 use crate::error::{ImportError, Result};
-use crate::graph::GraphBuilder;
+use crate::graph::{GraphBuilder, SchemaEntries};
 
 pub fn publish(
     database: &str,
     builder: GraphBuilder,
-    indexes: Vec<IndexDef>,
+    schema: SchemaEntries,
     graph_type: Option<&str>,
 ) -> Result<()> {
     let graph = builder
-        .finish(indexes, graph_type)
+        .finish(schema, graph_type)
         .map_err(ImportError::fatal)?;
     let target = match parse_uri_creating(database, None, None) {
         Ok(t) => t,

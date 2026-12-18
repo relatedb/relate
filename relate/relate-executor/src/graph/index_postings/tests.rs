@@ -17,10 +17,10 @@ struct Build {
 }
 
 fn build(n: i64, value_of: impl Fn(i64) -> i64, distinct: Option<u64>) -> Build {
-    let mut st = PropPairIndex::default();
+    let mut st = BuiltPropPair::default();
     let last = Cell::new(0usize);
     let growths = Cell::new(0usize);
-    let feed = |id: i64, st: &mut PropPairIndex| {
+    let feed = |id: i64, st: &mut BuiltPropPair| {
         let gk = GroupKey::for_property_index(&Value::Int(value_of(id))).unwrap();
         st.postings.post(&gk, id);
         let cap = st.postings.capacities().0;

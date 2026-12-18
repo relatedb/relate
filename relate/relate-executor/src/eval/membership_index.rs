@@ -64,18 +64,13 @@ struct Slot {
     index: Option<Index>,
 }
 
-struct Scope {
-    active: bool,
-    last: Option<Slot>,
+enum Scope {
+    Inactive,
+    Active { last: Option<Slot> },
 }
 
 thread_local! {
-    static SCOPE: RefCell<Scope> = const {
-        RefCell::new(Scope {
-            active: false,
-            last: None,
-        })
-    };
+    static SCOPE: RefCell<Scope> = const { RefCell::new(Scope::Inactive) };
 }
 
 /// Statement/worker scope guard for the thread-local membership index.
@@ -83,20 +78,24 @@ thread_local! {
 /// must drop on the thread that entered it.
 #[must_use = "bind the guard for the statement/worker scope; dropping it immediately clears and disables the membership index"]
 pub(crate) struct MembershipIndexGuard {
-    prev_active: bool,
+    restore: Scope,
     _thread_affine: PhantomData<*const ()>,
 }
 
 impl MembershipIndexGuard {
     pub(crate) fn enter() -> Self {
-        let prev_active = SCOPE.with(|cell| {
+        let restore = SCOPE.with(|cell| {
             let mut scope = cell.borrow_mut();
-            let prev = scope.active;
-            scope.active = true;
-            prev
+            match *scope {
+                Scope::Active { .. } => Scope::Active { last: None },
+                Scope::Inactive => {
+                    *scope = Scope::Active { last: None };
+                    Scope::Inactive
+                }
+            }
         });
         Self {
-            prev_active,
+            restore,
             _thread_affine: PhantomData,
         }
     }
@@ -105,9 +104,7 @@ impl MembershipIndexGuard {
 impl Drop for MembershipIndexGuard {
     fn drop(&mut self) {
         SCOPE.with(|cell| {
-            let mut scope = cell.borrow_mut();
-            scope.active = self.prev_active;
-            scope.last = None;
+            *cell.borrow_mut() = std::mem::replace(&mut self.restore, Scope::Inactive);
         });
     }
 }
@@ -202,17 +199,13 @@ fn indexed_membership(x: &Value, list: &Arc<Vec<Value>>) -> Option<bool> {
     }
     SCOPE.with(|cell| {
         let mut scope = cell.borrow_mut();
-        if !scope.active {
+        let Scope::Active { last } = &mut *scope else {
             return None;
-        }
-        let seen = match scope.last.as_mut() {
-            // `slot.list` (`Weak`) keeps the `ArcInner` allocation address
-            // pinned until the slot is replaced, so pointer equality against
-            // a live `&Arc` proves the same allocation without atomic refcount
-            // traffic on the hot per-row probe path.
+        };
+        let seen = match last.as_mut() {
             Some(slot) if std::ptr::eq(slot.list.as_ptr(), Arc::as_ptr(list)) => slot,
             _ => {
-                scope.last = Some(Slot {
+                *last = Some(Slot {
                     list: Arc::downgrade(list),
                     index: None,
                 });
@@ -377,7 +370,7 @@ mod tests {
             assert_eq!(Arc::strong_count(&first), 3);
         }
         assert_eq!(Arc::strong_count(&first), 2);
-        assert!(SCOPE.with(|c| c.borrow().last.is_none()));
+        assert!(SCOPE.with(|c| matches!(*c.borrow(), Scope::Inactive)));
     }
 
     #[test]
@@ -405,7 +398,7 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(indexed_membership(&Value::Int(3), &list), None);
         }
-        assert!(SCOPE.with(|c| c.borrow().last.is_none()));
+        assert!(SCOPE.with(|c| matches!(*c.borrow(), Scope::Inactive)));
         assert_eq!(member_of(&Value::Int(3), &list), Value::Bool(true));
     }
 
@@ -422,11 +415,11 @@ mod tests {
                 assert_eq!(indexed_membership(&Value::Int(101), &inner), None);
                 assert_eq!(indexed_membership(&Value::Int(101), &inner), Some(true));
             }
-            assert!(SCOPE.with(|c| c.borrow().last.is_none()));
+            assert!(SCOPE.with(|c| matches!(*c.borrow(), Scope::Active { last: None })));
             assert_eq!(indexed_membership(&Value::Int(2), &outer), None);
             assert_eq!(indexed_membership(&Value::Int(2), &outer), Some(true));
         }
-        assert!(SCOPE.with(|c| c.borrow().last.is_none()));
+        assert!(SCOPE.with(|c| matches!(*c.borrow(), Scope::Inactive)));
     }
 
     #[test]

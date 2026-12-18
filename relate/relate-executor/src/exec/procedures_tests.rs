@@ -140,7 +140,7 @@ mod producer_table_pin {
         for signature in BUILTIN_PROCEDURE_SIGNATURES {
             // The canonical void predicate, never a re-derivation from
             // `returns` — `is_void` is documented as the one fact.
-            if !signature.executable || signature.is_void() {
+            if !signature.is_executable() || signature.is_void() {
                 continue;
             }
             if crate::exec::procedures::divert_call(&relate_names::SmallName::from_name(
@@ -160,7 +160,7 @@ mod producer_table_pin {
                 continue;
             }
             assert!(
-                signature.rows.is_some(),
+                signature.row_producer().is_some(),
                 "{} declares return columns but the registry row carries no producer",
                 signature.name
             );
@@ -399,7 +399,10 @@ mod concluding_procedure_columns {
             let signature = crate::procedure_registry::builtin_procedure_signature(name)
                 .unwrap_or_else(|| panic!("{name} is a catalogue row"));
             assert!(signature.is_void(), "{name}");
-            assert!(signature.executable, "{name} is listed but not callable");
+            assert!(
+                signature.is_executable(),
+                "{name} is listed but not callable"
+            );
         }
     }
 }

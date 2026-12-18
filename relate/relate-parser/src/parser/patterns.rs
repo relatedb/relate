@@ -43,7 +43,7 @@ impl BodyGrammar {
     }
 
     fn quantified_relationship_rejection(self, rel: &RelPattern) -> Option<&'static str> {
-        (self == Self::Comprehension && rel.quantified).then_some(
+        (self == Self::Comprehension && rel.is_quantified()).then_some(
             "QuantifiedRelationshipInPatternComprehension: a pattern comprehension body \
              cannot quantify a relationship pattern",
         )
@@ -54,9 +54,7 @@ impl BodyGrammar {
 /// element's variable and label/type spec.
 #[derive(Default)]
 struct ElementTail {
-    properties: Vec<(SmallName, Expr)>,
-    has_properties: bool,
-    properties_param: Option<Expr>,
+    properties: PatternProperties,
     where_expr: Option<Expr>,
 }
 
@@ -652,17 +650,16 @@ impl<'a> Parser<'a> {
     fn parse_element_property_and_where(&mut self) -> ParseResult<ElementTail> {
         let mut tail = ElementTail::default();
         if self.peek_type() == TokenType::LeftBrace {
-            tail.has_properties = true;
             // Pattern property maps keep Relate's wider key grammar: a
             // quoted string-literal key (`{'a': 1}`) stays accepted here
             // (see `MapKeyGrammar`).
             let pairs = self.parse_map_literal(MapKeyGrammar::NameOrString)?;
-            tail.properties = pairs.into_iter().map(|p| (p.key, p.value)).collect();
+            tail.properties =
+                PatternProperties::Map(pairs.into_iter().map(|p| (p.key, p.value)).collect());
         } else if self.peek_type() == TokenType::Parameter {
-            tail.has_properties = true;
             let tok = self.next_token();
             let span = self.token_span(&tok);
-            tail.properties_param = Some(Expr::new(
+            tail.properties = PatternProperties::Param(Expr::new(
                 ExprKind::Parameter(tok.literal.into_owned()),
                 span,
             ));
@@ -694,9 +691,7 @@ impl<'a> Parser<'a> {
             variable: None,
             variable_span: SourceSpan::default(),
             label_expr: None,
-            properties: Vec::new(),
-            has_properties: false,
-            properties_param: None,
+            properties: PatternProperties::None,
             where_expr: None,
         };
 
@@ -729,9 +724,7 @@ impl<'a> Parser<'a> {
         // Property spec, then the element-pattern WHERE: `(var:LE {props} WHERE ...)`
         // (CIP-17).
         let tail = self.parse_element_property_and_where()?;
-        node.has_properties = tail.has_properties;
         node.properties = tail.properties;
-        node.properties_param = tail.properties_param;
         node.where_expr = tail.where_expr;
 
         self.expect(TokenType::RightParen)?;
@@ -825,15 +818,10 @@ impl<'a> Parser<'a> {
             variable: None,
             variable_span: SourceSpan::default(),
             type_expr: None,
-            properties: Vec::new(),
-            has_properties: false,
-            properties_param: None,
+            properties: PatternProperties::None,
             direction: Direction::Both,
-            min_hops: None,
-            min_hops_span: SourceSpan::default(),
-            max_hops: None,
+            length: RelLength::Single,
             where_expr: None,
-            quantified: false,
             legacy_type_separator: false,
         };
 
@@ -866,9 +854,10 @@ impl<'a> Parser<'a> {
                 ));
             }
             let quantifier = self.parse_quantifier()?;
-            rel.min_hops = Some(quantifier.min);
-            rel.max_hops = quantifier.max;
-            rel.quantified = true;
+            rel.length = RelLength::Quantified {
+                min: quantifier.min,
+                max: quantifier.max,
+            };
         }
 
         Ok(rel)

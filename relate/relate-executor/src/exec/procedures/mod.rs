@@ -238,75 +238,96 @@ pub(crate) fn exec_call_clause<'a>(
         }
         resolution => resolution,
     };
-    // The materializing arms hold the whole input; only the parked form
-    // above keeps the upstream stream.
     let mut input = input;
     let rows = input.drain()?;
-    // The resolution's void fact, read as the typed arm it is — never an
-    // empty-Vec sentinel (a Compose source resolving zero columns must
-    // still answer its rows, not trade them for an empty unit result).
-    let void_arm = matches!(
-        resolution,
-        CallResolution::Void { .. } | CallResolution::Ontology { .. }
-    );
-    // The graph handle survives the arms (ExecCtx is Copy) so the
-    // statement's counters can be captured after the materializing run —
-    // a writing call's terminal result carries the counters including
-    // its own writes, the same post-run source the rows-present path
-    // reads; the read path's wrapper resets stats on the way out
-    // regardless.
     let graph = ctx.graph;
-    // The materializing run — the resolution's own three arms, the one
-    // partition over the resolution's vocabulary: the ontology executor,
-    // the void call's per-row binding (which still binds and type-checks
-    // each row's arguments, it just produces nothing), or the
-    // composition's charged materializing form (ADR-0463). Each arm
-    // answers beside the resolved yield names its composition would have
-    // carried — the effective (`alias`-else-name) columns, in resolution
-    // order; the void arms compose nothing and answer none.
-    let ((mut rows, pad), resolved_yields) = match resolution {
-        CallResolution::Ontology { write, .. } => (
-            exec_ontology_write_call(ctx, rows, call, write)?,
-            Vec::new(),
-        ),
+    let run = match resolution {
+        CallResolution::Ontology { write } => {
+            let (rows, pad) = exec_ontology_write_call(ctx, rows, call, write)?;
+            CallRun::Void { rows, pad }
+        }
         CallResolution::Void { binding, check } => {
-            // The void-procedure policy's one spelling: an OPTIONAL call
-            // with no return columns over no input rows pads one unit row
-            // — its own row, carried as data.
             let pad = pad_or_each(&rows, call.optional, |row| binding.run_void_row(row, check))?;
-            ((rows, pad), Vec::new())
+            CallRun::Void { rows, pad }
         }
         CallResolution::Compose(source) => {
-            let resolved_yields = source.resolved_names();
-            ((source.compose_into(ctx, rows)?, None), resolved_yields)
+            let yields = source.resolved_names();
+            let rows = source.compose_into(ctx, rows)?;
+            CallRun::Composed { rows, yields }
         }
     };
-    // A void optional call over a zero-row driving table yields one unit
-    // row (CIP-159 [12]); Neo4j reads every variable in scope as null on
-    // it, so bind the scope names explicitly (ADR-0335) onto the pad's
-    // own row — the walk paid only here, never per CALL clause.
-    if let Some(mut pad) = pad {
-        for name in scope_names()? {
-            pad.insert(name, Value::Null);
+    let (rows, result) = match run {
+        CallRun::Void { mut rows, pad } => {
+            if let Some(mut pad) = pad {
+                for name in scope_names()? {
+                    pad.insert(name, Value::Null);
+                }
+                rows.push(pad);
+            }
+            let result = pipeline
+                .terminal
+                .then(|| QueryResult::intermediate(Vec::new(), Vec::new(), graph.stats()));
+            (rows, result)
         }
-        rows.push(pad);
-    }
-    // A terminal call names the part's concluding result when it answers
-    // no rows of its own: its resolved yield columns over zero rows — the
-    // part's concluding header when no row carries them, read off the one
-    // table the resolution built, never re-derived. A void call resolves
-    // no columns, so the same construction answers its empty unit result;
-    // a terminal call that did produce rows answers nothing here — the
-    // part's concluding projection reads the rows' visible keys, as
-    // always.
-    let result = if pipeline.terminal && (void_arm || rows.is_empty()) {
-        Some(QueryResult::intermediate(
-            resolved_yields,
-            Vec::new(),
-            graph.stats(),
-        ))
-    } else {
-        None
+        CallRun::Composed { rows, yields } => {
+            let result = (pipeline.terminal && rows.is_empty())
+                .then(|| QueryResult::intermediate(yields, Vec::new(), graph.stats()));
+            (rows, result)
+        }
     };
     Ok(CallClauseOut::Ran { rows, result })
+}
+
+enum CallRun {
+    Void { rows: Vec<Row>, pad: Option<Row> },
+    Composed { rows: Vec<Row>, yields: Vec<String> },
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use relate_core::Value;
+
+    use crate::exec::test_support::exec_cypher_on;
+    use crate::graph::{Graph, Procedure};
+    use crate::overlay::ExecGraph;
+
+    #[test]
+    fn call_run_terminal_void_and_empty_composed_preserve_headers() {
+        let graph = Graph::default();
+        graph.register_procedure(Procedure {
+            name: "test.void".into(),
+            arg_names: vec![],
+            arg_types: vec![],
+            yield_names: vec![],
+            rows: vec![],
+        });
+        graph.register_procedure(Procedure {
+            name: "test.empty".into(),
+            arg_names: vec![],
+            arg_types: vec![],
+            yield_names: vec!["col".into()],
+            rows: vec![],
+        });
+        graph.register_procedure(Procedure {
+            name: "test.one".into(),
+            arg_names: vec![],
+            arg_types: vec![],
+            yield_names: vec!["col".into()],
+            rows: vec![BTreeMap::from([("col".into(), Value::Int(42))])],
+        });
+        let view = ExecGraph::read(&graph);
+
+        let void_res = exec_cypher_on(&view, "CALL test.void()");
+        assert!(void_res.columns.is_empty());
+        assert!(void_res.rows.is_empty());
+
+        let empty_res = exec_cypher_on(&view, "CALL test.empty() YIELD col AS renamed");
+        assert_eq!(empty_res.columns, vec!["renamed".to_string()]);
+        assert!(empty_res.rows.is_empty());
+
+        let one_res = exec_cypher_on(&view, "CALL test.one() YIELD col");
+        assert_eq!(one_res.rows, vec![vec![Value::Int(42)]]);
+    }
 }

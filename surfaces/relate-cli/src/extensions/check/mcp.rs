@@ -16,9 +16,8 @@ use relate_wire::read_cap::{write_line, DeadlineReader, LineArrival};
 
 use super::{Failure, Stage};
 use crate::extensions::host::default_envelope;
-use crate::extensions::mcp::{
-    initialize_facts, require_protocol_version, server_info, McpError, McpRefusal, Route,
-};
+use crate::extensions::mcp::handshake::{initialize_facts, require_protocol_version, server_info};
+use crate::extensions::mcp::{McpError, McpRefusal, Route};
 use crate::extensions::protocol::Caps;
 use crate::extensions::registry::ExtensionEntry;
 use relate_codec_host::child::{self, Drain, PipedChild};

@@ -5,123 +5,24 @@
 //! three: the merge paths stay in `project.rs`, the classification lives
 //! in `classification.rs`, and the container and the tail live here.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use relate_core::{Result, Value};
 use relate_ir::Expr;
 
-use super::classification::WhereMode;
-use crate::csv::carry_position_keys;
-use crate::distinct_set::DistinctSet;
-use crate::eval::eval;
-use crate::eval::{filter_rows_where_clause, plain_where_holds};
+use crate::eval::{eval, plain_where_holds};
 use crate::overlay::{ExecGraph, RetainedTotal};
-use crate::row::{Row, RowNames};
+use crate::row::Row;
 
 use super::classification::ProjectionClass;
-use super::order::{
-    page, park_order_keys, sort_rows_by_parked_keys, unpark_order_keys, PageBounds, PageCursor,
-};
-use super::scope::{star_distinct_columns, star_keeps_binding};
+use super::order::{park_order_keys, PageBounds, PageCursor};
 use super::stream::RowStream;
 use super::top_k::TopKWindow;
-use super::{missing_column_error, read_declared_columns, take_declared_columns, Missing};
 
-/// The columns a DISTINCT keys, borrowed when the projection is one
-/// column wide (a one-element slice: no column clone, no row vector). The
-/// key set itself is resolved by [`DistinctPass`]: visible keys for a `*`
-/// projection, output names otherwise. The arity-1 *keying* lives in
-/// [`DistinctSet::insert_row`] alone; this is only the borrow.
-///
-/// Both arms report a miss the way the output conversion does — the
-/// borrowed arm through [`missing_column_error`], the owned arm through the
-/// one declared-column read ([`read_declared_columns`]) — so the key read
-/// and the extraction cannot disagree about what a missing column means.
-fn distinct_columns<'r>(row: &'r Row, names: &[String]) -> Result<std::borrow::Cow<'r, [Value]>> {
-    match names {
-        [name] => {
-            let value = row.get(name).ok_or_else(|| missing_column_error(name))?;
-            Ok(std::borrow::Cow::Borrowed(std::slice::from_ref(value)))
-        }
-        names => Ok(std::borrow::Cow::Owned(read_declared_columns(
-            row,
-            names,
-            Missing::Error,
-        )?)),
-    }
-}
+#[path = "post_merge_tail.rs"]
+mod tail;
 
-/// The `DISTINCT` first-seen pass (ADR-0660): a row is kept only when its
-/// key columns are new, so the pass holds its charged seen-set
-/// ([`DistinctSet`]) and the answer, never the input population. The one
-/// spelling of the key read and the membership decision — the landing
-/// container's gate ([`land_feed`]) and the post-merge vector pass
-/// ([`retain_distinct`]) both keep rows through [`keep`][Self::keep]. The
-/// key columns are the projection's own output names, or — for a `*`
-/// shape — the star-row keep relation's columns
-/// ([`star_distinct_columns`]), resolved once because every row of one
-/// projection carries the same scope. The star exclusion is the class's
-/// own ([`ProjectionClass::star_excluded`]).
-struct DistinctPass<'a> {
-    class: &'a ProjectionClass<'a>,
-    seen: DistinctSet,
-    star_columns: Option<Vec<String>>,
-}
-
-impl<'a> DistinctPass<'a> {
-    fn new(class: &'a ProjectionClass<'a>) -> Self {
-        Self {
-            class,
-            seen: DistinctSet::default(),
-            star_columns: None,
-        }
-    }
-
-    /// The seen-set's own charged bytes — the pass's share of a container's
-    /// retained figure.
-    fn retained_bytes(&self) -> u64 {
-        self.seen.retained_bytes()
-    }
-
-    /// Whether the row's key columns have not been seen before — the one
-    /// membership decision, whose charge the set owns.
-    fn keep(&mut self, graph: &ExecGraph<'_>, row: &Row) -> Result<bool> {
-        let keys = if self.class.shape.star() {
-            let columns = self.star_columns.get_or_insert_with(|| {
-                star_distinct_columns(graph, row, &self.class.star_excluded, &self.class.out_names)
-            });
-            distinct_columns(row, columns)?
-        } else {
-            distinct_columns(row, &self.class.out_names)?
-        };
-        self.seen.insert_row(&keys)
-    }
-}
-
-/// The post-merge DISTINCT stage: first-seen keep over the merged rows,
-/// keyed through [`DistinctPass`] — the one first-seen helper, here over a
-/// vector rather than a stream. The returned charge is the reservation for
-/// the **pre-pass** input: the whole `merged` vector is alive for the
-/// duration of the pass, so the charge is taken from it before any row is
-/// dropped, and the caller resizes it down as the kept buffer and the later
-/// stages ([`page`], the output conversion) shrink. The set owns its own
-/// workspace charge and drops (releasing it) at the end of the pass.
-fn retain_distinct(
-    graph: &ExecGraph<'_>,
-    class: &ProjectionClass<'_>,
-    merged: Vec<Row>,
-) -> Result<(Vec<Row>, relate_core::tokens::WorkspaceCharge)> {
-    let retained_rows = crate::workspace::charge_row_buffer(&merged)?;
-    let mut distinct = DistinctPass::new(class);
-    let mut kept = Vec::new();
-    for row in merged {
-        if distinct.keep(graph, &row)? {
-            kept.push(row);
-        }
-    }
-    drop(distinct);
-    Ok((kept, retained_rows))
-}
+use tail::DistinctPass;
 
 /// The merged rows and how they were landed — the rows beside the one
 /// shape that says what the landing container already did to them. The
@@ -149,38 +50,12 @@ pub(crate) enum LandedTail {
 }
 
 impl LandedTail {
-    /// The untouched collected tail — what a container that ran no stage
-    /// (the aggregate path, the count-only sink) reports.
     pub(crate) fn untouched() -> Self {
         Self::Collected {
             distinct_ran: false,
         }
     }
 
-    /// Whether the finish tail still sorts the landed rows: the window
-    /// shape's rows arrive already ordered and bounded by the heap, so
-    /// only the shapes that merge unordered rows sort here — on the one
-    /// cutoff the window decision reads too
-    /// ([`ProjectionClass::sort_cut`]).
-    fn sorts_here(&self) -> bool {
-        matches!(self, LandedTail::Collected { .. })
-    }
-
-    /// Whether the finish tail still owes the DISTINCT pass the landing
-    /// container did not run: the class asks for one
-    /// (`ProjectionFields::distinct`) and neither the page container —
-    /// which answered the whole tail on the stream — nor a collected
-    /// container that already deduped (`distinct_ran`) owes it.
-    fn runs_distinct_pass(&self, class: &ProjectionClass<'_>) -> bool {
-        class.fields.distinct
-            && match self {
-                LandedTail::Window { .. } => true,
-                LandedTail::Collected { distinct_ran } => !distinct_ran,
-                LandedTail::Page => false,
-            }
-    }
-
-    /// The landing the seam carried, with its rows.
     pub(crate) fn into_landed(self, rows: Vec<Row>) -> Landed {
         Landed { rows, tail: self }
     }
@@ -386,17 +261,16 @@ impl PageState<'_, '_> {
     }
 }
 
-/// The bounded top-k window's own state: the immutable-capacity [`TopKWindow`]
-/// beside its `limit` floor and remaining `SKIP` budget for O(1) dense-scan
-/// jumps (REL8-3014). Storing `limit` and `skip_left` makes `keep = skip_left +
-/// limit` hold by construction with no shadow capacity or invariant panic.
-pub(crate) struct WindowState<'k, 'a> {
-    keys: &'k super::order::OrderKeys<'a>,
-    limit: std::num::NonZeroUsize,
-    window: TopKWindow<'k, 'a>,
-    /// Remaining `SKIP` slots eligible for an O(1) dense-scan jump and still
-    /// to apply in `LandedTail::finish`.
-    skip_left: usize,
+pub(crate) enum WindowState<'k, 'a> {
+    Fresh {
+        keys: &'k super::order::OrderKeys<'a>,
+        limit: std::num::NonZeroUsize,
+        skip_left: usize,
+    },
+    Active {
+        window: TopKWindow<'k, 'a>,
+        skip_left: usize,
+    },
 }
 
 impl<'k, 'a> WindowState<'k, 'a> {
@@ -407,38 +281,58 @@ impl<'k, 'a> WindowState<'k, 'a> {
     ) -> Self {
         let limit = std::num::NonZeroUsize::new(keep.get().saturating_sub(skip))
             .expect("top-k window keep always exceeds its skip budget");
-        Self {
+        Self::Fresh {
             keys,
             limit,
-            window: TopKWindow::new(keys, keep),
             skip_left: skip,
         }
     }
 
+    fn skip_left(&self) -> usize {
+        match self {
+            Self::Fresh { skip_left, .. } | Self::Active { skip_left, .. } => *skip_left,
+        }
+    }
+
     fn skip_budget(&self) -> usize {
-        if self.window.is_empty() {
-            self.skip_left
-        } else {
-            0
+        match self {
+            Self::Fresh { skip_left, .. } => *skip_left,
+            Self::Active { .. } => 0,
         }
     }
 
     fn jump_skip(&mut self, available: usize) -> usize {
-        if !self.window.is_empty() || self.skip_left == 0 {
-            return 0;
+        match self {
+            Self::Fresh { skip_left, .. } => {
+                let jumped = (*skip_left).min(available);
+                *skip_left -= jumped;
+                jumped
+            }
+            Self::Active { .. } => 0,
         }
-        let jumped = self.skip_left.min(available);
-        if jumped == 0 {
-            return 0;
+    }
+
+    fn activate(&mut self) -> &mut TopKWindow<'k, 'a> {
+        if let Self::Fresh {
+            keys,
+            limit,
+            skip_left,
+        } = *self
+        {
+            let keep = limit.saturating_add(skip_left);
+            *self = Self::Active {
+                window: TopKWindow::new(keys, keep),
+                skip_left,
+            };
         }
-        self.skip_left -= jumped;
-        let next_keep = self.limit.saturating_add(self.skip_left);
-        self.window = TopKWindow::new(self.keys, next_keep);
-        jumped
+        match self {
+            Self::Active { window, .. } => window,
+            Self::Fresh { .. } => unreachable!("Fresh transitioned to Active above"),
+        }
     }
 
     fn land(&mut self, graph: &ExecGraph<'_>, row: Row) -> Result<()> {
-        self.window.push(graph, row)
+        self.activate().push(graph, row)
     }
 
     fn land_keyed(
@@ -447,19 +341,28 @@ impl<'k, 'a> WindowState<'k, 'a> {
         fill: impl FnOnce(&mut Vec<Value>) -> Result<()>,
         build: impl FnOnce(Vec<Value>) -> Result<Row>,
     ) -> Result<()> {
-        self.window.push_keyed(graph, fill, build)
+        self.activate().push_keyed(graph, fill, build)
     }
 
     fn is_full(&self) -> bool {
-        self.window.is_full()
+        match self {
+            Self::Fresh { .. } => false,
+            Self::Active { window, .. } => window.is_full(),
+        }
     }
 
     fn finish(self) -> Vec<Row> {
-        self.window.finish()
+        match self {
+            Self::Fresh { .. } => Vec::new(),
+            Self::Active { window, .. } => window.finish(),
+        }
     }
 
     fn retained_bytes(&self) -> u64 {
-        self.window.retained_bytes()
+        match self {
+            Self::Fresh { .. } => 0,
+            Self::Active { window, .. } => window.retained_bytes(),
+        }
     }
 }
 
@@ -544,7 +447,7 @@ impl<'k, 'a> OutputContainer<'k, 'a> {
     pub(crate) fn tail(&self) -> LandedTail {
         match self {
             OutputContainer::Window { window } => LandedTail::Window {
-                remaining_skip: window.skip_left,
+                remaining_skip: window.skip_left(),
             },
             OutputContainer::Page { .. } => LandedTail::Page,
             OutputContainer::Collected { rows } => LandedTail::Collected {
@@ -761,166 +664,6 @@ pub(crate) fn land_feed(
     Ok(tail.into_landed(landing.finish()))
 }
 
-impl LandedTail {
-    /// The projection's finish tail, shared by every merge path — the
-    /// pipeline's last stage, one arm per shape so the stages cannot
-    /// disagree with the container the rows came out of: the page container
-    /// answered the whole tail on the stream (only the result extraction is
-    /// left), the window arrives ordered and bounded (page, then the
-    /// trailing WHERE), and the collected table still sorts (its top-k
-    /// cutoff included), deduplicates, pages and filters. The eager stop
-    /// already paged on its own resolved bounds (`prepare_input`), so only
-    /// the other shapes page here.
-    fn finish(
-        self,
-        graph: &ExecGraph<'_>,
-        params: &BTreeMap<String, Value>,
-        class: &ProjectionClass<'_>,
-        rows: Vec<Row>,
-        bounds: PageBounds,
-    ) -> Result<Vec<Row>> {
-        // The page container answered the whole tail on the stream: only
-        // the result extraction is left.
-        if matches!(self, LandedTail::Page) {
-            return output_rows(class, rows, None);
-        }
-        let page_bounds = if class.eager_paged {
-            PageBounds::unpaged()
-        } else if let LandedTail::Window { remaining_skip } = self {
-            PageBounds {
-                skip: remaining_skip,
-                limit: bounds.limit,
-            }
-        } else {
-            bounds
-        };
-        let mut merged = rows;
-        if self.sorts_here() {
-            sort_rows_by_parked_keys(&class.order_keys, &mut merged, class.sort_cut(bounds))?;
-        }
-        // The DISTINCT pass's row-buffer charge: Option-held from
-        // [`retain_distinct`] — it exists only on the shapes the landing
-        // funnel did not already dedup. Every stage that shrinks the table
-        // re-measures it through [`TailRows::narrow_with`], so one `Option`
-        // is hand-sized once, not once per stage.
-        let mut merged = if self.runs_distinct_pass(class) {
-            let (kept, charge) = retain_distinct(graph, class, merged)?;
-            TailRows {
-                rows: kept,
-                charge: Some(charge),
-            }
-        } else {
-            TailRows {
-                rows: merged,
-                charge: None,
-            }
-        };
-        merged.remeasure()?;
-        merged.narrow_with(|rows| Ok(page(rows, page_bounds)))?;
-        merged.narrow_with(|rows| match class.where_mode.as_ref() {
-            Some(WhereMode::Having(plan)) => filter_parked_having(plan.parked(), rows),
-            Some(WhereMode::Plain(_)) => {
-                filter_rows_where_clause(graph, params, class.plain_where(), rows)
-            }
-            None => Ok(rows),
-        })?;
-        output_rows(class, merged.rows, merged.charge.as_mut())
-    }
-}
-
-/// The HAVING page filter: keep the rows whose parked per-group value
-/// holds, dropping the hidden column from every row on the way out — the
-/// survivors stop carrying it, the dropped rows release with it. The one
-/// predicate policy (ADR-0458 §7) applies here: false and null drop, a
-/// non-boolean is the typed rejection live raises (22N01), a list/path
-/// converts.
-fn filter_parked_having(parked: &str, rows: Vec<Row>) -> Result<Vec<Row>> {
-    let mut out = Vec::with_capacity(rows.len());
-    for mut row in rows {
-        let keeps = row.shift_remove(parked).ok_or_else(|| {
-            relate_core::Error::internal(
-                "an aggregated row reached the tail without its parked HAVING value",
-            )
-        })?;
-        if crate::eval::predicate_value_holds(&keeps)? {
-            out.push(row);
-        }
-    }
-    Ok(out)
-}
-
-/// The finish tail's table beside the row-buffer reservation it holds: the
-/// stages that shrink the table go through [`Self::narrow_with`], which
-/// replaces the rows and re-measures in the one operation, so the
-/// `Option<WorkspaceCharge>` bookkeeping lives once and no stage can
-/// forget the re-measure its shrink owes.
-struct TailRows {
-    rows: Vec<Row>,
-    charge: Option<relate_core::tokens::WorkspaceCharge>,
-}
-
-impl TailRows {
-    /// Re-price the held table, when this shape reserved a row buffer.
-    fn remeasure(&mut self) -> Result<()> {
-        remeasure_rows(self.charge.as_mut(), &self.rows)
-    }
-
-    /// The tail's one shrinking step: hand the rows through `narrow` and
-    /// re-price the reservation in the same operation — the page and the
-    /// trailing WHERE filter both ride it, so a new tail stage cannot
-    /// shrink without re-measuring.
-    fn narrow_with(&mut self, narrow: impl FnOnce(Vec<Row>) -> Result<Vec<Row>>) -> Result<()> {
-        self.rows = narrow(std::mem::take(&mut self.rows))?;
-        self.remeasure()
-    }
-}
-
-/// Re-price a row buffer's reservation, when the shape holds one — the one
-/// spelling of the tail's `Option<WorkspaceCharge>` re-measure, read by
-/// [`TailRows::remeasure`] and the output conversion.
-fn remeasure_rows(
-    charge: Option<&mut relate_core::tokens::WorkspaceCharge>,
-    rows: &[Row],
-) -> Result<()> {
-    if let Some(charge) = charge {
-        charge.resize_with(|| crate::workspace::row_buffer_bytes(rows))?;
-    }
-    Ok(())
-}
-
-/// How the survivors become output rows — the tail's second job, after the
-/// selection above. A `*` row keeps exactly the incoming bindings and the
-/// explicit items, so its parked sort keys come off; every other shape
-/// keeps its declared columns, moved out of each *consumed* row so a
-/// source row drops as its cells leave it and the output is built with no
-/// second container beside the input (ADR-0555). A miss is the typed
-/// internal break every other materialization site reports
-/// (`Missing::Error`), never a panic.
-fn output_rows(
-    class: &ProjectionClass<'_>,
-    mut merged: Vec<Row>,
-    charge: Option<&mut relate_core::tokens::WorkspaceCharge>,
-) -> Result<Vec<Row>> {
-    if class.shape.star() {
-        unpark_order_keys(&class.order_keys, &mut merged);
-        if !class.star_excluded.is_empty() {
-            let kept: HashSet<String> = class.out_names.iter().cloned().collect();
-            for row in &mut merged {
-                row.retain(|k, _| star_keeps_binding(k, &class.star_excluded, &kept));
-            }
-        }
-        return Ok(merged);
-    }
-    let names = RowNames::new(&class.out_names);
-    let mut out: Vec<Row> = Vec::with_capacity(merged.len());
-    for mut row in merged {
-        // The `LOAD CSV` position columns ride past the declared columns
-        // (ADR-0731), so `linenumber()`/`file()` answer after a `WITH`.
-        let values = take_declared_columns(&mut row, &class.out_names, Missing::Error)?;
-        let mut built = Row::from_names(&names, values);
-        carry_position_keys(&row, &mut built);
-        out.push(built);
-    }
-    remeasure_rows(charge, &out)?;
-    Ok(out)
-}
+#[cfg(test)]
+#[path = "post_merge_tests.rs"]
+mod tests;

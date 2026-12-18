@@ -38,7 +38,7 @@ fn check_yield_column_names(
     if yields.mode() == YieldMode::Star {
         return Ok(());
     }
-    for item in &yields.items {
+    for item in yields.items() {
         let y = &item.name;
         if !accepted.iter().any(|c| c.as_str() == y) {
             return Err(EngineError::semantic(
@@ -505,17 +505,17 @@ fn validate_show_system_graph_reads_clauses(clauses: &[Clause]) -> Result<(), En
 pub fn validate_show_output_uniqueness(clauses: &[Clause]) -> Result<(), EngineError> {
     let mut command_outputs = IdentHashSet::default();
     for clause in clauses {
-        let yields = crate::show_columns::catalog_info(clause)
-            .filter(|info| info.graph_schema_catalog)
-            .map(|info| info.yields);
-        if let Some(yields) = yields {
-            for item in &yields.items {
-                let output = item.effective_name();
-                if !command_outputs.insert(output.clone()) {
-                    return Err(output
-                        .with_str(EngineError::duplicate_variable)
-                        .located(item.output_span()));
-                }
+        if !crate::show_columns::is_graph_schema_catalog(clause) {
+            continue;
+        }
+        let Some(named) = crate::show_columns::catalog_named_yield_spans(clause) else {
+            continue;
+        };
+        for (output, span) in named {
+            if !command_outputs.insert(output.clone()) {
+                return Err(output
+                    .with_str(EngineError::duplicate_variable)
+                    .located(span));
             }
         }
     }

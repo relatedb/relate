@@ -263,7 +263,7 @@ fn check_static_operator_types(e: &Expr, preview: PreviewFeatures) -> Result<(),
         // The range-subscript string rule: `expr[from..to]` over a
         // statically-known STRING operand is the compile-time list
         // requirement; the single-index form keeps its runtime rejection.
-        ExprKind::Subscript(s) if s.slice => reject_string_slice_operand(&s.expr)?,
+        ExprKind::Subscript(s) if s.kind.is_slice() => reject_string_slice_operand(&s.expr)?,
         // A list quantifier's arithmetic rule: its decision lives in
         // `static_arithmetic` beside every piece it reads.
         ExprKind::Quantifier(q) => check_quantifier_arithmetic(q)?,

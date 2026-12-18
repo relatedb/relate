@@ -330,23 +330,19 @@ impl<'a> ReturnPlan<'a> {
                 }
             }
             PlanKind::Plain { .. } => {
-                if !self.output.has_order() {
+                let paging = if !self.output.has_order() {
                     let bounds = self.output.page_bounds(graph)?;
-                    FoldState::Plain {
-                        rows: Vec::new(),
-                        charge: WorkspaceCharge::empty(),
+                    PlainPaging::Inline {
                         skip_remaining: bounds.skip as u128,
                         take_remaining: bounds.limit.map(|l| l as u128),
-                        already_paged: true,
                     }
                 } else {
-                    FoldState::Plain {
-                        rows: Vec::new(),
-                        charge: WorkspaceCharge::empty(),
-                        skip_remaining: 0,
-                        take_remaining: None,
-                        already_paged: false,
-                    }
+                    PlainPaging::Deferred
+                };
+                FoldState::Plain {
+                    rows: Vec::new(),
+                    charge: WorkspaceCharge::empty(),
+                    paging,
                 }
             }
         })
@@ -588,6 +584,62 @@ pub(super) enum OfferOutcome {
     Decline,
 }
 
+enum PlainStep {
+    Skip,
+    Stop,
+    Emit { emit: u128, stop_after: bool },
+}
+
+pub(super) enum PlainPaging {
+    Deferred,
+    Inline {
+        skip_remaining: u128,
+        take_remaining: Option<u128>,
+    },
+}
+
+impl PlainPaging {
+    fn step(&mut self, count: u128) -> PlainStep {
+        match self {
+            Self::Deferred => PlainStep::Emit {
+                emit: count,
+                stop_after: false,
+            },
+            Self::Inline {
+                take_remaining: Some(0),
+                ..
+            } => PlainStep::Stop,
+            Self::Inline {
+                skip_remaining,
+                take_remaining,
+            } => {
+                if *skip_remaining >= count {
+                    *skip_remaining -= count;
+                    return PlainStep::Skip;
+                }
+                let after_skip = count - *skip_remaining;
+                *skip_remaining = 0;
+                let emit = match take_remaining {
+                    Some(rem) => {
+                        let e = after_skip.min(*rem);
+                        *rem -= e;
+                        e
+                    }
+                    None => after_skip,
+                };
+                if emit == 0 {
+                    PlainStep::Stop
+                } else {
+                    PlainStep::Emit {
+                        emit,
+                        stop_after: *take_remaining == Some(0),
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(super) enum FoldState {
     /// `matched` is the shortest paths the accumulators took: the rows the
     /// head `MATCH` matched, which PROFILE reports (#1580).
@@ -600,9 +652,7 @@ pub(super) enum FoldState {
     Plain {
         rows: Vec<Row>,
         charge: WorkspaceCharge,
-        skip_remaining: u128,
-        take_remaining: Option<u128>,
-        already_paged: bool,
+        paging: PlainPaging,
     },
 }
 
@@ -630,19 +680,10 @@ impl FoldState {
         depth: u32,
         count: u128,
     ) -> Result<OfferOutcome> {
-        // Unordered plain fold with `LIMIT 0` or already-satisfied `LIMIT`:
-        // stop immediately without projecting or buffering any row.
-        if let FoldState::Plain {
-            take_remaining: Some(0),
-            ..
-        } = self
-        {
-            return Ok(OfferOutcome::Stop);
-        }
-        let mut eval_row = erow.clone();
-        eval_row.insert(synth.to_string(), Value::Int(i64::from(depth)));
         match (self, &plan.kind) {
             (FoldState::Ungrouped { accs, matched }, PlanKind::Aggregate { aggs, .. }) => {
+                let mut eval_row = erow.clone();
+                eval_row.insert(synth.to_string(), Value::Int(i64::from(depth)));
                 let ok = offer_accs(ctx, &eval_row, aggs, accs, count)?;
                 Ok(accepted(ok, matched, count))
             }
@@ -654,6 +695,8 @@ impl FoldState {
                 },
                 PlanKind::Aggregate { keys, aggs, .. },
             ) => {
+                let mut eval_row = erow.clone();
+                eval_row.insert(synth.to_string(), Value::Int(i64::from(depth)));
                 let mut key_vals = Vec::with_capacity(keys.len());
                 let mut group_key = Vec::with_capacity(keys.len());
                 for kexpr in keys {
@@ -674,29 +717,17 @@ impl FoldState {
                 FoldState::Plain {
                     rows,
                     charge,
-                    skip_remaining,
-                    take_remaining,
-                    ..
+                    paging,
                 },
                 PlanKind::Plain { exprs },
             ) => {
-                if *skip_remaining >= count {
-                    *skip_remaining -= count;
-                    return Ok(OfferOutcome::Continue);
-                }
-                let after_skip = count - *skip_remaining;
-                *skip_remaining = 0;
-                let emit = match take_remaining {
-                    Some(rem) => {
-                        let e = after_skip.min(*rem);
-                        *rem -= e;
-                        e
-                    }
-                    None => after_skip,
+                let (emit, stop_after) = match paging.step(count) {
+                    PlainStep::Skip => return Ok(OfferOutcome::Continue),
+                    PlainStep::Stop => return Ok(OfferOutcome::Stop),
+                    PlainStep::Emit { emit, stop_after } => (emit, stop_after),
                 };
-                if emit == 0 {
-                    return Ok(OfferOutcome::Stop);
-                }
+                let mut eval_row = erow.clone();
+                eval_row.insert(synth.to_string(), Value::Int(i64::from(depth)));
                 let projected = project_plain_row(ctx, &eval_row, plan.output.items, exprs)?;
                 for i in 0..emit {
                     ctx.graph.cancel_tick()?;
@@ -710,7 +741,7 @@ impl FoldState {
                     }
                 }
                 charge.resize_with(|| (rows.len() as u64).saturating_mul(ROW_BYTES))?;
-                if *take_remaining == Some(0) {
+                if stop_after {
                     Ok(OfferOutcome::Stop)
                 } else {
                     Ok(OfferOutcome::Continue)
@@ -725,20 +756,6 @@ impl FoldState {
         graph: &crate::overlay::ExecGraph<'_>,
         plan: &ReturnPlan<'_>,
     ) -> Result<Option<FoldedReturn>> {
-        if let FoldState::Plain {
-            rows,
-            already_paged: true,
-            ..
-        } = self
-        {
-            // A plain return's rows are the matched rows (or their page).
-            let matched = rows.len() as u64;
-            return Ok(Some(
-                finish_already_paged(graph, &plan.output, rows).matched(matched),
-            ));
-        }
-        // An aggregate's rows are not the matched rows, so it carries the
-        // tally of the paths it took; a plain return's rows are them.
         let (rows, matched) = match (self, &plan.kind) {
             (FoldState::Ungrouped { accs, matched }, PlanKind::Aggregate { ranks, .. }) => {
                 let mut vals = Vec::with_capacity(accs.len());
@@ -775,7 +792,27 @@ impl FoldState {
                 }
                 (out, matched)
             }
-            (FoldState::Plain { rows, .. }, PlanKind::Plain { .. }) => {
+            (
+                FoldState::Plain {
+                    rows,
+                    paging: PlainPaging::Inline { .. },
+                    ..
+                },
+                PlanKind::Plain { .. },
+            ) => {
+                let matched = rows.len() as u64;
+                return Ok(Some(
+                    finish_already_paged(graph, &plan.output, rows).matched(matched),
+                ));
+            }
+            (
+                FoldState::Plain {
+                    rows,
+                    paging: PlainPaging::Deferred,
+                    ..
+                },
+                PlanKind::Plain { .. },
+            ) => {
                 let matched = rows.len() as u128;
                 (rows, matched)
             }

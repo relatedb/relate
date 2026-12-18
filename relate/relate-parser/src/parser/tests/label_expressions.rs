@@ -399,10 +399,22 @@ fn test_set_label_set_colon_and_is_forms() {
     let stmt = parse("MATCH (n) SET n:A, n IS B RETURN n").unwrap();
     match &stmt.clauses[1] {
         Clause::Set(sc) => {
-            assert_eq!(sc.items[0].labels, vec![LabelExpr::Label("A".into())]);
-            assert!(!sc.items[0].is_keyword);
-            assert_eq!(sc.items[1].labels, vec![LabelExpr::Label("B".into())]);
-            assert!(sc.items[1].is_keyword);
+            assert_eq!(
+                sc.items[0].kind,
+                SetItemKind::Labels(LabelSet {
+                    variable: "n".into(),
+                    labels: vec![LabelExpr::Label("A".into())],
+                    syntax: LabelSetSyntax::Colon,
+                })
+            );
+            assert_eq!(
+                sc.items[1].kind,
+                SetItemKind::Labels(LabelSet {
+                    variable: "n".into(),
+                    labels: vec![LabelExpr::Label("B".into())],
+                    syntax: LabelSetSyntax::Is,
+                })
+            );
         }
         other => panic!("expected set clause, got {other:?}"),
     }

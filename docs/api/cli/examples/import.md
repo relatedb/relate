@@ -13,7 +13,7 @@ relate -d ./store "MATCH (a:Person)-[:KNOWS]->(b:Person) RETURN a.name, b.name"
 
 The first command prints one JSON report (counts per label and type, the
 resolved schema, `rejected`, `elapsed_ms`, `peak_rss_bytes`) and exits 0; the
-store opens with a clean WAL and a range index on `Person(id)`. The second
+store opens with a clean WAL and a uniqueness constraint (and its range index) on `Person(id)`. The second
 returns `Ada` and `Bob`. Running the import again exits **5**, because the
 target exists.
 

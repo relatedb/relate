@@ -547,7 +547,7 @@ pub(crate) fn report_query_error(
     // the agent channel's own gate (`agent_feedback_cmd::error_hint`), and
     // the prefill fact rides the call: this error's classified code name
     // (the exit table's own, a closed-set value).
-    crate::agent_feedback_cmd::write_hint(&mut std::io::stderr(), Some(classified_code_name(e)));
+    crate::agent_feedback_hint::write_hint(&mut std::io::stderr(), Some(classified_code_name(e)));
     code
 }
 
@@ -594,7 +594,7 @@ pub(crate) fn report_open_error(prefix: &str, e: &relate::Error, mode: &Mode) ->
     // LABS-1736: the store-open path's process-stderr binding carries the
     // same one pointer emission as every other path, with this path's own
     // classified code as the prefill fact.
-    crate::agent_feedback_cmd::write_hint(&mut diagnostics, Some(classified.class.code()));
+    crate::agent_feedback_hint::write_hint(&mut diagnostics, Some(classified.class.code()));
     code
 }
 

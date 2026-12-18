@@ -24,7 +24,7 @@ pub(super) fn encode_for_append(
     Ok((encoded, wal_workspace))
 }
 
-pub(super) struct CommitSlot {
+pub(crate) struct CommitSlot {
     pub(super) snapshot_ts: u64,
     pub(super) txn_id: u64,
     pub(super) ops: Vec<RedoOp>,
@@ -60,7 +60,7 @@ impl CommitSlot {
     }
 }
 
-pub(super) struct CommitWaiter {
+pub(crate) struct CommitWaiter {
     /// The slot's outcome: on success the commit timestamp the group
     /// assigned it, so the caller rebases onto *its own* commit rather
     /// than re-reading a live clock a foreign commit may have advanced.
@@ -142,12 +142,70 @@ impl Admitted {
     }
 }
 
+const WAITERS_ONCE_MSG: &str = "each slot is accepted or rejected exactly once";
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum WaiterSlot<W = Arc<CommitWaiter>> {
+    Pending(W),
+    Accepted { waiter: W, commit_ts: u64 },
+    Completed,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum WaiterCompletion<W> {
+    Accepted { waiter: W, commit_ts: u64 },
+    Unadmitted(W),
+    AlreadyCompleted,
+}
+
+impl<W> WaiterSlot<W> {
+    pub(crate) fn try_accept(&mut self, commit_ts: u64) -> bool {
+        match std::mem::replace(self, Self::Completed) {
+            Self::Pending(waiter) => {
+                *self = Self::Accepted { waiter, commit_ts };
+                true
+            }
+            other @ (Self::Accepted { .. } | Self::Completed) => {
+                *self = other;
+                false
+            }
+        }
+    }
+
+    pub(crate) fn try_reject(&mut self) -> Option<W> {
+        match std::mem::replace(self, Self::Completed) {
+            Self::Pending(waiter) => Some(waiter),
+            other @ (Self::Accepted { .. } | Self::Completed) => {
+                *self = other;
+                None
+            }
+        }
+    }
+
+    pub(crate) fn take_for_fail(&mut self) -> Option<W> {
+        match std::mem::replace(self, Self::Completed) {
+            Self::Pending(waiter) | Self::Accepted { waiter, .. } => Some(waiter),
+            Self::Completed => None,
+        }
+    }
+
+    pub(crate) fn take_for_complete_ok(&mut self) -> WaiterCompletion<W> {
+        match std::mem::replace(self, Self::Completed) {
+            Self::Accepted { waiter, commit_ts } => {
+                WaiterCompletion::Accepted { waiter, commit_ts }
+            }
+            Self::Pending(waiter) => WaiterCompletion::Unadmitted(waiter),
+            Self::Completed => WaiterCompletion::AlreadyCompleted,
+        }
+    }
+}
+
 /// Owns the waiters of one group flush. Every slot is addressed by its batch
 /// position: `accept` records its assigned commit timestamp, `reject` takes
 /// and completes it immediately, `complete_ok` / `fail_all` drain the
 /// remaining waiters, and `Drop` fails any uncompleted waiters on unwind.
 pub(super) struct Waiters {
-    slots: Vec<Option<(Arc<CommitWaiter>, Option<u64>)>>,
+    slots: Vec<WaiterSlot>,
 }
 
 impl Waiters {
@@ -155,43 +213,30 @@ impl Waiters {
         Self {
             slots: batch
                 .iter()
-                .map(|slot| Some((Arc::clone(&slot.waiter), None)))
+                .map(|slot| WaiterSlot::Pending(Arc::clone(&slot.waiter)))
                 .collect(),
         }
     }
 
     /// Record the assigned commit timestamp on an admitted waiter.
     pub(super) fn accept(&mut self, index: usize, commit_ts: u64) {
-        let (_, assigned) = self.slots[index]
-            .as_mut()
-            .expect("each slot is accepted or rejected exactly once");
         assert!(
-            assigned.is_none(),
-            "each slot is accepted or rejected exactly once"
+            self.slots[index].try_accept(commit_ts),
+            "{WAITERS_ONCE_MSG}"
         );
-        *assigned = Some(commit_ts);
     }
 
     /// Complete a pre-acceptance rejection (conflict / capacity) immediately
     /// and clear its slot so later completion/Drop never completes it twice.
     pub(super) fn reject(&mut self, index: usize, error: Error) {
-        let (waiter, assigned) = self.slots[index]
-            .take()
-            .expect("each slot is accepted or rejected exactly once");
-        assert!(
-            assigned.is_none(),
-            "each slot is accepted or rejected exactly once"
-        );
+        let waiter = self.slots[index].try_reject().expect(WAITERS_ONCE_MSG);
         waiter.complete(Err(error));
     }
 
     /// Complete every still-pending waiter with the flush's failure error.
     pub(super) fn fail_all(&mut self, error: &Error) {
         fail_waiters(
-            self.slots
-                .iter_mut()
-                .filter_map(Option::take)
-                .map(|(waiter, _)| waiter),
+            self.slots.iter_mut().filter_map(WaiterSlot::take_for_fail),
             error,
         );
     }
@@ -201,14 +246,12 @@ impl Waiters {
     /// admitted — fail it loudly rather than acknowledge.
     pub(super) fn complete_ok(&mut self) {
         for slot in &mut self.slots {
-            let Some((waiter, ts)) = slot.take() else {
-                continue;
-            };
-            match ts {
-                Some(ts) => waiter.complete(Ok(ts)),
-                None => waiter.complete(Err(Error::internal(
+            match slot.take_for_complete_ok() {
+                WaiterCompletion::Accepted { waiter, commit_ts } => waiter.complete(Ok(commit_ts)),
+                WaiterCompletion::Unadmitted(waiter) => waiter.complete(Err(Error::internal(
                     "committed slot missing its assigned commit timestamp",
                 ))),
+                WaiterCompletion::AlreadyCompleted => {}
             }
         }
     }
@@ -217,5 +260,51 @@ impl Waiters {
 impl Drop for Waiters {
     fn drop(&mut self) {
         self.fail_all(&Error::internal("commit group dropped without a result"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waiter_slot_transitions_are_monotonic() {
+        let mut slot = WaiterSlot::Pending(1u8);
+        assert!(slot.try_accept(42));
+        assert_eq!(
+            slot,
+            WaiterSlot::Accepted {
+                waiter: 1,
+                commit_ts: 42
+            }
+        );
+        assert!(!slot.try_accept(43));
+        assert_eq!(slot.try_reject(), None);
+        assert_eq!(
+            slot.take_for_complete_ok(),
+            WaiterCompletion::Accepted {
+                waiter: 1,
+                commit_ts: 42
+            }
+        );
+        assert_eq!(slot, WaiterSlot::Completed);
+        assert_eq!(
+            slot.take_for_complete_ok(),
+            WaiterCompletion::AlreadyCompleted
+        );
+        assert_eq!(slot.take_for_fail(), None);
+
+        let mut rejected = WaiterSlot::Pending(2u8);
+        assert_eq!(rejected.try_reject(), Some(2));
+        assert_eq!(rejected, WaiterSlot::Completed);
+        assert!(!rejected.try_accept(99));
+        assert_eq!(rejected.try_reject(), None);
+
+        let mut unadmitted = WaiterSlot::Pending(3u8);
+        assert_eq!(
+            unadmitted.take_for_complete_ok(),
+            WaiterCompletion::Unadmitted(3)
+        );
+        assert_eq!(unadmitted, WaiterSlot::Completed);
     }
 }

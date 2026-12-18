@@ -75,8 +75,8 @@ pub(crate) fn fused_child(args: &crate::IndexMap<String, CypherValue>) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::plan_node_wire;
     use crate::wire::plan_test_fixtures::{args_mut, fused_seek_wire_node, plan_wire_node};
+    use crate::wire::{plan_node_wire, PlanNodeRole};
 
     /// The fused seek child reads its parent link and its own measured
     /// pair — never the parent's metric block. The `FusedInto` key's
@@ -86,11 +86,11 @@ mod tests {
         let child = fused_seek_wire_node(2, 1, 40, 3);
         let root = plan_wire_node("NodeIndexSeek", 1, None, vec![child]);
         let wire = plan_node_wire(&root);
-        assert_eq!(wire.fused, None);
+        assert_eq!(wire.role, PlanNodeRole::Executed { metrics: None });
         let child = plan_node_wire(&wire.children[0]);
         assert_eq!(
-            child.fused,
-            Some(FusedChildWire {
+            child.role,
+            PlanNodeRole::FusedChild(FusedChildWire {
                 parent: 1,
                 metrics: Some(PlanFusedMetricsWire {
                     seek_ns: 40,
@@ -99,7 +99,7 @@ mod tests {
             })
         );
         assert!(
-            child.metrics.is_none(),
+            child.metrics().is_none(),
             "a fused child never carries the metric block"
         );
     }
@@ -112,8 +112,8 @@ mod tests {
         args_mut(&mut hop).insert(plan_keys::FUSED_INTO.to_string(), CypherValue::Int(1));
         let wire = plan_node_wire(&hop);
         assert_eq!(
-            wire.fused,
-            Some(FusedChildWire {
+            wire.role,
+            PlanNodeRole::FusedChild(FusedChildWire {
                 parent: 1,
                 metrics: None
             })

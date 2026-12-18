@@ -464,7 +464,7 @@ pub(super) fn check_with_clause(
             ));
         }
         let name = item.output_name(i);
-        refuse_value_const_rebind(&scope.value.consts, &name, &item.expr)?;
+        refuse_value_const_rebind(scope.value.consts(), &name, &item.expr)?;
         if seen.contains_key(&name) {
             return Err(Error::syntax(format!(
                 "ColumnNameConflict: `{name}` is already defined"
@@ -500,11 +500,11 @@ pub(super) fn check_with_clause(
     // The aggregating keys read the demoted set: a declared import this
     // projection drops loses its per-row-constant standing, a VALUE
     // constant never does.
-    let demoted = relaxed_imports(&effective, &scope.value.consts);
+    let demoted = relaxed_imports(&effective, scope.value.consts());
     // The non-aggregating subclauses read the clause's own per-row-constant
     // set: the whole declared import set plus the VALUE constants — the
     // projection's carrying decisions do not demote a constant.
-    let carried = relaxed_imports(&scope.imports, &scope.value.consts);
+    let carried = relaxed_imports(&scope.imports, scope.value.consts());
     let subclauses =
         SubclauseScope::new(items, group_by.as_deref(), *distinct, &carried, &scope.env);
     check_projection_tail(
@@ -543,7 +543,7 @@ pub(super) fn check_return_clause(
         unreachable!("clause arm");
     };
     if items.iter().any(|item| matches!(item.expr, Expr::Star))
-        && crate::names::star_expands_nothing(scope.env.keys(), &scope.value.star_excluded)
+        && crate::names::star_expands_nothing(scope.env.keys(), scope.value.star_excluded())
     {
         return Err(Error::syntax(
             "NoVariablesInScope: RETURN * requires variables in scope",
@@ -574,7 +574,7 @@ pub(super) fn check_return_clause(
     // A `RETURN`'s subclauses and aggregating keys both read the clause's
     // own per-row-constant set, undemoted: the declared imports plus the
     // VALUE constants.
-    let carried = relaxed_imports(&scope.imports, &scope.value.consts);
+    let carried = relaxed_imports(&scope.imports, scope.value.consts());
     let subclauses =
         SubclauseScope::new(items, group_by.as_deref(), *distinct, &carried, &scope.env);
     // Only an ORDER BY / SKIP / LIMIT reads the projected names.

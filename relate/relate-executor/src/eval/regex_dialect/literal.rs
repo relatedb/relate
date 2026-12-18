@@ -23,7 +23,7 @@ const CLASS_MEMBER_ESCAPES: [char; 9] = ['\\', ']', '[', '^', '-', '&', '~', '#'
 /// punctuation character is escaped at the top of a pattern, only the
 /// class-syntax set inside a character class, and a folded letter is
 /// its own class at the top but two members inside one.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SpanContext {
     /// Outside any character class.
     TopLevel,
@@ -32,16 +32,6 @@ pub(super) enum SpanContext {
 }
 
 impl SpanContext {
-    /// The context one character of the pattern sits in, taken from
-    /// the walk's class-nesting depth.
-    pub(super) fn at(class_depth: usize) -> SpanContext {
-        if class_depth == 0 {
-            SpanContext::TopLevel
-        } else {
-            SpanContext::InClass
-        }
-    }
-
     /// Whether `c`, a character of a quoted span, needs its backslash
     /// escape in this context: every ASCII punctuation character at
     /// the top of a pattern, only the class-syntax set inside a

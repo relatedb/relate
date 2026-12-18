@@ -321,3 +321,45 @@ fn call_procedure_args_and_yield_where_enforce_expression_constraints() {
     )
     .expect("RETURN ORDER BY EXISTS must see RETURN alias");
 }
+
+#[test]
+fn merge_subquery_expression_positions_and_first_hit_span() {
+    let err = parse_and_validate_expression_constraints(
+        "MERGE (n {x: EXISTS { MATCH (m) RETURN m }}) RETURN n",
+    )
+    .expect_err("EXISTS in MERGE pattern property must fail");
+    assert_eq!(err.kind(), ErrorKind::UnexpectedSyntax);
+    assert!(err.span().is_some());
+
+    parse_and_validate_expression_constraints("MERGE (n {x: [(m)--() | m]}) RETURN n")
+        .expect("pattern comprehension in MERGE pattern property is allowed");
+
+    let err = parse_and_validate_expression_constraints(
+        "MERGE (n) ON CREATE SET n.x = [(m)--() | m] RETURN n",
+    )
+    .expect_err("pattern comprehension in MERGE ON CREATE SET must fail");
+    assert_eq!(err.kind(), ErrorKind::UnexpectedSyntax);
+
+    let err = parse_and_validate_expression_constraints(
+        "MERGE (n) ON MATCH SET n.x = COUNT { MATCH (m) RETURN m } RETURN n",
+    )
+    .expect_err("COUNT subquery in MERGE ON MATCH SET must fail");
+    assert_eq!(err.kind(), ErrorKind::UnexpectedSyntax);
+
+    let query = "MERGE (n {x: EXISTS { RETURN 1 } AND COUNT { RETURN 2 } > 0}) RETURN n";
+    let err = parse_and_validate_expression_constraints(query)
+        .expect_err("multiple subqueries in MERGE must fail");
+    assert_eq!(err.kind(), ErrorKind::UnexpectedSyntax);
+    let span = err.span().expect("error must carry first subquery span");
+    assert_eq!(span.start() as usize, query.find("EXISTS").unwrap());
+
+    let unspanned = Expr::unspanned(ExprKind::ExistsSubquery(Box::new(
+        relate_parser::ExistsSubqueryExpr {
+            statement: Statement::default(),
+        },
+    )));
+    let err = check_merge_expr_for_subquery(&unspanned, MergeExprPosition::PatternProperty)
+        .expect_err("unspanned synthetic subquery must still fail");
+    assert_eq!(err.kind(), ErrorKind::UnexpectedSyntax);
+    assert_eq!(err.span(), None);
+}

@@ -23,29 +23,36 @@ use super::pushdown::Residual;
 use super::top_k::ScoredTopK;
 use super::WalkTallies;
 
-/// Per-worker bounded top-k state over `(degree, NodeId)` pairs.
-struct DegreeTopKState {
-    top: ScoredTopK<NodeId>,
-    bindings: u64,
-    declined: bool,
+enum DegreeTopKState {
+    Active {
+        top: ScoredTopK<NodeId>,
+        bindings: u64,
+    },
+    Declined,
 }
 
 impl DegreeTopKState {
     fn new(top_k: SingleOrderTopK) -> Self {
-        Self {
+        Self::Active {
             top: ScoredTopK::new(top_k.window, top_k.order),
             bindings: 0,
-            declined: false,
         }
     }
 
     fn merge_from(&mut self, other: Self) {
-        if self.declined || other.declined {
-            self.declined = true;
-            return;
+        match (self, other) {
+            (
+                Self::Active { top, bindings },
+                Self::Active {
+                    top: other_top,
+                    bindings: other_bindings,
+                },
+            ) => {
+                *bindings = bindings.saturating_add(other_bindings);
+                top.merge_from(other_top);
+            }
+            (this, _) => *this = Self::Declined,
         }
-        self.bindings = self.bindings.saturating_add(other.bindings);
-        self.top.merge_from(other.top);
     }
 }
 
@@ -212,6 +219,9 @@ pub(super) fn try_run_one_hop_degree_top_k(
                      tallies: &WalkTallies,
                      acc: &mut DegreeTopKState|
      -> Result<ControlFlow<()>> {
+        let DegreeTopKState::Active { top, bindings } = acc else {
+            return Ok(ControlFlow::Break(()));
+        };
         match for_each_admitted_anchor_degree(
             worker_ctx,
             batch,
@@ -220,13 +230,13 @@ pub(super) fn try_run_one_hop_degree_top_k(
             tallies,
             require_non_null,
             |anchor, deg| {
-                acc.bindings = acc.bindings.saturating_add(deg);
-                acc.top.offer(deg, anchor);
+                *bindings = bindings.saturating_add(deg);
+                top.offer(deg, anchor);
             },
         )? {
             AnchorBatchOutcome::Admitted => Ok(ControlFlow::Continue(())),
             AnchorBatchOutcome::Vetoed => {
-                acc.declined = true;
+                *acc = DegreeTopKState::Declined;
                 Ok(ControlFlow::Break(()))
             }
         }
@@ -263,9 +273,53 @@ pub(super) fn try_run_one_hop_degree_top_k(
         acc
     };
 
-    if combined.declined || !proven.is_still_valid(ctx.graph) {
+    let DegreeTopKState::Active { top, bindings } = combined else {
+        return Ok(false);
+    };
+    if !proven.is_still_valid(ctx.graph) {
         return Ok(false);
     }
-    finish_top_k_into_sink(sink, combined.top, combined.bindings)?;
+    finish_top_k_into_sink(sink, top, bindings)?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exec::top_k::TopKOrder;
+    use std::num::NonZeroUsize;
+
+    fn sample_top_k() -> SingleOrderTopK {
+        SingleOrderTopK {
+            item: 0,
+            window: NonZeroUsize::new(2).unwrap(),
+            order: TopKOrder::Desc,
+        }
+    }
+
+    #[test]
+    fn degree_top_k_state_merges_active_and_propagates_declined() {
+        let mut a = DegreeTopKState::new(sample_top_k());
+        if let DegreeTopKState::Active { top, bindings } = &mut a {
+            top.offer(5, 1);
+            *bindings += 5;
+        }
+        let mut b = DegreeTopKState::new(sample_top_k());
+        if let DegreeTopKState::Active { top, bindings } = &mut b {
+            top.offer(9, 2);
+            *bindings += 9;
+        }
+        a.merge_from(b);
+        match &a {
+            DegreeTopKState::Active { bindings, .. } => assert_eq!(*bindings, 14),
+            DegreeTopKState::Declined => panic!("expected Active"),
+        }
+
+        a.merge_from(DegreeTopKState::Declined);
+        assert!(matches!(a, DegreeTopKState::Declined));
+
+        let mut d = DegreeTopKState::Declined;
+        d.merge_from(DegreeTopKState::new(sample_top_k()));
+        assert!(matches!(d, DegreeTopKState::Declined));
+    }
 }

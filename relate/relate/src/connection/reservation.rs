@@ -187,7 +187,7 @@ impl Connection {
                 let hold = match budget.try_hold_admitted(bytes) {
                     HoldAttempt::Off => None,
                     HoldAttempt::Held(hold) => Some(hold),
-                    HoldAttempt::Refused => return Err(budget.plan_refusal(bytes)),
+                    HoldAttempt::Refused(refusal) => return Err(refusal.into_error(bytes)),
                 };
                 Ok(ChargedPlan::Charged(hold))
             }
@@ -202,7 +202,7 @@ impl Connection {
                     // running-query growth when the pool allows; a refused
                     // grow leaves the plan uncharged by design because the
                     // statement already holds its own reservation.
-                    HoldAttempt::Refused => {
+                    HoldAttempt::Refused(_) => {
                         return Ok(ChargedPlan::Charged(budget.try_hold_grow(bytes)))
                     }
                 };

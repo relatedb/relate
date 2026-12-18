@@ -83,18 +83,11 @@ impl PinStatus {
 /// the trust store's entry for the package's mount name. Two local JSON
 /// reads — no store opened, no fetch (ADR-0449's trust data is local).
 fn pin_status(package_dir: &Path, name: &str, trust_file: Option<&Path>) -> PinStatus {
-    let provenance = match Provenance::read(package_dir) {
-        Ok(Some(provenance)) => provenance,
+    let installed = match Provenance::read(package_dir) {
+        Ok(Some(Provenance::GithubPin { pin, .. })) => pin,
+        Ok(Some(other)) => return PinStatus::NotGithub(Some(other.tier())),
         Ok(None) => return PinStatus::NotGithub(None),
         Err(error) => return PinStatus::Unknown(error.to_string()),
-    };
-    if provenance.tier != Tier::GithubPin {
-        return PinStatus::NotGithub(Some(provenance.tier));
-    }
-    let Some(installed) = provenance.pin else {
-        return PinStatus::Unknown(
-            "the provenance marker records the github-pin tier without a pin".to_string(),
-        );
     };
     let Some(trust_file) = trust_file else {
         return PinStatus::Unknown(crate::config_dir::no_config_dir_text());

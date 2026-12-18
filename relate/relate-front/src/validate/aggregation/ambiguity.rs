@@ -23,18 +23,34 @@ use crate::ast::collect::collect_expr_variables;
 /// Bundling them keeps the ADR-0198 ruling-1 policy in one place and
 /// collapses the per-leaf pass-through plumbing to a single
 /// `&GroupingKeys` parameter.
-pub(super) struct GroupingKeys {
-    vars: IdentHashSet<SmallName>,
-    star: bool,
+#[cfg_attr(test, derive(Clone))]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum GroupingKeys {
+    Star,
+    Vars(IdentHashSet<SmallName>),
+}
+
+#[cfg(test)]
+impl std::hash::Hash for GroupingKeys {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            Self::Star => 0u8.hash(state),
+            Self::Vars(set) => {
+                1u8.hash(state);
+                let mut names: Vec<&SmallName> = set.iter().collect();
+                names.sort();
+                names.hash(state);
+            }
+        }
+    }
 }
 
 impl GroupingKeys {
     pub(super) fn new(key_exprs: &[&Expr]) -> Self {
-        Self {
-            vars: grouping_key_vars(key_exprs),
-            // ADR-0198 ruling 1: a `*` item carries every in-scope variable
-            // as a grouping key.
-            star: key_exprs.iter().any(|k| matches!(&k.kind, ExprKind::Star)),
+        if key_exprs.iter().any(|k| matches!(&k.kind, ExprKind::Star)) {
+            Self::Star
+        } else {
+            Self::Vars(grouping_key_vars(key_exprs))
         }
     }
 
@@ -43,18 +59,23 @@ impl GroupingKeys {
     /// NAMES extend the model's key variables — an alias behaves exactly
     /// like a key variable (coverage and property-target rule).
     pub(super) fn with_aliases(&self, aliases: impl IntoIterator<Item = SmallName>) -> Self {
-        let mut vars = self.vars.clone();
-        vars.extend(aliases);
-        Self {
-            vars,
-            star: self.star,
+        match self {
+            Self::Star => Self::Star,
+            Self::Vars(existing) => {
+                let mut vars = existing.clone();
+                vars.extend(aliases);
+                Self::Vars(vars)
+            }
         }
     }
 
     /// ADR-0198 ruling 1: a `*` item covers every in-scope variable;
     /// otherwise the exact-variable rule decides.
     pub(super) fn covers_variable(&self, v: &SmallName) -> bool {
-        self.star || self.vars.contains(v)
+        match self {
+            Self::Star => true,
+            Self::Vars(vars) => vars.contains(v),
+        }
     }
 }
 
@@ -106,3 +127,6 @@ pub(super) fn ambiguous_aggregation_at(
         .find(|(name, _)| !keys.covers_variable(name))
         .map(|(_, at)| at)
 }
+
+#[cfg(test)]
+mod tests;

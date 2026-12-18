@@ -52,48 +52,80 @@ pub(super) struct UniqueSpecs {
     specs: Arc<[ConstraintDef]>,
 }
 
+/// What writes an entity's open grouped property change (ADR-0765) absorbed:
+/// `Empty` asks for no uniqueness check on close, `Properties` checks only the
+/// constraints naming those keys, and `Whole` checks every constraint on the
+/// entity (after a non-property write such as label add or create).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum WriteScope {
+    #[default]
+    Empty,
+    Properties(Vec<String>),
+    Whole,
+}
+
+impl WriteScope {
+    fn reaches(&self, entity: EntityId, key: UniqueKey<'_>) -> bool {
+        entity_kind(entity) == key.entity
+            && match self {
+                Self::Empty => false,
+                Self::Properties(written) => key.properties.iter().any(|p| written.contains(p)),
+                Self::Whole => true,
+            }
+    }
+
+    #[cfg(test)]
+    fn properties(&self) -> Option<&[String]> {
+        match self {
+            Self::Properties(keys) => Some(keys.as_slice()),
+            Self::Empty | Self::Whole => None,
+        }
+    }
+}
+
 /// One entity's grouped property change (ADR-0765): its writes are judged
-/// together when the group closes, and the group records what any of them
-/// reached — the property keys written, or the whole entity when a write
-/// was not a property set — so a group that wrote no constrained key checks
-/// nothing.
+/// together when the group closes, so an intermediate tuple never trips a
+/// uniqueness constraint and an unrelated key check is skipped.
 #[derive(Clone)]
 pub(super) struct GroupedWrites {
     entity: EntityId,
-    keys: Vec<String>,
-    whole: bool,
+    scope: WriteScope,
 }
 
 impl GroupedWrites {
-    /// Record one write the group absorbed.
-    pub(super) fn absorb(&mut self, write: &UniqueWrite<'_>) {
-        match write {
-            UniqueWrite::Property(_, key) => {
-                if !self.keys.iter().any(|written| written == key) {
-                    self.keys.push((*key).to_owned());
-                }
-            }
-            UniqueWrite::Whole(_) | UniqueWrite::Labels(..) | UniqueWrite::Properties(..) => {
-                self.whole = true;
-            }
+    pub(super) fn new(entity: EntityId) -> Self {
+        Self {
+            entity,
+            scope: WriteScope::Empty,
         }
     }
 
-    /// Whether any absorbed write called for a check.
-    fn pending(&self) -> bool {
-        self.whole || !self.keys.is_empty()
+    pub(super) fn absorb(&mut self, write: &UniqueWrite<'_>) {
+        match write {
+            UniqueWrite::Property(_, key) => match &mut self.scope {
+                WriteScope::Empty => {
+                    self.scope = WriteScope::Properties(vec![(*key).to_owned()]);
+                }
+                WriteScope::Properties(keys) => {
+                    if !keys.iter().any(|written| written == key) {
+                        keys.push((*key).to_owned());
+                    }
+                }
+                WriteScope::Whole => {}
+            },
+            UniqueWrite::Whole(_) | UniqueWrite::Labels(..) => {
+                self.scope = WriteScope::Whole;
+            }
+        }
     }
 }
 
 /// A write that can give an entity a constrained tuple.
 pub(super) enum UniqueWrite<'o> {
-    /// A created node or relationship, or one entity's grouped property
-    /// change: every constraint of its kind.
+    /// A created node or relationship: every constraint of its kind.
     Whole(EntityId),
     /// A property set to a non-null value: the constraints naming the key.
     Property(EntityId, &'o str),
-    /// A grouped change's written keys: the constraints naming any of them.
-    Properties(EntityId, &'o [String]),
     /// Labels a node gained: the node constraints on those labels.
     Labels(NodeId, &'o [String]),
 }
@@ -133,9 +165,7 @@ impl<'o> UniqueWrite<'o> {
     /// The written entity.
     pub(super) fn entity(&self) -> EntityId {
         match self {
-            UniqueWrite::Whole(entity)
-            | UniqueWrite::Property(entity, _)
-            | UniqueWrite::Properties(entity, _) => *entity,
+            UniqueWrite::Whole(entity) | UniqueWrite::Property(entity, _) => *entity,
             UniqueWrite::Labels(id, _) => EntityId::Node(*id),
         }
     }
@@ -146,9 +176,6 @@ impl<'o> UniqueWrite<'o> {
             && match self {
                 UniqueWrite::Whole(_) => true,
                 UniqueWrite::Property(_, property) => key.properties.iter().any(|p| p == property),
-                UniqueWrite::Properties(_, written) => {
-                    key.properties.iter().any(|p| written.contains(p))
-                }
                 UniqueWrite::Labels(_, added) => added.iter().any(|label| label == key.label),
             }
     }
@@ -214,18 +241,12 @@ impl ExecGraph<'_> {
             .scratch_mut()
             .statement
             .grouped_writes
-            .replace(GroupedWrites {
-                entity,
-                keys: Vec::new(),
-                whole: false,
-            });
+            .replace(GroupedWrites::new(entity));
         writes();
         let group = std::mem::replace(&mut self.scratch_mut().statement.grouped_writes, outer)
             .expect("the group this call opened is still open");
-        if group.whole {
-            self.check_unique_at_write(UniqueWrite::Whole(entity));
-        } else if group.pending() {
-            self.check_unique_at_write(UniqueWrite::Properties(entity, &group.keys));
+        if !matches!(group.scope, WriteScope::Empty) {
+            self.check_unique_for(entity, |key| group.scope.reaches(entity, key));
         }
     }
 
@@ -236,14 +257,18 @@ impl ExecGraph<'_> {
     /// [`Self::check_unique_writes`]; the record is never cleared by a later
     /// write, so a later clause cannot repair it.
     pub(super) fn check_unique_at_write(&self, write: UniqueWrite<'_>) {
+        self.check_unique_for(write.entity(), |key| write.reaches(key));
+    }
+
+    fn check_unique_for(&self, entity: EntityId, reaches: impl Fn(UniqueKey<'_>) -> bool) {
         if self.scratch_mut().statement.unique_violation.is_some() {
             return;
         }
         let specs = self.unique_specs();
-        let id = raw_id(write.entity());
+        let id = raw_id(entity);
         let violated = specs.iter().find(|def| {
             let key = UniqueKey::of(def);
-            write.reaches(key)
+            reaches(key)
                 && self.unique_values(key, id).is_some_and(|values| {
                     self.unique_candidates(key, id, &values)
                         .into_iter()
@@ -424,23 +449,25 @@ mod tests {
         let key = key_of("Cell", &composite);
         let entity = EntityId::Node(7);
 
-        let mut group = GroupedWrites {
-            entity,
-            keys: Vec::new(),
-            whole: false,
-        };
-        assert!(!group.pending(), "an empty group asks for no check");
+        let mut group = GroupedWrites::new(entity);
+        assert_eq!(group.scope, WriteScope::Empty);
+        assert!(!group.scope.reaches(entity, key));
         group.absorb(&UniqueWrite::Property(entity, "opacity"));
         group.absorb(&UniqueWrite::Property(entity, "opacity"));
-        assert_eq!(group.keys, ["opacity"], "a repeated key is recorded once");
-        assert!(group.pending());
-        assert!(!UniqueWrite::Properties(entity, &group.keys).reaches(key));
+        assert_eq!(
+            group.scope.properties(),
+            Some(["opacity".to_string()].as_slice())
+        );
+        assert!(!group.scope.reaches(entity, key));
 
         group.absorb(&UniqueWrite::Property(entity, "y"));
-        assert!(UniqueWrite::Properties(entity, &group.keys).reaches(key));
-        assert!(!group.whole);
+        assert!(group.scope.reaches(entity, key));
 
         group.absorb(&UniqueWrite::Whole(entity));
-        assert!(group.whole, "a non-property write checks the whole entity");
+        assert_eq!(group.scope, WriteScope::Whole);
+        assert!(group.scope.properties().is_none());
+        assert!(group.scope.reaches(entity, key));
+        group.absorb(&UniqueWrite::Property(entity, "z"));
+        assert_eq!(group.scope, WriteScope::Whole);
     }
 }

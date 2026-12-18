@@ -320,7 +320,7 @@ fn snw_q7_benchmark_scale_parity_and_db_hits() {
         .expect("valid planned query");
     assert_eq!(
         planned.match_strategy(0, 2),
-        Some(relate_planner::MatchStrategy::HashJoinCrossClause),
+        Some(&relate_planner::MatchStrategy::HashJoinCrossClause),
         "planner must select HashJoinCrossClause for SNW q7"
     );
 

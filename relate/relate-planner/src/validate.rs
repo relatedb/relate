@@ -23,31 +23,101 @@ use clause::*;
 use subquery::*;
 use write::{ClausePosition, WriteHistory};
 
-/// The VALUE facts one validation scope carries, as one value: the VALUE
-/// constants in force (`consts`, the names the scope's VALUE definitions
-/// bound — their binding kinds live in the scope's `env`, the one
-/// carrier, re-seated by [`Scope::advance_projection`]), the names a `*`
-/// never expands to (`star_excluded`, always a subset of `consts`), and
-/// whether VALUE definitions enclose the scope at all (`enclosing`).
-/// Grouped so the three travel as one fact and advance through one
-/// transition ([`Scope::advance_projection`]) instead of three
-/// hand-maintained parallel sets.
-#[derive(Clone, Default)]
-pub(crate) struct ValueFacts {
-    pub(crate) consts: HashSet<String>,
-    pub(crate) star_excluded: HashSet<String>,
-    pub(crate) enclosing: bool,
+/// The VALUE facts one validation scope carries, as one explicit state:
+/// either unenclosed by any VALUE preamble, or enclosed with the active VALUE
+/// constants (`consts`) and the names `*` never expands to (`star_excluded`,
+/// always a subset of `consts`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum ValueFacts {
+    #[default]
+    Unenclosed,
+    Enclosed {
+        consts: HashSet<String>,
+        star_excluded: HashSet<String>,
+    },
 }
 
 impl ValueFacts {
-    /// Whether a VALUE preamble encloses the block a clause list belongs
-    /// to — the VALUE boundary's composition fact in the feature's own
-    /// vocabulary: an enclosed block composes every clause after its
-    /// preamble, so no clause of it stands alone. The DDL composition
-    /// gate ([`refuse_composed_ddl`]) and the CALL-body seed ask the
-    /// boundary through this accessor, never the raw flag.
+    pub(crate) fn enclosed_empty() -> Self {
+        Self::Enclosed {
+            consts: HashSet::new(),
+            star_excluded: HashSet::new(),
+        }
+    }
+
     pub(crate) fn encloses_clause_list(&self) -> bool {
-        self.enclosing
+        matches!(self, Self::Enclosed { .. })
+    }
+
+    pub(crate) fn consts(&self) -> &HashSet<String> {
+        match self {
+            Self::Unenclosed => crate::names::no_excluded_imports(),
+            Self::Enclosed { consts, .. } => consts,
+        }
+    }
+
+    pub(crate) fn star_excluded(&self) -> &HashSet<String> {
+        match self {
+            Self::Unenclosed => crate::names::no_excluded_imports(),
+            Self::Enclosed { star_excluded, .. } => star_excluded,
+        }
+    }
+
+    pub(crate) fn contains_const(&self, name: &str) -> bool {
+        self.consts().contains(name)
+    }
+
+    pub(crate) fn is_star_excluded(&self, name: &str) -> bool {
+        self.star_excluded().contains(name)
+    }
+
+    pub(crate) fn enclose(&mut self) {
+        if matches!(self, Self::Unenclosed) {
+            *self = Self::enclosed_empty();
+        }
+    }
+
+    pub(crate) fn insert_const(&mut self, name: String) {
+        self.enclose();
+        if let Self::Enclosed {
+            consts,
+            star_excluded,
+        } = self
+        {
+            consts.insert(name.clone());
+            star_excluded.insert(name);
+        }
+    }
+
+    pub(crate) fn remove(&mut self, name: &str) {
+        if let Self::Enclosed {
+            consts,
+            star_excluded,
+        } = self
+        {
+            consts.remove(name);
+            star_excluded.remove(name);
+        }
+    }
+
+    pub(crate) fn exclude_unexported(&mut self, exported: &[String]) {
+        if let Self::Enclosed {
+            consts,
+            star_excluded,
+        } = self
+        {
+            *star_excluded = consts
+                .iter()
+                .filter(|name| !exported.contains(*name))
+                .cloned()
+                .collect();
+        }
+    }
+
+    pub(crate) fn include_exported(&mut self, exported: &[String]) {
+        if let Self::Enclosed { star_excluded, .. } = self {
+            star_excluded.retain(|name| !exported.contains(name));
+        }
     }
 }
 
@@ -107,7 +177,7 @@ impl Scope {
     pub(crate) fn expression_body(env: Env, value: ValueFacts) -> Self {
         let imports = env.keys().cloned().collect();
         let shadowable =
-            without_value_consts(crate::binding::shadowable_imports(&env), &value.consts);
+            without_value_consts(crate::binding::shadowable_imports(&env), value.consts());
         Self {
             env,
             imports,
@@ -159,7 +229,7 @@ impl Scope {
         let mut scope = outer.clone();
         scope.imports = crate::agg::Imports::new();
         scope.shadowable =
-            without_value_consts(outer.env.keys().cloned().collect(), &outer.value.consts);
+            without_value_consts(outer.env.keys().cloned().collect(), outer.value.consts());
         scope.drop_name(loop_variable);
         scope.env.insert_name(loop_variable.clone(), Binding::Value);
         scope
@@ -174,8 +244,7 @@ impl Scope {
         name.with_str(|text| {
             self.imports.remove(text);
             self.shadowable.remove(text);
-            self.value.consts.remove(text);
-            self.value.star_excluded.remove(text);
+            self.value.remove(text);
         });
         self.env.remove_name(name);
     }
@@ -193,8 +262,12 @@ impl Scope {
     /// form): no caller sequences the env assignment and the VALUE
     /// advance by hand.
     pub(crate) fn advance_projection(&mut self, env: Env, exported: &[String]) {
-        let mut env = env;
-        for name in &self.value.consts {
+        self.re_seat_env(env);
+        self.value.exclude_unexported(exported);
+    }
+
+    fn re_seat_env(&mut self, mut env: Env) {
+        for name in self.value.consts() {
             let binding = self
                 .env
                 .get(name)
@@ -203,43 +276,19 @@ impl Scope {
             env.insert(name.clone(), binding);
         }
         self.env = env;
-        self.value.star_excluded = self
-            .value
-            .consts
-            .iter()
-            .filter(|name| !exported.contains(*name))
-            .cloned()
-            .collect();
     }
 
-    /// The `WITH` boundary's projection advance, end to end: derives the
-    /// boundary's exported set — the projected names, plus under `*` the
-    /// VALUE constants the star re-exports (the current exclusion's
-    /// complement, so a later `RETURN *` expands them again) — and the
-    /// continuation env (under `*` the incoming scope extended with the
-    /// projections, else the projections alone), then rides
-    /// [`Self::advance_projection`]'s one transition. The star exclusion
-    /// is derived once, in one direction, inside the scope: no caller
-    /// spells the exported set a projection boundary implies.
+    /// The `WITH` boundary's projection advance, end to end.
     pub(crate) fn advance_with_projection(&mut self, projected: Env, has_star: bool) {
-        let mut exported: Vec<String> = projected.keys().cloned().collect();
+        let exported: Vec<String> = projected.keys().cloned().collect();
         if has_star {
-            exported.extend(
-                self.value
-                    .consts
-                    .iter()
-                    .filter(|name| !self.value.star_excluded.contains(*name))
-                    .cloned(),
-            );
-        }
-        let env = if has_star {
             let mut env = self.env.clone();
             env.extend(projected);
-            env
+            self.re_seat_env(env);
+            self.value.include_exported(&exported);
         } else {
-            projected
-        };
-        self.advance_projection(env, &exported);
+            self.advance_projection(projected, &exported);
+        }
     }
 
     /// The VALUE-constant shadow refusal one binding clause obeys: a
@@ -255,7 +304,7 @@ impl Scope {
     /// carries — so a shadowable constant is not representable, and the
     /// rule needs no second conjunct.
     pub(crate) fn refuse_value_const_shadow(&self, name: &SmallName) -> Result<()> {
-        if name.with_str(|text| self.value.consts.contains(text)) {
+        if name.with_str(|text| self.value.contains_const(text)) {
             return Err(name.with_str(Error::duplicate_variable));
         }
         Ok(())
@@ -299,13 +348,13 @@ pub(crate) fn validate_value_defs(
 ) -> Result<bool> {
     let saw_defs = !value_defs.is_empty();
     if saw_defs {
-        scope.value.enclosing = true;
+        scope.value.enclose();
     }
     for clause in value_defs {
         // The visible name set is the aggregation boundary's own union —
         // the declared imports plus the VALUE constants — derived through
         // [`crate::agg::relaxed_imports`], the one spelling of that rule.
-        let visible = crate::agg::relaxed_imports(&scope.imports, &scope.value.consts);
+        let visible = crate::agg::relaxed_imports(&scope.imports, scope.value.consts());
         let const_env: Env = scope
             .env
             .iter()
@@ -334,8 +383,7 @@ pub(crate) fn validate_value_defs(
         for (name, kind) in clause_bindings {
             let key = name.to_string();
             scope.env.insert(key.clone(), kind);
-            scope.value.consts.insert(key.clone());
-            scope.value.star_excluded.insert(key);
+            scope.value.insert_const(key);
         }
     }
     Ok(saw_defs)
@@ -563,3 +611,58 @@ fn refuse_unaliased_terminal_returns(query: &Query, text: &str) -> Result<()> {
 mod composition_tests;
 #[cfg(test)]
 mod subquery_scope_tests;
+
+#[cfg(test)]
+mod value_facts_tests {
+    use super::*;
+
+    #[test]
+    fn unenclosed_is_default_empty_and_transitions_cleanly_to_enclosed() {
+        let mut facts = ValueFacts::default();
+        assert_eq!(facts, ValueFacts::Unenclosed);
+        assert!(!facts.encloses_clause_list());
+        assert!(facts.consts().is_empty());
+        assert!(facts.star_excluded().is_empty());
+
+        facts.remove("x");
+        facts.exclude_unexported(&["x".to_string()]);
+        assert_eq!(facts, ValueFacts::Unenclosed);
+
+        facts.insert_const("c".to_string());
+        assert!(facts.encloses_clause_list());
+        assert!(facts.contains_const("c"));
+        assert!(facts.is_star_excluded("c"));
+
+        facts.exclude_unexported(&["c".to_string()]);
+        assert!(facts.contains_const("c"));
+        assert!(!facts.is_star_excluded("c"));
+
+        facts.remove("c");
+        assert!(facts.encloses_clause_list());
+        assert!(!facts.contains_const("c"));
+        assert!(!facts.is_star_excluded("c"));
+    }
+
+    #[test]
+    fn scope_projection_advance_re_exports_unexcluded_consts_under_star() {
+        let mut env = Env::new();
+        env.insert("c".to_string(), Binding::Value);
+        env.insert("d".to_string(), Binding::Value);
+        let mut value = ValueFacts::enclosed_empty();
+        value.insert_const("c".to_string());
+        value.insert_const("d".to_string());
+        let mut scope = Scope::stage(env, crate::agg::Imports::new(), value);
+
+        let mut projected = Env::new();
+        projected.insert("c".to_string(), Binding::Value);
+        scope.advance_with_projection(projected, false);
+        assert!(!scope.value.is_star_excluded("c"));
+        assert!(scope.value.is_star_excluded("d"));
+
+        scope.advance_with_projection(Env::new(), true);
+        assert!(!scope.value.is_star_excluded("c"));
+        assert!(scope.value.is_star_excluded("d"));
+        assert!(scope.env.contains_key("c"));
+        assert!(scope.env.contains_key("d"));
+    }
+}

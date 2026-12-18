@@ -11,10 +11,9 @@
 //! group of its kind, spelled with the node-level `VectorScan*` /
 //! `FulltextScan*` keys.
 
-use super::plan_args::{metric_group_ints, optional_int};
+use super::plan_args::{metric_group_ints, metric_u64, optional_int};
 use super::plan_keys;
 use super::plan_metrics_wire::PlanFulltextScanWire;
-use super::plan_wire::metric_u64;
 use super::PlanVectorScanWire;
 use crate::CypherValue;
 
@@ -62,23 +61,27 @@ impl CombineSourceKind {
 pub struct PlanCombineSourceWire {
     /// The source's dot-joined 0-based ordinal path (`"1"`, `"1.0"`).
     pub source: String,
-    /// The index name; `None` on a nested combine.
-    pub index: Option<String>,
     /// Candidates the source's fetched lists held, summed over rows.
     pub candidates: u64,
-    /// The scan facts, typed by the source kind.
+    /// The scan facts (and index name for index sources), typed by the source kind.
     pub scan: PlanCombineSourceScan,
 }
 
-/// The kind-typed half of a COMBINE source record: which scan group the
-/// entry carries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The kind-typed half of a COMBINE source record: which scan group (and
+/// index name for index sources) the entry carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlanCombineSourceScan {
-    /// A vector source's serving paths.
-    Vector(PlanVectorScanWire),
-    /// A fulltext source's work facts.
-    Fulltext(PlanFulltextScanWire),
-    /// A nested combine: its inner sources carry the scans.
+    /// A vector source's index name and serving paths.
+    Vector {
+        index: String,
+        scan: PlanVectorScanWire,
+    },
+    /// A fulltext source's index name and work facts.
+    Fulltext {
+        index: String,
+        scan: PlanFulltextScanWire,
+    },
+    /// A nested combine: its inner sources carry the indexes and scans.
     Combine,
 }
 
@@ -86,9 +89,17 @@ impl PlanCombineSourceScan {
     /// The entry's kind.
     pub fn kind(&self) -> CombineSourceKind {
         match self {
-            Self::Vector(_) => CombineSourceKind::Vector,
-            Self::Fulltext(_) => CombineSourceKind::Fulltext,
+            Self::Vector { .. } => CombineSourceKind::Vector,
+            Self::Fulltext { .. } => CombineSourceKind::Fulltext,
             Self::Combine => CombineSourceKind::Combine,
+        }
+    }
+
+    /// The index name for an index source; `None` on a nested combine.
+    pub fn index(&self) -> Option<&str> {
+        match self {
+            Self::Vector { index, .. } | Self::Fulltext { index, .. } => Some(index.as_str()),
+            Self::Combine => None,
         }
     }
 }
@@ -121,14 +132,11 @@ impl PlanCombineWire {
 /// half the group, the group on an EXPLAIN node, an empty source list, an
 /// entry whose scan group does not match its kind, a kind outside the
 /// vocabulary — is a wire-contract break that fails loudly.
-pub(super) fn combine_group(
-    args: &crate::IndexMap<String, CypherValue>,
-    has_metrics: bool,
-) -> PlanCombineWire {
+pub(super) fn combine_group(args: &crate::IndexMap<String, CypherValue>) -> PlanCombineWire {
     let ints = metric_group_ints(args, plan_keys::COMBINE_FUSED_GROUP_KEYS);
-    match (has_metrics, ints, args.get(plan_keys::COMBINE_SOURCES)) {
-        (_, None, None) => PlanCombineWire::default(),
-        (true, Some([fused_entries, fused_bytes]), Some(CypherValue::List(items)))
+    match (ints, args.get(plan_keys::COMBINE_SOURCES)) {
+        (None, None) => PlanCombineWire::default(),
+        (Some([fused_entries, fused_bytes]), Some(CypherValue::List(items)))
             if !items.is_empty() =>
         {
             PlanCombineWire {
@@ -137,15 +145,31 @@ pub(super) fn combine_group(
                 sources: items.iter().map(source_entry).collect(),
             }
         }
-        (has_metrics, ints, sources) => panic!(
+        (ints, sources) => panic!(
             "plan wire {}, {} and a non-empty {} list are emitted together, \
-             only on a PROFILE node (ADR-0897), got metrics={has_metrics} \
-             ints={ints:?} sources={sources:?}",
+             only on a PROFILE node (ADR-0897), got ints={ints:?} \
+             sources={sources:?}",
             plan_keys::COMBINE_FUSED_ENTRIES,
             plan_keys::COMBINE_FUSED_BYTES,
             plan_keys::COMBINE_SOURCES
         ),
     }
+}
+
+fn invalid_source_entry(
+    source: &str,
+    kind: CombineSourceKind,
+    index: Option<&str>,
+    vector: Option<[i64; 3]>,
+    fulltext: Option<[i64; 11]>,
+) -> ! {
+    panic!(
+        "plan wire combine entry {source:?} of kind {} carries the scan group of \
+         its kind and an {} only on an index source (ADR-0897), got \
+         vector={vector:?} fulltext={fulltext:?} index={index:?}",
+        kind.as_str(),
+        plan_keys::COMBINE_SOURCE_INDEX
+    )
 }
 
 /// One source entry, the node-level group readers applied to the entry's
@@ -196,29 +220,34 @@ fn source_entry(item: &CypherValue) -> PlanCombineSourceWire {
         });
     let vector = metric_group_ints(entry, plan_keys::VECTOR_SCAN_GROUP_KEYS);
     let fulltext = metric_group_ints(entry, plan_keys::FULLTEXT_SCAN_GROUP_KEYS);
-    let scan = match (kind, vector, fulltext, &index) {
-        (CombineSourceKind::Vector, Some([value_scan, companion, filter_first]), None, Some(_)) => {
-            PlanCombineSourceScan::Vector(PlanVectorScanWire {
-                value_scan: metric_u64(value_scan),
-                companion: metric_u64(companion),
-                filter_first: metric_u64(filter_first),
-            })
-        }
-        (CombineSourceKind::Fulltext, None, Some(ints), Some(_)) => {
-            PlanCombineSourceScan::Fulltext(PlanFulltextScanWire::from_group(ints))
-        }
-        (CombineSourceKind::Combine, None, None, None) => PlanCombineSourceScan::Combine,
-        (kind, vector, fulltext, index) => panic!(
-            "plan wire combine entry {source:?} of kind {} carries the scan group of \
-             its kind and an {} only on an index source (ADR-0897), got \
-             vector={vector:?} fulltext={fulltext:?} index={index:?}",
-            kind.as_str(),
-            plan_keys::COMBINE_SOURCE_INDEX
-        ),
+    let scan = match kind {
+        CombineSourceKind::Vector => match (vector, fulltext, index) {
+            (Some(ints), None, Some(index)) => PlanCombineSourceScan::Vector {
+                index,
+                scan: PlanVectorScanWire::from_group(ints),
+            },
+            (vector, fulltext, index) => {
+                invalid_source_entry(&source, kind, index.as_deref(), vector, fulltext)
+            }
+        },
+        CombineSourceKind::Fulltext => match (vector, fulltext, index) {
+            (None, Some(ints), Some(index)) => PlanCombineSourceScan::Fulltext {
+                index,
+                scan: PlanFulltextScanWire::from_group(ints),
+            },
+            (vector, fulltext, index) => {
+                invalid_source_entry(&source, kind, index.as_deref(), vector, fulltext)
+            }
+        },
+        CombineSourceKind::Combine => match (vector, fulltext, index) {
+            (None, None, None) => PlanCombineSourceScan::Combine,
+            (vector, fulltext, index) => {
+                invalid_source_entry(&source, kind, index.as_deref(), vector, fulltext)
+            }
+        },
     };
     PlanCombineSourceWire {
         source,
-        index,
         candidates: metric_u64(candidates),
         scan,
     }
@@ -227,7 +256,7 @@ fn source_entry(item: &CypherValue) -> PlanCombineSourceWire {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::plan_test_fixtures::{args_mut, plan_wire_node};
+    use crate::wire::plan_test_fixtures::{args_mut, assert_panics_with, map_mut, plan_wire_node};
     use crate::wire::{plan_node_wire, PlanMetricsWire};
     use crate::IndexMap;
 
@@ -328,8 +357,6 @@ mod tests {
         ])
     }
 
-    /// The three kinds decode to the kind-typed scan, the nested combine
-    /// to none, and the fused pair rides beside them.
     #[test]
     fn the_three_source_kinds_decode_to_their_typed_scans() {
         let node = with_combine(vec![
@@ -337,61 +364,60 @@ mod tests {
             fulltext_entry("1.0"),
             nested_entry("1"),
         ]);
-        let combine = plan_node_wire(&node)
-            .metrics
-            .expect("a PROFILE node")
-            .combine;
+        let wire = plan_node_wire(&node);
+        let combine = &wire.metrics().expect("a PROFILE node").combine;
         assert_eq!((combine.fused_entries, combine.fused_bytes), (6, 144));
         assert!(combine.ran());
         let [vector, fulltext, nested] = &combine.sources[..] else {
             panic!("three sources");
         };
         assert_eq!(vector.source, "0");
-        assert_eq!(vector.index.as_deref(), Some("v"));
+        assert_eq!(vector.scan.index(), Some("v"));
         assert_eq!(
             vector.scan,
-            PlanCombineSourceScan::Vector(PlanVectorScanWire {
-                value_scan: 1,
-                companion: 0,
-                filter_first: 1
-            })
+            PlanCombineSourceScan::Vector {
+                index: "v".to_string(),
+                scan: PlanVectorScanWire {
+                    value_scan: 1,
+                    companion: 0,
+                    filter_first: 1,
+                },
+            }
         );
         assert_eq!(fulltext.source, "1.0");
         assert_eq!(fulltext.candidates, 5);
+        assert_eq!(fulltext.scan.index(), Some("f"));
         assert_eq!(
             fulltext.scan,
-            PlanCombineSourceScan::Fulltext(PlanFulltextScanWire {
-                postings_read: 9,
-                docs_scored: 5,
-                corpus_warm: 1,
-                ..Default::default()
-            })
+            PlanCombineSourceScan::Fulltext {
+                index: "f".to_string(),
+                scan: PlanFulltextScanWire {
+                    postings_read: 9,
+                    docs_scored: 5,
+                    corpus_warm: 1,
+                    ..Default::default()
+                },
+            }
         );
         assert_eq!(nested.scan, PlanCombineSourceScan::Combine);
-        assert_eq!(nested.index, None);
+        assert_eq!(nested.scan.index(), None);
         assert_eq!(nested.scan.kind(), CombineSourceKind::Combine);
     }
 
-    /// The decoder reads the fulltext group positionally, so the key table's
-    /// order is the contract: each key's value lands in the field the
-    /// table names for that position (ADR-0930).
     #[test]
     fn the_fulltext_group_decodes_in_key_table_order() {
         let mut node = plan_wire_node("Match", 0, Some(1), vec![]);
         for (i, key) in plan_keys::FULLTEXT_SCAN_GROUP_KEYS.iter().enumerate() {
             args_mut(&mut node).insert((*key).to_string(), CypherValue::Int(i as i64 + 1));
         }
-        let scan = plan_node_wire(&node)
-            .metrics
-            .expect("a PROFILE node")
-            .fulltext_scan;
+        let wire = plan_node_wire(&node);
+        let scan = wire.metrics().expect("a PROFILE node").fulltext_scan;
         assert_eq!(
             scan,
             PlanFulltextScanWire {
                 postings_read: 1,
                 docs_scored: 2,
                 corpus_warm: 3,
-                // slot 4 is the derived `FulltextScanCorpusBuilt`, not read
                 corpus_cold: 5,
                 corpus_rebuilt: 6,
                 corpus_statement_built: 7,
@@ -404,16 +430,15 @@ mod tests {
         assert_eq!(scan.corpus_builds(), 18);
     }
 
-    /// A node with no COMBINE keys decodes to the default.
     #[test]
     fn a_node_without_the_group_decodes_to_the_default() {
         let node = plan_wire_node("Match", 0, Some(1), vec![]);
-        let metrics: PlanMetricsWire = plan_node_wire(&node).metrics.expect("a PROFILE node");
+        let wire = plan_node_wire(&node);
+        let metrics: &PlanMetricsWire = wire.metrics().expect("a PROFILE node");
         assert_eq!(metrics.combine, PlanCombineWire::default());
         assert!(!metrics.combine.ran());
     }
 
-    /// The kind vocabulary round-trips and rejects a stranger.
     #[test]
     fn the_kind_names_round_trip() {
         for kind in CombineSourceKind::VARIANTS {
@@ -422,17 +447,60 @@ mod tests {
         assert_eq!(CombineSourceKind::from_name("graph"), None);
     }
 
-    /// A vector entry carrying the fulltext group (the swapped half-state)
-    /// is a wire-contract break, never silently re-read.
     #[test]
     #[should_panic(expected = "scan group of its kind")]
     fn a_swapped_scan_group_fails_the_parse() {
         let mut swapped = fulltext_entry("0");
-        let CypherValue::Map(map) = &mut swapped else {
-            unreachable!()
-        };
-        map.insert(plan_keys::COMBINE_SOURCE_KIND.to_string(), text("vector"));
+        map_mut(&mut swapped).insert(plan_keys::COMBINE_SOURCE_KIND.to_string(), text("vector"));
         let _ = plan_node_wire(&with_combine(vec![swapped]));
+    }
+
+    #[test]
+    fn index_sources_without_index_fail_the_parse() {
+        for mut missing in [vector_entry("0"), fulltext_entry("0")] {
+            map_mut(&mut missing).shift_remove(plan_keys::COMBINE_SOURCE_INDEX);
+            let node = with_combine(vec![missing]);
+            assert_panics_with(
+                || {
+                    let _ = plan_node_wire(&node);
+                },
+                "only on an index source",
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "only on an index source")]
+    fn a_nested_combine_source_with_index_fails_the_parse() {
+        let mut stray = nested_entry("1");
+        map_mut(&mut stray).insert(plan_keys::COMBINE_SOURCE_INDEX.to_string(), text("bad"));
+        let _ = plan_node_wire(&with_combine(vec![stray]));
+    }
+
+    #[test]
+    fn combine_sources_preserve_wire_json_shape_across_all_variants() {
+        let node = with_combine(vec![
+            vector_entry("0"),
+            fulltext_entry("1.0"),
+            nested_entry("1"),
+        ]);
+        let doc = crate::wire::plan_document(&node, None, &[]);
+        let sources = doc["root"]["actual"]["combine"]["sources"]
+            .as_array()
+            .expect("combine sources array");
+        assert_eq!(sources.len(), 3);
+        assert_eq!(sources[0]["kind"], "vector");
+        assert_eq!(sources[0]["index"], "v");
+        assert!(sources[0]["vector_scan"].is_object());
+        assert!(sources[0].get("fulltext_scan").is_none());
+        assert_eq!(sources[1]["kind"], "fulltext");
+        assert_eq!(sources[1]["index"], "f");
+        assert!(sources[1]["fulltext_scan"].is_object());
+        assert!(sources[1].get("vector_scan").is_none());
+        assert_eq!(sources[2]["kind"], "combine");
+        assert!(sources[2]["index"].is_null());
+        assert!(sources[2].get("vector_scan").is_none());
+        assert!(sources[2].get("fulltext_scan").is_none());
     }
 
     /// The fused pair without the source list is half a group.
@@ -444,15 +512,11 @@ mod tests {
         let _ = plan_node_wire(&node);
     }
 
-    /// An unknown kind is outside the vocabulary.
     #[test]
     #[should_panic(expected = "is one of")]
     fn an_unknown_kind_fails_the_parse() {
         let mut odd = vector_entry("0");
-        let CypherValue::Map(map) = &mut odd else {
-            unreachable!()
-        };
-        map.insert(plan_keys::COMBINE_SOURCE_KIND.to_string(), text("graph"));
+        map_mut(&mut odd).insert(plan_keys::COMBINE_SOURCE_KIND.to_string(), text("graph"));
         let _ = plan_node_wire(&with_combine(vec![odd]));
     }
 

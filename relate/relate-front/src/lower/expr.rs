@@ -12,17 +12,31 @@ use crate::ast::number_token::is_negative_zero_spelling;
 /// key token is minted `Unresolved` for planning to resolve (ADR-0541).
 pub(super) fn lower_property(p: &cl::PropertyAccess) -> Result<mdb::Expr> {
     let expr = lower_expr(&p.expr)?;
-    Ok(match &p.key_expr {
-        Some(key) => mdb::Expr::DynamicProperty {
+    Ok(match &p.key {
+        cl::PropertyKey::Dynamic(key) => mdb::Expr::DynamicProperty {
             expr: Box::new(expr),
             key: Box::new(lower_expr(key)?),
         },
-        None => mdb::Expr::property(expr, p.property.clone()),
+        cl::PropertyKey::Static(property) => mdb::Expr::property(expr, property.clone()),
     })
 }
 
 pub(super) fn map_exprs(xs: &[cl::Expr]) -> Result<Vec<mdb::Expr>> {
     xs.iter().map(lower_expr).collect()
+}
+
+pub(super) fn lower_map_entries<'a>(
+    entries: impl IntoIterator<Item = (&'a SmallName, &'a cl::Expr)>,
+) -> Result<mdb::Expr> {
+    let pairs = entries
+        .into_iter()
+        .map(|(key, value)| {
+            // Map-bridge feed: IR map keys are value-domain keys
+            // (runtime `Value::Map`), so the text renders once here.
+            Ok((key.to_string(), lower_expr(value)?))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(mdb::Expr::Map(pairs))
 }
 
 /// CIP-214: `vector_distance`/`vector_norm` take a bare distance-metric
@@ -201,16 +215,7 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
         cl::ExprKind::PathConstruct(xs) => mdb::Expr::PathConstruct {
             elements: map_exprs(xs)?,
         },
-        cl::ExprKind::Map(pairs) => mdb::Expr::Map(
-            pairs
-                .iter()
-                .map(|p| {
-                    // Map-bridge feed: IR map keys are value-domain keys
-                    // (runtime `Value::Map`), so the text renders once here.
-                    Ok((p.key.to_string(), lower_expr(&p.value)?))
-                })
-                .collect::<Result<Vec<_>>>()?,
-        ),
+        cl::ExprKind::Map(pairs) => lower_map_entries(pairs.iter().map(|p| (&p.key, &p.value)))?,
         cl::ExprKind::Variable(v) => mdb::Expr::Variable(v.clone()),
         cl::ExprKind::Parameter(p) => mdb::Expr::Parameter(p.clone()),
         // The canonical `?` marker for a whole-map OPTIONS value is never
@@ -318,29 +323,23 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
             all: s.all,
             path: lower_shortest_expr_path(s)?,
         },
-        cl::ExprKind::Subscript(s) => {
-            if s.slice {
-                mdb::Expr::Slice {
-                    expr: Box::new(lower_expr(&s.expr)?),
-                    start: lower_boxed(s.from.as_ref(), lower_expr)?,
-                    end: lower_boxed(s.to.as_ref(), lower_expr)?,
-                }
-            } else {
-                mdb::Expr::Subscript {
-                    expr: Box::new(lower_expr(&s.expr)?),
-                    index: Box::new(lower_expr(
-                        s.index.as_ref().ok_or_else(|| nyi("empty subscript"))?,
-                    )?),
-                }
-            }
-        }
+        cl::ExprKind::Subscript(s) => match &s.kind {
+            cl::SubscriptKind::Slice { from, to } => mdb::Expr::Slice {
+                expr: Box::new(lower_expr(&s.expr)?),
+                start: lower_boxed(from.as_ref(), lower_expr)?,
+                end: lower_boxed(to.as_ref(), lower_expr)?,
+            },
+            cl::SubscriptKind::Index(index) => mdb::Expr::Subscript {
+                expr: Box::new(lower_expr(&s.expr)?),
+                index: Box::new(lower_expr(index)?),
+            },
+        },
         cl::ExprKind::Quantifier(q) => mdb::Expr::Quantifier {
-            kind: match q.quantifier.to_ascii_lowercase().as_str() {
-                "all" => mdb::QuantifierKind::All,
-                "any" => mdb::QuantifierKind::Any,
-                "none" => mdb::QuantifierKind::None,
-                "single" => mdb::QuantifierKind::Single,
-                _ => return Err(nyi(&format!("quantifier {}", q.quantifier))),
+            kind: match q.quantifier {
+                cl::QuantifierKind::All => mdb::QuantifierKind::All,
+                cl::QuantifierKind::Any => mdb::QuantifierKind::Any,
+                cl::QuantifierKind::None => mdb::QuantifierKind::None,
+                cl::QuantifierKind::Single => mdb::QuantifierKind::Single,
             },
             ident: q.variable.clone(),
             list: Box::new(lower_expr(&q.list)?),

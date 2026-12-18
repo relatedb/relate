@@ -50,7 +50,7 @@ struct SkillSpawn {
 /// once in [`skill_refresh`] from `--yes` and stdin's tty-ness: the
 /// decision takes one typed value instead of two booleans whose four
 /// combinations model three outcomes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Consent {
     /// `--yes`: install the missing set without asking.
     Granted,
@@ -59,6 +59,11 @@ enum Consent {
     /// Non-interactive without `--yes`: print [`HINT_INSTALL`] and
     /// install nothing.
     Hint,
+}
+
+impl Consent {
+    #[cfg(test)]
+    const ALL: [Self; 3] = [Self::Granted, Self::Prompt, Self::Hint];
 }
 
 /// The three-outcome consent matrix (ADR-0261 §3): `--yes` grants, an
@@ -75,21 +80,23 @@ fn consent_mode(yes: bool, interactive: bool) -> Consent {
     }
 }
 
-/// The pure refresh plan (ADR-0261, scoped by ADR-0632). The `auto`
-/// spawns run unconditionally; the `missing` spawns are the first-install
-/// set — present only when nothing is installed anywhere, gated at
-/// execution by the consent mode; the foreign destinations are reported
-/// and never touched.
+/// Mutually exclusive spawn set decided by [`skill_refresh_decision`]
+/// (ADR-0261, ADR-0632): `None` when nothing is installable, `AutoUpdate` for
+/// installed targets (never touching missing ones in a mixed set), or
+/// `FirstInstall` when nothing is installed anywhere (consent-gated at
+/// execution).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum RefreshSpawns {
+    #[default]
+    None,
+    AutoUpdate(Vec<SkillSpawn>),
+    FirstInstall(Vec<SkillSpawn>),
+}
+
+/// The pure refresh plan (ADR-0261, scoped by ADR-0632).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct SkillRefreshPlan {
-    /// Unconditional spawns: the auto-update of every installed target,
-    /// never reaching a Missing one.
-    auto: Vec<SkillSpawn>,
-    /// The first-install spawns: empty unless nothing is installed
-    /// anywhere (ADR-0261 §3's flow; ADR-0632's mixed sets never fill
-    /// it).
-    missing: Vec<SkillSpawn>,
-    /// Foreign destinations to report (never touched).
+    spawns: RefreshSpawns,
     foreign: Vec<PathBuf>,
 }
 
@@ -129,22 +136,35 @@ fn detected_skill_targets() -> Vec<SkillTarget> {
         .collect()
 }
 
+/// Final post-consent refresh action produced by [`resolve_refresh_action`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RefreshAction {
+    Nothing,
+    Run(Vec<SkillSpawn>),
+    Prompt(Vec<SkillSpawn>),
+    Hint,
+}
+
+/// Combine [`RefreshSpawns`] with the derived [`Consent`] into one flat
+/// execution action.
+fn resolve_refresh_action(spawns: RefreshSpawns, consent: Consent) -> RefreshAction {
+    match (spawns, consent) {
+        (RefreshSpawns::None, _) => RefreshAction::Nothing,
+        (RefreshSpawns::AutoUpdate(spawns), _)
+        | (RefreshSpawns::FirstInstall(spawns), Consent::Granted) => RefreshAction::Run(spawns),
+        (RefreshSpawns::FirstInstall(spawns), Consent::Prompt) => RefreshAction::Prompt(spawns),
+        (RefreshSpawns::FirstInstall(_), Consent::Hint) => RefreshAction::Hint,
+    }
+}
+
 /// The pure decision (ADR-0261, scoped by ADR-0632) over the classified
 /// targets: one exhaustive pass sorts them into Foreign (reported, never
 /// spawned against), installed (auto-update) and Missing, then one
-/// exhaustive match over the partition triple builds the plan. ADR-0632's
-/// safety condition — the unfiltered spawn only for the partition that
-/// is the sole non-empty one — and its curation rule — a mixed set
-/// updates the installed targets and leaves the missing ones strictly
-/// alone — are properties of the match's arms, not of re-tested flags.
-/// An empty detected set lands in the catch-all with every list empty:
-/// ADR-0069 §7's silent skip.
+/// exhaustive match over the partitions builds the plan. ADR-0632's safety
+/// condition — the unfiltered spawn only for the partition that is the sole
+/// non-empty one — and its curation rule — a mixed set updates the installed
+/// targets and leaves the missing ones strictly alone — hold by construction.
 fn skill_refresh_decision(targets: &[SkillTarget]) -> SkillRefreshPlan {
-    // The one partition over the four-state classification vocabulary:
-    // Foreign is collected for reporting (ADR-0261), Owned ∪ Legacy —
-    // the installed states — auto-update (ADR-0261 §2), Missing consults
-    // consent (§3). Exhaustive, so a future classification variant is a
-    // compile error here, never a silently dropped target.
     let mut foreign: Vec<PathBuf> = Vec::new();
     let mut installed: Vec<&SkillTarget> = Vec::new();
     let mut missing: Vec<&SkillTarget> = Vec::new();
@@ -156,51 +176,25 @@ fn skill_refresh_decision(targets: &[SkillTarget]) -> SkillRefreshPlan {
         }
     }
 
-    match (installed.is_empty(), missing.is_empty(), foreign.is_empty()) {
-        // Nothing installed anywhere, no Foreign target: the first-install
-        // flow (ADR-0261 §3) over the whole detected set — the consent
-        // mode gates these spawns at execution.
-        (true, false, true) => SkillRefreshPlan {
-            auto: Vec::new(),
-            missing: whole_set(),
-            foreign,
-        },
-        // Nothing installed anywhere, a Foreign target coexisting: the
-        // first-install spawns stay per agent, scoped away from it.
-        (true, false, false) => SkillRefreshPlan {
-            auto: Vec::new(),
-            missing: per_agent(&missing),
-            foreign,
-        },
-        // Every detected target installed: the auto-update is the one
-        // unfiltered spawn (ADR-0261 §2).
-        (false, true, true) => SkillRefreshPlan {
-            auto: whole_set(),
-            missing: Vec::new(),
-            foreign,
-        },
-        // Every other shape — a mixed set (ADR-0632's curation rule:
-        // update the installed, leave the missing strictly alone),
-        // installed targets with a Foreign one, only Foreign targets, or
-        // nothing detected: the auto-update stays per agent (empty when
-        // nothing is installed) and the missing targets are never
-        // reached.
-        _ => SkillRefreshPlan {
-            auto: per_agent(&installed),
-            missing: Vec::new(),
-            foreign,
-        },
-    }
+    let scoped = |partition: &[&SkillTarget]| {
+        if partition.len() == targets.len() {
+            whole_set()
+        } else {
+            per_agent(partition)
+        }
+    };
+    let spawns = match (installed.as_slice(), missing.as_slice()) {
+        ([], []) => RefreshSpawns::None,
+        ([], missing) => RefreshSpawns::FirstInstall(scoped(missing)),
+        (installed, _) => RefreshSpawns::AutoUpdate(scoped(installed)),
+    };
+    SkillRefreshPlan { spawns, foreign }
 }
 
 /// After a successful replace, refresh the installed skill bundle per
-/// ADR-0261 as scoped by ADR-0632: the installed targets auto-update; the
-/// missing ones are reached only through the first-install consent flow.
-/// Any failure to install never undoes the upgrade: warn and report
-/// success (the exit code stays 0).
+/// ADR-0261 as scoped by ADR-0632.
 pub fn skill_refresh(yes: bool, exe: &Path) {
     let targets = detected_skill_targets();
-    // The one consent derivation (ADR-0261 §3), via the pure matrix.
     let consent = consent_mode(yes, io::stdin().is_terminal());
     let plan = skill_refresh_decision(&targets);
 
@@ -209,19 +203,15 @@ pub fn skill_refresh(yes: bool, exe: &Path) {
         println!("{FOREIGN_REMEDIATION}");
     }
 
-    run_spawns(exe, &plan.auto);
-    // The first-install spawns exist only when nothing is installed
-    // anywhere; the derived consent mode gates them here (ADR-0261 §3).
-    if !plan.missing.is_empty() {
-        match consent {
-            Consent::Granted => run_spawns(exe, &plan.missing),
-            Consent::Prompt => {
-                if prompt_skill_refresh() {
-                    run_spawns(exe, &plan.missing);
-                }
+    match resolve_refresh_action(plan.spawns, consent) {
+        RefreshAction::Nothing => {}
+        RefreshAction::Run(spawns) => run_spawns(exe, &spawns),
+        RefreshAction::Prompt(spawns) => {
+            if prompt_skill_refresh() {
+                run_spawns(exe, &spawns);
             }
-            Consent::Hint => println!("{HINT_INSTALL}"),
         }
+        RefreshAction::Hint => println!("{HINT_INSTALL}"),
     }
 }
 
@@ -340,8 +330,7 @@ mod tests {
         ];
         for targets in [&owned[..], &legacy[..], &both[..]] {
             let plan = skill_refresh_decision(targets);
-            assert_eq!(plan.auto, vec![spawn(None)]);
-            assert_eq!(plan.missing, Vec::new());
+            assert_eq!(plan.spawns, RefreshSpawns::AutoUpdate(vec![spawn(None)]));
             assert!(plan.foreign.is_empty());
         }
     }
@@ -354,17 +343,13 @@ mod tests {
             target("c", SkillDirState::Foreign),
         ];
         let plan = skill_refresh_decision(&targets);
-        // One spawn per installed agent, never forced; the foreign dir is
-        // reported and never spawned against.
-        assert_eq!(plan.auto, vec![spawn(Some("a")), spawn(Some("b"))]);
-        assert_eq!(plan.missing, Vec::new());
+        assert_eq!(
+            plan.spawns,
+            RefreshSpawns::AutoUpdate(vec![spawn(Some("a")), spawn(Some("b"))])
+        );
         assert_eq!(plan.foreign, vec![PathBuf::from("/skills/c")]);
     }
 
-    /// ADR-0632: a mixed set (installed + missing) updates only the
-    /// installed targets and leaves the missing ones untouched — the
-    /// plan carries no first-install spawns, so no consent mode is ever
-    /// consulted for them.
     #[test]
     fn skill_refresh_decision_mixed_scopes_auto_update_to_installed() {
         let targets = [
@@ -372,14 +357,13 @@ mod tests {
             target("b", SkillDirState::Missing),
         ];
         let plan = skill_refresh_decision(&targets);
-        assert_eq!(plan.auto, vec![spawn(Some("a"))]);
-        assert_eq!(plan.missing, Vec::new());
+        assert_eq!(
+            plan.spawns,
+            RefreshSpawns::AutoUpdate(vec![spawn(Some("a"))])
+        );
         assert!(plan.foreign.is_empty());
     }
 
-    /// ADR-0632: a mixed set with a Foreign target keeps the auto-update
-    /// per-agent (scoped away from the foreign dir) and still leaves the
-    /// missing target untouched.
     #[test]
     fn skill_refresh_decision_mixed_plus_foreign_updates_installed_only() {
         let targets = [
@@ -388,21 +372,18 @@ mod tests {
             target("c", SkillDirState::Foreign),
         ];
         let plan = skill_refresh_decision(&targets);
-        assert_eq!(plan.auto, vec![spawn(Some("a"))]);
-        assert_eq!(plan.missing, Vec::new());
+        assert_eq!(
+            plan.spawns,
+            RefreshSpawns::AutoUpdate(vec![spawn(Some("a"))])
+        );
         assert_eq!(plan.foreign, vec![PathBuf::from("/skills/c")]);
     }
 
-    /// The first-install flow (ADR-0261 §3): with nothing installed
-    /// anywhere, the plan carries the whole detected set as the
-    /// consent-gated spawns — one unfiltered spawn with no Foreign
-    /// target, per-agent spawns with one.
     #[test]
     fn skill_refresh_decision_all_missing_is_the_first_install_set() {
         let targets = [target("a", SkillDirState::Missing)];
         let plan = skill_refresh_decision(&targets);
-        assert_eq!(plan.auto, Vec::new());
-        assert_eq!(plan.missing, vec![spawn(None)]);
+        assert_eq!(plan.spawns, RefreshSpawns::FirstInstall(vec![spawn(None)]));
         assert!(plan.foreign.is_empty());
     }
 
@@ -413,8 +394,10 @@ mod tests {
             target("b", SkillDirState::Foreign),
         ];
         let plan = skill_refresh_decision(&targets);
-        assert_eq!(plan.auto, Vec::new());
-        assert_eq!(plan.missing, vec![spawn(Some("a"))]);
+        assert_eq!(
+            plan.spawns,
+            RefreshSpawns::FirstInstall(vec![spawn(Some("a"))])
+        );
         assert_eq!(plan.foreign, vec![PathBuf::from("/skills/b")]);
     }
 
@@ -425,11 +408,145 @@ mod tests {
             target("b", SkillDirState::Foreign),
         ];
         let plan = skill_refresh_decision(&targets);
-        assert_eq!(plan.auto, Vec::new());
-        assert_eq!(plan.missing, Vec::new());
+        assert_eq!(plan.spawns, RefreshSpawns::None);
         assert_eq!(
             plan.foreign,
             vec![PathBuf::from("/skills/a"), PathBuf::from("/skills/b")]
+        );
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    struct RefreshStateModel {
+        present: std::collections::BTreeSet<SkillDirState>,
+        consent: Consent,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    enum RefreshModelEvent {
+        Toggle(SkillDirState),
+        SetConsent(Consent),
+    }
+
+    impl RefreshStateModel {
+        fn targets(&self) -> Vec<SkillTarget> {
+            self.present
+                .iter()
+                .map(|&state| target(state.label(), state))
+                .collect()
+        }
+    }
+
+    impl kla::Machine for RefreshStateModel {
+        type Event = RefreshModelEvent;
+        type Output = ();
+
+        fn step(&mut self, event: Self::Event, _: &mut Vec<()>) -> Result<(), kla::Disabled> {
+            match event {
+                RefreshModelEvent::Toggle(state) => {
+                    if !self.present.remove(&state) {
+                        self.present.insert(state);
+                    }
+                }
+                RefreshModelEvent::SetConsent(consent) => self.consent = consent,
+            }
+            Ok(())
+        }
+
+        fn invariant(&self) -> Result<(), &'static str> {
+            let targets = self.targets();
+            let has_installed = self.present.contains(&SkillDirState::Owned)
+                || self.present.contains(&SkillDirState::Legacy);
+            let has_missing = self.present.contains(&SkillDirState::Missing);
+            let has_foreign = self.present.contains(&SkillDirState::Foreign);
+
+            let plan = skill_refresh_decision(&targets);
+            if plan.foreign.is_empty() == has_foreign {
+                return Err("ForeignReportTracksForeignTargets");
+            }
+            match &plan.spawns {
+                RefreshSpawns::None => {
+                    if has_installed || has_missing {
+                        return Err("NoneOnlyWhenNeitherInstalledNorMissing");
+                    }
+                }
+                RefreshSpawns::AutoUpdate(spawns) => {
+                    if !has_installed || spawns.is_empty() {
+                        return Err("AutoUpdateRequiresNonEmptyInstalled");
+                    }
+                    let whole = !has_missing && !has_foreign;
+                    if whole != (spawns == &[spawn(None)]) {
+                        return Err("AutoUpdateWholeSetOnlyWhenSolePartition");
+                    }
+                }
+                RefreshSpawns::FirstInstall(spawns) => {
+                    if has_installed || !has_missing || spawns.is_empty() {
+                        return Err("FirstInstallRequiresMissingWithoutInstalled");
+                    }
+                    let whole = !has_foreign;
+                    if whole != (spawns == &[spawn(None)]) {
+                        return Err("FirstInstallWholeSetOnlyWithoutForeign");
+                    }
+                }
+            }
+
+            match resolve_refresh_action(plan.spawns, self.consent) {
+                RefreshAction::Nothing => {
+                    if has_installed || has_missing {
+                        return Err("NothingOnlyWhenNeitherInstalledNorMissing");
+                    }
+                }
+                RefreshAction::Run(spawns) => {
+                    if spawns.is_empty() {
+                        return Err("RunNeverHasEmptySpawns");
+                    }
+                    if !has_installed && !(has_missing && self.consent == Consent::Granted) {
+                        return Err("RunRequiresInstalledOrGrantedFirstInstall");
+                    }
+                }
+                RefreshAction::Prompt(spawns) => {
+                    if spawns.is_empty()
+                        || has_installed
+                        || !has_missing
+                        || self.consent != Consent::Prompt
+                    {
+                        return Err("PromptRequiresPromptConsentFirstInstall");
+                    }
+                }
+                RefreshAction::Hint => {
+                    if has_installed || !has_missing || self.consent != Consent::Hint {
+                        return Err("HintRequiresHintConsentFirstInstall");
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl kla::Explore for RefreshStateModel {
+        fn events(&self, out: &mut Vec<Self::Event>) {
+            for state in SkillDirState::ALL {
+                out.push(RefreshModelEvent::Toggle(state));
+            }
+            for consent in Consent::ALL {
+                out.push(RefreshModelEvent::SetConsent(consent));
+            }
+        }
+    }
+
+    #[test]
+    fn kla_refresh_spawns_exhaustive_partition_matrix() {
+        let init = RefreshStateModel {
+            present: std::collections::BTreeSet::new(),
+            consent: Consent::Hint,
+        };
+        let stats = kla::checker(init)
+            .exact()
+            .max_states(1_000)
+            .check()
+            .unwrap();
+        assert_eq!(
+            stats.distinct,
+            (1usize << SkillDirState::ALL.len()) * Consent::ALL.len()
         );
     }
 

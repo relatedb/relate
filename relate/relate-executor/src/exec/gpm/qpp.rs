@@ -199,89 +199,63 @@ pub(super) fn qpp_seed<'a>(
         lists,
         reduces,
         marks,
-        phase: QppPhase::Entry,
-        trail: Some(trail),
+        phase: QppPhase::Entry(trail),
     }));
     Ok(())
 }
 
-/// The quantified arm's level accessor: the driver dispatches the arm
-/// only on a repetition level, so this is the arm's one guard on that
-/// invariant — the guard pair of this variant's frame (the popper,
-/// `qpp_finish`, lives below) staying with the arm that owns them.
-fn qpp_level<'f, 'a>(frames: &'f mut [Frame<'a>]) -> &'f mut QppLevel<'a> {
-    match frames.last_mut() {
-        Some(Frame::Qpp(level)) => level,
-        _ => unreachable!("the quantified arm runs with a repetition level on top"),
-    }
-}
-
-/// Dispatch one repetition level — the recursive `gpm_qpp_dfs`
-/// activation, phased as the rel arm is (the driver's peek hands the
-/// phase in; a pushed continuation suspends the level exactly where the
-/// recursion's `deliver` call did).
-pub(super) fn qpp_entry(
-    gctx: &GpmCtx<'_>,
-    frames: &mut Vec<Frame<'_>>,
-    phase: QppPhase,
-) -> Result<()> {
+pub(super) fn qpp_entry(gctx: &GpmCtx<'_>, frames: &mut Vec<Frame<'_>>) -> Result<()> {
     let GpmCtx { graph, params, .. } = *gctx;
+    let Some(Frame::Qpp(QppLevel {
+        parent,
+        expansion,
+        count,
+        lists,
+        reduces,
+        marks,
+        phase,
+    })) = frames.pop()
+    else {
+        unreachable!("the quantified arm runs with a repetition level on top");
+    };
+    let owner = frames.len();
     match phase {
-        QppPhase::Entry => {
-            // The stop: the pre-bound group lists gate the accept first
-            // (a branch whose accumulated list differs from the pinned
-            // binding is dropped — the legacy exact-trail rule), the
-            // binds run in the vocabulary's order — the same order the
-            // iteration walk's own accepts put each name in, so one
-            // schema for every complete state of the walk — then the
-            // target accept; an accepted stop delivers its clone to the
-            // top-level continuation, exactly where the recursion's
-            // `deliver` call ran it.
-            let continuation = {
-                let level = qpp_level(frames);
-                level.phase = QppPhase::Armed;
-                if level.count < level.expansion.qpp.min {
-                    return Ok(());
-                }
-                let trail = level
-                    .trail
-                    .as_ref()
-                    .expect("the level holds its trail at entry");
-                if target_rejects_before_clone(gctx, trail, level.expansion.target)? {
-                    return Ok(());
-                }
-                // The pre-bound pins gate before the clone: a branch whose
-                // accumulated list differs from the pinned binding is
-                // dropped — the legacy exact-trail rule — without paying
-                // the clone its rejected prefix would cost.
-                if !level.lists.iter().all(|(name, values)| {
-                    prebound_pins(level.expansion.prebound.get(&**name), values)
-                }) {
-                    return Ok(());
-                }
+        QppPhase::Entry(trail) => {
+            let continuation = if count < expansion.qpp.min
+                || target_rejects_before_clone(gctx, &trail, expansion.target)?
+                || !lists
+                    .iter()
+                    .all(|(name, values)| prebound_pins(expansion.prebound.get(&**name), values))
+            {
+                None
+            } else {
                 let mut accepted = trail.clone();
-                // The group's deferred predicates — reading a
-                // later-declared name — ride this accepted state with its
-                // iteration count and run at completion, once per
-                // iteration, against that iteration's element bindings
-                // and the later name's final binding (ADR-0754).
-                if level.expansion.predicates.defers() {
+                if expansion.predicates.defers() {
                     accepted
                         .deferred
-                        .push_qpp(DeferredQpp::new(&level.expansion.predicates, level.count));
+                        .push_qpp(DeferredQpp::new(&expansion.predicates, count));
                 }
-                for (name, values) in level.lists.iter() {
+                for (name, values) in lists.iter() {
                     accepted
                         .row
                         .insert((*name).to_string(), Value::List(Arc::clone(values)));
                 }
-                let completion = gctx.completion_at(Seq::Top, level.expansion.continue_at);
-                if gpm_accept_target(gctx, &mut accepted, level.expansion.target, completion)? {
-                    Some((level.expansion.continue_at, accepted))
+                let completion = gctx.completion_at(Seq::Top, expansion.continue_at);
+                if gpm_accept_target(gctx, &mut accepted, expansion.target, completion)? {
+                    Some((expansion.continue_at, accepted))
                 } else {
                     None
                 }
             };
+            frames.push(Frame::Qpp(QppLevel {
+                parent,
+                expansion,
+                count,
+                lists,
+                reduces,
+                marks,
+                phase: QppPhase::Armed(trail),
+            }));
             if let Some((index, state)) = continuation {
                 frames.push(Frame::Step {
                     seq: Seq::Top,
@@ -291,98 +265,61 @@ pub(super) fn qpp_entry(
             }
             Ok(())
         }
-        QppPhase::Armed => {
-            // The two gates, each its own early return: the repetition
-            // ceiling first, then the body's opening node element (a
-            // quantification that does not open on one — the lowering's
-            // flat label-alternation spelling — has no iteration walk to
-            // drive: no further hop, as before). The iteration's walk
-            // never offers to the rider (its states are iteration rows,
-            // not complete bindings) — it starts at the body's first
-            // relationship (index 1: the body opens on the node element
-            // the iteration rebinds) over a body state built from the
-            // trail's row and used-set.
-            let owner = frames.len() - 1;
-            // The two gates, read before the level borrow ends: the
-            // repetition ceiling, then the body's opening element (the
-            // pattern reference the gate returns outlives the level
-            // borrow — its lifetime is the pattern's own).
-            let (over_ceiling, opens) = {
-                let level = qpp_level(frames);
-                (
-                    level.count >= level.expansion.max,
-                    level.expansion.qpp.elements.first(),
-                )
-            };
-            if over_ceiling {
-                qpp_finish(frames);
+        QppPhase::Armed(mut trail) => {
+            if count >= expansion.max {
+                qpp_finish_level(frames, parent, trail);
                 return Ok(());
             }
-            let Some(PatternElement::Node(first)) = opens else {
-                qpp_finish(frames);
+            // Flat label-alternation lowerings do not open on a Node element and have no iteration walk.
+            let Some(PatternElement::Node(first)) = expansion.qpp.elements.first() else {
+                qpp_finish_level(frames, parent, trail);
                 return Ok(());
             };
-            let built = {
-                let level = qpp_level(frames);
-                level.phase = QppPhase::Body;
-                // The trail's row moves into the iteration's clean
-                // row — the vocabulary's names leave before the
-                // body walk rebinds them — and the body's first node
-                // binds the trail's current node through the boundary
-                // accept's own two-stage policy
-                // (`gpm_bind_boundary_node`, bind.rs — the one
-                // spelling of the accept pipeline's admission and
-                // binding stages).
-                let trail = level.trail.as_mut().expect("armed holds the trail");
-                let mut clean = std::mem::take(&mut trail.row);
-                for (name, _) in level.lists.iter() {
-                    clean.shift_remove(name);
-                }
-                let current = trail.current;
-                if !gpm_bind_boundary_node(graph, params, first, current, &mut clean)? {
-                    None
-                } else {
-                    // The iteration's slice opens on its start
-                    // node's id — the one slice-entry policy
-                    // (`push_visible_node`).
-                    let mut local_start = Vec::new();
-                    push_visible_node(graph, current, &mut local_start);
-                    let iter_start = GpmState {
-                        row: clean,
-                        used: std::mem::take(&mut trail.used),
-                        current,
-                        nodes: local_start,
-                        rels: Vec::new(),
-                        // Quantifications never nest (the
-                        // parser's Rule-4 reject), so the
-                        // iteration walk accepts no deferred
-                        // claim of its own.
-                        deferred: DeferredPredicates::default(),
-                    };
-                    let seq = Seq::Body {
-                        body: level.expansion.body,
-                        owner,
-                    };
-                    Some((seq, iter_start))
-                }
-            };
-            match built {
-                Some((seq, state)) => {
-                    frames.push(Frame::Step {
-                        seq,
-                        index: 1,
-                        state,
-                    });
-                }
-                None => qpp_finish(frames),
+            let mut clean = std::mem::take(&mut trail.row);
+            for (name, _) in lists.iter() {
+                clean.shift_remove(name);
             }
+            let current = trail.current;
+            if !gpm_bind_boundary_node(graph, params, first, current, &mut clean)? {
+                qpp_finish_level(frames, parent, trail);
+                return Ok(());
+            }
+            let mut local_start = Vec::new();
+            push_visible_node(graph, current, &mut local_start);
+            let iter_start = GpmState {
+                row: clean,
+                used: std::mem::take(&mut trail.used),
+                current,
+                nodes: local_start,
+                rels: Vec::new(),
+                deferred: DeferredPredicates::default(),
+            };
+            let seq = Seq::Body {
+                body: expansion.body,
+                owner,
+            };
+            frames.push(Frame::Qpp(QppLevel {
+                parent,
+                expansion,
+                count,
+                lists,
+                reduces,
+                marks,
+                phase: QppPhase::Body(trail),
+            }));
+            frames.push(Frame::Step {
+                seq,
+                index: 1,
+                state: iter_start,
+            });
             Ok(())
         }
-        // The body walk ran to exhaustion above this level: every
-        // iteration descended, every child returned. The level is done.
-        QppPhase::Body => {
-            qpp_finish(frames);
+        QppPhase::Body(trail) => {
+            qpp_finish_level(frames, parent, trail);
             Ok(())
+        }
+        QppPhase::WaitingChild => {
+            unreachable!("a WaitingChild qpp level never runs while its child holds the trail")
         }
     }
 }
@@ -468,14 +405,10 @@ pub(super) fn qpp_descend(
                 );
             }
         }
-        // The iteration's row, used set and current replace the owner
-        // level's trail; its chain ids extend the trail's slices,
-        // truncated again when the pushed child level finishes (the
-        // owner's `marks`).
-        let mut trail = level
-            .trail
-            .take()
-            .expect("the owner level holds its trail while its body walks");
+        let QppPhase::Body(mut trail) = std::mem::replace(&mut level.phase, QppPhase::WaitingChild)
+        else {
+            unreachable!("the owner level holds its trail in Body while its body walks");
+        };
         trail.row = iteration.row;
         trail.used = iteration.used;
         trail.current = iteration.current;
@@ -487,28 +420,19 @@ pub(super) fn qpp_descend(
     Ok(())
 }
 
-/// One repetition level's finish: a level a descent pushed (the `parent`
-/// frame index) returns its trail there, truncated to the parent's marks
-/// — the parent's current iteration extend undone, the recursive
-/// descent's record-and-truncate. A step-seeded level — an element
-/// position, or an accepted stop's continuation, which owns its own
-/// trail exactly as the recursion's nested call did — drops the trail
-/// with the expansion: the frames below it are some other expansion's
-/// suspended machinery, never its parent.
-pub(super) fn qpp_finish(frames: &mut Vec<Frame<'_>>) {
-    let level = match frames.pop() {
-        Some(Frame::Qpp(level)) => level,
-        _ => unreachable!("qpp_finish runs with a repetition level on top"),
-    };
-    let mut trail = level.trail.expect("a finishing level holds its trail");
-    let Some(owner) = level.parent else {
-        // Step-seeded: the trail dies with the expansion.
+fn qpp_finish_level(frames: &mut [Frame<'_>], parent: Option<usize>, mut trail: GpmState) {
+    let Some(owner) = parent else {
         return;
     };
-    let Some(Frame::Qpp(parent)) = frames.get_mut(owner) else {
-        unreachable!("a descent-pushed level finishes on its parent")
+    let Some(Frame::Qpp(parent_level)) = frames.get_mut(owner) else {
+        unreachable!("a descent-pushed level finishes on its parent");
     };
-    trail.nodes.truncate(parent.marks.0);
-    trail.rels.truncate(parent.marks.1);
-    parent.trail = Some(trail);
+    match parent_level.phase {
+        QppPhase::WaitingChild => {
+            trail.nodes.truncate(parent_level.marks.0);
+            trail.rels.truncate(parent_level.marks.1);
+            parent_level.phase = QppPhase::Body(trail);
+        }
+        _ => unreachable!("a descent-pushed level finishes on a WaitingChild parent"),
+    }
 }

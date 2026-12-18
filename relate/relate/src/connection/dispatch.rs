@@ -90,7 +90,7 @@ impl Connection {
         let logical = facts.plan.logical.as_ref();
         let arm = if let Err(e) = self.run_checkpoint_call(facts.stamp.calls_checkpoint) {
             ArmRun::NotAdmitted(Err(e))
-        } else if let Some(txn) = self.txn.as_ref() {
+        } else if let Some(txn) = self.txn.open() {
             self.txn_arm(txn, facts, params, cypher, token, profile_metrics)
                 .unwrap_or_else(ArmRun::Refused)
         } else if self.auto_commit_write(facts.stamp.write_route) {
@@ -186,7 +186,7 @@ impl Connection {
         self.inner.pause_admitted_read();
         let mut request =
             self.exec_request(facts.plan.logical.as_ref(), params, cypher, profile_metrics);
-        if self.txn.is_none() {
+        if !self.txn.is_open() {
             request.physical = facts.plan.physical.as_deref();
         }
         let admission = ReadAdmission {
@@ -263,7 +263,7 @@ impl Connection {
         facts: &RenderFacts<'_>,
     ) -> ExecGraph<'a> {
         let target = self.dispatch_target(facts.admin, facts.namespace);
-        Self::statement_view(target, self.txn.as_ref().map(|txn| &txn.scratch))
+        Self::statement_view(target, self.overlay_scratch())
     }
 
     fn dispatch_target(

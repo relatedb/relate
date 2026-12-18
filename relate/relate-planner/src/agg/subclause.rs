@@ -16,29 +16,24 @@ use super::{grouping_keys, leaf_allowed_as_group, projection_aggregates, Imports
 use crate::binding::Env;
 use crate::expr_check::ExprCtx;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProjectionMode {
+    Plain,
+    Aggregating { drops_row: bool },
+}
+
 /// One clause's aggregating-projection facts, built once at the clause
-/// boundary and threaded through the subclause checks: the projection's
-/// items and explicit keys, the CALL-subquery imports, the incoming
-/// scope, and the DISTINCT flag — with the derived grouping keys and
-/// output names computed once in the constructor and the aggregating
-/// gate ([`projection_aggregates`]) carried beside them, so no check
-/// re-derives a clause-level fact.
+/// boundary and threaded through the subclause checks.
 pub(crate) struct SubclauseScope<'a> {
     items: &'a [Projection],
     group_by: Option<&'a [Expr]>,
     imports: &'a Imports,
     outer_names: &'a Env,
-    /// Whether the clause aggregates — an aggregate item, an explicit
-    /// `GROUP BY`, or `DISTINCT` (whose items are the grouping keys,
-    /// ADR-0453) — the one gate, decided once.
-    aggregating: bool,
+    mode: ProjectionMode,
     /// The clause's grouping keys, derived once.
     group_keys: Vec<&'a Expr>,
     /// The projection's output names, derived once.
     names: Vec<String>,
-    /// Whether the projection drops incoming names from its row: it
-    /// aggregates and has no `*` item, decided once.
-    drops_row: bool,
     /// Output names the same clause re-introduces as non-aggregating
     /// constants (mentioning no variable), derived once so every ORDER BY /
     /// WHERE check shares it.
@@ -53,27 +48,31 @@ impl<'a> SubclauseScope<'a> {
         imports: &'a Imports,
         outer_names: &'a Env,
     ) -> Self {
-        let aggregating = projection_aggregates(items, group_by, distinct);
+        let mode = if projection_aggregates(items, group_by, distinct) {
+            ProjectionMode::Aggregating {
+                drops_row: !items.iter().any(|i| matches!(i.expr, Expr::Star)),
+            }
+        } else {
+            ProjectionMode::Plain
+        };
         let group_keys = grouping_keys(items, group_by);
         let names = output_names(items);
-        let drops_row = aggregating && !items.iter().any(|i| matches!(i.expr, Expr::Star));
         let reintroduced = reintroduced_names(items, &names);
         Self {
             items,
             group_by,
             imports,
             outer_names,
-            aggregating,
+            mode,
             group_keys,
             names,
-            drops_row,
             reintroduced,
         }
     }
 
     /// The one aggregating gate, decided once in the constructor.
     pub(crate) fn aggregating(&self) -> bool {
-        self.aggregating
+        matches!(self.mode, ProjectionMode::Aggregating { .. })
     }
 
     /// Whether `expr` verbatim restates one of the clause's projection
@@ -87,10 +86,11 @@ impl<'a> SubclauseScope<'a> {
     /// aggregates, a non-aggregating expression may only read grouping
     /// keys and projected names.
     fn check_subclause_expr(&self, expr: &Expr, context: &str) -> Result<()> {
-        if !self.aggregating || is_agg_expr(expr) {
-            return Ok(());
+        match self.mode {
+            ProjectionMode::Plain => Ok(()),
+            ProjectionMode::Aggregating { .. } if is_agg_expr(expr) => Ok(()),
+            ProjectionMode::Aggregating { .. } => check_post_projection_leaves(self, expr, context),
         }
-        check_post_projection_leaves(self, expr, context)
     }
 
     /// The one per-key validation of a projection's ORDER BY.
@@ -141,8 +141,11 @@ impl<'a> SubclauseScope<'a> {
     /// variable `a` there is refused. A plain `DISTINCT a AS x` row carries
     /// only `x`, so `a` is dropped.
     fn row_dropped(&self) -> Vec<String> {
-        if !self.drops_row {
-            return Vec::new();
+        match self.mode {
+            ProjectionMode::Plain | ProjectionMode::Aggregating { drops_row: false } => {
+                return Vec::new();
+            }
+            ProjectionMode::Aggregating { drops_row: true } => {}
         }
         self.outer_names
             .keys()
@@ -473,7 +476,7 @@ pub(crate) fn reject_order_by_agg(
     imports: &Imports,
 ) -> Result<()> {
     let order_has_agg = order.iter().any(|o| is_agg_expr(&o.expr));
-    if order_has_agg && !scope.aggregating {
+    if order_has_agg && !scope.aggregating() {
         return Err(Error::syntax(
             "InvalidAggregation: aggregation functions are not allowed in ORDER BY when clause has no aggregation",
         ));
@@ -562,4 +565,47 @@ fn leaf_allowed_in_subclause(
     base.with_str(|text| output_names.iter().any(|name| name == text))
         || (matches!(leaf, Expr::Property { .. } | Expr::DynamicProperty { .. })
             && group_keys.iter().any(|key| matches!(key, Expr::Star)))
+}
+
+#[cfg(test)]
+mod projection_mode_tests {
+    use super::*;
+    use crate::binding::Binding;
+    use relate_names::SmallName;
+
+    #[test]
+    fn subclause_scope_mode_reflects_aggregation_and_star() {
+        let mut outer = Env::new();
+        outer.insert("a".to_string(), Binding::Value);
+        let imports = Imports::new();
+
+        let plain_items = [Projection {
+            expr: Expr::Variable(SmallName::from_name("a")),
+            alias: None,
+            source_text: None,
+        }];
+        let plain = SubclauseScope::new(&plain_items, None, false, &imports, &outer);
+        assert_eq!(plain.mode, ProjectionMode::Plain);
+        assert!(!plain.aggregating());
+        assert!(plain.row_dropped().is_empty());
+
+        let distinct = SubclauseScope::new(&plain_items, None, true, &imports, &outer);
+        assert_eq!(
+            distinct.mode,
+            ProjectionMode::Aggregating { drops_row: true }
+        );
+        assert!(distinct.aggregating());
+
+        let star_items = [Projection {
+            expr: Expr::Star,
+            alias: None,
+            source_text: None,
+        }];
+        let distinct_star = SubclauseScope::new(&star_items, None, true, &imports, &outer);
+        assert_eq!(
+            distinct_star.mode,
+            ProjectionMode::Aggregating { drops_row: false }
+        );
+        assert!(distinct_star.row_dropped().is_empty());
+    }
 }

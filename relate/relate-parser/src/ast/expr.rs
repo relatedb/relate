@@ -156,18 +156,34 @@ pub enum MapProjectionItem {
     KeyValue(SmallName, Expr),
 }
 
-/// Property access like n.prop.
+/// Static `.prop` or dynamic `[<expr>]` key of a [`PropertyAccess`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum PropertyKey {
+    Static(SmallName),
+    Dynamic(Expr),
+}
+
+/// Property access like `n.prop` or dynamic `n[<expr>]` in `SET`/`REMOVE`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PropertyAccess {
     pub expr: Expr,
-    pub property: SmallName,
-    /// CIP-131: when a SET/REMOVE target uses the dynamic-property bracket
-    /// form (`n[<expr>]`) instead of the static `n.prop` form, the property
-    /// key is computed at runtime from this expression rather than being the
-    /// statically-known `property` string (which is left empty). `None` for
-    /// every static `.prop` access, keeping `property` back-compatible for
-    /// all existing (non-SET/REMOVE) uses of `PropertyAccess`.
-    pub key_expr: Option<Expr>,
+    pub key: PropertyKey,
+}
+
+impl PropertyAccess {
+    pub fn static_property(&self) -> Option<&SmallName> {
+        match &self.key {
+            PropertyKey::Static(name) => Some(name),
+            PropertyKey::Dynamic(_) => None,
+        }
+    }
+
+    pub fn dynamic_key(&self) -> Option<&Expr> {
+        match &self.key {
+            PropertyKey::Dynamic(expr) => Some(expr),
+            PropertyKey::Static(_) => None,
+        }
+    }
 }
 
 /// Function call like count(x).
@@ -583,20 +599,60 @@ pub struct ShortestPathExpr {
     pub all: bool,
 }
 
-/// expr[index] or expr[from..to]
+/// Indexing or slicing form of a [`SubscriptExpr`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum SubscriptKind {
+    Index(Expr),
+    Slice {
+        from: Option<Expr>,
+        to: Option<Expr>,
+    },
+}
+
+impl SubscriptKind {
+    pub fn index(&self) -> Option<&Expr> {
+        match self {
+            Self::Index(expr) => Some(expr),
+            Self::Slice { .. } => None,
+        }
+    }
+
+    pub fn is_slice(&self) -> bool {
+        matches!(self, Self::Slice { .. })
+    }
+}
+
+/// `expr[index]` or `expr[from..to]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubscriptExpr {
     pub expr: Expr,
-    pub index: Option<Expr>,
-    pub from: Option<Expr>,
-    pub to: Option<Expr>,
-    pub slice: bool,
+    pub kind: SubscriptKind,
 }
 
-/// all/any/none/single(x IN list WHERE pred)
+/// List predicate quantifier (`all`, `any`, `none`, `single`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum QuantifierKind {
+    All,
+    Any,
+    None,
+    Single,
+}
+
+impl QuantifierKind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Any => "any",
+            Self::None => "none",
+            Self::Single => "single",
+        }
+    }
+}
+
+/// `all`/`any`/`none`/`single(x IN list WHERE pred)`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuantifierExpr {
-    pub quantifier: String,
+    pub quantifier: QuantifierKind,
     pub variable: SmallName,
     pub list: Expr,
     pub predicate: Option<Expr>,

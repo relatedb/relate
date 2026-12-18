@@ -126,7 +126,7 @@ fn check_element_traversal_bounds(
     match element {
         PatternElement::Node(_) => Ok(0),
         PatternElement::Relationship(rp) => {
-            if let Some(max_hops) = rp.max_hops {
+            if let Some(max_hops) = rp.length.max() {
                 check_hop_bound(max_hops, max_traversal_depth)?;
                 Ok(max_hops)
             } else {

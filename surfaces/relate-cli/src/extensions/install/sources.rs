@@ -16,8 +16,8 @@ use std::path::Path;
 
 use crate::extensions::github;
 use crate::extensions::manifest::Manifest;
-use crate::extensions::provenance::{Pin, SourceFacts};
-use crate::extensions::source::{Approval, GithubSpec, InstallArgs};
+use crate::extensions::provenance::Pin;
+use crate::extensions::source::{Approval, GithubSpec};
 use crate::extensions::trust::TrustStore;
 use crate::extensions::{channel, unpack};
 use crate::release_channel::download_route::probe_route_at;
@@ -43,62 +43,68 @@ pub(super) fn install_from_channel(
     name: &str,
     version: Option<&str>,
     staged: &Path,
-) -> Result<(SourceFacts, Manifest), InstallError> {
+) -> Result<(String, Manifest), InstallError> {
     let index = channel::fetch_verified_index()?;
     let base = crate::release_channel::download_route::release_download_base()?;
     install_from_index(&index, name, version, &base, staged)
 }
 
-/// The channel install's steps 2-4 (ADR-0431 §4) over an
-/// already-signature-verified `index`: resolve the row (step 2 — the name,
-/// the version, the protocol pre-check, the host platform's asset row),
-/// download the tarball through the route machinery at the direct-route
-/// `base` (step 3 — the route the env seam resolves, threaded as the
-/// parameter [`probe_route_at`] takes so the fixture-index driver can
-/// point it at a loopback route), verify its SHA256 against the signed
-/// row, and unpack into staging (step 4). The index arrives verified —
-/// step 1 ran at the caller — so nothing here re-checks the signature:
-/// the signed row's checksum is the artifact's authentication.
+struct PinnedTarball<'a> {
+    name: &'a str,
+    repo: &'a str,
+    base: &'a str,
+    tag: &'a str,
+    asset: &'a str,
+    sha256: &'a str,
+    token: Option<&'a str>,
+}
+
 pub(super) fn install_from_index(
     index: &channel::ChannelDocument,
     name: &str,
     version: Option<&str>,
     base: &str,
     staged: &Path,
-) -> Result<(SourceFacts, Manifest), InstallError> {
+) -> Result<(String, Manifest), InstallError> {
     let row = channel::resolve_row(index, name, version)?;
-    // The tarball is both the probe asset and the only needed asset
-    // (§1: asset downloads ride the probe-then-fallback route machinery).
     let token = crate::release_channel::env_nonempty("GITHUB_TOKEN")?;
-    let needed = [row.asset];
+    let manifest = probe_verified_tarball(
+        PinnedTarball {
+            name,
+            repo: crate::release_channel::REPO,
+            base,
+            tag: row.tag,
+            asset: row.asset,
+            sha256: &row.sha256,
+            token: token.as_deref(),
+        },
+        staged,
+    )?;
+    Ok((row.tag.to_string(), manifest))
+}
+
+fn probe_verified_tarball(
+    tarball: PinnedTarball<'_>,
+    staged: &Path,
+) -> Result<Manifest, InstallError> {
+    let needed = [tarball.asset];
     let probe = probe_route_at(
-        crate::release_channel::REPO,
-        base,
-        row.tag,
-        row.asset,
+        tarball.repo,
+        tarball.base,
+        tarball.tag,
+        tarball.asset,
         &needed,
-        token.as_deref(),
+        tarball.token,
         Some(&format!(
             "install the package from a local directory: \
-             relate extension install {name} --from DIR"
+             relate extension install {} --from DIR",
+            tarball.name
         )),
     )?;
-    // ADR-0358 §6's one fallback note, through the shared advisory sink.
     crate::print_advisory_note(probe.note.as_deref());
-    let tarball = probe.probe_bytes;
-    // Change nothing on a mismatch: the extensions dir keeps its prior state.
-    verify_checksum(row.asset, &row.sha256, &tarball)?;
-    let manifest = unpack_and_check(name, &tarball, staged)?;
-    Ok((
-        SourceFacts {
-            pin: None,
-            // The tag names the channel release that hosts the assets
-            // (§7's "the channel version": the version itself is the
-            // manifest's own field, the loud line reads it back).
-            source: row.tag.to_string(),
-        },
-        manifest,
-    ))
+    let bytes = probe.probe_bytes;
+    verify_checksum(tarball.asset, tarball.sha256, &bytes)?;
+    unpack_and_check(tarball.name, &bytes, staged)
 }
 
 /// The one checksum gate both pinned tiers apply to a fetched tarball: the
@@ -146,25 +152,11 @@ pub(super) fn install_from_url(
     name: &str,
     url: &str,
     staged: &Path,
-) -> Result<(SourceFacts, Manifest), InstallError> {
-    // The tier's transport gate: no signature covers a third-party
-    // tarball (§6), so the download itself is the trust act's integrity —
-    // a plaintext fetch is a man-in-the-middle's open microphone. The one
-    // shared predicate (`release_channel::http::approved_transport`) is
-    // the rule: https, or plain http to the loopback interface (no
-    // on-path attacker; the local fixture registry shape). A flag value
-    // outside the accepted vocabulary: the usage class (ADR-0431 §3),
-    // refused before any fetch.
+) -> Result<(String, Manifest), InstallError> {
     require_approved_transport("--url", url)?;
     let tarball = fetch(url, "the package tarball")?;
     let manifest = unpack_and_check(name, &tarball, staged)?;
-    Ok((
-        SourceFacts {
-            pin: None,
-            source: url.to_string(),
-        },
-        manifest,
-    ))
+    Ok((url.to_string(), manifest))
 }
 
 /// One staged-from source file's checks: a regular file (no symlink, the
@@ -203,7 +195,7 @@ pub(super) fn install_from_dir(
     name: &str,
     dir: &str,
     staged: &Path,
-) -> Result<(SourceFacts, Manifest), InstallError> {
+) -> Result<(String, Manifest), InstallError> {
     let source = Path::new(dir);
     let manifest_path = source.join(relate_codec_host::registry::MANIFEST_FILE);
     let manifest_bytes = std::fs::read(&manifest_path).map_err(|e| {
@@ -263,13 +255,7 @@ pub(super) fn install_from_dir(
         executable_mode,
         |dest| std::fs::copy(&executable, dest).map(|_| ()),
     )?;
-    Ok((
-        SourceFacts {
-            pin: None,
-            source: dir.to_string(),
-        },
-        manifest,
-    ))
+    Ok((dir.to_string(), manifest))
 }
 
 /// Decode a package's manifest bytes with the one refusal (ADR-0429 §6's
@@ -354,24 +340,16 @@ pub(super) fn install_from_url_files(
     name: &str,
     url: &str,
     staged: &Path,
-) -> Result<(SourceFacts, Manifest), InstallError> {
+) -> Result<(String, Manifest), InstallError> {
     use super::url_layout::{executable_url, github_raw_url, manifest_url};
     require_approved_transport("--from", url)?;
     let base = github_raw_url(url)?;
     let manifest_target = manifest_url(&base);
     let manifest_bytes = fetch(&manifest_target, "the package manifest")?;
     let manifest = decode_manifest(name, &manifest_bytes)?;
-    // Every load refusal runs before the second fetch: a manifest whose
-    // name disagrees, whose protocol the host does not speak, or whose
-    // executable escapes the package folder refuses here, before the
-    // executable's bytes are ever requested.
     check_manifest(name, &manifest)?;
     let executable_target = executable_url(&manifest_target, manifest.executable());
     let executable_bytes = fetch(&executable_target, "the executable")?;
-    // Stage the accounted set through the shared step — the same two
-    // files the local-directory tier copies. No member-mode field exists
-    // on this tier, so the executable lands with the fixed executable
-    // mode through the one masking policy.
     stage_accounted_set(
         staged,
         &manifest_bytes,
@@ -379,33 +357,17 @@ pub(super) fn install_from_url_files(
         0o755,
         |dest| std::fs::write(dest, &executable_bytes),
     )?;
-    Ok((
-        SourceFacts {
-            pin: None,
-            source: url.to_string(),
-        },
-        manifest,
-    ))
+    Ok((url.to_string(), manifest))
 }
 
-/// The GitHub pin tier's install (ADR-0449): resolve the pin over the
-/// REST API (tag → commit, release → platform asset and SHA256), compare
-/// it against the recorded pins (read-only — this step never writes the
-/// store) *before* any asset fetch, download through the
-/// probe-then-fallback route, verify the bytes against the resolved
-/// SHA256, and unpack under the closed contract. The resolved pin rides
-/// back inside the returned [`SourceFacts`]; the caller records it in the
-/// per-user trust store before the landing and rolls that entry back when
-/// the landing fails (`stage_and_land`), so the trust entry and the
-/// package commit together or not at all.
 pub(super) fn install_from_github(
+    name: &str,
     spec: &GithubSpec,
-    args: &InstallArgs,
+    approval: Option<&Approval>,
     github_route: GithubResolver<'_>,
     trust: &TrustStore,
     staged: &Path,
-) -> Result<(SourceFacts, Manifest), InstallError> {
-    let name = args.name.as_str();
+) -> Result<(String, Pin, Manifest), InstallError> {
     let route = github_route(&spec.repo)?;
     let resolved = github::resolve(
         &spec.repo,
@@ -415,41 +377,21 @@ pub(super) fn install_from_github(
         route.token.as_deref(),
     )?;
     let pin = resolved.pin(&spec.repo);
-    // The pin comparison, on local state plus the metadata the resolution
-    // just fetched: a moved pin refuses here, before the tarball request
-    // (ADR-0449's "refuses BEFORE any fetch").
-    compare_pin(name, trust.get(name), &pin, args.approval.as_ref())?;
+    compare_pin(name, trust.get(name), &pin, approval)?;
 
-    let needed = [resolved.asset.as_str()];
-    let probe = probe_route_at(
-        &spec.repo,
-        &route.download_base,
-        &pin.tag,
-        &resolved.asset,
-        &needed,
-        route.token.as_deref(),
-        Some(&format!(
-            "install the package from a local directory: \
-             relate extension install {name} --from DIR"
-        )),
-    )?;
-    // ADR-0358 §6's one fallback note, through the shared advisory sink.
-    crate::print_advisory_note(probe.note.as_deref());
-    let tarball = probe.probe_bytes;
-    verify_checksum(&resolved.asset, &pin.asset_sha256, &tarball)?;
-    let manifest = unpack_and_check(name, &tarball, staged)?;
-    // The asset verified against the resolved SHA256 and the package passed
-    // every load check; the pin rides back in the provenance and is
-    // recorded by the caller around the landing (ADR-0449: a re-approval
-    // updates the recorded pin only after verification — and a failed
-    // install leaves the previous pin in place).
-    Ok((
-        SourceFacts {
-            source: format!("{}@{}", spec.repo, pin.tag),
-            pin: Some(pin),
+    let manifest = probe_verified_tarball(
+        PinnedTarball {
+            name,
+            repo: &spec.repo,
+            base: &route.download_base,
+            tag: &pin.tag,
+            asset: &resolved.asset,
+            sha256: &pin.asset_sha256,
+            token: route.token.as_deref(),
         },
-        manifest,
-    ))
+        staged,
+    )?;
+    Ok((format!("{}@{}", spec.repo, pin.tag), pin, manifest))
 }
 
 /// The pin comparison (ADR-0449): a first install (no recorded pin) is

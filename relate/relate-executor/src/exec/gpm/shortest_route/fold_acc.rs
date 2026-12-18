@@ -19,29 +19,33 @@ pub(super) fn offer_accs(
     count: u128,
 ) -> Result<bool> {
     for (spec, acc) in specs.iter().zip(accs.iter_mut()) {
-        let ok = match spec {
-            ShortAggSpec::CountAlways => acc.offer_count(count),
-            ShortAggSpec::CountNonNull(expr) => {
+        let ok = match (spec, acc) {
+            (ShortAggSpec::CountAlways, ShortAcc::Count(total)) => checked_add_u128(total, count),
+            (ShortAggSpec::CountNonNull(expr), ShortAcc::Count(total)) => {
                 let val = eval(ctx.graph, eval_row, expr, ctx.params)?;
-                acc.offer_non_null(&val, count)
+                val.is_null() || checked_add_u128(total, count)
             }
-            ShortAggSpec::CountDistinct(expr) => {
+            (ShortAggSpec::CountDistinct(expr), ShortAcc::CountDistinct(set)) => {
                 let val = eval(ctx.graph, eval_row, expr, ctx.params)?;
-                acc.offer_distinct(&val)?
-            }
-            ShortAggSpec::Extreme(_, expr) => {
-                let val = eval(ctx.graph, eval_row, expr, ctx.params)?;
-                acc.offer_extreme(val);
+                if !val.is_null() {
+                    set.insert_value(&val)?;
+                }
                 true
             }
-            ShortAggSpec::Sum(expr) => {
+            (ShortAggSpec::Extreme(_, expr), ShortAcc::Extreme(kind, best)) => {
                 let val = eval(ctx.graph, eval_row, expr, ctx.params)?;
-                acc.offer_sum(&val, count)
+                extreme_offer(best, *kind, val, Value::order_by_cmp);
+                true
             }
-            ShortAggSpec::Avg(expr) => {
+            (ShortAggSpec::Sum(expr), ShortAcc::Sum(sum)) => {
                 let val = eval(ctx.graph, eval_row, expr, ctx.params)?;
-                acc.offer_avg(&val, count)
+                sum.offer(&val, count)
             }
+            (ShortAggSpec::Avg(expr), ShortAcc::Avg { sum, count: n }) => {
+                let val = eval(ctx.graph, eval_row, expr, ctx.params)?;
+                offer_avg(sum, n, &val, count)
+            }
+            _ => unreachable!("ShortAcc variant created by ShortAcc::new matches ShortAggSpec"),
         };
         if !ok {
             return Ok(false);
@@ -50,89 +54,46 @@ pub(super) fn offer_accs(
     Ok(true)
 }
 
-pub(super) enum ShortAcc {
-    Count(u128),
-    CountDistinct(DistinctSet),
-    Extreme(Extreme, Option<Value>),
-    Sum {
-        int_sum: i128,
-        float_sum: f64,
-        is_float: bool,
-    },
-    Avg {
-        sum: f64,
-        count: u128,
-    },
+fn checked_add_u128(total: &mut u128, count: u128) -> bool {
+    match total.checked_add(count) {
+        Some(next) => {
+            *total = next;
+            true
+        }
+        None => false,
+    }
 }
 
-impl ShortAcc {
-    pub(super) fn new(spec: &ShortAggSpec) -> Self {
-        match spec {
-            ShortAggSpec::CountAlways | ShortAggSpec::CountNonNull(_) => Self::Count(0),
-            ShortAggSpec::CountDistinct(_) => Self::CountDistinct(DistinctSet::default()),
-            ShortAggSpec::Extreme(kind, _) => Self::Extreme(*kind, None),
-            ShortAggSpec::Sum(_) => Self::Sum {
-                int_sum: 0,
-                float_sum: 0.0,
-                is_float: false,
-            },
-            ShortAggSpec::Avg(_) => Self::Avg { sum: 0.0, count: 0 },
+fn offer_avg(sum: &mut f64, n: &mut u128, val: &Value, count: u128) -> bool {
+    match val {
+        Value::Null => true,
+        Value::Int(v) => {
+            *sum += (*v as f64) * (count as f64);
+            checked_add_u128(n, count)
         }
-    }
-
-    fn offer_count(&mut self, count: u128) -> bool {
-        let Self::Count(total) = self else {
-            unreachable!();
-        };
-        match total.checked_add(count) {
-            Some(next) => {
-                *total = next;
-                true
-            }
-            None => false,
+        Value::Float(f) => {
+            *sum += f * (count as f64);
+            checked_add_u128(n, count)
         }
+        _ => false,
     }
+}
 
-    fn offer_non_null(&mut self, val: &Value, count: u128) -> bool {
-        if val.is_null() {
-            return true;
-        }
-        self.offer_count(count)
-    }
+pub(super) enum SumAcc {
+    Int(i128),
+    Float(f64),
+}
 
-    fn offer_distinct(&mut self, val: &Value) -> Result<bool> {
-        let Self::CountDistinct(set) = self else {
-            unreachable!();
-        };
-        if !val.is_null() {
-            set.insert_value(val)?;
-        }
-        Ok(true)
-    }
-
-    fn offer_extreme(&mut self, val: Value) {
-        let Self::Extreme(kind, best) = self else {
-            unreachable!();
-        };
-        extreme_offer(best, *kind, val, Value::order_by_cmp);
-    }
-
-    fn offer_sum(&mut self, val: &Value, count: u128) -> bool {
-        let Self::Sum {
-            int_sum,
-            float_sum,
-            is_float,
-        } = self
-        else {
-            unreachable!();
-        };
+impl SumAcc {
+    fn offer(&mut self, val: &Value, count: u128) -> bool {
         match val {
             Value::Null => true,
-            Value::Int(n) => {
-                if *is_float {
+            Value::Int(n) => match self {
+                Self::Float(float_sum) => {
                     *float_sum += (*n as f64) * (count as f64);
                     true
-                } else {
+                }
+                Self::Int(int_sum) => {
                     let Ok(c) = i128::try_from(count) else {
                         return false;
                     };
@@ -145,46 +106,47 @@ impl ShortAcc {
                     *int_sum = next;
                     true
                 }
-            }
+            },
             Value::Float(f) => {
-                if !*is_float {
-                    *float_sum = *int_sum as f64;
-                    *is_float = true;
+                let added = f * (count as f64);
+                match self {
+                    Self::Int(int_sum) => {
+                        *self = Self::Float((*int_sum as f64) + added);
+                    }
+                    Self::Float(float_sum) => {
+                        *float_sum += added;
+                    }
                 }
-                *float_sum += f * (count as f64);
                 true
             }
             _ => false,
         }
     }
 
-    fn offer_avg(&mut self, val: &Value, count: u128) -> bool {
-        let Self::Avg { sum, count: n } = self else {
-            unreachable!();
-        };
-        match val {
-            Value::Null => true,
-            Value::Int(v) => {
-                *sum += (*v as f64) * (count as f64);
-                match n.checked_add(count) {
-                    Some(next) => {
-                        *n = next;
-                        true
-                    }
-                    None => false,
-                }
-            }
-            Value::Float(f) => {
-                *sum += f * (count as f64);
-                match n.checked_add(count) {
-                    Some(next) => {
-                        *n = next;
-                        true
-                    }
-                    None => false,
-                }
-            }
-            _ => false,
+    fn finish(self) -> Option<Value> {
+        match self {
+            Self::Float(float_sum) => Some(Value::Float(float_sum)),
+            Self::Int(int_sum) => i64::try_from(int_sum).ok().map(Value::Int),
+        }
+    }
+}
+
+pub(super) enum ShortAcc {
+    Count(u128),
+    CountDistinct(DistinctSet),
+    Extreme(Extreme, Option<Value>),
+    Sum(SumAcc),
+    Avg { sum: f64, count: u128 },
+}
+
+impl ShortAcc {
+    pub(super) fn new(spec: &ShortAggSpec) -> Self {
+        match spec {
+            ShortAggSpec::CountAlways | ShortAggSpec::CountNonNull(_) => Self::Count(0),
+            ShortAggSpec::CountDistinct(_) => Self::CountDistinct(DistinctSet::default()),
+            ShortAggSpec::Extreme(kind, _) => Self::Extreme(*kind, None),
+            ShortAggSpec::Sum(_) => Self::Sum(SumAcc::Int(0)),
+            ShortAggSpec::Avg(_) => Self::Avg { sum: 0.0, count: 0 },
         }
     }
 
@@ -193,17 +155,7 @@ impl ShortAcc {
             Self::Count(total) => i64::try_from(total).ok().map(Value::Int),
             Self::CountDistinct(set) => i64::try_from(set.len()).ok().map(Value::Int),
             Self::Extreme(_, best) => Some(best.unwrap_or(Value::Null)),
-            Self::Sum {
-                int_sum,
-                float_sum,
-                is_float,
-            } => {
-                if is_float {
-                    Some(Value::Float(float_sum))
-                } else {
-                    i64::try_from(int_sum).ok().map(Value::Int)
-                }
-            }
+            Self::Sum(sum) => sum.finish(),
             Self::Avg { sum, count } => {
                 if count == 0 {
                     Some(Value::Null)
@@ -212,5 +164,28 @@ impl ShortAcc {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sum_acc_promotes_int_to_float_and_refuses_overflow() {
+        let mut acc = SumAcc::Int(0);
+        assert!(acc.offer(&Value::Null, 5));
+        assert!(acc.offer(&Value::Int(3), 2));
+        assert!(acc.offer(&Value::Float(0.5), 4));
+        assert!(acc.offer(&Value::Int(2), 1));
+        assert_eq!(acc.finish(), Some(Value::Float(10.0)));
+
+        let mut int_only = SumAcc::Int(0);
+        assert!(int_only.offer(&Value::Int(4), 3));
+        assert!(!int_only.offer(&Value::String("x".into()), 1));
+        assert_eq!(int_only.finish(), Some(Value::Int(12)));
+
+        let mut overflow = SumAcc::Int(i128::MAX);
+        assert!(!overflow.offer(&Value::Int(1), 1));
     }
 }

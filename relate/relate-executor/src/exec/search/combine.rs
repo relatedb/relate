@@ -11,7 +11,7 @@ use relate_model::EntityKind;
 
 use crate::ctx::ExecCtx;
 use crate::eval::eval;
-use crate::exec::candidates::{ranked_candidates, TopWindow};
+use crate::exec::candidates::ranked_candidates;
 use crate::hash_seed::IdMap;
 use crate::memory::id_map_heap;
 use crate::metrics::{
@@ -125,7 +125,7 @@ pub(super) fn combine_candidates(
         for (rank, (candidate, _score)) in fetched
             .candidates
             .into_iter()
-            .skip(source_window.skip)
+            .skip(source_window.skip())
             .enumerate()
         {
             let id = candidate_entity_id(&candidate)?;
@@ -149,7 +149,7 @@ pub(super) fn combine_candidates(
     // descending, id ascending on ties) without ever holding the whole
     // fused set sorted — the window is the caller's once-stated fused
     // window (see [`spec_window`]).
-    let mut top = TopWindow::new(0, window.limit);
+    let mut top = window.top_window(0, fused.len());
     for (id, score) in &fused {
         top.push(*score, *id);
     }

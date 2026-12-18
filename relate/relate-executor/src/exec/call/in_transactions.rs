@@ -67,8 +67,6 @@ pub(crate) fn exec_call_in_transactions<'a>(
         }
         None => (None, None),
     };
-    // The batch loop pulls its input as its consumer pulls it, so the
-    // input's pending work stays pending through the arm (ADR-0859).
     Ok(rows.wrap_completing(
         |input| InTransactionsRows {
             graph,
@@ -77,84 +75,103 @@ pub(crate) fn exec_call_in_transactions<'a>(
             spec,
             tx,
             batch_pass,
-            // The input is a pull stream: the arm holds one batch's rows,
-            // never the statement's whole input (ADR-0660's retain
-            // disposition). An empty input resolves nothing and runs no
-            // batch — the batch-size/concurrency expressions have no row
-            // to evaluate against (a fabricated empty row would silently
-            // read null; ADR-0335).
             input,
-            batch_size: None,
-            batch_index: 0,
-            budget_floor: None,
             status_name,
             profile,
-            pending: None,
-            breaking: false,
-            drain: ResidualDrain::default(),
-            done: false,
+            phase: TxPhase::Unstarted,
         },
         record,
     ))
 }
 
-/// The arm's emitted rows (ADR-0660): each pull runs the next
-/// `CALL { … } IN TRANSACTIONS` batch — its body, its commit, its
-/// `ON ERROR` rows — and hands that one batch's rows to the consumer
-/// before the next batch starts, so the statement's output is never
-/// accumulated.
+enum HandledFailure {
+    Continue,
+    Break,
+}
+
+enum BatchTransition<P, D> {
+    Continue(Option<P>),
+    Break { pending: Option<P>, drain: D },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum TxPhase<P = InstalledBatch, D = ResidualDrain> {
+    Unstarted,
+    Running {
+        batch_size: usize,
+        budget_floor: u64,
+        batch_index: usize,
+        pending: Option<P>,
+    },
+    Breaking {
+        pending: Option<P>,
+        drain: D,
+    },
+    Done,
+}
+
+impl<P, D> TxPhase<P, D> {
+    fn next_pending_row<R>(&mut self, pull: impl FnOnce(&mut P) -> Option<R>) -> Option<R> {
+        let pending = match self {
+            Self::Running { pending, .. } | Self::Breaking { pending, .. } => pending,
+            Self::Unstarted | Self::Done => return None,
+        };
+        if let Some(installed) = pending.as_mut() {
+            if let Some(row) = pull(installed) {
+                return Some(row);
+            }
+            *pending = None;
+        }
+        None
+    }
+
+    fn after_batch(
+        batch_size: usize,
+        budget_floor: u64,
+        next_batch_index: usize,
+        step: BatchTransition<P, D>,
+    ) -> Self {
+        match step {
+            BatchTransition::Continue(pending) => Self::Running {
+                batch_size,
+                budget_floor,
+                batch_index: next_batch_index,
+                pending,
+            },
+            BatchTransition::Break { pending, drain } => Self::Breaking { pending, drain },
+        }
+    }
+}
+
 struct InTransactionsRows<'a> {
     graph: &'a ExecGraph<'a>,
     params: &'a BTreeMap<String, Value>,
     qctx: QueryCtx<'a>,
-    /// The body and its importing scope, kept whole (the one bundle the
-    /// planner hands the arm) — the strategy helpers take it by reference
-    /// and the null-pad/report sites read its fields.
     spec: SubquerySpec<'a>,
-    /// The batch-pass admission (ADR-0669), classified once per statement
-    /// in the constructor: `true` when the body runs as one clause-engine
-    /// pass over the whole batch instead of one nested invocation per row.
     batch_pass: bool,
     tx: &'a relate_ir::InTransactions,
-    /// The input rows, pulled a batch at a time.
     input: RowStream<'a>,
-    /// The resolved rows per transaction; resolved once, on the first
-    /// batch, from that batch's first row (`None` while no row has been
-    /// pulled, so an empty input never evaluates the option expressions).
-    batch_size: Option<usize>,
-    /// 0-based batch number, for the transaction id.
-    batch_index: usize,
-    /// The nested-evaluation count this call started with (ADR-0845), read
-    /// at its first batch: every batch's budget window opens on it.
-    budget_floor: Option<u64>,
-    /// The `REPORT STATUS AS <name>` column.
     status_name: Option<String>,
-    /// The arm's PROFILE batch facts (REL8-2047), `Some` exactly when a
-    /// PROFILE position was attached — the batch loop's counters and
-    /// per-batch maxima, noted once per finished batch and read by the
-    /// stream's parked record when the consumer is done. `None` keeps an
-    /// unprofiled run at zero cost per batch.
     profile: Option<std::rc::Rc<InTxStats>>,
-    /// The batch in hand, or `None` once it is spent.
-    pending: Option<InstalledBatch>,
-    /// `ON ERROR BREAK`: the remaining input rows never started a
-    /// transaction, so each is emitted as a null-padded row, a bounded
-    /// drain batch per pull (`in_tx_drain.rs`).
-    breaking: bool,
-    /// The residual drain's own state (REL8-2706, `in_tx_drain.rs`).
-    drain: ResidualDrain,
-    done: bool,
+    phase: TxPhase,
 }
 
-/// The batch in hand: its rows are emitted one per pull, and the workspace
-/// reservation it carries is released when the batch is dropped — one
-/// value, so the charge can never be replaced apart from the rows it
-/// bounds.
 struct InstalledBatch {
     rows: std::vec::IntoIter<Row>,
-    /// Held, never read: its lifetime is the point — dropped with the
-    /// batch, so the reservation is released the moment the rows are spent.
     _charge: WorkspaceCharge,
+}
+
+impl InstalledBatch {
+    fn from_charged(batch: ChargedRows) -> Option<Self> {
+        let (rows, charge) = batch.into_parts();
+        if rows.is_empty() {
+            return None;
+        }
+        Some(Self {
+            rows: rows.into_iter(),
+            _charge: charge,
+        })
+    }
 }
 
 impl Iterator for InTransactionsRows<'_> {
@@ -162,99 +179,97 @@ impl Iterator for InTransactionsRows<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            // Emit the batch in hand, one row per pull; drop it (and with
-            // it its reservation) the moment it is spent.
-            if let Some(installed) = self.pending.as_mut() {
-                match installed.rows.next() {
-                    Some(row) => return Some(Ok(row)),
-                    None => self.pending = None,
-                }
-            }
-            if self.done {
-                return None;
+            if let Some(row) = self.phase.next_pending_row(|b| b.rows.next()) {
+                return Some(Ok(row));
             }
             match self.advance() {
                 Ok(true) => {}
                 Ok(false) => return None,
-                Err(error) => {
-                    self.done = true;
-                    return Some(Err(error));
-                }
+                Err(error) => return Some(Err(error)),
             }
         }
     }
 }
 
 impl InTransactionsRows<'_> {
-    /// Run the next batch and put its output rows in hand; `false` once the
-    /// input is spent. A failed batch under `ON ERROR BREAK` puts the
-    /// remaining input rows in hand a bounded drain batch at a time.
     fn advance(&mut self) -> Result<bool> {
-        let Some(rows) = self.next_batch()? else {
-            return Ok(false);
-        };
-        self.install(rows);
-        Ok(true)
-    }
-
-    /// Produce the next batch — the `ON ERROR BREAK` drain row, or the next
-    /// transaction's output — or `None` once the input is spent. Production
-    /// and installation are separate so `advance` has one tail.
-    fn next_batch(&mut self) -> Result<Option<ChargedRows>> {
-        if self.breaking {
-            return self.drain.next_batch(
-                self.graph,
-                &self.spec,
-                &mut self.input,
-                self.status_name.as_deref(),
-            );
+        // Take the phase leaving `Done` behind so any early `?` error or
+        // exhaustion (`Ok(false)`) leaves the iterator in `TxPhase::Done`.
+        match std::mem::replace(&mut self.phase, TxPhase::Done) {
+            TxPhase::Done => Ok(false),
+            TxPhase::Unstarted => {
+                let Some(first) = self.input.next_row()? else {
+                    return Ok(false);
+                };
+                let batch_size = resolve_batch_options(self.graph, &first, self.tx, self.params)?;
+                let budget_floor = self.graph.nested_evals().count();
+                self.phase = self.pull_and_run_batch(first, batch_size, budget_floor, 0)?;
+                Ok(true)
+            }
+            TxPhase::Running {
+                batch_size,
+                budget_floor,
+                batch_index,
+                ..
+            } => {
+                let Some(first) = self.input.next_row()? else {
+                    return Ok(false);
+                };
+                self.phase =
+                    self.pull_and_run_batch(first, batch_size, budget_floor, batch_index)?;
+                Ok(true)
+            }
+            TxPhase::Breaking { mut drain, .. } => {
+                let Some(batch) = drain.next_batch(
+                    self.graph,
+                    &self.spec,
+                    &mut self.input,
+                    self.status_name.as_deref(),
+                )?
+                else {
+                    return Ok(false);
+                };
+                self.phase = TxPhase::Breaking {
+                    pending: InstalledBatch::from_charged(batch),
+                    drain,
+                };
+                Ok(true)
+            }
         }
-        match self.pull_batch()? {
-            Some(batch) => Ok(Some(self.run_batch(batch)?)),
-            None => Ok(None),
-        }
     }
 
-    /// Install a batch: its rows are emitted before the next batch runs, and
-    /// its workspace reservation is held beside them for exactly that
-    /// lifetime — installing replaces (and so releases) the previous
-    /// batch's, so the consumer's held rows are billed across its pulls.
-    fn install(&mut self, batch: ChargedRows) {
-        let (rows, charge) = batch.into_parts();
-        self.pending = Some(InstalledBatch {
-            rows: rows.into_iter(),
-            _charge: charge,
-        });
+    fn pull_and_run_batch(
+        &mut self,
+        first: Row,
+        batch_size: usize,
+        budget_floor: u64,
+        batch_index: usize,
+    ) -> Result<TxPhase> {
+        let batch = ChargedRows::fill(&mut self.input, Some(first), batch_size, Ok)?;
+        let step = self.run_batch(batch, budget_floor, batch_index)?;
+        Ok(TxPhase::after_batch(
+            batch_size,
+            budget_floor,
+            batch_index + 1,
+            step,
+        ))
     }
 
-    /// Run one batch and answer the rows to install: the body's output on
-    /// success, or the `ON ERROR` report rows of a handled failure (whose
-    /// batch was rolled back). `ON ERROR FAIL` propagates the error; `BREAK`
-    /// arms `self.breaking`, so the remaining input rows report as never
-    /// started.
-    fn run_batch(&mut self, batch: ChargedRows) -> Result<ChargedRows> {
-        // Each batch is its own nested-evaluation budget window
-        // (ADR-0845), opened on the count this call started with: the
-        // counter is the batch's, never the earlier batches', and never
-        // below an enclosing body's count.
-        let floor = *self
-            .budget_floor
-            .get_or_insert_with(|| self.graph.nested_evals().count());
-        self.graph.open_budget_window(floor);
+    fn run_batch(
+        &self,
+        batch: ChargedRows,
+        budget_floor: u64,
+        batch_index: usize,
+    ) -> Result<BatchTransition<InstalledBatch, ResidualDrain>> {
+        self.graph.open_budget_window(budget_floor);
         let snapshot = self.graph.scratch_snapshot();
-        let tx_id = format!("relate-inner-{}", self.batch_index + 1);
-        self.batch_index += 1;
-        // The batch's PROFILE accounting (REL8-2047), opened with its
-        // marks before the body runs — the one value the commit's peaks
-        // and both notes go through.
+        let tx_id = format!("relate-inner-{}", batch_index + 1);
         let profile = BatchProfile::open(self.profile.as_ref(), self.graph);
         match self.attempt_batch(&batch, &tx_id, &profile) {
-            Ok(batch_out) => Ok(batch_out),
+            Ok(batch_out) => Ok(BatchTransition::Continue(InstalledBatch::from_charged(
+                batch_out,
+            ))),
             Err(error) => {
-                // The failed batch's facts note before the restore: the
-                // scratch it created is still measurable, and every
-                // failure policy — CONTINUE, BREAK and FAIL alike —
-                // rolled this batch back.
                 profile.rolled_back(batch.rows());
                 self.graph.restore_scratch(snapshot);
                 self.report_failed_batch(&batch, &tx_id, error)
@@ -338,40 +353,20 @@ impl InTransactionsRows<'_> {
         Ok(batch_out)
     }
 
-    /// The `ON ERROR` half of a failed, already rolled-back batch: decode
-    /// the failure policy once (`FAIL` propagates the error, `BREAK` arms
-    /// `self.breaking`, `CONTINUE` goes on), then answer the report rows —
-    /// the failed batch's own rows are gone with the rollback.
     fn report_failed_batch(
-        &mut self,
+        &self,
         batch: &ChargedRows,
         tx_id: &str,
         error: Error,
-    ) -> Result<ChargedRows> {
-        // A refusal that belongs to the statement, not the batch, is never
-        // absorbed by `ON ERROR CONTINUE`/`BREAK`: a cancellation — the
-        // caller's stop or the statement deadline (ADR-0692) — would run
-        // on past the deadline, and the nested-evaluation budget
-        // (ADR-0395; one window per batch, ADR-0845) would be reported as
-        // a row error and the statement would end as if it had succeeded.
-        // The failed batch is already rolled back; earlier batches stay
-        // committed.
+    ) -> Result<BatchTransition<InstalledBatch, ResidualDrain>> {
         if is_statement_fatal(&error) {
             return Err(error);
         }
-        // CALL IN TRANSACTIONS retry: not implemented — see the
-        // LABS-712 follow-up. The projection applies only a
-        // RETRY's explicit THEN fallback (the duration is
-        // deliberately unused), like a non-transient error. One
-        // decode of the three-state outcome, all three named.
-        match self.tx.on_error.outcome() {
+        let handled = match self.tx.on_error.outcome() {
             relate_ir::RetryFallback::Fail => return Err(error),
-            relate_ir::RetryFallback::Break => self.breaking = true,
-            relate_ir::RetryFallback::Continue => {}
-        }
-        // Report the failed batch (its own rows are gone with the
-        // rollback), and on BREAK every remaining row, where no
-        // transaction ever started and nothing was bound.
+            relate_ir::RetryFallback::Break => HandledFailure::Break,
+            relate_ir::RetryFallback::Continue => HandledFailure::Continue,
+        };
         let mut failed = ChargedRows::new();
         for row in batch.rows() {
             failed.push(failed_batch_row(self.graph, row, &self.spec, self.params)?)?;
@@ -384,44 +379,14 @@ impl InTransactionsRows<'_> {
             self.status_name.as_deref(),
         )?;
         land_batch(self.graph, failed.rows())?;
-        Ok(failed)
-    }
-
-    /// Pull one transaction's input rows from the stream, charged as the
-    /// batch grows so an `OF n ROWS` the statement chose cannot hold an
-    /// unbilled container. The batch size is resolved once, on the first
-    /// row (its expressions are evaluated against it); an empty input
-    /// answers no batch and evaluates nothing.
-    fn pull_batch(&mut self) -> Result<Option<ChargedRows>> {
-        // No row at all is no batch — an absence, never a fabricated empty
-        // one — and that holds at every batch boundary, not just the
-        // first: the size is resolved after the first row any batch ever
-        // pulled, so a later batch that opens on an exhausted input
-        // answers `None` here, never an empty `Some`.
-        let Some(first) = self.input.next_row()? else {
-            return Ok(None);
-        };
-        // The size resolves once (from the first row any batch ever
-        // pulled) and is bound here for both uses below — the `None`
-        // state stays exactly "no row pulled yet", never a value the code
-        // re-reads from the cell it just wrote.
-        let size = match self.batch_size {
-            Some(size) => size,
-            None => {
-                let size = resolve_batch_options(self.graph, &first, self.tx, self.params)?;
-                self.batch_size = Some(size);
-                size
-            }
-        };
-        let mut batch = ChargedRows::new();
-        batch.push(first)?;
-        while batch.rows().len() < size {
-            let Some(row) = self.input.next_row()? else {
-                break;
-            };
-            batch.push(row)?;
-        }
-        Ok(Some(batch))
+        let pending = InstalledBatch::from_charged(failed);
+        Ok(match handled {
+            HandledFailure::Break => BatchTransition::Break {
+                pending,
+                drain: ResidualDrain::default(),
+            },
+            HandledFailure::Continue => BatchTransition::Continue(pending),
+        })
     }
 }
 
@@ -557,3 +522,7 @@ pub(crate) fn transaction_error_message(error: &Error) -> String {
             .unwrap_or_else(|| other.to_string()),
     }
 }
+
+#[cfg(test)]
+#[path = "in_transactions_tests.rs"]
+mod tests;

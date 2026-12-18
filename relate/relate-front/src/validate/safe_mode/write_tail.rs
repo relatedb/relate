@@ -70,7 +70,8 @@ fn bare_unbound_node<'a>(
     let PatternElement::Node(node) = &path.elements[0] else {
         return None;
     };
-    let bare = node.label_expr.is_none() && !node.has_properties && node.where_expr.is_none();
+    let bare =
+        node.label_expr.is_none() && !node.properties.is_present() && node.where_expr.is_none();
     let var = node.variable.as_ref()?;
     (bare && !scope.contains(var)).then_some(var)
 }
@@ -81,24 +82,8 @@ fn bare_unbound_node<'a>(
 fn writes_node(clause: &Clause, var: &SmallName) -> bool {
     match clause {
         Clause::Delete(dc) => dc.expressions.iter().any(|e| expr_is_bare_var(e, var)),
-        Clause::Set(sc) => sc.items.iter().any(|item| {
-            item.variable.as_ref() == Some(var)
-                || item
-                    .property
-                    .as_ref()
-                    .is_some_and(|p| expr_is_bare_var(&p.expr, var))
-                || item
-                    .labels_function
-                    .as_ref()
-                    .is_some_and(|(target, _)| expr_is_bare_var(target, var))
-        }),
-        Clause::Remove(rc) => rc.items.iter().any(|item| {
-            item.variable.as_ref() == Some(var)
-                || item
-                    .property
-                    .as_ref()
-                    .is_some_and(|p| expr_is_bare_var(&p.expr, var))
-        }),
+        Clause::Set(sc) => sc.items.iter().any(|item| item.targets_variable(var)),
+        Clause::Remove(rc) => rc.items.iter().any(|item| item.targets_variable(var)),
         _ => false,
     }
 }

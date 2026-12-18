@@ -128,7 +128,7 @@ pub(crate) fn render_usage_error(
     // emission — the exit table's usage_error row — so the granted hint
     // prefills the row this path exists for (the generic `print_error`
     // sink holds no code).
-    crate::agent_feedback_cmd::write_hint(&mut diagnostics, Some(crate::errors::USAGE_ERROR_CODE));
+    crate::agent_feedback_hint::write_hint(&mut diagnostics, Some(crate::errors::USAGE_ERROR_CODE));
     std::process::exit(2);
 }
 

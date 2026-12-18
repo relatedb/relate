@@ -16,6 +16,7 @@
 //! executor's catalog-row construction, which is what bare-`SHOW` result
 //! column order exposes.
 
+use relate_model::HasSpan;
 use relate_names::SmallName;
 use relate_parser::{Clause, Expr, PageStage, YieldList, YieldMode};
 
@@ -671,6 +672,37 @@ pub(crate) fn catalog_output_names(clause: &Clause) -> impl ExactSizeIterator<It
     catalog_output_columns(clause)
         .into_iter()
         .map(|column| SmallName::from_name(&column))
+}
+
+/// Explicit `YIELD` items of a catalog clause as `(effective_name, output_span)`
+/// pairs, or `None` when the clause has no named `YIELD` list.
+pub(crate) fn catalog_named_yield_spans(
+    clause: &Clause,
+) -> Option<Vec<(SmallName, Option<relate_model::Span>)>> {
+    let YieldList::Named(items) = catalog_info(clause)?.yields else {
+        return None;
+    };
+    Some(
+        items
+            .iter()
+            .map(|item| (item.effective_name(), item.output_span()))
+            .collect(),
+    )
+}
+
+/// Each projected column of a catalog clause paired with the source span where
+/// it was named (its `YIELD` item's output span for `YieldMode::Named`, else
+/// the clause's own span).
+pub(crate) fn catalog_output_columns_with_spans(
+    clause: &Clause,
+) -> Vec<(SmallName, Option<relate_model::Span>)> {
+    if let Some(named) = catalog_named_yield_spans(clause) {
+        return named;
+    }
+    let at = clause.span();
+    catalog_output_names(clause)
+        .map(|name| (name, at))
+        .collect()
 }
 
 #[cfg(test)]

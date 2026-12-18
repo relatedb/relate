@@ -108,25 +108,6 @@ pub(crate) fn return_result(
     Ok(QueryResult::intermediate(columns, data, graph.stats()))
 }
 
-/// Whether a `WITH` runs as [`stream_with`]: it only maps rows
-/// ([`maps_each_row`]), its input is a produced stream (a held input is
-/// already in memory, and keeps its PROFILE probe), and the rows are plain
-/// bindings (no pre-projected sink input, no folded `MATCH` aggregation).
-/// A `WITH` under an importing scope or VALUE definitions no longer
-/// disqualifies — [`stream_with`] carries both per batch. The one
-/// predicate the dispatcher reads.
-pub(crate) fn streams_mapping_with(
-    rows_from: RowSource,
-    folded: bool,
-    stream: &RowStream<'_>,
-    fields: &ProjectionFields<'_>,
-    downstream_limit: bool,
-) -> bool {
-    let source_ok = matches!(rows_from, RowSource::Bindings)
-        || (downstream_limit && matches!(rows_from, RowSource::SinkProjected));
-    source_ok && !folded && (!stream.is_held() || downstream_limit) && maps_each_row(fields)
-}
-
 /// A row-mapping `WITH` over a produced stream, as a stream (ADR-0555,
 /// ADR-0660): the clause's items evaluate one bounded batch at a time as
 /// its consumer pulls, so a pass-through or constant-adding `WITH` after a

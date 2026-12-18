@@ -8,8 +8,8 @@
 //! every version of every candidate), so callers re-verify every id; a pair
 //! nobody probes costs nothing on the write path.
 
-use super::index::{dirty_mark_built, PropPairIndex};
-use super::index_postings::prop_pair_post;
+use super::declared::DrainState;
+use super::index::{dirty_mark_built, BuiltPropPair};
 use super::*;
 use relate_names::PropKeyId;
 use relate_names::RelTypeId;
@@ -86,7 +86,7 @@ impl Graph {
         type_id: RelTypeId,
         kid: PropKeyId,
         key: &str,
-        read: impl FnOnce(&PropPairIndex) -> R,
+        read: impl FnOnce(&BuiltPropPair) -> R,
     ) -> R {
         self.with_pair(
             &self.indexes.rel_prop_pairs,
@@ -97,7 +97,7 @@ impl Graph {
             // on the node side.
             |id, st| {
                 self.for_each_rel_pair_value(id, type_id, key, kid, |val| {
-                    prop_pair_post(st, id, GroupKey::for_property_index(val).as_ref());
+                    st.insert(id, val);
                 });
             },
             // Relationship keys have no statistics (ADR-0696).

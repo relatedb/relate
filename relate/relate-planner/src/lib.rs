@@ -114,7 +114,7 @@ pub use crate::plan::{
     plan_is_create_only, plan_missing_parameters, plan_missing_parameters_where, plan_output_names,
     plan_output_names_expect, plan_parameter_names, plan_with_stats, plan_with_tokens,
     query_any_clause, try_walk_plan_exprs, walk_plan, walk_plan_clauses, walk_plan_parts,
-    walk_query_parts, LogicalPlan, MatchStrategyMap, PlanPart, WcojPlanMap,
+    walk_query_parts, LogicalPlan, PlanPart,
 };
 pub use crate::query_type::{query_type, query_type_under_guard, QueryType};
 pub use crate::stats::{
@@ -178,6 +178,28 @@ pub(crate) fn part_error(query: &relate_ir::Query) -> String {
 #[cfg(test)]
 pub(crate) fn query_of(cypher: &str) -> relate_ir::Query {
     relate_front::parse_and_lower(cypher).unwrap_or_else(|error| panic!("{cypher}: {error}"))
+}
+
+/// Test helper: lower `cypher` and return its first part's clauses.
+#[cfg(test)]
+pub(crate) fn clauses_of(cypher: &str) -> Vec<relate_ir::Clause> {
+    query_of(cypher)
+        .parts
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("{cypher}: expected one part"))
+        .clauses
+}
+
+/// Test helper: plan `cypher` and return its first part's rewritten clauses.
+#[cfg(test)]
+pub(crate) fn plan_clauses(cypher: &str) -> Vec<relate_ir::Clause> {
+    plan_of(cypher)
+        .parts
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("{cypher}: expected one part"))
+        .clauses
 }
 
 /// Test helper: the error text of a statement the product parser or the

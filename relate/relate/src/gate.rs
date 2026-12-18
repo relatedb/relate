@@ -32,7 +32,7 @@ use relate_planner::{
 /// construction: [`Connection::gates_classify_under_guard`] refuses a
 /// statement carrying both, so no stamp, history cell or gate arm ever
 /// re-spells the exclusivity as a negation guard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum MixClass {
     /// Neither class: a read or a schema command — a statement that
     /// records nothing into an open transaction's history.
@@ -588,7 +588,7 @@ impl Connection {
     /// classes never reaches here — the classification refuses it with
     /// the schema-after-data text before a class exists.
     fn mixing_gate_error(&self, class: MixClass) -> Option<Error> {
-        let txn = self.txn.as_ref()?;
+        let txn = self.txn.open()?;
         match (class, txn.mix_class_performed()) {
             (MixClass::OntologySchema, MixClass::Data) => {
                 Some(ce_messages::ontology_schema_after_data())
@@ -944,7 +944,7 @@ mod tests {
         // 5. Explicit transaction mixing refusal
         conn.begin().unwrap();
         conn.txn
-            .as_ref()
+            .open()
             .unwrap()
             .record_statement_class(MixClass::OntologySchema);
         let uncached_mix_err = conn

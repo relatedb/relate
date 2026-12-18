@@ -247,7 +247,6 @@ fn the_install_action_parses_in_every_build() {
             name: "greet".into(),
             source: InstallSource::Url("x".into()),
             force: true,
-            approval: None,
         })
     );
     assert_eq!(parsed.as_str(), "install");
@@ -354,12 +353,14 @@ fn github_parses_a_tag_or_a_commit_and_carries_a_re_approval() {
     };
     assert_eq!(
         spec.source,
-        InstallSource::Github(GithubSpec {
-            repo: "owner/repo".to_string(),
-            pin: GithubPin::Tag("v1.2.3".to_string()),
-        })
+        InstallSource::Github {
+            spec: GithubSpec {
+                repo: "owner/repo".to_string(),
+                pin: GithubPin::Tag("v1.2.3".to_string()),
+            },
+            approval: None,
+        }
     );
-    assert_eq!(spec.approval, None);
 
     let parsed = parse_extension_args(&args(&[
         "install",
@@ -375,13 +376,14 @@ fn github_parses_a_tag_or_a_commit_and_carries_a_re_approval() {
     };
     assert_eq!(
         spec.source,
-        InstallSource::Github(GithubSpec {
-            repo: "owner/repo".to_string(),
-            pin: GithubPin::Commit(COMMIT.to_string()),
-        })
+        InstallSource::Github {
+            spec: GithubSpec {
+                repo: "owner/repo".to_string(),
+                pin: GithubPin::Commit(COMMIT.to_string()),
+            },
+            approval: Some(Approval::Approve(COMMIT.to_string())),
+        }
     );
-    // `--approve` normalizes the commit spelling.
-    assert_eq!(spec.approval, Some(Approval::Approve(COMMIT.to_string())));
 
     let parsed = parse_extension_args(&args(&[
         "install",
@@ -394,7 +396,16 @@ fn github_parses_a_tag_or_a_commit_and_carries_a_re_approval() {
     let ExtensionAction::Install(spec) = &parsed else {
         panic!("the install action");
     };
-    assert_eq!(spec.approval, Some(Approval::ReApprove));
+    assert_eq!(
+        spec.source,
+        InstallSource::Github {
+            spec: GithubSpec {
+                repo: "owner/repo".to_string(),
+                pin: GithubPin::Tag("v1".to_string()),
+            },
+            approval: Some(Approval::ReApprove),
+        }
+    );
 }
 
 #[test]

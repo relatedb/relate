@@ -693,7 +693,7 @@ fn test_parse_show_functions_with_yield_where() {
         Clause::ShowFunctions(sfc) => {
             assert_eq!(sfc.yields.names().collect::<Vec<_>>(), vec!["name"]);
             assert!(sfc.where_expr.is_some());
-            assert!(!sfc.yields.all);
+            assert_eq!(sfc.yields.mode(), YieldMode::Named);
         }
         other => panic!("expected ShowFunctions, got {other:?}"),
     }
@@ -705,8 +705,7 @@ fn test_parse_show_functions_bare() {
     assert_eq!(stmt.clauses.len(), 1);
     match &stmt.clauses[0] {
         Clause::ShowFunctions(sfc) => {
-            assert_eq!(sfc.yields.mode(), YieldMode::Default);
-            assert!(!sfc.yields.all);
+            assert_eq!(sfc.yields, YieldList::Default);
             assert!(sfc.where_expr.is_none());
         }
         other => panic!("expected ShowFunctions, got {other:?}"),

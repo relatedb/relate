@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 
 use relate_formatter::sanitize_error_text;
 
-use crate::extensions::provenance::{Pin, Provenance, Tier};
+use crate::extensions::provenance::{Pin, Provenance};
 use crate::extensions::registry::PackageRegistry;
 use crate::extensions::source::{InstallArgs, InstallSource};
 use crate::extensions::trust::{trust_path, TrustStore};
@@ -229,26 +229,27 @@ fn stage_and_land(
 ) -> Result<(Provenance, String), InstallError> {
     let name = args.name.as_str();
     let (provenance, manifest) = match &args.source {
-        InstallSource::Url(url) => install_from_url(name, url, staged)?,
-        InstallSource::From(dir) => install_from_dir(name, dir, staged)?,
-        // The remote form of `--from` (ADR-0431 §5): the loose-files
-        // package at a URL — third-party tier, the transport gate's
-        // posture.
-        InstallSource::FromUrl(url) => install_from_url_files(name, url, staged)?,
+        InstallSource::Url(url) => {
+            let (source, manifest) = install_from_url(name, url, staged)?;
+            (Provenance::ThirdParty { source }, manifest)
+        }
+        InstallSource::From(dir) => {
+            let (source, manifest) = install_from_dir(name, dir, staged)?;
+            (Provenance::Local { source }, manifest)
+        }
+        InstallSource::FromUrl(url) => {
+            let (source, manifest) = install_from_url_files(name, url, staged)?;
+            (Provenance::ThirdParty { source }, manifest)
+        }
         InstallSource::Channel { version } => {
-            install_from_channel(name, version.as_deref(), staged)?
+            let (source, manifest) = install_from_channel(name, version.as_deref(), staged)?;
+            (Provenance::FirstParty { source }, manifest)
         }
-        InstallSource::Github(spec) => {
-            install_from_github(spec, args, github_route, trust, staged)?
+        InstallSource::Github { spec, approval } => {
+            let (source, pin, manifest) =
+                install_from_github(name, spec, approval.as_ref(), github_route, trust, staged)?;
+            (Provenance::GithubPin { source, pin }, manifest)
         }
-    };
-    // The tier is the source's own ([`InstallSource::tier`]) — the
-    // adapters hand back only the pin and the source reference, so the
-    // variant→tier mapping has one home.
-    let provenance = Provenance {
-        tier: args.source.tier(),
-        pin: provenance.pin,
-        source: provenance.source,
     };
     let target = package_target(extensions_dir, name);
     PackageRegistry::load_at(extensions_dir)?.admit(&target, &manifest)?;
@@ -276,7 +277,7 @@ fn land_with_pin(
     args: &InstallArgs,
 ) -> Result<(), InstallError> {
     let name = args.name.as_str();
-    let committed_pin = match &provenance.pin {
+    let committed_pin = match provenance.pin() {
         Some(pin) => {
             let prior = trust.record(name.to_string(), pin.clone())?;
             PinCommit::Committed { prior }
@@ -419,17 +420,14 @@ fn io(what: &str, path: &Path, e: &std::io::Error) -> InstallError {
 /// version, the provenance source — passes through the shared sanitizer,
 /// the `print_error` doctrine applied to the verb's own output line.
 fn loud_line(name: &str, version: &str, provenance: &Provenance) -> String {
-    let source = match provenance.tier {
-        Tier::FirstParty => format!("the signed channel (tag {})", provenance.source),
-        Tier::GithubPin => match &provenance.pin {
-            Some(pin) => format!("{} (commit {})", provenance.source, pin.commit),
-            None => provenance.source.clone(),
-        },
-        Tier::ThirdParty | Tier::Local => provenance.source.clone(),
+    let source = match provenance {
+        Provenance::FirstParty { source } => format!("the signed channel (tag {source})"),
+        Provenance::GithubPin { source, pin } => format!("{source} (commit {})", pin.commit),
+        Provenance::ThirdParty { source } | Provenance::Local { source } => source.clone(),
     };
     format!(
         "installed {} extension {} {} from {}",
-        provenance.tier.as_str(),
+        provenance.tier().as_str(),
         sanitize_error_text(name),
         sanitize_error_text(version),
         sanitize_error_text(&source)

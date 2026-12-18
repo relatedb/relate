@@ -182,29 +182,49 @@ fn next_id(counter: &mut i64) -> i64 {
     id
 }
 
-/// Resolves (allocating if needed) the any-node id for one unconstrained
-/// relationship endpoint, honoring `mode`: `Single` shares exactly one
-/// any-node across the whole graph type; `Separate` (the default) shares
-/// one any-node per relationship (both its own endpoints, if both are
-/// unconstrained) but never across different relationships.
-fn any_node_id(
-    mode: AnyNodeMode,
-    counter: &mut i64,
-    single_any_id: &mut Option<i64>,
-    this_rel_any: &mut Option<i64>,
-    any_node_ids: &mut Vec<i64>,
-) -> i64 {
-    let slot = match mode {
-        AnyNodeMode::Single => single_any_id,
-        AnyNodeMode::Separate => this_rel_any,
-    };
-    if let Some(id) = slot {
-        *id
-    } else {
-        let id = next_id(counter);
-        *slot = Some(id);
-        any_node_ids.push(id);
-        id
+enum AnyNodeSlot {
+    Single(Option<i64>),
+    Separate(Option<i64>),
+}
+
+struct AnyNodeAlloc<'a> {
+    counter: &'a mut i64,
+    slot: AnyNodeSlot,
+    any_node_ids: Vec<i64>,
+}
+
+impl<'a> AnyNodeAlloc<'a> {
+    fn new(mode: AnyNodeMode, counter: &'a mut i64) -> Self {
+        let slot = match mode {
+            AnyNodeMode::Single => AnyNodeSlot::Single(None),
+            AnyNodeMode::Separate => AnyNodeSlot::Separate(None),
+        };
+        Self {
+            counter,
+            slot,
+            any_node_ids: Vec::new(),
+        }
+    }
+
+    fn begin_rel(&mut self) -> i64 {
+        if let AnyNodeSlot::Separate(slot) = &mut self.slot {
+            *slot = None;
+        }
+        next_id(self.counter)
+    }
+
+    fn resolve(&mut self) -> i64 {
+        let slot = match &mut self.slot {
+            AnyNodeSlot::Single(slot) | AnyNodeSlot::Separate(slot) => slot,
+        };
+        if let Some(id) = *slot {
+            id
+        } else {
+            let id = next_id(self.counter);
+            *slot = Some(id);
+            self.any_node_ids.push(id);
+            id
+        }
     }
 }
 
@@ -481,39 +501,16 @@ fn classified_node_id(
     })
 }
 
-/// The endpoint resolution's per-run state: the shared any-node allocation
-/// plus the label→id map -- one spelling of resolve-or-allocate, used by
-/// both endpoints of every edge element type and (as any-endpoints) by the
-/// plain relationship types.
 struct EndpointResolver<'a> {
     node_alias_label: &'a HashMap<&'a SmallName, &'a SmallName>,
     label_node_id: &'a HashMap<String, i64>,
-    mode: AnyNodeMode,
-    counter: &'a mut i64,
-    single_any_id: Option<i64>,
-    any_node_ids: Vec<i64>,
+    any_alloc: AnyNodeAlloc<'a>,
 }
 
 impl EndpointResolver<'_> {
-    /// One endpoint's node id: a labeled endpoint reads its allocated id
-    /// ([`classified_node_id`]); an unconstrained endpoint allocates
-    /// through [`any_node_id`], shared per `mode`.
-    fn resolve(
-        &mut self,
-        endpoint: &GraphTypeElementRef,
-        this_rel_any: &mut Option<i64>,
-    ) -> Result<i64, relate_core::Error> {
-        // The three-state identity keeps "the any type" distinct from a
-        // dangling alias: unvalidated persisted bytes naming no declared
-        // type fail typed here instead of silently matching `()`.
+    fn resolve(&mut self, endpoint: &GraphTypeElementRef) -> Result<i64, relate_core::Error> {
         match endpoint_identity(endpoint, self.node_alias_label) {
-            EndpointIdentity::Any => Ok(any_node_id(
-                self.mode,
-                self.counter,
-                &mut self.single_any_id,
-                this_rel_any,
-                &mut self.any_node_ids,
-            )),
+            EndpointIdentity::Any => Ok(self.any_alloc.resolve()),
             EndpointIdentity::Unresolved => Err(relate_core::Error::storage(
                 "persisted graph type endpoint reference names no declared node type",
             )),
@@ -521,6 +518,27 @@ impl EndpointResolver<'_> {
                 label.with_str(|text| classified_node_id(text, self.label_node_id))
             }
         }
+    }
+
+    fn resolve_rel(
+        &mut self,
+        label: &str,
+        kind: RelKind,
+        source: &GraphTypeElementRef,
+        target: &GraphTypeElementRef,
+        constraints: &[String],
+    ) -> Result<RelSpec, relate_core::Error> {
+        let rel_id = self.any_alloc.begin_rel();
+        let src_id = self.resolve(source)?;
+        let tgt_id = self.resolve(target)?;
+        Ok(RelSpec {
+            label: label.to_string(),
+            kind,
+            rel_id,
+            src_id,
+            tgt_id,
+            constraints: constraints.to_vec(),
+        })
     }
 }
 
@@ -537,43 +555,30 @@ fn resolve_rel_specs(
     let mut resolver = EndpointResolver {
         node_alias_label,
         label_node_id,
-        mode,
-        counter,
-        single_any_id: None,
-        any_node_ids: Vec::new(),
+        any_alloc: AnyNodeAlloc::new(mode, counter),
     };
 
     for (label, entry) in &edge_side.edge_elements {
-        let rel_id = next_id(resolver.counter);
-        let mut this_rel_any: Option<i64> = None;
-        let src_id = resolver.resolve(entry.source, &mut this_rel_any)?;
-        let tgt_id = resolver.resolve(entry.target, &mut this_rel_any)?;
-        rel_specs.push(RelSpec {
-            label: label.clone(),
-            kind: RelKind::Element {
+        rel_specs.push(resolver.resolve_rel(
+            label,
+            RelKind::Element {
                 properties: entry.properties.clone(),
             },
-            rel_id,
-            src_id,
-            tgt_id,
-            constraints: entry.constraints.clone(),
-        });
+            entry.source,
+            entry.target,
+            &entry.constraints,
+        )?);
     }
     for (label, constraints) in &edge_side.plain_rel_types {
-        let rel_id = next_id(resolver.counter);
-        let mut this_rel_any: Option<i64> = None;
-        let src_id = resolver.resolve(&GraphTypeElementRef::Any, &mut this_rel_any)?;
-        let tgt_id = resolver.resolve(&GraphTypeElementRef::Any, &mut this_rel_any)?;
-        rel_specs.push(RelSpec {
-            label: label.clone(),
-            kind: RelKind::Plain,
-            rel_id,
-            src_id,
-            tgt_id,
-            constraints: constraints.clone(),
-        });
+        rel_specs.push(resolver.resolve_rel(
+            label,
+            RelKind::Plain,
+            &GraphTypeElementRef::Any,
+            &GraphTypeElementRef::Any,
+            constraints,
+        )?);
     }
-    Ok((rel_specs, resolver.any_node_ids))
+    Ok((rel_specs, resolver.any_alloc.any_node_ids))
 }
 
 /// Stage: assemble the `nodes` list -- any-nodes, then NodeElementType, then
@@ -721,4 +726,32 @@ pub fn render_graph_type_as_graph(
     let nodes = assemble_nodes(&node_side, &any_node_ids, &label_node_id)?;
     let relationships = assemble_relationships(&rel_specs, body, &label_node_id, &mut counter)?;
     Ok((nodes, relationships))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn any_node_alloc_shares_by_mode() {
+        let mut counter = -1;
+        {
+            let mut single = AnyNodeAlloc::new(AnyNodeMode::Single, &mut counter);
+            let _ = single.begin_rel();
+            let a = single.resolve();
+            let _ = single.begin_rel();
+            let b = single.resolve();
+            assert_eq!(a, b);
+            assert_eq!(single.any_node_ids.len(), 1);
+        }
+
+        let mut sep = AnyNodeAlloc::new(AnyNodeMode::Separate, &mut counter);
+        let _ = sep.begin_rel();
+        let s1 = sep.resolve();
+        let s2 = sep.resolve();
+        let _ = sep.begin_rel();
+        let s3 = sep.resolve();
+        assert_eq!(s1, s2);
+        assert_ne!(s1, s3);
+    }
 }

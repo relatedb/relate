@@ -11,7 +11,7 @@ use relate_core::{
 };
 use relate_ir::{Expr, QuantifierKind};
 
-use crate::exec::{eval_shortest, ShortestWant};
+use crate::exec::{eval_shortest, ShortestAsk};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
@@ -51,7 +51,7 @@ pub(super) fn length_form(
     match args {
         [Expr::ShortestPath {
             all: false, path, ..
-        }] => eval_shortest(graph, row, params, false, path, ShortestWant::Length),
+        }] => eval_shortest(graph, row, params, path, ShortestAsk::OneLength),
         _ => path_length(super::eval_args(graph, row, params, args)?),
     }
 }

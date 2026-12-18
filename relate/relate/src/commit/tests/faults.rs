@@ -288,12 +288,12 @@ fn arming_a_batch_drops_an_unreported_commit_failure() {
     // Not CREATE-only: it ends the batch, and that commit takes the fault.
     assert!(conn.query("MERGE (:N {id: 2})").is_err());
     assert!(
-        conn.batch_commit_error.borrow().is_some(),
+        conn.txn.has_batch_error(),
         "the mid-batch failure is held for the batch's end"
     );
     conn.begin_write_batch();
     assert!(
-        conn.batch_commit_error.borrow().is_none(),
+        !conn.txn.has_batch_error(),
         "arming the next batch drops the previous batch's unreported failure"
     );
 }

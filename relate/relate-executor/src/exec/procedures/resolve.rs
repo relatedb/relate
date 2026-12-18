@@ -229,7 +229,7 @@ pub(crate) fn resolve_registry<'a>(
     if void {
         return Ok(super::CallResolution::Void {
             binding,
-            check: builtin.filter(|signature| signature.rows.is_some()),
+            check: builtin.filter(|signature| signature.row_producer().is_some()),
         });
     }
     // The row source, on the live path alone: a registered procedure's

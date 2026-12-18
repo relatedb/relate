@@ -206,28 +206,47 @@ impl ColumnState {
     }
 }
 
-/// One key's column: its gathered state and its decoded cache.
-#[derive(Default)]
-struct Column {
-    state: ColumnState,
-    cache: ColumnCache,
+/// A faithful gathered column after filtering out `Empty` and `Poisoned` keys,
+/// consumed by both `columnar_table` and `side_index`.
+pub(super) enum FaithfulColumn {
+    Int(Vec<Option<i64>>),
+    Str(Vec<Option<String>>),
 }
 
-/// The node-major columnar store.
-/// One committed version of one row since the base snapshot — the
-/// delta-overlay tier (ADR-0665 versioning step 1): sparse, versioned,
-/// appended by the publication feed, read by newest-≤-`ts`. `props` is
-/// the row's FULL state for the keys the store carries (a key absent
-/// here is absent at `ts` — the row state, not a patch).
+impl ColumnState {
+    fn into_faithful(self) -> Option<FaithfulColumn> {
+        match self {
+            Self::Int(values) => Some(FaithfulColumn::Int(values)),
+            Self::Str(values) => Some(FaithfulColumn::Str(values)),
+            Self::Empty | Self::Poisoned => None,
+        }
+    }
+}
+
 #[derive(Clone)]
-struct DeltaVersion {
-    ts: u64,
-    /// The row's labels at `ts` — carried by the feed, read by the set
-    /// arms' overlay rung (step 2); step 1's point path does not read it.
-    #[allow(dead_code)]
-    labels: Vec<LabelId>,
-    props: FxHashMap<PropKeyId, Option<Value>>,
-    deleted: bool,
+enum DeltaVersion {
+    Live {
+        ts: u64,
+        props: FxHashMap<PropKeyId, Value>,
+    },
+    Deleted {
+        ts: u64,
+    },
+}
+
+impl DeltaVersion {
+    fn ts(&self) -> u64 {
+        match self {
+            Self::Live { ts, .. } | Self::Deleted { ts } => *ts,
+        }
+    }
+
+    fn prop(&self, kid: PropKeyId) -> Option<&Value> {
+        match self {
+            Self::Live { props, .. } => props.get(&kid),
+            Self::Deleted { .. } => None,
+        }
+    }
 }
 
 /// The rows changed since the base snapshot, each with its committed
@@ -268,7 +287,7 @@ pub struct VortexStore {
     /// Per-label dense bitsets over rows.
     label_bits: FxHashMap<LabelId, BitSet>,
     /// Promoted columns by interned key id, each with its fill-once cache.
-    columns: FxHashMap<PropKeyId, Column>,
+    columns: FxHashMap<PropKeyId, ColumnCache>,
     /// The sorted `(key,row)` side-file, per interned key: `(value, row)` in
     /// value order.
     side: FxHashMap<PropKeyId, Vec<(Val, NodeId)>>,
@@ -324,16 +343,19 @@ impl VortexStore {
         let Gathered {
             visible,
             label_bits,
-            mut columns,
+            columns,
         } = gather(graph, ts, ids, row_count)?;
-        // A poisoned key (an unpromotable value, or two promoted kinds) is not
-        // a faithful column: reading it from the store would answer null for
-        // the skipped values, so it stays off the store entirely and
-        // [`PropStore::carries`] keeps the compact records answering for it.
-        columns.retain(|_, column| !matches!(column.state, ColumnState::Poisoned));
-        let array = columnar_table(&columns, row_count)?;
+        let faithful: FxHashMap<PropKeyId, FaithfulColumn> = columns
+            .into_iter()
+            .filter_map(|(kid, state)| Some((kid, state.into_faithful()?)))
+            .collect();
+        let array = columnar_table(&faithful, row_count)?;
         let (session, rt, vfile) = seal_table(array)?;
-        let side = side_index(&mut columns);
+        let sealed_columns: FxHashMap<PropKeyId, ColumnCache> = faithful
+            .keys()
+            .map(|&kid| (kid, ColumnCache::default()))
+            .collect();
+        let side = side_index(faithful);
         Ok(Self {
             session,
             rt,
@@ -344,7 +366,7 @@ impl VortexStore {
             row_count,
             visible,
             label_bits,
-            columns,
+            columns: sealed_columns,
             side,
             served: Served::default(),
         })
@@ -367,7 +389,7 @@ impl VortexStore {
             .get(&id)?
             .iter()
             .rev()
-            .find(|version| version.ts <= ts)
+            .find(|version| version.ts() <= ts)
     }
 
     /// Equality seek over the sorted `(key,row)` side-file: every row whose
@@ -419,7 +441,6 @@ impl VortexStore {
     fn column_values(&self, kid: PropKeyId) -> Option<&ColumnValues> {
         let cache = self.columns.get(&kid)?;
         cache
-            .cache
             .values
             .get_or_init(|| self.decode_column(kid))
             .as_ref()
@@ -504,11 +525,7 @@ impl PropStore for VortexStore {
         // research measured); an unchanged row never reaches the delta.
         if let Some(delta) = self.delta() {
             if let Some(version) = Self::delta_version(&delta, id, ts) {
-                return if version.deleted {
-                    None
-                } else {
-                    version.props.get(&kid).cloned().flatten()
-                };
+                return version.prop(kid).cloned();
             }
         }
         // No version at or before `ts`: the row reads as it was at the
@@ -531,11 +548,7 @@ impl PropStore for VortexStore {
         if let Some(delta) = self.delta() {
             for (i, &id) in ids.iter().enumerate() {
                 if let Some(version) = Self::delta_version(&delta, id, ts) {
-                    out[i] = if version.deleted {
-                        None
-                    } else {
-                        version.props.get(&kid).cloned().flatten()
-                    };
+                    out[i] = version.prop(kid).cloned();
                 } else {
                     let row = id as usize;
                     out[i] = if row < self.row_count {
@@ -603,11 +616,7 @@ impl PropStore for VortexStore {
             }
             let val = if let Some(ref delta) = delta {
                 if let Some(version) = Self::delta_version(delta, id, ts) {
-                    if version.deleted {
-                        None
-                    } else {
-                        version.props.get(&kid).and_then(|v| v.as_ref())
-                    }
+                    version.prop(kid)
                 } else {
                     let row = id as usize;
                     if row < self.row_count {
@@ -653,7 +662,7 @@ impl PropStore for VortexStore {
         // later read of the key falls through to the compact records.
         self.columns
             .get(&kid)
-            .is_some_and(|column| column.cache.values.get().is_none_or(Result::is_ok))
+            .is_some_and(|cache| cache.values.get().is_none_or(Result::is_ok))
     }
 
     fn serves_at(&self, ts: u64) -> bool {
@@ -770,23 +779,18 @@ impl PropStore for VortexStore {
         let mut guard = self.delta.write().unwrap();
         let delta = Arc::make_mut(&mut *guard);
         for row in rows {
-            let versions = Arc::make_mut(delta.rows.entry(row.id).or_default());
-            let mut props: FxHashMap<PropKeyId, Option<Value>> = FxHashMap::default();
-            if !row.deleted {
-                for (kid, value) in &row.props {
-                    props.insert(*kid, Some(value.clone()));
-                }
-            }
-            versions.push(DeltaVersion {
-                ts,
-                labels: if row.deleted {
-                    Vec::new()
-                } else {
-                    row.labels.clone()
+            let versions = Arc::make_mut(delta.rows.entry(row.id()).or_default());
+            let version = match row {
+                PublishedRow::Live { props, .. } => DeltaVersion::Live {
+                    ts,
+                    props: props
+                        .iter()
+                        .map(|(kid, value)| (*kid, value.clone()))
+                        .collect(),
                 },
-                props,
-                deleted: row.deleted,
-            });
+                PublishedRow::Deleted { .. } => DeltaVersion::Deleted { ts },
+            };
+            versions.push(version);
         }
         // The one fact the flag carries is "a version exists": a publication
         // that appends none leaves the base columns exact, so the fast paths

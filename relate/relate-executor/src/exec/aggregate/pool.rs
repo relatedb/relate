@@ -49,45 +49,48 @@ impl<'e> PoolSite<'e> {
     }
 }
 
-/// How a pool's collecting stands: open, or ended one of the two ways it
-/// can — a non-numeric operand arrived (each reading call reports its own
-/// `{name}() needs numbers` once its percentile argument validated), or
-/// the failure was parked on the reading sites (they answer with the
-/// parked error, never from the sample).
-#[derive(Default)]
-pub(super) enum Collecting {
-    #[default]
-    Open,
+pub(super) enum PoolState {
+    Open {
+        sample: PercentileSample,
+        charged: usize,
+    },
     NonNumeric,
     Parked,
 }
 
-/// One group's buffer over one pool's operand: the numbers, how many are
-/// charged, and how collecting stands.
-#[derive(Default)]
-pub(super) struct PoolState {
-    sample: PercentileSample,
-    /// How many of the sample's numbers are already charged.
-    charged: usize,
-    ending: Collecting,
+impl Default for PoolState {
+    fn default() -> Self {
+        Self::Open {
+            sample: PercentileSample::default(),
+            charged: 0,
+        }
+    }
 }
 
 impl PoolState {
-    /// End collecting, one typed way: the buffer is released with its
-    /// charge cursor, whichever ending it was.
-    pub(super) fn stop_collecting(&mut self, ending: Collecting) {
-        self.ending = ending;
-        self.sample = PercentileSample::default();
-        self.charged = 0;
+    pub(super) fn park(&mut self) {
+        if matches!(self, Self::Open { .. }) {
+            *self = Self::Parked;
+        }
     }
 
-    /// How many numbers the buffer holds.
     #[cfg(test)]
     pub(super) fn held(&self) -> usize {
-        self.sample.len()
+        match self {
+            Self::Open { sample, .. } => sample.len(),
+            Self::NonNumeric | Self::Parked => 0,
+        }
     }
 
-    /// Offer one input row: evaluate the operand once and keep the number.
+    pub(super) fn offer_value(&mut self, value: &Value) {
+        let Self::Open { sample, .. } = self else {
+            return;
+        };
+        if sample.offer(value).is_err() {
+            *self = Self::NonNumeric;
+        }
+    }
+
     pub(super) fn offer(
         &mut self,
         site: &PoolSite<'_>,
@@ -95,64 +98,51 @@ impl PoolState {
         row: &Row,
         params: &BTreeMap<String, Value>,
     ) -> Result<()> {
-        if !matches!(self.ending, Collecting::Open) {
+        if !matches!(self, Self::Open { .. }) {
             return Ok(());
         }
         graph.cancel_tick()?;
         let value = eval(graph, row, site.operand, params)?;
-        if self.sample.offer(&value).is_err() {
-            self.stop_collecting(Collecting::NonNumeric);
+        self.offer_value(&value);
+        Ok(())
+    }
+
+    pub(super) fn settle_with(
+        &mut self,
+        charge: impl FnOnce(usize, usize) -> Result<()>,
+    ) -> Result<()> {
+        let Self::Open { sample, charged } = self else {
+            return Ok(());
+        };
+        let len = sample.len();
+        if len > *charged {
+            charge(*charged, len)?;
+            *charged = len;
         }
         Ok(())
     }
 
-    /// Charge what the buffer kept since the last settle to the
-    /// aggregation's one bill: the buffer's growth, once, however many
-    /// calls read it. The bill reserves the same bytes on the workspace
-    /// ledger when admission is on.
     pub(super) fn settle(&mut self, graph: &ExecGraph<'_>, bill: &mut GroupBill) -> Result<()> {
-        let len = self.sample.len();
-        if len > self.charged {
+        self.settle_with(|charged, len| {
             bill.add(
                 graph,
-                crate::workspace::buffer_growth(self.charged, len, size_of::<f64>() as u64),
-            )?;
-            self.charged = len;
-        }
-        Ok(())
+                crate::workspace::buffer_growth(charged, len, size_of::<f64>() as u64),
+            )
+        })
     }
 
-    /// The group's resolved sample: sorted once, read by every call. A
-    /// parked failure is not a sample ending — its sites hold the error
-    /// and answer with it, and this sample was released — so it maps to
-    /// the open ending here and never reaches a reader.
     pub(super) fn finish(self) -> SortedPool {
-        SortedPool {
-            vals: self.sample.into_sorted(),
-            ending: match self.ending {
-                Collecting::NonNumeric => SampleEnding::NonNumeric,
-                Collecting::Open | Collecting::Parked => SampleEnding::Open,
-            },
+        match self {
+            Self::Open { sample, .. } => SortedPool::Values(sample.into_sorted()),
+            Self::NonNumeric => SortedPool::NonNumeric,
+            Self::Parked => SortedPool::Values(Vec::new()),
         }
     }
 }
 
-/// A resolved pool's ending: collecting never ended, or it ended on a
-/// non-numeric operand. Only the endings a reader can answer for — a
-/// parked pool resolves through its sites' failure map, not its sample.
-#[derive(Default)]
-pub(super) enum SampleEnding {
-    #[default]
-    Open,
+pub(super) enum SortedPool {
+    Values(Vec<f64>),
     NonNumeric,
-}
-
-/// A pool at resolve time: the ascending sample, and how collecting ended —
-/// the endings a reader can answer for, so no reader reads one of the
-/// endings back out of a bool.
-pub(super) struct SortedPool {
-    pub(super) vals: Vec<f64>,
-    pub(super) ending: SampleEnding,
 }
 
 /// Whether evaluating `operand` twice in one row gives one answer, so that
@@ -174,3 +164,7 @@ pub(super) fn shareable(operand: &Expr) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+#[path = "pool_tests.rs"]
+mod tests;

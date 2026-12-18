@@ -111,37 +111,34 @@ pub struct PlanMemoWire {
 /// group on an EXPLAIN node, zero probes, a negative value, a kind outside
 /// [`MemoKindWire::NAMES`], kinds without the group — is a wire-contract
 /// break that fails loudly.
-pub(super) fn memo_group(
-    args: &crate::IndexMap<String, CypherValue>,
-    has_metrics: bool,
-) -> Option<PlanMemoWire> {
+pub(super) fn memo_group(args: &crate::IndexMap<String, CypherValue>) -> Option<PlanMemoWire> {
     let ints = metric_group_ints(args, plan_keys::MEMO_GROUP_KEYS);
-    let kinds = match args.get(plan_keys::MEMO_KINDS) {
-        None => MemoKindsWire::default(),
-        Some(CypherValue::List(names)) => {
-            let names = names.iter().map(|name| match name {
-                CypherValue::Str(name) => name.as_str(),
-                other => panic!(
-                    "plan wire {} entries are strings (ADR-0654), got {other:?}",
+    match ints {
+        None if !args.contains_key(plan_keys::MEMO_KINDS) => None,
+        Some([probes, hits, inserts, refused, bytes, disabled_count]) if probes > 0 => {
+            let kinds = match args.get(plan_keys::MEMO_KINDS) {
+                None => MemoKindsWire::default(),
+                Some(CypherValue::List(names)) => {
+                    let names = names.iter().map(|name| match name {
+                        CypherValue::Str(name) => name.as_str(),
+                        other => panic!(
+                            "plan wire {} entries are strings (ADR-0654), got {other:?}",
+                            plan_keys::MEMO_KINDS
+                        ),
+                    });
+                    MemoKindsWire::from_names(names).unwrap_or_else(|| {
+                        panic!(
+                            "plan wire {} names come from {:?} (ADR-0654)",
+                            plan_keys::MEMO_KINDS,
+                            MemoKindWire::NAMES
+                        )
+                    })
+                }
+                Some(other) => panic!(
+                    "plan wire {} is a list of strings when present (ADR-0654), got {other:?}",
                     plan_keys::MEMO_KINDS
                 ),
-            });
-            MemoKindsWire::from_names(names).unwrap_or_else(|| {
-                panic!(
-                    "plan wire {} names come from {:?} (ADR-0654)",
-                    plan_keys::MEMO_KINDS,
-                    MemoKindWire::NAMES
-                )
-            })
-        }
-        Some(other) => panic!(
-            "plan wire {} is a list of strings when present (ADR-0654), got {other:?}",
-            plan_keys::MEMO_KINDS
-        ),
-    };
-    match (has_metrics, ints) {
-        (_, None) if kinds.is_empty() => None,
-        (true, Some([probes, hits, inserts, refused, bytes, disabled_count])) if probes > 0 => {
+            };
             Some(PlanMemoWire {
                 probes,
                 hits,
@@ -152,15 +149,15 @@ pub(super) fn memo_group(
                 kinds,
             })
         }
-        (has_metrics, ints) => panic!(
+        ints => panic!(
             "plan wire {}..{} are non-negative integers emitted together \
              with a positive {}, only on a PROFILE node, {} only beside \
-             them (ADR-0654), got metrics={has_metrics} ints={ints:?} \
-             kinds={kinds:?}",
+             them (ADR-0654), got ints={ints:?} kinds={:?}",
             plan_keys::MEMO_PROBES,
             plan_keys::MEMO_DISABLED_COUNT,
             plan_keys::MEMO_PROBES,
-            plan_keys::MEMO_KINDS
+            plan_keys::MEMO_KINDS,
+            args.get(plan_keys::MEMO_KINDS)
         ),
     }
 }
@@ -190,7 +187,7 @@ mod tests {
     #[test]
     fn the_memo_group_round_trips_and_is_absent_when_unused() {
         let mut root = plan_wire_node("ProduceResults", 0, Some(1), vec![]);
-        assert_eq!(plan_node_wire(&root).metrics.unwrap().memo, None);
+        assert_eq!(plan_node_wire(&root).metrics().unwrap().memo, None);
         put_memo_group(&mut root, 100, 90, 4096);
         args_mut(&mut root).insert(
             plan_keys::MEMO_KINDS.to_string(),
@@ -199,7 +196,7 @@ mod tests {
                 CypherValue::Str("datetime".into()),
             ]),
         );
-        let memo = plan_node_wire(&root).metrics.unwrap().memo.unwrap();
+        let memo = plan_node_wire(&root).metrics().unwrap().memo.unwrap();
         assert_eq!(
             (memo.probes, memo.hits, memo.inserts, memo.refused),
             (100, 90, 3, 1)

@@ -340,59 +340,41 @@ pub fn lower_order(items: &[cl::OrderByItem]) -> Result<Vec<mdb::OrderItem>> {
 pub(super) fn lower_set_items(items: &[cl::SetItem]) -> Result<Vec<mdb::SetItem>> {
     items
         .iter()
-        .map(|s| {
-            if let Some((target, op)) = &s.labels_function {
-                return Ok(mdb::SetItem::LabelsFunction {
+        .map(|s| match &s.kind {
+            cl::SetItemKind::LabelsFunction { target, op, value } => {
+                Ok(mdb::SetItem::LabelsFunction {
                     target: lower_expr(target)?,
-                    value: s
-                        .value
-                        .as_ref()
-                        .map(lower_expr)
-                        .transpose()?
-                        .unwrap_or(mdb::Expr::Null),
+                    value: lower_expr(value)?,
                     op: match op {
                         cl::LabelsFunctionOp::Overwrite => mdb::LabelsFunctionOp::Overwrite,
                         cl::LabelsFunctionOp::Extend => mdb::LabelsFunctionOp::Extend,
                         cl::LabelsFunctionOp::Remove => mdb::LabelsFunctionOp::Remove,
                     },
-                });
+                })
             }
-            if !s.labels.is_empty() {
-                let labels = s
+            cl::SetItemKind::Labels(set) => Ok(mdb::SetItem::Labels {
+                target: mdb::Expr::Variable(set.variable.clone()),
+                labels: set
                     .labels
                     .iter()
                     .map(lower_label_expr)
-                    .collect::<Result<_>>()?;
-                let target = s
-                    .variable
-                    .as_ref()
-                    .map(|v| mdb::Expr::Variable(v.clone()))
-                    .ok_or_else(|| nyi("SET labels without variable"))?;
-                return Ok(mdb::SetItem::Labels { target, labels });
-            }
-            let target = if let Some(p) = &s.property {
-                lower_property(p)?
-            } else if let Some(v) = &s.variable {
-                mdb::Expr::Variable(v.clone())
-            } else {
-                return Err(nyi("SET item shape"));
-            };
-            let value = s
-                .value
-                .as_ref()
-                .map(lower_expr)
-                .transpose()?
-                .unwrap_or(mdb::Expr::Null);
-            // The parser already keeps the `SET n = <map>` vs
-            // `SET n.k = v` split (`s.property`), so the IR variant is
-            // minted here rather than re-derived downstream by sniffing
-            // the target expression's shape.
-            if s.merge {
-                Ok(mdb::SetItem::MergeMap { target, value })
-            } else if s.property.is_some() {
-                Ok(mdb::SetItem::Property { target, value })
-            } else {
-                Ok(mdb::SetItem::ReplaceAll { target, value })
+                    .collect::<Result<_>>()?,
+            }),
+            cl::SetItemKind::Property { target, value } => Ok(mdb::SetItem::Property {
+                target: lower_property(target)?,
+                value: lower_expr(value)?,
+            }),
+            cl::SetItemKind::Variable {
+                variable,
+                value,
+                op,
+            } => {
+                let target = mdb::Expr::Variable(variable.clone());
+                let value = lower_expr(value)?;
+                match op {
+                    cl::VariableSetOp::Merge => Ok(mdb::SetItem::MergeMap { target, value }),
+                    cl::VariableSetOp::Assign => Ok(mdb::SetItem::ReplaceAll { target, value }),
+                }
             }
         })
         .collect()
@@ -401,26 +383,18 @@ pub(super) fn lower_set_items(items: &[cl::SetItem]) -> Result<Vec<mdb::SetItem>
 pub(super) fn lower_remove_items(items: &[cl::RemoveItem]) -> Result<Vec<mdb::RemoveItem>> {
     items
         .iter()
-        .map(|r| {
-            if !r.labels.is_empty() {
-                let labels = r
+        .map(|r| match &r.kind {
+            cl::RemoveItemKind::Labels(set) => Ok(mdb::RemoveItem::Labels {
+                target: mdb::Expr::Variable(set.variable.clone()),
+                labels: set
                     .labels
                     .iter()
                     .map(lower_label_expr)
-                    .collect::<Result<_>>()?;
-                let target = r
-                    .variable
-                    .as_ref()
-                    .map(|v| mdb::Expr::Variable(v.clone()))
-                    .ok_or_else(|| nyi("REMOVE labels without variable"))?;
-                return Ok(mdb::RemoveItem::Labels { target, labels });
-            }
-            let Some(p) = &r.property else {
-                return Err(nyi("REMOVE item shape"));
-            };
-            Ok(mdb::RemoveItem::Property {
+                    .collect::<Result<_>>()?,
+            }),
+            cl::RemoveItemKind::Property(p) => Ok(mdb::RemoveItem::Property {
                 target: lower_property(p)?,
-            })
+            }),
         })
         .collect()
 }

@@ -29,8 +29,7 @@ pub(crate) fn paren_prop(name: &str, key: &str) -> Expr {
     Expr::unspanned(ExprKind::Property(Box::new(
         relate_parser::PropertyAccess {
             expr: paren_var(name),
-            property: SmallName::from_name(key),
-            key_expr: None,
+            key: relate_parser::PropertyKey::Static(SmallName::from_name(key)),
         },
     )))
 }
@@ -41,16 +40,13 @@ pub(crate) fn paren_wrap(e: Expr) -> Expr {
 }
 
 /// A dynamic-key property access `name[key]` in expression position —
-/// the parser's `Expr::Subscript` shape (the `key_expr` Property form is
+/// the parser's `Expr::Subscript` shape (the dynamic `PropertyKey` form is
 /// the SET/REMOVE *target* spelling, a different grammar position).
 pub(crate) fn paren_subscript(name: &str, key: Expr) -> Expr {
     Expr::unspanned(ExprKind::Subscript(Box::new(
         relate_parser::SubscriptExpr {
             expr: paren_var(name),
-            index: Some(key),
-            from: None,
-            to: None,
-            slice: false,
+            kind: relate_parser::SubscriptKind::Index(key),
         },
     )))
 }

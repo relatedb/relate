@@ -37,14 +37,16 @@ impl KernelRungWire {
     pub const SHORTEST_ROUTE: &'static str = "shortest-route";
     /// The per-row walker's wire name.
     pub const WALKER: &'static str = "walker";
+    /// The three payload-free rungs, in vocabulary order.
+    const PAYLOAD_FREE: [Self; 3] = [Self::FrontierNfa, Self::ShortestRoute, Self::Walker];
     /// Every rung name, in vocabulary order — the wire table's one
     /// spelling. `plan_keys::KERNEL_RUNGS` is this list; the executor's
     /// `KernelRung::as_str` reads the same constants.
     pub const NAMES: [&'static str; 4] = [
         Self::CHAIN,
-        Self::FRONTIER_NFA,
-        Self::SHORTEST_ROUTE,
-        Self::WALKER,
+        Self::PAYLOAD_FREE[0].as_str(),
+        Self::PAYLOAD_FREE[1].as_str(),
+        Self::PAYLOAD_FREE[2].as_str(),
     ];
 
     /// The rung's wire name (`const` so the table derives from this match
@@ -66,6 +68,13 @@ impl KernelRungWire {
             | KernelRungWire::ShortestRoute
             | KernelRungWire::Walker => None,
         }
+    }
+
+    /// Decode a payload-free rung from its wire name (`None` for `chain` or unknown).
+    pub(crate) fn payload_free_from_name(name: &str) -> Option<Self> {
+        Self::PAYLOAD_FREE
+            .into_iter()
+            .find(|rung| rung.as_str() == name)
     }
 }
 
@@ -222,6 +231,15 @@ pub struct PlanHashJoinWire {
 }
 
 impl PlanHashJoinWire {
+    pub(crate) fn from_group(ints: [i64; 3]) -> Self {
+        let [build_rows, probe_rows, semi_mask_rejected] = ints.map(super::plan_args::metric_u64);
+        Self {
+            build_rows,
+            probe_rows,
+            semi_mask_rejected,
+        }
+    }
+
     /// Whether a HashJoin or SemiMasker ran on the operator — the group's
     /// one presence rule, the gate the executor counts and the wire emits
     /// by (`build_rows > 0`): absence is the whole "no join" fact.
@@ -245,6 +263,16 @@ pub struct PlanVectorScanWire {
 }
 
 impl PlanVectorScanWire {
+    /// Decode the vector-scan group from its three wire integers in `VECTOR_SCAN_GROUP_KEYS` order.
+    pub(crate) fn from_group(ints: [i64; 3]) -> Self {
+        let [value_scan, companion, filter_first] = ints.map(super::plan_args::metric_u64);
+        Self {
+            value_scan,
+            companion,
+            filter_first,
+        }
+    }
+
     /// Whether a vector scan ran on the operator — the group's one
     /// presence rule (the executor twin is `VectorScanCounters::ran`): the
     /// wire emits the `VectorScan*` group together only when one did, so a
@@ -283,7 +311,7 @@ impl PlanFulltextScanWire {
     /// one source.
     pub(crate) fn from_group(ints: [i64; 11]) -> Self {
         let [postings_read, docs_scored, corpus_warm, _corpus_built, corpus_cold, corpus_rebuilt, corpus_statement_built, corpus_documents, build_enumerate_ns, build_read_tokenize_ns, build_assemble_ns] =
-            ints.map(super::plan_wire::metric_u64);
+            ints.map(super::plan_args::metric_u64);
         Self {
             postings_read,
             docs_scored,
@@ -323,6 +351,11 @@ pub struct PlanExpandIntoWire {
 }
 
 impl PlanExpandIntoWire {
+    pub(crate) fn from_group(ints: [i64; 2]) -> Self {
+        let [probes, reversed] = ints.map(super::plan_args::metric_u64);
+        Self { probes, reversed }
+    }
+
     /// Whether an ExpandInto probe ran on the operator — the group's one
     /// presence rule, the gate the executor counts and the wire emits by
     /// (`probes > 0`): absence is the whole "no probe" fact.
@@ -392,6 +425,20 @@ pub struct PlanInTxWire {
 }
 
 impl PlanInTxWire {
+    pub(crate) fn from_group(
+        [batches, committed, rolled_back, peak_input_rows_bytes, peak_output_rows_bytes, peak_scratch_bytes, peak_wal_bytes]: [i64; 7],
+    ) -> Self {
+        Self {
+            batches,
+            committed,
+            rolled_back,
+            peak_input_rows_bytes,
+            peak_output_rows_bytes,
+            peak_scratch_bytes,
+            peak_wal_bytes,
+        }
+    }
+
     /// Whether the arm ran any batch — the group's one presence rule (the
     /// executor twin is `relate_executor::InTxBatches::ran`): the wire
     /// emits the seven keys only when it holds, so their absence is the
