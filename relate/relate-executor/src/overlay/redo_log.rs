@@ -129,35 +129,28 @@ impl ValidatedCatalog {
     }
 }
 
-/// Cursor-restored validation and fold state. Live logs hold `RedoState<FoldIndex>`;
-/// rollback cursors hold `RedoState<FoldCursor>` so the field list has one definition.
+/// Cursor-restored validation and fold state.
 #[derive(Clone, Debug, Default)]
-struct RedoState<F = FoldIndex> {
+struct RedoState {
     validated: usize,
     validated_catalog: Option<ValidatedCatalog>,
-    fold: F,
+    fold: FoldIndex,
 }
 
-impl RedoState<FoldIndex> {
-    fn snapshot_and_seal(&mut self) -> RedoState<FoldCursor> {
-        let fold = self.fold.cursor_snapshot();
-        self.fold.seal();
-        RedoState {
+impl RedoState {
+    fn snapshot_and_seal(&mut self) -> Self {
+        Self {
             validated: self.validated,
             validated_catalog: self.validated_catalog.clone(),
-            fold,
+            fold: self.fold.seal_into_cursor(),
         }
-    }
-
-    fn restore(&mut self, snap: RedoState<FoldCursor>) {
-        self.validated = snap.validated;
-        self.validated_catalog = snap.validated_catalog;
-        self.fold.restore_snapshot(snap.fold);
     }
 }
 
+type FoldSlotIdx = usize;
+
 const fn fold_bucket_stride() -> u64 {
-    (size_of::<NodeId>() + size_of::<usize>() + 1) as u64
+    (size_of::<NodeId>() + size_of::<FoldSlotIdx>() + 1) as u64
 }
 
 /// Explicit state machine for [`FoldIndex`]:
@@ -177,20 +170,11 @@ enum FoldState {
     },
     Indexed {
         unsealed_start: usize,
-        nodes: IdMap<NodeId, usize>,
+        nodes: IdMap<NodeId, FoldSlotIdx>,
     },
 }
 
-/// Lightweight cursor snapshot of [`FoldIndex`]: retains no heap map so
-/// [`RedoLog::cursor`] genuinely releases the live map's bytes and
-/// [`RedoLog::restore_cursor`] re-materializes lazily if needed.
-#[derive(Clone, Copy, Debug)]
-struct FoldCursor {
-    unsealed_start: Option<usize>,
-    billed_map_bytes: u64,
-}
-
-fn apply_fold_op(nodes: &mut IdMap<NodeId, usize>, idx: usize, live: &LiveRedo) {
+fn apply_fold_op(nodes: &mut IdMap<NodeId, FoldSlotIdx>, idx: FoldSlotIdx, live: &LiveRedo) {
     match live {
         LiveRedo::CreateNode { id, .. } => {
             nodes.insert(*id, idx);
@@ -217,27 +201,18 @@ impl FoldState {
         }
     }
 
-    fn index(&self) -> Option<&IdMap<NodeId, usize>> {
+    fn index(&self) -> Option<&IdMap<NodeId, FoldSlotIdx>> {
         match self {
             Self::Empty | Self::Lazy { .. } => None,
             Self::Indexed { nodes, .. } => Some(nodes),
-        }
-    }
-
-    fn unsealed_start(&self) -> Option<usize> {
-        match self {
-            Self::Empty => None,
-            Self::Lazy { unsealed_start } | Self::Indexed { unsealed_start, .. } => {
-                Some(*unsealed_start)
-            }
         }
     }
 }
 
 /// Pure index of still-foldable `CreateNode` slot indices in [`RedoLog::ops`],
 /// plus cumulative property-map heap bytes billed for folded payloads.
-/// Snapshotted as a map-free [`FoldCursor`] inside [`RedoCursor`] before
-/// sealing so rollback restores targets lazily without retaining a second map.
+/// [`Self::seal_into_cursor`] atomically drops any materialized `IdMap` while
+/// returning a map-free lazy snapshot for rollback.
 #[derive(Clone, Debug, Default)]
 struct FoldIndex {
     /// Active foldable `CreateNode` state; reset to [`FoldState::Empty`] by
@@ -249,9 +224,8 @@ struct FoldIndex {
 
 /// Mutate `properties` with `(key, value)` and update `billed_map_bytes` by
 /// the signed heap delta when workspace accounting is active: a COW clone from
-/// a shared `Arc` bills the full detached map, while an in-place mutation on an
-/// already-unique `Arc` bills `after - before` (allowing overwrites with
-/// shorter values to lower the bill).
+/// a shared `Arc` bills the full detached map (`before == 0`), while an
+/// in-place mutation on an already-unique `Arc` bills `after - before`.
 fn insert_and_bill(
     billed_map_bytes: &mut u64,
     properties: &mut Arc<PropertyMap>,
@@ -262,19 +236,14 @@ fn insert_and_bill(
         Arc::make_mut(properties).insert(key, value);
         return;
     }
-    if let Some(props) = Arc::get_mut(properties) {
-        let before = crate::workspace::created_property_delta(props);
-        props.insert(key, value);
-        let after = crate::workspace::created_property_delta(props);
-        *billed_map_bytes = billed_map_bytes
-            .saturating_add(after)
-            .saturating_sub(before);
-    } else {
-        let props = Arc::make_mut(properties);
-        props.insert(key, value);
-        *billed_map_bytes =
-            billed_map_bytes.saturating_add(crate::workspace::created_property_delta(props));
-    }
+    let before =
+        Arc::get_mut(properties).map_or(0, |props| crate::workspace::created_property_delta(props));
+    let props = Arc::make_mut(properties);
+    props.insert(key, value);
+    let after = crate::workspace::created_property_delta(props);
+    *billed_map_bytes = billed_map_bytes
+        .saturating_add(after)
+        .saturating_sub(before);
 }
 
 impl FoldIndex {
@@ -282,19 +251,19 @@ impl FoldIndex {
         self.state = FoldState::Empty;
     }
 
-    fn cursor_snapshot(&self) -> FoldCursor {
-        FoldCursor {
-            unsealed_start: self.state.unsealed_start(),
+    /// Atomically seal this index (releasing any materialized `IdMap`) and
+    /// return a map-free snapshot that re-materializes lazily if restored.
+    fn seal_into_cursor(&mut self) -> Self {
+        let state = match std::mem::take(&mut self.state) {
+            FoldState::Empty => FoldState::Empty,
+            FoldState::Lazy { unsealed_start } | FoldState::Indexed { unsealed_start, .. } => {
+                FoldState::Lazy { unsealed_start }
+            }
+        };
+        Self {
+            state,
             billed_map_bytes: self.billed_map_bytes,
         }
-    }
-
-    fn restore_snapshot(&mut self, snap: FoldCursor) {
-        self.state = match snap.unsealed_start {
-            None => FoldState::Empty,
-            Some(unsealed_start) => FoldState::Lazy { unsealed_start },
-        };
-        self.billed_map_bytes = snap.billed_map_bytes;
     }
 
     /// Attempt to fold an additive (`!value.is_null()`) `SetNodeProp` into its
@@ -519,7 +488,7 @@ impl RedoLog {
             self.ops.len()
         );
         self.ops.truncate(cursor.len);
-        self.state.restore(cursor.state);
+        self.state = cursor.state;
         self.catalog.retain(|&i| i < cursor.len);
     }
 }
@@ -529,7 +498,7 @@ impl RedoLog {
 #[derive(Clone, Debug)]
 pub(super) struct RedoCursor {
     len: usize,
-    state: RedoState<FoldCursor>,
+    state: RedoState,
 }
 
 #[cfg(test)]
