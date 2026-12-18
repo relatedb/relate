@@ -15,7 +15,7 @@ use std::mem::size_of;
 use std::sync::Arc;
 
 use relate_catalog::ConstraintDef;
-use relate_core::{NodeId, PropertyMap, Value};
+use relate_core::{NodeId, PropertyMap};
 
 use crate::hash_seed::IdMap;
 use crate::redo::RedoOp;
@@ -247,6 +247,36 @@ struct FoldIndex {
     billed_map_bytes: u64,
 }
 
+/// Mutate `properties` with `(key, value)` and update `billed_map_bytes` by
+/// the signed heap delta when workspace accounting is active: a COW clone from
+/// a shared `Arc` bills the full detached map, while an in-place mutation on an
+/// already-unique `Arc` bills `after - before` (allowing overwrites with
+/// shorter values to lower the bill).
+fn insert_and_bill(
+    billed_map_bytes: &mut u64,
+    properties: &mut Arc<PropertyMap>,
+    key: String,
+    value: relate_core::Value,
+) {
+    if !relate_core::tokens::workspace_accounting() {
+        Arc::make_mut(properties).insert(key, value);
+        return;
+    }
+    if let Some(props) = Arc::get_mut(properties) {
+        let before = crate::workspace::created_property_delta(props);
+        props.insert(key, value);
+        let after = crate::workspace::created_property_delta(props);
+        *billed_map_bytes = billed_map_bytes
+            .saturating_add(after)
+            .saturating_sub(before);
+    } else {
+        let props = Arc::make_mut(properties);
+        props.insert(key, value);
+        *billed_map_bytes =
+            billed_map_bytes.saturating_add(crate::workspace::created_property_delta(props));
+    }
+}
+
 impl FoldIndex {
     fn seal(&mut self) {
         self.state = FoldState::Empty;
@@ -267,46 +297,26 @@ impl FoldIndex {
         self.billed_map_bytes = snap.billed_map_bytes;
     }
 
-    /// Fold an additive `SetNodeProp` into its unsealed `CreateNode` in `ops`,
-    /// returning `None` when folded or `Some((key, value))` when the node has no foldable slot.
-    fn fold_set(
-        &mut self,
-        ops: &mut [LiveRedo],
-        id: NodeId,
-        key: String,
-        value: Value,
-    ) -> Option<(String, Value)> {
-        self.state.materialize(ops);
-        let Some(&idx) = self.state.index().and_then(|nodes| nodes.get(&id)) else {
-            return Some((key, value));
-        };
-        let LiveRedo::CreateNode { properties, .. } = &mut ops[idx] else {
-            unreachable!("a fold target's slot is its CreateNode");
-        };
-        let accounting = relate_core::tokens::workspace_accounting();
-        let added = if let Some(props) = Arc::get_mut(properties) {
-            let before = if accounting {
-                crate::workspace::created_property_delta(props)
-            } else {
-                0
-            };
-            props.insert(key, value);
-            if accounting {
-                crate::workspace::created_property_delta(props).saturating_sub(before)
-            } else {
-                0
+    /// Attempt to fold an additive (`!value.is_null()`) `SetNodeProp` into its
+    /// unsealed `CreateNode` in `ops`. Returns `None` when folded, or `Some(op)`
+    /// untouched when the op cannot fold. Null sets and `RemoveNodeProp` never
+    /// fold so `RedoLog::mentions(PropertyKey)` preserves key mentions and later
+    /// sets cannot reorder ahead of a removal.
+    fn try_fold(&mut self, ops: &mut [LiveRedo], op: RedoOp) -> Option<RedoOp> {
+        match op {
+            RedoOp::SetNodeProp { id, key, value } if !value.is_null() => {
+                self.state.materialize(ops);
+                let Some(&idx) = self.state.index().and_then(|nodes| nodes.get(&id)) else {
+                    return Some(RedoOp::SetNodeProp { id, key, value });
+                };
+                let LiveRedo::CreateNode { properties, .. } = &mut ops[idx] else {
+                    unreachable!("a fold target's slot is its CreateNode");
+                };
+                insert_and_bill(&mut self.billed_map_bytes, properties, key, value);
+                None
             }
-        } else {
-            let props = Arc::make_mut(properties);
-            props.insert(key, value);
-            if accounting {
-                crate::workspace::created_property_delta(props)
-            } else {
-                0
-            }
-        };
-        self.billed_map_bytes = self.billed_map_bytes.saturating_add(added);
-        None
+            other => Some(other),
+        }
     }
 
     /// Update the fold state for a newly appended `live` op at `idx`: record
@@ -344,24 +354,8 @@ pub(super) struct RedoLog {
 }
 
 impl RedoLog {
-    /// Attempt to fold an additive (`!value.is_null()`) `SetNodeProp` into its
-    /// unsealed `CreateNode` in `self.ops`. Returns `None` when folded, or
-    /// `Some(op)` to append. Null sets and `RemoveNodeProp` never fold so
-    /// `RedoLog::mentions(PropertyKey)` preserves key mentions and later sets
-    /// cannot reorder ahead of a removal.
-    fn try_fold(&mut self, op: RedoOp) -> Option<RedoOp> {
-        match op {
-            RedoOp::SetNodeProp { id, key, value } if !value.is_null() => self
-                .state
-                .fold
-                .fold_set(&mut self.ops, id, key, value)
-                .map(|(key, value)| RedoOp::SetNodeProp { id, key, value }),
-            other => Some(other),
-        }
-    }
-
     pub(super) fn push(&mut self, op: RedoOp) {
-        let Some(op) = self.try_fold(op) else {
+        let Some(op) = self.state.fold.try_fold(&mut self.ops, op) else {
             return;
         };
 
