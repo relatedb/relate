@@ -67,7 +67,7 @@ impl Graph {
         self.lookup_nodes_at_with(labels, props, ts, cap, StoreConsult::Consult)
     }
 
-    pub(in crate::graph) fn lookup_nodes_at_with(
+    fn lookup_nodes_at_with(
         &self,
         labels: &[String],
         props: &BTreeMap<String, Value>,
@@ -99,6 +99,7 @@ impl Graph {
             if let Some(ids) = self.lookup_single_prop_indexed_at(probe, ts, cap, consult) {
                 return Some(ids);
             }
+            return self.node_candidates(labels, props, ts, cap, StoreConsult::Bypass);
         }
         self.node_candidates(labels, props, ts, cap, consult)
     }
@@ -351,13 +352,14 @@ impl Graph {
         // the walk counts each examined posting itself, no cap on this
         // arm (`cap: None` makes the walk's `Break` unreachable — the
         // discard states it).
-        let mut walk = RecheckSpec {
+        let resolved = RecheckSpec {
             labels,
             props,
             ts,
             cap: None,
         }
-        .walk(self);
+        .resolve(self);
+        let mut walk = resolved.walk(self);
         for id in acc.unwrap_or_default() {
             let _ = walk.visit(id);
         }
@@ -454,30 +456,6 @@ impl Graph {
         labels.iter().map(|l| self.interner.label_id(l)).collect()
     }
 
-    /// Raw-version per-candidate re-check against multiple properties: true when
-    /// `id` has a visible version at `ts` carrying every label in `lids` and every
-    /// property in `kvs` passing `have.eq_non_null(v)`.
-    pub(in crate::graph) fn raw_node_matches_kvs(
-        &self,
-        id: NodeId,
-        lids: &[LabelId],
-        kvs: &[(PropKeyId, &Value)],
-        ts: u64,
-    ) -> bool {
-        self.nodes.get(&id).is_some_and(|vers| {
-            visible_version(&vers, ts).is_some_and(|ver| {
-                ver.live.has_labels(&self.interner, lids)
-                    && kvs.iter().all(|(kid, v)| {
-                        ver.live
-                            .props
-                            .view()
-                            .get(*kid)
-                            .is_some_and(|have| have.to_owned().eq_non_null(v))
-                    })
-            })
-        })
-    }
-
     /// Raw-version per-candidate re-check shared by [`Self::finish_ids`] and
     /// streaming declared-index walks: true when `id` has a visible version at
     /// `ts` carrying every label in `lids` and a `kid` property passing `pred`.
@@ -552,13 +530,14 @@ impl Graph {
         // One probe per examined node: counted, so a scan that finds few
         // matches in a large bucket reports the reads it performed —
         // the shared walk body ([`Self::recheck_walk`]).
-        let mut walk = RecheckSpec {
+        let resolved = RecheckSpec {
             labels,
             props,
             ts,
             cap,
         }
-        .walk(self);
+        .resolve(self);
+        let mut walk = resolved.walk(self);
         // The id stream, one shape for both patterns: every node for a
         // label-less pattern, else the shortest interned label bucket —
         // its ids copied under one short guard and visited outside it,

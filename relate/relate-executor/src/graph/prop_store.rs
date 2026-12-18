@@ -719,6 +719,15 @@ pub(in crate::graph) enum StoreConsult {
     Bypass,
 }
 
+/// The store answer's acceptance protocol: the engine's candidate
+/// merge is a two-pointer union over ascending, deduplicated sides,
+/// so an out-of-crate answer that is unsorted or repeats ids would
+/// silently corrupt the merge — decline to the index route.
+fn store_answer(ids: Vec<NodeId>) -> Option<Vec<NodeId>> {
+    let ascending_dedup = ids.windows(2).all(|pair| pair[0] < pair[1]);
+    ascending_dedup.then_some(ids)
+}
+
 impl Graph {
     /// Install an experimental property store (ADR-0665 A/B): point reads
     /// and the equality/aggregate lookups then route to it.
@@ -798,14 +807,9 @@ impl Graph {
         cap: Option<usize>,
     ) -> Option<Vec<NodeId>> {
         let store = self.serving_store(ts)?;
-        let kid = self.interned_id(key)?;
-        if !store.carries(kid) {
-            return None;
-        }
-        let lid = self.label_id(label)?;
-        let ids = store.equality(&[lid], kid, std::slice::from_ref(value), cap)?;
-        let ascending_dedup = ids.windows(2).all(|pair| pair[0] < pair[1]);
-        ascending_dedup.then_some(ids)
+        let (kid, lids) = self.resolved_serving(store, &[label], key)?;
+        let ids = store.equality(&lids, kid, std::slice::from_ref(value), cap)?;
+        store_answer(ids)
     }
 
     /// The store's `=` / `IN` arm for the executor's equality serves. `cap`
@@ -822,14 +826,7 @@ impl Graph {
         let store = self.serving_store(ts)?;
         let (kid, lids) = self.resolved_serving(store, labels, key)?;
         let ids = store.equality(&lids, kid, values, cap)?;
-        // The store answer's acceptance protocol (the folds alignment
-        // and `null_group`'s checked subtraction are the siblings): the
-        // engine's candidate merge is a two-pointer union over ascending,
-        // deduplicated sides, so an out-of-crate answer that is unsorted
-        // or repeats ids would silently corrupt the merge — decline to
-        // the index route, the one answer to a broken store.
-        let ascending_dedup = ids.windows(2).all(|pair| pair[0] < pair[1]);
-        ascending_dedup.then_some(ids)
+        store_answer(ids)
     }
 
     /// The store's aggregate arm for ADR-0611's ladder — the folds rung.
@@ -923,7 +920,7 @@ impl Graph {
     fn resolved_serving(
         &self,
         store: &Arc<dyn PropStore>,
-        labels: &[String],
+        labels: &[impl AsRef<str>],
         key: &str,
     ) -> Option<(PropKeyId, Vec<LabelId>)> {
         // A key no node carries, or one whose values the store does not
@@ -938,7 +935,10 @@ impl Graph {
 
     /// The interned ids of every label, or `None` when one was never
     /// interned (no node carries it, so the answer is empty).
-    fn interned_labels(&self, labels: &[String]) -> Option<Vec<LabelId>> {
-        labels.iter().map(|label| self.label_id(label)).collect()
+    fn interned_labels(&self, labels: &[impl AsRef<str>]) -> Option<Vec<LabelId>> {
+        labels
+            .iter()
+            .map(|label| self.label_id(label.as_ref()))
+            .collect()
     }
 }

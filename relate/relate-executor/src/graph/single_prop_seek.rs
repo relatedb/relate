@@ -41,37 +41,33 @@ impl Graph {
             return Some(Vec::new());
         };
 
-        if probe.route == EqualityRoute::Scan {
-            return if consult == StoreConsult::Consult {
-                self.store_single_prop_equality(probe.label, probe.key, probe.value, ts, cap)
-            } else {
-                None
-            };
-        }
-
-        if probe.route == EqualityRoute::Postings
-            && self.store_preempts_cold_pair(consult, (lid, kid), ts)
-        {
-            if let Some(ids) =
-                self.store_single_prop_equality(probe.label, probe.key, probe.value, ts, cap)
-            {
-                return Some(ids);
-            }
-        }
-
-        let lids = [lid];
-        let kv = (kid, probe.value);
-        let kvs = [kv];
-        let mut walk = self.recheck_walk((&lids[..], &kvs[..]), ts, cap);
-
         match probe.route {
-            EqualityRoute::Declared => {
-                self.range_equality_each(lid, kid, probe.value, |id| walk.visit(id))?;
+            EqualityRoute::Scan => {
+                if consult == StoreConsult::Consult {
+                    self.store_single_prop_equality(probe.label, probe.key, probe.value, ts, cap)
+                } else {
+                    None
+                }
             }
             EqualityRoute::Postings => {
+                if self.store_preempts_cold_pair(consult, (lid, kid), ts) {
+                    if let Some(ids) = self.store_single_prop_equality(
+                        probe.label,
+                        probe.key,
+                        probe.value,
+                        ts,
+                        cap,
+                    ) {
+                        return Some(ids);
+                    }
+                }
                 let Some(gk) = GroupKey::for_property_index(probe.value) else {
                     return Some(Vec::new());
                 };
+                let lids = [lid];
+                let kv = (kid, probe.value);
+                let kvs = [kv];
+                let mut walk = self.recheck_walk(Some((&lids[..], &kvs[..])), ts, cap);
                 self.with_prop_pair(lid, kid, |st| {
                     for &id in st.postings.ids(&gk) {
                         if walk.visit(id).is_break() {
@@ -79,11 +75,17 @@ impl Graph {
                         }
                     }
                 });
+                Some(walk.finish())
             }
-            EqualityRoute::Scan => unreachable!(),
+            EqualityRoute::Declared => {
+                let lids = [lid];
+                let kv = (kid, probe.value);
+                let kvs = [kv];
+                let mut walk = self.recheck_walk(Some((&lids[..], &kvs[..])), ts, cap);
+                self.range_equality_each(lid, kid, probe.value, |id| walk.visit(id))?;
+                Some(walk.finish())
+            }
         }
-
-        Some(walk.finish())
     }
 
     /// The single-property equality serve shared by capped and uncapped seeks
@@ -117,7 +119,11 @@ impl Graph {
         else {
             return EqualityRoute::Scan;
         };
-        self.values_equality_route_for(lid, kid, std::slice::from_ref(value))
+        if self.indexes.range_pairs.contains_key(&(lid, kid)) {
+            EqualityRoute::Declared
+        } else {
+            Self::postings_or_scan_route(std::slice::from_ref(value))
+        }
     }
 
     pub(crate) fn lookup_single_prop_upto_at(

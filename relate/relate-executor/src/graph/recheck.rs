@@ -9,40 +9,23 @@ use std::ops::ControlFlow;
 use relate_core::{NodeId, Value};
 use relate_names::{LabelId, PropKeyId};
 
-use super::Graph;
+use super::{visible_version, Graph};
 
 pub(in crate::graph) type PropRecheck<'a> = (PropKeyId, &'a Value);
-pub(in crate::graph) type ResolvedRecheck<'a> = (Vec<LabelId>, Vec<PropRecheck<'a>>);
 
-/// The interned target of an equality re-check walk.
-pub(in crate::graph) enum RecheckTarget<'a> {
-    Slice(&'a [LabelId], &'a [PropRecheck<'a>]),
-    Owned(Vec<LabelId>, Vec<PropRecheck<'a>>),
-    Unmatched,
+pub(in crate::graph) struct ResolvedRecheck<'a> {
+    target: Option<(Vec<LabelId>, Vec<PropRecheck<'a>>)>,
+    ts: u64,
+    cap: Option<usize>,
 }
 
-impl<'a> RecheckTarget<'a> {
-    pub(in crate::graph) fn as_slices(&self) -> Option<(&[LabelId], &[PropRecheck<'a>])> {
-        match self {
-            Self::Slice(lids, kvs) => Some((*lids, *kvs)),
-            Self::Owned(lids, kvs) => Some((lids.as_slice(), kvs.as_slice())),
-            Self::Unmatched => None,
-        }
-    }
-}
-
-impl<'a> From<Option<(&'a [LabelId], &'a [PropRecheck<'a>])>> for RecheckTarget<'a> {
-    fn from(opt: Option<(&'a [LabelId], &'a [PropRecheck<'a>])>) -> Self {
-        match opt {
-            Some((lids, kvs)) => Self::Slice(lids, kvs),
-            None => Self::Unmatched,
-        }
-    }
-}
-
-impl<'a> From<(&'a [LabelId], &'a [PropRecheck<'a>])> for RecheckTarget<'a> {
-    fn from((lids, kvs): (&'a [LabelId], &'a [PropRecheck<'a>])) -> Self {
-        Self::Slice(lids, kvs)
+impl<'a> ResolvedRecheck<'a> {
+    pub(in crate::graph) fn walk<'g>(&self, graph: &'g Graph) -> RecheckWalk<'_, 'g> {
+        let target = self
+            .target
+            .as_ref()
+            .map(|(lids, kvs)| (lids.as_slice(), kvs.as_slice()));
+        graph.recheck_walk(target, self.ts, self.cap)
     }
 }
 
@@ -65,24 +48,21 @@ pub(in crate::graph) struct RecheckSpec<'a> {
 impl<'a> RecheckSpec<'a> {
     /// Intern all labels and property keys against `graph`, fail-closed
     /// returning `None` if any label or property key was never interned.
-    pub(in crate::graph) fn resolve(&self, graph: &Graph) -> Option<ResolvedRecheck<'a>> {
-        let lids = graph.intern_labels(self.labels)?;
-        let kvs = self
-            .props
-            .iter()
-            .map(|(k, v)| graph.interner.key_id(k).map(|kid| (kid, v)))
-            .collect::<Option<Vec<_>>>()?;
-        Some((lids, kvs))
-    }
-
-    /// Build a [`RecheckWalk`] directly from this specification, resolving
-    /// the pattern's labels and property keys against `graph`.
-    pub(in crate::graph) fn walk<'g>(&self, graph: &'g Graph) -> RecheckWalk<'a, 'g> {
-        let target = match self.resolve(graph) {
-            Some((lids, kvs)) => RecheckTarget::Owned(lids, kvs),
-            None => RecheckTarget::Unmatched,
-        };
-        graph.recheck_walk(target, self.ts, self.cap)
+    pub(in crate::graph) fn resolve(&self, graph: &Graph) -> ResolvedRecheck<'a> {
+        let target = (|| {
+            let lids = graph.intern_labels(self.labels)?;
+            let kvs = self
+                .props
+                .iter()
+                .map(|(k, v)| graph.interner.key_id(k).map(|kid| (kid, v)))
+                .collect::<Option<Vec<_>>>()?;
+            Some((lids, kvs))
+        })();
+        ResolvedRecheck {
+            target,
+            ts: self.ts,
+            cap: self.cap,
+        }
     }
 }
 
@@ -95,7 +75,7 @@ impl<'a> RecheckSpec<'a> {
 /// [`Self::visit`] and taking the answer from [`Self::finish`].
 pub(in crate::graph) struct RecheckWalk<'a, 'g> {
     graph: &'g Graph,
-    target: RecheckTarget<'a>,
+    target: Option<(&'a [LabelId], &'a [PropRecheck<'a>])>,
     ts: u64,
     cap: Option<usize>,
     matched: Vec<NodeId>,
@@ -108,7 +88,6 @@ impl RecheckWalk<'_, '_> {
         self.examined += 1;
         let hit = self
             .target
-            .as_slices()
             .is_some_and(|(lids, kvs)| self.graph.raw_node_matches_kvs(id, lids, kvs, self.ts));
         if hit {
             self.matched.push(id);
@@ -134,18 +113,42 @@ impl Graph {
     /// Begin one equality re-check walk over `target` slices at `ts` with `cap`.
     pub(in crate::graph) fn recheck_walk<'a>(
         &self,
-        target: impl Into<RecheckTarget<'a>>,
+        target: Option<(&'a [LabelId], &'a [PropRecheck<'a>])>,
         ts: u64,
         cap: Option<usize>,
     ) -> RecheckWalk<'a, '_> {
         RecheckWalk {
             graph: self,
-            target: target.into(),
+            target,
             ts,
             cap,
             matched: Vec::new(),
             examined: 0,
         }
+    }
+
+    /// Raw-version per-candidate re-check against multiple properties: true when
+    /// `id` has a visible version at `ts` carrying every label in `lids` and every
+    /// property in `kvs` passing `have.eq_non_null(v)`.
+    pub(in crate::graph) fn raw_node_matches_kvs(
+        &self,
+        id: NodeId,
+        lids: &[LabelId],
+        kvs: &[(PropKeyId, &Value)],
+        ts: u64,
+    ) -> bool {
+        self.nodes.get(&id).is_some_and(|vers| {
+            visible_version(&vers, ts).is_some_and(|ver| {
+                ver.live.has_labels(&self.interner, lids)
+                    && kvs.iter().all(|(kid, v)| {
+                        ver.live
+                            .props
+                            .view()
+                            .get(*kid)
+                            .is_some_and(|have| have.to_owned().eq_non_null(v))
+                    })
+            })
+        })
     }
 }
 
@@ -274,7 +277,8 @@ mod tests {
                 ts,
                 cap: None,
             };
-            let mut walk = spec.walk(&g);
+            let resolved = spec.resolve(&g);
+            let mut walk = resolved.walk(&g);
             for &id in &all_candidates {
                 let _ = walk.visit(id);
             }

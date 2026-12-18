@@ -785,6 +785,22 @@ fn map_thunk<'a>(
     }
 }
 
+fn try_single_prop_scan(
+    graph: &ExecGraph<'_>,
+    np: &NodePattern,
+    props: Option<(&Row, &BTreeMap<String, Value>)>,
+    cap: Option<usize>,
+) -> Result<Option<Vec<NodeId>>> {
+    let Some((row, params)) = props else {
+        return Ok(None);
+    };
+    let Some((label, key, val)) = single_label_single_prop(graph, row, np, params)? else {
+        return Ok(None);
+    };
+    let ids = label.with_str(|l| graph.lookup_single_prop_upto(l, key, &val, cap));
+    Ok(Some(ids))
+}
+
 /// The one scan policy, every site that answers a node pattern with a
 /// scan: the label/property lookup a static label conjunction allows
 /// (the caller's property map — the binding arm's nameless arm and
@@ -825,11 +841,8 @@ fn scan_stream(
             if tail == ScanTail::Stream {
                 return Ok(CandidateStream::LabelUnion(pattern_labels(np)));
             }
-            if let Some((row, params)) = props {
-                if let Some((label, key, val)) = single_label_single_prop(graph, row, np, params)? {
-                    let ids = label.with_str(|l| graph.lookup_single_prop_upto(l, key, &val, cap));
-                    return Ok(CandidateStream::Ids(ids));
-                }
+            if let Some(ids) = try_single_prop_scan(graph, np, props, cap)? {
+                return Ok(CandidateStream::Ids(ids));
             }
             let labels = pattern_labels(np);
             if let Some(ids) = graph.lookup_nodes_upto(&labels, &eval_props(props)?, cap) {

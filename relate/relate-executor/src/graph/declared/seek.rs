@@ -292,13 +292,14 @@ impl Graph {
         }
         let (_, lid, kid, value) = best?;
         let st = self.indexes.range_pairs.get(&(lid, kid))?;
-        let mut walk = RecheckSpec {
+        let resolved = RecheckSpec {
             labels,
             props,
             ts,
             cap: Some(cap),
         }
-        .walk(self);
+        .resolve(self);
+        let mut walk = resolved.walk(self);
         order::equality_each(&st, value, |id| walk.visit(id));
         Some(walk.finish())
     }

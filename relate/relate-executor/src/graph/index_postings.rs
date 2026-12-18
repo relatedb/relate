@@ -291,11 +291,15 @@ impl Graph {
     /// empty answer — so the predicate states only what it decides. A
     /// NaN has no property-index key at all: the serve answers it
     /// empty (a NaN equals nothing), never by decline.
-    pub(in crate::graph) fn equality_postings_serve<'a>(
-        labels: &[String],
-        mut values: impl Iterator<Item = &'a Value>,
-    ) -> bool {
-        !labels.is_empty() && !values.any(identity_narrower_than_eq)
+    pub(in crate::graph) fn values_postings_serve(values: &[Value]) -> bool {
+        !values.iter().any(identity_narrower_than_eq)
+    }
+
+    /// Whether an equality lookup can be answered from the lazy postings
+    /// (ADR-0614): the caller must carry at least one label, and no
+    /// sought value has an identity narrower than its `=` class.
+    pub(in crate::graph) fn equality_postings_serve(labels: &[String], values: &[Value]) -> bool {
+        !labels.is_empty() && Self::values_postings_serve(values)
     }
 
     /// The route for a keyed equality lookup over a property map
@@ -311,26 +315,22 @@ impl Graph {
     ) -> EqualityRoute {
         if self.range_serves_equality(labels, props) {
             EqualityRoute::Declared
-        } else if !props.is_empty() && Self::equality_postings_serve(labels, props.values()) {
+        } else if !props.is_empty()
+            && props
+                .values()
+                .all(|v| Self::equality_postings_serve(labels, std::slice::from_ref(v)))
+        {
             EqualityRoute::Postings
         } else {
             EqualityRoute::Scan
         }
     }
 
-    /// Route for a resolved `(lid, kid)` pair and a set of values: Declared
-    /// if a declared range index covers the pair, Postings if the values
-    /// can be served by lazy postings (no identity narrower than eq),
-    /// otherwise Scan.
-    pub(in crate::graph) fn values_equality_route_for<'a>(
-        &self,
-        lid: LabelId,
-        kid: PropKeyId,
-        values: impl IntoIterator<Item = &'a Value>,
-    ) -> EqualityRoute {
-        if self.indexes.range_pairs.contains_key(&(lid, kid)) {
-            EqualityRoute::Declared
-        } else if !values.into_iter().any(identity_narrower_than_eq) {
+    /// Route for a set of values when no declared index covers the key:
+    /// `Postings` if the values pass the decline predicate (no identity
+    /// narrower than eq), otherwise `Scan`.
+    pub(in crate::graph) fn postings_or_scan_route(values: &[Value]) -> EqualityRoute {
+        if Self::values_postings_serve(values) {
             EqualityRoute::Postings
         } else {
             EqualityRoute::Scan
@@ -348,8 +348,8 @@ impl Graph {
     ) -> EqualityRoute {
         if self.range_serves_key(labels, key) {
             EqualityRoute::Declared
-        } else if let Some((lid, kid)) = self.smallest_serve_pair(labels, key) {
-            self.values_equality_route_for(lid, kid, values)
+        } else if self.smallest_serve_pair(labels, key).is_some() {
+            Self::postings_or_scan_route(values)
         } else {
             EqualityRoute::Scan
         }
@@ -410,13 +410,14 @@ impl Graph {
         let Some((lid, kid)) = self.smallest_serve_pair(labels, key) else {
             return Vec::new();
         };
-        let mut walk = RecheckSpec {
+        let resolved = RecheckSpec {
             labels,
             props,
             ts,
             cap,
         }
-        .walk(self);
+        .resolve(self);
+        let mut walk = resolved.walk(self);
         self.with_prop_pair(lid, kid, |st| {
             for id in st.postings.ids(&gk) {
                 if walk.visit(*id).is_break() {
