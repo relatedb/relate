@@ -269,14 +269,6 @@ impl ExecGraph<'_> {
         self.merge_properties(EntityId::Rel(id), map);
     }
 
-    pub fn replace_properties_node(&self, id: NodeId, map: BTreeMap<String, Value>) {
-        self.replace_properties(EntityId::Node(id), map);
-    }
-
-    pub fn replace_properties_rel(&self, id: RelId, map: BTreeMap<String, Value>) {
-        self.replace_properties(EntityId::Rel(id), map);
-    }
-
     /// The kind-addressed forms of the three property verbs a resolved
     /// write drives: the `EntityId` selector lives here once, so no write
     /// arm re-opens a `match entity { Node => …_node, Rel => …_rel }` of
@@ -312,12 +304,8 @@ impl ExecGraph<'_> {
     /// current key the map does not name, then set every entry.
     pub(crate) fn replace_properties(&self, entity: EntityId, map: BTreeMap<String, Value>) {
         let keys: Vec<String> = match entity {
-            EntityId::Node(id) => self
-                .node(id)
-                .map(|n| n.properties().keys().cloned().collect()),
-            EntityId::Rel(id) => self
-                .rel(id)
-                .map(|r| r.properties().keys().cloned().collect()),
+            EntityId::Node(id) => self.node_prop_keys(id),
+            EntityId::Rel(id) => self.rel_prop_keys(id),
         }
         .unwrap_or_default();
         self.with_grouped_writes(entity, || {

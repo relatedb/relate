@@ -19,6 +19,8 @@ use super::batch::PerBatchState;
 use super::distinct_labels;
 use super::redo_log::RedoLog;
 use super::unique::{GroupedWrites, UniqueSpecs};
+
+/// The statement-spanning scratch state (ADR-0309 counters, ADR-0402 applied
 /// fact, REL8-1188 statement-local created sets, ADR-0765 write-time
 /// uniqueness violation): the facts that outlive one `CALL { … } IN
 /// TRANSACTIONS` batch (ADR-0210). One struct, and one

@@ -2,7 +2,6 @@
 //! scratch deletion hides the element, a scratch copy answers for it, and
 //! otherwise the snapshot at `snapshot_ts` does.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use relate_core::{Node, NodeId, RelId, Relationship, Result, Value};
@@ -151,7 +150,7 @@ impl ExecGraph<'_> {
             ScratchAnswer::Deleted => Some(Node::new(
                 id,
                 Arc::new(Vec::new()),
-                relate_core::PropertyMap::share(BTreeMap::new()),
+                crate::store::empty_properties(),
             )),
             ScratchAnswer::Answered(fresh) => Some(fresh),
             ScratchAnswer::Snapshot => None,
@@ -171,7 +170,7 @@ impl ExecGraph<'_> {
                 start,
                 end,
                 rel_type.to_string(),
-                relate_core::PropertyMap::share(BTreeMap::new()),
+                crate::store::empty_properties(),
             )),
             ScratchAnswer::Answered(fresh) => Some(fresh),
             ScratchAnswer::Snapshot => None,
