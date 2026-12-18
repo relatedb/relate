@@ -118,21 +118,6 @@ impl Graph {
         self.lookup_single_prop_indexed_at(probe, ts, cap, StoreConsult::Consult)
     }
 
-    /// Route for a 1-label 1-property point seek, avoiding allocations.
-    pub(in crate::graph) fn single_prop_equality_route(
-        &self,
-        label: &str,
-        key: &str,
-        value: &Value,
-    ) -> EqualityRoute {
-        if let (Some(lid), Some(kid)) = (self.interner.label_id(label), self.interner.key_id(key)) {
-            if self.range_serves_pair(lid, kid) {
-                return EqualityRoute::Declared;
-            }
-        }
-        Self::postings_or_scan_route(std::slice::from_ref(value))
-    }
-
     pub(crate) fn lookup_single_prop_upto_at(
         &self,
         label: &str,
@@ -141,7 +126,11 @@ impl Graph {
         ts: u64,
         cap: Option<usize>,
     ) -> Vec<NodeId> {
-        let route = self.single_prop_equality_route(label, key, value);
+        let route = self.values_equality_route(
+            std::slice::from_ref(&label),
+            key,
+            std::slice::from_ref(value),
+        );
         let probe = SinglePropProbe {
             label,
             key,

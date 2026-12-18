@@ -213,13 +213,13 @@ impl Graph {
     /// True when a declared RANGE index covers `(labels, key)` — the
     /// single-key form of [`Self::range_serves_equality`]'s map form,
     /// the WHERE-form seek's half of the route decision.
-    pub(crate) fn range_serves_key(&self, labels: &[String], key: &str) -> bool {
+    pub(crate) fn range_serves_key<S: AsRef<str>>(&self, labels: &[S], key: &str) -> bool {
         let Some(kid) = self.interner.key_id(key) else {
             return false;
         };
         labels
             .iter()
-            .filter_map(|l| self.interner.label_id(l))
+            .filter_map(|l| self.interner.label_id(l.as_ref()))
             .any(|lid| self.range_serves_pair(lid, kid))
     }
 

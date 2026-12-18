@@ -299,8 +299,8 @@ impl Graph {
     /// (ADR-0614): the labels are non-empty (the pair engine keys on
     /// interned labels; the label-less shape scans), and no sought value
     /// has an identity narrower than its `=` class.
-    pub(in crate::graph) fn equality_postings_serve<'a>(
-        labels: &[String],
+    pub(in crate::graph) fn equality_postings_serve<'a, S: AsRef<str>>(
+        labels: &[S],
         values: impl IntoIterator<Item = &'a Value>,
     ) -> bool {
         !labels.is_empty() && Self::values_postings_serve(values)
@@ -326,30 +326,22 @@ impl Graph {
         }
     }
 
-    /// Route for a set of values when no declared index covers the key:
-    /// `Postings` if the values pass the decline predicate (no identity
-    /// narrower than eq), otherwise `Scan`.
-    pub(in crate::graph) fn postings_or_scan_route(values: &[Value]) -> EqualityRoute {
-        if Self::values_postings_serve(values) {
-            EqualityRoute::Postings
-        } else {
-            EqualityRoute::Scan
-        }
-    }
-
     /// The route for a single-key `=`/`IN` seek (ADR-0614). Read by the
-    /// WHERE-form id seek; the cardinality's postings arm is `None`
-    /// (ADR-0614 §6: the lazy bucket has no count-without-build).
-    pub(in crate::graph) fn values_equality_route(
+    /// WHERE-form id seek and single-property point seek; the cardinality's
+    /// postings arm is `None` (ADR-0614 §6: the lazy bucket has no
+    /// count-without-build).
+    pub(in crate::graph) fn values_equality_route<S: AsRef<str>>(
         &self,
-        labels: &[String],
+        labels: &[S],
         key: &str,
         values: &[Value],
     ) -> EqualityRoute {
         if self.range_serves_key(labels, key) {
             EqualityRoute::Declared
+        } else if Self::equality_postings_serve(labels, values) {
+            EqualityRoute::Postings
         } else {
-            Self::postings_or_scan_route(values)
+            EqualityRoute::Scan
         }
     }
 
