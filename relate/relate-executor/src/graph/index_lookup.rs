@@ -10,12 +10,17 @@ use super::prop_store::StoreConsult;
 use super::*;
 use relate_names::PropKeyId;
 
+pub(in crate::graph) type PropRecheck<'a> = (PropKeyId, &'a Value);
+pub(in crate::graph) type ResolvedRecheck<'a> = (Vec<LabelId>, Vec<PropRecheck<'a>>);
+pub(in crate::graph) type RecheckTarget<'a> = Option<(&'a [LabelId], &'a [PropRecheck<'a>])>;
+
 /// The fixed half of an equality re-check walk — what every examined
 /// candidate is re-verified against, and the cap contract — bundled so
-/// the walk ([`RecheckWalk`]) reads one context per candidate.
+/// caller-driven re-checks read one context per candidate before resolving
+/// into interned slices for [`RecheckWalk`].
 pub(in crate::graph) struct RecheckSpec<'a> {
-    /// Every pattern label and property, re-applied per candidate by
-    /// [`Graph::node_matches`].
+    /// Every pattern label and property, interned into slices and re-verified
+    /// per candidate by [`Graph::raw_node_matches_kvs`].
     pub(in crate::graph) labels: &'a [String],
     pub(in crate::graph) props: &'a BTreeMap<String, Value>,
     /// The snapshot the re-check verifies against.
@@ -25,18 +30,18 @@ pub(in crate::graph) struct RecheckSpec<'a> {
     pub(in crate::graph) cap: Option<usize>,
 }
 
-/// Resolved interned pattern half of an equality re-check: interned label ids
-/// and property key-value pairs (`(kid, value)`). `None` when any sought label
-/// or property key is absent from the interner (fail-closed).
-type ResolvedRecheck<'a> = (Vec<LabelId>, Vec<(PropKeyId, &'a Value)>);
-
-enum RecheckTarget<'a> {
-    Single {
-        lid: LabelId,
-        kid: PropKeyId,
-        value: &'a Value,
-    },
-    Many(Option<ResolvedRecheck<'a>>),
+impl<'a> RecheckSpec<'a> {
+    /// Intern all labels and property keys against `graph`, fail-closed
+    /// returning `None` if any label or property key was never interned.
+    pub(in crate::graph) fn resolve(&self, graph: &Graph) -> Option<ResolvedRecheck<'a>> {
+        let lids = graph.intern_labels(self.labels)?;
+        let kvs = self
+            .props
+            .iter()
+            .map(|(k, v)| graph.interner.key_id(k).map(|kid| (kid, v)))
+            .collect::<Option<Vec<_>>>()?;
+        Some((lids, kvs))
+    }
 }
 
 /// One equality re-check walk over an id stream: the hits and the
@@ -59,17 +64,9 @@ impl RecheckWalk<'_, '_> {
     /// One examined candidate — the shared body; `Break` at the cap.
     pub(in crate::graph) fn visit(&mut self, id: NodeId) -> ControlFlow<()> {
         self.examined += 1;
-        let hit = match &self.target {
-            RecheckTarget::Single { lid, kid, value } => self.graph.raw_node_matches_kvs(
-                id,
-                std::slice::from_ref(lid),
-                &[(*kid, *value)],
-                self.ts,
-            ),
-            RecheckTarget::Many(resolved) => resolved
-                .as_ref()
-                .is_some_and(|(lids, kvs)| self.graph.raw_node_matches_kvs(id, lids, kvs, self.ts)),
-        };
+        let hit = self
+            .target
+            .is_some_and(|(lids, kvs)| self.graph.raw_node_matches_kvs(id, lids, kvs, self.ts));
         if hit {
             self.matched.push(id);
         }
@@ -147,7 +144,7 @@ impl Graph {
         self.lookup_nodes_at_with(labels, props, ts, cap, StoreConsult::Consult)
     }
 
-    fn lookup_nodes_at_with(
+    pub(in crate::graph) fn lookup_nodes_at_with(
         &self,
         labels: &[String],
         props: &BTreeMap<String, Value>,
@@ -169,8 +166,9 @@ impl Graph {
         }
         if labels.len() == 1 && props.len() == 1 {
             let (key, value) = props.first_key_value().expect("len == 1");
+            let route = self.values_equality_route(labels, key, std::slice::from_ref(value));
             if let Some(ids) =
-                self.lookup_single_prop_indexed_at(&labels[0], key, value, ts, cap, consult)
+                self.lookup_single_prop_indexed_at(route, &labels[0], key, value, ts, cap, consult)
             {
                 return Some(ids);
             }
@@ -218,7 +216,19 @@ impl Graph {
         // is consulted for the whole list, and whether a store decline
         // hands the CALLER the single scan — never a bool beside a
         // re-test of the same enum.
-        match self.values_equality_route(labels, key, values) {
+        let route = self.values_equality_route(labels, key, values);
+        // Single-label, single-value equality rides the zero-alloc path directly.
+        if labels.len() == 1 && values.len() == 1 {
+            return self.serve_single_prop_equality(
+                route,
+                &labels[0],
+                key,
+                &values[0],
+                ts,
+                Some(cap),
+            );
+        }
+        match route {
             EqualityRoute::Scan => {
                 if let Some(ids) = self.prop_store_equality(labels, key, values, ts, Some(cap)) {
                     return Some(ids);
@@ -226,19 +236,6 @@ impl Graph {
                 // No index route and no store answer: the caller's single
                 // scan is the shape.
                 return None;
-            }
-            // Single-label, single-value equality rides the zero-alloc path directly.
-            EqualityRoute::Declared | EqualityRoute::Postings
-                if labels.len() == 1 && values.len() == 1 =>
-            {
-                return self.lookup_single_prop_indexed_at(
-                    &labels[0],
-                    key,
-                    &values[0],
-                    ts,
-                    Some(cap),
-                    StoreConsult::Consult,
-                );
             }
             // A declared pair always outranks the store (ADR-0614's
             // declared-then-postings precedence, unchanged).
@@ -433,7 +430,9 @@ impl Graph {
             ts,
             cap: None,
         };
-        let mut walk = self.recheck_walk(&spec);
+        let resolved = spec.resolve(self);
+        let target = resolved.as_ref().map(|(l, k)| (l.as_slice(), k.as_slice()));
+        let mut walk = self.recheck_walk(target, spec.ts, spec.cap);
         for id in acc.unwrap_or_default() {
             let _ = walk.visit(id);
         }
@@ -459,8 +458,10 @@ impl Graph {
     /// The label half of [`Self::node_matches`]: the node carries every one
     /// of `labels`. The overlay's scratch merge asks it too, so one
     /// containment rule serves the committed and the scratch side.
-    pub(crate) fn node_carries_labels(n: &Node, labels: &[String]) -> bool {
-        labels.iter().all(|l| n.labels().iter().any(|x| x == l))
+    pub(crate) fn node_carries_labels<S: AsRef<str>>(n: &Node, labels: &[S]) -> bool {
+        labels
+            .iter()
+            .all(|l| n.labels().iter().any(|x| x == l.as_ref()))
     }
 
     /// The canonical node-predicate for a label/property seek: every
@@ -486,45 +487,16 @@ impl Graph {
             })
     }
 
-    /// Begin one equality re-check walk over `spec` — the shared
-    /// per-candidate body and the closing count-and-sort behind
-    /// [`RecheckWalk`], the form every re-checking site (the scan tail,
-    /// both equality serves, the `Indexed` arm's posting re-check)
-    /// reads.
+    /// Begin one equality re-check walk over `target` slices at `ts` with `cap`.
     pub(in crate::graph) fn recheck_walk<'a>(
         &self,
-        spec: &'a RecheckSpec<'a>,
-    ) -> RecheckWalk<'a, '_> {
-        let lids = self.intern_labels(spec.labels);
-        let kvs: Option<Vec<(PropKeyId, &'a Value)>> = spec
-            .props
-            .iter()
-            .map(|(k, v)| self.interner.key_id(k).map(|kid| (kid, v)))
-            .collect();
-        let resolved = lids.zip(kvs);
-        RecheckWalk {
-            graph: self,
-            target: RecheckTarget::Many(resolved),
-            ts: spec.ts,
-            cap: spec.cap,
-            matched: Vec::new(),
-            examined: 0,
-        }
-    }
-
-    /// Begin one equality re-check walk over a single label and property —
-    /// zero allocation fast-path for 1-label 1-property point seeks.
-    pub(in crate::graph) fn recheck_single_prop<'a>(
-        &self,
-        lid: LabelId,
-        kid: PropKeyId,
-        value: &'a Value,
+        target: RecheckTarget<'a>,
         ts: u64,
         cap: Option<usize>,
     ) -> RecheckWalk<'a, '_> {
         RecheckWalk {
             graph: self,
-            target: RecheckTarget::Single { lid, kid, value },
+            target,
             ts,
             cap,
             matched: Vec::new(),
@@ -678,7 +650,9 @@ impl Graph {
             ts,
             cap,
         };
-        let mut walk = self.recheck_walk(&spec);
+        let resolved = spec.resolve(self);
+        let target = resolved.as_ref().map(|(l, k)| (l.as_slice(), k.as_slice()));
+        let mut walk = self.recheck_walk(target, spec.ts, spec.cap);
         // The id stream, one shape for both patterns: every node for a
         // label-less pattern, else the shortest interned label bucket —
         // its ids copied under one short guard and visited outside it,
@@ -849,7 +823,9 @@ mod tests {
                 ts,
                 cap: None,
             };
-            let mut walk = g.recheck_walk(&spec);
+            let resolved = spec.resolve(&g);
+            let target = resolved.as_ref().map(|(l, k)| (l.as_slice(), k.as_slice()));
+            let mut walk = g.recheck_walk(target, spec.ts, spec.cap);
             for &id in &all_candidates {
                 let _ = walk.visit(id);
             }

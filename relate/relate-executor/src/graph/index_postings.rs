@@ -397,7 +397,9 @@ impl Graph {
             ts,
             cap,
         };
-        let mut walk = self.recheck_walk(&spec);
+        let resolved = spec.resolve(self);
+        let target = resolved.as_ref().map(|(l, k)| (l.as_slice(), k.as_slice()));
+        let mut walk = self.recheck_walk(target, spec.ts, spec.cap);
         self.with_prop_pair(lid, kid, |st| {
             for id in st.postings.ids(&gk) {
                 if walk.visit(*id).is_break() {

@@ -754,6 +754,20 @@ impl Graph {
             .filter(|store| store.serves_at(ts))
     }
 
+    /// Whether the attached property store preempts a cold lazy pair: when
+    /// store consultation is permitted, the pair has not been built yet, and
+    /// an attached store is actively serving at `ts`.
+    pub(in crate::graph) fn store_preempts_cold_pair(
+        &self,
+        consult: StoreConsult,
+        pair: (LabelId, PropKeyId),
+        ts: u64,
+    ) -> bool {
+        consult == StoreConsult::Consult
+            && !self.prop_pair_built(pair)
+            && self.serving_store(ts).is_some()
+    }
+
     /// [`Self::serving_store`] as an owned handle — the per-statement
     /// resolution's one-time call (ADR-0665 A/B): a statement's read guard
     /// pins the publication epoch, so this answer cannot move while the

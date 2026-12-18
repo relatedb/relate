@@ -19,16 +19,11 @@ fn assert_point_seek_parity(
     conn: &mut relate::Connection,
     q_where: &str,
     q_inline: &str,
-    params: Option<BTreeMap<String, Value>>,
+    params: BTreeMap<String, Value>,
     expected: Value,
 ) {
-    let (res_where, res_inline) = match params {
-        Some(p) => (
-            conn.query_with_params(q_where, p.clone()).unwrap(),
-            conn.query_with_params(q_inline, p).unwrap(),
-        ),
-        None => (conn.query(q_where).unwrap(), conn.query(q_inline).unwrap()),
-    };
+    let res_where = conn.query_with_params(q_where, params.clone()).unwrap();
+    let res_inline = conn.query_with_params(q_inline, params).unwrap();
 
     assert_eq!(res_where.rows, res_inline.rows);
     assert_eq!(res_inline.rows, vec![vec![expected]]);
@@ -74,7 +69,7 @@ fn single_key_equality_seek_inline_vs_where_plan_shape_parity() {
         &mut conn,
         q_where,
         q_inline,
-        None,
+        BTreeMap::new(),
         Value::String("Bob".into()),
     );
 }
@@ -101,7 +96,7 @@ fn single_key_equality_seek_parameterized_parity() {
         &mut conn,
         q_where,
         q_inline,
-        Some(params),
+        params,
         Value::String("Twenty".into()),
     );
 }

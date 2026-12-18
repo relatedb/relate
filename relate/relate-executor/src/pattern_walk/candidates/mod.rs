@@ -654,7 +654,7 @@ fn binding_arm_stream(
         // A nameless element has no variable a seek targets: only a scan
         // answers it.
         Admitted::Scan => {
-            return scan_stream(graph, np, Some((row, params)), props, cap, tail);
+            return scan_stream(graph, np, Some((row, params)), cap, tail);
         }
         Admitted::Seek(v) => v,
     };
@@ -668,7 +668,7 @@ fn binding_arm_stream(
         // the residual conjuncts then apply `=` to every candidate — for a
         // zoned-datetime DST overlap that matches both halves, which an
         // index seek (instant plus zone) does not.
-        return scan_stream(graph, np, None, || Ok(BTreeMap::new()), cap, tail);
+        return scan_stream(graph, np, None, cap, tail);
     };
     match p.first_answered(graph, plain_want)? {
         Some(Answered::Union(ids)) => return Ok(CandidateStream::Ids(ids)),
@@ -719,7 +719,7 @@ fn binding_arm_stream(
         }
     }
     // No seek served the variable: the scan policy answers it.
-    scan_stream(graph, np, Some((row, params)), props, cap, tail)
+    scan_stream(graph, np, Some((row, params)), cap, tail)
 }
 
 /// The point ask's arm ([`point_candidates_capped`]): the classification
@@ -799,11 +799,17 @@ fn map_thunk<'a>(
 fn scan_stream(
     graph: &ExecGraph<'_>,
     np: &NodePattern,
-    single_prop: Option<(&Row, &BTreeMap<String, Value>)>,
-    props: impl FnOnce() -> Result<BTreeMap<String, Value>>,
+    props: Option<(&Row, &BTreeMap<String, Value>)>,
     cap: Option<usize>,
     tail: ScanTail,
 ) -> Result<CandidateStream> {
+    let eval_props =
+        |props: Option<(&Row, &BTreeMap<String, Value>)>| -> Result<BTreeMap<String, Value>> {
+            match props {
+                Some((row, params)) => map_thunk(graph, row, np, params)(),
+                None => Ok(BTreeMap::new()),
+            }
+        };
     // One classification of the label-scan shape, the same
     // [`NodePattern::label_scan`] the exactness predicate reads — the
     // two shapes are exclusive, so the `FnOnce` map evaluates at most
@@ -819,14 +825,14 @@ fn scan_stream(
             if tail == ScanTail::Stream {
                 return Ok(CandidateStream::LabelUnion(pattern_labels(np)));
             }
-            if let Some((row, params)) = single_prop {
+            if let Some((row, params)) = props {
                 if let Some((label, key, val)) = single_label_single_prop(graph, row, np, params)? {
                     let ids = label.with_str(|l| graph.lookup_single_prop_upto(l, key, &val, cap));
                     return Ok(CandidateStream::Ids(ids));
                 }
             }
             let labels = pattern_labels(np);
-            if let Some(ids) = graph.lookup_nodes_upto(&labels, &props()?, cap) {
+            if let Some(ids) = graph.lookup_nodes_upto(&labels, &eval_props(props)?, cap) {
                 return Ok(CandidateStream::Ids(ids));
             }
             // The lookup's one decline is the both-empty shape (no labels, no
@@ -834,7 +840,7 @@ fn scan_stream(
             // so the all-nodes scan below answers it.
         }
         LabelScanShape::Disjunction(arms) => {
-            if let Some(ids) = scan_disjunction_arms(graph, &arms, &props()?, cap)? {
+            if let Some(ids) = scan_disjunction_arms(graph, &arms, &eval_props(props)?, cap)? {
                 return Ok(CandidateStream::Ids(ids));
             }
             let mut labels = Vec::with_capacity(arms.disjuncts().len());

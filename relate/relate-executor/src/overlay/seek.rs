@@ -26,9 +26,9 @@ impl<'a> ExecGraph<'a> {
     /// [`ExecGraph::lookup_nodes`] for a caller that only needs to know
     /// whether more than `cap` nodes match ([`Graph::lookup_nodes_upto_at`]
     /// carries the contract: at most `cap` ids is the complete answer, a
-    /// longer one only its length). A view with write scratch answers in
-    /// full: a truncated base subset could lose members to the scratch's
-    /// deletions and read as complete.
+    /// longer one only its length). A view whose overlay changes node
+    /// membership answers in full: a truncated base subset could lose members
+    /// to the scratch's deletions and read as complete.
     pub fn lookup_nodes_upto(
         &self,
         labels: &[String],
@@ -265,17 +265,21 @@ impl<'a> ExecGraph<'a> {
                 cap,
             );
         }
-        self.lookup_nodes_upto(
-            &[label.to_string()],
-            &BTreeMap::from([(key.to_string(), value.clone())]),
-            cap,
+        self.merge_scratch_lookup(
+            &[label],
+            key,
+            |v| v.eq_non_null(value),
+            Some(
+                self.base
+                    .lookup_single_prop_upto_at(label, key, value, self.snapshot_ts(), None),
+            ),
         )
-        .expect("one label and one property never take lookup_nodes_upto's both-empty arm")
+        .expect("overlay_changes_node_membership is true, base is Some")
     }
 
-    fn merge_scratch_lookup(
+    fn merge_scratch_lookup<S: AsRef<str>>(
         &self,
-        labels: &[String],
+        labels: &[S],
         key: &str,
         pred: impl Fn(&Value) -> bool,
         base: Option<Vec<NodeId>>,

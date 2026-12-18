@@ -7,6 +7,7 @@ use relate_core::{NodeId, Value};
 
 use crate::group_key::GroupKey;
 
+use super::index_postings::EqualityRoute;
 use super::prop_store::StoreConsult;
 use super::Graph;
 
@@ -14,8 +15,10 @@ impl Graph {
     /// Single-property index lookup at `ts`, ascending and deduplicated: fast
     /// path for a 1-label 1-property point seek that avoids `BTreeMap`,
     /// `HashSet`, and `String` allocations when an index covers the pair.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::graph) fn lookup_single_prop_indexed_at(
         &self,
+        route: EqualityRoute,
         label: &str,
         key: &str,
         value: &Value,
@@ -32,41 +35,94 @@ impl Graph {
             return Some(Vec::new());
         };
 
-        if crate::group_key::identity_narrower_than_eq(value) {
-            return None;
-        }
-        let gk = GroupKey::for_property_index(value)?;
-
-        let mut walk = self.recheck_single_prop(lid, kid, value, ts, cap);
-
-        if self.indexes.range_pairs.contains_key(&(lid, kid)) {
-            self.range_equality_each(lid, kid, value, |id| walk.visit(id))?;
-        } else {
-            if consult == StoreConsult::Consult
-                && !self.prop_pair_built((lid, kid))
-                && self.serving_store(ts).is_some()
-            {
-                if let Some(ids) = self.prop_store_equality(
-                    &[label.to_string()],
-                    key,
-                    std::slice::from_ref(value),
-                    ts,
-                    cap,
-                ) {
-                    return Some(ids);
-                }
+        match route {
+            EqualityRoute::Declared => {
+                let lids = [lid];
+                let kv = (kid, value);
+                let kvs = [kv];
+                let mut walk = self.recheck_walk(Some((&lids, &kvs)), ts, cap);
+                self.range_equality_each(lid, kid, value, |id| walk.visit(id))?;
+                Some(walk.finish())
             }
-
-            self.with_prop_pair(lid, kid, |st| {
-                for &id in st.postings.ids(&gk) {
-                    if walk.visit(id).is_break() {
-                        break;
+            EqualityRoute::Postings => {
+                if self.store_preempts_cold_pair(consult, (lid, kid), ts) {
+                    if let Some(ids) = self.prop_store_equality(
+                        &[label.to_string()],
+                        key,
+                        std::slice::from_ref(value),
+                        ts,
+                        cap,
+                    ) {
+                        return Some(ids);
                     }
                 }
-            });
-        }
 
-        Some(walk.finish())
+                let gk = match GroupKey::for_property_index(value) {
+                    Some(gk) => gk,
+                    None => return Some(Vec::new()),
+                };
+
+                let lids = [lid];
+                let kv = (kid, value);
+                let kvs = [kv];
+                let mut walk = self.recheck_walk(Some((&lids, &kvs)), ts, cap);
+                self.with_prop_pair(lid, kid, |st| {
+                    for &id in st.postings.ids(&gk) {
+                        if walk.visit(id).is_break() {
+                            break;
+                        }
+                    }
+                });
+                Some(walk.finish())
+            }
+            EqualityRoute::Scan => {
+                if consult == StoreConsult::Consult {
+                    self.prop_store_equality(
+                        &[label.to_string()],
+                        key,
+                        std::slice::from_ref(value),
+                        ts,
+                        cap,
+                    )
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// The single-property equality serve shared by capped and uncapped seeks
+    /// ([`Self::lookup_equality_seek`], [`Self::lookup_equality_upto`]).
+    pub(in crate::graph) fn serve_single_prop_equality(
+        &self,
+        route: EqualityRoute,
+        label: &str,
+        key: &str,
+        value: &Value,
+        ts: u64,
+        cap: Option<usize>,
+    ) -> Option<Vec<NodeId>> {
+        self.lookup_single_prop_indexed_at(route, label, key, value, ts, cap, StoreConsult::Consult)
+    }
+
+    /// Route for a 1-label 1-property point seek, avoiding allocations.
+    pub(in crate::graph) fn single_prop_equality_route(
+        &self,
+        label: &str,
+        key: &str,
+        value: &Value,
+    ) -> EqualityRoute {
+        let (Some(lid), Some(kid)) = (self.interner.label_id(label), self.interner.key_id(key))
+        else {
+            return EqualityRoute::Scan;
+        };
+        if self.indexes.range_pairs.contains_key(&(lid, kid)) {
+            EqualityRoute::Declared
+        } else if !crate::group_key::identity_narrower_than_eq(value) {
+            EqualityRoute::Postings
+        } else {
+            EqualityRoute::Scan
+        }
     }
 
     pub(crate) fn lookup_single_prop_upto_at(
@@ -77,12 +133,19 @@ impl Graph {
         ts: u64,
         cap: Option<usize>,
     ) -> Vec<NodeId> {
-        if let Some(ids) =
-            self.lookup_single_prop_indexed_at(label, key, value, ts, cap, StoreConsult::Consult)
-        {
+        let route = self.single_prop_equality_route(label, key, value);
+        if let Some(ids) = self.lookup_single_prop_indexed_at(
+            route,
+            label,
+            key,
+            value,
+            ts,
+            cap,
+            StoreConsult::Consult,
+        ) {
             return ids;
         }
-        self.node_candidates(
+        self.lookup_nodes_at_with(
             &[label.to_string()],
             &BTreeMap::from([(key.to_string(), value.clone())]),
             ts,

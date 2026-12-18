@@ -13,7 +13,6 @@ use relate_names::{LabelId, PropKeyId};
 use super::index_lookup::RecheckSpec;
 use super::index_postings::EqualityRoute;
 use super::order::{self, SpatialSeek, StringIndex, StringSeek};
-use super::prop_store::StoreConsult;
 use super::{intersect_acc, point, text, DrainState};
 use crate::graph::range_seek::cmp_holds;
 use crate::graph::*;
@@ -123,19 +122,11 @@ impl Graph {
         ts: u64,
     ) -> Option<Vec<NodeId>> {
         let slice = values.as_slice();
-        match self.values_equality_route(labels, key, slice) {
-            EqualityRoute::Declared | EqualityRoute::Postings
-                if labels.len() == 1 && slice.len() == 1 =>
-            {
-                self.lookup_single_prop_indexed_at(
-                    &labels[0],
-                    key,
-                    &slice[0],
-                    ts,
-                    None,
-                    StoreConsult::Consult,
-                )
-            }
+        let route = self.values_equality_route(labels, key, slice);
+        if labels.len() == 1 && slice.len() == 1 {
+            return self.serve_single_prop_equality(route, &labels[0], key, &slice[0], ts, None);
+        }
+        match route {
             EqualityRoute::Declared => self.lookup_range_values(labels, key, values, ts),
             EqualityRoute::Postings => Some(self.postings_equality_serve(labels, key, values, ts)),
             EqualityRoute::Scan => self.prop_store_equality(labels, key, slice, ts, None),
@@ -307,7 +298,9 @@ impl Graph {
             ts,
             cap: Some(cap),
         };
-        let mut walk = self.recheck_walk(&spec);
+        let resolved = spec.resolve(self);
+        let target = resolved.as_ref().map(|(l, k)| (l.as_slice(), k.as_slice()));
+        let mut walk = self.recheck_walk(target, spec.ts, spec.cap);
         order::equality_each(&st, value, |id| walk.visit(id));
         Some(walk.finish())
     }
