@@ -137,20 +137,16 @@ struct RedoState {
     fold: FoldIndex,
 }
 
-impl RedoState {
-    fn snapshot_and_seal(&mut self) -> Self {
-        Self {
-            validated: self.validated,
-            validated_catalog: self.validated_catalog.clone(),
-            fold: self.fold.seal_into_cursor(),
-        }
-    }
+/// Index entry for a still-foldable `CreateNode` in `ops`, tracking both its
+/// slot index and the property-map bytes already billed into `FoldIndex::billed_map_bytes`.
+#[derive(Clone, Copy, Debug)]
+struct FoldTarget {
+    idx: usize,
+    billed: u64,
 }
 
-type FoldSlotIdx = usize;
-
 const fn fold_bucket_stride() -> u64 {
-    (size_of::<NodeId>() + size_of::<FoldSlotIdx>() + 1) as u64
+    (size_of::<NodeId>() + size_of::<FoldTarget>() + 1) as u64
 }
 
 /// Explicit state machine for [`FoldIndex`]:
@@ -159,8 +155,8 @@ const fn fold_bucket_stride() -> u64 {
 /// - `Lazy { unsealed_start }`: at least one unsealed `CreateNode` exists at or
 ///   after `unsealed_start`, and no additive `SetNodeProp` has arrived yet
 ///   (zero `IdMap` allocation or hashing on `CREATE`-only statements).
-/// - `Indexed`: materialized index of still-foldable `CreateNode` slot indices
-///   since `unsealed_start`.
+/// - `Indexed`: materialized index of still-foldable `CreateNode` slots since
+///   the last seal.
 #[derive(Clone, Debug, Default)]
 enum FoldState {
     #[default]
@@ -168,16 +164,13 @@ enum FoldState {
     Lazy {
         unsealed_start: usize,
     },
-    Indexed {
-        unsealed_start: usize,
-        nodes: IdMap<NodeId, FoldSlotIdx>,
-    },
+    Indexed(IdMap<NodeId, FoldTarget>),
 }
 
-fn apply_fold_op(nodes: &mut IdMap<NodeId, FoldSlotIdx>, idx: FoldSlotIdx, live: &LiveRedo) {
+fn apply_fold_op(nodes: &mut IdMap<NodeId, FoldTarget>, idx: usize, live: &LiveRedo) {
     match live {
         LiveRedo::CreateNode { id, .. } => {
-            nodes.insert(*id, idx);
+            nodes.insert(*id, FoldTarget { idx, billed: 0 });
         }
         LiveRedo::Other(op) => {
             if let Some(id) = op.retires_node_fold() {
@@ -194,98 +187,77 @@ impl FoldState {
             for (offset, live) in ops[unsealed_start..].iter().enumerate() {
                 apply_fold_op(&mut nodes, unsealed_start + offset, live);
             }
-            *self = Self::Indexed {
-                unsealed_start,
-                nodes,
-            };
+            *self = Self::Indexed(nodes);
         }
     }
 
-    fn index(&self) -> Option<&IdMap<NodeId, FoldSlotIdx>> {
+    fn index(&self) -> Option<&IdMap<NodeId, FoldTarget>> {
         match self {
             Self::Empty | Self::Lazy { .. } => None,
-            Self::Indexed { nodes, .. } => Some(nodes),
+            Self::Indexed(nodes) => Some(nodes),
+        }
+    }
+
+    fn index_mut(&mut self) -> Option<&mut IdMap<NodeId, FoldTarget>> {
+        match self {
+            Self::Empty | Self::Lazy { .. } => None,
+            Self::Indexed(nodes) => Some(nodes),
         }
     }
 }
 
-/// Pure index of still-foldable `CreateNode` slot indices in [`RedoLog::ops`],
-/// plus cumulative property-map heap bytes billed for folded payloads.
-/// [`Self::seal_into_cursor`] atomically drops any materialized `IdMap` while
-/// returning a map-free lazy snapshot for rollback.
+/// Pure index of still-foldable `CreateNode` slots in [`RedoLog::ops`],
+/// tracking each target's slot index and billed property-map bytes.
+/// Snapshotted whole inside [`RedoCursor`] before sealing so rollback
+/// restores targets and billed bytes atomically.
 #[derive(Clone, Debug, Default)]
 struct FoldIndex {
-    /// Active foldable `CreateNode` state; reset to [`FoldState::Empty`] by
-    /// [`Self::seal`] so operations before a seal boundary cannot be folded into.
+    /// Active foldable `CreateNode` state; cleared by [`Self::seal`] so
+    /// operations before a seal boundary cannot be folded into.
     state: FoldState,
     /// Cumulative property-map heap bytes billed for folded `CreateNode` payloads.
     billed_map_bytes: u64,
 }
 
-/// Mutate `properties` with `(key, value)` and update `billed_map_bytes` by
-/// the signed heap delta when workspace accounting is active: a COW clone from
-/// a shared `Arc` bills the full detached map (`before == 0`), while an
-/// in-place mutation on an already-unique `Arc` bills `after - before`.
-fn insert_and_bill(
-    billed_map_bytes: &mut u64,
-    properties: &mut Arc<PropertyMap>,
-    key: String,
-    value: relate_core::Value,
-) {
-    if !relate_core::tokens::workspace_accounting() {
-        Arc::make_mut(properties).insert(key, value);
-        return;
+/// Mutable handle to one active [`FoldTarget`] and its owning `FoldIndex`'s
+/// byte tally, keeping the signed byte-update invariant inside [`FoldIndex`].
+struct FoldSlot<'a> {
+    target: &'a mut FoldTarget,
+    billed_map_bytes: &'a mut u64,
+}
+
+impl FoldSlot<'_> {
+    fn idx(&self) -> usize {
+        self.target.idx
     }
-    let before =
-        Arc::get_mut(properties).map_or(0, |props| crate::workspace::created_property_delta(props));
-    let props = Arc::make_mut(properties);
-    props.insert(key, value);
-    let after = crate::workspace::created_property_delta(props);
-    *billed_map_bytes = billed_map_bytes
-        .saturating_add(after)
-        .saturating_sub(before);
+
+    fn bill(&mut self, after: u64) {
+        *self.billed_map_bytes = self
+            .billed_map_bytes
+            .saturating_sub(self.target.billed)
+            .saturating_add(after);
+        self.target.billed = after;
+    }
 }
 
 impl FoldIndex {
+    /// Clear all foldable targets at a seal boundary. An already-materialized
+    /// `IdMap` clears in place so its workspace reservation stays invariant
+    /// across `seal()` and later `CREATE ... SET` batches reuse the allocation.
     fn seal(&mut self) {
-        self.state = FoldState::Empty;
-    }
-
-    /// Atomically seal this index (releasing any materialized `IdMap`) and
-    /// return a map-free snapshot that re-materializes lazily if restored.
-    fn seal_into_cursor(&mut self) -> Self {
-        let state = match std::mem::take(&mut self.state) {
-            FoldState::Empty => FoldState::Empty,
-            FoldState::Lazy { unsealed_start } | FoldState::Indexed { unsealed_start, .. } => {
-                FoldState::Lazy { unsealed_start }
-            }
-        };
-        Self {
-            state,
-            billed_map_bytes: self.billed_map_bytes,
+        match &mut self.state {
+            FoldState::Empty | FoldState::Lazy { .. } => self.state = FoldState::Empty,
+            FoldState::Indexed(nodes) => nodes.clear(),
         }
     }
 
-    /// Attempt to fold an additive (`!value.is_null()`) `SetNodeProp` into its
-    /// unsealed `CreateNode` in `ops`. Returns `None` when folded, or `Some(op)`
-    /// untouched when the op cannot fold. Null sets and `RemoveNodeProp` never
-    /// fold so `RedoLog::mentions(PropertyKey)` preserves key mentions and later
-    /// sets cannot reorder ahead of a removal.
-    fn try_fold(&mut self, ops: &mut [LiveRedo], op: RedoOp) -> Option<RedoOp> {
-        match op {
-            RedoOp::SetNodeProp { id, key, value } if !value.is_null() => {
-                self.state.materialize(ops);
-                let Some(&idx) = self.state.index().and_then(|nodes| nodes.get(&id)) else {
-                    return Some(RedoOp::SetNodeProp { id, key, value });
-                };
-                let LiveRedo::CreateNode { properties, .. } = &mut ops[idx] else {
-                    unreachable!("a fold target's slot is its CreateNode");
-                };
-                insert_and_bill(&mut self.billed_map_bytes, properties, key, value);
-                None
-            }
-            other => Some(other),
-        }
+    fn entry(&mut self, id: NodeId, ops: &[LiveRedo]) -> Option<FoldSlot<'_>> {
+        self.state.materialize(ops);
+        let nodes = self.state.index_mut()?;
+        nodes.get_mut(&id).map(|target| FoldSlot {
+            target,
+            billed_map_bytes: &mut self.billed_map_bytes,
+        })
     }
 
     /// Update the fold state for a newly appended `live` op at `idx`: record
@@ -301,7 +273,7 @@ impl FoldIndex {
                 }
             }
             FoldState::Lazy { .. } => {}
-            FoldState::Indexed { nodes, .. } => apply_fold_op(nodes, idx, live),
+            FoldState::Indexed(nodes) => apply_fold_op(nodes, idx, live),
         }
     }
 
@@ -323,8 +295,33 @@ pub(super) struct RedoLog {
 }
 
 impl RedoLog {
+    /// Attempt to fold an additive (`!value.is_null()`) `SetNodeProp` into its
+    /// unsealed `CreateNode` in `self.ops`. Returns `None` when folded, or
+    /// `Some(op)` to append. Null sets and `RemoveNodeProp` never fold so
+    /// `RedoLog::mentions(PropertyKey)` preserves key mentions and later sets
+    /// cannot reorder ahead of a removal.
+    fn try_fold(&mut self, op: RedoOp) -> Option<RedoOp> {
+        match op {
+            RedoOp::SetNodeProp { id, key, value } if !value.is_null() => {
+                let Some(mut slot) = self.state.fold.entry(id, &self.ops) else {
+                    return Some(RedoOp::SetNodeProp { id, key, value });
+                };
+                let LiveRedo::CreateNode { properties, .. } = &mut self.ops[slot.idx()] else {
+                    unreachable!("a fold target's slot is its CreateNode");
+                };
+                let props = Arc::make_mut(properties);
+                props.insert(key, value);
+                if relate_core::tokens::workspace_accounting() {
+                    slot.bill(crate::workspace::created_property_delta(props));
+                }
+                None
+            }
+            other => Some(other),
+        }
+    }
+
     pub(super) fn push(&mut self, op: RedoOp) {
-        let Some(op) = self.state.fold.try_fold(&mut self.ops, op) else {
+        let Some(op) = self.try_fold(op) else {
             return;
         };
 
@@ -463,9 +460,11 @@ impl RedoLog {
     /// a quadratic by-value copy on the no-sink path where each batch
     /// re-captures over an ever-growing log.
     pub(super) fn cursor(&mut self) -> RedoCursor {
+        let prev_state = self.state.clone();
+        self.state.fold.seal();
         RedoCursor {
             len: self.ops.len(),
-            state: self.state.snapshot_and_seal(),
+            state: prev_state,
         }
     }
 

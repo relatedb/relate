@@ -36,7 +36,7 @@ impl<'a> ExecGraph<'a> {
     /// (ADR-0173). A failed validation leaves its slice unvalidated.
     pub(crate) fn mark_redo_validated(&self, end: usize) {
         if let Some(cell) = self.scratch {
-            cell.borrow_mut().mark_redo_validated(end);
+            cell.borrow_mut().redo.mark_validated(end);
         }
     }
 

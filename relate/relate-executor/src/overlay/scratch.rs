@@ -449,20 +449,6 @@ impl WriteScratch {
         self.redo.ops_since(from)
     }
 
-    fn with_redo_charge<R>(&mut self, f: impl FnOnce(&mut RedoLog) -> R) -> R {
-        let before = self.redo.reserved_bytes();
-        let out = f(&mut self.redo);
-        let after = self.redo.reserved_bytes();
-        self.shift_workspace(before, after);
-        out
-    }
-
-    /// Advance the validation cursor to `end` and reflect any fold-index release
-    /// in the workspace charge.
-    pub(super) fn mark_redo_validated(&mut self, end: usize) {
-        self.with_redo_charge(|redo| redo.mark_validated(end));
-    }
-
     /// The one funnel every write goes through: post the op to the lazy
     /// equality indexes, account the ADR-0309 update counters, then append
     /// it to the redo log.
@@ -472,7 +458,10 @@ impl WriteScratch {
         }
         self.post_to_indexes(&op);
         self.account_update_counters(&op);
-        self.with_redo_charge(|redo| redo.push(op));
+        let before = self.redo.reserved_bytes();
+        self.redo.push(op);
+        let after = self.redo.reserved_bytes();
+        self.shift_workspace(before, after);
         // The one funnel every write posts through also counts the applied
         // changes the ADR-0402 effect reads — entity, schema and catalog
         // writes alike, so a catalog-only statement is not "no effect".
@@ -668,11 +657,10 @@ impl WriteScratch {
     /// is [`Self::mark_statement`], which the batch's CREATE-only eligibility
     /// rule makes exact at O(statement) instead of O(batch).
     pub fn checkpoint(&mut self) -> ScratchCheckpoint {
-        let redo = self.with_redo_charge(RedoLog::cursor);
         ScratchCheckpoint {
             batch: self.batch.clone(),
             statement: self.statement.clone(),
-            redo,
+            redo: self.redo.cursor(),
         }
     }
 
@@ -700,9 +688,8 @@ impl WriteScratch {
     /// [`StatementState::created_nodes`] / `created_rels` recorded at the redo
     /// funnel.
     pub fn mark_statement(&mut self) -> StatementMark {
-        let redo = self.with_redo_charge(RedoLog::cursor);
         StatementMark {
-            redo,
+            redo: self.redo.cursor(),
             statement: self.statement.clone(),
         }
     }

@@ -323,7 +323,7 @@ fn create_only_and_set_only_logs_never_allocate_fold_map() {
 }
 
 #[test]
-fn lazy_materialization_honors_prior_retirements_and_seal_drops_map() {
+fn lazy_materialization_honors_prior_retirements_and_seal_clears_targets() {
     let mut log = RedoLog::default();
     log.push(node(1));
     log.push(node(2));
@@ -338,7 +338,7 @@ fn lazy_materialization_honors_prior_retirements_and_seal_drops_map() {
     // node 1 was retired by remove_prop so it does not fold; node 2 still folds.
     log.push(set_prop(1, "a", Value::Int(1)));
     log.push(set_prop(2, "b", Value::Int(2)));
-    assert!(matches!(log.state.fold.state, FoldState::Indexed { .. }));
+    assert!(matches!(log.state.fold.state, FoldState::Indexed(_)));
     let bytes_before_seal = log.state.fold.resident_bytes();
     assert!(bytes_before_seal > 0);
     assert_eq!(log.len(), 4);
@@ -352,13 +352,15 @@ fn lazy_materialization_honors_prior_retirements_and_seal_drops_map() {
     assert_eq!(ops[2], remove_prop(1, "a"));
     assert_eq!(ops[3], set_prop(1, "a", Value::Int(1)));
 
-    // Sealing drops the materialized IdMap and returns to Empty.
+    // Sealing clears all targets while preserving the materialized IdMap
+    // capacity so the workspace reservation stays invariant across seal().
     let (_, end) = log.unvalidated();
     log.mark_validated(end);
-    assert!(matches!(log.state.fold.state, FoldState::Empty));
-    assert!(log.state.fold.resident_bytes() < bytes_before_seal);
-    assert_eq!(
-        log.state.fold.resident_bytes(),
-        log.state.fold.billed_map_bytes
-    );
+    assert_eq!(log.state.fold.resident_bytes(), bytes_before_seal);
+    assert!(log
+        .state
+        .fold
+        .state
+        .index()
+        .is_some_and(|nodes| nodes.is_empty()));
 }
