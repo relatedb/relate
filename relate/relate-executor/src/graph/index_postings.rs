@@ -30,6 +30,20 @@ pub(in crate::graph) enum EqualityRoute {
     Scan,
 }
 
+impl EqualityRoute {
+    /// Precedence order shared by every equality route decider (ADR-0614):
+    /// declared range index first, else lazy postings, else scan.
+    pub(in crate::graph) fn choose(declared: bool, postings: bool) -> Self {
+        if declared {
+            Self::Declared
+        } else if postings {
+            Self::Postings
+        } else {
+            Self::Scan
+        }
+    }
+}
+
 /// One walked version's recency — the live/superseded distinction the
 /// pair walk hands its consumer alongside the value: named, not a
 /// positional `bool` (the `Extremum` precedent).
@@ -317,13 +331,10 @@ impl Graph {
         labels: &[String],
         props: &BTreeMap<String, Value>,
     ) -> EqualityRoute {
-        if self.range_serves_equality(labels, props) {
-            EqualityRoute::Declared
-        } else if !props.is_empty() && Self::equality_postings_serve(labels, props.values()) {
-            EqualityRoute::Postings
-        } else {
-            EqualityRoute::Scan
-        }
+        EqualityRoute::choose(
+            self.range_serves_equality(labels, props),
+            !props.is_empty() && Self::equality_postings_serve(labels, props.values()),
+        )
     }
 
     /// The route for a single-key `=`/`IN` seek (ADR-0614). Read by the
@@ -335,13 +346,10 @@ impl Graph {
         key: &str,
         values: &[Value],
     ) -> EqualityRoute {
-        if self.range_serves_key(labels, key) {
-            EqualityRoute::Declared
-        } else if Self::equality_postings_serve(labels, values) {
-            EqualityRoute::Postings
-        } else {
-            EqualityRoute::Scan
-        }
+        EqualityRoute::choose(
+            self.range_serves_key(labels, key),
+            Self::equality_postings_serve(labels, values),
+        )
     }
 
     /// Whether the lazy pair a Postings-route serve of `(labels, key)`

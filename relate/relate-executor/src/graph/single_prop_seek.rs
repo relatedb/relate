@@ -6,6 +6,7 @@ use relate_names::{LabelId, PropKeyId};
 
 use crate::group_key::GroupKey;
 
+use super::index_postings::EqualityRoute;
 use super::prop_store::StoreConsult;
 use super::recheck::RecheckWalk;
 use super::Graph;
@@ -33,26 +34,37 @@ impl Graph {
             return Some(Vec::new());
         };
 
-        if self.range_serves_pair(lid, kid) {
-            self.recheck_pair(lid, kid, value, ts, cap, |walk| {
+        match EqualityRoute::choose(
+            self.range_serves_pair(lid, kid),
+            Self::values_postings_serve(std::slice::from_ref(value)),
+        ) {
+            EqualityRoute::Declared => self.recheck_pair(lid, kid, value, ts, cap, |walk| {
                 self.range_equality_each(lid, kid, value, |id| walk.visit(id))
-            })
-        } else if Self::values_postings_serve(std::slice::from_ref(value)) {
-            if self.store_preempts_cold_pair(consult, (lid, kid), ts) {
-                if let Some(ids) =
+            }),
+            EqualityRoute::Postings => {
+                if self.store_preempts_cold_pair(consult, (lid, kid), ts) {
+                    if let Some(ids) = self.prop_store_equality(
+                        &[label],
+                        key,
+                        std::slice::from_ref(value),
+                        ts,
+                        cap,
+                    ) {
+                        return Some(ids);
+                    }
+                }
+                self.recheck_pair(lid, kid, value, ts, cap, |walk| {
+                    self.postings_equality_each(lid, kid, &gk, |id| walk.visit(id));
+                    Some(())
+                })
+            }
+            EqualityRoute::Scan => {
+                if consult == StoreConsult::Consult {
                     self.prop_store_equality(&[label], key, std::slice::from_ref(value), ts, cap)
-                {
-                    return Some(ids);
+                } else {
+                    None
                 }
             }
-            self.recheck_pair(lid, kid, value, ts, cap, |walk| {
-                self.postings_equality_each(lid, kid, &gk, |id| walk.visit(id));
-                Some(())
-            })
-        } else if consult == StoreConsult::Consult {
-            self.prop_store_equality(&[label], key, std::slice::from_ref(value), ts, cap)
-        } else {
-            None
         }
     }
 
