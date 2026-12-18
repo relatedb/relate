@@ -338,7 +338,7 @@ fn lazy_materialization_honors_prior_retirements_and_seal_drops_map() {
     // node 1 was retired by remove_prop so it does not fold; node 2 still folds.
     log.push(set_prop(1, "a", Value::Int(1)));
     log.push(set_prop(2, "b", Value::Int(2)));
-    assert!(matches!(log.state.fold.state, FoldState::Indexed(_)));
+    assert!(matches!(log.state.fold.state, FoldState::Indexed { .. }));
     assert!(log.state.fold.resident_bytes() > 0);
     assert_eq!(log.len(), 4);
 

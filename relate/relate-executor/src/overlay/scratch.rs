@@ -668,10 +668,11 @@ impl WriteScratch {
     /// is [`Self::mark_statement`], which the batch's CREATE-only eligibility
     /// rule makes exact at O(statement) instead of O(batch).
     pub fn checkpoint(&mut self) -> ScratchCheckpoint {
+        let redo = self.with_redo_charge(RedoLog::cursor);
         ScratchCheckpoint {
             batch: self.batch.clone(),
             statement: self.statement.clone(),
-            redo: self.redo.cursor(),
+            redo,
         }
     }
 
@@ -699,8 +700,9 @@ impl WriteScratch {
     /// [`StatementState::created_nodes`] / `created_rels` recorded at the redo
     /// funnel.
     pub fn mark_statement(&mut self) -> StatementMark {
+        let redo = self.with_redo_charge(RedoLog::cursor);
         StatementMark {
-            redo: self.redo.cursor(),
+            redo,
             statement: self.statement.clone(),
         }
     }
