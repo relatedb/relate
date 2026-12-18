@@ -9,12 +9,13 @@ use std::sync::{Arc, Mutex};
 
 use relate_catalog::{ConstraintDef, IndexDef};
 use relate_core::{Error, Node, NodeId, PropertyMap, RelId, Relationship, Result, Value};
+use relate_engine_api::redo::constraint_backing_pair;
 use relate_engine_api::{
     legacy_property_encoding, props_json, CheckpointDirty, CheckpointDirtyMarks, CheckpointTheater,
     GlobalCounts, GraphExport, IndexDetailSpec, IndexKindSpec, RedoOp,
 };
 use relate_executor::Graph;
-use relate_model::EntityKind;
+use relate_model::{ConstraintType, EntityKind};
 use rustc_hash::FxHashMap;
 
 use crate::codec::{decode, encode, to_u32, Cursor};
@@ -182,8 +183,8 @@ impl GraphBuilder {
     ///
     /// `graph_type` is installed first, without validating rows: the run has
     /// already made every one conform (ADR-0751).
-    pub fn finish(self, indexes: Vec<IndexDef>, graph_type: Option<&str>) -> Result<ImportGraph> {
-        let catalog = install_schema(graph_type, indexes)?;
+    pub fn finish(self, schema: SchemaEntries, graph_type: Option<&str>) -> Result<ImportGraph> {
+        let catalog = install_schema(schema, graph_type)?;
         let key_rank = key_ranks(&self.keys.names);
         let node_counts = self.nodes.counts.global(&self.keys.names);
         let rel_counts = self.rels.counts.global(&self.keys.names);
@@ -414,16 +415,54 @@ impl CheckpointDirtyMarks for ImportGraph {
     fn merge_checkpoint_dirty(&self, _dirty: &CheckpointDirty) {}
 }
 
+/// The id-column schema entries an import declares (ADR-0724, ADR-0940): the
+/// plain range indexes, and the indexes that are the owned backing of a
+/// uniqueness constraint (one entry per `(label, id property)`, the entry's
+/// name naming both).
+#[derive(Debug, Default)]
+pub struct SchemaEntries {
+    pub indexes: Vec<IndexDef>,
+    pub unique: Vec<IndexDef>,
+}
+
 /// The catalog the import commits: `graph_type` installed first, without
 /// validating rows (the run already made every one conform, ADR-0751), then
 /// each index as the pair `CREATE INDEX` records (`CreateIndex` plus
-/// `CatalogIndexDetail`) — a bare catalog row is ignored by the planner.
-fn install_schema(graph_type: Option<&str>, indexes: Vec<IndexDef>) -> Result<Graph> {
+/// `CatalogIndexDetail`) — a bare catalog row is ignored by the planner — and
+/// each uniqueness constraint as its owned index plus the `CreateConstraint`
+/// row. Rows are not re-checked: the run rejected every duplicate id.
+fn install_schema(schema: SchemaEntries, graph_type: Option<&str>) -> Result<Graph> {
     let catalog = Graph::default();
     if let Some(spec) = graph_type {
         catalog.install_graph_type(spec)?;
     }
-    let ops = indexes.into_iter().flat_map(index_ops).collect();
+    let SchemaEntries { indexes, unique } = schema;
+    let mut ops: Vec<RedoOp> = indexes.into_iter().flat_map(index_ops).collect();
+    for def in unique {
+        let constraint = ConstraintDef {
+            name: def.name,
+            relationship: false,
+            label: def.label,
+            properties: vec![def.property],
+            kind: ConstraintType::Unique.as_str().into(),
+            property_type: None,
+            enforced_label: None,
+        };
+        // the one construction of an index-backed constraint's backing rows
+        let (row, detail) = constraint_backing_pair(&constraint)?
+            .expect("a uniqueness constraint owns a backing index");
+        ops.push(RedoOp::CreateIndex {
+            property: row.property,
+            name: row.name,
+            label: row.label,
+        });
+        ops.push(RedoOp::CatalogIndexDetail {
+            name: constraint.name.clone(),
+            detail,
+            options: props_json(&BTreeMap::new()),
+        });
+        ops.push(RedoOp::create_constraint(constraint));
+    }
     catalog.apply_redo(ops, IMPORT_COMMIT_TS)?;
     Ok(catalog)
 }
@@ -460,7 +499,7 @@ mod tests {
         let mut b = GraphBuilder::new().unwrap();
         b.add_node(&["P".to_string()], &[("n", Value::Int(1))])
             .unwrap();
-        let g = b.finish(Vec::new(), None).unwrap();
+        let g = b.finish(SchemaEntries::default(), None).unwrap();
         assert!(g.node_at(0, 0).is_some() && g.fault().is_none());
         // a property offset past the end of the spill: unreadable
         assert!(g.decode_props(&g.node_props, 1 << 40).is_none());
@@ -523,7 +562,7 @@ mod tests {
             b.add_rel(i, i + 1, "R", &[("w", Value::Float(i as f64))])
                 .unwrap();
         }
-        let g = b.finish(Vec::new(), None).unwrap();
+        let g = b.finish(SchemaEntries::default(), None).unwrap();
         for (kind, count) in [
             (EntityKind::Node, rows),
             (EntityKind::Relationship, rows - 1),

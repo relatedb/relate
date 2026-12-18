@@ -191,3 +191,13 @@ pub fn serve(files: Vec<(String, Vec<u8>)>) -> String {
     });
     format!("http://127.0.0.1:{port}")
 }
+
+/// The store at `path`, opened.
+pub fn open_store(path: &Path) -> Database {
+    Database::open(path.to_str().unwrap()).unwrap()
+}
+
+/// Whether `query` is refused.
+pub fn refused(db: &Database, query: &str) -> bool {
+    db.connect().unwrap().query(query).is_err()
+}

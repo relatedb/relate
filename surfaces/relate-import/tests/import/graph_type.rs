@@ -14,10 +14,6 @@ fn typed(db: &Path, nodes: &[String], rels: &[String]) -> Options {
     }
 }
 
-fn refused(db: &Database, query: &str) -> bool {
-    db.connect().unwrap().query(query).is_err()
-}
-
 fn people(dir: &Path) -> (String, String) {
     let people = write(
         dir,
@@ -141,7 +137,8 @@ fn without_the_flag_no_type_is_installed() {
     assert_eq!(report.graph_type, None);
     assert!(report.to_json(None).get("graph_type").is_none());
     let db = Database::open(db_path.to_str().unwrap()).unwrap();
-    assert!(!refused(&db, "CREATE (:Person {id: 1, age: 'old'})"));
+    // an untyped store: a property of any type is accepted (id 1 is taken, ADR-0940)
+    assert!(!refused(&db, "CREATE (:Person {id: 99, age: 'old'})"));
 }
 
 #[test]

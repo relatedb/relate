@@ -3,6 +3,7 @@
 
 mod csv_files;
 mod graph_type;
+mod id_constraint;
 mod mapping;
 mod parquet_files;
 mod remote;

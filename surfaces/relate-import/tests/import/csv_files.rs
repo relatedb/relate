@@ -48,8 +48,8 @@ fn lsqb_shaped_pipe_files_import_and_reopen() {
 }
 
 /// The index an import builds on each id column is a real index: the planner
-/// seeks it, SHOW INDEXES renders its statement, and the first write after the
-/// import maintains it.
+/// seeks it, SHOW INDEXES renders the uniqueness constraint that owns it
+/// (ADR-0940), and the first write after the import maintains it.
 #[test]
 fn the_import_made_id_index_serves_lookups() {
     let dir = tempfile::tempdir().unwrap();
@@ -80,12 +80,8 @@ fn the_import_made_id_index_serves_lookups() {
             &db,
             "SHOW INDEXES YIELD name, createStatement WHERE name = 'import_Person_id' RETURN createStatement"
         ),
-        "CREATE RANGE INDEX `import_Person_id` FOR (n:`Person`) ON (n.`id`)"
+        "CREATE CONSTRAINT `import_Person_id` FOR (n:`Person`) REQUIRE (n.`id`) IS UNIQUE"
     );
-    // The same index declared again is the ordinary equivalent-rule outcome,
-    // not a conflict with a half-registered row.
-    c.query("CREATE INDEX IF NOT EXISTS FOR (n:Person) ON (n.id)")
-        .unwrap();
     c.query("CREATE (:Person {id: 4, name: 'dee'})").unwrap();
     assert_eq!(count(&db, "MATCH (p:Person {id: 4}) RETURN count(p)"), 1);
     assert_eq!(count(&db, "MATCH (p:Person {id: 2}) RETURN count(p)"), 1);

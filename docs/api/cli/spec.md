@@ -1462,7 +1462,7 @@ Input headers follow `neo4j-admin database import`:
 
 | Header cell | Meaning |
 | --- | --- |
-| `name:ID(Group)` | The node id column. `name` becomes a property; `Group` scopes id resolution (omit `(Group)` for the default group). Each named id property also gets a range index |
+| `name:ID(Group)` | The node id column. `name` becomes a property; `Group` scopes id resolution (omit `(Group)` for the default group). Each named id property also gets a uniqueness constraint on each label of the group, its range index the constraint's owned index (ADR-0940); an id shared by several id groups keeps a plain range index |
 | `:START_ID(Group)`, `:END_ID(Group)` | Relationship endpoints, resolved against the node files that declare `Group`. A group no node file declares fails the run once, before rows are rejected one by one |
 | `:LABEL` | Extra labels, `;`-separated, added to the `TAG` label |
 | `:TYPE` | Per-row relationship type; overrides `TYPE` |
@@ -1554,7 +1554,7 @@ relate import -d ./so --nodes Tag=tags_map.csv,tags.parquet
 | `--max-rows N` | `100` under a detected agent harness with stdout not a terminal, otherwise every kept row (the report keeps at most 1000) | List at most `N` rejected rows (`0` lists every row the report kept, at most 1000); the report sets `truncated: true` when it cut the list. `RELATE_MAX_ROWS` sets the default ([Row cap](#row-cap)) |
 
 The JSON report has the fields `check`, `store`, `nodes`, `relationships`,
-`nodes_by_label`, `relationships_by_type`, `indexes`, `schema` (per group:
+`nodes_by_label`, `relationships_by_type`, `indexes`, `constraints` (the id indexes that are the owned index of a uniqueness constraint, `:Label(property)`), `schema` (per group:
 `kind`, `tag`, `files`, `columns` with the header cell as written, such as
 `id:ID(Person)`, and its resolved `type`; the stored property is the name before the colon),
 `rejected` (`total`, `rows` with `file`/`line`/`reason`, `truncated`),
@@ -1602,7 +1602,7 @@ duplicate or null id.
 - **Node types.** One per node group, identified by the group's first label
   (further labels stay on the nodes and are not typed). A named `ID` column is
   the key (`INTEGER` or `STRING`, `NOT NULL IS KEY`); its backing index
-  replaces the id range index. Every other property is declared with its type
+  replaces the id range index and uniqueness constraint of that label. Every other property is declared with its type
   and no `NOT NULL`: a present value must have the type, an absent one (an
   empty or null cell) is allowed.
 - **Types.** `int`, `float`, `string`, `boolean`, `date`, `localdatetime`,

@@ -34,7 +34,8 @@ append [] for an array, `;`-separated; \"emb:vector{{dimensions:3}}\" for a vect
 are `;`-separated in CSV, a Parquet list is read directly). Parquet dates and timestamps import as
 temporal values; spaces around the commas of a file list are ignored. The delimiter and untyped column types are detected. A headerless
 one-column node file is the id; a headerless two-column relationship file is
-start,end. Each named id column also gets a range index.
+start,end. Each named id column also gets a uniqueness constraint per label, its range index the owned index
+(an id shared by several id groups keeps a plain range index).
 Parquet files carry their own column types and names. Plain names (no header
 syntax) are mapped with a mapping, in either form, naming the header cell and
 the Parquet column it reads (only mapped columns are imported; a type in the

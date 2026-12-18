@@ -27,7 +27,8 @@ exits; the store opens with a clean WAL. Use it for large datasets instead of
   **omitted stores FLOAT16** (2 B/coord, rounded; declare `float`/`double` for exact storage);
   no vector index is created). Delimiter (`,` `|` tab `;`) and untyped column types are detected;
   headerless one-column node files are ids, two-column relationship files are
-  start,end. Each named id property gets a range index.
+  start,end. Each named id property gets a uniqueness constraint per label (its range index is the owned
+  index; an id shared by several id groups keeps a plain range index).
 - `--null TEXT` (a CSV cell equal to TEXT is null, e.g. pokec's `null`), `--on-error fail|skip`, `--graph-type` (install a graph type from the headers: id = key, other properties typed and optional, one pattern per relationship type; rows are not re-checked), `--check` (validate, write nothing), `--json`,
   `--pretty`, `--max-rows N` (rejected rows listed; agent default 100).
 - Result is one JSON report (counts, `schema`, `rejected`, `elapsed_ms`,

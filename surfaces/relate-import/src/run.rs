@@ -1,15 +1,15 @@
 //! One import run: nodes first (building the id map), then relationships
 //! resolved against it, then the checkpoint and an empty WAL (ADR-0724).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-use relate_catalog::IndexDef;
+use relate_catalog::{index_schema_text, IndexDef};
 use relate_core::Value;
 use rustc_hash::FxHashMap;
 
 use crate::error::{ImportError, Location, Result};
-use crate::graph::GraphBuilder;
+use crate::graph::{GraphBuilder, SchemaEntries};
 use crate::graph_type::TypeDraft;
 use crate::header::{
     coerce_col, coerce_id, col_err, group_labels, group_text, Cell, IdKey, ResolvedColumn,
@@ -199,13 +199,27 @@ impl From<ImportError> for RowErr {
 
 type RowResult<T> = std::result::Result<T, RowErr>;
 
+/// One id index and the facts that decide whether it can be a constraint's.
+struct IdIndex {
+    def: IndexDef,
+    /// The id groups that declared it.
+    groups: BTreeSet<Option<String>>,
+    /// The nodes those declarations accepted.
+    nodes: u64,
+    /// Whether a group also stores another column under the id's name, so
+    /// the stored value is not the id.
+    shadowed: bool,
+}
+
 struct Run<'a> {
     opts: &'a Options,
     sink: Sink,
     ids: FxHashMap<(u32, IdKey), i64>,
     groups: FxHashMap<Option<String>, u32>,
     report: Report,
-    indexes: Vec<IndexDef>,
+    /// The id indexes, one per `(label, id property)`, each carrying what the
+    /// uniqueness decision reads.
+    id_indexes: Vec<IdIndex>,
     draft: Draft,
 }
 
@@ -232,7 +246,7 @@ pub fn run(opts: &Options) -> Result<Report> {
             store: opts.database.clone(),
             ..Report::default()
         },
-        indexes: Vec::new(),
+        id_indexes: Vec::new(),
         draft: if opts.graph_type {
             Draft::On(TypeDraft::default())
         } else {
@@ -248,20 +262,44 @@ pub fn run(opts: &Options) -> Result<Report> {
     let Run {
         sink,
         mut report,
-        indexes,
+        id_indexes,
         draft,
         ..
     } = run;
     report.graph_type = draft.finish(&report.nodes_by_label)?;
-    report.indexes = indexes
+    // An id is unique per id group. An id index is the owned index of a
+    // uniqueness constraint (ADR-0940) only when every node carrying its
+    // label came from the one group that declared it: another group
+    // sharing the label (by tag or by a per-row `:LABEL`) may hold the same
+    // value, or an ordinary property of that name, so the index stays plain.
+    let (unique, indexes): (Vec<IndexDef>, Vec<IndexDef>) = {
+        let (unique, plain): (Vec<IdIndex>, Vec<IdIndex>) = id_indexes.into_iter().partition(|i| {
+            !i.shadowed
+                && i.groups.len() == 1
+                && report.nodes_by_label.get(&i.def.label) == Some(&i.nodes)
+        });
+        (
+            unique.into_iter().map(|i| i.def).collect(),
+            plain.into_iter().map(|i| i.def).collect(),
+        )
+    };
+    let spelled = |defs: &[IndexDef]| -> Vec<String> {
+        defs.iter()
+            .map(|i| index_schema_text(&i.label, &i.property))
+            .collect()
+    };
+    report.constraints = spelled(&unique);
+    report.indexes = report
+        .constraints
         .iter()
-        .map(|i| format!(":{}({})", i.label, i.property))
+        .cloned()
+        .chain(spelled(&indexes))
         .collect();
     if let Sink::Build(builder) = sink {
         crate::store::publish(
             &opts.database,
             *builder,
-            indexes,
+            SchemaEntries { indexes, unique },
             report.graph_type.as_deref(),
         )?;
     }
@@ -380,10 +418,18 @@ impl Run<'_> {
                 "no data rows found; the files hold only a header or nothing",
             ));
         };
-        if let Shape::Node { key, .. } = &shape {
-            self.schema_entries(group, key);
-        }
         let accepted_nodes = self.report.nodes - nodes_before;
+        if let Shape::Node { key, .. } = &shape {
+            let shadowed = columns
+                .iter()
+                .filter(|c| {
+                    c.stored_prop()
+                        .is_some_and(|(n, _)| Some(n) == key.name.as_deref())
+                })
+                .count()
+                > 1;
+            self.schema_entries(group, key, accepted_nodes, shadowed);
+        }
         self.draft
             .declare(layout_file, group, &columns, &shape, accepted_nodes)?;
         self.report.schema.push(GroupSchema {
@@ -424,20 +470,38 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn schema_entries(&mut self, group: &FileGroup, node: &NodeKey) {
+    /// Schema entries (ADR-0724, ADR-0940): a range index on each named id
+    /// property of each declared label, so id lookups are indexed from the
+    /// first open; a uniqueness constraint owns it when one id group declares
+    /// it (the import already rejected every duplicate id).
+    fn schema_entries(&mut self, group: &FileGroup, node: &NodeKey, accepted: u64, shadowed: bool) {
         let Some(id_name) = node.name.as_deref() else {
             return;
         };
         let keyed = self.draft.keyed_label(&group.tag);
-        for label in group_labels(&group.tag).filter(|l| Some(*l) != keyed) {
+        // a tag may name a label twice: it is one label, counted once
+        let mut seen = BTreeSet::new();
+        for label in group_labels(&group.tag).filter(|l| Some(*l) != keyed && seen.insert(*l)) {
             let name = format!("import_{label}_{id_name}");
-            if !self.indexes.iter().any(|i| i.name == name) {
-                self.indexes.push(IndexDef {
-                    name,
-                    label: label.to_string(),
-                    property: id_name.to_string(),
-                });
-            }
+            let entry = match self.id_indexes.iter().position(|i| i.def.name == name) {
+                Some(at) => &mut self.id_indexes[at],
+                None => {
+                    self.id_indexes.push(IdIndex {
+                        def: IndexDef {
+                            name,
+                            label: label.to_string(),
+                            property: id_name.to_string(),
+                        },
+                        groups: BTreeSet::new(),
+                        nodes: 0,
+                        shadowed: false,
+                    });
+                    self.id_indexes.last_mut().expect("just pushed")
+                }
+            };
+            entry.groups.insert(node.endpoint.group.clone());
+            entry.nodes += accepted;
+            entry.shadowed |= shadowed;
         }
     }
 

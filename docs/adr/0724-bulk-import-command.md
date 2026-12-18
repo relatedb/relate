@@ -166,3 +166,6 @@ the codec takes (8 bytes per row); both are declared breakers.
   makes the vector header's `coordinateType` optional: omitted, the vector
   imports under FLOAT16 (ADR-0772). `dimensions` stays required and a
   declared kind is unchanged.
+- [ADR-0940](./0940-import-id-uniqueness-constraint.md) makes each id
+  column's index the owned index of a uniqueness constraint by default,
+  where the id is unique by construction.
