@@ -838,6 +838,7 @@ impl<'a> ExecGraph<'a> {
 }
 
 mod adjacency;
+mod batch;
 mod catalog;
 mod label_probe;
 mod materialize;

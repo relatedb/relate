@@ -147,22 +147,14 @@ impl ExecGraph<'_> {
     }
 
     pub(crate) fn refreshed_node(&self, id: NodeId) -> Option<Node> {
-        let touched = self
-            .scratch
-            .is_some_and(|cell| cell.borrow().touched_node(id));
-        if !touched {
-            return None;
-        }
-        if let Some(fresh) = self.node(id) {
-            Some(fresh)
-        } else if self.is_deleted_node(id) {
-            Some(Node::new(
+        match self.node_prologue(id, Clone::clone) {
+            ScratchAnswer::Deleted => Some(Node::new(
                 id,
                 Arc::new(Vec::new()),
                 relate_core::PropertyMap::share(BTreeMap::new()),
-            ))
-        } else {
-            None
+            )),
+            ScratchAnswer::Answered(fresh) => Some(fresh),
+            ScratchAnswer::Snapshot => None,
         }
     }
 
@@ -173,24 +165,16 @@ impl ExecGraph<'_> {
         end: NodeId,
         rel_type: &str,
     ) -> Option<Relationship> {
-        let touched = self
-            .scratch
-            .is_some_and(|cell| cell.borrow().touched_rel(id));
-        if !touched {
-            return None;
-        }
-        if let Some(fresh) = self.rel(id) {
-            Some(fresh)
-        } else if self.is_deleted_rel(id) {
-            Some(Relationship::new(
+        match self.rel_prologue(id, Clone::clone) {
+            ScratchAnswer::Deleted => Some(Relationship::new(
                 id,
                 start,
                 end,
                 rel_type.to_string(),
                 relate_core::PropertyMap::share(BTreeMap::new()),
-            ))
-        } else {
-            None
+            )),
+            ScratchAnswer::Answered(fresh) => Some(fresh),
+            ScratchAnswer::Snapshot => None,
         }
     }
 
