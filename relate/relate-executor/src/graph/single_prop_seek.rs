@@ -42,22 +42,44 @@ impl Graph {
                 self.range_equality_each(lid, kid, value, |id| walk.visit(id))
             }),
             EqualityRoute::Postings => self
-                .store_preempts_cold_pair(consult, (lid, kid), ts)
-                .then(|| {
-                    self.prop_store_equality(&[label], key, std::slice::from_ref(value), ts, cap)
-                })
-                .flatten()
+                .consult_single_prop_store(
+                    self.store_preempts_cold_pair(consult, (lid, kid), ts),
+                    label,
+                    key,
+                    value,
+                    ts,
+                    cap,
+                )
                 .or_else(|| {
                     self.recheck_pair(lid, kid, value, ts, cap, |walk| {
                         self.postings_equality_each(lid, kid, &gk, |id| walk.visit(id));
                         Some(())
                     })
                 }),
-            EqualityRoute::Scan => (consult == StoreConsult::Consult)
-                .then(|| {
-                    self.prop_store_equality(&[label], key, std::slice::from_ref(value), ts, cap)
-                })
-                .flatten(),
+            EqualityRoute::Scan => self.consult_single_prop_store(
+                consult == StoreConsult::Consult,
+                label,
+                key,
+                value,
+                ts,
+                cap,
+            ),
+        }
+    }
+
+    fn consult_single_prop_store(
+        &self,
+        allow: bool,
+        label: &str,
+        key: &str,
+        value: &Value,
+        ts: u64,
+        cap: Option<usize>,
+    ) -> Option<Vec<NodeId>> {
+        if allow {
+            self.prop_store_equality(&[label], key, std::slice::from_ref(value), ts, cap)
+        } else {
+            None
         }
     }
 
