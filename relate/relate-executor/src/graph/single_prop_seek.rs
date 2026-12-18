@@ -41,30 +41,23 @@ impl Graph {
             EqualityRoute::Declared => self.recheck_pair(lid, kid, value, ts, cap, |walk| {
                 self.range_equality_each(lid, kid, value, |id| walk.visit(id))
             }),
-            EqualityRoute::Postings => {
-                if self.store_preempts_cold_pair(consult, (lid, kid), ts) {
-                    if let Some(ids) = self.prop_store_equality(
-                        &[label],
-                        key,
-                        std::slice::from_ref(value),
-                        ts,
-                        cap,
-                    ) {
-                        return Some(ids);
-                    }
-                }
-                self.recheck_pair(lid, kid, value, ts, cap, |walk| {
-                    self.postings_equality_each(lid, kid, &gk, |id| walk.visit(id));
-                    Some(())
-                })
-            }
-            EqualityRoute::Scan => {
-                if consult == StoreConsult::Consult {
+            EqualityRoute::Postings => self
+                .store_preempts_cold_pair(consult, (lid, kid), ts)
+                .then(|| {
                     self.prop_store_equality(&[label], key, std::slice::from_ref(value), ts, cap)
-                } else {
-                    None
-                }
-            }
+                })
+                .flatten()
+                .or_else(|| {
+                    self.recheck_pair(lid, kid, value, ts, cap, |walk| {
+                        self.postings_equality_each(lid, kid, &gk, |id| walk.visit(id));
+                        Some(())
+                    })
+                }),
+            EqualityRoute::Scan => (consult == StoreConsult::Consult)
+                .then(|| {
+                    self.prop_store_equality(&[label], key, std::slice::from_ref(value), ts, cap)
+                })
+                .flatten(),
         }
     }
 
