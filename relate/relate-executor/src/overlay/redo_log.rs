@@ -156,16 +156,8 @@ impl RedoState<FoldIndex> {
     }
 }
 
-/// Index entry for a still-foldable `CreateNode` in `ops`, tracking both its
-/// slot index and the property-map bytes already billed into `FoldIndex::billed_map_bytes`.
-#[derive(Clone, Copy, Debug)]
-struct FoldTarget {
-    idx: usize,
-    billed: u64,
-}
-
 const fn fold_bucket_stride() -> u64 {
-    (size_of::<NodeId>() + size_of::<FoldTarget>() + 1) as u64
+    (size_of::<NodeId>() + size_of::<usize>() + 1) as u64
 }
 
 /// Explicit state machine for [`FoldIndex`]:
@@ -174,8 +166,8 @@ const fn fold_bucket_stride() -> u64 {
 /// - `Lazy { unsealed_start }`: at least one unsealed `CreateNode` exists at or
 ///   after `unsealed_start`, and no additive `SetNodeProp` has arrived yet
 ///   (zero `IdMap` allocation or hashing on `CREATE`-only statements).
-/// - `Indexed`: materialized index of still-foldable `CreateNode` slots since
-///   `unsealed_start`.
+/// - `Indexed`: materialized index of still-foldable `CreateNode` slot indices
+///   since `unsealed_start`.
 #[derive(Clone, Debug, Default)]
 enum FoldState {
     #[default]
@@ -185,7 +177,7 @@ enum FoldState {
     },
     Indexed {
         unsealed_start: usize,
-        nodes: IdMap<NodeId, FoldTarget>,
+        nodes: IdMap<NodeId, usize>,
     },
 }
 
@@ -198,11 +190,10 @@ struct FoldCursor {
     billed_map_bytes: u64,
 }
 
-fn apply_fold_op(nodes: &mut IdMap<NodeId, FoldTarget>, idx: usize, live: &LiveRedo) {
+fn apply_fold_op(nodes: &mut IdMap<NodeId, usize>, idx: usize, live: &LiveRedo) {
     match live {
-        LiveRedo::CreateNode { id, properties, .. } => {
-            let billed = crate::workspace::fold_billed_bytes(properties);
-            nodes.insert(*id, FoldTarget { idx, billed });
+        LiveRedo::CreateNode { id, .. } => {
+            nodes.insert(*id, idx);
         }
         LiveRedo::Other(op) => {
             if let Some(id) = op.retires_node_fold() {
@@ -226,7 +217,7 @@ impl FoldState {
         }
     }
 
-    fn index_mut(&mut self) -> Option<&mut IdMap<NodeId, FoldTarget>> {
+    fn index(&self) -> Option<&IdMap<NodeId, usize>> {
         match self {
             Self::Empty | Self::Lazy { .. } => None,
             Self::Indexed { nodes, .. } => Some(nodes),
@@ -234,8 +225,8 @@ impl FoldState {
     }
 }
 
-/// Pure index of still-foldable `CreateNode` slots in [`RedoLog::ops`],
-/// tracking each target's slot index and billed property-map bytes.
+/// Pure index of still-foldable `CreateNode` slot indices in [`RedoLog::ops`],
+/// plus cumulative property-map heap bytes billed for folded payloads.
 /// Snapshotted as a map-free [`FoldCursor`] inside [`RedoCursor`] before
 /// sealing so rollback restores targets lazily without retaining a second map.
 #[derive(Clone, Debug, Default)]
@@ -245,27 +236,6 @@ struct FoldIndex {
     state: FoldState,
     /// Cumulative property-map heap bytes billed for folded `CreateNode` payloads.
     billed_map_bytes: u64,
-}
-
-/// Mutable handle to one active [`FoldTarget`] and its owning `FoldIndex`'s
-/// byte tally, keeping the signed byte-update invariant inside [`FoldIndex`].
-struct FoldSlot<'a> {
-    target: &'a mut FoldTarget,
-    billed_map_bytes: &'a mut u64,
-}
-
-impl FoldSlot<'_> {
-    fn idx(&self) -> usize {
-        self.target.idx
-    }
-
-    fn bill(&mut self, after: u64) {
-        *self.billed_map_bytes = self
-            .billed_map_bytes
-            .saturating_sub(self.target.billed)
-            .saturating_add(after);
-        self.target.billed = after;
-    }
 }
 
 impl FoldIndex {
@@ -294,13 +264,16 @@ impl FoldIndex {
         self.billed_map_bytes = snap.billed_map_bytes;
     }
 
-    fn entry(&mut self, id: NodeId, ops: &[LiveRedo]) -> Option<FoldSlot<'_>> {
+    fn slot(&mut self, id: NodeId, ops: &[LiveRedo]) -> Option<usize> {
         self.state.materialize(ops);
-        let nodes = self.state.index_mut()?;
-        nodes.get_mut(&id).map(|target| FoldSlot {
-            target,
-            billed_map_bytes: &mut self.billed_map_bytes,
-        })
+        self.state.index()?.get(&id).copied()
+    }
+
+    fn record_billed_delta(&mut self, before: u64, after: u64) {
+        self.billed_map_bytes = self
+            .billed_map_bytes
+            .saturating_sub(before)
+            .saturating_add(after);
     }
 
     /// Update the fold state for a newly appended `live` op at `idx`: record
@@ -349,15 +322,17 @@ impl RedoLog {
     fn try_fold(&mut self, op: RedoOp) -> Option<RedoOp> {
         match op {
             RedoOp::SetNodeProp { id, key, value } if !value.is_null() => {
-                let Some(mut slot) = self.state.fold.entry(id, &self.ops) else {
+                let Some(idx) = self.state.fold.slot(id, &self.ops) else {
                     return Some(RedoOp::SetNodeProp { id, key, value });
                 };
-                let LiveRedo::CreateNode { properties, .. } = &mut self.ops[slot.idx()] else {
+                let LiveRedo::CreateNode { properties, .. } = &mut self.ops[idx] else {
                     unreachable!("a fold target's slot is its CreateNode");
                 };
+                let before = crate::workspace::fold_billed_bytes(properties);
                 let props = Arc::make_mut(properties);
                 props.insert(key, value);
-                slot.bill(crate::workspace::fold_billed_bytes(properties));
+                let after = crate::workspace::fold_billed_bytes(properties);
+                self.state.fold.record_billed_delta(before, after);
                 None
             }
             other => Some(other),

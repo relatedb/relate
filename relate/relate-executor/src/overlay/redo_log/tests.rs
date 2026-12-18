@@ -339,7 +339,8 @@ fn lazy_materialization_honors_prior_retirements_and_seal_drops_map() {
     log.push(set_prop(1, "a", Value::Int(1)));
     log.push(set_prop(2, "b", Value::Int(2)));
     assert!(matches!(log.state.fold.state, FoldState::Indexed { .. }));
-    assert!(log.state.fold.resident_bytes() > 0);
+    let bytes_before_seal = log.state.fold.resident_bytes();
+    assert!(bytes_before_seal > 0);
     assert_eq!(log.len(), 4);
 
     let ops = log.materialize();
@@ -351,10 +352,11 @@ fn lazy_materialization_honors_prior_retirements_and_seal_drops_map() {
     assert_eq!(ops[2], remove_prop(1, "a"));
     assert_eq!(ops[3], set_prop(1, "a", Value::Int(1)));
 
-    // Sealing drops the materialized HashMap and returns to Empty.
+    // Sealing drops the materialized IdMap and returns to Empty.
     let (_, end) = log.unvalidated();
     log.mark_validated(end);
     assert!(matches!(log.state.fold.state, FoldState::Empty));
+    assert!(log.state.fold.resident_bytes() < bytes_before_seal);
     assert_eq!(
         log.state.fold.resident_bytes(),
         log.state.fold.billed_map_bytes
