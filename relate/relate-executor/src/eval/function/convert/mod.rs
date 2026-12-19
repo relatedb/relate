@@ -19,18 +19,21 @@ use string::{float_from_string, integer_from_string, DecimalInteger};
 mod java_digits;
 mod string;
 
-pub(super) fn bi_tostring(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
+pub(super) fn bi_tostring(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
     // The row's `ARITY_EXACTLY_ONE` contract rejects a second argument
     // before any argument is evaluated (LABS-785).
-    to_string_value(vals.first())
+    to_string_value(graph, vals.first())
 }
 
+/// `toStringOrNull()`: a byte array (the one value without a string form)
+/// is null, but a capacity refusal from rendering a container still
+/// raises (ADR-0463) — only the type error maps to null.
 pub(super) fn bi_tostringornull(
-    _graph: &ExecGraph<'_>,
+    graph: &ExecGraph<'_>,
     _n: &str,
     vals: Vec<Value>,
 ) -> Result<Value> {
-    Ok(to_string_value(vals.first()).unwrap_or(Value::Null))
+    Ok(render_text(graph, vals.first())?.unwrap_or(Value::Null))
 }
 pub(super) fn bi_toint(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
     to_integer_value(vals.first())
@@ -44,12 +47,8 @@ pub(super) fn bi_tointegerornull(
     Ok(to_integer_value(vals.first()).unwrap_or(Value::Null))
 }
 
-pub(super) fn bi_tointegerlist(
-    _graph: &ExecGraph<'_>,
-    _n: &str,
-    vals: Vec<Value>,
-) -> Result<Value> {
-    convert_list(&vals, ListProjection::Integer)
+pub(super) fn bi_tointegerlist(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
+    convert_list(graph, &vals, ListProjection::Integer)
 }
 
 pub(super) fn bi_tofloat(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
@@ -64,12 +63,12 @@ pub(super) fn bi_tofloatornull(
     Ok(to_float_value(vals.first()).unwrap_or(Value::Null))
 }
 
-pub(super) fn bi_tofloatlist(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    convert_list(&vals, ListProjection::Float)
+pub(super) fn bi_tofloatlist(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
+    convert_list(graph, &vals, ListProjection::Float)
 }
 
-pub(super) fn bi_tostringlist(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    convert_list(&vals, ListProjection::String)
+pub(super) fn bi_tostringlist(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
+    convert_list(graph, &vals, ListProjection::String)
 }
 
 pub(super) fn bi_tobool(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
@@ -86,12 +85,8 @@ pub(super) fn bi_tobooleanornull(
 
 /// ADR-0497's `toBooleanList` add: the element-wise form of `toBoolean()`
 /// (unconvertible elements become null, never an error).
-pub(super) fn bi_tobooleanlist(
-    _graph: &ExecGraph<'_>,
-    _n: &str,
-    vals: Vec<Value>,
-) -> Result<Value> {
-    convert_list(&vals, ListProjection::Boolean)
+pub(super) fn bi_tobooleanlist(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
+    convert_list(graph, &vals, ListProjection::Boolean)
 }
 
 /// One `toStringList()` element, delegated to the scalar policy
@@ -99,10 +94,10 @@ pub(super) fn bi_tobooleanlist(
 /// carry: null renders in display form (`"null"`) instead of staying null.
 /// Every value without a string form becomes a null element — the `OrNull`
 /// element rule ADR-0175 records.
-fn to_string_element(v: &Value) -> Value {
+fn to_string_element(graph: &ExecGraph<'_>, v: &Value) -> Result<Value> {
     match v {
-        Value::Null => Value::String("null".into()),
-        other => to_string_value(Some(other)).unwrap_or(Value::Null),
+        Value::Null => Ok(Value::String("null".into())),
+        other => Ok(render_text(graph, Some(other))?.unwrap_or(Value::Null)),
     }
 }
 
@@ -124,7 +119,11 @@ enum ListProjection {
 /// VECTOR's coordinates are first normalised to FLOAT elements, so they
 /// always convert through FLOAT, as in Neo4j (ADR-0168); a list's elements
 /// are projected as they are by [`convert_element`].
-fn convert_list(vals: &[Value], projection: ListProjection) -> Result<Value> {
+fn convert_list(
+    graph: &ExecGraph<'_>,
+    vals: &[Value],
+    projection: ListProjection,
+) -> Result<Value> {
     let Some(value) = vals.first() else {
         return Ok(Value::Null);
     };
@@ -146,8 +145,8 @@ fn convert_list(vals: &[Value], projection: ListProjection) -> Result<Value> {
     };
     let converted = items
         .iter()
-        .map(|v| convert_element(v, projection))
-        .collect::<Vec<_>>();
+        .map(|v| convert_element(graph, v, projection))
+        .collect::<Result<Vec<_>>>()?;
     Ok(Value::List(converted.into()))
 }
 
@@ -161,13 +160,13 @@ fn convert_list(vals: &[Value], projection: ListProjection) -> Result<Value> {
 /// BOOLEAN converts to 1/0 in `toIntegerList()` and to null in
 /// `toFloatList()`; a string that fails to parse, including an
 /// out-of-range numeric string, becomes a NULL element and never raises.
-fn convert_element(v: &Value, projection: ListProjection) -> Value {
-    match projection {
-        ListProjection::String => to_string_element(v),
+fn convert_element(graph: &ExecGraph<'_>, v: &Value, projection: ListProjection) -> Result<Value> {
+    Ok(match projection {
+        ListProjection::String => to_string_element(graph, v)?,
         ListProjection::Boolean => to_boolean_value(Some(v)).unwrap_or(Value::Null),
         ListProjection::Integer => to_integer_value(Some(v)).unwrap_or(Value::Null),
         ListProjection::Float => to_float_value(Some(v)).unwrap_or(Value::Null),
-    }
+    })
 }
 
 /// The one `toString()` value-level type error — raised when a value's type
@@ -183,18 +182,35 @@ fn tostring_type_error() -> Error {
 /// `OrNull` variant maps to null. Every `LIST` renders in display form,
 /// whatever spelling produced it — the value layer owns the policy
 /// (ADR-0688, on ADR-0448's principle).
-fn to_string_value(v: Option<&Value>) -> Result<Value> {
+fn to_string_value(graph: &ExecGraph<'_>, v: Option<&Value>) -> Result<Value> {
+    render_text(graph, v)?.ok_or_else(tostring_type_error)
+}
+
+/// The rendering both `toString()` spellings share: `Ok(None)` is the one
+/// value without a string form (a byte array), so each caller maps it —
+/// to the type error or to null — while every other error, a capacity
+/// refusal included, reaches the caller unchanged.
+///
+/// A container's display string is charged against the expression
+/// allocation cap (ADR-0463) before it is returned, so a result larger
+/// than the cap refuses instead of flowing on; scalar renderings are
+/// bounded by their value and carry no charge.
+fn render_text(graph: &ExecGraph<'_>, v: Option<&Value>) -> Result<Option<Value>> {
     let Some(v) = v else {
-        return Ok(Value::Null);
+        return Ok(Some(Value::Null));
     };
     match classify_value_text(v) {
-        ValueText::Scalar(text) => Ok(Value::String(text)),
+        ValueText::Scalar(text) => Ok(Some(Value::String(text))),
         // The container and graph-value vocabulary renders in display
         // form — a temporal nested in any of them at full precision
         // (ADR-0448) — so the vocabulary has one spelling.
-        ValueText::Container => Ok(Value::String(v.to_display_string().into())),
-        ValueText::Null => Ok(Value::Null),
-        ValueText::Bytes => Err(tostring_type_error()),
+        ValueText::Container => {
+            let text = v.to_display_string();
+            graph.charge_expression(relate_core::str_logical_bytes(&text))?;
+            Ok(Some(Value::String(text.into())))
+        }
+        ValueText::Null => Ok(Some(Value::Null)),
+        ValueText::Bytes => Ok(None),
     }
 }
 
