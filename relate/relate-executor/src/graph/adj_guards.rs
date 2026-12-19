@@ -105,6 +105,24 @@ impl NodeReadGuard<'_> {
                 .any(|&(_, lid)| lid.is_some_and(|l| v.live.has_label(self.interner, l)))
     }
 
+    /// Fill `block` with the values of `kid` on `ids` (at most
+    /// [`crate::store::STR_BLOCK`]) at `ts`, borrowed from the records under
+    /// this guard. A node, version or key that is missing reads as the
+    /// absent slot.
+    pub(crate) fn fill_str_block<'g>(
+        &'g self,
+        block: &mut crate::store::StrBlock<'g>,
+        ids: &[NodeId],
+        kid: PropKeyId,
+        ts: u64,
+    ) {
+        let mut hint = 0;
+        block.fill(
+            ids.iter()
+                .map(|&id| super::prop_store::slot_of(&self.nodes, id, ts, kid, &mut hint)),
+        );
+    }
+
     /// [`Self::prop_at_hinted`] borrowed: the value read in place from the
     /// record, nothing allocated. `None` when the node, version or key is missing.
     #[inline]

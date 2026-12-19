@@ -28,10 +28,12 @@ mod view;
 #[cfg(test)]
 mod civil_tests;
 #[cfg(test)]
+mod gather_str_tests;
+#[cfg(test)]
 mod tests;
 
 pub(crate) use encode::encode;
-pub(crate) use gather::{gather, Fixed, Gathered};
+pub(crate) use gather::{gather, utf8_char_range, Fixed, Gathered, StrBlock, STR_BLOCK};
 pub(crate) use slot_const::StrConst;
 pub(crate) use view::{RecordView, Slot, StrRef, ValueRef};
 

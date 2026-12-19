@@ -55,6 +55,9 @@ fn string_reads_allocate_per_answer_not_per_row() {
         "MATCH (u:User) WHERE u.region = 'bratislava' RETURN count(*) AS c",
         "MATCH (u:User) WHERE u.registration = '2011-04-03 12:11:01' RETURN count(*) AS c",
         "MATCH (u:User {region: 'kosice'}) RETURN count(*) AS c",
+        "MATCH (u:User) WHERE u.region STARTS WITH 'bra' RETURN count(*) AS c",
+        "MATCH (u:User) WHERE u.registration STARTS WITH '2011-04' RETURN count(*) AS c",
+        "MATCH (u:User) RETURN substring(u.region, 0, 3) AS p, count(*) AS c",
     ] {
         let small = allocations_of(&mut small_graph, statement);
         let large = allocations_of(&mut large_graph, statement);

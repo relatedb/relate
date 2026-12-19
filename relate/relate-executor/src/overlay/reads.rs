@@ -478,6 +478,21 @@ impl ExecGraph<'_> {
         })
     }
 
+    /// One property of `ids` gathered into string blocks borrowed from the
+    /// records ([`crate::store::StrBlock`]); declines (`None`) exactly where
+    /// [`Self::node_prop_gather`] does.
+    pub(crate) fn node_prop_str_blocks(
+        &self,
+        ids: &[NodeId],
+        key: &relate_names::NamedToken<PropKeyId>,
+        read: impl FnMut(usize, &crate::store::StrBlock<'_>),
+    ) -> Option<()> {
+        self.with_packed_key(key, |store, ts, kid| {
+            self.base
+                .visit_str_blocks_through(store, ts, ids, kid, read)
+        })
+    }
+
     /// The preamble the packed reads share: runs `read(store, snapshot ts,
     /// key id)` unless a write overlay is open or the key is unknown, in
     /// which case it declines (`None`).

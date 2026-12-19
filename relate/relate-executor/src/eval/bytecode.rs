@@ -25,7 +25,8 @@ use crate::eval::ValueScope;
 use crate::eval::{binary_pure, eval, flip_cmp, left_decides};
 use crate::eval::{predicate_value_holds, unary};
 use crate::graph::ViewScratch;
-use crate::store::{Gathered, StrConst, ValueRef};
+use crate::store::{Gathered, StrConst};
+use string_cmp::string_compare;
 
 /// Maximum instruction count admitted by a single compiled node predicate.
 /// Expressions exceeding this budget decline cleanly to the general walker.
@@ -723,59 +724,6 @@ fn clear_failing<T: Copy + PartialOrd>(
         .collect()
 }
 
-/// `property op lit` for a string literal and `=`, `<>`, `STARTS WITH` or
-/// `CONTAINS`, read in place from the records: a string value decides, a
-/// missing one is null (the row fails), any other type is left to the
-/// evaluator. Returns those undecided active rows, or `None` when the
-/// shape is not served.
-fn string_compare(
-    ctx: ExecCtx<'_>,
-    ids: &[NodeId],
-    key: &NamedToken<PropKeyId>,
-    op: BinaryOp,
-    lit: &str,
-    encoded: &StrConst,
-    mask: &mut SelectionMask,
-) -> Option<Vec<usize>> {
-    let mut misses = Vec::new();
-    // `=` and `<>` compare the slot's bytes with the literal encoded once
-    // into record form: nothing is decoded, packed timestamps included.
-    if matches!(op, BinaryOp::Eq | BinaryOp::Neq) {
-        let want = matches!(op, BinaryOp::Eq);
-        ctx.graph.node_prop_visit(ids, key, |idx, slot| {
-            if !mask.is_set(idx) {
-                return;
-            }
-            if slot.is_string() {
-                if slot.eq_str_const(encoded) != want {
-                    mask.clear(idx);
-                }
-            } else if slot.is_null() {
-                mask.clear(idx);
-            } else {
-                misses.push(idx);
-            }
-        })?;
-        return Some(misses);
-    }
-    let holds: fn(&str, &str) -> bool = match op {
-        BinaryOp::StartsWith => |a, b| a.starts_with(b),
-        BinaryOp::Contains => |a, b| a.contains(b),
-        _ => return None,
-    };
-    ctx.graph.node_prop_visit(ids, key, |idx, slot| {
-        if !mask.is_set(idx) {
-            return;
-        }
-        match slot.value() {
-            ValueRef::Str(s) if holds(&s, lit) => {}
-            ValueRef::Str(_) | ValueRef::Null => mask.clear(idx),
-            _ => misses.push(idx),
-        }
-    })?;
-    Some(misses)
-}
-
 /// `property op lit` over `ids` through a typed column gather: `Some` with
 /// the undecided active rows, or `None` when the shape is not served (the
 /// caller batch-loads values instead).
@@ -962,6 +910,7 @@ impl Iterator for SelectionMaskIter {
     }
 }
 
+mod string_cmp;
 #[cfg(test)]
 mod string_tests;
 #[cfg(test)]

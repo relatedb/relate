@@ -139,7 +139,19 @@ fn grouped_substring_matches_the_general_evaluator_on_every_storage_form() {
         );
     }
     run(&mut c, "CREATE (:User {n: 99})");
-    for (start, len) in [(0, 4), (2, 4), (0, 0), (1, 100), (8, 3)] {
+    for (start, len) in [
+        (0, 4),
+        (2, 4),
+        (0, 0),
+        (1, 100),
+        (8, 3),
+        (0, 3),
+        (1, 2),
+        (3, 1),
+        (4, 0),
+        (4, 1),
+        (0, 5),
+    ] {
         let borrowed = grouped(
             &mut c,
             &format!(
@@ -225,5 +237,113 @@ fn grouped_substring_stays_off_the_walker_with_the_same_perturbations() {
     }
     for result in &results[1..] {
         common::plan::assert_same_shape(plan(&results[0]), plan(result));
+    }
+}
+
+/// `STARTS WITH` runs on the gathered string column: plain strings by their
+/// borrowed bytes, packed timestamps decoded inline, a missing key failing
+/// and another type left to the evaluator. Every prefix answers as the
+/// evaluator does when it is reached through `WITH`, over more rows than
+/// one batch holds.
+#[test]
+fn starts_with_matches_the_general_evaluator_on_every_storage_form() {
+    let mut c = users();
+    run(
+        &mut c,
+        "UNWIND range(1, 2500) AS i CREATE (:User {
+            registration: CASE i % 4 WHEN 0 THEN '2010-04-03 12:11:00'
+                                     WHEN 1 THEN 'ñandú-' + toString(i)
+                                     WHEN 2 THEN '2011-05-06' ELSE 'plain ' + toString(i) END,
+            region: CASE i % 3 WHEN 0 THEN 'zilina' WHEN 1 THEN 'bratislava' ELSE 'ñandú' END})",
+    );
+    let none = BTreeMap::new();
+    for key in ["registration", "region"] {
+        for prefix in [
+            "",
+            "2010",
+            "2010-04-03 12",
+            "2011-05-06",
+            "2011-05-06T",
+            "ñ",
+            "ñandú-1",
+            "plain",
+            "bra",
+            "bratislava",
+            "bratislavaX",
+            "z",
+            "7",
+        ] {
+            let fast = count(
+                &mut c,
+                &format!(
+                    "MATCH (u:User) WHERE u.{key} STARTS WITH '{prefix}' RETURN count(*) AS c"
+                ),
+                &none,
+            );
+            let general = count(
+                &mut c,
+                &format!(
+                    "MATCH (u:User) WITH u.{key} AS v WHERE v STARTS WITH '{prefix}' \
+                     RETURN count(*) AS c"
+                ),
+                &none,
+            );
+            assert_eq!(fast, general, "{key} STARTS WITH '{prefix}'");
+            let p = params(&[("v", string(prefix))]);
+            for q in [
+                format!("MATCH (u:User) WHERE u.{key} STARTS WITH $v RETURN count(*) AS c"),
+                format!("MATCH (u:User WHERE u.{key} STARTS WITH '{prefix}') RETURN count(*) AS c"),
+                format!(
+                    "MATCH (u:User) WHERE u.{key} STARTS WITH '{prefix}' AND u.{key} IS NOT NULL \
+                     RETURN count(*) AS c"
+                ),
+            ] {
+                assert_eq!(count(&mut c, &q, &p), fast, "{q}");
+                assert_batched_label_scan(&mut c, &q, &p);
+            }
+            let negated = format!(
+                "MATCH (u:User) WHERE NOT (u.{key} STARTS WITH '{prefix}') RETURN count(*) AS c"
+            );
+            let negated_general = format!(
+                "MATCH (u:User) WITH u.{key} AS v WHERE NOT (v STARTS WITH '{prefix}') \
+                 RETURN count(*) AS c"
+            );
+            assert_eq!(
+                count(&mut c, &negated, &none),
+                count(&mut c, &negated_general, &none),
+                "NOT {key} STARTS WITH '{prefix}'"
+            );
+        }
+    }
+}
+
+/// Equality and inequality over more rows than one batch, the same
+/// answers through the evaluator.
+#[test]
+fn string_equality_over_many_batches_matches_the_general_evaluator() {
+    let mut c = users();
+    run(
+        &mut c,
+        "UNWIND range(1, 3000) AS i CREATE (:User {
+            region: CASE i % 5 WHEN 0 THEN 'zilina' WHEN 1 THEN 'bratislava'
+                               WHEN 2 THEN 'ñandú' WHEN 3 THEN '' ELSE '2010-04-03' END})",
+    );
+    let none = BTreeMap::new();
+    for lit in ["zilina", "bratislava", "ñandú", "", "2010-04-03", "none"] {
+        for op in ["=", "<>"] {
+            let fast = count(
+                &mut c,
+                &format!("MATCH (u:User) WHERE u.region {op} '{lit}' RETURN count(*) AS c"),
+                &none,
+            );
+            let general = count(
+                &mut c,
+                &format!(
+                    "MATCH (u:User) WITH u.region AS v WHERE v {op} '{lit}' RETURN count(*) AS c"
+                ),
+                &none,
+            );
+            assert_eq!(fast, general, "region {op} '{lit}'");
+        }
     }
 }

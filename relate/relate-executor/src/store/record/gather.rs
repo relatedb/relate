@@ -11,7 +11,7 @@
 //! the general evaluator.
 
 use super::view::Slot;
-use super::{TAG_FALSE, TAG_FLOAT, TAG_INT, TAG_TRUE};
+use super::{TAG_FALSE, TAG_FLOAT, TAG_INT, TAG_STR, TAG_TRUE};
 use crate::adjacency::bitpack::unzigzag;
 
 /// A column element type decoded straight from a [`Slot`].
@@ -95,4 +95,99 @@ pub(crate) fn gather<'a, T: Fixed>(slots: impl ExactSizeIterator<Item = Slot<'a>
         valid,
         misses,
     }
+}
+
+/// Rows one [`StrBlock`] holds. A block lives on the stack, so a string
+/// gather allocates nothing, per row or per batch.
+pub(crate) const STR_BLOCK: usize = 256;
+
+/// One gathered block of a string column: for a row holding a plain
+/// string (`TAG_STR`), `values[i]` is that string's bytes, borrowed from the
+/// record (a pointer and a length, nothing copied) and bit `i` of the
+/// validity bitmap is set. Every other row (a civil-packed timestamp,
+/// another type, a missing key) is in the miss list, in ascending order,
+/// with its undecoded slot, and its value is the empty slice. The caller
+/// answers a miss from the slot: a packed timestamp from its integer
+/// fields, anything else through the general evaluator.
+pub(crate) struct StrBlock<'a> {
+    values: [&'a [u8]; STR_BLOCK],
+    valid: [u64; STR_BLOCK / 64],
+    misses: [(u16, Slot<'a>); STR_BLOCK],
+    missed: usize,
+    len: usize,
+}
+
+impl<'a> StrBlock<'a> {
+    pub(crate) fn new() -> Self {
+        Self {
+            values: [&[]; STR_BLOCK],
+            valid: [0; STR_BLOCK / 64],
+            misses: [(0, Slot::ABSENT); STR_BLOCK],
+            missed: 0,
+            len: 0,
+        }
+    }
+
+    /// Decode `slots` (at most [`STR_BLOCK`], one per row; [`Slot::ABSENT`]
+    /// for a row without the key) into the block, replacing its contents.
+    /// The validity bit comes from the tag, and a row that is not a plain
+    /// string is appended to the miss list by advancing its length.
+    pub(crate) fn fill(&mut self, slots: impl ExactSizeIterator<Item = Slot<'a>>) {
+        assert!(slots.len() <= STR_BLOCK, "a block holds {STR_BLOCK} rows");
+        self.len = slots.len();
+        self.valid = [0; STR_BLOCK / 64];
+        self.missed = 0;
+        for (i, slot) in slots.enumerate() {
+            let ok = u64::from(slot.tag == TAG_STR);
+            self.valid[i / 64] |= ok << (i % 64);
+            self.values[i] = if ok == 1 { slot.str_body() } else { &[] };
+            self.misses[self.missed] = (i as u16, slot);
+            self.missed += (ok ^ 1) as usize;
+        }
+    }
+
+    /// The rows of the block.
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn is_valid(&self, i: usize) -> bool {
+        self.valid[i / 64] >> (i % 64) & 1 == 1
+    }
+
+    /// Row `i`'s string bytes; meaningful where [`Self::is_valid`].
+    pub(crate) fn value(&self, i: usize) -> &'a [u8] {
+        self.values[i]
+    }
+
+    /// The rows that are not plain strings, in ascending order, with their
+    /// slots.
+    pub(crate) fn misses(&self) -> &[(u16, Slot<'a>)] {
+        &self.misses[..self.missed]
+    }
+}
+
+/// The byte range of the characters `start..start + len` of `bytes`, a
+/// UTF-8 string, found by counting lead bytes: no validation of the whole
+/// string, the characters past the range are never visited.
+pub(crate) fn utf8_char_range(bytes: &[u8], start: usize, len: usize) -> &[u8] {
+    let boundary = |from: usize, chars: usize| {
+        let mut seen = 0;
+        for (i, &b) in bytes.iter().enumerate().skip(from) {
+            if b & 0xc0 != 0x80 {
+                if seen == chars {
+                    return i;
+                }
+                seen += 1;
+            }
+        }
+        bytes.len()
+    };
+    let begin = boundary(0, start);
+    let end = if len == usize::MAX {
+        bytes.len()
+    } else {
+        boundary(begin, len)
+    };
+    &bytes[begin..end]
 }

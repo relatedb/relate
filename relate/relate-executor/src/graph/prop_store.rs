@@ -19,14 +19,14 @@ use relate_core::{NodeId, Value};
 use relate_ir::BinaryOp;
 use relate_names::{LabelId, PropKeyId};
 
-use crate::store::{gather, Fixed, Gathered, PropsView, Slot};
+use crate::store::{gather, Fixed, Gathered, PropsView, Slot, StrBlock, STR_BLOCK};
 
 use super::*;
 
 /// The slot of `kid` on node `id` visible at `ts`, [`Slot::ABSENT`] when
 /// the node, version or key is missing. `hint` carries the key's position
 /// from the previous record.
-fn slot_of<'g>(
+pub(super) fn slot_of<'g>(
     nodes: &'g id_vec::IdReadGuard<'_, Chain<LiveNode>>,
     id: NodeId,
     ts: u64,
@@ -484,6 +484,31 @@ impl Graph {
         }
         let nodes = self.nodes.read_guard();
         Some(gather(slots_of(&nodes, ids, ts, kid)))
+    }
+
+    /// The values of `kid` on `ids` at `ts` as string blocks of
+    /// [`STR_BLOCK`] rows borrowed from the compact records: `read(base,
+    /// block)` runs for each, `base` the index of the block's first row,
+    /// while the read guard is held. `None` when the attached store carries
+    /// `kid`.
+    pub(crate) fn visit_str_blocks_through(
+        &self,
+        store: Option<&dyn PropStore>,
+        ts: u64,
+        ids: &[NodeId],
+        kid: PropKeyId,
+        mut read: impl FnMut(usize, &StrBlock<'_>),
+    ) -> Option<()> {
+        if !record_serves(store, kid) {
+            return None;
+        }
+        let nodes = self.nodes.read_guard();
+        let mut block = StrBlock::new();
+        for (n, chunk) in ids.chunks(STR_BLOCK).enumerate() {
+            block.fill(slots_of(&nodes, chunk, ts, kid));
+            read(n * STR_BLOCK, &block);
+        }
+        Some(())
     }
 
     /// Call `visit(row, slot)` for every row of `ids` with the undecoded

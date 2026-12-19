@@ -258,6 +258,15 @@ pub(crate) struct Slot<'a> {
     pub(super) payload: &'a [u8],
 }
 
+/// The body of a plain string's payload (a varint length, then the bytes),
+/// read without validating UTF-8.
+#[inline]
+pub(super) fn str_body(payload: &[u8]) -> &[u8] {
+    let mut at = 0;
+    let len = get_varint(payload, &mut at) as usize;
+    &payload[at..at + len]
+}
+
 impl<'a> Slot<'a> {
     /// Whether this slot reads as null (an absent key). A record never
     /// stores a null (ADR-0909), so a present slot is never null; the tag
@@ -265,6 +274,13 @@ impl<'a> Slot<'a> {
     #[inline]
     pub(crate) fn is_null(&self) -> bool {
         self.tag == TAG_NULL
+    }
+
+    /// The bytes of a plain string slot (`TAG_STR`): its length-prefixed
+    /// body, read without validating UTF-8. The caller has checked the tag.
+    #[inline]
+    pub(crate) fn str_body(&self) -> &'a [u8] {
+        str_body(self.payload)
     }
 
     /// The value this slot holds, decoded in place (no allocation).

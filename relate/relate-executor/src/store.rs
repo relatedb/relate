@@ -128,7 +128,9 @@ pub(crate) use self::rel_types::RelTypes;
 
 use self::compact_props::add_bytes;
 pub(crate) use self::compact_props::{CompactProps, PropsView};
-pub(crate) use self::record::{gather, Fixed, Gathered, Slot, StrConst, StrRef, ValueRef};
+pub(crate) use self::record::{
+    gather, utf8_char_range, Fixed, Gathered, Slot, StrBlock, StrConst, StrRef, ValueRef, STR_BLOCK,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct LiveNode {

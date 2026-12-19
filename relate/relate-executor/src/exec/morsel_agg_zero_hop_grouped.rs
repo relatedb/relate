@@ -29,7 +29,7 @@ use crate::group_key::GroupKey;
 use crate::overlay::{ExecGraph, RetainedTotal, SeatShape};
 use crate::pattern_walk::bind_node_stub;
 use crate::row::Row;
-use crate::store::{StrRef, ValueRef};
+use crate::store::{utf8_char_range, StrBlock, StrRef, ValueRef, STR_BLOCK};
 
 use super::agg_fold::{finish_folded_rows, FoldOutput, FoldedReturn, Rank};
 use super::morsel_agg::sync_group_charge;
@@ -526,6 +526,13 @@ fn slot_for_ref<'t>(
     }
 }
 
+/// How one row's `substring` key was read: already sliced, or the raw value
+/// the builtin's rules still apply to.
+enum Substring<'a> {
+    Part(&'a str),
+    Raw(ValueRef<'a>),
+}
+
 /// Zero-copy guarded batch evaluation for clean MVCC snapshots when every key
 /// and aggregate operand is a direct node property, `id(n)`, or `*` (no
 /// `Expr`/`Node` re-entering store locks). Acquires [`NodeReadGuard`] once per
@@ -582,100 +589,149 @@ fn try_eval_surviving_batch_guarded(
     let nodes = graph.base().nodes_read_guard();
     let mut key_hint = 0;
     let mut agg_hints = vec![0; aggs.len()];
-    for &id in surviving {
-        let accs = match keys.first() {
-            None => match &mut table.storage {
-                TableStorage::Ungrouped(accs) => accs.as_mut_slice(),
-                TableStorage::Grouped { .. } => unreachable!("empty keys use Ungrouped"),
-            },
-            Some(ZeroHopOperand::NodeId) => {
-                let val = Value::Int(id);
-                slot_for_borrowed_single(
-                    graph,
-                    &val,
-                    aggs,
-                    scratch,
-                    &mut table.storage,
-                    &mut table.retained,
-                )?
-            }
-            Some(ZeroHopOperand::Prop(_)) => {
-                let val = key_kid
-                    .flatten()
-                    .and_then(|kid| nodes.value_at_hinted(id, kid, ts, &mut key_hint))
-                    .unwrap_or(ValueRef::Null);
-                slot_for_ref(
-                    graph,
-                    &val,
-                    aggs,
-                    scratch,
-                    &mut table.storage,
-                    &mut table.retained,
-                )?
-            }
-            Some(ZeroHopOperand::Substring { start, len, .. }) => {
-                let read = key_kid
-                    .flatten()
-                    .and_then(|kid| nodes.value_at_hinted(id, kid, ts, &mut key_hint));
-                match read {
-                    None | Some(ValueRef::Null) => slot_for_ref(
+    let substring_kid = match (keys.first(), key_kid.flatten()) {
+        (Some(ZeroHopOperand::Substring { .. }), Some(kid)) => Some(kid),
+        _ => None,
+    };
+    let mut block = StrBlock::new();
+    let mut miss_at = 0;
+    for rows in surviving.chunks(STR_BLOCK) {
+        if let Some(kid) = substring_kid {
+            nodes.fill_str_block(&mut block, rows, kid, ts);
+            miss_at = 0;
+        }
+        for (at, &id) in rows.iter().enumerate() {
+            let accs = match keys.first() {
+                None => match &mut table.storage {
+                    TableStorage::Ungrouped(accs) => accs.as_mut_slice(),
+                    TableStorage::Grouped { .. } => unreachable!("empty keys use Ungrouped"),
+                },
+                Some(ZeroHopOperand::NodeId) => {
+                    let val = Value::Int(id);
+                    slot_for_borrowed_single(
                         graph,
-                        &ValueRef::Null,
+                        &val,
                         aggs,
                         scratch,
                         &mut table.storage,
                         &mut table.retained,
-                    )?,
-                    Some(ValueRef::Str(text)) => {
-                        let part = char_range(
-                            &text,
-                            *start..len.map_or(usize::MAX, |l| start.saturating_add(l)),
-                        );
-                        slot_for_ref(
+                    )?
+                }
+                Some(ZeroHopOperand::Prop(_)) => {
+                    let val = key_kid
+                        .flatten()
+                        .and_then(|kid| nodes.value_at_hinted(id, kid, ts, &mut key_hint))
+                        .unwrap_or(ValueRef::Null);
+                    slot_for_ref(
+                        graph,
+                        &val,
+                        aggs,
+                        scratch,
+                        &mut table.storage,
+                        &mut table.retained,
+                    )?
+                }
+                Some(ZeroHopOperand::Substring { start, len, .. }) => {
+                    let end = len.map_or(usize::MAX, |l| start.saturating_add(l));
+                    let span = len.unwrap_or(usize::MAX);
+                    let year: [u8; 4];
+                    // The batch's column answers a plain string by slicing its
+                    // borrowed bytes and a packed timestamp's leading year from
+                    // its integer; any other row reads its slot.
+                    let read = match substring_kid {
+                        None => Substring::Raw(ValueRef::Null),
+                        Some(_) if block.is_valid(at) => {
+                            let part = utf8_char_range(block.value(at), *start, span);
+                            Substring::Part(
+                                std::str::from_utf8(part).expect("record strings are UTF-8"),
+                            )
+                        }
+                        Some(_) => {
+                            let (miss_row, slot) = block.misses()[miss_at];
+                            debug_assert_eq!(usize::from(miss_row), at);
+                            miss_at += 1;
+                            match slot.civil_year() {
+                                Some(digits) if end <= 4 => {
+                                    year = digits;
+                                    let part = &year[(*start).min(4)..end];
+                                    Substring::Part(
+                                        std::str::from_utf8(part).expect("year digits are ASCII"),
+                                    )
+                                }
+                                _ => Substring::Raw(slot.value()),
+                            }
+                        }
+                    };
+                    match read {
+                        Substring::Part(part) => slot_for_ref(
                             graph,
                             &ValueRef::Str(StrRef::Record(part)),
                             aggs,
                             scratch,
                             &mut table.storage,
                             &mut table.retained,
-                        )?
+                        )?,
+                        Substring::Raw(read) => match read {
+                            ValueRef::Null => slot_for_ref(
+                                graph,
+                                &ValueRef::Null,
+                                aggs,
+                                scratch,
+                                &mut table.storage,
+                                &mut table.retained,
+                            )?,
+                            ValueRef::Str(text) => {
+                                let part = char_range(&text, *start..end);
+                                slot_for_ref(
+                                    graph,
+                                    &ValueRef::Str(StrRef::Record(part)),
+                                    aggs,
+                                    scratch,
+                                    &mut table.storage,
+                                    &mut table.retained,
+                                )?
+                            }
+                            // Any other type is the builtin's to answer (its type
+                            // error), not a borrowed read.
+                            other => {
+                                let mut args = vec![other.to_owned(), Value::Int(*start as i64)];
+                                if let Some(l) = len {
+                                    args.push(Value::Int(
+                                        i64::try_from(*l)
+                                            .expect("literal bound is at most i32::MAX"),
+                                    ));
+                                }
+                                let val = substring_call(graph, args)?;
+                                slot_for_borrowed_single(
+                                    graph,
+                                    &val,
+                                    aggs,
+                                    scratch,
+                                    &mut table.storage,
+                                    &mut table.retained,
+                                )?
+                            }
+                        },
                     }
-                    // Any other type is the builtin's to answer (its type
-                    // error), not a borrowed read.
-                    Some(other) => {
-                        let mut args = vec![other.to_owned(), Value::Int(*start as i64)];
-                        if let Some(l) = len {
-                            args.push(Value::Int(
-                                i64::try_from(*l).expect("literal bound is at most i32::MAX"),
-                            ));
-                        }
-                        let val = substring_call(graph, args)?;
-                        slot_for_borrowed_single(
-                            graph,
-                            &val,
-                            aggs,
-                            scratch,
-                            &mut table.storage,
-                            &mut table.retained,
-                        )?
+                }
+                Some(_) => unreachable!("guarded check admits only NodeId/Prop keys"),
+            };
+            for (a_idx, agg) in aggs.iter().enumerate() {
+                match &agg.operand {
+                    ZeroHopOperand::Star => accs[a_idx].add_count(1)?,
+                    ZeroHopOperand::NodeId => {
+                        accs[a_idx].offer_val(graph, &Value::Int(id), &mut table.retained)?;
                     }
+                    ZeroHopOperand::Prop(_) => {
+                        let val = agg_kids[a_idx]
+                            .and_then(|kid| {
+                                nodes.prop_at_hinted(id, kid, ts, &mut agg_hints[a_idx])
+                            })
+                            .unwrap_or(Value::Null);
+                        accs[a_idx].offer_val(graph, &val, &mut table.retained)?;
+                    }
+                    _ => unreachable!("guarded check admits only Star/NodeId/Prop aggs"),
                 }
-            }
-            Some(_) => unreachable!("guarded check admits only NodeId/Prop keys"),
-        };
-        for (a_idx, agg) in aggs.iter().enumerate() {
-            match &agg.operand {
-                ZeroHopOperand::Star => accs[a_idx].add_count(1)?,
-                ZeroHopOperand::NodeId => {
-                    accs[a_idx].offer_val(graph, &Value::Int(id), &mut table.retained)?;
-                }
-                ZeroHopOperand::Prop(_) => {
-                    let val = agg_kids[a_idx]
-                        .and_then(|kid| nodes.prop_at_hinted(id, kid, ts, &mut agg_hints[a_idx]))
-                        .unwrap_or(Value::Null);
-                    accs[a_idx].offer_val(graph, &val, &mut table.retained)?;
-                }
-                _ => unreachable!("guarded check admits only Star/NodeId/Prop aggs"),
             }
         }
     }

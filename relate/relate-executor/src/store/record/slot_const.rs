@@ -37,7 +37,40 @@ impl StrConst {
     }
 }
 
+impl StrConst {
+    /// The string's bytes when it is a plain string, the form a gathered
+    /// string column holds; `None` for a civil-packed constant, which no
+    /// plain string equals (the encoding is deterministic).
+    pub(crate) fn plain_body(&self) -> Option<&[u8]> {
+        if self.tag != TAG_STR {
+            return None;
+        }
+        Some(super::view::str_body(&self.payload))
+    }
+}
+
 impl Slot<'_> {
+    /// The four year digits of a civil-packed slot, read from the pack's
+    /// integer: the year is the top field of every civil tag, so the first
+    /// four characters of the string need no formatting of the rest.
+    #[inline]
+    pub(crate) fn civil_year(&self) -> Option<[u8; 4]> {
+        let year = match civil::civil_tag(self.tag)? {
+            civil::CivilTag::Date => {
+                u32::from_be_bytes([0, self.payload[0], self.payload[1], self.payload[2]]) >> 10
+            }
+            civil::CivilTag::DateTime | civil::CivilTag::DateTimeOffset => {
+                (u64::from_be_bytes(self.payload[..8].try_into().expect("8 bytes")) >> 50) as u32
+            }
+        };
+        Some([
+            b'0' + (year / 1000 % 10) as u8,
+            b'0' + (year / 100 % 10) as u8,
+            b'0' + (year / 10 % 10) as u8,
+            b'0' + (year % 10) as u8,
+        ])
+    }
+
     /// Whether this slot holds a string (plain or civil-packed), read off
     /// the tag.
     #[inline]

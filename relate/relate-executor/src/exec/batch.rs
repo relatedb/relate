@@ -596,6 +596,20 @@ fn compile<'a>(
     Some(plan)
 }
 
+/// Whether `<prop> <op> <bound>` is a string test the bytecode's string
+/// column gather answers on the record bytes: `=` and `<>` against a string
+/// literal, `STARTS WITH` against a literal or a parameter (its bound is a
+/// string whenever it holds).
+fn gathers_strings(op: BinaryOp, bound: &Expr) -> bool {
+    matches!(
+        (op, bound),
+        (
+            BinaryOp::Eq | BinaryOp::Neq | BinaryOp::StartsWith,
+            Expr::String(_)
+        ) | (BinaryOp::StartsWith, Expr::Parameter(_))
+    )
+}
+
 /// Compile one conjunct, appending any new scratch key to `keys`.
 ///
 /// Single-property `Null` and row-invariant `Cmp` compile to their fast-path
@@ -622,6 +636,17 @@ fn compile_pred(
             }
         }
     }
+    // The predicate as one bytecode program over the node: the string-test
+    // route and the general fallback below compile it the same way.
+    let bytecode_pred = || {
+        NodeBytecode::compile_entries_and_exprs_in_scope(
+            Some(var),
+            std::iter::empty(),
+            std::slice::from_ref(expr),
+            scope,
+        )
+        .map(BatchPred::Bytecode)
+    };
     match expr {
         Expr::Unary {
             op: op @ (UnaryOp::IsNull | UnaryOp::IsNotNull),
@@ -638,6 +663,15 @@ fn compile_pred(
         }
         Expr::Binary { op, left, right } if is_pred_op(*op) => {
             if let Some((v, key)) = var_prop_named(left) {
+                // A string test reads the property off the record in place
+                // (the bytecode's string column gather) instead of
+                // materializing an owned string per row into a chunk column.
+                // The route is decided by the predicate's shape alone: the
+                // bytecode answers it or the clause declines, never a silent
+                // second kind for the same shape.
+                if v == var && gathers_strings(*op, right) {
+                    return bytecode_pred();
+                }
                 if v == var && scope.admits_bound(right, var) {
                     return Some(BatchPred::Cmp {
                         slot: slot_of(key, keys),
@@ -649,13 +683,7 @@ fn compile_pred(
         }
         _ => {}
     }
-    NodeBytecode::compile_entries_and_exprs_in_scope(
-        Some(var),
-        std::iter::empty(),
-        std::slice::from_ref(expr),
-        scope,
-    )
-    .map(BatchPred::Bytecode)
+    bytecode_pred()
 }
 
 /// The scan operator: one chunk over a batch of admitted candidates —
