@@ -231,13 +231,7 @@ fn a_call_subquery_body_is_one_label_mixing_scope() {
         .expect("unrelated-feature mixing inside one CALL body stays legal");
 }
 
-/// REL8-3823: bare-pattern selector and path-variable shorthands in EXISTS /
-/// COUNT, `MATCH ALL shortestPath(...)` / `allShortestPaths(...)`, non-selective
-/// `ALL` beside `shortestPath(...)` in a CALL subquery, and juxtaposed
-/// unquantified parenthesized patterns before a quantified path pattern.
-#[test]
-fn subquery_selectors_path_variables_all_shortest_and_juxtaposed_parenthesized_patterns() {
-    let mut c = connection();
+fn seed_rel8_3823_graph(c: &mut relate::Connection) {
     c.query(
         "CREATE (a:N {id: 1}), (b:N {id: 2}), (c:N {id: 3}), (d:N {id: 4}), \
          (e:N {id: 5}), (f:N {id: 6}), \
@@ -245,8 +239,14 @@ fn subquery_selectors_path_variables_all_shortest_and_juxtaposed_parenthesized_p
          (b)-[:R]->(b), (b)-[:R]->(c), (c)-[:R]->(d)",
     )
     .expect("seed graph");
+}
 
-    // 1. Path variable shorthand in COUNT { } (EXPLAIN + runtime).
+/// REL8-3823: path-variable shorthand in `COUNT { ... }` without `MATCH`.
+#[test]
+fn count_subquery_accepts_bare_path_variable_shorthand() {
+    let mut c = connection();
+    seed_rel8_3823_graph(&mut c);
+
     c.query("EXPLAIN MATCH (a) WHERE COUNT { pt = (a)-[]->(b) } >= 5 RETURN a")
         .expect("EXPLAIN COUNT path variable shorthand");
     let count_rows = c
@@ -255,7 +255,23 @@ fn subquery_selectors_path_variables_all_shortest_and_juxtaposed_parenthesized_p
     assert_eq!(count_rows.rows.len(), 1);
     assert_eq!(count_rows.rows[0][0], relate::Value::Int(1));
 
-    // 2. Selector shorthand without MATCH inside EXISTS { } (EXPLAIN + runtime).
+    for rejected in [
+        "MATCH (a) RETURN COUNT { shortestPath((a)-->(b)) }",
+        "MATCH (a) RETURN COUNT { p = shortestPath((a)-->(b)) }",
+    ] {
+        assert!(
+            c.query(rejected).is_err(),
+            "expected rejection for: {rejected}"
+        );
+    }
+}
+
+/// REL8-3823: path-selector shorthand without `MATCH` inside `EXISTS { ... }`.
+#[test]
+fn exists_subquery_accepts_bare_selector_shorthand() {
+    let mut c = connection();
+    seed_rel8_3823_graph(&mut c);
+
     for q in [
         "EXPLAIN MATCH (b) RETURN EXISTS { SHORTEST 1 (b)-->+(b)-->+(c) } AS exists",
         "EXPLAIN MATCH (b) RETURN EXISTS { SHORTEST 1 ((b)-->+(`  b@0`)-->+(c) WHERE `  b@0` = b) } AS exists",
@@ -277,8 +293,25 @@ fn subquery_selectors_path_variables_all_shortest_and_juxtaposed_parenthesized_p
     assert_eq!(exists_where_rows.rows.len(), 1);
     assert_eq!(exists_where_rows.rows[0][0], relate::Value::Bool(true));
 
-    // 3. `MATCH ALL shortestPath(...)` / `MATCH ALL allShortestPaths(...)`
-    // and `CALL { MATCH ALL ... MATCH shortestPath(...) ... }` (EXPLAIN + runtime).
+    for rejected in [
+        "MATCH (a) RETURN EXISTS { SHORTEST 1 (a)-->+(b), (c)-->(d) }",
+        "MATCH (a) RETURN EXISTS { shortestPath((a)-->(b)) }",
+        "MATCH (a) RETURN EXISTS { p = shortestPath((a)-->(b)) }",
+    ] {
+        assert!(
+            c.query(rejected).is_err(),
+            "expected rejection for: {rejected}"
+        );
+    }
+}
+
+/// REL8-3823: `MATCH ALL shortestPath(...)` / `allShortestPaths(...)` and
+/// non-selective `ALL` alongside `shortestPath(...)` inside a `CALL` body.
+#[test]
+fn all_selector_combines_with_shortest_path_functions() {
+    let mut c = connection();
+    seed_rel8_3823_graph(&mut c);
+
     for q in [
         "EXPLAIN MATCH ALL shortestPath((a)-->(b)) RETURN *",
         "EXPLAIN MATCH ALL allShortestPaths((a)-->(b)) RETURN *",
@@ -303,7 +336,26 @@ fn subquery_selectors_path_variables_all_shortest_and_juxtaposed_parenthesized_p
         .expect("runtime CALL mixing ALL and shortestPath");
     assert_eq!(call_rows.rows.len(), 1);
 
-    // 4. Juxtaposed unquantified parenthesized pattern before a QPP (EXPLAIN + runtime).
+    for rejected in [
+        "MATCH SHORTEST 1 shortestPath((a)-->(b)) RETURN *",
+        "MATCH WALK shortestPath((a)-->(b)) RETURN *",
+        "CALL { MATCH SHORTEST 1 (a)-->(b) MATCH shortestPath((c)-->(d)) RETURN * } RETURN *",
+        "CALL { MATCH WALK (a)-->(b) MATCH shortestPath((c)-->(d)) RETURN * } RETURN *",
+    ] {
+        assert!(
+            c.query(rejected).is_err(),
+            "expected rejection for: {rejected}"
+        );
+    }
+}
+
+/// REL8-3823: unquantified parenthesized path pattern juxtaposed with a
+/// quantified path pattern.
+#[test]
+fn unquantified_parenthesized_pattern_juxtaposed_with_qpp() {
+    let mut c = connection();
+    seed_rel8_3823_graph(&mut c);
+
     c.query("EXPLAIN MATCH ((a)-->(b)) ((x)-->(y))* RETURN x")
         .expect("EXPLAIN juxtaposed parenthesized pattern");
     let juxt_rows = c
@@ -312,15 +364,10 @@ fn subquery_selectors_path_variables_all_shortest_and_juxtaposed_parenthesized_p
     assert_eq!(juxt_rows.rows.len(), 1);
     assert_eq!(juxt_rows.rows[0][0], relate::Value::Int(2));
 
-    // 5. Neo4j-rejected variants stay rejected.
     for rejected in [
-        "MATCH SHORTEST 1 shortestPath((a)-->(b)) RETURN *",
-        "MATCH WALK shortestPath((a)-->(b)) RETURN *",
         "MATCH ((a)-->(b)) ((c)-->(d)) RETURN a",
         "MATCH (a)-->(b)((c)-->(d)) RETURN 1",
-        "CALL { MATCH SHORTEST 1 (a)-->(b) MATCH shortestPath((c)-->(d)) RETURN * } RETURN *",
-        "CALL { MATCH WALK (a)-->(b) MATCH shortestPath((c)-->(d)) RETURN * } RETURN *",
-        "MATCH (a) RETURN EXISTS { SHORTEST 1 (a)-->+(b), (c)-->(d) }",
+        "MATCH ((a)-->(b) WHERE a.id = 1) ((x)-->(y))* RETURN x",
     ] {
         assert!(
             c.query(rejected).is_err(),

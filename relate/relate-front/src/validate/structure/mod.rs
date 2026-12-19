@@ -578,15 +578,16 @@ pub fn validate_shortest_path_mixing(stmt: &relate_parser::Statement) -> Result<
 
 fn validate_shortest_path_mixing_in_clauses(clauses: &[Clause]) -> Result<(), EngineError> {
     let mut shortest_path_function = false;
-    // Recorded for the diagnostic only: the corpus names the offending
-    // combination (selector, match mode, path mode) in the message.
+    // Recorded with its clause span for the diagnostic: the corpus names
+    // the offending combination (selector, match mode, path mode) in the
+    // message, and carrying the span here avoids a second scan.
     let mut explicit = None;
     for clause in clauses {
         let Clause::Match(mc) = clause else {
             continue;
         };
         if mc.match_mode == relate_parser::MatchMode::RepeatableElements {
-            explicit.get_or_insert("an explicit match mode");
+            explicit.get_or_insert(("an explicit match mode", clause.span()));
         }
         for path in &mc.pattern {
             if path.is_shortest_path_function {
@@ -595,36 +596,21 @@ fn validate_shortest_path_mixing_in_clauses(clauses: &[Clause]) -> Result<(), En
                 // normalized implicit selector, so only an explicit path
                 // mode on the same pattern counts as mixing there.
                 if path.mode.is_some() {
-                    explicit.get_or_insert("an explicit path mode");
+                    explicit.get_or_insert(("an explicit path mode", clause.span()));
                 }
-            } else if path
-                .selector
-                .as_ref()
-                .is_some_and(relate_parser::PathSelector::is_selective)
+            } else if relate_parser::selector_is_selective(path.selector.as_ref())
                 || path.mode.is_some()
             {
-                explicit.get_or_insert("a path selector or explicit path mode");
+                explicit.get_or_insert(("a path selector or explicit path mode", clause.span()));
             }
         }
     }
     match (shortest_path_function, explicit) {
-        (true, Some(what)) => Err(EngineError::semantic(
+        (true, Some((what, span))) => Err(EngineError::semantic(
             ErrorKind::InvalidShortestPathMixing,
             format!("mixing shortestPath()/allShortestPaths() with {what} is not allowed in one statement"),
         )
-        .located(clauses.iter().find_map(|clause| match clause {
-            Clause::Match(mc)
-                if mc.pattern.iter().any(|p| {
-                    p.selector
-                        .as_ref()
-                        .is_some_and(relate_parser::PathSelector::is_selective)
-                        || p.mode.is_some()
-                }) =>
-            {
-                clause.span()
-            }
-            _ => None,
-        }))),
+        .located(span)),
         _ => Ok(()),
     }
 }

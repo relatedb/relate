@@ -50,6 +50,15 @@ impl BodyGrammar {
     }
 }
 
+/// The leading keyword of a path-selector prefix, recognized once and shared
+/// by [`Parser::peek_is_path_prefix_start`] and [`Parser::parse_path_prefix`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelectorHead {
+    All,
+    Any,
+    Shortest,
+}
+
 /// The property spec and element `WHERE` read after a node or relationship
 /// element's variable and label/type spec.
 #[derive(Default)]
@@ -151,22 +160,23 @@ impl<'a> Parser<'a> {
                 // `ALL` is the non-selective default selector, so it may precede
                 // the legacy shortest-path functions when no explicit path mode
                 // is written.
-                let sp = if selector == Some(PathSelector::All) && mode.is_none() {
-                    self.try_parse_shortest_path_function()?
-                } else {
-                    None
-                };
-                if let Some(sp) = sp {
-                    sp
-                } else {
-                    // The 42N42 sub-path-binding rule, resolved once
-                    // (`subpath_binding_allowed`) and threaded through the body
-                    // reader unchanged.
-                    let allowed = subpath_binding_allowed(outer_var.is_some(), selector.as_ref());
-                    let mut path = self.parse_pattern_path_body(allowed, grammar)?;
-                    path.mode = mode;
-                    path.selector = selector;
-                    path
+                match (selector == Some(PathSelector::All) && mode.is_none())
+                    .then(|| self.try_parse_shortest_path_function())
+                    .transpose()?
+                    .flatten()
+                {
+                    Some(sp) => sp,
+                    None => {
+                        // The 42N42 sub-path-binding rule, resolved once
+                        // (`subpath_binding_allowed`) and threaded through the body
+                        // reader unchanged.
+                        let allowed =
+                            subpath_binding_allowed(outer_var.is_some(), selector.as_ref());
+                        let mut path = self.parse_pattern_path_body(allowed, grammar)?;
+                        path.mode = mode;
+                        path.selector = selector;
+                        path
+                    }
                 }
             }
         };
@@ -217,19 +227,23 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    /// True when the cursor is at `shortestPath(` or `allShortestPaths(`.
-    pub(super) fn peek_is_shortest_path_function_start(&self) -> bool {
-        (self.peek_at_is_ident(0, "shortestpath") || self.peek_at_is_ident(0, "allshortestpaths"))
-            && self.peek_at(1).ty == TokenType::LeftParen
-    }
-
     /// True when the cursor is at a path selector (`ALL`, `ANY`, `SHORTEST`) or
     /// path mode (`WALK`, `TRAIL`, `ACYCLIC`, `SIMPLE`) prefix.
     pub(super) fn peek_is_path_prefix_start(&self) -> bool {
-        self.peek_type() == TokenType::ALL
-            || self.peek_is_ident("any")
-            || self.peek_is_ident("shortest")
+        self.peek_selector_head().is_some()
             || PathMode::modes().any(|mode| self.peek_is_ident(mode.keyword()))
+    }
+
+    fn peek_selector_head(&self) -> Option<SelectorHead> {
+        if self.peek_type() == TokenType::ALL {
+            Some(SelectorHead::All)
+        } else if self.peek_is_ident("any") {
+            Some(SelectorHead::Any)
+        } else if self.peek_is_ident("shortest") {
+            Some(SelectorHead::Shortest)
+        } else {
+            None
+        }
     }
 
     /// The pre-GPM `shortestPath(...)`/`allShortestPaths(...)` function
@@ -497,41 +511,44 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_path_prefix(
         &mut self,
     ) -> ParseResult<(Option<PathSelector>, Option<PathMode>)> {
-        if self.peek_type() == TokenType::ALL {
-            self.next_token(); // consume ALL
-            if self.consume_ident("shortest") {
+        match self.peek_selector_head() {
+            Some(SelectorHead::All) => {
+                self.next_token(); // consume ALL
+                if self.consume_ident("shortest") {
+                    let mode = self.parse_path_mode_keyword();
+                    self.consume_path_or_paths_noise();
+                    return Ok((Some(PathSelector::AllShortest), mode));
+                }
                 let mode = self.parse_path_mode_keyword();
                 self.consume_path_or_paths_noise();
-                return Ok((Some(PathSelector::AllShortest), mode));
+                return Ok((Some(PathSelector::All), mode));
             }
-            let mode = self.parse_path_mode_keyword();
-            self.consume_path_or_paths_noise();
-            return Ok((Some(PathSelector::All), mode));
-        }
-        if self.peek_is_ident("any") {
-            self.next_token(); // consume ANY
-            if self.consume_ident("shortest") {
+            Some(SelectorHead::Any) => {
+                self.next_token(); // consume ANY
+                if self.consume_ident("shortest") {
+                    let mode = self.parse_path_mode_keyword();
+                    self.consume_path_or_paths_noise();
+                    return Ok((Some(PathSelector::AnyShortest), mode));
+                }
+                let count = self.parse_number_of_paths()?;
                 let mode = self.parse_path_mode_keyword();
                 self.consume_path_or_paths_noise();
-                return Ok((Some(PathSelector::AnyShortest), mode));
+                return Ok((Some(PathSelector::Any(count)), mode));
             }
-            let count = self.parse_number_of_paths()?;
-            let mode = self.parse_path_mode_keyword();
-            self.consume_path_or_paths_noise();
-            return Ok((Some(PathSelector::Any(count)), mode));
-        }
-        if self.peek_is_ident("shortest") {
-            self.next_token(); // consume SHORTEST
-            let count = self.parse_number_of_paths()?;
-            let mode = self.parse_path_mode_keyword();
-            self.consume_path_or_paths_noise();
-            let group = self.consume_ident("group") || self.consume_ident("groups");
-            if !group && count.is_none() {
-                return Err(self.error(
-                    "InvalidNumberOfPaths: SHORTEST requires a number of paths unless followed by GROUP/GROUPS",
-                ));
+            Some(SelectorHead::Shortest) => {
+                self.next_token(); // consume SHORTEST
+                let count = self.parse_number_of_paths()?;
+                let mode = self.parse_path_mode_keyword();
+                self.consume_path_or_paths_noise();
+                let group = self.consume_ident("group") || self.consume_ident("groups");
+                if !group && count.is_none() {
+                    return Err(self.error(
+                        "InvalidNumberOfPaths: SHORTEST requires a number of paths unless followed by GROUP/GROUPS",
+                    ));
+                }
+                return Ok((Some(PathSelector::Shortest { count, group }), mode));
             }
-            return Ok((Some(PathSelector::Shortest { count, group }), mode));
+            None => {}
         }
         // No selector: a bare path-mode-only prefix, if any.
         let mode = self.parse_path_mode_keyword();

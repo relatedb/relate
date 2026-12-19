@@ -256,3 +256,17 @@ fn test_a_path_variable_named_bindings_after_a_match_mode_binds_the_path() {
         Some(&SmallName::from_name("bindings"))
     );
 }
+
+#[test]
+fn test_match_all_shortest_path_functions() {
+    assert!(parse("MATCH ALL shortestPath((a)-->(b)) RETURN *").is_ok());
+    assert!(parse("MATCH ALL allShortestPaths((a)-->(b)) RETURN *").is_ok());
+    assert!(parse("MATCH p = ALL shortestPath((a)-->(b)) RETURN p").is_ok());
+    assert!(parse("MATCH ALL PATHS shortestPath((a)-->(b)) RETURN *").is_ok());
+    // Selective selectors, explicit path modes, and explicit match modes stay rejected.
+    assert!(parse("MATCH SHORTEST 1 shortestPath((a)-->(b)) RETURN *").is_err());
+    assert!(parse("MATCH ANY shortestPath((a)-->(b)) RETURN *").is_err());
+    assert!(parse("MATCH WALK shortestPath((a)-->(b)) RETURN *").is_err());
+    assert!(parse("MATCH ALL WALK shortestPath((a)-->(b)) RETURN *").is_err());
+    assert!(parse("MATCH REPEATABLE ELEMENTS ALL shortestPath((a)-->(b)) RETURN *").is_err());
+}

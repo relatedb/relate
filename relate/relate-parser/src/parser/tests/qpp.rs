@@ -93,47 +93,38 @@ fn test_qpp_unquantified_parenthesized_pattern_juxtaposition() {
         other => panic!("expected match, got {other:?}"),
     }
     assert!(parse("MATCH ((x)-->(y))* ((a)-->(b)) RETURN x").is_ok());
-    assert!(parse("MATCH ((a)-->(b) WHERE a.x = 1) ((x)-->(y))* RETURN x").is_ok());
-    // Connecting directly to a relationship or binding a sub-path variable on
-    // a juxtaposed unquantified group remains a parse error.
-    assert!(parse("MATCH ((a)-->(b))-->(c) RETURN a").is_err());
-    assert!(parse("MATCH (a)-->((b)-->(c)) RETURN a").is_err());
-    assert!(parse("MATCH (p = (a)-->(b)) ((x)-->(y))* RETURN x").is_err());
-}
 
-#[test]
-fn test_subquery_bare_pattern_selectors_and_path_variables() {
-    // Selector shorthand without MATCH inside EXISTS / COUNT.
-    assert!(parse("MATCH (b) RETURN EXISTS { SHORTEST 1 (b)-->+(b)-->+(c) } AS exists").is_ok());
-    assert!(parse(
-        "MATCH (b) RETURN EXISTS { SHORTEST 1 ((b)-->+(`  b@0`)-->+(c) WHERE `  b@0` = b) } AS exists"
-    )
-    .is_ok());
-    assert!(parse("MATCH (b) WHERE EXISTS { SHORTEST 1 (b)-->+(b)-->+(c) } RETURN b").is_ok());
-    assert!(parse("MATCH (a) RETURN EXISTS { ANY (a)-->+(b) }").is_ok());
-    assert!(parse("MATCH (a) RETURN EXISTS { ALL SHORTEST (a)-->+(b) }").is_ok());
-    assert!(parse("MATCH (a) RETURN EXISTS { WALK (a)-->(b) }").is_ok());
-    assert!(parse("MATCH (a) RETURN COUNT { SHORTEST 1 (a)-->+(b) }").is_ok());
-    // Path variable shorthand without MATCH inside COUNT / EXISTS.
-    assert!(parse("MATCH (a) WHERE COUNT { pt = (a)-[]->(b) } >= 5 RETURN a").is_ok());
-    assert!(parse("MATCH (a) WHERE EXISTS { pt = (a)-[]->(b) WHERE b.x > 0 } RETURN a").is_ok());
-    assert!(parse("MATCH (a) RETURN COUNT { pt = SHORTEST 1 (a)-->+(b) }").is_ok());
-    // Selective selector on multi-pattern stays rejected inside bare-pattern subquery.
-    assert!(parse("MATCH (a) RETURN EXISTS { SHORTEST 1 (a)-->+(b), (c)-->(d) }").is_err());
-}
+    // A nested group's WHERE is preserved when the outer group is quantified.
+    let nested = parse("MATCH (((a)-->(b) WHERE a.x = 1))+ RETURN a").unwrap();
+    match &nested.clauses[0] {
+        Clause::Match(mc) => match &mc.pattern[0].elements[0] {
+            PatternElement::Quantified(q) => {
+                assert!(
+                    q.where_expr.is_some(),
+                    "nested group WHERE must not be dropped"
+                );
+            }
+            other => panic!("expected quantified element, got {other:?}"),
+        },
+        other => panic!("expected match, got {other:?}"),
+    }
 
-#[test]
-fn test_match_all_shortest_path_functions() {
-    assert!(parse("MATCH ALL shortestPath((a)-->(b)) RETURN *").is_ok());
-    assert!(parse("MATCH ALL allShortestPaths((a)-->(b)) RETURN *").is_ok());
-    assert!(parse("MATCH p = ALL shortestPath((a)-->(b)) RETURN p").is_ok());
-    assert!(parse("MATCH ALL PATHS shortestPath((a)-->(b)) RETURN *").is_ok());
-    // Selective selectors, explicit path modes, and explicit match modes stay rejected.
-    assert!(parse("MATCH SHORTEST 1 shortestPath((a)-->(b)) RETURN *").is_err());
-    assert!(parse("MATCH ANY shortestPath((a)-->(b)) RETURN *").is_err());
-    assert!(parse("MATCH WALK shortestPath((a)-->(b)) RETURN *").is_err());
-    assert!(parse("MATCH ALL WALK shortestPath((a)-->(b)) RETURN *").is_err());
-    assert!(parse("MATCH REPEATABLE ELEMENTS ALL shortestPath((a)-->(b)) RETURN *").is_err());
+    // Connecting directly to a relationship, juxtaposing with a node or another
+    // unquantified group, binding a sub-path variable, or carrying a sub-path
+    // WHERE on a juxtaposed unquantified group remains a parse error.
+    for rejected in [
+        "MATCH ((a)-->(b))-->(c) RETURN a",
+        "MATCH (a)-->((b)-->(c)) RETURN a",
+        "MATCH ((a)-->(b)) < - (c) RETURN a",
+        "MATCH ((a)-->(b)) -> (c) RETURN a",
+        "MATCH (a)-->(b)((c)-->(d)) RETURN 1",
+        "MATCH ((a)-->(b)) ((c)-->(d)) RETURN a",
+        "MATCH (p = (a)-->(b)) ((x)-->(y))* RETURN x",
+        "MATCH ((a)-->(b) WHERE a.x = 1) ((x)-->(y))* RETURN x",
+        "MATCH ((x)-->(y))* ((a)-->(b) WHERE a.x = 1) RETURN x",
+    ] {
+        assert!(parse(rejected).is_err(), "expected rejection: {rejected}");
+    }
 }
 
 #[test]

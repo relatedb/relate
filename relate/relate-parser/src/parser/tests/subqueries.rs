@@ -536,3 +536,36 @@ fn test_in_transactions_all_clauses_together() {
     );
     assert_eq!(cit.report_status.as_ref(), Some(&SmallName::from_name("s")));
 }
+
+#[test]
+fn test_subquery_bare_pattern_selectors_and_path_variables() {
+    // Selector shorthand without MATCH inside EXISTS / COUNT.
+    assert!(parse("MATCH (b) RETURN EXISTS { SHORTEST 1 (b)-->+(b)-->+(c) } AS exists").is_ok());
+    assert!(parse(
+        "MATCH (b) RETURN EXISTS { SHORTEST 1 ((b)-->+(`  b@0`)-->+(c) WHERE `  b@0` = b) } AS exists"
+    )
+    .is_ok());
+    assert!(parse("MATCH (b) WHERE EXISTS { SHORTEST 1 (b)-->+(b)-->+(c) } RETURN b").is_ok());
+    assert!(parse("MATCH (a) RETURN EXISTS { ANY (a)-->+(b) }").is_ok());
+    assert!(parse("MATCH (a) RETURN EXISTS { ALL SHORTEST (a)-->+(b) }").is_ok());
+    assert!(parse("MATCH (a) RETURN EXISTS { WALK (a)-->(b) }").is_ok());
+    assert!(parse("MATCH (a) RETURN COUNT { SHORTEST 1 (a)-->+(b) }").is_ok());
+    // Path variable shorthand without MATCH inside COUNT / EXISTS.
+    assert!(parse("MATCH (a) WHERE COUNT { pt = (a)-[]->(b) } >= 5 RETURN a").is_ok());
+    assert!(parse("MATCH (a) WHERE EXISTS { pt = (a)-[]->(b) WHERE b.x > 0 } RETURN a").is_ok());
+    assert!(parse("MATCH (a) RETURN COUNT { pt = SHORTEST 1 (a)-->+(b) }").is_ok());
+    // Selective selector on multi-pattern and legacy shortestPath()/allShortestPaths()
+    // without MATCH stay rejected inside bare-pattern subqueries.
+    for rejected in [
+        "MATCH (a) RETURN EXISTS { SHORTEST 1 (a)-->+(b), (c)-->(d) }",
+        "MATCH (a) RETURN EXISTS { shortestPath((a)-->(b)) }",
+        "MATCH (a) RETURN EXISTS { allShortestPaths((a)-->(b)) }",
+        "MATCH (a) RETURN COUNT { shortestPath((a)-->(b)) }",
+        "MATCH (a) RETURN COUNT { allShortestPaths((a)-->(b)) }",
+        "MATCH (a) RETURN EXISTS { p = shortestPath((a)-->(b)) }",
+        "MATCH (a) RETURN COUNT { p = shortestPath((a)-->(b)) }",
+        "MATCH (a) RETURN EXISTS { ALL shortestPath((a)-->(b)) }",
+    ] {
+        assert!(parse(rejected).is_err(), "expected rejection: {rejected}");
+    }
+}
