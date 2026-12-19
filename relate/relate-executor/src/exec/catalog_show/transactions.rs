@@ -9,7 +9,7 @@ use crate::eval::eval;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
-use super::super::catalog::{catalog_row, principal_cell};
+use super::super::catalog::catalog_row;
 
 /// The ids one id argument yields, under the whole argument contract both
 /// transaction commands share: a list's elements, or the scalar itself as a
@@ -35,9 +35,6 @@ fn transaction_ids(value: &Value) -> Result<Vec<Option<&str>>> {
         .collect()
 }
 
-/// The id of the one running transaction an embedded engine holds.
-const SELF_TRANSACTION_ID: &str = "neo4j-transaction-1";
-
 pub(crate) fn show_transactions_rows(
     graph: &ExecGraph<'_>,
     c: &relate_parser::ShowTransactionsClause,
@@ -45,6 +42,12 @@ pub(crate) fn show_transactions_rows(
     params: &BTreeMap<String, Value>,
     qctx: QueryCtx<'_>,
 ) -> Result<Vec<Row>> {
+    let Some(registry) = qctx.tx_registry else {
+        return Err(Error::internal(
+            "SHOW TRANSACTIONS requires a live transaction registry",
+        ));
+    };
+
     // Every id argument is evaluated even after one matches: a malformed
     // later argument is the argument's own type error, never skipped.
     let mut requested_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -54,80 +57,64 @@ pub(crate) fn show_transactions_rows(
         for row in rows {
             let value = eval(graph, row, &expr, params)?;
             for id_str in transaction_ids(&value)?.into_iter().flatten() {
-                requested_ids.insert(canonical_id_str(id_str));
+                requested_ids.insert(relate_engine_api::canonical_transaction_id(id_str));
             }
         }
     }
 
-    if let Some(registry) = qctx.tx_registry {
-        let transactions = registry.list_transactions();
-        let rows = transactions
-            .into_iter()
-            .filter(|snap| {
-                if filter {
-                    requested_ids.contains(&canonical_id_str(&snap.transaction_id))
-                } else {
-                    true
-                }
-            })
-            .map(row_from_snapshot)
-            .collect();
-        return Ok(rows);
+    let transactions = registry.list_transactions();
+    let rows = transactions
+        .into_iter()
+        .filter(|snap| {
+            if filter {
+                requested_ids.contains(&relate_engine_api::canonical_transaction_id(
+                    &snap.transaction_id,
+                ))
+            } else {
+                true
+            }
+        })
+        .map(row_from_snapshot)
+        .collect::<Result<Vec<Row>>>()?;
+    Ok(rows)
+}
+
+fn progress_to_value_map(p: &relate_engine_api::QueryProgressSnapshot) -> Value {
+    fn sat_int(v: u64) -> Value {
+        Value::Int(i64::try_from(v).unwrap_or(i64::MAX))
     }
 
-    let found = !filter || requested_ids.contains(SELF_TRANSACTION_ID);
-    Ok(if found {
-        vec![self_row(graph, params, qctx)]
-    } else {
-        Vec::new()
-    })
+    Value::map(BTreeMap::from([
+        ("fileLinesRead".to_string(), sat_int(p.file_lines_read)),
+        ("labelsAdded".to_string(), sat_int(p.labels_added)),
+        ("labelsRemoved".to_string(), sat_int(p.labels_removed)),
+        ("nodesCreated".to_string(), sat_int(p.nodes_created)),
+        ("nodesDeleted".to_string(), sat_int(p.nodes_deleted)),
+        ("propertiesSet".to_string(), sat_int(p.properties_set)),
+        (
+            "relationshipsCreated".to_string(),
+            sat_int(p.relationships_created),
+        ),
+        (
+            "relationshipsDeleted".to_string(),
+            sat_int(p.relationships_deleted),
+        ),
+        (
+            "transactionsCommitted".to_string(),
+            sat_int(p.transactions_committed),
+        ),
+        (
+            "transactionsRolledBack".to_string(),
+            sat_int(p.transactions_rolled_back),
+        ),
+        (
+            "transactionsStarted".to_string(),
+            sat_int(p.transactions_started),
+        ),
+    ]))
 }
 
-/// The self row: the one running transaction an embedded engine holds,
-/// carrying every `YIELD *` column in the front table's (alphabetical)
-/// order. `database` follows the session's namespace; `username` is the
-/// connection's authenticated principal (ADR-0273), empty for an embedded
-/// connection. There is one embedded connection (`connectionId` empty) and
-/// no client socket (`clientAddress` null under Cypher 25). `parameters` is
-/// the statement's own parameter map, `metaData` is empty (no transaction
-/// metadata API) and `currentQueryStatus` is `running`. Every other
-/// server-observability column (timings, lock/page/heap counters, query id,
-/// planner/runtime, ...) has no engine state behind it and is a typed Null,
-/// never a fabricated value: that is the one place a column absent from the
-/// filled cells falls back to Null.
-fn self_row(graph: &ExecGraph<'_>, params: &BTreeMap<String, Value>, qctx: QueryCtx<'_>) -> Row {
-    let progress = qctx
-        .query_progress
-        .map(|p| p.snapshot().to_value_map())
-        .unwrap_or_else(|| relate_engine_api::QueryProgressSnapshot::default().to_value_map());
-    let mut filled: BTreeMap<&str, Value> = BTreeMap::from([
-        ("transactionId", Value::String(SELF_TRANSACTION_ID.into())),
-        ("currentQuery", Value::String(qctx.query_text.into())),
-        ("database", Value::String(graph.namespace().as_str().into())),
-        ("username", principal_cell(qctx.principal, "")),
-        ("status", Value::String("Running".into())),
-        ("connectionId", Value::String("".into())),
-        ("currentQueryStatus", Value::String("running".into())),
-        ("currentQueryProgress", progress),
-        ("metaData", Value::Map(Default::default())),
-        ("parameters", Value::map(params.clone())),
-    ]);
-    let row: Row = relate_front::show_columns::full_transaction_columns()
-        .into_iter()
-        .map(|column| {
-            let cell = filled.remove(column.as_str()).unwrap_or(Value::Null);
-            (column, cell)
-        })
-        .collect();
-    assert!(
-        filled.is_empty(),
-        "self-row cells {:?} name no SHOW TRANSACTIONS column",
-        filled.keys().collect::<Vec<_>>()
-    );
-    row
-}
-
-fn row_from_snapshot(snap: relate_engine_api::LiveTransactionSnapshot) -> Row {
+fn row_from_snapshot(snap: relate_engine_api::LiveTransactionSnapshot) -> Result<Row> {
     let mut filled: BTreeMap<&str, Value> = BTreeMap::from([
         ("transactionId", Value::String(snap.transaction_id.into())),
         ("database", Value::String(snap.database.into())),
@@ -142,7 +129,9 @@ fn row_from_snapshot(snap: relate_engine_api::LiveTransactionSnapshot) -> Row {
         ("protocol", Value::String(snap.protocol.into())),
         (
             "startTime",
-            utc_datetime_from_nanos(snap.start_time_utc_nanos),
+            Value::temporal(relate_core::temporal::datetime_from_epoch_nanos(
+                snap.start_time_utc_nanos,
+            )?),
         ),
         ("elapsedTime", duration_from_nanos(snap.elapsed_nanos)),
         ("status", Value::String(snap.status.as_str().into())),
@@ -160,14 +149,19 @@ fn row_from_snapshot(snap: relate_engine_api::LiveTransactionSnapshot) -> Row {
         filled.insert("currentQuery", Value::String(q.query_text.into()));
         filled.insert(
             "currentQueryStartTime",
-            utc_datetime_from_nanos(q.start_time_utc_nanos),
+            Value::temporal(relate_core::temporal::datetime_from_epoch_nanos(
+                q.start_time_utc_nanos,
+            )?),
         );
         filled.insert(
             "currentQueryElapsedTime",
             duration_from_nanos(q.elapsed_nanos),
         );
-        filled.insert("currentQueryStatus", Value::String(q.status.into()));
-        filled.insert("currentQueryProgress", q.progress.to_value_map());
+        filled.insert(
+            "currentQueryStatus",
+            Value::String(q.status.as_str().into()),
+        );
+        filled.insert("currentQueryProgress", progress_to_value_map(&q.progress));
         filled.insert("parameters", Value::map(q.parameters));
     }
     let row: Row = relate_front::show_columns::full_transaction_columns()
@@ -182,32 +176,7 @@ fn row_from_snapshot(snap: relate_engine_api::LiveTransactionSnapshot) -> Row {
         "snapshot cells {:?} name no SHOW TRANSACTIONS column",
         filled.keys().collect::<Vec<_>>()
     );
-    row
-}
-
-/// The id live reports for one STRING id: the database name of a
-/// `<database>-transaction-<id>` id is lowercased (`'noDB-transaction-123'`
-/// reports `'nodb-transaction-123'`), the rest of the id is kept as written.
-/// Applied before the per-row dedup, so two spellings of one id collapse
-/// onto the canonical value live reports.
-pub(crate) fn canonical_id_str(id: &str) -> String {
-    match id.split_once("-transaction-") {
-        Some((database, rest)) => format!("{}-transaction-{rest}", database.to_lowercase()),
-        None => id.to_owned(),
-    }
-}
-
-fn reported_id(id: &str) -> Value {
-    Value::String(canonical_id_str(id).into())
-}
-
-fn utc_datetime_from_nanos(nanos: i128) -> Value {
-    let seconds = nanos.div_euclid(1_000_000_000) as i64;
-    let sub_nanos = nanos.rem_euclid(1_000_000_000) as i64;
-    match relate_core::temporal::datetime_from_epoch(seconds, sub_nanos) {
-        Ok(t) => Value::temporal(t),
-        Err(_) => Value::Null,
-    }
+    Ok(row)
 }
 
 fn duration_from_nanos(nanos: u128) -> Value {
@@ -236,19 +205,24 @@ pub(crate) fn terminate_transactions_rows(
     params: &BTreeMap<String, Value>,
     qctx: QueryCtx<'_>,
 ) -> Result<Vec<Row>> {
+    let Some(registry) = qctx.tx_registry else {
+        return Err(Error::internal(
+            "TERMINATE TRANSACTIONS requires a live transaction registry",
+        ));
+    };
+
     let exprs = c
         .ids
         .iter()
         .map(relate_front::lower_expr)
         .collect::<Result<Vec<_>>>()?;
     super::super::catalog::project_catalog_by_row(graph, rows, clause, params, |row| {
-        let mut ids = Vec::new();
+        let mut ids: Vec<Option<String>> = Vec::new();
         for expr in &exprs {
             let value = eval(graph, row, expr, params)?;
-            ids.extend(transaction_ids(&value)?.into_iter().map(|id| match id {
-                Some(text) => reported_id(text),
-                None => Value::Null,
-            }));
+            for id in transaction_ids(&value)? {
+                ids.push(id.map(relate_engine_api::canonical_transaction_id));
+            }
         }
         // An argument that names no transaction at all is live's missing-id
         // rejection, not an empty successful result; a NULL id is one absent
@@ -256,38 +230,41 @@ pub(crate) fn terminate_transactions_rows(
         if ids.is_empty() {
             return Err(relate_core::ce_messages::missing_transaction_id());
         }
-        Ok(crate::distinct_set::dedup_first_seen(ids)?
+        let mut seen = std::collections::HashSet::new();
+        let mut deduped = Vec::new();
+        for id in ids {
+            if seen.insert(id.clone()) {
+                deduped.push(id);
+            }
+        }
+        let out_rows = deduped
             .into_iter()
             .map(|id| match id {
-                Value::Null => catalog_row([
+                None => catalog_row([
                     ("transactionId", Value::Null),
                     ("username", Value::Null),
                     ("message", Value::String("Transaction not found.".into())),
                 ]),
-                Value::String(s) => {
-                    if let Some(reg) = qctx.tx_registry {
-                        let out = reg.terminate_transaction(&s);
+                Some(id) => match registry.terminate_transaction(&id) {
+                    relate_engine_api::TerminateOutcome::Terminated {
+                        transaction_id,
+                        username,
+                    } => catalog_row([
+                        ("transactionId", Value::String(transaction_id.into())),
+                        ("username", Value::String(username.into())),
+                        ("message", Value::String("Transaction terminated.".into())),
+                    ]),
+                    relate_engine_api::TerminateOutcome::NotFound { transaction_id } => {
                         catalog_row([
-                            ("transactionId", Value::String(out.transaction_id.into())),
-                            (
-                                "username",
-                                out.username
-                                    .map(|u| Value::String(u.into()))
-                                    .unwrap_or(Value::Null),
-                            ),
-                            ("message", Value::String(out.message.into())),
-                        ])
-                    } else {
-                        catalog_row([
-                            ("transactionId", Value::String(s)),
+                            ("transactionId", Value::String(transaction_id.into())),
                             ("username", Value::Null),
                             ("message", Value::String("Transaction not found.".into())),
                         ])
                     }
-                }
-                _ => unreachable!(),
+                },
             })
-            .collect())
+            .collect();
+        Ok(out_rows)
     })
 }
 
@@ -301,17 +278,52 @@ mod tests {
     /// exactly the front table's order.
     #[test]
     fn show_transactions_row_key_order_matches_front_column_table() {
-        crate::exec::test_support::assert_row_keys_match(
-            None,
-            "SHOW TRANSACTIONS YIELD *",
-            &relate_front::show_columns::full_transaction_columns(),
-        );
+        use relate_engine_api::{LiveTransactionSnapshot, TransactionStatus};
+
+        let registry = MockRegistry {
+            txs: vec![LiveTransactionSnapshot {
+                transaction_id: "nodb-transaction-1".to_string(),
+                database: "nodb".to_string(),
+                username: "alice".to_string(),
+                connection_id: "c1".to_string(),
+                client_address: None,
+                protocol: "embedded".to_string(),
+                start_time_utc_nanos: 0,
+                elapsed_nanos: 1000,
+                status: TransactionStatus::Running,
+                status_details: "".to_string(),
+                meta_data: BTreeMap::new(),
+                outer_transaction_id: None,
+                current_query: None,
+            }],
+        };
+        let graph = crate::Graph::default();
+        let view = crate::overlay::ExecGraph::read_at(&graph, 0);
+        let qctx = crate::ctx::QueryCtx::new("SHOW TRANSACTIONS").with_tx_registry(Some(&registry));
+        let stmt = relate_parser::parse("SHOW TRANSACTIONS YIELD *").expect("parse query");
+        let clause = stmt.clauses.into_iter().next().expect("one clause");
+        let relate_parser::Clause::ShowTransactions(c) = &clause else {
+            panic!("expected ShowTransactions clause");
+        };
+        let rows = super::show_transactions_rows(
+            &view,
+            c,
+            &[crate::row::Row::new()],
+            &BTreeMap::new(),
+            qctx,
+        )
+        .expect("show transactions");
+        assert!(!rows.is_empty());
+        let expected = relate_front::show_columns::full_transaction_columns();
+        let actual_cols: Vec<String> = rows[0].keys().cloned().collect();
+        assert_eq!(actual_cols, expected);
     }
 
     #[test]
     fn row_from_snapshot_populates_all_columns_and_preserves_order() {
         use relate_engine_api::{
-            LiveQueryProgress, LiveQuerySnapshot, LiveTransactionSnapshot, TransactionStatus,
+            LiveQueryProgress, LiveQuerySnapshot, LiveTransactionSnapshot, QueryStatus,
+            TransactionStatus,
         };
 
         let progress = LiveQueryProgress::new();
@@ -325,7 +337,7 @@ mod tests {
             parameters: BTreeMap::from([("p".to_string(), Value::Int(10))]),
             start_time_utc_nanos: 1_700_000_000_000_000_000,
             elapsed_nanos: 50_000_000,
-            status: "running",
+            status: QueryStatus::Running,
             progress: snap_progress,
         };
 
@@ -345,7 +357,7 @@ mod tests {
             current_query: Some(query),
         };
 
-        let row = super::row_from_snapshot(tx_snap);
+        let row = super::row_from_snapshot(tx_snap).expect("snapshot converts to row");
         let expected_cols = relate_front::show_columns::full_transaction_columns();
         let actual_cols: Vec<String> = row.iter().map(|(k, _)| k.clone()).collect();
         assert_eq!(actual_cols, expected_cols);
@@ -389,16 +401,13 @@ mod tests {
 
         fn terminate_transaction(&self, canonical_id: &str) -> relate_engine_api::TerminateOutcome {
             if self.txs.iter().any(|t| t.transaction_id == canonical_id) {
-                relate_engine_api::TerminateOutcome {
+                relate_engine_api::TerminateOutcome::Terminated {
                     transaction_id: canonical_id.to_string(),
-                    username: Some("alice".to_string()),
-                    message: "Transaction terminated.",
+                    username: "alice".to_string(),
                 }
             } else {
-                relate_engine_api::TerminateOutcome {
+                relate_engine_api::TerminateOutcome::NotFound {
                     transaction_id: canonical_id.to_string(),
-                    username: None,
-                    message: "Transaction not found.",
                 }
             }
         }

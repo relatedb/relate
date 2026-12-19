@@ -1,6 +1,5 @@
 //! Store-wide live transaction and query registry (ADR-0948).
 
-use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,8 +20,8 @@ thread_local! {
 pub(crate) fn utc_now_nanos() -> i128 {
     web_time::SystemTime::now()
         .duration_since(web_time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as i128)
-        .unwrap_or(0)
+        .expect("system clock is before UNIX epoch")
+        .as_nanos() as i128
 }
 
 /// State of the currently executing query within a transaction.
@@ -46,7 +45,7 @@ enum TxnQuerySlot {
 struct LiveTransactionEntry {
     txn_id: u64,
     database: &'static str,
-    username: Cow<'static, str>,
+    username: Option<String>,
     protocol: &'static str,
     start_time_utc_nanos: i128,
     started_at: web_time::Instant,
@@ -55,14 +54,6 @@ struct LiveTransactionEntry {
     metadata: Option<TxMetadata>,
     terminated: Option<Arc<AtomicBool>>,
     query: TxnQuerySlot,
-}
-
-fn cow_username(username: &str) -> Cow<'static, str> {
-    if username.is_empty() {
-        Cow::Borrowed("")
-    } else {
-        Cow::Owned(username.to_owned())
-    }
 }
 
 /// In-memory store-wide live transaction and query registry.
@@ -100,7 +91,7 @@ impl LiveTransactionRegistry {
         self: &Arc<Self>,
         txn_id: u64,
         database: &'static str,
-        username: &str,
+        principal: Option<&str>,
         start_time_utc_nanos: i128,
         metadata: TxMetadata,
     ) -> ExplicitTxnRegistration {
@@ -108,7 +99,7 @@ impl LiveTransactionRegistry {
         let entry = LiveTransactionEntry {
             txn_id,
             database,
-            username: cow_username(username),
+            username: principal.map(ToOwned::to_owned),
             protocol: "embedded",
             start_time_utc_nanos,
             started_at: web_time::Instant::now(),
@@ -147,18 +138,17 @@ impl LiveTransactionRegistry {
         };
         {
             let mut entries = self.lock_entries();
-            if let Some(entry) = entries.get_mut(&txn_id) {
-                entry.query = TxnQuerySlot::Running(state);
-            }
+            let entry = entries
+                .get_mut(&txn_id)
+                .expect("explicit transaction must remain registered while active");
+            entry.query = TxnQuerySlot::Running(state);
         }
         let prev_txn_id = CURRENT_TXN_ID.with(|cell| cell.replace(Some(txn_id)));
         ActiveQueryGuard {
-            kind: ActiveQueryKind::Explicit {
-                registry: Arc::clone(self),
-                txn_id,
-                query_id,
-                progress,
-            },
+            registry: Arc::clone(self),
+            txn_id,
+            progress,
+            scope: ActiveQueryScope::Explicit { query_id },
             prev_txn_id,
         }
     }
@@ -168,7 +158,7 @@ impl LiveTransactionRegistry {
         self: &Arc<Self>,
         txn_id: u64,
         database: &'static str,
-        username: &str,
+        principal: Option<&str>,
         cypher: &str,
         parameters: BTreeMap<String, Value>,
         cancel: CancelToken,
@@ -189,7 +179,7 @@ impl LiveTransactionRegistry {
         let entry = LiveTransactionEntry {
             txn_id,
             database,
-            username: cow_username(username),
+            username: principal.map(ToOwned::to_owned),
             protocol: "embedded",
             start_time_utc_nanos: now_utc,
             started_at: now_inst,
@@ -202,11 +192,10 @@ impl LiveTransactionRegistry {
         self.lock_entries().insert(txn_id, entry);
         let prev_txn_id = CURRENT_TXN_ID.with(|cell| cell.replace(Some(txn_id)));
         ActiveQueryGuard {
-            kind: ActiveQueryKind::AutoCommit {
-                registry: Arc::clone(self),
-                txn_id,
-                progress,
-            },
+            registry: Arc::clone(self),
+            txn_id,
+            progress,
+            scope: ActiveQueryScope::AutoCommit,
             prev_txn_id,
         }
     }
@@ -226,18 +215,17 @@ impl TransactionRegistry for LiveTransactionRegistry {
                         parameters: q.parameters.clone(),
                         start_time_utc_nanos: q.start_time_utc_nanos,
                         elapsed_nanos: q.started_at.elapsed().as_nanos(),
-                        status: "running",
+                        status: relate_engine_api::QueryStatus::Running,
                         progress: q.progress.snapshot(),
                     }),
                 };
                 LiveTransactionSnapshot {
-                    transaction_id: format!(
-                        "{}-transaction-{}",
-                        entry.database.to_lowercase(),
-                        entry.txn_id
+                    transaction_id: relate_engine_api::format_transaction_id(
+                        entry.database,
+                        entry.txn_id,
                     ),
                     database: entry.database.to_owned(),
-                    username: entry.username.as_ref().to_owned(),
+                    username: entry.username.as_deref().unwrap_or("").to_owned(),
                     connection_id: String::new(),
                     client_address: None,
                     protocol: entry.protocol.to_owned(),
@@ -258,21 +246,10 @@ impl TransactionRegistry for LiveTransactionRegistry {
     }
 
     fn terminate_transaction(&self, canonical_id: &str) -> TerminateOutcome {
-        let (canonical_target, parsed) = match canonical_id.split_once("-transaction-") {
-            Some((database, rest)) => {
-                let db_lower = database.to_lowercase();
-                let target = format!("{db_lower}-transaction-{rest}");
-                let id = rest.parse::<u64>().ok().map(|n| (db_lower, n));
-                (target, id)
-            }
-            None => (canonical_id.to_owned(), None),
-        };
-
-        let Some((db_lower, txn_id)) = parsed else {
-            return TerminateOutcome {
+        let canonical_target = relate_engine_api::canonical_transaction_id(canonical_id);
+        let Some((db_lower, txn_id)) = relate_engine_api::parse_transaction_id(canonical_id) else {
+            return TerminateOutcome::NotFound {
                 transaction_id: canonical_target,
-                username: None,
-                message: "Transaction not found.",
             };
         };
 
@@ -281,10 +258,8 @@ impl TransactionRegistry for LiveTransactionRegistry {
             .get_mut(&txn_id)
             .filter(|e| e.database.eq_ignore_ascii_case(&db_lower))
         else {
-            return TerminateOutcome {
+            return TerminateOutcome::NotFound {
                 transaction_id: canonical_target,
-                username: None,
-                message: "Transaction not found.",
             };
         };
 
@@ -300,10 +275,9 @@ impl TransactionRegistry for LiveTransactionRegistry {
             }
         }
 
-        TerminateOutcome {
+        TerminateOutcome::Terminated {
             transaction_id: canonical_target,
-            username: Some(entry.username.as_ref().to_owned()),
-            message: "Transaction terminated.",
+            username: entry.username.as_deref().unwrap_or("").to_owned(),
         }
     }
 }
@@ -327,47 +301,33 @@ impl Drop for ExplicitTxnRegistration {
     }
 }
 
-enum ActiveQueryKind {
-    Explicit {
-        registry: Arc<LiveTransactionRegistry>,
-        txn_id: u64,
-        query_id: u64,
-        progress: Arc<LiveQueryProgress>,
-    },
-    AutoCommit {
-        registry: Arc<LiveTransactionRegistry>,
-        txn_id: u64,
-        progress: Arc<LiveQueryProgress>,
-    },
+enum ActiveQueryScope {
+    Explicit { query_id: u64 },
+    AutoCommit,
 }
 
 /// RAII guard representing statement execution within a transaction.
 pub(crate) struct ActiveQueryGuard {
-    kind: ActiveQueryKind,
+    registry: Arc<LiveTransactionRegistry>,
+    txn_id: u64,
+    progress: Arc<LiveQueryProgress>,
+    scope: ActiveQueryScope,
     prev_txn_id: Option<u64>,
 }
 
 impl ActiveQueryGuard {
     pub(crate) fn progress(&self) -> &Arc<LiveQueryProgress> {
-        match &self.kind {
-            ActiveQueryKind::Explicit { progress, .. }
-            | ActiveQueryKind::AutoCommit { progress, .. } => progress,
-        }
+        &self.progress
     }
 }
 
 impl Drop for ActiveQueryGuard {
     fn drop(&mut self) {
         CURRENT_TXN_ID.with(|cell| cell.set(self.prev_txn_id));
-        match &self.kind {
-            ActiveQueryKind::Explicit {
-                registry,
-                txn_id,
-                query_id,
-                ..
-            } => {
-                let mut entries = registry.lock_entries();
-                if let Some(entry) = entries.get_mut(txn_id) {
+        match &self.scope {
+            ActiveQueryScope::Explicit { query_id } => {
+                let mut entries = self.registry.lock_entries();
+                if let Some(entry) = entries.get_mut(&self.txn_id) {
                     if let TxnQuerySlot::Running(ref q) = entry.query {
                         if q.query_id == *query_id {
                             entry.query = TxnQuerySlot::Idle;
@@ -375,10 +335,8 @@ impl Drop for ActiveQueryGuard {
                     }
                 }
             }
-            ActiveQueryKind::AutoCommit {
-                registry, txn_id, ..
-            } => {
-                registry.remove_entry(*txn_id);
+            ActiveQueryScope::AutoCommit => {
+                self.registry.remove_entry(self.txn_id);
             }
         }
     }

@@ -191,6 +191,7 @@ impl WriteScratch {
             node_id_alloc,
             rel_id_alloc,
             0,
+            None,
         )
     }
 
@@ -206,6 +207,7 @@ impl WriteScratch {
         node_id_alloc: Arc<AtomicU64>,
         rel_id_alloc: Arc<AtomicU64>,
         catalog_epoch: u64,
+        progress: Option<Arc<relate_engine_api::LiveQueryProgress>>,
     ) -> Self {
         Self {
             batch: PerBatchState::new(snapshot_ts),
@@ -217,7 +219,7 @@ impl WriteScratch {
             catalog_epoch,
             unique_specs: None,
             existence_deferral,
-            progress: None,
+            progress,
         }
     }
 
@@ -393,6 +395,7 @@ impl WriteScratch {
         statement.created_rels.clear();
         let node_id_alloc = Arc::clone(&self.node_id_alloc);
         let rel_id_alloc = Arc::clone(&self.rel_id_alloc);
+        let progress = self.progress.clone();
         *self = Self::with_statement(
             new_ts,
             statement,
@@ -400,6 +403,7 @@ impl WriteScratch {
             node_id_alloc,
             rel_id_alloc,
             self.catalog_epoch + 1,
+            progress,
         );
     }
 
@@ -486,12 +490,11 @@ impl WriteScratch {
         std::mem::take(&mut self.statement.notifications)
     }
 
-    pub fn set_progress(&mut self, progress: Option<Arc<relate_engine_api::LiveQueryProgress>>) {
+    pub(crate) fn set_progress(
+        &mut self,
+        progress: Option<Arc<relate_engine_api::LiveQueryProgress>>,
+    ) {
         self.progress = progress;
-    }
-
-    pub fn progress(&self) -> Option<&Arc<relate_engine_api::LiveQueryProgress>> {
-        self.progress.as_ref()
     }
 
     /// The statement-entry reset of the statement-spanning state: the
@@ -502,7 +505,6 @@ impl WriteScratch {
     /// therefore reads this statement's facts only.
     pub(crate) fn reset_statement(&mut self) {
         self.statement = StatementState::default();
-        self.progress = None;
     }
 
     /// The ADR-0309 update counters, derived from the redo op at the one
@@ -517,40 +519,6 @@ impl WriteScratch {
     /// arm, so the two registration sites cannot drift — the fact the delete
     /// verbs' net-or-count decision reads (REL8-1188).
     fn account_update_counters(&mut self, op: &RedoOp) {
-        if let Some(p) = &self.progress {
-            match op {
-                RedoOp::CreateNode {
-                    labels, properties, ..
-                } => {
-                    p.add_nodes_created(1);
-                    p.add_labels_added(distinct_labels(labels).len() as u64);
-                    p.add_properties_set(properties.len() as u64);
-                }
-                RedoOp::CreateRel { properties, .. } => {
-                    p.add_relationships_created(1);
-                    p.add_properties_set(properties.len() as u64);
-                }
-                RedoOp::DeleteNode { .. } => {
-                    p.add_nodes_deleted(1);
-                }
-                RedoOp::DeleteRel { .. } => {
-                    p.add_relationships_deleted(1);
-                }
-                RedoOp::AddLabels { labels, .. } => {
-                    p.add_labels_added(distinct_labels(labels).len() as u64);
-                }
-                RedoOp::RemoveLabels { labels, .. } => {
-                    p.add_labels_removed(distinct_labels(labels).len() as u64);
-                }
-                RedoOp::SetNodeProp { .. }
-                | RedoOp::RemoveNodeProp { .. }
-                | RedoOp::SetRelProp { .. }
-                | RedoOp::RemoveRelProp { .. } => {
-                    p.add_properties_set(1);
-                }
-                _ => {}
-            }
-        }
         match op {
             RedoOp::CreateNode {
                 id,
@@ -558,21 +526,49 @@ impl WriteScratch {
                 properties,
                 ..
             } => {
-                self.statement.stats.node_labels_added += distinct_labels(labels).len() as i64;
+                let label_count = distinct_labels(labels).len();
+                self.statement.stats.node_labels_added += label_count as i64;
                 self.statement.stats.properties_written += properties.len() as i64;
                 self.statement.created_nodes.insert(*id);
                 self.batch.created_nodes.insert(*id);
+                if let Some(p) = &self.progress {
+                    p.add_nodes_created(1);
+                    p.add_labels_added(label_count as u64);
+                    p.add_properties_set(properties.len() as u64);
+                }
             }
             RedoOp::CreateRel { id, properties, .. } => {
                 self.statement.stats.properties_written += properties.len() as i64;
                 self.statement.created_rels.insert(*id);
                 self.batch.created_rels.insert(*id);
+                if let Some(p) = &self.progress {
+                    p.add_relationships_created(1);
+                    p.add_properties_set(properties.len() as u64);
+                }
+            }
+            RedoOp::DeleteNode { .. } => {
+                if let Some(p) = &self.progress {
+                    p.add_nodes_deleted(1);
+                }
+            }
+            RedoOp::DeleteRel { .. } => {
+                if let Some(p) = &self.progress {
+                    p.add_relationships_deleted(1);
+                }
             }
             RedoOp::AddLabels { labels, .. } => {
-                self.statement.stats.node_labels_added += distinct_labels(labels).len() as i64;
+                let count = distinct_labels(labels).len();
+                self.statement.stats.node_labels_added += count as i64;
+                if let Some(p) = &self.progress {
+                    p.add_labels_added(count as u64);
+                }
             }
             RedoOp::RemoveLabels { labels, .. } => {
-                self.statement.stats.node_labels_removed += distinct_labels(labels).len() as i64;
+                let count = distinct_labels(labels).len();
+                self.statement.stats.node_labels_removed += count as i64;
+                if let Some(p) = &self.progress {
+                    p.add_labels_removed(count as u64);
+                }
             }
             // One write per pushed property op: `set_prop_core` pushes a
             // Set op for a non-null value and a Remove op for a null over
@@ -582,14 +578,15 @@ impl WriteScratch {
             | RedoOp::SetRelProp { .. }
             | RedoOp::RemoveRelProp { .. } => {
                 self.statement.stats.properties_written += 1;
+                if let Some(p) = &self.progress {
+                    p.add_properties_set(1);
+                }
             }
             // Deletions count no property write or label change (ADR-0309);
             // the catalog ops carry their own counters
             // (`overlay/catalog.rs`) and the store-level ops touch no
             // entity.
-            RedoOp::DeleteNode { .. }
-            | RedoOp::DeleteRel { .. }
-            | RedoOp::CreateIndex { .. }
+            RedoOp::CreateIndex { .. }
             | RedoOp::DropIndex { .. }
             | RedoOp::CreateConstraint { .. }
             | RedoOp::DropConstraint { .. }

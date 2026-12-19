@@ -188,51 +188,54 @@ impl<T, E> TxnSlot<T, E> {
 }
 
 /// Phase-specific transaction kind data: `Explicit` carries its read-only
-/// flag and mixing history; `Batch` carries only its active statement rollback
+/// flag, mixing history, and registry handle; `Batch` carries only its active statement rollback
 /// pre-state (never `read_only` or `mix_class`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum TxnKind<Pre = Box<BatchPreState>> {
+pub(crate) enum TxnKind<Pre = Box<BatchPreState>, Reg = crate::tx_registry::ExplicitTxnRegistration>
+{
     Explicit {
         read_only: bool,
         mix_class: MixClass,
+        registration: Reg,
     },
     Batch {
         pre_state: Option<Pre>,
     },
 }
 
-impl<Pre> TxnKind<Pre> {
-    pub(crate) fn explicit(read_only: bool) -> Self {
+impl<Pre, Reg> TxnKind<Pre, Reg> {
+    pub(crate) fn explicit(read_only: bool, registration: Reg) -> Self {
         Self::Explicit {
             read_only,
             mix_class: MixClass::None,
+            registration,
         }
     }
 
     pub(crate) fn batch() -> Self {
         Self::Batch { pre_state: None }
     }
-
-    fn mode(&self) -> TxnMode {
-        match self {
-            Self::Explicit { .. } => TxnMode::Explicit,
-            Self::Batch { .. } => TxnMode::Batch,
-        }
-    }
 }
 
 /// Health of an open transaction: either `Active` with its kind-specific state,
 /// or terminally `Failed(E)` with no active statement pre-state.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum TxnHealth<Pre = Box<BatchPreState>, E = Error> {
-    Active(TxnKind<Pre>),
+pub(crate) enum TxnHealth<
+    Pre = Box<BatchPreState>,
+    E = Error,
+    Reg = crate::tx_registry::ExplicitTxnRegistration,
+> {
+    Active(TxnKind<Pre, Reg>),
     Failed(E),
 }
 
-impl<Pre, E> TxnHealth<Pre, E> {
+impl<Pre, E, Reg> TxnHealth<Pre, E, Reg> {
     #[cfg(test)]
-    pub(crate) fn explicit(read_only: bool) -> Self {
-        Self::Active(TxnKind::explicit(read_only))
+    pub(crate) fn explicit(read_only: bool) -> Self
+    where
+        Reg: Default,
+    {
+        Self::Active(TxnKind::explicit(read_only, Reg::default()))
     }
 
     #[cfg(test)]
@@ -248,6 +251,10 @@ impl<Pre, E> TxnHealth<Pre, E> {
                 ..
             })
         )
+    }
+
+    pub(crate) fn is_explicit(&self) -> bool {
+        matches!(self, Self::Active(TxnKind::Explicit { .. }))
     }
 
     pub(crate) fn mix_class(&self) -> MixClass {
@@ -310,6 +317,15 @@ impl<Pre, E> TxnHealth<Pre, E> {
     }
 }
 
+impl<Pre, E> TxnHealth<Pre, E, crate::tx_registry::ExplicitTxnRegistration> {
+    pub(crate) fn is_terminated(&self) -> bool {
+        match self {
+            Self::Active(TxnKind::Explicit { registration, .. }) => registration.is_terminated(),
+            _ => false,
+        }
+    }
+}
+
 /// A connection-scoped explicit transaction (ADR-0028), or the pipelined
 /// write batch (ADR-0642) that runs on the same overlay state.
 pub(crate) struct OpenTxn {
@@ -347,13 +363,15 @@ pub(crate) struct OpenTxn {
     /// statement's clock pin carries it, so `<kind>.transaction()` is one
     /// instant for the whole transaction.
     clock: TransactionClock,
-    /// Live transaction registry handle for explicit transactions.
-    pub(crate) registration: Option<crate::tx_registry::ExplicitTxnRegistration>,
 }
 
 impl OpenTxn {
     pub(crate) fn is_read_only(&self) -> bool {
         self.health.borrow().is_read_only()
+    }
+
+    pub(crate) fn is_explicit(&self) -> bool {
+        self.health.borrow().is_explicit()
     }
 
     /// The mixing class a successful statement of this transaction
@@ -392,17 +410,11 @@ impl OpenTxn {
     /// The failed-transaction gate: the one spelling of the refusal
     /// every statement path raises before touching a failed transaction.
     pub(super) fn refuse_if_failed(&self) -> Result<()> {
-        if self
-            .registration
-            .as_ref()
-            .is_some_and(|r| r.is_terminated())
-        {
+        let health = self.health.borrow();
+        if health.is_terminated() {
             return Err(Error::cancelled());
         }
-        self.health
-            .borrow()
-            .refuse_if_failed()
-            .map_err(Clone::clone)
+        health.refuse_if_failed().map_err(Clone::clone)
     }
 
     /// ADR-0642: capture the batch statement's pre-state before it runs, so
@@ -418,8 +430,15 @@ impl OpenTxn {
 
     /// The one statement-failure epilogue (ADR-0642, ADR-0028).
     fn abort_statement(&self) {
+        let is_terminated = self.health.borrow().is_terminated();
         self.health.borrow_mut().abort_statement(
-            || Error::semantic("transaction failed; rollback required"),
+            || {
+                if is_terminated {
+                    Error::cancelled()
+                } else {
+                    Error::semantic("transaction failed; rollback required")
+                }
+            },
             |pre| {
                 let BatchPreState { mark, tally } = *pre;
                 self.scratch.borrow_mut().rollback_statement(mark)?;
@@ -500,7 +519,7 @@ impl Connection {
 
     fn begin_explicit(&mut self, read_only: bool) -> Result<()> {
         self.commit_write_batch()?;
-        self.begin_with(TxnKind::explicit(read_only))
+        self.begin_mode(TxnMode::Explicit, read_only)
     }
 
     /// Whether the open transaction was started read-only
@@ -512,9 +531,8 @@ impl Connection {
     /// Open the connection's one transaction state: the explicit-transaction
     /// `begin` and the pipelined batch's lazy open (ADR-0642) share every step
     /// except their initial [`TxnKind`] and [`TxnSlot`] target variant.
-    fn begin_with(&mut self, kind: TxnKind) -> Result<()> {
+    fn begin_mode(&mut self, mode: TxnMode, read_only: bool) -> Result<()> {
         let _read = self.inner.read_guard()?;
-        let mode = kind.mode();
         let reserved = self
             .txn
             .reserve_install(mode)
@@ -535,16 +553,18 @@ impl Connection {
         }
         let clock = TransactionClock::begin();
         let metadata = TxMetadata::default();
-        let registration = if mode == TxnMode::Explicit {
-            Some(self.inner.tx_registry.register_explicit(
-                txn_id,
-                self.namespace.as_str(),
-                self.principal.as_deref().unwrap_or(""),
-                clock.epoch_nanos(),
-                metadata.clone(),
-            ))
-        } else {
-            None
+        let kind = match mode {
+            TxnMode::Explicit => {
+                let registration = self.inner.tx_registry.register_explicit(
+                    txn_id,
+                    self.namespace.as_str(),
+                    self.principal.as_deref(),
+                    clock.epoch_nanos(),
+                    metadata.clone(),
+                );
+                TxnKind::explicit(read_only, registration)
+            }
+            TxnMode::Batch => TxnKind::batch(),
         };
         reserved.install(Box::new(OpenTxn {
             health: RefCell::new(TxnHealth::Active(kind)),
@@ -555,7 +575,6 @@ impl Connection {
             metadata,
             cap_tally: RefCell::new(PayloadTally::default()),
             clock,
-            registration,
         }));
         Ok(())
     }
@@ -620,7 +639,7 @@ impl Connection {
         if !matches!(self.txn, TxnSlot::BatchArmed) || self.inner.commit_gate.checks() {
             return Ok(());
         }
-        self.begin_with(TxnKind::batch())
+        self.begin_mode(TxnMode::Batch, false)
     }
 
     /// Whether this statement runs as an auto-commit write — the routing

@@ -16,7 +16,7 @@ enum ErrKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct TxnModel {
-    slot: TxnSlot<TxnHealth<u8, ErrKind>, ErrKind>,
+    slot: TxnSlot<TxnHealth<u8, ErrKind, ()>, ErrKind>,
     pin_held: bool,
     txns_started: u8,
     batches_armed: u8,
@@ -47,7 +47,7 @@ impl TxnModel {
         Ok(())
     }
 
-    fn install_health(&mut self, next: TxnHealth<u8, ErrKind>) {
+    fn install_health(&mut self, next: TxnHealth<u8, ErrKind, ()>) {
         match &mut self.slot {
             TxnSlot::Explicit(h) | TxnSlot::BatchOpen(h) => *h = next,
             TxnSlot::Idle | TxnSlot::BatchArmed | TxnSlot::BatchFailed(_) => {

@@ -64,10 +64,15 @@ impl DerefMut for InMemoryQueryEngine {
 /// trait requests carry no PROFILE or batch-commit sink, so both stay off.
 fn exec_request<'a>(statement: &StatementContext<'a>) -> ExecRequest<'a> {
     ExecRequest {
+        plan: statement.plan,
+        params: statement.params,
+        query_text: statement.query_text,
         principal: statement.principal,
+        batch_commit: None,
+        plan_metrics: None,
+        physical: None,
         tx_registry: statement.tx_registry,
         query_progress: statement.query_progress,
-        ..ExecRequest::new(statement.plan, statement.params, statement.query_text)
     }
 }
 

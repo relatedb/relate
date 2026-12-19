@@ -7,7 +7,7 @@ use relate::Value;
 use crate::common;
 
 use common::fixtures::connection;
-use common::rows::{run, run_with_params};
+use common::rows::{rows_by_column, run};
 
 #[test]
 fn cross_connection_open_explicit_transaction_visibility() {
@@ -21,16 +21,7 @@ fn cross_connection_open_explicit_transaction_visibility() {
     let res = run(&mut conn_b, "SHOW TRANSACTIONS YIELD *");
     assert_eq!(res.rows.len(), 2);
 
-    let rows: Vec<BTreeMap<String, Value>> = (0..res.rows.len())
-        .map(|i| {
-            res.header
-                .columns
-                .iter()
-                .cloned()
-                .zip(res.rows[i].iter().cloned())
-                .collect()
-        })
-        .collect();
+    let rows = rows_by_column(&res);
 
     let a_row = rows
         .iter()
@@ -85,8 +76,7 @@ fn cross_connection_active_running_query_visibility() {
 
     let handle = std::thread::spawn(move || {
         let params = BTreeMap::from([("p".to_string(), Value::Int(42))]);
-        run_with_params(
-            &mut conn_a,
+        conn_a.query_with_params(
             "UNWIND range(1, 8000000) AS x WITH count(x) AS c, $p AS p RETURN c + p",
             params,
         )
@@ -95,16 +85,7 @@ fn cross_connection_active_running_query_visibility() {
     let mut observed_a = false;
     for _ in 0..500 {
         let res = run(&mut conn_b, "SHOW TRANSACTIONS YIELD *");
-        let rows: Vec<BTreeMap<String, Value>> = (0..res.rows.len())
-            .map(|i| {
-                res.header
-                    .columns
-                    .iter()
-                    .cloned()
-                    .zip(res.rows[i].iter().cloned())
-                    .collect()
-            })
-            .collect();
+        let rows = rows_by_column(&res);
         if let Some(row) = rows.iter().find(|r| {
             matches!(
                 r.get("currentQuery"),
@@ -147,7 +128,7 @@ fn cross_connection_active_running_query_visibility() {
         observed_a,
         "observed A's running query in SHOW TRANSACTIONS"
     );
-    let _ = handle.join().expect("join a");
+    assert!(handle.join().unwrap().is_ok());
 }
 
 #[test]
@@ -163,16 +144,7 @@ fn cross_connection_terminate_cancels_running_query() {
     let mut target_id = None;
     for _ in 0..500 {
         let res = run(&mut conn_b, "SHOW TRANSACTIONS YIELD *");
-        let rows: Vec<BTreeMap<String, Value>> = (0..res.rows.len())
-            .map(|i| {
-                res.header
-                    .columns
-                    .iter()
-                    .cloned()
-                    .zip(res.rows[i].iter().cloned())
-                    .collect()
-            })
-            .collect();
+        let rows = rows_by_column(&res);
         if let Some(row) = rows.iter().find(|r| {
             matches!(
                 r.get("currentQuery"),

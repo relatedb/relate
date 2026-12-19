@@ -25,6 +25,9 @@ use crate::row::Row;
 /// both readers (`dbms.showCurrentUser`, `SHOW TRANSACTIONS`) render it
 /// through `exec::catalog::principal_cell`, each passing the placeholder its command
 /// documents for an unauthenticated connection.
+static NOOP_PROGRESS: relate_engine_api::LiveQueryProgress =
+    relate_engine_api::LiveQueryProgress::new();
+
 #[derive(Clone, Copy)]
 pub(crate) struct QueryCtx<'a> {
     pub query_text: &'a str,
@@ -229,6 +232,12 @@ impl<'a> QueryCtx<'a> {
         self.query_progress = progress;
         self
     }
+
+    pub(crate) fn progress(&self) -> &relate_engine_api::LiveQueryProgress {
+        self.query_progress
+            .map(std::sync::Arc::as_ref)
+            .unwrap_or(&NOOP_PROGRESS)
+    }
 }
 
 /// Per-part view of the planner's `PlanPart` strategies for one stage part (ADR-0737).
@@ -338,6 +347,12 @@ impl<'a> ExecCtx<'a> {
     ) -> Self {
         self.query_progress = progress;
         self
+    }
+
+    pub(crate) fn progress(&self) -> &relate_engine_api::LiveQueryProgress {
+        self.query_progress
+            .map(std::sync::Arc::as_ref)
+            .unwrap_or(&NOOP_PROGRESS)
     }
 
     /// The context a VALUE-scoped entry runs under: the scope-constant

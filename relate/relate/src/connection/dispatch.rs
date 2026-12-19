@@ -85,6 +85,39 @@ impl Connection {
         )
     }
 
+    fn enter_statement(
+        &self,
+        database: &'static str,
+        cypher: &str,
+        params: &BTreeMap<String, Value>,
+        token: &CancelToken,
+    ) -> (u64, crate::tx_registry::ActiveQueryGuard) {
+        if let Some(txn) = self.txn.open().filter(|t| t.is_explicit()) {
+            (
+                txn.txn_id,
+                self.inner.tx_registry.enter_explicit_query(
+                    txn.txn_id,
+                    cypher,
+                    params.clone(),
+                    token.clone(),
+                ),
+            )
+        } else {
+            let txn_id = self.inner.next_txn_id.fetch_add(1, Ordering::SeqCst);
+            (
+                txn_id,
+                self.inner.tx_registry.enter_autocommit_query(
+                    txn_id,
+                    database,
+                    self.principal.as_deref(),
+                    cypher,
+                    params.clone(),
+                    token.clone(),
+                ),
+            )
+        }
+    }
+
     /// The normal statement dispatch: explicit-transaction overlay,
     /// auto-commit write, or snapshot read — routed by the statement's
     /// target namespace (ADR-0116 §3, §4, §10; ADR-0117 §2).
@@ -102,30 +135,7 @@ impl Connection {
             crate::commit_timing::elapsed_nanos(facts.timing_on.then_some(facts.started));
         let logical = facts.plan.logical.as_ref();
         let (txn_id, query_guard) =
-            if let Some(txn) = self.txn.open().filter(|t| t.registration.is_some()) {
-                (
-                    txn.txn_id,
-                    self.inner.tx_registry.enter_explicit_query(
-                        txn.txn_id,
-                        cypher,
-                        params.clone(),
-                        token.clone(),
-                    ),
-                )
-            } else {
-                let txn_id = self.inner.next_txn_id.fetch_add(1, Ordering::SeqCst);
-                (
-                    txn_id,
-                    self.inner.tx_registry.enter_autocommit_query(
-                        txn_id,
-                        facts.stamp.namespace.as_str(),
-                        self.principal.as_deref().unwrap_or(""),
-                        cypher,
-                        params.clone(),
-                        token.clone(),
-                    ),
-                )
-            };
+            self.enter_statement(facts.stamp.namespace.as_str(), cypher, params, token);
         let progress = query_guard.progress();
         let run = StatementRun {
             params,

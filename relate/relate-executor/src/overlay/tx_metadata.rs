@@ -14,21 +14,31 @@ use relate_core::{Value, ValueMap};
 pub struct TxMetadata(Arc<RwLock<Arc<ValueMap>>>);
 
 impl TxMetadata {
+    fn read_guard(&self) -> std::sync::RwLockReadGuard<'_, Arc<ValueMap>> {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn write_guard(&self) -> std::sync::RwLockWriteGuard<'_, Arc<ValueMap>> {
+        self.0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Replace the attached map (never a merge).
     pub(crate) fn replace(&self, map: Arc<ValueMap>) {
-        *self.0.write().expect("tx metadata lock poisoned") = map;
+        *self.write_guard() = map;
     }
 
     /// The attached map, the empty map when none was set.
     pub(crate) fn current(&self) -> Value {
-        Value::Map(Arc::clone(
-            &*self.0.read().expect("tx metadata lock poisoned"),
-        ))
+        Value::Map(Arc::clone(&*self.read_guard()))
     }
 
     /// Convert the metadata map to a `BTreeMap<String, Value>`.
     pub fn to_btree_map(&self) -> BTreeMap<String, Value> {
-        let map = Arc::clone(&*self.0.read().expect("tx metadata lock poisoned"));
+        let map = Arc::clone(&*self.read_guard());
         (*map).clone().into()
     }
 }

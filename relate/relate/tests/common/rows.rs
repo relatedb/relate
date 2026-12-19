@@ -14,6 +14,21 @@ pub fn err_text<T>(result: relate::Result<T>) -> String {
     result.err().expect("expected an error").to_string()
 }
 
+/// Project a QueryResult into rows represented as maps from column name to Value.
+pub fn rows_by_column(result: &relate::QueryResult) -> Vec<BTreeMap<String, relate::Value>> {
+    (0..result.rows.len())
+        .map(|i| {
+            result
+                .header
+                .columns
+                .iter()
+                .cloned()
+                .zip(result.rows[i].iter().cloned())
+                .collect()
+        })
+        .collect()
+}
+
 /// Assert that `query` is rejected with an error whose rendering contains
 /// `needle`, over a caller-owned connection. The error is returned, so a
 /// caller asserting a further facet (its class) reads the same run.

@@ -8,7 +8,7 @@
 
 pub mod graph_type;
 pub mod redo;
-pub mod tx_registry;
+mod tx_registry;
 
 mod catalog_image;
 mod commit;
@@ -38,7 +38,8 @@ pub use redo::{
     MAX_ONTOLOGY_SPEC_BYTES,
 };
 pub use tx_registry::{
-    LiveQueryProgress, LiveQuerySnapshot, LiveTransactionSnapshot, QueryProgressSnapshot,
+    canonical_transaction_id, format_transaction_id, parse_transaction_id, LiveQueryProgress,
+    LiveQuerySnapshot, LiveTransactionSnapshot, QueryProgressSnapshot, QueryStatus,
     TerminateOutcome, TransactionRegistry, TransactionStatus,
 };
 pub use writable::{WritableQueryEngine, WriteRequest};

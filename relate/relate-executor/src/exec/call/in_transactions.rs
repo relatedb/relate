@@ -265,22 +265,16 @@ impl InTransactionsRows<'_> {
         let snapshot = self.graph.scratch_snapshot();
         let tx_id = format!("relate-inner-{}", batch_index + 1);
         let profile = BatchProfile::open(self.profile.as_ref(), self.graph);
-        if let Some(p) = self.qctx.query_progress {
-            p.inc_transactions_started();
-        }
+        self.qctx.progress().inc_transactions_started();
         match self.attempt_batch(&batch, &tx_id, &profile) {
             Ok(batch_out) => {
-                if let Some(p) = self.qctx.query_progress {
-                    p.inc_transactions_committed();
-                }
+                self.qctx.progress().inc_transactions_committed();
                 Ok(BatchTransition::Continue(InstalledBatch::from_charged(
                     batch_out,
                 )))
             }
             Err(error) => {
-                if let Some(p) = self.qctx.query_progress {
-                    p.inc_transactions_rolled_back();
-                }
+                self.qctx.progress().inc_transactions_rolled_back();
                 profile.rolled_back(batch.rows());
                 self.graph.restore_scratch(snapshot);
                 self.report_failed_batch(&batch, &tx_id, error)

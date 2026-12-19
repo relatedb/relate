@@ -14,8 +14,8 @@ tags:
 title: Store-wide live transaction and query registry for SHOW TRANSACTIONS and TERMINATE TRANSACTIONS
 REFERENCES:
   - "[[adr/0028-user-visible-transactions]]"
-  - "[[adr/0116-fixed-namespaces-and-neo4j-ce-databases]]"
-  - "[[adr/0309-query-update-counters]]"
+  - "[[adr/0116-fixed-namespaces-community-edition-semantics]]"
+  - "[[adr/0309-bolt-summary-metadata-neo4j-4-4]]"
   - "[[adr/0590-administration-command-composition-boundary]]"
   - "[[adr/0906-connection-cancel-handle]]"
 ---
@@ -103,5 +103,9 @@ queries are surfaced as columns of `SHOW TRANSACTIONS` and stopped via
   counter increments are relaxed atomic adds.
 - Existing tests that asserted `elapsedTime IS NULL` or `"Transaction not found."`
   for live ids are updated to assert the live contract; `SHOW TRANSACTIONS`
-  without a registry (direct executor unit tests) falls back cleanly to the
-  single self-row.
+  and `TERMINATE TRANSACTIONS` require a live `TransactionRegistry` on the
+  execution context (returning an internal error if absent).
+- Trust boundary: Relate follows Community Edition semantics (single-principal
+  embedded handles and single shared bearer token on network surfaces, with no
+  multi-user RBAC), so every authorized client of a store can observe and
+  terminate active transactions on that store, matching Neo4j Community Edition.

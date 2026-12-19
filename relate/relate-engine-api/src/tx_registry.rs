@@ -5,155 +5,98 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use relate_core::Value;
 
-/// Lock-free atomic counters for live query progress.
-#[derive(Default)]
-pub struct LiveQueryProgress {
-    nodes_created: AtomicU64,
-    nodes_deleted: AtomicU64,
-    relationships_created: AtomicU64,
-    relationships_deleted: AtomicU64,
-    properties_set: AtomicU64,
-    labels_added: AtomicU64,
-    labels_removed: AtomicU64,
-    file_lines_read: AtomicU64,
-    transactions_started: AtomicU64,
-    transactions_committed: AtomicU64,
-    transactions_rolled_back: AtomicU64,
-}
-
-impl LiveQueryProgress {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn add_nodes_created(&self, count: u64) {
-        self.nodes_created.fetch_add(count, Ordering::Relaxed);
-    }
-
-    pub fn add_nodes_deleted(&self, count: u64) {
-        self.nodes_deleted.fetch_add(count, Ordering::Relaxed);
-    }
-
-    pub fn add_relationships_created(&self, count: u64) {
-        self.relationships_created
-            .fetch_add(count, Ordering::Relaxed);
-    }
-
-    pub fn add_relationships_deleted(&self, count: u64) {
-        self.relationships_deleted
-            .fetch_add(count, Ordering::Relaxed);
-    }
-
-    pub fn add_properties_set(&self, count: u64) {
-        self.properties_set.fetch_add(count, Ordering::Relaxed);
-    }
-
-    pub fn add_labels_added(&self, count: u64) {
-        self.labels_added.fetch_add(count, Ordering::Relaxed);
-    }
-
-    pub fn add_labels_removed(&self, count: u64) {
-        self.labels_removed.fetch_add(count, Ordering::Relaxed);
-    }
-
-    pub fn inc_file_lines_read(&self) {
-        self.file_lines_read.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn inc_transactions_started(&self) {
-        self.transactions_started.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn inc_transactions_committed(&self) {
-        self.transactions_committed.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn inc_transactions_rolled_back(&self) {
-        self.transactions_rolled_back
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn snapshot(&self) -> QueryProgressSnapshot {
-        QueryProgressSnapshot {
-            file_lines_read: self.file_lines_read.load(Ordering::Relaxed),
-            labels_added: self.labels_added.load(Ordering::Relaxed),
-            labels_removed: self.labels_removed.load(Ordering::Relaxed),
-            nodes_created: self.nodes_created.load(Ordering::Relaxed),
-            nodes_deleted: self.nodes_deleted.load(Ordering::Relaxed),
-            properties_set: self.properties_set.load(Ordering::Relaxed),
-            relationships_created: self.relationships_created.load(Ordering::Relaxed),
-            relationships_deleted: self.relationships_deleted.load(Ordering::Relaxed),
-            transactions_committed: self.transactions_committed.load(Ordering::Relaxed),
-            transactions_rolled_back: self.transactions_rolled_back.load(Ordering::Relaxed),
-            transactions_started: self.transactions_started.load(Ordering::Relaxed),
+macro_rules! define_query_progress {
+    ($( $field:ident: $add:ident, $inc:ident ),* $(,)?) => {
+        /// Lock-free atomic counters for live query progress.
+        pub struct LiveQueryProgress {
+            $( $field: AtomicU64, )*
         }
+
+        impl LiveQueryProgress {
+            pub const fn new() -> Self {
+                Self {
+                    $( $field: AtomicU64::new(0), )*
+                }
+            }
+
+            $(
+                pub fn $add(&self, count: u64) {
+                    self.$field.fetch_add(count, Ordering::Relaxed);
+                }
+
+                pub fn $inc(&self) {
+                    self.$add(1);
+                }
+            )*
+
+            pub fn snapshot(&self) -> QueryProgressSnapshot {
+                QueryProgressSnapshot {
+                    $( $field: self.$field.load(Ordering::Relaxed), )*
+                }
+            }
+        }
+
+        impl Default for LiveQueryProgress {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+
+        /// Frozen snapshot of query progress counters.
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        pub struct QueryProgressSnapshot {
+            $( pub $field: u64, )*
+        }
+    };
+}
+
+define_query_progress! {
+    nodes_created: add_nodes_created, inc_nodes_created,
+    nodes_deleted: add_nodes_deleted, inc_nodes_deleted,
+    relationships_created: add_relationships_created, inc_relationships_created,
+    relationships_deleted: add_relationships_deleted, inc_relationships_deleted,
+    properties_set: add_properties_set, inc_properties_set,
+    labels_added: add_labels_added, inc_labels_added,
+    labels_removed: add_labels_removed, inc_labels_removed,
+    file_lines_read: add_file_lines_read, inc_file_lines_read,
+    transactions_started: add_transactions_started, inc_transactions_started,
+    transactions_committed: add_transactions_committed, inc_transactions_committed,
+    transactions_rolled_back: add_transactions_rolled_back, inc_transactions_rolled_back,
+}
+
+/// Format a canonical transaction ID string for `<database>-transaction-<id>`.
+pub fn format_transaction_id(database: &str, txn_id: u64) -> String {
+    format!("{}-transaction-{txn_id}", database.to_lowercase())
+}
+
+/// Canonicalize a transaction ID: lowercases database prefix before `"-transaction-"`,
+/// keeping the rest as written.
+pub fn canonical_transaction_id(id: &str) -> String {
+    if let Some((db, rest)) = id.split_once("-transaction-") {
+        format!("{}-transaction-{rest}", db.to_lowercase())
+    } else {
+        id.to_string()
     }
 }
 
-/// Frozen snapshot of query progress counters.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct QueryProgressSnapshot {
-    pub file_lines_read: u64,
-    pub labels_added: u64,
-    pub labels_removed: u64,
-    pub nodes_created: u64,
-    pub nodes_deleted: u64,
-    pub properties_set: u64,
-    pub relationships_created: u64,
-    pub relationships_deleted: u64,
-    pub transactions_committed: u64,
-    pub transactions_rolled_back: u64,
-    pub transactions_started: u64,
+/// Parse `<database>-transaction-<id>` into `(database_lowercased, u64_id)`.
+pub fn parse_transaction_id(id: &str) -> Option<(String, u64)> {
+    let (db, rest) = id.split_once("-transaction-")?;
+    let txn_id = rest.parse::<u64>().ok()?;
+    Some((db.to_lowercase(), txn_id))
 }
 
-impl QueryProgressSnapshot {
-    pub fn to_value_map(&self) -> Value {
-        Value::map(BTreeMap::from([
-            (
-                "fileLinesRead".to_string(),
-                Value::Int(self.file_lines_read as i64),
-            ),
-            (
-                "labelsAdded".to_string(),
-                Value::Int(self.labels_added as i64),
-            ),
-            (
-                "labelsRemoved".to_string(),
-                Value::Int(self.labels_removed as i64),
-            ),
-            (
-                "nodesCreated".to_string(),
-                Value::Int(self.nodes_created as i64),
-            ),
-            (
-                "nodesDeleted".to_string(),
-                Value::Int(self.nodes_deleted as i64),
-            ),
-            (
-                "propertiesSet".to_string(),
-                Value::Int(self.properties_set as i64),
-            ),
-            (
-                "relationshipsCreated".to_string(),
-                Value::Int(self.relationships_created as i64),
-            ),
-            (
-                "relationshipsDeleted".to_string(),
-                Value::Int(self.relationships_deleted as i64),
-            ),
-            (
-                "transactionsCommitted".to_string(),
-                Value::Int(self.transactions_committed as i64),
-            ),
-            (
-                "transactionsRolledBack".to_string(),
-                Value::Int(self.transactions_rolled_back as i64),
-            ),
-            (
-                "transactionsStarted".to_string(),
-                Value::Int(self.transactions_started as i64),
-            ),
-        ]))
+/// Status of an actively running query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueryStatus {
+    Running,
+}
+
+impl QueryStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+        }
     }
 }
 
@@ -181,7 +124,7 @@ pub struct LiveQuerySnapshot {
     pub parameters: BTreeMap<String, Value>,
     pub start_time_utc_nanos: i128,
     pub elapsed_nanos: u128,
-    pub status: &'static str,
+    pub status: QueryStatus,
     pub progress: QueryProgressSnapshot,
 }
 
@@ -204,11 +147,39 @@ pub struct LiveTransactionSnapshot {
 }
 
 /// Outcome of attempting to terminate a transaction.
-#[derive(Clone, Debug)]
-pub struct TerminateOutcome {
-    pub transaction_id: String,
-    pub username: Option<String>,
-    pub message: &'static str,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminateOutcome {
+    Terminated {
+        transaction_id: String,
+        username: String,
+    },
+    NotFound {
+        transaction_id: String,
+    },
+}
+
+impl TerminateOutcome {
+    pub const fn message(&self) -> &'static str {
+        match self {
+            Self::Terminated { .. } => "Transaction terminated.",
+            Self::NotFound { .. } => "Transaction not found.",
+        }
+    }
+
+    pub fn transaction_id(&self) -> &str {
+        match self {
+            Self::Terminated { transaction_id, .. } | Self::NotFound { transaction_id } => {
+                transaction_id
+            }
+        }
+    }
+
+    pub fn username(&self) -> Option<&str> {
+        match self {
+            Self::Terminated { username, .. } => Some(username),
+            Self::NotFound { .. } => None,
+        }
+    }
 }
 
 /// Store-wide registry of active transactions and queries.

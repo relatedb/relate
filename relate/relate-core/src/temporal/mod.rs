@@ -633,7 +633,7 @@ pub(super) fn utc_time_nanos(t: NaiveTime, offset: i32) -> i64 {
 /// — [`CivilZonedFields::epoch_nanos`] is the civil half — and the one
 /// spelling every within-`temporal` consumer reads: the relations' kind
 /// keys and `between`'s instant spans.
-fn utc_epoch_nanos(utc: NaiveDateTime) -> i128 {
+pub(super) fn utc_epoch_nanos(utc: NaiveDateTime) -> i128 {
     let instant = utc.and_utc();
     i128::from(instant.timestamp()) * 1_000_000_000 + i128::from(instant.timestamp_subsec_nanos())
 }
@@ -658,6 +658,14 @@ fn split_seconds(nanos: i128) -> (i128, i128) {
         nanos.div_euclid(NANOS_PER_SECOND),
         nanos.rem_euclid(NANOS_PER_SECOND),
     )
+}
+
+/// Construct a UTC `Temporal::DateTime` from wide nanoseconds since UNIX epoch.
+pub fn datetime_from_epoch_nanos(nanos: i128) -> crate::Result<Temporal> {
+    let (secs, sub) = split_seconds(nanos);
+    let secs =
+        i64::try_from(secs).map_err(|_| Error::semantic("epoch nanoseconds out of range"))?;
+    datetime_from_epoch(secs, sub as i64)
 }
 
 /// `n` is always a within-day nanosecond count (rem_euclid at the call sites),
