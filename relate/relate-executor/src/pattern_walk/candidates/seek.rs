@@ -12,7 +12,7 @@ use relate_ir::{BinaryOp, Expr};
 use relate_names::SmallName;
 
 use crate::eval::{eval_bound, named_call, orient};
-use crate::graph::{NodeScanRange, RangeSeek, SpatialSeek, StringSeek};
+use crate::graph::{EqualityValues, NodeScanRange, RangeSeek, SpatialSeek, StringSeek};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
@@ -210,17 +210,23 @@ pub(crate) enum Seek {
     Range(String, RangeSeek),
     /// `point.distance` / `point.withinBBox` (POINT index).
     Spatial(String, SpatialSeek),
+    /// Two or more `=` conjuncts on distinct properties of one node,
+    /// served as one property-map lookup — the same keyed probe the map
+    /// form `{x: …, y: …}` takes, so every spelling of a complete key
+    /// answers through one serve.
+    Keyed(BTreeMap<String, Value>),
 }
 
 impl Seek {
-    /// Preference when several conjuncts seek: a direct id lookup, then
-    /// text, range, and spatial. Stable, so conjunct order breaks ties.
+    /// Preference when several seeks apply: a direct id lookup, then
+    /// text, the complete key, a single-property range, and spatial. Stable, so conjunct order breaks ties.
     pub(super) fn rank(&self) -> u8 {
         match self {
             Seek::Ids(_) => 0,
             Seek::Text(..) => 1,
-            Seek::Range(..) => 2,
-            Seek::Spatial(..) => 3,
+            Seek::Keyed(_) => 2,
+            Seek::Range(..) => 3,
+            Seek::Spatial(..) => 4,
         }
     }
 
@@ -254,7 +260,30 @@ impl Seek {
 
     /// Whether this seek is a property equality or membership lookup (`=` / `IN`).
     pub(crate) fn is_range_equality(&self) -> bool {
-        matches!(self, Seek::Range(_, RangeSeek::Equals(_)))
+        matches!(self, Seek::Range(_, RangeSeek::Equals(_)) | Seek::Keyed(_))
+    }
+
+    /// The keyed seek the `=` conjuncts among `seeks` form together:
+    /// `None` unless two or more single-value equalities name distinct
+    /// properties (a repeated key keeps its per-conjunct seeks, the
+    /// residual decides). Served only when an index answers the map, so
+    /// it never replaces a per-conjunct seek with a label scan.
+    pub(super) fn keyed_from(seeks: &[Seek]) -> Option<Seek> {
+        let eqs: Vec<(&String, &Value)> = seeks
+            .iter()
+            .filter_map(|seek| match seek {
+                Seek::Range(key, RangeSeek::Equals(EqualityValues::One(v))) => Some((key, v)),
+                _ => None,
+            })
+            .collect();
+        let keys: Vec<&String> = eqs.iter().map(|(key, _)| *key).collect();
+        relate_ir::is_complete_key(&keys).then(|| {
+            Seek::Keyed(
+                eqs.into_iter()
+                    .map(|(key, v)| (key.clone(), v.clone()))
+                    .collect(),
+            )
+        })
     }
 
     /// Whether this seek is a point lookup — `id(n) = …`, `n IN [nodes…]`,
@@ -314,6 +343,12 @@ impl Seek {
                 _ => graph.lookup_range(labels, key, seek)?,
             },
             Seek::Spatial(key, seek) => graph.lookup_spatial(labels, key, seek)?,
+            Seek::Keyed(props) => {
+                if !graph.base().equality_served_by_index(labels, props) {
+                    return None;
+                }
+                graph.lookup_nodes_upto(labels, props, cap)?
+            }
         };
         Some(if self.indexed() {
             ServedIds::Superset(ids)
@@ -328,7 +363,7 @@ impl Seek {
         match self {
             Seek::Ids(ids) => Some(ids.len()),
             Seek::Range(key, seek) => graph.lookup_range_cardinality(labels, key, seek),
-            Seek::Text(..) | Seek::Spatial(..) => None,
+            Seek::Text(..) | Seek::Spatial(..) | Seek::Keyed(_) => None,
         }
     }
 

@@ -62,6 +62,18 @@ pub fn key_of<'e>(expr: &'e Expr, var: &SmallName) -> Option<&'e SmallName> {
         .map(|(_, key)| key)
 }
 
+/// Whether `keys` name a complete composite key: two or more distinct
+/// properties. The one admission rule the executor's keyed seek and the
+/// plan narration's composite candidate both read, so neither re-spells
+/// the threshold or the distinctness test.
+pub fn is_complete_key<S: AsRef<str>>(keys: &[S]) -> bool {
+    keys.len() >= 2
+        && keys
+            .iter()
+            .enumerate()
+            .all(|(at, key)| keys[..at].iter().all(|seen| seen.as_ref() != key.as_ref()))
+}
+
 /// `Some(op)` means "the comparison mirrored for swapped operands". `In`
 /// is not operand-symmetric (`a IN b` != `b IN a`), so it mirrors to
 /// nothing — a recognized operand on the right of an `IN` declines the

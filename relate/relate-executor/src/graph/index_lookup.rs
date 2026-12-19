@@ -326,65 +326,18 @@ impl Graph {
                 return Some(ids);
             }
         }
-        match route {
-            EqualityRoute::Postings => {
-                return Some(self.equality_postings_upto(labels, props, ts, cap));
-            }
-            EqualityRoute::Scan => {
-                return Some(self.scan_match(labels, props, ts, cap));
-            }
-            // A declared RANGE pair covers every sought property: the
-            // capped stream or the intersect loop below answers it.
-            EqualityRoute::Declared => {}
-        }
-        // A capped caller streams the shortest posting instead of
-        // building every posting's id set; a vanished pair (a concurrent
-        // `DROP INDEX`) falls to the scan below.
-        if let Some(cap) = cap {
-            return match self.range_equality_upto(labels, props, ts, cap) {
-                Some(ids) => Some(ids),
-                None => Some(self.scan_match(labels, props, ts, Some(cap))),
-            };
-        }
-        let mut acc: Option<HashSet<NodeId>> = None;
-        for (key, value) in props {
-            if GroupKey::for_property_index(value).is_none() {
-                return Some(Vec::new());
-            }
-            let Some(kid) = self.interner.key_id(key) else {
-                return Some(Vec::new());
-            };
-            let mut next: Option<HashSet<NodeId>> = None;
-            for label in labels {
-                let Some(lid) = self.interner.label_id(label) else {
-                    continue;
-                };
-                if !self.indexes.range_pairs.contains_key(&(lid, kid)) {
-                    continue;
-                }
-                let Some(ids) = self.range_equality_ids(lid, kid, value) else {
-                    return Some(self.scan_match(labels, props, ts, cap));
-                };
-                intersect_acc(&mut next, ids);
-            }
-            intersect_acc(&mut acc, next.unwrap_or_default());
-        }
-        // The declared pairs' accumulated postings, finished here: the
-        // shared re-check walk verifies each against the full predicate —
-        // the walk counts each examined posting itself, no cap on this
-        // arm (`cap: None` makes the walk's `Break` unreachable — the
-        // discard states it).
-        let mut walk = RecheckSpec {
-            labels,
-            props,
-            ts,
-            cap: None,
-        }
-        .walk(self);
-        for id in acc.unwrap_or_default() {
-            let _ = walk.visit(id);
-        }
-        Some(walk.finish())
+        // One decision, one exit: the lazy postings, the scan, or the
+        // declared pairs' probe (the smallest posting streamed, every other
+        // key a membership test, the survivors re-checked). A vanished
+        // declared pair (a concurrent `DROP INDEX`) falls to the scan.
+        Some(match route {
+            EqualityRoute::Postings => self.equality_postings_upto(labels, props, ts, cap),
+            EqualityRoute::Scan => self.scan_match(labels, props, ts, cap),
+            EqualityRoute::Declared => match self.range_equality_upto(labels, props, ts, cap) {
+                Some(ids) => ids,
+                None => self.scan_match(labels, props, ts, cap),
+            },
+        })
     }
 
     /// Whether a keyed node lookup on `(labels, props)` is answered by

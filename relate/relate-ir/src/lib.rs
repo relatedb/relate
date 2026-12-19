@@ -21,7 +21,9 @@ pub use expr_safety::{
 // above: they are pure `Expr`-shape recognizers and live in `ast`
 // beside the type they recognize (one-way dependency, `recognize` ->
 // `ast`).
-pub use recognize::{flip_cmp, key_of, orient, orient_side, rejects_null_property, var_key_side};
+pub use recognize::{
+    flip_cmp, is_complete_key, key_of, orient, orient_side, rejects_null_property, var_key_side,
+};
 pub use search::*;
 pub use walk::{
     all_correlated_vars_satisfy, all_vars_satisfy, control_to_result, each_element_binding_name,

@@ -12,7 +12,6 @@ use relate_names::{LabelId, PropKeyId};
 
 use super::index_postings::EqualityRoute;
 use super::order::{self, SpatialSeek, StringIndex, StringSeek};
-use super::recheck::RecheckSpec;
 use super::{intersect_acc, point, text, DrainState};
 use crate::graph::range_seek::cmp_holds;
 use crate::graph::*;
@@ -260,57 +259,6 @@ impl Graph {
             }
         }
         Some(self.finish_ids(matched, labels, key, ts, |v| values.matches(v)))
-    }
-
-    /// The capped form of the declared equality seek: the matches of
-    /// `labels` and `props` among the postings of the shortest-posting
-    /// `(label, property)` pair, stopping at `cap + 1` matches. No id set
-    /// is built and no posting is read past the stop; each posting read
-    /// is one node read, counted as examined. Every candidate is checked
-    /// against the snapshot at `ts` with [`Graph::node_matches`], the
-    /// predicate the unbounded seek's re-check applies. `None` when a pair
-    /// vanished (a concurrent `DROP INDEX`): the caller scans instead.
-    pub(in crate::graph) fn range_equality_upto(
-        &self,
-        labels: &[String],
-        props: &BTreeMap<String, Value>,
-        ts: u64,
-        cap: usize,
-    ) -> Option<Vec<NodeId>> {
-        let mut best: Option<(usize, LabelId, PropKeyId, &Value)> = None;
-        for (key, value) in props {
-            if GroupKey::for_property_index(value).is_none() {
-                return Some(Vec::new());
-            }
-            let Some(kid) = self.interner.key_id(key) else {
-                return Some(Vec::new());
-            };
-            for label in labels {
-                let Some(lid) = self.interner.label_id(label) else {
-                    continue;
-                };
-                if !self.indexes.range_pairs.contains_key(&(lid, kid)) {
-                    continue;
-                }
-                self.drain_pair(&self.indexes.range_pairs, lid, kid);
-                let st = self.indexes.range_pairs.get(&(lid, kid))?;
-                let count = order::equality_count(&st, value);
-                if best.is_none_or(|(least, ..)| count < least) {
-                    best = Some((count, lid, kid, value));
-                }
-            }
-        }
-        let (_, lid, kid, value) = best?;
-        let st = self.indexes.range_pairs.get(&(lid, kid))?;
-        let mut walk = RecheckSpec {
-            labels,
-            props,
-            ts,
-            cap: Some(cap),
-        }
-        .walk(self);
-        order::equality_each(&st, value, |id| walk.visit(id));
-        Some(walk.finish())
     }
 
     /// The length of [`Self::range_equality_ids`]'s answer, read from the

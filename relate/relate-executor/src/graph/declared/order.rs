@@ -58,7 +58,6 @@ impl Postings {
         false
     }
 
-    #[cfg(test)]
     pub(super) fn contains(&self, id: NodeId) -> bool {
         match self {
             Postings::One(existing) => *existing == id,
@@ -714,7 +713,8 @@ fn order_key_finer_than_equality(value: &Value) -> bool {
     matches!(value, Value::Temporal(t) if matches!(&**t, Temporal::DateTime { .. }))
 }
 
-fn equality_postings<'a>(st: &'a RangeIndex, value: &Value) -> Option<&'a Postings> {
+/// The postings one equality value keys, or `None` when it keys none.
+pub(super) fn equality_postings<'a>(st: &'a RangeIndex, value: &Value) -> Option<&'a Postings> {
     match Destinations::equality_target(value) {
         EqualityTarget::Order(key) => st.order.get(&key),
         EqualityTarget::SideMap(gk) => st.eq_only.get(&gk),

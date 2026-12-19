@@ -180,8 +180,9 @@ fn index_leaf(var: &SmallName, expr: &Expr, ctx: &OrCtx<'_>) -> IndexArm {
     served(&seek, ctx.graph, ctx.labels, None).map_or(IndexArm::Unserved, IndexArm::Served)
 }
 
-/// Every residual conjunct that is a seek on `v`, cheapest rank first —
-/// the one spelling of the funnel's seek collection.
+/// Every residual conjunct that is a seek on `v`, plus the complete-key
+/// seek its equalities form, cheapest rank first — the one spelling of
+/// the funnel's seek collection.
 fn ranked_seeks(
     v: &SmallName,
     conjuncts: &[Expr],
@@ -193,6 +194,9 @@ fn ranked_seeks(
         .iter()
         .filter_map(|c| leaf_seek(v, c, graph, row, params))
         .collect();
+    // The conjuncts' equalities also form one complete-key seek, which
+    // ranks ahead of the single-property ones.
+    seeks.extend(Seek::keyed_from(&seeks));
     seeks.sort_by_key(Seek::rank);
     seeks
 }

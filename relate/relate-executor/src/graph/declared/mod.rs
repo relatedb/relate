@@ -15,6 +15,7 @@ use super::*;
 use relate_names::PropKeyId;
 
 mod aggregate;
+mod joint;
 mod order;
 mod ordered_walk;
 mod point;

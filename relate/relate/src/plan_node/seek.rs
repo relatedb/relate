@@ -115,10 +115,20 @@ pub(super) fn index_seek(
     // evaluate (they bind inside this clause's walk) — threaded to the
     // keyed path's bound filter below, the one enumeration helper.
     let pattern_vars = super::subject::clause_node_variables(patterns);
-    counted_seek(node, where_clause, stats)
-        .or_else(|| string_seek(node, where_clause, stats))
-        .or_else(|| spatial_seek(node, where_clause, stats))
-        .or_else(|| keyed_label_seek(node, &pattern_vars, where_clause, stats))
+    // A complete composite key leads: the funnel serves every key through
+    // one probe, so the narration names the composite index before any
+    // single-property pick the stats could price.
+    keyed_label_seek(
+        node,
+        &pattern_vars,
+        where_clause,
+        stats,
+        KeyedRank::Composite,
+    )
+    .or_else(|| counted_seek(node, where_clause, stats))
+    .or_else(|| string_seek(node, where_clause, stats))
+    .or_else(|| spatial_seek(node, where_clause, stats))
+    .or_else(|| keyed_label_seek(node, &pattern_vars, where_clause, stats, KeyedRank::Any))
 }
 
 /// Whether the start element's label requirement is a mixed base — the
@@ -234,6 +244,122 @@ fn string_seek(
         })
 }
 
+/// Whether a keyed-seek candidate is a point/membership lookup (`=`, `IN`,
+/// narrating `NodeByLabelSeek`) or a range comparison (`<`, `<=`, `>`, `>=`,
+/// narrating `NodeIndexSeekByRange`).
+enum KeyedSeekKind {
+    Point,
+    Range,
+}
+
+/// One keyed-seek candidate in priority order: every key in `keys` must be
+/// served by a RANGE index on every label arm (a multi-key unit for the
+/// pattern's property map; a single key for each WHERE conjunct), with
+/// `keys[0]` narrated in the details line.
+struct KeyedSeekCandidate {
+    keys: Vec<String>,
+    kind: KeyedSeekKind,
+}
+
+/// Ordered keyed-seek candidates for `keyed_label_seek`: pattern-map
+/// equalities (as one all-or-nothing unit), then WHERE equality conjuncts,
+/// then WHERE `IN` conjuncts, then non-constant WHERE comparison conjuncts
+/// (`<`, `<=`, `>`, `>=`). Bounds that read any variable introduced by the
+/// clause's own patterns are skipped, matching the runtime funnel's
+/// readiness gate.
+fn keyed_seek_candidates(
+    node: &NodePattern,
+    where_clause: Option<&Expr>,
+    pattern_vars: &[SmallName],
+) -> Vec<KeyedSeekCandidate> {
+    let eq = super::subject::keyed_equalities(node, where_clause, pattern_vars);
+    let mut out = Vec::new();
+    if !eq.map_keys.is_empty() {
+        out.push(KeyedSeekCandidate {
+            keys: eq.map_keys,
+            kind: KeyedSeekKind::Point,
+        });
+    }
+    // The WHERE spelling of a complete key leads as one unit, the way the
+    // funnel collects the conjuncts into one keyed lookup, so the details
+    // line names the composite index and not the first conjunct's property.
+    if relate_ir::is_complete_key(&eq.conjunct_keys) {
+        out.push(KeyedSeekCandidate {
+            keys: eq.conjunct_keys.clone(),
+            kind: KeyedSeekKind::Point,
+        });
+    }
+    for key in eq.conjunct_keys {
+        out.push(KeyedSeekCandidate {
+            keys: vec![key],
+            kind: KeyedSeekKind::Point,
+        });
+    }
+    let Some(var) = node.variable.as_ref() else {
+        return out;
+    };
+    let mut cmp_keys = Vec::new();
+    for conjunct in where_conjuncts_of(where_clause) {
+        let Expr::Binary { op, left, right } = conjunct else {
+            continue;
+        };
+        if !matches!(
+            op,
+            BinaryOp::In | BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte
+        ) {
+            continue;
+        }
+        let Some((key, bound, oriented_op)) =
+            relate_ir::orient(|e| relate_ir::key_of(e, var), left, right, *op)
+        else {
+            continue;
+        };
+        if super::subject::bound_reads_pattern_var(bound, pattern_vars) {
+            continue;
+        }
+        match oriented_op {
+            BinaryOp::In => out.push(KeyedSeekCandidate {
+                keys: vec![key.to_string()],
+                kind: KeyedSeekKind::Point,
+            }),
+            // Statically-priceable bounds (literals and parameters) are
+            // already evaluated — and possibly crossover-declined
+            // (ADR-0493) — by `counted_seek`; do not re-admit them here
+            // as an unpriced range seek.
+            BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte
+                if !bound.is_seek_const() && !matches!(bound, Expr::RuntimeValue(_)) =>
+            {
+                cmp_keys.push(key.to_string());
+            }
+            _ => {}
+        }
+    }
+    for key in cmp_keys {
+        out.push(KeyedSeekCandidate {
+            keys: vec![key],
+            kind: KeyedSeekKind::Range,
+        });
+    }
+    out
+}
+
+/// Which keyed candidates a narration pass admits: any candidate, or only
+/// a complete composite key (two or more distinct keys, every one served).
+#[derive(Clone, Copy)]
+enum KeyedRank {
+    Composite,
+    Any,
+}
+
+impl KeyedRank {
+    fn admits(self, keys: &[String]) -> bool {
+        match self {
+            KeyedRank::Composite => relate_ir::is_complete_key(keys),
+            KeyedRank::Any => true,
+        }
+    }
+}
+
 /// The per-row keyed lookup's narration (LABS-1083): the start element's
 /// equality predicate on a range-indexed (label, property) pair whose
 /// bound the stats cannot price — a per-row expression, `m.id = n.id` —
@@ -253,6 +379,7 @@ fn keyed_label_seek(
     pattern_vars: &[SmallName],
     where_clause: Option<&Expr>,
     stats: &dyn PlanStats,
+    rank: KeyedRank,
 ) -> Option<IndexSeek> {
     // The label arms the funnel's keyed path serves, one view shape: the
     // one classification's disjunction arms when the pattern carries
@@ -282,27 +409,30 @@ fn keyed_label_seek(
         arms.arms()
             .all(|mut arm| arm.any(|label| label.with_str(|l| stats.range_index_serves(l, key))))
     };
-    let winner = super::subject::keyed_seek_candidates(node, where_clause, pattern_vars)
+    let winner = keyed_seek_candidates(node, where_clause, pattern_vars)
         .into_iter()
-        .find(|cand| cand.keys.iter().all(|key| every_arm_serves(key)))?;
+        .find(|cand| {
+            rank.admits(&cand.keys) && cand.keys.iter().all(|key| every_arm_serves(key))
+        })?;
     let operator = match winner.kind {
-        super::subject::KeyedSeekKind::Point => NODE_BY_LABEL_SEEK,
-        super::subject::KeyedSeekKind::Range => NODE_INDEX_SEEK_BY_RANGE,
+        KeyedSeekKind::Point => NODE_BY_LABEL_SEEK,
+        KeyedSeekKind::Range => NODE_INDEX_SEEK_BY_RANGE,
     };
     Some(IndexSeek {
         operator,
-        line: keyed_seek_line(var.as_deref(), &arms, &winner.keys[0]),
+        line: keyed_seek_line(var.as_deref(), &arms, &winner.keys),
         rows: None,
     })
 }
 
 /// The keyed lookup's details line: `RANGE INDEX
-/// <var>:<L1>:<L2>(<prop>)` — the serving index target per arm,
+/// <var>:<L1>:<L2>(<prop>[, <prop>…])` — the serving index target per arm,
 /// comma-joined for a disjunction's union — with no `WHERE` clause: the
 /// bound is per-row (the statement's own `WHERE` filter, which the
 /// details already name), unlike the counted seeks' spelled bounds. An
 /// anonymous start element names no variable, the counted line's way.
-fn keyed_seek_line(var: Option<&str>, arms: &DisjunctionArms<'_>, key: &str) -> String {
+fn keyed_seek_line(var: Option<&str>, arms: &DisjunctionArms<'_>, keys: &[String]) -> String {
+    let key = keys.join(", ");
     let targets: Vec<String> = arms
         .arms()
         .map(|arm| {

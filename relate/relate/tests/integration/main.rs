@@ -72,6 +72,7 @@ mod comma_pattern_path_fold;
 mod comparison_semantics;
 mod compat_callables;
 mod compile_time_error_classes;
+mod composite_key_seek;
 mod comprehension_label_filter_map_expr;
 mod comprehension_pipe_preference;
 mod conditional_arm_types;
