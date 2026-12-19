@@ -16,24 +16,6 @@ thread_local! {
     static CURRENT_TXN_ID: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
-/// Connection surface metadata for live transaction records.
-#[derive(Debug, Clone)]
-pub(crate) struct SurfaceFacts {
-    pub(crate) protocol: &'static str,
-    pub(crate) connection_id: String,
-    pub(crate) client_address: Option<String>,
-}
-
-impl SurfaceFacts {
-    pub(crate) fn embedded() -> Self {
-        Self {
-            protocol: "embedded",
-            connection_id: String::new(),
-            client_address: None,
-        }
-    }
-}
-
 /// State of the currently executing query within a transaction.
 struct ActiveQueryState {
     query_id: u64,
@@ -50,8 +32,6 @@ impl ActiveQueryState {
         query_id: u64,
         query_text: String,
         parameters: BTreeMap<String, Value>,
-        start_time_utc_nanos: i128,
-        started_at: web_time::Instant,
         progress: Arc<LiveQueryProgress>,
         cancel: CancelToken,
     ) -> Self {
@@ -59,10 +39,22 @@ impl ActiveQueryState {
             query_id,
             query_text,
             parameters,
-            start_time_utc_nanos,
-            started_at,
+            start_time_utc_nanos: relate_core::TransactionClock::begin().epoch_nanos(),
+            started_at: web_time::Instant::now(),
             progress,
             cancel,
+        }
+    }
+
+    fn snapshot(&self) -> LiveQuerySnapshot {
+        LiveQuerySnapshot {
+            query_id: format!("query-{}", self.query_id),
+            query_text: self.query_text.clone(),
+            parameters: self.parameters.clone(),
+            start_time_utc_nanos: self.start_time_utc_nanos,
+            elapsed_nanos: self.started_at.elapsed().as_nanos(),
+            status: relate_engine_api::QueryStatus::Running,
+            progress: self.progress.snapshot(),
         }
     }
 }
@@ -73,46 +65,76 @@ enum TxnQuerySlot {
     Running(ActiveQueryState),
 }
 
+/// Registration-kind specific state for a live transaction entry.
+enum TxnRegistration {
+    Explicit {
+        metadata: TxMetadata,
+        terminated: Arc<AtomicBool>,
+    },
+    Autocommit,
+}
+
 /// A registered open transaction in the store-wide registry.
 struct LiveTransactionEntry {
     txn_id: u64,
     database: &'static str,
     username: Option<String>,
-    surface: SurfaceFacts,
+    protocol: &'static str,
     start_time_utc_nanos: i128,
     started_at: web_time::Instant,
     status: TransactionStatus,
     status_details: &'static str,
-    metadata: Option<TxMetadata>,
-    terminated: Option<Arc<AtomicBool>>,
+    registration: TxnRegistration,
     query: TxnQuerySlot,
 }
 
 impl LiveTransactionEntry {
-    #[allow(clippy::too_many_arguments)]
     fn open(
         txn_id: u64,
         database: &'static str,
         username: Option<String>,
-        surface: SurfaceFacts,
         start_time_utc_nanos: i128,
         started_at: web_time::Instant,
-        metadata: Option<TxMetadata>,
-        terminated: Option<Arc<AtomicBool>>,
+        registration: TxnRegistration,
         query: TxnQuerySlot,
     ) -> Self {
         Self {
             txn_id,
             database,
             username,
-            surface,
+            protocol: "embedded",
             start_time_utc_nanos,
             started_at,
             status: TransactionStatus::Running,
             status_details: "",
-            metadata,
-            terminated,
+            registration,
             query,
+        }
+    }
+
+    fn snapshot(&self) -> LiveTransactionSnapshot {
+        let current_query = match &self.query {
+            TxnQuerySlot::Idle => None,
+            TxnQuerySlot::Running(q) => Some(q.snapshot()),
+        };
+        let meta_data = match &self.registration {
+            TxnRegistration::Explicit { metadata, .. } => metadata.to_btree_map(),
+            TxnRegistration::Autocommit => BTreeMap::new(),
+        };
+        LiveTransactionSnapshot {
+            transaction_id: relate_engine_api::format_transaction_id(self.database, self.txn_id),
+            database: self.database.to_owned(),
+            username: self.username.as_deref().unwrap_or("").to_owned(),
+            connection_id: String::new(),
+            client_address: None,
+            protocol: self.protocol.to_owned(),
+            start_time_utc_nanos: self.start_time_utc_nanos,
+            elapsed_nanos: self.started_at.elapsed().as_nanos(),
+            status: self.status,
+            status_details: self.status_details.to_owned(),
+            meta_data,
+            outer_transaction_id: None,
+            current_query,
         }
     }
 }
@@ -153,7 +175,6 @@ impl LiveTransactionRegistry {
         txn_id: u64,
         database: &'static str,
         principal: Option<&str>,
-        surface: SurfaceFacts,
         start_time_utc_nanos: i128,
         metadata: TxMetadata,
     ) -> ExplicitTxnRegistration {
@@ -162,11 +183,12 @@ impl LiveTransactionRegistry {
             txn_id,
             database,
             principal.map(ToOwned::to_owned),
-            surface,
             start_time_utc_nanos,
             web_time::Instant::now(),
-            Some(metadata),
-            Some(Arc::clone(&terminated)),
+            TxnRegistration::Explicit {
+                metadata,
+                terminated: Arc::clone(&terminated),
+            },
             TxnQuerySlot::Idle,
         );
         self.lock_entries().insert(txn_id, entry);
@@ -191,8 +213,6 @@ impl LiveTransactionRegistry {
             query_id,
             cypher.to_owned(),
             parameters,
-            relate_core::TransactionClock::begin().epoch_nanos(),
-            web_time::Instant::now(),
             Arc::clone(&progress),
             cancel,
         );
@@ -214,27 +234,21 @@ impl LiveTransactionRegistry {
     }
 
     /// Register a statement-scoped autocommit transaction and its query.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn enter_autocommit_query(
         self: &Arc<Self>,
         txn_id: u64,
         database: &'static str,
         principal: Option<&str>,
-        surface: SurfaceFacts,
         cypher: &str,
         parameters: BTreeMap<String, Value>,
         cancel: CancelToken,
     ) -> ActiveQueryGuard {
         let query_id = self.next_query_id.fetch_add(1, Ordering::Relaxed);
         let progress = Arc::new(LiveQueryProgress::new());
-        let now_utc = relate_core::TransactionClock::begin().epoch_nanos();
-        let now_inst = web_time::Instant::now();
         let state = ActiveQueryState::new(
             query_id,
             cypher.to_owned(),
             parameters,
-            now_utc,
-            now_inst,
             Arc::clone(&progress),
             cancel,
         );
@@ -242,11 +256,9 @@ impl LiveTransactionRegistry {
             txn_id,
             database,
             principal.map(ToOwned::to_owned),
-            surface,
-            now_utc,
-            now_inst,
-            None,
-            None,
+            state.start_time_utc_nanos,
+            state.started_at,
+            TxnRegistration::Autocommit,
             TxnQuerySlot::Running(state),
         );
         self.lock_entries().insert(txn_id, entry);
@@ -263,45 +275,9 @@ impl LiveTransactionRegistry {
 
 impl TransactionRegistry for LiveTransactionRegistry {
     fn list_transactions(&self) -> Vec<LiveTransactionSnapshot> {
-        let entries = self.lock_entries();
-        entries
+        self.lock_entries()
             .values()
-            .map(|entry| {
-                let current_query = match &entry.query {
-                    TxnQuerySlot::Idle => None,
-                    TxnQuerySlot::Running(q) => Some(LiveQuerySnapshot {
-                        query_id: format!("query-{}", q.query_id),
-                        query_text: q.query_text.clone(),
-                        parameters: q.parameters.clone(),
-                        start_time_utc_nanos: q.start_time_utc_nanos,
-                        elapsed_nanos: q.started_at.elapsed().as_nanos(),
-                        status: relate_engine_api::QueryStatus::Running,
-                        progress: q.progress.snapshot(),
-                    }),
-                };
-                LiveTransactionSnapshot {
-                    transaction_id: relate_engine_api::format_transaction_id(
-                        entry.database,
-                        entry.txn_id,
-                    ),
-                    database: entry.database.to_owned(),
-                    username: entry.username.as_deref().unwrap_or("").to_owned(),
-                    connection_id: entry.surface.connection_id.clone(),
-                    client_address: entry.surface.client_address.clone(),
-                    protocol: entry.surface.protocol.to_owned(),
-                    start_time_utc_nanos: entry.start_time_utc_nanos,
-                    elapsed_nanos: entry.started_at.elapsed().as_nanos(),
-                    status: entry.status,
-                    status_details: entry.status_details.to_owned(),
-                    meta_data: entry
-                        .metadata
-                        .as_ref()
-                        .map(TxMetadata::to_btree_map)
-                        .unwrap_or_default(),
-                    outer_transaction_id: None,
-                    current_query,
-                }
-            })
+            .map(LiveTransactionEntry::snapshot)
             .collect()
     }
 
@@ -324,8 +300,11 @@ impl TransactionRegistry for LiveTransactionRegistry {
         };
 
         entry.status = TransactionStatus::Terminated;
-        if let Some(ref terminated) = entry.terminated {
-            terminated.store(true, Ordering::Release);
+        match &entry.registration {
+            TxnRegistration::Explicit { terminated, .. } => {
+                terminated.store(true, Ordering::Release);
+            }
+            TxnRegistration::Autocommit => {}
         }
 
         let is_self = CURRENT_TXN_ID.with(|cell| cell.get() == Some(entry.txn_id));
@@ -391,12 +370,11 @@ impl Drop for ActiveQueryGuard {
         match &self.scope {
             ActiveQueryScope::Explicit { query_id } => {
                 let mut entries = self.registry.lock_entries();
-                let entry = entries
-                    .get_mut(&self.txn_id)
-                    .expect("explicit transaction must remain registered while active");
-                if let TxnQuerySlot::Running(ref q) = entry.query {
-                    if q.query_id == *query_id {
-                        entry.query = TxnQuerySlot::Idle;
+                if let Some(entry) = entries.get_mut(&self.txn_id) {
+                    if let TxnQuerySlot::Running(ref q) = entry.query {
+                        if q.query_id == *query_id {
+                            entry.query = TxnQuerySlot::Idle;
+                        }
                     }
                 }
             }

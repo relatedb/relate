@@ -73,8 +73,8 @@ mod where_placement;
 
 pub use crate::clause_kind::{
     clause_is_ddl_command, clause_is_with, clause_keyword, clause_mutates_store,
-    clause_projects_rows, clause_reads_graph, clause_writes_store, refused_arm_conclusion,
-    ClauseReadsGraph,
+    clause_projects_rows, clause_reads_graph, clause_terminates_transactions, clause_writes_store,
+    plan_terminates_transactions, refused_arm_conclusion, ClauseReadsGraph,
 };
 pub use crate::expr_text::expr_text;
 /// The plan-cache hit veto's one verb — the facade's admission calls it

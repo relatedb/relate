@@ -135,7 +135,21 @@ pub(crate) fn invertible_by_dropping_creates(op: &RedoOp, created: &HashSet<Enti
         RedoOp::SetRelProp { id, .. } | RedoOp::RemoveRelProp { id, .. } => {
             created.contains(&EntityId::Rel(*id))
         }
-        _ => false,
+        RedoOp::DeleteNode { .. }
+        | RedoOp::DeleteRel { .. }
+        | RedoOp::CreateIndex { .. }
+        | RedoOp::DropIndex { .. }
+        | RedoOp::CreateConstraint { .. }
+        | RedoOp::DropConstraint { .. }
+        | RedoOp::CatalogIndexDetail { .. }
+        | RedoOp::CatalogDerivedConstraint { .. }
+        | RedoOp::PutDatabase { .. }
+        | RedoOp::DropDatabase { .. }
+        | RedoOp::PutGraphType { .. }
+        | RedoOp::SetCurrentGraphType { .. }
+        | RedoOp::PullIdentityPut { .. }
+        | RedoOp::OntologySet { .. }
+        | RedoOp::OntologyDrop { .. } => false,
     }
 }
 

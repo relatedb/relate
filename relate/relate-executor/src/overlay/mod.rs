@@ -45,6 +45,17 @@ fn distinct_labels(labels: &[String]) -> Vec<&str> {
         .collect()
 }
 
+/// RAII guard detaching live query progress from the write scratch when dropped.
+pub(crate) struct QueryProgressGuard<'g, 'a> {
+    graph: &'g ExecGraph<'a>,
+}
+
+impl Drop for QueryProgressGuard<'_, '_> {
+    fn drop(&mut self) {
+        self.graph.set_query_progress(None);
+    }
+}
+
 /// Read view of committed graph plus optional overlay (ADR-0016).
 pub struct ExecGraph<'a> {
     base: &'a Graph,
@@ -597,6 +608,15 @@ impl<'a> ExecGraph<'a> {
         if let Some(scratch) = self.scratch {
             scratch.borrow_mut().set_progress(progress);
         }
+    }
+
+    /// Attach live query progress counters and return an RAII guard that detaches them on drop.
+    pub(crate) fn attach_query_progress(
+        &self,
+        progress: Option<std::sync::Arc<relate_engine_api::LiveQueryProgress>>,
+    ) -> QueryProgressGuard<'_, 'a> {
+        self.set_query_progress(progress);
+        QueryProgressGuard { graph: self }
     }
 
     /// Record names the statement declares: the `__`-prefixed ones are the

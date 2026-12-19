@@ -7,7 +7,7 @@ use relate::Value;
 use crate::common;
 
 use common::fixtures::connection;
-use common::rows::{rows_by_column, run};
+use common::rows::{assert_division_by_zero, rows_by_column, run};
 
 #[test]
 fn cross_connection_open_explicit_transaction_visibility() {
@@ -302,19 +302,6 @@ fn parallel_union_arms_with_show_and_terminate_transactions() {
 }
 
 #[test]
-fn read_access_mode_refuses_terminate_transactions() {
-    let mut conn = connection();
-    conn.set_access_mode(relate::AccessMode::Read);
-    let err = conn
-        .execute("TERMINATE TRANSACTIONS 'neo4j-transaction-1'")
-        .unwrap_err();
-    assert!(
-        err.to_string().to_lowercase().contains("read access mode"),
-        "expected read access mode refusal, got: {err}"
-    );
-}
-
-#[test]
 fn failed_explicit_transaction_remains_registered_until_rollback() {
     let db = relate::Database::open(":memory:").expect("open db");
     let mut conn_a = db.connect().expect("connect a");
@@ -322,7 +309,7 @@ fn failed_explicit_transaction_remains_registered_until_rollback() {
 
     conn_a.begin().expect("begin");
     // Run a statement that fails semantically
-    let _ = conn_a.execute("CREATE (:Person {name: 1/0})");
+    assert_division_by_zero(&mut conn_a, "CREATE (:Person {name: 1/0})");
 
     // The failed transaction must remain visible in SHOW TRANSACTIONS
     let res = run(&mut conn_b, "SHOW TRANSACTIONS YIELD transactionId");

@@ -195,11 +195,11 @@ impl WriteScratch {
         )
     }
 
-    /// Build a scratch at `snapshot_ts` carrying `statement` and
-    /// `existence_deferral` at `catalog_epoch` — the one constructor
+    /// Build a scratch at `snapshot_ts` carrying `statement`,
+    /// `existence_deferral` and optional `progress` at `catalog_epoch` — the one constructor
     /// [`Self::new`] and [`Self::rebase`] share, so the rebase survivor set
     /// is exactly the [`StatementState`], the transaction-spanning
-    /// existence deferral and the epoch handed over here.
+    /// existence deferral, the epoch and the progress handle handed over here.
     fn with_statement(
         snapshot_ts: u64,
         statement: StatementState,
@@ -686,7 +686,7 @@ impl WriteScratch {
     }
 }
 
-pub mod rollback;
+mod rollback;
 
 #[cfg(test)]
 pub(crate) use rollback::invertible_by_dropping_creates;

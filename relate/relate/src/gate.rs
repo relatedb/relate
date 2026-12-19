@@ -66,6 +66,7 @@ pub(crate) struct ResultStamp {
     /// admitted it as the whole statement, and dispatch runs the checkpoint
     /// before the executor answers the row.
     pub(crate) calls_checkpoint: bool,
+    pub(crate) terminates_transactions: bool,
     /// The statement's transaction-mixing class (ADR-0667) — exclusive
     /// by construction (see [`MixClass`]).
     pub(crate) mix_class: MixClass,
@@ -182,16 +183,13 @@ impl Connection {
             crate::stats::ValuePricing::FromValues,
         )?;
         let has_absent_tokens = crate::plan_footprint::plan_has_absent_tokens(&logical);
-        Ok((
-            crate::plan_coherence::AdmittedPlan::new(
-                std::sync::Arc::new(logical),
-                crate::plan_coherence::PlanCoherence {
-                    stamps,
-                    has_absent_tokens,
-                },
-            ),
-            stamp,
-        ))
+        let coherence = crate::plan_coherence::PlanCoherence {
+            stamps,
+            has_absent_tokens,
+        };
+        let plan =
+            crate::plan_coherence::AdmittedPlan::new(std::sync::Arc::new(logical), coherence);
+        Ok((plan, stamp))
     }
 
     /// Plan and classify under one [`relate_core::AutoLiteralGuard`] so
@@ -270,14 +268,11 @@ impl Connection {
         use relate_planner::PatternStats;
         let pair = self.inner.test_plan_consult.lock().unwrap().clone();
         if let Some((label, property)) = pair {
-            let named_label = |name: &str| {
-                relate_names::unresolved::<relate_names::LabelId>(
-                    relate_names::SmallName::from_name(name),
-                )
-            };
-            let named =
-                |name: &str| relate_names::unresolved(relate_names::SmallName::from_name(name));
-            let _ = stats.key_stats(&named_label(&label), &named(&property));
+            let nl = relate_names::unresolved::<relate_names::LabelId>(
+                relate_names::SmallName::from_name(&label),
+            );
+            let np = relate_names::unresolved(relate_names::SmallName::from_name(&property));
+            let _ = stats.key_stats(&nl, &np);
         }
     }
 
@@ -355,6 +350,7 @@ impl Connection {
             .iter()
             .any(|name| name == CHECKPOINT_PROCEDURE);
         passes(self.checkpoint_gate_error(logical, calls_checkpoint))?;
+        let terminates_transactions = relate_planner::plan_terminates_transactions(logical);
         // ADR-0116 §2/§4: admin-use and namespace gates run in one shared
         // order across both fresh compilation and call-free cache hits.
         self.run_namespace_gates(logical, namespace)?;
@@ -379,6 +375,7 @@ impl Connection {
             namespace,
             qtype,
             calls_checkpoint,
+            terminates_transactions,
             ontology_schema_update,
             statement_writes,
         )?;
@@ -431,11 +428,13 @@ impl Connection {
         } else {
             QueryType::Read
         };
+        let terminates_transactions = relate_planner::plan_terminates_transactions(logical);
         self.finish_access_and_mixing_gates(
             logical,
             namespace,
             qtype,
             false,
+            terminates_transactions,
             false,
             statement_writes,
         )
@@ -456,16 +455,23 @@ impl Connection {
 
     /// The shared ADR-0742 access-mode and ADR-0667 transaction-mixing tail,
     /// producing the statement's [`ResultStamp`].
+    #[allow(clippy::too_many_arguments)]
     fn finish_access_and_mixing_gates(
         &self,
         logical: &LogicalPlan,
         namespace: ListedNamespace,
         qtype: QueryType,
         calls_checkpoint: bool,
+        terminates_transactions: bool,
         ontology_schema_update: bool,
         statement_writes: bool,
     ) -> Result<ResultStamp> {
-        passes(self.access_mode_gate_error(logical, namespace, calls_checkpoint))?;
+        passes(self.access_mode_gate_error(
+            logical,
+            namespace,
+            calls_checkpoint,
+            terminates_transactions,
+        ))?;
         let mix_class = mixing_class(qtype, ontology_schema_update, statement_writes)?;
         passes(self.mixing_gate_error(mix_class))?;
         let write_route = statement_writes || ontology_schema_update;
@@ -474,6 +480,7 @@ impl Connection {
             qtype,
             write_route,
             calls_checkpoint,
+            terminates_transactions,
             mix_class,
         })
     }
@@ -505,10 +512,9 @@ impl Connection {
             None
         } else if !logical.is_standalone_call_shape() {
             Some(ce_messages::checkpoint_standalone_only())
-        } else if self.in_transaction() {
-            Some(ce_messages::checkpoint_in_transaction())
         } else {
-            None
+            self.in_transaction()
+                .then(ce_messages::checkpoint_in_transaction)
         }
     }
 
@@ -535,13 +541,12 @@ impl Connection {
         logical: &LogicalPlan,
         namespace: ListedNamespace,
         calls_checkpoint: bool,
+        terminates_transactions: bool,
     ) -> Option<Error> {
         // `db.checkpoint` (ADR-0839) and `TERMINATE TRANSACTIONS` write; READ refuses both.
         (self.effective_access_mode() == crate::AccessMode::Read
-            && (plan_mutates_store(logical)
-                || calls_checkpoint
-                || crate::procedures::plan_terminates_transactions(logical)))
-        .then(|| ce_messages::write_in_read_access_mode(namespace.namespace().as_str()))
+            && (plan_mutates_store(logical) || calls_checkpoint || terminates_transactions))
+            .then(|| ce_messages::write_in_read_access_mode(namespace.namespace().as_str()))
     }
 
     /// The namespace a planned statement routes to: its `USE` target, or
@@ -574,7 +579,7 @@ impl Connection {
         // `calls_checkpoint` is `false`: this is asked only of a statement
         // safe mode's shape rules refused, and no rule refuses
         // `CALL db.checkpoint()`.
-        self.access_mode_gate_error(&logical, namespace, false)
+        self.access_mode_gate_error(&logical, namespace, false, false)
             .or_else(|| crate::ensure_writable(&self.inner).err())
     }
 
@@ -743,8 +748,8 @@ impl Connection {
         }
         composed_system_offence(logical)
             .map(|offence| match offence {
-                SystemComposition::ClausesNotAllowed(clause) => {
-                    ce_messages::clauses_not_allowed_on_system_database(clause)
+                SystemComposition::ClausesNotAllowed(c) => {
+                    ce_messages::clauses_not_allowed_on_system_database(c)
                 }
                 SystemComposition::GraphTypeNotAlone => {
                     ce_messages::graph_type_composed_on_system_database()
@@ -755,7 +760,7 @@ impl Connection {
             })
             .or_else(|| {
                 unsupported_system_clause_names(logical)
-                    .map(|clauses| ce_messages::unsupported_system_clauses(&clauses))
+                    .map(|c| ce_messages::unsupported_system_clauses(&c))
             })
     }
 
@@ -861,11 +866,8 @@ mod tests {
                 ("__AUTO_INT_1__".to_string(), Value::Int(b)),
             ])
         };
-        let (plan, stamp, facts) = compile_plan(
-            &conn,
-            "MATCH (n) WHERE $__AUTO_INT_0__ = $__AUTO_INT_1__ CREATE (:Z)",
-            &literals(1, 2),
-        );
+        let query = "MATCH (n) WHERE $__AUTO_INT_0__ = $__AUTO_INT_1__ CREATE (:Z)";
+        let (plan, stamp, facts) = compile_plan(&conn, query, &literals(1, 2));
         assert_eq!(stamp.qtype, QueryType::Read);
         for (a, b, want) in [
             (2, 2, QueryType::Write),
@@ -891,7 +893,7 @@ mod tests {
             read_facts,
             CachedGateFacts::CallFree {
                 has_in_transactions: false,
-                statement_writes: false,
+                statement_writes: false
             }
         );
         let cached_read_stamp = conn
@@ -909,7 +911,7 @@ mod tests {
             write_facts,
             CachedGateFacts::CallFree {
                 has_in_transactions: false,
-                statement_writes: true,
+                statement_writes: true
             }
         );
         let cached_write_stamp = conn
@@ -967,11 +969,8 @@ mod tests {
         let params = BTreeMap::new();
 
         // Compile a query calling built-in read-only procedure `db.labels`
-        let (plan, stamp1, facts) = compile_plan(
-            &conn,
-            "CALL db.labels() YIELD label RETURN label",
-            &BTreeMap::new(),
-        );
+        let label_q = "CALL db.labels() YIELD label RETURN label";
+        let (plan, stamp1, facts) = compile_plan(&conn, label_q, &BTreeMap::new());
         assert_eq!(facts, CachedGateFacts::HasCalls);
         assert_eq!(stamp1.qtype, QueryType::Read);
 

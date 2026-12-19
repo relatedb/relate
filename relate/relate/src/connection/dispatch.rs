@@ -85,35 +85,6 @@ impl Connection {
         )
     }
 
-    fn enter_statement(
-        &self,
-        open_txn: Option<&OpenTxn>,
-        database: &'static str,
-        cypher: &str,
-        params: &BTreeMap<String, Value>,
-        token: &CancelToken,
-    ) -> crate::tx_registry::ActiveQueryGuard {
-        if let Some(txn) = open_txn.filter(|t| t.is_explicit()) {
-            self.inner.tx_registry.enter_explicit_query(
-                txn.txn_id,
-                cypher,
-                params.clone(),
-                token.clone(),
-            )
-        } else {
-            let txn_id = self.inner.next_txn_id.fetch_add(1, Ordering::SeqCst);
-            self.inner.tx_registry.enter_autocommit_query(
-                txn_id,
-                database,
-                self.principal.as_deref(),
-                crate::tx_registry::SurfaceFacts::embedded(),
-                cypher,
-                params.clone(),
-                token.clone(),
-            )
-        }
-    }
-
     /// The normal statement dispatch: explicit-transaction overlay,
     /// auto-commit write, or snapshot read — routed by the statement's
     /// target namespace (ADR-0116 §3, §4, §10; ADR-0117 §2).
@@ -130,21 +101,37 @@ impl Connection {
         let parse_plan_ns =
             crate::commit_timing::elapsed_nanos(facts.timing_on.then_some(facts.started));
         let logical = facts.plan.logical.as_ref();
-        let open_txn = self.txn.open().map(|b| &**b);
-        let query_guard = self.enter_statement(
-            open_txn,
-            facts.stamp.namespace.as_str(),
-            cypher,
-            params,
-            token,
-        );
-        let progress = query_guard.progress();
+        let (query_guard, open_txn) = match self.txn.open().map(|b| &**b) {
+            Some(txn) if txn.is_explicit() => (
+                self.inner.tx_registry.enter_explicit_query(
+                    txn.txn_id,
+                    cypher,
+                    params.clone(),
+                    token.clone(),
+                ),
+                Some(txn),
+            ),
+            other => {
+                let txn_id = self.inner.next_txn_id.fetch_add(1, Ordering::SeqCst);
+                (
+                    self.inner.tx_registry.enter_autocommit_query(
+                        txn_id,
+                        facts.stamp.namespace.as_str(),
+                        self.principal.as_deref(),
+                        cypher,
+                        params.clone(),
+                        token.clone(),
+                    ),
+                    other,
+                )
+            }
+        };
         let run = StatementRun {
             params,
             cypher,
             token,
             profile_metrics,
-            query_progress: Some(progress),
+            query_progress: Some(query_guard.progress()),
         };
         let arm = if let Err(e) = self.run_checkpoint_call(facts.stamp.calls_checkpoint) {
             ArmRun::NotAdmitted(Err(e))
@@ -152,8 +139,13 @@ impl Connection {
             self.txn_arm(txn, facts, &run)
                 .unwrap_or_else(ArmRun::Refused)
         } else if self.auto_commit_write(facts.stamp.write_route) {
-            let request =
-                self.exec_request(logical, params, cypher, profile_metrics, Some(progress));
+            let request = self.exec_request(
+                logical,
+                run.params,
+                run.cypher,
+                run.profile_metrics,
+                run.query_progress,
+            );
             match commit_write(
                 &self.inner,
                 &request,

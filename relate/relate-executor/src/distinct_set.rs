@@ -382,6 +382,25 @@ where
     Ok(true)
 }
 
+/// The one first-seen dedup of a list by a Cypher [`Value`] key: the [`GroupKey`]
+/// equivalence relation decides set membership, the first item with an equivalent key
+/// is kept, and the output stays in input order.
+pub(crate) fn dedup_first_seen_by<T, F: FnMut(&T) -> Value>(
+    items: Vec<T>,
+    mut key: F,
+) -> Result<Vec<T>> {
+    let mut seen = DistinctSet::default();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let val = key(&item);
+        if seen.insert_value(&val)? {
+            out.push(item);
+        }
+    }
+    drop(seen);
+    Ok(out)
+}
+
 /// The one first-seen dedup of a value list: the [`GroupKey`] equivalence
 /// relation decides set membership, the first equivalent value is kept, and
 /// the output stays in input order. Both value-list dedup sites call this —
@@ -391,27 +410,7 @@ where
 /// through the charged [`DistinctSet`]; the set and its charge are released
 /// before return because only the returned values outlive the set.
 pub(crate) fn dedup_first_seen(vals: Vec<Value>) -> Result<Vec<Value>> {
-    let mut seen = DistinctSet::default();
-    let mut out = Vec::with_capacity(vals.len());
-    for value in vals {
-        if seen.insert_value(&value)? {
-            out.push(value);
-        }
-    }
-    drop(seen);
-    Ok(out)
-}
-
-/// Deduplicate items by standard hash equality, preserving first-seen order.
-pub(crate) fn dedup_first_seen_hash<T: Eq + Hash + Clone>(items: Vec<T>) -> Vec<T> {
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        if seen.insert(item.clone()) {
-            out.push(item);
-        }
-    }
-    out
+    dedup_first_seen_by(vals, Clone::clone)
 }
 
 #[cfg(test)]

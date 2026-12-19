@@ -200,23 +200,6 @@ fn duration_from_nanos(nanos: u128) -> Value {
 /// (`TERMINATE TRANSACTIONS ['a','a','b']` gives two). A cross-row dedup
 /// would collapse the former to one row and a whole-set scan would repeat
 /// the latter per input row; both were observed before this fix.
-fn terminate_outcome_row(outcome: &relate_engine_api::TerminateOutcome) -> Row {
-    catalog_row([
-        (
-            "transactionId",
-            Value::String(outcome.transaction_id().into()),
-        ),
-        (
-            "username",
-            outcome
-                .username()
-                .map(|u| Value::String(u.into()))
-                .unwrap_or(Value::Null),
-        ),
-        ("message", Value::String(outcome.message().into())),
-    ])
-}
-
 pub(crate) fn terminate_transactions_rows(
     graph: &ExecGraph<'_>,
     c: &relate_parser::TerminateTransactionsClause,
@@ -246,7 +229,10 @@ pub(crate) fn terminate_transactions_rows(
         if ids.is_empty() {
             return Err(relate_core::ce_messages::missing_transaction_id());
         }
-        let deduped = crate::distinct_set::dedup_first_seen_hash(ids);
+        let deduped = crate::distinct_set::dedup_first_seen_by(ids, |id| match id {
+            Some(s) => Value::String(s.as_str().into()),
+            None => Value::Null,
+        })?;
         let out_rows = deduped
             .into_iter()
             .map(|id| match id {
@@ -265,6 +251,23 @@ pub(crate) fn terminate_transactions_rows(
             .collect();
         Ok(out_rows)
     })
+}
+
+fn terminate_outcome_row(outcome: &relate_engine_api::TerminateOutcome) -> Row {
+    catalog_row([
+        (
+            "transactionId",
+            Value::String(outcome.transaction_id().into()),
+        ),
+        (
+            "username",
+            outcome
+                .username()
+                .map(|u| Value::String(u.into()))
+                .unwrap_or(Value::Null),
+        ),
+        ("message", Value::String(outcome.message().into())),
+    ])
 }
 
 #[cfg(test)]

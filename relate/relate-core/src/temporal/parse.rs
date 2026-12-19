@@ -482,9 +482,8 @@ pub fn datetime_from_epoch(seconds: i64, nanos: i64) -> Result<Temporal> {
 
 /// Construct a UTC `Temporal::DateTime` from wide nanoseconds since UNIX epoch.
 pub fn datetime_from_epoch_nanos(nanos: i128) -> Result<Temporal> {
-    let (secs, sub) = super::split_seconds(nanos);
-    let secs = i64::try_from(secs).map_err(|_| super::range_err())?;
-    datetime_from_epoch(secs, sub as i64)
+    let (secs, sub) = super::split_seconds_checked(nanos)?;
+    datetime_from_epoch(secs, i64::from(sub))
 }
 
 pub fn datetime_from_epoch_millis(ms: i64) -> Result<Temporal> {

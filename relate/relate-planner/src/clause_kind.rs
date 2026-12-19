@@ -252,6 +252,20 @@ fn catalog_command_class(command: &relate_parser::Clause) -> ClauseClass {
     }
 }
 
+/// Whether the clause is a `TERMINATE TRANSACTIONS` command.
+pub fn clause_terminates_transactions(clause: &relate_ir::Clause) -> bool {
+    matches!(
+        clause,
+        relate_ir::Clause::Catalog(c) if matches!(**c, relate_parser::Clause::TerminateTransactions(_))
+    )
+}
+
+/// Whether `plan` contains a `TERMINATE TRANSACTIONS` clause, walked through
+/// the canonical plan descent. Refused in READ access mode (ADR-0742).
+pub fn plan_terminates_transactions(plan: &crate::LogicalPlan) -> bool {
+    crate::plan_any_clause(plan, &mut clause_terminates_transactions)
+}
+
 /// Classify one IR clause; see [`ClauseClass`] for the rules.
 ///
 /// Both matches are exhaustive on purpose — no `_ =>` fallback — so a

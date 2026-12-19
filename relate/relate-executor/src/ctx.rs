@@ -243,6 +243,51 @@ impl<'a> QueryCtx<'a> {
     pub(crate) fn progress(&self) -> &relate_engine_api::LiveQueryProgress {
         progress_or_noop(self.query_progress)
     }
+
+    /// Build a thread-shareable worker context by exhaustively destructuring `self`,
+    /// dropping the `!Sync` `batch_commit` sink.
+    pub(crate) fn for_worker(&self) -> WorkerQueryCtx<'a> {
+        let QueryCtx {
+            query_text,
+            principal,
+            batch_commit: _,
+            tx_registry,
+            query_progress,
+        } = *self;
+        WorkerQueryCtx {
+            query_text,
+            principal,
+            tx_registry,
+            query_progress,
+        }
+    }
+}
+
+/// The `Sync` subset of [`QueryCtx`] safe to hand across worker threads
+/// in parallel union arms (ADR-0737).
+///
+/// Dropped fields:
+/// - `batch_commit`: the `&dyn BatchCommit` trait object is `!Sync` and
+///   carries write-scratch transaction commit state; parallel arms run only
+///   read-only stages (`arms_run_parallel`), so no batch commit can occur.
+#[derive(Clone, Copy)]
+pub(crate) struct WorkerQueryCtx<'a> {
+    pub query_text: &'a str,
+    pub principal: Option<&'a str>,
+    pub tx_registry: Option<&'a dyn relate_engine_api::TransactionRegistry>,
+    pub query_progress: Option<&'a std::sync::Arc<relate_engine_api::LiveQueryProgress>>,
+}
+
+impl<'a> WorkerQueryCtx<'a> {
+    pub(crate) fn into_query_ctx(self) -> QueryCtx<'a> {
+        QueryCtx {
+            query_text: self.query_text,
+            principal: self.principal,
+            batch_commit: None,
+            tx_registry: self.tx_registry,
+            query_progress: self.query_progress,
+        }
+    }
 }
 
 /// Per-part view of the planner's `PlanPart` strategies for one stage part (ADR-0737).

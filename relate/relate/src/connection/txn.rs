@@ -227,12 +227,6 @@ impl Terminates for crate::tx_registry::ExplicitTxnRegistration {
     }
 }
 
-impl Terminates for () {
-    fn is_terminated(&self) -> bool {
-        false
-    }
-}
-
 /// Health of an open transaction: either `Active` with its kind-specific state,
 /// or terminally `Failed { error: E, registration: Option<Reg> }` with no active statement pre-state.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -319,7 +313,7 @@ impl<Pre, E, Reg> TxnHealth<Pre, E, Reg> {
     ) where
         Reg: Terminates,
     {
-        match std::mem::replace(self, Self::Active(TxnKind::Batch { pre_state: None })) {
+        match std::mem::replace(self, Self::Active(TxnKind::batch())) {
             Self::Active(TxnKind::Explicit { registration, .. }) => {
                 let is_term = registration.is_terminated();
                 *self = Self::Failed {
@@ -337,7 +331,7 @@ impl<Pre, E, Reg> TxnHealth<Pre, E, Reg> {
                         return;
                     }
                 }
-                *self = Self::Active(TxnKind::Batch { pre_state: None });
+                *self = Self::Active(TxnKind::batch());
             }
             failed @ Self::Failed { .. } => {
                 *self = failed;
@@ -594,7 +588,6 @@ impl Connection {
                     txn_id,
                     self.namespace.as_str(),
                     self.principal.as_deref(),
-                    crate::tx_registry::SurfaceFacts::embedded(),
                     clock.epoch_nanos(),
                     metadata.clone(),
                 );

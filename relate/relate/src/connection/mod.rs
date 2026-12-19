@@ -36,7 +36,7 @@ pub use outcome::{Executed, ExecutionFailure};
 pub use stream::StreamEvent;
 pub(crate) use txn::TxnSlot;
 #[cfg(test)]
-pub(crate) use txn::{BatchCommitAction, TxnHealth, TxnKind, TxnMode};
+pub(crate) use txn::{BatchCommitAction, Terminates, TxnHealth, TxnKind, TxnMode};
 
 /// Test hook for the processing-memory load test (ADR-0333). Unset in
 /// production, so admission does not sleep. A positive value holds the

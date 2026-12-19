@@ -65,6 +65,8 @@ fn a_read_mode_refuses_every_writing_statement_class() {
         // this arm alone guards the calls the rewrite never produces
         // (the ontology family writes this way)
         "CALL db.createLabel('Probe')",
+        // TERMINATE TRANSACTIONS (ADR-0742)
+        "TERMINATE TRANSACTIONS 'neo4j-transaction-1'",
         // EXPLAIN-wrapped: the gate is plan-based, like its siblings
         "EXPLAIN CREATE (:Probe {k: 1})",
     ] {
