@@ -116,6 +116,10 @@ pub struct CorpusReport {
     pub config: CorpusConfigReport,
     /// Where the graph came from, in one line (the graph-benchmark-ldbc store origin, or
     /// the fraud generator / fixture).
+    ///
+    /// Decided (REL8-3379): this stays a one-line string. A typed
+    /// graph-provenance enum would need a [`CORPUS_SCHEMA`] bump for an
+    /// interface change with little gain.
     pub graph: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fraud: Option<FraudReport>,

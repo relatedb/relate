@@ -47,6 +47,12 @@ pub enum FraudCheck {
     /// on the sample fixture.
     Rows(Expected),
     /// No answer check: the `kept` entries, whose oracle is prose notes.
+    ///
+    /// Decided (REL8-3379): the oracle keeps this explicit `"check": "none"`
+    /// entry. Dropping it so that absence from the table means "no check"
+    /// would change the oracle format and route non-executing entries to
+    /// the generated graph silently; the explicit form is the clearer one
+    /// and removing it is not a pure dedup.
     None,
 }
 
