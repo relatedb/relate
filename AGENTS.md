@@ -474,6 +474,18 @@ Process, not code shape:
   `agent-dx`. Bug = its Area + `correctness`; speed = + `perf`. Missing
   label or project = invisible to night-shift queries and dashboards.
   `issue update --labels` REPLACES the label set (no add-label form)
+- **Create Linear tickets one at a time, with a read-back — never in a
+  loop.** A bulk `linear issue create` loop drifts by one the moment a
+  single create returns no parseable id: the retry makes a duplicate and
+  every later title, body, label and priority lands on the wrong ticket
+  (REL8-3821..3827 shipped with shifted bodies while implementers were
+  already dispatched). Take the new identifier from the `url:` line only
+  (the output echoes the description, which may quote other `REL8-NNNN`
+  ids), never retry blind (search by title for a ticket the failed call
+  may have made first), and after each create read the ticket back and
+  assert its title and first body line before using the id. After a
+  batch, audit every child with one GraphQL query before announcing the
+  ids or dispatching work from them
 - **A card created in response to a public GitHub issue starts in
   `Triage`** — never Backlog, Todo or Agent Backlog. Triage is the
   owner's intake: the owner decides what leaves it for Todo. The card
