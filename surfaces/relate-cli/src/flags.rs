@@ -14,6 +14,7 @@ pub(crate) mod env;
 mod knob;
 mod lifecycle;
 pub(crate) use lifecycle::LifecycleCommand;
+mod history;
 mod load_csv;
 mod output;
 mod param;
@@ -118,6 +119,8 @@ pub(crate) struct SessionFlags {
     pub load: Option<String>,
     /// `--classify` plan-only run, valid only in `query` verb scope (ADR-0773).
     pub classify: bool,
+    /// `--history`; `None` defers to `RELATE_HISTORY` then the location rule (ADR-0945).
+    pub history: Option<crate::history::HistorySetting>,
 }
 
 impl SessionFlags {
@@ -392,6 +395,7 @@ fn apply_flag(
         .or_else(|| output::apply(arg, args, i, state, scope))
         .or_else(|| knob::apply(arg, args, i, state, scope))
         .or_else(|| param::apply(arg, args, i, state, scope))
+        .or_else(|| history::apply(arg, args, i, state, scope))
         .or_else(|| apply_core_flag(arg, args, i, state, agent, scope))
 }
 

@@ -13,8 +13,10 @@
 //! the CLI half — batch-only, a plan artifact suppressing only its own note,
 //! a failed run taking no note, and the pinned wording.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{self, Read};
+use std::rc::Rc;
 
 use relate::StatementEffect;
 use relate_formatter::{Formatter, Mode};
@@ -23,6 +25,7 @@ use relate_splitter::split_statements;
 
 use crate::eggs;
 use crate::exec_query::{self, RenderOpts};
+use crate::history::{self, HistorySetting, SessionHistory};
 use crate::progress::{Position, TxnBook};
 use crate::VERSION;
 use crate::{errors, exit_flushed, print_error, repl, telemetry, zero_effect};
@@ -96,6 +99,12 @@ fn warn_open_transaction(
     }
 }
 
+/// ADR-0945 §7: the history file is rewritten with the list when the
+/// session ends — one step both interactive exits run.
+fn persist_history(exec: &Exec<'_>) {
+    exec.history.borrow_mut().persist();
+}
+
 /// Close the database, then exit through [`exit_flushed`]. `process::exit`
 /// skips the engine's persist-on-drop checkpoint, so a persistent database
 /// checkpoints here; that pins the `--snapshot-format` codec into
@@ -108,19 +117,25 @@ fn exit_closed(exec: &mut Exec<'_>, code: i32) -> ! {
     // bootstrap), as `query_ctx.storage`; consult it here rather than
     // re-deriving it from the database path.
     let code = final_checkpoint(exec.db, exec.query_ctx.storage, code);
+    persist_history(exec);
     exit_flushed(exec.telemetry, code)
 }
 
 /// The interactive tail shared by the plain shell and the extension
 /// (ADR-0279): print the banner, then run the prompt loop. Returns the REPL
 /// exit code; the caller owns the final checkpoint and the process exit.
-fn run_repl(exec: &mut Exec<'_>) -> i32 {
+fn run_repl(exec: &mut Exec<'_>, history_setting: &HistorySetting) -> i32 {
     let banner = format!("Relate {VERSION}. End statements with ;  (.quit to exit)");
     let human = exec.query_ctx.is_human_repl();
     if !eggs::print_banner(human, &banner) {
         println!("{banner}");
     }
-    repl::run_interactive(&eggs::prompt_style(human), |input| {
+    // ADR-0945: the one session list, shared by the editor's recall, the
+    // `.history` command (through `exec`) and the history file.
+    let history = Rc::new(RefCell::new(SessionHistory::open(history_setting)));
+    exec.history = Rc::clone(&history);
+    repl::run_interactive(&eggs::prompt_style(human), &history, |input| {
+        history.borrow_mut().record(input);
         exec_relate_input(exec, input);
     })
 }
@@ -161,7 +176,8 @@ pub(crate) fn run_import_interactive(
         }
     };
     let mut exec = Exec::interactive(db, conn, db_path, storage, telemetry);
-    let code = run_repl(&mut exec);
+    let code = run_repl(&mut exec, &HistorySetting::resolve(None));
+    persist_history(&exec);
     // The importing command layers own their final checkpoint, so warn
     // about an open transaction here, before it runs (ADR-0164).
     // Interactive, so the exit code is unchanged.
@@ -213,6 +229,8 @@ pub(crate) struct RunOpts<'a> {
     /// `--classify` (ADR-0773): classify each statement through
     /// `Connection::classify` instead of executing it.
     pub(crate) classify: bool,
+    /// The resolved statement-history setting (ADR-0945).
+    pub(crate) history: HistorySetting,
     /// The engine open configuration, bundled as the type
     /// `Database::open_with` takes rather than carried field-by-field.
     pub(crate) open: relate::OpenOptions,
@@ -269,6 +287,10 @@ struct Exec<'a> {
     /// verbs drive and the failure site reads a snapshot from. Idle in
     /// the shell, where no run reports progress.
     txn_book: TxnBook,
+    /// The statement history: the interactive shell's one list, or an
+    /// [`SessionHistory::off`] list in a piped or `-c` run, which records
+    /// nothing and has nothing to list.
+    history: Rc<RefCell<SessionHistory>>,
 }
 
 impl Exec<'_> {
@@ -295,6 +317,7 @@ impl Exec<'_> {
             query_ctx,
             txn_ledger: StatementEffect::None,
             txn_book: TxnBook::new(),
+            history: Rc::new(RefCell::new(SessionHistory::off())),
         }
     }
 
@@ -420,7 +443,7 @@ pub(crate) fn run_relate(opts: RunOpts<'_>) -> ! {
             exit_closed(&mut exec, code);
         }
         Session::Repl => {
-            let code = run_repl(&mut exec);
+            let code = run_repl(&mut exec, &opts.history);
             exit_closed(&mut exec, code);
         }
     }
@@ -456,6 +479,10 @@ fn exec_relate_input(exec: &mut Exec<'_>, input: &str) -> i32 {
 }
 
 fn exec_relate_stmt(exec: &mut Exec<'_>, stmt: &str, at: Option<Position>) -> i32 {
+    // ADR-0945: `history::parse` owns what a `.history` line is.
+    if let Some(command) = history::parse(stmt) {
+        return history::run(command, &mut exec.history.borrow_mut());
+    }
     let cmd = stmt.split_whitespace().next().unwrap_or("");
     match cmd {
         ".quit" | ".exit" | "EXIT" | "exit" => {
@@ -466,6 +493,7 @@ fn exec_relate_stmt(exec: &mut Exec<'_>, stmt: &str, at: Option<Position>) -> i3
             println!("  Cypher statement ending with ;");
             println!("  .begin / .commit / .rollback / .checkpoint");
             println!("  .info");
+            println!("  .history [N] [TEXT] | .history clear");
             println!("  .timer on|off");
             println!("  .timeout [DURATION|off]");
             println!("  .quit");

@@ -335,6 +335,14 @@ pub(crate) const OPTION_ENTRIES: &[OptionEntry] = &[
         flags: &["--load-csv-remote"],
     },
     OptionEntry {
+        headline: "  --history VALUE      Interactive shell history: a file path, in-memory or disable",
+        continuation: &[
+            "                       (default: .relate/history in a project with a .relate folder,",
+            "                       else ~/.relate/history; RELATE_HISTORY)",
+        ],
+        flags: &["--history"],
+    },
+    OptionEntry {
         headline: "  --namespace NAME     Session namespace ({namespaces}; default neo4j)",
         continuation: &[],
         flags: &["--namespace"],

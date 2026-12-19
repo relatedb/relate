@@ -1,14 +1,16 @@
 # Dot-Commands Reference
 
-The interactive shell implements exactly **eight** dot-commands. Dot-commands
+The interactive shell implements exactly **nine** dot-commands. Dot-commands
 are entered at the `cypher>` prompt and are **line-based**: they submit on
 Enter and do not require a trailing `;` (a `;` is tolerated). Any other
 command starting with `.` fails with `Error: unknown command <name>` (exit 1
 in non-interactive mode).
 
 On a TTY the prompt is a rustyline editor (ADR-0073): arrow keys, Home/End,
-and emacs bindings edit the current line, and up/down walk in-session
-history. There is no tab completion or persistent history file. Piped
+and emacs bindings edit the current line, and up/down and Ctrl-R walk the
+session history (ADR-0945), which persists in `.relate/history` or
+`$HOME/.relate/history` (`--history` / `RELATE_HISTORY`). There is no tab
+completion. Piped
 stdin stays a plain reader. Cypher statements submit on a terminating
 top-level `;`; until then the continuation prompt `   ...> ` keeps reading.
 A blank line does not submit a pending statement. Ctrl-C clears the
@@ -26,8 +28,9 @@ pending buffer and returns to `cypher>`.
 | `.checkpoint` | Force an immediate checkpoint (snapshot + WAL recycle) |
 | `.info` | Store metadata, live counts, and the current catalog |
 | `.timer on\|off` | Toggle per-statement wall-clock timing (default off) |
+| `.history [N] [TEXT]` / `.history clear` | List, filter or clear the shell's statement history (interactive only) |
 
-All eight commands work identically in the interactive shell and in piped
+All nine commands work identically in the interactive shell and in piped
 stdin. In piped stdin the batch is fail-fast: the first failing statement
 stops the run and the process exits with that statement's code: `6` for a
 rejected statement (syntax, semantic or type error), `5` for a conflict, `1`
@@ -44,8 +47,40 @@ cypher> .help
   Cypher statement ending with ;
   .begin / .commit / .rollback / .checkpoint
   .info
+  .history [N] [TEXT] | .history clear
   .timer on|off
   .quit
+```
+
+### `.history`
+
+Lists, filters or clears the interactive shell's statement history
+(ADR-0945). One entry is one submitted input, a multi-line statement staying
+one entry; `.history` commands are never recorded and a repeated entry moves
+to the end.
+
+| Form | Effect |
+|------|--------|
+| `.history` | Print the last 5 entries |
+| `.history N` | Print the last `N` entries |
+| `.history [N] TEXT` | Print the last 5 (or `N`) entries containing `TEXT` (case-sensitive) |
+| `.history clear` | Drop every entry and truncate the history file |
+
+Entries print oldest first, numbered by position in the whole history, so a
+filtered listing keeps each entry's own number. A zero or oversized `N`
+prints `Usage: .history [N] [TEXT] | .history clear` (exit 1). Piped and
+`-c` runs keep no history, so `.history` prints nothing there. See
+[`--history`](../api/cli/spec.md) for the file, its location and
+`RELATE_HISTORY`.
+
+```
+cypher> RETURN 1;
+cypher> MATCH (n) RETURN count(n);
+cypher> .history 2
+  1  RETURN 1;
+  2  MATCH (n) RETURN count(n);
+cypher> .history count
+  2  MATCH (n) RETURN count(n);
 ```
 
 ### `.quit` / `.exit`

@@ -59,4 +59,7 @@
                        Attach the value (--read-only=live); once per run.
   --load-csv-max-bytes SIZE  Per-file LOAD CSV byte cap, 1 to 64 MiB (bytes, mb/mib/gb/gib; default 8 MiB; overrides RELATE_LOAD_CSV_MAX_BYTES)
   --load-csv-remote    Allow LOAD CSV to fetch http(s) URLs (default denied; redirects followed, an https URL never downgrades; read under the per-file cap, --load-csv-max-bytes, default 8 MiB)
+  --history VALUE      Interactive shell history: a file path, in-memory or disable
+                       (default: .relate/history in a project with a .relate folder,
+                       else ~/.relate/history; RELATE_HISTORY)
   --namespace NAME     Session namespace (neo4j|system; default neo4j)

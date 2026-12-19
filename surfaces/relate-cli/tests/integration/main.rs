@@ -43,6 +43,7 @@ mod e2e_folder_codecs;
 mod e2e_fs_to_graph;
 mod e2e_git_to_graph;
 mod e2e_help;
+mod e2e_history;
 mod e2e_import;
 mod e2e_importers_catalog;
 mod e2e_info;
