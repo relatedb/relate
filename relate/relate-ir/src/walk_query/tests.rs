@@ -530,3 +530,11 @@ fn walk_query_with_fires_stage_part_phases_and_evaluates_value_expr_before_bindi
         ]
     );
 }
+
+#[test]
+fn subquery_outer_refs_treats_catalog_clauses_as_all() {
+    let parsed = relate_parser::parse("SHOW FUNCTIONS YIELD name WHERE name = fn").expect("parses");
+    let catalog_clause = parsed.clauses[0].clone();
+    let query = body(vec![Clause::Catalog(Box::new(catalog_clause))]);
+    assert_eq!(subquery_outer_refs(&query), OuterRefs::All);
+}

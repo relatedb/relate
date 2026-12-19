@@ -301,7 +301,7 @@ impl<'a> ClauseVisitor<'a> for OuterNameSink {
                 Clause::CallSubquery {
                     scope: crate::CallScope::Wildcard,
                     ..
-                }
+                } | Clause::Catalog(_)
             )
         {
             self.expands_scope = true;
@@ -319,10 +319,12 @@ impl<'a> ClauseVisitor<'a> for OuterNameSink {
 
 /// Which outer bindings an expression subquery body may read:
 /// - [`Self::All`]: at least one clause expands the whole scope (`WITH *`,
-///   `RETURN *`, or `CALL (*) { … }`), so every outer binding must remain
-///   visible.
-/// - [`Self::Named`]: no clause expands the whole scope, so only outer
-///   bindings named in the set can be read by the body.
+///   `RETURN *`, `CALL (*) { … }`) or carries parser-level expressions lowered
+///   at runtime ([`Clause::Catalog`], e.g. `SHOW … WHERE …` / `SHOW SETTINGS`),
+///   so every outer binding must remain visible.
+/// - [`Self::Named`]: no such clause is present, so only outer bindings named
+///   in the set can be read by the body.
+#[derive(Debug, PartialEq, Eq)]
 pub enum OuterRefs {
     All,
     Named(BTreeSet<SmallName>),
@@ -330,8 +332,9 @@ pub enum OuterRefs {
 
 /// Which outer bindings `query` may read, collected in one descent:
 /// [`OuterRefs::All`] if any clause expands the whole scope (`WITH *`,
-/// `RETURN *`, or `CALL (*) { … }`), otherwise [`OuterRefs::Named`] with
-/// every variable name the body mentions ([`exists_outer_vars`]).
+/// `RETURN *`, `CALL (*) { … }`) or is a [`Clause::Catalog`] whose expressions
+/// are lowered at runtime, otherwise [`OuterRefs::Named`] with every variable
+/// name the body mentions ([`exists_outer_vars`]).
 pub fn subquery_outer_refs(query: &Query) -> OuterRefs {
     let sink = outer_name_sink(query);
     if sink.expands_scope {

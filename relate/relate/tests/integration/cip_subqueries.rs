@@ -978,3 +978,22 @@ fn expression_subquery_keyless_aggregating_with_empty_non_empty_and_terminal_ret
         vec![vec![Value::Bool(true)]]
     );
 }
+
+#[test]
+fn expression_subquery_catalog_clause_reads_outer_bindings() {
+    let mut connection = connection();
+    assert_eq!(
+        rows(
+            &mut connection,
+            "WITH 'abs' AS fn RETURN EXISTS { SHOW FUNCTIONS YIELD name WHERE name = fn } AS e",
+        ),
+        vec![vec![Value::Bool(true)]]
+    );
+    assert_eq!(
+        rows(
+            &mut connection,
+            "WITH 'abs' AS fn RETURN COLLECT { SHOW FUNCTIONS YIELD name WHERE name = fn RETURN name } AS c",
+        ),
+        vec![vec![Value::List(vec![Value::String("abs".into())].into())]]
+    );
+}
