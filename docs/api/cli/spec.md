@@ -3250,8 +3250,20 @@ any non-empty pending input and exits 0 (1 if the final checkpoint below
 fails). `TERM=dumb` is treated as
 unsupported (cooked stdin, no cursor-key editing). Statements end with `;`.
 `.begin` / `.commit` / `.rollback` / `.checkpoint` / `.info` /
-`.timer on|off` / `.timeout [DURATION|off]` / `.history [N] [TEXT]` /
-`.history clear` / `.quit`. `.history` prints the last 5 history entries
+`.timer on|off` / `.timeout [DURATION|off]` / `.param` / `.params` / `.history [N] [TEXT]` /
+`.history clear` / `.quit`.
+`.param {map}`, `.param NAME => expr`, bare `.param` (or `.param list`,
+`.params`) and `.param clear` set, list and clear the session's query
+parameters (ADR-0944, [dot commands](../../reference/dot-commands.md#param--params)):
+the expression is evaluated once by the engine under the read access mode with
+the current parameters in scope, so values are typed and frozen; every entry
+is evaluated before any is merged, a failure exits 1 and changes nothing, and
+a value with no Cypher literal form (node, relationship, path, vector, byte array) is refused. `--param` and `--fetch-params` seed
+the same set. The listing is one sorted Cypher map on one line in constructor
+form (`date('2024-03-14')`), independent of `--mode`; a malformed command
+prints its usage line on stderr and exits 1.
+
+`.history` prints the last 5 history entries
 oldest first, numbered by their place in the whole history; `.history N`
 prints the last `N`, and `.history [N] TEXT` the last 5 (or `N`) entries that
 contain `TEXT` (a case-sensitive substring; `N` counts only as the first
