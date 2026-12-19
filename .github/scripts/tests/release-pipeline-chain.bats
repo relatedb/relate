@@ -216,8 +216,19 @@ step_block() {
 
 @test "release.yml offers the offline dispatch input" {
   grep -qF 'offline:' "${RELEASE_YML}"
-  sed -n '/^      offline:$/,/^      [^ ]/p' "${RELEASE_YML}" \
+  sed -n '/^      offline:$/,/^permissions:$/p' "${RELEASE_YML}" \
     | grep -qF 'type: boolean'
+}
+
+@test "release.yml dispatch inputs are bump, registries (default true), offline (default false), with no winget_dry_run" {
+  sed -n '/^on:$/,/^permissions:$/p' "${RELEASE_YML}" >"${BATS_TMPDIR}/release-on.yml"
+  inputs="$(grep -E '^      [a-z_]+:$' "${BATS_TMPDIR}/release-on.yml" | sed 's/^      //; s/:$//' | tr '\n' ' ')"
+  [ "${inputs}" = "bump registries offline " ]
+  sed -n '/^      registries:$/,/^      [^ ]/p' "${BATS_TMPDIR}/release-on.yml" | grep -qF 'default: true'
+  sed -n '/^      registries:$/,/^      [^ ]/p' "${BATS_TMPDIR}/release-on.yml" | grep -qF 'type: boolean'
+  sed -n '/^      offline:$/,/^permissions:$/p' "${BATS_TMPDIR}/release-on.yml" | grep -qF 'default: false'
+  sed -n '/^      offline:$/,/^permissions:$/p' "${BATS_TMPDIR}/release-on.yml" | grep -qF 'type: boolean'
+  ! grep -qF 'winget_dry_run' "${RELEASE_YML}"
 }
 
 @test "the relate-web poke is gated off on offline releases (the assets still attach)" {

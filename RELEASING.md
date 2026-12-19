@@ -40,18 +40,19 @@ a later backfill), no Slack announcement, no self-update canary. Use it
 while the website and announcement channels are being stood up; a later
 non-offline release-notes dispatch can still announce the tag.
 
-**Registry publishes are not chained by default**: the `registries` input
-defaults to `false` — a plain release dispatch runs the full pipeline
-(website poke, Slack, canary) but does not touch any registry. Opting in
-publishes npm and crates.io through the `publish-registries.yml` call
-(both registered for the chained OIDC identity) and PyPI through the
-release's own inline `publish-pypi` job — PyPI's Trusted Publishing does
-not support reusable workflows, so that leg cannot ride the call
-(ADR-0710) — and `Relate.Net` to NuGet through the inline `publish-nuget`
-job, whose nuget.org policy names `release.yml` (ADR-0785). A direct `publish-registries.yml` dispatch against the tag
-remains the recovery arm for every registry, PyPI included (see
-[Registry publishing](#registry-publishing)); the one-time registrations
-live in [docs/PUBLISHING.md](docs/PUBLISHING.md).
+**Registry publishes are enabled by default**: the `registries` input
+defaults to `true` — a plain release dispatch publishes npm, crates.io, and
+Chocolatey through the `publish-registries.yml` call (npm and crates.io are
+registered for the chained OIDC identity), PyPI through the release's own
+inline `publish-pypi` job — PyPI's Trusted Publishing does not support
+reusable workflows, so that leg cannot ride the call (ADR-0710) — and
+`Relate.Net` to NuGet through the inline `publish-nuget` job, whose
+nuget.org policy names `release.yml` (ADR-0785). Pass `-f registries=false`
+to skip those registries while still running the website poke, Slack,
+canary, and Maven Central. A direct `publish-registries.yml` dispatch
+against the tag remains the recovery arm for every registry, PyPI included
+(see [Registry publishing](#registry-publishing)); the one-time
+registrations live in [docs/PUBLISHING.md](docs/PUBLISHING.md).
 
 The version is derived from the existing `v*` git tags plus the chosen bump,
 not from the workspace version. The first ever run (no `v*` tags yet)
@@ -158,12 +159,10 @@ from this repository; the old repository’s tags never came across.
     installer URL is the tagged `relate-windows-amd64.exe` release asset and
     its sha256 is the manifest's own entry for it, so the package carries
     the published hash ([ADR-0659](docs/adr/0659-package-manager-distribution-channels.md) §4) —
-    and validates them with `winget validate`. Unless the dispatch set
-    `winget_dry_run` (which stops after validation and prints the submission
-    it would make), the job then submits the version bump to
-    `microsoft/winget-pkgs` through wingetcreate, using the `WINGET_TOKEN`
-    secret; while that secret is unset the submission skips with a notice,
-    like the relate-web poke. Offline releases skip the job.
+    and validates them with `winget validate`. The job then submits the
+    version bump to `microsoft/winget-pkgs` through wingetcreate, using the
+    `WINGET_TOKEN` secret; while that secret is unset the submission skips
+    with a notice, like the relate-web poke. Offline releases skip the job.
 
 ## Third-party licenses
 
@@ -248,7 +247,7 @@ npm (ADR-0278), PyPI, and crates.io (ADR-0560) publish from one workflow,
 [`.github/workflows/publish-registries.yml`](.github/workflows/publish-registries.yml),
 run by direct dispatch against a release tag — the recovery arm for a
 partial publish. The release run chains the npm and crates.io legs
-(`registries=true`, off by default; skipped by `offline=true`); PyPI
+(`registries`, on by default; skipped by `offline=true`); PyPI
 publishes inline in `release.yml` instead, because its Trusted Publishing
 does not support reusable workflows (ADR-0710). All three use OIDC
 trusted publishing — no API tokens in CI.

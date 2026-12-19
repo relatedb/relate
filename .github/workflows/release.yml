@@ -14,18 +14,13 @@ on:
           - patch
           - minor
           - major
+      registries:
+        description: "Publish to registries (npm, PyPI, crates.io, etc.)"
+        required: false
+        default: true
+        type: boolean
       offline:
         description: "GitHub-only release: build, tag, and publish the GitHub release with every asset and the generated notes — skip the relate-web poke, the Slack announcement, the self-update canary, and the registry publish"
-        required: false
-        default: false
-        type: boolean
-      registries:
-        description: "Publish to the package registries after the GitHub release — off by default. npm, crates.io and Chocolatey ride the publish-registries.yml call (npm and crates.io are registered for this workflow's chained OIDC identity); PyPI and NuGet publish through the inline publish-pypi and publish-nuget jobs below, because a chained call's token names this workflow, which PyPI's Trusted Publishing cannot accept at all and which the nuget.org policy on publish-registries.yml does not name (ADR-0710, ADR-0785, docs/PUBLISHING.md). The Maven Central jars publish with every non-offline release through their own call below (ADR-0704), not through this input"
-        required: false
-        default: false
-        type: boolean
-      winget_dry_run:
-        description: "Generate and validate the winget manifests, then stop before submitting the version bump to microsoft/winget-pkgs"
         required: false
         default: false
         type: boolean
@@ -2129,7 +2124,7 @@ jobs:
   # workflow (ADR-0560, ADR-0278): dispatchable by hand with a tag plus
   # per-registry toggles for dry runs and partial-failure recovery, and
   # callable here once the GitHub release and its assets exist. The call
-  # sits behind the registries opt-in; npm and crates.io accept the
+  # sits behind the registries input (on by default); npm and crates.io accept the
   # chained OIDC identity (release.yml is registered as a trusted
   # publisher on both — the v1.4.0 cut published both green through this
   # call). PyPI does NOT ride the call: PyPI's Trusted Publishing does
@@ -2141,7 +2136,7 @@ jobs:
   # recovery only. An offline release also skips the call; the website,
   # Slack, and canary jobs are unaffected by this input.
   #
-  # Maven Central does NOT ride this opt-in: it publishes through its own
+  # Maven Central does NOT ride this toggle: it publishes through its own
   # call below (publish-maven-central) on every non-offline release
   # (ADR-0704) — no registry-side registration to do first, Central
   # authenticates a static token, not the run's identity — and its four
@@ -2579,8 +2574,7 @@ jobs:
   # assets.json entry, never a re-derived value. `winget validate` gates the
   # schema before wingetcreate submits the version bump to
   # microsoft/winget-pkgs; a missing WINGET_TOKEN skips the submission with
-  # a notice (the channel lives outside this repository), and the
-  # winget_dry_run dispatch input stops after validation. Offline releases
+  # a notice (the channel lives outside this repository). Offline releases
   # touch nothing outside GitHub, so they skip the job.
   winget:
     name: winget manifests
@@ -2628,10 +2622,9 @@ jobs:
         shell: pwsh
         env:
           WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
-          DRY_RUN: ${{ inputs.winget_dry_run }}
         run: |
-          if ($env:DRY_RUN -eq 'true' -or -not $env:WINGET_TOKEN) {
-            if (-not $env:WINGET_TOKEN) { Write-Warning 'WINGET_TOKEN is not set; the winget version bump is not submitted.' }
+          if (-not $env:WINGET_TOKEN) {
+            Write-Warning 'WINGET_TOKEN is not set; the winget version bump is not submitted.'
             python scripts/winget_manifests.py submit winget-manifests --dry-run
             exit 0
           }
