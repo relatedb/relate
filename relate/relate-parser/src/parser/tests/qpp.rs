@@ -72,8 +72,68 @@ fn test_qpp_nested_quantification_rejected() {
 }
 
 #[test]
-fn test_qpp_unquantified_parenthesized_pattern_cannot_be_juxtaposed() {
-    assert!(parse("MATCH (a)-->(b)((c)-->(d)) RETURN 1").is_err());
+fn test_qpp_unquantified_parenthesized_pattern_juxtaposition() {
+    // An unquantified parenthesized pattern juxtaposed with a quantified path
+    // pattern flattens into the enclosing path's element list.
+    let stmt = parse("MATCH ((a)-->(b)) ((x)-->(y))* RETURN x").unwrap();
+    match &stmt.clauses[0] {
+        Clause::Match(mc) => {
+            assert_eq!(mc.pattern[0].elements.len(), 4);
+            assert!(matches!(mc.pattern[0].elements[0], PatternElement::Node(_)));
+            assert!(matches!(
+                mc.pattern[0].elements[1],
+                PatternElement::Relationship(_)
+            ));
+            assert!(matches!(mc.pattern[0].elements[2], PatternElement::Node(_)));
+            assert!(matches!(
+                mc.pattern[0].elements[3],
+                PatternElement::Quantified(_)
+            ));
+        }
+        other => panic!("expected match, got {other:?}"),
+    }
+    assert!(parse("MATCH ((x)-->(y))* ((a)-->(b)) RETURN x").is_ok());
+    assert!(parse("MATCH ((a)-->(b) WHERE a.x = 1) ((x)-->(y))* RETURN x").is_ok());
+    // Connecting directly to a relationship or binding a sub-path variable on
+    // a juxtaposed unquantified group remains a parse error.
+    assert!(parse("MATCH ((a)-->(b))-->(c) RETURN a").is_err());
+    assert!(parse("MATCH (a)-->((b)-->(c)) RETURN a").is_err());
+    assert!(parse("MATCH (p = (a)-->(b)) ((x)-->(y))* RETURN x").is_err());
+}
+
+#[test]
+fn test_subquery_bare_pattern_selectors_and_path_variables() {
+    // Selector shorthand without MATCH inside EXISTS / COUNT.
+    assert!(parse("MATCH (b) RETURN EXISTS { SHORTEST 1 (b)-->+(b)-->+(c) } AS exists").is_ok());
+    assert!(parse(
+        "MATCH (b) RETURN EXISTS { SHORTEST 1 ((b)-->+(`  b@0`)-->+(c) WHERE `  b@0` = b) } AS exists"
+    )
+    .is_ok());
+    assert!(parse("MATCH (b) WHERE EXISTS { SHORTEST 1 (b)-->+(b)-->+(c) } RETURN b").is_ok());
+    assert!(parse("MATCH (a) RETURN EXISTS { ANY (a)-->+(b) }").is_ok());
+    assert!(parse("MATCH (a) RETURN EXISTS { ALL SHORTEST (a)-->+(b) }").is_ok());
+    assert!(parse("MATCH (a) RETURN EXISTS { WALK (a)-->(b) }").is_ok());
+    assert!(parse("MATCH (a) RETURN COUNT { SHORTEST 1 (a)-->+(b) }").is_ok());
+    // Path variable shorthand without MATCH inside COUNT / EXISTS.
+    assert!(parse("MATCH (a) WHERE COUNT { pt = (a)-[]->(b) } >= 5 RETURN a").is_ok());
+    assert!(parse("MATCH (a) WHERE EXISTS { pt = (a)-[]->(b) WHERE b.x > 0 } RETURN a").is_ok());
+    assert!(parse("MATCH (a) RETURN COUNT { pt = SHORTEST 1 (a)-->+(b) }").is_ok());
+    // Selective selector on multi-pattern stays rejected inside bare-pattern subquery.
+    assert!(parse("MATCH (a) RETURN EXISTS { SHORTEST 1 (a)-->+(b), (c)-->(d) }").is_err());
+}
+
+#[test]
+fn test_match_all_shortest_path_functions() {
+    assert!(parse("MATCH ALL shortestPath((a)-->(b)) RETURN *").is_ok());
+    assert!(parse("MATCH ALL allShortestPaths((a)-->(b)) RETURN *").is_ok());
+    assert!(parse("MATCH p = ALL shortestPath((a)-->(b)) RETURN p").is_ok());
+    assert!(parse("MATCH ALL PATHS shortestPath((a)-->(b)) RETURN *").is_ok());
+    // Selective selectors, explicit path modes, and explicit match modes stay rejected.
+    assert!(parse("MATCH SHORTEST 1 shortestPath((a)-->(b)) RETURN *").is_err());
+    assert!(parse("MATCH ANY shortestPath((a)-->(b)) RETURN *").is_err());
+    assert!(parse("MATCH WALK shortestPath((a)-->(b)) RETURN *").is_err());
+    assert!(parse("MATCH ALL WALK shortestPath((a)-->(b)) RETURN *").is_err());
+    assert!(parse("MATCH REPEATABLE ELEMENTS ALL shortestPath((a)-->(b)) RETURN *").is_err());
 }
 
 #[test]

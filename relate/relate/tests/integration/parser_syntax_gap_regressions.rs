@@ -230,3 +230,101 @@ fn a_call_subquery_body_is_one_label_mixing_scope() {
     c.query("CALL () { MATCH (n:A:B) MATCH (n)--+(:A) RETURN * } RETURN *")
         .expect("unrelated-feature mixing inside one CALL body stays legal");
 }
+
+/// REL8-3823: bare-pattern selector and path-variable shorthands in EXISTS /
+/// COUNT, `MATCH ALL shortestPath(...)` / `allShortestPaths(...)`, non-selective
+/// `ALL` beside `shortestPath(...)` in a CALL subquery, and juxtaposed
+/// unquantified parenthesized patterns before a quantified path pattern.
+#[test]
+fn subquery_selectors_path_variables_all_shortest_and_juxtaposed_parenthesized_patterns() {
+    let mut c = connection();
+    c.query(
+        "CREATE (a:N {id: 1}), (b:N {id: 2}), (c:N {id: 3}), (d:N {id: 4}), \
+         (e:N {id: 5}), (f:N {id: 6}), \
+         (a)-[:R]->(b), (a)-[:R]->(c), (a)-[:R]->(d), (a)-[:R]->(e), (a)-[:R]->(f), \
+         (b)-[:R]->(b), (b)-[:R]->(c), (c)-[:R]->(d)",
+    )
+    .expect("seed graph");
+
+    // 1. Path variable shorthand in COUNT { } (EXPLAIN + runtime).
+    c.query("EXPLAIN MATCH (a) WHERE COUNT { pt = (a)-[]->(b) } >= 5 RETURN a")
+        .expect("EXPLAIN COUNT path variable shorthand");
+    let count_rows = c
+        .query("MATCH (a:N) WHERE COUNT { pt = (a)-[]->(b) } >= 5 RETURN a.id AS id")
+        .expect("runtime COUNT path variable shorthand");
+    assert_eq!(count_rows.rows.len(), 1);
+    assert_eq!(count_rows.rows[0][0], relate::Value::Int(1));
+
+    // 2. Selector shorthand without MATCH inside EXISTS { } (EXPLAIN + runtime).
+    for q in [
+        "EXPLAIN MATCH (b) RETURN EXISTS { SHORTEST 1 (b)-->+(b)-->+(c) } AS exists",
+        "EXPLAIN MATCH (b) RETURN EXISTS { SHORTEST 1 ((b)-->+(`  b@0`)-->+(c) WHERE `  b@0` = b) } AS exists",
+        "EXPLAIN MATCH (b) WHERE EXISTS { SHORTEST 1 (b)-->+(b)-->+(c) } RETURN b",
+    ] {
+        c.query(q).unwrap_or_else(|e| panic!("{q} failed: {e}"));
+    }
+    let exists_rows = c
+        .query("MATCH (b:N) WHERE EXISTS { SHORTEST 1 (b)-->+(b)-->+(c) } RETURN b.id AS id")
+        .expect("runtime EXISTS SHORTEST shorthand");
+    assert_eq!(exists_rows.rows.len(), 1);
+    assert_eq!(exists_rows.rows[0][0], relate::Value::Int(2));
+
+    let exists_where_rows = c
+        .query(
+            "MATCH (b:N {id: 2}) RETURN EXISTS { SHORTEST 1 ((b)-->+(`  b@0`)-->+(c) WHERE `  b@0` = b) } AS exists",
+        )
+        .expect("runtime EXISTS SHORTEST parenthesized WHERE shorthand");
+    assert_eq!(exists_where_rows.rows.len(), 1);
+    assert_eq!(exists_where_rows.rows[0][0], relate::Value::Bool(true));
+
+    // 3. `MATCH ALL shortestPath(...)` / `MATCH ALL allShortestPaths(...)`
+    // and `CALL { MATCH ALL ... MATCH shortestPath(...) ... }` (EXPLAIN + runtime).
+    for q in [
+        "EXPLAIN MATCH ALL shortestPath((a)-->(b)) RETURN *",
+        "EXPLAIN MATCH ALL allShortestPaths((a)-->(b)) RETURN *",
+        "EXPLAIN CALL { MATCH ALL (a)-->(b) MATCH shortestPath((c)-->(d)) RETURN * } RETURN *",
+    ] {
+        c.query(q).unwrap_or_else(|e| panic!("{q} failed: {e}"));
+    }
+    let sp_rows = c
+        .query("MATCH ALL shortestPath((a:N {id: 1})-->(b:N {id: 2})) RETURN a.id, b.id")
+        .expect("runtime MATCH ALL shortestPath");
+    assert_eq!(sp_rows.rows.len(), 1);
+    let asp_rows = c
+        .query("MATCH ALL allShortestPaths((a:N {id: 1})-->(b:N {id: 2})) RETURN a.id, b.id")
+        .expect("runtime MATCH ALL allShortestPaths");
+    assert_eq!(asp_rows.rows.len(), 1);
+    let call_rows = c
+        .query(
+            "CALL { MATCH ALL (a:N {id: 1})-->(b:N {id: 2}) \
+             MATCH shortestPath((c:N {id: 2})-->(d:N {id: 3})) RETURN a.id AS aid, d.id AS did } \
+             RETURN aid, did",
+        )
+        .expect("runtime CALL mixing ALL and shortestPath");
+    assert_eq!(call_rows.rows.len(), 1);
+
+    // 4. Juxtaposed unquantified parenthesized pattern before a QPP (EXPLAIN + runtime).
+    c.query("EXPLAIN MATCH ((a)-->(b)) ((x)-->(y))* RETURN x")
+        .expect("EXPLAIN juxtaposed parenthesized pattern");
+    let juxt_rows = c
+        .query("MATCH ((a:N {id: 1})-->(b:N {id: 3})) ((x)-->(y))* RETURN count(*) AS n")
+        .expect("runtime juxtaposed parenthesized pattern");
+    assert_eq!(juxt_rows.rows.len(), 1);
+    assert_eq!(juxt_rows.rows[0][0], relate::Value::Int(2));
+
+    // 5. Neo4j-rejected variants stay rejected.
+    for rejected in [
+        "MATCH SHORTEST 1 shortestPath((a)-->(b)) RETURN *",
+        "MATCH WALK shortestPath((a)-->(b)) RETURN *",
+        "MATCH ((a)-->(b)) ((c)-->(d)) RETURN a",
+        "MATCH (a)-->(b)((c)-->(d)) RETURN 1",
+        "CALL { MATCH SHORTEST 1 (a)-->(b) MATCH shortestPath((c)-->(d)) RETURN * } RETURN *",
+        "CALL { MATCH WALK (a)-->(b) MATCH shortestPath((c)-->(d)) RETURN * } RETURN *",
+        "MATCH (a) RETURN EXISTS { SHORTEST 1 (a)-->+(b), (c)-->(d) }",
+    ] {
+        assert!(
+            c.query(rejected).is_err(),
+            "expected rejection for: {rejected}"
+        );
+    }
+}

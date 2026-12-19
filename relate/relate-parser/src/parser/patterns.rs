@@ -147,14 +147,27 @@ impl<'a> Parser<'a> {
                     ));
                 }
 
-                // The 42N42 sub-path-binding rule, resolved once
-                // (`subpath_binding_allowed`) and threaded through the body
-                // reader unchanged.
-                let allowed = subpath_binding_allowed(outer_var.is_some(), selector.as_ref());
-                let mut path = self.parse_pattern_path_body(allowed, grammar)?;
-                path.mode = mode;
-                path.selector = selector;
-                path
+                // `ALL [PATH|PATHS] shortestPath(...)` / `ALL [PATH|PATHS] allShortestPaths(...)`:
+                // `ALL` is the non-selective default selector, so it may precede
+                // the legacy shortest-path functions when no explicit path mode
+                // is written.
+                let sp = if selector == Some(PathSelector::All) && mode.is_none() {
+                    self.try_parse_shortest_path_function()?
+                } else {
+                    None
+                };
+                if let Some(sp) = sp {
+                    sp
+                } else {
+                    // The 42N42 sub-path-binding rule, resolved once
+                    // (`subpath_binding_allowed`) and threaded through the body
+                    // reader unchanged.
+                    let allowed = subpath_binding_allowed(outer_var.is_some(), selector.as_ref());
+                    let mut path = self.parse_pattern_path_body(allowed, grammar)?;
+                    path.mode = mode;
+                    path.selector = selector;
+                    path
+                }
             }
         };
         // A named parenthesized group that is the whole body
@@ -202,6 +215,21 @@ impl<'a> Parser<'a> {
         self.error(format!(
             "VariableAlreadyDefined: variable `{var}` already declared"
         ))
+    }
+
+    /// True when the cursor is at `shortestPath(` or `allShortestPaths(`.
+    pub(super) fn peek_is_shortest_path_function_start(&self) -> bool {
+        (self.peek_at_is_ident(0, "shortestpath") || self.peek_at_is_ident(0, "allshortestpaths"))
+            && self.peek_at(1).ty == TokenType::LeftParen
+    }
+
+    /// True when the cursor is at a path selector (`ALL`, `ANY`, `SHORTEST`) or
+    /// path mode (`WALK`, `TRAIL`, `ACYCLIC`, `SIMPLE`) prefix.
+    pub(super) fn peek_is_path_prefix_start(&self) -> bool {
+        self.peek_type() == TokenType::ALL
+            || self.peek_is_ident("any")
+            || self.peek_is_ident("shortest")
+            || PathMode::modes().any(|mode| self.peek_is_ident(mode.keyword()))
     }
 
     /// The pre-GPM `shortestPath(...)`/`allShortestPaths(...)` function
@@ -344,10 +372,14 @@ impl<'a> Parser<'a> {
             }
             match ty {
                 TokenType::LeftParen if self.peek_is_parenthesized_subpath_start() => {
-                    // Parenthesized subpath group (CIP-14): quantified, it
-                    // is one more element; unquantified, it is the whole
-                    // path.
-                    if self.parse_parenthesized_subpath(subpath_binding_allowed, &mut path)? {
+                    // Parenthesized subpath group: quantified, it is one more
+                    // element; unquantified, it is either the whole path or
+                    // flattened when juxtaposed with another element.
+                    if self.parse_parenthesized_subpath(
+                        subpath_binding_allowed,
+                        grammar,
+                        &mut path,
+                    )? {
                         if let Some(message) =
                             grammar.adopted_relationship_rejection(&path.elements)
                         {

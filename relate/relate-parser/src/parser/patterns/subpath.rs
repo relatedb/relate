@@ -26,6 +26,7 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_parenthesized_subpath(
         &mut self,
         subpath_binding_allowed: bool,
+        grammar: BodyGrammar,
         path: &mut PatternPath,
     ) -> ParseResult<bool> {
         let group_start = self.start_offset();
@@ -81,13 +82,34 @@ impl<'a> Parser<'a> {
             ));
             return Ok(false);
         }
-        // Unquantified parenthesized pattern: only legal as the entire
-        // pattern path (CIP-14 pre-existing feature) -- nothing may
-        // precede or follow it.
-        if !path.elements.is_empty() || self.peek_type().starts_pattern_element() {
-            return Err(self.error(
-                "UnquantifiedParenthesizedPattern: an unquantified parenthesized path pattern cannot be juxtaposed with other pattern elements",
-            ));
+        let juxtaposed = !path.elements.is_empty() || self.peek_type().starts_pattern_element();
+        if juxtaposed {
+            // A relationship pattern cannot connect directly to a parenthesized
+            // path pattern (only to node patterns).
+            if matches!(path.elements.last(), Some(PatternElement::Relationship(_)))
+                || self.peek_type().is_relationship_start()
+            {
+                return Err(self.error(
+                    "UnquantifiedParenthesizedPattern: an unquantified parenthesized path pattern cannot be connected directly to a relationship pattern",
+                ));
+            }
+            if inner.carried_name().is_some() {
+                return Err(
+                    self.error("UnsupportedSubPathBinding: sub-path assignment is not supported")
+                );
+            }
+            if matches!(inner.elements.first(), Some(PatternElement::Node(_))) {
+                if let Some(message) = grammar.juxtaposed_node_rejection(path.elements.last()) {
+                    return Err(self.error(message));
+                }
+            }
+            if let Some(message) = grammar.adopted_relationship_rejection(&inner.elements) {
+                return Err(self.error(message));
+            }
+            path.elements.extend(inner.elements);
+            combine_where_expr(&mut path.where_expr, inner.where_expr);
+            combine_where_expr(&mut path.where_expr, where_expr);
+            return Ok(false);
         }
         // Neo4j 2026 (Cypher 25) supports naming a parenthesized group
         // only under a selective path search (ANY / SHORTEST...). Under
@@ -95,7 +117,7 @@ impl<'a> Parser<'a> {
         // whole path body is 42N42 "sub-path assignment is not
         // supported". The unnamed group stays legal in every selector,
         // and so does an outer path name (`p = ((:A)-->+(:B))`). Relate
-        // keeps the CIP-28 sub-path form when the enclosing pattern
+        // keeps the sub-path form when the enclosing pattern
         // carries its own path name (`p = (q = …)`), an extension the
         // compatibility corpus does not pin. The name is read once,
         // through the same accessor the adoption below uses, so a name
@@ -108,7 +130,8 @@ impl<'a> Parser<'a> {
             );
         }
         path.elements = inner.elements;
-        path.where_expr = where_expr;
+        combine_where_expr(&mut path.where_expr, inner.where_expr);
+        combine_where_expr(&mut path.where_expr, where_expr);
         // The group's own sub-path name stays in `subpath_variable` (not
         // `variable`, which is the enclosing `p = …` name). Keeping the
         // two apart lets the validator tell a group reading its *own*
@@ -119,4 +142,18 @@ impl<'a> Parser<'a> {
         path.subpath_variable = name;
         Ok(true)
     }
+}
+
+fn combine_where_expr(slot: &mut Option<Expr>, extra: Option<Expr>) {
+    let Some(right) = extra else {
+        return;
+    };
+    *slot = match slot.take() {
+        Some(left) => Some(Expr::unspanned(ExprKind::Binary(Box::new(BinaryExpr {
+            left,
+            op: operators::AND,
+            right,
+        })))),
+        None => Some(right),
+    };
 }

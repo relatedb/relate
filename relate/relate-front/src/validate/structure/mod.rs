@@ -597,7 +597,12 @@ fn validate_shortest_path_mixing_in_clauses(clauses: &[Clause]) -> Result<(), En
                 if path.mode.is_some() {
                     explicit.get_or_insert("an explicit path mode");
                 }
-            } else if path.selector.is_some() || path.mode.is_some() {
+            } else if path
+                .selector
+                .as_ref()
+                .is_some_and(relate_parser::PathSelector::is_selective)
+                || path.mode.is_some()
+            {
                 explicit.get_or_insert("a path selector or explicit path mode");
             }
         }
@@ -608,7 +613,14 @@ fn validate_shortest_path_mixing_in_clauses(clauses: &[Clause]) -> Result<(), En
             format!("mixing shortestPath()/allShortestPaths() with {what} is not allowed in one statement"),
         )
         .located(clauses.iter().find_map(|clause| match clause {
-            Clause::Match(mc) if mc.pattern.iter().any(|p| p.selector.is_some() || p.mode.is_some()) => {
+            Clause::Match(mc)
+                if mc.pattern.iter().any(|p| {
+                    p.selector
+                        .as_ref()
+                        .is_some_and(relate_parser::PathSelector::is_selective)
+                        || p.mode.is_some()
+                }) =>
+            {
                 clause.span()
             }
             _ => None,
