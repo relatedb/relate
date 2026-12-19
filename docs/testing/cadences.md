@@ -78,6 +78,16 @@ out (recorded as a Later-references note on ADR-0251, which is immutable):
   would let a regression land and be discovered a night later, after merge.
   ADR-0070's pinned environment and ADR-0071's freeze workflow are
   untouched.
+- **A same-host pair is available per PR, opt-in (REL8-3534).** The frozen
+  envelope can sit on a different EPYC SKU than the PR run (ADR-0831), so
+  its delta mixes the PR with the hardware. Adding the `loadtest-pair` label
+  to a same-repository PR (or dispatching `loadtest-pair.yml` with a PR
+  number) runs the fraud and identity loadtests for the merge commit's first
+  parent and then for the merge commit in ONE job on one runner, and posts
+  the head-against-base tables as one comment. It reports, never gates; a
+  missing side or a host that differs between the two runs renders "not
+  comparable" with no verdict. `rounds` alternates base and head for
+  drift. The frozen gate above is unchanged.
 - **The image pins are checked on a cadence, not gated (REL8-2081).** The
   pins in `scripts/baseline-env.sh` keep the ADR-0071 class stable, so a
   moved upstream tag is not a build failure — the lanes still resolve the
