@@ -1,15 +1,15 @@
 {
   "schema_version": 6,
   "name": "fraud-mixed-payments",
-  "started_at": "2026-12-08T17:11:37.870Z",
-  "finished_at": "2026-12-08T17:11:43.767Z",
-  "started_at_unix_ms": 1796749897870,
-  "finished_at_unix_ms": 1796749903767,
-  "duration_ms": 5896,
-  "load_duration_ms": 536,
-  "worker_duration_ms": 5359,
+  "started_at": "2026-12-19T12:29:01.811Z",
+  "finished_at": "2026-12-19T12:29:06.243Z",
+  "started_at_unix_ms": 1797683341811,
+  "finished_at_unix_ms": 1797683346243,
+  "duration_ms": 4432,
+  "load_duration_ms": 413,
+  "worker_duration_ms": 4018,
   "engine": "relate",
-  "engine_version": "1.6.1",
+  "engine_version": "1.7.1",
   "config": {
     "uri": "/tmp/fraud-lt",
     "scale": 0.1,
@@ -47,61 +47,61 @@
         "transfers": 24341
       },
       "finish": {
-        "nodes": 3280,
-        "relationships": 38645,
-        "accounts": 1890,
-        "customers": 1390,
-        "transfers": 36755
+        "nodes": 3196,
+        "relationships": 38936,
+        "accounts": 1848,
+        "customers": 1348,
+        "transfers": 37088
       }
     }
   },
   "throughput": {
-    "ops_per_sec": 3558.0857498665714,
-    "reads_per_sec": 2095.353610748274,
-    "writes_per_sec": 1636.6859488710581,
-    "read_ops": 11229,
-    "write_ops": 8771
+    "ops_per_sec": 4943.153732081068,
+    "reads_per_sec": 2767.794922847188,
+    "writes_per_sec": 2209.8058735689397,
+    "read_ops": 11121,
+    "write_ops": 8879
   },
   "memory": {
     "after_open": {
-      "rss_bytes": 17186816,
-      "peak_rss_bytes": 17162240,
+      "rss_bytes": 18640896,
+      "peak_rss_bytes": 18456576,
       "rss_per_node": 0.0,
       "rss_per_relationship": 0.0,
       "rss_per_entity": 0.0,
       "rss_per_unit": 0.0
     },
     "start": {
-      "rss_bytes": 58785792,
-      "peak_rss_bytes": 59437056,
-      "rss_per_node": 38930.9880794702,
-      "rss_per_relationship": 2319.332123411978,
-      "rss_per_entity": 2188.9258266309203,
-      "rss_per_unit": 58493.32537313433
+      "rss_bytes": 56995840,
+      "peak_rss_bytes": 57192448,
+      "rss_per_node": 37745.58940397351,
+      "rss_per_relationship": 2248.711433756806,
+      "rss_per_entity": 2122.2758415251715,
+      "rss_per_unit": 56712.27860696518
     },
     "finish": {
-      "rss_bytes": 81547264,
-      "peak_rss_bytes": 82440192,
-      "rss_per_node": 24861.970731707315,
-      "rss_per_relationship": 2110.163384655195,
-      "rss_per_entity": 1945.0748717948718,
-      "rss_per_unit": 43146.700529100526
+      "rss_bytes": 75907072,
+      "peak_rss_bytes": 76587008,
+      "rss_per_node": 23750.648310387984,
+      "rss_per_relationship": 1949.5344154509964,
+      "rss_per_entity": 1801.648912940283,
+      "rss_per_unit": 41075.25541125541
     },
     "graph": {
-      "rss_bytes": 41598976,
-      "bytes_per_node": 27548.99072847682,
-      "bytes_per_relationship": 1641.2442199952654,
-      "bytes_per_entity": 1548.9639559130176,
-      "bytes_per_unit": 41392.01592039801
+      "rss_bytes": 38354944,
+      "bytes_per_node": 25400.625165562913,
+      "bytes_per_relationship": 1513.2543202083168,
+      "bytes_per_entity": 1428.1703902293714,
+      "bytes_per_unit": 38164.123383084574
     },
     "workload_delta": {
-      "rss_bytes": 22761472,
-      "nodes": 1770,
-      "relationships": 13299,
-      "rss_bytes_per_new_entity": 1510.4832437454377
+      "rss_bytes": 18911232,
+      "nodes": 1686,
+      "relationships": 13590,
+      "rss_bytes_per_new_entity": 1237.9701492537313
     },
-    "logical_used_start_bytes": 7904734,
-    "logical_used_bytes": 12244944,
+    "logical_used_start_bytes": 7257802,
+    "logical_used_bytes": 11103011,
     "logical_limit_bytes": 20971520
   },
   "usecases": [
@@ -110,16 +110,16 @@
       "kind": "write",
       "related": false,
       "description": "Ordinary customer payment: CREATE one TRANSFER between two accounts",
-      "ops": 3829,
+      "ops": 3841,
       "errors": 0,
-      "statements": 3829,
+      "statements": 3841,
       "latency_ns": {
-        "min": 300420,
-        "max": 17581216,
-        "mean": 2244448.740303108,
-        "p50": 1403408,
-        "p95": 6643184,
-        "p99": 8012766
+        "min": 252412,
+        "max": 9696608,
+        "mean": 1838526.438929314,
+        "p50": 1076668,
+        "p95": 6147918,
+        "p99": 7241173
       }
     },
     {
@@ -127,16 +127,16 @@
       "kind": "write",
       "related": false,
       "description": "Payroll-like scatter: one source pays several distinct destinations",
-      "ops": 1061,
+      "ops": 1146,
       "errors": 0,
-      "statements": 4244,
+      "statements": 4584,
       "latency_ns": {
-        "min": 1243620,
-        "max": 27108237,
-        "mean": 8566269.264184397,
-        "p50": 9085488,
-        "p95": 14031513,
-        "p99": 16813157
+        "min": 1024358,
+        "max": 19665453,
+        "mean": 6933152.676131322,
+        "p50": 7605415,
+        "p95": 10570087,
+        "p99": 14427007
       }
     },
     {
@@ -144,16 +144,16 @@
       "kind": "write",
       "related": false,
       "description": "KYC onboard: new Customer, Account, and OWNED_BY",
-      "ops": 885,
+      "ops": 843,
       "errors": 0,
-      "statements": 885,
+      "statements": 843,
       "latency_ns": {
-        "min": 242422,
-        "max": 10228042,
-        "mean": 1967037.0352644837,
-        "p50": 1157049,
-        "p95": 6213418,
-        "p99": 7877776
+        "min": 200473,
+        "max": 10167308,
+        "mean": 1601175.582920792,
+        "p50": 894682,
+        "p95": 5657301,
+        "p99": 7219402
       }
     },
     {
@@ -161,16 +161,16 @@
       "kind": "write",
       "related": true,
       "description": "Fraud continuation: extra scatter from planted fan-out mule",
-      "ops": 801,
+      "ops": 830,
       "errors": 0,
-      "statements": 2403,
+      "statements": 2490,
       "latency_ns": {
-        "min": 932309,
-        "max": 25504693,
-        "mean": 6682699.847272728,
-        "p50": 7466899,
-        "p95": 10480907,
-        "p99": 14665040
+        "min": 765057,
+        "max": 16283232,
+        "mean": 5446583.254927726,
+        "p50": 5915672,
+        "p95": 9314894,
+        "p99": 10496380
       }
     },
     {
@@ -178,16 +178,16 @@
       "kind": "write",
       "related": true,
       "description": "Layering: directed cycle of TRANSFERs among 3 accounts",
-      "ops": 839,
+      "ops": 821,
       "errors": 0,
-      "statements": 2517,
+      "statements": 2463,
       "latency_ns": {
-        "min": 925597,
-        "max": 17389974,
-        "mean": 6597631.531510107,
-        "p50": 7425784,
-        "p95": 10296219,
-        "p99": 12387078
+        "min": 766739,
+        "max": 17660183,
+        "mean": 5177119.176470588,
+        "p50": 5669302,
+        "p95": 9145418,
+        "p99": 10335973
       }
     },
     {
@@ -195,16 +195,16 @@
       "kind": "read",
       "related": false,
       "description": "Account activity: last transfers out, ORDER BY ts DESC",
-      "ops": 2267,
+      "ops": 2243,
       "errors": 0,
-      "statements": 2267,
+      "statements": 2243,
       "latency_ns": {
-        "min": 104906,
-        "max": 9022551,
-        "mean": 1235222.4269131557,
-        "p50": 667325,
-        "p95": 5492246,
-        "p99": 7078182
+        "min": 24517,
+        "max": 7654606,
+        "mean": 490962.7695690413,
+        "p50": 264830,
+        "p95": 1030377,
+        "p99": 5790632
       }
     },
     {
@@ -212,16 +212,16 @@
       "kind": "read",
       "related": false,
       "description": "Customer view: accounts owned by a customer",
-      "ops": 1408,
+      "ops": 1382,
       "errors": 0,
-      "statements": 1408,
+      "statements": 1382,
       "latency_ns": {
-        "min": 60813,
-        "max": 7592274,
-        "mean": 331787.33027522935,
-        "p50": 150471,
-        "p95": 758555,
-        "p99": 5110404
+        "min": 16636,
+        "max": 7758176,
+        "mean": 214266.43208191128,
+        "p50": 66720,
+        "p95": 536416,
+        "p99": 4369814
       }
     },
     {
@@ -229,16 +229,16 @@
       "kind": "read",
       "related": false,
       "description": "Statement: sum of outgoing TRANSFER amounts",
-      "ops": 1084,
+      "ops": 1144,
       "errors": 0,
-      "statements": 1084,
+      "statements": 1144,
       "latency_ns": {
-        "min": 78546,
-        "max": 8014252,
-        "mean": 548927.6613896218,
-        "p50": 299619,
-        "p95": 1303807,
-        "p99": 5637045
+        "min": 33260,
+        "max": 8726571,
+        "mean": 422634.80689655175,
+        "p50": 235756,
+        "p95": 847030,
+        "p99": 5216700
       }
     },
     {
@@ -246,16 +246,16 @@
       "kind": "read",
       "related": true,
       "description": "AML: out-degree of a given account vs threshold",
-      "ops": 837,
+      "ops": 832,
       "errors": 0,
-      "statements": 837,
+      "statements": 832,
       "latency_ns": {
-        "min": 103332,
-        "max": 8563597,
-        "mean": 774840.9854721549,
-        "p50": 468214,
-        "p95": 4045535,
-        "p99": 6462716
+        "min": 54663,
+        "max": 8901214,
+        "mean": 519147.05041031656,
+        "p50": 316564,
+        "p95": 1003356,
+        "p99": 5515669
       }
     },
     {
@@ -263,16 +263,16 @@
       "kind": "read",
       "related": true,
       "description": "AML: directed TRANSFER cycles of length 2\u20136",
-      "ops": 858,
+      "ops": 801,
       "errors": 0,
-      "statements": 858,
+      "statements": 801,
       "latency_ns": {
-        "min": 124963,
-        "max": 8164327,
-        "mean": 1060211.6617100372,
-        "p50": 525407,
-        "p95": 5294011,
-        "p99": 6474327
+        "min": 68033,
+        "max": 7664730,
+        "mean": 758691.0611735331,
+        "p50": 336228,
+        "p95": 4638864,
+        "p99": 6297909
       }
     },
     {
@@ -280,16 +280,16 @@
       "kind": "read",
       "related": false,
       "description": "Paginated activity: ORDER BY ts DESC SKIP/LIMIT",
-      "ops": 1164,
+      "ops": 1069,
       "errors": 0,
-      "statements": 1164,
+      "statements": 1069,
       "latency_ns": {
-        "min": 126295,
-        "max": 8584107,
-        "mean": 1268448.2715827338,
-        "p50": 676982,
-        "p95": 5417944,
-        "p99": 6934550
+        "min": 30636,
+        "max": 8267076,
+        "mean": 474945.76555455365,
+        "p50": 267274,
+        "p95": 991183,
+        "p99": 5579661
       }
     },
     {
@@ -297,16 +297,16 @@
       "kind": "read",
       "related": false,
       "description": "Directory search: Customer.name CONTAINS a customer number",
-      "ops": 848,
+      "ops": 819,
       "errors": 0,
-      "statements": 848,
+      "statements": 819,
       "latency_ns": {
-        "min": 96932,
-        "max": 8612275,
-        "mean": 1154035.7844092571,
-        "p50": 564122,
-        "p95": 5587606,
-        "p99": 7468092
+        "min": 20662,
+        "max": 7598328,
+        "mean": 319530.6727716728,
+        "p50": 107362,
+        "p95": 785518,
+        "p99": 4814152
       }
     },
     {
@@ -314,16 +314,16 @@
       "kind": "read",
       "related": false,
       "description": "Undirected TRANSFER neighbors of an account",
-      "ops": 1145,
+      "ops": 1130,
       "errors": 0,
-      "statements": 1145,
+      "statements": 1130,
       "latency_ns": {
-        "min": 107761,
-        "max": 9073215,
-        "mean": 1030134.8122270743,
-        "p50": 540969,
-        "p95": 5108451,
-        "p99": 6463197
+        "min": 23145,
+        "max": 7535574,
+        "mean": 271107.97481343284,
+        "p50": 134232,
+        "p95": 620548,
+        "p99": 4344549
       }
     },
     {
@@ -331,16 +331,16 @@
       "kind": "read",
       "related": false,
       "description": "shortestPath along outgoing TRANSFER (directed, short)",
-      "ops": 773,
+      "ops": 843,
       "errors": 0,
-      "statements": 773,
+      "statements": 843,
       "latency_ns": {
-        "min": 117750,
-        "max": 8790622,
-        "mean": 1083558.1390498262,
-        "p50": 511103,
-        "p95": 5271913,
-        "p99": 6784006
+        "min": 61113,
+        "max": 8330956,
+        "mean": 767417.248091603,
+        "p50": 348026,
+        "p95": 4792340,
+        "p99": 6525576
       }
     },
     {
@@ -348,16 +348,16 @@
       "kind": "read",
       "related": false,
       "description": "Statement: CASE amount band plus count",
-      "ops": 845,
+      "ops": 858,
       "errors": 0,
-      "statements": 845,
+      "statements": 858,
       "latency_ns": {
-        "min": 155530,
-        "max": 8607939,
-        "mean": 1189037.7585798816,
-        "p50": 628106,
-        "p95": 5497209,
-        "p99": 6822839
+        "min": 26119,
+        "max": 7270440,
+        "mean": 468770.9627039627,
+        "p50": 243407,
+        "p95": 1048115,
+        "p99": 5236300
       }
     },
     {
@@ -365,16 +365,16 @@
       "kind": "write",
       "related": false,
       "description": "Compliance hold: SET Account.frozen",
-      "ops": 718,
+      "ops": 702,
       "errors": 0,
-      "statements": 718,
+      "statements": 702,
       "latency_ns": {
-        "min": 231312,
-        "max": 9339413,
-        "mean": 1910676.8867647059,
-        "p50": 1120281,
-        "p95": 6478149,
-        "p99": 7785355
+        "min": 187323,
+        "max": 8775018,
+        "mean": 1764100.6273932254,
+        "p50": 922465,
+        "p95": 5899425,
+        "p99": 7127863
       }
     },
     {
@@ -382,16 +382,16 @@
       "kind": "write",
       "related": false,
       "description": "Reversal: DELETE the latest outgoing TRANSFER",
-      "ops": 638,
+      "ops": 696,
       "errors": 0,
-      "statements": 638,
+      "statements": 696,
       "latency_ns": {
-        "min": 280263,
-        "max": 9265492,
-        "mean": 2150788.0579937305,
-        "p50": 1401545,
-        "p95": 6490018,
-        "p99": 7987271
+        "min": 261035,
+        "max": 8892940,
+        "mean": 1833344.5459770116,
+        "p50": 1055381,
+        "p95": 6310872,
+        "p99": 7736356
       }
     }
   ],
@@ -409,7 +409,7 @@
     "warmup": 8,
     "workers": 8,
     "runner": "github-actions:linux-4-core-x86",
-    "cpu_model": "AMD EPYC 7763 64-Core Processor"
+    "cpu_model": "AMD EPYC 9V74 80-Core Processor"
   },
   "ops_omitted": true,
   "ops_count": 20008,
