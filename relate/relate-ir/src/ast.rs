@@ -591,7 +591,7 @@ impl Projection {
     pub fn imported_name(&self) -> Option<&SmallName> {
         match self.pass_through() {
             Some(PassThrough::Variable(name)) => Some(name),
-            _ => None,
+            Some(PassThrough::Star) | None => None,
         }
     }
 }
