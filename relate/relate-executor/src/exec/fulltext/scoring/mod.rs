@@ -203,6 +203,31 @@ pub(super) enum Source<'a> {
     Union(PostingUnion<'a>),
     /// An exact phrase's matching documents, intersected lazily.
     Phrase(PhraseMatches<'a>),
+    /// Another source narrowed to an identity allowlist's documents
+    /// ([`super::restrict::allowed_docs`]).
+    Restricted(Restricted<'a>),
+}
+
+impl<'a> Source<'a> {
+    /// This stream narrowed to the `allowed` documents (ascending).
+    pub(super) fn restricted_to(self, allowed: &'a [u32]) -> Self {
+        Source::Restricted(Restricted::new(self, allowed))
+    }
+
+    /// The first remaining entry whose document is `>= target`: a posting
+    /// list seeks to it, a lazily merged source (wildcard union, phrase)
+    /// reads up to it.
+    fn next_ge(&mut self, target: u32) -> Option<(u32, f64)> {
+        if let Source::Weighted { postings, .. } = self {
+            postings.seek_ge(target);
+        }
+        loop {
+            let entry = self.next()?;
+            if entry.0 >= target {
+                return Some(entry);
+            }
+        }
+    }
 }
 
 impl Iterator for Source<'_> {
@@ -223,6 +248,7 @@ impl Iterator for Source<'_> {
             }
             Source::Union(union) => union.next().map(|doc| (doc, 1.0)),
             Source::Phrase(matches) => matches.next(),
+            Source::Restricted(restricted) => restricted.next(),
         }
     }
 }
@@ -268,6 +294,47 @@ impl Iterator for PostingUnion<'_> {
             self.advance(at);
         }
         Some(doc)
+    }
+}
+
+/// One source's stream narrowed to the allowed documents: each step asks the
+/// inner stream for its first entry at or past the next allowed document
+/// ([`Source::next_ge`]). A posting list seeks there; a wildcard union or a
+/// phrase can only read up to it, so for those the restriction saves the
+/// scoring and merge work, not the reads.
+pub(super) struct Restricted<'a> {
+    inner: Box<Source<'a>>,
+    allowed: &'a [u32],
+    at: usize,
+}
+
+impl<'a> Restricted<'a> {
+    fn new(inner: Source<'a>, allowed: &'a [u32]) -> Self {
+        debug_assert!(
+            allowed.is_sorted(),
+            "a restricted stream's allowed documents ascend"
+        );
+        Self {
+            inner: Box::new(inner),
+            allowed,
+            at: 0,
+        }
+    }
+}
+
+impl Iterator for Restricted<'_> {
+    type Item = (u32, f64);
+
+    fn next(&mut self) -> Option<(u32, f64)> {
+        loop {
+            let target = *self.allowed.get(self.at)?;
+            let (doc, score) = self.inner.next_ge(target)?;
+            self.at += self.allowed[self.at..].partition_point(|&allowed| allowed < doc);
+            if self.allowed.get(self.at) == Some(&doc) {
+                self.at += 1;
+                return Some((doc, score));
+            }
+        }
     }
 }
 
@@ -546,5 +613,73 @@ mod tests {
         // A 2-char candidate 2 edits away weighs nothing: not a match.
         let stat = stat_of(&[("ab", 1)]);
         assert!(expand_fuzzy("xy", 2, &stat).is_empty());
+    }
+
+    fn field_with(docs: &[(u32, &[u32])]) -> CorpusField {
+        let mut list = TermPostings::default();
+        for (doc, positions) in docs {
+            list.push_doc(*doc, positions.iter().copied());
+        }
+        // Every document 0..=max carries the field (a document without the
+        // term still has length), the carriers' length their position count.
+        let max = docs
+            .iter()
+            .map(|(doc, _)| *doc as usize + 1)
+            .max()
+            .unwrap_or_default();
+        let mut lengths = vec![3u32; max];
+        for (doc, positions) in docs {
+            lengths[*doc as usize] = u32::try_from(positions.len()).unwrap();
+        }
+        let stats = FieldStats {
+            docs: max,
+            total_len: lengths.iter().map(|&l| l as usize).sum(),
+            postings: [("t".to_string(), list)].into_iter().collect(),
+            lengths,
+            element_starts: Vec::new(),
+        };
+        CorpusField::new(Arc::from("p"), stats)
+    }
+
+    /// A restricted stream is the unrestricted stream's entries on allowed
+    /// documents, entry for entry and score bit for score bit.
+    #[test]
+    fn a_restricted_stream_is_the_unrestricted_stream_filtered() {
+        let docs: Vec<(u32, &[u32])> = (0..200u32)
+            .filter(|d| d % 3 != 1)
+            .map(|d| (d, if d % 7 == 0 { &[0, 1][..] } else { &[0][..] }))
+            .collect();
+        let field = field_with(&docs);
+        let graph = crate::graph::Graph::default();
+        let exec = crate::overlay::ExecGraph::read(&graph);
+        let matched = FieldMatch::Weighted(vec![Alternative {
+            term: "t".into(),
+            weight: 1.0,
+        }]);
+        let stream = || {
+            let mut sources = field_sources(&exec, &matched, &field).unwrap();
+            sources.pop().unwrap()
+        };
+        let full: Vec<(u32, f64)> = stream().collect();
+        for allowed in [
+            vec![],
+            vec![0],
+            vec![1],
+            vec![199],
+            vec![5, 6, 7],
+            vec![0, 3, 21, 22, 100, 150, 198, 199, 400],
+            (0..200).collect(),
+        ] {
+            let expected: Vec<(u32, f64)> = full
+                .iter()
+                .filter(|(doc, _)| allowed.contains(doc))
+                .copied()
+                .collect();
+            let got: Vec<(u32, f64)> = Restricted::new(stream(), &allowed).collect();
+            assert_eq!(got.len(), expected.len(), "{allowed:?}");
+            for (g, e) in got.iter().zip(&expected) {
+                assert_eq!((g.0, g.1.to_bits()), (e.0, e.1.to_bits()), "{allowed:?}");
+            }
+        }
     }
 }

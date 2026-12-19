@@ -125,6 +125,7 @@ mod folder_perf_drift_e2e;
 mod foreach_create_shadow;
 mod foreach_set_collected;
 mod full_graph_agg_plan_shape;
+mod fulltext_bound_identity;
 mod fulltext_cjk;
 mod fulltext_corpus_cache;
 mod fulltext_corpus_profile;

@@ -92,6 +92,7 @@ pub(super) fn combine_candidates(
             &source.spec,
             source_window,
             Growth::Fixed,
+            None,
             binding_var,
         )?;
         if let Some(probe) = probe {

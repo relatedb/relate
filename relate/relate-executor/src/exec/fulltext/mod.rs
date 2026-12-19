@@ -83,6 +83,7 @@ pub(crate) use corpus::CorpusMemo;
 #[doc(hidden)]
 pub use corpus_build::take_fulltext_parallel_corpus_builds;
 pub(crate) use explain::explain_node;
+pub(crate) use restrict::pre_bound_id;
 
 mod analyzer;
 mod bool_tree;
@@ -93,6 +94,7 @@ mod explain;
 mod fold;
 mod merge;
 mod query;
+mod restrict;
 mod scoring;
 mod stemmer;
 mod wildcard;
@@ -114,6 +116,14 @@ use query::parse;
 /// `WITH ANALYZER` override), the inner WHERE's single-stage gate
 /// prepared per input row, the posting-list scan, survivor materialization
 /// — living beside [`search`] (the scan it orchestrates).
+///
+/// `bound` is the id of an entity the SEARCH variable is already bound to
+/// (a standalone source over a pre-bound row): it joins the inner WHERE's
+/// prepared gate as one more identity set, so the scan probes that entity's
+/// postings through the same `id_allowlist` seam an inner `id(n) IN $ids`
+/// takes, and no ranked window is widened to find it. The gate only ever
+/// narrows, so the one entity's rank, score and presence are the
+/// unrestricted window's own.
 pub(crate) fn index_candidates(
     ctx: ExecCtx<'_>,
     corpora: &CorpusMemo,
@@ -121,6 +131,7 @@ pub(crate) fn index_candidates(
     index: &SearchIndexSpec,
     query: &str,
     window: usize,
+    bound: Option<i64>,
 ) -> Result<(EntityKind, Vec<(Value, f64)>)> {
     let ExecCtx { graph, params, .. } = ctx;
     // The per-row `WITH ANALYZER` expression; an absent slot — or a NULL
@@ -142,8 +153,13 @@ pub(crate) fn index_candidates(
     // vector scan gives its filters. The preparation returns the entity
     // kind with the prepared predicates — the one derivation — and the
     // survivor materialization below uses that returned kind.
-    let (kind, prepared) =
+    let (kind, mut prepared) =
         prepare_search_filters(&index.filters, &scan.detail, graph, input, params)?;
+    if let Some(id) = bound {
+        prepared.push(PreparedSearchFilter::Ids {
+            ids: std::iter::once(id).collect(),
+        });
+    }
     let candidates = ranked_candidates(
         graph,
         kind,

@@ -17,6 +17,7 @@ use relate_core::Result;
 
 use super::bool_tree::{compile, Cursor, EvalGroup, LeafScores};
 use super::query::Group;
+use super::restrict::allowed_docs;
 use super::{DocHeap, DOC_HEAP_SLOT_BYTES};
 use crate::exec::candidates::TopWindow;
 use crate::exec::search_filters::{entity_filters_pass, PreparedSearchFilter};
@@ -114,7 +115,22 @@ pub(super) fn rank_streamed(
     mut window: TopWindow,
     filters: &[PreparedSearchFilter<'_>],
 ) -> Result<Vec<(i64, f64)>> {
+    // An identity allowlist (an inner `id(n) IN ...` or a pre-bound entity)
+    // narrows every cursor to its documents, so only those postings are read.
+    let allowed = allowed_docs(corpus, detail, filters);
+    if allowed.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(Vec::new());
+    }
     let mut compiled = compile(graph, corpus, group, FRONTIER_ENTRY_BYTES)?;
+    if let Some(allowed) = &allowed {
+        compiled.cursors = std::mem::take(&mut compiled.cursors)
+            .into_iter()
+            .map(|cursor| Cursor {
+                stream: cursor.stream.restricted_to(allowed),
+                ..cursor
+            })
+            .collect();
+    }
     // A required leaf nothing can satisfy empties the intersection before
     // any posting entry is read.
     if compiled

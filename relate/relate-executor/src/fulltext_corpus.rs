@@ -102,6 +102,28 @@ impl Iterator for DocTfIter<'_> {
     }
 }
 
+/// The index of the first posting with `posting.doc >= doc` in an ascending
+/// posting slice — the one seek both [`TermPostings::seek`] and
+/// [`DocTfIter::seek_ge`] drive.
+fn first_at_or_after(postings: &[Posting], doc: u32) -> usize {
+    postings.partition_point(|posting| posting.doc < doc)
+}
+
+impl DocTfIter<'_> {
+    /// Skip every remaining posting whose document is below `doc`, so the
+    /// next entry is the first at or past it (a binary search over the
+    /// remaining headers, the `tf` of the entries after the skip unchanged:
+    /// it reads the offsets of the postings just before them).
+    pub(crate) fn seek_ge(&mut self, doc: u32) {
+        let rest = self.postings.as_slice();
+        let skipped = first_at_or_after(rest, doc);
+        if let Some(last) = skipped.checked_sub(1) {
+            self.prev_end = rest[last].pos_end;
+            self.postings = rest[skipped..].iter();
+        }
+    }
+}
+
 impl TermPostings {
     /// Read-only view of the ascending per-document posting headers.
     pub(crate) fn postings(&self) -> &[Posting] {
@@ -118,7 +140,7 @@ impl TermPostings {
     /// exhausted.
     pub(crate) fn seek(&self, cursor: &mut usize, doc: u32) -> Option<u32> {
         let cur = *cursor;
-        let next = cur + self.postings[cur..].partition_point(|p| p.doc < doc);
+        let next = cur + first_at_or_after(&self.postings[cur..], doc);
         *cursor = next;
         self.postings.get(next).map(|p| p.doc)
     }
@@ -375,6 +397,16 @@ pub(crate) struct Corpus {
 }
 
 impl Corpus {
+    /// The posting document index of the entity `id`, `None` when the corpus
+    /// does not carry it. The boundary between the corpus's `i64` entity ids
+    /// and the `u32` document index its postings use — owned here, behind the
+    /// build's one `u32` document-count guarantee. Binary search: a node
+    /// corpus lists its documents in ascending id order.
+    pub(crate) fn doc_index(&self, id: i64) -> Option<u32> {
+        let at = self.docs.binary_search(&id).ok()?;
+        Some(u32::try_from(at).expect("a corpus document index is a u32"))
+    }
+
     /// The corpus's retained allocation — each level of the layout
     /// estimates its own beside its declaration, and this sum adds only
     /// the facts the corpus alone owns: the documents' slot array, the

@@ -3,11 +3,13 @@
 //!
 //! Whether a wider fetched window can reach a *new* candidate — the
 //! growth precondition — is not policy but a fact of each scan shape,
-//! stated at its call site: both paths always grow (a candidate — the
-//! binding a row names, or a pattern row's own binding — may sit
-//! arbitrarily deep in the ranking, so a deeper fetched entry is always
-//! a new possible survivor); termination is the index's (`may_widen`),
-//! never the shape's.
+//! stated at its call site: the scans grow (a candidate — the binding a
+//! row names, or a pattern row's own binding — may sit arbitrarily deep
+//! in the ranking, so a deeper fetched entry is a new possible survivor)
+//! except a standalone fulltext source over a pre-bound entity, whose
+//! candidate set is that one entity and which never widens
+//! ([`crate::exec::fulltext::pre_bound_id`]); termination is the index's
+//! (`may_widen`), never the shape's.
 //!
 //! The SKIP/LIMIT window pages over entities the whole MATCH statement
 //! keeps (the pattern, the outer WHERE, a pre-bound binding), so both
@@ -15,10 +17,10 @@
 //! pattern shape alike (ADR-0678).
 
 use relate_core::{Result, Value};
-use relate_ir::SearchClause;
-use relate_model::EntityKind;
 
-use super::{check_binding_kind, search_spec_candidates, Growth, SearchEnv, SearchWindow};
+use super::{
+    check_binding_kind, search_spec_candidates, Growth, RowSourceCtx, SearchEnv, SearchWindow,
+};
 use crate::row::Row;
 
 /// What a scan shape's `take` decides after seeing one round's new
@@ -35,9 +37,11 @@ pub(super) enum Round {
 /// the ranked window, check the binding's kind, hand the round's *new*
 /// candidates to `take`, and widen until `take` reports [`Round::Done`] or
 /// the index cannot widen. A window that can keep nothing (LIMIT 0) ends
-/// before any fetch. The scans always grow — the binding is seeded per
+/// before any fetch. The scans grow — the binding is seeded per
 /// candidate, so a wider window can reach candidates the current one
-/// cannot — and termination is the index's (`may_widen`).
+/// cannot — except a fetch restricted to the one `bound` entity (the
+/// pre-bound fulltext shape), which never widens; termination is the
+/// index's (`may_widen`).
 ///
 /// Every wider round returns an identical superset prefix of the same
 /// ranking (the index's contract), so the candidates an earlier round
@@ -46,11 +50,12 @@ pub(super) enum Round {
 pub(super) fn grow_candidates(
     env: &SearchEnv<'_>,
     input: &Row,
-    search: &SearchClause,
-    binding_kind: Option<EntityKind>,
+    source: &RowSourceCtx<'_>,
     window: SearchWindow,
+    bound: Option<i64>,
     mut take: impl FnMut(Vec<(Value, f64)>) -> Result<Round>,
 ) -> Result<()> {
+    let (search, binding_kind) = (source.search, source.binding_kind);
     if window.satisfied(0) {
         return Ok(());
     }
@@ -62,6 +67,7 @@ pub(super) fn grow_candidates(
         &search.spec,
         window,
         Growth::Widen(extra),
+        bound,
         &search.binding_var,
     )? {
         check_binding_kind(binding_kind, fetched.kind)?;

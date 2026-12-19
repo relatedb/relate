@@ -167,23 +167,23 @@ impl Growth {
 /// evaluated absent (a NULL or non-list VECTOR query), so the source
 /// contributes no rows -- the caller applies the OPTIONAL rule, exactly
 /// as the pre-CIP-278 top-level index path did.
+///
+/// `bound` restricts a standalone fulltext source to one pre-bound entity
+/// ([`crate::exec::fulltext::pre_bound_id`] owns when and how); every other
+/// caller passes `None`.
 fn search_spec_candidates(
     env: &SearchEnv<'_>,
     input: &Row,
     spec: &SearchSpec,
     window: SearchWindow,
     growth: Growth,
+    bound: Option<i64>,
     binding_var: &SmallName,
 ) -> Result<Option<SpecCandidates>> {
     match spec {
-        SearchSpec::Index(index) => search_index_candidates(
-            env,
-            input,
-            index,
-            window,
-            growth.extra_candidates(),
-            binding_var,
-        ),
+        SearchSpec::Index(index) => {
+            search_index_candidates(env, input, index, window, growth, bound, binding_var)
+        }
         // A combined specification's fused list is a fixed window: its
         // sources' LIMITs are fusion inputs that fix each source's ranks,
         // and its fused results never widen — no growth reaches it.
@@ -267,7 +267,8 @@ fn search_index_candidates(
     input: &Row,
     index: &SearchIndexSpec,
     window: SearchWindow,
-    extra_candidates: usize,
+    growth: Growth,
+    bound: Option<i64>,
     binding_var: &SmallName,
 ) -> Result<Option<SpecCandidates>> {
     let ExecCtx { graph, params, .. } = env.ctx;
@@ -276,11 +277,13 @@ fn search_index_candidates(
             "index search source requires a bounded window",
         ));
     };
-    let fetch_depth = skip.saturating_add(limit).saturating_add(extra_candidates);
+    let fetch_depth = skip
+        .saturating_add(limit)
+        .saturating_add(growth.extra_candidates());
     // The FOR expression is the query for both kinds — evaluated once,
     // each arm only interprets the resulting value.
     let query = eval(graph, input, &index.for_expr, params)?;
-    let (kind, candidates) = match index.kind {
+    let (kind, candidates, widenable) = match index.kind {
         SearchKind::Vector => {
             let Some(query) = vector_operand(&query)? else {
                 return Ok(None);
@@ -291,7 +294,9 @@ fn search_index_candidates(
             // arm states only the growth-loop depth it asks for. The
             // binding variable rides along for the filter-first pre-filter's
             // synthesized conjuncts.
-            vector::index_candidates(env.ctx, index, binding_var, input, &query, fetch_depth)?
+            let (kind, candidates) =
+                vector::index_candidates(env.ctx, index, binding_var, input, &query, fetch_depth)?;
+            (kind, candidates, true)
         }
         SearchKind::Fulltext => {
             // CIP-225: the fulltext query is a STRING (the per-index
@@ -304,14 +309,25 @@ fn search_index_candidates(
             // analyzers, live BM25, the inner WHERE's single-stage gate)
             // lives beside `fulltext::search` in `exec/fulltext.rs`;
             // this arm states only the growth-loop depth it asks for.
-            fulltext::index_candidates(env.ctx, &env.corpora, input, index, query, fetch_depth)?
+            let (kind, candidates) = fulltext::index_candidates(
+                env.ctx,
+                &env.corpora,
+                input,
+                index,
+                query,
+                fetch_depth,
+                bound,
+            )?;
+            // A fetch restricted to one pre-bound entity cannot widen: its
+            // candidate set is that entity, which the first round holds.
+            (kind, candidates, bound.is_none())
         }
     };
     // `true` when the fetch filled its depth, so a wider fetch may reach
     // deeper candidates and the growth loop continues; `false` when the
     // scan is exhausted (fewer passing candidates than the depth) or the
     // source cannot widen, and the loop stops.
-    let may_widen = candidates.len() == fetch_depth;
+    let may_widen = widenable && candidates.len() == fetch_depth;
     Ok(Some(SpecCandidates {
         kind,
         candidates,
