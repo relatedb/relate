@@ -169,6 +169,7 @@ impl<'a> Parser<'a> {
         }
 
         self.expect(TokenType::LeftParen)?;
+        let head = self.peek().clone();
         let (alias, label, implies) = self.parse_graph_type_ref()?;
         let mut implied_labels = Vec::new();
         if implies && matches!(self.peek_type(), TokenType::Colon | TokenType::IS) {
@@ -186,7 +187,7 @@ impl<'a> Parser<'a> {
                 implied_labels.push(self.parse_label_name()?);
             }
         }
-        let properties = self.parse_graph_type_property_block(implies, "Node")?;
+        let properties = self.parse_graph_type_property_block(implies, false)?;
         self.expect(TokenType::RightParen)?;
 
         if self.peek_type() == TokenType::Dash {
@@ -197,9 +198,10 @@ impl<'a> Parser<'a> {
             let source = Self::build_graph_type_ref_implies(alias, label, implies);
             return self.parse_graph_type_edge_tail(body, source);
         }
+        let identifying_label = self.require_identifying_label(&head, label, false)?;
         let node = GraphTypeNodeTypeSpec {
             alias,
-            identifying_label: label.unwrap_or_default(),
+            identifying_label,
             implied_labels,
             properties,
         };
@@ -264,9 +266,10 @@ impl<'a> Parser<'a> {
     ) -> ParseResult<()> {
         self.next_token(); // consume '-'
         self.expect(TokenType::LeftBracket)?;
+        let head = self.peek().clone();
         let (alias, label, implies) = self.parse_graph_type_ref()?;
-        let identifying_label = label.unwrap_or_default();
-        let properties = self.parse_graph_type_property_block(implies, "Edge")?;
+        let identifying_label = self.require_identifying_label(&head, label, true)?;
+        let properties = self.parse_graph_type_property_block(implies, true)?;
         self.expect(TokenType::RightBracket)?;
         self.expect(TokenType::ArrowRight)?;
         self.expect(TokenType::LeftParen)?;
@@ -437,21 +440,43 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_graph_type_property_block(
         &mut self,
         implies: bool,
-        entity: &str,
+        is_edge: bool,
     ) -> ParseResult<Vec<GraphTypePropertyType>> {
         if self.peek_type() != TokenType::LeftBrace {
             return Ok(Vec::new());
         }
         if !implies {
-            return Err(self.error_at_token(
+            return Err(self.no_identifying_label(
                 self.peek(),
-                format!(
-                    "{entity} type does not have an explicitly denoted identifying label \
-                     (use `=>` or `IMPLIES` after the label before the property block)"
-                ),
+                is_edge,
+                "use `=>` or `IMPLIES` after the label before the property block",
             ));
         }
         self.parse_graph_type_property_types()
+    }
+
+    /// The identifying label of a node/edge type specification, or the
+    /// [`Parser::no_identifying_label`] error at its head `at` when it
+    /// denotes none (`(a)`, `()`, `-[r]->`).
+    fn require_identifying_label(
+        &self,
+        at: &Token,
+        label: Option<SmallName>,
+        is_edge: bool,
+    ) -> ParseResult<SmallName> {
+        label.ok_or_else(|| {
+            self.no_identifying_label(at, is_edge, "name one, e.g. `(:Label => ...)`")
+        })
+    }
+
+    /// The one message for a type specification with no explicitly denoted
+    /// identifying label; `hint` names the repair for the shape at hand.
+    fn no_identifying_label(&self, at: &Token, is_edge: bool, hint: &str) -> ParseError {
+        let entity = if is_edge { "Edge" } else { "Node" };
+        self.error_at_token(
+            at,
+            format!("{entity} type does not have an explicitly denoted identifying label ({hint})"),
+        )
     }
 
     /// A KEY/UNIQUE token mapped to its inline-constraint verb (UNIQUE is a
