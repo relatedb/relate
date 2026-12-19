@@ -237,6 +237,25 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
     ProcSignature::read("db.index.fulltext.awaitEventuallyConsistentIndexRefresh")
         .works_on_system()
         .described("Wait for the updates from recently committed transactions to be applied to any eventually-consistent full-text indexes."),
+    ProcSignature::read("db.index.fulltext.explainNode")
+        .diverted()
+        .described("Explain one node's full-text score by matching exact term and field.")
+        .args(&[
+            ProcArgMeta::new("indexName", "STRING"),
+            ProcArgMeta::new("query", "STRING"),
+            ProcArgMeta::new("node", "NODE"),
+        ])
+        .returns(&[
+            ProcArgMeta::new("clause", "INTEGER"),
+            ProcArgMeta::new("field", "STRING"),
+            ProcArgMeta::new("term", "STRING"),
+            ProcArgMeta::new("tf", "INTEGER"),
+            ProcArgMeta::new("df", "INTEGER"),
+            ProcArgMeta::new("boost", "FLOAT"),
+            ProcArgMeta::new("fieldScore", "FLOAT"),
+            ProcArgMeta::new("contribution", "FLOAT"),
+            ProcArgMeta::new("score", "FLOAT"),
+        ]),
     // A `LIST<STRING>` return
     // column (the old `LIST? OF STRING` -> `LIST<STRING>` rename).
     ProcSignature::read("db.index.fulltext.listAvailableAnalyzers")

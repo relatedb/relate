@@ -735,6 +735,45 @@ analyzer reader's own error; null is no override). Any other key is
 rejected with an argument error. The `SEARCH` clause
 (see SEARCH) is the current-search replacement and takes the same syntax.
 
+To inspect **one node's BM25 score**, pass the node itself to the read-only
+`db.index.fulltext.explainNode(indexName :: STRING, query :: STRING, node :: NODE)`
+procedure. For example, run these statements in an empty database:
+
+```cypher
+CREATE (:Doc {title:'relate', body:'query'}), (:Doc {title:'query', body:'relate'});
+CREATE FULLTEXT INDEX ft FOR (n:Doc) ON EACH [n.title, n.body];
+MATCH (n:Doc {title:'relate'})
+CALL db.index.fulltext.explainNode('ft', 'title:relate^2 OR body:relate', n)
+YIELD clause, field, term, tf, df, boost, fieldScore, contribution, score
+RETURN clause, field, term, tf, df, boost, fieldScore, contribution, score;
+```
+
+The title matches clause 1. Its field score is about 0.315067 and its
+boost of 2 gives a total of about 0.630134. Selecting the other node
+instead shows clause 2 on the body with boost 1.
+
+Each matching clause and field produces one row, in analyzed clause order
+then index property order. The columns are:
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `clause` | INTEGER | One-based analyzed clause number, counting misses and repeated terms separately |
+| `field`, `term` | STRING | Indexed property and analyzed term |
+| `tf`, `df` | INTEGER | Occurrences in this field of the node, and number of indexed nodes carrying the term in this field |
+| `boost` | FLOAT | Clause multiplier (default 1) |
+| `fieldScore`, `contribution` | FLOAT | Unboosted BM25 addend and that addend times the boost |
+| `score` | FLOAT | Total for this node, repeated on each row. Ranking adds fields before applying each boost, so summing contributions can differ by rounding |
+
+The procedure is specified by [ADR-0949](../adr/0949-fulltext-explain-node-procedure.md)
+and is additive (no existing surface changes). The diagnostic uses the index analyzer. It accepts exact terms, implicit
+or explicit OR, field qualifiers and term boosts. After analysis, groups,
+required or prohibited clauses, multi-term phrases, fuzzy terms and
+wildcards raise an argument error. A null query or node, a node outside
+the current index population, or no matching terms gives no rows.
+Use a node FULLTEXT index; a relationship index or a numeric node ID is
+an error. The score is for this source alone, before other filters or
+ranking windows. A cold call can build the whole index corpus.
+
 Fulltext query syntax (shared by `SEARCH ... FULLTEXT INDEX` and the
 procedures):
 

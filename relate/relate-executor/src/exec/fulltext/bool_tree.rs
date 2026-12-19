@@ -158,7 +158,8 @@ pub(super) struct CompiledQuery<'a> {
 }
 
 /// Compile `root` against `corpus`, charging each opened cursor plus its
-/// paired `extra_cursor_bytes` (the merge frontier's per-cursor footprint)
+/// paired `extra_cursor_bytes` (the merge frontier's per-cursor footprint, or
+/// the per-match record a single-document explanation retains)
 /// against the expression allocation budget (ADR-0463).
 pub(super) fn compile<'a>(
     graph: &'a ExecGraph<'_>,

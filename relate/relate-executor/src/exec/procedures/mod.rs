@@ -70,6 +70,7 @@ pub(crate) enum CallDivert {
     /// entity kind its name selects — the same payload spelling as the
     /// vector variant.
     FulltextQuery(EntityKind),
+    FulltextExplainNode,
 }
 
 /// The one classification step: decide [`CallDivert`] for one `CALL`
@@ -98,6 +99,7 @@ pub(crate) fn divert_call(
         match signature.name {
             "db.index.vector.queryNodes" => CallDivert::Vector(EntityKind::Node),
             "db.index.vector.queryRelationships" => CallDivert::Vector(EntityKind::Relationship),
+            "db.index.fulltext.explainNode" => CallDivert::FulltextExplainNode,
             "db.index.fulltext.queryNodes" => CallDivert::FulltextQuery(EntityKind::Node),
             "db.index.fulltext.queryRelationships" => {
                 CallDivert::FulltextQuery(EntityKind::Relationship)
@@ -167,6 +169,9 @@ pub(crate) fn resolve_call<'a>(ctx: ExecCtx<'a>, call: CallSpec<'a>) -> Result<C
         }
         Some((signature, CallDivert::Vector(entity))) => {
             CallResolution::Compose(scans::vector_call_source(ctx, entity, call, signature)?)
+        }
+        Some((signature, CallDivert::FulltextExplainNode)) => {
+            CallResolution::Compose(scans::explain_node_source(ctx, call, signature)?)
         }
         Some((signature, CallDivert::FulltextQuery(kind))) => {
             CallResolution::Compose(scans::fulltext_call_source(ctx, kind, call, signature)?)

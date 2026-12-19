@@ -164,14 +164,14 @@ struct OpenLeaf {
     contribution: f64,
 }
 
-struct DocFold<'a> {
+pub(super) struct DocFold<'a> {
     open: Option<OpenLeaf>,
     leaf_boosts: &'a [f64],
     leaf_scores: &'a mut LeafScores,
 }
 
 impl<'a> DocFold<'a> {
-    fn new(leaf_boosts: &'a [f64], leaf_scores: &'a mut LeafScores) -> Self {
+    pub(super) fn new(leaf_boosts: &'a [f64], leaf_scores: &'a mut LeafScores) -> Self {
         Self {
             open: None,
             leaf_boosts,
@@ -179,7 +179,7 @@ impl<'a> DocFold<'a> {
         }
     }
 
-    fn add(&mut self, leaf: usize, field: usize, addend: f64) {
+    pub(super) fn add(&mut self, leaf: usize, field: usize, addend: f64) {
         match &mut self.open {
             Some(open) if open.leaf == leaf => {
                 if open.field != field {
@@ -209,7 +209,7 @@ impl<'a> DocFold<'a> {
         }
     }
 
-    fn finish(mut self) {
+    pub(super) fn finish(mut self) {
         self.close_leaf();
     }
 }

@@ -82,12 +82,14 @@ pub(crate) use corpus::CorpusMemo;
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use corpus_build::take_fulltext_parallel_corpus_builds;
+pub(crate) use explain::explain_node;
 
 mod analyzer;
 mod bool_tree;
 mod corpus;
 mod corpus_build;
 mod distance;
+mod explain;
 mod fold;
 mod merge;
 mod query;
