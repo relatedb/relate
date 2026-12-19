@@ -93,6 +93,18 @@ pub(crate) enum ScalarType {
 }
 
 impl ScalarType {
+    /// Every scalar type a header can declare, in help order: the one list
+    /// the usage text and the unsupported-type error both print.
+    const ALL: [Self; 7] = [
+        Self::String,
+        Self::Int,
+        Self::Float,
+        Self::Bool,
+        Self::Date,
+        Self::LocalDateTime,
+        Self::DateTime,
+    ];
+
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::String => "string",
@@ -375,10 +387,18 @@ fn split_role_head(spec: &str) -> Option<(RoleToken, Option<&str>)> {
     Some((RoleToken::parse(head)?, tail))
 }
 
+/// The scalar type names a header accepts, comma-separated: the one spelling
+/// of the list in the help page and the unsupported-type error.
+pub fn scalar_type_list() -> String {
+    let names: Vec<&str> = ScalarType::ALL.iter().map(|t| t.name()).collect();
+    names.join(", ")
+}
+
 fn unsupported_type(field: &str, token: &str) -> String {
     format!(
-        "'{field}': unsupported type '{token}'; use string, int, float, boolean \
-         (append [] for an array) or a :ID/:START_ID/:END_ID/:LABEL/:TYPE role"
+        "'{field}': unsupported type '{token}'; use {} (append [] for an array), \
+         a vector (name:vector{{dimensions:N}}) or a :ID/:START_ID/:END_ID/:LABEL/:TYPE role",
+        scalar_type_list()
     )
 }
 
@@ -454,6 +474,22 @@ pub(crate) fn looks_like_header(fields: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_unsupported_type_error_lists_every_scalar_type_the_help_does() {
+        for ty in ScalarType::ALL {
+            assert_eq!(ScalarType::parse(ty.name()), Some(ty));
+        }
+        let err = parse_column("loc:point").unwrap_err();
+        assert!(
+            err.contains(&scalar_type_list()) && err.contains("vector"),
+            "{err}"
+        );
+        assert_eq!(
+            scalar_type_list(),
+            "string, int, float, boolean, date, localdatetime, datetime"
+        );
+    }
 
     #[test]
     fn parses_roles_groups_types_and_arrays() {

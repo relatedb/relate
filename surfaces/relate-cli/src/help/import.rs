@@ -29,7 +29,7 @@ streaming pass and exits. The store opens with a clean WAL.
   --pretty                Indent the JSON
   --max-rows N            List at most N rejected rows (0 = all; agent runs default to 100)
 Headers follow neo4j-admin: id:ID(Group), :START_ID(Group), :END_ID(Group),
-:LABEL, :TYPE, name:type (string, int, float, boolean, date, localdatetime, datetime;
+:LABEL, :TYPE, name:type ({}; point and duration are not importable types, SET them after the import;
 append [] for an array, `;`-separated; \"emb:vector{{dimensions:3}}\" for a vector: {}; the coordinates
 are `;`-separated in CSV, a Parquet list is read directly). Parquet dates and timestamps import as
 temporal values; spaces around the commas of a file list are ignored. The delimiter and untyped column types are detected. A headerless
@@ -47,6 +47,7 @@ column of the same name; quote a name with spaces or `; , = }}` as \"a;b\" (\"\"
 for a literal quote). The mapping applies to the Parquet files of that group.
 Exit codes: 2 usage, 5 target exists, 6 rejected input, 1 runtime.
 ",
+        relate_import::scalar_type_list(),
         relate_import::vector_header_help()
     )
 }

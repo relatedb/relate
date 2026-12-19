@@ -20,7 +20,7 @@ exits; the store opens with a clean WAL. Use it for large datasets instead of
   then the Parquet columns). Only mapped columns import; a bare `name` reads
   the same-named column; quote `"a;b"` names (`""` = a quote).
 - Headers: `id:ID(Group)`, `:START_ID(Group)`, `:END_ID(Group)`, `:LABEL`,
-  `:TYPE`, `:IGNORE`, `name:type` (`string|int|float|boolean|date|localdatetime|datetime`,
+  `:TYPE`, `:IGNORE`, `name:type` (`string|int|float|boolean|date|localdatetime|datetime`; `point`/`duration` are not header types, `SET` them after the import,
   `[]` arrays split on `;`; Parquet dates and timestamps import as temporals;
   `"emb:vector{dimensions:768}"` declares a vector, coordinates `;`-separated in CSV or a Parquet
   numeric list; `coordinateType` (`byte|short|int|long|float|double`) is optional and
