@@ -173,6 +173,9 @@ params=None)`, mirroring `execute`.
 ## Gotchas
 
 - `:memory:` vanishes on close — use a path for durable work.
+- **Alpine/musl is unsupported** — wheels are glibc (`manylinux`), macOS and
+  Windows only; on Alpine pip builds from source (or fails with
+  `--only-binary`). Use a `-slim` Debian base image.
 - **A folder store that names its codec opens with no codec argument** —
   `relate.yaml` `folder.codec: lines` (or `{name, version, sha256}`):
   importing `relate` registers the installed `kind: codec` extensions

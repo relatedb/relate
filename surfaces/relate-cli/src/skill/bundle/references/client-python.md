@@ -12,6 +12,11 @@ Python 3.9+; a PyO3 extension embedding the engine in-process — it does
 not wrap the C ABI and needs no native library on a path. For an
 unreleased version, build from a checkout with `make install-python`.
 
+Wheels: Linux glibc (`manylinux`) x86_64/aarch64, macOS x86_64/arm64,
+Windows x64. **No musllinux wheel — Alpine is unsupported**: pip falls back
+to a from-source Rust build (or fails under `--only-binary`). Use
+`python:3.x-slim` or another glibc base image.
+
 ## Minimal usage
 
 ```python
