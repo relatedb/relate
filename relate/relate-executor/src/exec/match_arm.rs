@@ -11,7 +11,7 @@ use relate_ir::Clause;
 use relate_planner::MatchStrategy;
 
 use crate::ctx::ExecCtx;
-use crate::eval::rows_logical_bytes;
+use crate::eval::{is_agg_expr, rows_logical_bytes};
 use crate::metrics::{ParkedRecord, PlanMetricsSite};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
@@ -26,7 +26,7 @@ use super::match_folds::try_match_folds;
 use super::pattern_policies::{MatchReduce, ReduceSink};
 use super::profile_tick::{record_fused_clauses, StreamedClause};
 use super::pushdown::{live_from, match_limit_cap, trim_rows};
-use super::scope::Scope;
+use super::scope::{EmptyKeylessAgg, Scope};
 use super::search::search_match_clause;
 use super::sink::sinkable_projection;
 use super::{QueryResult, StageDelta};
@@ -111,9 +111,23 @@ pub(super) fn exec_match_arm<'a>(
             out.carrier = ClauseCarrier::held(rows);
         }
     } else {
+        // An expression subquery with outer bindings drops a keyless
+        // aggregating `WITH` on empty input instead of emitting the phantom
+        // identity row (`EmptyKeylessAgg::Drop`). Decline folded-MATCH fast
+        // paths for that shape so `open_match_fold` (which honors
+        // `EmptyKeylessAgg`) handles the stream instead.
+        let skip_folds_for_empty_keyless_with = scope.empty_keyless_agg() == EmptyKeylessAgg::Drop
+            && matches!(
+                clauses.get(i + 1),
+                Some(Clause::With {
+                    group_by: None,
+                    items,
+                    ..
+                }) if items.iter().all(|p| is_agg_expr(&p.expr))
+            );
         let wcoj_planned = matches!(planned_strategy, Some(MatchStrategy::WcojIntersect(_)))
             && !super::join::intersect::wcoj_disabled();
-        let wcoj_folded = if !optional && wcoj_planned {
+        let wcoj_folded = if !optional && wcoj_planned && !skip_folds_for_empty_keyless_with {
             super::join::wcoj_entry::try_fold_wcoj_count(
                 ctx.at_clause_offset(i),
                 &rows,
@@ -127,7 +141,7 @@ pub(super) fn exec_match_arm<'a>(
             planned_strategy == Some(&MatchStrategy::HashJoinCrossClause) && !hash_join_disabled();
         let folded = if let Some(folded) = wcoj_folded {
             Some((folded, None))
-        } else if !optional && !skip_folds_for_join {
+        } else if !optional && !skip_folds_for_join && !skip_folds_for_empty_keyless_with {
             try_match_folds(graph, &rows, &clauses[i..], params, value_scope)?
         } else {
             None

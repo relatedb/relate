@@ -768,3 +768,213 @@ fn aliased_with_where_inside_call_body_sees_the_alias() {
     );
     assert!(err.contains("not defined"), "{err}");
 }
+
+/// REL8-3818 (GitHub #2178): `WITH DISTINCT` inside `COLLECT {}` / `COUNT {}` /
+/// `EXISTS {}` must carry outer bindings on `ExecScope` instead of rewriting
+/// them onto `WITH` items, so neither referenced nor unreferenced outer lists
+/// are hashed on every row.
+#[test]
+fn expression_subquery_with_distinct_avoids_outer_list_hashing() {
+    let mut connection = connection();
+    let prefix = "LET qv = [i IN range(0, 2047) | 0.001 * i] LET xs = range(1, 2000)";
+
+    let start = std::time::Instant::now();
+    assert_eq!(
+        rows(
+            &mut connection,
+            &format!(
+                "{prefix} RETURN size(COLLECT {{ UNWIND xs AS x WITH DISTINCT x RETURN x }}) AS n"
+            ),
+        ),
+        vec![vec![Value::Int(2000)]]
+    );
+    assert_eq!(
+        rows(
+            &mut connection,
+            &format!("{prefix} RETURN COUNT {{ UNWIND xs AS x WITH DISTINCT x RETURN x }} AS n"),
+        ),
+        vec![vec![Value::Int(2000)]]
+    );
+    assert_eq!(
+        rows(
+            &mut connection,
+            &format!("{prefix} RETURN EXISTS {{ UNWIND xs AS x WITH DISTINCT x RETURN x }} AS ok"),
+        ),
+        vec![vec![Value::Bool(true)]]
+    );
+    // Previously each 2000-row subquery hashed the 2000-element `xs` and
+    // 2048-element `qv` lists per row (~820 ms each in release, seconds in
+    // debug). Without outer-variable hashing all three run in a few ms.
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "expected O(rows) distinct without hashing outer lists, took {:?}",
+        start.elapsed()
+    );
+}
+
+/// Outer variables remain visible past `WITH DISTINCT` inside expression
+/// subqueries via `ExecScope` carry, without becoming part of the distinct key.
+#[test]
+fn expression_subquery_outer_binding_survives_with_distinct_star_and_next() {
+    let mut connection = connection();
+
+    // Outer variable read after `WITH DISTINCT x`.
+    assert_eq!(
+        rows(
+            &mut connection,
+            "WITH [1, 2, 2, 3] AS xs, 10 AS outer_k \
+             RETURN COLLECT { UNWIND xs AS x WITH DISTINCT x RETURN x + outer_k } AS res",
+        ),
+        vec![vec![Value::List(
+            vec![Value::Int(11), Value::Int(12), Value::Int(13)].into()
+        )]]
+    );
+
+    // `WITH *` / `RETURN *` with outer variables.
+    assert_eq!(
+        rows(
+            &mut connection,
+            "WITH 10 AS a \
+             RETURN COLLECT { UNWIND [1, 2] AS x WITH * WHERE x > 1 RETURN x + a } AS res",
+        ),
+        vec![vec![Value::List(vec![Value::Int(12)].into())]]
+    );
+    assert_eq!(
+        rows(
+            &mut connection,
+            "WITH 10 AS a RETURN COUNT { RETURN * } AS res"
+        ),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        rows(
+            &mut connection,
+            "WITH 10 AS a RETURN EXISTS { RETURN * } AS res"
+        ),
+        vec![vec![Value::Bool(true)]]
+    );
+    assert_eq!(
+        rows(
+            &mut connection,
+            "WITH 10 AS a RETURN COUNT { UNWIND [1, 2] AS x WITH * WHERE x > 1 RETURN * } AS res",
+        ),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        rows(
+            &mut connection,
+            "WITH 10 AS a RETURN EXISTS { UNWIND [1, 2] AS x WITH * WHERE x = 2 RETURN * } AS res",
+        ),
+        vec![vec![Value::Bool(true)]]
+    );
+
+    // `NEXT` stage inside `COLLECT` / `COUNT` / `EXISTS` reading an outer variable.
+    assert_eq!(
+        rows(
+            &mut connection,
+            "WITH 10 AS outer_k \
+             RETURN COLLECT { UNWIND [1, 2] AS x RETURN x NEXT RETURN x + outer_k } AS res",
+        ),
+        vec![vec![Value::List(
+            vec![Value::Int(11), Value::Int(12)].into()
+        )]]
+    );
+    assert_eq!(
+        rows(
+            &mut connection,
+            "WITH 10 AS outer_k \
+             RETURN COUNT { UNWIND [1, 2] AS x RETURN x NEXT WITH x + outer_k AS y WHERE y > 11 RETURN y } AS res",
+        ),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        rows(
+            &mut connection,
+            "WITH 10 AS outer_k \
+             RETURN EXISTS { UNWIND [1, 2] AS x RETURN x NEXT WITH x + outer_k AS y WHERE y = 12 RETURN y } AS res",
+        ),
+        vec![vec![Value::Bool(true)]]
+    );
+}
+
+/// Keyless aggregating `WITH` inside expression subqueries drops an empty
+/// input (0 rows) when outer bindings are in scope — including over `MATCH`
+/// patterns — emits 1 row on non-empty input, and never affects terminal
+/// `RETURN count(*)` (which still returns `[0]` on empty input).
+#[test]
+fn expression_subquery_keyless_aggregating_with_empty_non_empty_and_terminal_return() {
+    let mut connection = connection();
+    run(&mut connection, "CREATE (:Item {v: 1}), (:Item {v: 2})");
+
+    // Non-empty UNWIND input -> 1 row.
+    assert_eq!(
+        rows(
+            &mut connection,
+            "WITH 10 AS g \
+             RETURN COLLECT { UNWIND [1, 2, 3] AS x WITH count(*) AS agg RETURN agg + g } AS res",
+        ),
+        vec![vec![Value::List(vec![Value::Int(13)].into())]]
+    );
+
+    // Empty MATCH input -> 0 rows (folded MATCH fast paths must honor EmptyKeylessAgg::Drop).
+    assert_eq!(
+        rows(
+            &mut connection,
+            "WITH 10 AS g \
+             RETURN COLLECT { MATCH (n:NoSuchLabel) WITH count(n) AS agg RETURN agg + g } AS res",
+        ),
+        vec![vec![Value::List(Vec::new().into())]]
+    );
+    assert_eq!(
+        rows(
+            &mut connection,
+            "WITH 10 AS g \
+             RETURN COUNT { MATCH (n:NoSuchLabel) WITH count(n) AS agg RETURN agg + g } AS res",
+        ),
+        vec![vec![Value::Int(0)]]
+    );
+    assert_eq!(
+        rows(
+            &mut connection,
+            "WITH 10 AS g \
+             RETURN EXISTS { MATCH (n:NoSuchLabel) WITH count(n) AS agg RETURN agg + g } AS res",
+        ),
+        vec![vec![Value::Bool(false)]]
+    );
+
+    // Non-empty MATCH input -> 1 row.
+    assert_eq!(
+        rows(
+            &mut connection,
+            "WITH 10 AS g \
+             RETURN COLLECT { MATCH (n:Item) WITH count(n) AS agg RETURN agg + g } AS res",
+        ),
+        vec![vec![Value::List(vec![Value::Int(12)].into())]]
+    );
+
+    // Terminal `RETURN count(*)` on empty input still returns `[0]` / `1` / `true`.
+    assert_eq!(
+        rows(
+            &mut connection,
+            "WITH 10 AS g \
+             RETURN COLLECT { UNWIND [1, 2] AS x WITH x WHERE x < 0 RETURN count(*) } AS res",
+        ),
+        vec![vec![Value::List(vec![Value::Int(0)].into())]]
+    );
+    assert_eq!(
+        rows(
+            &mut connection,
+            "WITH 10 AS g \
+             RETURN COUNT { MATCH (n:NoSuchLabel) RETURN count(n) } AS res",
+        ),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        rows(
+            &mut connection,
+            "WITH 10 AS g \
+             RETURN EXISTS { MATCH (n:NoSuchLabel) RETURN count(n) } AS res",
+        ),
+        vec![vec![Value::Bool(true)]]
+    );
+}

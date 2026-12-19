@@ -16,7 +16,7 @@ use crate::row::Row;
 
 use super::super::classification::WhereMode;
 use super::super::order::{park_order_keys, OrderKeys};
-use super::super::scope::visible_keys_excluding;
+use super::super::scope::{visible_keys_excluding, EmptyKeylessAgg};
 use super::super::stream::RowStream;
 use super::bill::{GroupBill, InputBill};
 use super::eval::{agg_eval, AggScope};
@@ -65,6 +65,11 @@ pub(crate) struct GroupSubclauses<'a> {
     /// The star-excluded VALUE bindings — the projection class's own
     /// set, empty when nothing is excluded.
     pub star_excluded: &'a HashSet<String>,
+    /// Whether a keyless aggregation over an empty input emits the phantom
+    /// identity row ([`EmptyKeylessAgg::Identity`]) or zero rows
+    /// ([`EmptyKeylessAgg::Drop`], for aggregating `WITH` inside an
+    /// expression subquery with outer non-value bindings).
+    pub empty_keyless_agg: EmptyKeylessAgg,
 }
 
 impl<'a> GroupSubclauses<'a> {
@@ -91,6 +96,7 @@ impl<'a> GroupSubclauses<'a> {
             where_mode: None,
             import_scope: None,
             star_excluded: super::super::scope::empty_name_set(),
+            empty_keyless_agg: EmptyKeylessAgg::Identity,
         }
     }
 }
@@ -209,8 +215,13 @@ impl<'a> Aggregation<'a> {
         // empty set: seed it here, through the same charge sequence a row
         // landing pays, and every input row lands in it — the empty input
         // keeps the seed as its phantom group (the ADR-0453 import scope's
-        // stand-in) and no post-loop insertion is needed.
-        if keyless {
+        // stand-in) and no post-loop insertion is needed. When
+        // `empty_keyless_agg` is `Drop` (an expression subquery's
+        // aggregating `WITH` with outer bindings), skip the pre-seeded
+        // group so 0 input rows emit 0 output rows while >= 1 input rows
+        // still land into a single keyless group without hashing outer
+        // variables.
+        if keyless && this.subclauses.empty_keyless_agg == EmptyKeylessAgg::Identity {
             this.groups.open_keyless(graph, &mut this.bill)?;
         }
         Ok(this)
@@ -297,6 +308,7 @@ impl<'a> Aggregation<'a> {
             where_mode,
             import_scope,
             star_excluded: _,
+            empty_keyless_agg: _,
         } = &subclauses;
         let having = where_mode.and_then(WhereMode::having);
         let mut out = Vec::new();

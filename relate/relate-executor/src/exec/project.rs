@@ -61,7 +61,13 @@ pub(crate) fn classed_with_shape<'a>(
     shape: ProjectionShape,
     scope: Scope<'_>,
 ) -> ProjectionClass<'a> {
-    ProjectionClass::new(graph, fields, shape, scope.star_excluded())
+    ProjectionClass::new(
+        graph,
+        fields,
+        shape,
+        scope.star_excluded(),
+        scope.empty_keyless_agg(),
+    )
 }
 
 /// The statement's result columns for a `RETURN`/`WITH`: the shared

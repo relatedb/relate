@@ -7,12 +7,12 @@ use std::collections::BTreeMap;
 
 use relate_core::{Error, Result, Value};
 use relate_error::{ErrorKind, COUNT_UNION_MIX_MESSAGE};
-use relate_ir::{part_concluding_clause, stage_concluding_clauses, Clause, Query};
+use relate_ir::{part_concluding_clause, stage_concluding_clauses, Clause, OuterRefs, Query};
 use relate_names::SmallName;
 
 use super::dispatch::run_nested_clauses;
 use super::exists_probe;
-use super::scope::{nested_seed_row, BodySeed, ExecScope, Scope};
+use super::scope::{nested_seed_row, BodySeed, EmptyKeylessAgg, ExecScope, Scope};
 use super::seeded_body::execute_expression_body;
 use super::subquery_one_hop::try_eval_one_hop_degree;
 use super::QueryResult;
@@ -22,19 +22,20 @@ use crate::procedure_registry::call_is_write;
 use crate::row::Row;
 
 /// The prepared nested body the three expression-subquery engines run:
-/// the import-persistent rewrite, the fresh statement context, the
-/// stripped seed row, and the inherited [`ExecScope`] — the VALUE
-/// definitions in force around the expression, their bindings lifted
-/// off the seed row, their names and star exclusion beside. One named
-/// value, so each fact is named at the boundary instead of positioned.
-struct NestedBody<'a> {
-    query: Query,
+/// the borrowed query, the fresh statement context, the filtered seed row,
+/// and the inherited [`ExecScope`] — the VALUE definitions in force around
+/// the expression plus the referenced outer bindings adopted into the
+/// scope (and [`EmptyKeylessAgg::Drop`] when the outer row carried any
+/// non-value binding). One named value, so each fact is named at the
+/// boundary instead of positioned.
+struct NestedBody<'a, 'q> {
+    query: &'q Query,
     qctx: QueryCtx<'a>,
     seed: BodySeed,
     scope: ExecScope,
 }
 
-impl<'a> NestedBody<'a> {
+impl NestedBody<'_, '_> {
     /// The one nested-body fold both expression-subquery engines read,
     /// whichever shape the body is — the chain-vs-flat routing of
     /// REL8-2028 spelled once, here: a `NEXT` chain is one pipeline judged
@@ -59,7 +60,7 @@ impl<'a> NestedBody<'a> {
         params: &BTreeMap<String, Value>,
         mut step: impl FnMut(usize) -> bool,
     ) -> Result<bool> {
-        let query = &self.query;
+        let query = self.query;
         if query.next.is_some() {
             let result = self.execute_expression(graph, params)?;
             return Ok(step(result.rows.len()));
@@ -116,7 +117,7 @@ impl<'a> NestedBody<'a> {
     ) -> Result<QueryResult> {
         execute_expression_body(
             graph,
-            &self.query,
+            self.query,
             params,
             &self.seed,
             &self.scope,
@@ -166,61 +167,77 @@ impl SubqueryImports {
             self.seed.bindings().get(name)
         })
     }
-
-    fn names(&self) -> Vec<String> {
-        self.seed
-            .bindings()
-            .keys()
-            .filter(|name| self.is_imported(name))
-            .cloned()
-            .collect()
-    }
 }
 
 /// The one nested-body preparation the three expression-subquery engines
 /// share: refuse a body that mutates the store (the planner's authored
 /// message, the one admission all three evaluators read), strip the
 /// enclosing clause engine's internal columns off the seed row (the
-/// body's importing scope), rewrite the body so those imports persist
-/// through its `WITH`s, and build the nested statement context — a fresh
-/// context per ADR-0344 phase 2 (no statement text: a `SHOW TRANSACTIONS`
-/// buried in an expression subquery reports an empty `currentQuery`; the
-/// version inherited from the enclosing statement unless the body carries
-/// its own preamble; the PROFILE facts never cross the boundary, the
-/// clause engine running at the explicit `None` site). The budget never
-/// rode the context (ADR-0395): every nested entry ticks the view-owned
-/// counter at the engine entries, so a fresh context cannot reset it.
+/// body's importing scope), adopt the referenced outer bindings onto
+/// [`ExecScope`] so `WITH` clauses carry them without rewriting `WITH`
+/// items or hashing outer bindings in `DISTINCT`/grouping keys, and build
+/// the nested statement context — a fresh context per ADR-0344 phase 2 (no
+/// statement text: a `SHOW TRANSACTIONS` buried in an expression subquery
+/// reports an empty `currentQuery`; the version inherited from the
+/// enclosing statement unless the body carries its own preamble; the
+/// PROFILE facts never cross the boundary, the clause engine running at
+/// the explicit `None` site). The budget never rode the context
+/// (ADR-0395): every nested entry ticks the view-owned counter at the
+/// engine entries, so a fresh context cannot reset it.
 ///
 /// The seed is returned because the body must run on it, not on the
 /// caller's row: a [`BodySeed`] holds the stripped row's bindings — a
-/// `__`-prefixed column left among them would be imported as a persistent
-/// binding and read by the body's projection as its own state
-/// (`nested_seed_row`) — and, apart from them, the enclosing row's
-/// `LOAD CSV` position, which the body's starting row carries but which is
-/// never imported as a binding.
+/// `__`-prefixed column left among them would be read by the body's
+/// projection as its own state (`nested_seed_row`) — and, apart from them,
+/// the enclosing row's `LOAD CSV` position, which the body's starting row
+/// carries but which is never imported as a binding.
 ///
-/// The inherited [`ExecScope`] rides it so every engine threads the
-/// definitions into the body (a comprehension's path shadow drops its own
-/// spelling from the scope). An expression subquery imports the
-/// enclosing scope implicitly, and the persistent-import rewrite is what
-/// keeps an imported name a grouping key of an aggregating `WITH`
-/// (`Collect/Count/ExistsExpression` "Should not use outer scope
-/// variables as grouping variables in aggregations dependency": an
-/// emptied input must yield no rows, not the identity row). A `CALL`
-/// subquery's explicit import is a different contract — `call` carries it
-/// as a live scope, not as `WITH` items — so this rewrite stays on the
-/// expression-subquery path only.
-fn nested_body_from_imports<'a>(
+/// When the outer row carries at least one non-value binding, the scope
+/// sets [`EmptyKeylessAgg::Drop`] so an aggregating `WITH` with no
+/// explicit `GROUP BY` and no non-aggregating keys emits zero rows on an
+/// empty input rather than a phantom identity row (preserving implicit
+/// outer-variable grouping semantics without hashing outer bindings on
+/// every row).
+fn nested_body_from_imports<'a, 'q>(
     graph: &ExecGraph<'a>,
-    query: &Query,
-    imports: SubqueryImports,
-) -> Result<NestedBody<'a>> {
-    let imported = imports.names();
-    let query = relate_planner::query_with_persistent_imports(query, &imported);
-    relate_planner::refuse_empty_body(&query)?;
-    relate_planner::reject_subquery_expression_body(&query, &mut |name| {
+    query: &'q Query,
+    mut imports: SubqueryImports,
+) -> Result<NestedBody<'a, 'q>> {
+    relate_planner::refuse_empty_body(query)?;
+    relate_planner::reject_subquery_expression_body(query, &mut |name| {
         call_is_write(graph.base(), name)
     })?;
+    let has_outer_imports = imports
+        .seed
+        .bindings()
+        .keys()
+        .any(|name| imports.is_imported(name));
+    let mut imported_row = Row::new();
+    match relate_ir::subquery_outer_refs(query) {
+        OuterRefs::All => {
+            for (name, value) in imports.seed.bindings() {
+                if imports.is_imported(name) {
+                    imported_row.insert(name.clone(), value.clone());
+                }
+            }
+        }
+        OuterRefs::Named(refs) => {
+            let mut filtered_seed = Row::new();
+            for (name, value) in imports.seed.bindings() {
+                if !imports.is_imported(name) {
+                    filtered_seed.insert(name.clone(), value.clone());
+                } else if refs.contains(&SmallName::from_name(name.as_str())) {
+                    filtered_seed.insert(name.clone(), value.clone());
+                    imported_row.insert(name.clone(), value.clone());
+                }
+            }
+            imports.seed = imports.seed.with_bindings(filtered_seed);
+        }
+    }
+    imports.scope.adopt_imports(&imported_row);
+    if has_outer_imports {
+        imports.scope.set_empty_keyless_agg(EmptyKeylessAgg::Drop);
+    }
     let qctx = QueryCtx::new("").with_tx_registry(graph.tx_registry());
     Ok(NestedBody {
         query,
@@ -232,12 +249,12 @@ fn nested_body_from_imports<'a>(
 
 /// Derive [`SubqueryImports`] from `outer` and prepare the nested body via
 /// [`nested_body_from_imports`].
-fn nested_body<'a>(
+fn nested_body<'a, 'q>(
     graph: &ExecGraph<'a>,
-    query: &Query,
+    query: &'q Query,
     outer: &Row,
     path_shadow: Option<&SmallName>,
-) -> Result<NestedBody<'a>> {
+) -> Result<NestedBody<'a, 'q>> {
     nested_body_from_imports(
         graph,
         query,
@@ -271,8 +288,7 @@ pub(crate) fn eval_exists_query(
     path_shadow: Option<&SmallName>,
 ) -> Result<Value> {
     let body = nested_body(graph, query, row, path_shadow)?;
-    if let Some(hit) = exists_pattern_probe(graph, &body.seed.borrowed_row(), &body.query, params)?
-    {
+    if let Some(hit) = exists_pattern_probe(graph, &body.seed.borrowed_row(), body.query, params)? {
         return Ok(Value::Bool(hit));
     }
     let hit = body.fold(graph, params, |count| count > 0)?;
@@ -388,7 +404,7 @@ pub(crate) fn eval_count_query(
         return Ok(count);
     }
     let body = nested_body_from_imports(graph, query, imports)?;
-    match admit_count_union_shapes(&body.query)? {
+    match admit_count_union_shapes(body.query)? {
         CountBodyShape::OmittedReturn => {
             let mut count = 0i64;
             body.fold(graph, params, |n| {
