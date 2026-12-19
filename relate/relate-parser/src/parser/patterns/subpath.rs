@@ -1,6 +1,5 @@
-//! The parenthesized subpath group: `((...) [WHERE ...])` (CIP-14) and its
-//! quantified form (CIP-28) — the one element-loop arm that can complete
-//! the whole path.
+//! The parenthesized subpath group: `((...) [WHERE ...])` and its quantified
+//! form — the one element-loop arm that can complete the whole path.
 
 use super::*;
 
@@ -49,6 +48,13 @@ impl<'a> Parser<'a> {
         };
         self.expect(TokenType::RightParen)?;
 
+        // Fold any nested group's `WHERE` with this group's own `WHERE` once
+        // so all adoption arms observe the same combined predicate and never
+        // drop an inner filter.
+        let name = inner.carried_name().cloned();
+        let mut combined_where = inner.where_expr;
+        combine_where_expr(&mut combined_where, where_expr);
+
         if self.peek_type().is_quantifier_start() {
             let quantifier = self.parse_quantifier()?;
             // The operand's minimum path length must be > 0 -- a single
@@ -70,10 +76,10 @@ impl<'a> Parser<'a> {
                 );
             }
             let quantified = QuantifiedPathPattern {
-                subpath_variable: inner.carried_name().cloned(),
+                subpath_variable: name,
                 body_span: SourceSpan(body_span),
                 elements: inner.elements,
-                where_expr,
+                where_expr: combined_where,
                 quantifier,
             };
             path.elements.push(PatternElement::Quantified(
@@ -82,8 +88,7 @@ impl<'a> Parser<'a> {
             return Ok(false);
         }
         // Unquantified parenthesized pattern: only legal as the entire
-        // pattern path (CIP-14 pre-existing feature) -- nothing may
-        // precede or follow it.
+        // pattern path -- nothing may precede or follow it.
         if !path.elements.is_empty() || self.peek_type().starts_pattern_element() {
             return Err(self.error(
                 "UnquantifiedParenthesizedPattern: an unquantified parenthesized path pattern cannot be juxtaposed with other pattern elements",
@@ -95,20 +100,19 @@ impl<'a> Parser<'a> {
         // whole path body is 42N42 "sub-path assignment is not
         // supported". The unnamed group stays legal in every selector,
         // and so does an outer path name (`p = ((:A)-->+(:B))`). Relate
-        // keeps the CIP-28 sub-path form when the enclosing pattern
+        // keeps the sub-path form when the enclosing pattern
         // carries its own path name (`p = (q = …)`), an extension the
         // compatibility corpus does not pin. The name is read once,
         // through the same accessor the adoption below uses, so a name
         // adopted from a nested group trips the gate exactly when the
         // group's own written name does.
-        let name = inner.carried_name().cloned();
         if name.is_some() && !subpath_binding_allowed {
             return Err(
                 self.error("UnsupportedSubPathBinding: sub-path assignment is not supported")
             );
         }
         path.elements = inner.elements;
-        path.where_expr = where_expr;
+        path.where_expr = combined_where;
         // The group's own sub-path name stays in `subpath_variable` (not
         // `variable`, which is the enclosing `p = …` name). Keeping the
         // two apart lets the validator tell a group reading its *own*
@@ -119,4 +123,18 @@ impl<'a> Parser<'a> {
         path.subpath_variable = name;
         Ok(true)
     }
+}
+
+fn combine_where_expr(slot: &mut Option<Expr>, extra: Option<Expr>) {
+    let Some(right) = extra else {
+        return;
+    };
+    *slot = match slot.take() {
+        Some(left) => Some(Expr::unspanned(ExprKind::Binary(Box::new(BinaryExpr {
+            left,
+            op: operators::AND,
+            right,
+        })))),
+        None => Some(right),
+    };
 }

@@ -77,6 +77,23 @@ fn test_qpp_unquantified_parenthesized_pattern_cannot_be_juxtaposed() {
 }
 
 #[test]
+fn test_qpp_quantified_group_keeps_a_nested_where() {
+    let nested = parse("MATCH (((a)-->(b) WHERE a.x = 1))+ RETURN a").unwrap();
+    match &nested.clauses[0] {
+        Clause::Match(mc) => match &mc.pattern[0].elements[0] {
+            PatternElement::Quantified(q) => {
+                assert!(
+                    q.where_expr.is_some(),
+                    "nested group WHERE must not be dropped"
+                );
+            }
+            other => panic!("expected quantified element, got {other:?}"),
+        },
+        other => panic!("expected match, got {other:?}"),
+    }
+}
+
+#[test]
 fn test_qpp_quantified_relationship_form5_lowers_to_var_length_rel_pattern() {
     // `-[r]->*` normalizes to an ordinary variable-length RelPattern,
     // not a `Quantified` element, and its bare-star default (0 or more)

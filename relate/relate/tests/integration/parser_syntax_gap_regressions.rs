@@ -230,3 +230,88 @@ fn a_call_subquery_body_is_one_label_mixing_scope() {
     c.query("CALL () { MATCH (n:A:B) MATCH (n)--+(:A) RETURN * } RETURN *")
         .expect("unrelated-feature mixing inside one CALL body stays legal");
 }
+
+fn seed_rel8_3823_graph(c: &mut relate::Connection) {
+    c.query(
+        "CREATE (a:N {id: 1}), (b:N {id: 2}), (c:N {id: 3}), (d:N {id: 4}), \
+         (e:N {id: 5}), (f:N {id: 6}), \
+         (a)-[:R]->(b), (a)-[:R]->(c), (a)-[:R]->(d), (a)-[:R]->(e), (a)-[:R]->(f), \
+         (b)-[:R]->(b), (b)-[:R]->(c), (c)-[:R]->(d)",
+    )
+    .expect("seed graph");
+}
+
+/// REL8-3823: path-variable shorthand in `COUNT { ... }` without `MATCH`.
+#[test]
+fn count_subquery_accepts_bare_path_variable_shorthand() {
+    let mut c = connection();
+    seed_rel8_3823_graph(&mut c);
+
+    c.query("EXPLAIN MATCH (a) WHERE COUNT { pt = (a)-[]->(b) } >= 5 RETURN a")
+        .expect("EXPLAIN COUNT path variable shorthand");
+    let count_rows = c
+        .query("MATCH (a:N) WHERE COUNT { pt = (a)-[]->(b) } >= 5 RETURN a.id AS id")
+        .expect("runtime COUNT path variable shorthand");
+    assert_eq!(count_rows.rows.len(), 1);
+    assert_eq!(count_rows.rows[0][0], relate::Value::Int(1));
+
+    for rejected in [
+        "MATCH (a) RETURN COUNT { shortestPath((a)-->(b)) }",
+        "MATCH (a) RETURN COUNT { p = shortestPath((a)-->(b)) }",
+    ] {
+        let error = err_text(c.query(rejected));
+        assert!(
+            error.contains("InvalidShortestPathInSubquery"),
+            "{rejected}\n  expected InvalidShortestPathInSubquery, got: {error}"
+        );
+    }
+}
+
+/// REL8-3823: path-selector shorthand without `MATCH` inside `EXISTS { ... }`.
+#[test]
+fn exists_subquery_accepts_bare_selector_shorthand() {
+    let mut c = connection();
+    seed_rel8_3823_graph(&mut c);
+
+    for q in [
+        "EXPLAIN MATCH (b) RETURN EXISTS { SHORTEST 1 (b)-->+(b)-->+(c) } AS exists",
+        "EXPLAIN MATCH (b) RETURN EXISTS { SHORTEST 1 ((b)-->+(`  b@0`)-->+(c) WHERE `  b@0` = b) } AS exists",
+        "EXPLAIN MATCH (b) WHERE EXISTS { SHORTEST 1 (b)-->+(b)-->+(c) } RETURN b",
+    ] {
+        c.query(q).unwrap_or_else(|e| panic!("{q} failed: {e}"));
+    }
+    let exists_rows = c
+        .query("MATCH (b:N) WHERE EXISTS { SHORTEST 1 (b)-->+(b)-->+(c) } RETURN b.id AS id")
+        .expect("runtime EXISTS SHORTEST shorthand");
+    assert_eq!(exists_rows.rows.len(), 1);
+    assert_eq!(exists_rows.rows[0][0], relate::Value::Int(2));
+
+    let exists_where_rows = c
+        .query(
+            "MATCH (b:N {id: 2}) RETURN EXISTS { SHORTEST 1 ((b)-->+(`  b@0`)-->+(c) WHERE `  b@0` = b) } AS exists",
+        )
+        .expect("runtime EXISTS SHORTEST parenthesized WHERE shorthand");
+    assert_eq!(exists_where_rows.rows.len(), 1);
+    assert_eq!(exists_where_rows.rows[0][0], relate::Value::Bool(true));
+
+    for (rejected, expected) in [
+        (
+            "MATCH (a) RETURN EXISTS { SHORTEST 1 (a)-->+(b), (c)-->(d) }",
+            "MultiplePathPatternsWithSelectiveSelector",
+        ),
+        (
+            "MATCH (a) RETURN EXISTS { shortestPath((a)-->(b)) }",
+            "InvalidShortestPathInSubquery",
+        ),
+        (
+            "MATCH (a) RETURN EXISTS { p = shortestPath((a)-->(b)) }",
+            "InvalidShortestPathInSubquery",
+        ),
+    ] {
+        let error = err_text(c.query(rejected));
+        assert!(
+            error.contains(expected),
+            "{rejected}\n  expected {expected}, got: {error}"
+        );
+    }
+}

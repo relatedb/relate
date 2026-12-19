@@ -822,5 +822,6 @@ impl<'a> Parser<'a> {
 mod admin;
 mod call;
 mod match_clause;
+pub(in crate::parser) use match_clause::PatternPosition;
 mod set_remove;
 mod tail;

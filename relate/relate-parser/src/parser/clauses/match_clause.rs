@@ -1,5 +1,14 @@
 use super::*;
 
+/// Where a graph pattern is being validated: a `MATCH` clause (which allows
+/// legacy `shortestPath()`/`allShortestPaths()` patterns) or a bare-pattern
+/// `EXISTS { ... }` / `COUNT { ... }` shorthand (which requires `MATCH`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::parser) enum PatternPosition {
+    MatchClause,
+    BareSubquery,
+}
+
 /// The USING-hint kind words, one table: recognition of the contextual
 /// word after `USING`, the dispatch, and the fallthrough error's
 /// expected-list all read [`UsingHintKind::ALL`] — a new kind forces the
@@ -85,7 +94,12 @@ impl<'a> Parser<'a> {
         let explicit_mode = self.parse_match_mode_prefix();
         let match_mode = explicit_mode.unwrap_or(MatchMode::DifferentRelationships);
         let pattern = self.parse_pattern()?;
-        self.validate_path_modes(&pattern, match_mode, explicit_mode.is_some())?;
+        self.validate_path_modes(
+            &pattern,
+            match_mode,
+            explicit_mode.is_some(),
+            PatternPosition::MatchClause,
+        )?;
 
         // Query-planner hints (CIP-79) -- `USING INDEX`/`USING INDEX SEEK`/`USING
         // SCAN`, written directly after the pattern
@@ -338,13 +352,21 @@ impl<'a> Parser<'a> {
     /// `parse_match`.
     /// The one MATCH-path-shape battery (CIP-40/CIP-51/CIP-60/CIP-73): shared
     /// path-mode resolution, the REPEATABLE ELEMENTS combinations, and the
-    /// two clause-level mixing rules a single MATCH can break.
+    /// clause-level mixing rules a single MATCH or bare subquery can break.
     pub(in crate::parser) fn validate_path_modes(
         &self,
         pattern: &[Spanned<PatternPath>],
         match_mode: MatchMode,
         match_mode_explicit: bool,
+        position: PatternPosition,
     ) -> ParseResult<()> {
+        if position == PatternPosition::BareSubquery
+            && pattern.iter().any(|p| p.is_shortest_path_function)
+        {
+            return Err(self.error(
+                "InvalidShortestPathInSubquery: shortestPath()/allShortestPaths() cannot be used in a bare pattern subquery without MATCH",
+            ));
+        }
         self.reject_explicit_mode_with_shortest_path_function(pattern, match_mode_explicit)?;
         self.reject_selective_selector_on_multi_pattern(pattern, match_mode)?;
         let resolved = self.resolve_shared_path_mode(pattern)?;

@@ -3,6 +3,8 @@
 use super::*;
 use crate::error::conclusion_refusal_message;
 
+const BARE_PATTERN_MATCH_MODE: MatchMode = MatchMode::DifferentRelationships;
+
 impl<'a> Parser<'a> {
     /// Builds the one-clause `MATCH` `Statement` wrapping a subquery
     /// expression's bare-pattern form (`EXISTS { pattern [WHERE expr] }` /
@@ -15,7 +17,7 @@ impl<'a> Parser<'a> {
         Statement {
             clauses: vec![Clause::Match(Spanned::synthetic(MatchClause {
                 optional: false,
-                match_mode: MatchMode::DifferentRelationships,
+                match_mode: BARE_PATTERN_MATCH_MODE,
                 pattern,
                 using_scan: Vec::new(),
                 using_index: Vec::new(),
@@ -45,31 +47,56 @@ impl<'a> Parser<'a> {
         result.map(|expr| self.respan(expr, start))
     }
 
+    /// True when the cursor inside `EXISTS { ... }` or `COUNT { ... }` begins
+    /// a bare-pattern shorthand (`Pattern [WHERE expr]`) rather than a full
+    /// query: a node or parenthesized subpath `(`, a named-path prefix
+    /// `p = ...`, a path selector/mode prefix (`ALL`, `ANY`, `SHORTEST`,
+    /// `WALK`, `TRAIL`, `ACYCLIC`, `SIMPLE`), or the `shortestPath(` /
+    /// `allShortestPaths(` function form (which `validate_path_modes` then
+    /// refuses with `InvalidShortestPathInSubquery`). None of these can begin
+    /// a Cypher clause.
+    fn peek_is_bare_pattern_start(&self) -> bool {
+        self.peek_type() == TokenType::LeftParen
+            || self.peek_named_path_prefix(0)
+            || self.peek_is_path_prefix_start()
+            || self.peek_is_shortest_path_function_start()
+    }
+
+    /// Parses the bare-pattern shorthand shared by `EXISTS { ... }` and
+    /// `COUNT { ... }`: `Pattern [WHERE expr] }`, validated with the same
+    /// path-mode battery as a `MATCH` clause under `PatternPosition::BareSubquery`.
+    fn parse_bare_pattern_subquery_statement(&mut self) -> ParseResult<Statement> {
+        let pattern = self.parse_pattern()?;
+        self.validate_path_modes(
+            &pattern,
+            BARE_PATTERN_MATCH_MODE,
+            false,
+            crate::parser::clauses::PatternPosition::BareSubquery,
+        )?;
+        let where_expr = if self.peek_type() == TokenType::WHERE {
+            self.next_token();
+            Some(self.parse_expression()?)
+        } else {
+            None
+        };
+        self.expect(TokenType::RightBrace)?;
+        Ok(Self::bare_pattern_match_statement(pattern, where_expr))
+    }
+
     /// The body of [`Parser::parse_exists_subquery`] (the `{` consumed and
     /// the existence-probe depth already counted).
     fn parse_exists_subquery_body(&mut self) -> ParseResult<Expr> {
-        let peek = self.peek().clone();
-        if peek.ty == TokenType::LeftParen {
-            // Simple pattern: EXISTS { pattern }
-            let pattern = self.parse_pattern()?;
-            let where_expr = if self.peek_type() == TokenType::WHERE {
-                self.next_token();
-                Some(self.parse_expression()?)
-            } else {
-                None
-            };
-            self.expect(TokenType::RightBrace)?;
-            let stmt = Self::bare_pattern_match_statement(pattern, where_expr);
+        if self.peek_is_bare_pattern_start() {
+            let stmt = self.parse_bare_pattern_subquery_statement()?;
             return Ok(Expr::unspanned(ExprKind::ExistsSubquery(Box::new(
                 ExistsSubqueryExpr { statement: stmt },
             ))));
         }
         let stmt = self.parse_statement_block()?;
         self.expect(TokenType::RightBrace)?;
-        // CIP-63: unlike COUNT, a distinct UNION inside EXISTS
-        // may omit RETURN in every branch -- its arms are never
-        // judged by the allowed-conclusion list (COUNT's own check
-        // below is the one that judges).
+        // Unlike COUNT, a distinct UNION inside EXISTS may omit RETURN in
+        // every branch -- its arms are never judged by the allowed-conclusion
+        // list (COUNT's own check below is the one that judges).
         self.check_subquery_union_consistency(&stmt)?;
         Ok(Expr::unspanned(ExprKind::ExistsSubquery(Box::new(
             ExistsSubqueryExpr { statement: stmt },
@@ -102,17 +129,8 @@ impl<'a> Parser<'a> {
                 self.error("InvalidCountExpression: COUNT {} must contain a pattern or a query")
             );
         }
-        let peek = self.peek().clone();
-        if peek.ty == TokenType::LeftParen {
-            let pattern = self.parse_pattern()?;
-            let where_expr = if self.peek_type() == TokenType::WHERE {
-                self.next_token();
-                Some(self.parse_expression()?)
-            } else {
-                None
-            };
-            self.expect(TokenType::RightBrace)?;
-            let stmt = Self::bare_pattern_match_statement(pattern, where_expr);
+        if self.peek_is_bare_pattern_start() {
+            let stmt = self.parse_bare_pattern_subquery_statement()?;
             return Ok(Expr::unspanned(ExprKind::CountSubquery(Box::new(
                 CountSubqueryExpr { statement: stmt },
             ))));
