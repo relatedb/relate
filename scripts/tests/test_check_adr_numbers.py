@@ -146,6 +146,47 @@ class CheckAdrNumbersTests(FixtureTestBase):
         self.assertIn("-evil", result.stderr)
 
 
+class UnnumberedAdrTests(FixtureTestBase):
+    """The naming rule: a markdown file added under docs/adr carries NNNN-."""
+
+    def test_added_unnumbered_markdown_fails(self) -> None:
+        self.fx.commit("feature", {"docs/adr/notes-on-adrs.md": "# stray\n"})
+        result = self.fx.run("--base", "main")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("docs/adr/notes-on-adrs.md", result.stderr)
+        self.assertIn("NNNN-<slug>.md", result.stderr)
+
+    def test_other_markdown_spellings_fail(self) -> None:
+        self.fx.commit(
+            "feature",
+            {"docs/adr/loud.MD": "# stray\n", "docs/adr/long.markdown": "# stray\n"},
+        )
+        result = self.fx.run("--base", "main")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("docs/adr/loud.MD", result.stderr)
+        self.assertIn("docs/adr/long.markdown", result.stderr)
+
+    def test_renaming_an_adr_to_an_unnumbered_name_fails(self) -> None:
+        self.fx.commit(
+            "feature",
+            {"docs/adr/renamed-without-number.md": "# x\n"},
+            deletes=("docs/adr/0001-existing-decision.md",),
+        )
+        result = self.fx.run("--base", "main")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("docs/adr/renamed-without-number.md", result.stderr)
+
+    def test_added_non_markdown_passes(self) -> None:
+        self.fx.commit("feature", {"docs/adr/assets.txt": "not markdown\n"})
+        result = self.fx.run("--base", "main")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_unnumbered_markdown_outside_adr_dir_passes(self) -> None:
+        self.fx.commit("feature", {"docs/notes.md": "# elsewhere\n"})
+        result = self.fx.run("--base", "main")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class ClaimProofTests(FixtureTestBase):
     """The claim proof: an added number must be minted on the ledger."""
 

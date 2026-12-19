@@ -23,6 +23,9 @@ anywhere in the body proves nothing: only the frontmatter key is
 read. The claim is checked twice: the commit must be an ancestor of
 the ledger tip, and its subject must name this file's own number.
 
+A change may not add a markdown file under ``docs/adr/`` without the
+``NNNN-`` prefix: the claim proof reads numbered names only.
+
 The change must also keep ``docs/adr/`` public-record clean (AGENTS.md
 §1): any line it adds under ``docs/adr/`` carrying an internal
 reference — a Linear ticket id (``LABS-N``/``REL8-N``, including
@@ -126,6 +129,7 @@ from adr_lib import (
     COUNTER_BRANCH,
     COUNTER_REF,
     adr_entries,
+    adr_path_number,
     anchor_repo_root,
     benign_rc1,
     checked_git,
@@ -141,6 +145,8 @@ from adr_merge_gate import merge_gate_failures
 
 PROGRAM = "check_adr_numbers"
 MINT_HINT = "mint a fresh number with scripts/adr_mint.py"
+# Case-folded suffixes that make a docs/adr file markdown for the naming rule.
+MARKDOWN_SUFFIXES = (".md", ".markdown")
 # The mint-proof key in an ADR's frontmatter (ADR-0406): `claim:` with
 # the 40-hex sha of the claim commit on the ledger branch. The codec's
 # emitter writes the sha as a plain scalar, double-quoted only when a
@@ -269,11 +275,6 @@ def base_ref(base: str) -> str:
     return base
 
 
-def added_adrs(base: str) -> list[tuple[str, str]]:
-    """(number, path) pairs for ADR files the change adds, sorted by path."""
-    return changed_adrs(base, "A")
-
-
 def deleted_adrs(base: str) -> list[tuple[str, str]]:
     """(number, path) pairs for ADR files the change deletes, sorted by path."""
     return changed_adrs(base, "D")
@@ -287,6 +288,19 @@ def diff_adr_paths(base: str, filter_: str) -> list[str]:
 def changed_adrs(base: str, filter_: str) -> list[tuple[str, str]]:
     """(number, path) pairs for ADR files the change adds or deletes."""
     return sorted(adr_entries(diff_adr_paths(base, filter_)))
+
+
+def unnumbered_failures(added_paths: list[str]) -> list[str]:
+    """Failures for added docs/adr markdown files with no NNNN- prefix: the
+    number, clash and claim checks read numbered names only, so such a
+    file would sit beside the decision log unminted."""
+    return [
+        f"{path} is a markdown file under {ADR_DIR} that is not named "
+        f"NNNN-<slug>.md; name it that way ({MINT_HINT} when it has no number)"
+        for path in added_paths
+        if path.lower().endswith(MARKDOWN_SUFFIXES)
+        and adr_path_number(path) is None
+    ]
 
 
 def base_numbers(base: str) -> set[str]:
@@ -601,7 +615,8 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    added = added_adrs(args.base)
+    added_paths = diff_adr_paths(args.base, "A")
+    added = sorted(adr_entries(added_paths))
     # A number this change deletes is a rename slot, not a conflict:
     # deleting ``0495-old-slug.md`` and adding ``0495-new-slug.md`` re-slots
     # one decision (same number, same claim) instead of claiming a second
@@ -629,6 +644,8 @@ def main() -> int:
                 f"ADR number {number} is added more than once in this change "
                 f"({', '.join(paths)}); {MINT_HINT}"
             )
+
+    failures.extend(unnumbered_failures(added_paths))
 
     # The mint proof: every added number must be backed by its own claim
     # commit on the ledger. Probing the ledger only when the change adds an
