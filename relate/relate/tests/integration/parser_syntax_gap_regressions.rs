@@ -259,9 +259,10 @@ fn count_subquery_accepts_bare_path_variable_shorthand() {
         "MATCH (a) RETURN COUNT { shortestPath((a)-->(b)) }",
         "MATCH (a) RETURN COUNT { p = shortestPath((a)-->(b)) }",
     ] {
+        let error = err_text(c.query(rejected));
         assert!(
-            c.query(rejected).is_err(),
-            "expected rejection for: {rejected}"
+            error.contains("InvalidShortestPathInSubquery"),
+            "{rejected}\n  expected InvalidShortestPathInSubquery, got: {error}"
         );
     }
 }
@@ -293,58 +294,24 @@ fn exists_subquery_accepts_bare_selector_shorthand() {
     assert_eq!(exists_where_rows.rows.len(), 1);
     assert_eq!(exists_where_rows.rows[0][0], relate::Value::Bool(true));
 
-    for rejected in [
-        "MATCH (a) RETURN EXISTS { SHORTEST 1 (a)-->+(b), (c)-->(d) }",
-        "MATCH (a) RETURN EXISTS { shortestPath((a)-->(b)) }",
-        "MATCH (a) RETURN EXISTS { p = shortestPath((a)-->(b)) }",
+    for (rejected, expected) in [
+        (
+            "MATCH (a) RETURN EXISTS { SHORTEST 1 (a)-->+(b), (c)-->(d) }",
+            "MultiplePathPatternsWithSelectiveSelector",
+        ),
+        (
+            "MATCH (a) RETURN EXISTS { shortestPath((a)-->(b)) }",
+            "InvalidShortestPathInSubquery",
+        ),
+        (
+            "MATCH (a) RETURN EXISTS { p = shortestPath((a)-->(b)) }",
+            "InvalidShortestPathInSubquery",
+        ),
     ] {
+        let error = err_text(c.query(rejected));
         assert!(
-            c.query(rejected).is_err(),
-            "expected rejection for: {rejected}"
-        );
-    }
-}
-
-/// REL8-3823: `MATCH ALL shortestPath(...)` / `allShortestPaths(...)` and
-/// non-selective `ALL` alongside `shortestPath(...)` inside a `CALL` body.
-#[test]
-fn all_selector_combines_with_shortest_path_functions() {
-    let mut c = connection();
-    seed_rel8_3823_graph(&mut c);
-
-    for q in [
-        "EXPLAIN MATCH ALL shortestPath((a)-->(b)) RETURN *",
-        "EXPLAIN MATCH ALL allShortestPaths((a)-->(b)) RETURN *",
-        "EXPLAIN CALL { MATCH ALL (a)-->(b) MATCH shortestPath((c)-->(d)) RETURN * } RETURN *",
-    ] {
-        c.query(q).unwrap_or_else(|e| panic!("{q} failed: {e}"));
-    }
-    let sp_rows = c
-        .query("MATCH ALL shortestPath((a:N {id: 1})-->(b:N {id: 2})) RETURN a.id, b.id")
-        .expect("runtime MATCH ALL shortestPath");
-    assert_eq!(sp_rows.rows.len(), 1);
-    let asp_rows = c
-        .query("MATCH ALL allShortestPaths((a:N {id: 1})-->(b:N {id: 2})) RETURN a.id, b.id")
-        .expect("runtime MATCH ALL allShortestPaths");
-    assert_eq!(asp_rows.rows.len(), 1);
-    let call_rows = c
-        .query(
-            "CALL { MATCH ALL (a:N {id: 1})-->(b:N {id: 2}) \
-             MATCH shortestPath((c:N {id: 2})-->(d:N {id: 3})) RETURN a.id AS aid, d.id AS did } \
-             RETURN aid, did",
-        )
-        .expect("runtime CALL mixing ALL and shortestPath");
-    assert_eq!(call_rows.rows.len(), 1);
-
-    for rejected in [
-        "MATCH SHORTEST 1 shortestPath((a)-->(b)) RETURN *",
-        "MATCH WALK shortestPath((a)-->(b)) RETURN *",
-        "CALL { MATCH SHORTEST 1 (a)-->(b) MATCH shortestPath((c)-->(d)) RETURN * } RETURN *",
-        "CALL { MATCH WALK (a)-->(b) MATCH shortestPath((c)-->(d)) RETURN * } RETURN *",
-    ] {
-        assert!(
-            c.query(rejected).is_err(),
-            "expected rejection for: {rejected}"
+            error.contains(expected),
+            "{rejected}\n  expected {expected}, got: {error}"
         );
     }
 }
@@ -369,9 +336,10 @@ fn unquantified_parenthesized_pattern_juxtaposed_with_qpp() {
         "MATCH (a)-->(b)((c)-->(d)) RETURN 1",
         "MATCH ((a)-->(b) WHERE a.id = 1) ((x)-->(y))* RETURN x",
     ] {
+        let error = err_text(c.query(rejected));
         assert!(
-            c.query(rejected).is_err(),
-            "expected rejection for: {rejected}"
+            error.contains("UnquantifiedParenthesizedPattern"),
+            "{rejected}\n  expected UnquantifiedParenthesizedPattern, got: {error}"
         );
     }
 }

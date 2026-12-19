@@ -94,21 +94,6 @@ fn test_qpp_unquantified_parenthesized_pattern_juxtaposition() {
     }
     assert!(parse("MATCH ((x)-->(y))* ((a)-->(b)) RETURN x").is_ok());
 
-    // A nested group's WHERE is preserved when the outer group is quantified.
-    let nested = parse("MATCH (((a)-->(b) WHERE a.x = 1))+ RETURN a").unwrap();
-    match &nested.clauses[0] {
-        Clause::Match(mc) => match &mc.pattern[0].elements[0] {
-            PatternElement::Quantified(q) => {
-                assert!(
-                    q.where_expr.is_some(),
-                    "nested group WHERE must not be dropped"
-                );
-            }
-            other => panic!("expected quantified element, got {other:?}"),
-        },
-        other => panic!("expected match, got {other:?}"),
-    }
-
     // Connecting directly to a relationship, juxtaposing with a node or another
     // unquantified group, binding a sub-path variable, or carrying a sub-path
     // WHERE on a juxtaposed unquantified group remains a parse error.
@@ -124,6 +109,23 @@ fn test_qpp_unquantified_parenthesized_pattern_juxtaposition() {
         "MATCH ((x)-->(y))* ((a)-->(b) WHERE a.x = 1) RETURN x",
     ] {
         assert!(parse(rejected).is_err(), "expected rejection: {rejected}");
+    }
+}
+
+#[test]
+fn test_qpp_quantified_group_keeps_a_nested_where() {
+    let nested = parse("MATCH (((a)-->(b) WHERE a.x = 1))+ RETURN a").unwrap();
+    match &nested.clauses[0] {
+        Clause::Match(mc) => match &mc.pattern[0].elements[0] {
+            PatternElement::Quantified(q) => {
+                assert!(
+                    q.where_expr.is_some(),
+                    "nested group WHERE must not be dropped"
+                );
+            }
+            other => panic!("expected quantified element, got {other:?}"),
+        },
+        other => panic!("expected match, got {other:?}"),
     }
 }
 

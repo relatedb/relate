@@ -48,27 +48,29 @@ impl<'a> Parser<'a> {
     /// True when the cursor inside `EXISTS { ... }` or `COUNT { ... }` begins
     /// a bare-pattern shorthand (`Pattern [WHERE expr]`) rather than a full
     /// query: a node or parenthesized subpath `(`, a named-path prefix
-    /// `p = ...`, or a path selector/mode prefix (`ALL`, `ANY`, `SHORTEST`,
-    /// `WALK`, `TRAIL`, `ACYCLIC`, `SIMPLE`). None of these can begin a Cypher
-    /// clause. Legacy `shortestPath(...)`/`allShortestPaths(...)` require an
-    /// explicit `MATCH` clause inside `EXISTS { ... }` / `COUNT { ... }`.
+    /// `p = ...`, a path selector/mode prefix (`ALL`, `ANY`, `SHORTEST`,
+    /// `WALK`, `TRAIL`, `ACYCLIC`, `SIMPLE`), or the `shortestPath(` /
+    /// `allShortestPaths(` function form (which `validate_path_modes` then
+    /// refuses with `InvalidShortestPathInSubquery`). None of these can begin
+    /// a Cypher clause.
     fn peek_is_bare_pattern_start(&self) -> bool {
         self.peek_type() == TokenType::LeftParen
             || self.peek_named_path_prefix(0)
             || self.peek_is_path_prefix_start()
+            || self.peek_is_shortest_path_function_start()
     }
 
     /// Parses the bare-pattern shorthand shared by `EXISTS { ... }` and
     /// `COUNT { ... }`: `Pattern [WHERE expr] }`, validated with the same
-    /// path-mode rules as a `MATCH` clause.
+    /// path-mode battery as a `MATCH` clause under `PatternPosition::BareSubquery`.
     fn parse_bare_pattern_subquery_statement(&mut self) -> ParseResult<Statement> {
         let pattern = self.parse_pattern()?;
-        if pattern.iter().any(|p| p.is_shortest_path_function) {
-            return Err(self.error(
-                "InvalidShortestPathInSubquery: shortestPath()/allShortestPaths() cannot be used in a bare pattern subquery without MATCH",
-            ));
-        }
-        self.validate_path_modes(&pattern, MatchMode::DifferentRelationships, false)?;
+        self.validate_path_modes(
+            &pattern,
+            MatchMode::DifferentRelationships,
+            false,
+            crate::parser::clauses::PatternPosition::BareSubquery,
+        )?;
         let where_expr = if self.peek_type() == TokenType::WHERE {
             self.next_token();
             Some(self.parse_expression()?)
