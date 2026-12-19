@@ -302,6 +302,14 @@ pub(crate) struct ThreadStop {
     pub(crate) cv: Condvar,
 }
 
+impl ThreadStop {
+    /// Whether the worker has been told to stop; a poisoned flag counts as
+    /// stopped, as the worker loop treats it.
+    pub(crate) fn stopped(&self) -> bool {
+        self.stop.lock().map_or(true, |stopped| *stopped)
+    }
+}
+
 /// Park until `interval` elapses or `ctl` is signaled, then run `tick`.
 /// wasm has no background threads, so this returns `Ok(None)` there.
 pub(crate) fn spawn_interval_worker(

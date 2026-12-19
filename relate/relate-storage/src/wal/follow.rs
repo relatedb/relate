@@ -16,7 +16,14 @@ pub(super) struct FollowContext<'a> {
     pub(super) lsn: u64,
     pub(super) last_commit_ts: u64,
     pub(super) checkpoint_lsn: u64,
+    /// The most records one walk returns (ADR-0555): a long lag is caught up
+    /// over successive polls, each applied and committed before the next, so
+    /// the memory a catch-up holds does not depend on the backlog's length.
+    pub(super) batch_limit: usize,
 }
+
+/// The records one poll delivers at most: a bounded batch, not the backlog.
+pub(super) const FOLLOW_BATCH_RECORDS: usize = 1024;
 
 pub(super) enum FollowOutcome {
     Records {
@@ -118,7 +125,8 @@ fn walk_follow_segments(
     active_id: u32,
     start: &WalkStart,
 ) -> Result<FollowOutcome> {
-    let mut caught: Option<(Vec<WalRecord>, WalCursor)> = None;
+    let mut records: Vec<WalRecord> = Vec::new();
+    let mut next: Option<WalCursor> = None;
     let mut last_ts = start.cursor.commit_ts;
     let from_lsn = start.cursor.lsn;
     let mut expect = from_lsn.saturating_add(1);
@@ -128,6 +136,10 @@ fn walk_follow_segments(
         .copied()
         .filter(|id| *id >= start.cursor.seg_id)
     {
+        let remaining = ctx.batch_limit - records.len();
+        if remaining == 0 {
+            break;
+        }
         let path = segment_path(ctx.prefix, seg);
         let active = active_id == seg;
         if active && is_torn_short_magic(ctx.vfs, &path)? {
@@ -139,7 +151,7 @@ fn walk_follow_segments(
             start.segment_offset(seg),
             ScanWindow {
                 from_lsn,
-                limit: usize::MAX,
+                limit: remaining,
                 last_ts: &mut last_ts,
             },
             SegSource { id: seg, active },
@@ -151,13 +163,12 @@ fn walk_follow_segments(
             expect = expect.saturating_add(1);
         }
         if let Some(hint) = end {
-            let (records, next) = caught.get_or_insert_with(|| (Vec::new(), hint));
             records.extend(recs);
-            *next = hint;
+            next = Some(hint);
         }
     }
-    match caught {
-        Some((records, next)) => Ok(FollowOutcome::Records { records, next }),
+    match next {
+        Some(next) => Ok(FollowOutcome::Records { records, next }),
         None => Ok(FollowOutcome::Idle {
             next: Some(start.idle_cursor(ctx, active_id)?),
         }),

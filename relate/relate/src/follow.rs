@@ -82,17 +82,23 @@ fn follow_test_gate(shared: &Shared) -> std::sync::MutexGuard<'_, FollowTest> {
 /// does join: it needs the thread fully stopped, not just signaled,
 /// before it takes the writer lease.
 pub(crate) fn spawn(weak: Weak<Shared>, stop: Arc<ThreadStop>) -> Result<JoinHandle<()>> {
-    crate::spawn_interval_worker("relate-follow", weak, stop, POLL, follow_tick)?
-        .ok_or_else(|| relate_core::Error::internal("follow thread did not spawn"))
+    let ctl = Arc::clone(&stop);
+    crate::spawn_interval_worker("relate-follow", weak, stop, POLL, move |shared| {
+        follow_tick(shared, &ctl)
+    })?
+    .ok_or_else(|| relate_core::Error::internal("follow thread did not spawn"))
 }
 
-fn follow_tick(shared: &Shared) {
+fn follow_tick(shared: &Shared, stop: &ThreadStop) {
     park_while_paused(shared);
     if shared.follow_failed() {
         return;
     }
-    match catch_up(shared) {
-        Ok(_) => shared.clear_transient_failure(),
+    // A bounded batch per poll (ADR-0555): drain a longer lag within this
+    // tick, so catching up is not paced at one batch per interval, and yield
+    // to a shutdown between batches.
+    match drain(shared, || !stop.stopped()) {
+        Ok(()) => shared.clear_transient_failure(),
         Err(err) => shared.record_failure(err),
     }
 }
@@ -108,7 +114,12 @@ enum CatchUp {
 /// Poll until the handle reaches the WAL tip. The caller holds the writer
 /// lease, so no new commit appears between polls.
 pub(crate) fn catch_up_to_tip(shared: &Shared) -> Result<()> {
-    while catch_up(shared)? == CatchUp::Applied {}
+    drain(shared, || true)
+}
+
+/// Poll until the handle reaches the WAL tip or `more` says stop.
+fn drain(shared: &Shared, more: impl Fn() -> bool) -> Result<()> {
+    while catch_up(shared)? == CatchUp::Applied && more() {}
     Ok(())
 }
 

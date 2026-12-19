@@ -169,3 +169,49 @@ fn readonly_open_without_any_segment_is_an_empty_log() {
         other => panic!("expected the writer's record, got {other:?}"),
     }
 }
+
+/// A backlog spread over many segments is caught up in bounded batches: no
+/// walk returns more than the limit, the batches are contiguous and in
+/// order, and resting each walk at the cursor it reports covers the whole
+/// backlog (ADR-0555).
+#[test]
+fn follow_walk_delivers_a_long_backlog_in_bounded_batches() {
+    let (dir, mut writer) = file_wal();
+    for i in 1..=13i64 {
+        writer
+            .append_commit(i as u64, &[RedoOp::DeleteNode { id: i }])
+            .unwrap();
+        if i % 3 == 0 {
+            writer.rotate().unwrap();
+        }
+    }
+    writer.sync().unwrap();
+    let vfs = NativeVfs::new(dir.path());
+    let ids = list_segment_ids(&vfs, "").unwrap();
+    let mut cursor: Option<WalCursor> = None;
+    let (mut seen, mut batches) = (Vec::new(), 0);
+    loop {
+        let ctx = FollowContext {
+            vfs: &vfs,
+            prefix: "",
+            ids: &ids,
+            cursor,
+            lsn: cursor.map_or(0, |c| c.lsn),
+            last_commit_ts: cursor.map_or(0, |c| c.commit_ts),
+            checkpoint_lsn: 0,
+            batch_limit: 4,
+        };
+        match follow_walk(&ctx).unwrap() {
+            FollowOutcome::Records { records, next } => {
+                assert!(records.len() <= 4, "batch of {}", records.len());
+                batches += 1;
+                seen.extend(records.iter().map(|r| r.lsn));
+                cursor = Some(next);
+            }
+            FollowOutcome::Idle { .. } => break,
+            FollowOutcome::Gap => panic!("a contiguous backlog is not a gap"),
+        }
+    }
+    assert_eq!(seen, (1..=13).collect::<Vec<u64>>());
+    assert_eq!(batches, 4);
+}

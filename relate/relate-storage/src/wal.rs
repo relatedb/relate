@@ -463,6 +463,10 @@ impl Wal {
     }
 
     /// Read complete frames the writer appended after this handle's cursor (ADR-0137).
+    ///
+    /// One poll returns at most [`FOLLOW_BATCH_RECORDS`] records (ADR-0555); a
+    /// longer backlog arrives over successive polls, each batch committed
+    /// before the next is read.
     pub fn poll_follow(&mut self, checkpoint_lsn: u64) -> Result<WalCatchUp> {
         let outcome = match self.state.follow_source()? {
             FollowSource::Released => return Ok(WalCatchUp::Idle),
@@ -476,6 +480,7 @@ impl Wal {
                     lsn: self.lsn,
                     last_commit_ts: self.last_commit_ts,
                     checkpoint_lsn,
+                    batch_limit: FOLLOW_BATCH_RECORDS,
                 })?
             }
         };
@@ -551,7 +556,7 @@ mod open;
 mod rotation;
 mod scan;
 mod state;
-use follow::{follow_walk, FollowContext, FollowOutcome};
+use follow::{follow_walk, FollowContext, FollowOutcome, FOLLOW_BATCH_RECORDS};
 pub(crate) use open::empty_memory_wal_vfs;
 // The native ownership evidence reads this; no wasm32 module imports it.
 #[cfg(not(target_arch = "wasm32"))]
