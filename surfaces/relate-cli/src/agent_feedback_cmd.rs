@@ -9,7 +9,7 @@
 
 use chrono::Utc;
 use relate_feedback::authorization::DEFAULT_AUTHORIZATION_DAYS;
-use relate_feedback::outcome::Outcome;
+use relate_feedback::outcome::Reason;
 use relate_feedback::report::{Category, Context, Input, Invoker};
 use relate_feedback::sender::FeedbackSender;
 use relate_feedback::submit::{self, Request};
@@ -109,7 +109,7 @@ pub fn parse(args: &[String]) -> Result<Input, ParseError> {
 /// Run the surface: refuse without a live grant, otherwise send through the
 /// pipeline and print its outcome document. Exit 0 only for `sent`, 1
 /// otherwise; a missing or expired grant is the loud refusal whose sentence
-/// is the crate's own `Reason::message` and names the person's
+/// is the crate's own `SkipReason::verdict` and names the person's
 /// `relate feedback enable`.
 pub fn run(input: &Input) -> i32 {
     crate::config_dir::with_config_dir(WORD, |dir| run_in(dir, input))
@@ -128,13 +128,12 @@ fn run_in(dir: &std::path::Path, input: &Input) -> i32 {
         },
         &sender,
     );
-    if doc.outcome() == Outcome::Skipped {
-        let reason = doc.reason();
+    if let Reason::Skipped(skip) = doc.reason() {
         crate::print_error(format!(
-            "Error: {}: {} Run '{}' ({DEFAULT_AUTHORIZATION_DAYS} days per grant) or answer \
+            "Error: {} ({}) Run '{}' ({DEFAULT_AUTHORIZATION_DAYS} days per grant) or answer \
              the install/upgrade ask.",
-            reason.as_str(),
-            reason.message(),
+            skip.verdict(),
+            doc.reason().as_str(),
             crate::feedback_cmd::enable_invocation(),
         ));
         return 1;
