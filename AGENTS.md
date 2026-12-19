@@ -479,6 +479,13 @@ Process, not code shape:
   owner's intake: the owner decides what leaves it for Todo. The card
   still carries the `relate` project, one Area and one Theme label, and
   the GitHub issue URL attached
+- **Compat-automation cards in `Triage` are work to pick up.** The cypher
+  compat repo's weekly CIP ledger refresh files `CIP Preview` cards on the
+  REL8 team in `Triage` (no project, assignee or parent). An agent working
+  in that area takes them up per the compat repo's
+  `docs/cip-preview-implementation-process.md`, and before merging any
+  change that follows a compat test change confirms the engine is green on
+  it: the spec-harness ADR-0661 gate plus the touched crates' suites
 - **Frame performance tickets by capability/operator, never by benchmark
   query ID.** Do not file tickets as "Optimize LDBC Q7" or "Make Pokec Q4
   < 50ms" — frame them around the missing operator or planner capability
