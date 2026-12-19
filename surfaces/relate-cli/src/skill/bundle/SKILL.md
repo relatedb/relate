@@ -154,11 +154,13 @@ what the graph actually holds.
   statement. Example:
   `relate query --database ./db --namespace system -c 'SHOW DATABASES'`.
 - REPL dot-commands: `.help .quit .exit .begin .commit .rollback
-  .checkpoint .info .timer on|off`. `.info` prints store metadata (persistent
+  .checkpoint .info .history [N] [TEXT] .history clear .timer on|off`. `.info` prints store metadata (persistent
   databases), exact live node/rel counts, and the index/constraint catalog —
   read-only, safe to run anytime. REPL editing is readline-style with
-  in-session
-  history; there is no tab completion or history file. The CLI prints no
+  history (arrow keys, Ctrl-R; `.history [N] [TEXT]` lists or filters it,
+  `.history clear` empties it; kept in `.relate/history` or
+  `$HOME/.relate/history`, see `--history`, interactive only); there is no tab
+  completion. The CLI prints no
   mutation summaries — verify writes with a query.
 - Commands (first argument only): `relate query …`, `relate skill install
   [--agent NAME]` / `relate skill remove` / `relate skill list` /

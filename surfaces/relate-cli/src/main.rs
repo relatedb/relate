@@ -31,6 +31,7 @@ mod exec_query;
 // The per-user base reads (`$HOME`, `%USERPROFILE%`, the absolute rule):
 // shared by the config directory (itself in every build) and the agent
 // catalog's `~` expansion.
+mod history;
 mod home_dir;
 // The usage(2)/runtime(1) exit split, stated once for every typed error
 // carrier (round 4, F-2-12): `--load`'s errors and the extension install
@@ -244,6 +245,7 @@ fn main() {
         namespace,
         load,
         classify,
+        history,
     } = flags;
 
     let stdin_is_tty = is_terminal();
@@ -388,6 +390,8 @@ fn main() {
         timeout,
         // ADR-0773: the `query` verb's plan-only classification run.
         classify,
+        // ADR-0945: the flag, else RELATE_HISTORY, else the location rule.
+        history: history::HistorySetting::resolve(history),
         open,
         preview: &preview,
         namespace,

@@ -35,3 +35,15 @@ fn test_bare_invocation_opens_the_interactive_shell() {
     let binary = support::binary_path_str();
     support::assert_pty_driver_ok("pty_bare_shell.py", &[&binary]);
 }
+
+/// The interactive history (ADR-0945): `.history` lists, the up arrow recalls,
+/// the file persists across sessions owner-only, and `.history clear` empties
+/// both. Requires a real PTY; skip on non-Unix.
+#[cfg(unix)]
+#[test]
+fn test_interactive_history_lists_recalls_and_persists() {
+    let binary = support::binary_path_str();
+    let dir = tempfile::tempdir().expect("scratch dir");
+    let file = dir.path().join("history");
+    support::assert_pty_driver_ok("pty_history.py", &[&binary, file.to_str().unwrap()]);
+}
