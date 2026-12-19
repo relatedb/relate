@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashSet};
 use relate_core::{Result, Value};
 use relate_ir::Clause;
 
+use crate::csv::carry_position_keys;
 use crate::eval::{eval, expr_within, is_agg_expr, ClosedSlot};
 use crate::overlay::{is_internal_column, ExecGraph};
 use crate::row::{Row, RowNames};
@@ -177,7 +178,9 @@ impl<'a> SinkProjection<'a> {
     ) -> Result<Row> {
         let mut values = self.item_values(graph, row, params)?;
         values.extend(keys);
-        Ok(Row::from_names(&self.analysis.names, values))
+        let mut out = Row::from_names(&self.analysis.names, values);
+        carry_position_keys(row, &mut out);
+        Ok(out)
     }
 
     /// The projected items' values for `row`, in item order. The buffer is
@@ -293,7 +296,9 @@ pub(crate) fn finish_match_row(
         };
         values.extend(parked);
     }
-    Ok(Row::from_names(&projection.analysis.names, values))
+    let mut out = Row::from_names(&projection.analysis.names, values);
+    carry_position_keys(row, &mut out);
+    Ok(out)
 }
 
 #[cfg(test)]

@@ -942,3 +942,41 @@ fn backslash_escaped_quotes_and_backslashes_inside_quoted_fields() {
         .rows;
     assert_eq!(slash_delim, vec![vec![strings(&["1", "a\"b", "c\\"])]]);
 }
+
+/// A `MATCH` finishing in its sink projects a `WITH` before the next
+/// clause reads it; the position columns ride through that projection, so
+/// `linenumber()` and `file()` still answer after `MATCH … WITH b` (ADR-0731).
+#[test]
+fn linenumber_and_file_survive_a_match_sink_projection() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("nums.csv"), "1\n2\n").unwrap();
+    let db = Database::open_with(":memory:", options(dir.path(), None)).unwrap();
+    let mut conn = db.connect().unwrap();
+    conn.query("CREATE (:B {k: 7})").unwrap();
+    let file = || Value::String("nums.csv".into());
+    let cases = [
+        // The single-`MATCH` sink, then two chained, then an ordered window.
+        "MATCH (b:B) WITH b RETURN linenumber() AS n, file() AS f",
+        "MATCH (a:B) MATCH (b:B) WITH b RETURN linenumber() AS n, file() AS f",
+        "MATCH (b:B) WITH b ORDER BY b.k LIMIT 5 RETURN linenumber() AS n, file() AS f",
+    ];
+    for tail in cases {
+        let query = format!("LOAD CSV FROM 'nums.csv' AS r {tail} ORDER BY n");
+        let rows = conn
+            .query(&query)
+            .unwrap_or_else(|e| panic!("{query}: {e}"))
+            .rows;
+        assert_eq!(
+            rows,
+            vec![vec![Value::Int(1), file()], vec![Value::Int(2), file()],],
+            "{query}"
+        );
+    }
+    // The hidden columns never surface as a binding.
+    let starred = conn
+        .query("LOAD CSV FROM 'nums.csv' AS r MATCH (b:B) WITH b, r RETURN * LIMIT 1")
+        .unwrap();
+    let mut columns = starred.header.columns.clone();
+    columns.sort();
+    assert_eq!(columns, ["b", "r"]);
+}
