@@ -1,6 +1,5 @@
-//! The parenthesized subpath group: `((...) [WHERE ...])` (CIP-14) and its
-//! quantified form (CIP-28) — the one element-loop arm that can complete
-//! the whole path.
+//! The parenthesized subpath group: `((...) [WHERE ...])` and its quantified
+//! form — the one element-loop arm that can complete the whole path.
 
 use super::*;
 
@@ -12,12 +11,12 @@ impl<'a> Parser<'a> {
     /// through the pattern-body reader), its optional `WHERE`, the
     /// closing `)`, and — when a quantifier follows — the quantifier with
     /// the minimum-length and nesting checks, pushed onto `path` as one
-    /// more element. An unquantified group either completes the whole path
-    /// (when nothing precedes or follows it) or flattens into `path` when
-    /// juxtaposed with another non-relationship element (without a sub-path
-    /// variable or sub-path `WHERE`). Returns whether the group completed
-    /// the whole path — `true`, the caller returns the path; `false`, the
-    /// loop continues.
+    /// more element. An unquantified group is only legal as the sole
+    /// factor of the whole path, so it is checked against `path` (nothing
+    /// may precede it, and no element may follow it) and adopted as the
+    /// path's entire body. Returns whether the group completed the whole
+    /// path — `true`, the caller returns the path; `false`, the loop
+    /// continues.
     ///
     /// `subpath_binding_allowed` is the 42N42 sub-path-binding rule,
     /// resolved once by the enclosing reader (the path is named, or the
@@ -26,7 +25,6 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_parenthesized_subpath(
         &mut self,
         subpath_binding_allowed: bool,
-        grammar: BodyGrammar,
         path: &mut PatternPath,
     ) -> ParseResult<bool> {
         let group_start = self.start_offset();
@@ -51,129 +49,51 @@ impl<'a> Parser<'a> {
         self.expect(TokenType::RightParen)?;
 
         // Fold any nested group's `WHERE` with this group's own `WHERE` once
-        // so all three adoption arms (quantified, juxtaposed, whole-path)
-        // observe the same combined predicate and never drop an inner filter.
+        // so all adoption arms observe the same combined predicate and never
+        // drop an inner filter.
         let name = inner.carried_name().cloned();
         let mut combined_where = inner.where_expr;
         combine_where_expr(&mut combined_where, where_expr);
 
         if self.peek_type().is_quantifier_start() {
-            self.adopt_quantified_group(
-                group_start,
-                SourceSpan(body_span),
-                name,
-                inner.elements,
-                combined_where,
-                path,
-            )?;
-            return Ok(false);
-        }
-        let juxtaposed = !path.elements.is_empty() || self.peek_type().starts_pattern_element();
-        if juxtaposed {
-            self.admit_juxtaposed_group(
-                grammar,
-                name.is_some(),
-                combined_where.is_some(),
-                inner.elements,
-                path,
-            )?;
-            return Ok(false);
-        }
-        self.adopt_whole_path_group(
-            subpath_binding_allowed,
-            name,
-            inner.elements,
-            combined_where,
-            path,
-        )?;
-        Ok(true)
-    }
-
-    fn adopt_quantified_group(
-        &mut self,
-        group_start: u32,
-        body_span: SourceSpan,
-        name: Option<SmallName>,
-        elements: Vec<PatternElement>,
-        where_expr: Option<Expr>,
-        path: &mut PatternPath,
-    ) -> ParseResult<()> {
-        let quantifier = self.parse_quantifier()?;
-        // The operand's minimum path length must be > 0 -- a single
-        // node pattern cannot be quantified.
-        let has_relationship = elements
-            .iter()
-            .any(|e| matches!(e, PatternElement::Relationship(_)));
-        if !has_relationship {
-            return Err(self.error(
-                "MinimumPathLengthZero: the operand of a quantified path pattern must have a minimum path length greater than zero",
-            ));
-        }
-        // Quantified path patterns cannot be nested, directly or
-        // through concatenation.
-        if contains_quantification(&elements) {
-            return Err(
-                self.error("NestedQuantification: quantified path patterns cannot be nested")
-            );
-        }
-        let quantified = QuantifiedPathPattern {
-            subpath_variable: name,
-            body_span,
-            elements,
-            where_expr,
-            quantifier,
-        };
-        path.elements.push(PatternElement::Quantified(
-            self.spanned(quantified, group_start),
-        ));
-        Ok(())
-    }
-
-    fn admit_juxtaposed_group(
-        &self,
-        grammar: BodyGrammar,
-        has_name: bool,
-        has_where: bool,
-        elements: Vec<PatternElement>,
-        path: &mut PatternPath,
-    ) -> ParseResult<()> {
-        // A relationship pattern cannot connect directly to a parenthesized
-        // path pattern (only to node patterns).
-        if matches!(path.elements.last(), Some(PatternElement::Relationship(_)))
-            || self.peek_type().is_pattern_body_relationship_start()
-        {
-            return Err(self.error(
-                "UnquantifiedParenthesizedPattern: an unquantified parenthesized path pattern cannot be connected directly to a relationship pattern",
-            ));
-        }
-        if has_name {
-            return Err(self.unsupported_subpath_binding());
-        }
-        if has_where {
-            return Err(self.error(
-                "UnquantifiedParenthesizedPattern: an unquantified parenthesized path pattern with a WHERE clause cannot be juxtaposed with other pattern elements",
-            ));
-        }
-        if matches!(elements.first(), Some(PatternElement::Node(_))) {
-            if let Some(message) = grammar.juxtaposed_group_node_rejection(path.elements.last()) {
-                return Err(self.error(message));
+            let quantifier = self.parse_quantifier()?;
+            // The operand's minimum path length must be > 0 -- a single
+            // node pattern cannot be quantified.
+            let has_relationship = inner
+                .elements
+                .iter()
+                .any(|e| matches!(e, PatternElement::Relationship(_)));
+            if !has_relationship {
+                return Err(self.error(
+                    "MinimumPathLengthZero: the operand of a quantified path pattern must have a minimum path length greater than zero",
+                ));
             }
+            // Quantified path patterns cannot be nested, directly or
+            // through concatenation.
+            if contains_quantification(&inner.elements) {
+                return Err(
+                    self.error("NestedQuantification: quantified path patterns cannot be nested")
+                );
+            }
+            let quantified = QuantifiedPathPattern {
+                subpath_variable: name,
+                body_span: SourceSpan(body_span),
+                elements: inner.elements,
+                where_expr: combined_where,
+                quantifier,
+            };
+            path.elements.push(PatternElement::Quantified(
+                self.spanned(quantified, group_start),
+            ));
+            return Ok(false);
         }
-        if let Some(message) = grammar.adopted_relationship_rejection(&elements) {
-            return Err(self.error(message));
+        // Unquantified parenthesized pattern: only legal as the entire
+        // pattern path -- nothing may precede or follow it.
+        if !path.elements.is_empty() || self.peek_type().starts_pattern_element() {
+            return Err(self.error(
+                "UnquantifiedParenthesizedPattern: an unquantified parenthesized path pattern cannot be juxtaposed with other pattern elements",
+            ));
         }
-        path.elements.extend(elements);
-        Ok(())
-    }
-
-    fn adopt_whole_path_group(
-        &self,
-        subpath_binding_allowed: bool,
-        name: Option<SmallName>,
-        elements: Vec<PatternElement>,
-        where_expr: Option<Expr>,
-        path: &mut PatternPath,
-    ) -> ParseResult<()> {
         // Neo4j 2026 (Cypher 25) supports naming a parenthesized group
         // only under a selective path search (ANY / SHORTEST...). Under
         // ALL, or with no selector (the implicit ALL), `(p = ...)` as the
@@ -187,10 +107,12 @@ impl<'a> Parser<'a> {
         // adopted from a nested group trips the gate exactly when the
         // group's own written name does.
         if name.is_some() && !subpath_binding_allowed {
-            return Err(self.unsupported_subpath_binding());
+            return Err(
+                self.error("UnsupportedSubPathBinding: sub-path assignment is not supported")
+            );
         }
-        path.elements = elements;
-        combine_where_expr(&mut path.where_expr, where_expr);
+        path.elements = inner.elements;
+        path.where_expr = combined_where;
         // The group's own sub-path name stays in `subpath_variable` (not
         // `variable`, which is the enclosing `p = …` name). Keeping the
         // two apart lets the validator tell a group reading its *own*
@@ -199,11 +121,7 @@ impl<'a> Parser<'a> {
         // (42I21, `p = ((…) WHERE length(p) …)`): both bind the path
         // value, so `path_names()` is unchanged.
         path.subpath_variable = name;
-        Ok(())
-    }
-
-    fn unsupported_subpath_binding(&self) -> crate::error::ParseError {
-        self.error("UnsupportedSubPathBinding: sub-path assignment is not supported")
+        Ok(true)
     }
 }
 

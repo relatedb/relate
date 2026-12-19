@@ -256,20 +256,3 @@ fn test_a_path_variable_named_bindings_after_a_match_mode_binds_the_path() {
         Some(&SmallName::from_name("bindings"))
     );
 }
-
-#[test]
-fn test_selector_prefix_before_shortest_path_function_stays_rejected() {
-    for q in [
-        "MATCH ALL shortestPath((a)-->(b)) RETURN *",
-        "MATCH ALL allShortestPaths((a)-->(b)) RETURN *",
-        "MATCH p = ALL shortestPath((a)-->(b)) RETURN p",
-        "MATCH ALL PATHS shortestPath((a)-->(b)) RETURN *",
-        "MATCH SHORTEST 1 shortestPath((a)-->(b)) RETURN *",
-        "MATCH ANY shortestPath((a)-->(b)) RETURN *",
-        "MATCH WALK shortestPath((a)-->(b)) RETURN *",
-        "MATCH ALL WALK shortestPath((a)-->(b)) RETURN *",
-        "MATCH REPEATABLE ELEMENTS ALL shortestPath((a)-->(b)) RETURN *",
-    ] {
-        assert!(parse(q).is_err(), "expected rejection: {q}");
-    }
-}

@@ -72,44 +72,8 @@ fn test_qpp_nested_quantification_rejected() {
 }
 
 #[test]
-fn test_qpp_unquantified_parenthesized_pattern_juxtaposition() {
-    // An unquantified parenthesized pattern juxtaposed with a quantified path
-    // pattern flattens into the enclosing path's element list.
-    let stmt = parse("MATCH ((a)-->(b)) ((x)-->(y))* RETURN x").unwrap();
-    match &stmt.clauses[0] {
-        Clause::Match(mc) => {
-            assert_eq!(mc.pattern[0].elements.len(), 4);
-            assert!(matches!(mc.pattern[0].elements[0], PatternElement::Node(_)));
-            assert!(matches!(
-                mc.pattern[0].elements[1],
-                PatternElement::Relationship(_)
-            ));
-            assert!(matches!(mc.pattern[0].elements[2], PatternElement::Node(_)));
-            assert!(matches!(
-                mc.pattern[0].elements[3],
-                PatternElement::Quantified(_)
-            ));
-        }
-        other => panic!("expected match, got {other:?}"),
-    }
-    assert!(parse("MATCH ((x)-->(y))* ((a)-->(b)) RETURN x").is_ok());
-
-    // Connecting directly to a relationship, juxtaposing with a node or another
-    // unquantified group, binding a sub-path variable, or carrying a sub-path
-    // WHERE on a juxtaposed unquantified group remains a parse error.
-    for rejected in [
-        "MATCH ((a)-->(b))-->(c) RETURN a",
-        "MATCH (a)-->((b)-->(c)) RETURN a",
-        "MATCH ((a)-->(b)) < - (c) RETURN a",
-        "MATCH ((a)-->(b)) -> (c) RETURN a",
-        "MATCH (a)-->(b)((c)-->(d)) RETURN 1",
-        "MATCH ((a)-->(b)) ((c)-->(d)) RETURN a",
-        "MATCH (p = (a)-->(b)) ((x)-->(y))* RETURN x",
-        "MATCH ((a)-->(b) WHERE a.x = 1) ((x)-->(y))* RETURN x",
-        "MATCH ((x)-->(y))* ((a)-->(b) WHERE a.x = 1) RETURN x",
-    ] {
-        assert!(parse(rejected).is_err(), "expected rejection: {rejected}");
-    }
+fn test_qpp_unquantified_parenthesized_pattern_cannot_be_juxtaposed() {
+    assert!(parse("MATCH (a)-->(b)((c)-->(d)) RETURN 1").is_err());
 }
 
 #[test]

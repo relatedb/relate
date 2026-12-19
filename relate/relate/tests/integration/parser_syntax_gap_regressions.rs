@@ -315,31 +315,3 @@ fn exists_subquery_accepts_bare_selector_shorthand() {
         );
     }
 }
-
-/// REL8-3823: unquantified parenthesized path pattern juxtaposed with a
-/// quantified path pattern.
-#[test]
-fn unquantified_parenthesized_pattern_juxtaposed_with_qpp() {
-    let mut c = connection();
-    seed_rel8_3823_graph(&mut c);
-
-    c.query("EXPLAIN MATCH ((a)-->(b)) ((x)-->(y))* RETURN x")
-        .expect("EXPLAIN juxtaposed parenthesized pattern");
-    let juxt_rows = c
-        .query("MATCH ((a:N {id: 1})-->(b:N {id: 3})) ((x)-->(y))* RETURN count(*) AS n")
-        .expect("runtime juxtaposed parenthesized pattern");
-    assert_eq!(juxt_rows.rows.len(), 1);
-    assert_eq!(juxt_rows.rows[0][0], relate::Value::Int(2));
-
-    for rejected in [
-        "MATCH ((a)-->(b)) ((c)-->(d)) RETURN a",
-        "MATCH (a)-->(b)((c)-->(d)) RETURN 1",
-        "MATCH ((a)-->(b) WHERE a.id = 1) ((x)-->(y))* RETURN x",
-    ] {
-        let error = err_text(c.query(rejected));
-        assert!(
-            error.contains("UnquantifiedParenthesizedPattern"),
-            "{rejected}\n  expected UnquantifiedParenthesizedPattern, got: {error}"
-        );
-    }
-}

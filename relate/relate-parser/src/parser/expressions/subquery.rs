@@ -3,6 +3,8 @@
 use super::*;
 use crate::error::conclusion_refusal_message;
 
+const BARE_PATTERN_MATCH_MODE: MatchMode = MatchMode::DifferentRelationships;
+
 impl<'a> Parser<'a> {
     /// Builds the one-clause `MATCH` `Statement` wrapping a subquery
     /// expression's bare-pattern form (`EXISTS { pattern [WHERE expr] }` /
@@ -15,7 +17,7 @@ impl<'a> Parser<'a> {
         Statement {
             clauses: vec![Clause::Match(Spanned::synthetic(MatchClause {
                 optional: false,
-                match_mode: MatchMode::DifferentRelationships,
+                match_mode: BARE_PATTERN_MATCH_MODE,
                 pattern,
                 using_scan: Vec::new(),
                 using_index: Vec::new(),
@@ -67,7 +69,7 @@ impl<'a> Parser<'a> {
         let pattern = self.parse_pattern()?;
         self.validate_path_modes(
             &pattern,
-            MatchMode::DifferentRelationships,
+            BARE_PATTERN_MATCH_MODE,
             false,
             crate::parser::clauses::PatternPosition::BareSubquery,
         )?;

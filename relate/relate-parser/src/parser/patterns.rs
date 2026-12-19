@@ -35,26 +35,6 @@ impl BodyGrammar {
         )
     }
 
-    /// Node-before-group juxtaposition check shared by `admit_juxtaposed_group`:
-    /// `Comprehension` answers with its own syntax error; `Pattern` answers
-    /// with `UnquantifiedParenthesizedPattern`.
-    pub(super) fn juxtaposed_group_node_rejection(
-        self,
-        last: Option<&PatternElement>,
-    ) -> Option<&'static str> {
-        if !matches!(last, Some(PatternElement::Node(_))) {
-            return None;
-        }
-        Some(match self {
-            Self::Comprehension => {
-                "JuxtaposedNodePatterns: a pattern comprehension body cannot juxtapose node patterns"
-            }
-            Self::Pattern => {
-                "UnquantifiedParenthesizedPattern: an unquantified parenthesized path pattern cannot be juxtaposed with a node pattern"
-            }
-        })
-    }
-
     fn adopted_relationship_rejection(self, elements: &[PatternElement]) -> Option<&'static str> {
         elements.iter().find_map(|element| match element {
             PatternElement::Relationship(rel) => self.quantified_relationship_rejection(rel),
@@ -405,13 +385,8 @@ impl<'a> Parser<'a> {
             match ty {
                 TokenType::LeftParen if self.peek_is_parenthesized_subpath_start() => {
                     // Parenthesized subpath group: quantified, it is one more
-                    // element; unquantified, it is either the whole path or
-                    // flattened when juxtaposed with another element.
-                    if self.parse_parenthesized_subpath(
-                        subpath_binding_allowed,
-                        grammar,
-                        &mut path,
-                    )? {
+                    // element; unquantified, it is the whole path.
+                    if self.parse_parenthesized_subpath(subpath_binding_allowed, &mut path)? {
                         if let Some(message) =
                             grammar.adopted_relationship_rejection(&path.elements)
                         {
@@ -530,10 +505,7 @@ impl<'a> Parser<'a> {
         &mut self,
     ) -> ParseResult<(Option<PathSelector>, Option<PathMode>)> {
         let Some(head) = self.peek_selector_head() else {
-            let mode = self.parse_path_mode_keyword();
-            if mode.is_some() {
-                self.consume_path_or_paths_noise();
-            }
+            let mode = self.parse_mode_and_noise(false);
             return Ok((None, mode));
         };
         self.next_token(); // consume ALL / ANY / SHORTEST
@@ -544,7 +516,7 @@ impl<'a> Parser<'a> {
                 } else {
                     PathSelector::All
                 };
-                (selector, self.parse_mode_and_noise())
+                (selector, self.parse_mode_and_noise(true))
             }
             SelectorHead::Any => {
                 let selector = if self.consume_ident("shortest") {
@@ -552,11 +524,11 @@ impl<'a> Parser<'a> {
                 } else {
                     PathSelector::Any(self.parse_number_of_paths()?)
                 };
-                (selector, self.parse_mode_and_noise())
+                (selector, self.parse_mode_and_noise(true))
             }
             SelectorHead::Shortest => {
                 let count = self.parse_number_of_paths()?;
-                let mode = self.parse_mode_and_noise();
+                let mode = self.parse_mode_and_noise(true);
                 let group = self.consume_ident("group") || self.consume_ident("groups");
                 if !group && count.is_none() {
                     return Err(self.error(
@@ -569,9 +541,11 @@ impl<'a> Parser<'a> {
         Ok((Some(selector), mode))
     }
 
-    fn parse_mode_and_noise(&mut self) -> Option<PathMode> {
+    fn parse_mode_and_noise(&mut self, selector_written: bool) -> Option<PathMode> {
         let mode = self.parse_path_mode_keyword();
-        self.consume_path_or_paths_noise();
+        if selector_written || mode.is_some() {
+            self.consume_path_or_paths_noise();
+        }
         mode
     }
 
