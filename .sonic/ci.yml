@@ -382,6 +382,11 @@ stages:
     volumes: *cargo-cache
     commands:
       - cargo test --profile corpus -p relate-query-latency --test graph_benchmark_ldbc
+      # The ungated parse/plan net over every corpus file (tests/corpus.rs):
+      # a corpus query file that stops parsing fails here, not silently
+      # later. `env -u` drops the stage's gate for this command only, so
+      # the file's env-gated ratchets skip as in a plain `cargo test`.
+      - env -u RELATE_QUERY_LATENCY cargo test --profile corpus -p relate-query-latency --test corpus
 
   bolt:
     runner: sonic-polyglot
