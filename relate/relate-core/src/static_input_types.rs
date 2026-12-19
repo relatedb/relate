@@ -359,6 +359,17 @@ impl StaticArgKind {
     /// [`Self::collect_of`]) renders the element-less `List<T>`
     /// (probed live 2026.10.2: `collect(n.x) * 2` answers with this
     /// listing, `collect($p)` with `List<T>`).
+    ///
+    /// Why the sentence lives here and not in the validation layer: the
+    /// enumeration is spelled in `StaticArgKind` vocabulary (`List<…>`
+    /// over the kind names), and relate-core is the one home of that
+    /// spelling. The two consumers in `relate-front`
+    /// (`validate/static_result.rs` and `validate/static_result/operand.rs`,
+    /// each its `PropertyDomainCandidates` arm) call this instead of
+    /// re-spelling the list; moving the text up would give the
+    /// validation layer a second copy of the kind vocabulary. The text is
+    /// pinned by `the_property_domain_candidates_render_the_probed_sentence`
+    /// below. Decided (REL8-3691): it stays in core.
     pub fn property_domain_candidates() -> String {
         match Self::PROPERTY_DOMAIN_CANDIDATES.split_last() {
             Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
