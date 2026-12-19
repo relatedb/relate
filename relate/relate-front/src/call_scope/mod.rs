@@ -77,12 +77,40 @@ pub(crate) enum LegacyImportForm {
     Named(IdentHashSet<SmallName>),
 }
 
+/// The alias policy a pass-through check runs under: star promotion
+/// accepts bare pass-throughs only, while the redeclaration check and
+/// legacy importing `WITH` also accept the redundant self-alias — the
+/// module's subtlest invariant, named at the type level so each call site
+/// states its own policy.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AliasPolicy {
+    /// `WITH a` — no alias.
+    BareOnly,
+    /// `WITH a` or the redundant self-alias `WITH a AS a`.
+    AllowSelfAlias,
+}
+
+/// One WITH item's pass-through variable under `policy`: the item's
+/// variable under its own output name when the item is a pass-through
+/// the policy accepts, `None` otherwise. The variable test reads
+/// [`item_variable`] — paren-transparent (LABS-1615/1616): a `WITH (a)`
+/// item is the bare variable `a`, exactly like its unparenthesized
+/// spelling.
+pub(super) fn pass_through_var(item: &ReturnItem, policy: AliasPolicy) -> Option<&SmallName> {
+    let v = item_variable(item)?;
+    match item.alias.as_ref() {
+        None => Some(v),
+        Some(a) if policy == AliasPolicy::AllowSelfAlias && a == v => Some(v),
+        _ => None,
+    }
+}
+
 /// Classify a leading WITH's items into the legacy-importing form above,
-/// or `None` when it is not one (an aliased or non-variable item, or an
-/// empty list). The variable test reads [`item_variable`] —
-/// paren-transparent (LABS-1615/1616): `CALL { WITH (n) ... }` imports
-/// `n`, the paren-free spelling of `WITH n`, the lowered item being the
-/// bare variable. A star item is the `ExprKind::Star` marker and cannot match
+/// or `None` when it is not one (a renaming alias, a non-variable item,
+/// or an empty list). Delegates to [`pass_through_var`] with
+/// [`AliasPolicy::AllowSelfAlias`] — paren-transparent (LABS-1615/1616)
+/// and accepting identity aliases (`WITH a AS a`) alongside bare variables
+/// (`WITH a`). A star item is the `ExprKind::Star` marker and cannot match
 /// the variable arm, so the AST invariant (`all` ⇒ `Star`) needs no
 /// explicit guard here.
 fn legacy_import_form(items: &[ReturnItem]) -> Option<LegacyImportForm> {
@@ -91,12 +119,7 @@ fn legacy_import_form(items: &[ReturnItem]) -> Option<LegacyImportForm> {
     }
     let mut named = IdentHashSet::default();
     for item in items {
-        // Two linear guards, both failures the same fact — not the legacy
-        // importing form: an aliased item, or a non-variable one.
-        if item.alias.is_some() {
-            return None;
-        }
-        named.insert(item_variable(item)?.clone());
+        named.insert(pass_through_var(item, AliasPolicy::AllowSelfAlias)?.clone());
     }
     (!named.is_empty()).then_some(LegacyImportForm::Named(named))
 }

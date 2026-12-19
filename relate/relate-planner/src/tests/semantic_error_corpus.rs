@@ -58,11 +58,15 @@ fn importing_with_may_only_name_outside_variables() {
     for src in [
         "WITH 1 AS n CALL { WITH n AS x RETURN x } RETURN x",
         "WITH 1 AS n CALL { WITH n, 2 AS m RETURN n AS x } RETURN x",
+        "WITH 1 AS n CALL { WITH n AS n, 2 AS m RETURN m } RETURN n, m",
         "WITH 1 AS n CALL { WITH n+1 AS x RETURN x } RETURN x",
+        "WITH 1 AS n CALL { WITH n+1 AS n RETURN n AS x } RETURN x",
         "WITH 1 AS n CALL { WITH collect(n) AS ns RETURN ns } RETURN ns",
         "WITH 1 AS n CALL { WITH *, 1 AS x RETURN x } RETURN x",
         "WITH 1 AS n CALL { WITH n ORDER BY n.prop RETURN n AS y } RETURN y",
         "WITH 1 AS n CALL { WITH DISTINCT n RETURN n+1 AS x } RETURN x",
+        "WITH 1 AS n CALL { WITH DISTINCT n AS n RETURN 1 AS x } RETURN n, x",
+        "WITH 1 AS n CALL { WITH n AS n WHERE n > 0 RETURN 1 AS x } RETURN n, x",
         "WITH 1 AS n CALL { WITH n LIMIT 1 RETURN n+1 AS x } RETURN x",
         "WITH 1 AS n CALL { WITH n AS m RETURN m+1 AS x UNION WITH n RETURN n-1 AS x } RETURN x",
     ] {
@@ -72,6 +76,57 @@ fn importing_with_may_only_name_outside_variables() {
             rejection(src)
         );
     }
+}
+
+#[test]
+fn importing_with_accepts_identity_aliases() {
+    for src in [
+        "WITH 1 AS a CALL { WITH a AS a RETURN 1 AS x } RETURN a, x",
+        "WITH 1 AS a CALL { WITH (a) AS a RETURN a + 1 AS x } RETURN a, x",
+        "WITH 1 AS a CALL { WITH a AS a WITH DISTINCT a AS a RETURN 1 AS x } RETURN a, x",
+        "WITH 1 AS a CALL { WITH a AS a WITH a AS a RETURN 1 AS x } RETURN a, x",
+        "WITH 1 AS x, 2 AS a \
+         CALL { \
+           WITH x AS x \
+           WITH x AS x, 2 AS y \
+           WITH x AS x, y AS y \
+           RETURN y AS y \
+         } \
+         WITH a AS a, x AS x, y AS y \
+         RETURN 1 AS z",
+        "WITH 5 AS lower \
+         CALL (lower) { \
+           UNWIND [1, 2, 3] AS x \
+           CALL { \
+             WITH lower AS lower, x AS x \
+             MATCH (label) \
+             WITH label AS label, lower AS lower, x AS x \
+               WHERE size(label.prop) > lower \
+             RETURN label.prop AS out \
+           } \
+           RETURN out AS out \
+         } \
+         RETURN out AS out",
+        "WITH 1 AS a CALL { WITH a AS a RETURN 1 AS x } IN TRANSACTIONS OF 2 ROWS ON ERROR CONTINUE RETURN a, x",
+        "WITH 1 AS a CALL { WITH a AS a RETURN 1 AS x } IN TRANSACTIONS OF 2 ROWS ON ERROR BREAK RETURN a, x",
+        "WITH 1 AS a CALL { WITH a AS a RETURN 1 AS x } IN TRANSACTIONS OF 2 ROWS ON ERROR FAIL RETURN a, x",
+        "WITH 1 AS a FOREACH (i IN [1] | CREATE (:N {v: a})) CALL { WITH a AS a RETURN 1 AS x } RETURN a, x",
+    ] {
+        accepted(src);
+    }
+
+    // Re-exporting an identity-aliased import still collides with the outer scope.
+    let collision = rejection("WITH 1 AS a CALL { WITH a AS a RETURN a } RETURN a");
+    assert!(
+        collision.contains("VariableAlreadyBound"),
+        "expected VariableAlreadyBound, got: {collision}"
+    );
+    // An identity-aliased reference to an unbound variable stays undefined.
+    let undef = rejection("CALL { WITH a AS a RETURN 1 AS x } RETURN x");
+    assert!(
+        undef.contains("UndefinedVariable"),
+        "expected UndefinedVariable, got: {undef}"
+    );
 }
 
 #[test]

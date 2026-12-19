@@ -21,21 +21,22 @@ use relate_error::{EngineError, ErrorKind};
 use relate_model::HasSpan;
 use relate_names::SmallName;
 use relate_parser::{
-    CallScope, CallSubqueryClause, Clause, ConditionalClause, ReturnClause, ReturnItem, Statement,
-    ValueClause, WithClause,
+    CallScope, CallSubqueryClause, Clause, ConditionalClause, ReturnClause, Statement, ValueClause,
+    WithClause,
 };
 
 use super::{
     advance_scope, bind_call_exports, bind_pattern_vars_checked, check_and_insert,
     check_and_insert_pattern_var, check_brace_return_items_aliased,
     check_call_return_items_aliased, check_return_references, check_with_references,
-    conditional_bodies, reject_export_collision, reject_naked_call_shape, shadow_error,
+    conditional_bodies, pass_through_var, reject_export_collision, reject_naked_call_shape,
+    shadow_error, AliasPolicy,
 };
 use crate::ast::collect::{
     bind_new_value_names, check_expr_vars_defined, check_names_allowed, clause_introduced_names,
     projected_names, search_score_var, union_chain,
 };
-use crate::ast::naming::{effective_name, item_variable};
+use crate::ast::naming::effective_name;
 use crate::ident_hash::{IdentBuildHasher, IdentHashSet};
 use crate::output_vars::compute_subquery_output_vars;
 
@@ -434,33 +435,6 @@ fn walk_branch_seeded(
     sink: &mut dyn FnMut(IdentHashSet<SmallName>) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
     walk_clauses_dispatch(clauses, walk, WalkMode::Scoped { carry, sink })
-}
-
-/// The alias policy a pass-through check runs under: star promotion
-/// accepts bare pass-throughs only, the redeclaration check also accepts
-/// the redundant self-alias — the module's subtlest invariant, named at
-/// the type level so each call site states its own policy.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AliasPolicy {
-    /// `WITH a` — no alias.
-    BareOnly,
-    /// `WITH a` or the redundant self-alias `WITH a AS a`.
-    AllowSelfAlias,
-}
-
-/// One WITH item's pass-through variable under `policy`: the item's
-/// variable under its own output name when the item is a pass-through
-/// the policy accepts, `None` otherwise. The variable test reads
-/// [`item_variable`] — paren-transparent (LABS-1615/1616): a `WITH (a)`
-/// item is the bare variable `a`, exactly like its unparenthesized
-/// spelling.
-fn pass_through_var(item: &ReturnItem, policy: AliasPolicy) -> Option<&SmallName> {
-    let v = item_variable(item)?;
-    match item.alias.as_ref() {
-        None => Some(v),
-        Some(a) if policy == AliasPolicy::AllowSelfAlias && a == v => Some(v),
-        _ => None,
-    }
 }
 
 /// The exportable scope: the body's scope minus the still-star-excluded

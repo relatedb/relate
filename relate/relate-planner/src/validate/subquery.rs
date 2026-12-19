@@ -236,8 +236,9 @@ fn reject_post_call_collisions(
 }
 
 /// One item of an importing WITH, classified once. `Import` is the legal
-/// shape — `*`, or a bare unaliased reference to an outside variable;
-/// `Refused` carries the text the 42I28 message quotes.
+/// shape — `*`, or a direct reference to an outside variable (bare `a` or
+/// identity alias `a AS a`, via [`Projection::imported_name`]); `Refused`
+/// carries the text the 42I28 message quotes.
 enum LeadingItem {
     Import,
     Refused(String),
@@ -263,9 +264,10 @@ fn classify_leading_item(item: &Projection, imported: &HashSet<String>) -> Leadi
 
 /// 42I28: a CALL subquery body that opens with an *importing* WITH — one
 /// whose items reference the enclosing scope (or pull it in with `*`) — may
-/// consist only of direct, unaliased references to outside variables, with
-/// no `DISTINCT`/`ORDER BY`/`SKIP`/`LIMIT`/`WHERE` subclause ("Importing
-/// WITH can consist only of direct references to outside variables").
+/// consist only of direct references to outside variables (bare `a` or
+/// identity alias `a AS a`), with no
+/// `DISTINCT`/`ORDER BY`/`SKIP`/`LIMIT`/`WHERE` subclause ("Importing WITH
+/// can consist only of direct references to outside variables").
 /// A WITH that references nothing from the outer scope is an ordinary
 /// projection and stays unrestricted (the "non-importing WITH at the start
 /// of a subquery" scenarios). Live-verified against

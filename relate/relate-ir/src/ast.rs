@@ -217,11 +217,12 @@ impl<'a> LeadingWith<'a> {
     }
 
     /// The names this importing `WITH` pulls in from `outer` — the one home
-    /// for the import policy: a bare item imports its variable
-    /// ([`Projection::imported_name`]), a `*` imports the whole outer
-    /// scope, and anything else (the aliased forms 42I28 rejects) imports
-    /// nothing. A consumer already holding the payload ([`SingleQuery::leading_importing_with`])
-    /// reads the names off it instead of classifying the clause twice.
+    /// for the import policy: a bare or identity-aliased variable imports
+    /// itself ([`Projection::imported_name`]), a `*` imports the whole outer
+    /// scope, and anything else (the renaming-alias and expression forms
+    /// 42I28 rejects) imports nothing. A consumer already holding the payload
+    /// ([`SingleQuery::leading_importing_with`]) reads the names off it
+    /// instead of classifying the clause twice.
     pub fn imports(
         &self,
         outer: &std::collections::BTreeSet<String>,
@@ -579,14 +580,17 @@ impl Projection {
     }
 
     /// The name this item imports from the enclosing scope, when it is a
-    /// legal *importing-WITH* item: a bare, unaliased variable reference.
-    /// `None` for an aliased item — a shape 42I28 rejects, never an import
-    /// under a silently different name. The one home for that policy: the
-    /// planner's 42I28 classifier and the notification layer's import-set
-    /// analysis both read it.
+    /// legal *importing-WITH* item: a bare variable reference (`a`) or an
+    /// identity-aliased variable reference (`a AS a`) — the variable arm of
+    /// [`Self::pass_through`]. `None` for a renaming alias (`a AS b`) or a
+    /// non-variable expression (`a + 1 AS a`) — shapes 42I28 rejects, never
+    /// an import under a silently different name. The one home for that
+    /// policy: the planner's 42I28 classifier, the executor's naked CALL
+    /// seed builder, and the notification layer's import-set analysis all
+    /// read it.
     pub fn imported_name(&self) -> Option<&SmallName> {
-        match (&self.expr, &self.alias) {
-            (Expr::Variable(name), None) => Some(name),
+        match self.pass_through() {
+            Some(PassThrough::Variable(name)) => Some(name),
             _ => None,
         }
     }
@@ -742,5 +746,29 @@ mod tests {
             proj(Expr::Int(1), None).shadowed_name(2),
             Some("column_2".to_string())
         );
+    }
+
+    #[test]
+    fn projection_imported_name_accepts_bare_and_identity_alias() {
+        let proj = |expr: Expr, alias: Option<&str>| Projection {
+            expr,
+            alias: alias.map(SmallName::from_name),
+            source_text: None,
+        };
+        let n = SmallName::from_name("n");
+        assert_eq!(
+            proj(Expr::Variable(n.clone()), None).imported_name(),
+            Some(&n)
+        );
+        assert_eq!(
+            proj(Expr::Variable(n.clone()), Some("n")).imported_name(),
+            Some(&n)
+        );
+        assert_eq!(
+            proj(Expr::Variable(n.clone()), Some("m")).imported_name(),
+            None
+        );
+        assert_eq!(proj(Expr::Star, None).imported_name(), None);
+        assert_eq!(proj(Expr::Int(1), Some("n")).imported_name(), None);
     }
 }
