@@ -19,7 +19,7 @@
 //!   `RELATE_QUERY_LATENCY=1` (fetches the 18 MB dogofbrian/ukrailway
 //!   data set on first use, then imports it into `:memory:`), asserting
 //!   its ratchet — both `ok` entries answer within the lane's own
-//!   minutes-scale timeout and match the verified oracle exactly.
+//!   30 s timeout and match the verified oracle exactly.
 //! - The agg-stress corpus at SF0.1: gated on the same
 //!   `RELATE_QUERY_LATENCY=1` (the same graph-benchmark-ldbc graph), asserting its
 //!   ratchet — every `ok` entry answers within the lane's own
@@ -263,8 +263,9 @@ fn the_snb_bi_workload_meets_its_ratchet_at_sf0_1() {
 /// imported graph — the fetched, checksum-pinned dogofbrian/ukrailway
 /// data set loaded into `:memory:` by the workload's import script — with
 /// both `ok` entries answer-checked against the 2026-11-02 verified
-/// oracle under the lane's own minutes-scale timeout (r02 measures in
-/// minutes; the default 10 s bound would fail the ratchet on day one).
+/// oracle under the lane's own 30 s timeout (r02 measures well under a
+/// second since the GPM walk refactor; the lane carries its own flat bound
+/// because the workload has no scale factor to scale the default with).
 #[test]
 fn the_ukrailway_workload_meets_its_ratchet() {
     if !enabled("RELATE_QUERY_LATENCY", "the ukrailway corpus") {

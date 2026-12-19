@@ -118,14 +118,15 @@ use crate::suite::GraphOptions;
 use crate::workload::ScaleFactor;
 use crate::{read, split_header, Result};
 
-/// The ukrailway lane's own default per-entry timeout: its r02 entry is
-/// minutes-scale over the imported graph (the workload README records the
-/// measured time), so the lane carries its own bound — the workload runs
-/// at the data set's one size, so there is no scale factor to scale the
-/// per-entry default with, and the 10 s default would fail the ratchet on
-/// day one. A timeout is still a ratchet failure for an `ok` entry: the
-/// bound is generous, not absent.
-const UKRAILWAY_TIMEOUT: Duration = Duration::from_secs(600);
+/// The ukrailway lane's own default per-entry timeout: its r02 entry runs
+/// in well under a second over the imported graph since the GPM walk
+/// refactor (the workload README records the measured times, and the
+/// minutes-scale figure it replaced). The workload runs at the data set's
+/// one size, so there is no scale factor to scale the per-entry default
+/// with; a flat 30 s is tens of times the measured time, so a slow runner
+/// passes while a regression to minutes still fails. A timeout is still a ratchet failure for an
+/// `ok` entry: the bound is generous, not absent.
+const UKRAILWAY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The fraud lane's flat per-entry default: the fraud graphs are
 /// generator-sized — the lane runs no scale factor, so there is nothing

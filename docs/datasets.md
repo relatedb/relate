@@ -1406,9 +1406,9 @@ graph-benchmark-ldbc lane in `testing/relate-query-latency/workloads/`:
   changeoverStations (two-leg NEXT quantified pattern), r03 15 hops and
   the 16-station Brighton main line list (ANY SHORTEST over LINK) — both
   `ok` with machine-readable rows oracles in
-  `workloads/ukrailway/oracle.json`. r02 is minutes-scale (213.8 s
-  measured in the lane, release), so the lane's default per-entry
-  timeout (`Lane::default_timeout`) is its own 600 s, never the
+  `workloads/ukrailway/oracle.json`. r02 ran 213.8 s when the lane landed and
+  about 0.65 s since the GPM walk refactor, so the lane's default per-entry
+  timeout (`Lane::default_timeout`) is its own flat 30 s, never the
   scale-factor-scaled default the graph-benchmark-ldbc-store lanes carry.
 - **agg-stress** — five IN-HOUSE aggregation-stress queries over the
   SAME pinned graph-benchmark-ldbc store (LABS-733, landed 2026-11-02): bounded `knows`
@@ -1530,7 +1530,7 @@ Flags every workload takes:
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--timeout <SECS>` | `10` s at SF0.1 and `20` s at SF1 for pathdb and snb-bi, `10` s for fraud-qpp, `600` s for ukrailway, `60` s for agg-stress, `30` s for equi-join, `60` s for nested-bodies | Per-entry timeout; a timed-out `ok` entry fails the run (the ratchet), a timeout of anything else is a recorded outcome. ukrailway's r02 entry is minutes-scale (~3.5 min measured), agg-stress's slowest entry is tens-of-seconds (a02, 15.3 s) and equi-join's headline is product-dominated and machine-sensitive (e03, 7.2 s measured, the same shape's next bound at 59.6 s), so their lane defaults are their own |
+| `--timeout <SECS>` | `10` s at SF0.1 and `20` s at SF1 for pathdb and snb-bi, `10` s for fraud-qpp, `30` s for ukrailway, `60` s for agg-stress, `30` s for equi-join, `60` s for nested-bodies | Per-entry timeout; a timed-out `ok` entry fails the run (the ratchet), a timeout of anything else is a recorded outcome. ukrailway's r02 entry runs in about 0.65 s (it was ~3.5 min before the GPM walk refactor), agg-stress's slowest entry is tens-of-seconds (a02, 15.3 s) and equi-join's headline is product-dominated and machine-sensitive (e03, 7.2 s measured, the same shape's next bound at 59.6 s), so their lane defaults are their own |
 | `--repeats <N>` | `2` | Extra timed executions of entries faster than 1.5 s, for the `min_ms`/`med_ms` columns (`0` measures once) |
 | `--out <PATH>` | `target/query-latency/report-corpus-<workload>[-sf<SF>].json` | Report JSON path; the table always prints to stdout |
 
