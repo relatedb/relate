@@ -4,8 +4,9 @@
 //! scores — are pinned against the per-document walk in `rank_tests`.
 
 use super::corpus::CorpusMemo;
+use super::leapfrog::Join;
 use super::merge::HEAP_FROM;
-use super::{rank, resolve_analyzers, take_docs_scored};
+use super::{rank, rank_joined, resolve_analyzers, take_docs_scored};
 use crate::exec::candidates::TopWindow;
 use crate::exec::profiling::fulltext_scan_counters;
 use crate::exec::test_support::exec_autocommit;
@@ -14,13 +15,8 @@ use crate::overlay::ExecGraph;
 
 /// `(postings_read, docs_scored)` of one scan over the index.
 fn work_of(graph: &ExecGraph<'_>, index: &str, query: &str) -> (u64, u64) {
-    let memo = CorpusMemo::new(graph);
-    let scan = resolve_analyzers(graph, index, None).unwrap();
-    let _ = take_docs_scored();
-    rank(&memo, graph, &scan, query, TopWindow::new(0, 100), &[]).unwrap();
-    let counters = fulltext_scan_counters();
-    let _ = take_docs_scored();
-    (counters.postings_read, counters.docs_scored)
+    let (reads, scored, _) = scan_with(graph, index, query, Join::Cost);
+    (reads, scored)
 }
 
 #[test]
@@ -70,8 +66,11 @@ fn every_clause_shape_reports_its_documented_work() {
         ("alpha OR (missing AND absent)", (2, 2)),
         ("alpha AND (+beta -absent)", (4, 1)),
         ("alpha AND (\"beta alpha\" OR absent)", (0, 0)),
-        ("(alpha OR beta) AND gamma", (5, 0)),
-        ("(alpha OR gamma) AND beta", (5, 1)),
+        // The required `gamma` (df 1) drives and seeks the group's lists:
+        // one entry read, where the sequential merge read all five.
+        ("(alpha OR beta) AND gamma", (1, 0)),
+        // The required `beta` drives; the group's lists are read at its documents only.
+        ("(alpha OR gamma) AND beta", (4, 1)),
         ("+alpha -beta", (4, 1)),
         ("+alpha !beta", (4, 1)),
         ("+(alpha beta) -beta", (6, 1)),
@@ -123,4 +122,255 @@ fn scan_and_heap_frontiers_agree_across_the_cursor_threshold() {
     let heap_rows = bits(&heap_query);
     assert_eq!(scan_rows.len(), 5);
     assert_eq!(scan_rows, heap_rows);
+}
+
+/// `(postings_read, docs_scored, ranked rows as (id, score bits))` of one
+/// scan with the candidate stream pinned (`Join::Cost`: the cost comparison).
+type Scanned = (u64, u64, Vec<(i64, u64)>);
+
+fn scan_with(graph: &ExecGraph<'_>, index: &str, query: &str, join: Join) -> Scanned {
+    let memo = CorpusMemo::new(graph);
+    let scan = resolve_analyzers(graph, index, None).unwrap();
+    let _ = take_docs_scored();
+    let rows = rank_joined(
+        &memo,
+        graph,
+        &scan,
+        query,
+        TopWindow::new(0, 5000),
+        &[],
+        join,
+    )
+    .unwrap();
+    let counters = fulltext_scan_counters();
+    let _ = take_docs_scored();
+    let bits = rows.iter().map(|&(id, s)| (id, s.to_bits())).collect();
+    (counters.postings_read, counters.docs_scored, bits)
+}
+
+/// 2000 documents: `common` in all, `needle` in 4 (`i % 500 = 7`), `twin`
+/// in 4 others (`i % 500 = 8`), `pin` in 5 (`i % 400 = 7`), `half` in the
+/// even ones and `odd` in the rest, `lone` in the last, `fuzza`/`fuzzb`
+/// in 4 each (one edit from `fuzzz`), `edgein` in 182 and `edgeout` in 183
+/// (the sides of the cost crossover against `common`), and a `title` field
+/// the second index adds.
+fn skewed_store() -> Graph {
+    let g = Graph::default();
+    exec_autocommit(&g, "CREATE FULLTEXT INDEX sk FOR (d:K) ON EACH [d.text]").unwrap();
+    exec_autocommit(
+        &g,
+        "CREATE FULLTEXT INDEX sk2 FOR (d:K) ON EACH [d.text, d.title]",
+    )
+    .unwrap();
+    exec_autocommit(
+        &g,
+        "UNWIND range(0, 1999) AS i CREATE (:K {text: 'common' \
+         + CASE WHEN i % 500 = 7 THEN ' needle' ELSE '' END \
+         + CASE WHEN i % 400 = 7 THEN ' pin' ELSE '' END \
+         + CASE WHEN i % 2 = 0 THEN ' half' ELSE '' END \
+         + CASE WHEN i = 1999 THEN ' lone' ELSE '' END \
+         + CASE WHEN i % 2 = 1 THEN ' odd' ELSE '' END \
+         + CASE WHEN i % 500 = 8 THEN ' twin' ELSE '' END \
+         + CASE WHEN i % 500 = 3 THEN ' fuzza' WHEN i % 500 = 4 THEN ' fuzzb' ELSE '' END \
+         + CASE WHEN i % 11 = 0 THEN ' edgein edgeout' WHEN i = 1999 THEN ' edgeout' ELSE '' END, \
+         title: CASE WHEN i % 500 = 7 THEN 'needle' ELSE 'common' END})",
+    )
+    .unwrap();
+    g
+}
+
+/// The work an eligible, skewed AND reports on every spelling: the rarest
+/// required list drives and the others are read at its documents only
+/// (ADR-0951), where the sequential merge reads every list through. Each
+/// row pins the answer to the sequential merge's, bit for bit.
+#[test]
+fn a_skewed_and_reads_only_what_the_rarest_list_reaches() {
+    let g = skewed_store();
+    let graph = ExecGraph::read(&g);
+    for (query, expected, sequential) in [
+        // The issue's shape: one needle entry per document it carries, and
+        // the `common` entry at each - 8 of 2004.
+        ("common AND needle", (8, 4), 2004),
+        ("needle AND common", (8, 4), 2004),
+        ("+common +needle", (8, 4), 2004),
+        // `half` (even documents) never meets `needle` (odd): each round
+        // reads one needle entry and one half entry, `common` none.
+        ("common AND needle AND half", (8, 0), 3004),
+        // Nested required groups and modifiers land on the same plan: the
+        // three-way chase reads one entry per leaf per hop and `common`
+        // only at the one surviving document.
+        ("common AND (needle AND pin)", (9, 1), 2009),
+        ("common AND (+needle +pin)", (9, 1), 2009),
+        // A MUST NOT or SHOULD follower is read at the surviving documents
+        // only: its seek overshoots to the next entry past each of them.
+        ("common AND needle -pin", (12, 3), 2009),
+        ("common AND needle half", (12, 4), 3004),
+        ("common AND needle NOT half", (12, 4), 3004),
+        // Boosts change the score, never the work.
+        ("needle^2 AND common", (8, 4), 2004),
+        ("common^3 AND needle^0.5", (8, 4), 2004),
+        // The driver ends the scan: `lone` is one document, and `needle`
+        // has none past it.
+        ("common AND lone", (2, 1), 2001),
+        ("needle AND lone", (1, 0), 5),
+    ] {
+        let (reads, scored, rows) = scan_with(&graph, "sk", query, Join::Cost);
+        assert_eq!((reads, scored), expected, "{query:?}");
+        let (seq_reads, _, seq_rows) = scan_with(&graph, "sk", query, Join::Sequential);
+        assert_eq!(seq_reads, sequential, "{query:?} sequential");
+        assert_eq!(rows, seq_rows, "{query:?}: ids, order and score bits");
+    }
+}
+
+/// Pairs of the spellings whose candidate stream differs by design.
+fn counters(graph: &ExecGraph<'_>, query: &str, join: Join) -> (u64, u64) {
+    let (reads, scored, _) = scan_with(graph, "sk", query, join);
+    (reads, scored)
+}
+
+/// The cost comparison, not a ratio constant, picks the stream: against
+/// `common` (2000 entries) a driver of 182 entries is the last one that
+/// seeks cheaper than reading through (`d * (1 + log2 2000) < d + 2000`
+/// fails from `d = 183`), a dense pair never leapfrogs, and equal-sized
+/// lists drive from the first clause.
+#[test]
+fn the_cost_comparison_picks_the_stream() {
+    let g = skewed_store();
+    let graph = ExecGraph::read(&g);
+    // Just inside the crossover: leapfrog, 182 driver + 182 `common` entries.
+    assert_eq!(
+        counters(&graph, "edgein AND common", Join::Cost),
+        (364, 182)
+    );
+    // Just past it: the sequential merge's 183 + 2000.
+    assert_eq!(
+        counters(&graph, "edgeout AND common", Join::Cost),
+        (2183, 183)
+    );
+    assert_eq!(
+        counters(&graph, "edgeout AND common", Join::Leapfrog),
+        (366, 183)
+    );
+    // A dense control pair reads through whatever order it is written in.
+    for query in [
+        "half AND common",
+        "common AND half",
+        "odd AND half",
+        "half odd",
+    ] {
+        assert_eq!(
+            counters(&graph, query, Join::Cost),
+            counters(&graph, query, Join::Sequential),
+            "{query:?}"
+        );
+    }
+    assert_eq!(
+        counters(&graph, "half AND common", Join::Cost),
+        (3000, 1000)
+    );
+    // Equal document frequencies: the first clause drives (the tie rule),
+    // so the two spellings chase differently, each deterministically. Both
+    // lists are small enough that the gate reads them through (4 + 4), so
+    // the pin forces the stream.
+    assert_eq!(counters(&graph, "needle AND twin", Join::Cost), (8, 0));
+    assert_eq!(counters(&graph, "twin AND needle", Join::Cost), (8, 0));
+    assert_eq!(counters(&graph, "needle AND twin", Join::Leapfrog), (8, 0));
+    assert_eq!(counters(&graph, "twin AND needle", Join::Leapfrog), (7, 0));
+}
+
+/// A required leaf that is several cursors (a fuzzy expansion) drives as the
+/// union of its alternatives: a document only the second alternative
+/// carries is still a candidate.
+#[test]
+fn a_fuzzy_driver_leaf_proposes_every_alternatives_documents() {
+    let g = skewed_store();
+    let graph = ExecGraph::read(&g);
+    let (reads, scored, rows) = scan_with(&graph, "sk", "fuzzz~1 AND common", Join::Cost);
+    assert_eq!((reads, scored), (16, 8));
+    let (_, _, sequential) = scan_with(&graph, "sk", "fuzzz~1 AND common", Join::Sequential);
+    assert_eq!(rows, sequential);
+    let ids: Vec<i64> = rows.iter().map(|&(id, _)| id).collect();
+    for fuzzb_doc in [4, 504, 1004, 1504] {
+        assert!(ids.contains(&fuzzb_doc), "{fuzzb_doc} in {ids:?}");
+    }
+}
+
+/// Shapes without a seekable required spine keep the sequential merge:
+/// pinning leapfrog changes nothing for them, neither work nor answer.
+#[test]
+fn ineligible_shapes_keep_the_sequential_merge() {
+    let g = skewed_store();
+    let graph = ExecGraph::read(&g);
+    for query in [
+        "needle OR pin",
+        "needle pin",
+        "NOT needle",
+        "common AND NOT needle",
+        "common AND needl*",
+        "needl* AND common",
+        "\"common needle\" AND pin",
+        "zzqxv AND common",
+    ] {
+        let sequential = scan_with(&graph, "sk", query, Join::Sequential);
+        assert_eq!(
+            sequential,
+            scan_with(&graph, "sk", query, Join::Leapfrog),
+            "{query:?}"
+        );
+        assert_eq!(
+            counters(&graph, query, Join::Cost),
+            (sequential.0, sequential.1),
+            "{query:?}"
+        );
+    }
+}
+
+/// `common AND (needle OR pin)` is eligible on `common` alone (the group
+/// requires no particular leaf): a pinned leapfrog seeks the group's lists
+/// and answers identically, and the cost comparison, which would read the
+/// lists through, is what keeps it off by default.
+#[test]
+fn an_optional_only_required_group_is_decided_by_cost() {
+    let g = skewed_store();
+    let graph = ExecGraph::read(&g);
+    let query = "common AND (needle OR pin)";
+    let sequential = scan_with(&graph, "sk", query, Join::Sequential);
+    let leapfrog = scan_with(&graph, "sk", query, Join::Leapfrog);
+    assert_eq!(sequential.2, leapfrog.2);
+    assert_eq!(
+        counters(&graph, query, Join::Cost),
+        (sequential.0, sequential.1)
+    );
+}
+
+/// A leapfrog whose lists never meet still polls for cancellation: `half`
+/// and `odd` interleave without sharing a document, so no document is ever
+/// offered to the window (the old per-offer poll) yet the scan must stop
+/// within a sampling window of the token being cancelled.
+#[test]
+fn a_matchless_leapfrog_observes_cancellation() {
+    let g = skewed_store();
+    // Warm the corpus on an uncancelled view, then scan under a cancelled one.
+    scan_with(&ExecGraph::read(&g), "sk", "half AND odd", Join::Leapfrog);
+    let token = relate_core::CancelToken::new();
+    let graph = ExecGraph::read(&g).with_cancel(Some(&token));
+    let memo = CorpusMemo::new(&graph);
+    let scan = resolve_analyzers(&graph, "sk", None).unwrap();
+    token.cancel();
+    let err = rank_joined(
+        &memo,
+        &graph,
+        &scan,
+        "half AND odd",
+        TopWindow::new(0, 10),
+        &[],
+        Join::Leapfrog,
+    )
+    .unwrap_err();
+    assert!(matches!(err, relate_core::Error::Cancelled), "{err:?}");
+    let reads = fulltext_scan_counters().postings_read;
+    assert!(
+        reads < 2 * crate::overlay::CANCEL_SAMPLE_INTERVAL as u64,
+        "{reads} postings read before the poll"
+    );
 }
