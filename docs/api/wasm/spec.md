@@ -218,6 +218,17 @@ field; an unknown key, a wrong type, or a value the engine refuses
 const db = new RelateDb(false, "ontology", { maxTraversalDepth: 1200 });
 ```
 
+**A result's memory (ADR-0950).** WASM linear memory never shrinks and is
+capped at 4 GB, so a result too large for it ends the instance, not the
+statement. With `concurrentLogicalWorkspaceLimit` set, the memory a statement's
+result takes is bounded by it: the engine's retained rows and the JSON text
+`execute`/`executeScript` return are both charged to the pool, the text before
+each reallocation. A result that would cross the ceiling returns the typed
+`resource limit exceeded: concurrent-logical-workspace-limit` error in the
+envelope's `error`, and the handle stays usable. For `executeScript` the texts of all statements count together, and the refusal ends the script. The envelope's bytes and the
+one-string hand-over are unchanged. Without the option there is no ceiling, as
+before: pick one for pages that run user-written queries.
+
 `await RelateDb.open(uri, readOnly?, preview?, options?)` — opens a durable OPFS
 database
 (ADR-0145). `readOnly` true loads once and refuses writes; omit it to stay

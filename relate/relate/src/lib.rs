@@ -79,17 +79,17 @@ pub use relate_storage::{
 pub mod folder_codec;
 
 pub use binding::{
-    binding_error_metadata, classify_wire, execute_wire, params_from_json, params_from_map,
-    params_from_map_with, params_from_value, plain_param_value, plan_wire_json,
+    binding_error_metadata, classify_wire, execute_wire, execute_wire_text, params_from_json,
+    params_from_map, params_from_map_with, params_from_value, plain_param_value, plan_wire_json,
     query_result_row_to_cypher, query_result_to_cypher_rows, query_result_to_wire,
-    query_result_wire_rows, query_stats_to_wire, run_script_wire, timing_stamp_ms,
-    INTERNAL_ERROR_KIND,
+    query_result_to_wire_text, query_result_wire_rows, query_stats_to_wire, run_script_wire,
+    run_script_wire_text, timing_stamp_ms, INTERNAL_ERROR_KIND,
 };
 pub use clone::CloneOptions;
 pub use connection::{
     AccessMode, CancelHandle, Connection, Executed, ExecutionFailure, StreamEvent,
 };
-pub use execute_options::execute_wire_with_options;
+pub use execute_options::{execute_wire_with_options, execute_wire_with_options_text};
 pub use open_mode::{CreateMode, FollowGapPolicy, OpenMode};
 pub use relate_core::deadline::{
     Limit as StatementLimit, TimeoutPolicy, DEFAULT_STATEMENT_TIMEOUT_SECS,

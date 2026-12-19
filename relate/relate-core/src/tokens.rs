@@ -571,6 +571,31 @@ pub struct WorkspaceCharge {
     bytes: u64,
 }
 
+/// The smallest step of a charged buffer growth, in bytes.
+const CHARGED_FIRST_STEP_BYTES: usize = 1024;
+
+/// The capacity a charged buffer of capacity `old` grows to so it can hold
+/// `needed` bytes: a doubling, or the next power of two that holds one large
+/// write, never below [`CHARGED_FIRST_STEP_BYTES`]. A caller with its own
+/// bound clamps the result to it.
+pub fn charged_growth_target(old: usize, needed: usize) -> usize {
+    old.saturating_mul(2)
+        .max(CHARGED_FIRST_STEP_BYTES)
+        // Past the address space no allocation exists: saturate, and the
+        // allocator's refusal is the caller's `Allocation`.
+        .max(needed.checked_next_power_of_two().unwrap_or(usize::MAX))
+}
+
+/// Why a charged buffer could not grow ([`WorkspaceCharge::grow_buffer`]):
+/// the charge was refused (the ledger's own typed error, carried verbatim)
+/// or the allocator declined the granted bytes. Neutral facts: the caller
+/// renders its own text.
+#[derive(Debug)]
+pub enum GrowthRefused {
+    Charge(Error),
+    Allocation { bytes: usize },
+}
+
 impl WorkspaceCharge {
     pub fn empty() -> Self {
         Self { bytes: 0 }
@@ -633,6 +658,36 @@ impl WorkspaceCharge {
             return Ok(());
         }
         self.resize(self.bytes.saturating_add(by))
+    }
+
+    /// Grow a buffer's allocation from `old` to `target` bytes, accounting
+    /// before the memory is taken — the one charged-growth policy. The copy's
+    /// transient (the old and the new buffer coexist) is charged in full for
+    /// the reallocation, then the charge settles at the capacity `reserve`
+    /// reports it was granted; an allocation `reserve` declines rolls the
+    /// charge back to `old`. `base` is what the charge held before the buffer
+    /// (the buffer's own share is charged on top of it).
+    ///
+    /// `reserve` performs the allocation and answers the granted capacity,
+    /// or `None` when the allocator declined. Pick `target` with
+    /// [`charged_growth_target`].
+    pub fn grow_buffer(
+        &mut self,
+        base: u64,
+        old: usize,
+        target: usize,
+        reserve: impl FnOnce() -> Option<usize>,
+    ) -> std::result::Result<(), GrowthRefused> {
+        let mut settle = |bytes: usize| {
+            self.resize(base.saturating_add(bytes as u64))
+                .map_err(GrowthRefused::Charge)
+        };
+        settle(old.saturating_add(target))?;
+        let Some(granted) = reserve() else {
+            settle(old)?;
+            return Err(GrowthRefused::Allocation { bytes: target });
+        };
+        settle(granted)
     }
 
     /// Move this charge to `bytes()` only while a ledger is installed.

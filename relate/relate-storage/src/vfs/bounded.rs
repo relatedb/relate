@@ -8,7 +8,7 @@
 
 use std::io::{self, Write};
 
-use relate_core::tokens::WorkspaceCharge;
+use relate_core::tokens::{charged_growth_target, GrowthRefused, WorkspaceCharge};
 use relate_core::{CapacityKind, Error, Result};
 
 #[cfg(any(test, parquet_codec))]
@@ -39,25 +39,15 @@ enum Refused {
     /// bytes counted so far when the capped allocation refused.
     Crossed(u64),
     /// A charged capture could not grow its buffer.
-    Growth(GrowthFailure),
+    Growth(GrowthRefused),
 }
 
-/// Why a charged capture could not grow: the charge was refused (the
-/// ledger's own typed error, carried verbatim) or the allocator declined
-/// the granted bytes. Neutral facts — the caller renders its own text.
-enum GrowthFailure {
-    Charge(Error),
-    Allocation { bytes: usize },
-}
-
-impl GrowthFailure {
-    /// The rendering the in-flight serializer is aborted with.
-    fn abort(&self) -> io::Error {
-        match self {
-            GrowthFailure::Charge(error) => io::Error::other(error.to_string()),
-            GrowthFailure::Allocation { bytes } => {
-                io::Error::other(format!("buffer allocation of {bytes} bytes failed"))
-            }
+/// The rendering a refused growth aborts the in-flight serializer with.
+fn abort_growth(refused: &GrowthRefused) -> io::Error {
+    match refused {
+        GrowthRefused::Charge(error) => io::Error::other(error.to_string()),
+        GrowthRefused::Allocation { bytes } => {
+            io::Error::other(format!("buffer allocation of {bytes} bytes failed"))
         }
     }
 }
@@ -109,8 +99,8 @@ impl BoundCore {
     }
 
     /// Record a growth failure in the same slot and render its abort.
-    fn refuse_growth(&mut self, failure: GrowthFailure) -> io::Error {
-        let abort = failure.abort();
+    fn refuse_growth(&mut self, failure: GrowthRefused) -> io::Error {
+        let abort = abort_growth(&failure);
         self.refused = Some(Refused::Growth(failure));
         abort
     }
@@ -195,12 +185,6 @@ pub(crate) struct BoundedSink<'a> {
     growth: Option<ChargedGrowth<'a>>,
 }
 
-/// Smallest growth step of a charged capture. Small enough that a tiny
-/// commit is charged close to its length (the ledger counts exact bytes
-/// and rounds only the pool), doubled per growth so a large record still
-/// reaches its size in a handful of copies.
-const CHARGED_FIRST_STEP_BYTES: usize = 1024;
-
 /// The workspace charge a charged capture extends before each growth of its
 /// buffer, so the bytes are accounted before they are allocated. The step
 /// is a power of two from 1 KiB (doubling, or the next power of two that
@@ -224,30 +208,24 @@ impl ChargedGrowth<'_> {
         &mut self,
         output: &mut Vec<u8>,
         needed: usize,
-    ) -> std::result::Result<(), GrowthFailure> {
+    ) -> std::result::Result<(), GrowthRefused> {
         if needed <= output.capacity() {
             return Ok(());
         }
         let old = output.capacity();
-        let target = old
-            .saturating_mul(2)
-            .max(CHARGED_FIRST_STEP_BYTES)
-            .max(needed.checked_next_power_of_two().unwrap_or(needed))
-            .min(self.limit);
-        let base = self.base;
-        let mut settle = |bytes: usize| match self.charge.as_deref_mut() {
-            Some(charge) => charge
-                .resize(base.saturating_add(bytes as u64))
-                .map_err(GrowthFailure::Charge),
-            None => Ok(()),
+        let target = charged_growth_target(old, needed).min(self.limit);
+        let mut reserve = || {
+            output
+                .try_reserve_exact(target - output.len())
+                .ok()
+                .map(|()| output.capacity())
         };
-        // Old and new buffers are both resident during the copy.
-        settle(old.saturating_add(target))?;
-        if output.try_reserve_exact(target - output.len()).is_err() {
-            settle(old)?;
-            return Err(GrowthFailure::Allocation { bytes: target });
+        match self.charge.as_deref_mut() {
+            Some(charge) => charge.grow_buffer(self.base, old, target, reserve),
+            None => reserve()
+                .map(|_| ())
+                .ok_or(GrowthRefused::Allocation { bytes: target }),
         }
-        settle(output.capacity())
     }
 }
 
@@ -400,8 +378,8 @@ impl<'a> BoundedSink<'a> {
         match core.refused {
             // Handled above; kept so the match stays exhaustive.
             Some(Refused::Crossed(_)) | None => result.map_err(serde_error).map(|()| core.bytes),
-            Some(Refused::Growth(GrowthFailure::Charge(error))) => Err(error),
-            Some(Refused::Growth(GrowthFailure::Allocation { bytes })) => {
+            Some(Refused::Growth(GrowthRefused::Charge(error))) => Err(error),
+            Some(Refused::Growth(GrowthRefused::Allocation { bytes })) => {
                 Err(allocation_error(bytes))
             }
         }

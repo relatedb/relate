@@ -136,6 +136,40 @@ pub struct ResponseEnvelope<'a> {
     pub row_cap: Option<RowCapRecord>,
 }
 
+/// The wire key of the rows member: the one spelling [`response_envelope`]
+/// inserts and [`write_response_envelope`] streams at.
+const ROWS_KEY: &str = "rows";
+
+/// [`ResponseEnvelope`] without its rows, for the streamed form
+/// ([`write_response_envelope`]): the rows arrive through the writer and an
+/// envelope that carries a streamed array has no truncation record, so
+/// neither is representable here. [`Self::with_rows`] is the value form.
+#[derive(Debug)]
+pub struct StreamedResponseEnvelope<'a> {
+    pub columns: &'a [String],
+    pub column_types: &'a [String],
+    pub stats: Value,
+    pub notifications: &'a [Notification],
+    pub timings: TimingStampMs,
+    pub plan: Option<Value>,
+}
+
+impl<'a> StreamedResponseEnvelope<'a> {
+    /// The value-form input: these members beside `rows`, no row cap.
+    pub fn with_rows(self, rows: Vec<Value>) -> ResponseEnvelope<'a> {
+        ResponseEnvelope {
+            columns: self.columns,
+            column_types: self.column_types,
+            rows,
+            stats: self.stats,
+            notifications: self.notifications,
+            timings: self.timings,
+            plan: self.plan,
+            row_cap: None,
+        }
+    }
+}
+
 /// Build the canonical success response envelope (ADR-0491): the one
 /// construction every JSON surface renders — the pre-0491 envelope plus
 /// the statement's per-phase timing split beside `elapsed_ms`.
@@ -160,57 +194,133 @@ pub struct ResponseEnvelope<'a> {
 /// When `row_cap` is `Some`, the builder emits `truncated: true` and
 /// [`ROW_CAP_KEY`] in one place.
 pub fn response_envelope(input: ResponseEnvelope<'_>) -> Value {
-    let mut obj = Map::new();
-    obj.insert(
+    let ResponseEnvelope {
+        columns,
+        column_types,
+        rows,
+        stats,
+        notifications,
+        timings,
+        plan,
+        row_cap,
+    } = input;
+    let row_cap_wire = row_cap.map(|cap| cap.to_wire_json(&rows));
+    let members = envelope_members(StreamedResponseEnvelope {
+        columns,
+        column_types,
+        stats,
+        notifications,
+        timings,
+        plan,
+    });
+    let mut obj = members.before_rows;
+    obj.insert(ROWS_KEY.into(), Value::Array(rows));
+    obj.extend(members.after_rows);
+    if let Some(record) = row_cap_wire {
+        obj.insert("truncated".into(), Value::Bool(true));
+        obj.insert(ROW_CAP_KEY.into(), record);
+    }
+    Value::Object(obj)
+}
+
+/// The canonical envelope's members on either side of its `rows` member,
+/// in wire order: the one roster the value form ([`response_envelope`])
+/// and the streamed form ([`write_response_envelope`]) both render, so the
+/// key set and order are spelled once.
+struct EnvelopeMembers {
+    before_rows: Map<String, Value>,
+    after_rows: Map<String, Value>,
+}
+
+fn envelope_members(head: StreamedResponseEnvelope<'_>) -> EnvelopeMembers {
+    let mut before_rows = Map::new();
+    before_rows.insert(
         "columns".into(),
         Value::Array(
-            input
-                .columns
+            head.columns
                 .iter()
                 .map(|c| Value::String(c.clone()))
                 .collect(),
         ),
     );
     // ADR-0224: the engine-stamped per-column type names, beside `columns`.
-    obj.insert(
+    before_rows.insert(
         "columnTypes".into(),
         Value::Array(
-            input
-                .column_types
+            head.column_types
                 .iter()
                 .map(|t| Value::String(t.clone()))
                 .collect(),
         ),
     );
-    let row_cap_wire = input.row_cap.map(|cap| cap.to_wire_json(&input.rows));
-    obj.insert("rows".into(), Value::Array(input.rows));
-    obj.insert("stats".into(), input.stats);
+    let mut after_rows = Map::new();
+    after_rows.insert("stats".into(), head.stats);
     // ADR-0363 decision 9: always present, empty on a plain run.
-    obj.insert(
+    after_rows.insert(
         notification_keys::NOTIFICATIONS.into(),
-        notifications_to_wire_json(input.notifications),
+        notifications_to_wire_json(head.notifications),
     );
     // ADR-0221: the engine-reported statement elapsed, in milliseconds;
     // ADR-0491: its PARSE / PLAN / EXECUTE split beside it; LABS-1120: the
     // fine sub-split and the plan-cache outcome — the duration keys from
     // the one table both wire forms share, the outcome beside them.
-    insert_duration_keys(&mut obj, &input.timings);
-    obj.insert(
+    insert_duration_keys(&mut after_rows, &head.timings);
+    after_rows.insert(
         "plan_cache".into(),
-        Value::String(input.timings.plan_cache.into()),
+        Value::String(head.timings.plan_cache.into()),
     );
-    obj.insert("error".into(), Value::Null);
+    after_rows.insert("error".into(), Value::Null);
     // The structured plan document (LABS-418, ADR-0381): always present,
     // `null` when the statement carried no plan — the same presence policy
     // `notifications` (ADR-0363) and `columnTypes` (ADR-0224) use, owned by
     // the canonical builder. The HTTP surface's Neo4j-shaped envelope has
     // its own builder and its own plan keys.
-    obj.insert("plan".into(), input.plan.unwrap_or(Value::Null));
-    if let Some(record) = row_cap_wire {
-        obj.insert("truncated".into(), Value::Bool(true));
-        obj.insert(ROW_CAP_KEY.into(), record);
+    after_rows.insert("plan".into(), head.plan.unwrap_or(Value::Null));
+    EnvelopeMembers {
+        before_rows,
+        after_rows,
     }
-    Value::Object(obj)
+}
+
+/// Write the canonical success envelope as JSON text, streaming its `rows`
+/// member: the bytes are exactly `response_envelope(..).to_string()` for the
+/// same rows, but no row tree is ever held.
+///
+/// The members on either side of `rows` come from the same roster
+/// [`response_envelope`] renders; `write_rows` receives the output text
+/// positioned inside the array and appends each row's JSON, comma-separated,
+/// without the brackets.
+pub fn write_response_envelope<E>(
+    out: &mut String,
+    input: StreamedResponseEnvelope<'_>,
+    write_rows: impl FnOnce(&mut String) -> Result<(), E>,
+) -> Result<(), E> {
+    let members = envelope_members(input);
+    out.push('{');
+    for (key, value) in &members.before_rows {
+        push_member(out, key, value);
+        out.push(',');
+    }
+    push_key(out, ROWS_KEY);
+    out.push('[');
+    write_rows(out)?;
+    out.push(']');
+    for (key, value) in &members.after_rows {
+        out.push(',');
+        push_member(out, key, value);
+    }
+    out.push('}');
+    Ok(())
+}
+
+fn push_key(out: &mut String, key: &str) {
+    out.push_str(&Value::from(key).to_string());
+    out.push(':');
+}
+
+fn push_member(out: &mut String, key: &str, value: &Value) {
+    push_key(out, key);
+    out.push_str(&value.to_string());
 }
 
 /// Build the canonical error response envelope: empty `columns`/`rows`, empty

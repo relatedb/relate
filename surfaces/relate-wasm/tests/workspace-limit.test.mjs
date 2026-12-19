@@ -14,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const pkg = resolve(process.env.RELATE_WASM_PKG ?? join(repo, "surfaces/relate-wasm/pkg"));
 const wasm = await import(pathToFileURL(join(pkg, "relate.js")).href);
-wasm.initSync({ module: readFileSync(join(pkg, "relate_bg.wasm")) });
+const exports = wasm.initSync({ module: readFileSync(join(pkg, "relate_bg.wasm")) });
 // The bundle's own envelope decoder (64-bit integers stay exact), not a bare JSON.parse.
 const { parseEnvelope } = await import(pathToFileURL(join(pkg, "envelope.js")).href);
 
@@ -46,4 +46,20 @@ test("a statement past the limit fails cleanly and the handle stays usable", () 
   assert.match(refused.error, /resource limit exceeded: concurrent-logical-workspace-limit/);
   // No trap: the same handle answers, and the data is intact.
   assert.deepEqual(run(db, "MATCH (n:N) RETURN count(n) AS c").rows, [{ c: 3000 }]);
+});
+
+test("a result whose wire text would pass the limit is refused, in bounded memory (ADR-0950)", () => {
+  // 3M one-column rows: a 41 MB answer that took ~2 GB of linear memory before
+  // the text was streamed and charged, and was never refused.
+  const db = new wasm.RelateDb(false, undefined, { concurrentLogicalWorkspaceLimit: 256 * 1024 * 1024 });
+  const refused = run(db, "UNWIND range(1, 3000000) AS i RETURN i");
+  assert.match(refused.error, /resource limit exceeded: concurrent-logical-workspace-limit/);
+  assert.deepEqual(refused.rows, []);
+  assert.ok(
+    exports.memory.buffer.byteLength < 1024 * 1024 * 1024,
+    `linear memory ${exports.memory.buffer.byteLength} stays under 1 GiB`,
+  );
+  // The handle answers, with and without rows.
+  assert.deepEqual(run(db, "RETURN 1 AS n").rows, [{ n: 1 }]);
+  assert.deepEqual(run(db, "UNWIND range(1, 1000) AS i RETURN count(i) AS c").rows, [{ c: 1000 }]);
 });

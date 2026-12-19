@@ -3,7 +3,7 @@
 //! parameters. One key today — `readOnly` — arms the connection's
 //! [`AccessMode::Read`] (ADR-0742) for that call alone.
 
-use crate::{execute_wire, AccessMode, Connection};
+use crate::{execute_wire, execute_wire_text, AccessMode, Connection};
 
 /// The accepted keys. Unknown keys are refused (`deny_unknown_fields`) so a
 /// misspelt key never silently leaves the writable default in force.
@@ -18,12 +18,11 @@ struct ExecuteOptions {
 
 impl ExecuteOptions {
     /// Decode options JSON text; `None` or blank means none.
-    fn from_json(text: Option<&str>) -> Result<Self, String> {
+    fn from_json(text: Option<&str>) -> Result<Self, serde_json::Value> {
         match crate::binding::non_blank(text) {
             None => Ok(Self::default()),
-            Some(text) => {
-                serde_json::from_str(text).map_err(|e| format!("invalid execute options: {e}"))
-            }
+            Some(text) => serde_json::from_str(text)
+                .map_err(|e| crate::error_envelope(&format!("invalid execute options: {e}"))),
         }
     }
 }
@@ -56,13 +55,46 @@ pub fn execute_wire_with_options(
     params_json: Option<&str>,
     options_json: Option<&str>,
 ) -> serde_json::Value {
-    let options = match ExecuteOptions::from_json(options_json) {
-        Ok(options) => options,
-        Err(message) => return crate::error_envelope(&message),
-    };
-    conn.with_access_mode(options.read_only.then_some(AccessMode::Read), |c| {
-        execute_wire(c, query, params_json)
+    with_options(conn, options_json, |c| execute_wire(c, query, params_json))
+        .unwrap_or_else(|refusal| refusal)
+}
+
+/// The per-call options' orchestration, shared by the value and text forms:
+/// decode `options_json` (options that do not decode are the refusal
+/// envelope, as `Err`, and nothing runs), then run the statement under the
+/// access mode the options arm, restored afterwards whatever the outcome.
+fn with_options<T>(
+    conn: &mut Connection,
+    options_json: Option<&str>,
+    run: impl FnOnce(&mut Connection) -> T,
+) -> Result<T, serde_json::Value> {
+    let options = ExecuteOptions::from_json(options_json)?;
+    Ok(conn.with_access_mode(options.read_only.then_some(AccessMode::Read), run))
+}
+
+/// [`execute_wire_with_options`] as the envelope's JSON text
+/// ([`crate::execute_wire_text`]'s streamed, charged form, with the same
+/// bytes): the WASM `execute` is this function.
+///
+/// ```
+/// use relate::{execute_wire_with_options_text, Database};
+///
+/// let db = Database::open(":memory:")?;
+/// let mut conn = db.connect()?;
+/// let refused = execute_wire_with_options_text(&mut conn, "CREATE (:N)", None, Some(r#"{"readOnly": true}"#));
+/// assert!(refused.contains("read access mode"));
+/// # Ok::<(), relate::Error>(())
+/// ```
+pub fn execute_wire_with_options_text(
+    conn: &mut Connection,
+    query: &str,
+    params_json: Option<&str>,
+    options_json: Option<&str>,
+) -> String {
+    with_options(conn, options_json, |c| {
+        execute_wire_text(c, query, params_json)
     })
+    .unwrap_or_else(|refusal| refusal.to_string())
 }
 
 #[cfg(test)]

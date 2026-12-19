@@ -392,6 +392,7 @@ mod vector_search_candidates;
 mod vector_search_empty_input;
 mod volatile_match_key;
 mod wal_payload_limit;
+mod wire_text_streamed;
 mod with_map_projection;
 mod with_where_after_page;
 mod write_barrier_charge;

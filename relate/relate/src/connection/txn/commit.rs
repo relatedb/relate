@@ -188,7 +188,7 @@ impl Connection {
         // retryable, as the re-check's own reservation does. An inert gate
         // reads nothing and reserves nothing.
         let ledger = if self.inner.commit_gate.checks() {
-            self.inner.resolved.budget.reserve_floor().transpose()?
+            self.reserve_floor_ledger()?
         } else {
             None
         };
@@ -279,7 +279,7 @@ impl Connection {
             return Recheck::Ran(Ok(()));
         }
         let scanned = self.rewriting_deadline(token, || {
-            let mut ledger = self.inner.resolved.budget.reserve_floor().transpose()?;
+            let mut ledger = self.reserve_floor_ledger()?;
             let _installed = ledger.as_mut().map(LedgerGuard::install);
             relate_executor::validate_deferred_existence(&graph)
         });

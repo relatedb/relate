@@ -233,10 +233,21 @@ pub fn execute_wire(
     query: &str,
     params_json: Option<&str>,
 ) -> serde_json::Value {
-    match optional_params(params_json) {
-        Ok(params) => statement_envelope(conn.query_with_params(query, params)),
-        Err(envelope) => envelope,
-    }
+    run_statement(conn, query, params_json, statement_envelope).unwrap_or_else(|refusal| refusal)
+}
+
+/// One statement's orchestration, shared by the value and text forms: decode
+/// the parameters, run, and render the outcome with `render`. Parameters that
+/// do not decode are the refusal envelope, as `Err`: nothing ran and the
+/// caller renders it in its own form.
+pub(super) fn run_statement<T>(
+    conn: &mut Connection,
+    query: &str,
+    params_json: Option<&str>,
+    render: impl FnOnce(Result<QueryResult, Error>) -> T,
+) -> Result<T, serde_json::Value> {
+    let params = optional_params(params_json)?;
+    Ok(render(conn.query_with_params(query, params)))
 }
 
 /// Classify one statement without executing it (ADR-0773) and return its
@@ -336,9 +347,16 @@ fn optional_params(
 /// its text states the scope: the statement itself executed; only its
 /// plan document is refused.
 fn statement_envelope(result: Result<QueryResult, Error>) -> serde_json::Value {
+    statement_envelope_outcome(result).0
+}
+
+/// [`statement_envelope`] and whether the envelope is an error (the
+/// statement failed, or its plan was refused): the one definition of "the
+/// run stops here" for a script, in both forms.
+fn statement_envelope_outcome(result: Result<QueryResult, Error>) -> (serde_json::Value, bool) {
     match result.and_then(|result| query_result_to_wire(&result)) {
-        Ok(envelope) => envelope,
-        Err(e) => located_error_envelope(&e),
+        Ok(envelope) => (envelope, false),
+        Err(e) => (located_error_envelope(&e), true),
     }
 }
 
@@ -372,20 +390,31 @@ pub fn run_script_wire(
     script: &str,
     params_json: Option<&str>,
 ) -> Vec<serde_json::Value> {
-    let params = match optional_params(params_json) {
-        Ok(params) => params,
-        Err(envelope) => return vec![envelope],
-    };
+    run_script(conn, script, params_json, statement_envelope_outcome)
+        .unwrap_or_else(|refusal| vec![refusal])
+}
+
+/// A script's orchestration, shared by the value and text forms: the
+/// statements in order, each rendered with `render` (its output and whether
+/// the run stops after it), the run stopping after the first statement that
+/// fails. Parameters that do not decode are the refusal envelope, as `Err`:
+/// nothing ran.
+pub(super) fn run_script<T>(
+    conn: &mut Connection,
+    script: &str,
+    params_json: Option<&str>,
+    mut render: impl FnMut(Result<QueryResult, Error>) -> (T, bool),
+) -> Result<Vec<T>, serde_json::Value> {
+    let params = optional_params(params_json)?;
     let mut envelopes = Vec::new();
     for statement in relate_splitter::split_executable_statements(script) {
-        let result = conn.query_with_params(&statement, params.clone());
-        let failed = result.is_err();
-        envelopes.push(statement_envelope(result));
-        if failed {
+        let (envelope, stop) = render(conn.query_with_params(&statement, params.clone()));
+        envelopes.push(envelope);
+        if stop {
             break;
         }
     }
-    envelopes
+    Ok(envelopes)
 }
 
 /// The wire `rows` of `result`: one JSON object per row, keyed by column
@@ -421,26 +450,32 @@ pub fn query_result_wire_rows(result: &QueryResult) -> Vec<serde_json::Value> {
 /// `QueryResult` phase accessors.
 pub fn query_result_to_wire(result: &QueryResult) -> crate::Result<serde_json::Value> {
     let wire_rows = query_result_wire_rows(result);
-    let stats = relate_model::wire::stats_to_wire_json(&query_stats_to_wire(&result.stats));
-    // The structured plan document (LABS-418, ADR-0381) rides the envelope
-    // as `plan` — null on a plain run — so a wire consumer (the WASM surface,
-    // any C-ABI envelope reader) gets the plan beside the metadata. The
-    // canonical builder owns the key. A plan past the plan-wire budget
-    // (ADR-0628) fails the whole envelope with the typed refusal: the error
-    // text states the scope — the statement itself executed; only its plan
-    // document is refused.
     Ok(relate_model::wire::response_envelope(
-        relate_model::wire::ResponseEnvelope {
-            columns: &result.header.columns,
-            column_types: &result.header.column_types,
-            rows: wire_rows,
-            stats,
-            notifications: result.notifications(),
-            timings: timing_stamp_ms(result),
-            plan: plan_wire_json(result)?,
-            row_cap: None,
-        },
+        envelope_head(result)?.with_rows(wire_rows),
     ))
+}
+
+/// The members of `result`'s canonical envelope other than its rows: the
+/// one assembly both the value form ([`query_result_to_wire`]) and the text
+/// form's stream render from, so a new member is added once.
+///
+/// The structured plan document (LABS-418, ADR-0381) rides the envelope as
+/// `plan` — null on a plain run — so a wire consumer (the WASM surface, any
+/// C-ABI envelope reader) gets the plan beside the metadata. The canonical
+/// builder owns the key. A plan past the plan-wire budget (ADR-0628) fails
+/// the whole envelope with the typed refusal: the error text states the
+/// scope — the statement itself executed; only its plan document is refused.
+pub(super) fn envelope_head(
+    result: &QueryResult,
+) -> crate::Result<relate_model::wire::StreamedResponseEnvelope<'_>> {
+    Ok(relate_model::wire::StreamedResponseEnvelope {
+        columns: &result.header.columns,
+        column_types: &result.header.column_types,
+        stats: relate_model::wire::stats_to_wire_json(&query_stats_to_wire(&result.stats)),
+        notifications: result.notifications(),
+        timings: timing_stamp_ms(result),
+        plan: plan_wire_json(result)?,
+    })
 }
 
 /// The statement's timing stamp for the canonical wire envelope (ADR-0491,
@@ -629,6 +664,10 @@ fn still_stringly_class(payload: &str, fallback: NestedErrorClass) -> (&'static 
         .unwrap_or_else(|| fallback.as_str());
     (class, class)
 }
+
+mod text;
+
+pub use text::{execute_wire_text, query_result_to_wire_text, run_script_wire_text};
 
 #[cfg(test)]
 mod tests;

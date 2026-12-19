@@ -8,7 +8,8 @@ mod request;
 
 use js_sys::JsString;
 use relate::{
-    classify_wire, error_envelope, execute_wire_with_options, run_script_wire, Connection, OpenMode,
+    classify_wire, error_envelope, execute_wire_with_options_text, run_script_wire_text,
+    Connection, OpenMode,
 };
 use relate_formatter::recording;
 use wasm_bindgen::prelude::*;
@@ -280,13 +281,12 @@ impl RelateDb {
         let (conn, query, params_json) =
             wire_statement(&mut self.state, "query", &query, params_json.as_ref())?;
         let options_json = json_text_from_js(options, "execute options")?;
-        Ok(execute_wire_with_options(
+        Ok(execute_wire_with_options_text(
             conn,
             &query,
             params_json.as_deref(),
             options_json.as_deref(),
-        )
-        .to_string())
+        ))
     }
 
     fn classify_inner(
@@ -306,10 +306,7 @@ impl RelateDb {
     ) -> Result<Vec<String>, String> {
         let (conn, script, params_json) =
             wire_statement(&mut self.state, "script", &script, params_json.as_ref())?;
-        Ok(run_script_wire(conn, &script, params_json.as_deref())
-            .iter()
-            .map(|envelope| envelope.to_string())
-            .collect())
+        Ok(run_script_wire_text(conn, &script, params_json.as_deref()))
     }
 
     fn open_request(request: OpenRequest, backing: OpenBacking<'_>) -> Result<RelateDb, JsError> {
