@@ -183,13 +183,7 @@ pub(crate) fn catalog_drop_constraint(
             "DependentConstraintManagedIndividually: dependent constraints cannot be dropped",
         ));
     }
-    if graph.named_constraint(&name).is_none() {
-        if c.if_exists {
-            return Ok(rows);
-        }
-        return Err(Error::semantic("ConstraintNotFound"));
-    }
-    super::ddl::exec_drop_constraint(graph, &name, false)?;
+    super::ddl::exec_drop_constraint(graph, &name, c.if_exists)?;
     Ok(rows)
 }
 

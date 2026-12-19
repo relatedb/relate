@@ -235,7 +235,7 @@ pub(crate) fn exec_drop_constraint(
         if if_exists {
             return Ok(());
         }
-        return Err(Error::semantic(format!("NoSuchConstraint: `{name}`")));
+        return Err(Error::semantic("ConstraintNotFound"));
     }
     graph.drop_named_constraint(name.to_string())?;
     if graph.named_index(name).is_some() {

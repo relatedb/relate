@@ -1,5 +1,6 @@
 //! Unit tests for index-shape coexistence, generated index names, and
-//! default lookup-index conflict handling.
+//! default lookup-index conflict handling, and the one `DROP CONSTRAINT`
+//! existence gate.
 
 use relate_error::error_info;
 
@@ -149,4 +150,18 @@ fn default_lookup_index_name_collision_is_rejected() {
     .unwrap();
     assert!(g.named_indexes().is_empty());
     assert!(g.named_constraints().is_empty());
+}
+
+/// `DROP CONSTRAINT` on a missing name has one refusal spelling,
+/// `ConstraintNotFound` (50N12), and `IF EXISTS` stays a silent no-op.
+#[test]
+fn drop_constraint_on_a_missing_name_is_constraint_not_found() {
+    let g = Graph::default();
+    let Err(error) = exec_autocommit(&g, "DROP CONSTRAINT c_absent") else {
+        panic!("a missing constraint name is refused");
+    };
+    let text = error.to_string();
+    assert!(text.contains("ConstraintNotFound"), "{text}");
+    assert!(!text.contains("NoSuchConstraint"), "{text}");
+    exec_autocommit(&g, "DROP CONSTRAINT c_absent IF EXISTS").unwrap();
 }
