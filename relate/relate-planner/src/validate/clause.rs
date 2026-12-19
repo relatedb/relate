@@ -680,7 +680,7 @@ pub(super) fn check_conditional_clause(
     let expected = check_conditional_arm(predicate, first, scope, is_write_procedure)?;
     for (predicate, query) in bodies {
         let names = check_conditional_arm(predicate, query, scope, is_write_procedure)?;
-        if expected != names {
+        if !relate_model::name_list::same_name_multiset(&expected, &names) {
             return Err(Error::syntax(
                 "ColumnNameConflict: conditional branches must return the same columns",
             ));

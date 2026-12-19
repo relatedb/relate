@@ -52,6 +52,24 @@ pub(crate) struct SubquerySpec<'a> {
     /// parameters all declare no type): the declared types the import
     /// binding checks per row.
     pub typed_imports: &'a [relate_ir::ScopeImport],
+    /// True when this `CALL (*)` is the parser's synthetic wrapper around a
+    /// brace-enclosed composite query (`CallOrigin::BracedBlock`): its
+    /// output rows replace the outer row rather than merging into it, and
+    /// its final projection may re-bind outer names without exclusion.
+    pub braced_block: bool,
+}
+
+impl<'a> SubquerySpec<'a> {
+    pub(super) fn call_imports<'s>(
+        &self,
+        imported: Option<&'s HashSet<String>>,
+    ) -> CallImports<'s> {
+        if self.braced_block {
+            CallImports::BracedBlock
+        } else {
+            CallImports::of(imported)
+        }
+    }
 }
 
 /// The seed row of one outer row for a `CALL (vars) { … }` body — the
@@ -210,6 +228,20 @@ fn scope_imports(scope: &relate_ir::CallScope, seed: &BodySeed) -> Option<HashSe
     scope.has_scope_clause().then(|| seed.key_set())
 }
 
+fn emit_body_row(
+    spec: &SubquerySpec<'_>,
+    outer: &Row,
+    columns: &[String],
+    values: &[Value],
+    excluded: &HashSet<String>,
+) -> Row {
+    if spec.braced_block {
+        project_row(columns, values).collect()
+    } else {
+        merge_body_export(outer, columns, values, excluded)
+    }
+}
+
 /// The one row-merge policy of both subquery paths: the body's export
 /// overlays the outer row except for the `excluded` column names, which
 /// always keep the outer row's own value. Both paths pass their import
@@ -269,7 +301,7 @@ pub(crate) fn call_subquery_row(
     // only its arms' leading imports, so it has no exclusion set either
     // (its arms' exports are never pass-throughs).
     let imported = scope_imports(spec.scope, &seed);
-    let imports = CallImports::of(imported.as_ref());
+    let imports = spec.call_imports(imported.as_ref());
     // The one CALL-body scope construction — the shared fast path
     // (`call/feed.rs`) and the null-pad path take the same one: the
     // import set alone decides the form.
@@ -285,8 +317,11 @@ pub(crate) fn call_subquery_row(
     let mut produced = Vec::new();
     for values in result.rows {
         // Exclusion is by column name: imported bindings pass through from
-        // the outer row instead of being overwritten by the body's export.
-        produced.push(merge_body_export(
+        // the outer row instead of being overwritten by the body's export
+        // (except for a braced composite block, whose output replaces the
+        // outer row).
+        produced.push(emit_body_row(
+            spec,
             outer,
             &result.columns,
             &values,

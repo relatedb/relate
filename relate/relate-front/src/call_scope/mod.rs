@@ -568,9 +568,8 @@ fn reject_naked_call_shape(csq: &CallSubqueryClause) -> Result<(), EngineError> 
             || matches!(
                 arm.clauses.as_slice(),
                 [Clause::CallSubquery(inner), Clause::Return(_)]
-                    if matches!(inner.scope, CallScope::Wildcard)
+                    if matches!(inner.origin, relate_parser::CallOrigin::BracedBlock)
                         && inner.statement.brace_wrapped
-                        && inner.statement.union.is_some()
             )
     });
     if conditional {

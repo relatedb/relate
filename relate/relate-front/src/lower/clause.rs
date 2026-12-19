@@ -248,6 +248,7 @@ pub(super) fn schema_name(n: &cl::SchemaName) -> Result<String> {
 fn lower_call_origin(origin: &cl::CallOrigin) -> mdb::CallOrigin {
     match origin {
         cl::CallOrigin::Written => mdb::CallOrigin::Written,
+        cl::CallOrigin::BracedBlock => mdb::CallOrigin::BracedBlock,
         cl::CallOrigin::Synthesized => mdb::CallOrigin::Synthesized,
         cl::CallOrigin::LocalProcedure { name, output } => mdb::CallOrigin::LocalProcedure {
             name: name.clone(),

@@ -47,7 +47,7 @@ pub(super) fn execute_query_scoped(
         Ok(naked_import_row(std::iter::once(part), seed)?.into_row())
     };
     let scope = match imports {
-        CallImports::Scoped(_) => BodyScope::RowScope(&scope_row),
+        CallImports::Scoped(_) | CallImports::BracedBlock => BodyScope::RowScope(&scope_row),
         CallImports::Naked => BodyScope::NakedCall {
             scope: &scope_row,
             arm_seed: &arm_seed,

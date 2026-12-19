@@ -328,22 +328,56 @@ fn walk_one_clause(
             apply_with_to_scope(wc, walk)?;
         }
         Clause::CallSubquery(csq) => {
-            // The refusals every CALL clause owes under both
-            // policies — the alias rule and the 42N3C shape rule
-            // alike; the branch ladder this dispatch replaced ran
-            // only the first.
-            check_call_return_items_aliased(&csq.statement)?;
-            reject_naked_call_shape(csq)?;
-            match &mut *mode {
-                WalkMode::Scoped { sink, .. } => {
-                    apply_call_to_scope(csq, walk, last, &mut **sink)?;
-                }
-                WalkMode::TopLevel => match &csq.scope {
-                    CallScope::None => walk_naked_call(csq, walk)?,
-                    _ => {
-                        resolve_and_bind_call(csq, &mut walk.bound)?;
+            if matches!(csq.origin, relate_parser::CallOrigin::BracedBlock) {
+                check_brace_return_items_aliased(&csq.statement)?;
+                match &mut *mode {
+                    WalkMode::Scoped { carry, .. } => {
+                        let body_imported = seeded_with_value_defs(
+                            &csq.statement.value_defs,
+                            &walk.imported,
+                            carry,
+                        )?;
+                        let mut exported = IdentHashSet::default();
+                        walk_scoped_stage_chain(
+                            &csq.statement,
+                            &body_imported,
+                            carry,
+                            None,
+                            &mut |stage_export| {
+                                exported.extend(stage_export);
+                                Ok(())
+                            },
+                        )?;
+                        walk.bound = exported;
+                        walk.bound.extend(walk.imported.iter().cloned());
                     }
-                },
+                    WalkMode::TopLevel => {
+                        walk_union_chain(&csq.statement, walk.clone())?;
+                        walk.bound = crate::output_vars::compute_subquery_output_vars_seeded(
+                            &csq.statement,
+                            &walk.bound,
+                        )
+                        .unwrap_or_default();
+                    }
+                }
+            } else {
+                // The refusals every CALL clause owes under both
+                // policies — the alias rule and the 42N3C shape rule
+                // alike; the branch ladder this dispatch replaced ran
+                // only the first.
+                check_call_return_items_aliased(&csq.statement)?;
+                reject_naked_call_shape(csq)?;
+                match &mut *mode {
+                    WalkMode::Scoped { sink, .. } => {
+                        apply_call_to_scope(csq, walk, last, &mut **sink)?;
+                    }
+                    WalkMode::TopLevel => match &csq.scope {
+                        CallScope::None => walk_naked_call(csq, walk)?,
+                        _ => {
+                            resolve_and_bind_call(csq, &mut walk.bound)?;
+                        }
+                    },
+                }
             }
         }
         Clause::Return(rc) => match &mut *mode {
@@ -633,9 +667,9 @@ fn resolve_import_set(
 /// chain) exported names for a scope-clause body, enforcing that no
 /// exported name may collide with `outer_scope`.
 ///
-/// CIP-213: each branch may itself be a NEXT chain (`s.next`) —
-/// [`stage_exports`] walks it — mirroring
-/// `Engine::execute_call_scope_stage`'s identical runtime handoff.
+/// Each stage of a `NEXT` chain is a `UNION` chain of arms; [`walk_scoped_stage_chain`]
+/// walks all arms of a stage before advancing to `stage.next`, mirroring
+/// the runtime handoff.
 fn branch_exports_with_union(
     stmt: &Statement,
     imported: &IdentHashSet<SmallName>,
@@ -647,50 +681,57 @@ fn branch_exports_with_union(
     let body_imported =
         seeded_with_value_defs(&stmt.value_defs, imported, &IdentHashSet::default())?;
     let mut exported = IdentHashSet::default();
-    for s in union_chain(stmt) {
-        exported.extend(stage_exports(
-            s,
-            &body_imported,
-            &IdentHashSet::default(),
-            outer_scope,
-        )?);
-    }
+    walk_scoped_stage_chain(
+        stmt,
+        &body_imported,
+        &IdentHashSet::default(),
+        Some(outer_scope),
+        &mut |stage_export| {
+            exported.extend(stage_export);
+            Ok(())
+        },
+    )?;
     Ok(exported)
 }
 
-/// One NEXT chain's export, stage by stage: fold this stage's arm-level
-/// VALUE constants into its walk seed (the statement-level ones rode in
-/// with `imported` — the chain head's or the previous stage's frame
-/// folded them), walk this stage (so Rule 4/5/8/10 are checked
-/// throughout), then either hand its projection to the following stage
-/// as `carry` — an earlier stage's export is consumed by the next
-/// stage, not exposed to the enclosing scope — or, for the final stage,
-/// check the export collision and return its exports. Imported names
-/// stay visible in every statement of the chain via
-/// [`walk_branch_seeded`] seeding `local_scope` from
-/// `imported.union(carry)` — the one owner of that invariant.
-fn stage_exports(
+/// One scoped `NEXT` chain's walk, stage by stage: for each stage, walks
+/// every arm in `union_chain(stage)` (folding each arm's `arm_value_defs`
+/// into its walk seed), collects the stage's exports across its arms, and
+/// then either hands its projection to the following `stage.next` as
+/// `carry` — an earlier stage's export is consumed by the next stage, not
+/// exposed to the enclosing scope — or, for the final stage, checks export
+/// collision against `outer_scope` (when present) and forwards the final
+/// stage's exports to `sink`. Shared by [`branch_exports_with_union`],
+/// [`walk_conditional_bodies`], and braced composite arms.
+fn walk_scoped_stage_chain(
     stage: &Statement,
     imported: &IdentHashSet<SmallName>,
     carry: &IdentHashSet<SmallName>,
-    outer_scope: &IdentHashSet<SmallName>,
-) -> Result<IdentHashSet<SmallName>, EngineError> {
-    let stage_imported = seeded_with_value_defs(&stage.arm_value_defs, imported, carry)?;
-    let mut stage_walk = WalkScope::branch(&stage_imported, carry);
+    outer_scope: Option<&IdentHashSet<SmallName>>,
+    sink: &mut dyn FnMut(IdentHashSet<SmallName>) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
     let mut stage_export: IdentHashSet<SmallName> = IdentHashSet::default();
-    walk_branch_seeded(&stage.clauses, &mut stage_walk, carry, &mut |exports| {
-        stage_export = exports;
-        Ok(())
-    })?;
+    for arm in union_chain(stage) {
+        let arm_imported = seeded_with_value_defs(&arm.arm_value_defs, imported, carry)?;
+        let mut arm_walk = WalkScope::branch(&arm_imported, carry);
+        walk_branch_seeded(&arm.clauses, &mut arm_walk, carry, &mut |exports| {
+            stage_export.extend(exports);
+            Ok(())
+        })?;
+    }
     match &stage.next {
         Some(next) => {
-            reject_export_collision(stage, &stage_export, imported)?;
+            if outer_scope.is_some() {
+                reject_export_collision(stage, &stage_export, imported)?;
+            }
             let next_imported = seeded_with_value_defs(&next.value_defs, imported, &stage_export)?;
-            stage_exports(next, &next_imported, &stage_export, outer_scope)
+            walk_scoped_stage_chain(next, &next_imported, &stage_export, outer_scope, sink)
         }
         None => {
-            reject_export_collision(stage, &stage_export, outer_scope)?;
-            Ok(stage_export)
+            if let Some(outer) = outer_scope {
+                reject_export_collision(stage, &stage_export, outer)?;
+            }
+            sink(stage_export)
         }
     }
 }
@@ -707,11 +748,7 @@ fn walk_conditional_bodies(
     }
     for body in conditional_bodies(cc) {
         let body_imported = seeded_with_value_defs(&body.value_defs, imported, carry)?;
-        for s in union_chain(body) {
-            let arm_imported = seeded_with_value_defs(&s.arm_value_defs, &body_imported, carry)?;
-            let mut arm_walk = WalkScope::branch(&arm_imported, carry);
-            walk_branch_seeded(&s.clauses, &mut arm_walk, carry, &mut *sink)?;
-        }
+        walk_scoped_stage_chain(body, &body_imported, carry, None, sink)?;
     }
     Ok(())
 }

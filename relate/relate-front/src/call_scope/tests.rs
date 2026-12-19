@@ -195,3 +195,31 @@ fn a_computed_use_graph_expression_still_reads_the_body_names() {
         "{query}: {error}"
     );
 }
+
+#[test]
+fn conditional_body_with_next_and_union_exports_final_stage_columns() {
+    accepts(
+        "WITH true AS a \
+         CALL (*) { \
+             WHEN true THEN { \
+               { RETURN 8 AS y NEXT RETURN 7 AS z } \
+               NEXT \
+               RETURN 0 AS x \
+               UNION \
+               RETURN CASE WHEN a THEN 5 END AS x \
+             } \
+         } \
+         RETURN x AS x",
+    );
+    accepts(
+        "WITH true AS a \
+         CALL (*) { \
+             WHEN a THEN { \
+               RETURN 5 AS b UNION RETURN 4 AS b \
+               NEXT \
+               RETURN 6 AS x UNION RETURN 4 AS x \
+             } \
+         } \
+         RETURN x AS x",
+    );
+}

@@ -479,6 +479,7 @@ fn in_transactions_exhaustion_sets_done_and_does_not_repoll_input() {
             optional: false,
             scope: &scope,
             typed_imports: &[],
+            braced_block: false,
         },
         batch_pass: false,
         tx: &tx,

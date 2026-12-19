@@ -39,6 +39,14 @@ pub struct CallSubqueryClause {
 pub enum CallOrigin {
     /// A `CALL { ... }` the user wrote.
     Written,
+    /// The parser's synthetic wrapper around a brace-enclosed composite
+    /// query (`{ … UNION … }` or `{ … NEXT … }`) appearing as a `UNION` arm
+    /// or before `NEXT` with brace-isolated `VALUE` definitions. Unlike a
+    /// user-written `CALL (*)`, its result replaces the arm's row rather
+    /// than merging back into an enclosing row, so re-binding an outer name
+    /// in its final projection is not `CALL` variable shadowing. Never
+    /// user-authored, never `OPTIONAL`.
+    BracedBlock,
     /// An internal shell the local-callables rewrite built that is not a
     /// procedure call itself (a local function's collect shell, a
     /// procedure body's isolating wrapper): never user-authored, never

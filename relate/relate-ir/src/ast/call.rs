@@ -15,6 +15,7 @@ use relate_names::SmallName;
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallOrigin {
     Written,
+    BracedBlock,
     Synthesized,
     LocalProcedure {
         name: SmallName,
@@ -42,7 +43,9 @@ impl CallOrigin {
     pub fn local_callable_imports(&self) -> &[ScopeImport] {
         match self {
             Self::LocalCallableImport { imports } => imports,
-            Self::Written | Self::Synthesized | Self::LocalProcedure { .. } => &[],
+            Self::Written | Self::BracedBlock | Self::Synthesized | Self::LocalProcedure { .. } => {
+                &[]
+            }
         }
     }
 }

@@ -135,6 +135,7 @@ pub(super) fn check_call_subquery_clause(
     query: &Query,
     scope: &CallScope,
     in_transactions: Option<&InTransactions>,
+    origin: &relate_ir::CallOrigin,
 ) -> Result<()> {
     if contains_in_transactions(query, Depth::Nested) {
         return Err(Error::syntax(
@@ -145,6 +146,28 @@ pub(super) fn check_call_subquery_clause(
         if let Some(site) = position.write_history.unbatched_write_behind() {
             return Err(site.write_before_call_in_transactions());
         }
+    }
+    if matches!(origin, relate_ir::CallOrigin::BracedBlock) {
+        let visible: Vec<String> = outer.env.keys().cloned().collect();
+        let imported = imported_scope(&outer.env, scope)?;
+        let scoped_query = query_with_persistent_imports(query, &visible);
+        let body_value = if outer.value.encloses_clause_list() {
+            super::ValueFacts::enclosed_empty()
+        } else {
+            super::ValueFacts::Unenclosed
+        };
+        let output_names = validate_query_with_env(
+            &scoped_query,
+            StageSeed::body(ScopeClause::None, imported, visible, body_value),
+            is_write_procedure,
+            ConcludingScope::Body,
+        )?;
+        let next: Env = output_names
+            .iter()
+            .map(|name| (name.clone(), Binding::Value))
+            .collect();
+        outer.advance_projection(next, &output_names);
+        return Ok(());
     }
     // One dispatch off the VALUE boundary: a closed body both refuses an
     // importing `WITH` and starts with neither outer bindings nor

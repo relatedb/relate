@@ -124,6 +124,10 @@ impl<'a> BodyScope<'a> {
 #[derive(Clone, Copy)]
 pub(crate) enum CallImports<'a> {
     Naked,
+    /// A parser-wrapped braced composite block (`CallOrigin::BracedBlock`):
+    /// sees the full enclosing row across internal `WITH`/`NEXT` stages
+    /// (`BodyScope::RowScope`), but excludes no columns from its own export.
+    BracedBlock,
     Scoped(&'a HashSet<String>),
 }
 
@@ -137,7 +141,7 @@ impl<'a> CallImports<'a> {
     /// The column names the body's export never overwrites in the merge.
     pub(crate) fn excluded(self) -> &'a HashSet<String> {
         match self {
-            Self::Naked => empty_name_set(),
+            Self::Naked | Self::BracedBlock => empty_name_set(),
             Self::Scoped(imports) => imports,
         }
     }
@@ -295,7 +299,7 @@ fn union_arm_policy<'a>(
     arms: ArmColumns<'a>,
 ) -> ArmColumns<'a> {
     match imports {
-        CallImports::Naked => match arms {
+        CallImports::Naked | CallImports::BracedBlock => match arms {
             ArmColumns::DeclaredOnly(row) if query.parts.len() > 1 => ArmColumns::DeclaredOnly(row),
             // The refined variants are never a caller's base (they arise
             // only under a scope clause's imports); the naked body's rule

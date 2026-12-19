@@ -540,6 +540,7 @@ pub(crate) fn validate_clauses_with_env(
                 query,
                 scope: call_scope,
                 in_transactions,
+                origin,
                 ..
             } => check_call_subquery_clause(
                 &mut scope,
@@ -548,6 +549,7 @@ pub(crate) fn validate_clauses_with_env(
                 query,
                 call_scope,
                 in_transactions.as_ref(),
+                origin,
             )?,
             Clause::Conditional { .. } => {
                 check_conditional_clause(&mut scope, is_write_procedure, c)?

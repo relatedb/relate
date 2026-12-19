@@ -464,7 +464,7 @@ impl<'a> Parser<'a> {
                     scope: CallScope::Wildcard,
                     optional: false,
                     in_transactions: None,
-                    origin: CallOrigin::Written,
+                    origin: CallOrigin::BracedBlock,
                 })),
                 trailer,
             ],

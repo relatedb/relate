@@ -95,9 +95,15 @@ pub(crate) fn local_stage_output_vars(
             // exports nothing, voiding any earlier projection just like an
             // updating tail.
             Clause::CallSubquery(csq) => {
-                let exports = crate::call_scope::call_subquery_exports(csq, &bound);
-                crate::call_scope::bind_call_exports(&mut bound, csq, exports.clone());
-                last_projection = (!exports.is_empty()).then_some(exports);
+                if matches!(csq.origin, relate_parser::CallOrigin::BracedBlock) {
+                    let exports = compute_subquery_output_vars_seeded(&csq.statement, &bound);
+                    bound = exports.clone().unwrap_or_default();
+                    last_projection = exports;
+                } else {
+                    let exports = crate::call_scope::call_subquery_exports(csq, &bound);
+                    crate::call_scope::bind_call_exports(&mut bound, csq, exports.clone());
+                    last_projection = (!exports.is_empty()).then_some(exports);
+                }
             }
             // A SHOW/TERMINATE catalog clause introduces its YIELD'd (or,
             // bare/`YIELD *`, its default/full catalog) column names into

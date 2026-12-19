@@ -74,6 +74,7 @@ mod shared_subquery {
             optional: false,
             scope: &scope,
             typed_imports: &[],
+            braced_block: false,
         };
         let plan = shared_execution_plan(&graph, &spec, &first)
             .expect("the fixture's imports are all in the outer row");
