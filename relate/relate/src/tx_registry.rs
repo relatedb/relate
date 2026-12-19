@@ -142,6 +142,7 @@ impl LiveTransactionEntry {
 /// In-memory store-wide live transaction and query registry.
 pub(crate) struct LiveTransactionRegistry {
     entries: Mutex<BTreeMap<u64, LiveTransactionEntry>>,
+    next_tx_id: AtomicU64,
     next_query_id: AtomicU64,
 }
 
@@ -155,6 +156,7 @@ impl LiveTransactionRegistry {
     pub(crate) fn new() -> Self {
         Self {
             entries: Mutex::new(BTreeMap::new()),
+            next_tx_id: AtomicU64::new(1),
             next_query_id: AtomicU64::new(1),
         }
     }
@@ -172,12 +174,12 @@ impl LiveTransactionRegistry {
     /// Register an explicit transaction started via `BEGIN`.
     pub(crate) fn register_explicit(
         self: &Arc<Self>,
-        txn_id: u64,
         database: &'static str,
         principal: Option<&str>,
         start_time_utc_nanos: i128,
         metadata: TxMetadata,
     ) -> ExplicitTxnRegistration {
+        let txn_id = self.next_tx_id.fetch_add(1, Ordering::Relaxed);
         let terminated = Arc::new(AtomicBool::new(false));
         let entry = LiveTransactionEntry::open(
             txn_id,
@@ -236,13 +238,13 @@ impl LiveTransactionRegistry {
     /// Register a statement-scoped autocommit transaction and its query.
     pub(crate) fn enter_autocommit_query(
         self: &Arc<Self>,
-        txn_id: u64,
         database: &'static str,
         principal: Option<&str>,
         cypher: &str,
         parameters: BTreeMap<String, Value>,
         cancel: CancelToken,
     ) -> ActiveQueryGuard {
+        let txn_id = self.next_tx_id.fetch_add(1, Ordering::Relaxed);
         let query_id = self.next_query_id.fetch_add(1, Ordering::Relaxed);
         let progress = Arc::new(LiveQueryProgress::new());
         let state = ActiveQueryState::new(
@@ -329,6 +331,10 @@ pub(crate) struct ExplicitTxnRegistration {
 }
 
 impl ExplicitTxnRegistration {
+    pub(crate) fn registry_id(&self) -> u64 {
+        self.txn_id
+    }
+
     pub(crate) fn is_terminated(&self) -> bool {
         self.terminated.load(Ordering::Acquire)
     }
@@ -355,10 +361,6 @@ pub(crate) struct ActiveQueryGuard {
 }
 
 impl ActiveQueryGuard {
-    pub(crate) fn txn_id(&self) -> u64 {
-        self.txn_id
-    }
-
     pub(crate) fn progress(&self) -> &Arc<LiveQueryProgress> {
         &self.progress
     }

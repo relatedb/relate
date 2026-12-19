@@ -79,14 +79,13 @@ pub(crate) fn commit_write(
     admitted: &crate::plan_coherence::AdmittedPlan,
     parse_plan_ns: u64,
     cancel: &CancelToken,
-    txn_id: u64,
 ) -> Result<crate::plan_coherence::Coherent<(ExecResult, Option<u64>)>> {
     match BulkBatchPlan::prepare(shared, admitted)? {
         crate::plan_coherence::Coherent::Ready(Some(plan)) => plan
             .run(shared, request.params, parse_plan_ns, cancel)
             .map(crate::plan_coherence::Coherent::Ready),
         crate::plan_coherence::Coherent::Ready(None) => {
-            commit_optimistic(shared, request, admitted, parse_plan_ns, cancel, txn_id)
+            commit_optimistic(shared, request, admitted, parse_plan_ns, cancel)
         }
         crate::plan_coherence::Coherent::StalePlan => {
             Ok(crate::plan_coherence::Coherent::StalePlan)
@@ -118,7 +117,8 @@ fn run_on_scratch<'t, T>(
     ));
     let view = ExecGraph::write(&shared.graph, &scratch)
         .with_cancel(Some(cancel))
-        .with_ontology_document(ontology_document);
+        .with_ontology_document(ontology_document)
+        .with_tx_registry(Some(shared.tx_registry.as_ref()));
     let out = f(&view)?;
     let (ops, workspace) = scratch.borrow_mut().take_redo_with_workspace()?;
     let final_ts = scratch.borrow().snapshot_ts();
@@ -226,12 +226,12 @@ fn commit_optimistic(
     admitted: &crate::plan_coherence::AdmittedPlan,
     parse_plan_ns: u64,
     cancel: &CancelToken,
-    txn_id: u64,
 ) -> Result<crate::plan_coherence::Coherent<(ExecResult, Option<u64>)>> {
     // ADR-0837 §1: the commit gate, entered before the pin and held
     // through the WAL append, so the state it validates is the state that
     // lands.
     let ticket = shared.commit_gate.enter(cancel)?;
+    let txn_id = shared.next_txn_id.fetch_add(1, Ordering::SeqCst);
     let crate::plan_coherence::Coherent::Ready(run) =
         run_pinned(shared, request, admitted, &ticket, cancel)?
     else {

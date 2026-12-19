@@ -60,7 +60,8 @@ fn execute_read_inner(
     let view = ExecGraph::read_at(admission.graph, admission.snapshot_ts)
         .with_schema(admission.schema)
         .with_cancel(admission.cancel)
-        .with_ontology_document(admission.ontology_document);
+        .with_ontology_document(admission.ontology_document)
+        .with_tx_registry(admission.request.tx_registry);
     if admission.request.plan_metrics.is_none() {
         if let Some(phys) = admission.request.physical {
             return crate::physical::execute_physical_read(

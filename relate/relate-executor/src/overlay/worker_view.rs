@@ -71,6 +71,7 @@ impl<'a> SharedReadView<'a> {
             spelled: SpelledNames::default(),
             active_values: ActiveValueStack::default(),
             serving_store,
+            tx_registry: None,
         }
     }
 }

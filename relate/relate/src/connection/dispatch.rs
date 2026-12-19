@@ -7,7 +7,6 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use web_time::Instant;
@@ -104,27 +103,23 @@ impl Connection {
         let (query_guard, open_txn) = match self.txn.open().map(|b| &**b) {
             Some(txn) if txn.is_explicit() => (
                 self.inner.tx_registry.enter_explicit_query(
-                    txn.txn_id,
+                    txn.registry_id().expect("explicit txn is registered"),
                     cypher,
                     params.clone(),
                     token.clone(),
                 ),
                 Some(txn),
             ),
-            other => {
-                let txn_id = self.inner.next_txn_id.fetch_add(1, Ordering::SeqCst);
-                (
-                    self.inner.tx_registry.enter_autocommit_query(
-                        txn_id,
-                        facts.stamp.namespace.as_str(),
-                        self.principal.as_deref(),
-                        cypher,
-                        params.clone(),
-                        token.clone(),
-                    ),
-                    other,
-                )
-            }
+            other => (
+                self.inner.tx_registry.enter_autocommit_query(
+                    facts.stamp.namespace.as_str(),
+                    self.principal.as_deref(),
+                    cypher,
+                    params.clone(),
+                    token.clone(),
+                ),
+                other,
+            ),
         };
         let run = StatementRun {
             params,
@@ -146,14 +141,7 @@ impl Connection {
                 run.profile_metrics,
                 run.query_progress,
             );
-            match commit_write(
-                &self.inner,
-                &request,
-                &facts.plan,
-                parse_plan_ns,
-                token,
-                query_guard.txn_id(),
-            ) {
+            match commit_write(&self.inner, &request, &facts.plan, parse_plan_ns, token) {
                 Ok(Coherent::Ready((result, seq))) => {
                     ArmRun::NotAdmitted(Ok(ArmOutput::committed((result, seq))))
                 }
@@ -306,13 +294,15 @@ impl Connection {
     }
 
     pub(super) fn statement_view<'a>(
+        &'a self,
         target: &'a Graph,
         scratch: Option<&'a RefCell<WriteScratch>>,
     ) -> ExecGraph<'a> {
-        match scratch {
+        let view = match scratch {
             Some(scratch) if target.namespace().is_writable() => ExecGraph::write(target, scratch),
             _ => ExecGraph::read_at(target, target.commit_ts()),
-        }
+        };
+        view.with_tx_registry(Some(self.inner.tx_registry.as_ref()))
     }
 
     pub(super) fn notification_view<'a>(
@@ -321,7 +311,7 @@ impl Connection {
         facts: &RenderFacts<'_>,
     ) -> ExecGraph<'a> {
         let target = self.dispatch_target(facts.admin, facts.namespace);
-        Self::statement_view(target, self.overlay_scratch())
+        self.statement_view(target, self.overlay_scratch())
     }
 
     fn dispatch_target(

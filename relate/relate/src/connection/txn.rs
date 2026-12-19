@@ -219,11 +219,18 @@ impl<Pre, Reg> TxnKind<Pre, Reg> {
 
 pub(crate) trait Terminates {
     fn is_terminated(&self) -> bool;
+    fn registry_id(&self) -> u64 {
+        0
+    }
 }
 
 impl Terminates for crate::tx_registry::ExplicitTxnRegistration {
     fn is_terminated(&self) -> bool {
         self.is_terminated()
+    }
+
+    fn registry_id(&self) -> u64 {
+        self.registry_id()
     }
 }
 
@@ -341,6 +348,22 @@ impl<Pre, E, Reg> TxnHealth<Pre, E, Reg> {
 }
 
 impl<Pre, E, Reg: Terminates> TxnHealth<Pre, E, Reg> {
+    pub(crate) fn registry_id(&self) -> Option<u64> {
+        match self {
+            Self::Active(TxnKind::Explicit { registration, .. }) => {
+                Some(registration.registry_id())
+            }
+            Self::Failed {
+                registration: Some(registration),
+                ..
+            } => Some(registration.registry_id()),
+            Self::Active(TxnKind::Batch { .. })
+            | Self::Failed {
+                registration: None, ..
+            } => None,
+        }
+    }
+
     pub(crate) fn is_terminated(&self) -> bool {
         match self {
             Self::Active(TxnKind::Explicit { registration, .. }) => registration.is_terminated(),
@@ -402,6 +425,10 @@ impl OpenTxn {
 
     pub(crate) fn is_explicit(&self) -> bool {
         self.health.borrow().is_explicit()
+    }
+
+    pub(crate) fn registry_id(&self) -> Option<u64> {
+        self.health.borrow().registry_id()
     }
 
     /// The mixing class a successful statement of this transaction
@@ -585,7 +612,6 @@ impl Connection {
         let kind = match mode {
             TxnMode::Explicit => {
                 let registration = self.inner.tx_registry.register_explicit(
-                    txn_id,
                     self.namespace.as_str(),
                     self.principal.as_deref(),
                     clock.epoch_nanos(),
@@ -732,7 +758,8 @@ impl Connection {
             // ontology readers override it with the overlay's pending
             // op (read-own-writes, ADR-0667), so a `set` or `drop` this
             // transaction pushed is what they serve.
-            let view = Self::statement_view(run.target, Some(&txn.scratch))
+            let view = self
+                .statement_view(run.target, Some(&txn.scratch))
                 .with_schema(run.schema)
                 .with_cancel(Some(token))
                 .with_ontology_document(txn.ontology_document.as_deref())

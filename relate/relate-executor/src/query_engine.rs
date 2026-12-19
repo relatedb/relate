@@ -122,7 +122,8 @@ impl WritableQueryEngine for InMemoryQueryEngine {
     }
 
     fn execute_write(&self, request: WriteRequest<'_, Self::Scratch>) -> Result<QueryResult> {
-        let view = ExecGraph::write(&self.graph, request.scratch);
+        let view = ExecGraph::write(&self.graph, request.scratch)
+            .with_tx_registry(request.statement.tx_registry);
         self.execute(&view, &exec_request(&request.statement))
     }
 

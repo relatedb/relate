@@ -27,14 +27,14 @@ use crate::row::Row;
 /// definitions in force around the expression, their bindings lifted
 /// off the seed row, their names and star exclusion beside. One named
 /// value, so each fact is named at the boundary instead of positioned.
-struct NestedBody {
+struct NestedBody<'a> {
     query: Query,
-    qctx: QueryCtx<'static>,
+    qctx: QueryCtx<'a>,
     seed: BodySeed,
     scope: ExecScope,
 }
 
-impl NestedBody {
+impl<'a> NestedBody<'a> {
     /// The one nested-body fold both expression-subquery engines read,
     /// whichever shape the body is — the chain-vs-flat routing of
     /// REL8-2028 spelled once, here: a `NEXT` chain is one pipeline judged
@@ -210,18 +210,18 @@ impl SubqueryImports {
 /// subquery's explicit import is a different contract — `call` carries it
 /// as a live scope, not as `WITH` items — so this rewrite stays on the
 /// expression-subquery path only.
-fn nested_body_from_imports(
-    graph: &ExecGraph<'_>,
+fn nested_body_from_imports<'a>(
+    graph: &ExecGraph<'a>,
     query: &Query,
     imports: SubqueryImports,
-) -> Result<NestedBody> {
+) -> Result<NestedBody<'a>> {
     let imported = imports.names();
     let query = relate_planner::query_with_persistent_imports(query, &imported);
     relate_planner::refuse_empty_body(&query)?;
     relate_planner::reject_subquery_expression_body(&query, &mut |name| {
         call_is_write(graph.base(), name)
     })?;
-    let qctx = QueryCtx::new("");
+    let qctx = QueryCtx::new("").with_tx_registry(graph.tx_registry());
     Ok(NestedBody {
         query,
         qctx,
@@ -232,12 +232,12 @@ fn nested_body_from_imports(
 
 /// Derive [`SubqueryImports`] from `outer` and prepare the nested body via
 /// [`nested_body_from_imports`].
-fn nested_body(
-    graph: &ExecGraph<'_>,
+fn nested_body<'a>(
+    graph: &ExecGraph<'a>,
     query: &Query,
     outer: &Row,
     path_shadow: Option<&SmallName>,
-) -> Result<NestedBody> {
+) -> Result<NestedBody<'a>> {
     nested_body_from_imports(
         graph,
         query,
