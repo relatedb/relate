@@ -303,26 +303,8 @@ pub fn expected(sf: ScaleFactor) -> Result<BTreeMap<u32, Expected>> {
 pub fn parse_expected(json: &str) -> Result<BTreeMap<u32, Expected>> {
     let mut out = BTreeMap::new();
     for (qid, (key, v)) in query_entries(json)? {
-        let rows = v["rows"]
-            .as_array()
-            .ok_or_else(|| format!("{key}: rows is not a list"))?
-            .iter()
-            .map(|r| {
-                r.as_object()
-                    .cloned()
-                    .ok_or_else(|| format!("{key}: a row is not an object"))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let order_sensitive = v["order_sensitive"]
-            .as_bool()
-            .ok_or_else(|| format!("{key}: order_sensitive is not a bool"))?;
-        out.insert(
-            qid,
-            Expected {
-                rows,
-                order_sensitive,
-            },
-        );
+        let expected = Expected::from_json(&v).map_err(|e| format!("{key}: {e}"))?;
+        out.insert(qid, expected);
     }
     Ok(out)
 }

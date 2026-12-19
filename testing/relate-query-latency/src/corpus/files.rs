@@ -86,30 +86,14 @@ pub(super) fn read_query_entries(
 /// parser the CORPUS lanes' rows checks share (the fraud workload's
 /// `oracle.json` `rows` entries, the ukrailway workload's `oracle.json`),
 /// so the two lanes' file formats cannot drift apart. The graph-benchmark-ldbc lane's
-/// expected-answers parser (in `workload.rs`) is a separate, sealed
-/// implementation; consolidating the two is tracked in LABS-747.
+/// expected-answers parser (in `workload.rs`) reads each entry through the
+/// same [`crate::answers::Expected::from_json`].
 pub(super) fn parse_rows_check(
     path: &Path,
     id: &str,
     v: &serde_json::Value,
 ) -> Result<crate::answers::Expected> {
-    let rows = v["rows"]
-        .as_array()
-        .ok_or_else(|| format!("{}: {id} rows is not a list", path.display()))?
-        .iter()
-        .map(|r| {
-            r.as_object()
-                .cloned()
-                .ok_or_else(|| format!("{}: {id} a row is not an object", path.display()))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let order_sensitive = v["order_sensitive"]
-        .as_bool()
-        .ok_or_else(|| format!("{}: {id} order_sensitive is not a bool", path.display()))?;
-    Ok(crate::answers::Expected {
-        rows,
-        order_sensitive,
-    })
+    crate::answers::Expected::from_json(v).map_err(|e| format!("{}: {id} {e}", path.display()))
 }
 
 /// One rows-oracle entry: the exact answer a run checks the executed
