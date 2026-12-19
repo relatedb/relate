@@ -46,29 +46,30 @@ use crate::ast::collect::{collect_expr_variables, variable_reference_span};
 
 /// The `MATCH`-shape rule battery, one pass per `MATCH` clause.
 pub fn validate_match_shape(clauses: &[Clause]) -> Result<(), EngineError> {
+    let mut in_scope: IdentHashSet<SmallName> = IdentHashSet::default();
     for clause in clauses {
-        let Some(patterns) = crate::ast::collect::clause_patterns(clause) else {
-            continue;
-        };
-        match clause {
-            Clause::Match(mc) => {
-                for path in patterns {
-                    reject_path_bound_in_qpp(path)?;
-                    reject_own_path_variable_in_group_where(path)?;
-                    reject_shortest_path_properties(path)?;
-                    reject_shortest_path_function_shape(path)?;
-                    reject_legacy_var_length_type_expression(path)?;
+        if let Some(patterns) = crate::ast::collect::clause_patterns(clause) {
+            match clause {
+                Clause::Match(mc) => {
+                    for path in patterns {
+                        reject_path_bound_in_qpp(path)?;
+                        reject_own_path_variable_in_group_where(path)?;
+                        reject_shortest_path_properties(path)?;
+                        reject_shortest_path_function_shape(path)?;
+                        reject_legacy_var_length_type_expression(path)?;
+                    }
+                    if mc.match_mode == MatchMode::RepeatableElements {
+                        reject_repeatable_elements_violations(mc, &in_scope)?;
+                    }
                 }
-                if mc.match_mode == MatchMode::RepeatableElements {
-                    reject_repeatable_elements_violations(mc)?;
-                }
+                // 42I04: the update clauses accept neither a `shortestPath()` /
+                // `allShortestPaths()` pattern nor an explicit path mode.
+                Clause::Create(_) => reject_update_path_shape("CREATE", patterns)?,
+                Clause::Merge(_) => reject_update_path_shape("MERGE", patterns)?,
+                _ => {}
             }
-            // 42I04: the update clauses accept neither a `shortestPath()` /
-            // `allShortestPaths()` pattern nor an explicit path mode.
-            Clause::Create(_) => reject_update_path_shape("CREATE", patterns)?,
-            Clause::Merge(_) => reject_update_path_shape("MERGE", patterns)?,
-            _ => {}
         }
+        crate::call_scope::advance_scope(&mut in_scope, clause);
     }
     Ok(())
 }
@@ -382,11 +383,17 @@ fn out_of_scope_group_reference(name: &str, kind: ErrorKind) -> EngineError {
 /// index and one "fewer than two paths" guard:
 ///
 /// - **42I21** — a selective path pattern's group predicate may not
-///   reference a variable declared by another path pattern of the same
-///   graph pattern;
-/// - **42N59** — a strict interior variable of a selective path pattern may
-///   not be redeclared by another path pattern of the same graph pattern.
-fn reject_repeatable_elements_violations(mc: &MatchClause) -> Result<(), EngineError> {
+///   reference a variable newly declared by another path pattern of the same
+///   graph pattern (variables already bound by a prior clause, or declared by
+///   the selective path pattern itself, are allowed);
+/// - **42N59** — a newly introduced strict interior variable of a selective
+///   path pattern may not be redeclared by another path pattern of the same
+///   graph pattern (variables already bound by a prior clause, or also bound
+///   as a boundary node of the same selective path pattern, are allowed).
+fn reject_repeatable_elements_violations(
+    mc: &MatchClause,
+    previously_bound: &IdentHashSet<SmallName>,
+) -> Result<(), EngineError> {
     if mc.pattern.len() < 2 {
         return Ok(());
     }
@@ -397,9 +404,12 @@ fn reject_repeatable_elements_violations(mc: &MatchClause) -> Result<(), EngineE
             continue;
         }
         // 42I21 first: the predicate's reads are the narrower question.
+        // References to the selective pattern's own variables (e.g. a shared
+        // boundary node) and to variables bound in a prior clause are legal.
         let mut referenced = IdentHashSet::default();
         group_where_refs(path, &mut referenced);
-        if let Some(name) = sibling_hit(&declared, index, &referenced) {
+        referenced.retain(|name| !declared[index].contains(name));
+        if let Some(name) = sibling_hit(&declared, index, &referenced, previously_bound) {
             return Err(name
                 .with_str(|text| {
                     out_of_scope_group_reference(
@@ -409,9 +419,9 @@ fn reject_repeatable_elements_violations(mc: &MatchClause) -> Result<(), EngineE
                 })
                 .located(group_where_reference(path, name)));
         }
-        // 42N59: a strict interior variable redeclared by a sibling.
+        // 42N59: a newly introduced strict interior variable redeclared by a sibling.
         let interior = interior_names(path);
-        if let Some(name) = sibling_hit(&declared, index, &interior) {
+        if let Some(name) = sibling_hit(&declared, index, &interior, previously_bound) {
             return Err(EngineError::semantic(
                 ErrorKind::VariableAlreadyDefined,
                 format!("variable `{name}` already declared"),
@@ -447,17 +457,24 @@ fn last_declaration(paths: &[Spanned<PatternPath>], name: &SmallName) -> Option<
 }
 
 /// The first name (in sorted order, so the rejection is deterministic) that
-/// path `index`'s `names` shares with any *other* path's declarations.
+/// path `index`'s `names` shares with any *other* path's declarations and
+/// that is not already bound in `previously_bound`.
 fn sibling_hit<'a>(
     declared: &'a [IdentHashSet<SmallName>],
     index: usize,
     names: &'a IdentHashSet<SmallName>,
+    previously_bound: &IdentHashSet<SmallName>,
 ) -> Option<&'a SmallName> {
     declared
         .iter()
         .enumerate()
         .filter(|(other_index, _)| *other_index != index)
-        .filter_map(|(_, other)| names.intersection(other).min())
+        .filter_map(|(_, other)| {
+            names
+                .intersection(other)
+                .filter(|name| !previously_bound.contains(*name))
+                .min()
+        })
         .min()
 }
 
@@ -474,25 +491,28 @@ fn declared_names(path: &PatternPath) -> IdentHashSet<SmallName> {
 }
 
 /// The strict interior variables of a path pattern: every node/relationship
-/// variable that is not bound by the path's first or last node pattern. A
-/// relationship variable is always interior; a quantified group's operand
-/// variables are collected too (its own sub-path name is 42N34).
+/// variable that is not also bound by the path's first or last (boundary)
+/// node pattern. A variable appearing both in the interior and at a boundary
+/// (e.g. `(a)-->{1,32}(y)-->(y)`) is a boundary variable, not strictly
+/// interior. A relationship variable is always interior; a quantified
+/// group's operand variables are collected too (its own sub-path name is
+/// 42N34).
 fn interior_names(path: &PatternPath) -> IdentHashSet<SmallName> {
+    let mut boundary = IdentHashSet::default();
+    for endpoint in [path.elements.first(), path.elements.last()]
+        .into_iter()
+        .flatten()
+    {
+        if let PatternElement::Node(node) = endpoint {
+            if let Some(name) = &node.variable {
+                boundary.insert(name.clone());
+            }
+        }
+    }
     let mut names = IdentHashSet::default();
-    let first_node = path
-        .elements
-        .iter()
-        .position(|element| matches!(element, PatternElement::Node(_)));
-    let last_node = path
-        .elements
-        .iter()
-        .rposition(|element| matches!(element, PatternElement::Node(_)));
-    for (index, element) in path.elements.iter().enumerate() {
+    for element in &path.elements {
         match element {
             PatternElement::Node(node) => {
-                if Some(index) == first_node || Some(index) == last_node {
-                    continue;
-                }
                 if let Some(name) = &node.variable {
                     names.insert(name.clone());
                 }
@@ -509,6 +529,7 @@ fn interior_names(path: &PatternPath) -> IdentHashSet<SmallName> {
             }
         }
     }
+    names.retain(|name| !boundary.contains(name));
     names
 }
 
@@ -688,5 +709,143 @@ mod tests {
             "MATCH (a:A), (b:B) RETURN length(shortestpath((a)-[*1..3]-(b))) AS dist"
         )
         .is_ok());
+    }
+
+    /// 42N59 & 42I21 under REPEATABLE ELEMENTS: variables bound in a prior
+    /// clause or also bound as a boundary node of the selective path pattern
+    /// may be shared with sibling path patterns, while newly introduced strict
+    /// interior variables and sibling-only predicate references stay rejected.
+    #[test]
+    fn repeatable_elements_shared_variables_respect_prior_scope_and_boundaries() {
+        let selective_selectors = [
+            "ANY",
+            "ANY 2 PATHS",
+            "SHORTEST 1 PATH",
+            "SHORTEST 2 PATHS",
+            "ALL SHORTEST PATHS",
+            "SHORTEST 1 PATH GROUP",
+        ];
+        let all_selectors = [
+            "ALL",
+            "ANY",
+            "ANY 2 PATHS",
+            "SHORTEST 1 PATH",
+            "ALL SHORTEST PATHS",
+        ];
+
+        for sel in selective_selectors {
+            for other in all_selectors {
+                // Previously bound `x`: allowed in both orders.
+                for query in [
+                    format!(
+                        "MATCH (x) MATCH REPEATABLE ELEMENTS \
+                         p1 = {sel} (a)-->{{1, 32}}(x)-->(c), \
+                         p2 = {other} (x)-->{{1, 32}}(y)-->(z) \
+                         RETURN count(*)"
+                    ),
+                    format!(
+                        "MATCH (x) MATCH REPEATABLE ELEMENTS \
+                         p2 = {other} (x)-->{{1, 32}}(y)-->(z), \
+                         p1 = {sel} (a)-->{{1, 32}}(x)-->(c) \
+                         RETURN count(*)"
+                    ),
+                ] {
+                    assert!(validate(&query).is_ok(), "should accept: {query}");
+                }
+
+                // Newly introduced strict interior `x`: must stay rejected in both orders.
+                for query in [
+                    format!(
+                        "MATCH REPEATABLE ELEMENTS \
+                         p1 = {sel} (a)-->{{1, 32}}(x)-->(c), \
+                         p2 = {other} (x)-->{{1, 32}}(y)-->(z) \
+                         RETURN count(*)"
+                    ),
+                    format!(
+                        "MATCH REPEATABLE ELEMENTS \
+                         p2 = {other} (x)-->{{1, 32}}(y)-->(z), \
+                         p1 = {sel} (a)-->{{1, 32}}(x)-->(c) \
+                         RETURN count(*)"
+                    ),
+                ] {
+                    let err = validate(&query).unwrap_err();
+                    assert!(
+                        err.contains("already declared"),
+                        "should reject with VariableAlreadyDefined: {query}: {err}"
+                    );
+                }
+            }
+        }
+
+        // `WITH` advances scope: projected `x` is previously bound; dropped `x` is not.
+        assert!(validate(
+            "MATCH (n) WITH n AS x MATCH REPEATABLE ELEMENTS \
+             p1 = ANY 2 PATHS (a)-->{1, 32}(x)-->(c), \
+             p2 = ALL (x)-->{1, 32}(y)-->(z) RETURN count(*)"
+        )
+        .is_ok());
+        assert!(validate(
+            "MATCH (x) WITH 1 AS k MATCH REPEATABLE ELEMENTS \
+             p1 = ANY 2 PATHS (a)-->{1, 32}(x)-->(c), \
+             p2 = ALL (x)-->{1, 32}(y)-->(z) RETURN count(*)"
+        )
+        .unwrap_err()
+        .contains("already declared"));
+
+        // Interior node that is ALSO a boundary node of the selective pattern: allowed.
+        for query in [
+            "MATCH REPEATABLE ELEMENTS \
+             p2 = ANY 2 PATHS (x)-->{1, 32}(y)-->(y), \
+             p1 = ALL SHORTEST PATHS (a)-->{1, 32}(y)-->(y) RETURN count(*)",
+            "MATCH REPEATABLE ELEMENTS \
+             (b)-[r3:R1]->(c), \
+             ALL SHORTEST (a)((n1)-[r1:R1]->(n2)){1,5}(b)-[r2:R2]->{2,3}(b) RETURN count(*)",
+            "MATCH (y) MATCH REPEATABLE ELEMENTS \
+             p2 = SHORTEST 1 PATH (x)-->{1, 32}(y)-->(z), \
+             p1 = ALL SHORTEST PATHS (a)-->{1, 32}(y)-->(y) RETURN count(*)",
+        ] {
+            assert!(validate(query).is_ok(), "should accept: {query}");
+        }
+
+        // Still rejected when `y` is strictly interior to one of the selective patterns.
+        assert!(validate(
+            "MATCH REPEATABLE ELEMENTS \
+             p2 = ANY 2 PATHS (x)-->{1, 32}(y)-->(z), \
+             p1 = ALL SHORTEST PATHS (a)-->{1, 32}(y)-->(y) RETURN count(*)"
+        )
+        .unwrap_err()
+        .contains("already declared"));
+
+        // Leading QPP: the node after a leading QPP is interior unless it is the last element.
+        assert!(validate(
+            "MATCH REPEATABLE ELEMENTS \
+             ALL SHORTEST (()-[:R]->()){1,3}(x)-[:R]->(c), (x)-->(y) RETURN count(*)"
+        )
+        .unwrap_err()
+        .contains("already declared"));
+        assert!(validate(
+            "MATCH REPEATABLE ELEMENTS \
+             ALL SHORTEST (()-[:R]->()){1,3}(b), (b)-->(y) RETURN count(*)"
+        )
+        .is_ok());
+
+        // 42I21: group WHERE may reference a variable bound in a prior clause
+        // or declared by the selective pattern itself, even if also in a sibling.
+        assert!(validate(
+            "MATCH (a)-[:R]->(e) MATCH REPEATABLE ELEMENTS \
+             (a)--(b), ALL SHORTEST ((b)--{2,3}(c)--{,2}(d) WHERE c.p = a.p) RETURN *"
+        )
+        .is_ok());
+        assert!(validate(
+            "MATCH REPEATABLE ELEMENTS \
+             (a)--(b), ALL SHORTEST ((b)-[r2]->{2,3}(c) WHERE b.p = 1) RETURN *"
+        )
+        .is_ok());
+        assert!(validate(
+            "MATCH REPEATABLE ELEMENTS \
+             (a)--(b), ALL SHORTEST ((b)-[r2]->{2,3}(c) WHERE b.p = a.p) RETURN *"
+        )
+        .unwrap_err()
+        .contains("not allowed to reference `a`"));
     }
 }

@@ -147,6 +147,43 @@ fn repeatable_elements_rejects_redeclared_interior_variable() {
          ALL SHORTEST (:A)-[:R]-{2,3}(b)-[:R]-{1,2}(c:C), (c)--(:X) \
          RETURN 1",
     );
+    // A variable bound in a prior clause may be reused in the interior of a
+    // selective path pattern across sibling patterns (both orders, EXPLAIN + execution).
+    run(
+        &mut conn,
+        "CREATE (a:N {id: 1})-[:R]->(x:N {id: 2})-[:R]->(c:N {id: 3}), \
+                (x)-[:R]->(y:N {id: 4})-[:R]->(z:N {id: 5}), \
+                (x)-[:R]->(x)",
+    );
+    for query in [
+        "MATCH (x:N {id: 2}) MATCH REPEATABLE ELEMENTS \
+         p1 = ANY 2 PATHS (a:N {id: 1})-->{1, 3}(x)-->(c:N {id: 3}), \
+         p2 = ALL (x)-->{1, 2}(y:N {id: 4})-->(z:N {id: 5}) \
+         RETURN count(*)",
+        "MATCH (x:N {id: 2}) MATCH REPEATABLE ELEMENTS \
+         p2 = ALL (x)-->{1, 2}(y:N {id: 4})-->(z:N {id: 5}), \
+         p1 = ANY 2 PATHS (a:N {id: 1})-->{1, 3}(x)-->(c:N {id: 3}) \
+         RETURN count(*)",
+        "MATCH (x:N {id: 2}) MATCH REPEATABLE ELEMENTS \
+         p1 = ANY 2 PATHS (a:N {id: 1})-->{1, 3}(x)-->(c:N {id: 3}), \
+         p2 = ANY 2 PATHS (x)-->{1, 2}(y:N {id: 4})-->(z:N {id: 5}) \
+         RETURN count(*)",
+        "MATCH (x:N {id: 2}) MATCH REPEATABLE ELEMENTS \
+         p2 = ANY 2 PATHS (x)-->{1, 2}(y:N {id: 4})-->(z:N {id: 5}), \
+         p1 = ANY 2 PATHS (a:N {id: 1})-->{1, 3}(x)-->(c:N {id: 3}) \
+         RETURN count(*)",
+    ] {
+        run(&mut conn, &format!("EXPLAIN {query}"));
+        assert_eq!(scalar_one(&mut conn, query), Value::Int(4), "{query}");
+    }
+    // An interior node that is also a boundary node of the selective pattern
+    // may be shared with sibling patterns without a prior binding.
+    let boundary_shared = "MATCH REPEATABLE ELEMENTS \
+         p1 = ANY 2 PATHS (a:N {id: 1})-->{1, 2}(y:N {id: 2})-->(y), \
+         p2 = ANY 2 PATHS (x:N {id: 2})-->{1, 2}(y)-->(y) \
+         RETURN count(*)";
+    run(&mut conn, &format!("EXPLAIN {boundary_shared}"));
+    assert_eq!(scalar_one(&mut conn, boundary_shared), Value::Int(4));
 }
 
 // ---- 42N28: no graph patterns in LIMIT / SKIP ----
