@@ -259,6 +259,17 @@ pub(crate) use relate_executor::call_is_write;
 /// (`relate_executor::plan_mutates_store`).
 pub(crate) use relate_executor::plan_mutates_store;
 
+/// Whether `logical` contains a `TERMINATE TRANSACTIONS` clause, walked through
+/// the canonical plan descent. Refused in READ access mode (ADR-0742).
+pub(crate) fn plan_terminates_transactions(logical: &LogicalPlan) -> bool {
+    relate_planner::plan_any_clause(logical, &mut |clause| {
+        matches!(
+            clause,
+            Clause::Catalog(c) if matches!(**c, relate_parser::Clause::TerminateTransactions(_))
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -58,3 +58,27 @@ pub(crate) fn assert_row_keys_match(setup: Option<&str>, show: &str, expected: &
         );
     }
 }
+
+pub(crate) fn assert_row_keys_match_with(qctx: QueryCtx<'_>, query: &str, expected: &[String]) {
+    let graph = Graph::default();
+    let view = ExecGraph::read(&graph);
+    let stmt = relate_parser::parse(query).expect("parse");
+    let clause = stmt.clauses.into_iter().next().expect("one clause");
+    let rows = crate::exec::catalog::execute_catalog(
+        &view,
+        &clause,
+        vec![Row::new()],
+        &BTreeMap::new(),
+        qctx,
+    )
+    .expect("catalog rows");
+    assert!(!rows.is_empty());
+    let expected_keys: Vec<&str> = expected.iter().map(String::as_str).collect();
+    for row in &rows {
+        let keys: Vec<&str> = row.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys, expected_keys,
+            "the `{query}` rows must carry keys in the front column-table order"
+        );
+    }
+}

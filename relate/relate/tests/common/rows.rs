@@ -16,14 +16,21 @@ pub fn err_text<T>(result: relate::Result<T>) -> String {
 
 /// Project a QueryResult into rows represented as maps from column name to Value.
 pub fn rows_by_column(result: &relate::QueryResult) -> Vec<BTreeMap<String, relate::Value>> {
-    (0..result.rows.len())
-        .map(|i| {
+    result
+        .rows
+        .iter()
+        .map(|row| {
+            assert_eq!(
+                row.len(),
+                result.header.columns.len(),
+                "row width must match header columns"
+            );
             result
                 .header
                 .columns
                 .iter()
                 .cloned()
-                .zip(result.rows[i].iter().cloned())
+                .zip(row.iter().cloned())
                 .collect()
         })
         .collect()

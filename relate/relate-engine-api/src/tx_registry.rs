@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use relate_core::Value;
 
 macro_rules! define_query_progress {
-    ($( $field:ident: $add:ident, $inc:ident ),* $(,)?) => {
+    ($( $field:ident: $add:ident ),* $(,)?) => {
         /// Lock-free atomic counters for live query progress.
         pub struct LiveQueryProgress {
             $( $field: AtomicU64, )*
@@ -22,10 +22,6 @@ macro_rules! define_query_progress {
             $(
                 pub fn $add(&self, count: u64) {
                     self.$field.fetch_add(count, Ordering::Relaxed);
-                }
-
-                pub fn $inc(&self) {
-                    self.$add(1);
                 }
             )*
 
@@ -51,17 +47,17 @@ macro_rules! define_query_progress {
 }
 
 define_query_progress! {
-    nodes_created: add_nodes_created, inc_nodes_created,
-    nodes_deleted: add_nodes_deleted, inc_nodes_deleted,
-    relationships_created: add_relationships_created, inc_relationships_created,
-    relationships_deleted: add_relationships_deleted, inc_relationships_deleted,
-    properties_set: add_properties_set, inc_properties_set,
-    labels_added: add_labels_added, inc_labels_added,
-    labels_removed: add_labels_removed, inc_labels_removed,
-    file_lines_read: add_file_lines_read, inc_file_lines_read,
-    transactions_started: add_transactions_started, inc_transactions_started,
-    transactions_committed: add_transactions_committed, inc_transactions_committed,
-    transactions_rolled_back: add_transactions_rolled_back, inc_transactions_rolled_back,
+    nodes_created: add_nodes_created,
+    nodes_deleted: add_nodes_deleted,
+    relationships_created: add_relationships_created,
+    relationships_deleted: add_relationships_deleted,
+    properties_set: add_properties_set,
+    labels_added: add_labels_added,
+    labels_removed: add_labels_removed,
+    file_lines_read: add_file_lines_read,
+    transactions_started: add_transactions_started,
+    transactions_committed: add_transactions_committed,
+    transactions_rolled_back: add_transactions_rolled_back,
 }
 
 /// Format a canonical transaction ID string for `<database>-transaction-<id>`.
@@ -159,10 +155,12 @@ pub enum TerminateOutcome {
 }
 
 impl TerminateOutcome {
+    pub const NOT_FOUND_MESSAGE: &'static str = "Transaction not found.";
+
     pub const fn message(&self) -> &'static str {
         match self {
             Self::Terminated { .. } => "Transaction terminated.",
-            Self::NotFound { .. } => "Transaction not found.",
+            Self::NotFound { .. } => Self::NOT_FOUND_MESSAGE,
         }
     }
 

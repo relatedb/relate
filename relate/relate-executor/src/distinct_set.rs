@@ -402,6 +402,18 @@ pub(crate) fn dedup_first_seen(vals: Vec<Value>) -> Result<Vec<Value>> {
     Ok(out)
 }
 
+/// Deduplicate items by standard hash equality, preserving first-seen order.
+pub(crate) fn dedup_first_seen_hash<T: Eq + Hash + Clone>(items: Vec<T>) -> Vec<T> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        if seen.insert(item.clone()) {
+            out.push(item);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

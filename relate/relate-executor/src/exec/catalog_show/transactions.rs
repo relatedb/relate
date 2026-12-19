@@ -35,6 +35,14 @@ fn transaction_ids(value: &Value) -> Result<Vec<Option<&str>>> {
         .collect()
 }
 
+fn require_registry<'a>(
+    qctx: &QueryCtx<'a>,
+    command: &str,
+) -> Result<&'a dyn relate_engine_api::TransactionRegistry> {
+    qctx.tx_registry
+        .ok_or_else(|| Error::internal(format!("{command} requires a live transaction registry")))
+}
+
 pub(crate) fn show_transactions_rows(
     graph: &ExecGraph<'_>,
     c: &relate_parser::ShowTransactionsClause,
@@ -42,16 +50,11 @@ pub(crate) fn show_transactions_rows(
     params: &BTreeMap<String, Value>,
     qctx: QueryCtx<'_>,
 ) -> Result<Vec<Row>> {
-    let Some(registry) = qctx.tx_registry else {
-        return Err(Error::internal(
-            "SHOW TRANSACTIONS requires a live transaction registry",
-        ));
-    };
+    let registry = require_registry(&qctx, "SHOW TRANSACTIONS")?;
 
     // Every id argument is evaluated even after one matches: a malformed
     // later argument is the argument's own type error, never skipped.
     let mut requested_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let filter = !c.ids.is_empty();
     for expr in &c.ids {
         let expr = relate_front::lower_expr(expr)?;
         for row in rows {
@@ -61,18 +64,18 @@ pub(crate) fn show_transactions_rows(
             }
         }
     }
+    let only: Option<&std::collections::HashSet<String>> =
+        (!c.ids.is_empty()).then_some(&requested_ids);
 
     let transactions = registry.list_transactions();
     let rows = transactions
         .into_iter()
         .filter(|snap| {
-            if filter {
-                requested_ids.contains(&relate_engine_api::canonical_transaction_id(
+            only.is_none_or(|ids| {
+                ids.contains(&relate_engine_api::canonical_transaction_id(
                     &snap.transaction_id,
                 ))
-            } else {
-                true
-            }
+            })
         })
         .map(row_from_snapshot)
         .collect::<Result<Vec<Row>>>()?;
@@ -197,6 +200,23 @@ fn duration_from_nanos(nanos: u128) -> Value {
 /// (`TERMINATE TRANSACTIONS ['a','a','b']` gives two). A cross-row dedup
 /// would collapse the former to one row and a whole-set scan would repeat
 /// the latter per input row; both were observed before this fix.
+fn terminate_outcome_row(outcome: &relate_engine_api::TerminateOutcome) -> Row {
+    catalog_row([
+        (
+            "transactionId",
+            Value::String(outcome.transaction_id().into()),
+        ),
+        (
+            "username",
+            outcome
+                .username()
+                .map(|u| Value::String(u.into()))
+                .unwrap_or(Value::Null),
+        ),
+        ("message", Value::String(outcome.message().into())),
+    ])
+}
+
 pub(crate) fn terminate_transactions_rows(
     graph: &ExecGraph<'_>,
     c: &relate_parser::TerminateTransactionsClause,
@@ -205,11 +225,7 @@ pub(crate) fn terminate_transactions_rows(
     params: &BTreeMap<String, Value>,
     qctx: QueryCtx<'_>,
 ) -> Result<Vec<Row>> {
-    let Some(registry) = qctx.tx_registry else {
-        return Err(Error::internal(
-            "TERMINATE TRANSACTIONS requires a live transaction registry",
-        ));
-    };
+    let registry = require_registry(&qctx, "TERMINATE TRANSACTIONS")?;
 
     let exprs = c
         .ids
@@ -230,38 +246,21 @@ pub(crate) fn terminate_transactions_rows(
         if ids.is_empty() {
             return Err(relate_core::ce_messages::missing_transaction_id());
         }
-        let mut seen = std::collections::HashSet::new();
-        let mut deduped = Vec::new();
-        for id in ids {
-            if seen.insert(id.clone()) {
-                deduped.push(id);
-            }
-        }
+        let deduped = crate::distinct_set::dedup_first_seen_hash(ids);
         let out_rows = deduped
             .into_iter()
             .map(|id| match id {
                 None => catalog_row([
                     ("transactionId", Value::Null),
                     ("username", Value::Null),
-                    ("message", Value::String("Transaction not found.".into())),
+                    (
+                        "message",
+                        Value::String(
+                            relate_engine_api::TerminateOutcome::NOT_FOUND_MESSAGE.into(),
+                        ),
+                    ),
                 ]),
-                Some(id) => match registry.terminate_transaction(&id) {
-                    relate_engine_api::TerminateOutcome::Terminated {
-                        transaction_id,
-                        username,
-                    } => catalog_row([
-                        ("transactionId", Value::String(transaction_id.into())),
-                        ("username", Value::String(username.into())),
-                        ("message", Value::String("Transaction terminated.".into())),
-                    ]),
-                    relate_engine_api::TerminateOutcome::NotFound { transaction_id } => {
-                        catalog_row([
-                            ("transactionId", Value::String(transaction_id.into())),
-                            ("username", Value::Null),
-                            ("message", Value::String("Transaction not found.".into())),
-                        ])
-                    }
-                },
+                Some(id) => terminate_outcome_row(&registry.terminate_transaction(&id)),
             })
             .collect();
         Ok(out_rows)
@@ -297,26 +296,13 @@ mod tests {
                 current_query: None,
             }],
         };
-        let graph = crate::Graph::default();
-        let view = crate::overlay::ExecGraph::read_at(&graph, 0);
         let qctx = crate::ctx::QueryCtx::new("SHOW TRANSACTIONS").with_tx_registry(Some(&registry));
-        let stmt = relate_parser::parse("SHOW TRANSACTIONS YIELD *").expect("parse query");
-        let clause = stmt.clauses.into_iter().next().expect("one clause");
-        let relate_parser::Clause::ShowTransactions(c) = &clause else {
-            panic!("expected ShowTransactions clause");
-        };
-        let rows = super::show_transactions_rows(
-            &view,
-            c,
-            &[crate::row::Row::new()],
-            &BTreeMap::new(),
-            qctx,
-        )
-        .expect("show transactions");
-        assert!(!rows.is_empty());
         let expected = relate_front::show_columns::full_transaction_columns();
-        let actual_cols: Vec<String> = rows[0].keys().cloned().collect();
-        assert_eq!(actual_cols, expected);
+        crate::exec::test_support::assert_row_keys_match_with(
+            qctx,
+            "SHOW TRANSACTIONS YIELD *",
+            &expected,
+        );
     }
 
     #[test]
@@ -328,7 +314,7 @@ mod tests {
 
         let progress = LiveQueryProgress::new();
         progress.add_nodes_created(42);
-        progress.inc_file_lines_read();
+        progress.add_file_lines_read(1);
         let snap_progress = progress.snapshot();
 
         let query = LiveQuerySnapshot {

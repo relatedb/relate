@@ -68,6 +68,23 @@ fn cross_connection_open_explicit_transaction_visibility() {
     assert_eq!(res_after.rows.len(), 1);
 }
 
+fn wait_for_running_query(conn: &mut relate::Connection, needle: &str) -> BTreeMap<String, Value> {
+    for _ in 0..500 {
+        let res = run(conn, "SHOW TRANSACTIONS YIELD *");
+        let rows = rows_by_column(&res);
+        if let Some(row) = rows.into_iter().find(|r| {
+            matches!(
+                r.get("currentQuery"),
+                Some(Value::String(s)) if s.contains(needle)
+            )
+        }) {
+            return row;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("timed out waiting for running query matching `{needle}`");
+}
+
 #[test]
 fn cross_connection_active_running_query_visibility() {
     let db = relate::Database::open(":memory:").expect("open db");
@@ -82,52 +99,34 @@ fn cross_connection_active_running_query_visibility() {
         )
     });
 
-    let mut observed_a = false;
-    for _ in 0..500 {
-        let res = run(&mut conn_b, "SHOW TRANSACTIONS YIELD *");
-        let rows = rows_by_column(&res);
-        if let Some(row) = rows.iter().find(|r| {
-            matches!(
-                r.get("currentQuery"),
-                Some(Value::String(s)) if s.contains("range(1, 8000000)")
-            )
-        }) {
-            observed_a = true;
-            assert_eq!(
-                row.get("currentQueryStatus"),
-                Some(&Value::String("running".into()))
-            );
-            assert!(matches!(
-                row.get("currentQueryId"),
-                Some(Value::String(s)) if s.starts_with("query-")
-            ));
-            assert_eq!(
-                row.get("parameters"),
-                Some(&Value::map(BTreeMap::from([(
-                    "p".to_string(),
-                    Value::Int(42)
-                )])))
-            );
-            assert!(matches!(
-                row.get("currentQueryStartTime"),
-                Some(Value::Temporal(t)) if matches!(**t, relate::Temporal::DateTime { .. })
-            ));
-            assert!(matches!(
-                row.get("currentQueryElapsedTime"),
-                Some(Value::Temporal(t)) if matches!(**t, relate::Temporal::Duration { .. })
-            ));
-            assert!(matches!(
-                row.get("currentQueryProgress"),
-                Some(Value::Map(m)) if m.len() == 11
-            ));
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    assert!(
-        observed_a,
-        "observed A's running query in SHOW TRANSACTIONS"
+    let row = wait_for_running_query(&mut conn_b, "range(1, 8000000)");
+    assert_eq!(
+        row.get("currentQueryStatus"),
+        Some(&Value::String("running".into()))
     );
+    assert!(matches!(
+        row.get("currentQueryId"),
+        Some(Value::String(s)) if s.starts_with("query-")
+    ));
+    assert_eq!(
+        row.get("parameters"),
+        Some(&Value::map(BTreeMap::from([(
+            "p".to_string(),
+            Value::Int(42)
+        )])))
+    );
+    assert!(matches!(
+        row.get("currentQueryStartTime"),
+        Some(Value::Temporal(t)) if matches!(**t, relate::Temporal::DateTime { .. })
+    ));
+    assert!(matches!(
+        row.get("currentQueryElapsedTime"),
+        Some(Value::Temporal(t)) if matches!(**t, relate::Temporal::Duration { .. })
+    ));
+    assert!(matches!(
+        row.get("currentQueryProgress"),
+        Some(Value::Map(m)) if m.len() == 11
+    ));
     assert!(handle.join().unwrap().is_ok());
 }
 
@@ -141,25 +140,12 @@ fn cross_connection_terminate_cancels_running_query() {
         conn_a.execute("UNWIND range(1, 50000000) AS x RETURN count(x)")
     });
 
-    let mut target_id = None;
-    for _ in 0..500 {
-        let res = run(&mut conn_b, "SHOW TRANSACTIONS YIELD *");
-        let rows = rows_by_column(&res);
-        if let Some(row) = rows.iter().find(|r| {
-            matches!(
-                r.get("currentQuery"),
-                Some(Value::String(s)) if s.contains("range(1, 50000000)")
-            )
-        }) {
-            if let Some(Value::String(id)) = row.get("transactionId") {
-                target_id = Some(id.to_string());
-                break;
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    let row = wait_for_running_query(&mut conn_b, "range(1, 50000000)");
+    let Some(Value::String(id)) = row.get("transactionId") else {
+        panic!("missing transactionId in row: {row:?}");
+    };
+    let txn_id = id.to_string();
 
-    let txn_id = target_id.expect("found target transaction id");
     let term_query = format!(
         "TERMINATE TRANSACTIONS '{txn_id}' YIELD transactionId, username, message RETURN transactionId, username, message"
     );
@@ -297,4 +283,61 @@ fn current_query_progress_11_key_map() {
             "missing or non-int key {key}"
         );
     }
+}
+
+#[test]
+fn parallel_union_arms_with_show_and_terminate_transactions() {
+    let mut conn = connection();
+    let res_show = run(
+        &mut conn,
+        "SHOW TRANSACTIONS YIELD transactionId RETURN transactionId UNION SHOW TRANSACTIONS YIELD transactionId RETURN transactionId",
+    );
+    assert!(!res_show.rows.is_empty());
+
+    let res_term = run(
+        &mut conn,
+        "TERMINATE TRANSACTIONS 'none-transaction-1' YIELD transactionId RETURN transactionId UNION TERMINATE TRANSACTIONS 'none-transaction-2' YIELD transactionId RETURN transactionId",
+    );
+    assert_eq!(res_term.rows.len(), 2);
+}
+
+#[test]
+fn read_access_mode_refuses_terminate_transactions() {
+    let mut conn = connection();
+    conn.set_access_mode(relate::AccessMode::Read);
+    let err = conn
+        .execute("TERMINATE TRANSACTIONS 'neo4j-transaction-1'")
+        .unwrap_err();
+    assert!(
+        err.to_string().to_lowercase().contains("read access mode"),
+        "expected read access mode refusal, got: {err}"
+    );
+}
+
+#[test]
+fn failed_explicit_transaction_remains_registered_until_rollback() {
+    let db = relate::Database::open(":memory:").expect("open db");
+    let mut conn_a = db.connect().expect("connect a");
+    let mut conn_b = db.connect().expect("connect b");
+
+    conn_a.begin().expect("begin");
+    // Run a statement that fails semantically
+    let _ = conn_a.execute("CREATE (:Person {name: 1/0})");
+
+    // The failed transaction must remain visible in SHOW TRANSACTIONS
+    let res = run(&mut conn_b, "SHOW TRANSACTIONS YIELD transactionId");
+    assert_eq!(
+        res.rows.len(),
+        2,
+        "failed explicit transaction must stay registered"
+    );
+
+    // After rollback, conn_a is idle and unregisters
+    conn_a.rollback().expect("rollback");
+    let res_after = run(&mut conn_b, "SHOW TRANSACTIONS YIELD transactionId");
+    assert_eq!(
+        res_after.rows.len(),
+        1,
+        "explicit transaction must unregister on rollback"
+    );
 }

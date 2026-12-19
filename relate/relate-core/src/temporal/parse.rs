@@ -471,7 +471,7 @@ fn parse_time_formats(s: &str) -> Option<NaiveTime> {
 
 pub fn datetime_from_epoch(seconds: i64, nanos: i64) -> Result<Temporal> {
     let utc = chrono::DateTime::from_timestamp(seconds, nanos.clamp(0, 999_999_999) as u32)
-        .ok_or_else(|| Error::ty("epoch out of range"))?
+        .ok_or_else(super::range_err)?
         .naive_utc();
     Ok(Temporal::DateTime {
         utc,
@@ -480,6 +480,13 @@ pub fn datetime_from_epoch(seconds: i64, nanos: i64) -> Result<Temporal> {
     })
 }
 
+/// Construct a UTC `Temporal::DateTime` from wide nanoseconds since UNIX epoch.
+pub fn datetime_from_epoch_nanos(nanos: i128) -> Result<Temporal> {
+    let (secs, sub) = super::split_seconds(nanos);
+    let secs = i64::try_from(secs).map_err(|_| super::range_err())?;
+    datetime_from_epoch(secs, sub as i64)
+}
+
 pub fn datetime_from_epoch_millis(ms: i64) -> Result<Temporal> {
-    datetime_from_epoch(ms.div_euclid(1000), (ms.rem_euclid(1000)) * 1_000_000)
+    datetime_from_epoch_nanos(i128::from(ms) * 1_000_000)
 }

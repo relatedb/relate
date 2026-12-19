@@ -17,6 +17,16 @@ use crate::overlay::ExecGraph;
 use crate::redo::RedoOp;
 use crate::row::Row;
 
+/// The fallback no-op query progress used when no live tracker is attached.
+static NOOP_PROGRESS: relate_engine_api::LiveQueryProgress =
+    relate_engine_api::LiveQueryProgress::new();
+
+fn progress_or_noop(
+    p: Option<&std::sync::Arc<relate_engine_api::LiveQueryProgress>>,
+) -> &relate_engine_api::LiveQueryProgress {
+    p.map(std::sync::Arc::as_ref).unwrap_or(&NOOP_PROGRESS)
+}
+
 /// Statement-level context threaded through clause execution: the
 /// statement's source text (which feeds `SHOW TRANSACTIONS`'
 /// `currentQuery` column) and the connection's authenticated principal
@@ -25,9 +35,6 @@ use crate::row::Row;
 /// both readers (`dbms.showCurrentUser`, `SHOW TRANSACTIONS`) render it
 /// through `exec::catalog::principal_cell`, each passing the placeholder its command
 /// documents for an unauthenticated connection.
-static NOOP_PROGRESS: relate_engine_api::LiveQueryProgress =
-    relate_engine_api::LiveQueryProgress::new();
-
 #[derive(Clone, Copy)]
 pub(crate) struct QueryCtx<'a> {
     pub query_text: &'a str,
@@ -234,9 +241,7 @@ impl<'a> QueryCtx<'a> {
     }
 
     pub(crate) fn progress(&self) -> &relate_engine_api::LiveQueryProgress {
-        self.query_progress
-            .map(std::sync::Arc::as_ref)
-            .unwrap_or(&NOOP_PROGRESS)
+        progress_or_noop(self.query_progress)
     }
 }
 
@@ -350,9 +355,7 @@ impl<'a> ExecCtx<'a> {
     }
 
     pub(crate) fn progress(&self) -> &relate_engine_api::LiveQueryProgress {
-        self.query_progress
-            .map(std::sync::Arc::as_ref)
-            .unwrap_or(&NOOP_PROGRESS)
+        progress_or_noop(self.query_progress)
     }
 
     /// The context a VALUE-scoped entry runs under: the scope-constant

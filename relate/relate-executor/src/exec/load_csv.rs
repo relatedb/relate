@@ -205,7 +205,7 @@ impl FeedSource for LoadCsvSource<'_> {
                 current.headers.as_deref(),
                 split_csv_line(record, self.delim),
             );
-            ctx.progress().inc_file_lines_read();
+            ctx.progress().add_file_lines_read(1);
             let mut row = current.template.clone();
             row.insert(self.variable.to_string(), val);
             for (key, cell) in current.position_cells() {

@@ -164,7 +164,7 @@ impl TxnModel {
         };
         let mut next = txn.clone();
         next.begin_batch_statement(|| 1);
-        next.abort_statement(|| ErrKind::Explicit, |_| batch_rollback);
+        next.abort_statement(|_| ErrKind::Explicit, |_| batch_rollback);
         self.install_health(next);
         out.push(TxnOut::Ok);
         Ok(())
@@ -299,10 +299,10 @@ impl Explore for TxnModel {
         next: &Self,
         out: &[Self::Output],
     ) -> Result<(), &'static str> {
-        if let Some(TxnHealth::Failed(_)) = self.slot.open() {
+        if let Some(TxnHealth::Failed { .. }) = self.slot.open() {
             if matches!(event, TxnEvent::StmtOk(_) | TxnEvent::StmtErr { .. })
                 && (!matches!(out, [TxnOut::Blocked(_)])
-                    || !matches!(next.slot.open(), Some(TxnHealth::Failed(_))))
+                    || !matches!(next.slot.open(), Some(TxnHealth::Failed { .. })))
             {
                 return Err("FailedTxnBlocksFurtherStatements");
             }
@@ -357,7 +357,7 @@ fn kla_txn_slot_and_open_txn_safety_witnesses_and_liveness() {
     assert!(stats.distinct > 20);
 
     assert_witness(&init, "Explicit failed blocks statement", |s| {
-        matches!(s.slot, TxnSlot::Explicit(TxnHealth::Failed(_))) && s.blocked_after_fail
+        matches!(s.slot, TxnSlot::Explicit(TxnHealth::Failed { .. })) && s.blocked_after_fail
     });
     assert_witness(
         &init,
@@ -388,7 +388,7 @@ fn kla_txn_slot_and_open_txn_safety_witnesses_and_liveness() {
             ),
             Property::leads_to(
                 "ExplicitFailedRecoversViaRollback",
-                |s: &TxnModel| matches!(s.slot, TxnSlot::Explicit(TxnHealth::Failed(_))),
+                |s: &TxnModel| matches!(s.slot, TxnSlot::Explicit(TxnHealth::Failed { .. })),
                 |s: &TxnModel| matches!(s.slot, TxnSlot::Idle),
             ),
             Property::leads_to(

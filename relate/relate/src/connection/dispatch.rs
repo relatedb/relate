@@ -87,33 +87,29 @@ impl Connection {
 
     fn enter_statement(
         &self,
+        open_txn: Option<&OpenTxn>,
         database: &'static str,
         cypher: &str,
         params: &BTreeMap<String, Value>,
         token: &CancelToken,
-    ) -> (u64, crate::tx_registry::ActiveQueryGuard) {
-        if let Some(txn) = self.txn.open().filter(|t| t.is_explicit()) {
-            (
+    ) -> crate::tx_registry::ActiveQueryGuard {
+        if let Some(txn) = open_txn.filter(|t| t.is_explicit()) {
+            self.inner.tx_registry.enter_explicit_query(
                 txn.txn_id,
-                self.inner.tx_registry.enter_explicit_query(
-                    txn.txn_id,
-                    cypher,
-                    params.clone(),
-                    token.clone(),
-                ),
+                cypher,
+                params.clone(),
+                token.clone(),
             )
         } else {
             let txn_id = self.inner.next_txn_id.fetch_add(1, Ordering::SeqCst);
-            (
+            self.inner.tx_registry.enter_autocommit_query(
                 txn_id,
-                self.inner.tx_registry.enter_autocommit_query(
-                    txn_id,
-                    database,
-                    self.principal.as_deref(),
-                    cypher,
-                    params.clone(),
-                    token.clone(),
-                ),
+                database,
+                self.principal.as_deref(),
+                crate::tx_registry::SurfaceFacts::embedded(),
+                cypher,
+                params.clone(),
+                token.clone(),
             )
         }
     }
@@ -134,8 +130,14 @@ impl Connection {
         let parse_plan_ns =
             crate::commit_timing::elapsed_nanos(facts.timing_on.then_some(facts.started));
         let logical = facts.plan.logical.as_ref();
-        let (txn_id, query_guard) =
-            self.enter_statement(facts.stamp.namespace.as_str(), cypher, params, token);
+        let open_txn = self.txn.open().map(|b| &**b);
+        let query_guard = self.enter_statement(
+            open_txn,
+            facts.stamp.namespace.as_str(),
+            cypher,
+            params,
+            token,
+        );
         let progress = query_guard.progress();
         let run = StatementRun {
             params,
@@ -146,7 +148,7 @@ impl Connection {
         };
         let arm = if let Err(e) = self.run_checkpoint_call(facts.stamp.calls_checkpoint) {
             ArmRun::NotAdmitted(Err(e))
-        } else if let Some(txn) = self.txn.open() {
+        } else if let Some(txn) = open_txn {
             self.txn_arm(txn, facts, &run)
                 .unwrap_or_else(ArmRun::Refused)
         } else if self.auto_commit_write(facts.stamp.write_route) {
@@ -158,7 +160,7 @@ impl Connection {
                 &facts.plan,
                 parse_plan_ns,
                 token,
-                txn_id,
+                query_guard.txn_id(),
             ) {
                 Ok(Coherent::Ready((result, seq))) => {
                     ArmRun::NotAdmitted(Ok(ArmOutput::committed((result, seq))))

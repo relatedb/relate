@@ -217,8 +217,24 @@ impl<Pre, Reg> TxnKind<Pre, Reg> {
     }
 }
 
+pub(crate) trait Terminates {
+    fn is_terminated(&self) -> bool;
+}
+
+impl Terminates for crate::tx_registry::ExplicitTxnRegistration {
+    fn is_terminated(&self) -> bool {
+        self.is_terminated()
+    }
+}
+
+impl Terminates for () {
+    fn is_terminated(&self) -> bool {
+        false
+    }
+}
+
 /// Health of an open transaction: either `Active` with its kind-specific state,
-/// or terminally `Failed(E)` with no active statement pre-state.
+/// or terminally `Failed { error: E, registration: Option<Reg> }` with no active statement pre-state.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum TxnHealth<
     Pre = Box<BatchPreState>,
@@ -226,7 +242,7 @@ pub(crate) enum TxnHealth<
     Reg = crate::tx_registry::ExplicitTxnRegistration,
 > {
     Active(TxnKind<Pre, Reg>),
-    Failed(E),
+    Failed { error: E, registration: Option<Reg> },
 }
 
 impl<Pre, E, Reg> TxnHealth<Pre, E, Reg> {
@@ -260,7 +276,7 @@ impl<Pre, E, Reg> TxnHealth<Pre, E, Reg> {
     pub(crate) fn mix_class(&self) -> MixClass {
         match self {
             Self::Active(TxnKind::Explicit { mix_class, .. }) => *mix_class,
-            Self::Active(TxnKind::Batch { .. }) | Self::Failed(_) => MixClass::None,
+            Self::Active(TxnKind::Batch { .. }) | Self::Failed { .. } => MixClass::None,
         }
     }
 
@@ -276,7 +292,7 @@ impl<Pre, E, Reg> TxnHealth<Pre, E, Reg> {
     pub(crate) fn refuse_if_failed(&self) -> std::result::Result<(), &E> {
         match self {
             Self::Active(_) => Ok(()),
-            Self::Failed(error) => Err(error),
+            Self::Failed { error, .. } => Err(error),
         }
     }
 
@@ -292,36 +308,56 @@ impl<Pre, E, Reg> TxnHealth<Pre, E, Reg> {
             Self::Active(TxnKind::Batch { pre_state }) => {
                 *pre_state = None;
             }
-            Self::Failed(_) => {}
+            Self::Failed { .. } => {}
         }
     }
 
     pub(crate) fn abort_statement(
         &mut self,
-        explicit_err: impl FnOnce() -> E,
+        explicit_err: impl FnOnce(bool) -> E,
         rollback_batch: impl FnOnce(Pre) -> std::result::Result<(), E>,
-    ) {
-        match self {
-            Self::Active(TxnKind::Explicit { .. }) => {
-                *self = Self::Failed(explicit_err());
+    ) where
+        Reg: Terminates,
+    {
+        match std::mem::replace(self, Self::Active(TxnKind::Batch { pre_state: None })) {
+            Self::Active(TxnKind::Explicit { registration, .. }) => {
+                let is_term = registration.is_terminated();
+                *self = Self::Failed {
+                    error: explicit_err(is_term),
+                    registration: Some(registration),
+                };
             }
             Self::Active(TxnKind::Batch { pre_state }) => {
-                if let Some(pre) = pre_state.take() {
+                if let Some(pre) = pre_state {
                     if let Err(error) = rollback_batch(pre) {
-                        *self = Self::Failed(error);
+                        *self = Self::Failed {
+                            error,
+                            registration: None,
+                        };
+                        return;
                     }
                 }
+                *self = Self::Active(TxnKind::Batch { pre_state: None });
             }
-            Self::Failed(_) => {}
+            failed @ Self::Failed { .. } => {
+                *self = failed;
+            }
         }
     }
 }
 
-impl<Pre, E> TxnHealth<Pre, E, crate::tx_registry::ExplicitTxnRegistration> {
+impl<Pre, E, Reg: Terminates> TxnHealth<Pre, E, Reg> {
     pub(crate) fn is_terminated(&self) -> bool {
         match self {
             Self::Active(TxnKind::Explicit { registration, .. }) => registration.is_terminated(),
-            _ => false,
+            Self::Failed {
+                registration: Some(registration),
+                ..
+            } => registration.is_terminated(),
+            Self::Active(TxnKind::Batch { .. })
+            | Self::Failed {
+                registration: None, ..
+            } => false,
         }
     }
 }
@@ -430,9 +466,8 @@ impl OpenTxn {
 
     /// The one statement-failure epilogue (ADR-0642, ADR-0028).
     fn abort_statement(&self) {
-        let is_terminated = self.health.borrow().is_terminated();
         self.health.borrow_mut().abort_statement(
-            || {
+            |is_terminated| {
                 if is_terminated {
                     Error::cancelled()
                 } else {
@@ -559,6 +594,7 @@ impl Connection {
                     txn_id,
                     self.namespace.as_str(),
                     self.principal.as_deref(),
+                    crate::tx_registry::SurfaceFacts::embedded(),
                     clock.epoch_nanos(),
                     metadata.clone(),
                 );

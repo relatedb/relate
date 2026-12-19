@@ -536,12 +536,12 @@ impl Connection {
         namespace: ListedNamespace,
         calls_checkpoint: bool,
     ) -> Option<Error> {
-        // `db.checkpoint` writes the store's files, not the graph
-        // (ADR-0839): it is no graph write attempt (`plan_mutates_store`),
-        // and the READ mode refuses it all the same.
+        // `db.checkpoint` (ADR-0839) and `TERMINATE TRANSACTIONS` write; READ refuses both.
         (self.effective_access_mode() == crate::AccessMode::Read
-            && (plan_mutates_store(logical) || calls_checkpoint))
-            .then(|| ce_messages::write_in_read_access_mode(namespace.namespace().as_str()))
+            && (plan_mutates_store(logical)
+                || calls_checkpoint
+                || crate::procedures::plan_terminates_transactions(logical)))
+        .then(|| ce_messages::write_in_read_access_mode(namespace.namespace().as_str()))
     }
 
     /// The namespace a planned statement routes to: its `USE` target, or
