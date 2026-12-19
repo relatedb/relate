@@ -53,6 +53,7 @@ mod e2e_load_csv;
 mod e2e_load_csv_remote;
 mod e2e_notifications;
 mod e2e_output_safety;
+mod e2e_param_cmd;
 mod e2e_preverb_riders;
 mod e2e_profile_memo;
 mod e2e_pull;

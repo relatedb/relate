@@ -26,8 +26,9 @@ pending buffer and returns to `cypher>`.
 | `.checkpoint` | Force an immediate checkpoint (snapshot + WAL recycle) |
 | `.info` | Store metadata, live counts, and the current catalog |
 | `.timer on\|off` | Toggle per-statement wall-clock timing (default off) |
+| `.param` / `.params` | Set, list and clear query parameters ([below](#param--params)) |
 
-All eight commands work identically in the interactive shell and in piped
+All of these commands work identically in the interactive shell and in piped
 stdin. In piped stdin the batch is fail-fast: the first failing statement
 stops the run and the process exits with that statement's code: `6` for a
 rejected statement (syntax, semantic or type error), `5` for a conflict, `1`
@@ -45,8 +46,43 @@ cypher> .help
   .begin / .commit / .rollback / .checkpoint
   .info
   .timer on|off
+  .param {map} | NAME => expr | [list] | clear   (also .params)
   .quit
 ```
+
+### `.param` / `.params`
+
+Sets, lists and clears the session's query parameters (ADR-0944).
+
+| Form | Effect |
+| --- | --- |
+| `.param {k: expr, ...}` | evaluate the map expression once, merge every entry |
+| `.param NAME => expr` | evaluate `expr` once, bind it to `NAME` |
+| `.param` / `.param list` / `.params` | print the current parameters |
+| `.param clear` / `.params clear` | drop every parameter |
+
+```
+cypher> .param {n: 3, day: date('2024-03-14')}
+cypher> .param next => $n + 1
+cypher> .param
+{day: date('2024-03-14'), n: 3, next: 4}
+cypher> RETURN $next AS next;
+```
+
+The expression is evaluated by the engine, once, with the current
+parameters in scope, so `datetime()`, `date()`, `point()`, `duration()`,
+lists and maps give typed values and an earlier parameter can feed a later
+one; a value is frozen when set. Evaluation is read-only and runs inside an
+open transaction when there is one. Every entry is evaluated before any is
+merged: a failure prints the engine's error, exits 1 and leaves the set as
+it was. A value with no Cypher literal form (a node, relationship, path, vector or byte array) is refused. Launch-time
+`--param` / `--fetch-params` values are the same set: a `.param` entry
+replaces one of the same name and `.param clear` drops them too. The set is
+session state: `.rollback` does not undo a `.param`. The listing is one
+sorted Cypher map on one line, values in constructor form, whatever
+`--mode` says. A malformed command prints
+`Usage: .param {map} | .param NAME => expr | .param [list] | .param clear`
+on stderr and exits 1.
 
 ### `.quit` / `.exit`
 

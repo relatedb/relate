@@ -468,6 +468,7 @@ fn exec_relate_stmt(exec: &mut Exec<'_>, stmt: &str, at: Option<Position>) -> i3
             println!("  .info");
             println!("  .timer on|off");
             println!("  .timeout [DURATION|off]");
+            println!("  .param {{map}} | NAME => expr | [list] | clear   (also .params)");
             println!("  .quit");
             0
         }
@@ -516,6 +517,7 @@ fn exec_relate_stmt(exec: &mut Exec<'_>, stmt: &str, at: Option<Position>) -> i3
         ".rollback" => exec.rollback(at),
         ".checkpoint" => report(&exec.db.checkpoint()),
         ".info" => exec.info(),
+        ".param" | ".params" => exec.param(&stmt.trim_start()[cmd.len()..]),
         other if other.starts_with('.') => {
             if let Some(code) = eggs::try_dispatch(
                 stmt,
@@ -536,16 +538,20 @@ fn exec_relate_stmt(exec: &mut Exec<'_>, stmt: &str, at: Option<Position>) -> i3
     }
 }
 
+/// A `.`-command's failure text to the same policy as [`report`]: on
+/// stderr, exit 1.
+fn report_message(message: &str) -> i32 {
+    print_error(message);
+    1
+}
+
 /// A `.`-command's `Result<()>` to exit-code policy, written once: 0 on
 /// success, the error on stderr and 1 on failure. Borrowed, so a caller
 /// can settle transaction state from the same result it reported.
 fn report(result: &relate::Result<()>) -> i32 {
     match result {
         Ok(()) => 0,
-        Err(e) => {
-            print_error(e);
-            1
-        }
+        Err(e) => report_message(&e.to_string()),
     }
 }
 
@@ -635,6 +641,28 @@ impl Exec<'_> {
             zero_effect::note_run(&mut self.txn_ledger, self.query_ctx.source, &run, at).as_deref(),
         );
         code
+    }
+
+    /// `.param` / `.params` (ADR-0944): set, list or clear the session's
+    /// parameters. Every expression is evaluated before anything is
+    /// merged, so a failure leaves the set exactly as it was.
+    fn param(&mut self, args: &str) -> i32 {
+        use crate::param_cmd::{evaluate_entries, parse, render, ParamCommand};
+        let Some(command) = parse(args) else {
+            return report_message(crate::param_cmd::USAGE);
+        };
+        match command {
+            ParamCommand::List => println!("{}", render(&self.params)),
+            ParamCommand::Clear => self.params.clear(),
+            ParamCommand::Eval(evaluation) => {
+                let timeout = self.render.timeout;
+                match evaluate_entries(&mut self.conn, &self.params, &evaluation, timeout) {
+                    Ok(entries) => self.params.extend(entries),
+                    Err(message) => return report_message(&message),
+                }
+            }
+        }
+        0
     }
 
     /// `.info` (ADR-0165 Decision 4), forwarded with the bundle's fields so
