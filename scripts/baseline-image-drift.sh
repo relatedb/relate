@@ -29,10 +29,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PINS_SH="${BASELINE_ENV_SH:-${ROOT}/scripts/baseline-env.sh}"
 
 # Read and validate in one walk, and both before the loop that writes: a
-# malformed run pin must not be discovered after the build pin has already
-# filed an issue.
+# malformed pin must not be discovered after an earlier pin has already
+# filed an issue. The fedora pin is the release packaging container.
 pins=()
-for key in build run; do
+for key in build run fedora; do
 	pins+=("$(read_pin "$PINS_SH" "$key")")
 done
 

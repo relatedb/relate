@@ -8,9 +8,10 @@
 # lanes — which is how the memory lanes ended up on a different run image
 # than the make-driven ones.
 #
-# The guard's three guarantees are three named steps: read the declared pair
+# The guard's three guarantees are three named steps: read every declared pin
 # (validated), then the repo-wide one-home scan — scripts/baseline-env.sh is
-# the one exemption, the home itself.
+# the one exemption, the home itself — then the release workflow's literal
+# containers, held equal to the pins they spell.
 #
 # Output and exit contract: scripts/tests/lib/tap.sh.
 
@@ -30,8 +31,8 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 # The declared pin: the lib's read_pin (the one reader) inside an environment
 # with the caller's own overrides unset, so this guard certifies what the home
 # declares rather than whatever a local override resolved.
-read_declared_pin() { # $1 = build|run
-	env -u BASELINE_BUILD_IMAGE -u BASELINE_RUN_IMAGE \
+read_declared_pin() { # $1 = build|run|fedora
+	env -u BASELINE_BUILD_IMAGE -u BASELINE_RUN_IMAGE -u RELEASE_FEDORA_IMAGE \
 		bash -c '. "$1/scripts/lib/baseline-pin.sh"; read_pin "$1/scripts/baseline-env.sh" "$2"' \
 		_ "$ROOT" "$1"
 }
@@ -40,6 +41,8 @@ build_ref=$(read_declared_pin build)
 tap_check "the build pin reads and validates" $?
 run_ref=$(read_declared_pin run)
 tap_check "the run pin reads and validates" $?
+fedora_ref=$(read_declared_pin fedora)
+tap_check "the release fedora pin reads and validates" $?
 
 # The one-home scan: no other tracked file may *spell* an image reference — a
 # second literal is the drift source, whatever shape carries it (a bare shell
@@ -75,6 +78,48 @@ if [ -n "$build_ref" ] && [ -n "$run_ref" ]; then
 	check_one_home "$build_ref" "$run_ref"
 else
 	tap_skip "the one-home scan" "a pin did not read"
+fi
+
+# The release workflow spells its `container:` references literally (a
+# container key cannot call a script), so the home is only the home if every
+# literal there IS the pin: a rust container is the build pin, a fedora one
+# the release fedora pin. A floating or stale spelling fails here, naming the
+# line, instead of drifting until a release job pulls different bytes.
+check_release_containers() { # $1/$2 = the validated build/fedora pins
+	release_yml="$ROOT/.github/workflows/release.yml"
+	if [ ! -r "$release_yml" ]; then
+		tap_not_ok "release.yml is unreadable: $release_yml"
+		return
+	fi
+	# The repositories come from the pins, never re-spelled here.
+	build_repo=$(pin_part "$1" repo)
+	fedora_repo=$(pin_part "$2" repo)
+	bad=$(awk -v build="$1" -v fedora="$2" -v brepo="$build_repo" -v frepo="$fedora_repo" '
+		/^[[:space:]]*container:[[:space:]]*/ {
+			ref = $0
+			sub(/^[[:space:]]*container:[[:space:]]*/, "", ref)
+			if (index(ref, brepo ":") == 1) want = build
+			else if (index(ref, frepo ":") == 1) want = fedora
+			else next
+			if (ref != want) printf "line %d: %s; ", NR, ref
+			seen++
+		}
+		END { if (!seen) printf "no rust or fedora container found; " }
+	' "$release_yml") || {
+		tap_not_ok "the release.yml container scan could not run"
+		return
+	}
+	if [ -z "$bad" ]; then
+		tap_ok "every release.yml rust and fedora container is the pin"
+	else
+		tap_not_ok "release.yml containers differ from scripts/baseline-env.sh: $bad"
+	fi
+}
+
+if [ -n "$build_ref" ] && [ -n "$fedora_ref" ]; then
+	check_release_containers "$build_ref" "$fedora_ref"
+else
+	tap_skip "the release container check" "a pin did not read"
 fi
 
 tap_done

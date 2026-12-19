@@ -7,7 +7,7 @@
 #   pin_valid <ref>            → 0 when the reference is a pin
 #   digest_valid <digest>      → 0 when the bare digest is sha256:<64 hex>
 #   pin_part <ref> name|tag|digest|repo  (refused unless <ref> is a pin)
-#   read_pin <pins-home-script> build|run → the validated pin on stdout
+#   read_pin <pins-home-script> build|run|fedora → the validated pin on stdout
 pin_valid() {
 	case "$1" in
 		""|*[[:space:]]*) return 1 ;;
@@ -35,7 +35,7 @@ pin_part() { # $1 = the reference, $2 = the part; the parts exist only for a pin
 	esac
 }
 
-read_pin() { # $1 = the pins-home script, $2 = build|run; prints the validated pin
+read_pin() { # $1 = the pins-home script, $2 = build|run|fedora; prints the validated pin
 	ref=$("$1" --print-image "$2") || return 1
 	pin_valid "$ref" || {
 		printf 'baseline-pin: %s is not name:tag@sha256:<64 hex>: %s\n' "$2" "$ref" >&2

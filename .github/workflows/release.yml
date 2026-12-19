@@ -397,7 +397,7 @@ jobs:
     name: CLI (x86_64-unknown-linux-gnu, baseline ISA)
     needs: [release-owner, version, swift-stamp]
     runs-on: ubuntu-latest
-    container: rust:1.99-bookworm
+    container: rust:1.99-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c
     outputs:
       glibc_floor: ${{ steps.glibc_floor.outputs.floor }}
     steps:
@@ -532,7 +532,7 @@ jobs:
     name: CLI (aarch64-unknown-linux-gnu, baseline container)
     needs: [release-owner, version, swift-stamp]
     runs-on: ubuntu-latest
-    container: rust:1.99-bookworm
+    container: rust:1.99-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c
     outputs:
       glibc_floor: ${{ steps.glibc_floor.outputs.floor }}
     steps:
@@ -670,7 +670,7 @@ jobs:
     # Same binding as apt-repo above, for the same key.
     environment: release
     runs-on: ubuntu-latest
-    container: fedora:43
+    container: fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5
     steps:
       # The standing posture (CVE-2026-111943): the compromised eMudhra root
       # must be gone before the toolchain install below fetches from the
@@ -985,7 +985,7 @@ jobs:
     name: FFI Linux (${{ matrix.target }}, baseline container)
     needs: [release-owner, swift-stamp]
     runs-on: ubuntu-latest
-    container: rust:1.99-bookworm
+    container: rust:1.99-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c
     strategy:
       matrix:
         include:

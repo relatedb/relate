@@ -84,8 +84,10 @@ out (recorded as a Later-references note on ADR-0251, which is immutable):
   pinned bytes. It is a security signal: Debian republishes
   `bookworm-slim` every 1-3 weeks (8 repushes in the 16 weeks to
   2026-11-24, security-driven), and a pin left alone accumulates CVEs. The
-  nightly `baseline-image-drift` job compares the pinned pair with Docker
-  Hub and files, or comments on, one issue per image (the title names the
+  nightly `baseline-image-drift` job compares the pinned images (the
+  baseline pair and the release workflow's fedora packaging container,
+  which `release.yml` spells literally and `test_baseline_image_pins.sh`
+  holds equal to the pin) with Docker Hub and files, or comments on, one issue per image (the title names the
   image, not the digest that moved); the re-pin is deliberate — edit the
   home, keep the dated-tag form, dispatch `create-loadtest-baselines`, and
   land both together so the envelopes and the pins describe one

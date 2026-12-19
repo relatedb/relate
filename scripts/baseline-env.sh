@@ -29,7 +29,17 @@ BASELINE_RUN_IMAGE="${BASELINE_RUN_IMAGE:-debian:bookworm-20261123-slim@sha256:e
 # the images — its unpinned tags used to defeat these pins on every
 # make-driven lane.
 export BASELINE_BUILD_IMAGE BASELINE_RUN_IMAGE
-# --print-image <build|run>: one resolved pin, named, for the readers that
+# This file is the home of every pinned container image, not only the baseline
+# pair: the release workflow's fedora container (the RPM packaging job) is
+# pinned here too, so the nightly drift check covers it with the pair. It is
+# read through --print-image below, never sourced for it, so it is not
+# exported with the pair.
+# release.yml spells the same reference literally (a `container:` key cannot
+# call a script); scripts/tests/test_baseline_image_pins.sh fails when the
+# workflow's literal and this pin differ. The release rust containers use the
+# build pin above, byte for byte.
+RELEASE_FEDORA_IMAGE="${RELEASE_FEDORA_IMAGE:-fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5}"
+# --print-image <build|run|fedora>: one resolved pin, named, for the readers that
 # cannot source this file (the ceremony's fallback when it runs outside make,
 # the drift check, the pins guard). Placed before the docker probe, so a read
 # never needs docker; an unknown name is a loud refusal, not an empty line.
@@ -37,15 +47,16 @@ if [ "${1:-}" = "--print-image" ]; then
 	case "${2:-}" in
 		build) printf '%s\n' "${BASELINE_BUILD_IMAGE}" ;;
 		run) printf '%s\n' "${BASELINE_RUN_IMAGE}" ;;
+		fedora) printf '%s\n' "${RELEASE_FEDORA_IMAGE}" ;;
 		*)
-			printf 'baseline-env.sh: --print-image takes build|run (got %s)\n' "${2:-}" >&2
+			printf 'baseline-env.sh: --print-image takes build|run|fedora (got %s)\n' "${2:-}" >&2
 			exit 2
 			;;
 	esac
 	exit 0
 fi
 
-usage="usage: baseline-env.sh pull | baseline-env.sh build|run <bin> [args...] | baseline-env.sh --print-image build|run"
+usage="usage: baseline-env.sh pull | baseline-env.sh build|run <bin> [args...] | baseline-env.sh --print-image build|run|fedora"
 MODE="${1:?$usage}"
 shift
 if [ "${MODE}" != pull ]; then

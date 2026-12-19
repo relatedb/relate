@@ -53,6 +53,10 @@ export HUB_DIGESTS="$hub_table" GH_LOG="$gh_log" PATH="$stubbin:$PATH"
 
 build_ref=$(read_pin "$ROOT/scripts/baseline-env.sh" build)
 run_ref=$(read_pin "$ROOT/scripts/baseline-env.sh" run)
+fedora_ref=$(read_pin "$ROOT/scripts/baseline-env.sh" fedora)
+fedora_tag=$(pin_part "$fedora_ref" tag)
+fedora_digest=$(pin_part "$fedora_ref" digest)
+fedora_name=$(pin_part "$fedora_ref" name)
 run_name=$(pin_part "$run_ref" name)
 build_tag=$(pin_part "$build_ref" tag)
 run_tag=$(pin_part "$run_ref" tag)
@@ -60,12 +64,13 @@ build_digest=$(pin_part "$build_ref" digest)
 run_digest=$(pin_part "$run_ref" digest)
 moved_digest="sha256:$(printf 'c%.0s' $(seq 64))"
 
-write_pins() { # $1 = build ref, $2 = run ref
+write_pins() { # $1 = build ref, $2 = run ref, $3 = fedora ref
 	cat >"$pins_sh" <<EOF
 #!/bin/sh
 case "\$2" in
 	build) printf '%s\n' '$1' ;;
 	run) printf '%s\n' '$2' ;;
+	fedora) printf '%s\n' '$3' ;;
 esac
 EOF
 	chmod +x "$pins_sh"
@@ -106,27 +111,39 @@ assert_gh() { # $1 = description, $2 = required regex, $3 = forbidden regex
 	fi
 }
 
-write_pins "$build_ref" "$run_ref"
+write_pins "$build_ref" "$run_ref" "$fedora_ref"
 
-run_case "a current pair" "${build_tag} ${build_digest}
-${run_tag} ${run_digest}"
-assert_no_write "a current pair files nothing"
+run_case "a current set" "${build_tag} ${build_digest}
+${run_tag} ${run_digest}
+${fedora_tag} ${fedora_digest}"
+assert_no_write "a current set files nothing"
 printf '%s\n' "$out" | grep -q "is current"
-tap_check "a current pair reports the pin" $?
+tap_check "a current set reports the pin" $?
 
 run_case "a moved run pin" "${build_tag} ${build_digest}
-${run_tag} ${moved_digest}"
+${run_tag} ${moved_digest}
+${fedora_tag} ${fedora_digest}"
 assert_gh "a moved run pin files one issue" "issue create" "issue comment"
 # The title carries the image, never the digest that moved: scope the
 # forbidden pattern to the title's own argument (the body legitimately
 # quotes both digests).
 assert_gh "the issue is keyed on the image, not the digest" \
-	"issue create --title Baseline image drift: ${run_name} " \
+	"issue create --title Baseline image drift: ${run_name} |--title Baseline image drift: [^ ]*@sha256:" \
 	"--title Baseline image drift: [^ ]*@sha256:"
 
 run_case "a repeat drift" "${build_tag} ${build_digest}
-${run_tag} ${moved_digest}" 77
+${run_tag} ${moved_digest}
+${fedora_tag} ${fedora_digest}" 77
 assert_gh "a repeat drift comments on the open issue" "issue comment 77" "issue create"
+
+# The release fedora pin is covered by the same check: a moved tag files an
+# issue keyed on the fedora image, and only that one.
+run_case "a moved fedora pin" "${build_tag} ${build_digest}
+${run_tag} ${run_digest}
+${fedora_tag} ${moved_digest}"
+assert_gh "a moved fedora pin files one issue keyed on the image" \
+	"issue create --title Baseline image drift: ${fedora_name} " \
+	"issue create --title Baseline image drift: ${run_name} |--title Baseline image drift: [^ ]*@sha256:"
 
 # A fetch failure on the second image files nothing, even though the first
 # image has drifted: the resolve pass completes before any write (REL8-2081).
@@ -136,7 +153,7 @@ tap_check "a failed fetch on the run image exits non-zero" $?
 assert_no_write "a failed fetch on the run image files nothing (the build drift waits)"
 
 # A malformed pair refuses before any write: the run pin is a floating tag.
-write_pins "$build_ref" "debian:bookworm-slim"
+write_pins "$build_ref" "debian:bookworm-slim" "$fedora_ref"
 invoke "${build_tag} ${build_digest}"
 [ "$rc" -ne 0 ]
 tap_check "a malformed pin refuses (non-zero)" $?
