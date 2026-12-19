@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use crate::overlay::{ExecGraph, ValueScopeGuard};
 use crate::row::Row;
 
-use super::scope::{carry_scope_bindings, empty_name_set, EmptyKeylessAgg, ExecScope};
+use super::scope::{carry_scope_bindings, empty_name_set, ExecScope};
 
 /// The scope a clause run reads, as the value every consumer takes: nothing
 /// to carry (the common query), an importing body's borrowed row, or the
@@ -93,15 +93,6 @@ impl<'a> Scope<'a> {
         }
     }
 
-    /// How a keyless aggregating `WITH` behaves over an empty input under
-    /// this scope.
-    pub(crate) fn empty_keyless_agg(self) -> EmptyKeylessAgg {
-        match self {
-            Scope::Values(scope) => scope.empty_keyless_agg(),
-            Scope::None | Scope::Imports(_) => EmptyKeylessAgg::Identity,
-        }
-    }
-
     /// The imports a projection or fold carries across its boundary:
     /// absent when the scope carries no bindings, so a consumer that takes an
     /// optional row never re-derives "empty means nothing to carry".
@@ -141,11 +132,7 @@ impl<'a> From<Option<&'a ExecScope>> for Scope<'a> {
         match scope {
             None => Scope::None,
             Some(scope) if scope.is_empty() => Scope::None,
-            Some(scope)
-                if scope.value_names().is_empty()
-                    && scope.seed_columns().is_empty()
-                    && scope.empty_keyless_agg() == EmptyKeylessAgg::Identity =>
-            {
+            Some(scope) if scope.value_names().is_empty() && scope.seed_columns().is_empty() => {
                 Scope::Imports(scope.bindings())
             }
             Some(scope) => Scope::Values(scope),

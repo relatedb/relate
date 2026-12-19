@@ -162,6 +162,7 @@ fn where_and_multi_label_spellings_resolve() {
         vec![Row::new()],
         crate::ctx::QueryCtx::new(""),
         Scope::None,
+        super::aggregate::EmptyKeylessAgg::Identity,
     )
     .unwrap();
     assert_eq!(last.expect("result").rows[0][0], static_rows[0][0]);

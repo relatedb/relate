@@ -375,6 +375,7 @@ fn an_empty_page_after_an_unwind_stage_counts_without_keeping() {
             &slots,
             0,
             Scope::None,
+            super::aggregate::EmptyKeylessAgg::Identity,
             None,
         )
         .unwrap()
@@ -430,6 +431,7 @@ fn a_cancelled_statement_stops_at_the_next_batch() {
         &slots,
         0,
         Scope::None,
+        super::aggregate::EmptyKeylessAgg::Identity,
         None,
     )
     .unwrap()

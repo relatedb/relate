@@ -55,6 +55,7 @@ pub(in crate::exec) fn eval_conditional_into(
                 imports: CallImports::Naked,
                 values: branch_values.as_ref(),
                 arms: ArmColumns::DeclaredOnly(&row),
+                empty_keyless_agg: super::super::aggregate::EmptyKeylessAgg::Identity,
             },
         )?;
         // A body that projects no statement result (a write-only / `FINISH`
@@ -102,6 +103,7 @@ pub(in crate::exec) fn eval_conditional_grouped_into(
                 imports: CallImports::Naked,
                 values: branch_values.as_ref(),
                 arms: ArmColumns::DeclaredOnly(&row),
+                empty_keyless_agg: super::super::aggregate::EmptyKeylessAgg::Identity,
             },
         )?;
         if body_projects_rows(query) {

@@ -15,9 +15,9 @@ use crate::overlay::ExecGraph;
 use crate::row::Row;
 use relate_ir::{Clause, Expr, OrderItem, Projection};
 
-use super::aggregate::GroupSubclauses;
+use super::aggregate::{is_implicitly_keyless, EmptyKeylessAgg, GroupSubclauses};
 use super::order::{resolve_page_bounds, OrderKeys, PageBounds};
-use super::scope::{has_star_item, is_star_item, projection_names, EmptyKeylessAgg};
+use super::scope::{has_star_item, is_star_item, projection_names};
 
 /// Whether a projection clause is an intermediate `WITH` or a terminal
 /// `RETURN`.
@@ -112,6 +112,17 @@ impl<'a> ProjectionFields<'a> {
     /// Whether any projected item aggregates.
     pub(crate) fn items_aggregate(&self) -> bool {
         self.items.iter().any(|p| is_agg_expr(&p.expr))
+    }
+
+    /// Whether this projection is a keyless aggregating `WITH` that drops
+    /// the phantom identity row on empty input under `policy` — the single
+    /// predicate shared by [`ProjectionClass::group_subclauses`] and the
+    /// `MATCH`-fold guard in `match_arm`.
+    pub(crate) fn drops_empty_keyless_agg(&self, policy: EmptyKeylessAgg) -> bool {
+        policy == EmptyKeylessAgg::Drop
+            && self.kind == ProjectionKind::With
+            && self.group_by.is_none()
+            && is_implicitly_keyless(self.items)
     }
 
     /// [`Self::from_clause`] for the arm that has already matched a
@@ -378,8 +389,8 @@ pub(crate) struct ProjectionClass<'a> {
     /// off the one plan instead of threading it through every signature.
     /// Empty means nothing is excluded.
     pub(crate) star_excluded: HashSet<String>,
-    /// Policy for keyless aggregating `WITH` over an empty input, captured
-    /// from the enclosing scope at classification time.
+    /// Policy for keyless aggregating `WITH` over an empty input, passed
+    /// explicitly at classification time.
     empty_keyless_agg: EmptyKeylessAgg,
 }
 
@@ -499,9 +510,10 @@ impl<'a> ProjectionClass<'a> {
         &'b self,
         import_scope: Option<std::borrow::Cow<'b, Row>>,
     ) -> GroupSubclauses<'b> {
-        let empty_keyless_agg = match self.fields.kind {
-            ProjectionKind::With if self.fields.group_by.is_none() => self.empty_keyless_agg,
-            ProjectionKind::Return | ProjectionKind::With => EmptyKeylessAgg::Identity,
+        let empty_keyless_agg = if self.fields.drops_empty_keyless_agg(self.empty_keyless_agg) {
+            EmptyKeylessAgg::Drop
+        } else {
+            EmptyKeylessAgg::Identity
         };
         GroupSubclauses {
             order: &self.order_keys,

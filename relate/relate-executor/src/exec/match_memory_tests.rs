@@ -501,6 +501,7 @@ fn rung_container_refused(query: &str) -> bool {
         &slots,
         0,
         Scope::None,
+        super::aggregate::EmptyKeylessAgg::Identity,
         None,
     )
     .unwrap()

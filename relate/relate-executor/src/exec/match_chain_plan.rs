@@ -198,7 +198,12 @@ fn stage_transform<'a>(
             if !maps_each_row(&spec) {
                 return Ok(None);
             }
-            let class = super::project::classed(ctx.graph, &spec, scope)?;
+            let class = super::project::classed(
+                ctx.graph,
+                &spec,
+                scope,
+                super::aggregate::EmptyKeylessAgg::Identity,
+            )?;
             Ok(Some(Transform::With {
                 class,
                 scope: scope.to_owned_scope(),
@@ -374,13 +379,15 @@ pub(super) fn probe_barrier<'a, C>(
     next: &'a Clause,
     slot: &'a OnceCell<ProjectionClass<'a>>,
     scope: Scope<'_>,
+    empty_keyless_agg: super::aggregate::EmptyKeylessAgg,
     try_middle: impl FnOnce() -> Result<Option<C>>,
 ) -> Result<BarrierProbe<'a, C>> {
     let ExecCtx { graph, params, .. } = ctx;
     if matches!(next, Clause::Finish) {
         return Ok(BarrierProbe::Sink(Sink::count_only()));
     }
-    if let Some(fold) = open_match_fold(graph, Some(next), slot, params, scope)? {
+    if let Some(fold) = open_match_fold(graph, Some(next), slot, params, scope, empty_keyless_agg)?
+    {
         return Ok(BarrierProbe::Fold(fold));
     }
     if let Some(middle) = try_middle()? {
@@ -406,6 +413,7 @@ pub(super) fn terminal<'a>(
     slots: &'a ClassSlots<'a>,
     after_idx: usize,
     run_scope: Option<&ExecScope>,
+    empty_keyless_agg: super::aggregate::EmptyKeylessAgg,
 ) -> Result<Terminal<'a>> {
     let ExecCtx { graph, params, .. } = ctx;
     let Some(next) = rest.first() else {
@@ -420,6 +428,7 @@ pub(super) fn terminal<'a>(
         next,
         slots.slot(after_idx),
         Scope::from(run_scope),
+        empty_keyless_agg,
         || Ok(None),
     )? {
         BarrierProbe::Fold(fold) => return Ok(Terminal::Fold(Box::new(fold))),

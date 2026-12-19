@@ -21,6 +21,7 @@ use crate::ctx::{ExecCtx, QueryCtx};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
+use super::aggregate::EmptyKeylessAgg;
 use super::dispatch::run_nested_clauses;
 use super::row_production::stage_projects_rows;
 use super::scope::{carry_scope_bindings, empty_name_set, BodySeed, ExecScope, Scope};
@@ -160,6 +161,7 @@ pub(crate) struct BodyEntry<'a> {
     pub(crate) imports: CallImports<'a>,
     pub(crate) values: Option<&'a ExecScope>,
     pub(crate) arms: ArmColumns<'a>,
+    pub(crate) empty_keyless_agg: EmptyKeylessAgg,
 }
 
 /// The unscoped form: the statement's own `seeds`, no imports, no values.
@@ -181,6 +183,7 @@ pub(crate) fn execute_query_seeded(
             imports: CallImports::Naked,
             values: None,
             arms: ArmColumns::AsProduced,
+            empty_keyless_agg: EmptyKeylessAgg::Identity,
         },
     )
 }
@@ -190,13 +193,16 @@ pub(crate) fn execute_query_seeded(
 /// names ([`ArmColumns::DeclaredOnly`]) so a `RETURN *` arm does not widen
 /// by the outer bindings the body implicitly imports. `values` — the VALUE
 /// definitions in force around the expression — is the one scope an
-/// expression body ever gets.
+/// expression body ever gets; `empty_keyless_agg` carries the expression
+/// subquery's empty-input keyless-`WITH` policy explicitly without riding
+/// [`ExecScope`].
 pub(crate) fn execute_expression_body(
     graph: &ExecGraph<'_>,
     query: &Query,
     params: &BTreeMap<String, Value>,
     seed: &BodySeed,
     values: &ExecScope,
+    empty_keyless_agg: EmptyKeylessAgg,
     qctx: QueryCtx<'_>,
 ) -> Result<QueryResult> {
     execute_query_seeded_in_scope(
@@ -210,6 +216,7 @@ pub(crate) fn execute_expression_body(
             imports: CallImports::Naked,
             values: Some(values),
             arms: ArmColumns::DeclaredOnly(seed.bindings()),
+            empty_keyless_agg,
         },
     )
 }
@@ -378,6 +385,7 @@ pub(crate) fn execute_query_seeded_in_scope(
                         importing: Cow::Borrowed(stage_importing),
                     },
                     &stage_values,
+                    entry.empty_keyless_agg,
                 )
             },
         )?
@@ -406,6 +414,7 @@ pub(crate) fn execute_query_seeded_in_scope(
                 part,
                 part_entry,
                 &stage_values,
+                entry.empty_keyless_agg,
             )?;
             let (result, align) = arm_policy.apply(result, &part.clauses)?;
             fold.merge(result, align)?;
@@ -428,6 +437,7 @@ pub(crate) fn execute_query_seeded_in_scope(
                 imports: entry.imports,
                 values: Some(&next_values),
                 arms: entry.arms,
+                empty_keyless_agg: entry.empty_keyless_agg,
             },
         )
     } else {
@@ -447,6 +457,7 @@ fn run_part(
     part: &SingleQuery,
     entry: PartEntry<'_>,
     stage_values: &ExecScope,
+    empty_keyless_agg: EmptyKeylessAgg,
 ) -> Result<QueryResult> {
     let PartEntry {
         mut seeds,
@@ -470,8 +481,15 @@ fn run_part(
         SeedShape::Bound(seed) => resolve_seed_names(ctx, &part.clauses, seed),
         SeedShape::Whole | SeedShape::Other => Cow::Borrowed(&part.clauses[..]),
     };
-    let (rows, last) =
-        run_nested_clauses(ctx.graph, &clauses, ctx.params, seeds, qctx, part_scope)?;
+    let (rows, last) = run_nested_clauses(
+        ctx.graph,
+        &clauses,
+        ctx.params,
+        seeds,
+        qctx,
+        part_scope,
+        empty_keyless_agg,
+    )?;
     Ok(match last {
         Some(result) => result,
         None => rows_as_result(ctx.graph, &rows),

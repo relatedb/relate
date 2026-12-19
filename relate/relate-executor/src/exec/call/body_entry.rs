@@ -64,6 +64,7 @@ pub(super) fn execute_query_scoped(
             imports,
             values: None,
             arms: ArmColumns::AsProduced,
+            empty_keyless_agg: super::super::aggregate::EmptyKeylessAgg::Identity,
         },
     )
 }

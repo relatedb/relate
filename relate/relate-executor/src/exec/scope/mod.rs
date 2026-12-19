@@ -30,21 +30,6 @@ pub(crate) use row::{
 
 use row::carry_into_row;
 
-/// How a keyless aggregating `WITH` (no explicit `GROUP BY` and no
-/// non-aggregating key items) behaves over an empty input:
-/// - [`Self::Identity`]: emit the single phantom identity row (top-level
-///   queries and `CALL` subqueries).
-/// - [`Self::Drop`]: emit zero rows (expression subqueries `COLLECT` /
-///   `COUNT` / `EXISTS` with at least one outer non-value binding, where
-///   outer bindings act as implicit grouping keys without being rewritten
-///   onto `WITH` items or hashed per row).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum EmptyKeylessAgg {
-    #[default]
-    Identity,
-    Drop,
-}
-
 /// The executor's one scope carrier: the bindings an importing body or
 /// VALUE definitions keep visible across the clauses that run under
 /// them, the VALUE definitions' own names, the star exclusion those
@@ -65,7 +50,6 @@ pub(crate) struct ExecScope {
     value_names: Arc<HashSet<String>>,
     star_excluded: Arc<HashSet<String>>,
     seed_columns: Vec<String>,
-    empty_keyless_agg: EmptyKeylessAgg,
 }
 
 impl Default for ExecScope {
@@ -80,7 +64,6 @@ impl Default for ExecScope {
             value_names: Arc::new(HashSet::new()),
             star_excluded: Arc::new(HashSet::new()),
             seed_columns: Vec::new(),
-            empty_keyless_agg: EmptyKeylessAgg::Identity,
         });
         EMPTY.clone()
     }
@@ -116,19 +99,6 @@ impl ExecScope {
             && self.value_names.is_empty()
             && self.star_excluded.is_empty()
             && self.seed_columns.is_empty()
-            && self.empty_keyless_agg == EmptyKeylessAgg::Identity
-    }
-
-    /// How a keyless aggregating `WITH` behaves over an empty input under
-    /// this scope.
-    pub(crate) fn empty_keyless_agg(&self) -> EmptyKeylessAgg {
-        self.empty_keyless_agg
-    }
-
-    /// Set the empty-input policy for keyless aggregating `WITH` clauses
-    /// under this scope.
-    pub(crate) fn set_empty_keyless_agg(&mut self, policy: EmptyKeylessAgg) {
-        self.empty_keyless_agg = policy;
     }
 
     /// The bindings the scope keeps visible across the clauses that run
@@ -198,7 +168,6 @@ impl ExecScope {
             value_names: Arc::clone(&self.value_names),
             star_excluded: Arc::new(star_excluded_beyond(&self.value_names, exported)),
             seed_columns: exported.to_vec(),
-            empty_keyless_agg: self.empty_keyless_agg,
         }
     }
 
@@ -417,7 +386,6 @@ impl ExecScope {
             value_names: Arc::new(value_names.clone()),
             star_excluded: Arc::new(star_excluded.clone()),
             seed_columns: Vec::new(),
-            empty_keyless_agg: EmptyKeylessAgg::Identity,
         }
     }
 

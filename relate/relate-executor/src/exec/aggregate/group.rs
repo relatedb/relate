@@ -16,7 +16,7 @@ use crate::row::Row;
 
 use super::super::classification::WhereMode;
 use super::super::order::{park_order_keys, OrderKeys};
-use super::super::scope::{visible_keys_excluding, EmptyKeylessAgg};
+use super::super::scope::visible_keys_excluding;
 use super::super::stream::RowStream;
 use super::bill::{GroupBill, InputBill};
 use super::eval::{agg_eval, AggScope};
@@ -24,6 +24,38 @@ use super::key::KeyTuple;
 use super::seed::{base_role, ItemRole, SeedStore, Taken};
 use super::stream::discover;
 use super::table::{GroupTable, Landing};
+
+/// How a keyless aggregating `WITH` (no explicit `GROUP BY` and no
+/// non-aggregating key items) behaves over an empty input:
+/// - [`Self::Identity`]: emit the single phantom identity row (top-level
+///   queries and `CALL` subqueries).
+/// - [`Self::Drop`]: emit zero rows (expression subqueries `COLLECT` /
+///   `COUNT` / `EXISTS` with at least one outer non-value binding, where
+///   outer bindings act as implicit grouping keys without being rewritten
+///   onto `WITH` items or hashed per row).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum EmptyKeylessAgg {
+    #[default]
+    Identity,
+    Drop,
+}
+
+/// The implicit grouping key expressions of a projection with no explicit
+/// `GROUP BY`: every non-aggregating projection item (`*` included).
+fn implicit_key_exprs(items: &[Projection]) -> impl Iterator<Item = &Expr> {
+    items
+        .iter()
+        .filter(|p| !is_agg_expr(&p.expr))
+        .map(|p| &p.expr)
+}
+
+/// Whether an implicit-grouping projection (`group_by == None`) has no
+/// grouping keys — the one keyless-aggregation predicate shared by
+/// [`Aggregation::open`], `ProjectionClass::group_subclauses`, and the
+/// `MATCH`-fold guard in `match_arm`.
+pub(crate) fn is_implicitly_keyless(items: &[Projection]) -> bool {
+    implicit_key_exprs(items).next().is_none()
+}
 
 /// ADR-0453's one WHERE split, one mode: an aggregating path whose WHERE
 /// carries aggregate calls takes it as HAVING — evaluated once per group
@@ -157,11 +189,7 @@ impl<'a> Aggregation<'a> {
             graph,
             match group_by {
                 Some(keys) => keys.iter().map(Cow::Borrowed).collect(),
-                None => items
-                    .iter()
-                    .filter(|p| !is_agg_expr(&p.expr))
-                    .map(|p| Cow::Borrowed(&p.expr))
-                    .collect(),
+                None => implicit_key_exprs(items).map(Cow::Borrowed).collect(),
             },
             rows,
             subclauses.star_excluded,

@@ -255,7 +255,15 @@ pub(crate) fn open_sink<'a>(
     // admission already decided) with no scope: the sink's landing facts
     // describe a named projection — the `*` shape declined by
     // [`sink_shape`] — so no VALUE scope's star exclusion applies to it.
-    let class = class_slot.get_or_init(|| classed_with_shape(graph, &fields, shape, Scope::None));
+    let class = class_slot.get_or_init(|| {
+        classed_with_shape(
+            graph,
+            &fields,
+            shape,
+            Scope::None,
+            super::aggregate::EmptyKeylessAgg::Identity,
+        )
+    });
     let bounds = class.page_bounds(graph, params)?;
     // A provably empty page needs no rows: the count-only sink, so no input
     // row is projected or keyed for an answer known to be empty.

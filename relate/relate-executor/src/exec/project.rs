@@ -13,7 +13,7 @@ use crate::metrics::ParkedRecord;
 use crate::overlay::{ExecGraph, MaterializeCache};
 use crate::row::Row;
 
-use super::aggregate::{aggregate_ex, Aggregation};
+use super::aggregate::{aggregate_ex, Aggregation, EmptyKeylessAgg};
 use super::classification::{ProjectionClass, ProjectionFields, ProjectionShape};
 use super::order::{page, PageBounds};
 use super::pattern_policies::MatchFold;
@@ -42,12 +42,14 @@ pub(crate) fn classed<'a>(
     graph: &ExecGraph<'_>,
     fields: &ProjectionFields<'a>,
     scope: Scope<'_>,
+    empty_keyless_agg: EmptyKeylessAgg,
 ) -> Result<ProjectionClass<'a>> {
     Ok(classed_with_shape(
         graph,
         fields,
         ProjectionShape::decide(fields)?,
         scope,
+        empty_keyless_agg,
     ))
 }
 
@@ -60,13 +62,14 @@ pub(crate) fn classed_with_shape<'a>(
     fields: &ProjectionFields<'a>,
     shape: ProjectionShape,
     scope: Scope<'_>,
+    empty_keyless_agg: EmptyKeylessAgg,
 ) -> ProjectionClass<'a> {
     ProjectionClass::new(
         graph,
         fields,
         shape,
         scope.star_excluded(),
-        scope.empty_keyless_agg(),
+        empty_keyless_agg,
     )
 }
 
@@ -135,7 +138,7 @@ pub(crate) fn stream_with<'a>(
     rows_from: RowSource,
     adaptive: bool,
 ) -> Result<RowStream<'a>> {
-    let class = classed(ctx.graph, fields, scope)?;
+    let class = classed(ctx.graph, fields, scope, EmptyKeylessAgg::Identity)?;
     // The stream owns its scope: a mapped stream outlives the clause that
     // built it (its consumer may be clauses away), so a borrow would pin
     // the clause loop's working scope against the WITH-boundary advance.
@@ -324,13 +327,15 @@ pub(crate) fn open_match_fold<'a>(
     class_slot: &'a OnceCell<ProjectionClass<'a>>,
     params: &'a BTreeMap<String, Value>,
     scope: Scope<'_>,
+    empty_keyless_agg: EmptyKeylessAgg,
 ) -> Result<Option<MatchFold<'a>>> {
     let Some((fields, shape)) = folding_shape(next) else {
         return Ok(None);
     };
     // The shape `folding_shape` decided rides the class construction —
     // the one decision, never re-decided (and never re-failed) inside.
-    let class = class_slot.get_or_init(|| classed_with_shape(graph, &fields, shape, scope));
+    let class = class_slot
+        .get_or_init(|| classed_with_shape(graph, &fields, shape, scope, empty_keyless_agg));
     let import_scope = scope
         .import_row()
         .map(|row| std::borrow::Cow::Owned(row.clone()));
@@ -519,9 +524,10 @@ pub(crate) fn project_rows(
     fields: &ProjectionFields<'_>,
     inflate: bool,
     scope: Scope<'_>,
+    empty_keyless_agg: EmptyKeylessAgg,
 ) -> Result<Vec<Row>> {
     let ExecCtx { graph, .. } = ctx;
-    let class = classed(graph, fields, scope)?;
+    let class = classed(graph, fields, scope, empty_keyless_agg)?;
     project_classed(ctx, &class, input, inflate, scope.import_row())
 }
 

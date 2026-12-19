@@ -70,7 +70,7 @@ use crate::metrics::ParkedRecord;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
-use super::aggregate::Aggregation;
+use super::aggregate::{Aggregation, EmptyKeylessAgg};
 use super::classification::ClassSlots;
 use super::closed_conjuncts::judge_entering_filter;
 use super::feed::drive_source_into_fold;
@@ -177,6 +177,7 @@ pub(crate) fn open_match_chain<'a>(
     slots: &'a ClassSlots<'a>,
     base_idx: usize,
     scope: Scope<'_>,
+    empty_keyless_agg: EmptyKeylessAgg,
     record: Option<ParkedRecord<'a>>,
 ) -> Result<Option<MatchChain<'a>>> {
     let (mut transforms, run_scope) = stage_run(ctx.at_clause_offset(1), &clauses[1..], scope)?;
@@ -193,6 +194,7 @@ pub(crate) fn open_match_chain<'a>(
         slots,
         after_idx,
         run_scope.as_ref(),
+        empty_keyless_agg,
     )?;
     // Built back to front: each stage owns the stage after it. The
     // observation is one value cloned into every stage — the record the
@@ -525,14 +527,30 @@ pub(crate) fn open_match_consumer<'a>(
     slots: &'a ClassSlots<'a>,
     base_idx: usize,
     scope: Scope<'_>,
+    empty_keyless_agg: EmptyKeylessAgg,
     record: Option<ParkedRecord<'a>>,
 ) -> Result<Option<MatchConsumer<'a>>> {
     let Some(next) = clauses.get(1) else {
         return Ok(None);
     };
-    match probe_barrier(ctx, next, slots.slot(base_idx + 1), scope, || {
-        open_match_chain(ctx, clauses, slots, base_idx, scope, record)
-    })? {
+    match probe_barrier(
+        ctx,
+        next,
+        slots.slot(base_idx + 1),
+        scope,
+        empty_keyless_agg,
+        || {
+            open_match_chain(
+                ctx,
+                clauses,
+                slots,
+                base_idx,
+                scope,
+                empty_keyless_agg,
+                record,
+            )
+        },
+    )? {
         BarrierProbe::Fold(fold) => Ok(Some(MatchConsumer::Fold(fold))),
         BarrierProbe::Sink(sink) => Ok(Some(MatchConsumer::Sink(sink))),
         BarrierProbe::Middle(chain) => Ok(Some(MatchConsumer::Chain(chain))),

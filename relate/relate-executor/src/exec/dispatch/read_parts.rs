@@ -165,6 +165,7 @@ fn read_part(
         qctx,
         profile,
         Scope::from(scope),
+        super::super::aggregate::EmptyKeylessAgg::Identity,
         terminal,
         strategies,
     )?;

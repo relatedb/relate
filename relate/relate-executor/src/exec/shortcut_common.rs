@@ -16,6 +16,7 @@ use crate::group_key::{row_key, GroupKey};
 use crate::overlay::{ExecGraph, RetainedTotal};
 use crate::row::Row;
 
+use super::aggregate::EmptyKeylessAgg;
 use super::classification::{ProjectionFields, ProjectionKind};
 use super::order::park_order_keys;
 use super::pattern_policies::node_occurrence_counts;
@@ -290,7 +291,7 @@ pub(super) fn finish_grouped_rows(
         limit: page.limit,
         where_clause: None,
     };
-    let class = classed(ctx.graph, &fields, scope)?;
+    let class = classed(ctx.graph, &fields, scope, EmptyKeylessAgg::Identity)?;
     for row in &mut grouped {
         park_order_keys(&class.order_keys, row, |expr, scope| {
             crate::eval::eval(ctx.graph, scope, expr, ctx.params)

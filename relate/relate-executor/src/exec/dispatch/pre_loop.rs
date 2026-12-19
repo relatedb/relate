@@ -63,6 +63,7 @@ pub(super) fn run_generator_batches(
             qctx,
             None,
             scope,
+            super::super::aggregate::EmptyKeylessAgg::Identity,
             Terminal::Land,
         )?;
         if result.is_some() {

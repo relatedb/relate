@@ -28,6 +28,7 @@ use handoff::{
 use pre_loop::run_generator_batches;
 use zero_row::ZeroRowSkipPlan;
 
+use super::aggregate::EmptyKeylessAgg;
 use super::batch_tail::generator_seeded_tail;
 use super::call::{
     call_subquery_feed_over, eval_conditional_grouped_into, eval_conditional_into,
@@ -95,6 +96,7 @@ pub(crate) fn run_clauses(
         qctx,
         profile,
         scope,
+        EmptyKeylessAgg::Identity,
         Terminal::Land,
         strategies,
     )
@@ -118,6 +120,7 @@ pub(crate) fn run_nested_clauses(
     rows: Vec<Row>,
     qctx: QueryCtx<'_>,
     scope: Scope<'_>,
+    empty_keyless_agg: EmptyKeylessAgg,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
     graph.nested_evals().tick()?;
     run_clauses_mode(
@@ -129,6 +132,7 @@ pub(crate) fn run_nested_clauses(
         qctx,
         None,
         scope,
+        empty_keyless_agg,
         Terminal::Land,
         None,
     )
@@ -156,6 +160,7 @@ fn run_clauses_mode(
     qctx: QueryCtx<'_>,
     profile: Option<PlanMetricsSite<'_>>,
     scope: Scope<'_>,
+    empty_keyless_agg: EmptyKeylessAgg,
     terminal: Terminal<'_, '_>,
     strategies: Option<PartStrategies<'_>>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
@@ -179,7 +184,17 @@ fn run_clauses_mode(
             return run_generator_batches(mode, ctx.at_clause_offset(1), head, rows, qctx, scope);
         }
     }
-    run_clause_loop(ctx, mode, clauses, rows, qctx, profile, scope, terminal)
+    run_clause_loop(
+        ctx,
+        mode,
+        clauses,
+        rows,
+        qctx,
+        profile,
+        scope,
+        empty_keyless_agg,
+        terminal,
+    )
 }
 
 struct ClauseFrame<'a> {
@@ -230,6 +245,7 @@ struct ClauseLoop<'a, 's, 't> {
     slots: &'a ClassSlots<'a>,
     working: Option<ExecScope>,
     base_scope: Scope<'a>,
+    empty_keyless_agg: EmptyKeylessAgg,
     last_result: Option<QueryResult>,
     terminal: Terminal<'s, 't>,
 }
@@ -243,6 +259,7 @@ pub(super) fn run_clause_loop(
     qctx: QueryCtx<'_>,
     profile: Option<PlanMetricsSite<'_>>,
     scope: Scope<'_>,
+    empty_keyless_agg: EmptyKeylessAgg,
     terminal: Terminal<'_, '_>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
     let working = scope.values().cloned();
@@ -256,6 +273,7 @@ pub(super) fn run_clause_loop(
         slots: &slots,
         working,
         base_scope: scope,
+        empty_keyless_agg,
         last_result: None,
         terminal,
     };
@@ -514,8 +532,16 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                     scope,
                     record,
                     move |seed, scope| {
-                        run_nested_clauses(ctx.graph, clauses, ctx.params, vec![seed], qctx, scope)
-                            .map(drop)
+                        run_nested_clauses(
+                            ctx.graph,
+                            clauses,
+                            ctx.params,
+                            vec![seed],
+                            qctx,
+                            scope,
+                            EmptyKeylessAgg::Identity,
+                        )
+                        .map(drop)
                     },
                 )?;
                 ClauseCarrier::Stream(defer_produced(foreach, metrics_tick))
@@ -529,6 +555,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                     i,
                     self.slots,
                     current_scope(&self.working, self.base_scope),
+                    self.empty_keyless_agg,
                     self.profile,
                 )?;
                 self.last_result = arm.last_result.or(self.last_result.take());
@@ -652,6 +679,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                             &spec,
                             false,
                             current_scope(&self.working, self.base_scope),
+                            self.empty_keyless_agg,
                             metrics_tick,
                         )?;
                         current_scope(&self.working, self.base_scope).carry_into(&mut rows);
@@ -674,7 +702,12 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                                 stream,
                                 sink,
                                 &TerminalProjection {
-                                    class: classed(graph, &spec, part_scope)?,
+                                    class: classed(
+                                        graph,
+                                        &spec,
+                                        part_scope,
+                                        EmptyKeylessAgg::Identity,
+                                    )?,
                                     scope: part_scope,
                                     clauses,
                                 },
@@ -686,7 +719,15 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                     },
                     Terminal::Land => carrier,
                 };
-                let mut rows = project_clause(ctx, carrier, &spec, true, part_scope, metrics_tick)?;
+                let mut rows = project_clause(
+                    ctx,
+                    carrier,
+                    &spec,
+                    true,
+                    part_scope,
+                    EmptyKeylessAgg::Identity,
+                    metrics_tick,
+                )?;
                 if let Some(tick) = metrics_tick.take() {
                     tick.record(i, &rows, frame.ladder);
                 }
@@ -704,10 +745,11 @@ fn project_clause<'a>(
     spec: &ProjectionFields<'a>,
     inflate: bool,
     scope: Scope<'_>,
+    empty_keyless_agg: EmptyKeylessAgg,
     tick: &mut Option<ProfileTick<'a>>,
 ) -> Result<Vec<Row>> {
     let (facts, input) = carrier.into_projection_input();
-    let rows = project_rows(ctx, input, spec, inflate, scope)?;
+    let rows = project_rows(ctx, input, spec, inflate, scope, empty_keyless_agg)?;
     finish_parked_feed(facts, tick.as_mut());
     Ok(rows)
 }

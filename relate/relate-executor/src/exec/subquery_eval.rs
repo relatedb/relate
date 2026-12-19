@@ -10,9 +10,10 @@ use relate_error::{ErrorKind, COUNT_UNION_MIX_MESSAGE};
 use relate_ir::{part_concluding_clause, stage_concluding_clauses, Clause, OuterRefs, Query};
 use relate_names::SmallName;
 
+use super::aggregate::EmptyKeylessAgg;
 use super::dispatch::run_nested_clauses;
 use super::exists_probe;
-use super::scope::{nested_seed_row, BodySeed, EmptyKeylessAgg, ExecScope, Scope};
+use super::scope::{nested_seed_row, BodySeed, ExecScope, Scope};
 use super::seeded_body::execute_expression_body;
 use super::subquery_one_hop::try_eval_one_hop_degree;
 use super::QueryResult;
@@ -23,16 +24,17 @@ use crate::row::Row;
 
 /// The prepared nested body the three expression-subquery engines run:
 /// the borrowed query, the fresh statement context, the filtered seed row,
-/// and the inherited [`ExecScope`] — the VALUE definitions in force around
-/// the expression plus the referenced outer bindings adopted into the
-/// scope (and [`EmptyKeylessAgg::Drop`] when the outer row carried any
-/// non-value binding). One named value, so each fact is named at the
-/// boundary instead of positioned.
+/// the inherited [`ExecScope`] (active VALUE definitions plus referenced
+/// outer bindings), and the explicit [`EmptyKeylessAgg`] policy
+/// ([`EmptyKeylessAgg::Drop`] when the outer row carried any non-value
+/// binding). One named value, so each fact is named at the boundary
+/// instead of positioned.
 struct NestedBody<'a, 'q> {
     query: &'q Query,
     qctx: QueryCtx<'a>,
     seed: BodySeed,
     scope: ExecScope,
+    empty_keyless_agg: EmptyKeylessAgg,
 }
 
 impl NestedBody<'_, '_> {
@@ -93,6 +95,7 @@ impl NestedBody<'_, '_> {
                 vec![part_seed],
                 self.qctx,
                 Scope::from(Some(&part_scope)),
+                self.empty_keyless_agg,
             )?;
             let count = if part_concluding_clause(&part.clauses).is_void_call() {
                 rows.len()
@@ -121,6 +124,7 @@ impl NestedBody<'_, '_> {
             params,
             &self.seed,
             &self.scope,
+            self.empty_keyless_agg,
             self.qctx,
         )
     }
@@ -167,6 +171,52 @@ impl SubqueryImports {
             self.seed.bindings().get(name)
         })
     }
+
+    /// Partition `self.seed`'s bindings in one pass according to `outer_refs`:
+    /// - retains every active `VALUE` binding in the seed,
+    /// - keeps referenced non-value outer bindings in both the seed and the
+    ///   imported row adopted onto [`ExecScope`],
+    /// - records whether any non-value outer binding existed at all (even if
+    ///   unreferenced), driving [`EmptyKeylessAgg::Drop`] for aggregating `WITH`.
+    fn partition_for_body(
+        mut self,
+        outer_refs: &OuterRefs,
+    ) -> (BodySeed, ExecScope, EmptyKeylessAgg) {
+        let mut imported_row = Row::new();
+        let mut has_outer_imports = false;
+        match outer_refs {
+            OuterRefs::All => {
+                for (name, value) in self.seed.bindings() {
+                    if self.is_imported(name) {
+                        has_outer_imports = true;
+                        imported_row.insert(name.clone(), value.clone());
+                    }
+                }
+            }
+            OuterRefs::Named(refs) => {
+                let mut filtered_seed = Row::new();
+                for (name, value) in self.seed.bindings() {
+                    if !self.is_imported(name) {
+                        filtered_seed.insert(name.clone(), value.clone());
+                    } else {
+                        has_outer_imports = true;
+                        if refs.iter().any(|r| r == name.as_str()) {
+                            filtered_seed.insert(name.clone(), value.clone());
+                            imported_row.insert(name.clone(), value.clone());
+                        }
+                    }
+                }
+                self.seed = self.seed.with_bindings(filtered_seed);
+            }
+        }
+        self.scope.adopt_imports(&imported_row);
+        let empty_keyless_agg = if has_outer_imports {
+            EmptyKeylessAgg::Drop
+        } else {
+            EmptyKeylessAgg::Identity
+        };
+        (self.seed, self.scope, empty_keyless_agg)
+    }
 }
 
 /// The one nested-body preparation the three expression-subquery engines
@@ -192,58 +242,30 @@ impl SubqueryImports {
 /// the enclosing row's `LOAD CSV` position, which the body's starting row
 /// carries but which is never imported as a binding.
 ///
-/// When the outer row carries at least one non-value binding, the scope
-/// sets [`EmptyKeylessAgg::Drop`] so an aggregating `WITH` with no
-/// explicit `GROUP BY` and no non-aggregating keys emits zero rows on an
-/// empty input rather than a phantom identity row (preserving implicit
-/// outer-variable grouping semantics without hashing outer bindings on
-/// every row).
+/// When the outer row carries at least one non-value binding, the body
+/// carries [`EmptyKeylessAgg::Drop`] explicitly so an aggregating `WITH`
+/// with no explicit `GROUP BY` and no non-aggregating keys emits zero rows
+/// on an empty input rather than a phantom identity row (preserving
+/// implicit outer-variable grouping semantics without hashing outer
+/// bindings on every row or overloading [`ExecScope`]).
 fn nested_body_from_imports<'a, 'q>(
     graph: &ExecGraph<'a>,
     query: &'q Query,
-    mut imports: SubqueryImports,
+    imports: SubqueryImports,
 ) -> Result<NestedBody<'a, 'q>> {
     relate_planner::refuse_empty_body(query)?;
     relate_planner::reject_subquery_expression_body(query, &mut |name| {
         call_is_write(graph.base(), name)
     })?;
-    let has_outer_imports = imports
-        .seed
-        .bindings()
-        .keys()
-        .any(|name| imports.is_imported(name));
-    let mut imported_row = Row::new();
-    match relate_ir::subquery_outer_refs(query) {
-        OuterRefs::All => {
-            for (name, value) in imports.seed.bindings() {
-                if imports.is_imported(name) {
-                    imported_row.insert(name.clone(), value.clone());
-                }
-            }
-        }
-        OuterRefs::Named(refs) => {
-            let mut filtered_seed = Row::new();
-            for (name, value) in imports.seed.bindings() {
-                if !imports.is_imported(name) {
-                    filtered_seed.insert(name.clone(), value.clone());
-                } else if refs.contains(&SmallName::from_name(name.as_str())) {
-                    filtered_seed.insert(name.clone(), value.clone());
-                    imported_row.insert(name.clone(), value.clone());
-                }
-            }
-            imports.seed = imports.seed.with_bindings(filtered_seed);
-        }
-    }
-    imports.scope.adopt_imports(&imported_row);
-    if has_outer_imports {
-        imports.scope.set_empty_keyless_agg(EmptyKeylessAgg::Drop);
-    }
+    let outer_refs = relate_ir::subquery_outer_refs(query);
+    let (seed, scope, empty_keyless_agg) = imports.partition_for_body(&outer_refs);
     let qctx = QueryCtx::new("").with_tx_registry(graph.tx_registry());
     Ok(NestedBody {
         query,
         qctx,
-        seed: imports.seed,
-        scope: imports.scope,
+        seed,
+        scope,
+        empty_keyless_agg,
     })
 }
 
