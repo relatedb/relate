@@ -99,12 +99,13 @@ pub use crate::order::{
     apply_degree, apply_hop_bound, apply_path_degree, best_seek, can_reverse_path,
     can_reverse_varlen_leg, collect_fused_wcoj_run, cross_clause_anchor_var, detect_junction_split,
     endpoint_estimate, evaluate_cross_clause_cost, hop_extension,
-    junction_legs_have_cross_inline_refs, patterns_have_cross_inline_refs, plan_value_buckets,
-    plan_wcoj, plan_wcoj_fused, reverse_path, reverse_varlen_leg, seed_on_rel_start, seed_rows,
-    split_junction_legs, walk_cost, where_conjuncts_of, AnchorRows, Basis, Bound, CachedWcojPlan,
-    CrossClauseCost, CrossClauseSearchEnd, Estimate, FusedWcojRun, Hop, HopExtension,
-    JunctionSplitPoint, MatchStrategy, SeekPick, SelectivityBucket, WcojBackEdge, WcojEdgeRef,
-    WcojPlan, WcojVertexPlan, HASH_JOIN_MIN_SIDE_ROWS,
+    junction_legs_have_cross_inline_refs, pattern_has_external_inline_refs,
+    patterns_have_cross_inline_refs, plan_value_buckets, plan_wcoj, plan_wcoj_fused, reverse_path,
+    reverse_varlen_leg, seed_on_rel_start, seed_rows, split_junction_legs, walk_cost,
+    where_conjuncts_of, AnchorRows, Basis, Bound, CachedWcojPlan, CrossClauseCost,
+    CrossClauseSearchEnd, Estimate, FusedWcojRun, Hop, HopExtension, JunctionSplitPoint,
+    MatchStrategy, SeekPick, SelectivityBucket, WcojBackEdge, WcojEdgeRef, WcojPlan,
+    WcojVertexPlan, HASH_JOIN_MIN_SIDE_ROWS,
 };
 /// ADR-0493's range-seek crossover policy — `pub` for the executor
 /// funnel, the policy's second consumer (the ladder is the first).

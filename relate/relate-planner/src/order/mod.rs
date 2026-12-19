@@ -42,7 +42,10 @@ pub use junction::{
     can_reverse_varlen_leg, detect_junction_split, junction_legs_have_cross_inline_refs,
     reverse_varlen_leg, split_junction_legs, JunctionSplitPoint,
 };
-pub use reverse::{can_reverse_path, patterns_have_cross_inline_refs, reverse_path};
+pub use reverse::{
+    can_reverse_path, pattern_has_external_inline_refs, patterns_have_cross_inline_refs,
+    reverse_path,
+};
 use reverse::{
     compact_hops, element_hops, has_reversible_quantified_elements, inline_refs_need_peer,
     path_endpoints, pattern_inline_refs, pattern_own_vars, reversal_safe,

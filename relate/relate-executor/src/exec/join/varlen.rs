@@ -472,6 +472,9 @@ impl JunctionSplitJob<'_, '_, '_, '_, '_> {
     /// Build `var_leg` into a charged [`JunctionBuildTable`] + [`SemiMask`],
     /// then stream `fixed_leg` over `rows` probing the table.
     fn exec_build_varlen(self, rows: &[Row], out: &mut Vec<Row>) -> Result<bool> {
+        if relate_planner::pattern_has_external_inline_refs(&self.var_leg) {
+            return Ok(false);
+        }
         let fixed_filters = PathFilters::resolve(self.ctx.graph, &self.fixed_leg, self.match_mode);
         let PathFilters::Classic { rels, plans } = &fixed_filters else {
             return Ok(false);

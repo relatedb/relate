@@ -110,6 +110,17 @@ pub(super) fn pattern_inline_refs(path: &PathPattern) -> HashSet<String> {
     refs
 }
 
+/// Whether any element payload or path-level `WHERE` on `path` references a
+/// variable other than the element's own variable.
+///
+/// A pattern that returns `true` cannot be evaluated standalone from an empty
+/// row (e.g. as the build side of a cross-clause or junction-split hash join):
+/// either it depends on an incoming outer variable absent from the empty row,
+/// or it references a peer element whose binding order path reversal may invert.
+pub fn pattern_has_external_inline_refs(path: &PathPattern) -> bool {
+    !pattern_inline_refs(path).is_empty()
+}
+
 /// The set of anchor variables introduced by `path`.
 pub(super) fn pattern_own_vars(path: &PathPattern) -> HashSet<String> {
     relate_ir::pattern_anchor_variables(path)

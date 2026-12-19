@@ -84,6 +84,10 @@ fn cross_clause_applies<'p>(
         }
     }
 
+    if relate_planner::pattern_has_external_inline_refs(p) {
+        return None;
+    }
+
     if let Some(w) = where_clause {
         let pat_vars: HashSet<String> = path_pattern_vars(p).map(|v| v.to_string()).collect();
         if !relate_ir::all_vars_satisfy(w, |v| pat_vars.contains(v)) {

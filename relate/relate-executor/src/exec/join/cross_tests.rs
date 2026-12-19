@@ -463,3 +463,97 @@ fn cross_clause_named_path_preserves_element_order() {
         );
     }
 }
+
+fn build_parent_child_graph(parents: i64, children_per_parent: i64) -> Graph {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    for p in 1..=parents {
+        let pid = g
+            .create_node(
+                vec!["Parent".into()],
+                BTreeMap::from([("id".into(), Value::Int(p))]),
+            )
+            .unwrap();
+        for k in 1..=children_per_parent {
+            let cid = g
+                .create_node(
+                    vec!["Child".into()],
+                    BTreeMap::from([("k".into(), Value::Int(k))]),
+                )
+                .unwrap();
+            g.create_rel(
+                cid,
+                pid,
+                "IN".into(),
+                BTreeMap::from([("w".into(), Value::Int(k))]),
+            )
+            .unwrap();
+        }
+    }
+    g.commit_write();
+    g
+}
+
+#[test]
+fn cross_clause_inline_property_reading_outer_variable_declines_and_matches_scan() {
+    let g = build_parent_child_graph(3, 4);
+
+    // Covers the exact GitHub #2165 / REL8-3785 matrix above the 128-row threshold:
+    // UNWIND variable, WITH alias, reversed pattern, peer bound node, and rel inline property.
+    let cases = [
+        (
+            "MATCH (p:Parent {id: 1}) UNWIND range(1, 128) AS i \
+             MATCH (c:Child {k: i % 4 + 1})-[:IN]->(p) RETURN count(*) AS n",
+            128,
+        ),
+        (
+            "MATCH (p:Parent {id: 1}) UNWIND range(1, 128) AS i \
+             WITH p, i % 4 + 1 AS kk \
+             MATCH (c:Child {k: kk})-[:IN]->(p) RETURN count(*) AS n",
+            128,
+        ),
+        (
+            "MATCH (p:Parent {id: 1}) UNWIND range(1, 128) AS i \
+             MATCH (p)<-[:IN]-(c:Child {k: i % 4 + 1}) RETURN count(*) AS n",
+            128,
+        ),
+        (
+            "MATCH (p:Parent {id: 1}) UNWIND range(1, 128) AS i \
+             MATCH (c:Child)-[r:IN {w: i % 4 + 1}]->(p) RETURN count(*) AS n",
+            128,
+        ),
+        (
+            "MATCH (p:Parent {id: 1}) UNWIND range(1, 128) AS i \
+             MATCH (c:Child {k: p.id})-[:IN]->(p) RETURN count(*) AS n",
+            128,
+        ),
+    ];
+
+    for (query, expected) in cases {
+        let _ = take_hash_join_engagements();
+        let res = exec_cypher(&g, query);
+        assert_eq!(
+            take_hash_join_engagements(),
+            0,
+            "inline property referencing outer/peer variable must decline cross-clause hash join: {query}"
+        );
+        let nested = with_hash_join_disabled(|| exec_cypher(&g, query));
+        assert!(same_rows(&res, &nested), "parity mismatch for: {query}");
+        assert_eq!(
+            res.rows,
+            vec![vec![Value::Int(expected)]],
+            "wrong count for: {query}"
+        );
+    }
+
+    // Control: inline literal property still engages cross-clause HashJoin.
+    let literal_q = "MATCH (p:Parent {id: 1}) UNWIND range(1, 128) AS i \
+                     MATCH (c:Child {k: 1})-[:IN]->(p) RETURN count(*) AS n";
+    let _ = take_hash_join_engagements();
+    let lit_res = exec_cypher(&g, literal_q);
+    assert!(
+        take_hash_join_engagements() >= 1,
+        "inline literal property should still engage cross-clause hash join"
+    );
+    assert_eq!(lit_res.rows, vec![vec![Value::Int(128)]]);
+}

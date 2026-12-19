@@ -185,6 +185,23 @@ fn cross_clause_hash_join_vs_morsel_flips_in_both_directions() {
         plan_strategy(q_b, 2, &shape_b),
         MatchStrategy::MorselPipeline
     );
+
+    // Inline property referencing an incoming variable must decline HashJoinCrossClause
+    // (REL8-3785 / GitHub #2165), while an inline literal still selects it.
+    let q_inline_var = "MATCH (p:Person) WITH p, p.id AS want \
+                        MATCH (p)-[:HAS_INTEREST]->(i:Interest {name: want}) \
+                        RETURN count(p) AS c";
+    assert_eq!(
+        plan_strategy(q_inline_var, 2, &shape_a),
+        MatchStrategy::MorselPipeline
+    );
+    let q_inline_lit = "MATCH (p:Person) WITH p \
+                        MATCH (p)-[:HAS_INTEREST]->(i:Interest {name: 'Rust'}) \
+                        RETURN count(p) AS c";
+    assert_eq!(
+        plan_strategy(q_inline_lit, 2, &shape_a),
+        MatchStrategy::HashJoinCrossClause
+    );
 }
 
 #[test]

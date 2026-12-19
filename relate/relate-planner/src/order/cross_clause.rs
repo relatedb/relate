@@ -267,6 +267,9 @@ pub(super) fn cross_clause_hash_join_pays(
     {
         return false;
     }
+    if super::pattern_has_external_inline_refs(pat) {
+        return false;
+    }
     let pat_vars: HashSet<String> = path_pattern_vars(pat).map(|v| v.to_string()).collect();
     if conjuncts
         .iter()
