@@ -381,6 +381,28 @@ fn test_graph_type_node_property_block_requires_implies() {
 }
 
 #[test]
+fn test_graph_type_type_specification_requires_an_identifying_label() {
+    // A node or edge type specification with no label (`()`, `(a)`,
+    // `-[r]->`, `-[]->`) has no identifying label: it is rejected rather
+    // than recorded under an empty one. An unlabeled *endpoint* of an edge
+    // type stays the any reference.
+    for (src, entity) in [
+        ("CREATE GRAPH TYPE G AS { () }", "Node"),
+        ("CREATE GRAPH TYPE G AS { (a) }", "Node"),
+        ("ALTER CURRENT GRAPH TYPE SET { (a), (:B=>) }", "Node"),
+        ("CREATE GRAPH TYPE G AS { (:A=>)-[]->(:B=>) }", "Edge"),
+        ("CREATE GRAPH TYPE G AS { (:A=>)-[r]->(:B=>) }", "Edge"),
+    ] {
+        let err = parse(src).unwrap_err().to_string();
+        assert!(
+            err.contains(entity) && err.contains("identifying label"),
+            "{src}: unexpected error: {err}"
+        );
+    }
+    parse("CREATE GRAPH TYPE G AS { (:A=>)-[:R=>]->() }").unwrap();
+}
+
+#[test]
 fn test_graph_type_property_is_forms() {
     // `IS <type>`, `IS :: <type>`, and `IS <type> IS KEY` (type introducer
     // followed by the inline constraint) all parse; `IS KEY` with no value
