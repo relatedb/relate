@@ -2,7 +2,9 @@
 
 The product Python binding is the native extension in `surfaces/relate-python`.
 Wheels publish to GitHub Releases and to PyPI as `relate-db` on tagged
-releases via trusted publishing (`import relate`).
+releases via trusted publishing (`import relate`). Linux wheels are glibc
+(`manylinux`) only: Alpine/musl images are unsupported, so use a Debian-slim
+base (see the spec's "Supported platforms").
 
 The bytes of a `.rl` bundle — a downloaded artifact, an HTTP response
 body, an attachment — open without a filesystem round-trip through the

@@ -9,6 +9,23 @@ conn = relate.connect(":memory:")
 conn.execute("RETURN 1 AS n")
 ```
 
+## Supported platforms
+
+Wheels are `abi3` (CPython 3.9+) and ship for:
+
+| OS | Architectures |
+| --- | --- |
+| Linux, glibc (`manylinux`) | x86_64, aarch64 |
+| macOS | x86_64, arm64 |
+| Windows | x64 |
+
+There are **no `musllinux` wheels**: Alpine and other musl-libc images are
+not a supported platform. `pip install relate-db` there finds no wheel and
+falls back to the sdist, which needs a Rust toolchain and compiles the whole
+engine; with `--only-binary :all:` the install fails instead. Use a
+glibc-based image (`python:3.13-slim` or any Debian/Ubuntu base). `gcompat`
+on Alpine is untested and not supported.
+
 `relate.connect(uri)` and `relate.Database(uri)` open
 `relate::Database`. Pass `read_only=True` (`connect`, `Connection`, and
 `Database`) to load once and refuse writes and checkpoints (ADR-0136) — a
