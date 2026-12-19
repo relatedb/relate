@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import copy
 import hashlib
 import json
 import os
@@ -34,7 +35,7 @@ import zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import briefs  # noqa: E402
 import facts as facts_mod  # noqa: E402
-from fileout import ensure_parent  # noqa: E402
+from fileout import ensure_parent, write_text_atomic  # noqa: E402
 
 VERSION = 1
 
@@ -204,10 +205,9 @@ def load_ledger(path: str | None) -> dict:
 
 
 def save_ledger(led: dict, path: str) -> None:
-    path = ensure_parent(path)
-    with open(path, "w") as fh:
-        json.dump(led, fh, indent=1, sort_keys=True)
-        fh.write("\n")
+    """Replace the ledger atomically: a crash mid-write keeps the previous
+    ledger (and its `last_head` anchor) instead of a truncated file."""
+    write_text_atomic(path, json.dumps(led, indent=1, sort_keys=True) + "\n")
 
 
 def trim_for_comment(led: dict) -> dict:
@@ -489,6 +489,10 @@ def _resolved_tail(led: dict) -> list[dict]:
 def apply_update(facts: dict, led: dict, review: dict, waivers: list[str],
                  allowed_resolve_ids: set[str] | None = None,
                  resolves: list[str] | None = None) -> dict:
+    # The roll is all-or-nothing: it works on a copy and returns it, so a
+    # failure partway (a malformed finding, a missing path) leaves the
+    # caller's ledger — unit hashes, findings, `last_head` — untouched.
+    led = copy.deepcopy(led)
     round_no = led["rounds"] + 1
     facts_units = {u["id"]: u for u in facts["units"]}
 
