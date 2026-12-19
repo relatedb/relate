@@ -13,7 +13,8 @@ use relate_core::Result;
 use relate_ir::{path_pattern_vars, Expr, MatchMode, PathPattern};
 use relate_names::SmallName;
 use relate_planner::{
-    cross_clause_anchor_var, evaluate_cross_clause_cost, AnchorRows, CrossClauseCost,
+    cross_clause_anchor_var, cross_clause_eligible, evaluate_cross_clause_cost, AnchorRows,
+    CrossClauseCost,
 };
 
 use crate::ctx::ExecCtx;
@@ -58,72 +59,20 @@ fn cross_clause_applies<'p>(
     rows: &[Row],
     where_clause: Option<&Expr>,
 ) -> Option<Vec<&'p SmallName>> {
-    if patterns.len() != 1 || rows.is_empty() {
-        return None;
-    }
-    if match_mode == MatchMode::RepeatableElements {
+    if patterns.len() != 1 || rows.is_empty() || match_mode == MatchMode::RepeatableElements {
         return None;
     }
     let p = &patterns[0];
-    if p.nodes.len() < 2
-        || p.rels.is_empty()
-        || p.rels.len() != p.nodes.len() - 1
-        || p.is_shortest_path_function
-        || p.needs_gpm()
-    {
-        return None;
-    }
-    if !p.all_rels_plain_single() {
-        return None;
-    }
-    for r in &p.rels {
-        if let Some(v) = &r.variable {
-            if rows[0].get_name(v).is_some() {
-                return None;
-            }
-        }
-    }
-
-    if relate_planner::pattern_has_external_inline_refs(p) {
-        return None;
-    }
-
-    if let Some(w) = where_clause {
-        let pat_vars: HashSet<String> = path_pattern_vars(p).map(|v| v.to_string()).collect();
-        if !relate_ir::all_vars_satisfy(w, |v| pat_vars.contains(v)) {
-            return None;
-        }
-    }
-
-    let mut shared = Vec::new();
-    for n in &p.nodes {
-        if let Some(v) = &n.variable {
-            let any_bound = rows.iter().any(|r| r.get_name(v).is_some());
-            if !any_bound {
-                continue;
-            }
-            let all_nodes = rows
-                .iter()
-                .all(|r| matches!(r.get_name(v), Some(relate_core::Value::Node(_))));
-            if !all_nodes {
-                return None;
-            }
-            if !shared.contains(&v) {
-                shared.push(v);
-            }
-        }
-    }
-    if p.rels.iter().any(|r| {
-        r.variable
-            .as_ref()
-            .is_some_and(|v| rows.iter().any(|row| row.get_name(v).is_some()))
+    let where_slice = where_clause.as_slice();
+    let shared = cross_clause_eligible(p, where_slice, &|name| {
+        rows.iter().any(|r| r.get(name).is_some())
+    })?;
+    if !shared.iter().all(|v| {
+        rows.iter()
+            .all(|r| matches!(r.get_name(v), Some(relate_core::Value::Node(_))))
     }) {
         return None;
     }
-    if shared.is_empty() {
-        return None;
-    }
-    shared.sort();
     Some(shared)
 }
 

@@ -97,8 +97,8 @@ pub use crate::namespaces::{
 };
 pub use crate::order::{
     apply_degree, apply_hop_bound, apply_path_degree, best_seek, can_reverse_path,
-    can_reverse_varlen_leg, collect_fused_wcoj_run, cross_clause_anchor_var, detect_junction_split,
-    endpoint_estimate, evaluate_cross_clause_cost, hop_extension,
+    can_reverse_varlen_leg, collect_fused_wcoj_run, cross_clause_anchor_var, cross_clause_eligible,
+    detect_junction_split, endpoint_estimate, evaluate_cross_clause_cost, hop_extension,
     junction_legs_have_cross_inline_refs, pattern_has_external_inline_refs,
     patterns_have_cross_inline_refs, plan_value_buckets, plan_wcoj, plan_wcoj_fused, reverse_path,
     reverse_varlen_leg, seed_on_rel_start, seed_rows, split_junction_legs, walk_cost,

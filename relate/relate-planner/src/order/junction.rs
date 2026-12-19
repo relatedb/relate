@@ -218,7 +218,9 @@ pub(super) fn junction_split_pays(
         return false;
     }
 
-    if junction_legs_have_cross_inline_refs(&fixed_leg, &var_leg, &fixed_vars, &var_vars) {
+    if junction_legs_have_cross_inline_refs(&fixed_leg, &var_leg, &fixed_vars, &var_vars)
+        || super::pattern_has_external_inline_refs(&var_leg)
+    {
         return false;
     }
 

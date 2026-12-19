@@ -30,8 +30,8 @@ mod wcoj_cost;
 mod wcoj_tests;
 
 pub use cross_clause::{
-    cross_clause_anchor_var, evaluate_cross_clause_cost, AnchorRows, CrossClauseCost,
-    CrossClauseSearchEnd,
+    cross_clause_anchor_var, cross_clause_eligible, evaluate_cross_clause_cost, AnchorRows,
+    CrossClauseCost, CrossClauseSearchEnd,
 };
 pub use estimate::{
     best_seek, crossover_scan_rows, endpoint_estimate, plain_limit_declines_mixed_union,

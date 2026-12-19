@@ -286,3 +286,51 @@ fn junction_split_shared_non_junction_variable_declines_to_walker() {
     assert!(same_rows(&res, &nested));
     assert_eq!(res.rows, vec![vec![Value::Int(1)], vec![Value::Int(2)]]);
 }
+
+#[test]
+fn junction_split_var_leg_inline_property_reading_outer_variable_declines() {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    let a = g
+        .create_node(
+            vec!["A".into()],
+            BTreeMap::from([("id".into(), Value::Int(1))]),
+        )
+        .unwrap();
+    let j = g
+        .create_node(
+            vec!["J".into()],
+            BTreeMap::from([("id".into(), Value::Int(2))]),
+        )
+        .unwrap();
+    let b1 = g
+        .create_node(
+            vec!["B".into()],
+            BTreeMap::from([("k".into(), Value::Int(1))]),
+        )
+        .unwrap();
+    let b2 = g
+        .create_node(
+            vec!["B".into()],
+            BTreeMap::from([("k".into(), Value::Int(2))]),
+        )
+        .unwrap();
+    g.create_rel(a, j, "R1".into(), BTreeMap::new()).unwrap();
+    g.create_rel(j, b1, "R2".into(), BTreeMap::new()).unwrap();
+    g.create_rel(j, b2, "R2".into(), BTreeMap::new()).unwrap();
+    g.commit_write();
+
+    // `var_leg` is `(j:J)-[:R2*1..2]->(b:B {k: want})`, which references the
+    // UNWIND-bound `want` variable and cannot build standalone from `Row::new()`.
+    let query = "MATCH (a:A {id: 1}) UNWIND [1, 2] AS want \
+                 MATCH (a)-[:R1]->(j:J)-[:R2*1..2]->(b:B {k: want}) \
+                 RETURN count(*) AS n";
+    let _ = take_hash_join_engagements();
+    let res = with_hash_join_forced(|| exec_cypher(&g, query));
+    assert_eq!(
+        take_hash_join_engagements(),
+        0,
+        "var_leg inline property reading outer variable must decline exec_build_varlen"
+    );
+    assert_eq!(res.rows, vec![vec![Value::Int(2)]]);
+}

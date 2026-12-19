@@ -240,6 +240,62 @@ fn cross_clause_nested_edges(
     }
 }
 
+/// Structural eligibility of a single `PathPattern` for a standalone cross-clause
+/// hash-join build (shared by the planner's [`cross_clause_hash_join_pays`] and
+/// the executor's `cross_clause_applies`).
+///
+/// Returns the sorted shared node variables when the pattern is a plain fixed-hop
+/// chain with no bound relationship variables, no external inline references on
+/// element payloads or path `WHERE`, and all clause-level `conjuncts` scoped to
+/// the pattern's own variables.
+pub fn cross_clause_eligible<'p>(
+    pat: &'p PathPattern,
+    conjuncts: &[&Expr],
+    bound: &dyn Fn(&str) -> bool,
+) -> Option<Vec<&'p SmallName>> {
+    if pat.nodes.len() < 2
+        || pat.rels.is_empty()
+        || pat.rels.len() != pat.nodes.len() - 1
+        || pat.is_shortest_path_function
+        || pat.needs_gpm()
+    {
+        return None;
+    }
+    if !pat.all_rels_plain_single()
+        || pat
+            .rels
+            .iter()
+            .any(|r| r.variable.as_ref().is_some_and(|v| v.with_str(bound)))
+    {
+        return None;
+    }
+    if super::pattern_has_external_inline_refs(pat) {
+        return None;
+    }
+    if !conjuncts.is_empty() {
+        let pat_vars: HashSet<String> = path_pattern_vars(pat).map(|v| v.to_string()).collect();
+        if conjuncts
+            .iter()
+            .any(|c| !relate_ir::all_vars_satisfy(c, |v| pat_vars.contains(v)))
+        {
+            return None;
+        }
+    }
+    let mut shared: Vec<&SmallName> = Vec::new();
+    for n in &pat.nodes {
+        if let Some(v) = &n.variable {
+            if v.with_str(bound) && !shared.contains(&v) {
+                shared.push(v);
+            }
+        }
+    }
+    if shared.is_empty() {
+        return None;
+    }
+    shared.sort();
+    Some(shared)
+}
+
 pub(super) fn cross_clause_hash_join_pays(
     pat: &PathPattern,
     conjuncts: &[&Expr],
@@ -250,45 +306,9 @@ pub(super) fn cross_clause_hash_join_pays(
     if input_rows < HASH_JOIN_MIN_SIDE_ROWS {
         return false;
     }
-    if pat.nodes.len() < 2
-        || pat.rels.is_empty()
-        || pat.rels.len() != pat.nodes.len() - 1
-        || pat.is_shortest_path_function
-        || pat.needs_gpm()
-    {
+    let Some(shared) = cross_clause_eligible(pat, conjuncts, &|s| scope.bound.contains(s)) else {
         return false;
-    }
-    if !pat.all_rels_plain_single()
-        || pat.rels.iter().any(|r| {
-            r.variable
-                .as_ref()
-                .is_some_and(|v| v.with_str(|s| scope.bound.contains(s)))
-        })
-    {
-        return false;
-    }
-    if super::pattern_has_external_inline_refs(pat) {
-        return false;
-    }
-    let pat_vars: HashSet<String> = path_pattern_vars(pat).map(|v| v.to_string()).collect();
-    if conjuncts
-        .iter()
-        .any(|c| !relate_ir::all_vars_satisfy(c, |v| pat_vars.contains(v)))
-    {
-        return false;
-    }
-    let mut shared: Vec<&SmallName> = Vec::new();
-    for n in &pat.nodes {
-        if let Some(v) = &n.variable {
-            if v.with_str(|s| scope.bound.contains(s)) && !shared.contains(&v) {
-                shared.push(v);
-            }
-        }
-    }
-    if shared.is_empty() {
-        return false;
-    }
-    shared.sort();
+    };
     let needs_enrich = pat.nodes.iter().any(|n| {
         n.variable
             .as_ref()
