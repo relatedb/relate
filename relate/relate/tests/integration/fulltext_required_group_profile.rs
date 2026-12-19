@@ -8,8 +8,7 @@
 use relate::{FulltextScanCounters, PreviewFeature, Value};
 
 use crate::common;
-use common::fulltext::{score_bits, search_statement_from, AnalyzerOverride, QuerySource};
-use common::values::{params, string};
+use common::fulltext::{score_bits, QuerySource};
 
 const DOCS: i64 = 2000;
 
@@ -51,17 +50,7 @@ fn profiled(
     query: &str,
     spelling: Spelling,
 ) -> (FulltextScanCounters, Vec<Vec<Value>>) {
-    let source = spelling.source(query);
-    let text = format!(
-        "PROFILE {} SCORE AS s RETURN n.id AS id, s",
-        search_statement_from("Doc", "ft", source, AnalyzerOverride::Absent, 10)
-    );
-    let bindings = match source {
-        QuerySource::Literal(_) => Default::default(),
-        QuerySource::Param => params(&[("q", string(query))]),
-    };
-    let result = c.query_with_params(&text, bindings).unwrap();
-    (common::plan::fulltext_scan(&result), result.rows)
+    common::fulltext::profile_search(c, "Doc", "ft", query, spelling.source(query))
 }
 
 /// The one hit of a live-alternative query: its id and score bits.

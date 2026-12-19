@@ -9,13 +9,18 @@
 //! once with every matching `(cursor, addend)` in query order (leaf, then
 //! field, then alternative), [`DocFold`] accumulates per-leaf scores in
 //! exact walk order, and [`merge`] offers admitted survivors to the top
-//! window behind the inner filter's gate.
+//! window behind the inner filter's gate. A query with a seekable required
+//! spine takes its candidate documents from [`Leapfrog`] instead of the
+//! frontier when seeking costs less than reading every list through
+//! (ADR-0951); both streams hand the same `(cursor, addend)` sets to the
+//! same fold.
 
 use std::cmp::Reverse;
 
 use relate_core::Result;
 
 use super::bool_tree::{compile, Cursor, EvalGroup, LeafScores};
+use super::leapfrog::{Join, Leapfrog};
 use super::query::Group;
 use super::restrict::allowed_docs;
 use super::{DocHeap, DOC_HEAP_SLOT_BYTES};
@@ -41,6 +46,8 @@ const FRONTIER_ENTRY_BYTES: u64 =
 struct Frontier {
     heads: Vec<Option<(u32, f64)>>,
     heap: Option<DocHeap>,
+    /// The entries yielded so far (the PROFILE `postings_read` fact).
+    reads: u64,
 }
 
 impl Frontier {
@@ -53,7 +60,11 @@ impl Frontier {
                 .filter_map(|(at, head)| head.map(|(doc, _)| Reverse((doc, at))))
                 .collect()
         });
-        Self { heads, heap }
+        Self {
+            heads,
+            heap,
+            reads: 0,
+        }
     }
 
     /// The smallest document any cursor sits on, with `(cursor, addend)` pairs
@@ -65,7 +76,7 @@ impl Frontier {
         at_doc: &mut Vec<(usize, f64)>,
     ) -> Option<u32> {
         at_doc.clear();
-        let Self { heads, heap } = self;
+        let Self { heads, heap, reads } = self;
         let doc = if let Some(heap) = heap {
             let Reverse((doc, first)) = heap.pop()?;
             Self::push_head(heads, at_doc, first);
@@ -88,6 +99,7 @@ impl Frontier {
             }
             min_doc
         };
+        *reads += at_doc.len() as u64;
         for &(at, _) in at_doc.iter() {
             let next = cursors[at].stream.next();
             heads[at] = next;
@@ -105,8 +117,65 @@ impl Frontier {
     }
 }
 
+/// The documents a merge visits, ascending, each with every matching
+/// `(cursor, addend)` pair in cursor order: the sequential [`Frontier`] or
+/// the [`Leapfrog`] over the required leaves, whichever the query's shape
+/// and cost call for.
+enum Candidates {
+    Frontier(Frontier),
+    Leapfrog(Leapfrog),
+}
+
+impl Candidates {
+    /// The candidate stream for this query, `None` when the scan ends before
+    /// reading a document: a required leaf none of whose sources has one
+    /// (the sequential frontier's positioning read finds a phrase whose
+    /// terms never line up).
+    fn open(scan: &Scan<'_, '_>, cursors: &mut [Cursor<'_>], join: Join) -> Option<Self> {
+        if let Some(leapfrog) = Leapfrog::plan(scan.eval_root, cursors, join) {
+            return Some(Self::Leapfrog(leapfrog));
+        }
+        // The cursors on one document come out in cursor order, which is
+        // query order.
+        let frontier = Frontier::new(cursors);
+        let unsatisfiable = scan.eval_root.has_unsatisfiable_must(&|leaf| {
+            cursors
+                .iter()
+                .zip(&frontier.heads)
+                .any(|(c, head)| c.leaf == leaf && head.is_some())
+        });
+        (!unsatisfiable).then_some(Self::Frontier(frontier))
+    }
+
+    /// The next document, its pairs in `at_doc`. Only the leapfrog polls
+    /// cancellation here: its rounds can run long without yielding a
+    /// document; the frontier yields one per step and, as before, leaves the
+    /// poll to the window offer.
+    fn take_next(
+        &mut self,
+        graph: &ExecGraph<'_>,
+        cursors: &mut [Cursor<'_>],
+        at_doc: &mut Vec<(usize, f64)>,
+    ) -> Result<Option<u32>> {
+        match self {
+            Self::Frontier(frontier) => Ok(frontier.take_next(cursors, at_doc)),
+            Self::Leapfrog(leapfrog) => leapfrog.take_next(graph, cursors, at_doc),
+        }
+    }
+
+    /// The posting entries the streams have yielded.
+    fn reads(&self) -> u64 {
+        match self {
+            Self::Frontier(frontier) => frontier.reads,
+            Self::Leapfrog(leapfrog) => leapfrog.reads(),
+        }
+    }
+}
+
 /// Rank `group` through `window`: the one scan behind the SEARCH clause
-/// and the `db.index.fulltext.query*` procedures.
+/// and the `db.index.fulltext.query*` procedures. `join` pins the candidate
+/// stream for a test; production passes [`Join::Cost`] and the cost
+/// comparison decides.
 pub(super) fn rank_streamed(
     graph: &ExecGraph<'_>,
     detail: &IndexDetailSpec,
@@ -114,22 +183,18 @@ pub(super) fn rank_streamed(
     group: &Group,
     mut window: TopWindow,
     filters: &[PreparedSearchFilter<'_>],
+    join: Join,
 ) -> Result<Vec<(i64, f64)>> {
     // An identity allowlist (an inner `id(n) IN ...` or a pre-bound entity)
-    // narrows every cursor to its documents, so only those postings are read.
+    // narrows every cursor to its documents; how much that saves per source
+    // shape is `Source::restricted_to`'s own statement.
     let allowed = allowed_docs(corpus, detail, filters);
     if allowed.as_ref().is_some_and(Vec::is_empty) {
         return Ok(Vec::new());
     }
     let mut compiled = compile(graph, corpus, group, FRONTIER_ENTRY_BYTES)?;
     if let Some(allowed) = &allowed {
-        compiled.cursors = std::mem::take(&mut compiled.cursors)
-            .into_iter()
-            .map(|cursor| Cursor {
-                stream: cursor.stream.restricted_to(allowed),
-                ..cursor
-            })
-            .collect();
+        compiled.restrict_to(allowed);
     }
     // A required leaf nothing can satisfy empties the intersection before
     // any posting entry is read.
@@ -154,6 +219,7 @@ pub(super) fn rank_streamed(
         &mut compiled.cursors,
         &mut window,
         &mut work,
+        join,
     );
     // Computed only while a PROFILE arm is armed (the closure rule of
     // [`crate::exec::count_fulltext_scan`]); the corpus-resolve half counts
@@ -235,47 +301,42 @@ fn merge(
     cursors: &mut [Cursor<'_>],
     window: &mut TopWindow,
     work: &mut crate::metrics::FulltextScanCounters,
+    join: Join,
 ) -> Result<()> {
-    // The cursors on one document come out in cursor order, which is
-    // query order.
-    let mut frontier = Frontier::new(cursors);
-    // Positioning read each source's first entry; a required leaf none of
-    // whose sources has a document (a phrase whose terms never line up)
-    // ends the scan here.
-    if scan.eval_root.has_unsatisfiable_must(&|leaf| {
-        cursors
-            .iter()
-            .zip(&frontier.heads)
-            .any(|(c, head)| c.leaf == leaf && head.is_some())
-    }) {
+    let Some(mut candidates) = Candidates::open(scan, cursors, join) else {
         return Ok(());
-    }
+    };
     let kind = scan.detail.entity_kind();
     let mut leaf_scores = LeafScores::new(scan.leaf_boosts.len());
     let mut at_doc: Vec<(usize, f64)> = Vec::new();
-    while let Some(doc) = frontier.take_next(cursors, &mut at_doc) {
-        leaf_scores.clear();
-        {
-            let mut fold = DocFold::new(scan.leaf_boosts, &mut leaf_scores);
-            for &(at, addend) in &at_doc {
-                let cursor = &cursors[at];
-                fold.add(cursor.leaf, cursor.field, addend);
+    // The candidate loop: fold, evaluate and offer every document either
+    // stream yields.
+    let offered: Result<()> = (|| {
+        while let Some(doc) = candidates.take_next(scan.graph, cursors, &mut at_doc)? {
+            leaf_scores.clear();
+            {
+                let mut fold = DocFold::new(scan.leaf_boosts, &mut leaf_scores);
+                for &(at, addend) in &at_doc {
+                    let cursor = &cursors[at];
+                    fold.add(cursor.leaf, cursor.field, addend);
+                }
+                fold.finish();
             }
-            fold.finish();
+            let Some(score) = scan.eval_root.eval(&leaf_scores) else {
+                continue;
+            };
+            work.docs_scored += 1;
+            let id = scan.corpus.docs[doc as usize];
+            // The lazy gate (ADR-0705, the vector scan's own): a row the
+            // window would not keep never reads its properties.
+            window.push_if_passes(score, id, || {
+                entity_filters_pass(scan.graph, kind, id, scan.filters)
+            })?;
         }
-        work.postings_read += at_doc.len() as u64;
-        let Some(score) = scan.eval_root.eval(&leaf_scores) else {
-            continue;
-        };
-        work.docs_scored += 1;
-        let id = scan.corpus.docs[doc as usize];
-        // The lazy gate (ADR-0705, the vector scan's own): a row the
-        // window would not keep never reads its properties.
-        window.push_if_passes(score, id, || {
-            entity_filters_pass(scan.graph, kind, id, scan.filters)
-        })?;
-    }
-    Ok(())
+        Ok(())
+    })();
+    work.postings_read += candidates.reads();
+    offered
 }
 
 #[cfg(test)]

@@ -197,6 +197,9 @@ pub(super) enum Source<'a> {
         idf: f64,
         stat: &'a FieldStats,
         avgdl: f64,
+        /// The list's document frequency, a construction-time fact the
+        /// merge's cost gate reads ([`Source::seekable_df`]).
+        df: usize,
     },
     /// A wildcard's matching lists, unioned: a constant 1.0 per document
     /// any of them carries, however many or how often.
@@ -214,10 +217,23 @@ impl<'a> Source<'a> {
         Source::Restricted(Restricted::new(self, allowed))
     }
 
+    /// The number of documents a stream that can seek (a posting list, or one
+    /// narrowed to an allowlist) will yield at most: the figure the merge's
+    /// cost gate weighs and the eligibility test of a leapfrog driver. `None`
+    /// for a lazily merged source (wildcard union, phrase), which only reads
+    /// up to a target.
+    pub(super) fn seekable_df(&self) -> Option<usize> {
+        match self {
+            Source::Weighted { df, .. } => Some(*df),
+            Source::Restricted(restricted) => restricted.seekable_df(),
+            Source::Union(_) | Source::Phrase(_) => None,
+        }
+    }
+
     /// The first remaining entry whose document is `>= target`: a posting
     /// list seeks to it, a lazily merged source (wildcard union, phrase)
     /// reads up to it.
-    fn next_ge(&mut self, target: u32) -> Option<(u32, f64)> {
+    pub(super) fn next_ge(&mut self, target: u32) -> Option<(u32, f64)> {
         if let Source::Weighted { postings, .. } = self {
             postings.seek_ge(target);
         }
@@ -241,6 +257,7 @@ impl Iterator for Source<'_> {
                 idf,
                 stat,
                 avgdl,
+                ..
             } => {
                 let (doc, tf) = postings.next()?;
                 let score = bm25_score(*weight, *idf, f64::from(tf), stat.doc_len(doc), *avgdl);
@@ -322,6 +339,15 @@ impl<'a> Restricted<'a> {
     }
 }
 
+impl Restricted<'_> {
+    /// At most the allowlist's size, and never more than the inner list.
+    fn seekable_df(&self) -> Option<usize> {
+        self.inner
+            .seekable_df()
+            .map(|df| df.min(self.allowed.len()))
+    }
+}
+
 impl Iterator for Restricted<'_> {
     type Item = (u32, f64);
 
@@ -365,6 +391,7 @@ pub(super) fn field_sources<'a>(
                         idf: bm25_idf(n, postings.df() as f64),
                         stat,
                         avgdl,
+                        df: postings.df(),
                     });
                 }
             }

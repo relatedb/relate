@@ -97,6 +97,29 @@ impl EvalGroup {
             .any(|c| c.occur == Occur::Must && !c.node.can_match(live))
     }
 
+    /// The leaves every admitted document must match: the `Must` spine, in
+    /// query order. A `Must` leaf is required; a `Must` group requires the
+    /// leaves of its own `Must` clauses (a group with none - a pure
+    /// `Should` group - requires no particular leaf, only that some
+    /// alternative matches); a `Should` or `MustNot` clause requires
+    /// nothing. [`Self::has_unsatisfiable_must`] and [`Self::can_match`]
+    /// walk the same spine for the narrower question of whether it can
+    /// still be satisfied.
+    pub(super) fn required_leaves(&self) -> Vec<usize> {
+        let mut required = Vec::new();
+        self.collect_required(&mut required);
+        required
+    }
+
+    fn collect_required(&self, required: &mut Vec<usize>) {
+        for clause in self.clauses.iter().filter(|c| c.occur == Occur::Must) {
+            match &clause.node {
+                EvalNode::Leaf(leaf) => required.push(*leaf),
+                EvalNode::Group(group) => group.collect_required(required),
+            }
+        }
+    }
+
     /// The necessary condition [`Self::eval`]'s admission rule imposes:
     /// every `Must` can match, or - with no `Must` - some `Should` can. A
     /// live stream is necessary, not sufficient (two live streams need not
@@ -155,6 +178,20 @@ pub(super) struct CompiledQuery<'a> {
     pub(super) eval: EvalGroup,
     pub(super) leaf_boosts: Vec<f64>,
     pub(super) cursors: Vec<Cursor<'a>>,
+}
+
+impl<'a> CompiledQuery<'a> {
+    /// Narrow every cursor's stream to the `allowed` documents (ascending),
+    /// keeping each cursor's leaf and field.
+    pub(super) fn restrict_to(&mut self, allowed: &'a [u32]) {
+        self.cursors = std::mem::take(&mut self.cursors)
+            .into_iter()
+            .map(|cursor| Cursor {
+                stream: cursor.stream.restricted_to(allowed),
+                ..cursor
+            })
+            .collect();
+    }
 }
 
 /// Compile `root` against `corpus`, charging each opened cursor plus its

@@ -7,6 +7,7 @@
 //! ranked-hit extractors, and the shared query-syntax rejection checks.
 
 use super::rows::{assert_syntax_error, run};
+use super::values::{params, string};
 
 /// Every result row as a `(String, f64)` score pair — the ranked-hit
 /// shape the fulltext test crates assert on (name plus score, best
@@ -283,4 +284,26 @@ pub fn assert_syntax_error_naming_char_on_both_paths(
             "{query} via queryNodes missing {needle}: {proc_err}"
         );
     }
+}
+
+/// One PROFILEd SEARCH over `label`'s fulltext `index` (`LIMIT 10`): the
+/// scan's work facts and the `(n.id, score)` answer rows. A `Param` source
+/// binds `query` as `$q`; a `Literal` source spells its own text inline.
+pub fn profile_search(
+    c: &mut relate::Connection,
+    label: &str,
+    index: &str,
+    query: &str,
+    source: QuerySource<'_>,
+) -> (relate::FulltextScanCounters, Vec<Vec<relate::Value>>) {
+    let text = format!(
+        "PROFILE {} SCORE AS s RETURN n.id AS id, s",
+        search_statement_from(label, index, source, AnalyzerOverride::Absent, 10)
+    );
+    let bindings = match source {
+        QuerySource::Literal(_) => Default::default(),
+        QuerySource::Param => params(&[("q", string(query))]),
+    };
+    let result = c.query_with_params(&text, bindings).unwrap();
+    (super::plan::fulltext_scan(&result), result.rows)
 }
