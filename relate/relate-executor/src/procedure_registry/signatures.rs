@@ -77,6 +77,28 @@ const AWAIT_INDEX_TIMEOUT: ProcArgMeta = ProcArgMeta::with_default(
 /// and `SHOW INDEXES`/`SHOW CONSTRAINTS` are the surface), and the
 /// `catalog-only` entries below are inventory rows the corpus lists but
 /// never calls — listed, with no engine operation behind them.
+const ALGO_REL_TYPES_ARG: ProcArgMeta = ProcArgMeta::described(
+    "relTypesAndDirections",
+    "Pipe-separated relationship type and direction filters (e.g. 'ROAD>', '<RAIL', 'KNOWS', or '' for any).",
+    "STRING",
+);
+const ALGO_WEIGHT_PROP_ARG: ProcArgMeta = ProcArgMeta::described(
+    "weightPropertyName",
+    "Relationship property holding the non-negative numeric edge weight.",
+    "STRING",
+);
+const ALGO_DEFAULT_WEIGHT_ARG: ProcArgMeta = ProcArgMeta::with_default(
+    "defaultWeight",
+    "Optional fallback weight when weightPropertyName is absent; null or NaN skips unweighted edges.",
+    "FLOAT",
+    "null",
+);
+const ALGO_WEIGHT_RETURN: ProcArgMeta = ProcArgMeta::described(
+    "weight",
+    "The total accumulated weight along path.",
+    "FLOAT",
+);
+
 pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
     // The compat-callables rows (ADR-0699): foreign procedure names
     // re-implemented as Cypher bodies by the query front-end (`relate_front::
@@ -92,28 +114,34 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
         .args(&[
             ProcArgMeta::described("startNode", "The source node of the weighted shortest path.", "NODE"),
             ProcArgMeta::described("endNode", "The target node of the weighted shortest path.", "NODE"),
-            ProcArgMeta::described(
-                "relTypesAndDirections",
-                "Pipe-separated relationship type and direction filters (e.g. 'ROAD>', '<RAIL', 'KNOWS', or '' for any).",
-                "STRING",
-            ),
-            ProcArgMeta::described(
-                "weightPropertyName",
-                "Relationship property holding the non-negative numeric edge weight.",
-                "STRING",
-            ),
-            ProcArgMeta::with_default(
-                "defaultWeight",
-                "Optional fallback weight when weightPropertyName is absent; null or NaN skips unweighted edges.",
-                "FLOAT",
-                "null",
-            ),
+            ALGO_REL_TYPES_ARG,
+            ALGO_WEIGHT_PROP_ARG,
+            ALGO_DEFAULT_WEIGHT_ARG,
         ])
         .returns(&[
             ProcArgMeta::described("path", "The minimum-weight path from startNode to endNode.", "PATH"),
-            ProcArgMeta::described("weight", "The total accumulated weight along path.", "FLOAT"),
+            ALGO_WEIGHT_RETURN,
         ])
         .rows(RowProducer::ApocAlgoDijkstra),
+    ProcSignature::read("apoc.algo.kShortestPaths")
+        .described("Computes up to k (1..=64) cheapest loopless weighted paths between startNode and endNode via Yen's algorithm over relationships matching relTypesAndDirections using non-negative numeric edge weights from weightPropertyName (with optional defaultWeight when the property is missing).")
+        .args(&[
+            ProcArgMeta::described("startNode", "The source node of the weighted shortest paths.", "NODE"),
+            ProcArgMeta::described("endNode", "The target node of the weighted shortest paths.", "NODE"),
+            ALGO_REL_TYPES_ARG,
+            ALGO_WEIGHT_PROP_ARG,
+            ProcArgMeta::described(
+                "k",
+                "Maximum number of loopless paths to return (1..=64).",
+                "INTEGER",
+            ),
+            ALGO_DEFAULT_WEIGHT_ARG,
+        ])
+        .returns(&[
+            ProcArgMeta::described("path", "One of the k cheapest loopless paths from startNode to endNode.", "PATH"),
+            ALGO_WEIGHT_RETURN,
+        ])
+        .rows(RowProducer::ApocAlgoKShortestPaths),
     ProcSignature::write("apoc.create.addLabels")
         .described("Compatibility (ADR-0699): adds the labels through Cypher's dynamic labels — `SET nodes:$(labels)`.")
         .writes()
