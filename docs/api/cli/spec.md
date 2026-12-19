@@ -1089,8 +1089,9 @@ next run. `disable` clears the record and later agent reports refuse.
 
 `relate agent-feedback` is the agent's channel: one structured report under
 the person's standing grant. It never prompts; without a live grant it
-refuses with `not_enabled` (exit 1) naming `relate feedback enable` (30 days
-per grant) and the install/upgrade ask. With a
+refuses with `not_enabled` (exit 1): one `Not sent: …` verdict, then the single
+next step, naming `relate feedback enable` (30 days per grant) and the
+install/upgrade ask. With a
 grant it sends through the pipeline and prints one compact JSON outcome
 document on stdout: `outcome` (`sent`, `skipped`, `rejected`, `failed`,
 `unknown`), `reason`, `message` (one plain sentence: whether the report went

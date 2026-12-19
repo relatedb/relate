@@ -213,6 +213,49 @@ impl Serialize for Reason {
     }
 }
 
+/// Declares one skipped reason's verdict and full wire message as
+/// associated consts from the same two literals, so the sentence the CLI
+/// refusal reuses can never drift from the one on the wire.
+macro_rules! skip_text {
+    ($verdict:ident, $message:ident, $lead:literal, $guide:literal) => {
+        const $verdict: &'static str = $lead;
+        const $message: &'static str = concat!($lead, " ", $guide);
+    };
+}
+
+impl SkipReason {
+    skip_text!(
+        NOT_ENABLED_VERDICT,
+        NOT_ENABLED_MESSAGE,
+        "Not sent: agent feedback is not enabled.",
+        "Only the person can grant it, at a terminal."
+    );
+    skip_text!(
+        EXPIRED_VERDICT,
+        EXPIRED_MESSAGE,
+        "Not sent: the feedback grant has expired.",
+        "Only the person can renew it, at a terminal."
+    );
+
+    /// Whether the report went out and why, without the guidance sentence.
+    /// The CLI refusal pairs it with its own next step, so the guidance is
+    /// stated once.
+    pub fn verdict(self) -> &'static str {
+        match self {
+            Self::NotEnabled => Self::NOT_ENABLED_VERDICT,
+            Self::AuthorizationExpired => Self::EXPIRED_VERDICT,
+        }
+    }
+
+    /// The verdict and the guidance as one wire sentence.
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::NotEnabled => Self::NOT_ENABLED_MESSAGE,
+            Self::AuthorizationExpired => Self::EXPIRED_MESSAGE,
+        }
+    }
+}
+
 impl Reason {
     /// The snake_case word this reason carries on the wire.
     pub fn as_str(self) -> &'static str {
@@ -240,14 +283,7 @@ impl Reason {
                 "Feedback sent: the sink confirmed the report. It can take a few minutes to \
                  appear in the maintainers' dashboard."
             }
-            Reason::Skipped(SkipReason::NotEnabled) => {
-                "Not sent: agent feedback is not enabled. Only the person can grant it, at a \
-                 terminal."
-            }
-            Reason::Skipped(SkipReason::AuthorizationExpired) => {
-                "Not sent: the feedback grant has expired. Only the person can renew it, at a \
-                 terminal."
-            }
+            Reason::Skipped(skip) => skip.message(),
             Reason::Rejected(LocalRejectionReason::InvalidInput) => {
                 "Not sent: the report was refused locally as invalid input; see violations."
             }
@@ -354,6 +390,24 @@ mod tests {
                 "{reason:?} has no message"
             );
             assert_eq!(outcome.is_success(), reason == Reason::Sent, "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn a_skip_message_is_its_verdict_then_its_guidance() {
+        for skip in [SkipReason::NotEnabled, SkipReason::AuthorizationExpired] {
+            let (verdict, message) = (skip.verdict(), skip.message());
+            assert!(verdict.starts_with("Not sent: "), "{skip:?}: {verdict}");
+            let guidance = message
+                .strip_prefix(verdict)
+                .and_then(|rest| rest.strip_prefix(' '))
+                .unwrap_or_else(|| panic!("{skip:?}: the message leads with its verdict"));
+            assert!(
+                !guidance.trim().is_empty(),
+                "{skip:?}: no guidance sentence"
+            );
+            assert!(!verdict.contains(guidance), "{skip:?}: {verdict}");
+            assert_eq!(Reason::Skipped(skip).message(), message, "{skip:?}");
         }
     }
 
