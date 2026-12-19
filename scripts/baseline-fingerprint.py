@@ -33,49 +33,61 @@ normalize_cpu_model = _env.normalize_cpu_model
 runner_label = _env.runner_label
 
 
+def _labelled_model(text: str, label: str) -> str | None:
+    """First non-empty `<label>: value` line of /proc/cpuinfo- or lscpu-shaped text."""
+    for line in text.splitlines():
+        if line.startswith(label) and ":" in line:
+            norm = normalize_cpu_model(line.split(":", 1)[1])
+            if norm:
+                return norm
+    return None
+
+
+def _probe_stdout(argv: list[str]) -> str | None:
+    """The stdout of a probe command; None when it cannot start or exits non-zero."""
+    try:
+        res = subprocess.run(
+            argv, capture_output=True, text=True, check=False, timeout=10
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return res.stdout if res.returncode == 0 else None
+
+
+def _read_text(path: str) -> str | None:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
 def detect_cpu_model() -> str | None:
     """Detect the host CPU model name, trimmed and whitespace-collapsed.
 
-    Reads `/proc/cpuinfo` on Linux, `sysctl -n machdep.cpu.brand_string` on
-    macOS, falling back to `platform.processor()`. Returns None if unresolvable.
+    One policy for every source, the same as `detect_cpu_model` in
+    testing/relate-query-latency/src/report.rs: each source is best-effort, a
+    source that is absent, fails or yields nothing falls through to the next, and
+    the result is None only when every source did. Never raises, never invents a
+    value. Sources, in order: `/proc/cpuinfo` (Linux x86), `lscpu` (Linux ARM),
+    `sysctl -n machdep.cpu.brand_string` (macOS), `platform.processor()` (Windows
+    reports its `PROCESSOR_IDENTIFIER` there). A source that does not exist on
+    the platform is simply absent, so it yields nothing.
     """
-    # Linux /proc/cpuinfo
-    try:
-        with open("/proc/cpuinfo", "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                if line.startswith("model name") and ":" in line:
-                    norm = normalize_cpu_model(line.split(":", 1)[1])
-                    if norm:
-                        return norm
-    except (OSError, UnicodeError):
-        pass
+    import platform
 
-    # macOS sysctl
-    if sys.platform == "darwin":
-        try:
-            res = subprocess.run(
-                ["sysctl", "-n", "machdep.cpu.brand_string"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if res.returncode == 0:
-                norm = normalize_cpu_model(res.stdout)
-                if norm:
-                    return norm
-        except OSError:
-            pass
-
-    # Fallback to platform.processor()
-    try:
-        import platform
-
-        norm = normalize_cpu_model(platform.processor())
-        if norm:
-            return norm
-    except Exception:
-        pass
-
+    sources = (
+        lambda: _labelled_model(_read_text("/proc/cpuinfo") or "", "model name"),
+        lambda: _labelled_model(_probe_stdout(["lscpu"]) or "", "Model name"),
+        lambda: normalize_cpu_model(
+            _probe_stdout(["sysctl", "-n", "machdep.cpu.brand_string"]) or ""
+        ),
+        lambda: normalize_cpu_model(platform.processor()),
+    )
+    for source in sources:
+        model = source()
+        if model:
+            return model
     return None
 
 

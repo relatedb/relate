@@ -142,6 +142,30 @@ class BaselineFingerprintTests(unittest.TestCase):
                 with mock.patch("builtins.open", side_effect=OSError):
                     self.assertIsNone(fp_mod.detect_cpu_model())
 
+    def test_detect_cpu_model_falls_through_to_lscpu_on_arm_linux(self) -> None:
+        from unittest import mock
+
+        arm_cpuinfo = "processor\t: 0\nCPU part\t: 0xd0c\n"
+        lscpu = mock.Mock(returncode=0, stdout="Architecture: aarch64\nModel name:  Neoverse-N1\n")
+        with mock.patch.object(fp_mod.sys, "platform", "linux"):
+            with mock.patch("builtins.open", mock.mock_open(read_data=arm_cpuinfo)):
+                with mock.patch("subprocess.run", return_value=lscpu):
+                    self.assertEqual(fp_mod.detect_cpu_model(), "Neoverse-N1")
+
+    def test_detect_cpu_model_never_raises_when_a_probe_fails(self) -> None:
+        from unittest import mock
+
+        import subprocess
+
+        with mock.patch.object(fp_mod.sys, "platform", "linux"):
+            with mock.patch("builtins.open", side_effect=OSError):
+                with mock.patch(
+                    "subprocess.run",
+                    side_effect=subprocess.TimeoutExpired("lscpu", 10),
+                ):
+                    with mock.patch("platform.processor", return_value="x86_64"):
+                        self.assertEqual(fp_mod.detect_cpu_model(), "x86_64")
+
     def test_stamp_tolerates_a_list_valued_ops_knob(self) -> None:
         """The bulk report's `config.ops` is the list of op ids measured."""
         with tempfile.TemporaryDirectory() as tmp:

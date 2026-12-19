@@ -33,7 +33,7 @@ pub struct Report {
     /// The process's peak RSS, or `null` when no sample was available
     /// (unsupported platform, or the platform query failed).
     pub peak_rss_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_model: Option<String>,
     pub queries: Vec<QueryOutcome>,
 }
@@ -176,37 +176,67 @@ pub fn normalize_cpu_model(raw: &str) -> Option<String> {
     }
 }
 
+/// The first non-empty value of a `<label>: value` line in `/proc/cpuinfo`-
+/// or `lscpu`-shaped text (`model name` / `Model name`).
+#[cfg(any(target_os = "linux", test))]
+fn labelled_model(content: &str, label: &str) -> Option<String> {
+    content
+        .lines()
+        .filter(|line| line.starts_with(label))
+        .filter_map(|line| line.split_once(':'))
+        .find_map(|(_, model)| normalize_cpu_model(model))
+}
+
+/// The stdout of a probe command, `None` when it cannot start or exits non-zero.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn probe_stdout(program: &str, args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
 /// Detect the host CPU model name, trimmed and whitespace-collapsed.
+///
+/// One policy for every source, the same as `detect_cpu_model` in
+/// `scripts/baseline-fingerprint.py`: each source is best-effort, a source
+/// that is absent, fails or yields nothing falls through to the next, and the
+/// result is `None` only when every source did. It never errors and never
+/// invents a value. Sources, in order: `/proc/cpuinfo` (Linux x86), `lscpu`
+/// (Linux ARM), `sysctl -n machdep.cpu.brand_string` (macOS),
+/// `PROCESSOR_IDENTIFIER` (Windows).
 pub fn detect_cpu_model() -> Option<String> {
+    host_cpu_model().and_then(|raw| normalize_cpu_model(&raw))
+}
+
+/// The first source that yields a non-empty model, raw.
+fn host_cpu_model() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
-        if let Ok(content) = std::fs::read_to_string("/proc/cpuinfo") {
-            for line in content.lines() {
-                if line.starts_with("model name") {
-                    if let Some((_, model)) = line.split_once(':') {
-                        if let Some(norm) = normalize_cpu_model(model) {
-                            return Some(norm);
-                        }
-                    }
-                }
-            }
-        }
+        std::fs::read_to_string("/proc/cpuinfo")
+            .ok()
+            .and_then(|content| labelled_model(&content, "model name"))
+            .or_else(|| {
+                probe_stdout("lscpu", &[]).and_then(|out| labelled_model(&out, "Model name"))
+            })
     }
     #[cfg(target_os = "macos")]
     {
-        if let Ok(output) = std::process::Command::new("sysctl")
-            .args(["-n", "machdep.cpu.brand_string"])
-            .output()
-        {
-            if output.status.success() {
-                let s = String::from_utf8_lossy(&output.stdout);
-                if let Some(norm) = normalize_cpu_model(&s) {
-                    return Some(norm);
-                }
-            }
-        }
+        probe_stdout("sysctl", &["-n", "machdep.cpu.brand_string"])
+            .filter(|out| normalize_cpu_model(out).is_some())
     }
-    None
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var("PROCESSOR_IDENTIFIER").ok()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -288,6 +318,37 @@ mod tests {
         );
         assert!(v["queries"][0].get("detail").is_none());
         assert!(v.get("cpu_model").is_none());
+    }
+
+    #[test]
+    fn cpuinfo_and_lscpu_text_yield_the_first_non_empty_model() {
+        assert_eq!(
+            labelled_model(
+                "processor\t: 0\nmodel name\t:   \nmodel name\t: AMD EPYC 7763  64-Core\n",
+                "model name"
+            ),
+            Some("AMD EPYC 7763 64-Core".to_string())
+        );
+        assert_eq!(
+            labelled_model("processor\t: 0\nCPU part\t: 0xd0c\n", "model name"),
+            None
+        );
+        assert_eq!(
+            labelled_model(
+                "Architecture: aarch64\nModel name:   Neoverse-N1\n",
+                "Model name"
+            ),
+            Some("Neoverse-N1".to_string())
+        );
+        assert_eq!(
+            labelled_model("Architecture: aarch64\n", "Model name"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_probe_that_cannot_start_is_none_not_an_error() {
+        assert_eq!(probe_stdout("relate-no-such-probe-binary", &[]), None);
     }
 
     #[test]
