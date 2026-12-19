@@ -109,6 +109,14 @@ class QueryLatencyFreezeTests(unittest.TestCase):
         self.assertEqual(result.process.returncode, 1)
         self.assertIn("q1 report has no db_hits", result.process.stderr)
 
+    def test_envelope_refuses_a_report_without_engine_latency(self):
+        for stat in ("p50_ns", "mean_ns"):
+            q = query(7, "upstream", 1_000_000)
+            del q["engine"][stat]
+            result = self.run_freeze([report([q])])
+            self.assertEqual(result.process.returncode, 1, stat)
+            self.assertIn(f"q7/upstream report has no engine.{stat}", result.process.stderr)
+
     def test_envelope_refuses_mixed_environment_classes(self):
         other = LOCAL_ENV
         result = self.run_freeze([
@@ -165,6 +173,35 @@ class QueryLatencyCompareTests(unittest.TestCase):
         status, diags = ql_compare.verdict(self.base(), report([q, query(19, "upstream", 130_000_000)]))
         self.assertEqual(status, "fail")
         self.assertTrue(any("missing db_hits" in d for d in diags), diags)
+
+    def test_a_non_numeric_report_p50_is_a_hard_failure(self):
+        q = query(1, "upstream", 200_000)
+        q["engine"]["p50_ns"] = "fast"
+        status, diags = ql_compare.verdict(self.base(), report([q, query(19, "upstream", 130_000_000)]))
+        self.assertEqual(status, "fail")
+        self.assertTrue(any("non-numeric engine.p50_ns" in d for d in diags), diags)
+
+    def test_a_corrupted_envelope_db_hits_is_a_hard_failure(self):
+        base = self.base()
+        base["queries"][0]["db_hits"] = None
+        rep = report([query(1, "upstream", 200_000), query(19, "upstream", 130_000_000)])
+        status, diags = ql_compare.verdict(base, rep)
+        self.assertEqual(status, "fail")
+        self.assertTrue(any("envelope entry has non-numeric db_hits" in d for d in diags), diags)
+
+    def test_a_duplicate_report_key_is_a_hard_failure(self):
+        # The second q1 would silently replace the first in a keyed view.
+        dup = report([query(1, "upstream", 200_000), query(1, "upstream", 200_000), query(19, "upstream", 130_000_000)])
+        status, diags = ql_compare.verdict(self.base(), dup)
+        self.assertEqual(status, "fail")
+        self.assertTrue(any("report: duplicate (qid, index_profile) entry q1/upstream" in d for d in diags), diags)
+
+    def test_a_duplicate_envelope_key_is_a_hard_failure(self):
+        base = self.base()
+        base["queries"].append(dict(base["queries"][0]))
+        status, diags = ql_compare.verdict(base, report([query(1, "upstream", 200_000), query(19, "upstream", 130_000_000)]))
+        self.assertEqual(status, "fail")
+        self.assertTrue(any(d.startswith("envelope: duplicate") for d in diags), diags)
 
     def test_an_envelope_without_db_hits_skips_the_band(self):
         base = self.base()

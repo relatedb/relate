@@ -68,8 +68,16 @@ def check_compatible(reports: list[tuple[Path, dict]]) -> list[str]:
         # A report without db_hits is a pre-field run: refuse it, so an
         # envelope never silently freezes a zero store-read ceiling.
         for q in rep.get("queries") or []:
-            if not isinstance(q.get("db_hits"), int):
+            if isinstance(q.get("db_hits"), bool) or not isinstance(q.get("db_hits"), int):
                 problems.append(f"{path}: q{q.get('qid')} report has no db_hits")
+            # The same refusal for the engine elapsed: a missing p50 or mean
+            # must never default to 0 and freeze a zero latency ceiling.
+            for stat in ("p50_ns", "mean_ns"):
+                value = (q.get("engine") or {}).get(stat)
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    problems.append(
+                        f"{path}: q{q.get('qid')}/{q.get('index_profile')} report has no engine.{stat}"
+                    )
     return problems
 
 
@@ -106,10 +114,10 @@ def envelope(reports: list[tuple[Path, dict]]) -> dict:
                     "rows": q.get("rows"),
                 },
             )
-            # Engine elapsed is non-negative: max over zeros and every
-            # run's value keeps the worst of N.
-            entry["p50_ms"] = max(entry["p50_ms"], engine.get("p50_ns", 0) / 1e6)
-            entry["mean_ms"] = max(entry["mean_ms"], engine.get("mean_ns", 0) / 1e6)
+            # check_compatible refused any report without both stats, so the
+            # lookups are total; the 0.0 seeds keep the worst of N.
+            entry["p50_ms"] = max(entry["p50_ms"], engine["p50_ns"] / 1e6)
+            entry["mean_ms"] = max(entry["mean_ms"], engine["mean_ns"] / 1e6)
             entry["db_hits"] = max(entry["db_hits"], q["db_hits"])
         rss = rep.get("peak_rss_bytes")
         if rss is not None:
