@@ -83,6 +83,7 @@ mod help;
 mod import_cmd;
 #[cfg(feature = "info")]
 mod info_cmd;
+mod param_cmd;
 mod params;
 mod parse_error;
 // The ADR-0199 statement-progress report: Position and Progress, the

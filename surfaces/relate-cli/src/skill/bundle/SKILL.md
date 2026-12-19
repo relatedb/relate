@@ -154,7 +154,9 @@ what the graph actually holds.
   statement. Example:
   `relate query --database ./db --namespace system -c 'SHOW DATABASES'`.
 - REPL dot-commands: `.help .quit .exit .begin .commit .rollback
-  .checkpoint .info .timer on|off`. `.info` prints store metadata (persistent
+  .checkpoint .info .timer on|off .param`. `.param {k: expr}` /
+  `.param NAME => expr` set typed session parameters, bare `.param` lists
+  them, `.param clear` drops them. `.info` prints store metadata (persistent
   databases), exact live node/rel counts, and the index/constraint catalog —
   read-only, safe to run anytime. REPL editing is readline-style with
   in-session
