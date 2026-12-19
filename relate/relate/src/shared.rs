@@ -209,6 +209,8 @@ pub(crate) struct Shared {
     /// The peak transient bytes of the latest load: set by the open, then
     /// replaced by each follower gap reload ([`Database::open_peak_transient_bytes`]).
     pub(crate) open_peak_transient_bytes: AtomicU64,
+    /// Store-wide live transaction registry (ADR-0948).
+    pub(crate) tx_registry: Arc<crate::tx_registry::LiveTransactionRegistry>,
     /// Timer workers and one-shot rotation checkpoints. Joined from
     /// [`crate::Database`]'s drop before this `Arc` can release the store lock.
     pub(crate) background: Mutex<Vec<JoinHandle<()>>>,
@@ -340,6 +342,7 @@ impl Shared {
             token_epoch,
             token_changes,
             ontology: ontology::OntologySlot::new(open.ontology),
+            tx_registry: Arc::new(crate::tx_registry::LiveTransactionRegistry::new()),
             follow_health: Mutex::new(FollowHealth::healthy()),
             follow_ctl: BgWorker::new("relate-follow"),
             open_peak_transient_bytes: AtomicU64::new(open.open_peak_transient_bytes),

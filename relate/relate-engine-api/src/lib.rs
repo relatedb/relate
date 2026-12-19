@@ -8,6 +8,7 @@
 
 pub mod graph_type;
 pub mod redo;
+pub mod tx_registry;
 
 mod catalog_image;
 mod commit;
@@ -35,6 +36,10 @@ pub use redo::{
     legacy_property_encoding, props_from_json, props_json, split_legacy_property_encoding,
     CatalogName, IndexDetailSpec, IndexKindSpec, OntologyOp, PullKind, RedoOp, WriteTarget,
     MAX_ONTOLOGY_SPEC_BYTES,
+};
+pub use tx_registry::{
+    LiveQueryProgress, LiveQuerySnapshot, LiveTransactionSnapshot, QueryProgressSnapshot,
+    TerminateOutcome, TransactionRegistry, TransactionStatus,
 };
 pub use writable::{WritableQueryEngine, WriteRequest};
 pub use write::{CommitGroup, CommittedSlot, FollowBatch, WriteEngine};

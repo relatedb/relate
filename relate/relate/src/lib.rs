@@ -42,6 +42,7 @@ pub mod test_opts;
 mod tests;
 mod token_budget;
 mod token_changes;
+pub(crate) mod tx_registry;
 mod typed_value;
 
 use std::path::PathBuf;

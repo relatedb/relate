@@ -65,6 +65,8 @@ impl DerefMut for InMemoryQueryEngine {
 fn exec_request<'a>(statement: &StatementContext<'a>) -> ExecRequest<'a> {
     ExecRequest {
         principal: statement.principal,
+        tx_registry: statement.tx_registry,
+        query_progress: statement.query_progress,
         ..ExecRequest::new(statement.plan, statement.params, statement.query_text)
     }
 }

@@ -403,6 +403,13 @@ impl TransactionClock {
     pub fn begin() -> Self {
         Self(ClockReading::wall_clock())
     }
+
+    /// The UTC instant in nanoseconds since UNIX epoch.
+    pub fn epoch_nanos(&self) -> i128 {
+        let secs = self.0.utc.and_utc().timestamp() as i128;
+        let subsec = self.0.utc.and_utc().timestamp_subsec_nanos() as i128;
+        secs * 1_000_000_000 + subsec
+    }
 }
 
 /// Pins `date()` / `datetime()` / `time()` to one instant for a statement,

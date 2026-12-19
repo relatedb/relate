@@ -53,6 +53,8 @@ fn read_at<E: QueryEngine>(engine: &E, snapshot_ts: u64) -> Result<E::Output> {
             principal: None,
             cancel: None,
             ontology_document: None,
+            tx_registry: None,
+            query_progress: None,
         },
     })
 }

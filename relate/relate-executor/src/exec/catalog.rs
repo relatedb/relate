@@ -629,6 +629,7 @@ pub(crate) fn execute_catalog(
                 std::mem::take(&mut rows),
                 clause,
                 params,
+                qctx,
             )?)
         }
         C::ShowDatabases(c) => {

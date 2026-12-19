@@ -459,25 +459,35 @@ namespace.
 
 A bare `SHOW TRANSACTIONS` renders the seven default columns
 (`transactionId`, `currentQuery`, `database`, `username`, `status`,
-`connectionId`, `clientAddress`) for the one self row an embedded engine
-holds. `YIELD *` renders all forty columns live CE 2026.10.1 carries,
-alphabetical (live's order), and every name is valid in a named `YIELD`,
-`RETURN` or `WHERE`; an unknown name is a SyntaxError. The zero-row result of
-`SHOW TRANSACTIONS '<id>' YIELD *` carries the same forty columns.
+`connectionId`, `clientAddress`) for active transactions across the store-wide
+live transaction registry (ADR-0948). `YIELD *` renders all forty columns live
+CE 2026.10.1 carries, alphabetical (live's order), and every name is valid in a
+named `YIELD`, `RETURN` or `WHERE`; an unknown name is a SyntaxError. The
+zero-row result of `SHOW TRANSACTIONS '<id>' YIELD *` carries the same forty
+columns.
 
-Filled from engine state: the seven defaults (`clientAddress` is Null under
-Cypher 25), `parameters` (the statement's own parameter map), `metaData`
-(empty map: there is no transaction-metadata API) and `currentQueryStatus`
-(`running`). Typed Null, because the engine keeps no state behind them and no
-value is fabricated: `activeLockCount`, `allocatedDirectBytes`, `cpuTime`,
-`currentQueryActiveLockCount`, `currentQueryAllocatedBytes`,
-`currentQueryCpuTime`, `currentQueryElapsedTime`, `currentQueryId`,
-`currentQueryIdleTime`, `currentQueryPageFaults`, `currentQueryPageHits`,
-`currentQueryProgress`, `currentQueryStartTime`, `currentQueryWaitTime`,
-`elapsedTime`, `estimatedUsedHeapMemory`, `idleTime`, `indexes`,
-`initializationStackTrace`, `outerTransactionId`, `pageFaults`, `pageHits`,
-`planner`, `protocol`, `requestUri`, `resourceInformation`, `runtime`,
-`startTime`, `statusDetails`, `waitTime`.
+Filled from engine state via the live transaction registry:
+- Transaction identity and session: `transactionId` (`<lowercased-database>-transaction-<id>`),
+  `database`, `username`, `connectionId` (empty string for embedded connections),
+  `protocol` (`"embedded"`), `status` (`Running` or `Terminated`), and `statusDetails` (`""`).
+- Transaction timing: `startTime` (`DateTime` UTC) and `elapsedTime` (`Duration`).
+- Transaction metadata: `metaData` map (attached via `tx.setMetaData`).
+- Active query observability (when a query is executing; Null when idle): `currentQuery`,
+  `currentQueryId` (`query-<id>`), `currentQueryStartTime` (`DateTime` UTC),
+  `currentQueryElapsedTime` (`Duration`), `currentQueryStatus` (`"running"`),
+  `parameters` map, and `currentQueryProgress` (an 11-key map of atomic activity
+  counters: `fileLinesRead`, `labelsAdded`, `labelsRemoved`, `nodesCreated`,
+  `nodesDeleted`, `propertiesSet`, `relationshipsCreated`, `relationshipsDeleted`,
+  `transactionsCommitted`, `transactionsRolledBack`, `transactionsStarted`).
+
+Typed Null, because the engine keeps no state behind them and no value is
+fabricated: `activeLockCount`, `allocatedDirectBytes`, `clientAddress` (Null
+under Cypher 25), `cpuTime`, `currentQueryActiveLockCount`,
+`currentQueryAllocatedBytes`, `currentQueryCpuTime`, `currentQueryIdleTime`,
+`currentQueryPageFaults`, `currentQueryPageHits`, `currentQueryWaitTime`,
+`estimatedUsedHeapMemory`, `idleTime`, `indexes`, `initializationStackTrace`,
+`outerTransactionId`, `pageFaults`, `pageHits`, `planner`, `requestUri`,
+`resourceInformation`, `runtime`, `waitTime`.
 
 ```cypher
 SHOW TRANSACTIONS YIELD currentQueryStatus, parameters, elapsedTime

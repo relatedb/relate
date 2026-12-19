@@ -589,6 +589,16 @@ impl<'a> ExecGraph<'a> {
         Row::new()
     }
 
+    /// Attach live query progress counters to the write scratch if one is open.
+    pub(crate) fn set_query_progress(
+        &self,
+        progress: Option<std::sync::Arc<relate_engine_api::LiveQueryProgress>>,
+    ) {
+        if let Some(scratch) = self.scratch {
+            scratch.borrow_mut().set_progress(progress);
+        }
+    }
+
     /// Record names the statement declares: the `__`-prefixed ones are the
     /// statement's own, not the executor's. Called only by the statement-entry
     /// plan walk ([`crate::exec::scope::declare_plan_names`]).

@@ -54,6 +54,11 @@ pub enum ListedNamespace {
 }
 
 impl ListedNamespace {
+    /// The canonical (lowercase) namespace name.
+    pub fn as_str(self) -> &'static str {
+        self.namespace().as_str()
+    }
+
     /// The namespace this listed form stands for.
     pub fn namespace(self) -> Namespace {
         match self {

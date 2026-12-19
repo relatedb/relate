@@ -443,6 +443,10 @@ pub struct ExecRequest<'a> {
     /// feature is off, when admission declined physical lowering, or when
     /// profiling.
     pub physical: Option<&'a crate::physical::PhysicalPlan>,
+    /// ADR-0948: store-wide live transaction registry for SHOW/TERMINATE TRANSACTIONS.
+    pub tx_registry: Option<&'a dyn relate_engine_api::TransactionRegistry>,
+    /// ADR-0948: live query progress counters mirrored during statement execution.
+    pub query_progress: Option<&'a std::sync::Arc<relate_engine_api::LiveQueryProgress>>,
 }
 
 impl<'a> ExecRequest<'a> {
@@ -463,6 +467,8 @@ impl<'a> ExecRequest<'a> {
             batch_commit: None,
             plan_metrics: None,
             physical: None,
+            tx_registry: None,
+            query_progress: None,
         }
     }
 }
@@ -605,9 +611,12 @@ fn begin_statement_entry<'q>(
     let clock = QueryClockGuard::within(graph.transaction_clock());
     let membership_index = crate::eval::MembershipIndexGuard::enter();
     let attempted = plan_mutates_store(request.plan);
+    graph.set_query_progress(request.query_progress.cloned());
     let ctx = QueryCtx::new(request.query_text)
         .with_principal(request.principal)
-        .with_batch_commit(request.batch_commit);
+        .with_batch_commit(request.batch_commit)
+        .with_tx_registry(request.tx_registry)
+        .with_query_progress(request.query_progress);
     Ok(StatementEntry {
         root,
         attempted,
@@ -633,6 +642,7 @@ pub(crate) fn finish_statement(
     graph: &ExecGraph<'_>,
     attempted: bool,
 ) -> Result<QueryResult> {
+    graph.set_query_progress(None);
     result.effect = StatementEffect::from_facts(attempted, graph.applied_ops() > 0);
     result.notifications = graph.take_notifications();
     let result = finish_tokens(result)?;

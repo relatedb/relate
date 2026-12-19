@@ -79,13 +79,14 @@ pub(crate) fn commit_write(
     admitted: &crate::plan_coherence::AdmittedPlan,
     parse_plan_ns: u64,
     cancel: &CancelToken,
+    txn_id: u64,
 ) -> Result<crate::plan_coherence::Coherent<(ExecResult, Option<u64>)>> {
     match BulkBatchPlan::prepare(shared, admitted)? {
         crate::plan_coherence::Coherent::Ready(Some(plan)) => plan
             .run(shared, request.params, parse_plan_ns, cancel)
             .map(crate::plan_coherence::Coherent::Ready),
         crate::plan_coherence::Coherent::Ready(None) => {
-            commit_optimistic(shared, request, admitted, parse_plan_ns, cancel)
+            commit_optimistic(shared, request, admitted, parse_plan_ns, cancel, txn_id)
         }
         crate::plan_coherence::Coherent::StalePlan => {
             Ok(crate::plan_coherence::Coherent::StalePlan)
@@ -225,12 +226,12 @@ fn commit_optimistic(
     admitted: &crate::plan_coherence::AdmittedPlan,
     parse_plan_ns: u64,
     cancel: &CancelToken,
+    txn_id: u64,
 ) -> Result<crate::plan_coherence::Coherent<(ExecResult, Option<u64>)>> {
     // ADR-0837 §1: the commit gate, entered before the pin and held
     // through the WAL append, so the state it validates is the state that
     // lands.
     let ticket = shared.commit_gate.enter(cancel)?;
-    let txn_id = shared.next_txn_id.fetch_add(1, Ordering::SeqCst);
     let crate::plan_coherence::Coherent::Ready(run) =
         run_pinned(shared, request, admitted, &ticket, cancel)?
     else {

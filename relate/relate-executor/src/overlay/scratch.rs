@@ -111,6 +111,7 @@ pub struct WriteScratch {
     /// transaction (ADR-0797). Transaction-spanning, so it lives beside the
     /// log rather than in the per-statement state.
     pub(super) existence_deferral: ExistenceDeferral,
+    pub(super) progress: Option<Arc<relate_engine_api::LiveQueryProgress>>,
 }
 
 /// Where a scratch stands on commit-deferred property-existence checks
@@ -168,6 +169,7 @@ impl Clone for WriteScratch {
             catalog_epoch: self.catalog_epoch,
             unique_specs: self.unique_specs.clone(),
             existence_deferral: self.existence_deferral,
+            progress: self.progress.clone(),
         };
         // One walk, and only while a ledger is installed. Later writes add
         // a delta on top of this total.
@@ -215,6 +217,7 @@ impl WriteScratch {
             catalog_epoch,
             unique_specs: None,
             existence_deferral,
+            progress: None,
         }
     }
 
@@ -483,6 +486,14 @@ impl WriteScratch {
         std::mem::take(&mut self.statement.notifications)
     }
 
+    pub fn set_progress(&mut self, progress: Option<Arc<relate_engine_api::LiveQueryProgress>>) {
+        self.progress = progress;
+    }
+
+    pub fn progress(&self) -> Option<&Arc<relate_engine_api::LiveQueryProgress>> {
+        self.progress.as_ref()
+    }
+
     /// The statement-entry reset of the statement-spanning state: the
     /// ADR-0309 mutation counters and the ADR-0402 applied-change count
     /// restart together, as one unit, because both describe one statement
@@ -491,6 +502,7 @@ impl WriteScratch {
     /// therefore reads this statement's facts only.
     pub(crate) fn reset_statement(&mut self) {
         self.statement = StatementState::default();
+        self.progress = None;
     }
 
     /// The ADR-0309 update counters, derived from the redo op at the one
@@ -505,6 +517,40 @@ impl WriteScratch {
     /// arm, so the two registration sites cannot drift — the fact the delete
     /// verbs' net-or-count decision reads (REL8-1188).
     fn account_update_counters(&mut self, op: &RedoOp) {
+        if let Some(p) = &self.progress {
+            match op {
+                RedoOp::CreateNode {
+                    labels, properties, ..
+                } => {
+                    p.add_nodes_created(1);
+                    p.add_labels_added(distinct_labels(labels).len() as u64);
+                    p.add_properties_set(properties.len() as u64);
+                }
+                RedoOp::CreateRel { properties, .. } => {
+                    p.add_relationships_created(1);
+                    p.add_properties_set(properties.len() as u64);
+                }
+                RedoOp::DeleteNode { .. } => {
+                    p.add_nodes_deleted(1);
+                }
+                RedoOp::DeleteRel { .. } => {
+                    p.add_relationships_deleted(1);
+                }
+                RedoOp::AddLabels { labels, .. } => {
+                    p.add_labels_added(distinct_labels(labels).len() as u64);
+                }
+                RedoOp::RemoveLabels { labels, .. } => {
+                    p.add_labels_removed(distinct_labels(labels).len() as u64);
+                }
+                RedoOp::SetNodeProp { .. }
+                | RedoOp::RemoveNodeProp { .. }
+                | RedoOp::SetRelProp { .. }
+                | RedoOp::RemoveRelProp { .. } => {
+                    p.add_properties_set(1);
+                }
+                _ => {}
+            }
+        }
         match op {
             RedoOp::CreateNode {
                 id,

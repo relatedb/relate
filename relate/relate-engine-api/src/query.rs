@@ -3,11 +3,13 @@
 //! `writable.rs`.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use relate_core::{CancelToken, Result, Value};
 use relate_planner::{LogicalPlan, PatternStats};
 
 use crate::catalog_image::SchemaSnapshot;
+use crate::tx_registry::{LiveQueryProgress, TransactionRegistry};
 
 /// What every request names about the statement it runs: the plan the
 /// facade has already planned and the inputs it ran with.
@@ -18,6 +20,8 @@ pub struct StatementContext<'a> {
     pub principal: Option<&'a str>,
     pub cancel: Option<&'a CancelToken>,
     pub ontology_document: Option<&'a str>,
+    pub tx_registry: Option<&'a dyn TransactionRegistry>,
+    pub query_progress: Option<&'a Arc<LiveQueryProgress>>,
 }
 
 /// A read the facade has already planned and admitted.

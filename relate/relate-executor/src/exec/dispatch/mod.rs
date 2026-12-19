@@ -164,7 +164,8 @@ fn run_clauses_mode(
     let ctx = ExecCtx::new(graph, params)
         .with_principal(qctx.principal)
         .with_strategies(strategies)
-        .with_scope_consts(&value_consts);
+        .with_scope_consts(&value_consts)
+        .with_query_progress(qctx.query_progress);
     // ADR-0895: a closed `WHERE` conjunct that must fail fails the statement
     // when its filter starts, before any row is read, and whichever route
     // runs the part; a filter a closed `false` conjunct kills runs as

@@ -180,6 +180,7 @@ mod labs680_safe_mode;
 mod labs801_reltype_ids;
 mod labs832_phase_envelope;
 mod legacy_store_untouched;
+mod live_transactions;
 mod load_csv;
 mod load_csv_bom;
 mod load_csv_in_transactions;

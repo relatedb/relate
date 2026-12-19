@@ -119,13 +119,21 @@ fn show_transactions_rejects_an_unknown_yield_column() {
 const FILLED_TRANSACTION_COLUMNS: &[&str] = &[
     "connectionId",
     "currentQuery",
-    "database",
-    "status",
-    "transactionId",
-    "username",
+    "currentQueryElapsedTime",
+    "currentQueryId",
+    "currentQueryProgress",
+    "currentQueryStartTime",
     "currentQueryStatus",
+    "database",
+    "elapsedTime",
     "metaData",
     "parameters",
+    "protocol",
+    "startTime",
+    "status",
+    "statusDetails",
+    "transactionId",
+    "username",
 ];
 
 /// `YIELD *` carries every live column, alphabetical, matched or not, and a
@@ -154,11 +162,22 @@ fn show_transactions_yield_star_carries_every_live_column() {
     }
     // A named YIELD of a non-default column: a typed Null where the engine
     // has no state, a real value where it has.
-    assert_eq!(
+    assert!(matches!(
         scalar_one(
             &mut conn,
             "SHOW TRANSACTIONS YIELD elapsedTime RETURN elapsedTime"
         ),
+        Value::Temporal(t) if matches!(*t, relate::Temporal::Duration { .. })
+    ));
+    assert!(matches!(
+        scalar_one(
+            &mut conn,
+            "SHOW TRANSACTIONS YIELD startTime RETURN startTime"
+        ),
+        Value::Temporal(t) if matches!(*t, relate::Temporal::DateTime { .. })
+    ));
+    assert_eq!(
+        scalar_one(&mut conn, "SHOW TRANSACTIONS YIELD cpuTime RETURN cpuTime"),
         Value::Null
     );
     assert_eq!(
@@ -168,16 +187,13 @@ fn show_transactions_yield_star_carries_every_live_column() {
         ),
         Value::String("running".into())
     );
-    // Live: `YIELD * RETURN elapsedTime` and `YIELD * WHERE elapsedTime IS
+    // Live: `YIELD * RETURN cpuTime` and `YIELD * WHERE cpuTime IS
     // NULL` bring every column into scope.
     assert_eq!(
-        scalar_one(&mut conn, "SHOW TRANSACTIONS YIELD * RETURN elapsedTime"),
+        scalar_one(&mut conn, "SHOW TRANSACTIONS YIELD * RETURN cpuTime"),
         Value::Null
     );
-    let matched = run(
-        &mut conn,
-        "SHOW TRANSACTIONS YIELD * WHERE elapsedTime IS NULL",
-    );
+    let matched = run(&mut conn, "SHOW TRANSACTIONS YIELD * WHERE cpuTime IS NULL");
     assert_eq!(matched.rows.len(), 1);
 }
 

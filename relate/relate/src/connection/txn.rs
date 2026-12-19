@@ -314,7 +314,7 @@ impl<Pre, E> TxnHealth<Pre, E> {
 /// write batch (ADR-0642) that runs on the same overlay state.
 pub(crate) struct OpenTxn {
     health: RefCell<TxnHealth>,
-    txn_id: u64,
+    pub(crate) txn_id: u64,
     /// The transaction's write overlay; `pull_local_alive` and `dispatch`
     /// in the parent module read it too.
     pub(super) scratch: RefCell<WriteScratch>,
@@ -347,6 +347,8 @@ pub(crate) struct OpenTxn {
     /// statement's clock pin carries it, so `<kind>.transaction()` is one
     /// instant for the whole transaction.
     clock: TransactionClock,
+    /// Live transaction registry handle for explicit transactions.
+    pub(crate) registration: Option<crate::tx_registry::ExplicitTxnRegistration>,
 }
 
 impl OpenTxn {
@@ -390,6 +392,13 @@ impl OpenTxn {
     /// The failed-transaction gate: the one spelling of the refusal
     /// every statement path raises before touching a failed transaction.
     pub(super) fn refuse_if_failed(&self) -> Result<()> {
+        if self
+            .registration
+            .as_ref()
+            .is_some_and(|r| r.is_terminated())
+        {
+            return Err(Error::cancelled());
+        }
         self.health
             .borrow()
             .refuse_if_failed()
@@ -458,6 +467,7 @@ pub(super) struct TxnRun<'a> {
     /// `DispatchCtx` holds for the dispatch epilogue, already coerced to
     /// the sink trait in `run_query` (the one coercion site).
     pub(super) profile_metrics: Option<&'a dyn relate_executor::PlanMetricsSink>,
+    pub(super) query_progress: Option<&'a Arc<relate_engine_api::LiveQueryProgress>>,
 }
 
 impl Connection {
@@ -523,15 +533,29 @@ impl Connection {
         if mode.defers_existence() {
             scratch.defer_existence_to_commit();
         }
+        let clock = TransactionClock::begin();
+        let metadata = TxMetadata::default();
+        let registration = if mode == TxnMode::Explicit {
+            Some(self.inner.tx_registry.register_explicit(
+                txn_id,
+                self.namespace.as_str(),
+                self.principal.as_deref().unwrap_or(""),
+                clock.epoch_nanos(),
+                metadata.clone(),
+            ))
+        } else {
+            None
+        };
         reserved.install(Box::new(OpenTxn {
             health: RefCell::new(TxnHealth::Active(kind)),
             txn_id,
             scratch: RefCell::new(scratch),
             pin,
             ontology_document: self.inner.ontology.get(),
-            metadata: TxMetadata::default(),
+            metadata,
             cap_tally: RefCell::new(PayloadTally::default()),
-            clock: TransactionClock::begin(),
+            clock,
+            registration,
         }));
         Ok(())
     }
@@ -666,7 +690,13 @@ impl Connection {
                 .with_ontology_document(txn.ontology_document.as_deref())
                 .with_transaction_clock(txn.clock)
                 .with_transaction_metadata(&txn.metadata);
-            let request = self.exec_request(logical, params, cypher, run.profile_metrics);
+            let request = self.exec_request(
+                logical,
+                params,
+                cypher,
+                run.profile_metrics,
+                run.query_progress,
+            );
             run.target.execute(&view, &request)
         };
         // The statement's redo is the transaction's, and the transaction
