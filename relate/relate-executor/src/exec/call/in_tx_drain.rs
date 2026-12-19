@@ -75,8 +75,12 @@ impl ResidualDrain {
             None => true,
         };
         if stale {
-            let columns =
-                relate_planner::call_subquery_export_columns(spec.query, spec.scope, &pre_call)?;
+            let columns = relate_planner::call_subquery_export_columns(
+                spec.query,
+                spec.scope,
+                spec.origin,
+                &pre_call,
+            )?;
             self.shape = Some(ResidualShape { columns, pre_call });
         }
         let shape = self

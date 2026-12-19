@@ -147,21 +147,48 @@ pub(super) fn check_call_subquery_clause(
             return Err(site.write_before_call_in_transactions());
         }
     }
+    let visible: Vec<String> = outer.env.keys().cloned().collect();
+    let mut imported = imported_scope(&outer.env, scope)?;
+    let body_value = if outer.value.encloses_clause_list() {
+        super::ValueFacts::enclosed_empty()
+    } else {
+        super::ValueFacts::Unenclosed
+    };
+    let (scope_clause, seed_names, persistent_imports) = match origin {
+        relate_ir::CallOrigin::BracedBlock => (ScopeClause::None, visible.clone(), visible),
+        _ => {
+            // One dispatch off the VALUE boundary: a closed body both refuses an
+            // importing `WITH` and starts with neither outer bindings nor
+            // incoming names; any other body carries the demoted enclosing
+            // bindings and the per-scope incoming names
+            // ([`relate_ir::CallScope::body_incoming_names`], the same fact the
+            // executor's export-column derivation reads).
+            let incoming = if value_closed_body(outer, scope, query) {
+                refuse_value_importing_with(outer, query)?;
+                imported = Env::new();
+                Vec::new()
+            } else {
+                scope.body_incoming_names(&query.parts, &visible)
+            };
+            let (scope_clause, persistent_imports) = ScopeClause::from_call_scope(scope, &incoming);
+            crate::expr_check::shadowing::reject_shadowing_projections(query, &persistent_imports)?;
+            if !scope_clause.is_declared() {
+                let imported_names: HashSet<String> = imported.keys().cloned().collect();
+                for part in &query.parts {
+                    reject_invalid_importing_with(part, &imported_names)?;
+                }
+            }
+            (scope_clause, incoming, persistent_imports)
+        }
+    };
+    let scoped_query = query_with_persistent_imports(query, &persistent_imports);
+    let output_names = validate_query_with_env(
+        &scoped_query,
+        StageSeed::body(scope_clause, imported, seed_names, body_value),
+        is_write_procedure,
+        ConcludingScope::Body,
+    )?;
     if matches!(origin, relate_ir::CallOrigin::BracedBlock) {
-        let visible: Vec<String> = outer.env.keys().cloned().collect();
-        let imported = imported_scope(&outer.env, scope)?;
-        let scoped_query = query_with_persistent_imports(query, &visible);
-        let body_value = if outer.value.encloses_clause_list() {
-            super::ValueFacts::enclosed_empty()
-        } else {
-            super::ValueFacts::Unenclosed
-        };
-        let output_names = validate_query_with_env(
-            &scoped_query,
-            StageSeed::body(ScopeClause::None, imported, visible, body_value),
-            is_write_procedure,
-            ConcludingScope::Body,
-        )?;
         let next: Env = output_names
             .iter()
             .map(|name| (name.clone(), Binding::Value))
@@ -169,43 +196,6 @@ pub(super) fn check_call_subquery_clause(
         outer.advance_projection(next, &output_names);
         return Ok(());
     }
-    // One dispatch off the VALUE boundary: a closed body both refuses an
-    // importing `WITH` and starts with neither outer bindings nor
-    // incoming names; any other body carries the demoted enclosing
-    // bindings and the per-scope incoming names
-    // ([`relate_ir::CallScope::body_incoming_names`], the same fact the
-    // executor's export-column derivation reads).
-    let (imported, incoming) = if value_closed_body(outer, scope, query) {
-        refuse_value_importing_with(outer, query)?;
-        (Env::new(), Vec::new())
-    } else {
-        let visible: Vec<String> = outer.env.keys().cloned().collect();
-        (
-            imported_scope(&outer.env, scope)?,
-            scope.body_incoming_names(&query.parts, &visible),
-        )
-    };
-    let (scope_clause, persistent_imports) = ScopeClause::from_call_scope(scope, &incoming);
-    let seed_names = incoming;
-    crate::expr_check::shadowing::reject_shadowing_projections(query, &persistent_imports)?;
-    if !scope_clause.is_declared() {
-        let imported_names: HashSet<String> = imported.keys().cloned().collect();
-        for part in &query.parts {
-            reject_invalid_importing_with(part, &imported_names)?;
-        }
-    }
-    let scoped_query = query_with_persistent_imports(query, &persistent_imports);
-    let body_value = if outer.value.encloses_clause_list() {
-        super::ValueFacts::enclosed_empty()
-    } else {
-        super::ValueFacts::Unenclosed
-    };
-    let output_names = validate_query_with_env(
-        &scoped_query,
-        StageSeed::body(scope_clause, imported, seed_names, body_value),
-        is_write_procedure,
-        ConcludingScope::Body,
-    )?;
     if let Some(tx) = in_transactions {
         check_in_transactions_modifiers(tx, outer, is_write_procedure, position)?;
     }

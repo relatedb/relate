@@ -31,8 +31,8 @@ pub use normalize::{
     normalize_statement, NormalizeOutcome, Normalized, NormalizedLiteral, NormalizedValue,
 };
 pub use parser::{
-    literal_argument_mismatch, parse, parse_graph_type_body, parse_with_options,
-    selector_is_selective,
+    composite_union_arm_inner, literal_argument_mismatch, parse, parse_graph_type_body,
+    parse_with_options, selector_is_selective,
 };
 pub use token::{Token, TokenType};
 pub use type_normalize::*;

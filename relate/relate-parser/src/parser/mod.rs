@@ -834,6 +834,7 @@ mod patterns;
 
 pub use definitions::literal_argument_mismatch;
 pub use patterns::selector_is_selective;
+pub use statement::composite_union_arm_inner;
 mod schema;
 mod search;
 mod show;

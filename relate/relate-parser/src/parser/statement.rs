@@ -472,6 +472,34 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Recognizer for synthetic composite-union arm wrappers built by
+    /// [`maybe_wrap_composite_union_arm`]. When `stmt` matches the
+    /// wrapper pattern (`CALL (*) { <arm> } RETURN *` or `... FINISH`),
+    /// returns the inner composite arm.
+    pub fn composite_union_arm_inner(stmt: &Statement) -> Option<&Statement> {
+        match stmt.clauses.as_slice() {
+            [Clause::CallSubquery(csq), Clause::Return(rc)]
+                if matches!(csq.origin, CallOrigin::BracedBlock)
+                    && matches!(csq.scope, CallScope::Wildcard)
+                    && !csq.optional
+                    && csq.in_transactions.is_none()
+                    && rc.items.len() == 1
+                    && rc.items[0].all =>
+            {
+                Some(&csq.statement)
+            }
+            [Clause::CallSubquery(csq), Clause::Finish(_)]
+                if matches!(csq.origin, CallOrigin::BracedBlock)
+                    && matches!(csq.scope, CallScope::Wildcard)
+                    && !csq.optional
+                    && csq.in_transactions.is_none() =>
+            {
+                Some(&csq.statement)
+            }
+            _ => None,
+        }
+    }
+
     /// `<SingleQuery> ::= <Statement> | [ USE <graph-expr> ] '{' <RegularQuery> '}'`
     /// (CIP-146). The plain form is unchanged pre-CIP-146 behavior
     /// (delegated to `parse_statement`); the brace form is new. Used
@@ -760,4 +788,10 @@ fn isolate_braced_value_defs(inner: &mut Statement) {
             .arm_value_defs
             .splice(0..0, std::mem::take(&mut inner.value_defs));
     }
+}
+
+/// Recognizer for synthetic composite-union arm wrappers built by
+/// [`Parser::maybe_wrap_composite_union_arm`].
+pub fn composite_union_arm_inner(stmt: &Statement) -> Option<&Statement> {
+    Parser::composite_union_arm_inner(stmt)
 }

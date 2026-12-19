@@ -235,10 +235,11 @@ pub(crate) fn part_output_names(
             }
             Clause::CallSubquery {
                 query,
-                origin: relate_ir::CallOrigin::BracedBlock,
+                scope,
+                origin,
                 ..
-            } => {
-                names = query_output_names_with_seed(query, names, no_excluded_imports())?;
+            } if matches!(origin, relate_ir::CallOrigin::BracedBlock) => {
+                names = call_subquery_export_columns(query, scope, origin, &names)?;
                 trailing_call_added = names.clone();
             }
             Clause::Finish => return Ok(Vec::new()),
@@ -386,8 +387,12 @@ pub fn scope_names_before_return(
 pub fn call_subquery_export_columns(
     query: &Query,
     scope: &relate_ir::CallScope,
+    origin: &relate_ir::CallOrigin,
     visible: &[String],
 ) -> Result<Vec<String>> {
+    if matches!(origin, relate_ir::CallOrigin::BracedBlock) {
+        return query_output_names_with_seed(query, visible.to_vec(), no_excluded_imports());
+    }
     let incoming = scope.body_incoming_names(&query.parts, visible);
     let excluded_imports: HashSet<String> = call_import_exclusions(scope, &incoming)
         .into_iter()
@@ -523,8 +528,19 @@ pub(crate) fn clause_bindings(
     incoming: impl FnOnce() -> Vec<String>,
 ) -> Result<Vec<String>> {
     let mut introduced = Vec::new();
-    if let Clause::CallSubquery { query, scope, .. } = clause {
-        introduced.extend(call_subquery_export_columns(query, scope, &incoming())?);
+    if let Clause::CallSubquery {
+        query,
+        scope,
+        origin,
+        ..
+    } = clause
+    {
+        introduced.extend(call_subquery_export_columns(
+            query,
+            scope,
+            origin,
+            &incoming(),
+        )?);
     }
     shallow_clause_bindings(clause, &mut |name| introduced.push(name));
     Ok(introduced)

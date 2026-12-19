@@ -46,6 +46,7 @@ pub(crate) struct SubquerySpec<'a> {
     pub query: &'a Query,
     pub optional: bool,
     pub scope: &'a relate_ir::CallScope,
+    pub origin: &'a relate_ir::CallOrigin,
     /// The local-callable parameter-import contract the clause's origin
     /// carries (empty for every call without typed parameters —
     /// user-written, plain-synthesized, or a local-callable site whose
@@ -384,10 +385,11 @@ pub(crate) fn call_export_columns(
     graph: &ExecGraph<'_>,
     query: &Query,
     scope: &relate_ir::CallScope,
+    origin: &relate_ir::CallOrigin,
     outer: &Row,
 ) -> Result<Vec<String>> {
     let pre_call = visible_keys(graph, outer);
-    relate_planner::call_subquery_export_columns(query, scope, &pre_call)
+    relate_planner::call_subquery_export_columns(query, scope, origin, &pre_call)
 }
 
 /// A body's final-stage terminal `RETURN` projection — read by the `IN
@@ -413,7 +415,7 @@ fn plain_per_row_projection(items: &[Projection]) -> bool {
 }
 
 fn null_pad_call_row(graph: &ExecGraph<'_>, mut row: Row, spec: &SubquerySpec<'_>) -> Result<Row> {
-    let columns = call_export_columns(graph, spec.query, spec.scope, &row)?;
+    let columns = call_export_columns(graph, spec.query, spec.scope, spec.origin, &row)?;
     pad_null_columns(&mut row, &columns);
     Ok(row)
 }
@@ -451,7 +453,12 @@ fn concluding_call_columns(
     // part by construction, so the last clause is the only position the
     // conclusion rule ever reads. Empty means no concluding CALL result.
     match clauses.last() {
-        Some(Clause::CallSubquery { query, scope, .. }) => {
+        Some(Clause::CallSubquery {
+            query,
+            scope,
+            origin,
+            ..
+        }) => {
             // Derive the scope standing BEFORE the concluding CALL from
             // the preceding clauses + NEXT seed columns (and any enclosing
             // scope bindings), never from the post-CALL `rows`: after the
@@ -465,7 +472,7 @@ fn concluding_call_columns(
             )?;
             // A unit/write-only body exports nothing (empty vec): pass-through
             // outer rows must not leak as column-less result rows.
-            relate_planner::call_subquery_export_columns(query, scope, &pre_call)
+            relate_planner::call_subquery_export_columns(query, scope, origin, &pre_call)
         }
         Some(Clause::Call { yield_items, .. }) => {
             // The procedure call must CONCLUDE the part: a call an update

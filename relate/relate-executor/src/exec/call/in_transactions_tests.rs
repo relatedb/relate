@@ -478,6 +478,7 @@ fn in_transactions_exhaustion_sets_done_and_does_not_repoll_input() {
             query: &query,
             optional: false,
             scope: &scope,
+            origin: &relate_ir::CallOrigin::Written,
             typed_imports: &[],
             braced_block: false,
         },

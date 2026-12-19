@@ -331,17 +331,17 @@ fn walk_one_clause(
             if matches!(csq.origin, relate_parser::CallOrigin::BracedBlock) {
                 check_brace_return_items_aliased(&csq.statement)?;
                 match &mut *mode {
-                    WalkMode::Scoped { carry, .. } => {
+                    WalkMode::Scoped { .. } => {
                         let body_imported = seeded_with_value_defs(
                             &csq.statement.value_defs,
-                            &walk.imported,
-                            carry,
+                            &IdentHashSet::default(),
+                            &walk.bound,
                         )?;
                         let mut exported = IdentHashSet::default();
                         walk_scoped_stage_chain(
                             &csq.statement,
                             &body_imported,
-                            carry,
+                            &walk.bound,
                             None,
                             &mut |stage_export| {
                                 exported.extend(stage_export);

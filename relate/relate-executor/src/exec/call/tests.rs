@@ -73,6 +73,7 @@ mod shared_subquery {
             query: &body,
             optional: false,
             scope: &scope,
+            origin: &relate_ir::CallOrigin::Written,
             typed_imports: &[],
             braced_block: false,
         };
@@ -634,11 +635,17 @@ fn call_export_and_concluding_columns_derive_pre_call_scope() {
         "MATCH (n:L1) OPTIONAL CALL { MATCH (m:Missing) RETURN * } RETURN n, m",
     )
     .unwrap();
-    let relate_ir::Clause::CallSubquery { query, scope, .. } = &naked.parts[0].clauses[1] else {
+    let relate_ir::Clause::CallSubquery {
+        query,
+        scope,
+        origin,
+        ..
+    } = &naked.parts[0].clauses[1]
+    else {
         panic!("expected CallSubquery clause");
     };
     assert_eq!(
-        super::call_export_columns(&graph, query, scope, &outer).unwrap(),
+        super::call_export_columns(&graph, query, scope, origin, &outer).unwrap(),
         vec!["m".to_string()]
     );
 

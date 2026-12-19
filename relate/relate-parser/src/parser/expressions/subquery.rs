@@ -288,24 +288,21 @@ impl<'a> Parser<'a> {
         let bad_shape = || self.error("A COLLECT subquery must end with a single return column");
         let mut current = stmt.tail_stage();
         loop {
-            match current.clauses.as_slice() {
-                [Clause::CallSubquery(csq), Clause::Return(rc)]
-                    if matches!(csq.origin, CallOrigin::BracedBlock)
-                        && rc.items.len() == 1
-                        && rc.items[0].all =>
-                {
-                    self.check_collect_return_shape(&csq.statement)?;
-                }
-                [.., Clause::Return(rc)] if rc.items.len() == 1 && !rc.items[0].all => {}
-                [.., Clause::Conditional(cc)] => {
-                    for branch in &cc.branches {
-                        self.check_collect_return_shape(&branch.body)?;
+            if let Some(inner) = Self::composite_union_arm_inner(current) {
+                self.check_collect_return_shape(inner)?;
+            } else {
+                match current.clauses.as_slice() {
+                    [.., Clause::Return(rc)] if rc.items.len() == 1 && !rc.items[0].all => {}
+                    [.., Clause::Conditional(cc)] => {
+                        for branch in &cc.branches {
+                            self.check_collect_return_shape(&branch.body)?;
+                        }
+                        if let Some(else_body) = &cc.else_body {
+                            self.check_collect_return_shape(else_body)?;
+                        }
                     }
-                    if let Some(else_body) = &cc.else_body {
-                        self.check_collect_return_shape(else_body)?;
-                    }
+                    _ => return Err(bad_shape()),
                 }
-                _ => return Err(bad_shape()),
             }
             match &current.union {
                 Some(next) => current = &next.statement,

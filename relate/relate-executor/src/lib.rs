@@ -185,7 +185,7 @@ pub use exec::vector::take_vector_parallel_scans;
 // The filter-first engagement count, read by the facade's differential
 // tests to prove a filtered search took the pre-filtered pass (or, under
 // the deny-list override, provably did not).
-#[cfg(feature = "test-hooks")]
+#[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)]
 pub use exec::vector::{
     take_vector_filter_first_parallel_scans, take_vector_filter_first_scans,

@@ -68,8 +68,13 @@ fn call_subquery_export_columns_covers_nested_call_show_when_and_next() {
         ),
     ] {
         let body = extract_call_body(cypher);
-        let cols = call_subquery_export_columns(&body, &scope, &visible)
-            .unwrap_or_else(|e| panic!("{label}: {e}"));
+        let cols = call_subquery_export_columns(
+            &body,
+            &scope,
+            &relate_ir::CallOrigin::Written,
+            &visible,
+        )
+        .unwrap_or_else(|e| panic!("{label}: {e}"));
         assert_eq!(cols, expected, "{label}");
     }
 }
@@ -89,8 +94,13 @@ fn call_subquery_export_columns_naked_body_star_exports_only_its_own_names() {
         extract_call_body("MATCH (n:L1) OPTIONAL CALL { MATCH (m:L2) RETURN * } RETURN n.id, m");
     let incoming = relate_ir::naked_leading_import_names(&bare.parts, &visible);
     assert!(incoming.is_empty(), "a bare body imports nothing");
-    let cols = call_subquery_export_columns(&bare, &CallScope::None, &visible)
-        .unwrap_or_else(|e| panic!("bare body + RETURN *: {e}"));
+    let cols = call_subquery_export_columns(
+        &bare,
+        &CallScope::None,
+        &relate_ir::CallOrigin::Written,
+        &visible,
+    )
+    .unwrap_or_else(|e| panic!("bare body + RETURN *: {e}"));
     assert_eq!(cols, vec!["m"], "bare body + RETURN *");
 
     let star_import = extract_call_body(
@@ -98,13 +108,33 @@ fn call_subquery_export_columns_naked_body_star_exports_only_its_own_names() {
     );
     let incoming = relate_ir::naked_leading_import_names(&star_import.parts, &visible);
     assert_eq!(incoming, vec!["n"], "a `WITH *` arm imports the whole row");
-    let cols = call_subquery_export_columns(&star_import, &CallScope::None, &visible)
-        .unwrap_or_else(|e| panic!("WITH * + explicit RETURN: {e}"));
+    let cols = call_subquery_export_columns(
+        &star_import,
+        &CallScope::None,
+        &relate_ir::CallOrigin::Written,
+        &visible,
+    )
+    .unwrap_or_else(|e| panic!("WITH * + explicit RETURN: {e}"));
     assert_eq!(
         cols,
         vec!["p"],
         "the `WITH *` imports ride the fold; the projection exports its own names"
     );
+}
+
+#[test]
+fn call_subquery_export_columns_braced_block_preserves_seed_names() {
+    let visible = vec!["n".to_string()];
+    let body =
+        extract_call_body("MATCH (n:L1) OPTIONAL CALL { MATCH (m:L2) RETURN * } RETURN n, m");
+    let cols = call_subquery_export_columns(
+        &body,
+        &CallScope::Wildcard,
+        &relate_ir::CallOrigin::BracedBlock,
+        &visible,
+    )
+    .unwrap();
+    assert_eq!(cols, vec!["n", "m"]);
 }
 
 // A `CALL { … }` body's import exclusion: the incoming names for a scope
