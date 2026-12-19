@@ -184,6 +184,49 @@ fn repeatable_elements_rejects_redeclared_interior_variable() {
          RETURN count(*)";
     run(&mut conn, &format!("EXPLAIN {boundary_shared}"));
     assert_eq!(scalar_one(&mut conn, boundary_shared), Value::Int(4));
+
+    // Variables bound outside EXISTS / CALL (x) / NEXT are recognized as
+    // previously bound inside nested REPEATABLE ELEMENTS bodies.
+    assert_eq!(
+        scalar_one(
+            &mut conn,
+            "MATCH (x:N {id: 2}) \
+             WHERE EXISTS { \
+                 MATCH REPEATABLE ELEMENTS \
+                     p1 = ANY 2 PATHS (a:N {id: 1})-->{1, 3}(x)-->(c:N {id: 3}), \
+                     p2 = ALL (x)-->{1, 2}(y:N {id: 4})-->(z:N {id: 5}) \
+                 RETURN count(*) \
+             } \
+             RETURN x.id"
+        ),
+        Value::Int(2)
+    );
+    assert_eq!(
+        scalar_one(
+            &mut conn,
+            "MATCH (x:N {id: 2}) \
+             CALL (x) { \
+                 MATCH REPEATABLE ELEMENTS \
+                     p1 = ANY 2 PATHS (a:N {id: 1})-->{1, 3}(x)-->(c:N {id: 3}), \
+                     p2 = ALL (x)-->{1, 2}(y:N {id: 4})-->(z:N {id: 5}) \
+                 RETURN count(*) AS c \
+             } \
+             RETURN c"
+        ),
+        Value::Int(4)
+    );
+    assert_eq!(
+        scalar_one(
+            &mut conn,
+            "MATCH (x:N {id: 2}) RETURN x \
+             NEXT \
+             MATCH REPEATABLE ELEMENTS \
+                 p1 = ANY 2 PATHS (a:N {id: 1})-->{1, 3}(x)-->(c:N {id: 3}), \
+                 p2 = ALL (x)-->{1, 2}(y:N {id: 4})-->(z:N {id: 5}) \
+             RETURN count(*)"
+        ),
+        Value::Int(4)
+    );
 }
 
 // ---- 42N28: no graph patterns in LIMIT / SKIP ----

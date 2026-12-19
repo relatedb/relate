@@ -5,7 +5,7 @@
 
 use relate_error::{EngineError, ErrorKind};
 use relate_model::HasSpan;
-use relate_parser::{Clause, ExprKind, PreambleMode, Statement};
+use relate_parser::{Clause, ExprKind, MatchMode, PreambleMode, Statement};
 
 use super::call_sites;
 use super::dynamic;
@@ -16,14 +16,15 @@ use super::{
     validate_clause_slots, validate_create_self_reference_conservative,
     validate_expr_param_property_shorthand, validate_expr_traversal_bounds,
     validate_expression_body, validate_expression_slots, validate_foreach_body,
-    validate_index_hints, validate_limit_skip, validate_match_shape, validate_nesting_depth,
-    validate_next_no_admin_commands, validate_order_by_aggregation,
+    validate_index_hints, validate_limit_skip, validate_match_shape_scope_free,
+    validate_nesting_depth, validate_next_no_admin_commands, validate_order_by_aggregation,
     validate_param_property_shorthand, validate_projection_names, validate_relationship_uniqueness,
-    validate_search_clauses, validate_set_map_sources, validate_set_remove_label_no_any,
-    validate_shortest_path_expr_shape, validate_shortest_path_mixing,
-    validate_show_output_uniqueness, validate_statement_shape, validate_static_call_types,
-    validate_static_operator_types, validate_traversal_bounds, validate_union_columns,
-    validate_use_placement, ExpressionBody, StatementPolicy, ValidateOptions,
+    validate_repeatable_elements, validate_search_clauses, validate_set_map_sources,
+    validate_set_remove_label_no_any, validate_shortest_path_expr_shape,
+    validate_shortest_path_mixing, validate_show_output_uniqueness, validate_statement_shape,
+    validate_static_call_types, validate_static_operator_types, validate_traversal_bounds,
+    validate_union_columns, validate_use_placement, ExpressionBody, StatementPolicy,
+    ValidateOptions,
 };
 use crate::ast::stmt_ref::StmtRef;
 use crate::ast::tree::walk_statement_tree_with_operands;
@@ -238,10 +239,14 @@ pub(crate) fn validate_statement_tree_with_policy(
     // visit during the clause descent — after the statement battery above,
     // so the historical first-error precedence is unchanged.
     let mut features = StmtFeatures::default();
+    let mut has_repeatable_elements = false;
     walk_statement_tree_with_operands(
         stmt,
         &mut |node| {
             features.has_show |= validate_statement_node(node, &policy, options)?;
+            has_repeatable_elements |= node.clauses().iter().any(|clause| {
+                matches!(clause, Clause::Match(mc) if mc.match_mode == MatchMode::RepeatableElements)
+            });
             Ok(())
         },
         // A subquery body is its own statement, so `validate_statement_node`
@@ -302,6 +307,9 @@ pub(crate) fn validate_statement_tree_with_policy(
             dynamic::validate_operand(expr, token)
         },
     )?;
+    if has_repeatable_elements {
+        validate_repeatable_elements(stmt)?;
+    }
     Ok(features)
 }
 
@@ -359,9 +367,11 @@ fn validate_statement_node(
     // predicates, pattern comprehensions, `shortestPath()`) rides the
     // whole-tree walk's expression visitor instead.
     validate_traversal_bounds(clauses, policy.max_traversal_depth)?;
-    // V1 harness wave: the MATCH-shape rules Neo4j rejects at compile time
-    // (path-selector / REPEATABLE ELEMENTS / quantified path patterns).
-    validate_match_shape(clauses)?;
+    // V1 harness wave: the scope-free MATCH-shape rules Neo4j rejects at
+    // compile time (path-selector / quantified path patterns). The
+    // scope-sensitive REPEATABLE ELEMENTS rules (42I21 / 42N59) run once at
+    // the statement level with enclosing scope threaded into nested bodies.
+    validate_match_shape_scope_free(clauses)?;
     validate_index_hints(clauses)?;
     // 42N71: a statement body that is nothing but `USE` clauses is
     // incomplete (`RETURN EXISTS { USE neo4j }`, a bare `USE neo4j`).

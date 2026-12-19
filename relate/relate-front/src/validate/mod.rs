@@ -129,7 +129,10 @@ pub use self::functions::{
 };
 pub use self::index_hint::validate_index_hints;
 pub use self::match_shape::validate_match_shape;
-pub(crate) use self::match_shape::validate_shortest_path_expr_shape;
+pub(crate) use self::match_shape::{
+    validate_match_shape_scope_free, validate_repeatable_elements,
+    validate_shortest_path_expr_shape,
+};
 pub use self::page_bounds::validate_limit_skip;
 pub(crate) use self::safe_mode::validate_statement_shape;
 pub use self::scope::validate_variable_types;

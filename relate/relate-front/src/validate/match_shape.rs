@@ -38,28 +38,43 @@ use relate_names::SmallName;
 
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{
-    selector_is_selective, Clause, Expr, ExprKind, MatchClause, MatchMode, NodePattern,
-    PathSelector, PatternElement, PatternPath, RelPattern,
+    selector_is_selective, CallSubqueryClause, Clause, Expr, ExprKind, MatchClause, MatchMode,
+    NodePattern, PathSelector, PatternElement, PatternPath, RelPattern, Statement, ValueClause,
 };
 
-use crate::ast::collect::{collect_expr_variables, variable_reference_span};
+use crate::ast::collect::{
+    collect_expr_variables, projected_names, union_chain, variable_reference_span,
+    walk_expr_scoped, BinderStack, ScopedExprVisitor,
+};
+use crate::ast::tree::{walk_clause_expr_positions, ClauseExprPosition};
+use crate::call_scope::{advance_scope, arm_seed, conditional_bodies, readd_carried, ArmBoundary};
+use crate::output_vars::local_stage_output_vars;
 
-/// The `MATCH`-shape rule battery, one pass per `MATCH` clause.
+/// The `MATCH`-shape rule battery over a single clause list (top-level empty
+/// initial scope).
 pub fn validate_match_shape(clauses: &[Clause]) -> Result<(), EngineError> {
-    let mut in_scope: IdentHashSet<SmallName> = IdentHashSet::default();
+    validate_match_shape_scope_free(clauses)?;
+    let mut in_scope = IdentHashSet::default();
+    let sticky = IdentHashSet::default();
+    validate_repeatable_elements_in_clauses(clauses, &mut in_scope, &sticky)
+}
+
+/// The scope-free half of [`validate_match_shape`], applied to every statement
+/// node by [`super::tree::validate_statement_tree_with_policy`]. The
+/// scope-sensitive `REPEATABLE ELEMENTS` checks (42I21 / 42N59) run separately
+/// through [`validate_repeatable_elements`] with the enclosing scope threaded
+/// into nested bodies.
+pub(crate) fn validate_match_shape_scope_free(clauses: &[Clause]) -> Result<(), EngineError> {
     for clause in clauses {
         if let Some(patterns) = crate::ast::collect::clause_patterns(clause) {
             match clause {
-                Clause::Match(mc) => {
+                Clause::Match(_) => {
                     for path in patterns {
                         reject_path_bound_in_qpp(path)?;
                         reject_own_path_variable_in_group_where(path)?;
                         reject_shortest_path_properties(path)?;
                         reject_shortest_path_function_shape(path)?;
                         reject_legacy_var_length_type_expression(path)?;
-                    }
-                    if mc.match_mode == MatchMode::RepeatableElements {
-                        reject_repeatable_elements_violations(mc, &in_scope)?;
                     }
                 }
                 // 42I04: the update clauses accept neither a `shortestPath()` /
@@ -69,9 +84,196 @@ pub fn validate_match_shape(clauses: &[Clause]) -> Result<(), EngineError> {
                 _ => {}
             }
         }
-        crate::call_scope::advance_scope(&mut in_scope, clause);
     }
     Ok(())
+}
+
+/// Scope-aware `REPEATABLE ELEMENTS` validation (42I21 / 42N59) over a whole
+/// statement tree: threads previously bound variables through `VALUE`
+/// definitions, `UNION` arms, `NEXT` stages, `CALL { ... }` / `CALL (vars)
+/// { ... }` bodies, `WHEN`/`ELSE` conditional branches, `FOREACH` bodies, and
+/// `EXISTS`/`COUNT`/`COLLECT` expression subqueries (including comprehension,
+/// quantifier, and `reduce` binders).
+pub(crate) fn validate_repeatable_elements(stmt: &Statement) -> Result<(), EngineError> {
+    let empty = IdentHashSet::default();
+    validate_repeatable_elements_in_statement(stmt, &empty, &empty)
+}
+
+fn validate_repeatable_elements_in_statement(
+    stmt: &Statement,
+    incoming: &IdentHashSet<SmallName>,
+    sticky: &IdentHashSet<SmallName>,
+) -> Result<(), EngineError> {
+    let mut stmt_scope = incoming.clone();
+    let mut stmt_sticky = sticky.clone();
+    bind_value_defs_repeatable_elements(&stmt.value_defs, &mut stmt_scope, &mut stmt_sticky)?;
+    for arm in union_chain(stmt) {
+        let mut arm_scope = stmt_scope.clone();
+        let mut arm_sticky = stmt_sticky.clone();
+        bind_value_defs_repeatable_elements(&arm.arm_value_defs, &mut arm_scope, &mut arm_sticky)?;
+        validate_repeatable_elements_in_clauses(&arm.clauses, &mut arm_scope, &arm_sticky)?;
+    }
+    if let Some(next) = stmt.next.as_deref() {
+        let mut next_scope = local_stage_output_vars(stmt, &stmt_scope).unwrap_or_default();
+        readd_carried(&mut next_scope, &stmt_sticky);
+        validate_repeatable_elements_in_statement(next, &next_scope, &stmt_sticky)?;
+    }
+    Ok(())
+}
+
+fn bind_value_defs_repeatable_elements(
+    value_defs: &[ValueClause],
+    scope: &mut IdentHashSet<SmallName>,
+    sticky: &mut IdentHashSet<SmallName>,
+) -> Result<(), EngineError> {
+    for vc in value_defs {
+        for binding in &vc.bindings {
+            let mut visitor = RepeatableElementsExprVisitor::new(scope);
+            walk_expr_scoped(&binding.expr, &mut visitor)?;
+        }
+        for binding in &vc.bindings {
+            scope.insert(binding.name.clone());
+            sticky.insert(binding.name.clone());
+        }
+    }
+    Ok(())
+}
+
+fn validate_repeatable_elements_in_clauses(
+    clauses: &[Clause],
+    in_scope: &mut IdentHashSet<SmallName>,
+    sticky: &IdentHashSet<SmallName>,
+) -> Result<(), EngineError> {
+    for clause in clauses {
+        match clause {
+            Clause::Match(mc) => {
+                if mc.match_mode == MatchMode::RepeatableElements {
+                    reject_repeatable_elements_violations(mc, in_scope)?;
+                }
+                advance_scope(in_scope, clause);
+                validate_clause_subqueries(clause, in_scope, in_scope)?;
+            }
+            Clause::With(_) => {
+                let pre_scope = in_scope.clone();
+                advance_scope(in_scope, clause);
+                readd_carried(in_scope, sticky);
+                validate_clause_subqueries(clause, &pre_scope, in_scope)?;
+            }
+            Clause::Return(rc) => {
+                let mut view_scope = projected_names(&rc.items, in_scope);
+                view_scope.extend(in_scope.iter().cloned());
+                validate_clause_subqueries(clause, in_scope, &view_scope)?;
+            }
+            Clause::CallSubquery(csq) => {
+                validate_call_subquery_repeatable_elements(csq, in_scope)?;
+                advance_scope(in_scope, clause);
+            }
+            Clause::Conditional(cc) => {
+                validate_clause_subqueries(clause, in_scope, in_scope)?;
+                for body in conditional_bodies(cc) {
+                    validate_repeatable_elements_in_statement(body, in_scope, sticky)?;
+                }
+            }
+            Clause::Foreach(f) => {
+                validate_clause_subqueries(clause, in_scope, in_scope)?;
+                let mut body_scope = in_scope.clone();
+                body_scope.insert(f.variable.clone());
+                validate_repeatable_elements_in_clauses(&f.clauses, &mut body_scope, sticky)?;
+            }
+            _ => {
+                let pre_scope = in_scope.clone();
+                advance_scope(in_scope, clause);
+                readd_carried(in_scope, sticky);
+                validate_clause_subqueries(clause, &pre_scope, in_scope)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_call_subquery_repeatable_elements(
+    csq: &CallSubqueryClause,
+    caller_scope: &IdentHashSet<SmallName>,
+) -> Result<(), EngineError> {
+    let mut first_arm_scope = None;
+    let mut next_sticky = IdentHashSet::default();
+    for arm in union_chain(&csq.statement) {
+        let seed = arm_seed(&csq.scope, &arm.clauses, caller_scope);
+        let mut arm_sticky = match seed.boundary {
+            ArmBoundary::Sticky => seed.names.clone(),
+            ArmBoundary::ImportingWith => IdentHashSet::default(),
+        };
+        let mut arm_scope = seed.names;
+        bind_value_defs_repeatable_elements(
+            &csq.statement.value_defs,
+            &mut arm_scope,
+            &mut arm_sticky,
+        )?;
+        if first_arm_scope.is_none() {
+            first_arm_scope = Some(arm_scope.clone());
+            next_sticky = arm_sticky.clone();
+        }
+        bind_value_defs_repeatable_elements(&arm.arm_value_defs, &mut arm_scope, &mut arm_sticky)?;
+        validate_repeatable_elements_in_clauses(&arm.clauses, &mut arm_scope, &arm_sticky)?;
+    }
+    if let Some(next) = csq.statement.next.as_deref() {
+        let seed = first_arm_scope.unwrap_or_default();
+        let mut next_scope = local_stage_output_vars(&csq.statement, &seed).unwrap_or_default();
+        readd_carried(&mut next_scope, &next_sticky);
+        validate_repeatable_elements_in_statement(next, &next_scope, &next_sticky)?;
+    }
+    Ok(())
+}
+
+fn validate_clause_subqueries(
+    clause: &Clause,
+    input_scope: &IdentHashSet<SmallName>,
+    view_scope: &IdentHashSet<SmallName>,
+) -> Result<(), EngineError> {
+    walk_clause_expr_positions(clause, &mut |expr, pos| {
+        let seed = match pos {
+            ClauseExprPosition::Input => input_scope,
+            ClauseExprPosition::View => view_scope,
+        };
+        let mut visitor = RepeatableElementsExprVisitor::new(seed);
+        walk_expr_scoped(expr, &mut visitor)
+    })
+}
+
+struct RepeatableElementsExprVisitor<'a> {
+    seed: &'a IdentHashSet<SmallName>,
+    binders: BinderStack,
+}
+
+impl<'a> RepeatableElementsExprVisitor<'a> {
+    fn new(seed: &'a IdentHashSet<SmallName>) -> Self {
+        Self {
+            seed,
+            binders: BinderStack::default(),
+        }
+    }
+}
+
+impl ScopedExprVisitor for RepeatableElementsExprVisitor<'_> {
+    fn enter_expr(&mut self, _expr: &Expr) -> Result<(), EngineError> {
+        Ok(())
+    }
+
+    fn bind_name(&mut self, name: &SmallName) -> Result<(), EngineError> {
+        self.binders.bind(name);
+        Ok(())
+    }
+
+    fn unbind_name(&mut self) -> Result<(), EngineError> {
+        self.binders.unbind();
+        Ok(())
+    }
+
+    fn subquery_body(&mut self, statement: &Statement) -> Result<(), EngineError> {
+        let mut enclosing = self.seed.clone();
+        enclosing.extend(self.binders.names().iter().cloned());
+        validate_repeatable_elements_in_statement(statement, &enclosing, &enclosing)
+    }
 }
 
 /// The expression-embedded half: a shortest-path expression's own shape, its
@@ -560,292 +762,5 @@ fn group_where_refs(path: &PatternPath, out: &mut IdentHashSet<SmallName>) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn validate(query: &str) -> Result<(), String> {
-        crate::validate::parse_and_validate(query, validate_match_shape)
-    }
-
-    /// 42I04: `shortestPath()`/`allShortestPaths()` and explicit path modes
-    /// are MATCH-only (live Neo4j 2026.09).
-    #[test]
-    fn shortest_path_and_path_modes_are_rejected_in_create_and_merge() {
-        for query in [
-            "MATCH (a), (b) MERGE shortestPath((a)-[:T]->(b))",
-            "MATCH (a), (b) MERGE allShortestPaths((a)-[:T]->(b))",
-            "MATCH (a), (b) CREATE shortestPath((a)-[:T]->(b))",
-            "MATCH (a), (b) MERGE TRAIL (a)-[:T]->(b)",
-            "MATCH (a), (b) CREATE ACYCLIC (a)-[:T]->(b)",
-        ] {
-            let err = validate(query).unwrap_err();
-            assert!(err.contains("cannot be used in a"), "{query}: {err}");
-        }
-        // The same shapes stay legal in MATCH.
-        assert!(validate("MATCH p = shortestPath((a)-[:T]->(b)) RETURN p").is_ok());
-        assert!(validate("MATCH TRAIL (a)-[:T]->(b) RETURN a").is_ok());
-    }
-
-    /// 42N56: relationship properties are not supported inside
-    /// `shortestPath()`/`allShortestPaths()`.
-    #[test]
-    fn shortest_path_relationship_properties_are_rejected() {
-        for query in [
-            "MATCH (a), (b), shortestPath((a)-[r* {x: 1}]->(b)) RETURN *",
-            "MATCH (a), (b), allShortestPaths((a)-[*1..3 {x: 1}]->(b)) RETURN *",
-            // An empty map is a written specification too (live-verified:
-            // Neo4j answers 42N56 for `-[{}]-` exactly as for `-[{x: 1}]-`).
-            "MATCH (a), (b), shortestPath((a)-[{}]->(b)) RETURN *",
-        ] {
-            let err = validate(query).unwrap_err();
-            assert!(err.contains("properties"), "{query}: {err}");
-        }
-        assert!(validate("MATCH (a), (b), shortestPath((a)-[*]->(b)) RETURN *").is_ok());
-
-        // The expression form carries the same rule (live Neo4j 2026.10.1,
-        // `42001` `SyntaxError` for both spellings and the empty map).
-        for query in [
-            "MATCH (a), (b) RETURN shortestPath((a)-[:T {x: 1}]->(b)) AS p",
-            "MATCH (a), (b) RETURN allShortestPaths((a)-[:T*0..1 {x: 1}]->(b)) AS p",
-            "MATCH (a), (b) RETURN shortestPath((a)-[{}]->(b)) AS p",
-        ] {
-            let err = crate::validate::parse_and_validate_tree(query).unwrap_err();
-            assert!(err.contains("properties"), "{query}: {err}");
-        }
-    }
-
-    /// 42N40 / 42I08: a `shortestPath()`/`allShortestPaths()` pattern has
-    /// exactly one relationship, and its lower bound is 0 or 1 (live Neo4j
-    /// 2026.10.1, `42001` `SyntaxError`).
-    #[test]
-    fn shortest_path_function_pattern_shape_is_rejected() {
-        for (query, message) in [
-            (
-                "MATCH p = shortestPath((n)) RETURN p",
-                "shortestPath(...) requires a pattern containing a single relationship",
-            ),
-            (
-                "MATCH p = allShortestPaths((n)) RETURN p",
-                "allShortestPaths(...) requires a pattern containing a single relationship",
-            ),
-            (
-                "MATCH p = shortestPath((a)--()--(b)) RETURN p",
-                "shortestPath(...) requires a pattern containing a single relationship",
-            ),
-            (
-                "MATCH p = allShortestPaths((a)--()--(b)) RETURN p",
-                "allShortestPaths(...) requires a pattern containing a single relationship",
-            ),
-            (
-                "MATCH p = shortestPath((a)-[*2..3]->(b)) RETURN p",
-                "shortestPath(...) does not support a minimal length different from 0 or 1",
-            ),
-            (
-                "MATCH p = allShortestPaths((a)-[*2..3]->(b)) RETURN p",
-                "allShortestPaths(...) does not support a minimal length different from 0 or 1",
-            ),
-        ] {
-            let err = validate(query).unwrap_err();
-            assert!(err.contains(message), "{query}: {err}");
-        }
-        // A zero lower bound and a fixed one-relationship pattern stay legal.
-        assert!(validate("MATCH p = shortestPath((a)-[*0..3]->(b)) RETURN p").is_ok());
-        assert!(validate("MATCH p = allShortestPaths((a)-[:T]->(b)) RETURN p").is_ok());
-
-        // The expression form carries the same rule (live Neo4j 2026.10.1).
-        for (query, message) in [
-            (
-                "MATCH (a) RETURN shortestPath((a)) AS p",
-                "shortestPath(...) requires a pattern containing a single relationship",
-            ),
-            (
-                "MATCH (a) RETURN allShortestPaths((a)) AS p",
-                "allShortestPaths(...) requires a pattern containing a single relationship",
-            ),
-            (
-                "MATCH (a), (b), (c) RETURN shortestPath((a)-[:T]-(b)-[:T]-(c)) AS p",
-                "shortestPath(...) requires a pattern containing a single relationship",
-            ),
-            (
-                "MATCH (a), (b) RETURN shortestPath((a)-[:T*2..3]-(b)) AS p",
-                "shortestPath(...) does not support a minimal length different from 0 or 1",
-            ),
-        ] {
-            let err = crate::validate::parse_and_validate_tree(query).unwrap_err();
-            assert!(err.contains(message), "{query}: {err}");
-        }
-        assert!(crate::validate::parse_and_validate_tree(
-            "MATCH (a), (b) RETURN shortestPath((a)-[:T*0..3]-(b)) AS p"
-        )
-        .is_ok());
-    }
-
-    /// 42001: outside a `MATCH` clause both endpoint node patterns of a
-    /// shortest-path expression must name a variable (live Neo4j 2026.10.1).
-    #[test]
-    fn shortest_path_expression_requires_bound_endpoints() {
-        for query in [
-            "MATCH (bound:A) RETURN length(shortestpath((bound)-[*1..3]-(:B))) AS dist",
-            "MATCH (bound:A) WHERE length(shortestpath((bound)-[*1..3]-(:B))) < 3 RETURN bound",
-            "MATCH (bound:A) WITH shortestpath((bound)-[*1..3]-(:B)) AS p RETURN length(p)",
-        ] {
-            let err = crate::validate::parse_and_validate_tree(query).unwrap_err();
-            assert!(
-                err.contains("requires bound nodes when not part of a MATCH clause"),
-                "{query}: {err}"
-            );
-        }
-        // The all-shortest spelling echoes its own name (live's text).
-        let err = crate::validate::parse_and_validate_tree(
-            "MATCH (bound:A) RETURN length(allshortestpaths((bound)-[*1..3]-(:B))) AS dist",
-        )
-        .unwrap_err();
-        assert!(
-            err.contains("A allShortestPaths(...) requires bound nodes"),
-            "{err}"
-        );
-        // Both endpoints bound: legal, wherever the expression sits.
-        assert!(crate::validate::parse_and_validate_tree(
-            "MATCH (a:A), (b:B) RETURN length(shortestpath((a)-[*1..3]-(b))) AS dist"
-        )
-        .is_ok());
-    }
-
-    /// 42N59 & 42I21 under REPEATABLE ELEMENTS: variables bound in a prior
-    /// clause or also bound as a boundary node of the selective path pattern
-    /// may be shared with sibling path patterns, while newly introduced strict
-    /// interior variables and sibling-only predicate references stay rejected.
-    #[test]
-    fn repeatable_elements_shared_variables_respect_prior_scope_and_boundaries() {
-        let selective_selectors = [
-            "ANY",
-            "ANY 2 PATHS",
-            "SHORTEST 1 PATH",
-            "SHORTEST 2 PATHS",
-            "ALL SHORTEST PATHS",
-            "SHORTEST 1 PATH GROUP",
-        ];
-        let all_selectors = [
-            "ALL",
-            "ANY",
-            "ANY 2 PATHS",
-            "SHORTEST 1 PATH",
-            "ALL SHORTEST PATHS",
-        ];
-
-        for sel in selective_selectors {
-            for other in all_selectors {
-                // Previously bound `x`: allowed in both orders.
-                for query in [
-                    format!(
-                        "MATCH (x) MATCH REPEATABLE ELEMENTS \
-                         p1 = {sel} (a)-->{{1, 32}}(x)-->(c), \
-                         p2 = {other} (x)-->{{1, 32}}(y)-->(z) \
-                         RETURN count(*)"
-                    ),
-                    format!(
-                        "MATCH (x) MATCH REPEATABLE ELEMENTS \
-                         p2 = {other} (x)-->{{1, 32}}(y)-->(z), \
-                         p1 = {sel} (a)-->{{1, 32}}(x)-->(c) \
-                         RETURN count(*)"
-                    ),
-                ] {
-                    assert!(validate(&query).is_ok(), "should accept: {query}");
-                }
-
-                // Newly introduced strict interior `x`: must stay rejected in both orders.
-                for query in [
-                    format!(
-                        "MATCH REPEATABLE ELEMENTS \
-                         p1 = {sel} (a)-->{{1, 32}}(x)-->(c), \
-                         p2 = {other} (x)-->{{1, 32}}(y)-->(z) \
-                         RETURN count(*)"
-                    ),
-                    format!(
-                        "MATCH REPEATABLE ELEMENTS \
-                         p2 = {other} (x)-->{{1, 32}}(y)-->(z), \
-                         p1 = {sel} (a)-->{{1, 32}}(x)-->(c) \
-                         RETURN count(*)"
-                    ),
-                ] {
-                    let err = validate(&query).unwrap_err();
-                    assert!(
-                        err.contains("already declared"),
-                        "should reject with VariableAlreadyDefined: {query}: {err}"
-                    );
-                }
-            }
-        }
-
-        // `WITH` advances scope: projected `x` is previously bound; dropped `x` is not.
-        assert!(validate(
-            "MATCH (n) WITH n AS x MATCH REPEATABLE ELEMENTS \
-             p1 = ANY 2 PATHS (a)-->{1, 32}(x)-->(c), \
-             p2 = ALL (x)-->{1, 32}(y)-->(z) RETURN count(*)"
-        )
-        .is_ok());
-        assert!(validate(
-            "MATCH (x) WITH 1 AS k MATCH REPEATABLE ELEMENTS \
-             p1 = ANY 2 PATHS (a)-->{1, 32}(x)-->(c), \
-             p2 = ALL (x)-->{1, 32}(y)-->(z) RETURN count(*)"
-        )
-        .unwrap_err()
-        .contains("already declared"));
-
-        // Interior node that is ALSO a boundary node of the selective pattern: allowed.
-        for query in [
-            "MATCH REPEATABLE ELEMENTS \
-             p2 = ANY 2 PATHS (x)-->{1, 32}(y)-->(y), \
-             p1 = ALL SHORTEST PATHS (a)-->{1, 32}(y)-->(y) RETURN count(*)",
-            "MATCH REPEATABLE ELEMENTS \
-             (b)-[r3:R1]->(c), \
-             ALL SHORTEST (a)((n1)-[r1:R1]->(n2)){1,5}(b)-[r2:R2]->{2,3}(b) RETURN count(*)",
-            "MATCH (y) MATCH REPEATABLE ELEMENTS \
-             p2 = SHORTEST 1 PATH (x)-->{1, 32}(y)-->(z), \
-             p1 = ALL SHORTEST PATHS (a)-->{1, 32}(y)-->(y) RETURN count(*)",
-        ] {
-            assert!(validate(query).is_ok(), "should accept: {query}");
-        }
-
-        // Still rejected when `y` is strictly interior to one of the selective patterns.
-        assert!(validate(
-            "MATCH REPEATABLE ELEMENTS \
-             p2 = ANY 2 PATHS (x)-->{1, 32}(y)-->(z), \
-             p1 = ALL SHORTEST PATHS (a)-->{1, 32}(y)-->(y) RETURN count(*)"
-        )
-        .unwrap_err()
-        .contains("already declared"));
-
-        // Leading QPP: the node after a leading QPP is interior unless it is the last element.
-        assert!(validate(
-            "MATCH REPEATABLE ELEMENTS \
-             ALL SHORTEST (()-[:R]->()){1,3}(x)-[:R]->(c), (x)-->(y) RETURN count(*)"
-        )
-        .unwrap_err()
-        .contains("already declared"));
-        assert!(validate(
-            "MATCH REPEATABLE ELEMENTS \
-             ALL SHORTEST (()-[:R]->()){1,3}(b), (b)-->(y) RETURN count(*)"
-        )
-        .is_ok());
-
-        // 42I21: group WHERE may reference a variable bound in a prior clause
-        // or declared by the selective pattern itself, even if also in a sibling.
-        assert!(validate(
-            "MATCH (a)-[:R]->(e) MATCH REPEATABLE ELEMENTS \
-             (a)--(b), ALL SHORTEST ((b)--{2,3}(c)--{,2}(d) WHERE c.p = a.p) RETURN *"
-        )
-        .is_ok());
-        assert!(validate(
-            "MATCH REPEATABLE ELEMENTS \
-             (a)--(b), ALL SHORTEST ((b)-[r2]->{2,3}(c) WHERE b.p = 1) RETURN *"
-        )
-        .is_ok());
-        assert!(validate(
-            "MATCH REPEATABLE ELEMENTS \
-             (a)--(b), ALL SHORTEST ((b)-[r2]->{2,3}(c) WHERE b.p = a.p) RETURN *"
-        )
-        .unwrap_err()
-        .contains("not allowed to reference `a`"));
-    }
-}
+#[path = "match_shape_tests.rs"]
+mod tests;
