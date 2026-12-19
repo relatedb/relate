@@ -253,6 +253,15 @@ pub(crate) fn check_post_projection_leaves(
     expr: &Expr,
     context: &str,
 ) -> Result<()> {
+    // A subclause expression that is verbatim one of the clause's grouping
+    // keys (e.g. `ORDER BY a.x + 1` under `GROUP BY p, a.x + 1`) reads that
+    // key directly — the same exact-key exemption `check_agg_projections_scoped`
+    // grants non-aggregating projection items. Compound expressions wrapping a
+    // complex key (`(a.p + 0) + 1` under explicit `GROUP BY a.p + 0`) are not
+    // verbatim keys and continue into the leaf walk below.
+    if scope.group_keys.iter().any(|key| **key == *expr) {
+        return Ok(());
+    }
     let leaves = scope.collect_leaves(expr)?;
     for leaf in &leaves {
         // A name absent from the enclosing row scope (an undefined name in
