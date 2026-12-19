@@ -59,28 +59,35 @@ pub(crate) fn refuse_aggregation(expr: &Expr, position: &str) -> Result<()> {
     Ok(())
 }
 
+fn is_star_item(item: &Projection) -> bool {
+    matches!(item.expr, Expr::Star)
+}
+
 /// Whether an explicit `GROUP BY` key list covers every variable a `*`
 /// item expands to (ADR-0198): non-empty, `outer_names` has at least one
-/// star-visible variable, and every incoming variable that survives `*`
-/// expansion (neither a star-excluded VALUE binding nor shadowed by an
-/// explicit projection item's output name) appears as a bare-variable key
-/// in `keys`. Explicit items beside `*` (including any that shadow an
+/// star-visible variable (checked through
+/// [`crate::names::star_expands_nothing`]), and every incoming variable
+/// that survives `*` expansion (neither a star-excluded VALUE binding nor
+/// shadowed by an explicit projection item via
+/// [`Projection::shadowed_name`]) appears as a bare-variable key in
+/// `keys`. Explicit items beside `*` (including any that shadow an
 /// incoming name, e.g. `RETURN *, 10 AS x, count(*) AS cnt GROUP BY x, y`)
 /// are validated individually by the item-grouping loop that follows.
 fn explicit_keys_cover_star_scope(
     items: &[Projection],
     keys: &[Expr],
     outer_names: &crate::binding::Env,
-    star_excluded: &std::collections::HashSet<String>,
+    value: &ValueFacts,
 ) -> bool {
-    if keys.is_empty() {
+    if keys.is_empty()
+        || crate::names::star_expands_nothing(outer_names.keys(), value.star_excluded())
+    {
         return false;
     }
     let shadowed: std::collections::HashSet<String> = items
         .iter()
         .enumerate()
-        .filter(|(_, item)| !matches!(item.expr, Expr::Star))
-        .map(|(i, item)| item.output_name(i))
+        .filter_map(|(i, item)| item.shadowed_name(i))
         .collect();
     let key_vars: std::collections::HashSet<String> = keys
         .iter()
@@ -89,20 +96,10 @@ fn explicit_keys_cover_star_scope(
             _ => None,
         })
         .collect();
-    let mut has_visible_outer = false;
-    for name in outer_names.keys() {
-        if star_excluded.contains(name) {
-            continue;
-        }
-        has_visible_outer = true;
-        if shadowed.contains(name) {
-            continue;
-        }
-        if !key_vars.contains(name) {
-            return false;
-        }
-    }
-    has_visible_outer
+    outer_names
+        .keys()
+        .filter(|name| !value.star_excluded().contains(*name) && !shadowed.contains(*name))
+        .all(|name| key_vars.contains(name))
 }
 
 // `outer_names` (every aggregation-check fn below) is the incoming
@@ -167,10 +164,12 @@ pub(crate) fn check_agg_projections_scoped(
 /// no-aggregates early return: an explicit GROUP BY without aggregate
 /// items still takes the aggregation path (it acts as DISTINCT), so any
 /// uncovered variable carried by `*` is rejected there too. When the
-/// explicit key list covers every surviving variable `*` expands to
-/// (whether or not the projection has aggregate items, and allowing
-/// explicit aliases beside `*` to shadow incoming names), the star stays
-/// legal.
+/// explicit key list covers every surviving variable `*` expands to, the
+/// star stays legal for an aggregating projection (allowing explicit
+/// aliases beside `*` to shadow incoming names) and for a pure `*`
+/// projection (`RETURN * GROUP BY a, b`). A zero-aggregate projection
+/// mixing `*` with other items stays rejected (CollectListConcat s23
+/// `WITH *, n GROUP BY n`).
 fn reject_star_with_uncovered_explicit_keys(
     items: &[Projection],
     group_by: Option<&[Expr]>,
@@ -180,11 +179,15 @@ fn reject_star_with_uncovered_explicit_keys(
     let Some(keys) = group_by else {
         return Ok(());
     };
-    let star_item = items.iter().any(|i| matches!(i.expr, Expr::Star));
-    if !star_item || keys.iter().any(|k| matches!(k, Expr::Star)) {
+    if !items.iter().any(is_star_item) {
         return Ok(());
     }
-    if !explicit_keys_cover_star_scope(items, keys, outer_names, value.star_excluded()) {
+    if keys.iter().any(|k| matches!(k, Expr::Star)) {
+        return Ok(());
+    }
+    let allows_star_coverage =
+        items.iter().any(|i| is_agg_expr(&i.expr)) || items.iter().all(is_star_item);
+    if !allows_star_coverage || !explicit_keys_cover_star_scope(items, keys, outer_names, value) {
         return Err(Error::syntax(
             "AmbiguousAggregationExpression: `*` projection is not allowed with an explicit GROUP BY",
         ));

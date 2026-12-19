@@ -367,8 +367,23 @@ fn implicit_grouping_star_allowed() {
     implicit(&items).unwrap();
 }
 
-// Zero-aggregate `RETURN * GROUP BY a, b` is allowed when the explicit key
-// list covers every variable `*` expands to, and rejected when a carried
+// The zero-aggregate form mixing `*` with explicit items takes the DISTINCT
+// path and stays rejected even when the key list covers the scope
+// (CollectListConcat s23 `MATCH (n:N) WITH *, n GROUP BY n`).
+#[test]
+fn star_with_covering_keys_and_no_aggregate_rejected() {
+    let items = vec![item(Expr::Star), item(var("n"))];
+    let scope: crate::binding::Env = ["n"].into_iter().map(scope_binding).collect();
+    let keys = vec![var("n")];
+    let err = grouped_in_scope(&items, &keys, &scope).unwrap_err();
+    assert!(
+        err.to_string().contains("AmbiguousAggregationExpression"),
+        "got: {err}"
+    );
+}
+
+// Pure zero-aggregate `RETURN * GROUP BY a, b` is allowed when the explicit
+// key list covers every variable `*` expands to, and rejected when a carried
 // variable is missing from the key list.
 #[test]
 fn star_with_covering_keys_and_no_aggregate_allowed() {
@@ -389,16 +404,8 @@ fn star_with_covering_keys_and_no_aggregate_allowed() {
 // rejected.
 #[test]
 fn star_with_shadowing_alias_and_explicit_keys() {
-    let aliased_x = Projection {
-        expr: Expr::Int(10),
-        alias: Some("x".into()),
-        source_text: None,
-    };
-    let cnt = Projection {
-        expr: Expr::CountStar,
-        alias: Some("cnt".into()),
-        source_text: None,
-    };
+    let aliased_x = item_as(Expr::Int(10), "x");
+    let cnt = item_as(Expr::CountStar, "cnt");
     let items = vec![item(Expr::Star), aliased_x, cnt.clone()];
     let scope: crate::binding::Env = ["x", "y"].into_iter().map(scope_binding).collect();
     grouped_in_scope(&items, &[Expr::Int(10), var("y")], &scope).unwrap();
@@ -413,11 +420,7 @@ fn star_with_shadowing_alias_and_explicit_keys() {
 
     // Shadowing item reading an ungrouped variable (`x + 1 AS x` under `GROUP BY y`)
     // is still rejected by the item-grouping loop.
-    let bad_alias = Projection {
-        expr: plus(var("x"), Expr::Int(1)),
-        alias: Some("x".into()),
-        source_text: None,
-    };
+    let bad_alias = item_as(plus(var("x"), Expr::Int(1)), "x");
     let bad_items = vec![item(Expr::Star), bad_alias, cnt];
     let err = grouped_in_scope(&bad_items, &[var("y")], &scope).unwrap_err();
     assert!(

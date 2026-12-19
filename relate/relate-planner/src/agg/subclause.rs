@@ -81,6 +81,13 @@ impl<'a> SubclauseScope<'a> {
         is_projected_item(self.items, expr)
     }
 
+    /// Whether `expr` verbatim restates one of the clause's grouping keys
+    /// (e.g. `ORDER BY a.x + 1` or `WHERE a.x > 0` under explicit
+    /// `GROUP BY p, a.x + 1` / `GROUP BY p, a.x > 0`).
+    fn restates_grouping_key(&self, expr: &Expr) -> bool {
+        self.group_keys.iter().any(|key| **key == *expr)
+    }
+
     /// The aggregating-context leaf discipline for a subclause expression
     /// that does not restate a projection item: once the projection
     /// aggregates, a non-aggregating expression may only read grouping
@@ -259,7 +266,7 @@ pub(crate) fn check_post_projection_leaves(
     // grants non-aggregating projection items. Compound expressions wrapping a
     // complex key (`(a.p + 0) + 1` under explicit `GROUP BY a.p + 0`) are not
     // verbatim keys and continue into the leaf walk below.
-    if scope.group_keys.iter().any(|key| **key == *expr) {
+    if scope.restates_grouping_key(expr) {
         return Ok(());
     }
     let leaves = scope.collect_leaves(expr)?;
