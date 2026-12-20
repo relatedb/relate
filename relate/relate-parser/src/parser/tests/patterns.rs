@@ -255,7 +255,7 @@ fn test_unicode_spellings_compose_with_pattern_bodies() {
         elements.iter().find_map(|e| match e {
             PatternElement::Relationship(r) => Some(&r.node),
             PatternElement::Quantified(q) => first_relationship(&q.elements),
-            _ => None,
+            PatternElement::Node(_) => None,
         })
     }
     for (q, want) in [

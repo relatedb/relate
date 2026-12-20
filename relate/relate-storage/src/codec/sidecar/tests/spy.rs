@@ -165,6 +165,10 @@ pub(super) struct SpyVault {
 }
 
 impl SpyVault {
+    #[expect(
+        clippy::clone_on_ref_ptr,
+        reason = "unsizing coercion blocks Arc::clone"
+    )]
     pub(super) fn checkpointed(graph: Graph) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let spy = SpyVfs::new(Arc::new(NativeVfs::new(dir.path())));

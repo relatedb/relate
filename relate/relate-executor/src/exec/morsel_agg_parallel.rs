@@ -414,6 +414,7 @@ pub(super) fn run_starts_ladder<'a>(
 /// per-batch helper on the coordinator stream when serial or when
 /// `run_stream_parallel` declines. Returns `Ok(true)` if the consistency proof
 /// stayed valid, or `Ok(false)` if a concurrent write invalidated it.
+#[expect(clippy::large_stack_arrays, reason = "fixed buffer by design")]
 fn run_morsel_agg_degree_plan_on_stream(
     ctx: ExecCtx<'_>,
     chain: &Chain<'_>,

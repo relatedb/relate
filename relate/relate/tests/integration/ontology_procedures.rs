@@ -128,7 +128,7 @@ fn set_canonicalizes_and_get_renders_both_formats() {
                 &mut conn,
                 &format!("CALL db.ontology.get('{spelling}') YIELD ontology RETURN ontology")
             ),
-            Value::String(yaml.clone()),
+            Value::String(Arc::clone(yaml)),
             "{spelling}"
         );
     }
@@ -137,7 +137,7 @@ fn set_canonicalizes_and_get_renders_both_formats() {
             &mut conn,
             "CALL db.ontology.get(null) YIELD ontology RETURN ontology"
         ),
-        Value::String(yaml.clone()),
+        Value::String(Arc::clone(yaml)),
         "a null format argument is the yaml default"
     );
 

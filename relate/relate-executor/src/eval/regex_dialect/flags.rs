@@ -16,6 +16,7 @@
 
 /// The inline flags the dialect reads, at one point of the walk.
 #[derive(Clone, Copy, Default)]
+#[expect(clippy::struct_excessive_bools, reason = "predates the lint")]
 pub(super) struct Flags {
     /// `i`: case-insensitive matching (also widens case properties such
     /// as `\p{Lower}` and `\p{Lu}` under either folding).

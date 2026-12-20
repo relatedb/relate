@@ -71,6 +71,10 @@ pub struct Watchdog {
 }
 
 impl Watchdog {
+    #[expect(
+        clippy::clone_on_ref_ptr,
+        reason = "unsizing coercion blocks Arc::clone"
+    )]
     pub fn new() -> Self {
         let state = Arc::new((Mutex::new(WatchdogState::default()), Condvar::new()));
         let shared = state.clone();

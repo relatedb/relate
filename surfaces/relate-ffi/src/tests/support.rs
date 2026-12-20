@@ -17,6 +17,7 @@ use crate::value::*;
 /// # Safety
 /// The returned handle is owned by the caller and must be freed with
 /// `relate_database_close`.
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub(crate) unsafe fn open_memory_db() -> *mut relate_database {
     unsafe { open_db(":memory:") }
 }
@@ -51,6 +52,7 @@ fn open_with(
 /// # Safety
 /// The returned handles are owned by the caller and must be freed with
 /// `relate_disconnect` and `relate_database_close`.
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub(crate) unsafe fn open_memory() -> (*mut relate_database, *mut relate_connection) {
     let db = unsafe { open_memory_db() };
     (db, unsafe { connect_default(db) })
@@ -86,6 +88,7 @@ pub(crate) struct Session {
 
 impl Session {
     /// Open the session, asserting success.
+    #[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
     pub(crate) fn open() -> Self {
         // SAFETY: the session takes ownership of the handle
         // `open_memory_db` returns and frees it in `drop`.
@@ -94,6 +97,7 @@ impl Session {
 
     /// [`Session::open`] over an arbitrary store URI — a `.rl` path, a
     /// Native directory — for suites whose grammar is not `:memory:`.
+    #[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
     pub(crate) fn open_uri(uri: &str) -> Self {
         // SAFETY: the session takes ownership of the handle `open_db`
         // returns and frees it in `drop`.
@@ -102,6 +106,7 @@ impl Session {
 
     /// [`Session::open`] over an existing store opened read-only
     /// (`relate_database_open_read_only`, ADR-0136).
+    #[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
     pub(crate) fn open_read_only(uri: &str) -> Self {
         let uri = CString::new(uri).unwrap();
         // SAFETY: the session takes ownership of the handle the open
@@ -115,6 +120,7 @@ impl Session {
 
     /// [`Session::open`] over a `.rl` bundle's bytes (ADR-0835) — the
     /// ephemeral read-only grammar.
+    #[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
     pub(crate) fn open_bytes(bytes: &[u8]) -> Self {
         // SAFETY: test drives the FFI with a buffer it owns for the
         // call's duration; the session takes ownership of the handles
@@ -150,6 +156,7 @@ impl Session {
 }
 
 impl Drop for Session {
+    #[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
     fn drop(&mut self) {
         // SAFETY: the session uniquely owns each handle, freed once.
         unsafe {
@@ -167,6 +174,7 @@ impl Drop for Session {
 /// # Safety
 /// `conn` must be a live connection from `open_memory`; `params` null or
 /// a live builder.
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 pub(crate) unsafe fn call_statement(
     entry: unsafe extern "C" fn(
         *mut relate_connection,
@@ -208,6 +216,8 @@ pub(crate) unsafe fn call_statement(
 /// # Safety
 /// `conn` must be a live connection from `open_memory`; `params` null or
 /// a live builder.
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub(crate) unsafe fn run_statement(
     entry: unsafe extern "C" fn(
         *mut relate_connection,
@@ -244,6 +254,7 @@ pub(crate) unsafe fn run_statement(
 /// # Safety
 /// `conn` must be a live connection from `open_memory`; `params` null or
 /// a live builder.
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub(crate) unsafe fn run_query(
     conn: *mut relate_connection,
     cypher: &str,
@@ -256,6 +267,7 @@ pub(crate) unsafe fn run_query(
 ///
 /// # Safety
 /// `conn` must be a live connection from `open_memory`.
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub(crate) unsafe fn run(conn: *mut relate_connection, cypher: &str) -> *mut relate_query_result {
     unsafe { run_query(conn, cypher, ptr::null()) }
 }
@@ -265,6 +277,7 @@ pub(crate) unsafe fn run(conn: *mut relate_connection, cypher: &str) -> *mut rel
 ///
 /// # Safety
 /// `conn` must be a live connection from `open_memory`.
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub(crate) unsafe fn run_any(
     conn: *mut relate_connection,
     cypher: &str,
@@ -280,6 +293,7 @@ pub(crate) unsafe fn run_any(
 /// # Safety
 /// `conn` must be a live connection from `open_memory`; `params` null or
 /// a live builder.
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub(crate) unsafe fn run_classify(
     conn: *mut relate_connection,
     cypher: &str,
@@ -292,6 +306,7 @@ pub(crate) unsafe fn run_classify(
 ///
 /// # Safety
 /// `result` must be a live good result.
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub(crate) unsafe fn cell(
     result: *mut relate_query_result,
     row: i64,
@@ -306,6 +321,7 @@ pub(crate) unsafe fn cell(
 ///
 /// # Safety
 /// `v` must be a live handle.
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub(crate) unsafe fn int_of(v: *const relate_value) -> i64 {
     unsafe { component(relate_value_int, v) }
 }
@@ -314,6 +330,8 @@ pub(crate) unsafe fn int_of(v: *const relate_value) -> i64 {
 ///
 /// # Safety
 /// `v` must be a live handle.
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub(crate) unsafe fn str_of(v: *const relate_value) -> String {
     unsafe { text(relate_value_string(v, ptr::null_mut())) }
 }
@@ -322,6 +340,7 @@ pub(crate) unsafe fn str_of(v: *const relate_value) -> String {
 ///
 /// # Safety
 /// `p` must be a non-NULL, live result-owned NUL-terminated string (NULL panics).
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub(crate) unsafe fn text(p: *const c_char) -> String {
     assert!(!p.is_null(), "an in-kind string accessor");
     unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_string()
@@ -331,6 +350,7 @@ pub(crate) unsafe fn text(p: *const c_char) -> String {
 ///
 /// # Safety
 /// `v` must be a live handle.
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub(crate) unsafe fn component(
     read: unsafe extern "C" fn(*const relate_value, *mut i64) -> relate_status,
     v: *const relate_value,
@@ -358,6 +378,7 @@ pub(crate) fn require_message(shape: &serde_json::Value, what: &str, part: &str)
 ///
 /// # Safety
 /// `result` must be a live error result.
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 pub(crate) unsafe fn result_error_shape(result: *mut relate_query_result) -> serde_json::Value {
     // SAFETY: the result owns the string for this read.
     unsafe {
@@ -372,6 +393,7 @@ pub(crate) unsafe fn result_error_shape(result: *mut relate_query_result) -> ser
 ///
 /// # Safety
 /// `error_json` must be non-null and hold a string the FFI filled in.
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 pub(crate) unsafe fn take_error_json(error_json: *mut c_char) -> serde_json::Value {
     // SAFETY: the caller guarantees a non-null FFI-owned NUL-terminated
     // string; `relate_free_string` takes it back exactly once.

@@ -300,6 +300,7 @@ pub const TERMINATE_TRANSACTION_COLUMNS: &[&str] = &["transactionId", "username"
 /// metadata rows need Null pre-fill, and its default/full column tables.
 /// One descriptor per command, from the one exhaustive [`catalog_info`]
 /// match, so the command vocabulary is listed exactly once.
+#[expect(clippy::struct_excessive_bools, reason = "predates the lint")]
 pub struct CatalogInfo<'a> {
     /// The command's user-facing label, used by diagnostics.
     pub command: &'static str,

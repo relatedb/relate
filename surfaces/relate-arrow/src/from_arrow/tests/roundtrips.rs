@@ -234,7 +234,7 @@ fn vector_marker_kind_must_match_the_physical_dtype() {
     ] {
         let bad = batch(
             with_metadata(source.schema().field(0), RELATE_VALUE_TYPE_KEY, marker),
-            source.column(0).clone(),
+            std::sync::Arc::<dyn arrow_array::Array>::clone(source.column(0)),
         );
         assert!(record_batch_to_rows(&bad).is_err(), "{marker}");
     }
@@ -253,7 +253,7 @@ fn vector_marker_kind_must_match_the_physical_dtype() {
             RELATE_VALUE_TYPE_KEY,
             "vector-v1:FLOAT16",
         ),
-        inexact.column(0).clone(),
+        std::sync::Arc::<dyn arrow_array::Array>::clone(inexact.column(0)),
     );
     assert!(record_batch_to_rows(&bad).is_err());
 }

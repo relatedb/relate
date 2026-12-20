@@ -205,6 +205,7 @@ fn profile_hop_counter_shows_the_pruned_walk_expanding_fewer_hops() {
 /// evaluation answers, on three EV-shaped graphs including two cyclic ones.
 /// The pruning-disabled run of the very same statement is the third leg.
 #[test]
+#[expect(clippy::large_stack_arrays, reason = "fixed buffer by design")]
 fn pruned_allreduce_answers_match_the_postfilter_on_three_graphs() {
     let cases = [
         (ev_line_graph(), "Paris", "Marseille", 6u32, "1000"),

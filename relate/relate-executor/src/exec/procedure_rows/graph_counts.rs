@@ -115,10 +115,13 @@ fn key_statistics_entry(published: &crate::graph::PublishedKeyStats) -> Value {
         .collect();
     let figure = |v: Option<Value>| v.unwrap_or(Value::Null);
     Value::map(BTreeMap::from([
-        ("label".to_string(), Value::String(published.label.clone())),
+        (
+            "label".to_string(),
+            Value::String(std::sync::Arc::<str>::clone(&published.label)),
+        ),
         (
             "property".to_string(),
-            Value::String(published.property.clone()),
+            Value::String(std::sync::Arc::<str>::clone(&published.property)),
         ),
         (
             "provenance".to_string(),

@@ -242,7 +242,7 @@ impl PlanColumn {
             ..
         } = row;
         match self {
-            Self::Operator => operator.to_string(),
+            Self::Operator => operator.clone(),
             Self::Id => id.to_string(),
             Self::Details => details_cell(details, metrics.as_ref().map(|f| &f.metrics)),
             Self::Executed => gated_cell(

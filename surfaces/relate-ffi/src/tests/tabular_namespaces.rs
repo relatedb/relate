@@ -14,6 +14,7 @@ use std::ptr;
 /// namespace (ADR-0830) fails exactly like an unknown name — under the
 /// `ontology` opt-in too, which never makes it visible.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_connect_namespace_selects_fixed_namespace() {
     relate_test_support::preview::preview_ontology();
     let sys = CString::new("system").unwrap();
@@ -59,6 +60,7 @@ fn ffi_connect_namespace_selects_fixed_namespace() {
 
 /// Namespace names match case-insensitively (ADR-0117 §3).
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_connect_namespace_is_case_insensitive() {
     let upper = CString::new("SYSTEM").unwrap();
     let mut conn: *mut relate_connection = ptr::null_mut();
@@ -78,6 +80,7 @@ fn ffi_connect_namespace_is_case_insensitive() {
 /// A NULL name selects the default `neo4j` namespace (ADR-0220):
 /// `relate_connect_namespace` is the one connect entry point.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_connect_namespace_null_name_selects_default() {
     // SAFETY: test drives the FFI with handles it owns; the NULL name is
     // the contract under test.
@@ -106,6 +109,7 @@ fn ffi_connect_namespace_null_name_selects_default() {
 /// transactions; while an explicit transaction is open it fails with the
 /// stable CE text (ADR-0117 §2/§3) on the call's error channel.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_conn_set_namespace_between_transactions() {
     let neo4j = CString::new("neo4j").unwrap();
     let sys = CString::new("system").unwrap();

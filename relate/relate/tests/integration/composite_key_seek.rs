@@ -43,7 +43,7 @@ fn seek_of(
     let node = find_node(root, "NodeByLabelSeek")
         .or_else(|| find_node(root, "NodeIndexSeek"))
         .unwrap_or_else(|| panic!("{query}: no seek operator in {root:?}"));
-    (node.operator.to_string(), node.details.to_string())
+    (node.operator.clone(), node.details.clone())
 }
 
 fn assert_composite(conn: &mut Connection, query: &str) {

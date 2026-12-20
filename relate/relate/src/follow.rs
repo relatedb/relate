@@ -14,6 +14,7 @@ use crate::{Result, Shared, ThreadStop};
 
 #[cfg(test)]
 #[derive(Default)]
+#[expect(clippy::struct_excessive_bools, reason = "predates the lint")]
 pub(crate) struct FollowTest {
     pub paused: bool,
     pub parked: bool,

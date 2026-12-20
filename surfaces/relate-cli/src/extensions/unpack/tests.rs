@@ -245,6 +245,7 @@ fn the_unpack_helper_reads_names_back() {
 /// ~500 KiB compressed: the smallest honest bomb that crosses the
 /// cap.
 #[test]
+#[expect(clippy::large_stack_arrays, reason = "fixed buffer by design")]
 fn a_decompression_bomb_refuses_at_the_read() {
     use std::io::Write as _;
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());

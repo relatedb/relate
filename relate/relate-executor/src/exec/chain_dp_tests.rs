@@ -461,6 +461,10 @@ fn cancel_token_aborts_chain_dp_cleanly() {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn u64_weight_overflow_declines_cleanly_without_leaking() {
     // 16-hop REPEATABLE ELEMENTS chain on 17 nodes with 16 parallel edges per
     // hop (256 edges total): total paths = 16^16 = 2^64 > u64::MAX, triggering
@@ -549,6 +553,10 @@ fn u64_weight_overflow_declines_cleanly_without_leaking() {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn tight_token_ledger_declines_dp_and_falls_back_to_streaming_with_zero_leaks() {
     // Build a graph whose node_id_bound is large enough that 2 * span * 8 bytes
     // exceeds the pool cap, while streaming morsel_both_end_count (which only

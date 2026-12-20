@@ -46,6 +46,10 @@ impl PeakPool for LocalPool {
     }
 }
 
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn open_pool(capacity: u64, reserved: u64) -> (Arc<LocalPool>, TokenLedger) {
     let pool = Arc::new(LocalPool {
         capacity,

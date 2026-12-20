@@ -304,7 +304,7 @@ pub struct WalSut {
 /// Open a fresh memory-backed WAL for a model run.
 pub fn init_wal_sut() -> WalSut {
     let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
-    let wal = Wal::open(vfs.clone(), WAL_PREFIX, 0).expect("open fresh memory WAL");
+    let wal = Wal::open(Arc::clone(&vfs), WAL_PREFIX, 0).expect("open fresh memory WAL");
     WalSut {
         vfs,
         prefix: WAL_PREFIX.to_string(),
@@ -352,7 +352,7 @@ impl StateMachineTest for WalStateMachineTest {
                 sut.checkpoint_lsn = pin_lsn;
             }
             WalTransition::Reload => {
-                sut.wal = Wal::open(sut.vfs.clone(), &sut.prefix, sut.checkpoint_lsn)
+                sut.wal = Wal::open(Arc::clone(&sut.vfs), &sut.prefix, sut.checkpoint_lsn)
                     .expect("reopen WAL over the same VFS");
             }
         }

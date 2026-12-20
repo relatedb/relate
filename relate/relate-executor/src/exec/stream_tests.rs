@@ -266,6 +266,7 @@ mod stream_kla_model {
     }
 
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    #[expect(clippy::struct_excessive_bools, reason = "predates the lint")]
     pub(super) struct StreamModel {
         pub(super) state: StreamState<u8, MockSource, MockPending, bool>,
         initial_held: bool,

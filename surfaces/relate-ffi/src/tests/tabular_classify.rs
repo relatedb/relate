@@ -30,6 +30,7 @@ unsafe fn maybe_text(p: *const std::os::raw::c_char) -> Option<String> {
 /// `w`, carries its plan, and leaves the graph empty — under the bare
 /// write too.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_classify_profile_write_answers_write_and_creates_nothing() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -62,6 +63,7 @@ fn ffi_classify_profile_write_answers_write_and_creates_nothing() {
 /// the caller's own statement — the same text a plain run reports, no
 /// injected `EXPLAIN` prefix, the caret at the caller's own column.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_classify_syntax_error_echoes_the_statement_as_sent() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -122,6 +124,7 @@ fn ffi_classify_syntax_error_echoes_the_statement_as_sent() {
 /// Parameters bind: the classification's plan is exactly the run's, and a
 /// parameter-typed statement plans against the bound values.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_classify_binds_parameters() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -163,6 +166,7 @@ fn ffi_classify_binds_parameters() {
 /// A NULL out pointer is a refused call (RELATE_ERROR), like every other
 /// payload out-param of this ABI.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_classify_refuses_a_null_out_pointer() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -190,6 +194,7 @@ fn ffi_classify_refuses_a_null_out_pointer() {
 /// while keeping `relate_result_is_write_routed == 1` so callers enforcing
 /// read-only gates can distinguish them from pure reads.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_classify_reports_write_routed_for_dead_writes_and_load_csv() {
     // SAFETY: test drives the FFI with handles, strings and out-params it owns.
     unsafe {

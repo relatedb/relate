@@ -475,7 +475,7 @@ where
                 labels,
                 properties,
             } => {
-                let n = Node::new(*id, labels.clone(), properties.clone());
+                let n = Node::new(*id, Arc::clone(labels), Arc::clone(properties));
                 self.delta += live_node_account(&n, self.interner, self.charge) as i64
                     + self.node_shapes.note_span(*id)
                     + self.node_shapes.step(*id, ChainShape::after_install);

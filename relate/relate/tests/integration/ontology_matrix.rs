@@ -114,7 +114,7 @@ fn matrix_cell(reopen: &dyn Fn() -> Database) {
     let mut conn = db.connect().unwrap();
     assert_eq!(
         get_doc(&mut conn, GET_YAML),
-        Value::String(stored_yaml.clone()),
+        Value::String(Arc::clone(stored_yaml)),
         "the canonical rendering is byte-identical after a close/reopen"
     );
     conn.query("CALL db.ontology.apply()").unwrap();
@@ -125,7 +125,7 @@ fn matrix_cell(reopen: &dyn Fn() -> Database) {
     let mut conn = db.connect().unwrap();
     assert_eq!(
         get_doc(&mut conn, GET_YAML),
-        Value::String(stored_yaml.clone()),
+        Value::String(Arc::clone(stored_yaml)),
         "the canonical rendering survives apply + close/reopen unchanged"
     );
     assert_namespace_stays_hidden(&db, &mut conn);

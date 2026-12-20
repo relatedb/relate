@@ -97,7 +97,7 @@ pub(crate) fn constraint_def(
             // `SyntaxError` (its `SemanticError.*` constructors raise a
             // SyntaxException), so the same class applies here.
             relate_parser::validate_property_type_expr(ty)
-                .map_err(|error| Error::syntax(error.to_string()))?;
+                .map_err(|error| Error::syntax(error.clone()))?;
             Some(relate_parser::render_canon(&canon))
         }
         None => None,

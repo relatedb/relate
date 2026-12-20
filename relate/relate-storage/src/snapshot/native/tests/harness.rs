@@ -19,6 +19,7 @@ use std::sync::{
     Arc,
 };
 
+#[expect(clippy::struct_excessive_bools, reason = "predates the lint")]
 pub(super) struct InjectVfs {
     pub(super) inner: Arc<dyn Vfs>,
     /// The canonical read-logging wrapper `inner` is: composing it is what
@@ -65,6 +66,10 @@ impl InjectVfs {
 /// `store` behind an [`InjectVfs`] with the faults `configure` sets;
 /// returns the wrapped store and the wrapper, whose counters the caller
 /// reads.
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 pub(super) fn inject_vfs(
     store: &StoreTarget,
     configure: impl FnOnce(&mut InjectVfs),

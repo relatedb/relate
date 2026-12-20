@@ -117,7 +117,11 @@ fn retain_matches_the_row_walk_and_shrinks() {
         pool.as_ref(),
         quantum
     ));
-    let mut ledger = relate_core::tokens::TokenLedger::new(100 * quantum, quantum, pool.clone());
+    let mut ledger = relate_core::tokens::TokenLedger::new(
+        100 * quantum,
+        quantum,
+        std::sync::Arc::<relate_test_support::peak_pool::FixedPool>::clone(&pool),
+    );
     let _guard = relate_core::tokens::LedgerGuard::install(&mut ledger);
     let mut charge = relate_core::tokens::WorkspaceCharge::retain(walked).unwrap();
     let (current, peak, held) = relate_core::tokens::workspace_meter().unwrap();

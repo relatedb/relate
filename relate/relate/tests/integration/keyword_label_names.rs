@@ -118,7 +118,7 @@ fn northwind_walkthrough_queries_run_verbatim() {
     // Line 208 has no ORDER BY: compare the rows order-insensitively.
     let mut produce_totals = result.rows;
     produce_totals.sort_by_key(|row| match &row[0] {
-        Value::String(name) => name.clone(),
+        Value::String(name) => std::sync::Arc::<str>::clone(name),
         other => panic!("expected a customer name, got {other:?}"),
     });
     assert_eq!(

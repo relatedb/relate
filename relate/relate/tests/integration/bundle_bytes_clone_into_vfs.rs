@@ -236,7 +236,7 @@ fn bundle_bytes_clone_into_vfs_refusals() {
         Arc::new(MemoryVfs::new()),
         writable(),
         CloneOptions {
-            wal_dir: Some(dir.path().join("wal").to_path_buf()),
+            wal_dir: Some(dir.path().join("wal")),
             ..CloneOptions::default()
         },
     )

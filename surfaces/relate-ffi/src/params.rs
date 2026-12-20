@@ -355,6 +355,7 @@ pub unsafe extern "C" fn relate_params_free(p: *mut relate_params) {
 /// See the C header: `p` null or live, `name` null or NUL-terminated,
 /// `error_json` null or writable.
 #[no_mangle]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_null(
     p: *mut relate_params,
     name: *const c_char,
@@ -366,6 +367,7 @@ pub unsafe extern "C" fn relate_params_put_null(
 /// # Safety
 /// See [`relate_params_put_null`].
 #[no_mangle]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_bool(
     p: *mut relate_params,
     name: *const c_char,
@@ -378,6 +380,7 @@ pub unsafe extern "C" fn relate_params_put_bool(
 /// # Safety
 /// See [`relate_params_put_null`].
 #[no_mangle]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_int(
     p: *mut relate_params,
     name: *const c_char,
@@ -390,6 +393,7 @@ pub unsafe extern "C" fn relate_params_put_int(
 /// # Safety
 /// See [`relate_params_put_null`].
 #[no_mangle]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_float(
     p: *mut relate_params,
     name: *const c_char,
@@ -404,6 +408,8 @@ pub unsafe extern "C" fn relate_params_put_float(
 /// # Safety
 /// See [`relate_params_put_null`]; `v` null or `len` readable bytes.
 #[no_mangle]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_string(
     p: *mut relate_params,
     name: *const c_char,
@@ -432,6 +438,8 @@ pub unsafe extern "C" fn relate_params_put_string(
 /// # Safety
 /// See [`relate_params_put_null`]; `v` null or `len` readable bytes.
 #[no_mangle]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_bytes(
     p: *mut relate_params,
     name: *const c_char,
@@ -452,6 +460,7 @@ pub unsafe extern "C" fn relate_params_put_bytes(
 /// # Safety
 /// See [`relate_params_put_null`].
 #[no_mangle]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_date(
     p: *mut relate_params,
     name: *const c_char,
@@ -475,6 +484,8 @@ pub unsafe extern "C" fn relate_params_put_date(
 /// See [`relate_params_put_null`]; `zone` null or NUL-terminated.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_time(
     p: *mut relate_params,
     name: *const c_char,
@@ -506,6 +517,7 @@ pub unsafe extern "C" fn relate_params_put_time(
 /// # Safety
 /// See [`relate_params_put_null`].
 #[no_mangle]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_local_time(
     p: *mut relate_params,
     name: *const c_char,
@@ -535,6 +547,8 @@ pub unsafe extern "C" fn relate_params_put_local_time(
 /// See [`relate_params_put_null`]; `zone` null or NUL-terminated.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_datetime(
     p: *mut relate_params,
     name: *const c_char,
@@ -582,6 +596,7 @@ pub unsafe extern "C" fn relate_params_put_datetime(
 /// See [`relate_params_put_null`].
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_local_datetime(
     p: *mut relate_params,
     name: *const c_char,
@@ -609,6 +624,7 @@ pub unsafe extern "C" fn relate_params_put_local_datetime(
 /// # Safety
 /// See [`relate_params_put_null`].
 #[no_mangle]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_duration(
     p: *mut relate_params,
     name: *const c_char,
@@ -634,6 +650,8 @@ pub unsafe extern "C" fn relate_params_put_duration(
 /// # Safety
 /// See [`relate_params_put_null`]; `z` null or readable.
 #[no_mangle]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_point(
     p: *mut relate_params,
     name: *const c_char,
@@ -684,6 +702,8 @@ fn vector(coord: VectorCoordKind, values: Vec<CypherValue>) -> Result<(Entry, us
 /// See [`relate_params_put_null`]; `dtype` null or NUL-terminated,
 /// `values` null or `dim` readable doubles.
 #[no_mangle]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_vector_float(
     p: *mut relate_params,
     name: *const c_char,
@@ -725,6 +745,8 @@ pub unsafe extern "C" fn relate_params_put_vector_float(
 /// See [`relate_params_put_vector_float`]; `values` null or `dim`
 /// readable int64s.
 #[no_mangle]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_vector_int(
     p: *mut relate_params,
     name: *const c_char,
@@ -762,6 +784,8 @@ pub unsafe extern "C" fn relate_params_put_vector_int(
 ///
 /// # Safety
 /// See [`relate_params_put_null`]; `child` null or writable.
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 unsafe fn put_child(
     p: *mut relate_params,
     name: *const c_char,
@@ -820,6 +844,7 @@ unsafe fn put_child(
 /// # Safety
 /// See [`relate_params_put_null`]; `child` null or writable.
 #[no_mangle]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_list(
     p: *mut relate_params,
     name: *const c_char,
@@ -834,6 +859,7 @@ pub unsafe extern "C" fn relate_params_put_list(
 /// # Safety
 /// See [`relate_params_put_null`]; `child` null or writable.
 #[no_mangle]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_map(
     p: *mut relate_params,
     name: *const c_char,

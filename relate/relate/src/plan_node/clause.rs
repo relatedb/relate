@@ -458,6 +458,7 @@ fn in_transactions_details(tx: &InTransactions, query: &Query) -> Vec<String> {
 
 /// The paging-and-filter tail a `WITH`/`RETURN` clause can carry — one
 /// named bundle so the node builder stays under the argument budget.
+#[expect(clippy::struct_excessive_bools, reason = "predates the lint")]
 struct ProjectionTail {
     where_filter: bool,
     ordered: bool,

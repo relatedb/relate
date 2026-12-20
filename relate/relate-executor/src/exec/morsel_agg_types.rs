@@ -759,7 +759,7 @@ impl SingleScalarIndex {
             Value::Float(f) if !f.is_nan() => {
                 f64_exact_i64(*f).is_some_and(|i| self.ints.insert(i, idx).is_none())
             }
-            Value::String(s) => self.strings.insert(s.clone(), idx).is_none(),
+            Value::String(s) => self.strings.insert(Arc::clone(s), idx).is_none(),
             _ => false,
         };
         if inserted {

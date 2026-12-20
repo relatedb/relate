@@ -892,6 +892,10 @@ fn a_writable_wal_refuses_to_release_its_source() {
 /// segment. Caught-up polls still answer empty: nothing can ever be
 /// appended to a released WAL.
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn a_released_wal_refuses_record_reads_below_the_loaded_lsn() {
     let source = Arc::new(MemoryVfs::new());
     {

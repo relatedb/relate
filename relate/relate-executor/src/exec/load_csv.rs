@@ -65,7 +65,7 @@ impl OpenRead {
     fn position_cells(&self) -> PositionCells {
         [
             (LINE_KEY, Value::Int(self.line)),
-            (FILE_KEY, Value::String(self.source.clone())),
+            (FILE_KEY, Value::String(Arc::clone(&self.source))),
         ]
     }
 }

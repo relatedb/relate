@@ -182,7 +182,7 @@ fn source_entry(item: &CypherValue) -> PlanCombineSourceWire {
         )
     };
     let source = match entry.get(plan_keys::COMBINE_SOURCE_PATH) {
-        Some(CypherValue::Str(path)) => path.to_string(),
+        Some(CypherValue::Str(path)) => path.clone(),
         other => panic!(
             "plan wire combine entry carries a string {} (ADR-0897), got {other:?}",
             plan_keys::COMBINE_SOURCE_PATH
@@ -205,7 +205,7 @@ fn source_entry(item: &CypherValue) -> PlanCombineSourceWire {
     };
     let index = match entry.get(plan_keys::COMBINE_SOURCE_INDEX) {
         None => None,
-        Some(CypherValue::Str(name)) => Some(name.to_string()),
+        Some(CypherValue::Str(name)) => Some(name.clone()),
         other => panic!(
             "plan wire {} is a string when present (ADR-0897), got {other:?}",
             plan_keys::COMBINE_SOURCE_INDEX

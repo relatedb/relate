@@ -122,7 +122,7 @@ fn bundle_bytes_open_refuses_a_wal_dir() {
     let err = Database::open_bundle_bytes(
         &bytes,
         OpenOptions {
-            wal_dir: Some(dir.path().join("wal").to_path_buf()),
+            wal_dir: Some(dir.path().join("wal")),
             ..OpenOptions::default()
         },
     )

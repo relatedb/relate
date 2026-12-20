@@ -10,6 +10,7 @@ use std::os::raw::c_char;
 use std::ptr;
 
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_return_one() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -25,6 +26,7 @@ fn ffi_return_one() {
 }
 
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_begin_commit_isolation() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -67,6 +69,7 @@ fn ffi_begin_commit_isolation() {
 /// and poisons the handle so every later call on it fails with a defined
 /// status instead of touching inconsistent state.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_tabular_panic_is_caught_poisons_and_fills_the_error_shape() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -133,6 +136,7 @@ fn ffi_tabular_panic_is_caught_poisons_and_fills_the_error_shape() {
 /// result, ADR-0502 §2), and the seeded result is freed exactly once
 /// through its original pointer.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_query_overwrites_result_out_param_on_statement_failure() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -189,6 +193,7 @@ fn ffi_database_open_error_nulls_out_param() {
 /// Connecting through a poisoned database fails and leaves the connection
 /// out-param NULL, even when pre-seeded with a non-null value.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_connect_on_poisoned_db_nulls_out_param() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -218,6 +223,7 @@ fn ffi_connect_on_poisoned_db_nulls_out_param() {
 /// A query on a poisoned connection fails and leaves the result out-param
 /// NULL, even when pre-seeded with a non-null value.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_query_on_poisoned_conn_nulls_out_param() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -246,6 +252,7 @@ fn ffi_query_on_poisoned_conn_nulls_out_param() {
 /// format marker plus a WAL tail, and the file is byte-identical after a
 /// read-only open, a query and a close.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_read_only_open_leaves_an_older_bundle_byte_identical() {
     for set in relate_test_support::GOLDEN_STORE_SETS {
         let dir = tempfile::tempdir().unwrap();
@@ -282,6 +289,7 @@ fn ffi_read_only_open_leaves_an_older_bundle_byte_identical() {
 /// statement rides the result (ADR-0502 §2) with the engine's
 /// read-only-write classification beside the engine message.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_read_only_open_rejects_writes() {
     let uri = CString::new(":memory:").unwrap();
     let write = CString::new("CREATE ()").unwrap();
@@ -353,6 +361,7 @@ fn ffi_read_only_open_rejects_writes() {
 /// the engine's `storage locked: <path>` message — not the fixed
 /// `internal error`. A native directory store admits the same reader.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_read_only_open_of_a_writer_held_bundle_is_a_typed_locked_error() {
     let dir = tempfile::tempdir().unwrap();
     let bundle = CString::new(dir.path().join("held.rl").to_str().unwrap()).unwrap();

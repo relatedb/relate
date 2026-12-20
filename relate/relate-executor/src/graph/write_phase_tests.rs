@@ -98,6 +98,7 @@ fn kla_write_phase_safety_reachability_and_liveness() {
     }
 
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    #[expect(clippy::struct_excessive_bools, reason = "predates the lint")]
     struct WriteModel {
         phase: ModelPhase,
         published_ts: u64,

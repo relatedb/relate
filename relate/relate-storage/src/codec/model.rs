@@ -448,7 +448,7 @@ impl NodeRow {
             // spelling pre-cloned the Arc, so unwrap_or_clone's try_unwrap
             // could never win and every node's labels deep-copied per
             // checkpoint write.
-            labels: node.labels_arc().clone(),
+            labels: std::sync::Arc::clone(node.labels_arc()),
             properties: props_to_cypher_json(node.properties())
                 .map_err(|e| storage_context(e, format_args!("node {}", node.id)))?,
         })

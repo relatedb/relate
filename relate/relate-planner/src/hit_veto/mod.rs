@@ -92,6 +92,7 @@ pub(super) const COMP_FOLD_LIMIT: u32 = 256;
 /// runs only the classifiers whose site class actually appears in the plan
 /// (and returns `false` immediately with zero walks when `is_empty()`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "predates the lint")]
 pub struct HitVetoSites {
     /// Plan has `UNWIND`, `WITH`, or `VALUE` definitions that can pin aliases.
     has_pins: bool,

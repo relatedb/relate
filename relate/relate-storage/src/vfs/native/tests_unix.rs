@@ -46,6 +46,7 @@ fn create_dir_all_refuses_a_symlinked_directory_below_the_root() {
 }
 
 #[test]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "predates the lint")]
 fn metadata_reports_a_fifo_as_the_other_kind() {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;

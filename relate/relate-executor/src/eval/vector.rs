@@ -185,6 +185,10 @@ pub(crate) fn plain_vector(value: &Value) -> Result<Option<Vec<f64>>> {
     }
 }
 
+#[expect(
+    clippy::redundant_type_annotations,
+    reason = "annotation kept for readers"
+)]
 pub(crate) fn vector_metric(a: &[f64], b: &[f64], metric: VectorMetric) -> Result<f64> {
     let round = |v: f64| v as f32 as f64;
     Ok(match metric {
@@ -268,6 +272,10 @@ fn similarity_coords(a: &Value, b: &Value, wrong_type: &str) -> Result<(Vec<f64>
     }
 }
 
+#[expect(
+    clippy::redundant_type_annotations,
+    reason = "annotation kept for readers"
+)]
 pub(crate) fn vector_cosine(vals: &[Value]) -> Result<Value> {
     let (Some(a), Some(b)) = (vals.first(), vals.get(1)) else {
         return Err(Error::ty("vector.similarity.cosine needs two lists"));

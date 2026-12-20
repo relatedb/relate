@@ -229,6 +229,10 @@ fn a_batch_of_int_properties_allocates_nothing_per_row() {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn publication_feed_emits_live_and_deleted_variants() {
     let graph = Graph::default();
     let capture = Arc::new(Capture::default());

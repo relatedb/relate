@@ -55,6 +55,7 @@ fn create_mode_values_are_the_abi_contract() {
 }
 
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn create_mode_entry_point_serves_both_refusals_and_the_round_trip() {
     let dir = tempfile::tempdir().unwrap();
     let uri = CString::new(dir.path().join("ffi_create.rl").to_str().unwrap()).unwrap();

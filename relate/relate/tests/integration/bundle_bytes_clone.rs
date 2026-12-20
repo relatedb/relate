@@ -82,7 +82,7 @@ fn bundle_bytes_clone_refusals() {
         &bytes,
         uri(&dir.path().join("wal-dest")),
         CloneOptions {
-            wal_dir: Some(dir.path().join("wal").to_path_buf()),
+            wal_dir: Some(dir.path().join("wal")),
             ..CloneOptions::default()
         },
     )

@@ -359,7 +359,7 @@ pub(crate) fn try_wcoj_intersect<'a>(
         return Ok(false);
     };
 
-    let bound: HashSet<String> = entering.iter().map(|(k, _)| k.to_string()).collect();
+    let bound: HashSet<String> = entering.iter().map(|(k, _)| k.clone()).collect();
     let pat_refs: Vec<&PathPattern> = clause.patterns.iter().collect();
     let wheres: Vec<&Expr> = clause.where_clause.into_iter().collect();
 

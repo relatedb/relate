@@ -103,6 +103,7 @@ mod neon {
     use std::arch::aarch64::*;
 
     /// NEON: `cnt` per byte over two words per step, widened and summed.
+    #[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
     pub(super) fn and_popcount(a: &[u64], b: &[u64]) -> u64 {
         let (a_blocks, a_tail) = a.as_chunks::<2>();
         let (b_blocks, b_tail) = b.as_chunks::<2>();

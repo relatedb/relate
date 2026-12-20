@@ -124,7 +124,7 @@ pub fn cypher_to_value(v: &CypherValue) -> Value {
         CypherValue::Float(f) => Value::Float(*f),
         CypherValue::Str(s) => Value::String(s.as_str().into()),
         CypherValue::Uuid(u) => Value::Uuid(*u),
-        CypherValue::Bytes(b) => Value::Bytes(b.clone()),
+        CypherValue::Bytes(b) => Value::Bytes(Arc::clone(b)),
         CypherValue::List(xs) => {
             Value::List(xs.iter().map(cypher_to_value).collect::<Vec<_>>().into())
         }

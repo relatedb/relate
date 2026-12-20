@@ -135,7 +135,7 @@ impl StoreConfig {
     /// list's only reader).
     pub fn exclude_for(&self, codec: SnapshotCodecKind) -> Vec<String> {
         if codec.is_folder_store() {
-            self.exclude.to_vec()
+            self.exclude.clone()
         } else {
             Vec::new()
         }

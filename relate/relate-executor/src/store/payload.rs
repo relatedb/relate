@@ -356,7 +356,7 @@ impl<P: PayloadProps> Payload<P> {
 /// The `Triple` payload's property named `key`.
 fn triple_prop(id: &Arc<str>, amount: &Value, ts: i64, key: &str) -> Option<Value> {
     match TripleField::of(key)? {
-        TripleField::Id => Some(Value::String(id.clone())),
+        TripleField::Id => Some(Value::String(Arc::clone(id))),
         TripleField::Amount => Some(amount.clone()),
         TripleField::Ts => Some(Value::Int(ts)),
     }
@@ -403,7 +403,7 @@ impl Payload<CompactProps> {
         match self {
             Payload::Triple { id, amount, ts } => PropertyMap::from_entries(vec![
                 (TRIPLE_KEYS[0].to_string(), amount.clone()),
-                (TRIPLE_KEYS[1].to_string(), Value::String(id.clone())),
+                (TRIPLE_KEYS[1].to_string(), Value::String(Arc::clone(id))),
                 (TRIPLE_KEYS[2].to_string(), Value::Int(*ts)),
             ]),
             Payload::Other(props) => props.to_property_map(interner),
@@ -415,7 +415,7 @@ impl Payload<CompactProps> {
     pub(crate) fn form(&self, interner: &Interner) -> PayloadForm {
         match self {
             Payload::Triple { id, amount, ts } => Payload::Triple {
-                id: id.clone(),
+                id: Arc::clone(id),
                 amount: amount.clone(),
                 ts: *ts,
             },
@@ -455,7 +455,7 @@ impl Payload<CompactProps> {
             Payload::Triple { id, amount, ts } => {
                 // Only the two synthesized fields materialize; `amount` is
                 // lent by reference.
-                let id_value = Value::String(id.clone());
+                let id_value = Value::String(Arc::clone(id));
                 let ts_value = Value::Int(*ts);
                 let pairs = [
                     (TRIPLE_KEYS[0], amount),

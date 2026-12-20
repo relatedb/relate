@@ -71,6 +71,7 @@ pub(crate) enum SessionInput {
 
 /// Parsed command-line state for a statement-session invocation.
 #[derive(Default)]
+#[expect(clippy::struct_excessive_bools, reason = "predates the lint")]
 pub(crate) struct SessionFlags {
     /// `-d`/`--database` sighting: `None` means absent (resolves to
     /// [`DEFAULT_DB_TARGET`] via [`Self::db_target`], preserving given-vs-absent

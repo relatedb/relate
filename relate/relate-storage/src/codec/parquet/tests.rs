@@ -303,7 +303,7 @@ fn crafted_high_ratio_snappy_page_is_rejected_before_decode() {
         false,
     )]));
     let batch = RecordBatch::try_new(
-        schema.clone(),
+        Arc::clone(&schema),
         vec![Arc::new(StringArray::from(vec![
             "a".repeat(MAX_PAGE as usize)
         ]))],

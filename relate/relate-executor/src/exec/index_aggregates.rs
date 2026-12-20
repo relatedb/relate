@@ -501,6 +501,10 @@ fn group_values(
 /// count less the counted ones, landing as the null key's count. `None`
 /// (the caller's decline) when the label total cannot be read in the
 /// same exactness window.
+#[expect(
+    clippy::redundant_type_annotations,
+    reason = "annotation kept for readers"
+)]
 fn null_group(
     ctx: ExecCtx<'_>,
     label: &str,

@@ -134,8 +134,7 @@ fn missing_index_notifications(
                 return;
             };
             for (property, _) in pairs {
-                let property = property.to_string();
-                if stats.range_index_serves(&label, &property) {
+                if stats.range_index_serves(&label, property) {
                     continue;
                 }
                 notifications.push(
@@ -146,7 +145,7 @@ fn missing_index_notifications(
                              without a range index on (:{label} {{{property}}})"
                         ),
                     )
-                    .with_remedy(create_index_statement(label.as_str(), &property)),
+                    .with_remedy(create_index_statement(label.as_str(), property)),
                 );
             }
         });

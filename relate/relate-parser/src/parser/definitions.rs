@@ -538,7 +538,9 @@ mod tests {
                 assert_eq!(inner.definitions.len(), 1);
                 assert_eq!(inner.definitions[0].name, "isEven");
             }
-            other => panic!("expected a query body, got {other:?}"),
+            other @ crate::ast::LocalDefinitionBody::Expression(_) => {
+                panic!("expected a query body, got {other:?}")
+            }
         }
     }
 

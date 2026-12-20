@@ -134,7 +134,9 @@ fn pattern_property_map_keys_accept_keyword_and_quoted_string_spellings() {
                 n.properties.map_entries()
             }
             PatternElement::Relationship(rel) => rel.properties.map_entries(),
-            other => panic!("{query}: expected a node or relationship pattern, got {other:?}"),
+            other @ PatternElement::Quantified(_) => {
+                panic!("{query}: expected a node or relationship pattern, got {other:?}")
+            }
         };
         assert_eq!(properties.len(), 1, "{query}");
         assert_eq!(properties[0].0, expected_key, "{query}");

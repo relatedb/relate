@@ -121,7 +121,7 @@ pub(crate) fn explain_node(
         let boost = compiled.leaf_boosts[cursor.leaf];
         matches.push(TermMatch {
             clause: cursor.leaf + 1,
-            field: corpus.fields[cursor.field].property.clone(),
+            field: Arc::clone(&corpus.fields[cursor.field].property),
             term: term.into(),
             tf,
             df: postings.df(),

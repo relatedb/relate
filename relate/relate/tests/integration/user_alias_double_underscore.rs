@@ -12,10 +12,7 @@ use relate::Value;
 fn star(query: &str) -> (Vec<String>, Vec<Vec<Value>>) {
     let mut c = common::fixtures::connection();
     let r = common::rows::run(&mut c, query);
-    (
-        r.header.columns.iter().map(|c| c.to_string()).collect(),
-        r.rows,
-    )
+    (r.header.columns, r.rows)
 }
 
 #[test]
@@ -69,14 +66,7 @@ fn pattern_variable_with_the_prefix_is_visible() {
     let mut c = common::fixtures::connection();
     common::rows::run(&mut c, "CREATE (:T {v: 1})");
     let r = common::rows::run(&mut c, "MATCH (`__n`:T) RETURN *");
-    assert_eq!(
-        r.header
-            .columns
-            .iter()
-            .map(|c| c.to_string())
-            .collect::<Vec<_>>(),
-        vec!["__n"]
-    );
+    assert_eq!(r.header.columns.clone(), vec!["__n"]);
     assert_eq!(r.rows.len(), 1);
 }
 
@@ -148,7 +138,7 @@ fn anonymous_element_does_not_overwrite_a_user_binding() {
         &mut c,
         "UNWIND [1,2] AS v WITH v AS `__a1` CREATE (:T) RETURN *",
     );
-    let cols: Vec<String> = r.header.columns.iter().map(|c| c.to_string()).collect();
+    let cols: Vec<String> = r.header.columns.clone();
     assert_eq!(cols, vec!["__a1"]);
     assert_eq!(r.rows, vec![vec![Value::Int(1)], vec![Value::Int(2)]]);
 }
@@ -165,7 +155,7 @@ fn pattern_seats_do_not_clobber_user_bindings_of_the_same_spelling() {
             &mut c,
             &format!("WITH 1 AS `{seat}` MATCH p = ()-[]->() RETURN *"),
         );
-        let cols: Vec<String> = r.header.columns.iter().map(|c| c.to_string()).collect();
+        let cols: Vec<String> = r.header.columns.clone();
         let at = cols.iter().position(|col| col == seat).unwrap_or_else(|| {
             panic!("the user binding `{seat}` survives the named-path walk, got columns {cols:?}")
         });
@@ -192,7 +182,7 @@ fn a_search_score_column_spelled_with_the_prefix_survives_star() {
         "MATCH (f:Film) SEARCH f IN (VECTOR INDEX filmVectors FOR [1.0, 0.0] LIMIT 1) \
          SCORE AS `__score` RETURN *",
     );
-    let cols: Vec<String> = r.header.columns.iter().map(|c| c.to_string()).collect();
+    let cols: Vec<String> = r.header.columns.clone();
     assert!(
         cols.contains(&"__score".to_string()),
         "the score column survives the star projection, got columns {cols:?}"

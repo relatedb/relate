@@ -18,6 +18,7 @@ use std::ptr;
 ///
 /// # Safety
 /// `result` must be a live result from `run`.
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 unsafe fn result_bookmark(result: *mut relate_query_result) -> Option<String> {
     // SAFETY: the caller guarantees a live result; the accessor returns a
     // result-owned NUL-terminated string, or NULL when the statement
@@ -43,6 +44,7 @@ unsafe fn result_bookmark(result: *mut relate_query_result) -> Option<String> {
 /// # Safety
 /// `bookmark` must be null or the string `relate_conn_commit`'s
 /// `bookmark_out` out-param handed over.
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 unsafe fn take_commit_bookmark(bookmark: *mut c_char) -> Option<String> {
     // SAFETY: the caller guarantees a returned string, taken back exactly
     // once through `relate_free_string`.
@@ -80,6 +82,7 @@ fn sequence(bookmark: Option<String>, label: &str) -> u64 {
 /// through the result accessor, and everything that commits nothing
 /// returns the absent form: a read, an EXPLAIN, and an error result.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_auto_commit_bookmarks_increase_and_reads_are_absent() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -142,6 +145,7 @@ fn ffi_auto_commit_bookmarks_increase_and_reads_are_absent() {
 /// empty transaction commits nothing (RELATE_OK with a NULL
 /// bookmark, error channel untouched).
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_explicit_commit_hands_over_the_bookmark() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -211,6 +215,7 @@ fn ffi_explicit_commit_hands_over_the_bookmark() {
 /// engine's own classification for the refusal (`error_info`, not
 /// re-derived here) beside the engine message.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_commit_without_a_transaction_is_a_status_error() {
     // SAFETY: test drives the FFI with handles and out-params it owns.
     unsafe {
@@ -242,6 +247,7 @@ fn ffi_commit_without_a_transaction_is_a_status_error() {
 /// Opting out of the error detail loses nothing on commit: the status
 /// alone distinguishes a failed commit from one that committed nothing.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_commit_opting_out_of_error_json_keeps_the_discrimination() {
     // SAFETY: test drives the FFI with handles and out-params it owns.
     unsafe {
@@ -281,6 +287,7 @@ fn ffi_commit_opting_out_of_error_json_keeps_the_discrimination() {
 /// follow-up commit with a real out-param still finds it open and hands
 /// over the written transaction's bookmark.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_commit_null_bookmark_out_is_refused_without_committing() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.

@@ -26,6 +26,7 @@ enum ErrKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[expect(clippy::struct_excessive_bools, reason = "predates the lint")]
 struct TxnModel {
     slot: TxnSlot<TxnHealth<u8, ErrKind, ModelRegistration>, ErrKind>,
     pin_held: bool,

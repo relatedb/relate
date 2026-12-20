@@ -165,7 +165,7 @@ fn group_phase_parquet_empty_then_matching_and_mismatched() {
     let empty_pq = write_pq(
         dir.path(),
         "empty.parquet",
-        &RecordBatch::new_empty(schema.clone()),
+        &RecordBatch::new_empty(Arc::clone(&schema)),
     );
     let data_batch = RecordBatch::try_new(
         schema,

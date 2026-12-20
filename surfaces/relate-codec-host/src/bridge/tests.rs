@@ -258,7 +258,7 @@ echo '{"jsonrpc":"2.0","id":3,"error":{"code":-32002,"message":"two people share
         FolderCodecError::Codec(refusal) => {
             assert_eq!(refusal, CodecError::unsupported("two people share a key"))
         }
-        other => panic!("a typed refusal, got {other}"),
+        other @ FolderCodecError::Transport(_) => panic!("a typed refusal, got {other}"),
     }
 
     let (_tmp, entry) = codec_with_script(

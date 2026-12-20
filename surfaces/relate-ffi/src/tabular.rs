@@ -268,6 +268,7 @@ unsafe fn database_open(
 /// # Safety
 /// Pointer arguments must be null or valid for this call, matching the C header.
 #[no_mangle]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 pub unsafe extern "C" fn relate_database_open(
     uri: *const c_char,
     out: *mut *mut relate_database,
@@ -280,6 +281,7 @@ pub unsafe extern "C" fn relate_database_open(
 /// # Safety
 /// Pointer arguments must be null or valid for this call, matching the C header.
 #[no_mangle]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 pub unsafe extern "C" fn relate_database_open_read_only(
     uri: *const c_char,
     out: *mut *mut relate_database,
@@ -313,6 +315,7 @@ pub(crate) const CREATE_MUST_NOT_EXIST: i32 = 2;
 /// # Safety
 /// Pointer arguments must be null or valid for this call, matching the C header.
 #[no_mangle]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_database_open_with_create(
     uri: *const c_char,
     mode: i32,
@@ -451,6 +454,8 @@ pub unsafe extern "C" fn relate_database_close(db: *mut relate_database) -> rela
 /// # Safety
 /// Pointer arguments must be null or valid for this call, matching the C header.
 #[no_mangle]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_connect_namespace(
     db: *mut relate_database,
     name: *const c_char,
@@ -495,6 +500,8 @@ pub unsafe extern "C" fn relate_connect_namespace(
 /// # Safety
 /// Pointer arguments must be null or valid for this call, matching the C header.
 #[no_mangle]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_conn_set_namespace(
     conn: *mut relate_connection,
     name: *const c_char,
@@ -519,6 +526,7 @@ pub unsafe extern "C" fn relate_conn_set_namespace(
 /// # Safety
 /// Pointer arguments must be null or valid for this call, matching the C header.
 #[no_mangle]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_conn_set_statement_timeout(
     conn: *mut relate_connection,
     timeout_ms: u64,
@@ -551,6 +559,7 @@ pub(crate) const ACCESS_READ: i32 = 1;
 /// # Safety
 /// Pointer arguments must be null or valid for this call, matching the C header.
 #[no_mangle]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_conn_set_access_mode(
     conn: *mut relate_connection,
     mode: i32,
@@ -619,6 +628,8 @@ pub unsafe extern "C" fn relate_disconnect(conn: *mut relate_connection) -> rela
 ///
 /// # Safety
 /// Pointer arguments must be null or valid for this call, matching the C header.
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 unsafe fn statement_boundary(
     conn: *mut relate_connection,
     cypher: *const c_char,
@@ -733,6 +744,7 @@ pub unsafe extern "C" fn relate_classify_params(
 /// # Safety
 /// Pointer arguments must be null or valid for this call, matching the C header.
 #[no_mangle]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_conn_begin(
     conn: *mut relate_connection,
     error_json: *mut *mut c_char,
@@ -761,6 +773,7 @@ pub unsafe extern "C" fn relate_conn_begin(
 /// # Safety
 /// Pointer arguments must be null or valid for this call, matching the C header.
 #[no_mangle]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_conn_commit(
     conn: *mut relate_connection,
     bookmark_out: *mut *mut c_char,
@@ -808,6 +821,7 @@ pub unsafe extern "C" fn relate_conn_commit(
 /// # Safety
 /// Pointer arguments must be null or valid for this call, matching the C header.
 #[no_mangle]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_conn_rollback(
     conn: *mut relate_connection,
     error_json: *mut *mut c_char,
@@ -820,6 +834,7 @@ pub unsafe extern "C" fn relate_conn_rollback(
 /// # Safety
 /// Pointer arguments must be null or valid for this call, matching the C header.
 #[no_mangle]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_checkpoint(
     db: *mut relate_database,
     error_json: *mut *mut c_char,

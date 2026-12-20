@@ -92,7 +92,7 @@ impl<K: DictId> TokenDict<K> {
         match self.to_id.entry(Arc::from(name)) {
             dashmap::mapref::entry::Entry::Occupied(e) => K::from_raw(*e.get()),
             dashmap::mapref::entry::Entry::Vacant(e) => {
-                let arc = e.key().clone();
+                let arc = Arc::clone(e.key());
                 let id = self.next_id.fetch_add(1, Ordering::AcqRel);
                 // Publish id→string before the id is reachable via `to_id`,
                 // so a `get(id)` that sees the id always finds the string.

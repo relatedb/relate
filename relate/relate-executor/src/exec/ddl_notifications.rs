@@ -59,17 +59,13 @@ pub fn ddl_notifications(
             if_not_exists,
             label,
             property,
-        } => {
-            // Text renders: the notification layer owns String text.
-            let name_text = name.as_ref().map(|n| n.to_string());
-            legacy_create_index_notifications(
-                graph,
-                name_text.as_deref(),
-                *if_not_exists,
-                label,
-                property,
-            )
-        }
+        } => legacy_create_index_notifications(
+            graph,
+            name.as_deref(),
+            *if_not_exists,
+            label,
+            property,
+        ),
         relate_ir::Clause::DropIndex { if_exists, target } => {
             Ok(legacy_drop_index_notifications(graph, *if_exists, target))
         }

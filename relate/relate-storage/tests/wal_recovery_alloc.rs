@@ -117,7 +117,7 @@ fn run_case(backend: &str) {
                 RedoOp::SetNodeProp {
                     id: FRAMES as i64 + 1,
                     key: "discarded".into(),
-                    value: Value::String(body.clone()),
+                    value: Value::String(std::sync::Arc::<str>::clone(&body)),
                 },
             ],
         )

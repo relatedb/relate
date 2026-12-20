@@ -283,7 +283,7 @@ fn validate_stage_with_env(
     // (and every UNION arm must agree on that shape).
     let output_names = crate::names::parts_output_names(
         &query.parts,
-        seed.names.to_vec(),
+        seed.names.clone(),
         seed.scope_clause.excluded_imports(),
     )?;
     Ok(StageValidation {

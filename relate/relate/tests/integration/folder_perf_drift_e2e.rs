@@ -283,7 +283,9 @@ fn folder_codec_uses_incremental_hook_and_falls_back_when_declined() {
         store.to_str().unwrap(),
         OpenOptions {
             checkpoint_interval: Some(std::time::Duration::ZERO),
-            folder_codec: Some(codec.clone()),
+            folder_codec: Some(std::sync::Arc::<
+                common::tracking_codec::TrackingIncrementalCodec,
+            >::clone(&codec)),
             ..OpenOptions::default()
         },
     )

@@ -73,6 +73,7 @@ pub(crate) fn parse_v2_response(text: &str) -> Result<Json, LoadError> {
 /// Feed the body to a [`RowScanner`], handing each completed row to
 /// `on_rows`; at EOF, verify the body closed properly and check the bounded
 /// trailing metadata for query errors.
+#[expect(clippy::large_stack_arrays, reason = "fixed buffer by design")]
 pub(crate) fn stream_v2_rows(
     mut reader: impl Read,
     url: &str,

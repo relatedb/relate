@@ -465,7 +465,9 @@ mod tests {
         let result = exec_cypher(&g, "SHOW INDEXES YIELD name, options");
         let names = column(&result, "name", string_cell);
         let options = column(&result, "options", |value| match value {
-            relate_core::Value::Map(map) => Some(map.clone()),
+            relate_core::Value::Map(map) => {
+                Some(std::sync::Arc::<relate_core::ValueMap>::clone(map))
+            }
             _ => None,
         });
         let row = names

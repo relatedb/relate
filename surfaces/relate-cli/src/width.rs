@@ -98,6 +98,7 @@ pub(crate) fn terminal_columns() -> Option<usize> {
 /// A `TIOCGWINSZ` probe on stdout as `(columns, rows)`; `None` when stdout
 /// is not a terminal.
 #[cfg(unix)]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "predates the lint")]
 fn ioctl_size() -> Option<(usize, usize)> {
     // SAFETY: a plain TIOCGWINSZ probe on the stdout descriptor with a
     // valid out-parameter; the kernel fills it or returns an error.

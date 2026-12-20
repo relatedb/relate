@@ -497,6 +497,10 @@ pub(super) mod sse2 {
     /// Each returned pointer must point at sixteen readable `f32` values for
     /// the caller's use right after the call. The query holds the blocks:
     /// `nblocks * 16 <= q.len()`.
+    #[expect(
+        clippy::multiple_unsafe_ops_per_block,
+        reason = "SIMD intrinsics, one contract"
+    )]
     unsafe fn cosine_blocks(
         q: &[f32],
         nblocks: usize,
@@ -572,6 +576,10 @@ pub(super) mod sse2 {
     /// # Safety
     /// The same block-source contract as [`cosine_blocks`], and
     /// `nblocks * 16 <= q.len()`.
+    #[expect(
+        clippy::multiple_unsafe_ops_per_block,
+        reason = "SIMD intrinsics, one contract"
+    )]
     unsafe fn euclid_blocks(
         q: &[f32],
         nblocks: usize,
@@ -630,6 +638,10 @@ pub(super) mod sse2 {
     }
 
     /// The f32-row cosine in f32 accumulation.
+    #[expect(
+        clippy::multiple_unsafe_ops_per_block,
+        reason = "SIMD intrinsics, one contract"
+    )]
     pub(in crate::vector_similarity) fn cosine_f32(q: &[f32], row: &[f32]) -> (f64, f64) {
         let blocks = nblocks(q, row.len());
         // SAFETY: each block pointer addresses `row[b*16..b*16 + 16]`, in
@@ -675,6 +687,10 @@ pub(super) mod sse2 {
     }
 
     /// The f32-row squared euclidean distance in f32 accumulation.
+    #[expect(
+        clippy::multiple_unsafe_ops_per_block,
+        reason = "SIMD intrinsics, one contract"
+    )]
     pub(in crate::vector_similarity) fn euclid_f32(q: &[f32], row: &[f32]) -> f64 {
         let blocks = nblocks(q, row.len());
         // SAFETY: each block pointer addresses `row[b*16..b*16 + 16]`, in

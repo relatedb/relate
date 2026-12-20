@@ -165,7 +165,9 @@ fn sampled_contains_extrapolates_the_fraction_within_a_band() {
     g.commit_write();
     let rows = match g.pattern_contains_rows("Half", "name", "Copernicus") {
         ContainsCount::SampleScan { rows, .. } => rows,
-        other => panic!("expected the sampled estimate, got {other:?}"),
+        other @ ContainsCount::TextIndex(_) => {
+            panic!("expected the sampled estimate, got {other:?}")
+        }
     };
     // The sample's match share extrapolates to total/2; a bound-sized
     // sample's noise is orders of magnitude inside [total/4, 3*total/4].

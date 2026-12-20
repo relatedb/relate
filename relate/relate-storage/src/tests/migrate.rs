@@ -575,7 +575,7 @@ fn current_json_open_reads_graph_json_exactly_once() {
 
     let counting = Arc::new(ReadLogVfs::new(store.vfs()));
     let mut counted = store.clone();
-    counted.vfs = counting.clone();
+    counted.vfs = std::sync::Arc::<tests::ReadLogVfs>::clone(&counting);
     let opened = open_store_with_report::<relate_executor::Graph>(
         &counted,
         relate_core::Error::WAL_PAYLOAD_CAP_BYTES,

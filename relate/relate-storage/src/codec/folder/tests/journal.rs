@@ -16,6 +16,10 @@ use crate::NativeVfs;
 /// the journal holds the staged old bytes of `a.fake`, the pre-image,
 /// and an intent the disk does not match — recovery must roll back.
 /// Returns a fresh target over the crashed store.
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn crashed_store(root: &Path) -> StoreTarget {
     let vfs: Arc<dyn Vfs> = Arc::new(NativeVfs::new(root.to_path_buf()));
     seed(&*vfs);

@@ -110,6 +110,7 @@ pub(super) fn open_append(vfs: &dyn Vfs, path: &str) -> Result<Box<dyn VfsFile>>
 /// caller never re-derives it: a file shorter than the scanned prefix (a
 /// truncation between the scan and the trim) is a typed error, not a wrapped
 /// subtraction.
+#[expect(clippy::large_stack_arrays, reason = "fixed buffer by design")]
 pub(super) fn replace_torn_tail(vfs: &dyn Vfs, path: &str, end: u64) -> Result<u64> {
     atomic_write_stream(vfs, path, |destination| {
         // Scoped inside the producer: the source closes before the helper's

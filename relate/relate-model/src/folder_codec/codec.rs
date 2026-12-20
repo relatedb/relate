@@ -20,6 +20,7 @@ use super::{
 /// its default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[expect(clippy::struct_excessive_bools, reason = "predates the lint")]
 pub struct CodecInfo {
     pub name: String,
     pub version: String,

@@ -6,6 +6,10 @@ use crate::codec::folder::FolderFiles;
 use crate::codec::sidecar::*;
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn drift_summary_bounds_paths_and_formats_overflow() {
     let mem = Arc::new(crate::MemoryVfs::new());
     let spy = SpyVfs::new(mem.clone());

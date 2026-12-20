@@ -376,7 +376,9 @@ pub(crate) fn value_to_cypher_walk(
             Input::Value(Value::Uuid(u)) => Some(CypherValue::Uuid(*u)),
             // The lossless byte-array crossing (ADR-0915): the model value
             // carries the kind, replacing the ADR-0327 list of integers.
-            Input::Value(Value::Bytes(b)) => Some(CypherValue::Bytes(b.clone())),
+            Input::Value(Value::Bytes(b)) => {
+                Some(CypherValue::Bytes(std::sync::Arc::<[u8]>::clone(b)))
+            }
             Input::Value(Value::Point(p)) => Some(CypherValue::Point((**p).clone())),
             Input::Value(Value::Temporal(t)) => Some(temporal_to_cypher(t)),
             Input::Value(Value::List(xs)) => {

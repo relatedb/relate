@@ -412,7 +412,7 @@ fn try_fused_wcoj_arm<'a>(
         return Ok(None);
     };
     let ExecCtx { graph, params, .. } = ctx;
-    let bound: HashSet<String> = entering.iter().map(|(k, _)| k.to_string()).collect();
+    let bound: HashSet<String> = entering.iter().map(|(k, _)| k.clone()).collect();
     let Some((run, plan)) = super::join::wcoj_entry::resolve_fused_wcoj(ctx, clauses, i, &bound)
     else {
         return Ok(None);

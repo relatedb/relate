@@ -53,6 +53,10 @@ fn changed_on_disk(err: Error) {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn the_check_judges_the_delta_and_writes_nothing() {
     let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
     seed(&*vfs);
@@ -106,6 +110,10 @@ fn the_check_judges_the_delta_and_writes_nothing() {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn a_deleted_node_reaches_the_codec_by_key() {
     let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
     seed(&*vfs);
@@ -132,6 +140,10 @@ fn a_deleted_node_reaches_the_codec_by_key() {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn need_reads_and_guards_only_the_named_files() {
     let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
     seed(&*vfs);
@@ -192,7 +204,11 @@ fn the_check_charges_the_files_it_reads() {
     let files = read("relate.yaml") + read("a.fake");
 
     let pool = Arc::new(FixedPool::new(64 << 20));
-    let mut ledger = TokenLedger::new(pool.capacity, 0, pool.clone());
+    let mut ledger = TokenLedger::new(
+        pool.capacity,
+        0,
+        std::sync::Arc::<relate_test_support::peak_pool::FixedPool>::clone(&pool),
+    );
     let installed = LedgerGuard::install(&mut ledger);
     let mut charge = WorkspaceCharge::empty();
     crate::check_folder_commit(&target, &pending, &CancelToken::new(), &mut charge).unwrap();
@@ -201,7 +217,11 @@ fn the_check_charges_the_files_it_reads() {
     drop(installed);
 
     let pool = Arc::new(FixedPool::new(files - 1));
-    let mut ledger = TokenLedger::new(pool.capacity, 0, pool.clone());
+    let mut ledger = TokenLedger::new(
+        pool.capacity,
+        0,
+        std::sync::Arc::<relate_test_support::peak_pool::FixedPool>::clone(&pool),
+    );
     let _installed = LedgerGuard::install(&mut ledger);
     let err = crate::check_folder_commit(
         &target,

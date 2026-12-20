@@ -661,6 +661,10 @@ fn wave_6c3_lsqb_fixture() -> Graph {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn parallel_zero_hop_exists_count_parity_tombstones_overlay_pool_and_cancel() {
     let graph = wave_6c3_lsqb_fixture();
 

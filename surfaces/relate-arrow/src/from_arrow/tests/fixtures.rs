@@ -106,7 +106,7 @@ pub(super) fn legacy_roundtrip(
             RELATE_VALUE_TYPE_KEY,
             VALUE_TYPE_VECTOR_V1,
         ),
-        kinded.column(0).clone(),
+        std::sync::Arc::<dyn arrow_array::Array>::clone(kinded.column(0)),
     );
     let (_c, out) = record_batch_to_rows(&legacy)?;
     Ok(out

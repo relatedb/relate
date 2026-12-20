@@ -74,6 +74,39 @@ license = "Apache-2.0"
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 
+# Clippy lint policy (ADR-0963): restriction/pedantic lints with a
+# measured baseline. A waiver is `#[expect(lint, reason = "...")]`; the
+# count gate that holds waivers to a shrink-only baseline lands as its own
+# change (`cargo xtask lint-baseline`). Nursery lints stay out. A lint
+# marked "no sites" has none that is not already an `#[allow]`; converting
+# `#[allow]` to `#[expect]` is a later phase.
+[workspace.lints.clippy]
+# Phase 0: no sites at adoption.
+ptr_arg = "deny"
+todo = "deny"
+unimplemented = "deny"
+missing_safety_doc = "deny"
+transmute_ptr_to_ptr = "deny"
+needless_range_loop = "deny"
+explicit_counter_loop = "deny"
+needless_return = "deny"
+single_match = "deny"
+manual_unwrap_or_default = "deny"
+unwrap_or_default = "deny"
+inefficient_to_string = "deny"
+wildcard_in_or_patterns = "deny"
+too_many_arguments = "deny"
+# Phase 1: small baselines, excused in place.
+clone_on_ref_ptr = "deny"
+implicit_clone = "deny"
+struct_excessive_bools = "deny"
+fn_params_excessive_bools = "deny"
+redundant_type_annotations = "deny"
+large_stack_arrays = "deny"
+match_wildcard_for_single_variants = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
 [workspace.dependencies]
 # Relate crates
 relate-model = { path = "relate/relate-model", version = "1.7.1" }

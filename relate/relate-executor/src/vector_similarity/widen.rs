@@ -198,6 +198,10 @@ fn euclidean_squared_lanes_block(query: &[f64], row: &[u16], widen: F16Widen) ->
 /// The host must support AVX and F16C ([`F16Widen::detect`] verified both).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx,f16c")]
+#[expect(
+    clippy::multiple_unsafe_ops_per_block,
+    reason = "SIMD intrinsics, one contract"
+)]
 unsafe fn f16_block_x86(raw: &[u16; 8]) -> [f32; 8] {
     use std::arch::x86_64::*;
     let mut out = [0.0f32; 8];
@@ -215,6 +219,7 @@ unsafe fn f16_block_x86(raw: &[u16; 8]) -> [f32; 8] {
 /// aarch64 NEON: eight patterns to two `f32x4` vectors (`fcvtl` carries
 /// binary16 → binary32, subnormals included).
 #[cfg(target_arch = "aarch64")]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn f16_block_neon(raw: &[u16; 8]) -> [f32; 8] {
     use std::arch::aarch64::*;
     let mut out = [0.0f32; 8];
@@ -326,6 +331,7 @@ unsafe fn fmlal2(
 /// The four f32 lanes of an accumulator, summed in f64.
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn lanes(v: std::arch::aarch64::uint64x2_t) -> f64 {
     use std::arch::aarch64::*;
     let mut bits = [0u32; 4];
@@ -342,6 +348,7 @@ fn lanes(v: std::arch::aarch64::uint64x2_t) -> f64 {
 /// FEAT_FHM must be enabled and `q.len() == row.len()`.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "fhm")]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 unsafe fn cosine_fmlal(q: &[u16], row: &[u16]) -> (f64, f64) {
     use std::arch::aarch64::*;
     let zero = vdupq_n_u64(0);

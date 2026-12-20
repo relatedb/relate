@@ -16,6 +16,7 @@ use crate::value::*;
 ///
 /// # Safety
 /// `v` must be null or a live handle.
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 unsafe fn kind(v: *const relate_value) -> i32 {
     unsafe { relate_value_kind(v) }
 }
@@ -24,6 +25,7 @@ unsafe fn kind(v: *const relate_value) -> i32 {
 ///
 /// # Safety
 /// `v` must be a live handle.
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 unsafe fn float_of(v: *const relate_value) -> f64 {
     let mut out = 0.0;
     assert!(matches!(
@@ -37,6 +39,7 @@ unsafe fn float_of(v: *const relate_value) -> f64 {
 ///
 /// # Safety
 /// `v` must be a live handle.
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 unsafe fn get(v: *const relate_value, key: &str) -> *const relate_value {
     let k = CString::new(key).unwrap();
     let child = unsafe { relate_value_map_get(v, k.as_ptr()) };
@@ -100,6 +103,7 @@ fn header_kind_enum_mirrors_the_rust_enum() {
 /// like a node staying a MAP, a named-zone datetime keeping its zone id,
 /// NaN nested in a map.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn walker_round_trips_kinds_at_every_depth() {
     // SAFETY: test drives the FFI with handles it owns; every value handle
     // is read before its result is destroyed.
@@ -240,6 +244,7 @@ fn walker_round_trips_kinds_at_every_depth() {
 /// The remaining temporal kinds: TIME (offset, zone ""), LOCAL_TIME and
 /// LOCAL_DATETIME (no offset, no zone), an offset-only DATETIME (zone "").
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn walker_reads_every_temporal_kind_as_components() {
     // SAFETY: test drives the FFI with handles it owns.
     unsafe {
@@ -302,6 +307,7 @@ fn walker_reads_every_temporal_kind_as_components() {
 /// the rest — strings cross whole (interior NUL included), points report
 /// srid and dimension, vectors their dtype and per-dtype elements.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn walker_reads_scalars_points_and_vectors() {
     // SAFETY: test drives the FFI with handles it owns.
     unsafe {
@@ -387,6 +393,7 @@ fn walker_reads_scalars_points_and_vectors() {
 /// canonical hyphenated text (ADR-0747) — constructed, or echoed from a
 /// stored UUID property.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn walker_reads_the_uuid_kind_and_its_canonical_text() {
     // SAFETY: test drives the FFI with handles it owns.
     unsafe {
@@ -427,6 +434,7 @@ fn walker_reads_the_uuid_kind_and_its_canonical_text() {
 /// zero and the empty array cross whole — and every out-of-kind access is
 /// the defined refusal, in both directions.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn walker_reads_the_bytes_kind_and_refuses_out_of_kind_access() {
     use crate::params::*;
     // SAFETY: test drives the FFI with handles it owns.
@@ -517,6 +525,7 @@ fn walker_reads_the_bytes_kind_and_refuses_out_of_kind_access() {
 /// nested inside a LIST and a PATH — and the endpoint accessors refuse a
 /// NODE, the wrong kind for them.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn walker_reads_legacy_numeric_entity_ids() {
     // SAFETY: test drives the FFI with handles it owns; every value handle
     // is read before its result is destroyed.
@@ -597,6 +606,7 @@ fn walker_reads_legacy_numeric_entity_ids() {
 /// out-of-range index. A Cypher null is a NULL-kind handle, never a NULL
 /// handle, so the refusal stays distinguishable from the value.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn walker_out_of_kind_access_is_a_defined_refusal() {
     // SAFETY: test drives the FFI with handles it owns, and NULL handles
     // the contract defines.
@@ -695,6 +705,7 @@ fn walker_out_of_kind_access_is_a_defined_refusal() {
 /// statements on the connection until its own result is destroyed. An
 /// error result has no cells.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn walker_handles_are_result_owned_and_stable() {
     // SAFETY: test drives the FFI with handles it owns.
     unsafe {

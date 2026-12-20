@@ -33,6 +33,10 @@ fn files_of(target: &StoreTarget) -> BTreeSet<String> {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn the_codec_selects_among_every_walked_file_and_only_its_picks_are_read() {
     let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
     dotted(&*vfs);
@@ -165,6 +169,10 @@ fn a_patch_reaches_only_selected_files() {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn a_new_file_the_codec_selects_is_written_and_joins_the_guarded_set() {
     let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
     dotted(&*vfs);
@@ -193,6 +201,10 @@ fn a_new_file_the_codec_selects_is_written_and_joins_the_guarded_set() {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn a_crash_after_every_write_rolls_forward_over_the_selection() {
     let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
     dotted(&*vfs);
@@ -215,6 +227,10 @@ fn a_crash_after_every_write_rolls_forward_over_the_selection() {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn a_patch_never_overwrites_a_file_the_load_did_not_read() {
     for (picks, needle) in [
         (
@@ -281,6 +297,10 @@ fn a_file_unselected_at_load_is_never_overwritten_once_selectable() {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn a_delete_only_checkpoint_crashing_before_the_removal_rolls_back() {
     let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
     dotted(&*vfs);
@@ -316,6 +336,10 @@ fn a_delete_only_checkpoint_crashing_before_the_removal_rolls_back() {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn a_retried_checkpoint_recovers_a_failed_delete_before_its_census() {
     let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
     dotted(&*vfs);

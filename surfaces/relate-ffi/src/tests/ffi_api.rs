@@ -29,6 +29,7 @@ fn ffi_abi_version_is_two() {
 /// message. A syntax error is the compile-stage code and is not retryable;
 /// every metadata accessor reports absence on an error result.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_statement_failure_rides_the_result_with_the_engine_classification() {
     let bad = CString::new("INVALID QUERY !!!").unwrap();
     let mut result: *mut crate::result::relate_query_result = ptr::null_mut();
@@ -88,6 +89,7 @@ fn ffi_statement_failure_rides_the_result_with_the_engine_classification() {
 /// A good result is not an error result: `is_error` is 0 and the error
 /// JSON accessor is NULL.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_good_result_is_not_an_error_result() {
     // SAFETY: test drives the FFI with handles and out-params it owns.
     unsafe {
@@ -106,6 +108,7 @@ fn ffi_good_result_is_not_an_error_result() {
 /// `Neo.TransientError.Transaction.Outdated` code and `retryable: true` —
 /// the two facts a driver's `execute_write` retries on (ADR-0502 §2).
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_write_conflict_commit_carries_the_retryable_transient_code() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -170,6 +173,7 @@ fn ffi_write_conflict_commit_carries_the_retryable_transient_code() {
 /// out-param with the same ADR-0502 §2 shape (here: a URI scheme the
 /// engine rejects, ADR-0044), and a NULL out-param is a tolerated opt-out.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_database_open_failure_fills_the_error_json_out_param() {
     let bad_uri = CString::new("s3://bucket/db").unwrap();
     let mut db: *mut crate::tabular::relate_database = ptr::null_mut();
@@ -225,6 +229,7 @@ fn ffi_database_open_failure_fills_the_error_json_out_param() {
 /// shape rides the trailing out-param (a poisoned connection here — the
 /// internal stage, per ADR-0502 §2's boundary rule).
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_query_connection_failure_is_a_status_error_not_an_error_result() {
     let q = CString::new("RETURN 1 AS n").unwrap();
     let mut result: *mut crate::result::relate_query_result = ptr::null_mut();

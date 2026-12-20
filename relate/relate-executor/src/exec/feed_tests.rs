@@ -124,8 +124,8 @@ fn streamed_feed_generate_skips_false_open_without_extra_pull() {
         ctx,
         vec![Row::new(), Row::new(), Row::new()],
         Box::new(SkipTwoThenEmit {
-            opens: opens.clone(),
-            pulls: pulls.clone(),
+            opens: std::rc::Rc::<std::cell::Cell<usize>>::clone(&opens),
+            pulls: std::rc::Rc::<std::cell::Cell<usize>>::clone(&pulls),
             remaining: 0,
         }),
         None,

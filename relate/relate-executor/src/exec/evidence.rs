@@ -20,6 +20,7 @@ use super::mutates_store;
 /// the admission asks which kind: a clause-verdict read is coincident
 /// with a same-slot write where a graph-reading expression never is.
 #[derive(Default)]
+#[expect(clippy::struct_excessive_bools, reason = "predates the lint")]
 pub(crate) struct ClauseEvidence {
     /// A clause-verdict read (the planner's `Reads` arm).
     pub(crate) reads: bool,

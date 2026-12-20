@@ -254,8 +254,8 @@ fn norm(v: &Value) -> Norm {
         Value::Bool(b) => Norm::Bool(*b),
         Value::Int(i) => Norm::Num(NormNum::Int(*i)),
         Value::Float(f) => Norm::Num(norm_f64(*f)),
-        Value::String(s) => Norm::Str(s.clone()),
-        Value::Bytes(b) => Norm::Bytes(b.clone()),
+        Value::String(s) => Norm::Str(Arc::clone(s)),
+        Value::Bytes(b) => Norm::Bytes(Arc::clone(b)),
         Value::Uuid(u) => Norm::Uuid(*u),
         Value::List(items) => Norm::List(items.iter().map(norm).collect()),
         Value::Map(m) => {

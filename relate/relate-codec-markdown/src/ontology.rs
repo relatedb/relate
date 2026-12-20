@@ -142,7 +142,7 @@ fn keys_of(document: &GraphModel) -> std::result::Result<BTreeMap<String, String
                     md::fold_case(label),
                     KeyDeclaration {
                         label: label.to_string(),
-                        key: only.to_string(),
+                        key: only.clone(),
                     },
                 ) {
                     return Err(format!(

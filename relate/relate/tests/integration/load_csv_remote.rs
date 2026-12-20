@@ -41,6 +41,10 @@ impl CsvRemote for CannedRemote {
     }
 }
 
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn remote_options(remote: &Arc<CannedRemote>) -> OpenOptions {
     OpenOptions {
         load_csv_remote: Some(remote.clone()),
@@ -170,6 +174,10 @@ fn a_remote_fetcher_enables_neither_local_files_nor_credentials_in_urls() {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn a_local_root_and_a_remote_fetcher_work_side_by_side() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("rows.csv"), "local\n").unwrap();

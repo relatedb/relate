@@ -527,6 +527,7 @@ fn untrusted_by(what: &str, mode: u32, owner: u32, euid: u32) -> Option<String> 
 }
 
 /// The lowercase hex SHA-256 of the file at `path`, read in chunks.
+#[expect(clippy::large_stack_arrays, reason = "fixed buffer by design")]
 fn file_sha256(path: &Path) -> std::io::Result<String> {
     use sha2::Digest;
     use std::io::Read;

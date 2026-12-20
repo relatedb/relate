@@ -99,6 +99,7 @@ pub enum CappedCopy {
 /// stays bounded by the buffer rather than by the source. Interrupted reads
 /// are retried (as `read_to_end` does); every other failure is reported as
 /// a fact and the caller words it.
+#[expect(clippy::large_stack_arrays, reason = "fixed buffer by design")]
 pub fn read_capped_into(reader: impl Read, sink: &mut impl Write, limit: u64) -> CappedCopy {
     // `take` is the bound itself, the same `limit + 1` the buffered form's
     // adapter rides: an oversized source costs one byte past the cap, never

@@ -173,7 +173,7 @@ pub fn connected_client() -> TcpStream {
 pub fn connected_client_with_db() -> (std::sync::Arc<relate::Database>, TcpStream) {
     let db = memory_db();
     (
-        db.clone(),
+        std::sync::Arc::<relate::Database>::clone(&db),
         open_client_db_at(db, Default::default(), BoltVersion::V4_4, vec![]),
     )
 }

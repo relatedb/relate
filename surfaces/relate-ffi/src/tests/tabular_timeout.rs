@@ -12,6 +12,7 @@ use std::ptr;
 /// result (ADR-0502 §2) with the client-configuration timeout code, the
 /// connection stays usable, and `0` clears the bound.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_statement_timeout_cancels_and_clears() {
     let name = CString::new("neo4j").unwrap();
     let mut conn: *mut relate_connection = ptr::null_mut();

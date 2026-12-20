@@ -674,7 +674,7 @@ pub(super) fn collect_label_names(expr: &LabelExpr, out: &mut BTreeSet<String>) 
 /// names no static key and contributes nothing.
 fn collect_pattern_property_keys(properties: Option<&Expr>, out: &mut BTreeSet<String>) {
     if let Some(Expr::Map(items)) = properties {
-        out.extend(items.iter().map(|(key, _)| key.to_string()));
+        out.extend(items.iter().map(|(key, _)| key.clone()));
     }
 }
 

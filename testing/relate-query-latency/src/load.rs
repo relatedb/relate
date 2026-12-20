@@ -199,7 +199,7 @@ fn load_nodes(
             let [Value::Int(id), Value::String(eid)] = &row[..] else {
                 return Err(format!("{}: unexpected row shape {row:?}", nf.label));
             };
-            if ids.insert(*id, eid.clone()).is_some() {
+            if ids.insert(*id, Arc::clone(eid)).is_some() {
                 return Err(format!("{}: id {id} appears twice", nf.label));
             }
         }
@@ -283,7 +283,7 @@ fn load_rels(
         let endpoint = |map: &HashMap<i64, Arc<str>>, cell: &str, label: &str| -> Result<Value> {
             let id = parse_int(cell, &what(label))?;
             map.get(&id)
-                .map(|eid| Value::String(eid.clone()))
+                .map(|eid| Value::String(Arc::clone(eid)))
                 .ok_or_else(|| format!("{}: no {label} with id {id}", what("endpoint")))
         };
         let mut row = BTreeMap::new();

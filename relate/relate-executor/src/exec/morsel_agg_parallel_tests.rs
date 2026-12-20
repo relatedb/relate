@@ -228,6 +228,10 @@ fn parallel_morsel_agg_distinct_and_collect_stay_serial_and_exact() {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn parallel_morsel_agg_tight_token_ledger_halves_or_refuses_without_leaking() {
     let graph = morsel_agg_parallel_fixture();
     let q = "MATCH (m:Post|Comment)-[:HAS_CREATOR]->(p:Person) RETURN m.bucket, p.bucket, count(*) AS c, sum(m.score) AS s ORDER BY m.bucket, p.bucket";
@@ -476,6 +480,10 @@ fn parallel_morsel_agg_string_extremes_and_float_nan_duration_merges() {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn parallel_decline_does_not_spuriously_inflate_receipt_peak() {
     use relate_core::tokens::{current_receipt, TokenOutcome};
 

@@ -39,6 +39,7 @@ fn handle_of(conn: *mut relate_connection) -> *mut relate_cancel_handle {
 /// the ordinary cancellation, as a statement failure riding the result; the
 /// connection stays usable.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_cancel_handle_ends_a_running_statement_from_another_thread() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -87,6 +88,7 @@ fn ffi_cancel_handle_ends_a_running_statement_from_another_thread() {
 
 /// A cancel with no statement running is dropped: the next statement runs.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_cancel_between_statements_is_dropped() {
     // SAFETY: as above.
     unsafe {
@@ -107,6 +109,7 @@ fn ffi_cancel_between_statements_is_dropped() {
 /// A handle outlives its connection as a no-op, and every handle of a
 /// connection is its own allocation.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_cancel_handle_outlives_its_connection() {
     // SAFETY: as above; the handles are used only before being freed.
     unsafe {
@@ -127,6 +130,7 @@ fn ffi_cancel_handle_outlives_its_connection() {
 /// Null arguments: `free` and `cancel` take NULL as a no-op, and the getter
 /// refuses a NULL connection or out-param with the error shape.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_cancel_handle_null_arguments() {
     // SAFETY: NULL is the point of the test.
     unsafe {

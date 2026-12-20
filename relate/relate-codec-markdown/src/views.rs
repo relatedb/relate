@@ -112,7 +112,7 @@ impl Change {
         match self {
             Change::Added(path) => ("Added", view_link(path, keys)),
             Change::Changed(path) => ("Changed", view_link(path, keys)),
-            Change::Removed(path) => ("Removed", path.to_string()),
+            Change::Removed(path) => ("Removed", path.clone()),
         }
     }
 }

@@ -21,6 +21,7 @@ use crate::tabular::{
 /// in the WAL (closing never checkpoints): an open from these bytes
 /// answers the node only by replaying the tail, exactly as a `.rl` path
 /// open does.
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn seed_bundle_bytes(dir: &Path) -> Vec<u8> {
     let bundle = dir.join("seeded.rl");
     {
@@ -58,6 +59,7 @@ unsafe fn error_message(error_json: *mut c_char) -> String {
 /// write is a statement failure that rides the result, the checkpoint a
 /// status failure on the call's own error channel.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_open_bytes_queries_and_refuses_writes() {
     let dir = tempfile::tempdir().unwrap();
     let bytes = seed_bundle_bytes(dir.path());
@@ -108,6 +110,7 @@ fn ffi_open_bytes_queries_and_refuses_writes() {
 /// bundle) carry the engine's storage classification — never an empty
 /// database.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_open_bytes_refusals() {
     let dir = tempfile::tempdir().unwrap();
     let bytes = seed_bundle_bytes(dir.path());
@@ -178,6 +181,7 @@ fn ffi_open_bytes_refusals() {
 /// by the destination's suffix — and every destination form is a
 /// writable store carrying the source rows.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_clone_from_bytes_creates_a_writable_store() {
     let dir = tempfile::tempdir().unwrap();
     let bytes = seed_bundle_bytes(dir.path());
@@ -230,6 +234,7 @@ fn ffi_clone_from_bytes_creates_a_writable_store() {
 /// the destination is created, an existing destination is refused — not
 /// adopted — and `:memory:` is refused as a destination.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_clone_from_bytes_refusals_leave_no_destination() {
     let dir = tempfile::tempdir().unwrap();
     let bytes = seed_bundle_bytes(dir.path());

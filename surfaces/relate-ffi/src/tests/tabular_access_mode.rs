@@ -12,6 +12,7 @@ const REFUSAL_CODE: &str = "Neo.ClientError.Statement.AccessMode";
 
 /// A statement failure's error shape (ADR-0502 §2): the call succeeded and
 /// the failure rides the result, which this reads and destroys.
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 unsafe fn refusal_shape(conn: *mut relate_connection, cypher: &str) -> serde_json::Value {
     let result = unsafe { run_any(conn, cypher) };
     assert_eq!(unsafe { relate_result_is_error(result) }, 1, "{cypher}");
@@ -21,12 +22,15 @@ unsafe fn refusal_shape(conn: *mut relate_connection, cypher: &str) -> serde_jso
 }
 
 /// The read mode's refusal: the AccessMode code and its message.
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 unsafe fn assert_refused(conn: *mut relate_connection, cypher: &str) {
     let shape = unsafe { refusal_shape(conn, cypher) };
     assert_eq!(shape["code"], REFUSAL_CODE, "{cypher}");
     require_message(&shape, cypher, "Writing in read access mode not allowed");
 }
 
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 unsafe fn count_probes(conn: *mut relate_connection) -> i64 {
     let result = unsafe { run(conn, "MATCH (n:Probe) RETURN count(n) AS n") };
     let n = unsafe { int_of(cell(result, 0, 0)) };
@@ -34,6 +38,7 @@ unsafe fn count_probes(conn: *mut relate_connection) -> i64 {
     n
 }
 
+#[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 unsafe fn set_mode(conn: *mut relate_connection, mode: i32) {
     assert!(matches!(
         unsafe { relate_conn_set_access_mode(conn, mode, ptr::null_mut()) },
@@ -46,6 +51,7 @@ unsafe fn set_mode(conn: *mut relate_connection, mode: i32) {
 /// AccessMode error on the result, reads run, `0` restores writing, and the
 /// getter reports the armed mode.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_access_mode_refuses_writes_and_restores() {
     let session = Session::open();
     let (_db, conn) = session.handles();
@@ -82,6 +88,7 @@ fn ffi_access_mode_refuses_writes_and_restores() {
 /// A mode the ABI does not know is a boundary error and leaves the armed
 /// mode untouched; a null handle is an error, and the getter reports `-1`.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_access_mode_rejects_unknown_and_null() {
     let session = Session::open();
     let (_db, conn) = session.handles();
@@ -112,6 +119,7 @@ fn ffi_access_mode_rejects_unknown_and_null() {
 /// The setter never lifts a read-only open: `0` on a read-only handle still
 /// refuses writes (the other gate, `WriteOnReadOnlyAccessDatabase`).
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_access_mode_write_does_not_lift_a_read_only_open() {
     let dir = tempfile::tempdir().unwrap();
     let uri = dir.path().join("store").to_str().unwrap().to_string();

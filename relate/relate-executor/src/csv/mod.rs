@@ -126,7 +126,7 @@ impl<'a> CsvReader<'a> {
             None => Cow::Borrowed(source),
         };
         if let Some(text) = self.source_memo.borrow().get(key.as_ref()) {
-            return Ok(text.clone());
+            return Ok(Arc::clone(text));
         }
         let (canned_key, canned_text) = canned_fixture();
         if key.as_ref() == canned_key.as_str() {
@@ -138,7 +138,7 @@ impl<'a> CsvReader<'a> {
         };
         self.source_memo
             .borrow_mut()
-            .insert(key.into_owned(), text.clone());
+            .insert(key.into_owned(), Arc::clone(&text));
         Ok(text)
     }
 
@@ -165,7 +165,7 @@ impl<'a> CsvReader<'a> {
         let text: Arc<str> = Arc::from(strip_leading_bom(&self.policy.read(&target)?));
         self.canonical_memo
             .borrow_mut()
-            .insert(target.path, text.clone());
+            .insert(target.path, Arc::clone(&text));
         Ok(text)
     }
 
@@ -273,6 +273,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::clone_on_ref_ptr,
+        reason = "unsizing coercion blocks Arc::clone"
+    )]
     fn a_remote_source_is_read_through_the_host_fetcher() {
         let remote = StubRemote::serving(b"a,b\n1,2\n");
         let policy = CsvPolicy::default().with_remote(remote.clone());
@@ -297,6 +301,10 @@ mod tests {
     /// Every spelling of one URL is one source: fragment variants share the
     /// memo entry, so one statement fetches the resource once.
     #[test]
+    #[expect(
+        clippy::clone_on_ref_ptr,
+        reason = "unsizing coercion blocks Arc::clone"
+    )]
     fn spellings_of_one_url_share_one_fetch() {
         let remote = StubRemote::serving(b"x\n");
         let policy = CsvPolicy::default().with_remote(remote.clone());
@@ -312,6 +320,10 @@ mod tests {
     /// source and the host receives the canonical URL. The path is
     /// case-sensitive, so a different path case is a different source.
     #[test]
+    #[expect(
+        clippy::clone_on_ref_ptr,
+        reason = "unsizing coercion blocks Arc::clone"
+    )]
     fn scheme_and_host_case_make_no_second_source() {
         let remote = StubRemote::serving(b"x\n");
         let policy = CsvPolicy::default().with_remote(remote.clone());
@@ -331,6 +343,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::clone_on_ref_ptr,
+        reason = "unsizing coercion blocks Arc::clone"
+    )]
     fn a_remote_source_is_fetched_once_per_statement() {
         let remote = StubRemote::serving(b"x\n");
         let policy = CsvPolicy::default().with_remote(remote.clone());
@@ -428,6 +444,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::clone_on_ref_ptr,
+        reason = "unsizing coercion blocks Arc::clone"
+    )]
     fn credentials_in_a_url_are_refused_before_any_request() {
         let remote = StubRemote::serving(b"x\n");
         let policy = CsvPolicy::default().with_remote(remote.clone());
@@ -447,6 +467,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::clone_on_ref_ptr,
+        reason = "unsizing coercion blocks Arc::clone"
+    )]
     fn a_malformed_url_never_reaches_the_host() {
         let remote = StubRemote::serving(b"x\n");
         let policy = CsvPolicy::default().with_remote(remote.clone());
@@ -468,6 +492,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::clone_on_ref_ptr,
+        reason = "unsizing coercion blocks Arc::clone"
+    )]
     fn enabling_remote_sources_neither_enables_local_files_nor_reaches_the_hook() {
         let remote = StubRemote::serving(b"remote\n");
         let policy = CsvPolicy::default().with_remote(remote.clone());
@@ -488,6 +516,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::clone_on_ref_ptr,
+        reason = "unsizing coercion blocks Arc::clone"
+    )]
     fn a_root_and_a_remote_are_independent_capabilities() {
         let dir = test_root();
         fs::write(dir.path().join("rows.csv"), "local\n").unwrap();
@@ -509,6 +541,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::clone_on_ref_ptr,
+        reason = "unsizing coercion blocks Arc::clone"
+    )]
     fn the_canned_fixture_is_never_fetched_even_when_remote_is_enabled() {
         let remote = StubRemote::serving(b"from the network\n");
         let policy = CsvPolicy::default().with_remote(remote.clone());

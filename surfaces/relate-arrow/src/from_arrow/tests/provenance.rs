@@ -238,7 +238,7 @@ fn nested_child_metadata_and_physical_types_are_preflighted() {
         let bad_metadata = ListArray::try_new(
             Arc::new(item),
             labels.offsets().clone(),
-            labels.values().clone(),
+            std::sync::Arc::<dyn arrow_array::Array>::clone(labels.values()),
             labels.nulls().cloned(),
         )
         .unwrap();
@@ -290,7 +290,7 @@ fn nested_child_metadata_and_physical_types_are_preflighted() {
     let marked_labels = ListArray::try_new(
         Arc::new(item),
         labels.offsets().clone(),
-        labels.values().clone(),
+        std::sync::Arc::<dyn arrow_array::Array>::clone(labels.values()),
         labels.nulls().cloned(),
     )
     .unwrap();
@@ -313,7 +313,9 @@ fn nested_struct_spatial_children_reuse_preflighted_srid() {
     let nested = Arc::new(
         StructArray::try_new(
             vec![Arc::new(child.clone())].into(),
-            vec![source.column(0).clone()],
+            vec![std::sync::Arc::<dyn arrow_array::Array>::clone(
+                source.column(0),
+            )],
             None,
         )
         .unwrap(),
@@ -353,7 +355,7 @@ fn unmarked_structs_are_maps_and_fixed_size_lists_are_lists() {
     let source = result_to_record_batch(&cols, &rows).unwrap();
     let unmarked = batch(
         Field::new("x", source.column(0).data_type().clone(), true),
-        source.column(0).clone(),
+        std::sync::Arc::<dyn arrow_array::Array>::clone(source.column(0)),
     );
     let (_, rows) = record_batch_to_rows(&unmarked).unwrap();
     let CypherValue::Map(map) = &rows[0]["x"] else {
@@ -373,7 +375,7 @@ fn unmarked_structs_are_maps_and_fixed_size_lists_are_lists() {
     let source = result_to_record_batch(&cols, &rows).unwrap();
     let unmarked = batch(
         Field::new("x", source.column(0).data_type().clone(), true),
-        source.column(0).clone(),
+        std::sync::Arc::<dyn arrow_array::Array>::clone(source.column(0)),
     );
     assert_eq!(
         record_batch_to_rows(&unmarked).unwrap().1[0]["x"],
@@ -386,9 +388,12 @@ fn metadata_is_exact_and_rejected_even_for_null_cells() {
     let source = Arc::new(StringArray::from(vec![None, Some("123")])) as ArrayRef;
     let field = Field::new("x", DataType::Utf8, true);
     assert_eq!(
-        record_batch_to_rows(&batch(field.clone(), source.clone()))
-            .unwrap()
-            .1[1]["x"],
+        record_batch_to_rows(&batch(
+            field.clone(),
+            std::sync::Arc::<dyn arrow_array::Array>::clone(&source)
+        ))
+        .unwrap()
+        .1[1]["x"],
         CypherValue::Str("123".into())
     );
     for encoding in [
@@ -400,7 +405,7 @@ fn metadata_is_exact_and_rejected_even_for_null_cells() {
         assert!(
             record_batch_to_rows(&batch(
                 with_metadata(&field, RELATE_ENCODING_KEY, encoding),
-                source.clone()
+                std::sync::Arc::<dyn arrow_array::Array>::clone(&source)
             ))
             .is_err(),
             "{encoding}"
@@ -408,7 +413,7 @@ fn metadata_is_exact_and_rejected_even_for_null_cells() {
     }
     let future = batch(
         with_metadata(&field, RELATE_VALUE_TYPE_KEY, "node-v2"),
-        source.clone(),
+        std::sync::Arc::<dyn arrow_array::Array>::clone(&source),
     );
     assert!(record_batch_to_rows(&future).is_err());
     let conflict = field.clone().with_metadata(HashMap::from([
@@ -423,7 +428,11 @@ fn metadata_is_exact_and_rejected_even_for_null_cells() {
         RELATE_VALUE_TYPE_KEY,
         VALUE_TYPE_VECTOR_V1,
     );
-    assert!(record_batch_to_rows(&batch(wrong, marked.column(0).clone())).is_err());
+    assert!(record_batch_to_rows(&batch(
+        wrong,
+        std::sync::Arc::<dyn arrow_array::Array>::clone(marked.column(0))
+    ))
+    .is_err());
     let empty = batch(
         with_metadata(&field, RELATE_ENCODING_KEY, ENCODING_JSON),
         Arc::new(StringArray::from(Vec::<Option<&str>>::new())),

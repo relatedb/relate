@@ -116,6 +116,7 @@ impl Report {
 }
 
 /// Peak resident set of this process, where the platform reports it.
+#[expect(clippy::undocumented_unsafe_blocks, reason = "predates the lint")]
 pub fn peak_rss_bytes() -> Option<u64> {
     #[cfg(unix)]
     {

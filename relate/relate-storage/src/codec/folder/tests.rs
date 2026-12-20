@@ -22,6 +22,10 @@ mod journal;
 mod patch;
 mod select;
 
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn roundtrip(vfs: Arc<dyn Vfs>) {
     seed(&*vfs);
     let tap = Tap::new(vfs);
@@ -280,6 +284,10 @@ fn the_store_files_are_guarded_but_never_codec_data_or_patch_paths() {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn the_ontology_locator_names_its_file_under_the_path_fold() {
     let vfs: Arc<dyn Vfs> = CaseInsensitive::new(Arc::new(MemoryVfs::new()));
     seed(&*vfs);
@@ -381,6 +389,10 @@ fn created_nodes_take_the_codec_key_and_keep_their_ids() {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn journal_recovery_rolls_back_a_crashed_folder_checkpoint() {
     let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
     seed(&*vfs);
@@ -424,6 +436,10 @@ fn journal_recovery_rolls_back_a_crashed_folder_checkpoint() {
 /// never over the record: a crashed checkpoint that touched it rolls
 /// back to its old bytes, and so does a touched hidden file.
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn root_files_named_like_journal_records_roll_back() {
     let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
     let old = [
@@ -534,6 +550,10 @@ fn a_load_into_a_fork_leaves_the_store_state_until_adopted() {
 /// sidecar holds no id under the host's — never on a store whose sidecar
 /// the host wrote.
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn a_legacy_identity_is_asked_for_only_on_a_miss() {
     let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
     seed(&*vfs);

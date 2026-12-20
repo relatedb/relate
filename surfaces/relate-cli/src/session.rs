@@ -209,6 +209,7 @@ impl Session<'_> {
 }
 
 /// Bundled options for [`run_relate`] (avoids `clippy::too_many_arguments`).
+#[expect(clippy::struct_excessive_bools, reason = "predates the lint")]
 pub(crate) struct RunOpts<'a> {
     pub(crate) db_path: &'a str,
     pub(crate) session: Session<'a>,

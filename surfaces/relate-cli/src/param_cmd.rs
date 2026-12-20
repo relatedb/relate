@@ -93,10 +93,7 @@ pub(crate) fn evaluate_entries(
             Ok(vec![(name.clone(), evaluate(conn, params, expr, timeout)?)])
         }
         Evaluation::Map(expr) => match evaluate(conn, params, expr, timeout)? {
-            Value::Map(map) => Ok(map
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.clone()))
-                .collect()),
+            Value::Map(map) => Ok(map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
             _ => Err("the expression must be a map".into()),
         },
     }

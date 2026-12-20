@@ -511,7 +511,7 @@ fn the_default_rerank_width_keeps_the_documented_recall_on_clustered_data() {
     let n = next_id;
     let mut hits = 0.0;
     for center in &centers {
-        let mut query = center.to_vec();
+        let mut query = center.clone();
         for x in &mut query {
             *x += 0.05 * gaussian(&mut rng);
         }

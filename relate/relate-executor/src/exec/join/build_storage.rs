@@ -102,7 +102,7 @@ pub(super) fn merge_missing_columns(probe_row: &Row, build_row: &Row) -> Row {
     let mut merged = probe_row.clone();
     for (k, v) in build_row.iter() {
         if !merged.contains_key(k) {
-            merged.insert(k.to_string(), v.clone());
+            merged.insert(k.clone(), v.clone());
         }
     }
     merged

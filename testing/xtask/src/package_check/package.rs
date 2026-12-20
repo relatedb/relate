@@ -30,7 +30,7 @@ pub(super) fn one_entry(dir: &Path, what: &str, entries: Vec<PathBuf>) -> Result
             entries.len()
         ));
     };
-    Ok(entry.to_path_buf())
+    Ok(entry.clone())
 }
 
 /// The single `.crate` file `cargo package` wrote into its package

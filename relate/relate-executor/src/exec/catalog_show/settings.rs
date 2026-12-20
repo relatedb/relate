@@ -294,7 +294,7 @@ fn setting_filter(value: Value) -> Result<SettingFilter> {
             let mut names = Vec::with_capacity(values.len());
             for value in values.iter() {
                 match value {
-                    Value::String(name) => names.push(name.clone()),
+                    Value::String(name) => names.push(Arc::clone(name)),
                     Value::Null => {}
                     _ => return Err(Error::type_error("Expected a string")),
                 }

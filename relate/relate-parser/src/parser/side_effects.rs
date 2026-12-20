@@ -303,6 +303,7 @@ monotone_flags!(LabelMixFlags {
 /// (the `HasLabel` predicates) ignore the facts, keeping a grouped
 /// predicate like `{active: n1:(Movie)}` legal in INSERT.
 #[derive(Clone, Copy, Default)]
+#[expect(clippy::struct_excessive_bools, reason = "predates the lint")]
 pub(super) struct LabelSpecFacts {
     pub(super) saw_paren_group: bool,
     pub(super) saw_legacy_conjunction: bool,

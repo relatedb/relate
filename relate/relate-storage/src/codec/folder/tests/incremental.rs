@@ -46,6 +46,10 @@ impl IncrementalVault {
         }
     }
 
+    #[expect(
+        clippy::clone_on_ref_ptr,
+        reason = "unsizing coercion blocks Arc::clone"
+    )]
     fn open_target(tap: &Arc<Tap>) -> StoreTarget {
         StoreTarget::from_vfs_with_codec(tap.clone(), SnapshotCodecKind::Markdown).unwrap()
     }

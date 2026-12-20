@@ -33,6 +33,7 @@ unsafe fn result_plan_json(result: *mut relate_query_result) -> serde_json::Valu
 /// type on an EXPLAIN (ADR-0162): `EXPLAIN CREATE (n)` classifies `w`, and
 /// EXPLAIN never executes — a follow-up MATCH shows the node was not created.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_explain_create_reports_write_type_without_creating() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -58,6 +59,7 @@ fn ffi_explain_create_reports_write_type_without_creating() {
 /// notifications (ADR-0381 + ADR-0363), joined by operator id: an agent
 /// reads the diagnosis and the action beside it.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_result_plan_json_warnings_carry_the_remedy() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -103,6 +105,7 @@ fn ffi_result_plan_json_warnings_carry_the_remedy() {
 /// (ADR-0117 §7): a USE-routed statement resolves to its USE target while
 /// the session namespace stays `neo4j` for unrouted statements.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_result_namespace_reports_resolved_not_session_namespace() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -131,6 +134,7 @@ fn ffi_result_namespace_reports_resolved_not_session_namespace() {
 /// The metadata accessors follow the result-accessor contract: a NULL
 /// result yields NULL.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_result_metadata_accessors_null_safe() {
     // SAFETY: passing NULL exercises the documented null contract.
     unsafe {
@@ -149,6 +153,7 @@ fn ffi_result_metadata_accessors_null_safe() {
 /// plain run derives no notifications and returns the empty array `[]`; the
 /// string stays result-owned and readable until the result is destroyed.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_result_notifications_explain_carries_cartesian_product() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -208,6 +213,7 @@ fn ffi_result_notifications_explain_carries_cartesian_product() {
 /// elapsed (ADR-0221): finite and non-negative on a real statement, `0.0`
 /// on a NULL result per the accessor contract.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_result_elapsed_ms_is_engine_stamped_and_null_safe() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -230,6 +236,7 @@ fn ffi_result_elapsed_ms_is_engine_stamped_and_null_safe() {
 /// elapsed: each finite and non-negative, each `0.0` on a NULL result, and
 /// — the ADR-0491 invariant — their sum never exceeds the elapsed total.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_result_phase_ms_split_the_elapsed_and_are_null_safe() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -265,6 +272,7 @@ fn ffi_result_phase_ms_split_the_elapsed_and_are_null_safe() {
 /// profiled flag, and the root operator — and NULL on a plain run, which
 /// carries no plan.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_result_plan_json_reports_the_agent_native_document() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -305,6 +313,7 @@ fn ffi_result_plan_json_reports_the_agent_native_document() {
 /// Virtual plan operators: the FFI plan document passes the engine's
 /// fused children through — each names its fused parent operator.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_result_plan_json_lists_the_fused_children() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -342,6 +351,7 @@ fn ffi_result_plan_json_lists_the_fused_children() {
 /// statements with zero mutations return the static zero JSON, while mutating
 /// statements lazily serialize the actual counts.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_result_stats_zero_and_nonzero() {
     // SAFETY: test drives the FFI with handles, strings and out-params it owns.
     unsafe {
@@ -373,6 +383,7 @@ fn ffi_result_stats_zero_and_nonzero() {
 
 /// `relate_result_plan_cache` returns NULL on an error result per the `guard_rows` contract.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_result_plan_cache_error_result_is_null() {
     // SAFETY: test drives the FFI with handles, strings and out-params it owns.
     unsafe {
@@ -406,6 +417,7 @@ fn ffi_result_plan_cache_exhaustive_parity() {
 /// `bypassed` on EXPLAIN, `miss` on first run, `hit-raw-fastpath` on identical re-run,
 /// `hit-template` on parameterized variant, and `replan` after schema DDL.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_result_plan_cache_end_to_end_transitions() {
     // SAFETY: test drives the FFI with handles, strings and out-params it owns.
     unsafe {

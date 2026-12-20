@@ -29,6 +29,7 @@ fn ok(status: relate_status) {
 /// back), a 2D point and a FLOAT32 vector — each nested inside a list
 /// parameter — bind through the builder and read back through the walker.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_params_typed_values_round_trip_inside_a_list() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -177,6 +178,7 @@ fn ffi_params_typed_values_round_trip_inside_a_list() {
 /// datetime keeps its zone id through the walker, equals the engine's own
 /// `[UTC]` literal and never the `Z` literal it prints beside.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_params_utc_zoned_datetime_keeps_its_zone_id() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -227,6 +229,7 @@ fn ffi_params_utc_zoned_datetime_keeps_its_zone_id() {
 /// on the root; a string with an interior NUL crosses whole; the builder
 /// is reusable across statements.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_params_scalars_maps_and_reuse() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -406,6 +409,7 @@ unsafe fn refused(reason: &str, put: impl FnOnce(*mut *mut c_char) -> relate_sta
 /// STRING, distinct from null and from absent. A NULL buffer that claims
 /// bytes stays the "null string value" refusal.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_params_empty_string_binds_as_zero_length_string() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -462,6 +466,7 @@ fn ffi_params_empty_string_binds_as_zero_length_string() {
 /// a non-NULL zero-length one, for both putters; NULL values that claim
 /// coordinates stay the "null vector coordinates" refusal.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_params_empty_vector_binds_under_both_buffer_spellings() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -586,6 +591,7 @@ impl Drop for Fixture {
 /// Malformed names, string payloads and builder-kind puts are defined
 /// refusals on the error channel — never UB.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_params_malformed_names_and_strings_are_defined_refusals() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -620,6 +626,7 @@ fn ffi_params_malformed_names_and_strings_are_defined_refusals() {
 /// Out-of-range and unresolvable temporal puts are defined refusals on
 /// the error channel — never UB.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_params_malformed_temporal_puts_are_defined_refusals() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -727,6 +734,7 @@ fn ffi_params_malformed_temporal_puts_are_defined_refusals() {
 /// Invalid point systems, vector dtypes, coordinates and child out
 /// pointers are defined refusals on the error channel — never UB.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_params_malformed_point_and_vector_puts_are_defined_refusals() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -786,6 +794,7 @@ fn ffi_params_malformed_point_and_vector_puts_are_defined_refusals() {
 /// Nesting stops at the depth cap, a NULL `error_json` opts out of the
 /// detail, and every refusal leaves the builder unchanged and usable.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_params_refusals_leave_the_builder_unchanged_and_usable() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.
@@ -849,6 +858,7 @@ fn ffi_params_refusals_leave_the_builder_unchanged_and_usable() {
 /// caps are independent bounds, and the total budget in the last section
 /// shows why.
 #[test]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn ffi_params_builder_caps_accept_the_limit_and_refuse_one_past() {
     // SAFETY: test drives the FFI with handles, strings and out-params it
     // owns.

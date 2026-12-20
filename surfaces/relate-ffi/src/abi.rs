@@ -220,6 +220,7 @@ pub(crate) unsafe fn read_cstr_borrowed<'a>(p: *const c_char) -> Result<&'a str,
 /// # Safety
 /// `s` must be non-null and point to a NUL-terminated string (the ABI's
 /// trusted-length contract); the scan reads at most `cap + 1` bytes of it.
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 pub(crate) unsafe fn read_cstr_bounded(
     s: *const c_char,
     cap: usize,

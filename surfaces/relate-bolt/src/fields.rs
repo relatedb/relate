@@ -95,7 +95,7 @@ pub(crate) fn access_mode(fields: &[Pack], index: usize) -> Result<relate::Acces
             "w" => return Ok(relate::AccessMode::Write),
             _ => format!("{mode:?}"),
         },
-        Some(other) => other.kind_name().to_string(),
+        Some(other) => other.kind_name().clone(),
     };
     Err(format!(
         "unsupported extra value for mode: {shown} (must be the String \"r\" or \"w\")"

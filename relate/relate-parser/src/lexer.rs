@@ -23,6 +23,7 @@ pub(crate) use string::{decode_escape_char, decode_unicode_escape_chars};
 /// its caller's dialect by plain field copy; the flags are `Copy`, never
 /// re-derived per site.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "predates the lint")]
 pub struct ParseOptions {
     /// The `obfuscated-literals` gate: a run of exactly six `*` lexes as
     /// one [`TokenType::ObfuscatedLiteral`] instead of six `Star` tokens.

@@ -191,7 +191,7 @@ mod tests {
     #[test]
     fn a_meter_over_batches_counts_a_shared_payload_once_like_the_whole_walk() {
         let shared: Arc<str> = Arc::from("a payload shared by rows of different batches");
-        let row = || vec![Value::String(shared.clone())];
+        let row = || vec![Value::String(Arc::clone(&shared))];
         let (first, second) = (vec![row(), row()], vec![row(), row()]);
         let whole: Vec<Vec<Value>> = first.iter().chain(&second).cloned().collect();
 

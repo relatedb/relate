@@ -271,7 +271,7 @@ impl ExecGraph<'_> {
         self.node_prologue(id, |n| {
             Some(Node::new(
                 n.id,
-                n.labels_arc().clone(),
+                Arc::clone(n.labels_arc()),
                 crate::store::empty_properties(),
             ))
         })

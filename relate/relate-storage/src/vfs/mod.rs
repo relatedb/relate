@@ -257,6 +257,7 @@ pub(crate) fn virtual_entry_meta<'a>(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "predates the lint")]
 pub struct VfsOpen {
     pub create: bool,
     /// Atomically create a new file, even if a dangling symlink occupies the name.

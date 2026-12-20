@@ -2,6 +2,10 @@ use super::super::*;
 use super::{host_page, raw_read_page};
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn bundle_failed_manifest_publication_preserves_selected_manifest_and_wal() {
     for failure in ["contents_sync", "super_write"] {
         let dir = tempfile::tempdir().unwrap();
@@ -187,6 +191,10 @@ fn bundle_catalog_writer_limit_keeps_old_generation() {
 /// durable generation — the same fence every failed bundle publication
 /// takes, documented rather than surfaced from the open.
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn a_failed_leftover_removal_fences_the_bundle_handle_and_keeps_the_committed_data() {
     for failure in ["super_write", "super_sync"] {
         let dir = tempfile::tempdir().unwrap();

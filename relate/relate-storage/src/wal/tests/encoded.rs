@@ -304,7 +304,11 @@ use relate_test_support::peak_pool::FixedPool;
 #[test]
 fn the_charge_follows_the_buffer_and_is_released_with_it() {
     let pool = Arc::new(FixedPool::new(64 * 1024 * 1024));
-    let mut ledger = relate_core::tokens::TokenLedger::new(pool.capacity, 0, pool.clone());
+    let mut ledger = relate_core::tokens::TokenLedger::new(
+        pool.capacity,
+        0,
+        std::sync::Arc::<relate_test_support::peak_pool::FixedPool>::clone(&pool),
+    );
     let _installed = relate_core::tokens::LedgerGuard::install(&mut ledger);
     let ops = [big_string_op(300_000)];
     let mut charge = WorkspaceCharge::empty();
@@ -320,7 +324,11 @@ fn the_charge_follows_the_buffer_and_is_released_with_it() {
 #[test]
 fn a_refused_charge_aborts_the_encoding_and_releases_what_it_held() {
     let pool = Arc::new(FixedPool::new(256 * 1024));
-    let mut ledger = relate_core::tokens::TokenLedger::new(pool.capacity, 0, pool.clone());
+    let mut ledger = relate_core::tokens::TokenLedger::new(
+        pool.capacity,
+        0,
+        std::sync::Arc::<relate_test_support::peak_pool::FixedPool>::clone(&pool),
+    );
     let _installed = relate_core::tokens::LedgerGuard::install(&mut ledger);
     let mut charge = WorkspaceCharge::empty();
     let err = EncodedOps::encode(
@@ -348,7 +356,11 @@ fn the_payload_cap_refuses_before_any_charge_for_the_crossing_growth() {
     // refusal and figures, not a workspace refusal.
     let cap = Error::WAL_PAYLOAD_CAP_BYTES;
     let pool = Arc::new(FixedPool::new(4 * cap));
-    let mut ledger = relate_core::tokens::TokenLedger::new(pool.capacity, 0, pool.clone());
+    let mut ledger = relate_core::tokens::TokenLedger::new(
+        pool.capacity,
+        0,
+        std::sync::Arc::<relate_test_support::peak_pool::FixedPool>::clone(&pool),
+    );
     let _installed = relate_core::tokens::LedgerGuard::install(&mut ledger);
     let base = reference_count(u64::MAX, u64::MAX, &[big_string_op(0)], u64::MAX).unwrap();
     let ops = [big_string_op((cap - base) as usize + 1)];

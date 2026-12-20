@@ -438,7 +438,7 @@ fn routed_hop<'p>(
             let (min, max) = rel.quantification.bounds()?;
             (*rel, filter, None, min, max)
         }
-        _ => return None,
+        Slot::Node(_) => return None,
     };
     // 1-hop QPP single-path selectors (`ANY SHORTEST`, `SHORTEST 1`, `ANY 1`)
     // route through `Keep::Paths(1)` so equal-length ties keep deterministic

@@ -39,6 +39,7 @@ impl StackBounds {
 }
 
 #[cfg(target_os = "macos")]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 fn probe_stack_bounds() -> Option<StackBounds> {
     // SAFETY: `pthread_self()` always returns the calling thread's handle,
     // and the `_np` accessors only read its immutable stack bounds.
@@ -54,6 +55,10 @@ fn probe_stack_bounds() -> Option<StackBounds> {
 }
 
 #[cfg(target_os = "linux")]
+#[expect(
+    clippy::multiple_unsafe_ops_per_block,
+    reason = "SIMD intrinsics, one contract"
+)]
 fn probe_stack_bounds() -> Option<StackBounds> {
     // SAFETY: `pthread_getattr_np` initializes `attr` for the calling
     // thread; `pthread_attr_getstack` reads its `[bottom, bottom + size]`

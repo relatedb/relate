@@ -456,6 +456,7 @@ impl Connection {
     /// The shared ADR-0742 access-mode and ADR-0667 transaction-mixing tail,
     /// producing the statement's [`ResultStamp`].
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::fn_params_excessive_bools, reason = "predates the lint")]
     fn finish_access_and_mixing_gates(
         &self,
         logical: &LogicalPlan,

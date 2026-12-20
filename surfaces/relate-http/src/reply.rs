@@ -537,6 +537,10 @@ fn success_envelope(
 /// block. Shared by the collected reply and the streamed body's tail
 /// (`crate::streamed`), so both carry the same bytes. Fails on the
 /// plan-wire budget refusal (ADR-0628).
+#[expect(
+    clippy::redundant_type_annotations,
+    reason = "annotation kept for readers"
+)]
 pub(crate) fn success_tail(
     result: &QueryResult,
     include_counters: bool,

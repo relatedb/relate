@@ -4,6 +4,10 @@ use super::{
 };
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn bundle_wal_cow_faults_keep_selected_prefix_and_fence_failed_handle() {
     for (failure, during_append, expected) in [
         ("copy_read", true, 1),
@@ -80,6 +84,10 @@ fn bundle_wal_cow_faults_keep_selected_prefix_and_fence_failed_handle() {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn bundle_wal_cow_read_failure_never_replaces_selected_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wal-read-error.rl");
@@ -107,6 +115,10 @@ fn bundle_wal_cow_read_failure_never_replaces_selected_bytes() {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn bundle_wal_cow_counts_and_reuses_retired_pages() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wal-count.rl");
@@ -152,6 +164,10 @@ fn bundle_wal_cow_counts_and_reuses_retired_pages() {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn bundle_wal_remaps_middle_page_and_crosses_boundary_after_rotation() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wal-boundary.rl");
@@ -202,6 +218,10 @@ fn bundle_wal_remaps_middle_page_and_crosses_boundary_after_rotation() {
 }
 
 #[test]
+#[expect(
+    clippy::clone_on_ref_ptr,
+    reason = "unsizing coercion blocks Arc::clone"
+)]
 fn bundle_v1_stale_catalog_wal_length_reopens_and_cows() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("legacy-tail.rl");

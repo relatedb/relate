@@ -27,6 +27,7 @@ pub struct relate_cancel_handle {
 /// # Safety
 /// Pointer arguments must be null or valid for this call, matching the C header.
 #[no_mangle]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 pub unsafe extern "C" fn relate_conn_cancel_handle(
     conn: *mut relate_connection,
     out: *mut *mut relate_cancel_handle,

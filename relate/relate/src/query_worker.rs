@@ -221,6 +221,10 @@ unsafe impl Send for ErasedJob {}
 #[cfg(not(target_arch = "wasm32"))]
 impl ErasedJob {
     fn new<F: FnMut()>(job: &mut F) -> Self {
+        #[expect(
+            clippy::undocumented_unsafe_blocks,
+            reason = "erased closure, see SAFETY"
+        )]
         unsafe fn invoke<F: FnMut()>(ptr: *mut ()) {
             unsafe { (*ptr.cast::<F>())() }
         }
@@ -232,6 +236,10 @@ impl ErasedJob {
 
     /// Safety: `ptr` must still be the closure passed to [`ErasedJob::new`],
     /// and this must not run after that closure is dropped.
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "erased closure, see SAFETY"
+    )]
     unsafe fn call(self) {
         unsafe { (self.invoke)(self.ptr) }
     }

@@ -32,6 +32,7 @@ impl CallerPhase {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[expect(clippy::struct_excessive_bools, reason = "predates the lint")]
 struct GroupCommitModel {
     group: GroupCommit<usize>,
     leader_active: bool,
