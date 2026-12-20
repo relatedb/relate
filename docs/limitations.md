@@ -156,9 +156,12 @@ The nested-evaluation budget counts passes of a nested body across the whole
 statement: a `CALL (x) { RETURN x AS y }` run once per row of
 `UNWIND range(1, 1000000)` sits exactly at the budget, and a 1 000 001st pass
 fails with `NestedEvaluationBudgetExceeded: nested evaluation exceeds 1000000
-passes per statement`. `CALL { … } IN TRANSACTIONS` does **not** reset the
-count per batch, and the message names no setting because there is none (it
-is `OperationalError` in Python). A body that runs as a single batch pass —
+passes per statement`. Each `CALL { … } IN TRANSACTIONS` batch opens its
+own budget window on the count its call started with
+([ADR-0845](https://github.com/relatedb/relate/blob/main/docs/adr/0845-nested-eval-budget-per-transaction-batch.md)),
+so the budget bounds nesting inside one batch, not the total across batches.
+The message names no setting because there is none (it is `OperationalError`
+in Python). A body that runs as a single batch pass —
 `EXPLAIN` marks the `CallSubquery` operator `batch pass` rather than `per-row`,
 as for a plain `CREATE` body — is not charged per row:
 `UNWIND range(1, 1000001) AS x CALL (x) { CREATE (:B {x: x}) } IN TRANSACTIONS

@@ -17,6 +17,7 @@ to each release's assets and pokes relate-web to pull them.
 | [`research/`](research/) | Prior-art studies: how other engines answer aggregates from indexes |
 | [`tck/`](tck/) | the retired in-repo TCK pin's history; language coverage lives in the spec harness (ADR-0482, ADR-0520) |
 | [`testing/`](testing/) | Test notes. [Memory pins and Bolt RSS](testing/memory-testing.md) |
+| [`verification/`](verification/) | The [named-invariant registry](verification/invariants.md): each top-level invariant's statement, home, evidence class, checks and gap |
 | [`datasets.md`](datasets.md) | Dataset / load-test binary flag tables (agent contract) |
 | [`pr-descriptions.md`](pr-descriptions.md) | Pull-request title and body template (agent contract) |
 | [`engine-architecture.md`](engine-architecture.md) | Engine overview: memory model, persistence, querying |
