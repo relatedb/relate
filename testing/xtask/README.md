@@ -3,13 +3,14 @@
 Workspace maintenance tasks for Relate, run through the
 `cargo xtask` alias defined in [`.cargo/config.toml`](../../.cargo/config.toml)
 (`xtask = "run -p xtask --"`). Depends only on `std`, `serde`,
-`serde_json` and `tempfile`.
+`serde_json`, `syn` (the `shape` gate's parser) and `tempfile`.
 
 ## Usage
 
 ```sh
 cargo xtask check-boundaries
 cargo xtask check-package
+cargo xtask shape
 ```
 
 ```text
@@ -20,6 +21,7 @@ Usage: cargo xtask <COMMAND> [OPTIONS]
 | --- | --- |
 | `check-boundaries` | Check workspace dependency edges against ADR-0103 rules R1-R5 |
 | `check-package` | Package the `relate` facade and build the extracted crate against the workspace |
+| `shape` | Code-shape gate: file-length ratchet and double public path (ADR-0958) |
 
 | Flag | Default | Description |
 | --- | --- | --- |
@@ -176,3 +178,35 @@ check-package: relate 1.0.0 packaged, 16 workspace crates patched, lib and 24 ex
 
 The `lint` job in [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)
 runs `cargo test -p xtask` and `cargo xtask check-boundaries`.
+
+## `shape`
+
+```text
+Usage: cargo xtask shape [OPTIONS]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--base <REF>` | `origin/main` | Ref whose merge base the allowlist ratchet compares against; a ref that does not resolve exits 2 |
+| `-h`, `--help` | off | Print help and exit 0 |
+
+Runs two checks over every `.rs` file git tracks (ADR-0958):
+
+- **file-length**: no file over 1000 lines unless
+  `testing/xtask/shape-allowlist.txt` records it
+  (`file-length <path> <max-lines> -- <reason>`); a recorded file may shrink
+  but not grow, and one back within 1000 lines must drop its entry.
+- **double-path**: a `pub mod x` whose items the same module re-exports
+  (`pub use x::…`, `pub use self::x::…`, `crate::x` in a crate root) must be
+  baselined (`double-path <file>::<module> -- <reason>`).
+
+The allowlist only shrinks: against the file at the merge base, a new entry
+or a raised line count fails. Output is one `<path>: <reason>` line per
+violation, then a summary line carrying the file count, the files over 1000
+lines, and the files at 990-999 lines. Exit 0 clean, 1 violations, 2 usage or
+read/parse error.
+
+```sh
+cargo xtask shape
+cargo xtask shape --base origin/main
+```

@@ -404,7 +404,12 @@ jobs:
       actions: read
       contents: read
     steps:
+      # Full history: `cargo xtask shape` (ADR-0958) compares the allowlist
+      # with its merge-base version, which needs origin/main and the
+      # commits between it and the PR head.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
 
       - uses: ./.github/actions/gosonic
         with:

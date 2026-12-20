@@ -8,7 +8,7 @@ use std::path::Path;
 pub(crate) fn parse_entries(
     text: &str,
     list_path: &str,
-    parse_line: impl Fn(&str) -> Result<String, String>,
+    mut parse_line: impl FnMut(&str) -> Result<String, String>,
 ) -> Result<BTreeSet<String>, String> {
     let mut entries = BTreeSet::new();
     for (idx, raw) in text.lines().enumerate() {
@@ -37,15 +37,21 @@ pub(crate) fn diff_sets(
         .collect()
 }
 
+/// The committed list at `list_path` under `root`, read as text. The one
+/// read guard every list consumer goes through.
+pub(crate) fn read(root: &Path, list_path: &str) -> Result<String, String> {
+    fs::read_to_string(root.join(list_path)).map_err(|e| format!("{list_path}: {e}"))
+}
+
 pub(crate) fn check_file(
     root: &Path,
     list_path: &str,
-    parse_line: impl Fn(&str) -> Result<String, String>,
+    parse_line: impl FnMut(&str) -> Result<String, String>,
     actual: impl FnOnce() -> Result<BTreeSet<String>, String>,
     on_added: impl Fn(&str) -> String,
     on_removed: impl Fn(&str) -> String,
 ) -> Result<Vec<String>, String> {
-    let text = fs::read_to_string(root.join(list_path)).map_err(|e| format!("{list_path}: {e}"))?;
+    let text = read(root, list_path)?;
     let committed = parse_entries(&text, list_path, parse_line)?;
     Ok(diff_sets(&actual()?, &committed, on_added, on_removed))
 }

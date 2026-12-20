@@ -172,6 +172,9 @@ stages:
       - cargo clippy -p relate --all-targets --no-default-features -- -D warnings
       - cargo test -p xtask
       - cargo xtask check-boundaries
+      # Code-shape gate (ADR-0958): the allowlist ratchet compares with
+      # the merge base, so the lint job checks out full history (ci.yml).
+      - cargo xtask shape --base origin/main
       - python3 scripts/keyword_symbolic_name_probe.py --summary
       - python3 scripts/check-os-matrix.py
 

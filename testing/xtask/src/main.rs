@@ -3,7 +3,9 @@ mod committed_list;
 mod fixture_sync;
 mod package_check;
 mod publish_closure;
+mod ratchet;
 mod row_vec;
+mod shape;
 #[cfg(test)]
 mod test_fixtures;
 mod wasm_pkg;
@@ -21,6 +23,7 @@ Usage: cargo xtask <COMMAND> [OPTIONS]
 Commands:
   check-boundaries  Check workspace dependency edges against ADR-0103 rules R1-R5, R7-R9
   check-package     Package the `relate` facade and build the extracted crate against the workspace
+  shape             Check the code-shape rules: file-length ratchet, double public path (ADR-0958)
 
 Options:
   -h, --help  Print help
@@ -87,6 +90,7 @@ fn main() -> ExitCode {
         }
         Some("check-boundaries") => subcommand(&args, &check_boundaries_help(), check_boundaries),
         Some("check-package") => subcommand(&args, CHECK_PACKAGE_HELP, check_package),
+        Some("shape") => shape::run(&args),
         Some(other) => usage_error(&format!("unknown command '{other}'")),
         None => usage_error("missing command"),
     }
