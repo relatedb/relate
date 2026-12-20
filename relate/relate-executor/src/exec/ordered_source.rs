@@ -14,7 +14,7 @@ use super::expr_safety::is_bare_node_scan_of;
 use super::order_basis::OrderBasis;
 use super::pattern_policies::RowFold;
 use super::pushdown::{flatten_and_owned, parse_property_bound, BoundSide};
-use crate::graph::{Extremum, OrderedPostedWalk, OrderedWalkStart, WalkOutcome};
+use crate::graph::{Extremum, OrderedPostedWalk, OrderedWalkStart};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
@@ -155,16 +155,13 @@ impl StartSource {
         match self {
             StartSource::Ids(ids) if ids.is_empty() => Ok(None),
             StartSource::Ids(ids) => Ok(Some(std::mem::take(ids))),
-            StartSource::Walk(walk) => match graph.base().next_ordered_bucket_at(walk) {
-                WalkOutcome::Found(bucket) => {
-                    crate::ctx::count_node_reads(bucket.len() as u64);
-                    Ok(Some(bucket))
+            StartSource::Walk(walk) => {
+                let bucket = graph.base().next_ordered_bucket_at(walk).into_next()?;
+                if let Some(ids) = &bucket {
+                    crate::ctx::count_node_reads(ids.len() as u64);
                 }
-                WalkOutcome::Exhausted => Ok(None),
-                WalkOutcome::Gone => Err(relate_core::Error::internal(
-                    "the range index an ordered walk was reading no longer exists",
-                )),
-            },
+                Ok(bucket)
+            }
             StartSource::NodeIdWalk(walk) => walk.next_chunk(graph),
         }
     }

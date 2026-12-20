@@ -154,7 +154,7 @@ fn before_where_clause(ty: &str) -> &str {
 /// A drift test checks each still names `Vec<Row>` in its definition.
 pub const ROW_VEC_CARRIERS: [(&str, &str); 3] = [
     ("FrontierRows", "exec/frontier/frontier_run.rs"),
-    ("LadderRun", "exec/match_clause.rs"),
+    ("LadderRun", "exec/ladder_facts.rs"),
     ("CallClauseOut", "exec/procedures/mod.rs"),
 ];
 

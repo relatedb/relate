@@ -89,6 +89,17 @@ impl Postings {
         }
     }
 
+    /// The lowest id of the bucket, `None` for an empty one — the member an
+    /// id-ordered scan meets first, found without copying the rest. The facet
+    /// read offers it so that a key shared by an `Int` and an integral `Float`
+    /// (one order key) shows the value the scan shows.
+    pub(super) fn lowest(&self) -> Option<NodeId> {
+        match self {
+            Postings::One(id) => Some(*id),
+            Postings::Many(set) => set.iter().min().copied(),
+        }
+    }
+
     /// The one posting walk: each id in turn until `visit` breaks. A
     /// consumer that needs only some of the postings stops pulling and the
     /// rest are never read. A walker that must carry an answer out without
@@ -834,6 +845,19 @@ impl crate::graph::Graph {
             return None;
         }
         self.node_prop_id_at(id, ts, kid).filter(still_keyed)
+    }
+
+    /// Whether `id` still holds `key` for `pair` at `ts` — the boolean form
+    /// of [`Self::labeled_prop_at`] the ordered walks ask of a posted id.
+    pub(super) fn holds_key_at(
+        &self,
+        id: NodeId,
+        pair: (relate_names::LabelId, relate_names::PropKeyId),
+        ts: u64,
+        key: &OrderKey,
+    ) -> bool {
+        self.labeled_prop_at(id, pair, ts, |v| order_key(v).as_ref() == Some(key))
+            .is_some()
     }
 
     /// Whether `(lid, kid)` has a declared range index; when it does its

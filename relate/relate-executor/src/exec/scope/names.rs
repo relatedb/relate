@@ -49,7 +49,14 @@ fn projects_name_text(items: &[Projection], name: &str) -> bool {
     items
         .iter()
         .enumerate()
-        .any(|(index, item)| !is_star_item(item) && item.output_name(index) == name)
+        .any(|(index, item)| names_output(item, index, name))
+}
+
+/// Whether the non-`*` item at `index` is the output column `name` — the one
+/// naming rule (`Projection::output_name`: its alias, else its canonical or
+/// source text) a projection's `ORDER BY` and its scope reads share.
+pub(crate) fn names_output(item: &Projection, index: usize, name: &str) -> bool {
+    !is_star_item(item) && item.output_name(index) == name
 }
 
 /// Incoming variable names rebound by `items` to something other than a

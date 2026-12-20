@@ -18,7 +18,7 @@ use std::cmp::Ordering;
 
 use relate_core::{NodeId, Value};
 
-use super::order::{order_key, Extremum, OrderKey};
+use super::order::{order_key, Extremum, OrderKey, Postings};
 use crate::graph::*;
 
 /// Optional starting cursor for an [`OrderedPostedWalk`].
@@ -160,6 +160,11 @@ pub(crate) struct OrderedPostedWalk {
 }
 
 impl OrderedPostedWalk {
+    /// The walk's one transition: resume strictly past `key`.
+    fn advance_past(&mut self, key: OrderKey) {
+        self.cursor = WalkCursor::Exclusive(key);
+    }
+
     pub(super) fn pair(&self) -> (relate_names::LabelId, relate_names::PropKeyId) {
         self.pair
     }
@@ -175,6 +180,24 @@ pub(crate) enum WalkOutcome<T> {
     /// The index pair no longer exists (dropped mid-walk): the walk cannot
     /// say what it still owes, so it is neither exhausted nor resumable.
     Gone,
+}
+
+impl<T> WalkOutcome<T> {
+    /// The walk's end policy, stated once: a found value is `Some`, an
+    /// exhausted walk is `None`, a vanished index is the internal error.
+    pub(crate) fn into_next(self) -> relate_core::Result<Option<T>> {
+        match self {
+            WalkOutcome::Found(value) => Ok(Some(value)),
+            WalkOutcome::Exhausted => Ok(None),
+            WalkOutcome::Gone => Err(gone_walk_error()),
+        }
+    }
+}
+
+/// The internal error a consumer raises for [`WalkOutcome::Gone`]: the one
+/// spelling of a walk whose index vanished mid-read.
+fn gone_walk_error() -> relate_core::Error {
+    relate_core::Error::internal("the range index an ordered walk was reading no longer exists")
 }
 
 impl Graph {
@@ -284,37 +307,101 @@ impl Graph {
         })
     }
 
-    /// Advance `walk` one bucket at a time until `on_bucket` produces `Some(v)`
-    /// or the walk reaches its end/opposite stop. Holds the pair's guard only
-    /// to step and copy the bucket's ids, never across node reads.
-    pub(super) fn advance_ordered_walk<T>(
+    /// One step of `walk`: the next key inside its stop bound and what `read`
+    /// takes of that key's postings. The pair's guard is held for the step
+    /// only, never across node reads: the key and the read value are copied
+    /// out under it. The one stepper both walk shapes ([`Self::advance_ordered_walk`]
+    /// and [`Self::next_live_key_at`]) share; it does not move the cursor.
+    fn step_key<R>(
+        &self,
+        walk: &OrderedPostedWalk,
+        read: impl FnOnce(&Postings) -> R,
+    ) -> WalkOutcome<(OrderKey, R)> {
+        let Some(st) = self.indexes.range_pairs.get(&walk.pair) else {
+            return WalkOutcome::Gone;
+        };
+        let (from, inclusive) = walk.cursor.step_parts();
+        let Some((key, postings)) = st.step_from_bound(from, inclusive, walk.direction) else {
+            return WalkOutcome::Exhausted;
+        };
+        if !walk.stop.admits_opposite(key, walk.direction) {
+            return WalkOutcome::Exhausted;
+        }
+        WalkOutcome::Found((key.clone(), read(postings)))
+    }
+
+    /// Advance `walk` one key at a time until `on_step` produces `Some(v)` or
+    /// the walk reaches its end/opposite stop. `read` takes what the walk
+    /// needs of each key's postings under the pair's guard; `on_step` judges
+    /// it outside the guard, so node reads never run under it.
+    fn advance_ordered_walk_by<R, T>(
         &self,
         walk: &mut OrderedPostedWalk,
-        mut on_bucket: impl FnMut(&OrderKey, Vec<NodeId>) -> Option<T>,
+        read: impl Fn(&Postings) -> R,
+        mut on_step: impl FnMut(&OrderKey, R) -> Option<T>,
     ) -> WalkOutcome<T> {
-        let pairs = &self.indexes.range_pairs;
         loop {
-            // The guard is held for the step only, never across node reads:
-            // the key and the ids are copied out under it.
-            let (key, ids): (OrderKey, Vec<NodeId>) = {
-                let Some(st) = pairs.get(&walk.pair) else {
-                    return WalkOutcome::Gone;
-                };
-                let (from, inclusive) = walk.cursor.step_parts();
-                let Some((key, postings)) = st.step_from_bound(from, inclusive, walk.direction)
-                else {
-                    return WalkOutcome::Exhausted;
-                };
-                if !walk.stop.admits_opposite(key, walk.direction) {
-                    return WalkOutcome::Exhausted;
-                }
-                (key.clone(), postings.copy_ids())
+            let (key, taken) = match self.step_key(walk, &read) {
+                WalkOutcome::Found(step) => step,
+                WalkOutcome::Exhausted => return WalkOutcome::Exhausted,
+                WalkOutcome::Gone => return WalkOutcome::Gone,
             };
-            let found = on_bucket(&key, ids);
-            walk.cursor = WalkCursor::Exclusive(key);
+            let found = on_step(&key, taken);
+            walk.advance_past(key);
             if let Some(value) = found {
                 return WalkOutcome::Found(value);
             }
+        }
+    }
+
+    /// [`Self::advance_ordered_walk_by`] over each bucket's ids copied out
+    /// ascending: holds the pair's guard only to step and copy the ids.
+    pub(super) fn advance_ordered_walk<T>(
+        &self,
+        walk: &mut OrderedPostedWalk,
+        on_bucket: impl FnMut(&OrderKey, Vec<NodeId>) -> Option<T>,
+    ) -> WalkOutcome<T> {
+        self.advance_ordered_walk_by(walk, Postings::copy_ids, on_bucket)
+    }
+
+    /// The next key that has a live member at the walk's snapshot, and one
+    /// such member, the lowest-id one (the member an id-ordered scan meets
+    /// first); the walk moves past that key. A key's lowest posting is offered
+    /// and only a stale one makes the walk recheck that key's other members in
+    /// ascending id order. A key whose every posting is stale steps to its neighbor. Every posting
+    /// inspected is charged as a node read, whichever way the call ends.
+    pub(crate) fn next_live_key_at(&self, walk: &mut OrderedPostedWalk) -> WalkOutcome<NodeId> {
+        let (pair, ts) = (walk.pair, walk.ts);
+        let mut read = 0u64;
+        // `Err(())`: the key's postings vanished between the step and the
+        // recheck, which only a dropped index does — the walk's `Gone`.
+        let stepped = self.advance_ordered_walk_by(walk, Postings::lowest, |key, lowest| {
+            let mut live = |id: NodeId| {
+                read += 1;
+                self.holds_key_at(id, pair, ts, key)
+            };
+            if let Some(id) = lowest.filter(|&id| live(id)) {
+                return Some(Ok(id));
+            }
+            // A stale lowest posting: this key's other members, copied under
+            // the guard and probed after it is released.
+            let ids = self
+                .indexes
+                .range_pairs
+                .get(&pair)
+                .and_then(|st| st.order.get(key).map(Postings::copy_ids));
+            let Some(ids) = ids else {
+                return Some(Err(()));
+            };
+            ids.into_iter()
+                .find(|&id| Some(id) != lowest && live(id))
+                .map(Ok)
+        });
+        crate::ctx::count_node_reads(read);
+        match stepped {
+            WalkOutcome::Found(Ok(id)) => WalkOutcome::Found(id),
+            WalkOutcome::Found(Err(())) | WalkOutcome::Gone => WalkOutcome::Gone,
+            WalkOutcome::Exhausted => WalkOutcome::Exhausted,
         }
     }
 
@@ -331,10 +418,7 @@ impl Graph {
         self.advance_ordered_walk(walk, |key, ids| {
             let mut live: Vec<NodeId> = ids
                 .into_iter()
-                .filter(|id| {
-                    self.labeled_prop_at(*id, pair, ts, |v| order_key(v).as_ref() == Some(key))
-                        .is_some()
-                })
+                .filter(|id| self.holds_key_at(*id, pair, ts, key))
                 .collect();
             if live.is_empty() {
                 None

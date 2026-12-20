@@ -15,6 +15,8 @@ exec/catalog.rs::imported_catalog # projection/filter stage materializes its row
 exec/catalog.rs::project_catalog # projection/filter stage materializes its rows; to be replaced by streaming
 exec/catalog.rs::project_catalog_by_row # projection/filter stage materializes its rows; to be replaced by streaming
 exec/catalog.rs::visible_catalog # projection/filter stage materializes its rows; to be replaced by streaming
+exec/ordered_distinct.rs::facet_page # the facet page's rows: one per distinct key, bounded by the clause's own SKIP + LIMIT and charged as they land (ADR-0956, ADR-0555 final-page exemption)
+exec/ordered_distinct.rs::walk_keys # the same page: at most SKIP + LIMIT representative rows, each charged to the workspace as it is kept
 exec/procedures/mod.rs::exec_call_clause # the dispatcher's CALL arm: the parked form streams (ADR-0555); the Ran rows are the resolution's charged materializing run
 exec/procedures/ontology.rs::exec_ontology_write_call # the ontology writes' materializing run: the driving rows passed through, the one pad row (the read variant composes its source and streams)
 exec/compose.rs::compose_into # the CALL composition's materializing form over the feed spine: the consumer that cannot fold holds these rows, and ADR-0463 charges them

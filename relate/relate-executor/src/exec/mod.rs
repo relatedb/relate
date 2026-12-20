@@ -143,10 +143,12 @@ mod morsel_two_hop_intersect;
 mod morsel_zero_hop_kit;
 pub(crate) mod named_path;
 pub(crate) mod order_basis;
+pub(crate) mod ordered_distinct;
 pub(crate) mod ordered_source;
 pub(crate) mod parallel;
 mod parallel_budget;
 mod rel_id_scan;
+mod tracked_fold;
 // The one engine fork (`match_one_path`) every per-path consumer routes
 // through — the driver's pattern loop (match_clause), the hub join's
 // plain-side enumeration, and the exists probe's dispatch — hoisted

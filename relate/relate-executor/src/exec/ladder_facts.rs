@@ -5,6 +5,7 @@ use relate_ir::{Expr, MatchMode, PathPattern, PatternElement};
 
 use crate::frontier_decline::FrontierDeclineReason;
 use crate::metrics::KernelRung;
+use crate::row::Row;
 
 use super::statement_errors::predicate_error_defers;
 
@@ -69,6 +70,13 @@ impl MatchOperator {
 pub(crate) struct LadderFacts {
     pub(crate) operator: MatchOperator,
     pub(crate) frontier_decline: Option<FrontierDeclineReason>,
+}
+
+/// What the operator ladder returns: the clause's rows and the
+/// [`LadderFacts`] that describe how they were produced.
+pub(crate) struct LadderRun {
+    pub(crate) rows: Vec<Row>,
+    pub(crate) facts: LadderFacts,
 }
 
 impl LadderFacts {

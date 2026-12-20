@@ -22,7 +22,8 @@ pub use expr_safety::{
 // beside the type they recognize (one-way dependency, `recognize` ->
 // `ast`).
 pub use recognize::{
-    flip_cmp, is_complete_key, key_of, orient, orient_side, rejects_null_property, var_key_side,
+    flip_cmp, is_complete_key, is_key, is_not_null_guard, key_of, orient, orient_side,
+    rejects_null_property, var_key_side,
 };
 pub use search::*;
 pub use walk::{

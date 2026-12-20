@@ -297,7 +297,7 @@ pub(crate) fn open_sink<'a>(
 /// binding, which the merged pass owns) whose bounds resolve alike for
 /// every row (a `rand()` limit is the held path's: the sink and the
 /// projection must resolve one page). `None` declines.
-fn sink_shape(clause: &Clause) -> Option<(ProjectionFields<'_>, ProjectionShape)> {
+pub(super) fn sink_shape(clause: &Clause) -> Option<(ProjectionFields<'_>, ProjectionShape)> {
     let fields = ProjectionFields::from_clause(clause)?;
     let shape = ProjectionShape::decide(&fields).ok()?;
     (shape.plain() && page_bounds_are_row_invariant(fields.skip, fields.limit))

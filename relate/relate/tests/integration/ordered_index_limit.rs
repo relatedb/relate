@@ -10,6 +10,8 @@ use common::rows::{column_ints, run, run_with_params};
 use common::values::{int, params};
 
 const N: u64 = 400;
+/// Distinct keys of `k`: `(i * 7) % KEYS` over the fixture's rows.
+const KEYS: u64 = 50;
 
 /// `Ranked` carries a range index on `k`; `Plain` holds the same nodes with
 /// none (the differential oracle). Values repeat (eight nodes per key, so
@@ -23,7 +25,7 @@ fn seeded() -> relate::Connection {
     for label in ["Ranked", "Plain"] {
         run(
             &mut c,
-            &format!("UNWIND range(1, {N}) AS i CREATE (:{label} {{k: (i * 7) % 50, j: i}})"),
+            &format!("UNWIND range(1, {N}) AS i CREATE (:{label} {{k: (i * 7) % {KEYS}, j: i}})"),
         );
         run(
             &mut c,
@@ -42,7 +44,15 @@ fn pair(template: &str) -> (String, String) {
 }
 
 fn reads(c: &mut relate::Connection, query: &str) -> u64 {
-    let result = c.query(&format!("PROFILE {query}")).unwrap();
+    reads_with_params(c, query, params(&[]))
+}
+
+fn reads_with_params(
+    c: &mut relate::Connection,
+    query: &str,
+    args: std::collections::BTreeMap<String, relate::Value>,
+) -> u64 {
+    let result = run_with_params(c, &format!("PROFILE {query}"), args);
     tree_metric(plan(&result), |m| m.reads.node_reads)
 }
 
@@ -57,19 +67,34 @@ enum Reads {
     Any,
 }
 
-/// The indexed answer equals the unindexed oracle's, and the indexed run's
-/// node reads are what `reads_wanted` says.
+/// The indexed answer equals the unindexed oracle's — every column, in
+/// order — and the indexed run's node reads are what `reads_wanted` says.
 fn check(c: &mut relate::Connection, template: &str, reads_wanted: Reads) {
     let (ranked, plain) = pair(template);
-    let fast = column_ints(c, &ranked);
-    let oracle = column_ints(c, &plain);
-    assert_eq!(fast, oracle, "{template}");
-    let read = reads(c, &ranked);
+    check_pair(c, (&ranked, &plain), reads_wanted);
+}
+
+/// [`check`] over an explicit indexed/unindexed statement pair.
+fn check_pair(c: &mut relate::Connection, statements: (&str, &str), reads_wanted: Reads) {
+    check_pair_with(c, statements, params(&[]), reads_wanted);
+}
+
+/// [`check_pair`] with parameters bound.
+fn check_pair_with(
+    c: &mut relate::Connection,
+    (ranked, plain): (&str, &str),
+    args: std::collections::BTreeMap<String, relate::Value>,
+    reads_wanted: Reads,
+) {
+    let fast = run_with_params(c, ranked, args.clone()).rows;
+    let oracle = run_with_params(c, plain, args.clone()).rows;
+    assert_eq!(fast, oracle, "{ranked}");
+    let read = reads_with_params(c, ranked, args);
     match reads_wanted {
         Reads::AtMost(max) => {
-            assert!(read <= max, "{template}: {read} node reads, wanted ≤ {max}")
+            assert!(read <= max, "{ranked}: {read} node reads, wanted ≤ {max}")
         }
-        Reads::Scan => assert!(read >= N, "{template}: {read} node reads, wanted a scan"),
+        Reads::Scan => assert!(read >= N, "{ranked}: {read} node reads, wanted a scan"),
         Reads::Any => {}
     }
 }
@@ -564,4 +589,205 @@ fn string_range_index_supports_deep_cursor_pages() {
         "MATCH (n:LABEL) WHERE n.s > 45 RETURN n.j ORDER BY n.s LIMIT 5",
         None,
     );
+}
+
+/// One live representative per key: a facet page of `s + k` keys reads
+/// `s + k` nodes, not the eight members of each key nor the label (ADR-0956).
+const FACET: Reads = Reads::AtMost(12);
+
+/// A stale first posting rechecks that key's other members (eight per key
+/// here), so a page across a few superseded keys reads a few buckets, still
+/// far short of the label.
+const STALE_FACET: Reads = Reads::AtMost(60);
+
+#[test]
+fn a_distinct_facet_page_reads_one_node_per_key() {
+    let mut c = seeded();
+    for template in [
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v ORDER BY v LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v ORDER BY v DESC LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v ORDER BY v DESC SKIP 2 LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k ORDER BY n.k LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k ORDER BY n.k SKIP 3 LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL AND n.k IS NOT NULL RETURN DISTINCT n.k AS v ORDER BY v LIMIT 5",
+        "MATCH (n:LABEL WHERE n.k IS NOT NULL) RETURN DISTINCT n.k AS v ORDER BY v LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v ORDER BY v LIMIT 1",
+    ] {
+        check(&mut c, template, FACET);
+    }
+    let (ranked, plain) = pair(
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v ORDER BY v SKIP $s LIMIT $n",
+    );
+    let args = params(&[("s", int(2)), ("n", int(5))]);
+    check_pair_with(&mut c, (&ranked, &plain), args, FACET);
+}
+
+/// A page that outruns the keys answers every key and reads one node per key.
+#[test]
+fn a_facet_page_past_the_keys_reads_each_key_once() {
+    let mut c = seeded();
+    for page in ["LIMIT 1000", "SKIP 45 LIMIT 100", "SKIP 100 LIMIT 5"] {
+        check(
+            &mut c,
+            &format!(
+                "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v ORDER BY v {page}"
+            ),
+            Reads::AtMost(KEYS),
+        );
+    }
+    check(
+        &mut c,
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v ORDER BY v LIMIT 0",
+        Reads::Any,
+    );
+}
+
+/// Superseded postings never make a key appear: a key whose every member
+/// moved or died is skipped, a key whose first posting died is answered by a
+/// surviving member, and a moved value shows under its new key only.
+#[test]
+fn a_stale_posting_never_surfaces_a_key() {
+    let mut c = seeded();
+    // Key 4 keeps only its highest-id member, so its first posting is dead.
+    let survivor = (1..=N).filter(|i| (i * 7) % KEYS == 4).max().unwrap();
+    for label in ["Ranked", "Plain"] {
+        run(&mut c, &format!("MATCH (n:{label}) WHERE n.k = 1 DELETE n"));
+        run(
+            &mut c,
+            &format!("MATCH (n:{label}) WHERE n.k = 2 SET n.k = 53"),
+        );
+        run(
+            &mut c,
+            &format!("MATCH (n:{label}) WHERE n.k = 4 AND n.j <> {survivor} DELETE n"),
+        );
+        run(
+            &mut c,
+            &format!("MATCH (n:{label}) WHERE n.k = 6 REMOVE n.k"),
+        );
+    }
+    for order in ["v", "v DESC"] {
+        check(
+            &mut c,
+            &format!(
+                "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v ORDER BY {order} LIMIT 6"
+            ),
+            STALE_FACET,
+        );
+        check(
+            &mut c,
+            &format!(
+                "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v ORDER BY {order} SKIP 2 LIMIT 3"
+            ),
+            STALE_FACET,
+        );
+    }
+}
+
+/// An integral `Float` shares its `Int` key: the key's representative is the
+/// lowest-id member, as the id-ordered scan meets it, so the value shown
+/// (`77.0` or `7`) is the scan's.
+#[test]
+fn an_integral_float_under_an_int_key_shows_the_scans_value() {
+    let mut c = seeded();
+    for label in ["Ranked", "Plain"] {
+        run(&mut c, &format!("CREATE (:{label} {{k: 77.0, j: 1001}})"));
+        run(&mut c, &format!("CREATE (:{label} {{k: 77, j: 1002}})"));
+        run(&mut c, &format!("CREATE (:{label} {{k: 7.0, j: 1003}})"));
+    }
+    for order in ["v", "v DESC"] {
+        check(
+            &mut c,
+            &format!(
+                "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v ORDER BY {order} LIMIT 9"
+            ),
+            Reads::AtMost(12),
+        );
+    }
+}
+
+/// Every shape the facet read does not prove keeps the scan, and answers as
+/// the unindexed plan does.
+#[test]
+fn shapes_the_facet_read_does_not_prove_keep_the_scan() {
+    let mut c = seeded();
+    for template in [
+        // A residual predicate could reject a key's representative only.
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL AND n.j > 390 RETURN DISTINCT n.k AS v ORDER BY v LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k > 10 RETURN DISTINCT n.k AS v ORDER BY v LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL AND n.j <> 3 RETURN DISTINCT n.k AS v ORDER BY v DESC LIMIT 5",
+        // Another item, another key, a `WITH`, or no page.
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v, n.j AS j ORDER BY v, j LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v ORDER BY v, v DESC LIMIT 5",
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL WITH DISTINCT n.k AS v ORDER BY v LIMIT 5 RETURN v",
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v ORDER BY v",
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k + 0 AS v ORDER BY v LIMIT 5",
+        // Nulls are keys of an unguarded DISTINCT: the index posts none.
+        "MATCH (n:LABEL) RETURN DISTINCT n.k AS v ORDER BY v LIMIT 51",
+    ] {
+        check(&mut c, template, Reads::Scan);
+    }
+    // The same shape without DISTINCT repeats each key.
+    check(
+        &mut c,
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN n.k AS v ORDER BY v LIMIT 10",
+        SMALL,
+    );
+}
+
+/// A column that mixes key families is not an index the facet read may walk.
+#[test]
+fn a_mixed_column_scans() {
+    let mut c = seeded();
+    for label in ["Ranked", "Plain"] {
+        run(&mut c, &format!("CREATE (:{label} {{k: 2.5, j: 1000}})"));
+    }
+    check(
+        &mut c,
+        "MATCH (n:LABEL) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v ORDER BY v LIMIT 5",
+        Reads::Scan,
+    );
+}
+
+/// A view holding its own writes is not the committed base: it scans, and
+/// reads them.
+#[test]
+fn a_transaction_reads_its_own_writes_under_a_facet_page() {
+    let mut c = seeded();
+    c.begin().unwrap();
+    run(&mut c, "CREATE (:Ranked {k: -1, j: 9999})");
+    let rows = run(
+        &mut c,
+        "MATCH (n:Ranked) WHERE n.k IS NOT NULL RETURN DISTINCT n.k AS v ORDER BY v LIMIT 2",
+    );
+    assert_eq!(common::rows::first_column_ints(&rows), vec![-1, 0]);
+    c.rollback().unwrap();
+}
+
+/// String keys serve the facet read the same way.
+#[test]
+fn a_string_facet_page_reads_one_node_per_key() {
+    let mut c = common::fixtures::connection();
+    run(
+        &mut c,
+        "CREATE RANGE INDEX tag_ranked FOR (n:TagRanked) ON (n.s)",
+    );
+    for label in ["TagRanked", "TagPlain"] {
+        run(
+            &mut c,
+            &format!("UNWIND range(1, {N}) AS i CREATE (:{label} {{s: 'k' + toString(i % 40)}})"),
+        );
+    }
+    for order in ["v", "v DESC"] {
+        let template = format!(
+            "MATCH (n:LABEL) WHERE n.s IS NOT NULL RETURN DISTINCT n.s AS v ORDER BY {order} SKIP 1 LIMIT 4"
+        );
+        check_pair(
+            &mut c,
+            (
+                &template.replace("LABEL", "TagRanked"),
+                &template.replace("LABEL", "TagPlain"),
+            ),
+            FACET,
+        );
+    }
 }

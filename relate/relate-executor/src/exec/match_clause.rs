@@ -18,8 +18,7 @@ use relate_planner::MatchStrategy;
 
 use crate::ctx::ExecCtx;
 use crate::eval::candidate_passes;
-use crate::exec::order_basis::OrderBasis;
-use crate::exec::ordered_source;
+use crate::exec::{ordered_distinct, ordered_source};
 use crate::frontier_decline::FrontierDeclineReason;
 use crate::metrics::KernelRung;
 use crate::overlay::ExecGraph;
@@ -31,7 +30,9 @@ use super::frontier::frontier_run::{try_frontier_rows, FrontierRows};
 use super::frontier::ms_bfs::BatchExistsOutcome;
 use super::hash_join::hash_join_answer;
 use super::kernels;
-use super::ladder_facts::{declining_to_walker, LadderFacts, MatchClauseInputs, MatchOperator};
+use super::ladder_facts::{
+    declining_to_walker, LadderFacts, LadderRun, MatchClauseInputs, MatchOperator,
+};
 use super::match_stage_cache::{MatchStageCache, ScopeCache};
 use super::one_path::{match_one_path, ResolvedPatterns};
 use super::pattern_policies::{
@@ -40,21 +41,17 @@ use super::pattern_policies::{
 use super::pushdown::{flatten_and_owned, MatchCap, Residual};
 use super::rider::Rider;
 use super::sink::{finish_match_row, SinkProjection};
+use super::tracked_fold::TrackedFold;
 
 /// The pattern-0→pattern-1 boundary: the second pattern's turn in the loop
 /// is where the hub join is tried, with the loop's own pattern-0 rows as
 /// side A.
 const HUB_JOIN_BOUNDARY: usize = 1;
 
-/// What the operator ladder returns: the clause's rows and the
-/// [`LadderFacts`] that describe how they were produced.
-pub(crate) struct LadderRun {
-    pub(crate) rows: Vec<Row>,
-    pub(crate) facts: LadderFacts,
-}
-
 /// Run one `MATCH` clause the folds declined down the operator ladder:
-/// the frontier family (ADR-0478) first, then the batch scan/filter/
+/// the distinct facet read (ADR-0956, one narrow shape the ordered index
+/// serves with one node per key) first, then the frontier family
+/// (ADR-0478), then the batch scan/filter/
 /// project chain (ADR-0468), then the contracted kernels (ADR-0473),
 /// then the per-row walker below — the first operator that takes the
 /// clause owns it, and every decline falls through unchanged to the
@@ -102,6 +99,13 @@ pub(crate) fn run_match_operator_ladder(
         rows.retain(|row| !binds_a_null_in_any(patterns, row));
     }
 
+    // ADR-0956: a distinct facet page over an ordered range index reads one
+    // node per key; it claims one narrow shape and so runs ahead of the rungs.
+    let bare = cap.is_none() && fold.is_none();
+    if let Some(run) = ordered_distinct::facet_page(ctx, &rows, clause, bare, projection, suffix)? {
+        return Ok(run);
+    }
+
     // ADR-0737 / ADR-0749: partition join candidates once from the planner's strategy
     // into pre-frontier (when cost-based selection chose a join/WCOJ ahead of
     // FrontierNfa/kernels) and post-kernel fallback.
@@ -127,10 +131,7 @@ pub(crate) fn run_match_operator_ladder(
         )? {
             return Ok(LadderRun {
                 rows,
-                facts: LadderFacts {
-                    operator: MatchOperator::Rung(KernelRung::Walker),
-                    frontier_decline: None,
-                },
+                facts: LadderFacts::walker(),
             });
         }
     }
@@ -608,49 +609,6 @@ pub(crate) fn charge_and_fold(
 ) -> Result<()> {
     charge_finished_container(graph, &rows)?;
     fold_rows(fold, graph, rows)
-}
-
-/// Per-driving-row emission tracker for streaming `OPTIONAL MATCH`: wraps
-/// `fold` so the walker knows whether the current driving row emitted at
-/// least one matched row into the consumer, and pads with pattern nulls
-/// when `optional && !emitted`.
-struct TrackedFold<'a> {
-    inner: &'a dyn RowFold,
-    emitted: Cell<bool>,
-}
-
-impl RowFold for TrackedFold<'_> {
-    fn offer(&self, graph: &ExecGraph<'_>, row: Row) -> Result<()> {
-        self.emitted.set(true);
-        self.inner.offer(graph, row)
-    }
-
-    fn window_basis(&self) -> Option<OrderBasis> {
-        self.inner.window_basis()
-    }
-
-    fn order_saturated(&self) -> bool {
-        self.inner.order_saturated()
-    }
-
-    fn page_bound(&self) -> Option<usize> {
-        self.inner.page_bound()
-    }
-
-    fn offer_container(&self, graph: &ExecGraph<'_>, rows: Vec<Row>) -> Result<()> {
-        if !rows.is_empty() {
-            self.emitted.set(true);
-        }
-        self.inner.offer_container(graph, rows)
-    }
-
-    fn dense_skip_budget(&self) -> usize {
-        self.inner.dense_skip_budget()
-    }
-
-    fn claim_dense_skip(&self, available: usize) -> usize {
-        self.inner.claim_dense_skip(available)
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

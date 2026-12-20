@@ -9,7 +9,7 @@ use relate_ir::{
 };
 use relate_names::SmallName;
 
-use super::scope::reads_incoming_only;
+use super::scope::{names_output, reads_incoming_only};
 use crate::graph::Extremum;
 
 /// What a start-node or relationship candidate stream is ordered by — the first
@@ -87,8 +87,8 @@ pub(crate) fn order_basis_of(
 /// Resolve one `ORDER BY` key expression against the clause's projected items
 /// and precomputed `shadowed` name set:
 /// - A bare variable that unambiguously matches one item's explicit alias
-///   resolves to that item's incoming expression (e.g. `n.k AS val` → `n.k`,
-///   `id(n) AS nid` → `id(n)`).
+///   (or, unaliased, its output column name) resolves to that item's
+///   incoming expression (e.g. `n.k AS val` → `n.k`, `id(n) AS nid` → `id(n)`).
 /// - A bare variable matching multiple aliases is ambiguous and returns `None`.
 /// - Any other expression is accepted only if none of its referenced variables
 ///   are in `shadowed` (so it reads the incoming row directly).
@@ -98,17 +98,19 @@ fn resolve_projected_order_expr<'a>(
     shadowed: &HashSet<String>,
 ) -> Option<&'a Expr> {
     if let Expr::Variable(name) = expr {
-        let mut matched: Option<&'a Expr> = None;
-        for item in items {
-            if item.alias.as_ref() == Some(name) {
-                if matched.is_some() {
-                    return None;
-                }
-                matched = Some(&item.expr);
-            }
-        }
-        if let Some(target) = matched {
-            return Some(target);
+        // A name two items answer to is ambiguous.
+        let named = name.with_str(|text| {
+            let mut named = items
+                .iter()
+                .enumerate()
+                .filter(|(index, item)| names_output(item, *index, text))
+                .map(|(_, item)| item);
+            (named.next(), named.next())
+        });
+        match named {
+            (Some(item), None) => return Some(&item.expr),
+            (None, None) => {}
+            _ => return None,
         }
     }
     reads_incoming_only(expr, shadowed).then_some(expr)
