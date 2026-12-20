@@ -238,6 +238,12 @@ stages:
         export CARGO_TARGET_DIR="/cargo-target/test-${shard}"
         cargo nextest run "${args[@]}"
         cargo test --doc "${args[@]}"
+        if [ "$shard" = light ]; then
+          # Feature-gated test helper no dependent enables yet: its own
+          # suites and doctests run here (the crash-injecting VFS).
+          cargo nextest run -p relate-test-support --features crash_vfs
+          cargo test --doc -p relate-test-support --features crash_vfs
+        fi
         if [ "$shard" = engine ]; then
           find "$CARGO_TARGET_DIR/debug/deps" -maxdepth 1 -type f -perm -u+x ! -name "*.*" -delete
           rm -rf "$CARGO_TARGET_DIR/debug/incremental"
