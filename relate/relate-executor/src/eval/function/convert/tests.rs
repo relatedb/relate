@@ -304,13 +304,15 @@ fn to_integer_or_null_and_to_float_or_null_match_neo4j() {
 fn to_string_renders_temporals_at_full_precision() {
     let t = relate_core::temporal::datetime_from_epoch(1_709_164_800, 0).unwrap();
     let full = t.full_seconds_string();
+    let g = Graph::default();
+    let graph = ExecGraph::read(&g);
     assert_eq!(
-        to_string_value(Some(&Value::temporal(t.clone()))),
+        to_string_value(&graph, Some(&Value::temporal(t.clone()))),
         Ok(Value::String(full.clone().into()))
     );
     let nested = Value::map(BTreeMap::from([("at".to_string(), Value::temporal(t))]));
     assert_eq!(
-        to_string_value(Some(&nested)),
+        to_string_value(&graph, Some(&nested)),
         Ok(Value::String(format!("{{at: {full}}}").into()))
     );
 }
@@ -505,4 +507,60 @@ fn to_string_of_a_vector_spells_64_bit_widths_explicitly() {
             Value::List(vec![text(expected)].into())
         );
     }
+}
+
+/// ADR-0463: `toString()` charges a container's rendered string against the
+/// expression allocation cap. Under a cap below the rendering the call
+/// refuses with the typed capacity error — `toStringOrNull()` too, since
+/// only the byte-array type error maps to null — while the same value under
+/// a roomy cap and every scalar (any cap) render unchanged.
+#[test]
+fn to_string_charges_a_container_rendering_against_the_expression_cap() {
+    let list = Value::List(vec![Value::Int(1), Value::Int(2), Value::Int(3)].into());
+    let rendered = list.to_display_string();
+    let charge = relate_core::str_logical_bytes(&rendered);
+
+    let mut tight = Graph::default();
+    tight.configure_expression_memory_limit(Some(charge - 1));
+    let graph = ExecGraph::read(&tight);
+    for call in [bi_tostring, bi_tostringornull] {
+        let error = call(&graph, "toString", vec![list.clone()]).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::Capacity {
+                    limit,
+                    kind: relate_core::CapacityKind::Expression,
+                    ..
+                } if limit == charge - 1
+            ),
+            "{error}"
+        );
+    }
+    // A scalar renders under the same cap: its size is bounded by the value.
+    assert_eq!(
+        bi_tostring(&graph, "toString", vec![Value::Int(7)]),
+        Ok(Value::String("7".into()))
+    );
+
+    let mut roomy = Graph::default();
+    roomy.configure_expression_memory_limit(Some(charge));
+    let graph = ExecGraph::read(&roomy);
+    assert_eq!(
+        bi_tostring(&graph, "toString", vec![list.clone()]),
+        Ok(Value::String(rendered.into()))
+    );
+    // `toStringList()` renders container elements through the same charge.
+    let nested = Value::List(vec![list.clone()].into());
+    let mut tight = Graph::default();
+    tight.configure_expression_memory_limit(Some(charge - 1));
+    let graph = ExecGraph::read(&tight);
+    assert!(matches!(
+        bi_tostringlist(&graph, "toStringList", vec![nested]).unwrap_err(),
+        Error::Capacity { .. }
+    ));
+    // The uncapped default is unchanged.
+    let open = Graph::default();
+    let graph = ExecGraph::read(&open);
+    assert!(bi_tostring(&graph, "toString", vec![list]).is_ok());
 }
