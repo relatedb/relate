@@ -3,11 +3,11 @@
 //! error -- the gate sits at the lexer, so the disabled form is not the
 //! authored preview error.
 //!
-//! This file is its own test binary: `RELATE_PREVIEW` is process-global and
-//! read once per `Database::open`, so it must never share a process with the
-//! enabled side (`cypher_annotations_gate.rs`).
+//! The enabled side (`cypher_annotations_gate.rs`) opts in per connection,
+//! and no file in this binary sets `RELATE_PREVIEW` (the merge script keeps
+//! setters separate), so the two sides share this process safely.
 
-mod common;
+use crate::common;
 
 use common::fixtures::connection;
 

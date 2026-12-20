@@ -151,18 +151,45 @@ class ScanRuleTests(unittest.TestCase):
     def test_a_trailing_comment_is_ignored(self) -> None:
         self.assertIsNone(merge.isolation_reason("fn f() {} // current_exe()\n"))
 
-    def test_the_closed_gate_keeps_a_file(self) -> None:
-        self.assertIsNotNone(merge.isolation_reason("fn f() { assert_preview_unset(); }\n"))
+    def test_a_closed_gate_shares_the_binary(self) -> None:
+        # Setters stay out, so the shared binary never carries the opt-in
+        # and a closed-gate fixture holds there.
+        self.assertIsNone(merge.isolation_reason("fn f() { assert_preview_unset(); }\n"))
+        self.assertIsNone(
+            merge.isolation_reason("fn f() { assert_preview_closed(F, \"RETURN 1\"); }\n")
+        )
 
-    def test_the_preview_rule_reads_comments(self) -> None:
-        # The knob is process-global and authors declare dependence in
-        # prose; a comment mention must keep the file, unlike the other
-        # rules (a doc comment naming `current_exe()` does not).
-        self.assertIsNotNone(
+    def test_a_mention_of_the_variable_does_not_keep_a_file(self) -> None:
+        # Prose, an expected error text, or a child-process env pair sets
+        # nothing in this process.
+        self.assertIsNone(
             merge.isolation_reason("//! `RELATE_PREVIEW` is process-global.\nfn f() {}\n")
         )
-        self.assertIsNotNone(
-            merge.isolation_reason("fn f() { show_variants_connection(); }\n")
+        self.assertIsNone(
+            merge.isolation_reason(
+                'fn f() { run(Opts::new(&[]).with_envs(&[("RELATE_PREVIEW", "x")])); }\n'
+            )
+        )
+
+    def test_a_preview_setter_keeps_a_file(self) -> None:
+        for body in (
+            "fn f() { preview_ontology(); }\n",
+            'fn f() { set_preview_once("ontology"); }\n',
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(
+                    merge.isolation_reason(body),
+                    "it sets the process-wide preview opt-in",
+                )
+
+    def test_an_env_seam_window_keeps_a_file(self) -> None:
+        # The window pins environment variables, so it is the environment
+        # rule that answers, not the preview-setter rule.
+        self.assertEqual(
+            merge.isolation_reason(
+                'fn f() { let _w = EnvSeamWindow::pin(&[("RELATE_PREVIEW", "x")]); }\n'
+            ),
+            "it mutates the process environment",
         )
 
 

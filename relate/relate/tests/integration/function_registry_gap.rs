@@ -5,10 +5,9 @@
 //! vector coordinate kinds (`FLOAT16`/`BFLOAT16`) sit behind the
 //! `float16-coordinate-types` preview gate and are pinned in
 //! `float16_coordinate_types_gate.rs` (open) and
-//! `float16_coordinate_types_closed.rs` (closed) -- this binary never sets
-//! `RELATE_PREVIEW`, so it must stay in its own file.
+//! `float16_coordinate_types_closed.rs` (closed).
 
-mod common;
+use crate::common;
 
 use relate::Value;
 

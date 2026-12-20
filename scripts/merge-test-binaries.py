@@ -57,17 +57,15 @@ ISOLATION_PATTERNS = {
     # `RELATE_PREVIEW` is read once at open and `set_preview_once` sets it
     # for the whole process (a permanent `Once`, never restored), so a
     # sibling test would see the gate open — or, for a closed-gate fixture,
-    # see it open and stop failing closed. The helper names are the ones a
-    # caller spells instead of the knob: the enabling constructor and the
-    # closed-side assertion / expected-text helpers.
-    "it reads or sets the process-wide preview opt-in": Rule(
-        re.compile(
-            r"\bRELATE_PREVIEW\b|\bset_preview_once\b|\bpreview_ontology\b"
-            r"|\bassert_preview_closed\b|\bassert_preview_unset\b"
-            r"|\bshow_variants_connection\b|\bgated_off_error\b"
-            r"|\bpreview_feature_disabled_text\b"
-        ),
-        reads_comments=True,
+    # see it open and stop failing closed. Only a file that SETS the opt-in
+    # is kept separate: with every setter out of the shared binary, its
+    # process never carries the variable, so closed-gate fixtures and
+    # per-connection opt-ins (`OpenOptions.preview`, `gated_connection`)
+    # share it safely. The helper names are the ones a caller spells instead
+    # of the knob; a direct `set_var` is the environment rule below.
+    "it sets the process-wide preview opt-in": Rule(
+        re.compile(r"\bset_preview_once\b|\bpreview_ontology\b"),
+        reads_comments=False,
     ),
     # `BatchEnv` is the bulk-batch window pinner (`RELATE_BULK_BATCH_*`); it
     # holds the env seam, but a sibling test that opens a `Database` directly
@@ -76,7 +74,7 @@ ISOLATION_PATTERNS = {
     "it mutates the process environment": Rule(
         re.compile(
             r"\bset_var\b|\bremove_var\b|\bopen_with_engine\b|\bfor_each_engine\b"
-            r"|\bEnvRestore\b|\bBatchEnv\b"
+            r"|\bEnvRestore\b|\bBatchEnv\b|\bEnvSeamWindow\b"
         ),
         reads_comments=False,
     ),
@@ -101,11 +99,6 @@ KEEP_ALWAYS = {
     "relate/relate": {
         "golden_stores": "copied into an old release checkout and compiled "
         "standalone there (testdata/stores/README.md)",
-        "vortex_store_open": "the negative control depends on the process-global "
-        "preview Once staying unset for its process (RELATE_PREVIEW is read once "
-        "per open and other tests in the shared binary set it) — a reason no "
-        "text scan can see, the preview-Once rule in "
-        "docs/testing/test-binaries.md",
         "folder_codec_provider": "installs the process-wide folder codec "
         "provider, set once per process, which would resolve the codec a "
         "sibling's folder store names — a reason no text scan can see",

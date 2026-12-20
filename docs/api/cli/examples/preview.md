@@ -64,6 +64,6 @@ cargo run -q -p relate-cli --bin relate -- --read-only -d "$dir/portable.rl" \
   "SHOW SETTINGS YIELD name WHERE name = 'relate.preview.ontology' RETURN name"
 ```
 
-The [CLI integration test](../../../../surfaces/relate-cli/tests/e2e_ontology_preview.rs)
+The [CLI integration test](../../../../surfaces/relate-cli/tests/integration/e2e_ontology_preview.rs)
 exercises the flag form, the store-committed form, the `.rl` sidecar
 import, the `SHOW SETTINGS` report, and the gated-off refusals in CI.

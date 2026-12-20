@@ -16,8 +16,7 @@
 //! the same scrub to the Python driver whose environment the PTY child
 //! inherits.
 
-#[allow(dead_code)]
-mod support;
+use crate::support;
 
 use std::process::ExitStatus;
 

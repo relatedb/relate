@@ -48,11 +48,12 @@ jobs:
         # one binary per file, and linking all of them in debug exhausts a
         # hosted runner's disk (a linker bus error, seen on this job's
         # first run). The feature suites live in the libs; the open-wiring
-        # test is the one integration target the feature owns.
+        # test is the one module of the shared `integration` binary the
+        # feature owns (one link of the engine, filtered by module name).
         run: |
           cargo test --locked -p relate-executor --features vortex-store --lib
           cargo test --locked -p relate-storage --features vortex-store --lib
-          cargo test --locked -p relate --features vortex-store --test vortex_store_open
+          cargo test --locked -p relate --features vortex-store --test integration -- vortex_store_open
       - name: Report the job outcome
         if: always()
         run: |

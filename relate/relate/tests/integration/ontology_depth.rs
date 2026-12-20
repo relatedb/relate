@@ -14,11 +14,9 @@
 //! `recovery_fails_closed.rs`; here the record decodes fine — the planted
 //! document is the payload).
 
-mod common;
+use crate::common;
 
-use std::collections::BTreeMap;
-
-use relate::{Database, Value};
+use relate::Value;
 use relate_storage::SnapshotCodecKind;
 
 use common::rows::err_text;
@@ -36,26 +34,24 @@ fn deep_yaml() -> String {
 
 #[test]
 fn ontology_set_rejects_deep_document_and_store_stays_unchanged() {
-    common::ontology::preview_ontology();
-    let db = Database::open(":memory:").unwrap();
+    let db = common::env_seam::open(":memory:", common::ontology::options());
     let mut conn = db.connect().unwrap();
 
-    let err = err_text(conn.query_with_params(
-        "CALL db.ontology.set($ontology)",
-        BTreeMap::from([("ontology".to_string(), Value::String(deep_yaml().into()))]),
-    ));
+    let err = err_text(common::ontology::set_doc(&mut conn, &deep_yaml()));
     assert!(err.contains(DEPTH_ERROR), "{err}");
 
     // The failed set changed nothing: the store still holds no ontology.
-    let result = conn
-        .query("CALL db.ontology.get() YIELD ontology RETURN ontology")
-        .unwrap();
-    assert_eq!(result.rows, vec![vec![Value::Null]]);
+    assert_eq!(
+        common::ontology::get_doc(
+            &mut conn,
+            "CALL db.ontology.get() YIELD ontology RETURN ontology"
+        ),
+        Value::Null
+    );
 }
 
 #[test]
 fn deep_ontology_in_wal_fails_open_with_typed_error() {
-    common::ontology::preview_ontology();
     let dir = tempfile::tempdir().unwrap();
     let uri = dir.path().join("db");
     seed_store(&uri, SnapshotCodecKind::Json);
@@ -67,7 +63,7 @@ fn deep_ontology_in_wal_fails_open_with_typed_error() {
     // planted document — not a stack-overflow abort. Two attempts: the
     // failed open must leave the WAL byte-identical for the next one.
     for _ in 0..2 {
-        let err = Database::open(uri.to_str().unwrap())
+        let err = common::env_seam::try_open(uri.to_str().unwrap(), common::ontology::options())
             .err()
             .expect("a store with a too-deep ontology in the WAL must fail open");
         assert!(err.to_string().contains(DEPTH_ERROR), "{err}");

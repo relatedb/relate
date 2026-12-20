@@ -7,7 +7,7 @@
 //! `gql-for` preview row (unlocked in live Neo4j 2026.09 and 2026.10.1)
 //! — no `RELATE_PREVIEW` opt-in needed.
 
-mod common;
+use crate::common;
 
 use common::values::int;
 

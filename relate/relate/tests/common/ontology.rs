@@ -1,13 +1,30 @@
 //! The `db.ontology.*` preview opt-in and document helpers.
 
-/// Opt this test process into the `ontology` preview feature (ADR-0378):
-/// the `db.ontology.*` procedures are gated behind
-/// `RELATE_PREVIEW=ontology`; `Database::open` reads the variable once per
-/// open. The opt-in does not touch namespace visibility (ADR-0830). Every
-/// test in the enabled-gate ontology crates calls this before its first
-/// open.
+/// Opt this test process into the `ontology` preview feature (ADR-0378)
+/// through `RELATE_PREVIEW` — process-wide and permanent, so a file that
+/// calls it stays its own test binary (docs/testing/test-binaries.md).
+/// Only the suite pinning the environment-variable path itself calls this;
+/// every other ontology suite opts in per open through [`options`].
 pub fn preview_ontology() {
     relate_test_support::preview::preview_ontology();
+}
+
+/// Default open options plus the `ontology` preview opt-in for this open
+/// only (`OpenOptions.preview`, ADR-0719): the per-database form that lets
+/// an ontology suite share the `integration` binary, built by the
+/// registry's one gated-fixture constructor.
+pub fn options() -> relate::OpenOptions {
+    super::fixtures::preview_options(&[relate::PreviewFeature::Ontology])
+}
+
+/// `opts` with the `ontology` preview feature added to its preview set —
+/// for a suite that already carries a codec or store option value, which
+/// [`options`] would replace.
+pub fn with_ontology(opts: relate::OpenOptions) -> relate::OpenOptions {
+    relate::OpenOptions {
+        preview: opts.preview.with_feature(relate::PreviewFeature::Ontology),
+        ..opts
+    }
 }
 
 /// The Relate-authored Ontology Graph Spec 1.1.0 example

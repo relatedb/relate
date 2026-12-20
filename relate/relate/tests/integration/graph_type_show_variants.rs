@@ -1,7 +1,7 @@
 //! The graph-type display variants behind the `graph-type-show-variants`
 //! preview gate (ADR-0371): `SHOW CURRENT GRAPH TYPE AS CONSOLIDATED |
 //! AS FLATTENED`, enabled side. The closed side is pinned in
-//! `tests/graph_type.rs`, its own ungated process; the shared fixture
+//! `graph_type.rs`, which shares this binary ungated; the shared fixture
 //! opts in through the typed open option (the graph-type trio's scopes
 //! are hidden, ADR-0756 — no preview source can name them).
 //!
@@ -30,7 +30,7 @@
 //! constraint names (the CIP tables skip them too) and on one line, the
 //! shape the CIP prints.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 

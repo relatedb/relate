@@ -7,7 +7,7 @@
 //! across another connection's committed `set`. The procedure contracts
 //! live in `ontology_procedures.rs`.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 
@@ -20,8 +20,7 @@ const GET: &str = "CALL db.ontology.get('json') YIELD ontology RETURN ontology";
 
 /// An ontology-previewed in-memory store and a connection to it.
 fn open() -> (Database, relate::Connection) {
-    common::ontology::preview_ontology();
-    let db = Database::open(":memory:").unwrap();
+    let db = common::env_seam::open(":memory:", common::ontology::options());
     let conn = db.connect().unwrap();
     (db, conn)
 }

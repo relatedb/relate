@@ -16,7 +16,7 @@
 //! `common::ontology::preview_ontology`. This crate must never opt in — it exists
 //! to pin the closed gate.
 
-mod common;
+use crate::common;
 
 use relate::test_opts::assert_preview_unset;
 use relate::{Database, OpenOptions, PreviewFeatures, Value};

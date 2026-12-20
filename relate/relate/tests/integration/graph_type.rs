@@ -4,7 +4,7 @@
 //! supported path from a `CREATE GRAPH TYPE`-declared named type to the
 //! database's current graph type.
 
-mod common;
+use crate::common;
 
 use relate::Value;
 

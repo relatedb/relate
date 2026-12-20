@@ -2,10 +2,10 @@
 //! share a process with its siblings, compiled and linked once instead
 //! of once per file.
 //! A file stays a binary of its own directly under `tests/` when sharing a
-//! process would change what it tests: it reads or sets the process-wide
-//! preview opt-in; it mutates the process environment; it samples process-wide
-//! memory; it re-executes its own binary; it owns the test crate root; or it is
-//! listed in KEEP_ALWAYS (scripts/merge-test-binaries.py, the one table).
+//! process would change what it tests: it sets the process-wide preview opt-in;
+//! it mutates the process environment; it samples process-wide memory; it
+//! re-executes its own binary; it owns the test crate root; or it is listed in
+//! KEEP_ALWAYS (scripts/merge-test-binaries.py, the one table).
 //! Add a new shareable test file here as a `mod` line; the
 //! `every_file_is_declared` test fails on a file left out.
 
@@ -83,6 +83,7 @@ mod count_subquery_distinct_union_arms;
 mod create_mode;
 mod cyclic_count_subquery;
 mod cypher25_dialect;
+mod cypher_annotations_closed;
 mod cypher_annotations_gate;
 mod cypher_version_preamble;
 mod db_await_index_procedure;
@@ -117,6 +118,7 @@ mod explain_language_version;
 mod explain_profile;
 mod filter_limit_early_stop;
 mod finish_discards_match_rows;
+mod float16_coordinate_types_closed;
 mod float16_coordinate_types_gate;
 mod fold_set_into_create_node;
 mod folder_codec;
@@ -140,10 +142,15 @@ mod fulltext_required_group_profile;
 mod fulltext_search_semantics;
 mod fulltext_term_resolution;
 mod function_catalogue_names;
+mod function_registry_gap;
 mod generator_batch_tail;
 mod generator_input_streams;
+mod gql_for;
 mod gql_value;
 mod gql_value_plan_shape;
+mod graph_type;
+mod graph_type_show_variants;
+mod graph_type_show_variants_state;
 mod graph_type_trio;
 mod hash_join_where_plan_shape;
 mod having_filters_the_page;
@@ -215,8 +222,15 @@ mod nested_pass_setup_parity;
 mod not_parenthesized_operand;
 mod notifications;
 mod number_literal_chain_regroup;
+mod ontology_apply;
+mod ontology_depth;
 mod ontology_file_open_tail;
+mod ontology_matrix;
+mod ontology_preview_gate;
+mod ontology_procedures;
+mod ontology_store;
 mod ontology_tools;
+mod ontology_transaction_rules;
 mod optional_degree_count_and_union_profile;
 mod order_by_function_case_match;
 mod order_by_id_scan_order;
@@ -231,8 +245,10 @@ mod parallel_morsels;
 mod parameter_missing;
 mod parquet_wide_format_facade;
 mod parser_syntax_gap_regressions;
+mod parser_syntax_gap_regressions_preview;
 mod path_entity_identity_equality;
 mod path_length_and_orderby_stream;
+mod path_values_gates;
 mod pattern_comprehension_collect_equivalence;
 mod pattern_comprehension_path_shadowing;
 mod pattern_predicate_param_map;
@@ -392,6 +408,7 @@ mod vector_quantization_type;
 mod vector_search_candidates;
 mod vector_search_empty_input;
 mod volatile_match_key;
+mod vortex_store_open;
 mod wal_payload_limit;
 mod wire_text_streamed;
 mod with_map_projection;

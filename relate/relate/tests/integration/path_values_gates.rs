@@ -7,7 +7,7 @@
 //! are listed preview scopes whose opt-in names resolve through every preview
 //! source.
 
-mod common;
+use crate::common;
 
 use relate::{query_result_to_wire, OpenOptions, PreviewFeatures, Value};
 use relate_core::PreviewFeature;

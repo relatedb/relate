@@ -4,8 +4,9 @@
 //! it, and an invalid annotation is rejected. The scope is hidden
 //! (ADR-0756): no preview source can name it, so this suite opts in
 //! through the shared typed fixture, once per connection — sharing this
-//! binary's process is safe (the closed side stays its own binary,
-//! `cypher_annotations_closed.rs`).
+//! binary's process is safe: the closed side
+//! (`cypher_annotations_closed.rs`) shares it, and no file in this binary sets
+//! `RELATE_PREVIEW`.
 
 use crate::common;
 

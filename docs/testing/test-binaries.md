@@ -7,7 +7,7 @@ build that is roughly 450 MB and several seconds of linking per file. So
 in one shared binary each: `tests/integration/`, built from
 `tests/integration/main.rs`. Files that must stay separate (the rules
 below) remain their own binaries directly under `tests/` — for `relate`
-that is 46 of 195 files, for `relate-cli` 5 of 60.
+that is 29 files, for `relate-cli` none.
 
 ## Running one file's tests
 
@@ -35,21 +35,20 @@ Put it directly in `tests/` instead, as a binary of its own, when sharing
 a process with the other tests would change what it tests. Under plain
 `cargo test` a binary's tests run as threads of one process:
 
-- it reads or sets the process-wide preview opt-in: `RELATE_PREVIEW` is
-  read once per `Database::open`, and `set_preview_once` (through
-  `common::ontology::preview_ontology` or
-  `common::show_variants::show_variants_connection`) sets it for the whole
-  process — a permanent `Once`, never restored. So both sides of a gate
-  must be separate binaries: a file that enables a feature breaks a
-  sibling that pins it closed. This rule is the one that also reads
-  comments, because a file declares the dependence in prose ("this file is
-  its own test binary: `RELATE_PREVIEW` is process-global"); a CLI test
-  that only passes the variable to a spawned child process is separate too,
-  since the scan cannot tell the two spellings apart and over-keeping is
-  the safe direction.
+- it sets the process-wide preview opt-in: `RELATE_PREVIEW` is read once
+  per `Database::open`, and `set_preview_once` (directly or through
+  `common::ontology::preview_ontology`) sets it for the whole process — a
+  permanent `Once`, never restored. Only setters stay out: with none in
+  the shared binary its process never carries the variable, so
+  closed-gate fixtures (`assert_preview_closed`) and per-connection
+  opt-ins (`OpenOptions.preview`, `common::fixtures::gated_connection`,
+  `common::ontology::options`) share it safely. Prefer the per-connection
+  opt-in for a new enabled-side test, so it can join the shared binary. A
+  CLI test that passes the variable to a spawned child only (`with_envs`)
+  sets nothing in its own process and shares too.
 - it mutates the process environment: `set_var`, the pattern-engine switch
-  (`open_with_engine`, `for_each_engine`), `EnvRestore`, or the bulk-batch
-  window (`BatchEnv`). `Database::open` reads these variables, so a sibling
+  (`open_with_engine`, `for_each_engine`), `EnvRestore`, the bulk-batch
+  window (`BatchEnv`), or a pinned `common::env_seam::EnvSeamWindow`. `Database::open` reads these variables, so a sibling
   test would observe the change — including one that opens a `Database`
   directly instead of through `common::env_seam`.
 - it samples process-wide state, such as RSS.
@@ -61,7 +60,7 @@ a process with the other tests would change what it tests. Under plain
 
 `scripts/merge-test-binaries.py <crate-dir>` applies these rules with a
 conservative text scan — comments are blanked first, so a rule named in
-prose does not keep a file separate (except the preview rule above) — and
+prose does not keep a file separate — and
 moves the files that pass. The files kept for a reason no scan can see are
 recorded in the script's `KEEP_ALWAYS` table, so a bare re-run
 (`scripts/merge-test-binaries.py relate/relate`) reproduces the committed
@@ -74,7 +73,9 @@ generated, not editable: `scripts/tests/test_merge_test_binaries.py` (the
 `test-merge-test-binaries` Makefile target, a `test-scripts` member) fails
 if either drifts from what the script renders, and it also holds the layout
 invariant (a bare re-run moves nothing; no merged file would be kept
-separate). Change the generator, not `main.rs`.
+separate). The `review-scripts-test` workflow runs it when a file directly
+under either crate's `tests/` changes, so a new top-level file that could
+share fails there instead of landing as a separate binary. Change the generator, not `main.rs`.
 
 Under nextest (one process per test — the CI bundle lanes), the merge
 does not change how tests are isolated at runtime.

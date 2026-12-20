@@ -6,7 +6,7 @@
 //! ADR-0226 §3's validate-first data check. The transaction rules live
 //! in `ontology_transaction_rules.rs`.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -54,7 +54,7 @@ relationships:
 /// the reopen legs can replay the same store through a second open.
 fn memory_db() -> (Arc<dyn Vfs>, Database) {
     let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
-    let db = Database::open_vfs(Arc::clone(&vfs), Default::default()).unwrap();
+    let db = common::env_seam::open_vfs(Arc::clone(&vfs), common::ontology::options());
     (vfs, db)
 }
 
@@ -74,7 +74,6 @@ fn set_null(conn: &mut relate::Connection) -> relate::Result<relate::QueryResult
 /// argument-error text, and the canonical bytes survive a reopen.
 #[test]
 fn set_canonicalizes_and_get_renders_both_formats() {
-    common::ontology::preview_ontology();
     let (vfs, db) = memory_db();
     let mut conn = db.connect().unwrap();
 
@@ -164,7 +163,7 @@ fn set_canonicalizes_and_get_renders_both_formats() {
     // a graceful drop discards a non-durable store, ADR-0105, so leak it).
     drop(conn);
     db.leak_without_checkpoint();
-    let db = Database::open_vfs(vfs, Default::default()).unwrap();
+    let db = common::env_seam::open_vfs(vfs, common::ontology::options());
     let mut conn = db.connect().unwrap();
     assert_eq!(
         get_doc(
@@ -179,8 +178,7 @@ fn set_canonicalizes_and_get_renders_both_formats() {
 /// format spelling.
 #[test]
 fn get_answers_one_null_row_when_nothing_is_stored() {
-    common::ontology::preview_ontology();
-    let db = Database::open(":memory:").unwrap();
+    let db = common::env_seam::open(":memory:", common::ontology::options());
     let mut conn = db.connect().unwrap();
     for cypher in [
         "CALL db.ontology.get() YIELD ontology RETURN ontology",
@@ -198,8 +196,7 @@ fn get_answers_one_null_row_when_nothing_is_stored() {
 /// and a document over the 16 MiB envelope.
 #[test]
 fn set_validates_before_committing() {
-    common::ontology::preview_ontology();
-    let db = Database::open(":memory:").unwrap();
+    let db = common::env_seam::open(":memory:", common::ontology::options());
     let mut conn = db.connect().unwrap();
     set_doc(&mut conn, DOC_JSON).unwrap();
     let stored = canonical(DOC_JSON);
@@ -321,8 +318,7 @@ fn six_invalid_target_documents() -> String {
 /// document's own members survive in is what `get` serves.
 #[test]
 fn set_drops_unknown_members() {
-    common::ontology::preview_ontology();
-    let db = Database::open(":memory:").unwrap();
+    let db = common::env_seam::open(":memory:", common::ontology::options());
     let mut conn = db.connect().unwrap();
     let typo = format!(
         "{{\"schema\":\"{SCHEMA_URI}\",\"id\":\"typo\",\"version\":\"1\",\
@@ -350,8 +346,7 @@ fn set_drops_unknown_members() {
 /// at-rest twin.
 #[test]
 fn an_older_released_version_flows_through_set_get_and_apply() {
-    common::ontology::preview_ontology();
-    let db = Database::open(":memory:").unwrap();
+    let db = common::env_seam::open(":memory:", common::ontology::options());
     let mut conn = db.connect().unwrap();
     let older = common::ontology::older_released(DOC_JSON, common::ontology::RETIRED_MAIN_URI);
     set_doc(&mut conn, &older).unwrap();
@@ -378,10 +373,9 @@ fn an_older_released_version_flows_through_set_get_and_apply() {
     // And the applied graph type is current: the older URI's version
     // changes nothing but the spelling.
     conn.query("CALL db.ontology.apply()").unwrap();
-    let spec = common::rows::scalar_one(&mut conn, SHOW_SPEC);
     assert!(
-        spec.as_string().unwrap().contains("Person"),
-        "the applied graph type is current: {spec:?}"
+        common::rows::text(&mut conn, SHOW_SPEC).contains("Person"),
+        "the applied graph type is current"
     );
 }
 
@@ -390,7 +384,6 @@ fn an_older_released_version_flows_through_set_get_and_apply() {
 /// idempotent; and the empty state survives a reopen.
 #[test]
 fn set_null_and_empty_clear_and_replace() {
-    common::ontology::preview_ontology();
     let (vfs, db) = memory_db();
     let mut conn = db.connect().unwrap();
 
@@ -441,7 +434,7 @@ fn set_null_and_empty_clear_and_replace() {
 
     drop(conn);
     db.leak_without_checkpoint();
-    let db = Database::open_vfs(vfs, Default::default()).unwrap();
+    let db = common::env_seam::open_vfs(vfs, common::ontology::options());
     let mut conn = db.connect().unwrap();
     assert_eq!(
         get_doc(
@@ -457,8 +450,7 @@ fn set_null_and_empty_clear_and_replace() {
 /// READ, and `apply`'s four result columns are the rendered signature.
 #[test]
 fn show_procedures_lists_the_ontology_procedures() {
-    common::ontology::preview_ontology();
-    let db = Database::open(":memory:").unwrap();
+    let db = common::env_seam::open(":memory:", common::ontology::options());
     let mut conn = db.connect().unwrap();
     let result = conn
         .query(
@@ -510,8 +502,7 @@ fn show_procedures_lists_the_ontology_procedures() {
 /// own.
 #[test]
 fn list_capabilities_carries_the_ontology_row_under_the_opt_in() {
-    common::ontology::preview_ontology();
-    let db = Database::open(":memory:").unwrap();
+    let db = common::env_seam::open(":memory:", common::ontology::options());
     let mut conn = db.connect().unwrap();
     let result = conn
         .query("CALL dbms.listCapabilities() YIELD name, value RETURN name, value")
@@ -540,8 +531,7 @@ fn list_capabilities_carries_the_ontology_row_under_the_opt_in() {
 /// an unknown name, before any procedure gate.
 #[test]
 fn namespace_gating() {
-    common::ontology::preview_ontology();
-    let db = Database::open(":memory:").unwrap();
+    let db = common::env_seam::open(":memory:", common::ontology::options());
     set_doc(&mut db.connect().unwrap(), DOC_JSON).unwrap();
 
     let mut system = db.connect_namespace("system").unwrap();
@@ -600,8 +590,7 @@ fn namespace_gating() {
 /// it.
 #[test]
 fn system_ontologies_stays_hidden_with_the_opt_in_after_set() {
-    common::ontology::preview_ontology();
-    let db = Database::open(":memory:").unwrap();
+    let db = common::env_seam::open(":memory:", common::ontology::options());
     let mut conn = db.connect().unwrap();
     set_doc(&mut conn, DOC_JSON).unwrap();
 
@@ -617,10 +606,6 @@ fn system_ontologies_stays_hidden_with_the_opt_in_after_set() {
         Value::String(canonical(DOC_JSON).into())
     );
     conn.query("CALL db.ontology.apply()").unwrap();
-    let spec = common::rows::scalar_one(&mut conn, SHOW_SPEC);
-    assert!(
-        spec.as_string().unwrap().contains("Person"),
-        "{}",
-        spec.as_string().unwrap()
-    );
+    let spec = common::rows::text(&mut conn, SHOW_SPEC);
+    assert!(spec.contains("Person"), "{spec}");
 }

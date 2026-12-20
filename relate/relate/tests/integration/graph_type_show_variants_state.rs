@@ -9,7 +9,7 @@
 //! Specifications are compared without backticks, generated constraint
 //! names or line breaks, the shape the CIP prints.
 
-mod common;
+use crate::common;
 
 use relate::Value;
 

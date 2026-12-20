@@ -2,8 +2,7 @@
 //! shape and the two-line text shape (ADR-0193, ADR-0432). Split from
 //! `e2e_cli.rs` so the version surface has its own home.
 
-#[allow(dead_code)]
-mod support;
+use crate::support;
 
 use support::{run_cli, CliRunOptions as Opts};
 

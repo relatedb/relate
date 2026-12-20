@@ -9,8 +9,7 @@
 //! statement the planner conservatively classifies as a write (`CALL { … } IN
 //! TRANSACTIONS` with a read-only body, `LOAD CSV … RETURN`).
 
-#[allow(dead_code)]
-mod support;
+use crate::support;
 
 use support::{
     node_count, run_cli, statement_note, tempdir, timing_terminal_line, CliRunOptions as Opts,

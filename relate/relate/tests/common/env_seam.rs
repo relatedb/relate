@@ -121,14 +121,28 @@ pub fn open(uri: &str, opts: relate::OpenOptions) -> relate::Database {
     try_open(uri, opts).unwrap()
 }
 
+/// [`open`] on a caller-held VFS: the one seam-held open for the fixtures
+/// that reopen a store over a shared `MemoryVfs` handle.
+pub fn open_vfs(
+    vfs: std::sync::Arc<dyn relate_storage::Vfs>,
+    opts: relate::OpenOptions,
+) -> relate::Database {
+    seam_held(|| relate::Database::open_vfs(vfs, opts)).unwrap()
+}
+
 /// [`open`]'s fallible form, for a test asserting on a refused open —
 /// the same seam, the refusal returned instead of unwrapped.
 pub fn try_open(uri: &str, opts: relate::OpenOptions) -> relate::Result<relate::Database> {
+    seam_held(|| relate::Database::open_with(uri, opts))
+}
+
+/// Runs one store open inside the seam, after the binary's one open
+/// preamble. The vector companion is on by default (ADR-0424); install this
+/// binary's label allow-list once, before the first query, so a test that
+/// wants the companion names its label and every other test keeps the
+/// exact paths deterministically.
+fn seam_held<T>(open: impl FnOnce() -> T) -> T {
     let _seam = env_seam_scope();
-    // The vector companion is on by default (ADR-0424); install this
-    // binary's label allow-list once, before the first query, so a test that
-    // wants the companion names its label and every other test keeps the
-    // exact paths deterministically.
     super::companion::enable();
-    relate::Database::open_with(uri, opts)
+    open()
 }

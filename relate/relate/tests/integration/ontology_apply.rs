@@ -6,9 +6,9 @@
 //! that fails a violating-data apply before any catalog redo. The rest
 //! of the family is pinned in `ontology_procedures.rs`.
 
-mod common;
+use crate::common;
 
-use relate::{Database, Value};
+use relate::Value;
 use relate_ontology::PINNED_SCHEMA_URI as SCHEMA_URI;
 
 use common::ontology::{
@@ -29,8 +29,7 @@ const SHOW_SPEC: &str = "SHOW CURRENT GRAPH TYPE YIELD specification RETURN spec
 /// ontology drops everything.
 #[test]
 fn apply_semantics() {
-    common::ontology::preview_ontology();
-    let db = Database::open(":memory:").unwrap();
+    let db = common::env_seam::open(":memory:", common::ontology::options());
     let mut conn = db.connect().unwrap();
 
     // No ontology set.
@@ -171,8 +170,7 @@ fn apply_semantics() {
 /// different name is refused up front with the remediation.
 #[test]
 fn apply_set_semantics_drops_and_refuses_renames() {
-    common::ontology::preview_ontology();
-    let db = Database::open(":memory:").unwrap();
+    let db = common::env_seam::open(":memory:", common::ontology::options());
     let mut conn = db.connect().unwrap();
 
     // An unrelated named constraint is dropped and counted beside the 21.
@@ -193,7 +191,7 @@ fn apply_set_semantics_drops_and_refuses_renames() {
 
     // An equivalent constraint under a different name: refused before any
     // schema change, naming both and the remediation.
-    let db = Database::open(":memory:").unwrap();
+    let db = common::env_seam::open(":memory:", common::ontology::options());
     let mut conn = db.connect().unwrap();
     conn.query("CREATE CONSTRAINT my_actor_id_key FOR (a:Actor) REQUIRE a.id IS KEY")
         .unwrap();
@@ -216,7 +214,6 @@ fn apply_set_semantics_drops_and_refuses_renames() {
 /// but keeps its key constraint's definition.
 #[test]
 fn apply_reports_unrepresentable_parts_in_skipped() {
-    common::ontology::preview_ontology();
     let unrepresentable = format!(
         "{{\"schema\":\"{SCHEMA_URI}\",\"id\":\"unrepresentable\",\"name\":\"Unrepresentable\",\
          \"version\":\"1\",\
@@ -229,7 +226,7 @@ fn apply_reports_unrepresentable_parts_in_skipped() {
          \"Blob\":{{\"label\":\"Blob\",\"properties\":{{\
          \"id\":{{\"type\":\"ANY\",\"key\":true}}}}}}}}}}"
     );
-    let db = Database::open(":memory:").unwrap();
+    let db = common::env_seam::open(":memory:", common::ontology::options());
     let mut conn = db.connect().unwrap();
     set_doc(&mut conn, &unrepresentable).unwrap();
     let ApplyRow {
@@ -279,7 +276,6 @@ fn apply_reports_unrepresentable_parts_in_skipped() {
 /// never a silent drop (ADR-0364 §3/§5.4, kept by ADR-0667).
 #[test]
 fn apply_rejects_main_valid_but_unconvertible_documents() {
-    common::ontology::preview_ontology();
     let header = |id: &str| {
         serde_json::json!({
             "schema": SCHEMA_URI,
@@ -320,7 +316,7 @@ fn apply_rejects_main_valid_but_unconvertible_documents() {
         ),
         (no_label, "has no identifying label."),
     ] {
-        let db = Database::open(":memory:").unwrap();
+        let db = common::env_seam::open(":memory:", common::ontology::options());
         let mut conn = db.connect().unwrap();
         // `set` accepts every one of these: they are main-valid.
         set_doc(&mut conn, &doc).unwrap();
@@ -380,8 +376,7 @@ const MULTI_PAIR_JSON: &str = concat!(
 /// before.
 #[test]
 fn apply_accepts_multi_pair_relationship_types_as_vocabulary_only() {
-    common::ontology::preview_ontology();
-    let db = Database::open(":memory:").unwrap();
+    let db = common::env_seam::open(":memory:", common::ontology::options());
     let mut conn = db.connect().unwrap();
 
     // Existing data already spanning the pairs — including an
@@ -430,7 +425,6 @@ fn apply_accepts_multi_pair_relationship_types_as_vocabulary_only() {
 /// enforce at apply-time validation and on subsequent writes.
 #[test]
 fn apply_handles_relationships_with_dropped_node_endpoints() {
-    common::ontology::preview_ontology();
     let doc = serde_json::json!({
         "schema": SCHEMA_URI,
         "version": "1",
@@ -468,7 +462,7 @@ fn apply_handles_relationships_with_dropped_node_endpoints() {
     })
     .to_string();
 
-    let db = Database::open(":memory:").unwrap();
+    let db = common::env_seam::open(":memory:", common::ontology::options());
     let mut conn = db.connect().unwrap();
     set_doc(&mut conn, &doc).unwrap();
     let ApplyRow {
@@ -531,7 +525,7 @@ fn apply_handles_relationships_with_dropped_node_endpoints() {
 
     // Existing violating data fails apply's validate-first check rather
     // than a syntax error.
-    let db_bad = Database::open(":memory:").unwrap();
+    let db_bad = common::env_seam::open(":memory:", common::ontology::options());
     let mut conn_bad = db_bad.connect().unwrap();
     conn_bad
         .query("CREATE (:Item {name: 'x'})-[:TAGGED]->(:Other)")

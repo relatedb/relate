@@ -1,7 +1,6 @@
 //! End-to-end tests for the `--namespace` session flag (ADR-0118).
 
-#[allow(dead_code)]
-mod support;
+use crate::support;
 
 use support::{run_cli, CliRunOptions as Opts};
 

@@ -7,10 +7,9 @@
 //! write script vs an unattached twin). Compiled only behind the feature
 //! it tests.
 //!
-//! A file of its own, not the shared integration binary: the negative
-//! control below depends on the preview Once staying unset for this
-//! process — the process-global opt-in's rule (a closed-gate test never
-//! shares a binary with env-setting tests).
+//! The negative control below depends on no preview opt-in being set for
+//! the process: it shares the `integration` binary, which carries no file
+//! that sets `RELATE_PREVIEW` (docs/testing/test-binaries.md).
 
 #![cfg(feature = "vortex-store")]
 

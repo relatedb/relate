@@ -3,12 +3,12 @@
 //! with the authored disabled-feature error, in the `vector()` constructor
 //! and in `VECTOR<…>` type expressions alike.
 //!
-//! This file is its own test binary: `RELATE_PREVIEW` is
-//! process-global and read once per `Database::open` (ADR-0371), so it must
-//! never share a process with the enabled side
-//! (`float16_coordinate_types_gate.rs`).
+//! The enabled side (`float16_coordinate_types_gate.rs`) opts in per
+//! connection, and no file in this binary sets `RELATE_PREVIEW` (the merge
+//! script keeps setters separate), so the two sides share this process
+//! safely.
 
-mod common;
+use crate::common;
 
 use common::fixtures::connection;
 use common::rows::assert_preview_closed;

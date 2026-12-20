@@ -19,6 +19,13 @@ on:
       - "scripts/tests/fixtures/repo-signing/**"
       - "extensions/*/Cargo.toml"
       - "extensions/*/package/extension.json"
+      # The integration-test binary layout (test-merge-test-binaries): a
+      # file added directly under a crate's tests/ is a new separate
+      # binary unless the scan keeps it, and it arrives without touching
+      # scripts/. Top level only: files under tests/integration/ change in
+      # most engine PRs.
+      - "relate/relate/tests/*.rs"
+      - "surfaces/relate-cli/tests/*.rs"
       # Shard coverage (test-shard-coverage.bats) checks workspace
       # membership against .sonic/ci.yml's shard lists; trigger whenever
       # a member manifest or shard list changes so a new crate cannot
