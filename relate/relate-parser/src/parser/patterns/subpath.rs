@@ -52,8 +52,7 @@ impl<'a> Parser<'a> {
         // so all adoption arms observe the same combined predicate and never
         // drop an inner filter.
         let name = inner.carried_name().cloned();
-        let mut combined_where = inner.where_expr;
-        combine_where_expr(&mut combined_where, where_expr);
+        let combined_where = combine_where_expr(inner.where_expr, where_expr);
 
         if self.peek_type().is_quantifier_start() {
             let quantifier = self.parse_quantifier()?;
@@ -125,16 +124,15 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn combine_where_expr(slot: &mut Option<Expr>, extra: Option<Expr>) {
-    let Some(right) = extra else {
-        return;
-    };
-    *slot = match slot.take() {
-        Some(left) => Some(Expr::unspanned(ExprKind::Binary(Box::new(BinaryExpr {
-            left,
-            op: operators::AND,
-            right,
-        })))),
-        None => Some(right),
-    };
+fn combine_where_expr(left: Option<Expr>, right: Option<Expr>) -> Option<Expr> {
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            Some(Expr::unspanned(ExprKind::Binary(Box::new(BinaryExpr {
+                left,
+                op: operators::AND,
+                right,
+            }))))
+        }
+        (left, right) => left.or(right),
+    }
 }

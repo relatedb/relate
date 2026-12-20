@@ -364,3 +364,26 @@ fn an_aggregate_in_a_match_where_rejects_qpp_or_constant_folded_alike() {
         accepted(src);
     }
 }
+
+/// A path or subpath variable declared inside an expression subquery (`EXISTS`
+/// or `COUNT`) may never shadow an enclosing variable — not even a group or
+/// non-entity binding that node/relationship variables could shadow.
+#[test]
+fn expression_subquery_path_variable_cannot_shadow_outer_binding() {
+    for src in [
+        "MATCH (a:A)-[p]->+(b:B) WHERE NOT EXISTS { ANY (p = (a)<--+(b) WHERE length(p) % 2 = 1) } RETURN *",
+        "MATCH (a:A)-[p]->+(b:B) WHERE NOT EXISTS { ANY SHORTEST (p = (a)<--+(b) WHERE length(p) % 2 = 1) } RETURN *",
+        "MATCH (a:A)-[p]->+(b:B) WHERE NOT EXISTS { SHORTEST 1 (p = (a)<--+(b) WHERE length(p) % 2 = 1) } RETURN *",
+        "MATCH (a:A)-[p]->+(b:B) WHERE NOT EXISTS { ALL SHORTEST (p = (a)<--+(b) WHERE length(p) % 2 = 1) } RETURN *",
+        "MATCH (a:A)-[p]->+(b:B) WHERE NOT EXISTS { SHORTEST 1 GROUP (p = (a)<--+(b) WHERE length(p) % 2 = 1) } RETURN *",
+        "WITH 1 AS p RETURN EXISTS { p = (a)-->(b) }",
+        "WITH 1 AS p RETURN COUNT { p = (a)-->(b) }",
+    ] {
+        let err = rejection(src);
+        assert!(
+            err.contains("already declared") || err.contains("VariableAlreadyBound"),
+            "{src}: {err}"
+        );
+    }
+    accepted("MATCH (a:A)-[r]->+(b:B) WHERE NOT EXISTS { ANY (p = (a)<--+(b) WHERE length(p) % 2 = 1) } RETURN *");
+}

@@ -433,10 +433,17 @@ pub(crate) fn bind(
     kind: Binding,
     shadowable: &std::collections::HashSet<String>,
 ) -> Result<()> {
+    // A path variable (`p = ...` or subpath `(p = ...)`) is always a fresh
+    // declaration, never a reuse or shadow of an already-bound variable —
+    // not even a non-entity or group variable imported into an expression
+    // subquery (`MATCH (a)-[p]->+(b) WHERE EXISTS { ANY (p = ...) }`).
+    if kind == Binding::Path && env.get_name(name).is_some() {
+        return Err(name.with_str(Error::duplicate_variable));
+    }
     // A shadowable non-entity import is a fresh binding inside this scope
     // ([`effectively_bound`]'s answer): the pattern's own declaration
-    // replaces it, whichever entity kind it is (a node, a relationship, or
-    // a named path). An unbound name is fresh for the same reason.
+    // replaces it for node/relationship variables. An unbound name is fresh
+    // for the same reason.
     if !effectively_bound(env, shadowable, name) {
         env.insert_name(name.clone(), kind);
         return Ok(());
@@ -445,11 +452,6 @@ pub(crate) fn bind(
         .get_name(name)
         .copied()
         .expect("effectively_bound is true only for a bound name");
-    // A path may not rebind an existing name at all (a path is never the
-    // reuse shape: its element variables were bound moments ago).
-    if kind == Binding::Path {
-        return Err(name.with_str(Error::duplicate_variable));
-    }
     match prev {
         prev if prev == kind => Ok(()),
         // A pre-bound list is the reuse shape of a var-length relationship
