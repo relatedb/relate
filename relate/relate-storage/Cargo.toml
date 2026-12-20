@@ -98,7 +98,7 @@ relate-parser = { workspace = true }
 # The one recursive VFS walk the markdown-vault integration suites share
 # with the golden-store suite (`vfs_walk`) and the one read log the store
 # suites name shard reads through (`read_log`); test-only.
-relate-test-support = { workspace = true, features = ["vfs_walk", "graph", "read_log"] }
+relate-test-support = { workspace = true, features = ["vfs_walk", "graph", "read_log", "crash_vfs"] }
 # Property-testing harness for WAL/checkpoint invariants (ADR-0268).
 # Dev-only: never compiled into the library or the released artifact. This was
 # the first crate to adopt proptest; `relate-executor` also does now, for

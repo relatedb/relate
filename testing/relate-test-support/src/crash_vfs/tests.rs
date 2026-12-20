@@ -10,7 +10,7 @@ use super::*;
 
 fn memory() -> (Arc<MemoryVfs>, Arc<CrashVfs>) {
     let mem = Arc::new(MemoryVfs::new());
-    let vfs = CrashVfs::over(mem.clone(), true);
+    let vfs = CrashVfs::over(Arc::clone(&mem) as _, true);
     (mem, vfs)
 }
 

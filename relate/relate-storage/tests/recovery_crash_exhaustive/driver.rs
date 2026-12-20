@@ -1,0 +1,281 @@
+//! The bounded-exhaustive driver: every sequence of at most `N` steps over the
+//! alphabet, every mutating VFS call of the last step as a crash point, every
+//! persistence choice inside the stated bound, under both values of the
+//! trusted-base policy knob.
+
+use std::sync::Arc;
+
+use relate_storage::{NativeVfs, SnapshotCodecKind};
+use relate_test_support::crash_vfs::{
+    crash_points, persistence_choices, CrashPolicy, EntryDurability, PersistenceBound,
+};
+
+use crate::explain::{explain, stale_message, Hyp, EXPECTED_FAILURES};
+use crate::oracle::{
+    check_image, entries_persist, recycle_after_publication, Ctx, Depth, Disk, Finding, Kind, Seen,
+};
+use crate::sut::{Run, Step, ALPHABET, KILL_POLICY};
+
+/// The environment knob naming the sequence-length bound.
+pub const DEPTH_ENV: &str = "RELATE_CRASH_DEPTH";
+
+/// The length bound `N` of the pull-request lane.
+pub const DEFAULT_DEPTH: usize = 4;
+
+/// `N` from [`DEPTH_ENV`], else [`DEFAULT_DEPTH`].
+pub fn crash_depth() -> usize {
+    match std::env::var(DEPTH_ENV) {
+        Ok(value) => value
+            .parse()
+            .unwrap_or_else(|_| panic!("{DEPTH_ENV} must be a number, got {value:?}")),
+        Err(std::env::VarError::NotPresent) => DEFAULT_DEPTH,
+        Err(std::env::VarError::NotUnicode(value)) => {
+            panic!("{DEPTH_ENV} must be a number, got non-UTF-8 {value:?}")
+        }
+    }
+}
+
+/// Both values of the one trusted-base knob.
+pub const POLICIES: [CrashPolicy; 2] = [
+    KILL_POLICY,
+    CrashPolicy::pessimistic(EntryDurability::DirSyncOnly),
+];
+
+/// The codecs the enumeration covers (JSON always; Parquet when compiled).
+pub fn codecs() -> Vec<SnapshotCodecKind> {
+    [SnapshotCodecKind::Parquet, SnapshotCodecKind::Json]
+        .into_iter()
+        .filter(|codec| codec.is_compiled())
+        .collect()
+}
+
+/// Every sequence of exactly `len` steps.
+pub fn sequences(len: usize) -> Vec<Vec<Step>> {
+    let mut all = vec![Vec::new()];
+    for _ in 0..len {
+        all = all
+            .into_iter()
+            .flat_map(|seq| {
+                ALPHABET.iter().map(move |step| {
+                    let mut next = seq.clone();
+                    next.push(*step);
+                    next
+                })
+            })
+            .collect();
+    }
+    all
+}
+
+/// A finding with the sequence that produced it.
+#[derive(Clone, Debug)]
+pub struct Located {
+    pub steps: Vec<Step>,
+    pub finding: Finding,
+    /// The listed defect the image shows, if any.
+    pub hyp: Option<Hyp>,
+}
+
+/// What makes two explained findings the same defect: the listed defect, the
+/// finding kinds, the codec, whether file syncs persist entries, and whether
+/// the sequence used the relaxed rotation.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Signature {
+    hyp: Option<Hyp>,
+    kinds: Vec<Kind>,
+    codec: &'static str,
+    entries_persist: bool,
+    relaxed: bool,
+}
+
+impl Located {
+    /// The key both dedupe stages group by.
+    pub fn signature(&self) -> Signature {
+        Signature {
+            hyp: self.hyp,
+            kinds: self.finding.kinds.iter().copied().collect(),
+            codec: self.finding.codec.as_str(),
+            entries_persist: entries_persist(&self.finding.policy),
+            relaxed: self.steps.contains(&Step::RotateRelaxed),
+        }
+    }
+}
+
+/// Run `steps` and check every crash point of its last step (of the initial
+/// open, for the empty sequence).
+pub fn explore(
+    steps: &[Step],
+    codec: SnapshotCodecKind,
+    disk: Disk<'_>,
+    bound: &PersistenceBound,
+    depth: Depth,
+    seen: &mut Seen,
+) -> Vec<Located> {
+    let mut run = match disk {
+        Disk::Memory => Run::on_memory(codec),
+        Disk::Native(root) => {
+            // The run directory must outlive the `NativeVfs` built over it;
+            // it lives under the caller's root, which removes it.
+            let dir = tempfile::tempdir_in(root).expect("run dir").keep();
+            Run::start(Arc::new(NativeVfs::new(&dir)), codec)
+        }
+    };
+    let mut lo = 0;
+    let mut hi = run.vfs.trace().len();
+    for step in steps {
+        lo = hi;
+        run.apply(*step);
+        hi = run.vfs.trace().len();
+    }
+    let trace = run.vfs.trace();
+    let ctx = Ctx {
+        model: &run.model,
+        trace: &trace,
+        codec,
+        depth,
+        disk,
+    };
+    let mut out = Vec::new();
+    let mut points: Vec<usize> = crash_points(&trace)
+        .filter(|at| *at > lo && *at <= hi)
+        .collect();
+    if steps.is_empty() {
+        points.insert(0, 0);
+    }
+    for policy in POLICIES {
+        if let Err(why) = recycle_after_publication(&run.model, &trace, lo, hi, &policy) {
+            out.push(Located {
+                steps: steps.to_vec(),
+                finding: Finding {
+                    kinds: [Kind::RecycleBeforePublication].into(),
+                    detail: why,
+                    codec,
+                    policy,
+                    persistence: relate_test_support::crash_vfs::Persistence::PowerLoss,
+                    at: hi,
+                    inner: None,
+                },
+                hyp: None,
+            });
+        }
+        for &at in &points {
+            for p in persistence_choices(&trace, at, bound, &policy).expect("choices") {
+                if let Err(finding) = check_image(&ctx, at, &p, &policy, seen) {
+                    let hyp = explain(&ctx, &finding);
+                    let finding = *finding;
+                    out.push(Located {
+                        steps: steps.to_vec(),
+                        finding,
+                        hyp,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What a worker retains: every unexplained finding, and the first explained
+/// one per signature (defect, kinds, codec, policy, whether the sequence used
+/// the relaxed rotation), so memory does not grow with the finding count.
+#[derive(Default)]
+struct Kept {
+    unexplained: Vec<Located>,
+    first: std::collections::BTreeMap<Signature, Located>,
+}
+
+impl Kept {
+    fn keep(&mut self, located: Located) {
+        if located.hyp.is_none() {
+            self.unexplained.push(located);
+            return;
+        }
+        self.first.entry(located.signature()).or_insert(located);
+    }
+
+    fn into_vec(self) -> Vec<Located> {
+        self.unexplained
+            .into_iter()
+            .chain(self.first.into_values())
+            .collect()
+    }
+}
+
+/// Explore every sequence of length `0..=n` on `disk`, spread over the
+/// available cores. Every unexplained finding comes back, and the shortest
+/// explained one per signature (see [`Kept`]), sorted by sequence length.
+pub fn explore_all(
+    n: usize,
+    disk: Disk<'_>,
+    bound: &PersistenceBound,
+    depth: Depth,
+) -> Vec<Located> {
+    let jobs: Vec<(Vec<Step>, SnapshotCodecKind)> = (0..=n)
+        .flat_map(sequences)
+        .flat_map(|seq| codecs().into_iter().map(move |codec| (seq.clone(), codec)))
+        .collect();
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let chunk = jobs.len().div_ceil(workers).max(1);
+    let mut found: Vec<Located> = std::thread::scope(|scope| {
+        let handles: Vec<_> = jobs
+            .chunks(chunk)
+            .map(|part| {
+                std::thread::Builder::new()
+                    .stack_size(32 << 20)
+                    .spawn_scoped(scope, move || {
+                        let mut seen = Seen::default();
+                        let mut kept = Kept::default();
+                        for (seq, codec) in part {
+                            for located in explore(seq, *codec, disk, bound, depth, &mut seen) {
+                                kept.keep(located);
+                            }
+                        }
+                        kept.into_vec()
+                    })
+                    .expect("spawn")
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("worker"))
+            .collect()
+    });
+    found.sort_by_key(|l| l.steps.len());
+    let mut seen_signature = std::collections::BTreeSet::new();
+    found.retain(|l| l.hyp.is_none() || seen_signature.insert(l.signature()));
+    found
+}
+
+/// Assert the INV-DUR contract over `found`, the findings of every sequence
+/// up to `n` steps: no finding lacks a listed defect, and every listed defect
+/// whose minimal trace fits in `n` steps still reproduces (so the list can
+/// only shrink).
+pub fn assert_only_expected_failures(found: &[Located], n: usize, bound: &PersistenceBound) {
+    let unexplained: Vec<&Located> = found.iter().filter(|l| l.hyp.is_none()).collect();
+    if let Some(first) = unexplained.first() {
+        let invariants: Vec<String> = first
+            .finding
+            .kinds
+            .iter()
+            .map(|k| k.invariant().to_string())
+            .collect();
+        panic!(
+            "{invariants:?}: {} unexplained findings; first on {:?}: {}\n{first:?}",
+            unexplained.len(),
+            first.steps,
+            first.finding.detail
+        );
+    }
+    let stale: Vec<_> = EXPECTED_FAILURES
+        .iter()
+        .filter(|entry| entry.applies(n, bound))
+        .filter(|entry| !found.iter().any(|l| l.hyp == Some(entry.hypothesis)))
+        .map(|entry| {
+            (
+                entry,
+                format!("{}: not seen up to {n} steps", entry.summary),
+            )
+        })
+        .collect();
+    assert!(stale.is_empty(), "{}", stale_message(&stale));
+}
