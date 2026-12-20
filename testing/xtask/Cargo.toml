@@ -13,5 +13,5 @@ workspace = true
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-syn = { version = "2", default-features = false, features = ["full", "parsing"] }
+syn = { version = "2", default-features = false, features = ["full", "parsing", "visit"] }
 tempfile = { workspace = true }
