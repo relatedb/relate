@@ -107,6 +107,17 @@ def _parse_publish_policy(raw: dict[str, Any], ctx: str) -> PublishPolicy:
     return PublishPolicy(unrestricted=False, registries=_as_str_tuple(value, "publish", ctx))
 
 
+def manifest_publish_policy(value: Any, ctx: str) -> PublishPolicy:
+    """The policy a `Cargo.toml` `publish` value declares (absent or true: any
+    registry; false: none; a list: those registries). `cargo metadata` spells
+    the same thing differently (`_parse_publish_policy`)."""
+    if value is None or value is True:
+        return PublishPolicy(unrestricted=True)
+    if value is False:
+        return PublishPolicy(unrestricted=False)
+    return PublishPolicy(unrestricted=False, registries=_as_str_tuple(value, "publish", ctx))
+
+
 def _parse_dependency(pkg_ctx: str, raw: Any) -> Dependency:
     ctx = f"{pkg_ctx} dependency"
     entry = _as_dict(raw, f"{ctx} entry")

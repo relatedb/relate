@@ -93,7 +93,7 @@ file carries no `permissions:` block at all. Verify with
 default, and the jobs that need more carry their own blocks: in
 `.github/workflows/ci.yml` the five job-level blocks are `adr-numbers`
 (`contents: read`), `query-latency` (`actions: read`, `contents: read`),
-and the three PR-comment jobs — `loadtest-baselines`, `memory-controls`,
+the public-API gate jobs `c-abi-diff` and `api-semver` (`checks: read`, `contents: read`, `pull-requests: read`, for the approval-label lookup, ADR-0960), and the three PR-comment jobs — `loadtest-baselines`, `memory-controls`,
 `memory-shape` — which add `pull-requests: write` for the comparison
 comment.
 

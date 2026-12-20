@@ -313,5 +313,21 @@ class PublishOrderCliTests(unittest.TestCase):
                     self.assertRegex(proc.stderr.strip(), pattern)
 
 
+class ManifestPublishPolicy(unittest.TestCase):
+    def test_the_manifest_spellings(self):
+        reg = "crates-io"
+        pol = mod.manifest_publish_policy
+        self.assertTrue(pol(None, "m").allows(reg))
+        self.assertTrue(pol(True, "m").allows(reg))
+        self.assertFalse(pol(False, "m").allows(reg))
+        self.assertFalse(pol([], "m").allows(reg))
+        self.assertFalse(pol(["alt"], "m").allows(reg))
+        self.assertTrue(pol([reg], "m").allows(reg))
+
+    def test_a_malformed_value_is_refused(self):
+        with self.assertRaises(ValueError):
+            mod.manifest_publish_policy("yes", "m")
+
+
 if __name__ == "__main__":
     unittest.main()

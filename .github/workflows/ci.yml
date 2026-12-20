@@ -125,6 +125,10 @@ jobs:
       # build pin that governs it. Kept separate from `code` so the qemu lane
       # runs only when the kernel (or its build pin) can have changed.
       isa: ${{ steps.detect.outputs.isa }}
+      # The public-API gate's path filter (ADR-0960): the published crates
+      # all live under relate/, so a surfaces-only or docs-only change
+      # cannot move the Rust API. The gate's own scripts arm it too.
+      engine: ${{ steps.detect.outputs.engine }}
     steps:
       - name: Patch CVE-2026-111943 (eMudhra CA compromise)
         if: runner.os == 'Linux'
@@ -172,6 +176,7 @@ jobs:
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "isa=true" >> "$GITHUB_OUTPUT"
+            echo "engine=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
@@ -198,6 +203,7 @@ jobs:
 
           code=false
           isa=false
+          engine=false
           while IFS= read -r f; do
             [[ -z "$f" ]] && continue
             # The x86-64 baseline execution gate's scope: the bit kernel that
@@ -215,6 +221,10 @@ jobs:
               scripts/check-linux-isa.sh) isa=true ;;
               .cargo/config.toml) isa=true ;;
               .github/workflows/ci.yml) isa=true ;;
+            esac
+            case "$f" in
+              relate/*|Cargo.toml) engine=true ;;
+              scripts/api_gate.py|scripts/check-api-stability.sh|scripts/check-semver-canary.sh|scripts/check-semver-stale-base.sh|scripts/install-cargo-semver-checks.sh|scripts/tests/fixtures/semver-canary/*) engine=true ;;
             esac
             case "$f" in
               # Documentation and planning trees do not affect the product.
@@ -249,6 +259,7 @@ jobs:
 
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "isa=$isa" >> "$GITHUB_OUTPUT"
+          echo "engine=$engine" >> "$GITHUB_OUTPUT"
       - name: Disk headroom (telemetry)
         if: always() && runner.os == 'Linux'
         run: scripts/report-disk.sh
@@ -1377,6 +1388,222 @@ jobs:
   # counter branch, and this job catches conflicting docs/adr numbers added
   # without minting. Always runs on PRs (no `needs: changes`) because an
   # ADR-only change skips the code jobs but must still be checked.
+  # ADR-0960: the public-API stability gate. Two lanes, one escape hatch.
+  # `c-abi-diff` is Python over two text files, so it runs on every pull
+  # request (drafts included, docs-only included: a header edit is a code
+  # change by definition). `api-semver` compiles rustdoc JSON for the
+  # published crates at the base and at the head, so it waits for
+  # ready-for-review and for a change under relate/ (the `engine` output of
+  # `changes`; every published crate lives there). Both fail on a breaking diff
+  # unless a maintainer other than the author applied the
+  # `api-break-approved` label (scripts/api_gate.py approval); after
+  # labelling, re-run the failed job. Budget: c-abi-diff under 1 minute,
+  # api-semver 20 minutes (measured locally: 823 s for 18 crates, ~45 s each).
+  # Why here and not in .sonic/ci.yml: the Sonic file holds the portable
+  # Linux lanes that run without a forge; this gate needs the PR's base ref
+  # and its label events, which only exist on GitHub.
+  c-abi-diff:
+    name: C ABI header diff
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The gate's decision code comes from the base, never the PR head: a
+      # PR that edits its own checker cannot pass itself. Until the base
+      # carries the gate (this PR's own bootstrap), the head copy is used, and
+      # only then: the base must resolve, be the default branch, and lack the
+      # gate. Anything else (an unfetched ref, a stale or release branch) is
+      # an error, never a silent downgrade to the head's own checker.
+      - name: Take the gate scripts from the base
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/gate"
+          if ! git rev-parse --verify --quiet "origin/$BASE_REF^{commit}" >/dev/null; then
+            echo "::error::base ref origin/$BASE_REF does not resolve; the gate will not run its own head copy"
+            exit 1
+          fi
+          if git cat-file -e "origin/$BASE_REF:scripts/api_gate.py" 2>/dev/null; then
+            git archive "origin/$BASE_REF" scripts | tar -x -C "$RUNNER_TEMP/gate"
+          elif [ "$BASE_REF" = "$DEFAULT_BRANCH" ]; then
+            echo "::warning::the default branch does not carry the gate yet (bootstrap): using this head's copy of the gate scripts"
+            cp -R scripts "$RUNNER_TEMP/gate/scripts"
+          else
+            echo "::error::base branch $BASE_REF does not carry the gate scripts; refusing to grade the PR with its own copy"
+            exit 1
+          fi
+
+      - name: Classify the header diff against the base
+        id: abi
+        # Exit 1 is a breaking diff (an approval can waive it); any other
+        # code is a tool or parse failure and fails the job below.
+        run: |
+          rc=0
+          python3 "$RUNNER_TEMP/gate/scripts/check_c_abi.py" --base "origin/$BASE_REF" || rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: A breaking diff needs a maintainer's approval label
+        if: steps.abi.outputs.rc == '1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 "$RUNNER_TEMP/gate/scripts/api_gate.py" approval --repo "${{ github.repository }}" --pr "${{ github.event.pull_request.number }}"
+
+      - name: A tool failure is not waivable
+        if: steps.abi.outputs.rc != '0' && steps.abi.outputs.rc != '1'
+        run: exit 1
+
+      # Last, and always: the PR's own tests run head code, so they cannot
+      # run before the decision above (they could not flip it, but they
+      # would share the job with it).
+      - name: Unit-test the gate scripts and their seeded breaks
+        if: always()
+        run: make test-api-gate-scripts
+
+  api-semver:
+    name: Public API semver (cargo-semver-checks)
+    needs: [changes]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.engine == 'true'
+    runs-on: linux-4-core-x86
+    timeout-minutes: 30
+    env:
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Its own cache: rustdoc builds share nothing with the test profile's
+      # entry, so `dev-v2` never held them. A main push that changes the
+      # lockfile warms this entry (the `warm` job below); a pull request
+      # restores it and compiles only the workspace crates it affects.
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          free-disk: "false"
+          sccache: "false"
+          cache-shared-key: semver-v1
+          cache-save-if-cold-only: "true"
+          cache-workspace-crates: "true"
+
+      # The gate's decision code comes from the base, never the PR head: a
+      # PR that edits its own checker cannot pass itself. Until the base
+      # carries the gate (this PR's own bootstrap), the head copy is used, and
+      # only then: the base must resolve, be the default branch, and lack the
+      # gate. Anything else (an unfetched ref, a stale or release branch) is
+      # an error, never a silent downgrade to the head's own checker.
+      - name: Take the gate scripts from the base
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/gate"
+          if ! git rev-parse --verify --quiet "origin/$BASE_REF^{commit}" >/dev/null; then
+            echo "::error::base ref origin/$BASE_REF does not resolve; the gate will not run its own head copy"
+            exit 1
+          fi
+          if git cat-file -e "origin/$BASE_REF:scripts/api_gate.py" 2>/dev/null; then
+            git archive "origin/$BASE_REF" scripts | tar -x -C "$RUNNER_TEMP/gate"
+          elif [ "$BASE_REF" = "$DEFAULT_BRANCH" ]; then
+            echo "::warning::the default branch does not carry the gate yet (bootstrap): using this head's copy of the gate scripts"
+            cp -R scripts "$RUNNER_TEMP/gate/scripts"
+          else
+            echo "::error::base branch $BASE_REF does not carry the gate scripts; refusing to grade the PR with its own copy"
+            exit 1
+          fi
+
+      - name: Install cargo-semver-checks
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: "$RUNNER_TEMP/gate/scripts/install-cargo-semver-checks.sh"
+
+      # The canary runs first: a gate that cannot see a seeded removal is
+      # green for the wrong reason.
+      - name: Canary (a seeded removal must be caught)
+        run: sh "$RUNNER_TEMP/gate/scripts/check-semver-canary.sh"
+
+      # An out-of-date head with no API change of its own must pass: the
+      # baseline is the merge base, not the base branch's tip.
+      - name: Canary (a head behind its base must pass)
+        run: sh "$RUNNER_TEMP/gate/scripts/check-semver-stale-base.sh"
+
+      - name: Check the published crates against the merge base
+        id: semver
+        run: |
+          rc=0
+          bash "$RUNNER_TEMP/gate/scripts/check-api-stability.sh" "origin/$BASE_REF" || rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: A breaking diff needs a maintainer's approval label
+        if: steps.semver.outputs.rc == '1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 "$RUNNER_TEMP/gate/scripts/api_gate.py" approval --repo "${{ github.repository }}" --pr "${{ github.event.pull_request.number }}"
+
+      - name: A tool failure is not waivable
+        if: steps.semver.outputs.rc != '0' && steps.semver.outputs.rc != '1'
+        run: exit 1
+
+  # Warms the `semver-v1` rust-cache entry that `api-semver` restores. Cache
+  # entries written on main are readable by every pull request; one written on
+  # a pull request is not. It builds only when the commit changes what the
+  # entry is keyed on (the lockfile, the toolchain, the tool pin) or on
+  # dispatch, so an ordinary main push costs a few seconds.
+  api-semver-warm:
+    name: Public API semver cache warm-up
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: linux-4-core-x86
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Does this commit change the cache key?
+        id: need
+        run: |
+          if [ "${{ github.event_name }}" = workflow_dispatch ] \
+            || git diff --name-only HEAD~1 HEAD | grep -qE '^(Cargo\.lock|rust-toolchain\.toml|scripts/install-cargo-semver-checks\.sh)$'; then
+            echo "warm=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "warm=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.need.outputs.warm == 'true'
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          free-disk: "false"
+          sccache: "false"
+          cache-shared-key: semver-v1
+          cache-save-if-cold-only: "true"
+          cache-workspace-crates: "true"
+
+      - if: steps.need.outputs.warm == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/install-cargo-semver-checks.sh
+
+      # Both sides are this commit: the point is the compiled dependencies.
+      - if: steps.need.outputs.warm == 'true'
+        run: bash scripts/check-api-stability.sh HEAD --all
+
   adr-numbers:
     name: ADR number conflicts
     if: github.event_name == 'pull_request'
@@ -2187,7 +2414,7 @@ jobs:
     # own name, so its green verdict can never satisfy the required `CI gate`
     # context once the PR is ready: the ready run reports the real name.
     name: ${{ github.event.pull_request.draft && 'CI gate (draft)' || 'CI gate' }}
-    needs: [sonic-init, changes, changelog-placement, failfast, lint, lint-features, test, draft-smoke, isa-baseline, merge-compiles, main-compiles, os-smoke, swift, os-filesystem, os-surface, feature-bundles, stack-release, python, link-check, adr-numbers, doc-examples, notebook, corpus, relate-bolt, relate-clients, query-latency, wasm, npm-smoke, loadtest-smoke, loadtest-baselines, memory-controls, memory-shape, jepsen-harness-sanity]
+    needs: [sonic-init, changes, changelog-placement, failfast, lint, lint-features, test, draft-smoke, isa-baseline, merge-compiles, main-compiles, os-smoke, swift, os-filesystem, os-surface, feature-bundles, stack-release, python, link-check, adr-numbers, doc-examples, notebook, corpus, relate-bolt, relate-clients, query-latency, wasm, npm-smoke, loadtest-smoke, loadtest-baselines, memory-controls, memory-shape, jepsen-harness-sanity, c-abi-diff, api-semver]
     if: always()
     runs-on: ubuntu-latest
     permissions:

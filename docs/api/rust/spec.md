@@ -381,6 +381,16 @@ the graph loads. The published query-latency binaries leave it `None`.
 The pre-push gate's publish-closure check is `scripts/check-package.sh`
 (`cargo package --no-verify` for `relate-executor` and `relate-storage`).
 
+## Compatibility gate (ADR-0960)
+
+CI runs `cargo semver-checks` over the published workspace crates the change
+can affect (those owning a changed file and their workspace dependents)
+against the pull request's merge base, never the base branch's tip
+(`scripts/check-api-stability.sh [BASE_REF]`).
+A semver-breaking change fails the `Public API semver` job unless a
+maintainer other than the author applied the `api-break-approved` label.
+The tool is pinned in `scripts/install-cargo-semver-checks.sh`.
+
 ## Package contents (crates.io)
 
 The published crate ships its `src/`, `examples/` and `tests/` sources

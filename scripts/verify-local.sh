@@ -77,6 +77,12 @@ if [ -f scripts/gitleaks-scan.sh ]; then
 		skip gitleaks "run scripts/install-gitleaks.sh first"
 	fi
 fi
+gate check-c-abi python3 scripts/check_c_abi.py --base "$BASE"
+if command -v cargo-semver-checks >/dev/null 2>&1; then
+	gate semver bash scripts/check-api-stability.sh "$BASE"
+else
+	skip semver "run scripts/install-cargo-semver-checks.sh first"
+fi
 if grep -q '"lint-baseline"' testing/xtask/src/main.rs 2>/dev/null; then
 	gate lint-baseline cargo xtask lint-baseline
 fi

@@ -18,6 +18,16 @@ entry point per operation (ADR-0220).
 Empty URIs honor `RELATE_SNAPSHOT_FORMAT`. Persistent URIs honor
 `RELATE_CHECKPOINT_INTERVAL_SECS` and `RELATE_LOGICAL_GRAPH_SIZE_LIMIT`.
 
+## Compatibility gate (ADR-0960)
+
+CI classifies every change to `surfaces/relate-ffi/include/relate.h`
+against the merge base (`python3 scripts/check_c_abi.py --base origin/main`).
+Additive changes pass: new functions, enum members, typedefs and constants.
+Breaking changes fail: a removed or changed prototype (parameter names are
+ignored), a removed enum member or changed value, any struct field change,
+and a removed or changed typedef or constant. A break passes only with the
+`api-break-approved` label applied by a maintainer other than the author.
+
 ## Platform requirements
 
 The Linux `librelate_ffi` builds are glibc builds: the release builds them

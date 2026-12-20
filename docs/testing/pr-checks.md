@@ -60,6 +60,19 @@ so re-check it against the files when it matters.
 | `vortex-lab.yml` | default | `testing/relate-vortex-lab/**` | Runs |
 | `cancel-on-merge.yml` | closed | all | Cancels the PR's in-flight runs on merge, which turns pending checks into failures |
 
+Two jobs in `ci.yml` form the public-API gate (ADR-0960): `C ABI header diff`
+runs on every pull request, drafts included, and `Public API semver
+(cargo-semver-checks)` runs on ready pull requests that change files under
+`relate/`. Both
+fail on a breaking diff unless a maintainer other than the author has
+applied the `api-break-approved` label. `ci.yml` does not trigger on
+`labeled`, so after labelling someone re-runs the failed job by hand. The
+semver job compares only the published crates the change can affect, against
+the merge base, and restores its own `semver-v1` rust-cache entry; a main push
+that changes the lockfile, the toolchain or the tool pin warms that entry
+(`api-semver-warm`; run it by dispatch to seed it). Locally: `make semver`
+(`BASE=<ref>` to change the base, `SEMVER_ALL=1` to compare every crate).
+
 "Default" types are opened, synchronize and reopened. A path-filtered
 workflow does not run, and shows no check, when the PR touches none of its
 paths. CodeQL's "Analyze" checks come from the repository's code-scanning

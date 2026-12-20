@@ -668,6 +668,19 @@ test-front-bench-scripts:
 test-opencode-review-post:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_opencode_review_post.py
 
+## test-api-gate-scripts: Unit-test the public-API gate (ADR-0960): the C
+##   header classifier with seeded breaks and the approval-label policy
+test-api-gate-scripts:
+	$(PYTHON) $(CURDIR)/scripts/tests/test_check_c_abi.py
+	$(PYTHON) $(CURDIR)/scripts/tests/test_api_gate.py
+
+## semver: Run the public-API gate (ADR-0960) as CI does: cargo-semver-checks
+##   over the published crates the change affects, against the merge base with
+##   BASE (default origin/main). SEMVER_ALL=1 compares every published crate.
+##   Needs cargo-semver-checks (scripts/install-cargo-semver-checks.sh).
+semver:
+	bash $(CURDIR)/scripts/check-api-stability.sh $(or $(BASE),origin/main) $(if $(SEMVER_ALL),--all)
+
 ## test-pr-classify: Unit-test the PR classifier — the pure policy, the
 ##   diff cut, the state-document layer, the large-PR transport, and the pinned contract, one
 ##   test module per source module (scripts/pr_classify*.py)
@@ -814,7 +827,7 @@ test-load-perf-scripts:
 test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-sign-repo-metadata \
 	test-build-apt-repo test-android-aar test-common-sh test-stage-timing test-ca-patch-copies test-zizmor-ratchet test-advisories-new test-gitleaks-scan test-nextest-timing-report \
 	test-stage-setup-scripts \
-	test-baseline-scripts test-bolt-compat-scripts test-adr-scripts \
+	test-baseline-scripts test-bolt-compat-scripts test-adr-scripts test-api-gate-scripts \
 	test-release-scripts test-front-bench-scripts test-opencode-review-post \
 	test-stamp-swift-package \
 	test-build-xcframework test-rename-residuals test-merge-test-binaries \

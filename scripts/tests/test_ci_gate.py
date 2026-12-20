@@ -9,8 +9,9 @@ import yaml
 from script_loader import ROOT
 
 # Jobs of ci.yml the aggregate does not wait for: manual A/B dispatch lanes
-# (and the gate itself).
-NOT_GATED = {"ci-gate", "test-8core-ab", "python-8core-ab"}
+# (and the gate itself), and the cache warm-up that runs on main pushes and
+# dispatch only (`api-semver-warm`, ADR-0960).
+NOT_GATED = {"ci-gate", "test-8core-ab", "python-8core-ab", "api-semver-warm"}
 
 VERDICT_IF = "contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')"
 
