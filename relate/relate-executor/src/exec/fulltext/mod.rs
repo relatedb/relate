@@ -92,6 +92,7 @@ mod corpus_build;
 mod distance;
 mod explain;
 mod fold;
+mod leapfrog;
 mod merge;
 mod query;
 mod restrict;
@@ -280,13 +281,36 @@ fn rank(
     window: TopWindow,
     filters: &[PreparedSearchFilter<'_>],
 ) -> Result<Vec<(i64, f64)>> {
+    rank_joined(
+        memo,
+        graph,
+        scan,
+        query,
+        window,
+        filters,
+        leapfrog::Join::Cost,
+    )
+}
+
+/// [`rank`] with the merge's candidate stream pinned: the differential
+/// suite's seam for running one query through both streams. A parameter,
+/// never a process-wide switch.
+fn rank_joined(
+    memo: &CorpusMemo,
+    graph: &ExecGraph<'_>,
+    scan: &FulltextScan,
+    query: &str,
+    window: TopWindow,
+    filters: &[PreparedSearchFilter<'_>],
+    join: leapfrog::Join,
+) -> Result<Vec<(i64, f64)>> {
     let FulltextScan { detail, analyzers } = scan;
     let group = parse(query, analyzers.query)?;
     if group.clauses.is_empty() {
         return Ok(Vec::new());
     }
     let corpus = memo.corpus(graph, detail, analyzers.index)?;
-    merge::rank_streamed(graph, detail, &corpus, &group, window, filters)
+    merge::rank_streamed(graph, detail, &corpus, &group, window, filters, join)
 }
 
 /// The documents scans on this thread have scored since the last take —

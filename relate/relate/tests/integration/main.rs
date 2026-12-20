@@ -132,6 +132,7 @@ mod fulltext_corpus_profile;
 mod fulltext_explain;
 mod fulltext_folding;
 mod fulltext_grouping_and_modifiers;
+mod fulltext_leapfrog;
 mod fulltext_phrases;
 mod fulltext_prefix_directory;
 mod fulltext_query_strictness;

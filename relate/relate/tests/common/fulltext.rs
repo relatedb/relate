@@ -6,7 +6,8 @@
 //! entry-point wrappers over them, the entry-point agreement helper, the
 //! ranked-hit extractors, and the shared query-syntax rejection checks.
 
-use super::rows::{assert_syntax_error, run};
+use super::rows::{assert_syntax_error, run, run_with_params};
+use super::values::{params, string};
 
 /// Every result row as a `(String, f64)` score pair — the ranked-hit
 /// shape the fulltext test crates assert on (name plus score, best
@@ -77,6 +78,15 @@ impl QuerySource<'_> {
         match self {
             Self::Literal(query) => format!("'{query}'"),
             Self::Param => "$q".to_string(),
+        }
+    }
+
+    /// The parameter map this spelling needs for `query`: `$q` bound for
+    /// `Param`, nothing for an inline literal.
+    fn bindings(self, query: &str) -> std::collections::BTreeMap<String, relate::Value> {
+        match self {
+            Self::Literal(_) => Default::default(),
+            Self::Param => params(&[("q", string(query))]),
         }
     }
 }
@@ -283,4 +293,22 @@ pub fn assert_syntax_error_naming_char_on_both_paths(
             "{query} via queryNodes missing {needle}: {proc_err}"
         );
     }
+}
+
+/// One PROFILEd SEARCH over `label`'s fulltext `index` (`LIMIT 10`): the
+/// scan's work facts and the `(n.id, score)` answer rows. A `Param` source
+/// binds `query` as `$q`; a `Literal` source spells its own text inline.
+pub fn profile_search(
+    c: &mut relate::Connection,
+    label: &str,
+    index: &str,
+    query: &str,
+    source: QuerySource<'_>,
+) -> (relate::FulltextScanCounters, Vec<Vec<relate::Value>>) {
+    let text = format!(
+        "PROFILE {} SCORE AS s RETURN n.id AS id, s",
+        search_statement_from(label, index, source, AnalyzerOverride::Absent, 10)
+    );
+    let result = run_with_params(c, &text, source.bindings(query));
+    (super::plan::fulltext_scan(&result), result.rows)
 }

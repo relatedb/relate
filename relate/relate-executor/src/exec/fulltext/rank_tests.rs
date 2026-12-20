@@ -16,9 +16,10 @@ use std::sync::Arc;
 
 use super::analyzer::FieldTokens;
 use super::corpus::CorpusMemo;
+use super::leapfrog::Join;
 use super::query::{parse, Group, Leaf, Node, Occur};
 use super::scoring::{bm25_idf, bm25_score, resolve_leaf, FieldMatch};
-use super::{rank, resolve_analyzers, take_docs_scored, Analyzer, FulltextScan};
+use super::{rank, rank_joined, resolve_analyzers, take_docs_scored, Analyzer, FulltextScan};
 use crate::exec::candidates::{index_population, TopWindow};
 use crate::exec::test_support::exec_autocommit;
 use crate::graph::Graph;
@@ -149,6 +150,36 @@ const QUERIES: &[&str] = &[
     "alpha OR (zzqxv AND absent)",
     "(alpha OR bravo) AND (zzqxv OR absent)",
     "alpha AND (title:zzqxv OR body:bravo)",
+    // Required spines the leapfrog candidate stream drives: a rare term
+    // beside the common `the`, term order both ways, nested required
+    // groups, `SHOULD` and `MUST NOT` followers, boosts, fuzzy and
+    // multi-field required leaves, and spines it must decline (a required
+    // wildcard or phrase, an optional-only group).
+    "the AND alpha",
+    "alpha AND the",
+    "the AND alpha AND bravo",
+    "the AND (alpha AND bravo)",
+    "the AND (alpha AND (bravo AND charlie))",
+    "the AND alpha zzqxv",
+    "the AND alpha bravo",
+    "the AND alpha NOT bravo",
+    "+the +alpha^2 -delta",
+    "the^3 AND alpha^2",
+    "the AND (alpha OR bravo)",
+    "the AND (+alpha bravo)",
+    "the AND (+alpha -bravo)",
+    "(the AND alpha) OR bravo",
+    "title:the AND body:alpha",
+    "title:the AND alpha",
+    "alpha~1 AND the",
+    "kolleger~1 AND the",
+    "the AND lamp*",
+    "the AND \"alpha bravo\"",
+    "the AND alpha AND lamp*^2",
+    "the AND NOT alpha",
+    "the AND zzqxv",
+    "the AND alpha AND zzqxv",
+    "the AND alpha AND the",
 ];
 
 /// The windows the battery runs under: a small window, a page, and a
@@ -425,6 +456,45 @@ fn posting_rank(
     rank(memo, graph, scan, query, TopWindow::new(skip, limit), &[]).expect("a battery query scans")
 }
 
+/// The same rank through one pinned candidate stream.
+fn joined_rank(
+    graph: &ExecGraph<'_>,
+    memo: &CorpusMemo,
+    scan: &FulltextScan,
+    query: &str,
+    skip: usize,
+    limit: usize,
+    join: Join,
+) -> Vec<(i64, u64)> {
+    let window = TopWindow::new(skip, limit);
+    rank_joined(memo, graph, scan, query, window, &[], join)
+        .expect("a battery query scans")
+        .into_iter()
+        .map(|(id, score)| (id, score.to_bits()))
+        .collect()
+}
+
+/// Either candidate stream, pinned, answers the walk's ids in the walk's
+/// order with the walk's score bits.
+fn assert_pinned_streams_agree(
+    graph: &ExecGraph<'_>,
+    memo: &CorpusMemo,
+    scan: &FulltextScan,
+    query: &str,
+    skip: usize,
+    limit: usize,
+    walked: &[(i64, f64)],
+) {
+    let walked_bits: Vec<(i64, u64)> = walked.iter().map(|&(id, s)| (id, s.to_bits())).collect();
+    for join in [Join::Sequential, Join::Leapfrog] {
+        assert_eq!(
+            joined_rank(graph, memo, scan, query, skip, limit, join),
+            walked_bits,
+            "{query:?} {join:?} skip {skip} limit {limit}"
+        );
+    }
+}
+
 /// The differential: every battery query, every window, both indexes,
 /// after every seeded round of writes — identical ids, order, scores.
 #[test]
@@ -512,6 +582,9 @@ fn the_posting_scan_answers_what_the_document_walk_did() {
                     assert_eq!(
                         posting, walked,
                         "round {round} {index_name} {query:?} skip {skip} limit {limit}"
+                    );
+                    assert_pinned_streams_agree(
+                        &graph, &memo, &scan, query, *skip, *limit, &walked,
                     );
                 }
             }
