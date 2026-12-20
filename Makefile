@@ -681,6 +681,13 @@ test-pr-review-map:
 test-install-sh:
 	sh $(CURDIR)/scripts/tests/test_install_sh.sh
 
+## test-release-dryrun: The release dry-run installer leg (ADR-0967) —
+##   install.sh against a locally served, signed throwaway release over
+##   real HTTPS, with the one-line patched-key copy guard and the tamper,
+##   wrong-key and wrong-version refusals (needs openssl and ssh-keygen)
+test-release-dryrun:
+	$(PYTHON) $(CURDIR)/scripts/tests/test_release_dryrun_installer.py
+
 ## test-sign-repo-metadata: The repository signing key suite — the
 ##   committed public key and fingerprint verify the committed fixture
 ##   signature, and sign-repo-metadata.sh signs, self-verifies and fails
@@ -762,7 +769,7 @@ test-load-perf-scripts:
 
 ## test-scripts: Every scripts/tests suite through one owner — the CI lanes
 ##   run this aggregate; membership is enforced by test_makefile_targets.sh
-test-scripts: test-compare-loadtest test-install-sh test-sign-repo-metadata \
+test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-sign-repo-metadata \
 	test-build-apt-repo test-android-aar test-common-sh \
 	test-stage-setup-scripts \
 	test-baseline-scripts test-bolt-compat-scripts test-adr-scripts \

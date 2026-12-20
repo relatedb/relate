@@ -39,6 +39,7 @@ so re-check it against the files when it matters.
 | `sqlite-gate.yml` | labeled, synchronize; base `main` | everything but its ignore list | Skipped; needs the `sqlite-gate` label |
 | `android.yml` | default; base `main` | Android scripts, `clients/java/**`, `surfaces/relate-ffi/**` | Runs (natives legs, AAR smoke) |
 | `dotnet.yml` | opened, synchronize, reopened, ready_for_review; base `main` | `clients/dotnet/**`, `relate/**`, the FFI surface, the Cargo manifests | One host; ready runs all three |
+| `release-dryrun.yml` | opened, synchronize, reopened, ready_for_review; base `main` | release and publish workflows, `distribution/**`, the dry-run and installer test scripts | Runs (no compile; 15-minute budget, ADR-0967) |
 | `mixpanel-probe.yml` | opened, synchronize, reopened, ready_for_review; base `main` | `surfaces/relate-feedback/**`, CLI telemetry | Runs (live network write) |
 | `review-scripts-test.yml` | default | `scripts/**`, `.github/scripts/**` and related | Runs |
 | `third-party-licenses.yml` | default | lockfile, `deny.toml`, `about.toml`, notices | Runs |

@@ -1,0 +1,53 @@
+name: Release dry-run
+
+# Tier 1 of the release dry-run (ADR-0967): the release-pipeline steps that
+# otherwise run only when a release is cut, exercised on every pull request
+# that can affect them, without publishing anything. This lane compiles
+# nothing, so it does not take the shared Rust build caches; the legs that
+# compile (wheel, npm, crates closure) join as their own jobs and will use
+# ./.github/actions/setup-rust-ci.
+#
+# Budget: 15 minutes (the job's timeout is the budget; a run that hits it is a
+# finding, not a cost to wait out). The installer leg's first CI run is timed
+# in the pull request that introduced it.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/release.yml'
+      - '.github/workflows/publish-registries.yml'
+      - '.github/workflows/release-dryrun.yml'
+      - 'distribution/**'
+      - 'scripts/release_dryrun_installer.py'
+      - 'scripts/tests/test_release_dryrun_installer.py'
+      - 'scripts/tests/test_install_sh.sh'
+      - 'scripts/tests/lib/install_sh_*.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-dryrun-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DO_NOT_TRACK: "1"
+
+jobs:
+  installer:
+    name: Dry-run installer (T1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # B050, B071: the installer resolves the release list and downloads
+      # assets through its https seams with no GitHub API request; B117,
+      # B200: digest handling; B208, B269, B539: the Linux floor refusals run
+      # on the real host. Covers install.sh only; install.ps1 keeps its
+      # fixture suite.
+      - name: Installer against a locally served, signed release
+        run: make test-release-dryrun
+      - name: Stub-curl installer harness (the same paths trigger it)
+        run: make test-install-sh
