@@ -121,15 +121,45 @@ pub fn search_statement(
     search_statement_from(label, index, QuerySource::Literal(query), analyzer, limit)
 }
 
-/// `(id, score bits)` rows in answer order — the bit-identical differential
-/// shape over a `RETURN id, score` projection.
-pub fn score_bits(rows: &[Vec<relate::Value>]) -> Vec<(i64, u64)> {
-    rows.iter()
-        .map(|row| match (&row[0], &row[1]) {
-            (relate::Value::Int(id), relate::Value::Float(s)) => (*id, s.to_bits()),
-            other => panic!("expected (int id, float score), got {other:?}"),
-        })
-        .collect()
+/// `(id, score bits)` rows in answer order for bit-identical differential checks.
+pub fn answer(
+    c: &mut relate::Connection,
+    statement: &str,
+    p: &std::collections::BTreeMap<String, relate::Value>,
+) -> Vec<(i64, u64)> {
+    super::rows::answer_bits(c, statement, p)
+}
+
+/// Uncommitted-overlay oracle: an unrelated uncommitted write inside a rolled-back
+/// transaction forces `has_no_pending_writes() == false`, declining the graph
+/// cache and building a fresh corpus through the per-statement `CorpusMemo`.
+pub fn oracle(
+    c: &mut relate::Connection,
+    statement: &str,
+    p: &std::collections::BTreeMap<String, relate::Value>,
+) -> Vec<(i64, u64)> {
+    super::rows::declined_answer_bits(c, statement, p, "FtOracleScratch")
+}
+
+/// For every statement and term, the cached-path answer equals the
+/// fresh-corpus [`oracle`], bit for bit; `step` names the write step a
+/// failure came from.
+pub fn assert_agrees(
+    c: &mut relate::Connection,
+    statements: &[String],
+    terms: &[&str],
+    step: &str,
+) {
+    for term in terms {
+        let p = params(&[("q", string(term))]);
+        for statement in statements {
+            assert_eq!(
+                answer(c, statement, &p),
+                oracle(c, statement, &p),
+                "{step}: {term:?} via {statement}"
+            );
+        }
+    }
 }
 
 /// The `db.index.fulltext.queryNodes` statement prefix — the one spelling

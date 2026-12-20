@@ -190,14 +190,7 @@ pub fn answer(
     statement: &str,
     p: &BTreeMap<String, relate::Value>,
 ) -> Vec<(i64, u64)> {
-    super::rows::run_with_params(c, statement, p.clone())
-        .rows
-        .iter()
-        .map(|row| match (&row[0], &row[1]) {
-            (relate::Value::Int(id), relate::Value::Float(score)) => (*id, score.to_bits()),
-            other => panic!("a SEARCH row yields an int id and a float score, got {other:?}"),
-        })
-        .collect()
+    super::rows::answer_bits(c, statement, p)
 }
 
 /// The exact `Value` scan's answer at `c`'s snapshot: an unrelated
@@ -209,11 +202,7 @@ pub fn declined_answer(
     statement: &str,
     p: &BTreeMap<String, relate::Value>,
 ) -> Vec<(i64, u64)> {
-    c.begin().unwrap();
-    super::rows::run(c, "CREATE (:Scratch)");
-    let rows = answer(c, statement, p);
-    c.rollback().unwrap();
-    rows
+    super::rows::declined_answer_bits(c, statement, p, "Scratch")
 }
 
 /// One cached-path differential step at walk `step`, window `k`: the

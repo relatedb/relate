@@ -13,7 +13,8 @@
 use relate::PreviewFeature;
 
 use crate::common;
-use common::fulltext::{profile_search, score_bits, QuerySource};
+use common::fulltext::{profile_search, QuerySource};
+use common::rows::score_bits;
 
 const DOCS: i64 = 24_000;
 

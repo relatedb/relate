@@ -94,6 +94,7 @@ mod explain;
 mod fold;
 mod leapfrog;
 mod merge;
+mod miss_proof;
 mod query;
 mod restrict;
 mod scoring;
@@ -307,6 +308,9 @@ fn rank_joined(
     let FulltextScan { detail, analyzers } = scan;
     let group = parse(query, analyzers.query)?;
     if group.clauses.is_empty() {
+        return Ok(Vec::new());
+    }
+    if miss_proof::proves_exact_miss(graph, detail, analyzers.index, &group)? {
         return Ok(Vec::new());
     }
     let corpus = memo.corpus(graph, detail, analyzers.index)?;

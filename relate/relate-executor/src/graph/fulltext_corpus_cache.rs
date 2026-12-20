@@ -48,6 +48,7 @@ use crate::redo::{IndexDetailSpec, IndexKindSpec};
 #[cfg(any(test, feature = "test-hooks"))]
 use super::build_counter::SharedCounter;
 use super::dirty_span::DirtySpan;
+use super::fulltext_edit_journal::{EditJournal, PendingWrite};
 use super::Graph;
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -187,10 +188,48 @@ struct CachedCorpus {
     corpus: Arc<Corpus>,
 }
 
+/// A warm slot's stale corpus with the one set of nodes that can differ from
+/// it: every write after the corpus was built is a property edit of a node in
+/// `edited`.
+pub(crate) struct StaleCorpus {
+    pub(crate) corpus: Arc<Corpus>,
+    pub(crate) edited: Vec<NodeId>,
+}
+
+/// The pending-write state of one slot: the commit-timestamp span and the
+/// journal of the nodes it can have changed. The journal lives exactly as
+/// long as the span.
+#[derive(Clone, Debug)]
+struct FulltextDirt {
+    span: DirtySpan,
+    edits: EditJournal,
+}
+
+impl FulltextDirt {
+    fn first(ts: u64, write: PendingWrite) -> Self {
+        Self {
+            span: DirtySpan::single(ts),
+            edits: EditJournal::first(write),
+        }
+    }
+
+    fn note_write(&mut self, ts: u64, write: PendingWrite) {
+        self.span.note_write(ts);
+        self.edits.note(write);
+    }
+
+    /// What survives a build at `built_ts`: writes after it, with the journal
+    /// that named them (a superset of the nodes they touched).
+    fn clear_up_to(self, built_ts: u64) -> Option<Self> {
+        let Self { span, edits } = self;
+        span.clear_up_to(built_ts).map(|span| Self { span, edits })
+    }
+}
+
 /// One fulltext index shape's cached corpus and write-dirt state.
 #[derive(Debug, Default)]
 pub(super) struct FulltextCorpusSlot {
-    dirty: Mutex<Option<DirtySpan>>,
+    dirty: Mutex<Option<FulltextDirt>>,
     cached: RwLock<Option<CachedCorpus>>,
 }
 
@@ -239,41 +278,58 @@ enum SlotCheck {
     Serve(Arc<Corpus>),
     /// Cached corpus was built past `ts`: decline without rewinding.
     Decline,
-    /// Slot is warm (`Some`) but has unapplied relevant writes visible at `ts`.
-    Rebuild,
+    /// Slot is warm (`Some`) but has unapplied relevant writes visible at `ts`;
+    /// carries the stale corpus the edit journal's readers may consult.
+    Rebuild(Arc<Corpus>),
     /// Slot is cold (`None`): no corpus has been built yet.
     Cold,
 }
 
 impl FulltextCorpusSlot {
+    #[cfg(test)]
     fn has_pending_at(&self, ts: u64) -> bool {
         self.dirty
             .lock()
             .expect("fulltext corpus dirty lock poisoned")
-            .is_some_and(|span| span.has_pending_at(ts))
+            .as_ref()
+            .is_some_and(|dirt| dirt.span.has_pending_at(ts))
     }
 
     fn check(&self, cached: Option<&CachedCorpus>, ts: u64) -> SlotCheck {
+        let dirty = self
+            .dirty
+            .lock()
+            .expect("fulltext corpus dirty lock poisoned");
+        Self::check_dirt(cached, dirty.as_ref(), ts)
+    }
+
+    /// [`Self::check`] over dirt the caller already holds under the lock.
+    fn check_dirt(
+        cached: Option<&CachedCorpus>,
+        dirt: Option<&FulltextDirt>,
+        ts: u64,
+    ) -> SlotCheck {
         let Some(cached) = cached else {
             return SlotCheck::Cold;
         };
         if cached.built_ts > ts {
             SlotCheck::Decline
-        } else if self.has_pending_at(ts) {
-            SlotCheck::Rebuild
+        } else if dirt.is_some_and(|dirt| dirt.span.has_pending_at(ts)) {
+            SlotCheck::Rebuild(Arc::clone(&cached.corpus))
         } else {
             SlotCheck::Serve(Arc::clone(&cached.corpus))
         }
     }
 
-    fn note_write(&self, ts: u64) {
+    fn note_write(&self, ts: u64, write: PendingWrite) {
         let mut dirty = self
             .dirty
             .lock()
             .expect("fulltext corpus dirty lock poisoned");
-        dirty
-            .get_or_insert_with(|| DirtySpan::single(ts))
-            .note_write(ts);
+        match dirty.as_mut() {
+            Some(dirt) => dirt.note_write(ts, write),
+            None => *dirty = Some(FulltextDirt::first(ts, write)),
+        }
     }
 
     fn clear_up_to(&self, built_ts: u64) {
@@ -281,7 +337,7 @@ impl FulltextCorpusSlot {
             .dirty
             .lock()
             .expect("fulltext corpus dirty lock poisoned");
-        *dirty = dirty.and_then(|span| span.clear_up_to(built_ts));
+        *dirty = dirty.take().and_then(|dirt| dirt.clear_up_to(built_ts));
     }
 }
 
@@ -365,11 +421,16 @@ impl Graph {
             return;
         }
         let label_ids = self.live_label_ids(id);
-        self.fulltext_note_write(
+        let write = match scope {
+            FulltextWriteScope::Property(_) => PendingWrite::NodeEdit(id),
+            FulltextWriteScope::Population => PendingWrite::Other,
+        };
+        self.fulltext_note_write_for(
             EntityKind::Node,
             &label_ids,
             |lid| Arc::from(self.interner.label_name(lid)),
             scope,
+            write,
         );
     }
 
@@ -385,6 +446,17 @@ impl Graph {
         name: impl Fn(Id) -> Arc<str>,
         scope: FulltextWriteScope<'_>,
     ) {
+        self.fulltext_note_write_for(entity, entity_classes, name, scope, PendingWrite::Other);
+    }
+
+    fn fulltext_note_write_for<Id: Copy>(
+        &self,
+        entity: EntityKind,
+        entity_classes: &[Id],
+        name: impl Fn(Id) -> Arc<str>,
+        scope: FulltextWriteScope<'_>,
+        write: PendingWrite,
+    ) {
         if entity_classes.is_empty() || self.indexes.caches.fulltext_corpora.is_empty() {
             return;
         }
@@ -392,9 +464,34 @@ impl Graph {
         let ts = self.read_ts();
         for entry in self.indexes.caches.fulltext_corpora.iter() {
             if entry.key().covers_write(entity, &names, scope) {
-                entry.value().note_write(ts);
+                entry.value().note_write(ts, write);
             }
         }
+    }
+
+    /// The slot's stale corpus and the nodes that can differ from it at `ts`,
+    /// when the slot is warm, dirty at `ts`, and its journal has not
+    /// overflowed. A reader may use it to prove a miss, never to score a hit
+    /// or clear dirt. The caller owns the exact-base precondition
+    /// (`ExecGraph::sees_exact_base_stats`), checked around this read.
+    pub(crate) fn fulltext_stale_corpus(
+        &self,
+        key: &FulltextCorpusKey,
+        ts: u64,
+    ) -> Option<StaleCorpus> {
+        let slot = Arc::clone(self.indexes.caches.fulltext_corpora.get(key)?.value());
+        let cached = slot.cached.read().expect("fulltext corpus lock poisoned");
+        let dirty = slot
+            .dirty
+            .lock()
+            .expect("fulltext corpus dirty lock poisoned");
+        let SlotCheck::Rebuild(corpus) =
+            FulltextCorpusSlot::check_dirt(cached.as_ref(), dirty.as_ref(), ts)
+        else {
+            return None;
+        };
+        let edited = dirty.as_ref()?.edits.nodes()?.to_vec();
+        Some(StaleCorpus { corpus, edited })
     }
 
     /// Evict cached corpora matching a dropped fulltext index's shape unless
@@ -463,7 +560,7 @@ impl Graph {
                     self.detach_inserted_fulltext_slot(key, &lookup);
                     return Ok(None);
                 }
-                SlotCheck::Rebuild | SlotCheck::Cold => {}
+                SlotCheck::Rebuild(_) | SlotCheck::Cold => {}
             }
         }
 
@@ -483,7 +580,7 @@ impl Graph {
                 }
                 CacheBuild::Cold
             }
-            SlotCheck::Rebuild => CacheBuild::Rebuild,
+            SlotCheck::Rebuild(_) => CacheBuild::Rebuild,
         };
 
         // The count records a build the cache performed: a cancelled or
@@ -558,8 +655,8 @@ mod tests {
         assert!(!slot.has_pending_at(5));
 
         // Writes at ts=6 and ts=8; a build at ts=6 consumes <=6 and keeps >6.
-        slot.note_write(6);
-        slot.note_write(8);
+        slot.note_write(6, PendingWrite::Other);
+        slot.note_write(8, PendingWrite::Other);
         assert!(!slot.has_pending_at(5));
         assert!(slot.has_pending_at(6));
         slot.clear_up_to(6);
@@ -574,7 +671,7 @@ mod tests {
 
         // A write arriving during build at ts=9 stays pending for ts=9 while
         // readers at ts=8 remain clean.
-        slot.note_write(9);
+        slot.note_write(9, PendingWrite::Other);
         slot.clear_up_to(8);
         assert!(!slot.has_pending_at(8));
         assert!(slot.has_pending_at(9));

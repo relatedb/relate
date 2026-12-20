@@ -169,6 +169,16 @@ pub fn assert_scan_free(tree: &relate::PlanNode, context: &str) {
     );
 }
 
+/// Assert a PROFILE result plans the fulltext `SEARCH` operator (the same
+/// needle every fulltext suite spells), so a statement that silently stopped
+/// searching fails loudly. `context` names the statement for the message.
+pub fn assert_searches(result: &relate::QueryResult, context: &str) {
+    assert!(
+        find_node_where(plan(result), |n| n.details.contains(", SEARCH")).is_some(),
+        "expected SEARCH operator in PROFILE plan ({context})"
+    );
+}
+
 fn collect_scope<'a>(
     node: &'a relate::PlanNode,
     scope: ChildScope,

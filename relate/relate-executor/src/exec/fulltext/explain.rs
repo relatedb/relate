@@ -13,7 +13,7 @@ use relate_core::Result;
 
 use super::bool_tree::{compile, LeafScores};
 use super::merge::DocFold;
-use super::query::{Leaf, Node, Occur, QueryClause, Target};
+use super::query::QueryClause;
 use super::scoring::{bm25_score, Source};
 use crate::overlay::ExecGraph;
 
@@ -44,18 +44,9 @@ pub(crate) struct Explanation {
 }
 
 /// The analyzed term of a clause the explanation supports: an optional exact
-/// term leaf.
+/// term leaf, qualified or not.
 fn exact_term(clause: &QueryClause) -> Option<&str> {
-    match (clause.occur, &clause.node) {
-        (
-            Occur::Should,
-            Node::Leaf(Leaf {
-                target: Target::Term(term),
-                ..
-            }),
-        ) => Some(term),
-        _ => None,
-    }
+    clause.exact_term().map(|(term, _)| term)
 }
 
 /// Exact OR leaves have one weighted cursor per matching field. Probe just

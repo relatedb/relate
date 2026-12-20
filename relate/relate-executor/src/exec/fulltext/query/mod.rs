@@ -172,6 +172,25 @@ pub(super) struct QueryClause {
     pub(super) node: Node,
 }
 
+impl QueryClause {
+    /// The analyzed term and optional `property:` filter of an optional
+    /// exact-term leaf (`Should`, [`Target::Term`]); `None` for every other
+    /// clause.
+    pub(super) fn exact_term(&self) -> Option<(&str, Option<&str>)> {
+        match (self.occur, &self.node) {
+            (
+                Occur::Should,
+                Node::Leaf(Leaf {
+                    property,
+                    target: Target::Term(term),
+                    ..
+                }),
+            ) => Some((term, property.as_deref())),
+            _ => None,
+        }
+    }
+}
+
 /// A boolean query group — either the top-level query or a parenthesized
 /// `(...)` sub-query — evaluated under Lucene's `BooleanQuery` `Occur` rules
 /// with an optional `^B` boost (`1.0` when absent).
@@ -180,6 +199,19 @@ pub(super) struct Group {
     pub(super) clauses: Vec<QueryClause>,
     /// The `^B` multiplier on the group's score; `1.0` when absent.
     pub(super) boost: f64,
+}
+
+impl Group {
+    /// The term when the whole query is one unqualified optional exact term.
+    pub(super) fn sole_unqualified_exact_term(&self) -> Option<&str> {
+        match self.clauses.as_slice() {
+            [clause] => match clause.exact_term()? {
+                (term, None) => Some(term),
+                (_, Some(_)) => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 /// One parsed term beside its raw pre-suffix text (for diagnostics), whether

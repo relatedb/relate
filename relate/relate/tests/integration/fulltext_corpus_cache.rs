@@ -12,7 +12,8 @@ use relate_executor::{take_fulltext_corpus_builds, take_fulltext_corpus_serves};
 use relate_model::EntityKind;
 
 use crate::common;
-use common::plan::{find_node_where, plan, tree_metric};
+use common::fulltext::{answer, oracle};
+use common::plan::{assert_searches, plan, tree_metric};
 
 #[derive(Clone, Copy)]
 struct CorpusCounter<'a> {
@@ -53,29 +54,6 @@ impl<'a> CorpusCounter<'a> {
         let _ = self.builds();
         let _ = self.serves();
     }
-}
-
-fn assert_search_plan(result: &relate::QueryResult, context: &str) {
-    assert!(
-        find_node_where(plan(result), |n| n.details.contains(", SEARCH")).is_some(),
-        "expected SEARCH operator in PROFILE plan ({context})"
-    );
-}
-
-/// `(id, score bits)` rows in answer order for bit-identical differential checks.
-fn answer(c: &mut Connection, statement: &str, p: &BTreeMap<String, Value>) -> Vec<(i64, u64)> {
-    common::fulltext::score_bits(&c.query_with_params(statement, p.clone()).unwrap().rows)
-}
-
-/// Uncommitted-overlay oracle: an unrelated uncommitted write inside a rolled-back
-/// transaction forces `has_no_pending_writes() == false`, declining the graph
-/// cache and building a fresh corpus through the per-statement `CorpusMemo`.
-fn oracle(c: &mut Connection, statement: &str, p: &BTreeMap<String, Value>) -> Vec<(i64, u64)> {
-    c.begin().unwrap();
-    c.query("CREATE (:FtOracleScratch)").unwrap();
-    let rows = answer(c, statement, p);
-    c.rollback().unwrap();
-    rows
 }
 
 /// ADR-0781 two-size work pin + PROFILE plan-shape assertions:
@@ -127,7 +105,7 @@ fn second_statement_work_and_profile_are_flat_across_index_sizes() {
         assert_eq!(warm.rows.len(), 1);
         assert_eq!(counter.builds(), 1);
         assert_eq!(counter.serves(), 1);
-        assert_search_plan(&warm, "warm");
+        assert_searches(&warm, "warm");
 
         // Second statement: absent term via SEARCH.
         let absent_search = c
@@ -139,7 +117,7 @@ fn second_statement_work_and_profile_are_flat_across_index_sizes() {
         assert_eq!(absent_search.rows.len(), 0);
         assert_eq!(counter.builds(), 0);
         assert_eq!(counter.serves(), 1);
-        assert_search_plan(&absent_search, "absent search");
+        assert_searches(&absent_search, "absent search");
         let absent_search_hits = tree_metric(plan(&absent_search), |m| m.db_hits);
 
         // Third statement: df=1 term via SEARCH.
@@ -152,7 +130,7 @@ fn second_statement_work_and_profile_are_flat_across_index_sizes() {
         assert_eq!(rare_search.rows.len(), 1);
         assert_eq!(counter.builds(), 0);
         assert_eq!(counter.serves(), 1);
-        assert_search_plan(&rare_search, "rare search");
+        assert_searches(&rare_search, "rare search");
         let rare_search_hits = tree_metric(plan(&rare_search), |m| m.db_hits);
 
         // Syntactic perturbations stay on the same Search operator and cached corpus.
@@ -183,7 +161,7 @@ fn second_statement_work_and_profile_are_flat_across_index_sizes() {
             assert_eq!(res.rows.len(), 1, "perturbation failed: {stmt}");
             assert_eq!(counter.builds(), 0, "rebuilt on: {stmt}");
             assert_eq!(counter.serves(), 1, "missed on: {stmt}");
-            assert_search_plan(&res, stmt);
+            assert_searches(&res, stmt);
         }
 
         // Procedure surface shares the same graph-level slot.

@@ -115,3 +115,11 @@ end-to-end.
   `CorpusMemo` bytes; only fallback paths (uncommitted scratch writes,
   declined older snapshots) use the statement memo.
 - Dropping a fulltext index or rebuilding indexes releases its cached corpus.
+
+## Later references
+
+[ADR-0954](./0954-fulltext-corpus-edit-journal.md) adds an edit journal beside
+the dirty span. Section 2's rule that a slot with a write pending at the
+reader's snapshot is never served stands for every hit; an exact-term miss
+the journal proves is answered empty without a rebuild and leaves the slot
+dirty.

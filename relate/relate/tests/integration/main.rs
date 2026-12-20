@@ -129,6 +129,7 @@ mod fulltext_bound_identity;
 mod fulltext_cjk;
 mod fulltext_corpus_cache;
 mod fulltext_corpus_profile;
+mod fulltext_edit_journal;
 mod fulltext_explain;
 mod fulltext_folding;
 mod fulltext_grouping_and_modifiers;

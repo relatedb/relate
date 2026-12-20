@@ -398,6 +398,45 @@ pub fn warm_twice(connection: &mut relate::Connection, query: &str) {
     run(connection, query);
 }
 
+/// The `(id, score bits)` rows of a `RETURN id, score` SEARCH answer, in
+/// answer order — the differential suites' one answer reader, so the row
+/// shape and its panic text live once.
+pub fn answer_bits(
+    connection: &mut relate::Connection,
+    query: &str,
+    params: &BTreeMap<String, relate::Value>,
+) -> Vec<(i64, u64)> {
+    score_bits(&run_with_params(connection, query, params.clone()).rows)
+}
+
+/// `(id, score bits)` rows in answer order — the bit-identical differential
+/// shape over a `RETURN id, score` projection, the one row reader.
+pub fn score_bits(rows: &[Vec<relate::Value>]) -> Vec<(i64, u64)> {
+    rows.iter()
+        .map(|row| match (&row[0], &row[1]) {
+            (relate::Value::Int(id), relate::Value::Float(score)) => (*id, score.to_bits()),
+            other => panic!("expected (int id, float score), got {other:?}"),
+        })
+        .collect()
+}
+
+/// [`answer_bits`] with the graph-level cache declined: an unrelated
+/// uncommitted `(:scratch_label)` write makes every cached serve path
+/// decline for this snapshot, then the transaction rolls back. The oracle a
+/// differential suite compares a cached answer against.
+pub fn declined_answer_bits(
+    connection: &mut relate::Connection,
+    query: &str,
+    params: &BTreeMap<String, relate::Value>,
+    scratch_label: &str,
+) -> Vec<(i64, u64)> {
+    connection.begin().unwrap();
+    run(connection, &format!("CREATE (:{scratch_label})"));
+    let rows = answer_bits(connection, query, params);
+    connection.rollback().unwrap();
+    rows
+}
+
 /// [`run`] with a parameter map — the `query_with_params` twin, so the
 /// parameterized suites share one runner instead of each carrying a
 /// bespoke unwrap closure.

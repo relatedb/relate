@@ -8,7 +8,8 @@
 use relate::{FulltextScanCounters, PreviewFeature, Value};
 
 use crate::common;
-use common::fulltext::{score_bits, QuerySource};
+use common::fulltext::QuerySource;
+use common::rows::score_bits;
 
 const DOCS: i64 = 2000;
 
