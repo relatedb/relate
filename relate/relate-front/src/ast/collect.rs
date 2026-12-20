@@ -65,15 +65,11 @@ pub(crate) fn is_updating_clause(clause: &Clause) -> bool {
     )
 }
 
-/// The `SCORE AS <var>` variable a `<search clause>` optionally
-/// introduces, on top of its `<binding variable reference>` (already one of
-/// the MATCH clause's own pattern element variables, so already covered by
-/// `collect_pattern_element_vars`). Every "which variables does this MATCH
-/// clause bind" scope tracker in this module and in `call_scope` folds this
-/// in too, so a later WHERE/WITH/RETURN/ORDER BY can reference the score
-/// variable regardless of which side of SEARCH the WHERE was written on.
-pub(crate) fn search_score_var(mc: &MatchClause) -> Option<&SmallName> {
-    mc.search.as_ref()?.score_var.as_ref()
+/// The SEARCH score bindings a MATCH introduces in addition to its pattern names.
+pub(crate) fn search_score_vars(mc: &MatchClause) -> impl Iterator<Item = &SmallName> {
+    mc.search
+        .iter()
+        .flat_map(relate_parser::SearchClause::score_vars)
 }
 
 /// Collects every pattern variable name a single `PatternElement` brings

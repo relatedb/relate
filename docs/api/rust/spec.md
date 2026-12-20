@@ -2126,7 +2126,7 @@ The plan representation is the `PlanNode` tree:
   `FulltextScanCorpusRebuilt`, `FulltextScanCorpusStatementBuilt`,
   `FulltextScanCorpusDocuments`, `FulltextScanBuildEnumerateNs`,
   `FulltextScanBuildReadTokenizeNs`, `FulltextScanBuildAssembleNs`) together
-  when any scan fact is nonzero. `combine` (`relate::CombineProfile`, ADR-0897; example: [PROFILE a COMBINE](examples/profile_combine.md)) is the `COMBINE`
+  when any scan fact is nonzero. `combine` (`relate::CombineProfile`, ADR-0897; example: [PROFILE a COMBINE](examples/profile_combine.md); per-source `SCORE AS` result columns, ADR-0953: [Per-source scores in a COMBINE](examples/combine_source_scores.md)) is the `COMBINE`
   clause's record: `sources` holds one `CombineSourceRecord` per source in
   first-seen order — `path` (the 0-based ordinal, prefixed by every enclosing
   source's ordinal for a nested `COMBINE`), `index` (absent on a nested

@@ -8,27 +8,23 @@ use relate_core::tokens::WorkspaceCharge;
 use relate_core::{expected_type_detail, value_type_name, Error, Result, Value};
 use relate_ir::{Expr, SearchCombineSpec, SearchKind, SearchSpec};
 use relate_model::EntityKind;
+use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
 use crate::eval::eval;
 use crate::exec::candidates::ranked_candidates;
-use crate::hash_seed::IdMap;
-use crate::memory::id_map_heap;
+use crate::hash_seed::{IdMap, IdSet};
+use crate::memory::{id_map_heap, ID_SCORE_BUCKET_BYTES};
 use crate::metrics::{
     CombineSourceRecord, CombineSourceScan, FulltextScanCounters, VectorScanCounters,
 };
 use crate::row::Row;
 
+use super::source_scores::SourceScores;
 use super::{
     candidate_entity_id, invalid_value_type, search_spec_candidates, spec_window, Growth,
     SearchEnv, SearchWindow, SpecCandidates,
 };
-
-/// Heap stride of one fused-map bucket: key + value + hashbrown's one
-/// control byte — the same stride spelling [`crate::memory::id_map_heap`]
-/// prices every id-keyed map with.
-const FUSED_BUCKET_BYTES: u64 =
-    (std::mem::size_of::<i64>() + std::mem::size_of::<f64>() + 1) as u64;
 
 /// One `<combined specification clause>`'s fused candidates for
 /// one incoming row: weighted reciprocal rank fusion (WRRF) over the
@@ -74,6 +70,10 @@ pub(super) fn combine_candidates(
     // at most one source's contribution, the fulltext resolve loop's own
     // incremental shape.
     let mut fused_charge = WorkspaceCharge::empty();
+    // The `SCORE AS` evidence (ADR-0953): a read-only by-product of the
+    // accumulation below, never an input to it — empty and free when no
+    // source of this combined specification carries an alias.
+    let mut evidence = SourceScores::empty();
     for (ordinal, source) in combine.sources.iter().enumerate() {
         // The PROFILE attribution scope of this source's fetch (ADR-0897
         // §9): armed only under a PROFILE arm, so a plain statement pays
@@ -123,20 +123,22 @@ pub(super) fn combine_candidates(
         // the `limit` entries ranked after the SKIP — the same ranks the
         // scan-side offset once selected (ADR-0678). The fused window is
         // the combined specification's own LIMIT below.
-        for (rank, (candidate, _score)) in fetched
-            .candidates
-            .into_iter()
-            .skip(source_window.skip())
-            .enumerate()
-        {
-            let id = candidate_entity_id(&candidate)?;
-            let contribution = weight / (constant + rank as f64 + 1.0);
-            fused
-                .entry(id)
-                .and_modify(|score| *score += contribution)
-                .or_insert(contribution);
-        }
-        fused_charge.resize_with(|| id_map_heap(fused.len(), FUSED_BUCKET_BYTES))?;
+        // The aliased source's own scores (a nested source's is its fused
+        // score, before this combination's WEIGHT), over the same page.
+        let mut own = source
+            .score_var
+            .clone()
+            .map(|alias| (alias, IdMap::default()));
+        let mut child_evidence = fetched.source_scores;
+        accumulate_source(
+            &mut fused,
+            &mut own,
+            fetched.candidates,
+            source_window.skip(),
+            (weight, constant),
+        )?;
+        fused_charge.resize_with(|| id_map_heap(fused.len(), ID_SCORE_BUCKET_BYTES))?;
+        evidence.adopt(&mut child_evidence, own)?;
     }
     // The fused stage's PROFILE facts (ADR-0897 §9): the set's size and the
     // bytes the workspace charge holds (zero when no ledger is installed).
@@ -156,14 +158,47 @@ pub(super) fn combine_candidates(
     }
     // The windowed survivors materialize through the one ranked
     // composition (exec::candidates) with the fused kind.
-    let candidates = ranked_candidates(env.ctx.graph, kind, top.into_sorted_rows());
+    let ranked = top.into_sorted_rows();
+    // This fetch's emitted entities bound its evidence: the fused LIMIT
+    // cuts an entity's aliases to null, a nested combination's included.
+    if !evidence.is_empty() && ranked.len() < fused.len() {
+        let emitted: IdSet<i64> = ranked.iter().map(|(id, _)| *id).collect();
+        evidence.retain_emitted(&emitted)?;
+    }
+    let candidates = ranked_candidates(env.ctx.graph, kind, ranked);
     Ok(Some(SpecCandidates {
         kind,
         candidates,
+        source_scores: evidence,
         // The fused window is a user constraint (keep the n best
         // fused results), not a fetched slice, so it never widens.
         may_widen: false,
     }))
+}
+
+/// Adds one source's ranked page to the fused map: the rank-`i` entry after
+/// `skip` contributes `weight / (constant + i + 1)`, and an aliased source
+/// (`own`) records the score it ranked each entity with — evidence only,
+/// never read by the fusion.
+fn accumulate_source(
+    fused: &mut IdMap<i64, f64>,
+    own: &mut Option<(SmallName, IdMap<i64, f64>)>,
+    candidates: Vec<(Value, f64)>,
+    skip: usize,
+    (weight, constant): (f64, f64),
+) -> Result<()> {
+    for (rank, (candidate, score)) in candidates.into_iter().skip(skip).enumerate() {
+        let id = candidate_entity_id(&candidate)?;
+        let contribution = weight / (constant + rank as f64 + 1.0);
+        fused
+            .entry(id)
+            .and_modify(|score| *score += contribution)
+            .or_insert(contribution);
+        if let Some((_, column)) = own.as_mut() {
+            column.insert(id, score);
+        }
+    }
+    Ok(())
 }
 
 /// One COMBINE source fetch's PROFILE attribution scope (ADR-0897 §9): the

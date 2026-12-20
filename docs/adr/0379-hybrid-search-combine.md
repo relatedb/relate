@@ -127,3 +127,4 @@ Adopt the hybrid-search canonical grammar and WRRF semantics, gated:
   carrier, and a `COMBINE` statement fails closed with the row's own
   authored sentence instead of the opt-in error. The gate, the detector
   and the row stay in place for a later reopening.
+- [ADR-0953](./0953-hybrid-combine-per-source-score-aliases.md) extends the `<weighted source clause>` with an optional `SCORE AS <alias>` between the source and its `WEIGHT`, behind the same gate.

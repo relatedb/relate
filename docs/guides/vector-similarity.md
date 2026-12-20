@@ -183,6 +183,27 @@ and the scan facts of its kind (a vector source's serving path including
 corpus warm or built) — beside the fused set's size and workspace charge
 (ADR-0897). Nothing about rows, order or scores changes with `PROFILE`.
 
+To see each source's own score on the row, give the source a `SCORE AS`
+alias (ADR-0953); it reports the score that source ranked the entity with,
+`null` when the source did not rank it inside its own window:
+
+```cypher
+MATCH (c:Concept)
+SEARCH c IN (
+  COMBINE (
+    VECTOR INDEX concept_embedding FOR $queryVector LIMIT 10 SCORE AS vectorScore,
+    FULLTEXT INDEX concept_text FOR $queryText LIMIT 10 SCORE AS textScore
+  ) USING WRRF
+) SCORE AS fused
+WHERE vectorScore >= 0.8
+RETURN c.id, vectorScore, textScore, fused;
+```
+
+The fused score, ranking and tie order are the same with or without the
+aliases. A predicate on an alias filters the windowed rows after the fusion;
+it does not pull deeper ranks in. Runnable:
+[Per-source scores in a `COMBINE`](../api/rust/examples/combine_source_scores.md).
+
 ## Hybrid: vector search + graph traversal
 
 Find similar articles, then traverse to find their authors:

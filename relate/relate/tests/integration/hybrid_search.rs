@@ -489,6 +489,30 @@ fn combine_results_are_identical_under_a_workspace_cap() {
 /// statements charge the same pool the test measures.
 #[test]
 fn combine_refuses_when_the_fused_map_exceeds_the_workspace_pool() {
+    let (_dir, mut c) = many_films_store(1 << 20);
+    // The typed decode of "the refusal is the workspace pool" — never the
+    // rendered text.
+    common::rows::refused_workspace_limit(&mut c, &many_films_combine("", ""));
+}
+
+/// The fusion of two fulltext sources over the 50k-film corpus, each source
+/// followed by its `SCORE AS` text (empty for none).
+fn many_films_combine(first: &str, second: &str) -> String {
+    format!(
+        "MATCH (node) \
+         SEARCH node IN ( \
+           COMBINE ( \
+             FULLTEXT INDEX manySynopsisFulltext FOR 'lunar' LIMIT 50000{first}, \
+             FULLTEXT INDEX manySynopsisFulltext FOR 'freighter' LIMIT 50000{second} \
+           ) USING WRRF \
+         ) SCORE AS score \
+         RETURN count(*) AS c"
+    )
+}
+
+/// The 50k-film corpus seeded into an unlimited store and reopened under a
+/// `limit`-byte workspace pool, with its own fulltext index.
+fn many_films_store(limit: u64) -> (tempfile::TempDir, relate::Connection) {
     const FILMS: i64 = 50_000;
     const BATCH: i64 = 5_000;
     let mut seeding = Vec::new();
@@ -505,7 +529,7 @@ fn combine_refuses_when_the_fused_map_exceeds_the_workspace_pool() {
     let statements: Vec<&str> = seeding.iter().map(String::as_str).collect();
     let (_dir, mut c) = common::fixtures::reopened_with(
         OpenOptions {
-            concurrent_logical_workspace_limit: Some(1 << 20),
+            concurrent_logical_workspace_limit: Some(limit),
             ..common::fixtures::preview_options(&[PreviewFeature::HybridSearch])
         },
         &statements,
@@ -517,17 +541,393 @@ fn combine_refuses_when_the_fused_map_exceeds_the_workspace_pool() {
          FOR (film:Film) ON EACH [film.synopsis]",
     )
     .unwrap();
-    // The typed decode of "the refusal is the workspace pool" — never the
-    // rendered text.
+    (_dir, c)
+}
+
+/// ADR-0953 (ADR-0463): the `SCORE AS` evidence is retained state charged
+/// to the same pool. The fused map of the 50k-film fusion fits a 2 MiB
+/// pool (about 1.1 MiB at the map's ladder); the same statement with two
+/// aliased sources adds two more id-keyed columns (about 2.2 MiB) and is
+/// refused with the typed workspace-limit error, naming the evidence charge.
+#[test]
+fn combine_source_scores_are_charged_to_the_workspace_pool() {
+    let (_dir, mut c) = many_films_store(2 << 20);
+    let plain = c.query(&many_films_combine("", "")).unwrap();
+    assert_eq!(plain.rows, vec![vec![Value::Int(50_000)]]);
     common::rows::refused_workspace_limit(
         &mut c,
-        "MATCH (node) \
-         SEARCH node IN ( \
-           COMBINE ( \
-             FULLTEXT INDEX manySynopsisFulltext FOR 'lunar' LIMIT 50000, \
-             FULLTEXT INDEX manySynopsisFulltext FOR 'freighter' LIMIT 50000 \
-           ) USING WRRF \
-         ) SCORE AS score \
-         RETURN count(*) AS c",
+        &many_films_combine(" SCORE AS a", " SCORE AS b"),
     );
+}
+
+const CONCEPT_VECTOR: &str = "VECTOR INDEX concept_embedding FOR [1.0, 0.0] LIMIT 3";
+const CONCEPT_TEXT: &str = "FULLTEXT INDEX concept_text FOR 'relay' LIMIT 3";
+
+fn concept_store() -> relate::Connection {
+    let mut c = common::fixtures::gated_connection(&[PreviewFeature::HybridSearch]);
+    for query in [
+        "CREATE VECTOR INDEX concept_embedding FOR (c:Concept) ON c.embedding \
+         OPTIONS {indexConfig: {`vector.dimensions`: 2, `vector.similarity_function`: 'cosine'}}",
+        "CREATE FULLTEXT INDEX concept_text FOR (c:Concept) ON EACH [c.text]",
+        "CREATE (:Concept {id:'A', text:'relay relay', embedding:[1.0, 0.0]}), \
+         (:Concept {id:'B', text:'beacon', embedding:[0.0, 1.0]}), \
+         (:Concept {id:'M', text:'relay'}), \
+         (:Concept {id:'Z', text:'relay obsolete', embedding:[-1.0, 0.0]})",
+    ] {
+        c.query(query).unwrap();
+    }
+    c
+}
+
+/// The two-source COMBINE of the concept corpus with both sources aliased.
+fn concept_combine_spec() -> String {
+    format!("COMBINE ({CONCEPT_VECTOR} SCORE AS v, {CONCEPT_TEXT} SCORE AS t) USING WRRF")
+}
+
+#[test]
+fn combine_source_scores_equal_standalone_and_leave_wrrf_unchanged() {
+    use common::plan::{metrics, plan, served};
+
+    let mut c = concept_store();
+    let plain = c
+        .query(&format!(
+            "PROFILE MATCH (c:Concept) SEARCH c IN (COMBINE ({CONCEPT_VECTOR}, {CONCEPT_TEXT}) \
+         USING WRRF) SCORE AS fused RETURN c.id, fused"
+        ))
+        .unwrap();
+    assert_eq!(titles(&plain), ["A", "Z", "B", "M"]); // Includes the id-ascending tie.
+    let query = format!(
+        "PROFILE MATCH (c:Concept) SEARCH c IN (COMBINE ({CONCEPT_VECTOR} SCORE AS v, \
+         {CONCEPT_TEXT} SCORE AS t) USING WRRF) SCORE AS fused RETURN c.id, fused, v, t"
+    );
+    let aliased = c.query(&query).unwrap();
+    assert_eq!(
+        aliased.rows.iter().map(|row| &row[..2]).collect::<Vec<_>>(),
+        plain.rows.iter().map(Vec::as_slice).collect::<Vec<_>>()
+    );
+    let (plain_op, aliased_op) = (
+        served(plan(&plain)).unwrap(),
+        served(plan(&aliased)).unwrap(),
+    );
+    assert_eq!(plain_op.operator, aliased_op.operator);
+    let (plain_metrics, aliased_metrics) =
+        (metrics(plain_op).unwrap(), metrics(aliased_op).unwrap());
+    assert_eq!(plain_metrics.db_hits, aliased_metrics.db_hits);
+
+    for (column, source) in [(2, CONCEPT_VECTOR), (3, CONCEPT_TEXT)] {
+        let standalone = c
+            .query(&format!(
+                "MATCH (c:Concept) SEARCH c IN ({source}) SCORE AS s RETURN c.id, s"
+            ))
+            .unwrap();
+        for row in &aliased.rows {
+            let expected = standalone
+                .rows
+                .iter()
+                .find(|hit| hit[0] == row[0])
+                .map_or(&Value::Null, |hit| &hit[1]);
+            assert_eq!(&row[column], expected, "source {source}, row {row:?}");
+        }
+    }
+    assert_eq!(float(&aliased.rows[1][2]), 0.0);
+    assert_eq!(aliased.rows[3][2], Value::Null);
+    let shortened = c
+        .query(&query.replace("LIMIT 3 SCORE AS v", "LIMIT 2 SCORE AS v"))
+        .unwrap();
+    let z = shortened
+        .rows
+        .iter()
+        .find(|row| row[0] == Value::String("Z".into()))
+        .unwrap();
+    assert_eq!(z[2], Value::Null);
+    assert_eq!(z[3], aliased.rows[1][3]);
+}
+
+#[test]
+fn combine_source_scores_obey_nested_limits_and_distinguish_the_same_index() {
+    let mut c = concept_store();
+    let query = format!(
+        "MATCH (c:Concept) SEARCH c IN (COMBINE (COMBINE ( \
+         {CONCEPT_VECTOR} SCORE AS v, {CONCEPT_TEXT} SCORE AS relayScore \
+         ) USING WRRF LIMIT 1 SCORE AS child WEIGHT 2, \
+         FULLTEXT INDEX concept_text FOR 'obsolete' LIMIT 3 SCORE AS obsoleteScore \
+         ) USING WRRF) SCORE AS fused \
+         RETURN c.id, v, relayScore, child, obsoleteScore, fused"
+    );
+    let result = c.query(&query).unwrap();
+    assert_eq!(titles(&result), ["A", "Z"]);
+    let a = &result.rows[0];
+    let z = &result.rows[1];
+    assert_eq!(float(&a[3]), 2.0 / 61.0);
+    assert_eq!(a[4], Value::Null);
+    assert_eq!(&z[1..4], &[Value::Null, Value::Null, Value::Null]);
+    assert_eq!(float(&z[5]), 1.0 / 61.0);
+
+    let widened = c
+        .query(&query.replace("LIMIT 1 SCORE AS child", "LIMIT 2 SCORE AS child"))
+        .unwrap();
+    assert_eq!(titles(&widened), ["Z", "A"]);
+    let z = &widened.rows[0];
+    assert_eq!(float(&z[1]), 0.0);
+    assert_eq!(float(&z[3]), 2.0 / 63.0);
+    assert_eq!(float(&z[5]), 2.0 / 62.0 + 1.0 / 61.0);
+    assert_eq!(z[4], result.rows[1][4]);
+    assert_ne!(z[2], z[4]); // Different queries of concept_text, different scores.
+}
+
+#[test]
+fn combine_source_scores_bind_in_where_optional_prebound_and_deferred_paths() {
+    let mut c = concept_store();
+    let spec = concept_combine_spec();
+    let filtered = c
+        .query(&format!(
+            "MATCH (c:Concept) SEARCH c IN ({spec}) WHERE v = 0.0 WITH c, t RETURN c.id, t"
+        ))
+        .unwrap();
+    assert_eq!(titles(&filtered), ["Z"]);
+    assert!(float(&filtered.rows[0][1]) > 0.0);
+
+    let optional = c
+        .query(&format!(
+            "OPTIONAL MATCH (c:Concept) SEARCH c IN ({spec} LIMIT 1) SCORE AS fused \
+         WHERE v = 0.0 RETURN c, v, t, fused"
+        ))
+        .unwrap();
+    assert_eq!(optional.rows, vec![vec![Value::Null; 4]]); // Post-filter; no backfill.
+
+    let prebound = c
+        .query(&format!(
+            "MATCH (c:Concept {{id:'Z'}}) WITH c MATCH (c) SEARCH c IN ({spec}) RETURN c.id, v, t"
+        ))
+        .unwrap();
+    assert_eq!(
+        prebound.rows,
+        filtered
+            .rows
+            .iter()
+            .map(|row| { vec![row[0].clone(), Value::Float(0.0), row[1].clone()] })
+            .collect::<Vec<_>>()
+    );
+
+    let per_row = spec
+        .replace("[1.0, 0.0]", "seed.embedding")
+        .replace("'relay'", "seed.text");
+    let deferred = c
+        .query(&format!(
+            "MATCH (seed:Concept), (c:Concept) SEARCH c IN ({per_row}) \
+         WHERE seed.id IN ['A', 'Z'] AND c.id = 'Z' RETURN seed.id, v ORDER BY seed.id"
+        ))
+        .unwrap();
+    assert_eq!(titles(&deferred), ["A", "Z"]);
+    assert_eq!(float(&deferred.rows[0][1]), 0.0);
+    assert_eq!(float(&deferred.rows[1][1]), 1.0);
+}
+
+#[test]
+fn combine_source_scores_require_distinct_output_names_and_the_preview() {
+    use common::rows::assert_rejected;
+
+    let mut c = concept_store();
+    let spec = concept_combine_spec();
+    let query = format!("MATCH (c:Concept) SEARCH c IN ({spec}) RETURN v, t");
+    assert_preview_closed_on(&mut connection(), PreviewFeature::HybridSearch, &query);
+    for invalid in [
+        query.replace("SCORE AS t", "SCORE AS v"),
+        query.replace(") RETURN", ") SCORE AS v RETURN"),
+        query.replace("SCORE AS v", "SCORE AS c"),
+        format!("WITH 1 AS v {query}"),
+    ] {
+        assert_rejected(&mut c, &invalid, "already defined");
+    }
+    assert_rejected(
+        &mut c,
+        &query.replace("FOR 'relay'", "FOR v"),
+        "not defined",
+    );
+}
+
+#[test]
+fn combine_source_scores_export_from_scoped_call_and_cannot_rebind_imports() {
+    use common::rows::assert_rejected;
+
+    let mut c = concept_store();
+    let spec = concept_combine_spec();
+    let result = c
+        .query(&format!(
+            "MATCH (c:Concept {{id:'Z'}}) CALL (c) {{ MATCH (c) SEARCH c IN ({spec}) RETURN * }} \
+         RETURN c.id, v, t"
+        ))
+        .unwrap();
+    assert_eq!(titles(&result), ["Z"]);
+    assert_eq!(float(&result.rows[0][1]), 0.0);
+    assert!(float(&result.rows[0][2]) > 0.0);
+    assert_rejected(
+        &mut c,
+        &format!(
+        "WITH 1 AS v CALL (v) {{ MATCH (c:Concept) SEARCH c IN ({spec}) RETURN t }} RETURN v, t"
+    ),
+        "already defined",
+    );
+}
+
+/// The sources of one differential case with `{a}`..`{d}` slots for the
+/// optional `SCORE AS` aliases, and the aliases the slots take.
+struct AliasCase {
+    sources: &'static str,
+    fused_tail: &'static str,
+    aliases: &'static [&'static str],
+}
+
+const ALIAS_CASES: &[AliasCase] = &[
+    // Weights, constant and a fused LIMIT.
+    AliasCase {
+        sources: "VECTOR INDEX filmSynopsisEmbeddings FOR [0.85, 0.50, 0.15] LIMIT 10{a} \
+                  WEIGHT 0.7, \
+                  FULLTEXT INDEX filmSynopsisFulltext \
+                  FOR 'lunar freighter relay beacon' LIMIT 10{b} WEIGHT 0.3",
+        fused_tail: "WITH CONSTANT 60 LIMIT 5",
+        aliases: &["a", "b"],
+    },
+    // A SKIP on the fulltext source (a vector source takes none).
+    AliasCase {
+        sources: "VECTOR INDEX filmSynopsisEmbeddings FOR [0.85, 0.50, 0.15] LIMIT 3{a}, \
+                  FULLTEXT INDEX filmSynopsisFulltext \
+                  FOR 'lunar freighter relay beacon' SKIP 2 LIMIT 4{b}",
+        fused_tail: "",
+        aliases: &["a", "b"],
+    },
+    // A nested COMBINE whose own LIMIT cuts, beside a source over the same index.
+    AliasCase {
+        sources: "VECTOR INDEX filmSynopsisEmbeddings FOR [0.10, 0.20, 0.90] LIMIT 6{a}, \
+                  COMBINE (FULLTEXT INDEX filmSynopsisFulltext FOR 'lunar' LIMIT 5{b}, \
+                           FULLTEXT INDEX filmSynopsisFulltext FOR 'beacon' LIMIT 5{c}) \
+                  USING WRRF LIMIT 2{d} WEIGHT 0.5",
+        fused_tail: "",
+        aliases: &["a", "b", "c", "d"],
+    },
+];
+
+fn alias_case_query(case: &AliasCase, aliased: bool) -> String {
+    let mut sources = case.sources.to_string();
+    for alias in case.aliases {
+        let slot = format!("{{{alias}}}");
+        let text = if aliased {
+            format!(" SCORE AS {alias}")
+        } else {
+            String::new()
+        };
+        sources = sources.replace(&slot, &text);
+    }
+    let columns = if aliased {
+        format!(", {}", case.aliases.join(", "))
+    } else {
+        String::new()
+    };
+    format!(
+        "MATCH (node:Film) SEARCH node IN (COMBINE ({sources}) USING WRRF {}) \
+         SCORE AS fused RETURN node.id AS id, fused{columns} ORDER BY fused DESC, id",
+        case.fused_tail
+    )
+}
+
+/// ADR-0953 point 4: a source alias is evidence only. Per case, the same
+/// COMBINE with and without aliases returns the same entities in the same
+/// order with the same fused score bits.
+#[test]
+fn combine_source_scores_never_change_the_fused_list_or_score_bits() {
+    let mut c = film_store();
+    for (n, case) in ALIAS_CASES.iter().enumerate() {
+        let plain = c.query(&alias_case_query(case, false)).unwrap().rows;
+        let aliased = c.query(&alias_case_query(case, true)).unwrap().rows;
+        assert!(!plain.is_empty(), "case {n} fuses something");
+        assert_eq!(plain.len(), aliased.len(), "case {n}: same entities");
+        for (left, right) in plain.iter().zip(&aliased) {
+            assert_eq!(left[0], right[0], "case {n}: same order");
+            assert_eq!(
+                float(&left[1]).to_bits(),
+                float(&right[1]).to_bits(),
+                "case {n}: fused bits of {:?}",
+                left[0]
+            );
+        }
+    }
+}
+
+/// A source's SKIP pages its own list: the skipped top hits are `null` in
+/// that source's alias, the paged ones equal the standalone `SEARCH` with
+/// the same window.
+#[test]
+fn combine_source_scores_follow_the_source_skip_window() {
+    let mut c = film_store();
+    let aliased = c
+        .query(&alias_case_query(&ALIAS_CASES[1], true))
+        .unwrap()
+        .rows;
+    let standalone = c
+        .query(
+            "MATCH (node:Film) SEARCH node IN (FULLTEXT INDEX filmSynopsisFulltext \
+             FOR 'lunar freighter relay beacon' SKIP 2 LIMIT 4) SCORE AS s \
+             RETURN node.id AS id, s",
+        )
+        .unwrap()
+        .rows;
+    assert!(
+        !standalone.is_empty(),
+        "the skipped window still holds hits"
+    );
+    let carried = aliased.iter().filter(|row| row[3] != Value::Null).count();
+    assert_eq!(
+        carried,
+        standalone.len(),
+        "exactly the paged window carries a score"
+    );
+    for row in &aliased {
+        let expected = standalone
+            .iter()
+            .find(|hit| hit[0] == row[0])
+            .map_or(&Value::Null, |hit| &hit[1]);
+        assert_eq!(&row[3], expected, "fulltext alias of {:?}", row[0]);
+    }
+}
+
+/// A nested COMBINE's own LIMIT cuts its aliases (its sources' included) for
+/// an entity only a sibling source emits.
+#[test]
+fn combine_source_scores_of_a_nested_combine_follow_its_own_cut() {
+    let mut c = film_store();
+    let rows = c
+        .query(&alias_case_query(&ALIAS_CASES[2], true))
+        .unwrap()
+        .rows;
+    let emitted = rows.iter().filter(|row| row[5] != Value::Null).count();
+    assert_eq!(emitted, 2, "the nested combination emits its LIMIT 2");
+    for row in &rows {
+        if row[5] == Value::Null {
+            assert_eq!(&row[3..5], &[Value::Null, Value::Null], "cut: {:?}", row[0]);
+        }
+    }
+}
+
+/// An alias reports the source's own score, not its WEIGHT-scaled WRRF
+/// contribution: with a weight on the vector source the alias still equals
+/// the standalone vector `SEARCH` score.
+#[test]
+fn combine_source_scores_are_not_scaled_by_the_source_weight() {
+    let mut c = film_store();
+    let aliased = c
+        .query(&alias_case_query(&ALIAS_CASES[0], true))
+        .unwrap()
+        .rows;
+    let standalone = c
+        .query(
+            "MATCH (node:Film) SEARCH node IN (VECTOR INDEX filmSynopsisEmbeddings \
+             FOR [0.85, 0.50, 0.15] LIMIT 10) SCORE AS s RETURN node.id AS id, s",
+        )
+        .unwrap()
+        .rows;
+    assert!(!standalone.is_empty());
+    for row in &aliased {
+        let hit = standalone.iter().find(|hit| hit[0] == row[0]).unwrap();
+        assert_eq!(float(&row[2]).to_bits(), float(&hit[1]).to_bits());
+    }
 }

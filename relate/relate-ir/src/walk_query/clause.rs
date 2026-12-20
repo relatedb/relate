@@ -179,8 +179,8 @@ pub(super) fn walk_clause<'a, B, V: ClauseVisitor<'a, B>>(
                 walk_pattern(pattern, ExprRole::Read, visitor)?;
             }
             if let Some(search) = search {
-                // The source spec's expressions run before `binding_var` and
-                // `score_var` enter scope, followed by `post_where` (ADR-0678).
+                // The source spec's expressions run before SEARCH binds its
+                // names, followed by `post_where` (ADR-0678).
                 search.walk_steps(&mut |step| match step {
                     SearchStep::Expr(expr) => walk_expr(expr, ExprRole::Read, visitor),
                     SearchStep::Bind => {

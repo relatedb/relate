@@ -248,10 +248,11 @@ pub struct SearchCombineSpec {
 }
 
 /// `<weighted source clause>`:
-/// `<source specification clause> [ WEIGHT <value expression> ]`.
+/// `<source specification clause> [ SCORE AS <var> ] [ WEIGHT <value expression> ]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchWeightedSource {
     pub spec: SearchSpec,
+    pub score_var: Option<SmallName>,
     /// `None` means the default weight 1.
     pub weight_expr: Option<Box<Expr>>,
 }
@@ -284,6 +285,17 @@ impl SearchSpec {
         out
     }
 
+    /// Score aliases on the (possibly nested) sources of this specification.
+    pub fn source_score_vars(&self) -> Vec<&SmallName> {
+        let mut out = Vec::new();
+        self.for_each_slot(&mut |slot| {
+            if let SearchSlot::ScoreVar(name) = slot {
+                out.push(name);
+            }
+        });
+        out
+    }
+
     /// The function call sites the filter decomposition consumed: the
     /// recognized left-hand call names carried by the predicates
     /// (read through [`SearchFilterPred::consumed_call`], the third
@@ -300,9 +312,10 @@ impl SearchSpec {
     }
 
     /// The one structural descent over this source tree, visiting every
-    /// slot in source order — each leaf index specification and each value
+    /// slot in source order — each leaf index specification, each value
     /// expression (including each decomposed filter predicate's RHS and the
-    /// combine tree's nested sources and control expressions). Every
+    /// combine tree's nested sources and control expressions) and each
+    /// weighted source's `SCORE AS` name. Every
     /// spec-wide enumeration ([`Self::indexes`], [`Self::exprs`],
     /// [`Self::consumed_function_calls`]) derives from this walk, so the
     /// tree's structure knowledge stays in this single match and a new
@@ -328,6 +341,9 @@ impl SearchSpec {
             SearchSpec::Combine(combine) => {
                 for source in &combine.sources {
                     source.spec.for_each_slot(f);
+                    if let Some(name) = &source.score_var {
+                        f(SearchSlot::ScoreVar(name));
+                    }
                     if let Some(expr) = &source.weight_expr {
                         f(SearchSlot::Expr(expr));
                     }
@@ -343,12 +359,14 @@ impl SearchSpec {
     }
 }
 
-/// One slot of a source specification tree: a leaf index specification or a
+/// One slot of a source specification tree: a leaf index specification, a
 /// value expression (including any decomposed filter predicate's RHS, read
-/// through [`SearchFilterPred::rhs`]).
+/// through [`SearchFilterPred::rhs`]) or a weighted source's `SCORE AS`
+/// binding name.
 enum SearchSlot<'a> {
     Index(&'a SearchIndexSpec),
     Expr(&'a Expr),
+    ScoreVar(&'a SmallName),
 }
 
 /// One evaluation-order step of a [`SearchClause`]: a read expression
@@ -362,11 +380,15 @@ pub(crate) enum SearchStep<'a> {
 }
 
 impl SearchClause {
-    /// Variables bound by this `<search clause>` (`binding_var` and optional
-    /// `SCORE AS` variable) after its source specification evaluates and
+    /// Variables bound by this `<search clause>` after its source specification evaluates and
     /// before `post_where` runs.
     pub fn bound_names(&self) -> impl Iterator<Item = &SmallName> {
-        std::iter::once(&self.binding_var).chain(self.score_var.as_ref())
+        std::iter::once(&self.binding_var).chain(self.score_vars())
+    }
+
+    /// Every score binding introduced by this SEARCH.
+    pub fn score_vars(&self) -> impl Iterator<Item = &SmallName> {
+        self.score_var.iter().chain(self.spec.source_score_vars())
     }
 
     /// Walk every expression of this `<search clause>` in evaluation order:
@@ -427,6 +449,7 @@ mod tests {
             sources: vec![
                 SearchWeightedSource {
                     spec: leaf(SearchKind::Fulltext, "ft_a"),
+                    score_var: None,
                     weight_expr: None,
                 },
                 SearchWeightedSource {
@@ -434,16 +457,19 @@ mod tests {
                         sources: vec![
                             SearchWeightedSource {
                                 spec: leaf(SearchKind::Vector, "vec_b"),
+                                score_var: None,
                                 weight_expr: None,
                             },
                             SearchWeightedSource {
                                 spec: leaf(SearchKind::Vector, "vec_c"),
+                                score_var: None,
                                 weight_expr: None,
                             },
                         ],
                         constant_expr: None,
                         limit_expr: None,
                     }),
+                    score_var: None,
                     weight_expr: None,
                 },
             ],

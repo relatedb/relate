@@ -71,8 +71,20 @@ pub(super) fn check_match_clause(
         for expr in search.spec.exprs() {
             check_expr(scope.expr_ctx(), is_write_procedure, expr)?;
         }
-        if let Some(score_var) = &search.score_var {
-            scope.env.insert_name(score_var.clone(), Binding::Value);
+        // The front checks local names. The planner also sees bindings
+        // carried into this body, including scoped CALL imports: every
+        // score name of the clause (outer and per-source) binds under the
+        // one refuse-a-collision rule.
+        for alias in search.score_vars() {
+            if scope
+                .env
+                .insert_name(alias.clone(), Binding::Value)
+                .is_some()
+            {
+                return Err(Error::semantic(format!(
+                    "VariableAlreadyDefined: variable '{alias}' is already defined"
+                )));
+            }
         }
         if let Some(post) = &search.post_where {
             check_match_where(scope.expr_ctx(), is_write_procedure, post)?;

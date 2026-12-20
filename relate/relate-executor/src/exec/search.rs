@@ -34,10 +34,12 @@ mod combine;
 mod deferred;
 mod direct;
 mod growth;
+mod source_scores;
 
 use combine::combine_candidates;
 use deferred::deferred_search_rows;
 use direct::{direct_search_rows, pre_bound_search_rows};
+use source_scores::SourceScores;
 
 /// The SEARCH clause's legacy `InvalidValueType` detail channel: the class
 /// token is spelled once for the helper's users here, the call site owns
@@ -91,12 +93,37 @@ fn eval_window_int(
     }
 }
 
-/// What one SEARCH clause's scans share: the execution context and the
-/// fulltext corpora, built on the first scan of an index and reused by every
-/// later row and growth round of the clause.
+/// What one SEARCH clause's scans share: the execution context, the
+/// fulltext corpora (built on the first scan of an index and reused by every
+/// later row and growth round of the clause) and the clause's declared
+/// COMBINE source aliases, resolved once before the row loop.
 pub(super) struct SearchEnv<'a> {
     ctx: ExecCtx<'a>,
     corpora: fulltext::CorpusMemo,
+    /// The clause's `SCORE AS` aliases on COMBINE sources, in query order
+    /// (ADR-0953): every row of the clause carries exactly these columns,
+    /// null where the source did not rank the entity.
+    source_aliases: Vec<&'a SmallName>,
+}
+
+impl SearchEnv<'_> {
+    /// Bind every declared source alias on `row` to the score its source
+    /// ranked the entity `id` with, null where it did not — the standalone
+    /// SEARCH's rule. The declared list is the one set of columns a row
+    /// carries.
+    fn attach_source_scores(&self, row: &mut Row, scores: &SourceScores, id: i64) {
+        for alias in &self.source_aliases {
+            let score = scores.score(alias, id).map_or(Value::Null, Value::Float);
+            alias.with_str(|name| row.insert_name(name, score));
+        }
+    }
+
+    /// The OPTIONAL null row's half: every declared alias null.
+    fn bind_source_nulls(&self, row: &mut Row) {
+        for alias in &self.source_aliases {
+            alias.with_str(|name| row.insert_name(name, Value::Null));
+        }
+    }
 }
 
 /// What an un-deferred row source reads about its MATCH clause: the clause's
@@ -118,6 +145,9 @@ struct RowSourceCtx<'a> {
 pub(super) struct SpecCandidates {
     kind: EntityKind,
     candidates: Vec<(Value, f64)>,
+    /// The `SCORE AS` evidence of a COMBINE fetch's emitted candidates
+    /// (ADR-0953); empty for an index fetch and for an unaliased COMBINE.
+    source_scores: SourceScores,
     /// For an index fetch: `true` when the fetch filled its depth, so a
     /// wider fetch may reach deeper candidates and the growth loop
     /// continues; `false` when the scan is exhausted or the source
@@ -129,9 +159,15 @@ pub(super) struct SpecCandidates {
 /// The OPTIONAL rule's null row for one input row: the pattern's bound
 /// variables nulled, the score column (if named) nulled -- the one shape
 /// `search_match_clause` emits for an input row its sources left unmatched.
-fn optional_null_row(mut row: Row, patterns: &[PathPattern], score_var: Option<&SmallName>) -> Row {
+fn optional_null_row(
+    env: &SearchEnv<'_>,
+    mut row: Row,
+    patterns: &[PathPattern],
+    score_var: Option<&SmallName>,
+) -> Row {
     bind_pattern_nulls(&mut row, patterns);
     attach_score(&mut row, score_var, Value::Null);
+    env.bind_source_nulls(&mut row);
     row
 }
 
@@ -331,6 +367,7 @@ fn search_index_candidates(
     Ok(Some(SpecCandidates {
         kind,
         candidates,
+        source_scores: SourceScores::empty(),
         may_widen,
     }))
 }
@@ -447,7 +484,11 @@ pub(crate) fn search_match_clause(
     // binding and the pattern matches per candidate (`direct`).
     let reads_pattern = search_reads_pattern(search, patterns);
     let corpora = fulltext::CorpusMemo::new(ctx.graph);
-    let env = SearchEnv { ctx, corpora };
+    let env = SearchEnv {
+        ctx,
+        corpora,
+        source_aliases: search.spec.source_score_vars(),
+    };
     let mut out = Vec::new();
     for input in rows {
         if fold.is_some_and(RowFold::page_full) {
@@ -489,6 +530,7 @@ pub(crate) fn search_match_clause(
         // through with the score null.
         let matched = if matched.is_empty() && optional {
             vec![optional_null_row(
+                &env,
                 input,
                 patterns,
                 search.score_var.as_ref(),

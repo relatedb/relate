@@ -9,7 +9,7 @@ use relate_names::SmallName;
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{Clause, MatchClause, SearchClause, SearchKind};
 
-use crate::ast::collect::{bind_pattern_vars, collect_expr_variables, search_score_var};
+use crate::ast::collect::{bind_pattern_vars, collect_expr_variables, search_score_vars};
 use crate::ast::search_spec::{walk_search_spec, SearchSlot};
 
 /// `<search clause>` rules that don't fit any existing generic
@@ -64,7 +64,7 @@ pub(crate) fn validate_search_clauses(clauses: &[Clause]) -> Result<(), EngineEr
                 // The SCORE conflict, checked where the scope lifecycle lives: after
                 // this MATCH's own variables have entered the scope, one
                 // `insert` decides the conflict (and binds on win).
-                if let Some(sv) = search_score_var(mc) {
+                for sv in search_score_vars(mc) {
                     if !scope.insert(sv.clone()) {
                         return Err(EngineError::semantic(
                             ErrorKind::VariableAlreadyDefined,

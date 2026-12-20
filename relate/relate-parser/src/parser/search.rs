@@ -50,24 +50,23 @@ impl<'a> Parser<'a> {
         let spec = self.parse_search_spec()?;
         self.expect(TokenType::RightParen)?;
 
-        let score_var = if self.peek_is_ident("score") {
-            self.next_token(); // consume SCORE
-            self.expect(TokenType::AS)?;
-            // ADR-0191 (Decision point 7's follow-up probe): Neo4j 2026.09
-            // accepts every keyword spelling as the SCORE AS variable, so
-            // this reads through the shared symbolic-name read like every
-            // other alias slot.
-            let var = self.parse_schema_name("a binding variable after SCORE AS")?;
-            Some(var)
-        } else {
-            None
-        };
-
+        let score_var = self.parse_search_score_alias()?;
         Ok(SearchClause {
             binding_var,
             spec,
             score_var,
         })
+    }
+
+    fn parse_search_score_alias(&mut self) -> ParseResult<Option<SmallName>> {
+        if !self.peek_is_ident("score") {
+            return Ok(None);
+        }
+        self.next_token(); // consume SCORE
+        self.expect(TokenType::AS)?;
+        // ADR-0191: the shared symbolic-name read accepts keyword aliases.
+        self.parse_schema_name("a binding variable after SCORE AS")
+            .map(Some)
     }
 
     /// Parses a `<source specification clause>`: a CIP-225
@@ -223,17 +222,21 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses a `<weighted source clause>`:
-    /// `<source specification clause> [ WEIGHT <value expression> ]` -- a
-    /// source may itself be a nested combined specification (Example P3),
-    /// and the optional WEIGHT follows it either way.
+    /// `<source specification clause> [ SCORE AS <var> ] [ WEIGHT <expr> ]`.
+    /// A source may itself be a nested combined specification.
     fn parse_search_weighted_source(&mut self) -> ParseResult<SearchWeightedSource> {
         let spec = self.parse_search_spec()?;
+        let score_var = self.parse_search_score_alias()?;
         let weight_expr = if self.peek_is_ident("WEIGHT") {
             self.next_token(); // consume WEIGHT
             Some(self.parse_expression()?)
         } else {
             None
         };
-        Ok(SearchWeightedSource { spec, weight_expr })
+        Ok(SearchWeightedSource {
+            spec,
+            score_var,
+            weight_expr,
+        })
     }
 }

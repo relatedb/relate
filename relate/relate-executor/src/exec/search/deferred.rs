@@ -157,7 +157,7 @@ impl RowState {
 /// decides survival once the row's WHERE verdict is known.
 fn deferred_row_binding(
     env: &SearchEnv<'_>,
-    row: &Row,
+    row: &mut Row,
     window: super::SearchWindow,
     extra: usize,
     binding_kind: Option<EntityKind>,
@@ -196,6 +196,9 @@ fn deferred_row_binding(
     };
     let id = candidate_entity_id(bound)?;
     let score = fetched.candidates[rank].1;
+    // A COMBINE fetch never widens, so this fetch is the row's only one:
+    // its evidence rides on the matched row while the charged fetch is live.
+    env.attach_source_scores(row, &fetched.source_scores, id);
     Ok(Some((id, rank, score)))
 }
 

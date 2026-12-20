@@ -34,7 +34,7 @@ use super::{
 };
 use crate::ast::collect::{
     bind_new_value_names, check_expr_vars_defined, check_names_allowed, clause_introduced_names,
-    projected_names, search_score_var, union_chain,
+    projected_names, search_score_vars, union_chain,
 };
 use crate::ast::naming::effective_name;
 use crate::ident_hash::{IdentBuildHasher, IdentHashSet};
@@ -254,7 +254,7 @@ fn walk_one_clause(
     match clause {
         Clause::Match(mc) => bind_by_mode(mode, walk, clause, |w| {
             bind_pattern_vars_checked(&mc.pattern, &w.imported, &mut w.bound)?;
-            if let Some(sv) = search_score_var(mc) {
+            for sv in search_score_vars(mc) {
                 check_and_insert_pattern_var(sv, &w.imported, &mut w.bound)?;
             }
             Ok(())

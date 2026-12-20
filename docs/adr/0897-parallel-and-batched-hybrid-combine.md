@@ -165,3 +165,5 @@ scan parallelism only if the benchmarks call for it.
 scan group only: `corpus_built` stays in the plan document as the derived sum of
 the new `corpus_cold`, `corpus_rebuilt` and `corpus_statement_built`, and the group gains `corpus_documents` and three build
 phase times. The rest of point 9 stands.
+
+[ADR-0953](./0953-hybrid-combine-per-source-score-aliases.md) revisits the rejected "new syntax exposing per-source scores": a COMBINE source may carry `SCORE AS`, and per-row source scores ship as result columns. `PROFILE` attribution (point 9) is unchanged.

@@ -412,7 +412,7 @@ struct MatchWhereHalves {
 /// MATCH's outer WHERE splits at its top-level `AND` conjuncts (the one
 /// canonical [`flatten_binary`](crate::ast::tree::flatten_binary),
 /// paren-transparent so `(a AND s)` splits like its paren-free spelling) —
-/// the conjuncts that never mention the `SCORE AS` variable stay the
+/// the conjuncts that never mention a `SCORE AS` variable stay the
 /// MATCH's `where_clause`, the mentioning ones become the SEARCH clause's
 /// `post_where`. Which half carries which conjunct, and why the score
 /// cannot join the window's count, is `SearchClause::post_where`'s
@@ -427,12 +427,13 @@ fn split_match_where(m: &cl::MatchClause) -> Result<MatchWhereHalves> {
             score: None,
         });
     };
-    let Some(score_var) = crate::ast::collect::search_score_var(m) else {
+    let score_vars: Vec<_> = crate::ast::collect::search_score_vars(m).collect();
+    if score_vars.is_empty() {
         return Ok(MatchWhereHalves {
             entity: Some(lower_expr(where_expr)?),
             score: None,
         });
-    };
+    }
     let mut conjuncts = Vec::new();
     crate::ast::tree::flatten_binary(where_expr, "AND", &mut conjuncts);
     // The score half is the whole-tree mention test (ADR-0678's split):
@@ -440,9 +441,12 @@ fn split_match_where(m: &cl::MatchClause) -> Result<MatchWhereHalves> {
     // body is still a score conjunct — the scope collector would miss
     // it, and the pattern-side probe would then evaluate the conjunct
     // with no score binding at all.
-    let (score_side, entity_side): (Vec<&cl::Expr>, Vec<&cl::Expr>) = conjuncts
-        .into_iter()
-        .partition(|conjunct| crate::ast::collect::expr_mentions_variable(conjunct, score_var));
+    let (score_side, entity_side): (Vec<&cl::Expr>, Vec<&cl::Expr>) =
+        conjuncts.into_iter().partition(|conjunct| {
+            score_vars
+                .iter()
+                .any(|name| crate::ast::collect::expr_mentions_variable(conjunct, name))
+        });
     // Each side folds back through the IR's one conjunction constructor
     // (left-associative `AND`: each conjunct becomes the right child of
     // the chain built so far) — `lower_expr` lowers each conjunct
@@ -510,6 +514,7 @@ fn lower_search_spec(binding_var: &SmallName, spec: &cl::SearchSpec) -> Result<m
                 .map(|source| {
                     Ok(mdb::SearchWeightedSource {
                         spec: lower_search_spec(binding_var, &source.spec)?,
+                        score_var: source.score_var.clone(),
                         weight_expr: lower_boxed(source.weight_expr.as_ref(), lower_expr)?,
                     })
                 })

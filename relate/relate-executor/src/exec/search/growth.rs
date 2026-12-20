@@ -20,6 +20,7 @@ use relate_core::{Result, Value};
 
 use super::{
     check_binding_kind, search_spec_candidates, Growth, RowSourceCtx, SearchEnv, SearchWindow,
+    SourceScores,
 };
 use crate::row::Row;
 
@@ -53,7 +54,7 @@ pub(super) fn grow_candidates(
     source: &RowSourceCtx<'_>,
     window: SearchWindow,
     bound: Option<i64>,
-    mut take: impl FnMut(Vec<(Value, f64)>) -> Result<Round>,
+    mut take: impl FnMut(Vec<(Value, f64)>, &SourceScores) -> Result<Round>,
 ) -> Result<()> {
     let (search, binding_kind) = (source.search, source.binding_kind);
     if window.satisfied(0) {
@@ -78,7 +79,7 @@ pub(super) fn grow_candidates(
         );
         let fresh = fetched.candidates.split_off(processed);
         processed = seen;
-        if matches!(take(fresh)?, Round::Done) || !fetched.may_widen {
+        if matches!(take(fresh, &fetched.source_scores)?, Round::Done) || !fetched.may_widen {
             break;
         }
         extra = widen_extra(extra, window.widen_base());

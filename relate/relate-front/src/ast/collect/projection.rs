@@ -15,7 +15,7 @@ use relate_parser::{Clause, PatternElement, PatternPath, ReturnItem};
 use crate::ast::naming::{effective_name, item_variable};
 use crate::show_columns::{catalog_output_names, is_catalog_clause};
 
-use super::{bind_pattern_vars, clause_patterns, search_score_var};
+use super::{bind_pattern_vars, clause_patterns, search_score_vars};
 
 /// The column names a WITH/RETURN item list projects: a `*` item passes
 /// the incoming scope through, every other item contributes its
@@ -174,7 +174,8 @@ fn bind_pattern_node_name_refs<'a>(
 }
 
 /// Names a single clause *introduces* into its body's scope, as one set:
-/// pattern variables (plus a SEARCH clause's SCORE variable) for
+/// pattern variables (plus a SEARCH clause's SCORE variables: the clause alias and
+/// every COMBINE source alias) for
 /// MATCH/CREATE/MERGE, the alias for UNWIND/LOAD CSV, the alias-resolved
 /// YIELD names for a procedure call, and the catalog columns for the
 /// SHOW/TERMINATE family. The canonical per-clause introduction fact: the
@@ -192,7 +193,7 @@ pub(crate) fn clause_introduced_names(clause: &Clause) -> IdentHashSet<SmallName
     match clause {
         Clause::Match(mc) => {
             bind_pattern_vars(&mc.pattern, &mut names);
-            if let Some(sv) = search_score_var(mc) {
+            for sv in search_score_vars(mc) {
                 names.insert(sv.clone());
             }
         }

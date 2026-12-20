@@ -186,6 +186,11 @@ pub(crate) fn id_map_buckets(len: usize) -> usize {
     needed.next_power_of_two().max(4)
 }
 
+/// Bucket stride of an `IdMap<i64, f64>` — an entity id keyed to a score:
+/// key + value + hashbrown's one control byte. The one spelling the COMBINE
+/// fused map and its per-source score columns price with ([`id_map_heap`]).
+pub(crate) const ID_SCORE_BUCKET_BYTES: u64 = (size_of::<i64>() + size_of::<f64>() + 1) as u64;
+
 /// Heap of an `IdMap`'s slot array at `len` entries with `bucket`-byte
 /// buckets (key + value + one control byte): the bucket array alone — the
 /// map header rides inside the parent structure's `size_of`, and the Fx

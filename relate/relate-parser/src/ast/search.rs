@@ -85,10 +85,31 @@ pub struct SearchCombineSpec {
 }
 
 /// `<weighted source clause>`:
-/// `<source specification clause> [ WEIGHT <value expression> ]`.
+/// `<source specification clause> [ SCORE AS <var> ] [ WEIGHT <value expression> ]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchWeightedSource {
     pub spec: SearchSpec,
+    pub score_var: Option<SmallName>,
     /// `None` means the default weight 1.
     pub weight_expr: Option<Expr>,
+}
+
+impl SearchClause {
+    /// Every score binding introduced by this SEARCH.
+    pub fn score_vars(&self) -> impl Iterator<Item = &SmallName> {
+        let mut sources = Vec::new();
+        self.spec.collect_score_vars(&mut sources);
+        self.score_var.iter().chain(sources)
+    }
+}
+
+impl SearchSpec {
+    fn collect_score_vars<'a>(&'a self, names: &mut Vec<&'a SmallName>) {
+        if let Self::Combine(combine) = self {
+            for source in &combine.sources {
+                source.spec.collect_score_vars(names);
+                names.extend(source.score_var.as_ref());
+            }
+        }
+    }
 }

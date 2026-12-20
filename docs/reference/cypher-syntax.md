@@ -288,12 +288,12 @@ preview error before anything of it lowers or plans:
 MATCH (n:Movie)
 SEARCH n IN (
   COMBINE (
-    VECTOR INDEX plot_embed FOR $queryVector LIMIT 10 WEIGHT 0.7,
-    FULLTEXT INDEX plot_text FOR $queryText LIMIT 10 WEIGHT 0.3
+    VECTOR INDEX plot_embed FOR $queryVector LIMIT 10 SCORE AS vectorScore WEIGHT 0.7,
+    FULLTEXT INDEX plot_text FOR $queryText LIMIT 10 SCORE AS textScore WEIGHT 0.3
   ) USING WRRF WITH CONSTANT 60
   LIMIT 5
 ) SCORE AS score
-RETURN n.title, score;
+RETURN n.title, score, vectorScore, textScore;
 ```
 
 Rules:
@@ -314,6 +314,20 @@ Rules:
   ordered by fused score descending, ties on entity id ascending
   (implementation-dependent tie-break), then the combined `LIMIT`
   keeps the n highest
+- each source may declare `SCORE AS alias` after its window and before
+  `WEIGHT` (ADR-0953; the example is [Per-source scores in a `COMBINE`](../api/rust/examples/combine_source_scores.md)). A leaf exposes the same FLOAT as standalone index search,
+  including a real `0.0`. A nested `COMBINE` exposes its own fused FLOAT
+  before the parent's weight is applied. The outer alias still exposes
+  the final WRRF score.
+- an alias is `null` when its source did not emit the entity. If a nested
+  `LIMIT` removes an entity returned by a sibling, every alias in that
+  child is `null` for the entity. An unmatched `OPTIONAL MATCH` likewise
+  returns null scores.
+- aliases belong to source occurrences, even when two sources search the
+  same index. They must be distinct from each other, the outer score
+  alias, and other bindings in scope. They are available after the source
+  expressions run, including in the outer `WHERE`; score predicates
+  filter the window's results after it has been selected.
 
 ## Writing clauses
 

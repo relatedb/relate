@@ -455,7 +455,7 @@ fn shallow_clause_bindings(clause: &Clause, push: &mut impl FnMut(String)) {
             // A `<search clause>`'s `SCORE AS` variable is bound by
             // this MATCH like its pattern variables are (the same binding
             // `validate/clause.rs` and `rewrite.rs` record).
-            if let Some(score_var) = search.as_ref().and_then(|search| search.score_var.as_ref()) {
+            for score_var in search.iter().flat_map(|search| search.score_vars()) {
                 push(score_var.to_string());
             }
         }

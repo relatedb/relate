@@ -232,7 +232,7 @@ fn introduced_names(clause: &Clause) -> BTreeSet<String> {
             for pattern in patterns {
                 collect_pattern_names(pattern, &mut names);
             }
-            if let Some(score) = search.as_ref().and_then(|search| search.score_var.as_ref()) {
+            for score in search.iter().flat_map(|search| search.score_vars()) {
                 names.insert(score.to_string());
             }
         }

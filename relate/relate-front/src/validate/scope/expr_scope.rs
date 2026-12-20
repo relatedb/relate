@@ -22,7 +22,7 @@ use relate_parser::{Clause, Expr, ReturnItem, Statement, YieldList};
 use super::pattern_usage::bind_clause_var_infos;
 use super::{expr_var_type, Carry, NameInfo, VarType};
 use crate::ast::collect::{
-    check_names_allowed, collect_expr_variables, search_score_var, NameBinding, NameSet,
+    check_names_allowed, collect_expr_variables, search_score_vars, NameBinding, NameSet,
 };
 
 /// The constraints walk's one scope value: one map holding every name the
@@ -138,7 +138,7 @@ impl ExprScope {
     pub(crate) fn bind_clause(&mut self, clause: &Clause) -> Result<(), EngineError> {
         bind_clause_var_infos(clause, &mut self.entries)?;
         if let Clause::Match(mc) = clause {
-            if let Some(score_var) = search_score_var(mc) {
+            for score_var in search_score_vars(mc) {
                 self.bind_name(score_var.clone());
             }
         }

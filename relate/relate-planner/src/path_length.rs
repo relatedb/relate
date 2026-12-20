@@ -821,7 +821,7 @@ fn for_each_clause_binding(clause: &Clause, sink: &mut impl FnMut(&SmallName)) {
                     sink(&name);
                 }
             }
-            if let Some(score) = search.as_deref().and_then(|s| s.score_var.as_ref()) {
+            for score in search.iter().flat_map(|search| search.score_vars()) {
                 sink(score);
             }
         }
