@@ -7,7 +7,7 @@ build that is roughly 450 MB and several seconds of linking per file. So
 in one shared binary each: `tests/integration/`, built from
 `tests/integration/main.rs`. Files that must stay separate (the rules
 below) remain their own binaries directly under `tests/` — for `relate`
-that is 29 files, for `relate-cli` none.
+that is 30 files, for `relate-cli` none.
 
 ## Running one file's tests
 
