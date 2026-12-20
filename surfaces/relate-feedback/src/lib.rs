@@ -23,6 +23,8 @@
 //! The crate takes the config directory and an environment lookup as
 //! arguments; the CLI keeps its one config-directory rule.
 
+#![forbid(unsafe_code)]
+
 pub mod atomic_file;
 pub mod authorization;
 pub mod client;

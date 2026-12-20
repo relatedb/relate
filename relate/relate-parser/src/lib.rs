@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod ast;
 // The auto-parameter vocabulary in both directions (ADR-0503/0718) and
 // the bracket classification (REL8-1423). Both module paths are private;

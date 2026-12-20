@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "Data model types (CypherValue) for the Relate graph database"
 
+[lints]
+workspace = true
+
 [dependencies]
 chrono = { workspace = true }
 indexmap = { workspace = true }

@@ -3,6 +3,8 @@
 //! the complexity regression guard for deeply nested trim calls. Public
 //! parser API only.
 
+#![forbid(unsafe_code)]
+
 use relate_parser::{parse, Clause, ExprKind};
 use relate_test_support::run_with_big_stack;
 

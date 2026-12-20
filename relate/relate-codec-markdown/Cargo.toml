@@ -8,6 +8,9 @@ description = "The markdown vault folder codec (frontmatter notes as a graph) fo
 
 # Workspace deps are limited to relate-core, relate-model and
 # relate-markdown (`cargo xtask check-boundaries`, R9).
+[lints]
+workspace = true
+
 [dependencies]
 relate-core = { workspace = true }
 relate-model = { workspace = true }

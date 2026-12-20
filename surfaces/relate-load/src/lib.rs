@@ -6,6 +6,8 @@
 //! HTTP Query API v2 + env-file credentials (original `--sync` UX);
 //! extract + source-scoped upsert + checkpoint (cloud seed path).
 
+#![forbid(unsafe_code)]
+
 mod creds;
 mod error;
 mod extract;

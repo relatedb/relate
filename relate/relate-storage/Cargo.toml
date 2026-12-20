@@ -7,6 +7,9 @@ description = "WAL plus pluggable snapshot codecs (Relate JSON, Parquet behind t
 license.workspace = true
 repository.workspace = true
 
+[lints]
+workspace = true
+
 [features]
 default = ["parquet"]
 # Parquet snapshot codec (ADR-0105). Without it, new stores use the JSON codec

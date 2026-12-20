@@ -5,6 +5,9 @@ edition = "2021"
 publish = false
 license.workspace = true
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "relate"
 path = "src/main.rs"

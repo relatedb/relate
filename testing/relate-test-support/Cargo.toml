@@ -12,6 +12,9 @@ license.workspace = true
 # only flate2 for the gzip inflater) and the loader bridge (`loopback_opts`
 # builds `LoadOpts`, so `loopback` pulls relate-load and serde_json).
 # The fixture itself serves over std::net, no HTTP stack.
+[lints]
+workspace = true
+
 [dependencies]
 # The DST-overlap fixture (`temporal`) builds `Temporal` values.
 chrono = { workspace = true }

@@ -7,6 +7,9 @@ description = "Core values, errors, and IDs for Relate"
 license.workspace = true
 repository.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 relate-model = { workspace = true }
 thiserror = { workspace = true }

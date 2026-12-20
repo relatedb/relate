@@ -28,6 +28,8 @@
 //! bare-wikilink evidence — drift regenerates the schema, ADR-0406 §2).
 //! Shape validates entries; it never classifies them.
 
+#![forbid(unsafe_code)]
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use relate_core::{Error, Result};

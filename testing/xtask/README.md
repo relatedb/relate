@@ -11,6 +11,7 @@ Workspace maintenance tasks for Relate, run through the
 cargo xtask check-boundaries
 cargo xtask check-package
 cargo xtask shape
+cargo xtask check-unsafe
 ```
 
 ```text
@@ -20,6 +21,7 @@ Usage: cargo xtask <COMMAND> [OPTIONS]
 | Command | Description |
 | --- | --- |
 | `check-boundaries` | Check workspace dependency edges against ADR-0103 rules R1-R5 |
+| `check-unsafe` | Check the unsafe-code policy (ADR-0959): `forbid(unsafe_code)` on unsafe-free crates, the workspace lint seam |
 | `check-package` | Package the `relate` facade and build the extracted crate against the workspace |
 | `shape` | Code-shape gate: file-length ratchet and double public path (ADR-0958) |
 

@@ -116,6 +116,9 @@ pub(crate) struct Package {
     pub(crate) name: String,
     pub(crate) dir: String,
     pub(crate) deps: Vec<Dep>,
+    /// Workspace-relative source root of every crate target (lib, bin,
+    /// test, bench, example, build script), sorted and unique.
+    pub(crate) roots: Vec<String>,
 }
 
 /// The `cargo metadata --no-deps` document the workspace graph is read
@@ -135,6 +138,12 @@ struct MetadataPackage {
     name: String,
     manifest_path: PathBuf,
     dependencies: Vec<MetadataDependency>,
+    targets: Vec<MetadataTarget>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct MetadataTarget {
+    src_path: PathBuf,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -187,11 +196,19 @@ fn parse_metadata(metadata: &Metadata) -> Result<Vec<Package>, String> {
                 },
             })
             .collect();
+        let mut roots: Vec<String> = package
+            .targets
+            .iter()
+            .map(|target| relative(&metadata.workspace_root, &target.src_path))
+            .collect();
+        roots.sort();
+        roots.dedup();
         out.push(Package {
             id: package.id.clone(),
             name: package.name.clone(),
             dir: relative(&metadata.workspace_root, dir),
             deps,
+            roots,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -373,6 +390,7 @@ mod tests {
                     "id": "path+file:///ws/relate/a#0.1.0",
                     "name": "a",
                     "manifest_path": "/ws/relate/a/Cargo.toml",
+                    "targets": [],
                     "dependencies": [
                         { "name": "b", "kind": null, "path": "/ws/surfaces/b" },
                         { "name": "serde_json", "kind": null },
@@ -383,6 +401,7 @@ mod tests {
                     "id": "path+file:///ws/surfaces/b#0.1.0",
                     "name": "b",
                     "manifest_path": "/ws/surfaces/b/Cargo.toml",
+                    "targets": [],
                     "dependencies": [
                         { "name": "a", "kind": "build", "path": "/ws/relate/a" }
                     ]
@@ -391,6 +410,7 @@ mod tests {
                     "id": "registry+https://example/serde_json#1.0.0",
                     "name": "serde_json",
                     "manifest_path": "/registry/serde_json/Cargo.toml",
+                    "targets": [],
                     "dependencies": []
                 }),
             ],
@@ -445,7 +465,8 @@ mod tests {
                 "id": "path+file:///ws/relate/a#0.1.0",
                 "name": "a",
                 "manifest_path": "/ws/relate/a/Cargo.toml",
-                "dependencies": [{ "name": "b", "kind": "optional" }],
+                "targets": [],
+                    "dependencies": [{ "name": "b", "kind": "optional" }],
             })],
         )
         .unwrap_err();
@@ -456,7 +477,8 @@ mod tests {
                 "id": "path+file:///ws/relate/a#0.1.0",
                 "name": "a",
                 "manifest_path": "/ws/relate/a/Cargo.toml",
-                "dependencies": [{ "name": "b", "kind": null, "path": 7 }],
+                "targets": [],
+                    "dependencies": [{ "name": "b", "kind": null, "path": 7 }],
             })],
         )
         .unwrap_err();
@@ -478,6 +500,7 @@ mod tests {
                 "id": "path+file:///ws/relate/a#0.1.0",
                 "name": "a",
                 "manifest_path": "",
+                "targets": [],
                 "dependencies": [],
             })],
         )

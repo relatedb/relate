@@ -10,6 +10,8 @@
 //! preserved, the rejection of every pre-bump shape, and the ADR-0226
 //! graph-type derivation on spec-shape documents.
 
+#![forbid(unsafe_code)]
+
 #[path = "acceptance/clauses.rs"]
 mod clauses;
 #[path = "acceptance/conversions.rs"]

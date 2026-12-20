@@ -21,6 +21,9 @@ license.workspace = true
 # this crate to speak the wire, and the child never touches a store
 # (ADR-0447 §4).
 
+[lints]
+workspace = true
+
 [dependencies]
 relate-model = { workspace = true }
 serde = { workspace = true }

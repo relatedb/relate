@@ -35,6 +35,8 @@
 //!   raw-string plan-cache hit may run on a thread that never asserted
 //!   the worker's stack, ADR-0663)
 
+#![forbid(unsafe_code)]
+
 mod access;
 mod agg;
 mod bare_node_parts;

@@ -6,6 +6,8 @@
 //! larger, so ~500 recursion levels overflow the default 2 MiB test-thread
 //! stack before the guard can fire.
 
+#![forbid(unsafe_code)]
+
 use relate_parser::parser::{parse_expression_str, MAX_NESTING_DEPTH, MAX_QUERY_BYTES};
 use relate_parser::{parse, parse_graph_type_body, Clause, PatternElement};
 use relate_test_support::run_with_big_stack;

@@ -14,49 +14,13 @@ use std::fs;
 use std::path::Path;
 
 use crate::committed_list;
+use crate::source_mask::mask;
 use crate::{slash_path, walk_files};
 
 /// Executor sources scanned, relative to the workspace root.
 pub const SCAN_DIR: &str = "relate/relate-executor/src";
 /// Committed allowlist, relative to the workspace root.
 pub const ALLOWLIST: &str = "testing/xtask/row_vec_allowlist.txt";
-
-/// Blank out comments and string/char literals, keeping length and newlines.
-fn mask(src: &str) -> String {
-    let b = src.as_bytes();
-    let mut out = b.to_vec();
-    let mut i = 0;
-    while i < b.len() {
-        let end = if b[i] == b'/' && b.get(i + 1) == Some(&b'/') {
-            b[i..]
-                .iter()
-                .position(|&c| c == b'\n')
-                .map_or(b.len(), |p| i + p)
-        } else if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
-            src[i..].find("*/").map_or(b.len(), |p| i + p + 2)
-        } else if b[i] == b'"' {
-            let mut j = i + 1;
-            while j < b.len() && b[j] != b'"' {
-                j += if b[j] == b'\\' { 2 } else { 1 };
-            }
-            (j + 1).min(b.len())
-        } else if b[i] == b'\'' && b.get(i + 2) == Some(&b'\'') {
-            i + 3
-        } else if b[i] == b'\'' && b.get(i + 1) == Some(&b'\\') && b.get(i + 3) == Some(&b'\'') {
-            i + 4
-        } else {
-            i += 1;
-            continue;
-        };
-        for c in &mut out[i..end] {
-            if *c != b'\n' {
-                *c = b' ';
-            }
-        }
-        i = end;
-    }
-    String::from_utf8(out).expect("masking preserves ASCII structure")
-}
 
 /// Index just past the `}` closing the `{` at `open`.
 fn skip_block(s: &str, open: usize) -> usize {

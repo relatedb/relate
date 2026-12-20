@@ -6,6 +6,8 @@
 //! engine implements these traits in its own crate.
 //! Nothing here names a concrete graph or a concrete log.
 
+#![forbid(unsafe_code)]
+
 pub mod graph_type;
 pub mod redo;
 mod tx_registry;

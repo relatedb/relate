@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "Cypher lexer, parser, and AST for the Relate graph database"
 
+[lints]
+workspace = true
+
 [dependencies]
 relate-model = { workspace = true }
 # ADR-0509 §4: the AST's name fields carry SmallName (stage 1); one edge on

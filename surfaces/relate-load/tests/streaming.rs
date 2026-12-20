@@ -5,6 +5,8 @@
 //! dependency build's `LoadOpts` — a different type from the lib-under-test's
 //! inside the crate's own unit tests.
 
+#![forbid(unsafe_code)]
+
 use relate::{Database, Value};
 use relate_load::{load_streaming, LoadError, TYPED_ACCEPT_HEADER};
 use relate_test_support::loopback::{

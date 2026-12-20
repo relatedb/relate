@@ -7,6 +7,9 @@ description = "Bulk import of CSV and Parquet files into a new Relate store (ADR
 publish = false
 license.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 relate-catalog = { workspace = true }
 relate-core = { workspace = true }

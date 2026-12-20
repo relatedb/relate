@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "Typed engine errors and error classification for the Relate graph database"
 
+[lints]
+workspace = true
+
 [dependencies]
 relate-parser = { workspace = true }
 # ADR-0502 §2: the query-engine `Error` the classification matches over,

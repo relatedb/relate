@@ -33,21 +33,25 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         counted();
-        System.alloc(layout)
+        // SAFETY: forwarded unchanged under this method's own `GlobalAlloc` contract.
+        unsafe { System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         counted();
-        System.alloc_zeroed(layout)
+        // SAFETY: forwarded unchanged under this method's own `GlobalAlloc` contract.
+        unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        System.dealloc(ptr, layout)
+        // SAFETY: forwarded unchanged under this method's own `GlobalAlloc` contract.
+        unsafe { System.dealloc(ptr, layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, old: Layout, new_size: usize) -> *mut u8 {
         counted();
-        System.realloc(ptr, old, new_size)
+        // SAFETY: forwarded unchanged under this method's own `GlobalAlloc` contract.
+        unsafe { System.realloc(ptr, old, new_size) }
     }
 }
 

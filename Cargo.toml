@@ -71,6 +71,9 @@ repository = "https://github.com/relatedb/relate"
 rust-version = "1.99"
 license = "Apache-2.0"
 
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
 [workspace.dependencies]
 # Relate crates
 relate-model = { path = "relate/relate-model", version = "1.7.1" }

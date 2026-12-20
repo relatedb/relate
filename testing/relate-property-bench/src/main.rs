@@ -1,6 +1,8 @@
 //! `relate-property-bench`: per-layout bytes per node, point-read ns by
 //! node width and gather-compare ns over a store's node properties.
 
+#![forbid(unsafe_code)]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 

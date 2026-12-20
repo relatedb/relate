@@ -65,6 +65,8 @@
 //! assert_eq!(parsed, doc);
 //! ```
 
+#![forbid(unsafe_code)]
+
 mod body;
 mod doc;
 mod link;

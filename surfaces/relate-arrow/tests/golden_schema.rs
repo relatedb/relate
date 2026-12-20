@@ -9,6 +9,8 @@
 //! or the Arrow type chosen for an existing one drifts, this test fails, so the
 //! Arrow surface can never silently diverge from the canonical value set.
 
+#![forbid(unsafe_code)]
+
 use std::collections::HashMap;
 
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};

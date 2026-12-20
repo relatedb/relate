@@ -7,6 +7,9 @@ description = "Layout benchmark for packed per-node property records over real p
 publish = false
 license.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 relate = { workspace = true, features = ["parquet"] }
 # The shared counting allocator and the synthetic pokec fixture.

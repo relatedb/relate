@@ -6,6 +6,9 @@ publish = false
 description = "Differential Cypher suite: neo4j-graph-examples datasets as a Neo4j docker reference vs pulled relate copies (ADR-0144)"
 license.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 relate = { workspace = true, features = ["parquet"] }
 relate-load = { workspace = true }

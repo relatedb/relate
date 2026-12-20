@@ -36,6 +36,7 @@ impl Package {
                     target: DepTarget::Path((*path).to_string()),
                 })
                 .collect(),
+            roots: vec![format!("{dir}/src/lib.rs")],
         }
     }
 

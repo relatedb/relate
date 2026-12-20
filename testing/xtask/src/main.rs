@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 mod boundaries;
 mod committed_list;
 mod fixture_sync;
@@ -6,8 +8,10 @@ mod publish_closure;
 mod ratchet;
 mod row_vec;
 mod shape;
+mod source_mask;
 #[cfg(test)]
 mod test_fixtures;
+mod unsafe_policy;
 mod wasm_pkg;
 mod workspace;
 
@@ -24,6 +28,7 @@ Commands:
   check-boundaries  Check workspace dependency edges against ADR-0103 rules R1-R5, R7-R9
   check-package     Package the `relate` facade and build the extracted crate against the workspace
   shape             Check the code-shape rules: file-length ratchet, double public path (ADR-0958)
+  check-unsafe      Check the unsafe-code policy: forbid(unsafe_code) on unsafe-free crates, workspace lint seam
 
 Options:
   -h, --help  Print help
@@ -81,6 +86,26 @@ Exit status:
      workspace root, or an unusable scratch directory (error on stderr)
 ";
 
+const CHECK_UNSAFE_HELP: &str = "\
+Check the unsafe-code policy gate: a crate none of whose sources contain
+`unsafe` must carry `#![forbid(unsafe_code)]` in every target root, the
+root manifest's `[workspace.lints.rust]` must deny `unsafe_op_in_unsafe_fn`,
+and every member must opt in with `[lints]` + `workspace = true`. Experimental
+Vortex code is deliberately not covered; the report line names each
+excluded crate with its reason, and an entry that is stale or whose crate
+has joined the workspace fails.
+
+Usage: cargo xtask check-unsafe [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Exit status:
+  0  no violations
+  1  one or more violations, each printed as `<subject>: <reason>`
+  2  usage error, `cargo metadata` failure, or an unreadable source
+";
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -91,6 +116,7 @@ fn main() -> ExitCode {
         Some("check-boundaries") => subcommand(&args, &check_boundaries_help(), check_boundaries),
         Some("check-package") => subcommand(&args, CHECK_PACKAGE_HELP, check_package),
         Some("shape") => shape::run(&args),
+        Some("check-unsafe") => subcommand(&args, CHECK_UNSAFE_HELP, check_unsafe),
         Some(other) => usage_error(&format!("unknown command '{other}'")),
         None => usage_error("missing command"),
     }
@@ -400,4 +426,21 @@ fn check_package() -> ExitCode {
         // verdict carries only the exit class.
         Err(outcome) => outcome.exit_code(),
     }
+}
+
+/// `cargo xtask check-unsafe` (see `unsafe_policy`).
+fn check_unsafe() -> ExitCode {
+    let root = workspace_root();
+    let verdict = workspace::workspace_graph(&root).and_then(|packages| {
+        let label = "check-unsafe";
+        unsafe_policy::check(&root, &packages).map(|violations| Verdict {
+            violations,
+            opening: format!(
+                "{label}: {} crates, {}",
+                packages.len(),
+                unsafe_policy::exclusion_note()
+            ),
+        })
+    });
+    report(verdict).exit_code()
 }

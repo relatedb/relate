@@ -11,6 +11,8 @@
 //! covered by the CLI's own e2e (`surfaces/relate-cli/tests`), which
 //! spawns `relate serve --mcp stdio` as a child.
 
+#![forbid(unsafe_code)]
+
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread::JoinHandle;

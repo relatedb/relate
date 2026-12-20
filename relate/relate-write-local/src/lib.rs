@@ -5,6 +5,8 @@
 //! No threads are spawned here. Checkpoint timers and follow loops stay in
 //! the facade, which compiles them out on `wasm32`.
 
+#![forbid(unsafe_code)]
+
 use std::ops::Deref;
 use std::sync::Mutex;
 

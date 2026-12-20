@@ -19,6 +19,8 @@
 //! signature must match the source graph's or the run fails (a codec
 //! that loses data must not report a fast time).
 
+#![forbid(unsafe_code)]
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 

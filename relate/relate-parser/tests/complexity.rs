@@ -2,6 +2,8 @@
 //! exponential or quadratic must complete in near-linear time. Public
 //! parser API only.
 
+#![forbid(unsafe_code)]
+
 use relate_names::SmallName;
 use relate_parser::parser::MAX_QUERY_BYTES;
 use relate_parser::{parse, Clause, Expr, ExprKind, LabelExpr, PatternElement};

@@ -10,6 +10,8 @@
 //! non-finite floats, and edits its (always inline) objects and arrays
 //! comma-aware.
 
+#![forbid(unsafe_code)]
+
 mod edit;
 mod render;
 mod splice;

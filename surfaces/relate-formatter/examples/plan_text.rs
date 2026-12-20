@@ -7,6 +7,8 @@
 //!
 //! Run with `cargo run -p relate-formatter --example plan_text`.
 
+#![forbid(unsafe_code)]
+
 use relate_formatter::{plan_text_of, Formatter, Mode, StatementKind, StatementMeta};
 
 fn main() -> relate::Result<()> {

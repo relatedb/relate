@@ -4,6 +4,8 @@
 //! answers HTTP 415. The classification scenarios live in `push.rs`;
 //! both binaries share the fixtures in `common`.
 
+#![forbid(unsafe_code)]
+
 mod common;
 
 use common::push::{completed, empty_body, entity, movies_db, opts};

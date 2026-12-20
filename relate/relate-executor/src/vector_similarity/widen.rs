@@ -200,10 +200,15 @@ fn euclidean_squared_lanes_block(query: &[f64], row: &[u16], widen: F16Widen) ->
 #[target_feature(enable = "avx,f16c")]
 unsafe fn f16_block_x86(raw: &[u16; 8]) -> [f32; 8] {
     use std::arch::x86_64::*;
-    let patterns = _mm_loadu_si128(raw.as_ptr().cast::<__m128i>());
-    let widened = _mm256_cvtph_ps(patterns);
     let mut out = [0.0f32; 8];
-    _mm256_storeu_ps(out.as_mut_ptr(), widened);
+    // SAFETY: AVX and F16C are enabled for this fn (its contract); `raw` is
+    // sixteen readable bytes and `out` eight writable `f32`, matching the
+    // unaligned 128-bit load and 256-bit store.
+    unsafe {
+        let patterns = _mm_loadu_si128(raw.as_ptr().cast::<__m128i>());
+        let widened = _mm256_cvtph_ps(patterns);
+        _mm256_storeu_ps(out.as_mut_ptr(), widened);
+    }
     out
 }
 
@@ -277,13 +282,17 @@ unsafe fn fmlal(
 ) -> std::arch::aarch64::uint64x2_t {
     use std::arch::asm;
     let mut out = acc;
-    asm!(
-        "fmlal {out:v}.4s, {a:v}.4h, {b:v}.4h",
-        out = inout(vreg) out,
-        a = in(vreg) a,
-        b = in(vreg) b,
-        options(pure, nomem, nostack),
-    );
+    // SAFETY: the caller guarantees FEAT_FHM (this fn's contract); the asm
+    // touches only the three vector registers named here and no memory.
+    unsafe {
+        asm!(
+            "fmlal {out:v}.4s, {a:v}.4h, {b:v}.4h",
+            out = inout(vreg) out,
+            a = in(vreg) a,
+            b = in(vreg) b,
+            options(pure, nomem, nostack),
+        );
+    }
     out
 }
 
@@ -300,13 +309,17 @@ unsafe fn fmlal2(
 ) -> std::arch::aarch64::uint64x2_t {
     use std::arch::asm;
     let mut out = acc;
-    asm!(
-        "fmlal2 {out:v}.4s, {a:v}.4h, {b:v}.4h",
-        out = inout(vreg) out,
-        a = in(vreg) a,
-        b = in(vreg) b,
-        options(pure, nomem, nostack),
-    );
+    // SAFETY: the caller guarantees FEAT_FHM (this fn's contract); the asm
+    // touches only the three vector registers named here and no memory.
+    unsafe {
+        asm!(
+            "fmlal2 {out:v}.4s, {a:v}.4h, {b:v}.4h",
+            out = inout(vreg) out,
+            a = in(vreg) a,
+            b = in(vreg) b,
+            options(pure, nomem, nostack),
+        );
+    }
     out
 }
 
@@ -338,12 +351,22 @@ unsafe fn cosine_fmlal(q: &[u16], row: &[u16]) -> (f64, f64) {
     let mut blocks = 0;
     let n = row.len() / 8;
     for i in 0..n {
-        let a = vld1q_u64(q.as_ptr().add(i * 8) as *const u64);
-        let b = vld1q_u64(row.as_ptr().add(i * 8) as *const u64);
-        dl = fmlal(dl, a, b);
-        dh = fmlal2(dh, a, b);
-        nl = fmlal(nl, b, b);
-        nh = fmlal2(nh, b, b);
+        // SAFETY: `i < row.len() / 8` and `q.len() == row.len()` (this fn's
+        // contract), so each 8-lane (16-byte) load stays inside its slice;
+        // FEAT_FHM is enabled for this fn, which the `fmlal` calls require.
+        let (a, b) = unsafe {
+            (
+                vld1q_u64(q.as_ptr().add(i * 8) as *const u64),
+                vld1q_u64(row.as_ptr().add(i * 8) as *const u64),
+            )
+        };
+        // SAFETY: FEAT_FHM is enabled for this fn; the vectors are the same width.
+        unsafe {
+            dl = fmlal(dl, a, b);
+            dh = fmlal2(dh, a, b);
+            nl = fmlal(nl, b, b);
+            nh = fmlal2(nh, b, b);
+        }
         blocks += 1;
         if blocks == FMLAL_BLOCKS {
             dot64 += lanes(dl) + lanes(dh);

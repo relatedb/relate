@@ -7,6 +7,9 @@ description = "Load a Neo4j/Aura subgraph into relate::Database (ADR-0080)"
 publish = false
 license.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 relate = { workspace = true }
 # The typed wire decoder (ADR-0181 item 9): parse_iso, PointValue,

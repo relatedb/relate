@@ -18,6 +18,8 @@
 //! wording on stderr and exits 1, so the host renders it under its `Error:`
 //! line.
 
+#![forbid(unsafe_code)]
+
 use relate_git_to_graph::plan;
 use relate_git_to_graph::{git_log, starters, Caps, Envelope};
 use relate_wire::envelope::resolve_dir;

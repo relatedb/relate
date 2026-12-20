@@ -78,6 +78,8 @@
 //! assert_eq!(mapping.body.edge_types.len(), 1);
 //! ```
 
+#![forbid(unsafe_code)]
+
 mod canonical;
 mod document;
 mod error;

@@ -10,6 +10,8 @@
 //! The bodies are the verbatim captures documented in
 //! `fixtures/typed_wire.json` (seed: `fixtures/typed_wire_seed.cypher`).
 
+#![forbid(unsafe_code)]
+
 mod common;
 
 use std::collections::BTreeSet;

@@ -7,6 +7,9 @@ description = "Fraud and identity dataset generators for Relate"
 publish = false
 license.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 relate = { workspace = true, features = ["parquet"] }
 relate-core = { workspace = true }

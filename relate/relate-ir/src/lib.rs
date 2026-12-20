@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 mod aggregates;
 mod ast;
 mod expr_safety;

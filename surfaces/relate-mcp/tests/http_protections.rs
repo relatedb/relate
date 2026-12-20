@@ -8,6 +8,8 @@
 //! shared version floor refuses a non-HTTP/1.1 request line on this surface
 //! too.
 
+#![forbid(unsafe_code)]
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;

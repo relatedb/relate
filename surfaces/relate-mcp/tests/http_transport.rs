@@ -2,6 +2,8 @@
 //! (no socket): the RFC 7617 auth story and the JSON-RPC roundtrip
 //! (ADR-0232 §1/§4).
 
+#![forbid(unsafe_code)]
+
 use relate::Database;
 use relate_auth::AuthConfig;
 use relate_mcp::{handle_http, McpServer, McpServerConfig};

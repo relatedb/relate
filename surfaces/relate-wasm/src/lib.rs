@@ -18,6 +18,8 @@
 //! natively, while the exported JavaScript surface (`bindings`) and the
 //! JS-facing prepare glue compile for wasm32 only.
 
+#![forbid(unsafe_code)]
+
 // The OPFS core: shipped on wasm32, unit-tested natively — nothing else
 // compiles it on the host.
 #[cfg(any(target_arch = "wasm32", test))]

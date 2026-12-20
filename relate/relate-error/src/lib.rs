@@ -23,6 +23,8 @@
 //! shape. Changing an error *message* is not a breaking change; changing a
 //! *kind* is (per ADR 0003).
 
+#![forbid(unsafe_code)]
+
 use std::fmt;
 
 mod classification;

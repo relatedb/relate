@@ -20,6 +20,8 @@
 //! in [`sandbox::run`]). Kinds 1, 3 and 4 all surface through
 //! [`record::QueryResult::setup_failure`], which [`verdict`] gates on.
 
+#![forbid(unsafe_code)]
+
 use std::path::{Path, PathBuf};
 
 use relate_graph_examples::{cache, config, docker, manifest, record, report, sandbox};

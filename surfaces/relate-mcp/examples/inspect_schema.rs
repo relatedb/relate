@@ -6,6 +6,8 @@
 //! cargo run -p relate-mcp --example inspect_schema
 //! ```
 
+#![forbid(unsafe_code)]
+
 use relate::Database;
 use relate_mcp::{McpServer, McpServerConfig};
 use serde_json::json;

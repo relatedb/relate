@@ -10,6 +10,9 @@ default-run = "query-latency"
 publish = false
 license.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 relate = { workspace = true, features = ["parquet"] }
 # The in-house fraud graph generator (R4: testing/* may depend on any

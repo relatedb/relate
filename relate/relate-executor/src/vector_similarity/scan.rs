@@ -503,7 +503,8 @@ pub(super) mod sse2 {
         mut block: impl FnMut(usize) -> *const f32,
     ) -> (f64, f64) {
         debug_assert!(nblocks * 16 <= q.len());
-        let zero = _mm_setzero_ps();
+        // SAFETY: SSE2 is baseline on x86-64.
+        let zero = unsafe { _mm_setzero_ps() };
         let (mut d0, mut d1, mut d2, mut d3) = (zero, zero, zero, zero);
         let (mut n0, mut n1, mut n2, mut n3) = (zero, zero, zero, zero);
         let (mut dot64, mut norm64) = (0.0f64, 0.0f64);
@@ -515,7 +516,9 @@ pub(super) mod sse2 {
                 // The block-source contract gives sixteen readable values;
                 // `b < nblocks` keeps the query block in bounds.
                 let c = block(b);
-                let qp = q.as_ptr().add(b * 16);
+                // SAFETY: `b < nblocks` and `nblocks * 16 <= q.len()` (this fn's
+                // contract), so the offset stays inside `q`.
+                let qp = unsafe { q.as_ptr().add(b * 16) };
                 // SAFETY: SSE2 is baseline on x86-64, and both blocks hold
                 // sixteen `f32` (the loaders below derive them from slices).
                 unsafe {
@@ -575,7 +578,8 @@ pub(super) mod sse2 {
         mut block: impl FnMut(usize) -> *const f32,
     ) -> f64 {
         debug_assert!(nblocks * 16 <= q.len());
-        let zero = _mm_setzero_ps();
+        // SAFETY: SSE2 is baseline on x86-64.
+        let zero = unsafe { _mm_setzero_ps() };
         let (mut s0, mut s1, mut s2, mut s3) = (zero, zero, zero, zero);
         let mut sum64 = 0.0f64;
         let mut b = 0;
@@ -585,7 +589,9 @@ pub(super) mod sse2 {
                 // The block-source contract gives sixteen readable values;
                 // `b < nblocks` keeps the query block in bounds.
                 let c = block(b);
-                let qp = q.as_ptr().add(b * 16);
+                // SAFETY: `b < nblocks` and `nblocks * 16 <= q.len()` (this fn's
+                // contract), so the offset stays inside `q`.
+                let qp = unsafe { q.as_ptr().add(b * 16) };
                 // SAFETY: SSE2 is baseline on x86-64, and both blocks hold
                 // sixteen `f32` (the loaders below derive them from slices).
                 unsafe {

@@ -1,6 +1,8 @@
 //! Shared fixtures and JSON-RPC helpers for MCP ontology-tool integration
 //! suites (ADR-0912).
 
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

@@ -18,6 +18,8 @@
 //!
 //! This crate depends on the engine only; it never depends on the CLI.
 
+#![forbid(unsafe_code)]
+
 pub mod canvas;
 mod cowsay;
 mod explain_art;

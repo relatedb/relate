@@ -8,6 +8,9 @@ rust-version.workspace = true
 publish = false
 license.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 relate = { workspace = true }
 relate-formatter = { workspace = true }

@@ -16,6 +16,9 @@ license.workspace = true
 # `package/extension.json` is the manifest the e2e installs beside the
 # built child.
 
+[lints]
+workspace = true
+
 [dependencies]
 indexmap = { workspace = true }
 relate-model = { workspace = true }

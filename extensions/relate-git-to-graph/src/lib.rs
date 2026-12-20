@@ -28,6 +28,8 @@
 //! knob that replaces the read — `requires-fresh-store` — is for actions
 //! whose rows only make sense on a fresh store, not this completer.
 
+#![forbid(unsafe_code)]
+
 pub mod git_log;
 pub mod plan;
 

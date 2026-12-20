@@ -38,6 +38,8 @@
 //! in the workspace (pinned 0.22, used by `relate-load`) instead of a
 //! hand-rolled decoder — standard, tiny, and zero new transitive weight.
 
+#![forbid(unsafe_code)]
+
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

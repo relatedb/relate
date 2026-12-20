@@ -10,6 +10,9 @@ license.workspace = true
 # `extensions.data_source_tables` and `extensions.data_source_mappings`,
 # written back as minimal edits. Runnable folders: `examples/`.
 
+[lints]
+workspace = true
+
 [dependencies]
 indexmap = { workspace = true }
 ontology-graph-spec = { workspace = true }

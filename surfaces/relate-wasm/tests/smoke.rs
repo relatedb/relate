@@ -4,6 +4,7 @@
 //! (or `--chrome`). Native `cargo test` is a no-op because the crate is
 //! `#![cfg(target_arch = "wasm32")]` (ADR-0085).
 
+#![forbid(unsafe_code)]
 #![cfg(target_arch = "wasm32")]
 
 use js_sys::JsString;

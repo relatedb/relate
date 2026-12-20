@@ -8,6 +8,9 @@ rust-version.workspace = true
 publish = false
 license.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 # ADR-0359: the boundary's plan text rendering.
 relate-formatter = { workspace = true }

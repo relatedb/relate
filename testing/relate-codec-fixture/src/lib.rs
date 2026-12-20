@@ -26,6 +26,8 @@
 //! the file at a path a written file node takes over from a node the
 //! delta does not hold, refusing when the folder holds it.
 
+#![forbid(unsafe_code)]
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use indexmap::IndexMap;

@@ -20,6 +20,8 @@
 //! session's one `update_schema` call, executed at the import's
 //! index-creation point after the write phases.
 
+#![forbid(unsafe_code)]
+
 use std::path::Path;
 
 use serde_json::Value;

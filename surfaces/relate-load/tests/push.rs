@@ -6,6 +6,8 @@
 //! parameter envelopes. The typed-request wire-dialect scenarios live in
 //! `push_wire.rs`; both binaries share the fixtures in `common`.
 
+#![forbid(unsafe_code)]
+
 mod common;
 
 use common::push::{completed, empty_body, entity, movies_db, opts, rows_body, t};

@@ -16,7 +16,8 @@ static LIVE: AtomicUsize = AtomicUsize::new(0);
 // SAFETY: every method forwards to `System` unchanged and only tallies sizes.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let p = System.alloc(layout);
+        // SAFETY: forwarded unchanged under this method's own `GlobalAlloc` contract.
+        let p = unsafe { System.alloc(layout) };
         if !p.is_null() {
             LIVE.fetch_add(layout.size(), Relaxed);
         }
@@ -24,10 +25,12 @@ unsafe impl GlobalAlloc for Counting {
     }
     unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
         LIVE.fetch_sub(layout.size(), Relaxed);
-        System.dealloc(p, layout)
+        // SAFETY: forwarded unchanged under this method's own `GlobalAlloc` contract.
+        unsafe { System.dealloc(p, layout) }
     }
     unsafe fn realloc(&self, p: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let q = System.realloc(p, layout, new_size);
+        // SAFETY: forwarded unchanged under this method's own `GlobalAlloc` contract.
+        let q = unsafe { System.realloc(p, layout, new_size) };
         if !q.is_null() {
             if new_size >= layout.size() {
                 LIVE.fetch_add(new_size - layout.size(), Relaxed);

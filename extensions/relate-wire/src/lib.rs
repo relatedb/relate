@@ -49,6 +49,8 @@
 //! `sh` fixture child links nothing); the kit exists so the first-party
 //! importers never fork the emission logic.
 
+#![forbid(unsafe_code)]
+
 use std::ffi::OsStr;
 
 pub mod codec;

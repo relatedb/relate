@@ -20,6 +20,8 @@
 //! anything; the value model has no alias concept, so no representable
 //! document is lost.
 
+#![forbid(unsafe_code)]
+
 use relate_ontology::{
     parse_document_value, parse_ontology_document, Construct, DocumentFormat, OntologyError, Value,
     PINNED_SCHEMA_URI,

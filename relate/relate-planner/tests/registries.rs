@@ -3,6 +3,8 @@
 //! instead of keeping local copies, so what front validation accepts and
 //! what `SHOW FUNCTIONS` advertises is exactly what the binder accepts.
 
+#![forbid(unsafe_code)]
+
 fn planned(src: &str) -> Result<relate_planner::LogicalPlan, relate_core::Error> {
     let query = relate_front::parse_and_lower(src)?;
     relate_planner::plan(query, &mut |_| false)

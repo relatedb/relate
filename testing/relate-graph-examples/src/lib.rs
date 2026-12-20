@@ -37,6 +37,8 @@
 //! The differential run itself lives in `tests/differential.rs`, gated on
 //! docker + `RELATE_BIN` + network.
 
+#![forbid(unsafe_code)]
+
 pub mod adoc;
 pub mod cache;
 pub mod child;

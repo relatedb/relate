@@ -16,6 +16,8 @@
 //! a cap) prints the importer's own wording on stderr and exits 1, so the
 //! host renders it under its `Error:` line.
 
+#![forbid(unsafe_code)]
+
 use relate_fs_to_graph::{
     walk, Envelope, INDEX_FILE_CONTENT, STARTER_QUERIES, WRITE_EDGES, WRITE_FILES, WRITE_FOLDERS,
 };

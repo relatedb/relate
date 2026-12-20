@@ -11,6 +11,8 @@
 //! plan-wire composition — the one crossing and render every
 //! plan-carrying surface reads — lives in `plan_wire`.
 
+#![forbid(unsafe_code)]
+
 mod csv;
 mod cypher;
 mod escape;

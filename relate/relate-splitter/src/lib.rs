@@ -10,6 +10,8 @@
 //! [`input_is_complete`], so they never diverge. A single leading UTF-8
 //! byte-order mark is stripped from the input before scanning.
 
+#![forbid(unsafe_code)]
+
 use std::iter::Peekable;
 use std::str::Chars;
 

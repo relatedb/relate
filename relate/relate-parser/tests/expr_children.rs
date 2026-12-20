@@ -2,6 +2,8 @@
 //! edges in the same order: expression children, patterns, label expressions
 //! and subquery statements, each as its own `ExprEdge` variant.
 
+#![forbid(unsafe_code)]
+
 use std::convert::Infallible;
 
 use relate_parser::{parse, Clause, Expr, ExprEdge, ExprEdgeMut, ExprKind};

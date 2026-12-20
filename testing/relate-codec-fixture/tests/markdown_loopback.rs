@@ -4,6 +4,8 @@
 //! re-encodes byte-identically to the codec in process, and the round
 //! trip writes no node file back.
 
+#![forbid(unsafe_code)]
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use relate_codec_markdown::MarkdownCodec;
