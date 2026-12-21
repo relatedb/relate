@@ -11,6 +11,10 @@ use crate::load::LoadReport;
 use crate::run::{QueryOutcome, Status};
 use crate::Result;
 
+mod host_probe;
+
+pub use host_probe::detect_cpu_model;
+
 /// Bumped when a field changes meaning or disappears.
 pub const SCHEMA: u32 = 1;
 
@@ -166,79 +170,6 @@ pub fn git_state() -> Git {
     }
 }
 
-/// Normalize raw CPU model text by stripping and collapsing whitespace.
-pub fn normalize_cpu_model(raw: &str) -> Option<String> {
-    let trimmed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed)
-    }
-}
-
-/// The first non-empty value of a `<label>: value` line in `/proc/cpuinfo`-
-/// or `lscpu`-shaped text (`model name` / `Model name`).
-#[cfg(any(target_os = "linux", test))]
-fn labelled_model(content: &str, label: &str) -> Option<String> {
-    content
-        .lines()
-        .filter(|line| line.starts_with(label))
-        .filter_map(|line| line.split_once(':'))
-        .find_map(|(_, model)| normalize_cpu_model(model))
-}
-
-/// The stdout of a probe command, `None` when it cannot start or exits non-zero.
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
-fn probe_stdout(program: &str, args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new(program)
-        .args(args)
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-/// Detect the host CPU model name, trimmed and whitespace-collapsed.
-///
-/// One policy for every source, the same as `detect_cpu_model` in
-/// `scripts/baseline-fingerprint.py`: each source is best-effort, a source
-/// that is absent, fails or yields nothing falls through to the next, and the
-/// result is `None` only when every source did. It never errors and never
-/// invents a value. Sources, in order: `/proc/cpuinfo` (Linux x86), `lscpu`
-/// (Linux ARM), `sysctl -n machdep.cpu.brand_string` (macOS),
-/// `PROCESSOR_IDENTIFIER` (Windows).
-pub fn detect_cpu_model() -> Option<String> {
-    host_cpu_model().and_then(|raw| normalize_cpu_model(&raw))
-}
-
-/// The first source that yields a non-empty model, raw.
-fn host_cpu_model() -> Option<String> {
-    #[cfg(target_os = "linux")]
-    {
-        std::fs::read_to_string("/proc/cpuinfo")
-            .ok()
-            .and_then(|content| labelled_model(&content, "model name"))
-            .or_else(|| {
-                probe_stdout("lscpu", &[]).and_then(|out| labelled_model(&out, "Model name"))
-            })
-    }
-    #[cfg(target_os = "macos")]
-    {
-        probe_stdout("sysctl", &["-n", "machdep.cpu.brand_string"])
-            .filter(|out| normalize_cpu_model(out).is_some())
-    }
-    #[cfg(target_os = "windows")]
-    {
-        std::env::var("PROCESSOR_IDENTIFIER").ok()
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,47 +249,6 @@ mod tests {
         );
         assert!(v["queries"][0].get("detail").is_none());
         assert!(v.get("cpu_model").is_none());
-    }
-
-    #[test]
-    fn cpuinfo_and_lscpu_text_yield_the_first_non_empty_model() {
-        assert_eq!(
-            labelled_model(
-                "processor\t: 0\nmodel name\t:   \nmodel name\t: AMD EPYC 7763  64-Core\n",
-                "model name"
-            ),
-            Some("AMD EPYC 7763 64-Core".to_string())
-        );
-        assert_eq!(
-            labelled_model("processor\t: 0\nCPU part\t: 0xd0c\n", "model name"),
-            None
-        );
-        assert_eq!(
-            labelled_model(
-                "Architecture: aarch64\nModel name:   Neoverse-N1\n",
-                "Model name"
-            ),
-            Some("Neoverse-N1".to_string())
-        );
-        assert_eq!(
-            labelled_model("Architecture: aarch64\n", "Model name"),
-            None
-        );
-    }
-
-    #[test]
-    fn a_probe_that_cannot_start_is_none_not_an_error() {
-        assert_eq!(probe_stdout("relate-no-such-probe-binary", &[]), None);
-    }
-
-    #[test]
-    fn normalize_cpu_model_collapses_whitespace_and_rejects_empty() {
-        assert_eq!(normalize_cpu_model("   "), None);
-        assert_eq!(normalize_cpu_model(""), None);
-        assert_eq!(
-            normalize_cpu_model("  AMD   EPYC  7763 \n 64-Core   Processor  "),
-            Some("AMD EPYC 7763 64-Core Processor".into())
-        );
     }
 
     #[test]
