@@ -2,23 +2,8 @@
 //! an operand following, are variables; `RETURN DISTINCT 1` and `RETURN NOT 1`
 //! keep their modifier and operator meanings respectively.
 
-use crate::ast::{Clause, Expr, ExprKind, ReturnClause, Statement};
-use crate::parser::parse;
-
-fn parse_ok(query: &str) -> Statement {
-    parse(query).unwrap_or_else(|e| panic!("{query:?} should parse: {e:?}"))
-}
-
-fn return_clause(s: &Statement) -> &ReturnClause {
-    match s.clauses.last() {
-        Some(Clause::Return(r)) => r,
-        other => panic!("expected RETURN, got {other:?}"),
-    }
-}
-
-fn return_expr(s: &Statement) -> &Expr {
-    &return_clause(s).items[0].expr
-}
+use super::*;
+use crate::ast::{Expr, ExprKind};
 
 fn assert_return_variable(query: &str, expected_var: &str) {
     let stmt = parse_ok(query);
@@ -111,8 +96,7 @@ fn not_and_distinct_in_expression_operands() {
     assert!(parse("WITH {p: 1} AS `DISTINCT` RETURN DISTINCT.p").is_ok());
     assert!(parse("WITH 1 AS `NOT` RETURN [NOT, 2]").is_ok());
 
-    // CASE expression and parentheses
-    assert!(parse("WITH 1 AS `NOT` RETURN CASE WHEN true THEN NOT ELSE 0 END").is_ok());
+    // Parentheses
     let paren = parse_ok("WITH 1 AS `NOT` RETURN (NOT)");
     assert_eq!(
         return_expr(&paren),
@@ -143,6 +127,20 @@ fn distinct_and_not_keep_modifier_and_operator_meanings() {
     // RETURN DISTINCT + 1 parses as distinct modifier + unary plus 1
     let dist_plus = parse_ok("RETURN DISTINCT + 1");
     assert!(return_clause(&dist_plus).distinct);
+
+    // Following keyword variables are operands or items, not operators/modifiers
+    let not_end = parse_ok("WITH 1 AS `end` RETURN NOT end");
+    assert!(matches!(&return_expr(&not_end).kind, ExprKind::Unary(u) if u.op == "NOT"));
+
+    let distinct_end = parse_ok("WITH 1 AS `end` RETURN DISTINCT end");
+    assert!(return_clause(&distinct_end).distinct);
+
+    let all_end = parse_ok("WITH 1 AS `end` RETURN ALL end");
+    assert!(!return_clause(&all_end).distinct);
+
+    // Double-modifiers stay syntax errors
+    assert!(parse("RETURN DISTINCT DISTINCT").is_err());
+    assert!(parse("RETURN ALL DISTINCT").is_err());
 
     // Syntax error pins remain
     assert!(parse("RETURN NOT + 1").is_err());

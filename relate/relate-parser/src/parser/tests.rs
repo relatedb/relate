@@ -254,6 +254,22 @@ fn match_clause(s: &Statement) -> &MatchClause {
     }
 }
 
+/// The single or trailing RETURN clause.
+fn return_clause(s: &Statement) -> &ReturnClause {
+    match s.clauses.last() {
+        Some(Clause::Return(r)) => r,
+        other => panic!("expected RETURN, got {other:?}"),
+    }
+}
+
+/// The first WITH clause.
+fn with_clause(s: &Statement) -> &WithClause {
+    match &s.clauses[0] {
+        Clause::With(w) => w,
+        other => panic!("expected WITH, got {other:?}"),
+    }
+}
+
 /// The first item expression of the statement's last RETURN clause.
 fn return_expr(s: &Statement) -> &Expr {
     match s.clauses.last() {

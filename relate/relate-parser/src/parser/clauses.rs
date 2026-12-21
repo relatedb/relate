@@ -478,14 +478,11 @@ impl<'a> Parser<'a> {
 
     /// Whether an expression item can follow a projection modifier (`DISTINCT`
     /// or `ALL`) directly after `RETURN`/`WITH` (ADR-0792, ADR-1005). When the
-    /// next token cannot start an operand — a `,`, a member access `.`, an infix-only
-    /// operator, or the clause-end set `group_by_ends_clause` reads (`AS`, a
-    /// tail or clause keyword, the statement end) — no item can follow (unless
-    /// the token is `*`, which starts a return item), so the word is an ordinary
-    /// variable being projected (`RETURN all`, `RETURN distinct`).
+    /// next token is structural punctuation, an infix-only operator, or ends
+    /// the clause (`group_by_ends_clause`), no item can follow, so the word is
+    /// an ordinary variable being projected (`RETURN all`, `RETURN distinct`).
     fn projection_modifier_item_follows(&self) -> bool {
-        let next = self.peek_at(1).ty;
-        next == TokenType::Star || (!self.group_by_ends_clause(1) && !next.cannot_start_operand())
+        !(self.group_by_ends_clause(1) || self.peek_at(1).ty.is_structural_non_item())
     }
 
     /// CIP-199: consumes an optional `ALL` projection modifier directly

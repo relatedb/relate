@@ -12,14 +12,12 @@
 use super::*;
 use relate_names::SmallName;
 
-/// ADR-0191's `exception_rows` for the alias and reference groups (all 30
-/// are reference rows): the 14 rows whose existing meaning wins and so stay
-/// syntax errors (`NOT` and `DISTINCT` spellings) plus the 16
-/// The 16 over-acceptance rows (literal and set-quantifier spellings Relate
-/// accepts where Neo4j rejects; ADR-0191's syntax-error rows were retired by
-/// ADR-0792 for `ALL` and ADR-1005 for `NOT` and `DISTINCT`). Each exception
-/// row keeps the `relate` outcome recorded in `probe.tsv`; every other row of
-/// the two groups with `neo4j=accepted` parses.
+/// ADR-0191's `exception_rows` for the alias and reference groups: the 16
+/// over-acceptance rows (literal and set-quantifier spellings Relate accepts
+/// where Neo4j rejects; ADR-0792 retired the 4 `ALL` rows and ADR-1005
+/// retired the 14 `NOT`/`DISTINCT` rows). Each keeps the `relate` outcome
+/// recorded in `probe.tsv`; every other row of the two groups with
+/// `neo4j=accepted` parses.
 const EXCEPTION_IDS: [&str; 16] = [
     "ref-arithmetic/FALSE",
     "ref-arithmetic/TRUE",
@@ -44,22 +42,6 @@ fn return_item(s: &Statement) -> &ReturnItem {
     match s.clauses.last() {
         Some(Clause::Return(r)) if r.items.len() == 1 => &r.items[0],
         other => panic!("expected a one-item RETURN, got {other:?}"),
-    }
-}
-
-/// The single RETURN clause.
-fn return_clause(s: &Statement) -> &ReturnClause {
-    match s.clauses.last() {
-        Some(Clause::Return(r)) => r,
-        other => panic!("expected RETURN, got {other:?}"),
-    }
-}
-
-/// The first WITH clause.
-fn with_clause(s: &Statement) -> &WithClause {
-    match &s.clauses[0] {
-        Clause::With(w) => w,
-        other => panic!("expected WITH, got {other:?}"),
     }
 }
 

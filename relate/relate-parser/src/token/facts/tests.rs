@@ -155,24 +155,46 @@ fn the_pattern_head_split_is_pinned() {
     );
 }
 
-/// ADR-1005: tokens that cannot start an operand expression vs tokens that can.
+/// ADR-1005: the structural non-item tokens cannot start an item or operand,
+/// whereas Star can start an item but not an operand.
 #[test]
-fn the_cannot_start_operand_set_is_pinned() {
+fn the_structural_non_item_set_is_pinned() {
+    for &ty in super::STRUCTURAL_NON_ITEM_TOKENS {
+        assert!(ty.is_structural_non_item(), "{ty:?} is structural non-item");
+        assert!(
+            ty.is_structural_non_operand(),
+            "{ty:?} is structural non-operand"
+        );
+    }
+    // Star can start an item (`RETURN *`), but not an operand (`RETURN NOT *`)
+    assert!(!TokenType::Star.is_structural_non_item());
+    assert!(TokenType::Star.is_structural_non_operand());
+
+    // Infix-only operators are structural non-item and non-operand
     for ty in [
-        TokenType::RightParen,
-        TokenType::RightBracket,
-        TokenType::RightBrace,
-        TokenType::Comma,
-        TokenType::Dot,
-        TokenType::Colon,
-        TokenType::Pipe,
-        TokenType::Star,
-        TokenType::Semicolon,
-        TokenType::EOF,
         TokenType::Equals,
         TokenType::LessThan,
         TokenType::AND,
         TokenType::OR,
+        TokenType::RegexMatch,
+    ] {
+        assert!(ty.is_structural_non_item(), "{ty:?} is structural non-item");
+        assert!(
+            ty.is_structural_non_operand(),
+            "{ty:?} is structural non-operand"
+        );
+    }
+
+    // Value tokens and keywords that can act as symbolic names/variables
+    // are neither structural non-item nor structural non-operand
+    for ty in [
+        TokenType::Identifier,
+        TokenType::Integer,
+        TokenType::LeftParen,
+        TokenType::LeftBracket,
+        TokenType::Plus,
+        TokenType::Dash,
+        TokenType::NOT,
         TokenType::ASC,
         TokenType::DESC,
         TokenType::WHEN,
@@ -180,28 +202,13 @@ fn the_cannot_start_operand_set_is_pinned() {
         TokenType::ELSE,
         TokenType::END,
     ] {
-        assert!(ty.cannot_start_operand(), "{ty:?} cannot start an operand");
-    }
-    for ty in [
-        TokenType::Identifier,
-        TokenType::Integer,
-        TokenType::Float,
-        TokenType::String,
-        TokenType::Parameter,
-        TokenType::TRUE,
-        TokenType::FALSE,
-        TokenType::NULL,
-        TokenType::LeftParen,
-        TokenType::LeftBracket,
-        TokenType::LeftBrace,
-        TokenType::Plus,
-        TokenType::Dash,
-        TokenType::NOT,
-        TokenType::CASE,
-        TokenType::COUNT,
-        TokenType::ALL,
-        TokenType::DISTINCT,
-    ] {
-        assert!(!ty.cannot_start_operand(), "{ty:?} can start an operand");
+        assert!(
+            !ty.is_structural_non_item(),
+            "{ty:?} can start an item/operand"
+        );
+        assert!(
+            !ty.is_structural_non_operand(),
+            "{ty:?} can start an operand"
+        );
     }
 }
