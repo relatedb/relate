@@ -34,6 +34,23 @@ impl Finding {
     }
 }
 
+impl Finding {
+    /// The report, then the statement shrunk to a short one that fails the
+    /// same way: paste it as `corpus/<name>.cypher` (a time-boxed search, so
+    /// a verdict that sits on the bound can shrink to a longer statement
+    /// than another run finds).
+    pub fn report_minimised(&self, conn: &mut relate::Connection) -> String {
+        let verdict = self.measurement.verdict();
+        let small = crate::minimise::shrink(conn, &self.text, verdict);
+        format!(
+            "{}\nplan-work-fuzz minimised ({} of {} bytes, {verdict:?}):\n{small}",
+            self.report(),
+            small.len(),
+            self.text.len()
+        )
+    }
+}
+
 /// The run's running totals, from which the digest line is printed.
 pub struct Tally {
     pub inputs: u64,

@@ -37,6 +37,23 @@ pub const WALK: Budget = Budget {
     fixed: 2_000,
 };
 
+/// The two budgets a verdict is judged under. [`Limits::DEFAULT`] is the
+/// oracle; a test may pass lower ones to drive a real finding through the
+/// tooling (the minimiser) without a global switch.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub allocs: Budget,
+    pub walk: Budget,
+}
+
+impl Limits {
+    /// The oracle's own budgets.
+    pub const DEFAULT: Limits = Limits {
+        allocs: ALLOCS,
+        walk: WALK,
+    };
+}
+
 /// The most allocations a statement of `len` bytes may spend.
 pub fn bound(len: usize) -> u64 {
     ALLOCS.of(len)
@@ -124,18 +141,36 @@ impl Verdict {
 /// Judge `allocs` spent by a statement of `len` bytes: the whole oracle,
 /// apart from the measuring.
 pub fn judge(len: usize, allocs: u64, visits: u64, outcome: Outcome) -> Verdict {
+    judge_under(&Limits::DEFAULT, len, allocs, visits, outcome)
+}
+
+/// [`judge`] under `limits`.
+pub fn judge_under(
+    limits: &Limits,
+    len: usize,
+    allocs: u64,
+    visits: u64,
+    outcome: Outcome,
+) -> Verdict {
     match outcome {
         Outcome::Panicked => Verdict::Panicked,
         Outcome::Failed => Verdict::Failed,
-        Outcome::Planned | Outcome::Rejected if allocs > bound(len) => Verdict::OverBound,
-        Outcome::Planned | Outcome::Rejected if visits > walk_bound(len) => Verdict::OverWalk,
+        Outcome::Planned | Outcome::Rejected if allocs > limits.allocs.of(len) => {
+            Verdict::OverBound
+        }
+        Outcome::Planned | Outcome::Rejected if visits > limits.walk.of(len) => Verdict::OverWalk,
         Outcome::Planned | Outcome::Rejected => Verdict::Within,
     }
 }
 
 impl Measurement {
     pub fn verdict(&self) -> Verdict {
-        judge(self.len, self.allocs, self.visits, self.outcome)
+        self.verdict_under(&Limits::DEFAULT)
+    }
+
+    /// The verdict under `limits`.
+    pub fn verdict_under(&self, limits: &Limits) -> Verdict {
+        judge_under(limits, self.len, self.allocs, self.visits, self.outcome)
     }
 
     /// The outcome tag and verdict tag, for the digest.

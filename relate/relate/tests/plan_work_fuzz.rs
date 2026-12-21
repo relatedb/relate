@@ -8,7 +8,8 @@
 //! statement generator, a pure function of seed and index),
 //! `plan_work_fuzz/oracle.rs` (the allocation bound and its canary),
 //! `plan_work_fuzz/corpus.rs` (replay rows from past findings, with the
-//! expected-failure handoff), `plan_work_fuzz/smoke.rs` (the drivers).
+//! expected-failure handoff), `plan_work_fuzz/minimise.rs` (a finding shrunk
+//! to a paste-ready replay row), `plan_work_fuzz/smoke.rs` (the drivers).
 //!
 //! Own binary because it installs a `#[global_allocator]`
 //! (`docs/testing/test-binaries.md`), and its counters are process-global: the
@@ -42,6 +43,8 @@
 mod corpus;
 #[path = "plan_work_fuzz/generator.rs"]
 mod generator;
+#[path = "plan_work_fuzz/minimise.rs"]
+mod minimise;
 #[path = "plan_work_fuzz/oracle.rs"]
 mod oracle;
 #[path = "plan_work_fuzz/smoke.rs"]
@@ -72,10 +75,13 @@ fn plan_work_fuzz() {
     relate_test_support::run_with_big_stack(|| {
         oracle::canary();
         tck_seed::self_check();
+        minimise::self_check();
         assert_eq!(generator::input(5, 9), generator::input(5, 9));
 
         let (_db, mut conn) = oracle::warm_connection();
         let mut tally = smoke::Tally::new();
+        minimise::self_check_against_the_oracle(&mut conn);
+        minimise::self_check_a_real_finding(&mut conn);
         #[cfg(feature = "fuzz-counters")]
         walk_counter_sees_nesting(&mut conn);
 
@@ -98,7 +104,7 @@ fn plan_work_fuzz() {
         let finding = smoke::smoke(&mut conn, per_seed, &mut tally);
         println!("{}", tally.digest());
         if let Some(finding) = finding {
-            panic!("{}", finding.report());
+            panic!("{}", finding.report_minimised(&mut conn));
         }
     });
 }
@@ -115,7 +121,7 @@ fn plan_work_fuzz_nightly() {
         println!("plan-work-fuzz nightly: seed={seed} seconds={seconds}");
         println!("{}", tally.digest());
         match finding {
-            Some(finding) => panic!("{}", finding.report()),
+            Some(finding) => panic!("{}", finding.report_minimised(&mut conn)),
             None => println!("plan-work-fuzz nightly: no finding"),
         }
     });
