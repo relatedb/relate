@@ -217,8 +217,12 @@ must not join the transaction, use another `Connection` from the same
 
 Every statement passed to `Connection.query` and `Connection.classify` is subject to two hard input limits, enforced in the engine's parser before planning or execution:
 
-- **Query text size: 4 MiB (4 194 304 bytes).** The cap counts the UTF-8 bytes of one statement's text and is checked before lexing: a text of exactly 4 194 304 bytes is accepted, 4 194 305 bytes is refused.
-- **Nesting depth: 500.** Parser nesting (parenthesized expressions, list and map literals, `NOT` and unary-minus chains, function arguments, `CASE`, subqueries and similar) is capped at 500 levels; the front-end lowering boundary enforces the same cap again. The enclosing clause occupies levels of the 500, so the deepest nesting that is accepted depends on the construct and on the clauses around it (between 497 and 501 of the construct itself, for example 499 nested parentheses in `RETURN`), and one level more is refused.
+<!-- limits:begin -->
+- **[`query-text-bytes`](../../reference/limits.md#query-text-bytes): 4 MiB (4 194 304 bytes).** Largest query text the parser reads, checked before lexing. The count is exact: 4 194 304 bytes are accepted, 4 194 305 bytes are refused.
+- **[`nesting-depth`](../../reference/limits.md#nesting-depth): 500 levels.** Deepest expression or statement nesting the parser and the front accept.
+<!-- limits:end -->
+
+The enclosing clause occupies levels of the nesting limit, so the deepest nesting that is accepted depends on the construct and on the clauses around it (at the default, between 497 and 501 levels of the construct itself, for example 499 nested parentheses in `RETURN`), and one level more is refused. The front-end lowering boundary enforces the same limit again.
 
 A refused statement throws a `ClientException` (`Neo.ClientError.*`) with `getCode()` `Neo.ClientError.Statement.SyntaxError`, `getGqlStatus()` `42N06`, `getStage()` `Stage.COMPILE`, `getKind()` `"SyntaxError"`, `isRetryable()` `false` and a `getMessage()` that names the exceeded limit. The process never aborts and the connection stays usable.
 

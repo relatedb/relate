@@ -10,6 +10,7 @@ mod fixture_sync;
 mod gate_change;
 mod guards;
 mod invariants;
+mod limits_doc;
 mod lint_baseline;
 mod package_check;
 mod publish_closure;
@@ -45,6 +46,7 @@ Commands:
   check-vocabulary  Check that no benchmark vocabulary (labels, types, keys of the datasets and benchmark queries) is a string literal in engine code; --list prints the hits, --write-seed writes the first allowlist once
   check-claims      Check docs/claims.md against the repository: cited gates, ADR statuses and test paths exist, every live gate is cited, every block and not-backed row is complete
   check-invariants  Check the switchable-invariant use rules (ADR-0983); --inventory lists assertion sites; --artifact FILE... proves built files free of the unchecked witness
+  check-limits-doc  Check the generated limits documents against the limits table (--write regenerates; ADR-0996)
   check-guards      Run every repository guard from one table (--list, --only NAME); none stops the others
 
 Options:
@@ -142,6 +144,7 @@ fn main() -> ExitCode {
         Some("check-vocabulary") => vocab_leak::run(&args),
         Some("check-claims") => subcommand(&args, claims::HELP, claims::run),
         Some("check-guards") => guards::run(&args),
+        Some("check-limits-doc") => limits_doc::run(&args),
         Some(other) => usage_error(&format!("unknown command '{other}'")),
         None => usage_error("missing command"),
     }
@@ -301,6 +304,16 @@ relate/relate-storage/tests/fixtures/pre_adr0084_default_wal/. A file
 missing, extra, or drifted on either side prints as
 `<tree>/<rel-path>: <reason>` and exits 1; an unreadable tree exits 2.",
         run: |label, ctx| guard_verdict(label, fixture_sync::check(&ctx.root)),
+    },
+    BoundaryCheck {
+        label: "limits document guard",
+        help: "\
+Limits document guard (ADR-0996): docs/reference/limits.md and the
+`<!-- limits:begin -->` block of every docs/api/*/spec.md that has a
+\"Query input limits\" section must equal what relate-model/src/limits.rs
+renders. A drifted or marker-less file prints as `<path>: <reason>` and
+exits 1; `cargo xtask check-limits-doc --write` regenerates them.",
+        run: |label, ctx| guard_verdict(label, limits_doc::check(&ctx.root, false)),
     },
     BoundaryCheck {
         label: "wasm package guard",

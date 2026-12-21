@@ -6433,6 +6433,7 @@ name = "xtask"
 version = "1.7.1"
 dependencies = [
  "proc-macro2",
+ "relate-model",
  "serde",
  "serde_json",
  "syn 2.0.119",

@@ -138,19 +138,23 @@ analytics engine.
 
 ## Query and value nesting limits
 
-Query text is capped at 4 MiB and static nesting at 500 levels
-([ADR-0257](https://github.com/relatedb/relate/blob/main/docs/adr/0257-query-input-limits.md));
-violations are typed errors before lexing/parsing. Runtime values built by
-an expression are independently capped at **500 container levels**
+<!-- limits:begin -->
+- **[`query-text-bytes`](reference/limits.md#query-text-bytes): 4 MiB (4 194 304 bytes).** Largest query text the parser reads, checked before lexing. The count is exact: 4 194 304 bytes are accepted, 4 194 305 bytes are refused.
+- **[`nesting-depth`](reference/limits.md#nesting-depth): 500 levels.** Deepest expression or statement nesting the parser and the front accept.
+- **[`value-depth`](reference/limits.md#value-depth): 500 levels.** Deepest list or map nesting a value may reach; parameters on some surfaces are limited lower.
+- **[`nested-evaluation-passes`](reference/limits.md#nested-evaluation-passes): 1 000 000 passes.** Nested-evaluation passes one statement may spend.
+<!-- limits:end -->
+
+Violations of the query limits are typed errors before lexing and parsing
+([ADR-0257](https://github.com/relatedb/relate/blob/main/docs/adr/0257-query-input-limits.md)).
+A runtime value built by an expression is capped independently
 ([ADR-0462](https://github.com/relatedb/relate/blob/main/docs/adr/0462-value-nesting-depth.md)):
-a dynamically built list or map nested past that — e.g. a `reduce`
-accumulator that wraps itself in a new list each iteration — fails with the
-typed `ValueDepthExceeded` error instead of building a value that overflows
-a later recursive walk. Exactly 500 levels are accepted. A statement that
-nests evaluations (nested `CALL`/`EXISTS`/`FOREACH`) is additionally bounded
-by the fixed 1 000 000-pass per-statement budget (ADR-0395, raised
-from 100 000 by ADR-0670). All three limits
-are fixed: no option or environment override.
+a dynamically built list or map nested past the limit, for example a `reduce`
+accumulator that wraps itself in a new list each iteration, fails with the
+typed `ValueDepthExceeded` error instead of building a value that overflows a
+later recursive walk, and a value exactly at the limit is accepted. The
+nested-evaluation budget was raised from 100 000 passes by ADR-0670 (ADR-0395
+introduced it). These limits are fixed: no option or environment override.
 
 The nested-evaluation budget counts passes of a nested body across the whole
 statement: a `CALL (x) { RETURN x AS y }` run once per row of
@@ -195,8 +199,8 @@ statement runs.
 |---|---|
 | What it protects | The process from accidental exponential traversal work (every walker runs on an explicit heap stack; native stack overflow is no longer a hazard). |
 | Knob | `--max-traversal-depth N`, `RELATE_MAX_TRAVERSAL_DEPTH`, or `OpenOptions::max_traversal_depth`. |
-| Default | 500 hops. Valid values are 1 through 10000 ([ADR-0843](https://github.com/relatedb/relate/blob/main/docs/adr/0843-engine-aware-traversal-depth-limit.md)). |
-| Action | Lower the path bound, or raise the knob (up to 10000). Every traversal engine in Relate uses an explicit heap stack, so raising the knob is stack-safe on every surface including WebAssembly. |
+| Default | The [`traversal-depth`](reference/limits.md#traversal-depth) row; valid values run from 1 up to the [`traversal-depth-ceiling`](reference/limits.md#traversal-depth-ceiling) row ([ADR-0843](https://github.com/relatedb/relate/blob/main/docs/adr/0843-engine-aware-traversal-depth-limit.md)). |
+| Action | Lower the path bound, or raise the knob (up to the ceiling). Every traversal engine in Relate uses an explicit heap stack, so raising the knob is stack-safe on every surface including WebAssembly. |
 
 Trail-or-stricter shortest-path selectors (`ANY SHORTEST`, `ALL SHORTEST`,
 `SHORTEST k`, `SHORTEST k GROUPS`) and `shortestPath(...)` /
@@ -207,26 +211,24 @@ they run on the iterative BFS shortest-route engine and are bounded by the
 live relationship count. `WALK` and `REPEATABLE ELEMENTS` patterns remain
 subject to `max_traversal_depth`. Neo4j has no equivalent traversal ceiling,
 so a non-shortest-path query ported from Neo4j with an explicit bound above
-500 needs the knob raised.
+the default needs the knob raised.
 
 ## Setting limits per surface
 
 The limits that have a setting use one name per surface and one default on
-every surface — native and WebAssembly alike (WebAssembly has no process
+every surface — native and WebAssembly alike; the values are in the [limits reference](reference/limits.md). The query text, nesting and nested-evaluation limits have no setting (WebAssembly has no process
 environment, so its options object is the only source):
 
 | Limit | Default | CLI / `serve` | Rust `OpenOptions` | Python | WebAssembly `options` |
 |---|---|---|---|---|---|
-| Expression memory (per built value) | 256 MiB | `--expression-memory-limit SIZE` | `expression_memory_limit` | `RELATE_EXPRESSION_MEMORY_LIMIT` before `connect()` | `expressionMemoryLimit` (bytes; `0` = no cap) |
-| Explicit traversal bound | 500 hops (1–10000) | `--max-traversal-depth N` | `max_traversal_depth` | `RELATE_MAX_TRAVERSAL_DEPTH` before `connect()` | `maxTraversalDepth` |
+| Expression memory (per built value) | [`expression-budget-bytes`](reference/limits.md#expression-budget-bytes) | `--expression-memory-limit SIZE` | `expression_memory_limit` | `RELATE_EXPRESSION_MEMORY_LIMIT` before `connect()` | `expressionMemoryLimit` (bytes; `0` = no cap) |
+| Explicit traversal bound | [`traversal-depth`](reference/limits.md#traversal-depth), up to the [ceiling](reference/limits.md#traversal-depth-ceiling) | `--max-traversal-depth N` | `max_traversal_depth` | `RELATE_MAX_TRAVERSAL_DEPTH` before `connect()` | `maxTraversalDepth` |
 | Live graph + index | unlimited | `--logical-graph-size-limit SIZE` | `logical_graph_size_limit` | `RELATE_LOGICAL_GRAPH_SIZE_LIMIT` | `logicalGraphSizeLimit` |
 | Concurrent workspace pool | admission off | `--concurrent-logical-workspace-limit SIZE` | `concurrent_logical_workspace_limit` | `RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT` | `concurrentLogicalWorkspaceLimit` |
 | Statement run time | none | `--timeout DURATION` | `Connection::set_statement_timeout` | `Connection.statement_timeout` | none (no timer thread in the browser build) |
-| Nested evaluations per statement | 1 000 000 | none | none | none | none |
-| Query text size / static nesting / value nesting | 4 MiB / 500 / 500 | none | none | none | none |
 
 Every environment variable above is also the CLI default when the flag is
-absent (`--max-traversal-depth` > `RELATE_MAX_TRAVERSAL_DEPTH` > 500), and
+absent (`--max-traversal-depth` > `RELATE_MAX_TRAVERSAL_DEPTH` > the default), and
 an embedded open (`Database::open`, Python `relate.connect`) reads it once,
 when the connection opens: set it before `relate.connect(...)`. Refusal messages name the CLI spelling of a knob; on
 another surface use the matching cell of the table. The error class differs

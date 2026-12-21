@@ -66,7 +66,7 @@ impl Needs {
 pub(crate) const GUARDS: &[Guard] = &[
     Guard {
         name: "check-boundaries",
-        checks: "dependency edges (ADR-0103 R1-R5, R7-R9), executor Vec<Row>, fixture copy, wasm package, publish closure",
+        checks: "dependency edges (ADR-0103 R1-R5, R7-R9), executor Vec<Row>, fixture copy, wasm package, limits documents, publish closure",
         needs: Needs::Tree,
         fix: Fix {
             rule: "ADR-0103",
@@ -163,6 +163,10 @@ const NOT_GUARDS: &[(&str, &str)] = &[
     (
         "check-guards",
         "this verb: it runs the guards, it is not one",
+    ),
+    (
+        "check-limits-doc",
+        "its check is a row of check-boundaries (the limits document guard); this verb adds --write to regenerate",
     ),
     (
         "check-package",

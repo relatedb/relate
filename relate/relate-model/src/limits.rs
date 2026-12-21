@@ -347,7 +347,7 @@ limits! {
     },
     NestedEvaluationPasses {
         name: "nested-evaluation-passes",
-        class: Internal,
+        class: Resource,
         value: LimitValue::Fixed(NESTED_EVALUATION_PASSES),
         unit: Passes,
         refusal: RUNTIME_42000,

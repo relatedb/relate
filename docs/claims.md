@@ -83,7 +83,7 @@ Rows that exist but carry caveats the page repeats: [gate: Query latency] is adv
 
 ### Limits
 **Claims.** Every cap (query size, nesting, value depth, traversal depth, WAL payload, graph size, per-surface body and message caps) is accepted at N and refused at N+1 with a typed error ([ADR-0257 accepted]).
-**Backed by.** [gate: Cap boundary tables]; [gate: wasm host-stack budget] for the wasm construct caps.
+**Backed by.** [gate: Cap boundary tables]; [gate: wasm host-stack budget] for the wasm construct caps; [gate: Limits documents] (the published limits reference and every spec's limits block equal the limits table, [ADR-0996 accepted]).
 **Not claimed.** One limits registry; value-depth parity across surfaces (U6).
 
 ### Repository process
