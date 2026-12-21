@@ -389,3 +389,8 @@ policy above is unchanged.
 `ref-comparison/ALL`, `ref-property-base/ALL`) from the modifier-wins list to
 accepted: after `RETURN`/`WITH`, `ALL` is a variable when no return item can
 follow it. `DISTINCT` and the other rows keep the decision above.
+
+[ADR-1005](./1005-not-and-distinct-as-variables.md) moves the remaining 14 `NOT`
+and `DISTINCT` reference rows from the exception list to accepted: `DISTINCT`
+after `RETURN`/`WITH` is a variable when no return item can follow, and `NOT` in
+expression position is a variable when no operand expression can follow.

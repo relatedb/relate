@@ -476,36 +476,41 @@ impl<'a> Parser<'a> {
         })))
     }
 
+    /// Whether an expression item can follow a projection modifier (`DISTINCT`
+    /// or `ALL`) directly after `RETURN`/`WITH` (ADR-0792, ADR-1005). When the
+    /// next token ends the item — a `,`, a member access `.`, an infix-only
+    /// operator, or the clause-end set `group_by_ends_clause` reads (`AS`, a
+    /// tail or clause keyword, the statement end) — no item can follow, so the
+    /// word is an ordinary variable being projected (`RETURN all`, `RETURN distinct`).
+    fn projection_modifier_item_follows(&self) -> bool {
+        let next = self.peek_at(1).ty;
+        !(self.group_by_ends_clause(1)
+            || matches!(next, TokenType::Comma | TokenType::Dot)
+            || next.is_infix_only_operator())
+    }
+
     /// CIP-199: consumes an optional `ALL` projection modifier directly
     /// after `RETURN`/`WITH` (explicit non-DISTINCT; semantically identical
     /// to omitting it -- `distinct: false` is already the default this is
     /// called from). `ALL` is the modifier only when a return item can
-    /// follow it (ADR-0792): `ALL(` starts the `all(x IN ... WHERE ...)`
-    /// quantifier expression, and when the next token ends the item -- a
-    /// `,`, a member access `.`, an infix-only operator, or the clause-end
-    /// set `group_by_ends_clause` reads (`AS`, a tail or clause keyword, the
-    /// statement end) -- `ALL` is an ordinary variable being projected
-    /// (`WITH 1 AS all RETURN all`), the keyword-priority rule
-    /// [`Self::distinct_is_modifier`] applies to `DISTINCT` before `AS`.
+    /// follow it (ADR-0792).
     /// `RETURN ALL DISTINCT ...` stays a syntax error either way: `DISTINCT`
     /// is neither a return item nor a token that can follow a variable.
     pub(super) fn consume_return_all_modifier(&mut self) {
-        let next = self.peek_at(1).ty;
-        let item_follows = !(self.group_by_ends_clause(1)
-            || matches!(next, TokenType::Comma | TokenType::Dot)
-            || next.is_infix_only_operator());
-        if self.all_is_set_quantifier() && item_follows {
+        if self.all_is_set_quantifier() && self.projection_modifier_item_follows() {
             self.next_token();
         }
     }
 
-    /// `DISTINCT` directly after `RETURN`/`WITH` is the row modifier unless
-    /// the token after it is `AS` — then it is an ordinary variable being
-    /// aliased (`LET DISTINCT = 1 RETURN DISTINCT AS x`, Neo4j
-    /// `LetAcceptance` [17]). Keyword priority: a name usable as an
-    /// expression is read as one when the modifier reading cannot continue.
+    /// `DISTINCT` directly after `RETURN`/`WITH` is the row modifier when a
+    /// return item can follow, or when followed immediately by another
+    /// `DISTINCT` (`RETURN DISTINCT DISTINCT` parses as `distinct: true` with
+    /// item `Variable("DISTINCT")`) (ADR-1005). Otherwise it is an ordinary
+    /// variable being projected (`RETURN distinct`, `WITH distinct RETURN 1`).
     fn distinct_is_modifier(&self) -> bool {
-        self.peek_type() == TokenType::DISTINCT && self.peek_at(1).ty != TokenType::AS
+        self.peek_type() == TokenType::DISTINCT
+            && (self.peek_at(1).ty == TokenType::DISTINCT
+                || self.projection_modifier_item_follows())
     }
 
     /// The `DISTINCT` / `ALL` modifier after `RETURN` / `WITH`: true for

@@ -61,3 +61,10 @@ analysis (`RETURN all` with nothing in scope), as in Neo4j.
 - `RETURN ALL` alone no longer fails at parse time; it fails as an undefined
   variable, the Neo4j outcome.
 - `DISTINCT` and `NOT` keep ADR-0191's decision.
+
+## Later references
+
+[ADR-1005](./1005-not-and-distinct-as-variables.md) moves `DISTINCT` and `NOT`
+from ADR-0191's exception list to accepted: `DISTINCT` after `RETURN` or `WITH`
+shares the lookahead predicate with `ALL` when no return item can follow, and
+`NOT` in expression position is a variable when no operand expression can follow.

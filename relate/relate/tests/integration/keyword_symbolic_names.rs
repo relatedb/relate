@@ -117,3 +117,98 @@ fn all_is_a_variable_when_no_item_follows() {
         vec![vec![Value::Bool(true)]]
     );
 }
+
+/// ADR-1005: `not` and `distinct` are variables when no operand or return item
+/// follows. `MATCH (NOT) RETURN NOT`, `MATCH (DISTINCT) RETURN DISTINCT`,
+/// their EXPLAIN queries, and all retired reference shapes execute end-to-end.
+#[test]
+fn not_and_distinct_are_variables_when_no_item_follows() {
+    let mut c = connection();
+
+    // EXPLAIN statements
+    assert!(c.query("EXPLAIN MATCH (NOT) RETURN NOT").is_ok());
+    assert!(c.query("EXPLAIN MATCH (DISTINCT) RETURN DISTINCT").is_ok());
+
+    // MATCH statements
+    run(&mut c, "CREATE (:NotNode {p: 42}), (:DistinctNode {p: 99})");
+    assert_eq!(
+        rows(&mut c, "MATCH (not:NotNode) RETURN not.p"),
+        vec![vec![Value::Int(42)]]
+    );
+    assert_eq!(
+        rows(&mut c, "MATCH (distinct:DistinctNode) RETURN distinct.p"),
+        vec![vec![Value::Int(99)]]
+    );
+
+    // WITH ... RETURN
+    assert_eq!(
+        rows(&mut c, "WITH 1 AS not RETURN not"),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        rows(&mut c, "WITH 1 AS distinct RETURN distinct"),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        rows(&mut c, "WITH 1 AS not WITH not RETURN not"),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        rows(&mut c, "WITH 1 AS distinct WITH distinct RETURN distinct"),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        rows(&mut c, "WITH 1 AS not, 2 AS x WITH x, not RETURN not"),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        rows(&mut c, "WITH 1 AS distinct RETURN distinct < 2"),
+        vec![vec![Value::Bool(true)]]
+    );
+    assert_eq!(
+        rows(&mut c, "WITH 1 AS not RETURN not < 2"),
+        vec![vec![Value::Bool(true)]]
+    );
+    assert_eq!(
+        rows(&mut c, "WITH {p: 1} AS distinct RETURN distinct.p"),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        rows(&mut c, "WITH {p: 1} AS not RETURN not.p"),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        rows(&mut c, "WITH -1 AS not RETURN abs(not)"),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        rows(&mut c, "WITH 1 AS not RETURN count(not)"),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        rows(&mut c, "WITH 1 AS not WHERE not = 1 RETURN 1"),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        rows(&mut c, "WITH 1 AS not RETURN 1 AS x ORDER BY not"),
+        vec![vec![Value::Int(1)]]
+    );
+    assert_eq!(
+        rows(&mut c, "WITH 1 AS not RETURN [not, 2]"),
+        vec![vec![Value::List(vec![Value::Int(1), Value::Int(2)].into())]]
+    );
+    assert_eq!(
+        rows(&mut c, "WITH 1 AS distinct RETURN DISTINCT distinct"),
+        vec![vec![Value::Int(1)]]
+    );
+
+    // Operator and modifier meanings are preserved
+    assert_eq!(
+        rows(&mut c, "RETURN NOT true"),
+        vec![vec![Value::Bool(false)]]
+    );
+    assert_eq!(
+        rows(&mut c, "UNWIND [1, 1, 2] AS x RETURN DISTINCT x ORDER BY x"),
+        vec![vec![Value::Int(1)], vec![Value::Int(2)]]
+    );
+}

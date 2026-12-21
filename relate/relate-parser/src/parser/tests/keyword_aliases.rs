@@ -16,40 +16,27 @@ use relate_names::SmallName;
 /// are reference rows): the 14 rows whose existing meaning wins and so stay
 /// syntax errors (`NOT` and `DISTINCT` spellings) plus the 16
 /// over-acceptance rows (literal and set-quantifier spellings Relate
-/// accepts where Neo4j rejects). Each exception row keeps the `relate`
-/// outcome recorded in `probe.tsv`; every other row of the two groups with
-/// `neo4j=accepted` parses.
-const EXCEPTION_IDS: [&str; 30] = [
-    "ref-aggregate-arg/NOT",
+/// accepts where Neo4j rejects; ADR-0792 retired the 4 `ALL` reference
+/// rows; ADR-1005 retired the 14 `NOT` and `DISTINCT` reference rows). Each
+/// exception row keeps the `relate` outcome recorded in `probe.tsv`; every
+/// other row of the two groups with `neo4j=accepted` parses.
+const EXCEPTION_IDS: [&str; 16] = [
     "ref-arithmetic/FALSE",
     "ref-arithmetic/TRUE",
-    "ref-comparison/DISTINCT",
-    "ref-comparison/NOT",
     "ref-function-arg/ALL",
     "ref-function-arg/DISTINCT",
     "ref-function-arg/FALSE",
-    "ref-function-arg/NOT",
     "ref-function-arg/TRUE",
-    "ref-list-element/NOT",
-    "ref-order-by/NOT",
-    "ref-property-base/DISTINCT",
     "ref-property-base/FALSE",
     "ref-property-base/INF",
     "ref-property-base/INFINITY",
     "ref-property-base/NAN",
-    "ref-property-base/NOT",
     "ref-property-base/TRUE",
-    "ref-return-bare/DISTINCT",
-    "ref-return-bare/NOT",
     "ref-subscript-base/FALSE",
     "ref-subscript-base/INF",
     "ref-subscript-base/INFINITY",
     "ref-subscript-base/NAN",
     "ref-subscript-base/TRUE",
-    "ref-where/NOT",
-    "ref-with-after-comma/NOT",
-    "ref-with-first/DISTINCT",
-    "ref-with-first/NOT",
 ];
 
 /// The first item of a statement's (single) RETURN clause.
@@ -155,7 +142,7 @@ fn probe_alias_and_reference_rows_parse_as_decided() {
             );
         }
     }
-    assert_eq!(accepted_checked, 1161, "neo4j-accepted non-exception rows");
+    assert_eq!(accepted_checked, 1175, "neo4j-accepted non-exception rows");
     assert_eq!(exception_checked, EXCEPTION_IDS.len(), "exception rows");
 }
 
@@ -307,15 +294,9 @@ fn keyword_reference_existing_meanings_keep_priority() {
         other => panic!("expected 1 + 2, got {other:?}"),
     }
 
-    // The resolutions rows that keep a syntax error.
-    for query in [
-        "RETURN distinct",
-        "WITH distinct RETURN 1",
-        "RETURN count(distinct)",
-        "RETURN not",
-    ] {
-        assert!(parse(query).is_err(), "{query:?} must stay a syntax error");
-    }
+    // The resolutions rows that keep a syntax error (ADR-1005 retired
+    // RETURN distinct, WITH distinct, and RETURN not).
+    assert!(parse("RETURN count(distinct)").is_err());
 
     // ADR-0191 pins the operator spelling `RETURN NOT + 1` as a syntax
     // error (KeywordSymbolicNames [34]); a unary plus directly after NOT
@@ -372,6 +353,147 @@ fn all_without_a_return_item_is_a_variable() {
             other => panic!("{query:?}: expected an infix expression, got {other:?}"),
         }
     }
+}
+
+/// ADR-1005: `DISTINCT` without a return item following, and `NOT` without
+/// an operand following, are variables; `RETURN DISTINCT 1` and `RETURN NOT 1`
+/// keep their modifier and operator meanings respectively.
+#[test]
+fn not_and_distinct_without_operand_or_return_item_are_variables() {
+    // EXPLAIN MATCH (NOT) RETURN NOT and EXPLAIN MATCH (DISTINCT) RETURN DISTINCT
+    assert!(parse("EXPLAIN MATCH (NOT) RETURN NOT").is_ok());
+    assert!(parse("EXPLAIN MATCH (DISTINCT) RETURN DISTINCT").is_ok());
+
+    // Bare RETURN
+    assert_eq!(
+        return_expr(&parse_ok("WITH 1 AS `NOT` RETURN NOT")),
+        &Expr::unspanned(ExprKind::Variable("NOT".into()))
+    );
+    assert_eq!(
+        return_expr(&parse_ok("WITH 1 AS `DISTINCT` RETURN DISTINCT")),
+        &Expr::unspanned(ExprKind::Variable("DISTINCT".into()))
+    );
+
+    // WITH first
+    assert!(parse("WITH 1 AS `NOT` WITH NOT RETURN 1").is_ok());
+    assert!(parse("WITH 1 AS `DISTINCT` WITH DISTINCT RETURN 1").is_ok());
+
+    // WITH after comma
+    assert!(parse("WITH 1 AS `NOT`, 2 AS x WITH x, NOT RETURN 1").is_ok());
+
+    // Function arg
+    match &return_expr(&parse_ok("WITH 1 AS `NOT` RETURN abs(NOT)")).kind {
+        ExprKind::FunctionCall(f) => {
+            assert_eq!(f.name, "abs");
+            assert_eq!(
+                f.args,
+                vec![Expr::unspanned(ExprKind::Variable("NOT".into()))]
+            );
+        }
+        other => panic!("expected abs(NOT), got {other:?}"),
+    }
+
+    // Aggregate arg
+    match &return_expr(&parse_ok("WITH 1 AS `NOT` RETURN count(NOT)")).kind {
+        ExprKind::FunctionCall(f) => {
+            assert_eq!(f.name, "count");
+            assert!(!f.distinct);
+            assert_eq!(
+                f.args,
+                vec![Expr::unspanned(ExprKind::Variable("NOT".into()))]
+            );
+        }
+        other => panic!("expected count(NOT), got {other:?}"),
+    }
+
+    // WHERE comparison
+    assert!(parse("WITH 1 AS `NOT` WHERE NOT = 1 RETURN 1").is_ok());
+
+    // ORDER BY
+    assert!(parse("WITH 1 AS `NOT` RETURN 1 AS x ORDER BY NOT").is_ok());
+
+    // Property base
+    assert!(parse("WITH {p: 1} AS `NOT` RETURN NOT.p").is_ok());
+    assert!(parse("WITH {p: 1} AS `DISTINCT` RETURN DISTINCT.p").is_ok());
+
+    // List element
+    assert!(parse("WITH 1 AS `NOT` RETURN [NOT, 2]").is_ok());
+
+    // Comparison operand
+    match &return_item(&parse_ok("WITH 1 AS `NOT` RETURN NOT < 2"))
+        .expr
+        .kind
+    {
+        ExprKind::Comparison(c) => {
+            assert_eq!(c.left, Expr::unspanned(ExprKind::Variable("NOT".into())));
+        }
+        other => panic!("expected comparison, got {other:?}"),
+    }
+    match &return_item(&parse_ok("WITH 1 AS `DISTINCT` RETURN DISTINCT < 2"))
+        .expr
+        .kind
+    {
+        ExprKind::Comparison(c) => {
+            assert_eq!(
+                c.left,
+                Expr::unspanned(ExprKind::Variable("DISTINCT".into()))
+            );
+        }
+        other => panic!("expected comparison, got {other:?}"),
+    }
+
+    // CASE ... THEN NOT ELSE ... END
+    assert!(parse("WITH 1 AS `NOT` RETURN CASE WHEN true THEN NOT ELSE 0 END").is_ok());
+
+    // Parenthesized (NOT)
+    assert_eq!(
+        return_expr(&parse_ok("WITH 1 AS `NOT` RETURN (NOT)")),
+        &Expr::unspanned(ExprKind::Paren(Box::new(Expr::unspanned(
+            ExprKind::Variable("NOT".into())
+        ))))
+    );
+
+    // NOT * 2
+    match &return_item(&parse_ok("WITH 1 AS `NOT` RETURN NOT * 2"))
+        .expr
+        .kind
+    {
+        ExprKind::Binary(b) => {
+            assert_eq!(b.op, "*");
+            assert_eq!(b.left, Expr::unspanned(ExprKind::Variable("NOT".into())));
+        }
+        other => panic!("expected NOT * 2, got {other:?}"),
+    }
+
+    // NOT NOT
+    match &return_expr(&parse_ok("WITH true AS `NOT` RETURN NOT NOT")).kind {
+        ExprKind::Unary(u) => {
+            assert_eq!(u.op, "NOT");
+            assert_eq!(u.expr, Expr::unspanned(ExprKind::Variable("NOT".into())));
+        }
+        other => panic!("expected NOT NOT, got {other:?}"),
+    }
+
+    // RETURN DISTINCT * and RETURN DISTINCT 1 keep modifier
+    assert!(return_clause(&parse_ok("RETURN DISTINCT *")).distinct);
+    assert!(return_clause(&parse_ok("RETURN DISTINCT 1")).distinct);
+
+    // RETURN DISTINCT DISTINCT parses as modifier + variable
+    let distinct_distinct = parse_ok("WITH 1 AS `DISTINCT` RETURN DISTINCT DISTINCT");
+    let ret = return_clause(&distinct_distinct);
+    assert!(ret.distinct);
+    assert_eq!(
+        ret.items[0].expr,
+        Expr::unspanned(ExprKind::Variable("DISTINCT".into()))
+    );
+
+    // RETURN DISTINCT + 1 parses as distinct modifier + unary plus 1
+    let dist_plus = parse_ok("RETURN DISTINCT + 1");
+    assert!(return_clause(&dist_plus).distinct);
+
+    // Syntax error pins remain
+    assert!(parse("RETURN NOT + 1").is_err());
+    assert!(parse("RETURN count(distinct)").is_err());
 }
 
 /// ADR-0191 Decision point 6: CASE/COUNT/EXISTS/COLLECT/REDUCE keep their
