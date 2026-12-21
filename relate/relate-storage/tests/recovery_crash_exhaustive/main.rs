@@ -298,10 +298,24 @@ fn inv_dur_1_h3_zero_filled_tail_confirmed() {
     assert_reproduces(entry(Hyp::H3));
 }
 
-/// H5 (INV-DUR-1): a crash between creating and writing the first segment.
+/// INV-DUR-1: every crash image of the creating open — including one cut
+/// between creating the first segment and writing its magic — recovers.
 #[test]
-fn inv_dur_1_h5_first_segment_creation_crash_confirmed() {
-    assert_reproduces(entry(Hyp::H5));
+fn inv_dur_1_a_torn_first_segment_creation_recovers_empty() {
+    let found = explore(
+        &[],
+        SnapshotCodecKind::Json,
+        Disk::Memory,
+        &PersistenceBound::default(),
+        Depth::Recovery,
+        &mut Seen::default(),
+    );
+    assert!(
+        found.is_empty(),
+        "INV-DUR-1: {} finding(s); first: {:#?}",
+        found.len(),
+        found.first()
+    );
 }
 
 /// H7 (INV-DUR-1): two relaxed rotations can leave an empty segment below the

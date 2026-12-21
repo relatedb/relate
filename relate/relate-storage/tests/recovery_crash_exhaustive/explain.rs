@@ -19,9 +19,6 @@ pub enum Hyp {
     H1,
     /// A zero-filled extended tail.
     H3,
-    /// A crash inside the creation of the first segment leaves a store that
-    /// will not open (found by the model, not in the design).
-    H5,
     /// A relaxed rotation leaves an empty segment that is not the highest;
     /// the open refuses it (found by the model).
     H7,
@@ -78,7 +75,7 @@ impl ExpectedFailure {
 
 /// The confirmed defects. The list may only shrink: the driver fails when an
 /// entry stops reproducing, and fails on any finding no entry explains.
-pub const EXPECTED_FAILURES: [ExpectedFailure; 5] = [
+pub const EXPECTED_FAILURES: [ExpectedFailure; 4] = [
     ExpectedFailure {
         hypothesis: Hyp::H1,
         ticket: "REL8-3879",
@@ -98,16 +95,6 @@ pub const EXPECTED_FAILURES: [ExpectedFailure; 5] = [
         codec: SnapshotCodecKind::Json,
         strict_posix_only: false,
         zero_fill: true,
-    },
-    ExpectedFailure {
-        hypothesis: Hyp::H5,
-        ticket: "REL8-3883",
-        invariant: Invariant::Dur1,
-        summary: "a crash between creating and writing the first segment leaves a store that fails to open",
-        minimal: &[],
-        codec: SnapshotCodecKind::Json,
-        strict_posix_only: false,
-        zero_fill: false,
     },
     ExpectedFailure {
         hypothesis: Hyp::H7,
@@ -262,14 +249,6 @@ fn shape(hyp: Hyp) -> Shape {
             required: &[Kind::OpenFailed],
             enabled_by: any_sequence,
         },
-        // The creating open, or a recovery open that creates a segment, cut
-        // before the magic is written: the image that cannot open is the
-        // finding's (the inner image for a crash inside the open).
-        Hyp::H5 => Shape {
-            allowed: &[Kind::OpenFailed, Kind::CrashInsideOpen],
-            required: &[],
-            enabled_by: any_sequence,
-        },
         Hyp::H7 => Shape {
             allowed: &[Kind::OpenFailed],
             required: &[Kind::OpenFailed],
@@ -330,11 +309,6 @@ fn structural(model: &Model, trace: &[VfsEvent], steps: &[Step], finding: &Findi
             .or_else(|| shows(Hyp::H1));
     }
     let segments = wal_segments(&img);
-    if let [(_, len)] = segments[..] {
-        if len < relate_storage::MAGIC.len() {
-            return shows(Hyp::H5);
-        }
-    }
     let below_highest = &segments[..segments.len().saturating_sub(1)];
     if below_highest
         .iter()

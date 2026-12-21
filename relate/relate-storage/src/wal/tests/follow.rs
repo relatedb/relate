@@ -1,6 +1,7 @@
 //! The read-only follower's tests: polling over a short or torn highest
-//! segment, and the read-only open's refusal of a short sole segment. Split
-//! from the open-path module, which owns the writable constructors.
+//! segment, and the read-only open's refusal of a non-prefix short sole
+//! first segment. Split from the open-path module, which owns the writable
+//! constructors.
 
 use super::*;
 
@@ -90,14 +91,13 @@ fn readonly_open_on_short_highest_segment_polls_after_repair() {
     let _ = assert_repaired_segment_delivers(&mut follower, 1);
 }
 
-/// A read-only open over a WAL whose *sole* segment is shorter than its
-/// magic fails: with no verified predecessor the short header cannot be a
-/// fresh rotate's, so it is reported as truncation, not tolerated as
-/// frameless.
+/// A read-only open over a sole first segment whose short header is not a
+/// torn magic prefix fails: the tolerance admits only a torn creation or
+/// rotation, and corruption is never frameless.
 #[test]
-fn readonly_open_rejects_a_short_sole_segment() {
+fn readonly_open_rejects_a_non_prefix_short_sole_segment() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("00000001.log"), &MAGIC[..3]).unwrap();
+    std::fs::write(dir.path().join("00000001.log"), b"MZ").unwrap();
     match Wal::open_readonly(
         Arc::new(NativeVfs::new(dir.path())),
         "",
@@ -108,8 +108,12 @@ fn readonly_open_rejects_a_short_sole_segment() {
             err.to_string().contains("truncated WAL magic"),
             "unexpected error: {err}"
         ),
-        Ok(_) => panic!("a short sole segment must fail a read-only open"),
+        Ok(_) => panic!("a non-prefix short sole segment must fail a read-only open"),
     }
+    assert_eq!(
+        std::fs::read(dir.path().join("00000001.log")).unwrap(),
+        b"MZ"
+    );
 }
 
 /// A highest segment appearing after a clean read-only open, whose short

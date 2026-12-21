@@ -77,8 +77,9 @@ pub(super) fn write_empty_segment(vfs: &dyn Vfs, prefix: &str) -> Result<String>
 /// The one classification of a highest segment shorter than the magic,
 /// shared by writable repair, the read-only skip and the live follower:
 /// `true` when the segment's entire contents are empty or a proper prefix
-/// of the magic — a torn rotate, which cannot include even a frame header —
-/// and `false` for any other short header, which is corruption everywhere.
+/// of the magic — a torn creation or rotation, which cannot include even a
+/// frame header — and `false` for any other short header, which is corruption
+/// everywhere.
 /// Complete headers are `false` too: the normal scanner owns them.
 pub(super) fn is_torn_short_magic(vfs: &dyn Vfs, path: &str) -> Result<bool> {
     if vfs.metadata(path)?.len >= MAGIC.len() as u64 {
@@ -89,11 +90,11 @@ pub(super) fn is_torn_short_magic(vfs: &dyn Vfs, path: &str) -> Result<bool> {
 }
 
 /// Called only on the highest segment after every predecessor scanned cleanly.
-/// A torn rotate — the segment created but stopped before its header was
-/// written, or holding a proper magic prefix — is completed to a whole magic
-/// through an atomic replacement. Mismatching and complete headers are left
-/// to the normal scanner, which handles complete headers and all frame
-/// corruption.
+/// A torn creation or rotation — the segment created but stopped before its
+/// header was written, or holding a proper magic prefix — is completed to a
+/// whole magic through an atomic replacement. Mismatching and complete headers
+/// are left to the normal scanner, which handles complete headers and all
+/// frame corruption.
 pub(super) fn repair_short_new_magic(vfs: &dyn Vfs, path: &str) -> Result<()> {
     // ADR-0120 §4: a repaired short header always becomes `MDBWAL03` — the
     // segment holds no frames, so no ontology op can ever be appended to it.
@@ -567,12 +568,15 @@ pub(super) fn scan_segments(
     let mut recovery = Recovery::new(checkpoint_lsn, mode);
     let closed = scan_closed_segments(vfs, prefix, closed_ids, &mut recovery, &mut last_commit_ts)?;
     let path = segment_path(prefix, current_id);
+    // The one short-header interpretability rule lives on scan_active_segment.
+    let short_header_interpretable =
+        !closed_ids.is_empty() || current_id == FIRST_SEGMENT_ID || checkpoint_lsn > 0;
     let mut current_commits = 0u64;
     let scan = scan_active_segment(
         vfs,
         &path,
         current_id,
-        !closed_ids.is_empty(),
+        short_header_interpretable,
         mode,
         &mut last_commit_ts,
         |rec| {
@@ -638,30 +642,35 @@ fn scan_closed_segments(
     Ok(closed)
 }
 
-/// The active segment owns every mode-dependent distinction: writable
-/// recovery repairs a torn new magic (only with a verified predecessor);
-/// read-only follow skips a torn highest segment on a multi-segment WAL as
-/// frameless, while any other short header — and a *sole* segment shorter
-/// than the magic, torn or not, without a predecessor to prove the rotate —
-/// falls through to `scan_seg`'s truncated-magic error. `on_record` sees
-/// every delivered record.
+/// The active segment owns every mode-dependent distinction: a highest
+/// segment shorter than the magic, empty or a proper magic prefix, holds no
+/// frame and is interpretable as a torn creation or rotation artifact only
+/// when a clean predecessor proves a torn rotate, it is the first segment (a
+/// torn store creation), or a published checkpoint covers the missing
+/// predecessors (recycled or entry-lost after publication). Writable recovery
+/// repairs an interpretable one and read-only follow skips it as frameless.
+/// Otherwise a sole short non-first segment without a checkpoint is refused:
+/// without a manifest it means directory damage outside the crash model, and
+/// opening as a fresh store would present an empty store where data may have
+/// existed. Any non-prefix short content falls through to `scan_seg`'s
+/// truncated-magic hard error. `on_record` sees every delivered record.
 fn scan_active_segment(
     vfs: &dyn Vfs,
     path: &str,
     id: u32,
-    predecessor_verified: bool,
+    short_header_interpretable: bool,
     mode: ScanMode,
     last_commit_ts: &mut u64,
     mut on_record: impl FnMut(&WalRecord),
 ) -> Result<SegScan> {
-    // A short highest header is interpretable only with a verified
-    // predecessor — the one load-bearing precondition both modes share.
-    if predecessor_verified {
+    if is_torn_short_magic(vfs, path)? {
+        if !short_header_interpretable {
+            return Err(Error::storage(format!(
+                "sole WAL segment {path} is shorter than its magic and no checkpoint covers the missing segments"
+            )));
+        }
         match mode {
-            ScanMode::ReadOnly if is_torn_short_magic(vfs, path)? => {
-                return Ok(SegScan::frameless());
-            }
-            ScanMode::ReadOnly => {}
+            ScanMode::ReadOnly => return Ok(SegScan::frameless()),
             ScanMode::Writable => repair_short_new_magic(vfs, path)?,
         }
     }

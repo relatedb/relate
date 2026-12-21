@@ -344,23 +344,6 @@ fn short_magic_repair_requires_clean_predecessor() {
     }
 }
 
-/// A sole segment shorter than the magic — empty or an incomplete prefix — cannot
-/// be repaired: without a predecessor, an empty file may hide lost data.
-#[test]
-fn short_magic_repair_refuses_sole_short_segment() {
-    for bad in [b"".as_slice(), &MAGIC[..2], &MAGIC[..6]] {
-        let vfs = Arc::new(MemoryVfs::new());
-        vfs.open("00000001.log", VfsOpen::create_truncate())
-            .unwrap()
-            .write_all(bad)
-            .unwrap();
-        assert!(
-            Wal::open(vfs, "", 0).is_err(),
-            "a sole segment of {bad:?} cannot be repaired"
-        );
-    }
-}
-
 /// A short *closed* segment is corruption, not a torn rotate: the repair
 /// only ever touches the highest segment.
 #[test]
@@ -420,4 +403,169 @@ fn open_trims_torn_tail_on_closed_segment_after_relaxed_rotate() {
     assert_eq!(wal.lsn, 2);
     assert_eq!(std::fs::metadata(&closed).unwrap().len(), valid_len);
     assert_eq!(wal.replay(0).unwrap().len(), 2);
+}
+
+/// A WAL whose only segment is `id` holding exactly `body`.
+fn sole_segment(id: u32, body: &[u8]) -> Arc<MemoryVfs> {
+    let vfs = Arc::new(MemoryVfs::new());
+    vfs.create_dir_all("wal").unwrap();
+    vfs.open(&segment_path("wal", id), VfsOpen::create_truncate())
+        .unwrap()
+        .write_all(body)
+        .unwrap();
+    vfs
+}
+
+/// A sole first segment shorter than the magic is a torn store creation: the
+/// crash fell between the segment's create and its magic write, and fewer
+/// than 8 bytes can hold no frame, so the open completes the magic and
+/// recovers empty.
+#[test]
+fn sole_first_segment_empty_recovers_empty_and_repairs_magic() {
+    let vfs = sole_segment(1, b"");
+    let wal = Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 0).unwrap();
+    assert_eq!(wal.lsn, 0);
+    assert!(wal.replay(0).unwrap().is_empty());
+    assert_eq!(
+        crate::vfs::read_to_vec(&*vfs, "wal/00000001.log").unwrap(),
+        MAGIC
+    );
+}
+
+/// The same torn store creation cut after a partial magic write: a proper
+/// magic prefix is completed to the whole magic.
+#[test]
+fn sole_first_segment_magic_prefix_recovers_empty_and_repairs_magic() {
+    let vfs = sole_segment(1, &MAGIC[..3]);
+    let wal = Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 0).unwrap();
+    assert_eq!(wal.lsn, 0);
+    assert!(wal.replay(0).unwrap().is_empty());
+    assert_eq!(
+        crate::vfs::read_to_vec(&*vfs, "wal/00000001.log").unwrap(),
+        MAGIC
+    );
+}
+
+/// Short content that is not a magic prefix is corruption, not a torn
+/// creation: the open fails on the truncation and leaves the bytes alone.
+#[test]
+fn sole_first_segment_non_prefix_short_magic_fails_unchanged() {
+    let vfs = sole_segment(1, b"XYZ");
+    let err = match Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 0) {
+        Err(err) => err,
+        Ok(_) => panic!("a non-prefix short header must fail the open"),
+    };
+    assert!(matches!(err, Error::Storage(_)), "{err}");
+    assert!(
+        err.to_string().contains("truncated WAL magic"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        crate::vfs::read_to_vec(&*vfs, "wal/00000001.log").unwrap(),
+        b"XYZ"
+    );
+}
+
+/// A sole empty segment with id > FIRST_SEGMENT_ID under a published
+/// checkpoint is a torn creation or rotation whose predecessors were
+/// recycled — it holds no frame, so the open repairs its magic and recovers
+/// at the checkpoint.
+#[test]
+fn sole_non_first_segment_empty_recovers_and_repairs() {
+    let vfs = sole_segment(2, b"");
+    let wal = Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 1).unwrap();
+    assert_eq!(wal.lsn, 1);
+    assert!(wal.replay(0).unwrap().is_empty());
+    assert_eq!(
+        crate::vfs::read_to_vec(&*vfs, "wal/00000002.log").unwrap(),
+        MAGIC
+    );
+}
+
+/// Without a checkpoint a sole short non-first segment means directory
+/// damage outside the crash model: opening it as a fresh store would present
+/// an empty store where data may have existed, so the open refuses and
+/// leaves the bytes alone.
+#[test]
+fn sole_non_first_segment_empty_without_checkpoint_refuses() {
+    let vfs = sole_segment(2, b"");
+    let err = match Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 0) {
+        Err(err) => err,
+        Ok(_) => panic!("an uncovered sole short non-first segment must fail the open"),
+    };
+    assert!(matches!(err, Error::Storage(_)), "{err}");
+    let message = err.to_string();
+    assert!(
+        message.contains("wal/00000002.log") && message.contains("no checkpoint covers"),
+        "unexpected error: {message}"
+    );
+    assert_eq!(
+        crate::vfs::read_to_vec(&*vfs, "wal/00000002.log").unwrap(),
+        b""
+    );
+}
+
+/// A read-only open refuses the same uncovered sole short non-first segment.
+#[test]
+fn readonly_open_refuses_sole_non_first_short_segment_without_checkpoint() {
+    let vfs = sole_segment(2, b"");
+    let err = match Wal::open_readonly(
+        Arc::clone(&vfs) as Arc<dyn Vfs>,
+        "wal",
+        0,
+        Error::WAL_PAYLOAD_CAP_BYTES,
+    ) {
+        Err(err) => err,
+        Ok(_) => panic!("an uncovered sole short non-first segment must fail a read-only open"),
+    };
+    assert!(matches!(err, Error::Storage(_)), "{err}");
+    let message = err.to_string();
+    assert!(
+        message.contains("wal/00000002.log") && message.contains("no checkpoint covers"),
+        "unexpected error: {message}"
+    );
+    assert_eq!(
+        crate::vfs::read_to_vec(&*vfs, "wal/00000002.log").unwrap(),
+        b""
+    );
+}
+
+/// Non-prefix short content on a sole non-first segment stays corruption:
+/// the open fails on the truncation and leaves the bytes alone.
+#[test]
+fn sole_non_first_segment_non_prefix_short_magic_fails_unchanged() {
+    let vfs = sole_segment(2, b"XYZ");
+    let err = match Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 0) {
+        Err(err) => err,
+        Ok(_) => panic!("a non-prefix short header must fail the open"),
+    };
+    assert!(matches!(err, Error::Storage(_)), "{err}");
+    assert!(
+        err.to_string().contains("truncated WAL magic"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        crate::vfs::read_to_vec(&*vfs, "wal/00000002.log").unwrap(),
+        b"XYZ"
+    );
+}
+
+/// A read-only open treats a short sole first segment as frameless: the
+/// torn creation holds no frame, so the open succeeds empty and leaves the
+/// bytes untouched.
+#[test]
+fn readonly_open_tolerates_empty_sole_first_segment() {
+    let vfs = sole_segment(1, b"");
+    let wal = Wal::open_readonly(
+        Arc::clone(&vfs) as Arc<dyn Vfs>,
+        "wal",
+        0,
+        Error::WAL_PAYLOAD_CAP_BYTES,
+    )
+    .unwrap();
+    assert_eq!(wal.lsn, 0);
+    assert_eq!(
+        crate::vfs::read_to_vec(&*vfs, "wal/00000001.log").unwrap(),
+        b""
+    );
 }
