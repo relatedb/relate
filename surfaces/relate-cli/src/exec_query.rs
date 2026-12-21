@@ -210,6 +210,11 @@ fn render_ok_run(
             column_types: &r.header.column_types,
             kind,
             timings: Some(relate::timing_stamp_ms(r)),
+            outcome: relate_formatter::StatementOutcome {
+                query_type: r.header.query_type,
+                stats: r.stats.clone(),
+                effect: r.effect,
+            },
         },
     ) {
         write_error(diagnostics, e);

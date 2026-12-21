@@ -128,3 +128,68 @@ fn test_envelope_mode_keeps_columns_for_a_standalone_call_with_no_rows() {
         assert_eq!(v["truncated"], serde_json::json!(false), "{statement}");
     }
 }
+
+/// ADR-0987: the envelope carries the engine's own record of whether a
+/// statement wrote, so a client holding only it can reproduce the
+/// zero-effect note: `effect` is `attempted` exactly for a write that
+/// applied nothing, and a catalog change is `applied` with every counter
+/// zero, which counters plus query type alone could not say.
+#[test]
+fn test_envelope_reports_whether_the_statement_wrote() {
+    // (statement, queryType, effect, nodes_created)
+    let cases = [
+        ("RETURN 1 AS x", "r", "none", 0),
+        ("MATCH (m:NoSuchLabel) DELETE m", "w", "attempted", 0),
+        ("CREATE (:A)", "w", "applied", 1),
+        (
+            "ALTER DATABASE neo4j SET DEFAULT LANGUAGE CYPHER 25",
+            "w",
+            "applied",
+            0,
+        ),
+        ("EXPLAIN CREATE (:B)", "w", "none", 0),
+    ];
+    for (statement, query_type, effect, nodes_created) in cases {
+        let (status, stdout, stderr) = run_cli(Opts::new(&["--mode", "envelope", statement]));
+        assert!(status.success(), "{statement}: {stderr}");
+        let v = support::json_of(&stdout);
+        assert_eq!(v["queryType"], query_type, "{statement}: {stdout}");
+        assert_eq!(v["effect"], effect, "{statement}: {stdout}");
+        assert_eq!(
+            v["counters"]["nodes_created"], nodes_created,
+            "{statement}: {stdout}"
+        );
+        let mut keys: Vec<&str> = v["counters"]
+            .as_object()
+            .expect("counters is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let mut canonical: Vec<&str> = relate_model::wire::STAT_COUNTERS
+            .iter()
+            .map(|c| c.key)
+            .collect();
+        keys.sort_unstable();
+        canonical.sort_unstable();
+        assert_eq!(keys, canonical, "the canonical counters: {stdout}");
+    }
+}
+
+/// Only the envelope gains `counters` and `effect`: every other machine
+/// mode keeps its stdout shape.
+#[test]
+fn test_other_machine_modes_do_not_carry_the_effect() {
+    for name in relate_formatter::Mode::names_in_order() {
+        // Table owns the diagnostic writer, the envelope is the subject,
+        // and speedscope needs a PROFILE plan.
+        if matches!(name, "table" | "envelope" | "speedscope") {
+            continue;
+        }
+        let (status, stdout, stderr) = run_cli(Opts::new(&["--mode", name, "RETURN 1 AS x"]));
+        assert!(status.success(), "{name}: {stderr}");
+        assert!(
+            !stdout.contains("effect") && !stdout.contains("counters"),
+            "{name}: {stdout}"
+        );
+    }
+}

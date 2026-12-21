@@ -63,8 +63,14 @@ fn main() -> relate::Result<()> {
         &result.header.columns,
         &[],
         StatementMeta {
+            column_types: &result.header.column_types,
             kind,
-            ..Default::default()
+            timings: None,
+            outcome: relate_formatter::StatementOutcome {
+                query_type: result.header.query_type,
+                stats: result.stats.clone(),
+                effect: result.effect,
+            },
         },
     )?;
     let rendered = String::from_utf8(diagnostics).expect("the formatter writes UTF-8");

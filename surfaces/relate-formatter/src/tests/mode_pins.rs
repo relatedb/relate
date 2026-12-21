@@ -40,12 +40,21 @@ fn non_finite_floats_render_as_infinity_across_all_modes() {
                 "]\n",
             ),
             Mode::Jsonl => "{\"pos\":\"Infinity\",\"neg\":\"-Infinity\",\"nan\":\"NaN\"}\n",
-            Mode::Envelope => concat!(
-                "{\"columns\":[\"pos\",\"neg\",\"nan\"],",
-                "\"columnTypes\":[\"FLOAT\",\"FLOAT\",\"FLOAT\"],",
-                "\"rows\":[{\"pos\":\"Infinity\",\"neg\":\"-Infinity\",\"nan\":\"NaN\"}],",
-                "\"truncated\":false,\"notifications\":[]}\n",
-            ),
+            // The envelope also closes with the result's facts, so its
+            // expectation is the shared builder's, asserted here.
+            Mode::Envelope => {
+                assert_eq!(
+                    render(Mode::Envelope, &cols, &rows),
+                    envelope_of_a_read(concat!(
+                        "{\"columns\":[\"pos\",\"neg\",\"nan\"],",
+                        "\"columnTypes\":[\"FLOAT\",\"FLOAT\",\"FLOAT\"],",
+                        "\"rows\":[{\"pos\":\"Infinity\",\"neg\":\"-Infinity\",\"nan\":\"NaN\"}],",
+                        "\"truncated\":false,\"notifications\":[]"
+                    )),
+                    "mode `envelope`"
+                );
+                continue;
+            }
             Mode::Toon => "rows[1]{pos,neg,\"nan\"}:\n  \"Infinity\",\"-Infinity\",\"NaN\"\n",
             Mode::Cypher => "CREATE ({pos: Infinity, neg: -Infinity, `nan`: NaN})\n",
             // Speedscope renders a PROFILE plan tree, not row data.

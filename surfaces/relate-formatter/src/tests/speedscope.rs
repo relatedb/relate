@@ -240,6 +240,7 @@ fn speedscope_error(plan: Option<&PlanFixture>) -> String {
             column_types: &[],
             kind,
             timings: None,
+            outcome: Default::default(),
         },
     ) {
         Err(e) => e.to_string(),

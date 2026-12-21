@@ -841,5 +841,5 @@ mod envelope;
 pub use envelope::{
     error_envelope, rendered_row_bytes, response_envelope, write_response_envelope,
     ResponseEnvelope, RowCapBy, RowCapRecord, StreamedResponseEnvelope, TimingStampMs,
-    DEFAULT_MAX_BYTES, DEFAULT_MAX_ROWS, ROW_CAP_KEY,
+    COUNTERS_KEY, DEFAULT_MAX_BYTES, DEFAULT_MAX_ROWS, EFFECT_KEY, ROW_CAP_KEY,
 };

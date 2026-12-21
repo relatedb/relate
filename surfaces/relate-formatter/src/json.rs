@@ -21,7 +21,7 @@ impl Formatter {
         let wire_rows = wire::rows_for_result(columns, rows);
         let mut riders = serde_json::Map::new();
         if let Some(view) = meta.plan() {
-            riders.extend(plan_json(view));
+            riders.extend(plan_json(view, meta.outcome.query_type));
         } else if !meta.notifications().is_empty() {
             riders.insert(
                 wire::notification_keys::NOTIFICATIONS.to_string(),
@@ -71,7 +71,10 @@ impl Formatter {
             write_json_line(w, row)?;
         }
         if let Some(view) = meta.plan() {
-            write_json_line(w, &serde_json::Value::Object(plan_json(view)))?;
+            write_json_line(
+                w,
+                &serde_json::Value::Object(plan_json(view, meta.outcome.query_type)),
+            )?;
         } else if !meta.notifications().is_empty() {
             write_json_line(
                 w,
@@ -128,12 +131,21 @@ impl Formatter {
             envelope.insert(relate_model::wire::ROW_CAP_KEY.to_string(), record);
         }
         if let Some(view) = meta.plan() {
-            envelope.extend(plan_json(view));
+            envelope.extend(plan_json(view, meta.outcome.query_type));
         } else {
             envelope.insert(
                 wire::notification_keys::NOTIFICATIONS.to_string(),
                 wire::notifications_to_wire_json(meta.notifications()),
             );
+            // A plan result's `queryType` rides `plan_json`; this is the
+            // only other writer, so the key has one producer per result.
+            envelope.insert(
+                crate::QUERY_TYPE_KEY.to_string(),
+                serde_json::json!(meta.outcome.query_type.as_str()),
+            );
+        }
+        for (key, value) in outcome_members(&meta.outcome) {
+            envelope.insert(key.to_string(), value);
         }
         if let Some(timings) = meta.timings {
             for (key, value) in timing_members(&timings) {
@@ -163,8 +175,25 @@ fn timing_members(
     ]
 }
 
-fn plan_json(view: &PlanPresentation<'_>) -> serde_json::Map<String, serde_json::Value> {
-    view.members()
+/// The executed result's facts the envelope reports beside its rows
+/// (ADR-0987): the canonical counters and the effect record. The result's
+/// `queryType` is the third fact; it rides the plan members when there is
+/// a plan and the envelope's own insert otherwise.
+fn outcome_members(outcome: &crate::StatementOutcome) -> [(&'static str, serde_json::Value); 2] {
+    [
+        (
+            wire::COUNTERS_KEY,
+            wire::stats_to_wire_json(&relate::query_stats_to_wire(&outcome.stats)),
+        ),
+        (wire::EFFECT_KEY, serde_json::json!(outcome.effect.as_str())),
+    ]
+}
+
+fn plan_json(
+    view: &PlanPresentation<'_>,
+    query_type: relate::QueryType,
+) -> serde_json::Map<String, serde_json::Value> {
+    view.members(query_type)
         .into_iter()
         .map(|(key, member)| {
             let value = match member {

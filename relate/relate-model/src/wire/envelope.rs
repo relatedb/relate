@@ -339,6 +339,15 @@ pub fn error_envelope(message: &str) -> Value {
 /// emits a capped result's marker.
 pub const ROW_CAP_KEY: &str = "rowCap";
 
+/// The wire key of the mutation-counter object (the HTTP Query API v2
+/// reply and the CLI envelope): one spelling for every surface that emits
+/// the canonical counters.
+pub const COUNTERS_KEY: &str = "counters";
+
+/// The wire key of the statement-effect record (ADR-0987): `none`,
+/// `attempted` or `applied`, the CLI envelope's spelling.
+pub const EFFECT_KEY: &str = "effect";
+
 /// Why a result was cut (ADR-0880): the row cap or the byte budget,
 /// whichever bound first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

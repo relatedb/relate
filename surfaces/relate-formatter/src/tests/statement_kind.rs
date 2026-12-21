@@ -44,6 +44,7 @@ fn statement_kind_end_to_end_plain_explain_and_profile() {
             notifications: plain_res.notifications(),
         },
         timings: None,
+        outcome: Default::default(),
     };
     assert_eq!(plain_meta.row_cap(), Some(cap));
     let mut out = Vec::new();
@@ -66,6 +67,7 @@ fn statement_kind_end_to_end_plain_explain_and_profile() {
         column_types: &explain_res.header.column_types,
         kind: explain_kind,
         timings: None,
+        outcome: Default::default(),
     };
     assert_eq!(explain_meta.row_cap(), None);
     assert!(!explain_meta.notifications().is_empty());
@@ -87,6 +89,7 @@ fn statement_kind_end_to_end_plain_explain_and_profile() {
                 column_types: &explain_res.header.column_types,
                 kind: StatementKind::of(&explain_res).unwrap(),
                 timings: None,
+                outcome: Default::default(),
             },
         )
         .expect_err("EXPLAIN cannot render speedscope");
@@ -105,6 +108,7 @@ fn statement_kind_end_to_end_plain_explain_and_profile() {
             row_cap: Some(cap),
         },
         timings: None,
+        outcome: Default::default(),
     };
     assert_eq!(profile_meta.row_cap(), Some(cap));
     out.clear();
@@ -132,6 +136,7 @@ fn statement_kind_end_to_end_plain_explain_and_profile() {
                 column_types: &profile_res.header.column_types,
                 kind: StatementKind::of(&profile_res).unwrap(),
                 timings: None,
+                outcome: Default::default(),
             },
         )
         .unwrap();

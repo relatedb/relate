@@ -49,7 +49,7 @@ impl Formatter {
             }
         }
         if let Some(view) = meta.plan() {
-            for (key, member) in view.members() {
+            for (key, member) in view.members(meta.outcome.query_type) {
                 let value = match member {
                     PlanMember::Plan(wire) => toon_value(wire),
                     PlanMember::Notifications(notes) => {

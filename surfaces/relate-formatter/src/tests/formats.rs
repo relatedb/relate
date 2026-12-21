@@ -197,10 +197,10 @@ fn envelope_has_columns_rows_and_truncated_on_one_line() {
     assert_eq!(out.lines().count(), 1, "{out}");
     assert_eq!(
         out,
-        concat!(
+        envelope_of_a_read(concat!(
             "{\"columns\":[\"a\",\"l\"],\"columnTypes\":[\"INTEGER\",\"LIST\"],",
-            "\"rows\":[{\"a\":1,\"l\":[1,2]}],\"truncated\":false,\"notifications\":[]}\n"
-        )
+            "\"rows\":[{\"a\":1,\"l\":[1,2]}],\"truncated\":false,\"notifications\":[]"
+        ))
     );
 }
 
@@ -210,8 +210,10 @@ fn envelope_of_an_empty_result_still_lists_its_columns() {
     let out = render(Mode::Envelope, &cols, &[]);
     assert_eq!(
         out,
-        "{\"columns\":[\"n\",\"p\"],\"columnTypes\":[\"ANY\",\"ANY\"],\
-         \"rows\":[],\"truncated\":false,\"notifications\":[]}\n"
+        envelope_of_a_read(
+            "{\"columns\":[\"n\",\"p\"],\"columnTypes\":[\"ANY\",\"ANY\"],\
+         \"rows\":[],\"truncated\":false,\"notifications\":[]"
+        )
     );
 }
 
@@ -220,7 +222,9 @@ fn envelope_of_a_columnless_result_is_empty_arrays() {
     let out = render(Mode::Envelope, &[], &[]);
     assert_eq!(
         out,
-        "{\"columns\":[],\"columnTypes\":[],\"rows\":[],\"truncated\":false,\"notifications\":[]}\n"
+        envelope_of_a_read(
+            "{\"columns\":[],\"columnTypes\":[],\"rows\":[],\"truncated\":false,\"notifications\":[]"
+        )
     );
 }
 
@@ -552,22 +556,32 @@ fn json_mode_emits_the_structured_plan_object() {
 fn machine_modes_render_the_bundles_own_query_type() {
     let header = vec!["Query: CREATE (n)".to_string(), "Plan:".to_string()];
     let fixture = plan_fixture();
-    let make_kind = || {
-        notified_presentation_roles(
-            &fixture.value,
-            &fixture.value,
-            &header,
-            &[],
-            false,
-            relate::QueryType::Write,
-        )
+    let make_kind =
+        || notified_presentation_roles(&fixture.value, &fixture.value, &header, &[], false);
+    let write = || StatementOutcome {
+        query_type: relate::QueryType::Write,
+        ..StatementOutcome::default()
     };
     let cols: &[String] = &[];
     let rows: &[Vec<CypherValue>] = &[];
-    let json = render_with_meta(Formatter::new(Mode::Json), cols, rows, make_kind(), None);
+    let json = render_with_outcome(
+        Formatter::new(Mode::Json),
+        cols,
+        rows,
+        make_kind(),
+        None,
+        write(),
+    );
     let json: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(json["queryType"], "w", "{json}");
-    let toon = render_with_meta(Formatter::new(Mode::Toon), cols, rows, make_kind(), None);
+    let toon = render_with_outcome(
+        Formatter::new(Mode::Toon),
+        cols,
+        rows,
+        make_kind(),
+        None,
+        write(),
+    );
     assert!(toon.contains("queryType:\n  w\n"), "{toon}");
 }
 
@@ -725,11 +739,11 @@ fn row_cap_records_ride_in_band_per_mode() {
     // key's presence policy (present only when cut).
     assert_eq!(
         render_cap(Mode::Envelope, &cols, &kept, cap),
-        concat!(
+        envelope_of_a_read(concat!(
             "{\"columns\":[\"i\"],\"columnTypes\":[\"INTEGER\"],",
             "\"rows\":[{\"i\":1},{\"i\":2}],\"truncated\":true,",
-            "\"rowCap\":{\"kept\":2,\"total\":5},\"notifications\":[]}\n"
-        )
+            "\"rowCap\":{\"kept\":2,\"total\":5},\"notifications\":[]"
+        ))
     );
 
     // toon: a terminal `rowCap:` entry, the counts as one inline compact

@@ -572,7 +572,7 @@ pub(crate) fn success_tail(
     let stats: WireStatsSnapshot = query_stats_to_wire(&result.stats);
     if include_counters || stats_updated_graph(&stats) {
         members.push((
-            "counters".to_string(),
+            wire::COUNTERS_KEY.to_string(),
             wire::stats_to_wire_json(&stats).into(),
         ));
     }

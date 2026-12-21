@@ -213,6 +213,7 @@ fn table_routes_the_plan_and_its_block_to_the_diagnostic_writer() {
                 column_types: &[],
                 kind,
                 timings: None,
+                outcome: Default::default(),
             },
         )
         .unwrap();
@@ -269,6 +270,7 @@ fn non_table_modes_never_touch_the_diagnostic_writer() {
                     column_types: &column_types,
                     kind: StatementKind::default(),
                     timings: None,
+                    outcome: Default::default(),
                 },
             )
             .unwrap();

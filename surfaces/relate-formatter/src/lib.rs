@@ -295,7 +295,6 @@ impl<'a> StatementKind<'a> {
             tree: forms.tree,
             header: plan_header_lines(tree.statement_echo()),
             notifications: result.notifications(),
-            query_type: result.header.query_type,
         });
         Ok(if tree.is_profiled() {
             Self::Profile {
@@ -344,7 +343,8 @@ impl<'a> StatementKind<'a> {
 /// The per-statement metadata [`Formatter::format`] carries beside columns
 /// and rows: one bundle, so new engine-stamped metadata extends the struct
 /// instead of widening the shared signature.
-#[derive(Debug, Default)]
+#[derive(Debug)]
+#[cfg_attr(test, derive(Default))]
 pub struct StatementMeta<'a> {
     /// The engine-stamped per-column type names (ADR-0224) — same length
     /// and order as `columns`; `envelope` reports it as `"columnTypes"`
@@ -359,6 +359,36 @@ pub struct StatementMeta<'a> {
     /// `jsonl` while [`Formatter::render_timings`] is on); `None` omits both
     /// keys.
     pub timings: Option<relate_model::wire::TimingStampMs>,
+    /// The executed result's own facts, rendered by `envelope` as `queryType`,
+    /// `counters` and `effect` so a client holding only the envelope can tell
+    /// whether the statement wrote. The one holder of the result's query type
+    /// for every plan and envelope emit site.
+    pub outcome: StatementOutcome,
+}
+
+/// The facts of one executed result an `envelope` reports beyond its rows:
+/// the plan-derived query type, the 11 mutation counters and the engine's
+/// effect record (ADR-0402). Every one is read from the result as it
+/// stands; none is derived by the formatter.
+#[derive(Debug, Clone)]
+pub struct StatementOutcome {
+    pub query_type: relate::QueryType,
+    pub stats: relate::QueryStats,
+    pub effect: relate::StatementEffect,
+}
+
+/// Test fixtures render results that never ran: the read-only, nothing-changed
+/// outcome stands in for the facts of an executed result. Production code
+/// builds the outcome from its result and has no such default.
+#[cfg(test)]
+impl Default for StatementOutcome {
+    fn default() -> Self {
+        Self {
+            query_type: relate::QueryType::Read,
+            stats: relate::QueryStats::default(),
+            effect: relate::StatementEffect::None,
+        }
+    }
 }
 
 impl<'a> StatementMeta<'a> {
@@ -384,7 +414,7 @@ pub(crate) enum PlanMember<'a> {
 /// The sealed plan payload carried by `StatementKind::Explain` and
 /// `StatementKind::Profile` (ADR-0345, ADR-0357, ADR-0359), constructed once
 /// inside [`StatementKind::of`]. The fields are `pub(crate)` so the bundle's
-/// five facts cannot desync; per-field renderer routing lives here.
+/// facts cannot desync; per-field renderer routing lives here.
 #[derive(Debug)]
 pub struct PlanPresentation<'a> {
     /// The Neo4j-facing wire value from [`plan_wire_forms`]: emitted by the
@@ -401,23 +431,23 @@ pub struct PlanPresentation<'a> {
     /// complete in `envelope`/`json`/`jsonl`/`toon`/`markdown`, filtered in
     /// `table`, omitted in `csv`/`cypher`.
     pub(crate) notifications: &'a [Notification],
-    /// The result header's plan-derived query type (ADR-0162/ADR-0332),
-    /// rendered via `.as_str()` at machine-mode emit sites.
-    pub(crate) query_type: relate::QueryType,
 }
 
 impl<'a> PlanPresentation<'a> {
-    pub(crate) fn members(&self) -> [(&'static str, PlanMember<'_>); 3] {
+    /// The plan's machine-mode members; `query_type` is the result's
+    /// plan-derived class (ADR-0162/ADR-0332), held once by
+    /// [`StatementOutcome`].
+    pub(crate) fn members(
+        &self,
+        query_type: relate::QueryType,
+    ) -> [(&'static str, PlanMember<'_>); 3] {
         [
             (PLAN_KEY, PlanMember::Plan(&self.wire)),
             (
                 relate_model::wire::notification_keys::NOTIFICATIONS,
                 PlanMember::Notifications(self.notifications),
             ),
-            (
-                QUERY_TYPE_KEY,
-                PlanMember::QueryType(self.query_type.as_str()),
-            ),
+            (QUERY_TYPE_KEY, PlanMember::QueryType(query_type.as_str())),
         ]
     }
 }

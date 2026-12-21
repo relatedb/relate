@@ -155,6 +155,10 @@ MATCH (n) RETURN count(n);                 -- verify inside the transaction
   `CREATE` you expected never ran. Grep the anchored prefix (`note: write
   statement`, `note: .commit`), not `changed nothing` alone — both lines carry
   that tail.
+  A `--mode envelope` run also says it in-band: every envelope carries
+  `"effect"` (`none` / `attempted` / `applied`, the engine's effect record),
+  `"queryType"` and the 11 `"counters"` — read `"effect": "attempted"` for
+  a write that changed nothing instead of parsing stderr.
 - The note is the engine's effect record: a catalog change (`ALTER DATABASE …`,
   `CREATE GRAPH TYPE`, `CALL db.ontology.set/drop`) applies without moving a
   mutation counter and prints nothing, and neither does a read the write route

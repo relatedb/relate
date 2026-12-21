@@ -427,8 +427,10 @@ attempted no-op makes it report — and prints its plan table instead of a note.
 successful batch statement therefore means it read only, it applied a change,
 or it was a plan-producing run. A note is a report, never a failure: the run
 keeps the exit code it earned (0 for a successful zero-effect write) and
-stdout bytes are unchanged in every output mode, so an existing pipeline sees
-no difference. The wording is an observable contract — grep stderr for the
+stdout bytes are unchanged in every output mode but one: `--mode envelope`
+also reports the same fact in-band as its `effect` key (`attempted` is the
+note's condition), so a client reading only stdout can reproduce it; every
+other mode's stdout is byte for byte what it was. The wording is an observable contract — grep stderr for the
 **anchored prefix**, `note: write statement` for the per-statement line or
 `note: .commit` for the summary; `changed nothing` alone is common to both.
 See [ADR-0402](../../adr/0402-zero-effect-write-notes.md).
@@ -2838,7 +2840,7 @@ can configure about them is the environment variables `RELATE_BANNER` and
 one line, so a multi-statement run is JSON Lines of envelopes:
 
 ```json
-{"columns":["a","l"],"columnTypes":["INTEGER","LIST"],"rows":[{"a":1,"l":[1,2]}],"truncated":false,"notifications":[],"timings":{"elapsed_ms":0.5,"parse_ms":0.25,"plan_ms":0.19,"execute_ms":0.06,"lex_parse_ms":0.13,"rewrite_ms":0.06,"lower_ms":0.06,"result_generation_ms":0.03},"planCache":"miss"}
+{"columns":["a","l"],"columnTypes":["INTEGER","LIST"],"rows":[{"a":1,"l":[1,2]}],"truncated":false,"notifications":[],"queryType":"r","counters":{"nodes_created":0,"nodes_deleted":0,"relationships_created":0,"relationships_deleted":0,"properties_set":0,"labels_added":0,"labels_removed":0,"indexes_added":0,"indexes_removed":0,"constraints_added":0,"constraints_removed":0},"effect":"none","timings":{"elapsed_ms":0.5,"parse_ms":0.25,"plan_ms":0.19,"execute_ms":0.06,"lex_parse_ms":0.13,"rewrite_ms":0.06,"lower_ms":0.06,"result_generation_ms":0.03},"planCache":"miss"}
 ```
 
 | Field | Type | Meaning |
@@ -2850,7 +2852,9 @@ one line, so a multi-statement run is JSON Lines of envelopes:
 | `rowCap` | object | present only when the [row cap](#row-cap) cut the rows (ADR-0403): `{"kept": N, "total": M}` — the rows printed and the rows the statement returned; a cut made by the byte budget adds `"by": "bytes"` ([Row cap](#row-cap)) |
 | `notifications` | array of objects | the complete query notification list (ADR-0363 decision 9), always present and `[]` on a plain run; entries carry `code`, `gql_status`, `severity`, `category`, `title`, `description`, `remedy` and `operator_id` on operator-scoped kinds. See [Query notifications](#query-notifications-adr-0363) |
 | `plan` | object | present only on an `EXPLAIN`/`PROFILE` result: the structured plan tree ([EXPLAIN and PROFILE output](#explain-and-profile-output-adr-03440345)) |
-| `queryType` | string | present exactly when `plan` is: the plan-derived query type `r` / `w` / `rw` / `s` (ADR-0162/ADR-0332) — the classification a `relate query --classify` run reports (ADR-0773) |
+| `queryType` | string | always present: the plan-derived query type `r` / `w` / `rw` / `s` (ADR-0162/ADR-0332) — the classification a `relate query --classify` run reports (ADR-0773). On an `EXPLAIN`/`PROFILE` result it rides beside `plan` as before; every other result now carries it too. It is the planner's conservative classification, not proof the statement wrote: read [`effect`](#zero-effect-write-notes-adr-0402) for that |
+| `counters` | object | always present: the 11 canonical mutation counters (snake_case, zeros included; the HTTP Query API's `counters` object, ADR-0309). A catalog change (`ALTER DATABASE`, `CREATE GRAPH TYPE`, `db.ontology.set`) moves none of them |
+| `effect` | string | always present: the engine's effect record for the statement (ADR-0402): `none` (the plan holds no mutation operator: a read, or an `EXPLAIN`), `attempted` (a mutation operator ran and the engine applied nothing — the statement the zero-effect note reports) or `applied` (at least one change, a catalog change included, reached the write redo). A client reproduces the note as `effect == "attempted"`; `queryType` plus `counters` cannot, since a catalog change is a write with all counters zero and a write-routed read has a `w` type with none |
 | `timings` | object | the statement's timing block (LABS-1120), always present: `elapsed_ms` (the ADR-0221 wall-clock total) with its always-on `parse_ms` / `plan_ms` / `execute_ms` split (ADR-0491) and the fine sub-split — `lex_parse_ms` (lexing + AST build), `rewrite_ms` (the CIP-231 resolver pass), `lower_ms` (validation + lowering, fused), all sub-windows of `parse_ms`, and `result_generation_ms` (the result build), a sub-window of `execute_ms`. All non-negative milliseconds; every fine window never exceeds its coarse phase. On a plan-cache hit the fine parse windows are `0` — nothing was parsed — which `planCache` explains |
 | `planCache` | string | the plan-cache outcome (LABS-1120, ADR-0687, ADR-0700): `miss` (no cached plan served — the first run of a template, or a hit whose cached plan was rejected for literal-shape safety), `hit-raw-fastpath` (stage 1: the raw statement text matched), `hit-template` (stage 2: the auto-parameterized template matched), `replan` (a hit whose cached lowered AST was rebuilt into a fresh plan before serving — the store-wide epoch moved on schema DDL or graph replacement, the per-key value statistics the plan read changed (ADR-0700; a plan that read none is never compared), an entry that recorded an absent name saw a commit, or the plan's own grade degraded past its re-plan threshold), `bypassed` (the cache was not consulted — a caller parameter map carrying the reserved `__AUTO_*__` prefix, or a statement the normalizer refuses). Invalidation is per token footprint, not per commit (ADR-0687): a cached plan survives commits outside the labels, relationship types and property keys it reads; drift within 2x re-stamps the entry and serves a clean hit; at or past 2x the entry is marked dirty and still serves, re-planning only once the plan's own grade degrades |
 
