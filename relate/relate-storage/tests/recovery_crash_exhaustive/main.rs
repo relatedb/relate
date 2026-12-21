@@ -300,13 +300,6 @@ fn inv_dur_1_h5_first_segment_creation_crash_confirmed() {
     assert_reproduces(entry(Hyp::H5));
 }
 
-/// H6 (INV-DUR-3): the first checkpoint's parts are durable without a
-/// manifest and the open refuses the store.
-#[test]
-fn inv_dur_3_h6_parts_before_first_manifest_confirmed() {
-    assert_reproduces(entry(Hyp::H6));
-}
-
 /// H7 (INV-DUR-1): two relaxed rotations can leave an empty segment below the
 /// highest.
 #[test]

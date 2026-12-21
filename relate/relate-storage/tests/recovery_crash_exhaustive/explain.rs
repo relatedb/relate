@@ -22,9 +22,6 @@ pub enum Hyp {
     /// A crash inside the creation of the first segment leaves a store that
     /// will not open (found by the model, not in the design).
     H5,
-    /// The Parquet parts of a first checkpoint are durable before its
-    /// manifest, and the open refuses that shape (found by the model).
-    H6,
     /// A relaxed rotation leaves an empty segment that is not the highest;
     /// the open refuses it (found by the model).
     H7,
@@ -81,7 +78,7 @@ impl ExpectedFailure {
 
 /// The confirmed defects. The list may only shrink: the driver fails when an
 /// entry stops reproducing, and fails on any finding no entry explains.
-pub const EXPECTED_FAILURES: [ExpectedFailure; 6] = [
+pub const EXPECTED_FAILURES: [ExpectedFailure; 5] = [
     ExpectedFailure {
         hypothesis: Hyp::H1,
         ticket: "REL8-3879",
@@ -140,16 +137,6 @@ pub const EXPECTED_FAILURES: [ExpectedFailure; 6] = [
             Step::Sync,
         ],
         codec: SnapshotCodecKind::Json,
-        strict_posix_only: false,
-        zero_fill: false,
-    },
-    ExpectedFailure {
-        hypothesis: Hyp::H6,
-        ticket: "REL8-3884",
-        invariant: Invariant::Dur3,
-        summary: "a first checkpoint's parts are durable before its manifest and the open refuses the store",
-        minimal: &[Step::AppendA, Step::Checkpoint],
-        codec: SnapshotCodecKind::Parquet,
         strict_posix_only: false,
         zero_fill: false,
     },
@@ -226,17 +213,6 @@ fn structural(model: &Model, trace: &[VfsEvent], finding: &Finding) -> Option<Hy
         .any(|(_, len)| *len < relate_storage::MAGIC.len())
     {
         return Some(Hyp::H7);
-    }
-    let has_manifest = model
-        .manifests
-        .first()
-        .is_some_and(|(path, _, _)| img.file(path).is_some());
-    let has_parts = img
-        .paths()
-        .iter()
-        .any(|path| path.starts_with("nodes/") || path.starts_with("relationships/"));
-    if !has_manifest && has_parts {
-        return Some(Hyp::H6);
     }
     None
 }

@@ -278,13 +278,33 @@ impl Run {
         self.vfs
             .mark(Annotation::new("checkpoint_published", &[pin]));
         let trace = self.vfs.trace();
-        let manifest_path = trace[begin..]
+        let renames: Vec<(String, String)> = trace[begin..]
             .iter()
-            .rev()
-            .find_map(|event| match event {
-                VfsEvent::Rename { to, .. } if to.ends_with("manifest.json") => Some(to.clone()),
+            .filter_map(|event| match event {
+                VfsEvent::Rename { from, to } if to.ends_with("manifest.json") => {
+                    Some((from.clone(), to.clone()))
+                }
                 _ => None,
             })
+            .collect();
+        for (from, to) in &renames[..renames.len().saturating_sub(1)] {
+            let mut anchor_bytes = Vec::new();
+            for ev in &trace[begin..] {
+                if let VfsEvent::Write { path, off, data } = ev {
+                    if path == from {
+                        let end = *off as usize + data.len();
+                        if anchor_bytes.len() < end {
+                            anchor_bytes.resize(end, 0);
+                        }
+                        anchor_bytes[*off as usize..end].copy_from_slice(data);
+                    }
+                }
+            }
+            self.model.manifests.push((to.clone(), anchor_bytes, 0));
+        }
+        let manifest_path = renames
+            .last()
+            .map(|(_, to)| to.clone())
             .expect("a checkpoint publishes a manifest by rename");
         let kill = kill_image(&self.vfs);
         let bytes = kill
