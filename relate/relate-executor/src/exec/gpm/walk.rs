@@ -231,7 +231,30 @@ pub(super) struct StepFrame {
     pub(super) seq: Seq,
     pub(super) index: usize,
     pub(super) state: GpmState,
-    pub(super) charge: u64,
+    charge: u64,
+}
+
+impl StepFrame {
+    pub(super) fn new(seq: Seq, index: usize, state: GpmState) -> Self {
+        let charge = gpm_state_bytes(&state);
+        StepFrame {
+            seq,
+            index,
+            state,
+            charge,
+        }
+    }
+
+    pub(super) fn charge(&self) -> u64 {
+        self.charge
+    }
+
+    pub(super) fn refresh_charge(&mut self) -> (u64, u64) {
+        let old = self.charge;
+        let new = gpm_state_bytes(&self.state);
+        self.charge = new;
+        (old, new)
+    }
 }
 
 /// One activation of the walk — the explicit-stack spelling of what the
@@ -385,7 +408,7 @@ impl QppPhase {
 impl<'a> Frame<'a> {
     pub(super) fn charge(&self) -> u64 {
         match self {
-            Frame::Step(step) => step.charge,
+            Frame::Step(step) => step.charge(),
             Frame::Rel(level) => level.charge,
             Frame::Qpp(level) => level.charge,
         }
@@ -507,14 +530,12 @@ impl<'a> FrameStack<'a> {
             _ => unreachable!("the step arm runs with a step frame on top"),
         };
         let completion = gctx.completion_at(step.seq, step.index + 1);
-        let old_charge = step.charge;
         if gpm_accept_node(gctx, node, &mut step.state, completion)? {
             step.index += 1;
-            let new_charge = gpm_state_bytes(&step.state);
+            let (old_charge, new_charge) = step.refresh_charge();
             if old_charge != new_charge {
                 self.meter
                     .replace(ChargeKind::FrameState, old_charge, new_charge);
-                step.charge = new_charge;
             }
             Ok(true)
         } else {
@@ -662,13 +683,8 @@ impl<'a> WalkMachine<'a, '_> {
     /// dead frames never leak into the next start state's walk.
     pub(super) fn run(&mut self, index: usize, state: GpmState) -> Result<()> {
         self.budget.reset();
-        let charge = gpm_state_bytes(&state);
-        self.stack.push(Frame::Step(StepFrame {
-            seq: Seq::Top,
-            index,
-            state,
-            charge,
-        }));
+        self.stack
+            .push(Frame::Step(StepFrame::new(Seq::Top, index, state)));
         let walked = self.sync_charge().and_then(|()| self.drive());
         self.stack.clear();
         self.charge

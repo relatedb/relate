@@ -241,13 +241,7 @@ pub(super) fn qpp_entry<'a>(gctx: &GpmCtx<'_>, stack: &mut FrameStack<'a>) -> Re
                 charge,
             }));
             if let Some((index, state)) = continuation {
-                let charge = walk::gpm_state_bytes(&state);
-                stack.push(Frame::Step(StepFrame {
-                    seq: Seq::Top,
-                    index,
-                    state,
-                    charge,
-                }));
+                stack.push(Frame::Step(StepFrame::new(Seq::Top, index, state)));
             }
             Ok(())
         }
@@ -295,13 +289,7 @@ pub(super) fn qpp_entry<'a>(gctx: &GpmCtx<'_>, stack: &mut FrameStack<'a>) -> Re
                 phase,
                 charge,
             }));
-            let charge = walk::gpm_state_bytes(&iter_start);
-            stack.push(Frame::Step(StepFrame {
-                seq,
-                index: 1,
-                state: iter_start,
-                charge,
-            }));
+            stack.push(Frame::Step(StepFrame::new(seq, 1, iter_start)));
             Ok(())
         }
         QppPhase::Body(qtrail) => {

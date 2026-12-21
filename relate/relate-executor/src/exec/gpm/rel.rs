@@ -10,10 +10,7 @@ use crate::exec::completion::Completion;
 use crate::graph::PeerHop;
 use crate::pattern_walk::{RelFilter, RelHop};
 
-use super::walk::{
-    gpm_state_bytes, ChargeKind, Frame, FrameStack, RelExpansion, RelLevel, RelPhase, Seq,
-    StepFrame,
-};
+use super::walk::{ChargeKind, Frame, FrameStack, RelExpansion, RelLevel, RelPhase, StepFrame};
 use super::{
     gpm_accept_target, gpm_bind_rel, rel_edge_ok, target_rejects_before_clone, GpmCtx, GpmState,
     HopFrame,
@@ -44,14 +41,8 @@ pub(super) fn rel_entry<'a>(
         RelPhase::Entry(state) => {
             let continuation = rel_accepted_stop(gctx, &exp, hops, &state)?;
             stack.push(Frame::Rel(rebuild(RelPhase::Armed(state), opened_by)));
-            if let Some((seq, index, state)) = continuation {
-                let charge = gpm_state_bytes(&state);
-                stack.push(Frame::Step(StepFrame {
-                    seq,
-                    index,
-                    state,
-                    charge,
-                }));
+            if let Some(step) = continuation {
+                stack.push(Frame::Step(step));
             }
             Ok(())
         }
@@ -127,9 +118,10 @@ pub(super) fn rel_finish_level<'a>(
             let RelPhase::WaitingChild { cursor } = parent.phase else {
                 unreachable!("a hop-opened rel level finishes on a WaitingChild parent");
             };
-            let charge = gpm_state_bytes(&state);
+            let phase = RelPhase::Loop { state, cursor };
+            let charge = phase.state_charge();
             stack.push(Frame::Rel(RelLevel {
-                phase: RelPhase::Loop { state, cursor },
+                phase,
                 charge,
                 ..parent
             }));
@@ -193,7 +185,7 @@ fn rel_accepted_stop(
     exp: &RelExpansion<'_>,
     hops: u32,
     state: &GpmState,
-) -> Result<Option<(Seq, usize, GpmState)>> {
+) -> Result<Option<StepFrame>> {
     if hops < exp.bounds.0 || target_rejects_before_clone(gctx, state, exp.target)? {
         return Ok(None);
     }
@@ -207,7 +199,7 @@ fn rel_accepted_stop(
             .holds_at(graph, &accepted.row, exp.rel.variable.as_ref(), params)?
         && gpm_accept_target(gctx, &mut accepted, exp.target, exp.stop_completion(gctx))?
     {
-        Ok(Some((exp.seq, exp.continue_at, accepted)))
+        Ok(Some(StepFrame::new(exp.seq, exp.continue_at, accepted)))
     } else {
         Ok(None)
     }
