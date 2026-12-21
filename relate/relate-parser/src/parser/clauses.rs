@@ -478,15 +478,14 @@ impl<'a> Parser<'a> {
 
     /// Whether an expression item can follow a projection modifier (`DISTINCT`
     /// or `ALL`) directly after `RETURN`/`WITH` (ADR-0792, ADR-1005). When the
-    /// next token ends the item — a `,`, a member access `.`, an infix-only
+    /// next token cannot start an operand — a `,`, a member access `.`, an infix-only
     /// operator, or the clause-end set `group_by_ends_clause` reads (`AS`, a
-    /// tail or clause keyword, the statement end) — no item can follow, so the
-    /// word is an ordinary variable being projected (`RETURN all`, `RETURN distinct`).
+    /// tail or clause keyword, the statement end) — no item can follow (unless
+    /// the token is `*`, which starts a return item), so the word is an ordinary
+    /// variable being projected (`RETURN all`, `RETURN distinct`).
     fn projection_modifier_item_follows(&self) -> bool {
         let next = self.peek_at(1).ty;
-        !(self.group_by_ends_clause(1)
-            || matches!(next, TokenType::Comma | TokenType::Dot)
-            || next.is_infix_only_operator())
+        next == TokenType::Star || (!self.group_by_ends_clause(1) && !next.cannot_start_operand())
     }
 
     /// CIP-199: consumes an optional `ALL` projection modifier directly
@@ -503,14 +502,10 @@ impl<'a> Parser<'a> {
     }
 
     /// `DISTINCT` directly after `RETURN`/`WITH` is the row modifier when a
-    /// return item can follow, or when followed immediately by another
-    /// `DISTINCT` (`RETURN DISTINCT DISTINCT` parses as `distinct: true` with
-    /// item `Variable("DISTINCT")`) (ADR-1005). Otherwise it is an ordinary
+    /// return item can follow (ADR-1005). Otherwise it is an ordinary
     /// variable being projected (`RETURN distinct`, `WITH distinct RETURN 1`).
     fn distinct_is_modifier(&self) -> bool {
-        self.peek_type() == TokenType::DISTINCT
-            && (self.peek_at(1).ty == TokenType::DISTINCT
-                || self.projection_modifier_item_follows())
+        self.peek_type() == TokenType::DISTINCT && self.projection_modifier_item_follows()
     }
 
     /// The `DISTINCT` / `ALL` modifier after `RETURN` / `WITH`: true for

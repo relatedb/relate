@@ -81,29 +81,11 @@ impl<'a> Parser<'a> {
 
     /// Whether `NOT` in expression position names a variable rather than
     /// prefix unary negation (ADR-1005). When the token immediately following
-    /// `NOT` cannot start an operand expression — clause boundaries, closing
-    /// brackets/braces/parens, expression delimiters, ordering or CASE keywords,
-    /// multiplication, or an infix-only operator — `NOT` is an ordinary
-    /// variable reference rather than an operator.
+    /// `NOT` cannot start an operand expression — clause boundaries or any
+    /// token classified by [`TokenType::cannot_start_operand`] — `NOT` is an
+    /// ordinary variable reference rather than an operator.
     fn not_is_variable(&self) -> bool {
-        let next = self.peek_at(1).ty;
-        self.group_by_ends_clause(1)
-            || matches!(
-                next,
-                TokenType::RightBracket
-                    | TokenType::Comma
-                    | TokenType::Dot
-                    | TokenType::Colon
-                    | TokenType::Pipe
-                    | TokenType::Star
-                    | TokenType::ASC
-                    | TokenType::DESC
-                    | TokenType::WHEN
-                    | TokenType::THEN
-                    | TokenType::ELSE
-                    | TokenType::END
-            )
-            || next.is_infix_only_operator()
+        self.group_by_ends_clause(1) || self.peek_at(1).ty.cannot_start_operand()
     }
 
     pub(super) fn parse_not(&mut self) -> ParseResult<Expr> {

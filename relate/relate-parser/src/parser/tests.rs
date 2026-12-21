@@ -23,6 +23,7 @@ mod insert;
 mod keyword_aliases;
 mod keyword_label_names;
 mod keyword_map_keys;
+mod keyword_not_distinct;
 mod keyword_variables;
 mod keyword_variables_probes;
 mod label_expressions;

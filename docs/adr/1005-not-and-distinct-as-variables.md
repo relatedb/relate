@@ -50,22 +50,16 @@ reading them back failed with an unexpected token syntax error:
 
 1. **`DISTINCT` as a variable.** Directly after `RETURN` or `WITH`, `DISTINCT`
    is the row modifier only when a return item can follow, sharing the exact
-   lookahead predicate introduced for `ALL` in ADR-0792 (`projection_modifier_item_follows`),
-   or when followed immediately by another `DISTINCT` (`RETURN DISTINCT DISTINCT`
-   parses as `distinct: true` with return item `Variable("DISTINCT")`).
+   lookahead predicate introduced for `ALL` in ADR-0792 (`projection_modifier_item_follows`).
    When the next token cannot start an item (clause boundaries, EOF, semicolon,
-   closing bracket, comma, dot, or an infix-only operator), `DISTINCT` is an
-   ordinary variable expression.
+   closing bracket, comma, dot, or any token classified by `TokenType::cannot_start_operand`),
+   `DISTINCT` is an ordinary variable expression.
 
 2. **`NOT` as a variable.** In expression position, `NOT` is parsed as unary
    prefix negation only when an operand expression can follow. When the next
-   token cannot start an operand expression:
-   - clause-ending tokens (EOF, semicolon, `)`, `}`, `RETURN`, or clause boundaries)
-   - expression delimiters and separators: `]`, `,`, `.`, `:`, `|`
-   - arithmetic multiplication `*`
-   - ordering modifiers: `ASC`, `DESC`
-   - conditional arms: `WHEN`, `THEN`, `ELSE`, `END`
-   - infix-only operators (`TokenType::is_infix_only_operator`)
+   token cannot start an operand expression — clause boundaries or any token
+   classified by `TokenType::cannot_start_operand` (delimiters, closers, separators,
+   multiplication, ordering modifiers, conditional arms, or infix-only operators) —
    `NOT` is not consumed as prefix negation and falls through to the primary
    variable reader (`TokenType::is_schema_name()`), reading the variable `NOT`.
    Chained `NOT NOT` continues to read the outer `NOT` as unary negation and the

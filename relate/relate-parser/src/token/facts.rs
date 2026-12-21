@@ -10,9 +10,10 @@
 //! bracket-specific, so it lives under the token module with the other
 //! kind predicates; the bracket classification
 //! (`bracket_role::bracket_opens_list_group`, whose module doc carries the
-//! history) consumes the first two methods, and the parser's `ALL`
+//! history) consumes the first two methods, the parser's `ALL`
 //! projection-modifier lookahead consumes `is_infix_only_operator`
-//! (ADR-0792).
+//! (ADR-0792), and the `NOT`/`DISTINCT` variable lookaheads consume
+//! `cannot_start_operand` (ADR-1005).
 
 use crate::token::TokenType;
 
@@ -213,6 +214,146 @@ impl TokenType {
     /// an operand (`RETURN ALL -1`).
     pub(crate) fn is_infix_only_operator(self) -> bool {
         token_facts(self) == TokenFact::InfixOnlyOperator
+    }
+
+    /// Whether a token of this type **cannot start an operand expression**
+    /// (ADR-1005). When this token immediately follows `NOT` in expression
+    /// position, `NOT` is an ordinary variable reference rather than prefix
+    /// unary negation. Similarly used by the projection modifier lookahead
+    /// directly after `RETURN`/`WITH`.
+    ///
+    /// An exhaustive match over [`TokenType`] with no wildcard arm so any
+    /// newly added token variant is explicitly classified.
+    pub(crate) fn cannot_start_operand(self) -> bool {
+        if self.is_infix_only_operator() {
+            return true;
+        }
+        match self {
+            // The infix-only operators are covered above.
+            TokenType::Equals
+            | TokenType::NotEquals
+            | TokenType::LessThan
+            | TokenType::GreaterThan
+            | TokenType::LessEqual
+            | TokenType::GreaterEqual
+            | TokenType::Slash
+            | TokenType::Percent
+            | TokenType::Caret
+            | TokenType::DoublePipe
+            | TokenType::AND
+            | TokenType::OR
+            | TokenType::XOR
+            | TokenType::IN
+            | TokenType::IS
+            | TokenType::STARTS
+            | TokenType::ENDS
+            | TokenType::CONTAINS
+            | TokenType::RegexMatch => true,
+
+            // Expression delimiters, closers, separators, punctuation,
+            // ordering and CASE keywords that cannot start an operand.
+            TokenType::RightParen
+            | TokenType::RightBracket
+            | TokenType::RightBrace
+            | TokenType::Comma
+            | TokenType::Dot
+            | TokenType::Colon
+            | TokenType::DoubleColon
+            | TokenType::Pipe
+            | TokenType::Star
+            | TokenType::Semicolon
+            | TokenType::EOF
+            | TokenType::Error
+            | TokenType::At
+            | TokenType::FatArrow
+            | TokenType::DotDot
+            | TokenType::Bang
+            | TokenType::Ampersand
+            | TokenType::ArrowLeft
+            | TokenType::ArrowRight
+            | TokenType::UnicodeDash
+            | TokenType::UnicodeLeftArrowHead
+            | TokenType::UnicodeRightArrowHead
+            | TokenType::ASC
+            | TokenType::DESC
+            | TokenType::WHEN
+            | TokenType::THEN
+            | TokenType::ELSE
+            | TokenType::END => true,
+
+            // Tokens that CAN start an operand expression:
+            // 1. Value literals and identifiers/parameters
+            TokenType::Identifier
+            | TokenType::Integer
+            | TokenType::Float
+            | TokenType::String
+            | TokenType::InterpString
+            | TokenType::ObfuscatedLiteral
+            | TokenType::Parameter
+            | TokenType::TRUE
+            | TokenType::FALSE
+            | TokenType::NULL
+            | TokenType::INFINITY
+            | TokenType::NAN
+            // 2. Expression openers and unary operators
+            | TokenType::LeftParen
+            | TokenType::LeftBracket
+            | TokenType::LeftBrace
+            | TokenType::Plus
+            | TokenType::Dash
+            | TokenType::NOT
+            // 3. Keywords that start expression forms (CASE, COUNT,
+            // EXISTS, COLLECT, ALL, REDUCE, VECTOR) or act as
+            // variables/symbolic names
+            | TokenType::CASE
+            | TokenType::COUNT
+            | TokenType::COLLECT
+            | TokenType::EXISTS
+            | TokenType::ALL
+            | TokenType::REDUCE
+            | TokenType::VECTOR
+            | TokenType::POINT
+            | TokenType::OPTIONS
+            | TokenType::NODE
+            | TokenType::REL
+            | TokenType::SPATIAL
+            | TokenType::FROM
+            | TokenType::INDEX
+            | TokenType::CONSTRAINT
+            | TokenType::RETURN
+            | TokenType::MATCH
+            | TokenType::OPTIONAL
+            | TokenType::CREATE
+            | TokenType::INSERT
+            | TokenType::MERGE
+            | TokenType::DELETE
+            | TokenType::DETACH
+            | TokenType::SET
+            | TokenType::REMOVE
+            | TokenType::WITH
+            | TokenType::UNWIND
+            | TokenType::WHERE
+            | TokenType::ORDER
+            | TokenType::BY
+            | TokenType::LIMIT
+            | TokenType::SKIP
+            | TokenType::AS
+            | TokenType::DISTINCT
+            | TokenType::FOREACH
+            | TokenType::CALL
+            | TokenType::YIELD
+            | TokenType::UNION
+            | TokenType::ON
+            | TokenType::FOR
+            | TokenType::REQUIRE
+            | TokenType::UNIQUE
+            | TokenType::IF
+            | TokenType::DROP
+            | TokenType::LOAD
+            | TokenType::CSV
+            | TokenType::EXPLAIN
+            | TokenType::PROFILE => false,
+        }
     }
 }
 

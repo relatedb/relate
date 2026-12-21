@@ -154,3 +154,54 @@ fn the_pattern_head_split_is_pinned() {
         TokenFact::Neither
     );
 }
+
+/// ADR-1005: tokens that cannot start an operand expression vs tokens that can.
+#[test]
+fn the_cannot_start_operand_set_is_pinned() {
+    for ty in [
+        TokenType::RightParen,
+        TokenType::RightBracket,
+        TokenType::RightBrace,
+        TokenType::Comma,
+        TokenType::Dot,
+        TokenType::Colon,
+        TokenType::Pipe,
+        TokenType::Star,
+        TokenType::Semicolon,
+        TokenType::EOF,
+        TokenType::Equals,
+        TokenType::LessThan,
+        TokenType::AND,
+        TokenType::OR,
+        TokenType::ASC,
+        TokenType::DESC,
+        TokenType::WHEN,
+        TokenType::THEN,
+        TokenType::ELSE,
+        TokenType::END,
+    ] {
+        assert!(ty.cannot_start_operand(), "{ty:?} cannot start an operand");
+    }
+    for ty in [
+        TokenType::Identifier,
+        TokenType::Integer,
+        TokenType::Float,
+        TokenType::String,
+        TokenType::Parameter,
+        TokenType::TRUE,
+        TokenType::FALSE,
+        TokenType::NULL,
+        TokenType::LeftParen,
+        TokenType::LeftBracket,
+        TokenType::LeftBrace,
+        TokenType::Plus,
+        TokenType::Dash,
+        TokenType::NOT,
+        TokenType::CASE,
+        TokenType::COUNT,
+        TokenType::ALL,
+        TokenType::DISTINCT,
+    ] {
+        assert!(!ty.cannot_start_operand(), "{ty:?} can start an operand");
+    }
+}

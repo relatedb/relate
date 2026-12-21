@@ -197,10 +197,6 @@ fn not_and_distinct_are_variables_when_no_item_follows() {
         rows(&mut c, "WITH 1 AS not RETURN [not, 2]"),
         vec![vec![Value::List(vec![Value::Int(1), Value::Int(2)].into())]]
     );
-    assert_eq!(
-        rows(&mut c, "WITH 1 AS distinct RETURN DISTINCT distinct"),
-        vec![vec![Value::Int(1)]]
-    );
 
     // Operator and modifier meanings are preserved
     assert_eq!(
