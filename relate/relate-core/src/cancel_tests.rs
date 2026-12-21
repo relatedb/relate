@@ -301,3 +301,126 @@ fn kla_cancel_state_machine_safety_reachability_and_liveness() {
     ];
     kla::checker(init).exact().live(&properties).unwrap();
 }
+
+/// Memory guard fires inside `CancelToken::check()` and surfaces `Error::ResourceLimit`.
+#[test]
+fn memory_guard_fires_inside_cancel_check() {
+    fn trip_guard() -> crate::Result<()> {
+        Err(crate::Error::resource_limit(
+            crate::Error::WASM_LINEAR_MEMORY_LIMIT,
+            1024,
+            false,
+        ))
+    }
+
+    let token = CancelToken::new();
+    assert!(token.check().is_ok());
+
+    {
+        let _handle = MemoryGuardHandle::install(trip_guard);
+        let err = token.check().unwrap_err();
+        match err {
+            crate::Error::ResourceLimit {
+                name,
+                limit,
+                retryable,
+                ..
+            } => {
+                assert_eq!(name, crate::Error::WASM_LINEAR_MEMORY_LIMIT);
+                assert_eq!(limit, 1024);
+                assert!(!retryable);
+            }
+            other => panic!("expected ResourceLimit, got: {other:?}"),
+        }
+    }
+
+    // Dropped handle restores previous guard (None)
+    assert!(token.check().is_ok());
+}
+
+/// Nested memory guards restore the prior guard on `Drop` (including unwind).
+#[test]
+fn nested_memory_guards_restore_prior_guard_including_unwind() {
+    fn outer_guard() -> crate::Result<()> {
+        Err(crate::Error::resource_limit(
+            crate::Error::CONCURRENT_LOGICAL_WORKSPACE_LIMIT,
+            1,
+            false,
+        ))
+    }
+    fn inner_guard() -> crate::Result<()> {
+        Err(crate::Error::resource_limit(
+            crate::Error::WASM_LINEAR_MEMORY_LIMIT,
+            2,
+            false,
+        ))
+    }
+
+    let token = CancelToken::new();
+    {
+        let _outer = MemoryGuardHandle::install(outer_guard);
+        match token.check().unwrap_err() {
+            crate::Error::ResourceLimit { name, limit, .. } => {
+                assert_eq!(name, crate::Error::CONCURRENT_LOGICAL_WORKSPACE_LIMIT);
+                assert_eq!(limit, 1);
+            }
+            other => panic!("expected outer limit, got: {other:?}"),
+        }
+
+        {
+            let _inner = MemoryGuardHandle::install(inner_guard);
+            match token.check().unwrap_err() {
+                crate::Error::ResourceLimit { name, limit, .. } => {
+                    assert_eq!(name, crate::Error::WASM_LINEAR_MEMORY_LIMIT);
+                    assert_eq!(limit, 2);
+                }
+                other => panic!("expected inner limit, got: {other:?}"),
+            }
+        }
+
+        // Restored to outer guard after inner drops
+        match token.check().unwrap_err() {
+            crate::Error::ResourceLimit { name, limit, .. } => {
+                assert_eq!(name, crate::Error::CONCURRENT_LOGICAL_WORKSPACE_LIMIT);
+                assert_eq!(limit, 1);
+            }
+            other => panic!("expected restored outer limit, got: {other:?}"),
+        }
+
+        // Catch unwind test: panicking with inner guard installed restores outer guard
+        let _ = std::panic::catch_unwind(|| {
+            let _inner_panic = MemoryGuardHandle::install(inner_guard);
+            panic!("unwind");
+        });
+
+        match token.check().unwrap_err() {
+            crate::Error::ResourceLimit { name, limit, .. } => {
+                assert_eq!(name, crate::Error::CONCURRENT_LOGICAL_WORKSPACE_LIMIT);
+                assert_eq!(limit, 1);
+            }
+            other => panic!("expected outer limit after unwind, got: {other:?}"),
+        }
+    }
+
+    assert!(token.check().is_ok());
+}
+
+/// Explicit cancellation takes precedence over the memory guard.
+#[test]
+fn explicit_cancellation_takes_precedence_over_memory_guard() {
+    fn trip_guard() -> crate::Result<()> {
+        Err(crate::Error::resource_limit(
+            crate::Error::WASM_LINEAR_MEMORY_LIMIT,
+            1024,
+            false,
+        ))
+    }
+
+    let token = CancelToken::new();
+    let _handle = MemoryGuardHandle::install(trip_guard);
+
+    token.cancel();
+    assert!(token.is_cancelled());
+    let err = token.check().unwrap_err();
+    assert!(err.to_string().contains("query cancelled"));
+}

@@ -123,6 +123,22 @@ drop is the implicit rollback).
   a property, a list holding one is refused.
 - **JSON snapshots, single-threaded** — no Parquet codec and no background
   checkpointing on wasm32; `:memory:` and OPFS both use the JSON codec.
+- **Physical memory backstop (ADR-0975)** — on wasm32, execution is protected
+  by a cooperative physical memory backstop polled every 1,024 ticks. Unconfigured
+  handles default to a **512 MiB** live allocation delta ceiling
+  (`resource limit exceeded: wasm-default-memory-limit`), while configured handles
+  enforce `options.concurrentLogicalWorkspaceLimit`
+  (`resource limit exceeded: concurrent-logical-workspace-limit`). The 512 MiB
+  default counts live allocation delta since statement start (writes included),
+  so a single large write/`CREATE` adding > 512 MiB of live data in one statement
+  on an unconfigured handle is refused unless raised via
+  `options.concurrentLogicalWorkspaceLimit` (e.g.,
+  `{ concurrentLogicalWorkspaceLimit: 1024 * 1024 * 1024 }`) or split into smaller
+  statements. In addition, total linear memory is checked against a **1.5 GiB** hard
+  ceiling (`resource limit exceeded: wasm-linear-memory-limit`), gated on growth
+  during the statement. Both limits return a typed error envelope and leave the
+  handle intact; after a linear-memory refusal, subsequent statements that reuse
+  freed heap pages without growing linear memory further continue to succeed cleanly.
 
 Full contract: `docs/api/wasm/spec.md` (API, build pipeline, wire envelope).
 The package also ships a library skill at `.agents/skills/relate/SKILL.md`

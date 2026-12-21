@@ -211,23 +211,43 @@ field; an unknown key, a wrong type, or a value the engine refuses
 | `expressionMemoryLimit` | `RELATE_EXPRESSION_MEMORY_LIMIT` | Per-allocation expression cap in bytes; 0 = no cap (ADR-0463) |
 | `expressionMemoBudget` | `RELATE_EXPRESSION_MEMO_BUDGET` | Memo-table budget in MiB; 0 = off (ADR-0657) |
 | `logicalGraphSizeLimit` | `RELATE_LOGICAL_GRAPH_SIZE_LIMIT` | Live graph + index cap in bytes; 0 = unlimited (ADR-0042) |
-| `concurrentLogicalWorkspaceLimit` | `RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT` | Concurrent workspace pool in bytes (ADR-0452) |
+| `concurrentLogicalWorkspaceLimit` | `RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT` | Concurrent workspace pool in bytes (ADR-0452); on wasm32, also bounds per-statement live allocation delta (ADR-0975) |
 | `safeMode` | — | Refuse agent-typical dangerous statement shapes (ADR-0477) |
 
 ```js
 const db = new RelateDb(false, "ontology", { maxTraversalDepth: 1200 });
 ```
 
-**A result's memory (ADR-0950).** WASM linear memory never shrinks and is
-capped at 4 GB, so a result too large for it ends the instance, not the
-statement. With `concurrentLogicalWorkspaceLimit` set, the memory a statement's
-result takes is bounded by it: the engine's retained rows and the JSON text
-`execute`/`executeScript` return are both charged to the pool, the text before
-each reallocation. A result that would cross the ceiling returns the typed
-`resource limit exceeded: concurrent-logical-workspace-limit` error in the
-envelope's `error`, and the handle stays usable. For `executeScript` the texts of all statements count together, and the refusal ends the script. The envelope's bytes and the
-one-string hand-over are unchanged. Without the option there is no ceiling, as
-before: pick one for pages that run user-written queries.
+**Physical memory backstop and result memory (ADR-0950, ADR-0975).** WebAssembly linear memory
+never shrinks (`memory.grow` is monotonic) and is capped at 4 GiB, so allocation failure aborts
+the runtime with `WebAssembly.RuntimeError: unreachable`, permanently poisoning the instance.
+To prevent unrecoverable traps, the `wasm32` build enforces a cooperative two-layer physical
+memory backstop polled every 1,024 executor ticks:
+
+1. **Per-statement live allocation delta ceiling:** When `concurrentLogicalWorkspaceLimit` is
+   unset, unconfigured handles default to a **512 MiB** (`536_870_912` bytes) live-allocation delta
+   ceiling, aborting with a typed `resource limit exceeded: wasm-default-memory-limit` error in the
+   envelope's `error` field. The 512 MiB default counts live allocation delta since statement start
+   (writes included), so a single large write/`CREATE` adding > 512 MiB of live data in one statement
+   on an unconfigured handle is refused unless raised via `options.concurrentLogicalWorkspaceLimit`
+   (e.g., `{ concurrentLogicalWorkspaceLimit: 1024 * 1024 * 1024 }`) or split into smaller statements.
+   When `concurrentLogicalWorkspaceLimit` is set, that limit is enforced against real physical
+   allocated bytes tracked by the `wasm32` counting allocator, aborting with
+   `resource limit exceeded: concurrent-logical-workspace-limit`. In both cases, the database handle
+   remains usable.
+2. **Hard linear-memory ceiling:** Independent of logical limits or statement deltas, linear
+   memory is checked against a hard backstop of **1.5 GiB** (`1_610_612_736` bytes), gated on growth
+   during the statement (`current_linear > linear_limit && current_linear > baseline_linear`). If
+   linear memory grows past 1.5 GiB—catching allocator slack, doubling, and fragmentation well before
+   browser `memory.grow` limits trap—the statement aborts with
+   `resource limit exceeded: wasm-linear-memory-limit` (`retryable: false`), keeping the handle intact.
+   After a `wasm-linear-memory-limit` refusal, subsequent statements that reuse freed heap pages
+   without growing linear memory further continue to succeed cleanly.
+3. **Result memory:** The engine's retained rows and JSON wire text (`execute`/`executeScript`)
+   remain charged to the logical workspace pool. For `executeScript`, the texts of all statements
+   count together. Without `concurrentLogicalWorkspaceLimit`, the 512 MiB default physical delta
+   and 1.5 GiB linear ceiling protect the instance from runaway memory growth while leaving the
+   envelope's bytes and one-string hand-over unchanged.
 
 `await RelateDb.open(uri, readOnly?, preview?, options?)` — opens a durable OPFS
 database

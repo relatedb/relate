@@ -278,9 +278,11 @@ impl RelateDb {
         params_json: Option<JsString>,
         options: Option<JsValue>,
     ) -> Result<String, String> {
+        let workspace_limit = self.state.workspace_limit();
         let (conn, query, params_json) =
             wire_statement(&mut self.state, "query", &query, params_json.as_ref())?;
         let options_json = json_text_from_js(options, "execute options")?;
+        let _memory_guard = super::memory_guard::StatementMemoryGuard::arm(workspace_limit);
         Ok(execute_wire_with_options_text(
             conn,
             &query,
@@ -304,8 +306,10 @@ impl RelateDb {
         script: JsString,
         params_json: Option<JsString>,
     ) -> Result<Vec<String>, String> {
+        let workspace_limit = self.state.workspace_limit();
         let (conn, script, params_json) =
             wire_statement(&mut self.state, "script", &script, params_json.as_ref())?;
+        let _memory_guard = super::memory_guard::StatementMemoryGuard::arm(workspace_limit);
         Ok(run_script_wire_text(conn, &script, params_json.as_deref()))
     }
 

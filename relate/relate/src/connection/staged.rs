@@ -108,7 +108,7 @@ impl Connection {
         {
             // State the drop that actually happens: nothing ticked it, and
             // a stub heartbeat carries no resource to release first.
-            drop(heartbeat);
+            let _ = heartbeat;
             self.commit()
         }
         #[cfg(not(target_arch = "wasm32"))]

@@ -59,22 +59,32 @@ pub(super) enum OpenBacking<'a> {
 impl OpenBacking<'_> {
     pub(super) fn open(self, options: OpenOptions) -> Result<LiveHandle, JsError> {
         let read_only = options.mode.is_read_only();
+        let workspace_limit = options.concurrent_logical_workspace_limit;
         match self {
             Self::Memory => {
                 let session = open_memory(options.clone())?;
                 let source = Source::for_mode(read_only, || Resettable::Memory(options));
-                Ok(LiveHandle { session, source })
+                Ok(LiveHandle {
+                    session,
+                    source,
+                    workspace_limit,
+                })
             }
             Self::Opfs(vfs) => {
                 let session = open_opfs(&vfs, options.clone())?;
                 let source = Source::for_mode(read_only, || Resettable::Opfs { vfs, options });
-                Ok(LiveHandle { session, source })
+                Ok(LiveHandle {
+                    session,
+                    source,
+                    workspace_limit,
+                })
             }
             Self::Bundle(bytes) => {
                 let session = session_from(Database::open_bundle_bytes(bytes, options))?;
                 Ok(LiveHandle {
                     session,
                     source: Source::Fixed,
+                    workspace_limit,
                 })
             }
             Self::CloneBundle { bytes, vfs } => {
@@ -89,6 +99,7 @@ impl OpenBacking<'_> {
                 Ok(LiveHandle {
                     session: Session { conn, db },
                     source,
+                    workspace_limit,
                 })
             }
         }
@@ -145,6 +156,7 @@ impl Source {
 pub(super) struct LiveHandle {
     session: Session,
     source: Source,
+    pub(super) workspace_limit: Option<u64>,
 }
 
 impl LiveHandle {
@@ -168,6 +180,13 @@ impl HandleState {
         match self {
             Self::Live(live) => Ok(&mut live.session.conn),
             Self::FailedReset => Err(failed_reset_refusal()),
+        }
+    }
+
+    pub(super) fn workspace_limit(&self) -> Option<u64> {
+        match self {
+            Self::Live(live) => live.workspace_limit,
+            Self::FailedReset => None,
         }
     }
 
@@ -230,6 +249,7 @@ fn reopen_memory(
     session: Session,
     options: OpenOptions,
 ) -> (Option<Box<LiveHandle>>, Result<(), JsError>) {
+    let workspace_limit = options.concurrent_logical_workspace_limit;
     let request = options.reopen_request();
     let source = Source::Resettable(Resettable::Memory(options));
     let (session, outcome) = match open_memory(request) {
@@ -240,7 +260,14 @@ fn reopen_memory(
         }
         Err(err) => (session, Err(err)),
     };
-    (Some(Box::new(LiveHandle { session, source })), outcome)
+    (
+        Some(Box::new(LiveHandle {
+            session,
+            source,
+            workspace_limit,
+        })),
+        outcome,
+    )
 }
 
 fn reopen_opfs(
@@ -248,6 +275,7 @@ fn reopen_opfs(
     vfs: Arc<OpfsVfs>,
     options: OpenOptions,
 ) -> (Option<Box<LiveHandle>>, Result<(), JsError>) {
+    let workspace_limit = options.concurrent_logical_workspace_limit;
     let policy = session.policy();
     drop(session);
     if let Err(err) = vfs.wipe().map_err(to_js_err) {
@@ -260,6 +288,7 @@ fn reopen_opfs(
                 Some(Box::new(LiveHandle {
                     session: fresh,
                     source: Source::Resettable(Resettable::Opfs { vfs, options }),
+                    workspace_limit,
                 })),
                 Ok(()),
             )

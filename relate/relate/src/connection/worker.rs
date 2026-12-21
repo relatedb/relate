@@ -189,11 +189,15 @@ impl Connection {
         heartbeat: Option<Heartbeat<'_>>,
     ) -> Result<T> {
         let budget_override = relate_core::plan_sample_budget_override();
+        let memory_guard = relate_core::current_memory_guard();
         slot.and_then(|slot| {
             slot.run_with_heartbeat(
-                move || match budget_override {
-                    Some(budget) => relate_core::with_plan_sample_budget(budget, body),
-                    None => body(),
+                move || {
+                    let _guard = memory_guard.map(relate_core::MemoryGuardHandle::install);
+                    match budget_override {
+                        Some(budget) => relate_core::with_plan_sample_budget(budget, body),
+                        None => body(),
+                    }
                 },
                 heartbeat,
             )

@@ -313,6 +313,15 @@ impl Error {
     pub const CONCURRENT_LOGICAL_WORKSPACE_LIMIT: &'static str =
         "concurrent-logical-workspace-limit";
 
+    /// `ResourceLimit::name` for the WebAssembly 32-bit linear-memory ceiling
+    /// backstop (ADR-0975). `limit` is the linear-memory ceiling in bytes.
+    pub const WASM_LINEAR_MEMORY_LIMIT: &'static str = "wasm-linear-memory-limit";
+
+    /// `ResourceLimit::name` for the WebAssembly 32-bit unconfigured default
+    /// live-allocation delta backstop (ADR-0975). `limit` is the default delta
+    /// ceiling in bytes (512 MiB).
+    pub const WASM_DEFAULT_MEMORY_LIMIT: &'static str = "wasm-default-memory-limit";
+
     /// `ResourceLimit::name` for a writer mid-`demote` (ADR-0440): new
     /// writes are refused while commits already past admission finish and
     /// the handle checkpoints before releasing the writer lease. Always

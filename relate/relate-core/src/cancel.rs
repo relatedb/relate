@@ -297,10 +297,47 @@ impl CancelToken {
         self.poll_signal();
         self.poll_deadline();
         if self.is_cancelled() {
-            Err(crate::Error::cancelled())
-        } else {
-            Ok(())
+            return Err(crate::Error::cancelled());
         }
+        if let Some(guard) = MEMORY_GUARD.with(std::cell::Cell::get) {
+            guard()?;
+        }
+        Ok(())
+    }
+}
+
+/// A function pointer for cooperatively checking physical or platform memory limits (ADR-0975).
+pub type MemoryGuardFn = fn() -> crate::Result<()>;
+
+thread_local! {
+    static MEMORY_GUARD: std::cell::Cell<Option<MemoryGuardFn>> = const { std::cell::Cell::new(None) };
+}
+
+/// The currently installed thread-local memory guard check function, if any (ADR-0975).
+pub fn current_memory_guard() -> Option<MemoryGuardFn> {
+    MEMORY_GUARD.with(std::cell::Cell::get)
+}
+
+/// A safe RAII handle that installs a thread-local memory guard check function (ADR-0975).
+///
+/// While this handle is alive, [`CancelToken::check`] polls the installed function.
+/// When dropped, the previous guard (if any) is restored.
+#[derive(Debug)]
+pub struct MemoryGuardHandle {
+    prev: Option<MemoryGuardFn>,
+}
+
+impl MemoryGuardHandle {
+    /// Install `check` as the current thread's memory guard.
+    pub fn install(check: MemoryGuardFn) -> Self {
+        let prev = MEMORY_GUARD.with(|cell| cell.replace(Some(check)));
+        Self { prev }
+    }
+}
+
+impl Drop for MemoryGuardHandle {
+    fn drop(&mut self) {
+        MEMORY_GUARD.with(|cell| cell.set(self.prev));
     }
 }
 

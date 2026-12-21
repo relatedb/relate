@@ -4235,6 +4235,7 @@ dependencies = [
  "crc32fast",
  "js-sys",
  "relate",
+ "relate-core",
  "relate-formatter",
  "relate-storage",
  "serde",

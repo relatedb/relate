@@ -18,7 +18,8 @@
 //! natively, while the exported JavaScript surface (`bindings`) and the
 //! JS-facing prepare glue compile for wasm32 only.
 
-#![forbid(unsafe_code)]
+// `memory_guard::alloc_counter` is the sole `#[allow(unsafe_code)]` site for `unsafe impl GlobalAlloc` on wasm32 (ADR-0975).
+#![deny(unsafe_code)]
 
 // The OPFS core: shipped on wasm32, unit-tested natively — nothing else
 // compiles it on the host.
@@ -28,6 +29,10 @@ mod opfs;
 // The JS `options` object grammar: shipped on wasm32, unit-tested natively.
 #[cfg(any(target_arch = "wasm32", test))]
 mod open_options;
+
+// Physical memory backstop (ADR-0975): live-bytes delta limit and linear-memory ceiling.
+#[cfg(any(target_arch = "wasm32", test))]
+mod memory_guard;
 
 #[cfg(target_arch = "wasm32")]
 mod bindings;
