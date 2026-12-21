@@ -385,7 +385,7 @@ fn executescript_applies_the_text_cap_to_each_statement() {
             " ".repeat(bytes - head.len() - tail.len())
         )
     };
-    let mut handle = table_handle(&[]);
+    let handle = table_handle(&[]);
     let at_n = handle.execute_script(JsString::from(statement(MAX_QUERY_BYTES).as_str()), None);
     assert_eq!(at_n.len(), 1);
     assert!(envelope_of(&at_n[0])["error"].is_null(), "N bytes run");
