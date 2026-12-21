@@ -162,3 +162,7 @@ value, equality, hashing, ordering, the `BINARY` column type name
 
 [ADR-0327](./0327-engine-statement-scoped-bytes-value.md) decision 3 (statement-scoped) and decision 4 (the
 list-of-integers crossing) are superseded by this ADR once it is accepted.
+
+[ADR-0986](./0986-byte-arrays-are-range-indexed-by-their-bytes.md) replaces decision 5: a byte-array property under a range
+index is entered by its bytes, equality predicates use an index seek, and the key-size cap applies. Ordered comparisons stay
+a scan.
