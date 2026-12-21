@@ -47,10 +47,11 @@ impl ExecGraph<'_> {
         types: &RelTypes,
         mut f: impl FnMut(RelId),
     ) {
-        let _ = self.try_for_each_neighbor_resolved::<relate_core::Error>(id, dir, types, |rid| {
+        self.try_for_each_neighbor_resolved(id, dir, types, |rid| {
             f(rid);
-            Ok(())
-        });
+            Ok::<(), std::convert::Infallible>(())
+        })
+        .unwrap_or_else(|e| match e {});
     }
 
     /// Approximate adjacency degree (see [`Graph::adj_len`]) — side
@@ -183,13 +184,13 @@ impl ExecGraph<'_> {
 
     /// Call `f` once per batch of at most `HOP_BATCH` of `id`'s visible hops
     /// as [`PeerHop`]s. Both read-only and write overlays stream through [`HopCursor`].
-    pub(crate) fn try_for_each_hop_batch<E>(
+    pub(crate) fn try_for_each_hop_batch<E: From<relate_core::Error>>(
         &self,
         id: NodeId,
         dir: Direction,
         types: &RelTypes,
         buf: &mut HopBuf,
-        f: impl FnMut(&[PeerHop]) -> std::result::Result<(), E>,
+        mut f: impl FnMut(&[PeerHop]) -> std::result::Result<(), E>,
     ) -> std::result::Result<(), E> {
         match self.scratch {
             None => self.base.try_for_each_hop_batch_resolved_at(
@@ -200,13 +201,12 @@ impl ExecGraph<'_> {
                 buf,
                 f,
             ),
-            Some(cell) => {
-                buf.clear_hops();
-                self.try_for_each_hop_overlay(cell, id, dir, types, |rid, peer| {
-                    buf.push_hop(PeerHop { peer, rid });
-                    Ok(())
-                })?;
-                buf.emit_batches(f)
+            Some(_) => {
+                let mut cursor = self.hop_cursor(id, dir, types)?;
+                while let Some(batch) = cursor.next_batch(self)? {
+                    f(batch)?;
+                }
+                Ok(())
             }
         }
     }
@@ -223,22 +223,15 @@ impl ExecGraph<'_> {
     ) -> std::result::Result<(), E> {
         let ts = self.snapshot_ts();
         let extras = Self::scratch_hops(scratch, id, dir, types);
-        let mut seen_both = if dir == Direction::Both {
-            Some(crate::UsedSet::default())
-        } else {
-            None
-        };
         self.base
             .try_for_each_hop_resolved_at(id, dir, ts, types, |rid, peer| {
-                if filter_overlay_hop(self, &mut seen_both, true, PeerHop { peer, rid }) {
-                    f(rid, peer)?;
+                if !self.rel_exists(rid) {
+                    return Ok(());
                 }
-                Ok(())
+                f(rid, peer)
             })?;
         for hop in extras {
-            if filter_overlay_hop(self, &mut seen_both, false, hop) {
-                f(hop.rid, hop.peer)?;
-            }
+            f(hop.rid, hop.peer)?;
         }
         Ok(())
     }
@@ -301,17 +294,12 @@ impl ExecGraph<'_> {
             items: Self::scratch_hops(cell, node, dir, types),
             cursor: 0,
         });
-        let seen_both = if dir == Direction::Both {
-            Some(crate::UsedSet::default())
-        } else {
-            None
-        };
         let mut cursor = HopCursor {
             walk,
+            buf: HopBuf::default(),
             batch: Vec::new(),
             cursor: 0,
             scratch,
-            seen_both,
         };
         cursor.refill(self)?;
         Ok(cursor)
@@ -326,11 +314,11 @@ struct ScratchExtras {
 /// A bounded-window cursor pulling at most [`HOP_BATCH`] neighbors at a time.
 /// Independent of node degree in peak workspace ($O(1)$ allocations on read snapshots).
 pub(crate) struct HopCursor<'a> {
-    walk: HopWalk<'a, 'static>,
+    walk: HopWalk<'a>,
+    buf: HopBuf,
     batch: Vec<PeerHop>,
     cursor: usize,
     scratch: Option<ScratchExtras>,
-    seen_both: Option<crate::UsedSet>,
 }
 
 impl HopCursor<'_> {
@@ -349,9 +337,25 @@ impl HopCursor<'_> {
         Ok(Some(hop))
     }
 
+    pub(crate) fn next_batch(
+        &mut self,
+        graph: &ExecGraph<'_>,
+    ) -> Result<Option<&[PeerHop]>, relate_core::Error> {
+        if self.cursor >= self.batch.len() {
+            self.refill(graph)?;
+            if self.cursor >= self.batch.len() {
+                return Ok(None);
+            }
+        }
+        let slice = &self.batch[self.cursor..];
+        self.cursor = self.batch.len();
+        Ok(Some(slice))
+    }
+
     /// The exact heap capacity in bytes retained by the cursor and its walk.
     pub(crate) fn retained_bytes(&self) -> u64 {
         let mut bytes = self.walk.retained_bytes();
+        bytes = bytes.saturating_add(self.buf.retained_bytes());
         bytes = bytes.saturating_add(crate::memory::vec_heap_exact(
             self.batch.capacity(),
             std::mem::size_of::<PeerHop>() as u64,
@@ -360,12 +364,6 @@ impl HopCursor<'_> {
             bytes = bytes.saturating_add(crate::memory::vec_heap_exact(
                 scratch.items.capacity(),
                 std::mem::size_of::<PeerHop>() as u64,
-            ));
-        }
-        if let Some(seen) = &self.seen_both {
-            bytes = bytes.saturating_add(crate::workspace::buffer_bytes(
-                seen.len(),
-                std::mem::size_of::<relate_core::RelId>() as u64,
             ));
         }
         bytes
@@ -377,14 +375,15 @@ impl HopCursor<'_> {
 
         let has_scratch = self.scratch.is_some();
         while self.batch.is_empty() {
-            let Some(base_batch) = self.walk.next_batch(graph.base) else {
+            let Some(base_batch) = self.walk.next_batch(graph.base, &mut self.buf) else {
                 break;
             };
             graph.cancel_ticks_n(base_batch.len())?;
             for &hop in base_batch {
-                if filter_overlay_hop(graph, &mut self.seen_both, has_scratch, hop) {
-                    self.batch.push(hop);
+                if has_scratch && !graph.rel_exists(hop.rid) {
+                    continue;
                 }
+                self.batch.push(hop);
             }
         }
 
@@ -394,9 +393,7 @@ impl HopCursor<'_> {
                 while self.batch.len() < HOP_BATCH && scratch.cursor < scratch.items.len() {
                     let hop = scratch.items[scratch.cursor];
                     scratch.cursor += 1;
-                    if filter_overlay_hop(graph, &mut self.seen_both, false, hop) {
-                        self.batch.push(hop);
-                    }
+                    self.batch.push(hop);
                 }
                 let pulled = self.batch.len() - start_idx;
                 if pulled > 0 {
@@ -407,21 +404,4 @@ impl HopCursor<'_> {
 
         Ok(())
     }
-}
-
-fn filter_overlay_hop(
-    graph: &ExecGraph<'_>,
-    seen_both: &mut Option<crate::UsedSet>,
-    check_exists: bool,
-    hop: PeerHop,
-) -> bool {
-    if check_exists && !graph.rel_exists(hop.rid) {
-        return false;
-    }
-    if let Some(seen) = seen_both {
-        if !seen.insert(hop.rid) {
-            return false;
-        }
-    }
-    true
 }

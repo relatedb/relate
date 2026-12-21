@@ -30,13 +30,41 @@ pub(super) struct ChunkHops {
     pub(super) hops: usize,
 }
 
-/// Resume position within a single adjacency side's typed chunks.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct HopPagePos {
-    pub(crate) type_idx: usize,
-    pub(crate) delta_idx: usize,
-    pub(crate) sealed_idx: usize,
-    pub(crate) done: bool,
+/// Resume position and sealed-chunk decode cache within a single adjacency side's typed chunks.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct HopPage {
+    type_idx: usize,
+    delta_idx: usize,
+    sealed_idx: usize,
+    sealed: Option<Vec<crate::adjacency::Hop>>,
+}
+
+impl HopPage {
+    /// Advance to the next type chunk, resetting within-chunk indices and clearing the sealed cache.
+    pub(crate) fn advance_chunk(&mut self) {
+        self.type_idx += 1;
+        self.delta_idx = 0;
+        self.sealed_idx = 0;
+        self.sealed = None;
+    }
+
+    /// Reset position and cache for the next adjacency side.
+    pub(crate) fn reset(&mut self) {
+        self.type_idx = 0;
+        self.delta_idx = 0;
+        self.sealed_idx = 0;
+        self.sealed = None;
+    }
+
+    /// Heap capacity in bytes retained by the decoded sealed chunk cache.
+    pub(crate) fn retained_bytes(&self) -> u64 {
+        self.sealed.as_ref().map_or(0, |v| {
+            crate::memory::vec_heap_exact(
+                v.capacity(),
+                std::mem::size_of::<crate::adjacency::Hop>() as u64,
+            )
+        })
+    }
 }
 
 fn type_id_at(by_type: &TypedAdj, types: &RelTypes, type_idx: usize) -> Option<RelTypeId> {
@@ -96,43 +124,40 @@ impl<'a> AdjSide<'a> {
         });
     }
 
-    /// Append at most `limit` visible hop ids of `node` at `ts` to `buf.ids` in merged order,
-    /// resuming from `pos`, caching the decoded sealed chunk in `buf.sealed`, and update `pos`.
+    /// Append at most `limit` visible hop ids of `node` at `ts` to `ids` in merged order,
+    /// resuming from `page`, caching the decoded sealed chunk in `page.sealed`, and advance `page`.
     pub(crate) fn copy_hop_ids_page(
         &self,
-        pos: &mut HopPagePos,
+        page: &mut HopPage,
         node: NodeId,
         ts: u64,
         types: &RelTypes,
         limit: usize,
-        buf: &mut super::paging::HopBuf,
+        ids: &mut Vec<RelId>,
     ) {
-        if limit == 0 || pos.done {
+        if limit == 0 {
             return;
         }
-        let target_len = buf.ids.len().saturating_add(limit);
+        let target_len = ids.len().saturating_add(limit);
         self.with_adj(node, |by_type, region| {
             loop {
-                if buf.ids.len() >= target_len {
+                if ids.len() >= target_len {
                     return;
                 }
-                let Some(type_id) = type_id_at(by_type, types, pos.type_idx) else {
-                    pos.done = true;
+                let Some(type_id) = type_id_at(by_type, types, page.type_idx) else {
                     return;
                 };
 
                 let chunk = by_type.chunks.iter().find(|c| c.type_id == type_id);
-                if buf.sealed_type_idx != Some(pos.type_idx) {
-                    buf.sealed = region.map_or_else(Vec::new, |r| r.visible_hops(type_id, ts));
-                    buf.sealed_type_idx = Some(pos.type_idx);
-                }
+                let sealed = page.sealed.get_or_insert_with(|| {
+                    region.map_or_else(Vec::new, |r| r.visible_hops(type_id, ts))
+                });
 
-                let ids = &mut buf.ids;
                 let stopped = crate::adjacency::merge_chunk_from(
                     chunk,
-                    &buf.sealed,
-                    &mut pos.delta_idx,
-                    &mut pos.sealed_idx,
+                    sealed,
+                    &mut page.delta_idx,
+                    &mut page.sealed_idx,
                     |hop| {
                         ids.push(hop.id);
                         if ids.len() >= target_len {
@@ -148,11 +173,7 @@ impl<'a> AdjSide<'a> {
                 }
 
                 // Current type's chunk is exhausted.
-                pos.delta_idx = 0;
-                pos.sealed_idx = 0;
-                pos.type_idx += 1;
-                buf.sealed.clear();
-                buf.sealed_type_idx = None;
+                page.advance_chunk();
             }
         });
     }
@@ -802,9 +823,8 @@ impl Graph {
         buf: &mut super::paging::HopBuf,
         mut f: impl FnMut(&[super::paging::PeerHop]) -> std::result::Result<(), E>,
     ) -> std::result::Result<(), E> {
-        let mut walk =
-            super::paging::HopWalk::with_borrowed_buf(self, id, dir, ts, types.clone(), buf);
-        while let Some(batch) = walk.next_batch(self) {
+        let mut walk = super::paging::HopWalk::new(self, id, dir, ts, types.clone());
+        while let Some(batch) = walk.next_batch(self, buf) {
             f(batch)?;
         }
         Ok(())
