@@ -66,37 +66,68 @@ pub(super) fn chrono_year(year: i64) -> Option<i32> {
         .then(|| i32::try_from(year).expect("the range check admits only i32 years"))
 }
 
-/// The ISO quarter date form `±YYYYQn` — the first day of that quarter,
-/// as a built date (the fall-through family's contract, like the week
-/// rows beside it). The year slot reads through the one admission
-/// ([`admissible_year`]): the sign is ISO 8601's expanded year, kept at
-/// any width (live-verified 2026.10.2: `date('+123Q2')` answers
-/// 0123-04-01, `date('-123Q2')` -0123-04-01, `date('-2024Q1')`
-/// -2024-01-01, `date('+10000Q1')` +10000-01-01 and `date('-10000Q4')`
-/// -10000-10-01 there), where an unsigned year is exactly its four
-/// digits; `Q` is uppercase and the quarter one digit 1-4 — lowercase
-/// `q`, a two-digit quarter and a short unsigned year are rejections,
-/// never quarter spellings. The month is [`first_month_of_quarter`],
+/// The ISO quarter date forms — `±YYYYQn`, `±YYYY-Qn`, `±YYYY-Qn-d`
+/// and `±YYYY-Qn-dd` (the day of the quarter, one or two digits) and the
+/// compact `±YYYYQndd`, a built date (the fall-through family's
+/// contract, like the week rows beside it). The year slot reads through
+/// the one admission ([`admissible_year`]): the sign is ISO 8601's
+/// expanded year, kept at any width (live-verified 2026.10.2:
+/// `date('+123Q2')` answers 0123-04-01, `date('-123Q2')` -0123-04-01,
+/// `date('-2024Q1')` -2024-01-01, `date('+10000Q1')` +10000-01-01 and
+/// `date('-10000Q4')` -10000-10-01 there), where an unsigned year is
+/// exactly its four digits; `Q` is uppercase and the quarter one digit
+/// 1-4 — lowercase `q`, a two-digit quarter and a short unsigned year
+/// are rejections, never quarter spellings. The day of the quarter runs
+/// 1 to the quarter's length (live-verified 2026.11.0:
+/// `date('2024-Q1-91')` answers 2024-03-31, `2024-Q1-92` and `2023-Q1-91`
+/// are rejections, `2024-Q1-00` too; `2024Q145` answers 2024-02-14 and
+/// `2024-Q101` is a rejection — the day follows a dash or, with no dash
+/// before the `Q`, two digits). The month is [`first_month_of_quarter`],
 /// the field module's one derivation of the quarter→month relation.
 fn quarter_date(t: &str, year_rule: YearRule) -> Option<DecodedDate> {
-    let (year, month) = quarter_fields(t, year_rule)?;
-    decoded_calendar(year, month, 1)
+    let (year, month, day) = quarter_fields(t, year_rule)?;
+    decoded_calendar(year, month, day)
 }
 
 /// The quarter spelling's fields — the year slot through the one
-/// admission, the quarter its one digit 1-4, the month the field
-/// module's one derivation — the row's own read, dispatched through
-/// the one decode ([`decoded_calendar`]'s).
-fn quarter_fields(t: &str, year_rule: YearRule) -> Option<(i64, u32)> {
-    let (year_part, quarter_part) = t.split_once('Q')?;
+/// admission (a dash after it is the dashed spelling), the quarter its
+/// one digit 1-4, the optional day of the quarter walked month by month
+/// through [`days_in_month`] into the civil month and day — the row's
+/// own read, dispatched through the one decode ([`decoded_calendar`]'s).
+fn quarter_fields(t: &str, year_rule: YearRule) -> Option<(i64, u32, u32)> {
+    let (year_part, rest) = t.split_once('Q')?;
+    let (year_part, dashed) = match year_part.strip_suffix('-') {
+        Some(stripped) => (stripped, true),
+        None => (year_part, false),
+    };
     let year = admissible_year(year_part, year_rule)?;
-    let quarter = match quarter_part.as_bytes() {
+    let (quarter_digit, tail) = rest.split_at_checked(1)?;
+    let quarter = match quarter_digit.as_bytes() {
         [digit @ b'1'..=b'4'] => u32::from(digit - b'0'),
         _ => return None,
     };
-    let month =
+    let first_month =
         first_month_of_quarter(quarter).expect("the digit pattern bounds the quarter to 1..=4");
-    Some((year, month))
+    let mut day_of_quarter = match (tail, tail.strip_prefix('-')) {
+        ("", _) => 1,
+        (_, Some(day)) if (1..=2).contains(&day.len()) => digits_value(day)?,
+        (compact, None) if !dashed && compact.len() == 2 => digits_value(compact)?,
+        _ => return None,
+    };
+    for month in first_month..first_month + 3 {
+        let length = days_in_month(year, month)?;
+        if (1..=length).contains(&day_of_quarter) {
+            return Some((year, month, day_of_quarter));
+        }
+        day_of_quarter = day_of_quarter.checked_sub(length)?;
+    }
+    None
+}
+
+/// An all-ASCII-digit run as the number it names, `None` for an empty
+/// run or a sign — the day slots' guard beside [`fixed_digit_run`].
+fn digits_value(part: &str) -> Option<u32> {
+    (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())).then(|| part.parse().ok())?
 }
 
 /// The dashed ISO calendar row of [`DATE_FORMS`]: the one dashed reader
