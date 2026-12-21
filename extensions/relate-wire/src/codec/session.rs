@@ -12,8 +12,7 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 use serde_json::Value;
 
-use super::cache::{ResolveError, SessionCacheMode, DEFAULT_SESSION_CACHE_BYTES};
-use super::wire::{WireFile, WireOntology};
+use super::cache::{CacheInputs, ResolveError, SessionCacheMode, DEFAULT_SESSION_CACHE_BYTES};
 use super::{
     capped_line, error_code, CodecMethod, CodecRequest, DecodeResult, EncodeResult,
     ImplicitKeysResult, InitializeParams, InitializeResult, LegacyRelIdentitiesResult,
@@ -302,11 +301,6 @@ fn initialize<C: FolderCodec>(
         reply.respond(id, &result)?;
         Ok((SessionPhase::Initialized { codec, cache }, ()))
     })
-}
-
-pub(super) struct CacheInputs {
-    pub(super) files: Vec<WireFile<'static>>,
-    pub(super) ontology: WireOntology<'static>,
 }
 
 fn serve_cached_call<C: FolderCodec, R: Serialize>(

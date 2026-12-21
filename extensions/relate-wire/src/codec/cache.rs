@@ -4,7 +4,6 @@ use std::hash::Hash;
 
 use relate_model::folder_codec::{CodecOntology, FolderFile};
 
-use super::session::CacheInputs;
 use super::wire::{bytes_sha256, ontology_digest, WireFile, WireOntology};
 
 /// Default byte budget for a codec child's per-session file and ontology cache.
@@ -216,6 +215,12 @@ impl SessionCache {
             size,
         );
     }
+}
+
+/// The wire files and ontology of one cached call, before resolution.
+pub(super) struct CacheInputs {
+    pub(super) files: Vec<WireFile<'static>>,
+    pub(super) ontology: WireOntology<'static>,
 }
 
 pub(crate) fn resolve_call(
