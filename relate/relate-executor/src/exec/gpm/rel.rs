@@ -21,33 +21,45 @@ pub(super) fn rel_entry<'a>(
     stack: &mut FrameStack<'a>,
     budget: &mut crate::pattern_walk::TrailWalkBudget,
 ) -> Result<()> {
-    let Some(Frame::Rel(mut level)) = stack.pop() else {
+    let Some(Frame::Rel(RelLevel {
+        exp,
+        hops,
+        phase,
+        opened_by,
+        ..
+    })) = stack.pop()
+    else {
         unreachable!("the rel arm runs with a rel level on top");
     };
-    let phase = std::mem::replace(&mut level.phase, RelPhase::WaitingChild { cursor: None });
     match phase {
         RelPhase::Entry(state) => {
-            let continuation = rel_accepted_stop(gctx, &level.exp, level.hops, &state)?;
-            stack.push(Frame::Rel(level.with_phase(RelPhase::Armed(state))));
+            let continuation = rel_accepted_stop(gctx, &exp, hops, &state)?;
+            stack.push(Frame::Rel(RelLevel::with(
+                exp,
+                hops,
+                opened_by,
+                RelPhase::Armed(state),
+            )));
             if let Some(step) = continuation {
                 stack.push(Frame::Step(step));
             }
             Ok(())
         }
         RelPhase::Armed(state) => {
-            if level.hops >= level.exp.bounds.1 {
-                rel_finish_level(stack, level.opened_by, state);
+            if hops >= exp.bounds.1 {
+                rel_finish_level(stack, opened_by, state);
                 return Ok(());
             }
-            let cursor = gctx.graph.hop_cursor(
-                state.current,
-                level.exp.rel.direction,
-                &level.exp.filter.types,
-            );
+            let cursor = gctx
+                .graph
+                .hop_cursor(state.current, exp.rel.direction, &exp.filter.types);
             stack.add_charge(ChargeKind::Neighbors, cursor.retained_bytes());
-            stack.push(Frame::Rel(
-                level.with_phase(RelPhase::Loop { state, cursor }),
-            ));
+            stack.push(Frame::Rel(RelLevel::with(
+                exp,
+                hops,
+                opened_by,
+                RelPhase::Loop { state, cursor },
+            )));
             Ok(())
         }
         RelPhase::Loop {
@@ -62,33 +74,32 @@ pub(super) fn rel_entry<'a>(
             }
             let Some(PeerHop { peer, rid }) = hop else {
                 stack.sub_charge(ChargeKind::Neighbors, cursor.retained_bytes());
-                rel_finish_level(stack, level.opened_by, state);
+                rel_finish_level(stack, opened_by, state);
                 return Ok(());
             };
-            let completion = level.exp.admission_completion(gctx);
+            let completion = exp.admission_completion(gctx);
             gctx.graph.cancel_tick()?;
             budget.charge()?;
             let admitted = !(gctx.walk.enforce_unique && state.used.contains(&rid))
-                && rel_admission_ok(
-                    gctx,
-                    &mut state,
-                    level.exp.rel,
-                    level.exp.filter,
-                    completion,
-                    rid,
-                )?;
+                && rel_admission_ok(gctx, &mut state, exp.rel, exp.filter, completion, rid)?;
             if !admitted {
-                stack.push(Frame::Rel(
-                    level.with_phase(RelPhase::Loop { state, cursor }),
-                ));
+                stack.push(Frame::Rel(RelLevel::with(
+                    exp,
+                    hops,
+                    opened_by,
+                    RelPhase::Loop { state, cursor },
+                )));
                 return Ok(());
             }
             gctx.walk.tallies.walk();
             let hop = state.push_hop(gctx.graph, rid, peer);
-            let child = RelLevel::descended(level.exp, level.hops + 1, Some(hop), state);
-            stack.push(Frame::Rel(level.with_phase(RelPhase::WaitingChild {
-                cursor: Some(cursor),
-            })));
+            let child = RelLevel::descended(exp, hops + 1, Some(hop), state);
+            stack.push(Frame::Rel(RelLevel::with(
+                exp,
+                hops,
+                opened_by,
+                RelPhase::WaitingChild { cursor },
+            )));
             stack.push(Frame::Rel(child));
             Ok(())
         }
@@ -108,16 +119,19 @@ pub(super) fn rel_finish_level<'a>(
     };
     hop.pop(&mut state);
     match stack.pop() {
-        Some(Frame::Rel(mut parent)) => {
-            let RelPhase::WaitingChild { cursor } = &mut parent.phase else {
-                unreachable!("a hop-opened rel level finishes on a WaitingChild parent");
-            };
-            let cursor = cursor
-                .take()
-                .expect("a waiting rel level holds its neighbor cursor");
-            stack.push(Frame::Rel(
-                parent.with_phase(RelPhase::Loop { state, cursor }),
-            ));
+        Some(Frame::Rel(RelLevel {
+            exp,
+            hops,
+            phase: RelPhase::WaitingChild { cursor },
+            opened_by,
+            ..
+        })) => {
+            stack.push(Frame::Rel(RelLevel::with(
+                exp,
+                hops,
+                opened_by,
+                RelPhase::Loop { state, cursor },
+            )));
         }
         _ => unreachable!("a hop-opened rel level finishes on a WaitingChild parent"),
     }

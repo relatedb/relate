@@ -99,10 +99,20 @@ pub(super) struct RelLevel<'a> {
 }
 
 impl<'a> RelLevel<'a> {
-    pub(super) fn with_phase(mut self, phase: RelPhase<'a>) -> Self {
-        self.charge = phase.state_charge();
-        self.phase = phase;
-        self
+    pub(super) fn with(
+        exp: RelExpansion<'a>,
+        hops: u32,
+        opened_by: Option<HopFrame>,
+        phase: RelPhase<'a>,
+    ) -> Self {
+        let charge = phase.state_charge();
+        RelLevel {
+            exp,
+            hops,
+            phase,
+            opened_by,
+            charge,
+        }
     }
 
     pub(super) fn descended(
@@ -111,14 +121,7 @@ impl<'a> RelLevel<'a> {
         opened_by: Option<HopFrame>,
         state: GpmState,
     ) -> Self {
-        let charge = gpm_state_bytes(&state);
-        RelLevel {
-            exp,
-            hops,
-            phase: RelPhase::Entry(state),
-            opened_by,
-            charge,
-        }
+        Self::with(exp, hops, opened_by, RelPhase::Entry(state))
     }
 
     pub(super) fn seeded(
@@ -130,9 +133,8 @@ impl<'a> RelLevel<'a> {
         base: usize,
         state: GpmState,
     ) -> Self {
-        let charge = gpm_state_bytes(&state);
-        RelLevel {
-            exp: RelExpansion {
+        Self::with(
+            RelExpansion {
                 seq,
                 rel,
                 filter,
@@ -141,11 +143,10 @@ impl<'a> RelLevel<'a> {
                 bounds,
                 base,
             },
-            hops: 0,
-            phase: RelPhase::Entry(state),
-            opened_by: None,
-            charge,
-        }
+            0,
+            None,
+            RelPhase::Entry(state),
+        )
     }
 }
 
@@ -282,7 +283,7 @@ pub(super) enum RelPhase<'a> {
         cursor: HopCursor<'a>,
     },
     WaitingChild {
-        cursor: Option<HopCursor<'a>>,
+        cursor: HopCursor<'a>,
     },
 }
 
