@@ -3,7 +3,7 @@ type: adr
 area: engine
 claim: a3f16e57a35e108edb9fea53142b1c787c35ca64
 name: 0549-point-index-rtree-via-rstar
-status: proposed
+status: accepted
 tags:
   - index
 title: POINT index backend — R\*-tree via rstar
