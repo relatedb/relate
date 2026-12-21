@@ -18,7 +18,7 @@ use crate::store::RelTypes;
 use super::scratch::WriteScratch;
 use super::ExecGraph;
 
-impl ExecGraph<'_> {
+impl<'a> ExecGraph<'a> {
     pub fn neighbors(&self, id: NodeId, dir: Direction) -> Vec<RelId> {
         let mut out = Vec::new();
         self.for_each_neighbor(id, dir, &[], |rid| out.push(rid));
@@ -201,14 +201,9 @@ impl ExecGraph<'_> {
                 buf,
                 f,
             ),
-            Some(cell) => {
-                let ts = self.snapshot_ts();
-                let mut walk = HopWalk::new(self.base, id, dir, ts, types.clone());
-                let mut extras = Some(ScratchExtras {
-                    items: Self::scratch_hops(cell, id, dir, types),
-                    cursor: 0,
-                });
-                while refill_window(&mut walk, &mut extras, self, buf)? {
+            Some(_) => {
+                let mut feed = HopFeed::new(self, id, dir, types.clone());
+                while feed.refill(self, buf)? {
                     f(buf.window(0))?;
                 }
                 buf.clear_window();
@@ -293,18 +288,11 @@ impl ExecGraph<'_> {
         node: NodeId,
         dir: Direction,
         types: &RelTypes,
-    ) -> HopCursor<'_> {
-        let ts = self.snapshot_ts();
-        let walk = HopWalk::new(self.base, node, dir, ts, types.clone());
-        let scratch = self.scratch.map(|cell| ScratchExtras {
-            items: Self::scratch_hops(cell, node, dir, types),
-            cursor: 0,
-        });
+    ) -> HopCursor<'a> {
         HopCursor {
-            walk,
+            feed: HopFeed::new(self, node, dir, types.clone()),
             buf: HopBuf::default(),
             cursor: 0,
-            scratch,
         }
     }
 }
@@ -314,19 +302,76 @@ struct ScratchExtras {
     cursor: usize,
 }
 
+struct HopFeed<'a> {
+    walk: HopWalk<'a>,
+    scratch: Option<ScratchExtras>,
+}
+
+impl<'a> HopFeed<'a> {
+    fn new(graph: &ExecGraph<'a>, node: NodeId, dir: Direction, types: RelTypes) -> Self {
+        let ts = graph.snapshot_ts();
+        let walk = HopWalk::new(graph.base, node, dir, ts, types.clone());
+        let scratch = graph.scratch.map(|cell| ScratchExtras {
+            items: ExecGraph::scratch_hops(cell, node, dir, &types),
+            cursor: 0,
+        });
+        Self { walk, scratch }
+    }
+
+    fn refill(
+        &mut self,
+        graph: &ExecGraph<'_>,
+        buf: &mut HopBuf,
+    ) -> Result<bool, relate_core::Error> {
+        buf.clear_window();
+        let has_scratch = self.scratch.is_some();
+        while buf.window_len() == 0 {
+            let Some(base_batch) = self.walk.next_batch(graph.base, buf) else {
+                break;
+            };
+            graph.cancel_ticks_n(base_batch.len())?;
+            if has_scratch {
+                buf.retain_window(|h| graph.rel_exists(h.rid));
+            }
+        }
+        if buf.window_len() == 0 {
+            if let Some(scratch) = &mut self.scratch {
+                let start_idx = scratch.cursor;
+                let end_idx = (start_idx + HOP_BATCH).min(scratch.items.len());
+                if start_idx < end_idx {
+                    buf.extend_window(&scratch.items[start_idx..end_idx]);
+                    scratch.cursor = end_idx;
+                    graph.cancel_ticks_n(end_idx - start_idx)?;
+                }
+            }
+        }
+        Ok(buf.window_len() > 0)
+    }
+
+    fn retained_bytes(&self) -> u64 {
+        let mut bytes = self.walk.retained_bytes();
+        if let Some(scratch) = &self.scratch {
+            bytes = bytes.saturating_add(crate::memory::vec_heap_exact(
+                scratch.items.capacity(),
+                std::mem::size_of::<PeerHop>() as u64,
+            ));
+        }
+        bytes
+    }
+}
+
 /// A bounded-window cursor pulling at most [`HOP_BATCH`] neighbors at a time.
 /// Independent of node degree in peak workspace ($O(1)$ allocations on read snapshots).
 pub(crate) struct HopCursor<'a> {
-    walk: HopWalk<'a>,
+    feed: HopFeed<'a>,
     buf: HopBuf,
     cursor: usize,
-    scratch: Option<ScratchExtras>,
 }
 
 impl HopCursor<'_> {
     fn window(&mut self, graph: &ExecGraph<'_>) -> Result<&[PeerHop], relate_core::Error> {
         if self.cursor >= self.buf.window_len() {
-            refill_window(&mut self.walk, &mut self.scratch, graph, &mut self.buf)?;
+            self.feed.refill(graph, &mut self.buf)?;
             self.cursor = 0;
         }
         Ok(self.buf.window(self.cursor))
@@ -346,47 +391,8 @@ impl HopCursor<'_> {
 
     /// The exact heap capacity in bytes retained by the cursor and its walk.
     pub(crate) fn retained_bytes(&self) -> u64 {
-        let mut bytes = self
-            .walk
+        self.feed
             .retained_bytes()
-            .saturating_add(self.buf.retained_bytes());
-        if let Some(scratch) = &self.scratch {
-            bytes = bytes.saturating_add(crate::memory::vec_heap_exact(
-                scratch.items.capacity(),
-                std::mem::size_of::<PeerHop>() as u64,
-            ));
-        }
-        bytes
+            .saturating_add(self.buf.retained_bytes())
     }
-}
-
-fn refill_window(
-    walk: &mut HopWalk<'_>,
-    extras: &mut Option<ScratchExtras>,
-    graph: &ExecGraph<'_>,
-    buf: &mut HopBuf,
-) -> Result<bool, relate_core::Error> {
-    buf.clear_window();
-    let has_scratch = extras.is_some();
-    while buf.window_len() == 0 {
-        let Some(base_batch) = walk.next_batch(graph.base, buf) else {
-            break;
-        };
-        graph.cancel_ticks_n(base_batch.len())?;
-        if has_scratch {
-            buf.retain_window(|h| graph.rel_exists(h.rid));
-        }
-    }
-    if buf.window_len() == 0 {
-        if let Some(scratch) = extras {
-            let start_idx = scratch.cursor;
-            let end_idx = (start_idx + HOP_BATCH).min(scratch.items.len());
-            if start_idx < end_idx {
-                buf.extend_window(&scratch.items[start_idx..end_idx]);
-                scratch.cursor = end_idx;
-                graph.cancel_ticks_n(end_idx - start_idx)?;
-            }
-        }
-    }
-    Ok(buf.window_len() > 0)
 }

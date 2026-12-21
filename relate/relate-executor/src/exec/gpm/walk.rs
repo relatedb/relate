@@ -99,6 +99,12 @@ pub(super) struct RelLevel<'a> {
 }
 
 impl<'a> RelLevel<'a> {
+    pub(super) fn with_phase(mut self, phase: RelPhase<'a>) -> Self {
+        self.charge = phase.state_charge();
+        self.phase = phase;
+        self
+    }
+
     pub(super) fn descended(
         exp: RelExpansion<'a>,
         hops: u32,
@@ -249,11 +255,11 @@ impl StepFrame {
         self.charge
     }
 
-    pub(super) fn refresh_charge(&mut self) -> (u64, u64) {
+    pub(super) fn refresh_charge(&mut self, meter: &mut WalkMeter) {
         let old = self.charge;
         let new = gpm_state_bytes(&self.state);
         self.charge = new;
-        (old, new)
+        meter.replace(ChargeKind::FrameState, old, new);
     }
 }
 
@@ -276,7 +282,7 @@ pub(super) enum RelPhase<'a> {
         cursor: HopCursor<'a>,
     },
     WaitingChild {
-        cursor: HopCursor<'a>,
+        cursor: Option<HopCursor<'a>>,
     },
 }
 
@@ -532,11 +538,7 @@ impl<'a> FrameStack<'a> {
         let completion = gctx.completion_at(step.seq, step.index + 1);
         if gpm_accept_node(gctx, node, &mut step.state, completion)? {
             step.index += 1;
-            let (old_charge, new_charge) = step.refresh_charge();
-            if old_charge != new_charge {
-                self.meter
-                    .replace(ChargeKind::FrameState, old_charge, new_charge);
-            }
+            step.refresh_charge(&mut self.meter);
             Ok(true)
         } else {
             Ok(false)

@@ -240,8 +240,8 @@ pub(super) fn qpp_entry<'a>(gctx: &GpmCtx<'_>, stack: &mut FrameStack<'a>) -> Re
                 phase,
                 charge,
             }));
-            if let Some((index, state)) = continuation {
-                stack.push(Frame::Step(StepFrame::new(Seq::Top, index, state)));
+            if let Some(step) = continuation {
+                stack.push(Frame::Step(step));
             }
             Ok(())
         }
@@ -307,7 +307,7 @@ fn accepted_stop(
     expansion: &QppExpansion<'_>,
     count: u32,
     qtrail: &QppTrail,
-) -> Result<Option<(usize, GpmState)>> {
+) -> Result<Option<StepFrame>> {
     if count < expansion.qpp.min
         || target_rejects_before_clone(gctx, &qtrail.trail, expansion.target)?
         || !qtrail
@@ -334,7 +334,11 @@ fn accepted_stop(
     }
     let completion = gctx.completion_at(Seq::Top, expansion.continue_at);
     if gpm_accept_target(gctx, &mut accepted, expansion.target, completion)? {
-        Ok(Some((expansion.continue_at, accepted)))
+        Ok(Some(StepFrame::new(
+            Seq::Top,
+            expansion.continue_at,
+            accepted,
+        )))
     } else {
         Ok(None)
     }
