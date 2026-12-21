@@ -82,7 +82,15 @@ fn a_consult_and_a_later_statement_list_the_key_in_the_counts() {
     );
     let country = &listed[0];
     assert_eq!(country["count"], Value::Int(300));
-    assert_eq!(country["distinct"], Value::Int(4));
+    // The estimate runs over the process's random hash seed (ADR-0696),
+    // so only the seed-independent guarantee is asserted: between one and
+    // the four values. The exact figure is asserted under a fixed seed in
+    // relate-executor's `key_stats::sketch_tests` (a test-only hash input
+    // the engine's public path does not expose).
+    let Value::Int(distinct) = country["distinct"] else {
+        panic!("distinct is an integer")
+    };
+    assert!((1..=4).contains(&distinct), "four values: {distinct}");
     assert_eq!(country["provenance"], Value::String("sketched".into()));
     let pop = &listed[1];
     assert_eq!(pop["min"], Value::Int(1));

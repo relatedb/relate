@@ -8,7 +8,8 @@ use relate_names::{LabelId, PropKeyId};
 use relate_planner::KeyStats;
 
 use super::accum::Accum;
-use super::gate::{gated, KeyClass};
+use super::gate::{admission, KeyClass};
+use super::sketch::{IdentityHash, PROCESS_HASH};
 use super::STALE_DIVISOR;
 use crate::graph::Graph;
 use crate::hash_seed::FxBuildHasher;
@@ -30,6 +31,8 @@ pub(super) struct LabelScan {
     declined: HashMap<PropKeyId, u64, FxBuildHasher>,
     max_keys: usize,
     rows: u64,
+    /// The identity hash every admitted value goes through.
+    hash: IdentityHash,
 }
 
 impl LabelScan {
@@ -38,11 +41,19 @@ impl LabelScan {
     }
 
     pub(super) fn with_cap(max_keys: usize) -> Self {
+        Self::with_hash(max_keys, PROCESS_HASH)
+    }
+
+    /// A scan hashing with `hash`: [`PROCESS_HASH`] in production, a
+    /// fixed-seed hash in the sketch tests. The heavy-value lookup of what it
+    /// publishes must use the same hash (`heavy_count_with`).
+    pub(super) fn with_hash(max_keys: usize, hash: IdentityHash) -> Self {
         Self {
             accums: HashMap::default(),
             declined: HashMap::default(),
             max_keys,
             rows: 0,
+            hash,
         }
     }
 
@@ -50,7 +61,13 @@ impl LabelScan {
     /// counted as declined, or, for a key past the scan's cap, skipped (the
     /// key is never published, so no figure about it exists to be wrong).
     pub(super) fn observe(&mut self, key: PropKeyId, value: &Value) {
-        let Some((class, hash)) = gated(value) else {
+        // The gate first, so a declined value costs this match and a counter
+        // increment and is never hashed; then the identity hash, which also
+        // declines a NaN anywhere inside the value.
+        let Some((class, hash)) = admission(value)
+            .class()
+            .and_then(|class| Some((class, (self.hash)(value)?)))
+        else {
             *self.declined.entry(key).or_default() += 1;
             return;
         };

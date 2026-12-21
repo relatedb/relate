@@ -21,6 +21,7 @@ fn lid(n: u32) -> relate_names::LabelId {
     relate_names::LabelId::from_raw(n)
 }
 use super::sketch::{identity_hash, Hll, TopK, TOP_K};
+use super::sketch_tests::{assert_within, estimate, fixed_hash, RELATIVE_BOUND};
 use super::*;
 
 fn props(pairs: &[(&str, Value)]) -> BTreeMap<String, Value> {
@@ -249,25 +250,12 @@ fn the_gate_admits_structured_values_and_short_strings_only() {
 #[test]
 fn hll_counts_distinct_values_within_its_error() {
     for n in [10u64, 1_000, 100_000] {
-        let mut hll = Hll::new();
-        for i in 0..n {
-            hll.insert(identity_hash(&Value::Int(i as i64)).unwrap());
-        }
-        let est = hll.estimate() as f64;
-        let err = (est - n as f64).abs() / n as f64;
-        // 4.5 standard errors of a 1024-register sketch: deterministic in
-        // practice although the hash seed is per process.
-        assert!(err < 0.15, "n={n} estimate={est} err={err}");
+        // The hash seed is per process: the bound is 4.5 standard errors,
+        // so this holds in practice. The every-seed check is
+        // `sketch_tests::the_estimate_stays_within_the_bound_for_every_seed`.
+        let est = estimate((0..n).map(|i| identity_hash(&Value::Int(i as i64)).unwrap()));
+        assert_within(est, n, RELATIVE_BOUND, "process seed");
     }
-}
-
-/// A fixed bijective mixer (splitmix64 finalizer), so the sketch is fed the
-/// same hashes in every process, unlike the seeded identity hash.
-fn fixed_hash(i: u64) -> u64 {
-    let mut z = i.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
 }
 
 #[test]
@@ -275,18 +263,10 @@ fn hll_estimate_is_exact_for_fixed_hashes() {
     // Deterministic: the same hashes give the same estimate in every run, so
     // the 2,000-value case the seeded tests sample is checked at the 3.25%
     // standard error (1.04 / sqrt(1024)) without depending on the seed.
-    let mut hll = Hll::new();
-    for i in 0..2_000u64 {
-        hll.insert(fixed_hash(i));
-    }
-    let est = hll.estimate();
-    let err = (est as f64 - 2_000.0).abs() / 2_000.0;
-    assert!(err < 0.0325 * 3.0, "estimate={est} err={err}");
-    let mut again = Hll::new();
-    for i in 0..2_000u64 {
-        again.insert(fixed_hash(i));
-    }
-    assert_eq!(again.estimate(), est, "the estimate is a pure function");
+    let est = estimate((0..2_000u64).map(fixed_hash));
+    assert_within(est, 2_000, 0.0325 * 3.0, "fixed");
+    let again = estimate((0..2_000u64).map(fixed_hash));
+    assert_eq!(again, est, "the estimate is a pure function");
 }
 
 #[test]

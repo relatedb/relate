@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use relate_core::Value;
 
-use crate::exec::test_support::{column, exec_cypher, list_cell};
+use crate::exec::test_support::{column, exec_cypher, int_cell, list_cell};
 use crate::graph::Graph;
 
 /// 200 `:City` nodes (`country` takes four values, `pop` is unique) and ten
@@ -134,13 +134,13 @@ fn built_labels_list_their_keys_in_label_property_order_with_every_figure() {
     assert_eq!(pop["provenance"], text("sketched"));
     assert_eq!(pop["count"], Value::Int(200));
     assert_eq!(pop["declined"], Value::Int(0));
-    let Value::Int(distinct) = pop["distinct"] else {
-        panic!("distinct is an integer")
-    };
-    assert!(
-        (190..=210).contains(&distinct),
-        "200 unique values: {distinct}"
-    );
+    // `distinct` is a HyperLogLog estimate over the process's random hash
+    // seed (ADR-0696), so only what holds for every seed is asserted here:
+    // at least one register is set, and an estimate never exceeds the
+    // admitted count. The exact figures and the error bound are asserted
+    // under fixed seeds in `key_stats::sketch_tests`.
+    let distinct = int_cell(&pop["distinct"]).expect("distinct is an integer");
+    assert!((1..=200).contains(&distinct), "200 values: {distinct}");
     assert_eq!(pop["min"], Value::Int(0));
     assert_eq!(pop["max"], Value::Int(199));
     assert_eq!(pop["sum"], Value::Int(19_900));
@@ -153,7 +153,8 @@ fn built_labels_list_their_keys_in_label_property_order_with_every_figure() {
 
     // A string key: four values, a quarter of the rows each; no range, no sum.
     let country = &listed[0];
-    assert_eq!(country["distinct"], Value::Int(4));
+    let distinct = int_cell(&country["distinct"]).expect("distinct is an integer");
+    assert!((1..=4).contains(&distinct), "four values: {distinct}");
     for figure in ["min", "max", "sum", "mean"] {
         assert_eq!(country[figure], Value::Null, "{figure}");
     }

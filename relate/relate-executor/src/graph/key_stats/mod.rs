@@ -57,6 +57,8 @@ mod sketch;
 #[cfg(test)]
 mod model_check;
 #[cfg(test)]
+mod sketch_tests;
+#[cfg(test)]
 mod tests;
 
 use ledger::Ledger;
@@ -83,11 +85,22 @@ use relate_planner::{HeavyValue, KeyStats};
 /// are one value). The identity hash is recomputed here, from the stored
 /// representatives, so the published figures carry no parallel hash state.
 pub(crate) fn heavy_count(stats: &KeyStats, value: &Value) -> Option<u64> {
-    let wanted = sketch::identity_hash(value)?;
+    heavy_count_with(stats, value, sketch::PROCESS_HASH)
+}
+
+/// [`heavy_count`] under `hash`, which must be the hash of the scan that
+/// built `stats` (production's is `PROCESS_HASH`). The published `KeyStats`
+/// is the planner's type and carries no hash, so the caller names it here.
+pub(super) fn heavy_count_with(
+    stats: &KeyStats,
+    value: &Value,
+    hash: sketch::IdentityHash,
+) -> Option<u64> {
+    let wanted = hash(value)?;
     stats
         .heavy
         .iter()
-        .find(|h| sketch::identity_hash(&h.value) == Some(wanted))
+        .find(|h| hash(&h.value) == Some(wanted))
         .map(|h| h.count)
 }
 

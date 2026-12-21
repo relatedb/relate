@@ -21,12 +21,29 @@ const HLL_REGISTERS: usize = 1 << HLL_PRECISION;
 /// bounds.
 pub(super) const TOP_K: usize = 16;
 
-/// A value's seeded 64-bit equality-identity hash, or `None` when the index
-/// declines the value (a NaN anywhere inside it): the one hash the sketches
-/// and the heavy-hitter lookup share.
-pub(super) fn identity_hash(value: &Value) -> Option<u64> {
+/// The identity hash a label scan feeds its sketches: production passes
+/// [`identity_hash`] (the process-seeded one); the sketch tests pass a hash
+/// under a seed they choose, so their estimates are reproducible.
+pub(super) type IdentityHash = fn(&Value) -> Option<u64>;
+
+/// The production identity hash: [`identity_hash`] under the process-wide
+/// random seed. The one name a scan and the heavy-value lookup both default
+/// to, so build and lookup agree unless a test injects another hash into
+/// both.
+pub(super) const PROCESS_HASH: IdentityHash = identity_hash;
+
+/// A value's 64-bit equality-identity hash under `state`, or `None` when the
+/// index declines the value (a NaN anywhere inside it): the one recipe every
+/// identity hash is derived by, whatever the hasher.
+pub(super) fn identity_hash_with(state: &impl BuildHasher, value: &Value) -> Option<u64> {
     let key = GroupKey::for_property_index(value)?;
-    Some(shared_random_state().hash_one(&key))
+    Some(state.hash_one(&key))
+}
+
+/// A value's seeded 64-bit equality-identity hash: the one hash the
+/// sketches and the heavy-hitter lookup share.
+pub(super) fn identity_hash(value: &Value) -> Option<u64> {
+    identity_hash_with(&shared_random_state(), value)
 }
 
 /// A HyperLogLog distinct counter with [`HLL_REGISTERS`] registers.
