@@ -189,7 +189,7 @@ impl Bundle {
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(super) fn inject_tear(&mut self, stage: &str, page: u32, partial: &[u8]) -> Result<()> {
         if self.fail_at == Some(stage) {
-            let (mut target, _) = self.access.writable_mut()?;
+            let (target, _) = self.access.writable_mut()?;
             let host = target.host_mut();
             host.seek(SeekFrom::Start(u64::from(page) * PAGE_U64))?;
             host.write_all(partial)?;

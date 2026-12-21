@@ -219,41 +219,6 @@ impl WritableBacking {
         }
     }
 
-    /// The write-side view of this backing — the one dispatch from backing
-    /// kind to [`WritableTarget`].
-    fn target_mut(&mut self) -> WritableTarget<'_> {
-        match self {
-            #[cfg(not(target_arch = "wasm32"))]
-            Self::Host(file) => WritableTarget::Host(file),
-            Self::Memory(bytes) => WritableTarget::Memory(bytes),
-        }
-    }
-
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    fn host(&self) -> &File {
-        match self {
-            Self::Host(file) => file.host(),
-            Self::Memory(_) => panic!("host fixtures are host-only"),
-        }
-    }
-}
-
-pub(super) enum BundleAccess {
-    ReadOnly(ReadOnlyIo),
-    Writable(WritableAccess),
-}
-
-/// The write-side view of a writable access, from
-/// [`BundleAccess::writable_mut`]: the host file or the in-memory export
-/// destination. One enum, one dispatch, so the page layer never matches
-/// the backing kind itself.
-pub(super) enum WritableTarget<'a> {
-    #[cfg(not(target_arch = "wasm32"))]
-    Host(&'a mut WritableHostFile),
-    Memory(&'a mut Vec<u8>),
-}
-
-impl WritableTarget<'_> {
     pub(super) fn set_len(&mut self, len: u64) -> Result<()> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
@@ -294,6 +259,19 @@ impl WritableTarget<'_> {
             Self::Memory(_) => panic!("fault injection is host-only"),
         }
     }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    fn host(&self) -> &File {
+        match self {
+            Self::Host(file) => file.host(),
+            Self::Memory(_) => panic!("host fixtures are host-only"),
+        }
+    }
+}
+
+pub(super) enum BundleAccess {
+    ReadOnly(ReadOnlyIo),
+    Writable(WritableAccess),
 }
 
 impl BundleAccess {
@@ -329,13 +307,13 @@ impl BundleAccess {
         Ok(buf)
     }
 
-    pub(super) fn writable_mut(&mut self) -> Result<(WritableTarget<'_>, &mut WritableState)> {
+    pub(super) fn writable_mut(&mut self) -> Result<(&mut WritableBacking, &mut WritableState)> {
         match self {
             Self::ReadOnly(ro) => Err(ro.read_only_error()),
             Self::Writable(WritableAccess {
                 backing,
                 phase: WritePhase::Live(state),
-            }) => Ok((backing.target_mut(), state)),
+            }) => Ok((backing, state)),
             Self::Writable(WritableAccess {
                 phase: WritePhase::Failed,
                 ..
