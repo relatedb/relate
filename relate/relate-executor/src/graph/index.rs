@@ -118,6 +118,12 @@ pub(super) struct Indexes {
     /// Uncharged cross-statement query caches (vector companion, fulltext
     /// corpus).
     pub(super) caches: IndexCaches,
+    /// Fulltext index name -> the reads it has served (ADR-0957). Keyed by
+    /// name, not shape: an index may cover several labels or types, and a
+    /// corpus is shared by shape, not by index. Outside [`Indexes::clear`] and the
+    /// caches, so a rebuild keeps the history; `DROP INDEX` removes the entry.
+    /// Default SipHash `DashMap`: the key is a user-chosen name (ADR-0355).
+    pub(super) fulltext_reads: dashmap::DashMap<String, super::index_reads::IndexReads>,
 }
 
 impl Indexes {
@@ -135,6 +141,7 @@ impl Indexes {
             key_stats: super::key_stats::KeyStatsState::default(),
             charge_cache: Mutex::new(Arc::new(crate::memory::IndexCharge::default())),
             caches: IndexCaches::default(),
+            fulltext_reads: dashmap::DashMap::default(),
         }
     }
 

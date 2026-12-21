@@ -170,19 +170,7 @@ impl Graph {
                 }
                 RedoOp::DropIndex { name } => {
                     self.note_schema_change();
-                    self.catalog.lock().unwrap().drop_index(&name);
-                    let removed = {
-                        let mut theater = self.theater.lock().unwrap();
-                        theater.index_options.remove(&name);
-                        theater.index_details.remove(&name)
-                    };
-                    if let Some(detail) = removed {
-                        self.drop_detail(&detail);
-                        self.fulltext_drop_detail(&detail);
-                        self.refresh_index_charge();
-                        self.recompute_used();
-                    }
-                    self.invalidate_schema_snapshot();
+                    self.drop_named_index(&name);
                 }
                 RedoOp::CreateConstraint {
                     name,
@@ -259,23 +247,11 @@ impl Graph {
                     detail,
                     options,
                 } => {
-                    self.note_schema_change();
                     // Decode before mutating: a corrupted op is an error,
                     // never a silently dropped index detail/options entry.
                     let options = redo::props_from_json(&options)?;
-                    // The typed detail is the only op that knows whether its
-                    // labels are node labels or relationship types; the
-                    // catalog's `CreateIndex` row is entity-kind-blind.
-                    self.record_schema_names(detail.relationship, detail.labels.iter().cloned());
-                    {
-                        let mut theater = self.theater.lock().unwrap();
-                        theater.index_details.insert(name.clone(), detail.clone());
-                        theater.index_options.insert(name, options);
-                    }
-                    self.refresh_index_charge();
-                    self.materialize_detail(&detail);
-                    self.recompute_used();
-                    self.invalidate_schema_snapshot();
+                    self.note_schema_change();
+                    self.install_index_detail(name, detail, options);
                 }
                 RedoOp::PutDatabase {
                     name,

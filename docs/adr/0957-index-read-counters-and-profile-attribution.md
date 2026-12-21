@@ -105,3 +105,18 @@ served an operator, so "no index served this" has to be inferred from timing.
   path or a periodic flush, against the engine's read-only open modes.
 - **Count lazy equality postings.** Not a declared index; the number would
   not match any row of `SHOW INDEXES`.
+
+## Later references
+
+The fulltext counter of decision 8 is delivered. One read of a fulltext index
+is one query call: each `SEARCH` evaluation per input row and each
+`db.index.fulltext.query*` call counts once, whatever it matches, returns or
+scores, and however many postings it reads. The widening rounds of one
+`SEARCH` re-run the same query at a greater depth and are not further
+reads. A query that does not parse never
+reached the index and counts nothing. The counter is kept by index name, since a
+fulltext index may cover several labels or types and a cached corpus is shared
+by shape, not by index. The corpus counters of the `PROFILE` fulltext group
+(ADR-0930, ADR-0973) are per statement and keep their meaning; the index
+counter is the lifetime tally of the same scans, taken at the one place
+they are counted.

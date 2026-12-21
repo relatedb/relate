@@ -11,7 +11,7 @@ use relate_core::Value;
 use relate_test_support::values::point;
 
 fn stats(g: &Graph, kind: IndexKindSpec, label: &str, key: &str) -> IndexReadStats {
-    g.index_read_stats(kind, false, &[label.to_string()], &[key.to_string()])
+    g.index_read_stats("ix", kind, false, &[label.to_string()], &[key.to_string()])
         .expect("the index is published")
 }
 
@@ -106,20 +106,39 @@ fn the_planners_cardinality_probes_are_not_reads() {
 fn a_pair_without_a_declared_index_reports_no_counter() {
     let g = graph_with("N", "x", [Value::Int(1)]);
     assert!(g
-        .index_read_stats(IndexKindSpec::Range, false, &["N".into()], &["x".into()])
+        .index_read_stats(
+            "ix",
+            IndexKindSpec::Range,
+            false,
+            &["N".into()],
+            &["x".into()]
+        )
         .is_none());
     // A vector or lookup index has no per-lookup read to count.
     g.materialize_range_index("N", "x");
     assert!(g
-        .index_read_stats(IndexKindSpec::Vector, false, &["N".into()], &["x".into()])
+        .index_read_stats(
+            "ix",
+            IndexKindSpec::Vector,
+            false,
+            &["N".into()],
+            &["x".into()]
+        )
         .is_none());
     // A relationship index never reads a same-named node index's counter.
     assert!(g
-        .index_read_stats(IndexKindSpec::Range, true, &["N".into()], &["x".into()])
+        .index_read_stats(
+            "ix",
+            IndexKindSpec::Range,
+            true,
+            &["N".into()],
+            &["x".into()]
+        )
         .is_none());
     // A composite pair is not one pair.
     assert!(g
         .index_read_stats(
+            "ix",
             IndexKindSpec::Range,
             false,
             &["N".into()],
@@ -201,4 +220,42 @@ fn an_aborted_write_keeps_the_reads_an_index_served() {
     g.lookup_range_seek(&labels, "x", &gt, g.commit_ts())
         .unwrap();
     assert_eq!(stats(&g, IndexKindSpec::Range, "N", "x").count, 2);
+}
+
+#[test]
+fn a_fulltext_counter_follows_the_catalog_and_survives_a_rebuild() {
+    let g = Graph::default();
+    let detail = crate::redo::IndexDetailSpec {
+        kind: IndexKindSpec::Fulltext,
+        relationship: false,
+        labels: vec!["Doc".into(), "Page".into()],
+        properties: vec!["body".into()],
+        with_properties: Vec::new(),
+    };
+    // Not applied yet (a pending create): nothing to count into.
+    g.record_fulltext_read("ft");
+    assert!(g.fulltext_read_stats("ft").is_none());
+
+    // A restored catalog installs the detail without replay; the rebuild's
+    // reconcile gives the index its counter.
+    g.theater
+        .lock()
+        .unwrap()
+        .index_details
+        .insert("ft".into(), detail);
+    g.rebuild_indexes();
+    assert_eq!(g.fulltext_read_stats("ft").unwrap().count, 0);
+    g.record_fulltext_read("ft");
+    g.record_fulltext_read("ft");
+    let before = g.fulltext_read_stats("ft").unwrap();
+    assert_eq!(before.count, 2);
+    assert!(before.last_read.is_some());
+
+    g.rebuild_indexes();
+    assert_eq!(g.fulltext_read_stats("ft"), Some(before), "history kept");
+
+    // A counter no catalog index owns is retired by the same reconcile.
+    g.theater.lock().unwrap().index_details.remove("ft");
+    g.rebuild_indexes();
+    assert!(g.fulltext_read_stats("ft").is_none());
 }

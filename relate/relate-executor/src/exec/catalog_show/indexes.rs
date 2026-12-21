@@ -233,9 +233,13 @@ fn index_row(
         (string_list(facts.labels.clone()), string_list(properties))
     };
     let create_statement = optional_string_cell(create_statement.as_deref());
-    let stats =
-        ctx.graph
-            .index_read_stats(kind, facts.relationship, &facts.labels, &facts.properties);
+    let stats = ctx.graph.index_read_stats(
+        idx.name.as_str(),
+        kind,
+        facts.relationship,
+        &facts.labels,
+        &facts.properties,
+    );
     let (read_count, last_read, tracked_since) = read_stat_cells(stats);
     catalog_row([
         ("id", crate::exec::catalog::schema_id_cell(committed)),

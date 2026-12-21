@@ -67,7 +67,7 @@ pub(super) fn grow_candidates(
         input,
         &search.spec,
         window,
-        Growth::Widen(extra),
+        Growth::round(extra),
         bound,
         &search.binding_var,
     )? {

@@ -169,7 +169,7 @@ fn deferred_row_binding(
         row,
         &search.spec,
         window,
-        Growth::Widen(extra),
+        Growth::round(extra),
         None,
         &search.binding_var,
     )?

@@ -182,6 +182,54 @@ impl Graph {
     pub fn install_named_index(&self, def: IndexDef) -> Result<()> {
         self.mutate_catalog(|c| c.insert_index(def))
     }
+
+    /// Apply a `CatalogIndexDetail`: the typed detail and stored options (the
+    /// catalog's `CreateIndex` row is a separate op), the postings the detail
+    /// covers and, for a fulltext index, its read counter (ADR-0957), then
+    /// the schema snapshot's invalidation.
+    pub(super) fn install_index_detail(
+        &self,
+        name: String,
+        detail: crate::redo::IndexDetailSpec,
+        options: std::collections::BTreeMap<String, relate_core::Value>,
+    ) {
+        // The typed detail is the only op that knows whether its labels are
+        // node labels or relationship types; the catalog's `CreateIndex` row
+        // is entity-kind-blind.
+        self.record_schema_names(detail.relationship, detail.labels.iter().cloned());
+        {
+            let mut theater = self.theater.lock().unwrap();
+            theater.index_details.insert(name.clone(), detail.clone());
+            theater.index_options.insert(name.clone(), options);
+        }
+        self.refresh_index_charge();
+        self.materialize_detail(&detail);
+        self.track_fulltext_reads(&name, &detail);
+        self.recompute_used();
+        self.invalidate_schema_snapshot();
+    }
+
+    /// Apply a `DropIndex`: the catalog row, the stored options and detail, the
+    /// postings and cached corpora the detail covered, and the read counter —
+    /// a re-created index starts again from zero (ADR-0957), whether or not
+    /// the dropped row carried a detail — then the schema snapshot's
+    /// invalidation.
+    pub(super) fn drop_named_index(&self, name: &str) {
+        self.catalog.lock().unwrap().drop_index(name);
+        let removed = {
+            let mut theater = self.theater.lock().unwrap();
+            theater.index_options.remove(name);
+            theater.index_details.remove(name)
+        };
+        self.untrack_fulltext_reads(name);
+        if let Some(detail) = removed {
+            self.drop_detail(&detail);
+            self.fulltext_drop_detail(&detail);
+            self.refresh_index_charge();
+            self.recompute_used();
+        }
+        self.invalidate_schema_snapshot();
+    }
 }
 
 #[cfg(test)]

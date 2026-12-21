@@ -181,17 +181,39 @@ fn optional_null_row(
 pub(super) enum Growth {
     /// A fixed-window fetch: no widening (the fusion's source fetches).
     Fixed,
-    /// The growth loops' demand: widen the index fetch by this many
-    /// entries past the window.
+    /// A growth loop's first fetch: the window's own depth, nothing widened
+    /// yet.
+    First,
+    /// A growth loop's later round: widen the index fetch by this many
+    /// (non-zero) entries past the window.
     Widen(usize),
 }
 
 impl Growth {
+    /// The demand of a growth loop's round with `extra` entries of widening:
+    /// the first fetch at none, a later round otherwise.
+    fn round(extra: usize) -> Self {
+        if extra == 0 {
+            Growth::First
+        } else {
+            Growth::Widen(extra)
+        }
+    }
+
     /// The extra-candidate budget this demand adds to an index fetch.
     fn extra_candidates(self) -> usize {
         match self {
-            Growth::Fixed => 0,
+            Growth::Fixed | Growth::First => 0,
             Growth::Widen(extra) => extra,
+        }
+    }
+
+    /// Whether this fetch starts its query: every fetch but a growth loop's
+    /// widening re-run of one already issued.
+    fn is_first_fetch(self) -> bool {
+        match self {
+            Growth::Fixed | Growth::First => true,
+            Growth::Widen(_) => false,
         }
     }
 }
@@ -354,6 +376,13 @@ fn search_index_candidates(
                 fetch_depth,
                 bound,
             )?;
+            // One read of the declared index (ADR-0957) per query, not per
+            // fetch: a growth round re-runs the same query at a wider depth,
+            // so only the first fetch counts. A query that failed to resolve
+            // or parse returned above and counts nothing.
+            if growth.is_first_fetch() {
+                env.ctx.graph.record_fulltext_read(&index.index_name);
+            }
             // A fetch restricted to one pre-bound entity cannot widen: its
             // candidate set is that entity, which the first round holds.
             (kind, candidates, bound.is_none())

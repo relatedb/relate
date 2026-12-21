@@ -114,6 +114,21 @@ fn show_indexes_cross_joined_with_show_range_indexes_repeats_each_row() {
     );
 }
 
+/// `readCount` and `lastRead` of one named index, as `SHOW INDEXES` reports them.
+fn index_reads(c: &mut relate::Connection, name: &str) -> Vec<Vec<Value>> {
+    common::rows::rows(
+        c,
+        &format!(
+            "SHOW INDEXES YIELD name, readCount, lastRead \
+             WHERE name = '{name}' RETURN readCount, lastRead IS NULL AS never"
+        ),
+    )
+}
+
+fn reads(count: i64, never: bool) -> Vec<Vec<Value>> {
+    vec![vec![Value::Int(count), Value::Bool(never)]]
+}
+
 /// A declared index counts the lookups it serves (ADR-0957): `readCount`
 /// starts at 0 with a null `lastRead`, one seek is one count however many
 /// rows it returns, and a statement that no index serves adds nothing.
@@ -124,30 +139,23 @@ fn a_range_index_counts_the_seeks_it_serves() {
         .unwrap();
     c.query("UNWIND range(1, 20) AS i CREATE (:Person {age: i})")
         .unwrap();
-    let read = |c: &mut relate::Connection| {
-        common::rows::rows(
-            c,
-            "SHOW INDEXES YIELD name, readCount, lastRead \
-             WHERE name = 'person_age' RETURN readCount, lastRead IS NULL AS never",
-        )
-    };
     assert_eq!(
-        read(&mut c),
-        vec![vec![Value::Int(0), Value::Bool(true)]],
+        index_reads(&mut c, "person_age"),
+        reads(0, true),
         "an unread index"
     );
     c.query("MATCH (n:Person) WHERE n.age > 5 RETURN count(n)")
         .unwrap();
     c.query("MATCH (n:Person {age: 7}) RETURN n").unwrap();
     assert_eq!(
-        read(&mut c),
-        vec![vec![Value::Int(2), Value::Bool(false)]],
+        index_reads(&mut c, "person_age"),
+        reads(2, false),
         "one count per seek"
     );
     c.query("MATCH (n:Person) RETURN count(n)").unwrap();
     assert_eq!(
-        read(&mut c),
-        vec![vec![Value::Int(2), Value::Bool(false)]],
+        index_reads(&mut c, "person_age"),
+        reads(2, false),
         "a scan no index serves adds nothing"
     );
 }
@@ -176,21 +184,109 @@ fn a_rolled_back_write_keeps_the_reads_an_index_served() {
         .unwrap();
     c.query("CREATE (:Person {age: 1})").unwrap();
     c.query("MATCH (n:Person {age: 1}) RETURN n").unwrap();
-    let read_count = |c: &mut relate::Connection| {
-        common::rows::rows(
-            c,
-            "SHOW INDEXES YIELD name, readCount WHERE name = 'person_age' RETURN readCount",
-        )
-    };
-    assert_eq!(read_count(&mut c), vec![vec![Value::Int(1)]]);
+    assert_eq!(index_reads(&mut c, "person_age"), reads(1, false));
     c.begin().unwrap();
     c.query("CREATE (:Person {age: 2})").unwrap();
     c.rollback().unwrap();
     assert_eq!(
-        read_count(&mut c),
-        vec![vec![Value::Int(1)]],
+        index_reads(&mut c, "person_age"),
+        reads(1, false),
         "the rollback rebuilt the postings and kept the count"
     );
+}
+
+/// A fulltext index counts the queries it serves (ADR-0957): one per `SEARCH`
+/// or `db.index.fulltext.query*` call, whatever it matches or returns; a query
+/// that never parses, `EXPLAIN` and a scan of the label add nothing.
+#[test]
+fn a_fulltext_index_counts_the_queries_it_serves() {
+    let mut c = connection();
+    c.query("CREATE FULLTEXT INDEX doc_ft FOR (d:Doc) ON EACH [d.body]")
+        .unwrap();
+    c.query("UNWIND range(1, 20) AS i CREATE (:Doc {body: 'alpha beta ' + toString(i)})")
+        .unwrap();
+    assert_eq!(index_reads(&mut c, "doc_ft"), reads(0, true), "unread");
+    c.query("MATCH (d:Doc) SEARCH d IN (FULLTEXT INDEX doc_ft FOR 'alpha' LIMIT 50) RETURN d")
+        .unwrap();
+    assert_eq!(index_reads(&mut c, "doc_ft"), reads(1, false), "one SEARCH");
+    c.query("CALL db.index.fulltext.queryNodes('doc_ft', 'beta') YIELD node RETURN node")
+        .unwrap();
+    c.query("CALL db.index.fulltext.queryNodes('doc_ft', 'nomatchatall') YIELD node RETURN node")
+        .unwrap();
+    assert_eq!(
+        index_reads(&mut c, "doc_ft"),
+        reads(3, false),
+        "a procedure call and a query that matches nothing count too"
+    );
+    c.query("CALL db.index.fulltext.queryNodes('doc_ft', 'alpha AND') YIELD node RETURN node")
+        .unwrap_err();
+    c.query(
+        "EXPLAIN MATCH (d:Doc) SEARCH d IN (FULLTEXT INDEX doc_ft FOR 'alpha' LIMIT 5) RETURN d",
+    )
+    .unwrap();
+    c.query("MATCH (d:Doc) RETURN count(d)").unwrap();
+    assert_eq!(
+        index_reads(&mut c, "doc_ft"),
+        reads(3, false),
+        "a syntax error, EXPLAIN and a scan no index serves add nothing"
+    );
+}
+
+/// A `SEARCH` whose outer `WHERE` rejects the best-ranked candidates widens its
+/// fetch and re-runs the query: the widening rounds are one read, not several
+/// (ADR-0957).
+#[test]
+fn a_widening_search_is_one_read() {
+    let mut c = connection();
+    c.query("CREATE FULLTEXT INDEX doc_ft FOR (d:Doc) ON EACH [d.body]")
+        .unwrap();
+    c.query("UNWIND range(1, 40) AS i CREATE (:Doc {n: i, body: 'alpha ' + toString(i)})")
+        .unwrap();
+    let rows = common::rows::rows(
+        &mut c,
+        "MATCH (d:Doc) WHERE d.n > 35 \
+         SEARCH d IN (FULLTEXT INDEX doc_ft FOR 'alpha' LIMIT 2) RETURN d.n",
+    );
+    assert_eq!(rows.len(), 2, "the window fills from the deep candidates");
+    assert_eq!(index_reads(&mut c, "doc_ft"), reads(1, false));
+}
+
+/// The counter is per declared index: each fulltext index counts only the
+/// queries addressed to it (ADR-0957).
+#[test]
+fn each_fulltext_index_counts_only_its_own_queries() {
+    let mut c = connection();
+    c.query("CREATE FULLTEXT INDEX ft_a FOR (d:Doc) ON EACH [d.body]")
+        .unwrap();
+    c.query("CREATE FULLTEXT INDEX ft_b FOR (d:Doc) ON EACH [d.title]")
+        .unwrap();
+    c.query("CREATE (:Doc {body: 'alpha', title: 'alpha'})")
+        .unwrap();
+    for _ in 0..2 {
+        c.query("CALL db.index.fulltext.queryNodes('ft_a', 'alpha') YIELD node RETURN node")
+            .unwrap();
+    }
+    assert_eq!(index_reads(&mut c, "ft_a"), reads(2, false));
+    assert_eq!(index_reads(&mut c, "ft_b"), reads(0, true));
+}
+
+/// A fulltext index keeps its history across an aborted write's rebuild and
+/// loses it when dropped: a re-created index starts again from zero (ADR-0957).
+#[test]
+fn a_fulltext_counter_survives_a_rollback_and_restarts_on_recreate() {
+    let mut c = connection();
+    let create = "CREATE FULLTEXT INDEX doc_ft FOR (d:Doc) ON EACH [d.body]";
+    c.query(create).unwrap();
+    c.query("CREATE (:Doc {body: 'alpha'})").unwrap();
+    c.query("CALL db.index.fulltext.queryNodes('doc_ft', 'alpha') YIELD node RETURN node")
+        .unwrap();
+    c.begin().unwrap();
+    c.query("CREATE (:Doc {body: 'beta'})").unwrap();
+    c.rollback().unwrap();
+    assert_eq!(index_reads(&mut c, "doc_ft"), reads(1, false));
+    c.query("DROP INDEX doc_ft").unwrap();
+    c.query(create).unwrap();
+    assert_eq!(index_reads(&mut c, "doc_ft"), reads(0, true));
 }
 
 /// Live Neo4j lists `SHOW FUNCTIONS` in name order (`abs`, `acos`, then

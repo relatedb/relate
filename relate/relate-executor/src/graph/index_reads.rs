@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use relate_names::{LabelId, PropKeyId};
 
 use super::Graph;
+use crate::redo::{IndexDetailSpec, IndexKindSpec};
 
 /// Microseconds since the Unix epoch, the one clock the counters read.
 fn now_micros() -> i64 {
@@ -139,6 +140,64 @@ impl Graph {
         if let Some(st) = self.indexes.range_pairs.get(&(lid, kid)) {
             st.record_read();
         }
+    }
+
+    /// Count one query the fulltext index `name` served (ADR-0957): one per
+    /// parsed query statement against the index, never per posting read or
+    /// document scored. An index with no counter (created in a still-pending
+    /// write, so not yet applied here) is not counted, as a range index
+    /// whose pair is not built is not.
+    pub(crate) fn record_fulltext_read(&self, name: &str) {
+        if let Some(reads) = self.indexes.fulltext_reads.get(name) {
+            reads.record();
+        }
+    }
+
+    /// The counter of the fulltext index `name`, `None` when it has none.
+    pub(crate) fn fulltext_read_stats(&self, name: &str) -> Option<IndexReadStats> {
+        self.indexes
+            .fulltext_reads
+            .get(name)
+            .map(|reads| reads.stats())
+    }
+
+    /// Start counting the fulltext index `name`; an index already counting
+    /// keeps its history.
+    pub(super) fn track_fulltext_reads(&self, name: &str, detail: &IndexDetailSpec) {
+        if detail.kind == IndexKindSpec::Fulltext {
+            self.indexes
+                .fulltext_reads
+                .entry(name.to_string())
+                .or_default();
+        }
+    }
+
+    /// Make the counters match the catalog's fulltext indexes after a
+    /// whole-graph rebuild or a checkpoint restore (which installs the
+    /// catalog without replaying it): every fulltext index has a counter,
+    /// and a counter no index owns is gone. Existing counters keep their
+    /// history.
+    pub(super) fn reconcile_fulltext_reads(&self, catalog: &[(String, IndexDetailSpec)]) {
+        let fulltext: std::collections::HashSet<&str> = catalog
+            .iter()
+            .filter(|(_, detail)| detail.kind == IndexKindSpec::Fulltext)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        for name in &fulltext {
+            self.indexes
+                .fulltext_reads
+                .entry((*name).to_string())
+                .or_default();
+        }
+        self.indexes
+            .fulltext_reads
+            .retain(|name, _| fulltext.contains(name.as_str()));
+    }
+
+    /// Stop counting the dropped index `name`: a re-created index starts
+    /// again from zero.
+    pub(super) fn untrack_fulltext_reads(&self, name: &str) {
+        self.indexes.fulltext_reads.remove(name);
     }
 }
 

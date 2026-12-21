@@ -215,13 +215,20 @@ impl<'a> ExecGraph<'a> {
     /// (ADR-0957); the overlay holds no counters of its own.
     pub(crate) fn index_read_stats(
         &self,
+        name: &str,
         kind: IndexKindSpec,
         relationship: bool,
         labels: &[String],
         properties: &[String],
     ) -> Option<IndexReadStats> {
         self.base
-            .index_read_stats(kind, relationship, labels, properties)
+            .index_read_stats(name, kind, relationship, labels, properties)
+    }
+
+    /// Count one query the committed graph's fulltext index `name` served
+    /// (ADR-0957); the overlay holds no counters of its own.
+    pub(crate) fn record_fulltext_read(&self, name: &str) {
+        self.base.record_fulltext_read(name);
     }
 
     pub fn named_indexes(&self) -> Vec<IndexDef> {

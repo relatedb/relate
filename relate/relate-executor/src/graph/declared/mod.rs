@@ -147,17 +147,23 @@ pub(super) trait DrainState: Default {
 
 impl Graph {
     /// The read counter of the declared index over one node `(label,
-    /// property)` pair, by kind (ADR-0957). `None` when no such pair is
-    /// published (a lookup, vector or fulltext index, a relationship or
+    /// property)` pair, by kind (ADR-0957), or of the fulltext index `name`
+    /// (a fulltext index may cover several labels or types, so it is keyed
+    /// by name and the other arguments do not apply). `None` when no such
+    /// counter is published (a lookup or vector index, a relationship or
     /// composite index, or a pair not built yet): the caller renders the
     /// index as never read.
     pub(crate) fn index_read_stats(
         &self,
+        name: &str,
         kind: IndexKindSpec,
         relationship: bool,
         labels: &[String],
         properties: &[String],
     ) -> Option<IndexReadStats> {
+        if kind == IndexKindSpec::Fulltext {
+            return self.fulltext_read_stats(name);
+        }
         // The pair maps are node pairs: a relationship index has no counter
         // here, and must never read a same-named node index's.
         let ([label], [property], false) = (labels, properties, relationship) else {
@@ -257,17 +263,20 @@ impl Graph {
         self.indexes.gram_pairs.clear();
         self.indexes.range_pairs.clear();
         self.indexes.point_pairs.clear();
-        let details: Vec<IndexDetailSpec> = self
+        // One read of the catalog: the postings materialize from it and the
+        // fulltext counters reconcile against it.
+        let catalog: Vec<(String, IndexDetailSpec)> = self
             .theater
             .lock()
             .unwrap()
             .index_details
-            .values()
-            .cloned()
+            .iter()
+            .map(|(name, detail)| (name.clone(), detail.clone()))
             .collect();
-        for detail in details {
-            self.materialize_detail(&detail);
+        for (_, detail) in &catalog {
+            self.materialize_detail(detail);
         }
+        self.reconcile_fulltext_reads(&catalog);
     }
 
     /// Every node RANGE index as `(label, ordered properties)`, read through
