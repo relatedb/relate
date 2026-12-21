@@ -409,7 +409,7 @@ fn ordered_walk_cannot_fail(
     params: &BTreeMap<String, Value>,
 ) -> bool {
     let kinds = BindingKinds::from_patterns(patterns);
-    kinds.match_parts_cannot_raise_with_params(patterns, None, params)
+    kinds.patterns_cannot_raise_with_params(patterns, params)
         && kinds.projection_cannot_raise(items, params)
 }
 

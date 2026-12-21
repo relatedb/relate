@@ -72,10 +72,8 @@ pub(crate) fn cannot_fail_on(expr: &Expr, row: &Row, graph: &ExecGraph<'_>) -> b
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use relate_front::parse_and_lower;
-    use relate_ir::{cannot_fail_over_bound_names, Clause};
+    use relate_ir::{BindingKinds, Clause};
 
     use super::*;
 
@@ -142,24 +140,27 @@ mod tests {
     /// that performs the evaluation.
     #[test]
     fn the_bound_name_safety_grammar() {
-        let bound: HashSet<SmallName> = [SmallName::from("b")].into();
         let params = BTreeMap::from([("p".to_string(), Value::Int(1))]);
         let safe = |cypher: &str| {
             let query = parse_and_lower(cypher).unwrap();
+            let Clause::Match { patterns, .. } = &query.parts[0].clauses[0] else {
+                panic!("{cypher}: the statement starts with a MATCH");
+            };
             let Clause::Return { items, .. } = query.parts[0].clauses.last().unwrap() else {
                 panic!("{cypher}: the statement ends in a RETURN");
             };
-            cannot_fail_over_bound_names(&items[0].expr, &bound, &params)
+            BindingKinds::from_patterns(patterns).projection_cannot_raise(items, &params)
         };
         assert!(safe("MATCH (b) RETURN 1"));
         assert!(safe("MATCH (b) RETURN $p"));
         assert!(safe("MATCH (b) RETURN b"));
         assert!(safe("MATCH (b) RETURN b.id"));
         assert!(safe("MATCH (b) RETURN date('1990-01-01')"));
+        assert!(safe("MATCH (b)-[r:R]->(c) RETURN r.id"));
         assert!(!safe("MATCH (b) RETURN b.id.name"));
         assert!(!safe("MATCH (b) RETURN $p.id"));
         assert!(!safe("MATCH (b) RETURN $missing"));
-        assert!(!safe("MATCH (b)-[r:R]->(c) RETURN r.id"));
+        assert!(!safe("MATCH (b)-[r*1..2]->(c) RETURN r.id"));
         assert!(!safe("MATCH (b) RETURN b.id + 1"));
         assert!(!safe("MATCH (b) RETURN size(b.tags)"));
         assert!(!safe("MATCH (b) RETURN b.tags[0]"));

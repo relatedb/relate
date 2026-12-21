@@ -5,7 +5,10 @@ use std::collections::{BTreeMap, HashMap};
 use relate_core::Value;
 use relate_names::SmallName;
 
-use crate::{Clause, Expr, NodePattern, PathPattern, PatternPayload, Projection, RelPattern};
+use crate::{
+    Clause, Expr, NodePattern, PathPattern, PatternPayload, Projection, RelPattern,
+    RelQuantification,
+};
 
 use super::{cannot_raise_in, path_pattern_cannot_raise, safe_operand, ParamPolicy, SafetyScope};
 
@@ -25,10 +28,13 @@ pub(super) enum BindingKind {
 /// bind a single element; var-length or quantified relationships bind a list of
 /// elements. Shared by [`BindingKinds::record_rel`] and QPP-local kind lookup.
 pub(super) fn rel_binding_kind(rel: &RelPattern) -> BindingKind {
-    if rel.quantification.is_plain_single() {
-        BindingKind::Element
-    } else {
-        BindingKind::ElementList
+    match rel.quantification {
+        RelQuantification::SingleFixed | RelQuantification::PostfixQuantified => {
+            BindingKind::Element
+        }
+        RelQuantification::VarLength { .. } | RelQuantification::PostfixVarLength { .. } => {
+            BindingKind::ElementList
+        }
     }
 }
 
@@ -182,6 +188,18 @@ impl BindingKinds {
         })
     }
 
+    fn match_parts_cannot_raise_under(
+        &self,
+        patterns: &[PathPattern],
+        where_clause: Option<&Expr>,
+        policy: ParamPolicy<'_>,
+    ) -> bool {
+        self.with_scope(policy, |scope| {
+            where_clause.is_none_or(|w| cannot_raise_in(w, scope))
+                && patterns.iter().all(|p| path_pattern_cannot_raise(p, scope))
+        })
+    }
+
     /// Whether every predicate, property map, and label/type expression across
     /// a `MATCH` clause's `patterns` and `where_clause` is proven never to
     /// raise under these live binding kinds (typically after advancing `self`
@@ -191,25 +209,18 @@ impl BindingKinds {
         patterns: &[PathPattern],
         where_clause: Option<&Expr>,
     ) -> bool {
-        self.with_scope(ParamPolicy::ValidatedAtOpen, |scope| {
-            where_clause.is_none_or(|w| cannot_raise_in(w, scope))
-                && patterns.iter().all(|p| path_pattern_cannot_raise(p, scope))
-        })
+        self.match_parts_cannot_raise_under(patterns, where_clause, ParamPolicy::ValidatedAtOpen)
     }
 
     /// Whether every predicate, property map, and label/type expression across
-    /// a `MATCH` clause's `patterns` and `where_clause` is proven never to
-    /// raise under these live binding kinds with concrete `params`.
-    pub fn match_parts_cannot_raise_with_params(
+    /// `patterns` is proven never to raise under these live binding kinds with
+    /// concrete `params`.
+    pub fn patterns_cannot_raise_with_params(
         &self,
         patterns: &[PathPattern],
-        where_clause: Option<&Expr>,
         params: &BTreeMap<String, Value>,
     ) -> bool {
-        self.with_scope(ParamPolicy::BoundIn(params), |scope| {
-            where_clause.is_none_or(|w| cannot_raise_in(w, scope))
-                && patterns.iter().all(|p| path_pattern_cannot_raise(p, scope))
-        })
+        self.match_parts_cannot_raise_under(patterns, None, ParamPolicy::BoundIn(params))
     }
 
     /// Whether every expression in `items` cannot raise when evaluated over
