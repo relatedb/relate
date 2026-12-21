@@ -15,7 +15,7 @@ use crate::overlay::ExecGraph;
 /// `SKIP` exceeded the first).
 #[test]
 fn rand_skip_limit_evaluates_once_and_never_returns_empty() {
-    let g = build(&vec![&["N"][..]; 10], &[]).graph;
+    let g = build(&[&["N"][..]; 10], &[]).graph;
 
     let with_query = "MATCH (n) WITH n SKIP toInteger(rand() * 10) LIMIT 1 RETURN count(*) AS c";
     for run in 0..200 {
@@ -53,7 +53,7 @@ fn rand_skip_limit_evaluates_once_and_never_returns_empty() {
 /// bounds while keeping row-invariant bounds eligible.
 #[test]
 fn match_caps_decline_volatile_skip_and_limit_bounds() {
-    let g = build(&vec![&["N"][..]; 10], &[]).graph;
+    let g = build(&[&["N"][..]; 10], &[]).graph;
     let view = ExecGraph::read(&g);
     let params = BTreeMap::from([("k".to_string(), Value::Int(2))]);
 
