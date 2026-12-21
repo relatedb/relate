@@ -465,13 +465,25 @@ jobs:
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
 
+      # On Windows every step that runs cargo sources the MSVC linker setup
+      # first: Git Bash has GNU coreutils' link.exe in /usr/bin ahead of the
+      # MSVC linker, so without it the build scripts link with the wrong one
+      # (REL8-3123).
       - name: Filesystem depth (storage)
         shell: bash
-        run: cargo test -p relate-storage
+        run: |
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            source scripts/msvc-env.sh --require --label os-sweep
+          fi
+          cargo test -p relate-storage
 
       - name: Filesystem depth (storage, no default features)
         shell: bash
-        run: cargo test -p relate-storage --no-default-features
+        run: |
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            source scripts/msvc-env.sh --require --label os-sweep
+          fi
+          cargo test -p relate-storage --no-default-features
 
       # The complete surface harness suites — the continuous lanes run one
       # test per harness; here each harness runs in full. On Windows the
