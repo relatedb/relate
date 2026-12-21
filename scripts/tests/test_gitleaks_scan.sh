@@ -3,12 +3,22 @@
 # a secret-shaped token is a finding (exit 1, value redacted in the output), a
 # clean commit passes, an empty range passes, and a finding in an earlier
 # commit outside the range is not this change's. Needs gitleaks on PATH or in
-# $GITLEAKS; skips loudly (exit 0, stderr) when absent.
+# $GITLEAKS; skips loudly (exit 0, stderr) when absent, unless
+# GITLEAKS_REQUIRED=1, which makes an absent binary a failure (exit 1): the
+# gitleaks workflow sets it, so the lane that installs the tool can never
+# pass this test by not running it.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$here/../.." && pwd)"
 export GITLEAKS="${GITLEAKS:-gitleaks}"
-command -v "$GITLEAKS" >/dev/null 2>&1 || { echo "SKIPPING test_gitleaks_scan: gitleaks not installed" >&2; exit 0; }
+if ! command -v "$GITLEAKS" >/dev/null 2>&1; then
+  if [[ "${GITLEAKS_REQUIRED:-}" == 1 ]]; then
+    echo "FAIL test_gitleaks_scan: gitleaks is required here (GITLEAKS_REQUIRED=1) and not installed" >&2
+    exit 1
+  fi
+  echo "SKIPPING test_gitleaks_scan: gitleaks not installed" >&2
+  exit 0
+fi
 
 pass=0; fail=0
 check() { if [[ "$2" == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "not ok - $1 (want $3, got $2)"; fi; }

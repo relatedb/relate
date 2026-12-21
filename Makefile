@@ -762,7 +762,8 @@ test-advisories-new:
 
 ## test-gitleaks-scan: scripts/gitleaks-scan.sh on a throwaway repository — a
 ##   committed token fails redacted, a clean or empty range passes (skips
-##   loudly without gitleaks)
+##   loudly without gitleaks; GITLEAKS_REQUIRED=1 fails instead, as the
+##   gitleaks workflow sets it)
 test-gitleaks-scan:
 	bash $(CURDIR)/scripts/tests/test_gitleaks_scan.sh
 

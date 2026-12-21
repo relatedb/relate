@@ -33,6 +33,13 @@ jobs:
           persist-credentials: false
       - name: Install the pinned gitleaks
         run: bash scripts/install-gitleaks.sh
+      # The scanner's own test: a planted token must be found and a clean range
+      # must pass. GITLEAKS_REQUIRED makes a missing binary a failure here, so
+      # the one lane that installs gitleaks cannot skip the proof it can fail.
+      - name: Prove the scanner can fail (planted token)
+        env:
+          GITLEAKS_REQUIRED: "1"
+        run: bash scripts/tests/test_gitleaks_scan.sh
       - name: Scan the pull request's commits
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
