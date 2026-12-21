@@ -38,7 +38,7 @@ fn test_split_statements_keeps_comment_only_pieces() {
 fn test_split_statements() {
     let stmts = split_statements("CREATE (:Person); MATCH (n) RETURN n;");
     assert_eq!(stmts.len(), 2);
-    assert_eq!(stmts[0], "CREATE (:Persons)");
+    assert_eq!(stmts[0], "CREATE (:Person)");
     assert_eq!(stmts[1], "MATCH (n) RETURN n");
 }
 
