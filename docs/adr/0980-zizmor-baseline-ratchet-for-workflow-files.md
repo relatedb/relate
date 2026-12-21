@@ -65,3 +65,11 @@ regenerated baseline, because a new version can add audits.
   job moves its identity and reads as one new and one resolved finding.
   That is a prompt to update the baseline, not a defect.
 - Findings in a file outside `.github/` are out of scope.
+
+Later references: the ratchet does not count a `self-repository` finding on a
+`./.github/actions/*` local action. The audit asks for `$/` instead of `./`;
+a local action is checked out at the commit that runs it, and the repository
+requires every Rust-compiling job to use `./.github/actions/setup-rust-ci`, so
+counting each new use would turn every such job red by construction. A
+reusable workflow reference (`./.github/workflows/*`) is still counted.
+The 53 baseline entries this covers were removed.

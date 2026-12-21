@@ -28,12 +28,22 @@ def finding(ident: str, path: str, *route, row: int = 1) -> dict:
     }
 
 
-class Ratchet(unittest.TestCase):
+def self_repository(path: str, uses: str, *route) -> dict:
+    """zizmor's `self-repository` finding: the second location is the `uses` value."""
+    found = finding("self-repository", path, *route)
+    found["locations"].append({
+        "symbolic": found["locations"][0]["symbolic"],
+        "concrete": {"location": {"start_point": {"row": 1, "column": 0}}, "feature": uses},
+    })
+    return found
+
+
+class RatchetCase(unittest.TestCase):
     def run_script(self, command: str, findings: list[dict], baseline: Path) -> subprocess.CompletedProcess:
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
-            json.dump(findings, handle)
+        document = Path(self.tmp.name) / "findings.json"
+        document.write_text(json.dumps(findings))
         return subprocess.run(
-            [sys.executable, str(SCRIPT), command, "--input", handle.name, "--baseline", str(baseline)],
+            [sys.executable, str(SCRIPT), command, "--input", str(document), "--baseline", str(baseline)],
             capture_output=True, text=True,
         )
 
@@ -44,6 +54,8 @@ class Ratchet(unittest.TestCase):
         self.a = finding("artipacked", ".github/workflows/a.yml", "jobs", "build", "steps", 0)
         self.run_script("update", [self.a], self.baseline)
 
+
+class Ratchet(RatchetCase):
     def test_the_same_findings_pass_whatever_their_lines(self):
         moved = finding("artipacked", ".github/workflows/a.yml", "jobs", "build", "steps", 0, row=99)
         done = self.run_script("check", [moved], self.baseline)
@@ -107,6 +119,40 @@ class Ratchet(unittest.TestCase):
         self.assertEqual(ids, sorted(ids))
         self.assertEqual(len(ids), len(set(ids)))
         self.assertTrue(all(entry["count"] >= 1 for entry in document["findings"]))
+
+
+class Exemption(RatchetCase):
+    """Local-action `self-repository` findings are not counted; nothing else is."""
+
+    def test_a_new_job_using_a_local_action_passes(self):
+        new_job = self_repository(".github/workflows/ci.yml", "./.github/actions/setup-rust-ci", "jobs", "fresh", "steps", 1)
+        done = self.run_script("check", [self.a, new_job], self.baseline)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_self_repository_finding_of_an_unknown_shape_is_refused(self):
+        odd = finding("self-repository", ".github/workflows/ci.yml", "jobs", "fresh", "steps", 1)
+        done = self.run_script("check", [self.a, odd], self.baseline)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("unrecognised shape", done.stderr)
+
+    def test_a_uses_value_that_is_not_a_string_is_refused(self):
+        odd = self_repository(".github/workflows/ci.yml", "x", "jobs", "fresh", "steps", 1)
+        odd["locations"][1]["concrete"]["feature"] = None
+        done = self.run_script("check", [self.a, odd], self.baseline)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("unrecognised shape", done.stderr)
+
+    def test_a_new_reusable_workflow_reference_still_fails(self):
+        reusable = self_repository(".github/workflows/ci.yml", "./.github/workflows/other.yml", "jobs", "fresh")
+        done = self.run_script("check", [self.a, reusable], self.baseline)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("self-repository", done.stderr)
+
+    def test_a_new_unpinned_third_party_action_still_fails(self):
+        unpinned = finding("unpinned-uses", ".github/workflows/ci.yml", "jobs", "fresh", "steps", 1)
+        done = self.run_script("check", [self.a, unpinned], self.baseline)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("unpinned-uses", done.stderr)
 
 
 if __name__ == "__main__":

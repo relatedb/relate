@@ -18,7 +18,9 @@ fail: run `update` to shrink the baseline so the ratchet holds the gain.
 
 Offline on purpose: the online audits (impostor-commit, ref-version-mismatch,
 known-vulnerable-actions) depend on the network and on upstream branches that
-move without any change here, so they would make the result vary. Environment:
+move without any change here, so they would make the result vary. One
+policy exemption, `exempt()`: `self-repository` findings on `./.github/actions/*`
+local actions are not counted (reason beside the function). Environment:
 ZIZMOR (the zizmor command, default `zizmor`; `uvx zizmor@1.33.1` works).
 """
 from __future__ import annotations
@@ -31,6 +33,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from atomic_write import atomic_write  # noqa: E402  (the one atomic-write policy)
@@ -38,6 +41,11 @@ from atomic_write import atomic_write  # noqa: E402  (the one atomic-write polic
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / ".github" / "zizmor-baseline.json"
 VERSION = 1
+
+
+def refuse(detail: str) -> NoReturn:
+    """The one refusal for a zizmor document this script does not understand."""
+    raise SystemExit(f"zizmor_ratchet: {detail}; this zizmor version needs the script updated")
 
 
 def route_of(symbolic: dict) -> str:
@@ -49,7 +57,7 @@ def route_of(symbolic: dict) -> str:
         elif kind == "Index":
             parts.append(f"[{value}]")
         else:
-            raise SystemExit(f"zizmor_ratchet: unknown route step {kind!r}: this zizmor version needs the script updated")
+            refuse(f"unknown route step {kind!r}")
     return "/".join(parts)
 
 
@@ -59,15 +67,46 @@ def identity(finding: dict) -> str:
         (kind, key), = symbolic["key"].items()
         ident = finding["ident"]
         route = route_of(symbolic)
-    except (KeyError, IndexError, ValueError, TypeError) as error:
-        raise SystemExit(f"zizmor_ratchet: a finding has an unrecognised shape ({error!r}); this zizmor version needs the script updated")
+    except (KeyError, IndexError, ValueError, TypeError, AttributeError) as error:
+        refuse(f"a finding has an unrecognised shape ({error!r})")
     if kind != "Local":
         raise SystemExit(f"zizmor_ratchet: a finding outside the repository ({kind}): {finding['ident']}")
     return f"{ident}|{key['verbatim_path']}|{route}"
 
 
+# Policy: zizmor's `self-repository` audit asks `./.github/actions/x` to be
+# spelled `$/...`. A local action is checked out with the very commit that
+# runs it, so the reference is the safest one a workflow can make, and
+# AGENTS.md requires every Rust-compiling job to use
+# `./.github/actions/setup-rust-ci`: counting each new use as a finding would
+# turn every such job red by construction. zizmor's own `ignore` list names
+# a file, line and column, which moves with every edit, so the exemption
+# lives here, where the identity of a finding is already line-free. It covers
+# local ACTIONS only; a reusable workflow reference
+# (`./.github/workflows/...`) stays counted.
+LOCAL_ACTION_PREFIX = "./.github/actions/"
+
+
+def exempt(finding: dict) -> bool:
+    """True for a `self-repository` finding whose reference is a local action.
+
+    The audit's second location is the `uses` value itself. The whole read
+    sits in one guarded block, like `identity()`, so an unknown shape refuses
+    with the authored message and never raises anything else."""
+    try:
+        if finding["ident"] != "self-repository":
+            return False
+        (location,) = finding["locations"][1:]
+        reference = location["concrete"]["feature"]
+        if not isinstance(reference, str):
+            raise TypeError(f"`uses` is {type(reference).__name__}, not a string")
+        return reference.startswith(LOCAL_ACTION_PREFIX)
+    except (KeyError, IndexError, ValueError, TypeError, AttributeError) as error:
+        refuse(f"a self-repository finding has an unrecognised shape ({error!r})")
+
+
 def counts(findings: list[dict]) -> collections.Counter:
-    return collections.Counter(identity(f) for f in findings)
+    return collections.Counter(identity(f) for f in findings if not exempt(f))
 
 
 def parse_json(text: str, what: str) -> object:
