@@ -182,10 +182,14 @@ fn reset_discards_data() {
     assert_eq!(v["rows"], serde_json::json!([{"c": 0}]));
 }
 
-/// The build script for a chain of `n` `NEXT_TO` hops over nodes `C {id: 0..=n}`.
+/// The build script for a chain of `n` `NEXT_TO` hops over nodes `C {id: 0..=n}`:
+/// two statements (nodes, then hops). One statement rebinding `i` is not valid
+/// Cypher (`VariableAlreadyBound`), and before the engine refused it the second
+/// `UNWIND` multiplied every node row into a duplicate set of hops, so the
+/// walks counted more than one trail.
 fn chain_script(n: u32) -> String {
     format!(
-        "UNWIND range(0, {n}) AS i CREATE (:C {{id: i}}) \
+        "UNWIND range(0, {n}) AS i CREATE (:C {{id: i}}); \
          UNWIND range(0, {last}) AS i \
          MATCH (a:C {{id: i}}), (b:C {{id: i + 1}}) CREATE (a)-[:NEXT_TO]->(b)",
         last = n - 1
