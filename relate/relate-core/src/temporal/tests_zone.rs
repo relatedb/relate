@@ -729,6 +729,28 @@ fn parse_offset_carries_at_most_one_leading_sign() {
     }
 }
 
+/// An offset's minute and second fields run 0 to 59: 60 is a typed
+/// rejection, never a carry into the hour (the G2 differential found
+/// `time('23:00:00.5-14:60')` answering `-15:00`; Neo4j rejects it).
+#[test]
+fn parse_offset_rejects_minute_and_second_fields_past_59() {
+    assert_eq!(parse_offset("+14:59"), Ok(14 * 3600 + 59 * 60));
+    assert_eq!(parse_offset("-05:30:59"), Ok(-(5 * 3600 + 30 * 60 + 59)));
+    assert_eq!(parse_offset("+0059"), Ok(59 * 60));
+    for s in [
+        "+14:60",
+        "-14:60",
+        "+05:60:30",
+        "+05:30:60",
+        "-0560",
+        "+005960",
+        "GMT+01:60",
+        "+00:99",
+    ] {
+        assert_eq!(parse_offset(s), Err(invalid_offset(s)), "{s}");
+    }
+}
+
 /// `iana_offset_at` renders the same `unknown timezone` message for
 /// both readings (the message single-sourced with ADR-0340).
 #[test]

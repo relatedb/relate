@@ -160,6 +160,13 @@ pub(in crate::temporal) fn parse_offset(s: &str) -> Result<i32> {
             _ => return Err(invalid_offset(s)),
         }
     };
+    // The minute and second fields are clock fields: 60 is no minute of an
+    // offset (live-verified 2026.11.0: `time('12:00+14:60')` is the typed
+    // rejection "Zone offset minutes not in valid range"), never a carry
+    // into the hour.
+    if m > 59 || sec > 59 {
+        return Err(invalid_offset(s));
+    }
     let total = sign
         * h.saturating_mul(3600)
             .saturating_add(m.saturating_mul(60))
