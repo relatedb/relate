@@ -2610,7 +2610,7 @@ exits with that statement's code.
 
 The `capacity` kind is the one memory/capacity-limit family: the
 `--logical-graph-size-limit` cap, the per-allocation expression cap
-(ADR-0463), and the per-record 64 MiB WAL payload cap — a single commit
+(ADR-0463), and the per-record WAL payload cap (256 MiB by default, `RELATE_WAL_PAYLOAD_LIMIT`, ADR-0650) — a single commit
 whose record is too large to journal, its message naming the record and
 the cap (ADR-0494). All are `fatal_error`, exit 1, `retryable: false`.
 

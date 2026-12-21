@@ -521,7 +521,7 @@ engine's own text, verbatim. An engine error maps by its typed
 | `Semantic` carrying the `AccessMode:` token (a write, read-write or schema statement under a READ access mode, ADR-0742) | `Neo.ClientError.Statement.AccessMode` |
 | `Cancelled` (the caller's own `CancelToken`) | `Neo.ClientError.Transaction.TransactionTimedOut` |
 | `Conflict` (`write-write conflict`) | `Neo.TransientError.Transaction.Outdated` (retryable) |
-| `Capacity` — the `--logical-graph-size-limit` cap (`capacity exceeded: used=… limit=… requested=… (raise --logical-graph-size-limit)`, ADR-0817), the per-allocation 256 MiB expression cap (ADR-0463, plain-language detail line), or the per-commit 64 MiB WAL payload cap (ADR-0494, plain-language detail line naming the record and the cap; inside an explicit transaction the refusal arrives with the statement that takes the transaction's redo over it, ADR-0604) | `Neo.ClientError.General.TransactionOutOfMemoryError` |
+| `Capacity` — the `--logical-graph-size-limit` cap (`capacity exceeded: used=… limit=… requested=… (raise --logical-graph-size-limit)`, ADR-0817), the per-allocation 256 MiB expression cap (ADR-0463, plain-language detail line), or the per-commit WAL payload cap (256 MiB by default, `RELATE_WAL_PAYLOAD_LIMIT`, ADR-0494, ADR-0650, plain-language detail line naming the record and the cap; inside an explicit transaction the refusal arrives with the statement that takes the transaction's redo over it, ADR-0604) | `Neo.ClientError.General.TransactionOutOfMemoryError` |
 | every other `Semantic` and `Execution` | `Neo.ClientError.Statement.SemanticError` |
 | `Internal`, `Storage`, `Io`, `Locked` | `Neo.DatabaseError.General.UnknownError`, message `internal error` |
 

@@ -82,7 +82,7 @@ serve(db, listener, config)?;           // blocking accept loop (diverges)
   `is_public` names those paths that skip the credential check. A query
   route stays authenticated even when `is_public` matches it.
 - Engine `Capacity` (the graph cap, the per-allocation 256 MiB expression
-  cap, ADR-0463, or the per-record 64 MiB WAL payload cap, ADR-0494) is
+  cap, ADR-0463, or the per-record WAL payload cap, 256 MiB by default, `RELATE_WAL_PAYLOAD_LIMIT`, ADR-0494, ADR-0650) is
   **507**. A `concurrent-logical-workspace-limit` refusal,
   and any retryable `ResourceLimit`, is **429**. A receipt adds
   `metrics.peakLogicalBytes` and `metrics.retryable`
@@ -863,7 +863,7 @@ HTTP status and `code` by failure:
 | 400 | `42N18` | write against a read-only store |
 | 400 | `22N20` / `22N21` / `22N23` / `22N24` / `22G03` | a `point()` map rejection at its own site: dimension mismatch, unknown srid or crs, latitude out of range, non-finite coordinate, wrong-typed argument (code `Neo.ClientError.Statement.ArgumentError`, ADR-0559) |
 | 400 | `42000` | any other caller-facing engine error |
-| 507 | `42000` | engine `Capacity`: the graph cap, the 256 MiB expression cap, or the 64 MiB per-commit WAL payload cap (ADR-0494) — the message names the cap and, for the commit cap, the batching remedy (`CALL { … } IN TRANSACTIONS OF n ROWS` or client-side batches); never the generic 500. Inside a transaction the commit cap is refused on the statement that takes the transaction's redo over it (ADR-0604), so the reply carries the refusal, not the later commit |
+| 507 | `42000` | engine `Capacity`: the graph cap, the 256 MiB expression cap, or the per-commit WAL payload cap (256 MiB by default, `RELATE_WAL_PAYLOAD_LIMIT`, ADR-0494, ADR-0650) — the message names the cap and, for the commit cap, the batching remedy (`CALL { … } IN TRANSACTIONS OF n ROWS` or client-side batches); never the generic 500. Inside a transaction the commit cap is refused on the statement that takes the transaction's redo over it (ADR-0604), so the reply carries the refusal, not the later commit |
 | 500 | `50N42` | engine-internal error; the message is genericized per the ADR-0260 trust-boundary rule (OPLANE_REQ-00340359) |
 | 500 | `42000` | IO, storage and locked failures — the server's own failure, previously mis-filed as a 400; the message is genericized the same way |
 

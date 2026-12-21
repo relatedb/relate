@@ -874,8 +874,9 @@ The binding-level thread-affinity refusal carries `kind = "WrongThread"` (no
 TCK class) and maps to `ProgrammingError`.
 
 The capacity family — the `--logical-graph-size-limit` graph cap, the
-per-allocation expression cap (ADR-0463), and the per-record 64 MiB WAL
-payload cap (ADR-0494) — carries `kind = "MemoryLimitExceeded"` and
+per-allocation expression cap (ADR-0463), and the per-record WAL
+payload cap (256 MiB by default, `RELATE_WAL_PAYLOAD_LIMIT`, ADR-0494,
+ADR-0650) — carries `kind = "MemoryLimitExceeded"` and
 `tck_class = "ArgumentError"` and maps to `DataError`, the same DB-API
 class for every capacity refusal. The WAL payload cap moved from the
 `StorageError` kind to this memory-limit kind in ADR-0494, while no

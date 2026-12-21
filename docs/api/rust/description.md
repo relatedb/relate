@@ -241,7 +241,7 @@ leaving WAL and snapshot bytes intact (ADR-0090). See the
 [runnable adoption example](examples/adopt_legacy_wal.md).
 
 Recovery bounds untrusted persisted input rather than treating corrupt bytes
-as an empty database (ADR-0086). WAL frames are limited to 64 MiB of payload;
+as an empty database (ADR-0086). A WAL frame's payload length is a non-zero 32-bit field on replay, while a commit is refused at append once its record crosses the per-commit cap (256 MiB by default, `OpenOptions::wal_payload_limit` / `RELATE_WAL_PAYLOAD_LIMIT`, ADR-0650);
 a torn tail on any segment, or a final frame on the active segment that fails
 its checksum, is omitted after replaying the intact prefix, while interior
 corruption still fails recovery. A checksum-valid frame that does not decode
