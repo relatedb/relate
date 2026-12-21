@@ -3,7 +3,7 @@ type: adr
 area: surface
 claim: fbf097d4679c3aeaa29dc50d396dfb4bf716d11f
 name: 0941-bolt-gql-statuses-at-5-4
-status: proposed
+status: accepted
 tags:
   - bolt
   - observability
