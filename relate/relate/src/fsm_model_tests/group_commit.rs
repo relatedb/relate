@@ -44,6 +44,9 @@ struct GroupCommitModel {
     had_mixed_batch: bool,
     had_unwind: bool,
     had_residual_fail: bool,
+    /// Negative control only: acknowledge a caller when its slot is accepted,
+    /// before the batch is flushed. Never set by the real model.
+    ack_before_flush: bool,
 }
 
 impl GroupCommitModel {
@@ -59,6 +62,14 @@ impl GroupCommitModel {
             had_mixed_batch: false,
             had_unwind: false,
             had_residual_fail: false,
+            ack_before_flush: false,
+        }
+    }
+
+    fn broken_ack_before_flush() -> Self {
+        Self {
+            ack_before_flush: true,
+            ..Self::new()
         }
     }
 
@@ -181,6 +192,9 @@ impl Machine for GroupCommitModel {
                 self.next_ts += 1;
                 if let WaiterSlot::Accepted { waiter: id, .. } = *slot {
                     self.callers[id] = CallerPhase::InBatchAccepted;
+                    if self.ack_before_flush {
+                        self.finish_caller(id, true);
+                    }
                 }
             }
             GroupEvent::AdmitReject(idx) => {
@@ -243,6 +257,12 @@ impl Machine for GroupCommitModel {
                         }
                     }
                     WaiterSlot::Accepted { waiter, .. } => {
+                        // A caller is told "committed" only once its batch is
+                        // flushed: while its slot is still `Accepted` in
+                        // flight, no caller may be done-ok.
+                        if self.callers[*waiter] == CallerPhase::DoneOk {
+                            return Err("NoAckBeforeFlush");
+                        }
                         if self.callers[*waiter] != CallerPhase::InBatchAccepted {
                             return Err("AcceptedSlotMatchesCallerPhase");
                         }
@@ -379,4 +399,29 @@ fn kla_group_commit_and_waiter_slot_safety_witnesses_and_liveness() {
             ),
         ])
         .unwrap();
+}
+
+/// Negative control: a model whose leader acknowledges a waiter when its slot
+/// is accepted, before the flush, must be reported as a violation of
+/// `NoAckBeforeFlush`. The checker passing the real model proves nothing
+/// unless it also fails this one; if a kla upgrade or a change to the
+/// invariants stops this test failing as asserted, the checker no longer
+/// reports what it is trusted to report.
+#[test]
+fn kla_reports_a_group_commit_that_acks_before_the_flush() {
+    let broken = GroupCommitModel::broken_ack_before_flush();
+    match kla::checker(broken).exact().max_states(100_000).check() {
+        Err(kla::Error::Violation(violation)) => {
+            assert_eq!(violation.rule, "NoAckBeforeFlush");
+            assert!(
+                !violation.trace.events.is_empty(),
+                "a violation carries the path that reaches it"
+            );
+        }
+        Err(_) => panic!("the broken model must be a violation, not a bound error"),
+        Ok(stats) => panic!(
+            "the checker passed a group commit that acks before the flush ({} states)",
+            stats.distinct
+        ),
+    }
 }
