@@ -220,6 +220,7 @@ mod morsel_agg_driving_plan_shape;
 mod namespace;
 mod nested_aggregate_validation;
 mod nested_pass_setup_parity;
+mod nested_subquery_depth;
 mod not_parenthesized_operand;
 mod notifications;
 mod number_literal_chain_regroup;

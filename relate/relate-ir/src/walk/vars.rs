@@ -63,6 +63,9 @@ enum NestedForms {
     /// correlates on ([`crate::correlated_reads`]): a name its own
     /// patterns bind is the body's, never a read of this scope.
     Correlated,
+    /// [`Self::Mentions`] for a pattern form only; a subquery body is left to
+    /// the enclosing clause-tree descent, which visits it with the same sink.
+    PatternsOnly,
 }
 
 impl NestedForms {
@@ -76,6 +79,7 @@ impl NestedForms {
             NestedForms::Opaque => return names,
             NestedForms::Mentions => exists_outer_vars,
             NestedForms::Correlated => collect_correlated_reads,
+            NestedForms::PatternsOnly => |_, _| {},
         };
         match form {
             Bearing::Subquery { query, .. } => body(query, &mut names),
@@ -168,6 +172,14 @@ const CORRELATED: ReadPolicy = ReadPolicy {
 const OUTER_SCOPE: ReadPolicy = ReadPolicy {
     elements: ElementBodies::Enter,
     nested: NestedForms::Opaque,
+};
+
+/// The policy of [`expr_var_names_outside_bodies`]: [`WHOLE_EXPR`] with
+/// subquery bodies left to the enclosing clause descent, which walks each
+/// one itself — the outer-name sink's read of an expression.
+const OUTSIDE_BODIES: ReadPolicy = ReadPolicy {
+    elements: ElementBodies::Enter,
+    nested: NestedForms::PatternsOnly,
 };
 
 /// The policy of [`expr_row_vars`]: element bodies and nested forms both
@@ -344,14 +356,27 @@ pub fn path_pattern_vars(path: &PathPattern) -> impl Iterator<Item = &SmallName>
         .chain(path.rels.iter().filter_map(|r| r.variable.as_ref()))
 }
 
+/// Collect every name `expr` reads under `policy` into a typed
+/// [`BTreeSet`], never stopping — the one typed collecting fold.
+fn collect_names(expr: &Expr, policy: ReadPolicy, out: &mut BTreeSet<SmallName>) {
+    let _ = own_scope_reads(expr, &mut Vec::new(), policy, &mut |name| {
+        out.insert(name.clone());
+        ControlFlow::Continue(())
+    });
+}
+
 /// Typed companion to [`expr_vars`]: collects every variable name `expr` reads
 /// under [`WHOLE_EXPR`] directly into a typed [`BTreeSet`] without rendering
 /// through `String`.
 pub(crate) fn expr_var_names(expr: &Expr, out: &mut BTreeSet<SmallName>) {
-    let _ = own_scope_reads(expr, &mut Vec::new(), WHOLE_EXPR, &mut |name| {
-        out.insert(name.clone());
-        ControlFlow::Continue(())
-    });
+    collect_names(expr, WHOLE_EXPR, out);
+}
+
+/// [`expr_var_names`] under [`OUTSIDE_BODIES`]: the names `expr` itself
+/// reads, with each subquery body left to the caller's descent so a body
+/// is walked once, not once here and once there (REL8-3925).
+pub(crate) fn expr_var_names_outside_bodies(expr: &Expr, out: &mut BTreeSet<SmallName>) {
+    collect_names(expr, OUTSIDE_BODIES, out);
 }
 
 /// Typed core of [`path_pattern_mentions`]: collects every anchor and

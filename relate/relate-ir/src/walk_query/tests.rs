@@ -2,6 +2,7 @@
 //! size gate).
 
 use super::*;
+
 use crate::{
     body_descent_fixtures::body, path_pattern_mentions, DynamicLabelQuantifier, MatchMode,
     NodePattern, PatternElement, Projection, QuantifiedPathPattern, RelPattern, RemoveItem,

@@ -46,7 +46,9 @@ pub use vars::{
     map_projection_shorthand_names, mentions_any_variable, path_pattern_mentions,
     path_pattern_vars, references_any, single_var_of, single_var_of_besides,
 };
-pub(crate) use vars::{collect_path_pattern_mentions, expr_var_names};
+pub(crate) use vars::{
+    collect_path_pattern_mentions, expr_var_names, expr_var_names_outside_bodies,
+};
 
 /// Run `enumerate`'s visit callback for every item until `step` answers
 /// [`Break`](ControlFlow::Break) — the one spelling for the "invoke each

@@ -20,7 +20,8 @@ use std::ops::ControlFlow;
 use relate_names::SmallName;
 
 use crate::walk::{
-    collect_path_pattern_mentions, each_label_expr_child, expr_var_names, until_break,
+    collect_path_pattern_mentions, each_label_expr_child, expr_var_names,
+    expr_var_names_outside_bodies, until_break,
 };
 use crate::Bearing;
 use crate::{Clause, Expr, LabelExpr, PathPattern, Query};
@@ -155,6 +156,11 @@ pub trait ClauseVisitor<'a, B = ()> {
     /// and every clause walk above it — at the first expression that
     /// answers, the early-exit seam [`Expr::any_deep`](crate::Expr::any_deep)
     /// and the fallible direct-slot enumerators ride.
+    ///
+    /// The descent enters an expression subquery's body itself, so an
+    /// implementation must not also walk that body from here (it would be
+    /// walked twice per nesting level — REL8-3925): read the expression's
+    /// own names and leave the bodies to the descent.
     fn on_expr(&mut self, _expr: &'a Expr, _role: ExprRole) -> ControlFlow<B> {
         ControlFlow::Continue(())
     }
@@ -311,7 +317,7 @@ impl<'a> ClauseVisitor<'a> for OuterNameSink {
 
     fn on_expr(&mut self, expr: &'a Expr, role: ExprRole) -> ControlFlow<()> {
         if matches!(role, ExprRole::Read) {
-            expr_var_names(expr, &mut self.mentioned);
+            expr_var_names_outside_bodies(expr, &mut self.mentioned);
         }
         ControlFlow::Continue(())
     }
@@ -738,5 +744,7 @@ fn walk_label_expr<'a, B, V: ClauseVisitor<'a, B>>(
     )
 }
 
+#[cfg(test)]
+mod nested_tests;
 #[cfg(test)]
 mod tests;
