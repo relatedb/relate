@@ -320,6 +320,7 @@ mod return_sharing;
 mod round_precision;
 mod run_script;
 mod safe_mode_access_mode;
+mod safe_mode_matrix;
 mod same_match_inline_refs;
 mod scalar_function_arity;
 mod scalar_function_live_parity;

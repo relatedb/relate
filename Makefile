@@ -775,6 +775,20 @@ test-process-metrics:
 test-gitleaks-scan:
 	bash $(CURDIR)/scripts/tests/test_gitleaks_scan.sh
 
+## safe-invariance: ADR-0477's invariance claim over whole Gherkin corpora,
+##   on demand (not per PR): every statement safe mode does not refuse answers
+##   as it does with safe mode off. SAFE_INVARIANCE_FEATURES = space-separated
+##   directories of .feature files (the spec harness's features/tck, ...);
+##   fails on any difference and prints the refusals per rule
+SAFE_INVARIANCE_OUT ?= $(CURDIR)/target/safe-invariance
+safe-invariance:
+	@test -n "$(SAFE_INVARIANCE_FEATURES)" || { echo "set SAFE_INVARIANCE_FEATURES=DIR [DIR...] (directories of .feature files)" >&2; exit 2; }
+	mkdir -p $(SAFE_INVARIANCE_OUT)
+	set -e; files=""; n=0; for d in $(SAFE_INVARIANCE_FEATURES); do \
+		out=$(SAFE_INVARIANCE_OUT)/$$n-$$(basename $$d).jsonl; n=$$((n + 1)); \
+		$(PYTHON) $(CURDIR)/scripts/safe_invariance_extract.py $$d $$out; files="$$files $$out"; done; \
+		cargo run --release -p relate-test-support --features safe_invariance --example safe_invariance -- $$files
+
 ## test-nextest-timing-report: scripts/nextest_timing_report.py ranks test
 ##   binaries and tests from nextest's JUnit file
 test-nextest-timing-report:
