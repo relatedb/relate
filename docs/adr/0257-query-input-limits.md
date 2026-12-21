@@ -142,3 +142,14 @@ Pull requests: #2273 (boundary tests for every declared cap), #2275 and
 Still open and tracked separately, none changing this decision: the WASM
 boundary test, the MCP, CLI and C ABI boundary tests, and whether HTTP
 should answer an oversized statement with a 413 rather than a 400.
+
+A later decision lowers the documented nesting limit on one surface:
+[ADR-0982](./0982-wasm-host-stack-budget.md) records an interim host-stack
+budget for the WASM build, because its call stack is the host's and smaller
+than the native worker's. On WASM the accepted depth is therefore about 240
+expression levels and about 87 statement-body levels (and proportional mixes),
+not 500, and the refusal is the same typed syntax error with a message that
+names the host stack budget. The figures for the WASM surface are the ones in
+that record and in the WASM spec; the 500-level limit above still holds for
+every other surface.
+
