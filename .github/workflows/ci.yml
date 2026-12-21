@@ -524,6 +524,9 @@ jobs:
           - name: engine
           - name: storage
           - name: light
+          # The relate examples (dev-profile build and run): its own shard
+          # so the ~3.5 minutes they took stay off the engine shard.
+          - name: examples
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -541,6 +544,24 @@ jobs:
           cache-save-if-cold-only: "true"
           cache-workspace-crates: "true"
           cache-target: test-${{ matrix.shard.name }}
+
+      # The stage's per-phase record and nextest's JUnit file (.sonic/ci.yml,
+      # scripts/stage-timing.sh, scripts/nextest_timing_report.py): compile vs
+      # run, and which binaries and tests carry the run.
+      - name: Test stage timing
+        if: always()
+        env:
+          SHARD: ${{ matrix.shard.name }}
+        run: |
+          echo "runner: $(nproc) cores, $(lscpu | sed -n 's/^Model name: *//p')"
+          if [ -f "target/test-timing-$SHARD.txt" ]; then
+            cat "target/test-timing-$SHARD.txt"
+          else
+            echo "no record: the stage stopped before its first phase finished"
+          fi
+          if [ -f "target/test-junit-$SHARD.xml" ]; then
+            python3 scripts/nextest_timing_report.py "target/test-junit-$SHARD.xml"
+          fi
 
       - name: Disk headroom (telemetry)
         if: always() && runner.os == 'Linux'

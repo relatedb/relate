@@ -351,6 +351,16 @@ slips out of every shard fails CI instead of silently losing
 coverage). All three shards share the dev key with cold-miss-only
 `save-if`; the examples step runs on the `engine` shard only.
 
+**Update (2026-12-21).** The Test lane has four shards. The relate examples (a
+dev-profile build plus their runs, about 3.5 minutes) moved from `engine` to
+their own `examples` shard, and the crash-VFS pair of `relate-test-support`
+moved from `light` to `storage`. The lane now stamps each phase (compile, run,
+doc-tests) and prints nextest's slowest binaries and tests (`Test stage
+timing` step). The first measurement, one run per shard: compile 370-466 s,
+nextest run 145-309 s; the Round-3 premise above (compile off the critical
+path) no longer holds, because a fresh checkout's source mtimes make cargo
+rebuild every workspace crate even with the dev-v2 cache restored.
+
 ### npm-smoke lane shave (LABS-312 hygiene)
 
 Step timings, run 38706915770 (6m08s total): checkout+setup ~25 s,

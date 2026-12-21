@@ -214,6 +214,10 @@ stages:
         set -euo pipefail
         case "$shard" in
           engine) crates=(relate) ;;
+          # The relate examples build and run (dev profile, a different
+          # compile from the test profile) as their own shard so they stay
+          # off the engine shard's critical path.
+          examples) crates=() ;;
           storage) crates=(relate-storage relate-cli relate-import relate-ffi relate-load relate-write-local) ;;
           # The light mixed shard's load-balancing table
           # (docs/testing/runtime.md), one crate per line so every
@@ -255,24 +259,37 @@ stages:
           ) ;;
           *) echo "unknown shard: $shard" >&2; exit 1 ;;
         esac
+        export CARGO_TARGET_DIR="/cargo-target/test-${shard}"
+        rec="target/test-timing-${shard}.txt"
+        # A restored target/ may carry an earlier run's record.
+        rm -f "$rec" "target/test-junit-${shard}.xml" target/nextest/default/junit.xml
+        if [ "$shard" = examples ]; then
+          bash scripts/stage-timing.sh "$rec" examples-build cargo build -p relate --examples
+          bash scripts/stage-timing.sh "$rec" examples-run bash -c '
+            set -euo pipefail
+            for example in relate/relate/examples/*.rs; do
+              cargo run -q -p relate --example "$(basename "$example" .rs)"
+            done'
+          exit 0
+        fi
         args=()
         for crate in "${crates[@]}"; do args+=(-p "$crate"); done
-        export CARGO_TARGET_DIR="/cargo-target/test-${shard}"
-        cargo nextest run "${args[@]}"
-        cargo test --doc "${args[@]}"
-        if [ "$shard" = light ]; then
+        # Each phase runs through stage-timing.sh: its label and seconds go to
+        # a record the job prints afterwards (the stage's own output is not
+        # shown on a passing run). Compile and run are separate phases, and
+        # nextest's JUnit file is copied beside the record for the per-binary
+        # and per-test split (scripts/nextest_timing_report.py).
+        bash scripts/stage-timing.sh "$rec" compile cargo nextest run --no-run "${args[@]}"
+        bash scripts/stage-timing.sh "$rec" nextest-run cargo nextest run "${args[@]}"
+        # nextest keeps its store under the workspace target/, whatever CARGO_TARGET_DIR says.
+        cp target/nextest/default/junit.xml "target/test-junit-${shard}.xml"
+        bash scripts/stage-timing.sh "$rec" doc-tests cargo test --doc "${args[@]}"
+        if [ "$shard" = storage ]; then
           # Feature-gated test helper no dependent enables yet: its own
-          # suites and doctests run here (the crash-injecting VFS).
-          cargo nextest run -p relate-test-support --features crash_vfs
-          cargo test --doc -p relate-test-support --features crash_vfs
-        fi
-        if [ "$shard" = engine ]; then
-          find "$CARGO_TARGET_DIR/debug/deps" -maxdepth 1 -type f -perm -u+x ! -name "*.*" -delete
-          rm -rf "$CARGO_TARGET_DIR/debug/incremental"
-          cargo build -p relate --examples
-          for example in relate/relate/examples/*.rs; do
-            cargo run -q -p relate --example "$(basename "$example" .rs)"
-          done
+          # suites and doctests run here (the crash-injecting VFS), on the
+          # shard with the most slack.
+          bash scripts/stage-timing.sh "$rec" crash-vfs-nextest cargo nextest run -p relate-test-support --features crash_vfs
+          bash scripts/stage-timing.sh "$rec" crash-vfs-doc-tests cargo test --doc -p relate-test-support --features crash_vfs
         fi
 
   feature-bundles:

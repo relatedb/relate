@@ -18,6 +18,12 @@ retries = 1
 # into a red lane.
 slow-timeout = { period = "60s" }
 
+# Per-test and per-binary durations as JUnit XML (the workspace's target/nextest/default/
+# junit.xml): the CI test stage copies it out and prints the slowest binaries
+# and tests (scripts/nextest_timing_report.py).
+[profile.default.junit]
+path = "junit.xml"
+
 # The bolt concurrency suite asserts on real socket concurrency and deadline
 # behavior: a transparent retry could mask a determinism regression as a
 # green run. First failure fails the run there.

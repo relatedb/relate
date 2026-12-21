@@ -742,6 +742,11 @@ test-zizmor-ratchet:
 test-gitleaks-scan:
 	bash $(CURDIR)/scripts/tests/test_gitleaks_scan.sh
 
+## test-nextest-timing-report: scripts/nextest_timing_report.py ranks test
+##   binaries and tests from nextest's JUnit file
+test-nextest-timing-report:
+	$(PYTHON) $(CURDIR)/scripts/tests/test_nextest_timing_report.py
+
 ## test-stage-setup-scripts: Tests for the shared CI stage-setup scripts
 ##   (wait-for-port.sh, the wasm-toolchain and Docker-baseline wrappers)
 ##   and the .sonic/ci.yml drift-guard keeping each setup spelled once
@@ -796,7 +801,7 @@ test-load-perf-scripts:
 ## test-scripts: Every scripts/tests suite through one owner — the CI lanes
 ##   run this aggregate; membership is enforced by test_makefile_targets.sh
 test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-sign-repo-metadata \
-	test-build-apt-repo test-android-aar test-common-sh test-stage-timing test-ca-patch-copies test-zizmor-ratchet test-gitleaks-scan \
+	test-build-apt-repo test-android-aar test-common-sh test-stage-timing test-ca-patch-copies test-zizmor-ratchet test-gitleaks-scan test-nextest-timing-report \
 	test-stage-setup-scripts \
 	test-baseline-scripts test-bolt-compat-scripts test-adr-scripts \
 	test-release-scripts test-front-bench-scripts test-opencode-review-post \
