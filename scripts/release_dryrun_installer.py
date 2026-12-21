@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Release dry-run, installer leg: install.sh against a locally served release.
+"""Release dry-run, installer leg: install.sh or install.ps1 against a locally served release.
 
 Builds a throwaway release (a stub `relate` for every os/arch the installer
 names, a version-headed SHA256SUMS signed with a throwaway key, a
@@ -22,7 +22,14 @@ Cases (each one line of TAP-style output):
   - a manifest signed by another key is refused by the signature
   - a manifest for another version is refused
 
-Usage: python3 scripts/release_dryrun_installer.py
+The PowerShell installer (`--installer ps1`, Windows only) runs the same
+cases: the throwaway CA is added to the machine's Root store with certutil
+(the runner is ephemeral; the entry is removed on exit), the installer runs
+under `--shell` (powershell or pwsh), and a run that installs is checked by
+the installed relate.exe holding exactly the served asset's bytes, since the
+stub is not an executable.
+
+Usage: python3 scripts/release_dryrun_installer.py [--installer sh|ps1] [--shell powershell|pwsh]
 Env:   none required; needs python3, openssl and ssh-keygen on PATH.
 Covers release-pipeline bugs B050, B071 (installer resolves and downloads
 without the GitHub API), B117 and B200 (digest handling), B208/B269/B539
@@ -33,6 +40,7 @@ from __future__ import annotations
 
 import contextlib
 import difflib
+import argparse
 import functools
 import hashlib
 import http.server
@@ -45,37 +53,158 @@ import tempfile
 import threading
 from enum import Enum
 from pathlib import Path
-from typing import Iterator, NamedTuple
+from typing import Callable, Iterator, NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
-INSTALLER = ROOT / "distribution" / "install.sh"
 LOOPBACK = "127.0.0.1"
 DOWNLOAD_DIR = "dl"  # the mount the download seam points at: <base>/<DOWNLOAD_DIR>/<tag>/<asset>
 SIGNER = "relate-release"
 VERSION = "v0.0.1"
-PLATFORMS = [f"relate-{os_}-{arch}" for os_ in ("linux", "darwin") for arch in ("amd64", "arm64")]
-SIGNING_KEY_LINE = re.compile(r"^SIGNING_KEY='[^']*'$")
 
 
 class DryRunError(Exception):
     pass
 
 
-def derive_patched(shipped: str, pubkey: str) -> str:
+class Flavor(NamedTuple):
+    """Everything that differs between the two shipped installers."""
+
+    name: str
+    installer: Path
+    key_line: re.Pattern[str]  # matches the one pinned-key line (without its line ending)
+    key_template: str  # the replacement line, `{pub}` being the throwaway public key
+    assets: list[str]  # every asset name the installer may request
+    stub: Callable[[str], bytes]  # the served stand-in for the release binary of a version
+    command: list[str]  # argv prefix; the script path is appended
+    binary: Callable[[Path], Path]  # where an install leaves the binary, given the home
+    answers: Callable[[Path, str], bool]  # the installed binary at `path` is the stub of `version`
+    env: Callable[[Path, "Server"], dict[str, str]]  # the process environment
+    trust: Callable[[Path], contextlib.AbstractContextManager[None]]  # make the CA trusted for the run
+
+
+def _sh_answers(path: Path, version: str) -> bool:
+    return version in run([str(path)]).stdout
+
+
+def seam_env(server: "Server") -> dict[str, str]:
+    """The two https-only override seams both installers read (ADR-0585, ADR-0586)."""
+    return {
+        "RELATE_RELEASES_JSON_URL": f"{server.base_url}/releases.json",
+        "RELATE_RELEASE_DOWNLOAD_URL": f"{server.base_url}/{DOWNLOAD_DIR}",
+    }
+
+
+def _sh_env(home: Path, server: "Server") -> dict[str, str]:
+    return {
+        "PATH": os.environ["PATH"],
+        "HOME": str(home),
+        "TMPDIR": str(home),
+        "DO_NOT_TRACK": "1",
+        "CURL_CA_BUNDLE": str(server.cert),
+        **seam_env(server),
+    }
+
+
+@contextlib.contextmanager
+def _no_trust_step(cert: Path) -> Iterator[None]:
+    yield  # curl reads the CA from CURL_CA_BUNDLE
+
+
+@contextlib.contextmanager
+def _windows_root_store(cert: Path) -> Iterator[None]:
+    """Trust the throwaway CA machine-wide for the run; the runner is ephemeral
+    and the entry is deleted on exit regardless."""
+    must(["certutil", "-addstore", "-f", "Root", str(cert)])
+    try:
+        yield
+    finally:
+        gone = run(["certutil", "-delstore", "Root", LOOPBACK])
+        if gone.returncode != 0:
+            print(f"warning: the throwaway CA was not removed from the Root store: {gone.stdout.strip()[-200:]}", file=sys.stderr)
+
+
+def _ps1_answers(path: Path, version: str) -> bool:
+    # The stub is not an executable: the installed file must be the served bytes.
+    return path.read_bytes() == ps1_stub(version)
+
+
+def _ps1_env(home: Path, server: "Server") -> dict[str, str]:
+    env = dict(os.environ)
+    # PSModulePath is inherited as is: a pwsh step's value reaching Windows
+    # PowerShell 5.1 is the real user case the installer must survive.
+    env.update({
+        "LOCALAPPDATA": str(home),
+        "DO_NOT_TRACK": "1",
+        **seam_env(server),
+    })
+    return env
+
+
+def ps1_stub(version: str) -> bytes:
+    return f"MZ relate {version} dry-run stub\n".encode()
+
+
+def sh_stub(version: str) -> bytes:
+    return f"#!/bin/sh\necho 'Relate {version} dry-run'\n".encode()
+
+
+SH = Flavor(
+    name="sh",
+    installer=ROOT / "distribution" / "install.sh",
+    key_line=re.compile(r"^SIGNING_KEY='[^']*'$"),
+    key_template="SIGNING_KEY='{pub}'",
+    assets=[f"relate-{os_}-{arch}" for os_ in ("linux", "darwin") for arch in ("amd64", "arm64")],
+    stub=sh_stub,
+    command=["sh"],
+    binary=lambda home: home / ".local" / "bin" / "relate",
+    answers=_sh_answers,
+    env=_sh_env,
+    trust=_no_trust_step,
+)
+
+
+def sh(shell: str) -> Flavor:
+    """The shell installer's flavor; `shell` is the PowerShell executable and does not apply."""
+    return SH
+
+
+def ps1(shell: str) -> Flavor:
+    return Flavor(
+        name="ps1",
+        installer=ROOT / "distribution" / "install.ps1",
+        key_line=re.compile(r"^\$RelateSigningKey = '[^']*'$"),
+        key_template="$RelateSigningKey = '{pub}'",
+        assets=[f"relate-windows-{arch}.exe" for arch in ("amd64", "arm64")],
+        stub=ps1_stub,
+        command=[shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"],
+        binary=lambda home: home / "Programs" / "relate" / "relate.exe",
+        answers=_ps1_answers,
+        env=_ps1_env,
+        trust=_windows_root_store,
+    )
+
+
+def _body(line: str) -> str:
+    return line.rstrip("\r")
+
+
+def derive_patched(shipped: str, pubkey: str, flavor: Flavor) -> str:
     """The shipped installer with its pinned key swapped for `pubkey`.
 
-    Exactly one SIGNING_KEY line must match; anything else fails the run.
+    Exactly one key line must match; anything else fails the run. A line's own
+    ending (LF or CRLF) is kept, so the copy differs in the key line alone.
     """
     lines = shipped.split("\n")
-    hits = [i for i, line in enumerate(lines) if SIGNING_KEY_LINE.match(line)]
+    hits = [i for i, line in enumerate(lines) if flavor.key_line.match(_body(line))]
     if len(hits) != 1:
-        raise DryRunError(f"expected exactly one SIGNING_KEY line, found {len(hits)}")
-    lines[hits[0]] = f"SIGNING_KEY='{pubkey}'"
+        raise DryRunError(f"expected exactly one pinned-key line, found {len(hits)}")
+    old = lines[hits[0]]
+    lines[hits[0]] = flavor.key_template.format(pub=pubkey) + old[len(_body(old)):]
     return "\n".join(lines)
 
 
-def assert_one_line_diff(shipped: str, patched: str) -> None:
-    """Fail unless `patched` differs from `shipped` in exactly the SIGNING_KEY line."""
+def assert_one_line_diff(shipped: str, patched: str, flavor: Flavor) -> None:
+    """Fail unless `patched` differs from `shipped` in exactly the pinned-key line."""
     diff = [
         line
         for line in difflib.unified_diff(shipped.split("\n"), patched.split("\n"), lineterm="", n=0)
@@ -86,11 +215,21 @@ def assert_one_line_diff(shipped: str, patched: str) -> None:
     ok = (
         len(removed) == 1
         and len(added) == 1
-        and SIGNING_KEY_LINE.match(removed[0][1:]) is not None
-        and SIGNING_KEY_LINE.match(added[0][1:]) is not None
+        and flavor.key_line.match(_body(removed[0][1:])) is not None
+        and flavor.key_line.match(_body(added[0][1:])) is not None
     )
     if not ok:
-        raise DryRunError(f"the patched installer differs beyond the SIGNING_KEY line: {diff[:4]}")
+        raise DryRunError(f"the patched installer differs beyond the pinned-key line: {diff[:4]}")
+
+
+def read_exact(path: Path) -> str:
+    with open(path, newline="", encoding="utf-8") as handle:
+        return handle.read()
+
+
+def write_exact(path: Path, text: str) -> None:
+    with open(path, "w", newline="", encoding="utf-8") as handle:
+        handle.write(text)
 
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
@@ -126,29 +265,24 @@ def make_cert(directory: Path) -> tuple[Path, Path]:
     return cert, key
 
 
-def write_release(docroot: Path, key: Path, version: str, signed_version: str, tamper: bool = False) -> None:
+def write_release(flavor: Flavor, docroot: Path, key: Path, version: str, *, signed_version: str, tamper: bool = False) -> None:
     """A release tree under `docroot`: releases.json and <DOWNLOAD_DIR>/<version>/{assets,SHA256SUMS,.sig}."""
     release = docroot / DOWNLOAD_DIR / version
     release.mkdir(parents=True, exist_ok=True)
     sums = [f"# relate-release-version: {signed_version}"]
-    for name in PLATFORMS:
-        body = f"#!/bin/sh\necho 'Relate {version} dry-run'\n"
-        path = release / name
-        path.write_text(body)
-        sums.append(f"{sha256(path)}  {name}")
-        if tamper:
-            path.write_text(body + "# tampered after signing\n")
-    (release / "SHA256SUMS").write_text("\n".join(sums) + "\n")
+    for name in flavor.assets:
+        body = flavor.stub(version)
+        # The manifest always hashes the untampered bytes; a tampered release
+        # serves different ones, written once.
+        sums.append(f"{hashlib.sha256(body).hexdigest()}  {name}")
+        (release / name).write_bytes(body + b"# tampered after signing\n" if tamper else body)
+    (release / "SHA256SUMS").write_bytes(("\n".join(sums) + "\n").encode())
     sig = release / "SHA256SUMS.sig"
     sig.unlink(missing_ok=True)
     must(["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", SIGNER, str(release / "SHA256SUMS")])
     (docroot / "releases.json").write_text(
         '{\n  "latest": {\n    "tag": "%s"\n  }\n}\n' % version
     )
-
-
-def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -177,18 +311,11 @@ class Server:
         self.httpd.server_close()
 
 
-def install(script: Path, server: Server, home: Path) -> subprocess.CompletedProcess:
-    base = server.base_url
-    env = {
-        "PATH": os.environ["PATH"],
-        "HOME": str(home),
-        "TMPDIR": str(home),
-        "DO_NOT_TRACK": "1",
-        "CURL_CA_BUNDLE": str(server.cert),
-        "RELATE_RELEASES_JSON_URL": f"{base}/releases.json",
-        "RELATE_RELEASE_DOWNLOAD_URL": f"{base}/{DOWNLOAD_DIR}",
-    }
-    return run(["sh", str(script)], env=env, stdin=subprocess.DEVNULL)
+def install(flavor: Flavor, script: Path, server: Server, home: Path) -> subprocess.CompletedProcess:
+    return run([*flavor.command, str(script)], env=flavor.env(home, server), stdin=subprocess.DEVNULL)
+
+
+FLAVORS: dict[str, Callable[[str], Flavor]] = {"sh": sh, "ps1": ps1}
 
 
 class Report:
@@ -209,12 +336,8 @@ def fresh_home(work: Path) -> Path:
     return Path(tempfile.mkdtemp(dir=work))
 
 
-def binary_path(home: Path) -> Path:
-    return home / ".local" / "bin" / "relate"
-
-
-def installed(home: Path) -> bool:
-    return binary_path(home).exists()
+def installed(flavor: Flavor, home: Path) -> bool:
+    return flavor.binary(home).exists()
 
 
 class Key(Enum):
@@ -263,8 +386,9 @@ SCENARIOS = [
 
 
 class Fixture(NamedTuple):
-    """The built dry-run: the work dir, running server, keys and patched installer."""
+    """The built dry-run: the flavor under test, work dir, running server, keys and patched installer."""
 
+    flavor: Flavor
     work: Path
     server: Server
     keys: dict[Key, Path]
@@ -272,56 +396,63 @@ class Fixture(NamedTuple):
 
 
 @contextlib.contextmanager
-def fixture(work: Path) -> Iterator[Fixture]:
+def fixture(flavor: Flavor, work: Path) -> Iterator[Fixture]:
     """Keys, the patched installer (guarded to a one-line diff), CA and server;
     the server is closed on exit, whatever happened inside."""
     good_key, good_pub = make_key(work, Key.GOOD.value)
     other_key, _ = make_key(work, Key.OTHER.value)
-    shipped = INSTALLER.read_text()
-    patched = work / "install-patched.sh"
-    patched.write_text(derive_patched(shipped, good_pub))
-    assert_one_line_diff(shipped, patched.read_text())
+    shipped = read_exact(flavor.installer)
+    patched = work / f"install-patched{flavor.installer.suffix}"
+    write_exact(patched, derive_patched(shipped, good_pub, flavor))
+    assert_one_line_diff(shipped, read_exact(patched), flavor)
     cert, cert_key = make_cert(work)
     docroot = work / "docroot"
     docroot.mkdir()
     server = Server(docroot, cert, cert_key)
     try:
-        yield Fixture(work, server, {Key.GOOD: good_key, Key.OTHER: other_key}, patched)
+        yield Fixture(flavor, work, server, {Key.GOOD: good_key, Key.OTHER: other_key}, patched)
     finally:
         server.close()
 
 
 def run_scenario(sc: Scenario, fx: Fixture) -> tuple[bool, str]:
     """Run one scenario; a harness failure (DryRunError) is a failed scenario."""
+    flavor = fx.flavor
     try:
-        write_release(fx.server.docroot, fx.keys[sc.key], VERSION, sc.signed_version, tamper=sc.tamper)
+        write_release(flavor, fx.server.docroot, fx.keys[sc.key], VERSION, signed_version=sc.signed_version, tamper=sc.tamper)
         home = fresh_home(fx.work)
-        done = install(INSTALLER if sc.shipped else fx.patched, fx.server, home)
+        done = install(flavor, flavor.installer if sc.shipped else fx.patched, fx.server, home)
     except DryRunError as err:
         return False, str(err)
     log = done.stdout + done.stderr
-    present = installed(home)
+    present = installed(flavor, home)
     expect = sc.expect
     if isinstance(expect, Refuses):
-        return done.returncode != 0 and expect.reason in done.stderr and not present, log
-    ok = done.returncode == 0 and present and VERSION in run([str(binary_path(home))]).stdout
+        return done.returncode != 0 and expect.reason in done.stderr + done.stdout and not present, log
+    ok = done.returncode == 0 and present and flavor.answers(flavor.binary(home), VERSION)
     return ok, log
 
 
-FIXTURE_CHECK = "fixture: patched installer differs from the shipped one in exactly the SIGNING_KEY line; keys and server up"
+def fixture_check(flavor: Flavor) -> str:
+    return f"fixture ({flavor.name}): patched installer differs from the shipped one in exactly the pinned-key line; keys and server up"
 
 
-def main() -> int:
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Release dry-run, installer leg")
+    parser.add_argument("--installer", choices=sorted(FLAVORS), default="sh", help="which shipped installer to run (default sh)")
+    parser.add_argument("--shell", choices=("powershell", "pwsh"), default="powershell", help="the PowerShell executable for --installer ps1 (powershell or pwsh)")
+    args = parser.parse_args(argv)
+    flavor = FLAVORS[args.installer](args.shell)
     report = Report()
     with tempfile.TemporaryDirectory(prefix="relate-dryrun-installer-") as tmp:
         try:
-            with fixture(Path(tmp)) as fx:
-                report.check(True, FIXTURE_CHECK)
+            with fixture(flavor, Path(tmp)) as fx, flavor.trust(fx.server.cert):
+                report.check(True, fixture_check(flavor))
                 for sc in SCENARIOS:
                     ok, log = run_scenario(sc, fx)
-                    report.check(ok, sc.name, log)
+                    report.check(ok, f"{sc.name} [{flavor.name}]", log)
         except DryRunError as err:
-            report.check(False, FIXTURE_CHECK, str(err))
+            report.check(False, fixture_check(flavor), str(err))
     return finish(report)
 
 
@@ -332,4 +463,4 @@ def finish(report: Report) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

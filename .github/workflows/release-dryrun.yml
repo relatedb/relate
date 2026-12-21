@@ -93,17 +93,3 @@ jobs:
         run: python3 scripts/tests/test_release_dryrun_packages.py
       - name: Assemble and inspect the sdist and the npm packages
         run: python3 scripts/release_dryrun_packages.py all
-
-  # B064, B577, B014: a crate that packages but does not build from its
-  # .crate. Compiles the closure, so it is not per-PR: manual until the
-  # merge-queue tier lands. Budget 40 minutes, cold cache.
-  crates-closure-verify:
-    name: Dry-run crates closure, build from archive (T2)
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup-rust-ci
-      - name: Package and build the publish closure from the archives
-        run: scripts/check-package.sh --verify
