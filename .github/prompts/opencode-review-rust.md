@@ -16,6 +16,8 @@ Your FIRST action is to invoke the `rust-reviewer` skill via the `skill` tool wi
 - The skill owns the review scope: its detection table (ownership/borrowing, lifetimes, error handling (`Result`/`Option`), `unsafe` usage, idiomatic Rust) defines what to look for. Do not re-derive or hand-roll the scope here.
 - The skill assigns severity to each finding — **preserve it**.
 
+- **Skip the classes CI already gates.** Read `.agents/skills/stellar-review/references/already-gated.md` once, before the skill's detection table: a finding in a class it names (clippy-table lints such as `&String`/`&Vec<T>` parameters, missing `// SAFETY:` comments, formatting, file length, crate boundaries, secrets) repeats a failing check and is not recorded. What the list marks as "still yours" stays in scope.
+
 (The workflow already decided this diff warrants a Rust review — it contains changes to `*.rs`, `Cargo.toml`, or `Cargo.lock` files. There is no no-op step here; if you find nothing worth flagging, record an empty findings list per the shared protocol.)
 
 ## Protocol parameters

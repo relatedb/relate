@@ -239,6 +239,17 @@ PASS_LAYOUT = {
 # ---------------------------------------------------------------------------
 
 
+ALREADY_GATED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "references", "already-gated.md")
+
+
+def already_gated_block() -> list[str]:
+    """The finding classes a deterministic CI gate already fails on, so the
+    reviewer does not repeat them. One file, also named by the Rust review
+    prompt: the list is spelled once."""
+    with open(ALREADY_GATED, encoding="utf-8") as handle:
+        return handle.read().rstrip("\n").split("\n") + [""]
+
+
 def brief_common(scope: dict) -> list[str]:
     s = scope["stats"]
     lines = [
@@ -248,6 +259,7 @@ def brief_common(scope: dict) -> list[str]:
         "Sealed units are decided: you may read them for context but MUST NOT report findings on "
         "them. Review ONLY the units assigned below.",
         "",
+        *already_gated_block(),
     ]
     # (scope key, header, item formatter) — adding a brief section is a
     # table entry, not a new branch.

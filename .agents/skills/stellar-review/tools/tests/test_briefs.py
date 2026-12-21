@@ -1,6 +1,7 @@
 """Tests for briefs.py — per-pass brief assembly."""
 
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -81,6 +82,31 @@ class TestBriefCommon(unittest.TestCase):
         self.assertIn("already litigated", text)
         self.assertIn("F-1-2", text)
         self.assertIn("derive the inverse", text)
+
+
+class TestAlreadyGated(unittest.TestCase):
+    """The "do not report" block names only gates that exist."""
+
+    ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), *[".."] * 5))
+
+    def block(self):
+        with open(briefs.ALREADY_GATED, encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_every_brief_carries_the_block(self):
+        text = "\n".join(briefs.brief_common(TestBriefCommon.SCOPE))
+        self.assertIn("Already gated by CI", text)
+        self.assertIn("Still yours", text)
+
+    def test_every_named_script_exists(self):
+        for path in re.findall(r"`(scripts/[\w./-]+)`", self.block()):
+            self.assertTrue(os.path.exists(os.path.join(self.ROOT, path)), path)
+
+    def test_every_named_xtask_subcommand_is_dispatched(self):
+        with open(os.path.join(self.ROOT, "testing", "xtask", "src", "main.rs"), encoding="utf-8") as handle:
+            dispatched = handle.read()
+        for name in re.findall(r"`cargo xtask ([\w-]+)`", self.block()):
+            self.assertIn(f'Some("{name}")', dispatched, name)
 
 
 class TestChunkUnits(unittest.TestCase):
