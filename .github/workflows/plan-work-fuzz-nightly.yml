@@ -1,0 +1,73 @@
+name: plan-work fuzz nightly
+
+# Planning-work fuzzer (ADR-0978): seeded, structure-aware statements are
+# planned with EXPLAIN and the allocation count of each is held to a bound
+# linear in its length. One run is one seed (the run id) for 20 minutes or
+# until the first finding. A finding is a red lane with the seed, input index
+# and statement text in the log and the job summary; the lane files nothing.
+# Triage: replay the statement as a row of
+# relate/relate/tests/plan_work_fuzz/corpus. Tier T3: a scheduled lane, never
+# a PR gate (the PR smoke is the plan_work_fuzz test).
+
+on:
+  schedule:
+    # 04:10 UTC daily, off the other nightlies.
+    - cron: "10 4 * * *"
+  # The scheduled trigger only fires on the default branch; a manual run lets a
+  # feature branch exercise the lane before merge.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# CI is not a user session: the CLI's anonymous usage metrics
+# (ADR-0079) are opted out on every relate spawn of this lane.
+env:
+  DO_NOT_TRACK: "1"
+  CARGO_TERM_COLOR: always
+
+# One run at a time: a second would only measure on a shared runner.
+concurrency:
+  group: plan-work-fuzz-nightly
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    name: plan-work fuzz (20 minutes)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      # One query thread: the allocation counts are exact only then.
+      RELATE_QUERY_THREADS: "1"
+      RELATE_PLAN_FUZZ_SEED: ${{ github.run_id }}
+      RELATE_PLAN_FUZZ_SECONDS: "1200"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The canonical Rust preamble (sccache, pinned toolchain, mold,
+      # rust-cache), not a hand-copied block.
+      - uses: ./.github/actions/setup-rust-ci
+
+      # The step budget (1500 s) holds the 1200 s run plus the first build's
+      # slack; a budget that fires is a hang to investigate, not a pass.
+      - name: Run the fuzzer
+        run: |
+          set -o pipefail
+          timeout 1500 cargo test --release -p relate --test plan_work_fuzz plan_work_fuzz_nightly -- --ignored --nocapture 2>&1 | tee fuzz.log
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "### plan-work fuzz nightly"
+            echo
+            echo "Seed: \`$RELATE_PLAN_FUZZ_SEED\`, budget: ${RELATE_PLAN_FUZZ_SECONDS} s"
+            echo
+            echo '```'
+            grep -E '^plan-work-fuzz' -A 40 fuzz.log | head -n 60 || echo "no fuzzer output"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -3,7 +3,7 @@
 Implementation notes for ADR-0251 §6. Continuous CI (`.github/workflows/ci.yml`)
 keeps a representative fast slice of every heavy gate; the full versions run on
 timed cadences in `.github/workflows/background-cadences.yml` (plus the
-pre-existing `proptest-nightly.yml`, `graph-examples-nightly.yml` and `metamorphic-nightly.yml`). Coverage
+pre-existing `proptest-nightly.yml`, `graph-examples-nightly.yml`, `metamorphic-nightly.yml` and `plan-work-fuzz-nightly.yml`). Coverage
 never shrinks: every cadenced lane is a fuller form of a continuous slice, not
 a replacement for it.
 
@@ -32,6 +32,7 @@ merge.
 | Proptest elevated counts | `test` job: storage property suites at the default 256 cases | `proptest-nightly.yml`: 10000 in-memory / 1024 recovery cases (ADR-0268) | nightly 03:00 UTC |
 | Graph examples | (docs lanes) | `graph-examples-nightly.yml` | nightly |
 | Metamorphic query mutation | none (new lane; nothing was trimmed from a PR gate) | `metamorphic-nightly.yml`: pinned regression seeds gate, the daily seed explores (ADR-0962) | nightly 03:40 UTC |
+| Planning-work fuzzing | `plan_work_fuzz` test: four fixed seeds plus the replay corpus, allocation count per statement byte | `plan-work-fuzz-nightly.yml`: one run-id seed for 20 minutes, first finding fails the lane, files nothing (ADR-0978) | nightly 04:10 UTC |
 
 Runner choice: `os-sweep` runs on the free-tier `macos-latest` /
 `windows-latest` runners, not the `windows-16-core` runners the continuous

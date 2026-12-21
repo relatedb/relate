@@ -82,3 +82,8 @@ does not change how tests are isolated at runtime.
 
 The `meter_oracle` binary (a counting `#[global_allocator]`) is described in
 [`memory-meter-oracle.md`](memory-meter-oracle.md).
+
+The `plan_work_fuzz` binary (a counting `#[global_allocator]`, one measuring
+`#[test]`) is the planning-work fuzzer of
+[ADR-0978](../adr/0978-deterministic-planning-work-fuzzing.md); its nightly
+lane is in [`cadences.md`](cadences.md).
