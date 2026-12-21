@@ -17,9 +17,14 @@ ABI (REL8-3922); the nested-evaluation budget and the `LOAD CSV` byte cap
 (REL8-3923); typed (not text-prefixed) refusals for value depth, traversal
 depth and the size and nesting `Syntax` errors (REL8-3928).
 
-The `EXISTS`, `COUNT` and `COLLECT` nesting rows prove `N` at the parser only:
-a statement nested to the cap never finishes planning (REL8-3925). The
-`DEFINE` and `COMBINE` rows do too, because they stop at a preview gate.
+Every nesting row executes the statement at `N` through `Database` and the
+`EXISTS`, `COUNT`, `COLLECT`, `DEFINE PROCEDURE` and `COMBINE` rows also check
+the returned value (a nested `EXISTS` returns `true`, a nested `COUNT` returns
+`1`, a nested `COLLECT` returns the list wrapped once per level, the `DEFINE`
+statement returns the query that follows its definitions, the `COMBINE` search
+finds its one node). The table opens its store with the `hybrid-search` and
+`local-callables` preview features through the typed `OpenOptions.preview`
+field, never through the process environment.
 
 The two helpers every table shares live in
 `testing/relate-test-support/src/cap_table.rs`: `judge` (the verdict of one

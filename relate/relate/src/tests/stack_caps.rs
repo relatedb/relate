@@ -11,36 +11,32 @@
 //! runs this table in the release profile, as ADR-0259 requires of the
 //! ADR-0257 limit tests.
 //!
-//! `n` is the largest accepted count of the construct, which is the cap
-//! minus the levels its enclosing clauses already occupy: the enclosing
-//! `RETURN` expression takes one level, so 499 nested parentheses sit at
-//! the 500 limit, while a label `!` chain starts a level later and reaches
-//! 500, and a `COMBINE` source sits three levels in (497). The cap is one
-//! number (500); the per-construct counts differ only by that fixed
-//! offset, and each row pins its own.
+//! `n` is the largest accepted count of the construct; the cap is one number
+//! (500) and the per-construct counts differ only by the fixed offset
+//! `nested` derives, which each row names.
 //!
 //! Adding a row: `docs/testing/cap-boundary.md`.
 
-use crate::{error_info, Database, Error, ErrorStage};
+use crate::{
+    error_info, Connection, Database, Error, ErrorStage, OpenOptions, PreviewFeature,
+    PreviewFeatures, Value,
+};
 use relate_error::SYNTAX_ERROR_CODE;
 use relate_parser::parser::{MAX_NESTING_DEPTH, MAX_QUERY_BYTES};
 use relate_test_support::cap_table::{assert_table_well_formed, judge, Expectation};
-use relate_test_support::{run_with_stack, BIG_STACK_BYTES};
+use relate_test_support::run_with_stack;
+use relate_test_support::values::wrapped_in_lists;
 
 /// The caller stack every row runs on.
 const CALLER_STACK_BYTES: usize = 2 * 1024 * 1024;
 
-/// How a row proves that `N` is accepted.
+/// What a row's statement at `N` must return, besides running end to end.
 #[derive(Clone, Copy)]
-enum Accepts {
-    /// The statement runs end to end.
-    Execution,
-    /// The statement parses; it is not run. Nested `EXISTS`/`COUNT`/`COLLECT`
-    /// bodies plan in time exponential in their depth (REL8-3925), so a run
-    /// at the cap never finishes; the two preview-gated forms (`COMBINE`, `DEFINE`)
-    /// would stop at their feature gate. The depth guard fires in the
-    /// parser, so the parse is where the cap is.
-    Parse,
+enum Answer {
+    /// Any successful result.
+    Any,
+    /// One row, one column, equal to the value this builds for the row's `n`.
+    Scalar(fn(usize) -> Value),
 }
 
 /// The refusal every row expects at `N + 1`.
@@ -72,185 +68,218 @@ struct Row {
     n: usize,
     /// The statement for a count of the construct.
     build: fn(usize) -> String,
-    accepts: Accepts,
+    answer: Answer,
+    /// Statements run before the row's probes.
+    setup: &'static [&'static str],
     expectation: Expectation<Refusal>,
 }
 
-fn rows() -> Vec<Row> {
-    let row = |cap, n, build| Row {
-        cap,
-        n,
-        build,
-        accepts: Accepts::Execution,
-        expectation: Expectation::Target(Refusal::TypedSyntax),
-    };
-    // A nesting construct's largest accepted count is the cap minus the
-    // levels its enclosing clauses already occupy: 1 for the `RETURN`
-    // expression around a parenthesised expression, 0 for a label chain
-    // inside a node pattern, -1 for a subpath (the node pattern inside it
-    // is not a level), 3 for a `COMBINE` source.
-    let nesting_row = |cap, enclosing_levels: i64, build| {
-        row(
+impl Row {
+    /// A row that only needs `N` to run, with the target refusal at `N + 1`.
+    fn new(cap: &'static str, n: usize, build: fn(usize) -> String) -> Self {
+        Self {
             cap,
-            (i64::from(MAX_NESTING_DEPTH) - enclosing_levels) as usize,
+            n,
             build,
-        )
-    };
-    let nesting_parse_row = |cap, enclosing_levels, build| Row {
-        accepts: Accepts::Parse,
-        ..nesting_row(cap, enclosing_levels, build)
-    };
+            answer: Answer::Any,
+            setup: &[],
+            expectation: Expectation::Target(Refusal::TypedSyntax),
+        }
+    }
+
+    /// The one value `N` must return.
+    fn answering(self, expected: fn(usize) -> Value) -> Self {
+        Self {
+            answer: Answer::Scalar(expected),
+            ..self
+        }
+    }
+
+    /// Statements that build the fixture only this construct needs; each
+    /// row runs on its own fresh store.
+    fn with_setup(self, setup: &'static [&'static str]) -> Self {
+        Self { setup, ..self }
+    }
+}
+
+/// The one place the per-construct counts are derived: the largest
+/// accepted count of a nesting construct is `MAX_NESTING_DEPTH + 1` minus
+/// the levels that sit at or above its first level. A parenthesised
+/// expression occupies 2 (the enclosing `RETURN` expression and its own
+/// first level), a label chain inside a node pattern 1, a subpath 0 (the
+/// node pattern inside it is not a level, so `N` is one above the cap), a
+/// `COMBINE` source 4.
+fn nested(occupied_levels: usize) -> usize {
+    MAX_NESTING_DEPTH as usize + 1 - occupied_levels
+}
+
+fn rows() -> Vec<Row> {
     vec![
-        row("query text bytes (MAX_QUERY_BYTES)", MAX_QUERY_BYTES, |n| {
+        Row::new("query text bytes (MAX_QUERY_BYTES)", MAX_QUERY_BYTES, |n| {
             let base = "RETURN 1";
             format!("{base}{}", " ".repeat(n - base.len()))
         }),
-        nesting_row("nesting: parenthesised expression", 1, |n| {
+        Row::new("nesting: parenthesised expression", nested(2), |n| {
             format!("RETURN {}1{}", "(".repeat(n), ")".repeat(n))
         }),
-        nesting_row("nesting: NOT chain", 1, |n| {
+        Row::new("nesting: NOT chain", nested(2), |n| {
             format!("RETURN {}true", "NOT ".repeat(n))
         }),
-        nesting_row("nesting: unary minus chain", 1, |n| {
+        Row::new("nesting: unary minus chain", nested(2), |n| {
             format!("RETURN {}1", "- ".repeat(n))
         }),
-        nesting_row("nesting: label `!` chain", 0, |n| {
+        Row::new("nesting: label `!` chain", nested(1), |n| {
             format!("MATCH (n:{}A) RETURN n", "!".repeat(n))
         }),
-        nesting_row("nesting: label parentheses", 0, |n| {
+        Row::new("nesting: label parentheses", nested(1), |n| {
             format!("MATCH (n:{}A{}) RETURN n", "(".repeat(n), ")".repeat(n))
         }),
-        nesting_row("nesting: subpath pattern parentheses", -1, |n| {
+        Row::new("nesting: subpath pattern parentheses", nested(0), |n| {
             format!("MATCH {}a{} RETURN a", "(".repeat(n), ")".repeat(n))
         }),
-        nesting_row("nesting: FOREACH", 1, |n| {
+        Row::new("nesting: FOREACH", nested(2), |n| {
             format!(
                 "{}CREATE (:A){}",
                 "FOREACH (x IN [1] | ".repeat(n),
                 ")".repeat(n)
             )
         }),
-        nesting_row("nesting: value type (::LIST<...>)", 2, |n| {
+        Row::new("nesting: value type (::LIST<...>)", nested(3), |n| {
             format!(
                 "RETURN 1::{}INTEGER{} AS x",
                 "LIST<".repeat(n),
                 ">".repeat(n)
             )
         }),
-        nesting_row("nesting: braced single query", 1, |n| {
+        Row::new("nesting: braced single query", nested(2), |n| {
             format!("{}RETURN 1 AS x{}", "{ ".repeat(n), " }".repeat(n))
         }),
-        nesting_row("nesting: WHEN body", 1, |n| {
+        Row::new("nesting: WHEN body", nested(2), |n| {
             format!(
                 "{}RETURN 1 AS x{}",
                 "WHEN true THEN { ".repeat(n),
                 " }".repeat(n)
             )
         }),
-        nesting_row("nesting: CALL subquery", 1, |n| {
+        Row::new("nesting: CALL subquery", nested(2), |n| {
             format!(
                 "{}RETURN 1 AS x{} RETURN x",
                 "CALL { ".repeat(n),
                 " }".repeat(n)
             )
         }),
-        nesting_row("nesting: list literal", 0, |n| {
+        Row::new("nesting: list literal", nested(1), |n| {
             format!("RETURN {}1{}", "[".repeat(n), "]".repeat(n))
         }),
-        nesting_row("nesting: map literal", 1, |n| {
+        Row::new("nesting: map literal", nested(2), |n| {
             format!("RETURN {}1{}", "{a:".repeat(n), "}".repeat(n))
         }),
-        nesting_row("nesting: CASE", 1, |n| {
+        Row::new("nesting: CASE", nested(2), |n| {
             format!(
                 "RETURN {}1{}",
                 "CASE WHEN true THEN ".repeat(n),
                 " END".repeat(n)
             )
         }),
-        nesting_row("nesting: function call", 1, |n| {
+        Row::new("nesting: function call", nested(2), |n| {
             format!("RETURN {}1{}", "abs(".repeat(n), ")".repeat(n))
         }),
-        nesting_row("nesting: UNION chain", 0, |n| {
+        Row::new("nesting: UNION chain", nested(1), |n| {
             format!("RETURN 1 AS x{}", " UNION RETURN 1 AS x".repeat(n))
         }),
-        nesting_row("nesting: NEXT chain", 0, |n| {
+        Row::new("nesting: NEXT chain", nested(1), |n| {
             format!("RETURN 1 AS x{}", " NEXT RETURN x".repeat(n))
         }),
-        nesting_row("nesting: property chain", 0, |n| {
+        Row::new("nesting: property chain", nested(1), |n| {
             format!("WITH {{a:null}} AS n RETURN n{}", ".a".repeat(n))
         }),
-        nesting_parse_row("nesting: EXISTS subquery expression", 1, |n| {
+        Row::new("nesting: EXISTS subquery expression", nested(2), |n| {
             format!("RETURN {}1{}", "EXISTS { RETURN ".repeat(n), " }".repeat(n))
-        }),
-        nesting_parse_row("nesting: COUNT subquery expression", 1, |n| {
+        })
+        .answering(|_| Value::Bool(true)),
+        Row::new("nesting: COUNT subquery expression", nested(2), |n| {
             format!("RETURN {}1{}", "COUNT { RETURN ".repeat(n), " }".repeat(n))
-        }),
-        nesting_parse_row("nesting: COLLECT subquery expression", 1, |n| {
+        })
+        .answering(|_| Value::Int(1)),
+        Row::new("nesting: COLLECT subquery expression", nested(2), |n| {
             format!(
                 "RETURN {}1{}",
                 "COLLECT { RETURN ".repeat(n),
                 " }".repeat(n)
             )
-        }),
-        nesting_parse_row("nesting: DEFINE PROCEDURE body", 1, |n| {
+        })
+        .answering(|n| wrapped_in_lists(Value::Int(1), n)),
+        Row::new("nesting: DEFINE PROCEDURE body", nested(2), |n| {
             format!(
                 "{}RETURN 1 AS one{}",
-                "DEFINE PROCEDURE f() { ".repeat(n),
-                " }".repeat(n)
+                // One name per level: a callable name is defined once.
+                (0..n)
+                    .map(|level| format!("DEFINE PROCEDURE f{level}() {{ "))
+                    .collect::<String>(),
+                // A definition is followed by the query it serves, so every
+                // level closes with one.
+                " } RETURN 1 AS one".repeat(n)
             )
-        }),
-        nesting_parse_row("nesting: COMBINE search source", 3, |n| {
+        })
+        .answering(|_| Value::Int(1)),
+        Row::new("nesting: COMBINE search source", nested(4), |n| {
             const SOURCE: &str = "VECTOR INDEX a FOR [1.0] LIMIT 10 WEIGHT 1.0";
             format!(
                 "MATCH (node) SEARCH node IN ( {}COMBINE ( {SOURCE}, {SOURCE} ) USING WRRF{} ) \
-                 RETURN node",
+                 RETURN count(node) AS found",
                 "COMBINE ( ".repeat(n - 1),
                 format!(" WEIGHT 1.0, {SOURCE} ) USING WRRF").repeat(n - 1)
             )
-        }),
+        })
+        .answering(|_| Value::Int(1))
+        // The one node every source finds: the sources name this index.
+        .with_setup(&[
+            "CREATE VECTOR INDEX a FOR (n:V) ON (n.e) OPTIONS {indexConfig: \
+             {`vector.dimensions`: 1, `vector.similarity_function`: 'euclidean'}}",
+            "CREATE (:V {e: [1.0]})",
+        ]),
     ]
+}
+
+/// Run the row's statement at `N` and check it against its `answer`.
+fn assert_accepts_n(conn: &mut Connection, row: &Row) {
+    let result = conn
+        .query(&(row.build)(row.n))
+        .unwrap_or_else(|e| panic!("cap `{}` must accept N = {}: {e:?}", row.cap, row.n));
+    if let Answer::Scalar(expected) = row.answer {
+        let expected = expected(row.n);
+        assert!(
+            matches!(result.rows.as_slice(), [one] if one.as_slice() == [expected.clone()]),
+            "cap `{}` at N = {} must return {expected:?}: got {:?}",
+            row.cap,
+            row.n,
+            result.rows
+        );
+    }
 }
 
 #[test]
 fn every_input_cap_is_exact_at_n_and_refused_at_n_plus_1() {
     run_with_stack(CALLER_STACK_BYTES, || {
-        let db = Database::open(":memory:").unwrap();
-        let mut conn = db.connect().unwrap();
         for row in rows() {
-            let at_n = (row.build)(row.n);
-            let accepted = match row.accepts {
-                Accepts::Execution => conn.query(&at_n).map(|_| ()).map_err(|e| format!("{e:?}")),
-                Accepts::Parse => run_with_stack(BIG_STACK_BYTES, move || {
-                    relate_parser::parse(&at_n)
-                        .map(|_| ())
-                        .map_err(|e| e.message)
-                }),
-            };
-            assert!(
-                accepted.is_ok(),
-                "cap `{}` must accept N = {}: {:?}",
-                row.cap,
-                row.n,
-                accepted.err()
-            );
-            let over = (row.build)(row.n + 1);
-            if matches!(row.accepts, Accepts::Parse) {
-                // A parse-level row must never reach planning with an
-                // accepted N + 1: a regressed depth guard would plan an
-                // exponential statement and hang. The parser decides first,
-                // on the big stack, and the row fails here instead.
-                let probe = over.clone();
-                let parsed = run_with_stack(BIG_STACK_BYTES, move || {
-                    relate_parser::parse(&probe).map(|_| ())
-                });
-                assert!(
-                    parsed.is_err(),
-                    "cap `{}` parsed N + 1 = {}: the depth guard regressed",
-                    row.cap,
-                    row.n + 1
-                );
+            let db = Database::open_with(
+                ":memory:",
+                OpenOptions {
+                    // The two preview-gated constructs (ADR-0371), through the
+                    // typed field: no process-environment mutation.
+                    preview: PreviewFeatures::none()
+                        .with_feature(PreviewFeature::HybridSearch)
+                        .with_feature(PreviewFeature::LocalCallables),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut conn = db.connect().unwrap();
+            for statement in row.setup {
+                conn.query(statement).unwrap();
             }
-            let observed = conn.query(&over).map(|_| ());
+            assert_accepts_n(&mut conn, &row);
+            let observed = conn.query(&(row.build)(row.n + 1)).map(|_| ());
             judge(row.cap, &row.expectation, |refusal| {
                 refusal.matches(&observed)
             });
