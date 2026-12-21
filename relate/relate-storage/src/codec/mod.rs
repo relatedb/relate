@@ -300,7 +300,11 @@ pub(crate) fn codec_ops(codec: SnapshotCodecKind) -> CodecOps {
             sweep_after_open: snapshot::sweep_orphans,
             ..classic_ops(snapshot::checkpoint_at, snapshot::snapshot_data_bytes)
         },
-        SnapshotCodecKind::Json => classic_ops(json::dump, json::snapshot_data_bytes),
+        SnapshotCodecKind::Json => CodecOps {
+            published_checkpoint_lsn: json::published_checkpoint_lsn,
+            has_published_snapshot: json::has_published_snapshot,
+            ..classic_ops(json::dump, json::snapshot_data_bytes)
+        },
         SnapshotCodecKind::Rkyv => classic_ops(rkyv::dump, rkyv::snapshot_data_bytes),
         SnapshotCodecKind::Vortex => classic_ops(vortex::dump, vortex::snapshot_data_bytes),
         SnapshotCodecKind::Markdown | SnapshotCodecKind::Folder => folder_ops(),
@@ -311,7 +315,7 @@ pub(crate) fn codec_ops(codec: SnapshotCodecKind) -> CodecOps {
 /// recorded LSN. A Parquet manifest carries extra fields and a JSON
 /// manifest is only the envelope, so every classic build reports the
 /// same LSN.
-fn classic_checkpoint_lsn(target: &StoreTarget) -> Result<Option<u64>> {
+pub(crate) fn classic_checkpoint_lsn(target: &StoreTarget) -> Result<Option<u64>> {
     Ok(read_envelope(target)?.map(|env| env.checkpoint_lsn))
 }
 

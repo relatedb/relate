@@ -69,7 +69,7 @@ fn json_snapshot_roundtrip_memory_vfs() {
 #[test]
 fn an_unstamped_write_carries_the_current_marker() {
     let empty = Graph::default();
-    let (data, marker) = graph_to_data(&empty, 0, empty.checkpoint_theater(), None).unwrap();
+    let (data, marker) = graph_to_data(&empty, 0, 0, empty.checkpoint_theater(), None).unwrap();
     assert_eq!(
         marker,
         crate::version::PublishedMarker::ValueEncoding(
@@ -91,7 +91,7 @@ fn an_unstamped_write_carries_the_current_marker() {
 fn the_read_vocabulary_is_the_write_vocabulary() {
     let graph = graph_with_typed_and_user_maps();
     let (data, _) =
-        graph_to_data(&graph, 0, graph.checkpoint_theater(), Some(ONTOLOGY_DOC)).unwrap();
+        graph_to_data(&graph, 0, 0, graph.checkpoint_theater(), Some(ONTOLOGY_DOC)).unwrap();
     let value = serde_json::to_value(&data).unwrap();
     let mut written: Vec<&str> = value
         .as_object()

@@ -36,7 +36,7 @@ fn snapshot(property: serde_json::Value, encoding: Option<u64>) -> relate_core::
 /// Load one crafted raw text through the production text-level entry, so
 /// the crafted-read tests assert on exactly the error a load produces.
 fn raw_snapshot(text: &str) -> relate_core::Result<Graph> {
-    let loaded = load_text::<Graph>(text, None)?;
+    let loaded = load_text::<Graph>(text, None, 0)?;
     Ok(loaded.graph)
 }
 

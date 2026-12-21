@@ -53,6 +53,10 @@ pub(super) struct Preflight {
     #[serde(default, deserialize_with = "deserialize_marker")]
     pub(super) value_encoding: Option<u64>,
     #[serde(default)]
+    pub(super) checkpoint_lsn: Option<u64>,
+    #[serde(default)]
+    pub(super) commit_ts: Option<u64>,
+    #[serde(default)]
     ontology: Option<IgnoredAny>,
 }
 
@@ -188,6 +192,8 @@ macro_rules! wire_fields {
 
 wire_fields! {
     ValueEncoding = "value_encoding";
+    CheckpointLsn = "checkpoint_lsn";
+    CommitTs = "commit_ts";
     Nodes = "nodes";
     Relationships = "relationships";
     Indexes = "indexes";
@@ -315,7 +321,7 @@ impl<'a, 'de, G: SnapshotGraph> Visitor<'de> for LoadSeed<'a, G> {
                 // below decode with — one interpretation of the fact, the
                 // probe's; the stream skips it here. The derived
                 // `GraphData` ignored unknown keys; so does the stream.
-                Field::ValueEncoding | Field::Other => {
+                Field::ValueEncoding | Field::CheckpointLsn | Field::CommitTs | Field::Other => {
                     map.next_value::<IgnoredAny>()?;
                 }
                 Field::Nodes => {

@@ -28,6 +28,8 @@ mod load;
 #[derive(Serialize)]
 struct GraphData {
     value_encoding: u64,
+    checkpoint_lsn: u64,
+    commit_ts: u64,
     nodes: Vec<NodeRow>,
     relationships: Vec<RelRow>,
     indexes: Vec<super::catalog::JsonIndex>,
@@ -52,7 +54,7 @@ pub fn dump(
 ) -> Result<crate::version::PublishedMarker> {
     let ontology = cut.ontology_document();
     let theater = cut.checkpoint_theater_for_write()?;
-    let (data, marker) = graph_to_data(cut, cut.snapshot_ts(), theater, ontology)?;
+    let (data, marker) = graph_to_data(cut, cut.lsn(), cut.snapshot_ts(), theater, ontology)?;
     let body = serde_json::to_vec(&data).map_err(|e| Error::storage(e.to_string()))?;
     put_object(target, GRAPH_JSON, &body)?;
     let envelope = Envelope {
@@ -73,6 +75,7 @@ pub fn dump(
 
 fn graph_to_data(
     graph: &dyn relate_engine_api::GraphExport,
+    checkpoint_lsn: u64,
     snapshot_ts: u64,
     theater: CheckpointTheater,
     ontology: Option<&str>,
@@ -101,6 +104,8 @@ fn graph_to_data(
     let marker = contents.write_version(ontology.is_some());
     let data = GraphData {
         value_encoding: marker,
+        checkpoint_lsn,
+        commit_ts: snapshot_ts,
         nodes,
         relationships,
         indexes,
@@ -129,19 +134,19 @@ pub fn load(target: &StoreTarget) -> Result<Graph> {
 pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
     target: &StoreTarget,
 ) -> Result<LoadedSnapshot<G>> {
-    let (envelope_commit_ts, checkpoint_lsn) = envelope_meta(target)?;
+    let (envelope_commit_ts, envelope_checkpoint_lsn) = envelope_meta(target)?;
     if !object_exists(target, GRAPH_JSON)? {
-        return Ok(LoadedSnapshot::empty(checkpoint_lsn));
+        return Ok(LoadedSnapshot::empty(envelope_checkpoint_lsn));
     }
     let bytes = crate::snapshot::get_object(target, GRAPH_JSON)?;
     let text = String::from_utf8(bytes).map_err(|e| Error::storage(e.to_string()))?;
     if text.trim().is_empty() {
-        return Ok(LoadedSnapshot::empty(checkpoint_lsn));
+        return Ok(LoadedSnapshot::empty(envelope_checkpoint_lsn));
     }
-    let loaded = load_text::<G>(&text, envelope_commit_ts)?;
+    let loaded = load_text::<G>(&text, envelope_commit_ts, envelope_checkpoint_lsn)?;
     Ok(LoadedSnapshot::loaded(
         loaded.graph,
-        checkpoint_lsn,
+        loaded.checkpoint_lsn,
         loaded.ontology,
         loaded.marker,
     ))
@@ -154,6 +159,7 @@ struct LoadedText<G> {
     graph: G,
     ontology: Option<String>,
     marker: crate::version::SnapshotMarker,
+    checkpoint_lsn: u64,
 }
 
 /// The text-level load every JSON read goes through — the store entry
@@ -164,6 +170,7 @@ struct LoadedText<G> {
 fn load_text<G: relate_engine_api::SnapshotGraph>(
     text: &str,
     envelope_commit_ts: Option<u64>,
+    envelope_checkpoint_lsn: u64,
 ) -> Result<LoadedText<G>> {
     use crate::version::value_encoding;
     // The gate (ADR-0114 Decision 2, the marker gate): the preflight probe
@@ -188,17 +195,25 @@ fn load_text<G: relate_engine_api::SnapshotGraph>(
         value_encoding::ABSENT,
         probe.has_ontology(),
     )?;
+    // When graph.json carries checkpoint_lsn and commit_ts, they are
+    // authoritative for the snapshot (published atomically with the graph
+    // body). Legacy stores without them fall back to the envelope metadata.
+    let (commit_ts, checkpoint_lsn) = match (probe.checkpoint_lsn, probe.commit_ts) {
+        (Some(lsn), Some(ts)) => (Some(ts), lsn),
+        _ => (envelope_commit_ts, envelope_checkpoint_lsn),
+    };
     // Rows decode and install as the arrays parse (ADR-0555's bounded
     // slices): the open holds the text and one staged slice, never the
     // parsed GraphData and the decoded rows over again. The resolved
     // marker owns the refusal mapping's attribution — one classified
     // fact, consumed once.
-    let (graph, ontology) = load::stream_into_graph::<G>(text, encoding, envelope_commit_ts)
+    let (graph, ontology) = load::stream_into_graph::<G>(text, encoding, commit_ts)
         .map_err(|stream| stream.into_error(marker))?;
     Ok(LoadedText {
         graph,
         ontology,
         marker,
+        checkpoint_lsn,
     })
 }
 
@@ -221,6 +236,27 @@ pub fn snapshot_data_bytes(target: &StoreTarget) -> Result<u64> {
     // The one size-accounting policy over this codec's objects (see
     // `snapshot::sum_object_bytes`).
     crate::snapshot::sum_object_bytes(target, SnapshotCodecKind::Json.checkpoint_objects())
+}
+
+pub(crate) fn has_published_snapshot(target: &StoreTarget) -> Result<bool> {
+    Ok(
+        object_exists(target, GRAPH_JSON)?
+            || object_exists(target, crate::snapshot::MANIFEST_JSON)?,
+    )
+}
+
+pub(crate) fn published_checkpoint_lsn(target: &StoreTarget) -> Result<Option<u64>> {
+    if object_exists(target, GRAPH_JSON)? {
+        let bytes = crate::snapshot::get_object(target, GRAPH_JSON)?;
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            if let Ok(probe) = serde_json::from_str::<load::Preflight>(text) {
+                if let Some(lsn) = probe.checkpoint_lsn {
+                    return Ok(Some(lsn));
+                }
+            }
+        }
+    }
+    super::classic_checkpoint_lsn(target)
 }
 
 #[cfg(test)]
