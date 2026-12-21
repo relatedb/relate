@@ -307,20 +307,16 @@ fn a_child_that_dies_mid_call_keeps_its_stderr_out_of_the_error() {
 
 #[test]
 fn a_silent_child_fails_at_the_deadline_and_is_reaped() {
+    // The one deadline bounds the child's `initialize` answer as well as the
+    // silent call under test, so it must outlast a loaded host's process
+    // start (a 500 ms one let `connect` itself time out under load) while the
+    // silence it asserts still ends the call well before the child's sleep.
+    const DEADLINE: Duration = Duration::from_secs(3);
     let (_tmp, entry) = installed_codec("sleep 30");
-    let bridge = CodecBridge::connect(
-        &entry,
-        None,
-        CodecSettings::default(),
-        Duration::from_millis(500),
-    )
-    .unwrap();
+    let bridge = CodecBridge::connect(&entry, None, CodecSettings::default(), DEADLINE).unwrap();
     let started = Instant::now();
     let err = decode(&bridge, &files(), None).unwrap_err().to_string();
-    assert!(
-        err.contains("did not answer 'decode' within 500ms"),
-        "{err}"
-    );
+    assert!(err.contains("did not answer 'decode' within 3s"), "{err}");
     assert!(started.elapsed() < Duration::from_secs(10));
 }
 
