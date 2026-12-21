@@ -161,7 +161,7 @@ fn invalid_source_entry(
     kind: CombineSourceKind,
     index: Option<&str>,
     vector: Option<[i64; 3]>,
-    fulltext: Option<[i64; 11]>,
+    fulltext: Option<[i64; 12]>,
 ) -> ! {
     panic!(
         "plan wire combine entry {source:?} of kind {} carries the scan group of \
@@ -330,6 +330,7 @@ mod tests {
                 plan_keys::FULLTEXT_SCAN_CORPUS_STATEMENT_BUILT,
                 CypherValue::Int(0),
             ),
+            (plan_keys::FULLTEXT_SCAN_CORPUS_DELTA, CypherValue::Int(0)),
             (
                 plan_keys::FULLTEXT_SCAN_CORPUS_DOCUMENTS,
                 CypherValue::Int(0),
@@ -421,10 +422,11 @@ mod tests {
                 corpus_cold: 5,
                 corpus_rebuilt: 6,
                 corpus_statement_built: 7,
-                corpus_documents: 8,
-                build_enumerate_ns: 9,
-                build_read_tokenize_ns: 10,
-                build_assemble_ns: 11,
+                corpus_delta: 8,
+                corpus_documents: 9,
+                build_enumerate_ns: 10,
+                build_read_tokenize_ns: 11,
+                build_assemble_ns: 12,
             }
         );
         assert_eq!(scan.corpus_builds(), 18);

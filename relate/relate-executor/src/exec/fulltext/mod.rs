@@ -89,12 +89,12 @@ mod analyzer;
 mod bool_tree;
 mod corpus;
 mod corpus_build;
+mod delta;
 mod distance;
 mod explain;
 mod fold;
 mod leapfrog;
 mod merge;
-mod miss_proof;
 mod query;
 mod restrict;
 mod scoring;
@@ -310,11 +310,31 @@ fn rank_joined(
     if group.clauses.is_empty() {
         return Ok(Vec::new());
     }
-    if miss_proof::proves_exact_miss(graph, detail, analyzers.index, &group)? {
-        return Ok(Vec::new());
-    }
-    let corpus = memo.corpus(graph, detail, analyzers.index)?;
-    merge::rank_streamed(graph, detail, &corpus, &group, window, filters, join)
+    // A stale cached corpus plus the journaled edits answers an exact-term
+    // tree (a proven miss included) without a rebuild; anything else resolves
+    // the corpus through the memo.
+    let served = delta::plan(graph, detail, analyzers.index, &group)?;
+    let corpus;
+    let source = match &served {
+        Some(served) => {
+            crate::exec::count_fulltext_scan(|| crate::metrics::FulltextScanCounters {
+                corpus_delta: 1,
+                ..Default::default()
+            });
+            merge::ScanSource {
+                corpus: &served.corpus,
+                delta: Some(&served.delta),
+            }
+        }
+        None => {
+            corpus = memo.corpus(graph, detail, analyzers.index)?;
+            merge::ScanSource {
+                corpus: &corpus,
+                delta: None,
+            }
+        }
+    };
+    merge::rank_streamed(graph, detail, source, &group, window, filters, join)
 }
 
 /// The documents scans on this thread have scored since the last take —

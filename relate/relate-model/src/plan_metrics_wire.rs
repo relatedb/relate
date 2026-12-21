@@ -297,6 +297,7 @@ pub struct PlanFulltextScanWire {
     pub corpus_cold: u64,
     pub corpus_rebuilt: u64,
     pub corpus_statement_built: u64,
+    pub corpus_delta: u64,
     pub corpus_documents: u64,
     pub build_enumerate_ns: u64,
     pub build_read_tokenize_ns: u64,
@@ -304,13 +305,13 @@ pub struct PlanFulltextScanWire {
 }
 
 impl PlanFulltextScanWire {
-    /// The group read back from its eleven wire integers, in
+    /// The group read back from its twelve wire integers, in
     /// `plan_keys::FULLTEXT_SCAN_GROUP_KEYS` order — the one decode the
     /// node-level group and a COMBINE source entry share. The derived
     /// `FulltextScanCorpusBuilt` slot is skipped: `corpus_builds()` is its
     /// one source.
-    pub(crate) fn from_group(ints: [i64; 11]) -> Self {
-        let [postings_read, docs_scored, corpus_warm, _corpus_built, corpus_cold, corpus_rebuilt, corpus_statement_built, corpus_documents, build_enumerate_ns, build_read_tokenize_ns, build_assemble_ns] =
+    pub(crate) fn from_group(ints: [i64; 12]) -> Self {
+        let [postings_read, docs_scored, corpus_warm, _corpus_built, corpus_cold, corpus_rebuilt, corpus_statement_built, corpus_delta, corpus_documents, build_enumerate_ns, build_read_tokenize_ns, build_assemble_ns] =
             ints.map(super::plan_args::metric_u64);
         Self {
             postings_read,
@@ -319,6 +320,7 @@ impl PlanFulltextScanWire {
             corpus_cold,
             corpus_rebuilt,
             corpus_statement_built,
+            corpus_delta,
             corpus_documents,
             build_enumerate_ns,
             build_read_tokenize_ns,
@@ -332,7 +334,12 @@ impl PlanFulltextScanWire {
     /// holds. Documents and phase times accompany a build, so they never
     /// lead.
     pub(crate) fn ran(&self) -> bool {
-        self.postings_read + self.docs_scored + self.corpus_warm + self.corpus_builds() > 0
+        self.postings_read
+            + self.docs_scored
+            + self.corpus_warm
+            + self.corpus_delta
+            + self.corpus_builds()
+            > 0
     }
 
     /// Corpus resolves that built, of any kind (the executor twin's

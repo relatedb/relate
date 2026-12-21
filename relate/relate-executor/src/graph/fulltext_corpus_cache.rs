@@ -30,6 +30,12 @@
 //!   `DROP INDEX` (`fulltext_drop_detail`) and on `Indexes::clear` (reopen,
 //!   restore, aborted write).
 //!
+//! - **Read stale by the delta path.** A warm slot with dirt whose journal
+//!   still names every pending write hands its stale corpus and the edited
+//!   nodes to one reader kind ([`Graph::fulltext_delta_corpus`], ADR-0973),
+//!   counting each such read against the dirt's refresh allowance — the one
+//!   place a read mutates slot state.
+//!
 //! Lock order: `cached` (`RwLock`) -> (graph read locks during build, or
 //! `fulltext_corpora` shard on cold-slot decline cleanup) -> `dirty` (`Mutex`,
 //! briefly). Write hooks drop any `nodes` guard and resolve names from the
@@ -203,13 +209,23 @@ pub(crate) struct StaleCorpus {
 struct FulltextDirt {
     span: DirtySpan,
     edits: EditJournal,
+    /// Hits served from the stale corpus plus the journal since the dirt
+    /// began (ADR-0973): the bounded refresh policy's one counter.
+    delta_serves: u32,
 }
+
+/// Delta serves one dirt allows before the next hit rebuilds (ADR-0973): the
+/// stale corpus and the per-query retokenization are held for at most this
+/// many hits, so a rebuild's cost amortizes over them and a journal never
+/// serves indefinitely.
+pub(crate) const DELTA_SERVES_BEFORE_REFRESH: u32 = 32;
 
 impl FulltextDirt {
     fn first(ts: u64, write: PendingWrite) -> Self {
         Self {
             span: DirtySpan::single(ts),
             edits: EditJournal::first(write),
+            delta_serves: 0,
         }
     }
 
@@ -221,8 +237,16 @@ impl FulltextDirt {
     /// What survives a build at `built_ts`: writes after it, with the journal
     /// that named them (a superset of the nodes they touched).
     fn clear_up_to(self, built_ts: u64) -> Option<Self> {
-        let Self { span, edits } = self;
-        span.clear_up_to(built_ts).map(|span| Self { span, edits })
+        let Self {
+            span,
+            edits,
+            delta_serves,
+        } = self;
+        span.clear_up_to(built_ts).map(|span| Self {
+            span,
+            edits,
+            delta_serves,
+        })
     }
 }
 
@@ -421,16 +445,12 @@ impl Graph {
             return;
         }
         let label_ids = self.live_label_ids(id);
-        let write = match scope {
-            FulltextWriteScope::Property(_) => PendingWrite::NodeEdit(id),
-            FulltextWriteScope::Population => PendingWrite::Other,
-        };
         self.fulltext_note_write_for(
             EntityKind::Node,
             &label_ids,
             |lid| Arc::from(self.interner.label_name(lid)),
             scope,
-            write,
+            Some(id),
         );
     }
 
@@ -446,7 +466,7 @@ impl Graph {
         name: impl Fn(Id) -> Arc<str>,
         scope: FulltextWriteScope<'_>,
     ) {
-        self.fulltext_note_write_for(entity, entity_classes, name, scope, PendingWrite::Other);
+        self.fulltext_note_write_for(entity, entity_classes, name, scope, None);
     }
 
     fn fulltext_note_write_for<Id: Copy>(
@@ -455,13 +475,19 @@ impl Graph {
         entity_classes: &[Id],
         name: impl Fn(Id) -> Arc<str>,
         scope: FulltextWriteScope<'_>,
-        write: PendingWrite,
+        node: Option<NodeId>,
     ) {
         if entity_classes.is_empty() || self.indexes.caches.fulltext_corpora.is_empty() {
             return;
         }
         let names: Vec<Arc<str>> = entity_classes.iter().copied().map(name).collect();
         let ts = self.read_ts();
+        // The journal can name only a node's property edit; every other write
+        // (population, relationship) is `Other` whatever node id rides along.
+        let write = match (scope, node) {
+            (FulltextWriteScope::Property(_), Some(id)) => PendingWrite::NodeEdit(id),
+            _ => PendingWrite::Other,
+        };
         for entry in self.indexes.caches.fulltext_corpora.iter() {
             if entry.key().covers_write(entity, &names, scope) {
                 entry.value().note_write(ts, write);
@@ -471,17 +497,20 @@ impl Graph {
 
     /// The slot's stale corpus and the nodes that can differ from it at `ts`,
     /// when the slot is warm, dirty at `ts`, and its journal has not
-    /// overflowed. A reader may use it to prove a miss, never to score a hit
-    /// or clear dirt. The caller owns the exact-base precondition
+    /// overflowed (ADR-0954, ADR-0973). The read is a counted delta serve:
+    /// the [`DELTA_SERVES_BEFORE_REFRESH`]th-plus request is declined so the
+    /// next hit rebuilds and consumes the journal. A reader ranks over it
+    /// through an overlay of the edited nodes, never scores a hit against the
+    /// stale statistics alone. The caller owns the exact-base precondition
     /// (`ExecGraph::sees_exact_base_stats`), checked around this read.
-    pub(crate) fn fulltext_stale_corpus(
+    pub(crate) fn fulltext_delta_corpus(
         &self,
         key: &FulltextCorpusKey,
         ts: u64,
     ) -> Option<StaleCorpus> {
         let slot = Arc::clone(self.indexes.caches.fulltext_corpora.get(key)?.value());
         let cached = slot.cached.read().expect("fulltext corpus lock poisoned");
-        let dirty = slot
+        let mut dirty = slot
             .dirty
             .lock()
             .expect("fulltext corpus dirty lock poisoned");
@@ -490,7 +519,15 @@ impl Graph {
         else {
             return None;
         };
-        let edited = dirty.as_ref()?.edits.nodes()?.to_vec();
+        // `Rebuild` is only answered for a slot with dirt at `ts`.
+        let dirt = dirty
+            .as_mut()
+            .expect("a slot checked as needing a rebuild holds dirt");
+        let edited = dirt.edits.nodes()?.to_vec();
+        if dirt.delta_serves >= DELTA_SERVES_BEFORE_REFRESH {
+            return None;
+        }
+        dirt.delta_serves += 1;
         Some(StaleCorpus { corpus, edited })
     }
 

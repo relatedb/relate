@@ -29,6 +29,10 @@ delta_counters! {
         /// Corpus resolves the graph cache did not serve, so the statement
         /// built its own (a memo miss, an at-ceiling memo's uncached build).
         corpus_statement_built,
+        /// Corpus resolves a stale cached corpus served with an overlay of
+        /// the edited documents (ADR-0973): no build ran, and the answer is
+        /// the one a rebuild gives.
+        corpus_delta,
         /// Documents the builds above processed.
         corpus_documents,
         /// Nanoseconds the builds spent enumerating the population. A phase
@@ -50,7 +54,12 @@ impl FulltextScanCounters {
     /// and reports nothing. Documents and phase times only accompany a
     /// build, so they never lead.
     pub fn ran(&self) -> bool {
-        self.postings_read + self.docs_scored + self.corpus_warm + self.corpus_builds() > 0
+        self.postings_read
+            + self.docs_scored
+            + self.corpus_warm
+            + self.corpus_delta
+            + self.corpus_builds()
+            > 0
     }
 
     /// Corpus resolves that built, of any kind — the total the removed
@@ -62,7 +71,7 @@ impl FulltextScanCounters {
     /// The group's counts in `plan_keys::FULLTEXT_SCAN_GROUP_KEYS` order
     /// (`corpus_builds()` fills the derived `FulltextScanCorpusBuilt` slot) —
     /// the values the wire emitter pairs with that one key table.
-    pub fn counters(&self) -> [u64; 11] {
+    pub fn counters(&self) -> [u64; 12] {
         [
             self.postings_read,
             self.docs_scored,
@@ -71,6 +80,7 @@ impl FulltextScanCounters {
             self.corpus_cold,
             self.corpus_rebuilt,
             self.corpus_statement_built,
+            self.corpus_delta,
             self.corpus_documents,
             self.build_enumerate_ns,
             self.build_read_tokenize_ns,

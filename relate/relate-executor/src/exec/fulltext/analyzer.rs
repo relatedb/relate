@@ -466,6 +466,18 @@ impl Analyzer {
         Ok(out)
     }
 
+    /// The bytes of text a stored value would tokenize: a string, or the
+    /// strings of a list, anything else none — [`Self::push_value_tokens`]'s
+    /// own shape policy, so a size cap over a value never disagrees with what
+    /// is indexed.
+    pub(super) fn value_text_bytes(value: &Value) -> usize {
+        match value {
+            Value::String(text) => text.len(),
+            Value::List(values) => values.iter().map(Self::value_text_bytes).sum(),
+            _ => 0,
+        }
+    }
+
     /// The analyzer's terms without positions, derived directly from
     /// [`Self::analyze_positioned`].
     #[cfg(test)]

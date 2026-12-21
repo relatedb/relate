@@ -20,6 +20,7 @@ use std::cmp::Reverse;
 use relate_core::Result;
 
 use super::bool_tree::{compile, Cursor, EvalGroup, LeafScores};
+use super::delta::CorpusDelta;
 use super::leapfrog::{Join, Leapfrog};
 use super::query::Group;
 use super::restrict::allowed_docs;
@@ -172,6 +173,14 @@ impl Candidates {
     }
 }
 
+/// The corpus a scan ranks over and, when the cached one is stale, the overlay
+/// of the edited documents that corrects it (ADR-0973).
+#[derive(Clone, Copy)]
+pub(super) struct ScanSource<'a> {
+    pub(super) corpus: &'a Corpus,
+    pub(super) delta: Option<&'a CorpusDelta>,
+}
+
 /// Rank `group` through `window`: the one scan behind the SEARCH clause
 /// and the `db.index.fulltext.query*` procedures. `join` pins the candidate
 /// stream for a test; production passes [`Join::Cost`] and the cost
@@ -179,7 +188,7 @@ impl Candidates {
 pub(super) fn rank_streamed(
     graph: &ExecGraph<'_>,
     detail: &IndexDetailSpec,
-    corpus: &Corpus,
+    source: ScanSource<'_>,
     group: &Group,
     mut window: TopWindow,
     filters: &[PreparedSearchFilter<'_>],
@@ -188,11 +197,12 @@ pub(super) fn rank_streamed(
     // An identity allowlist (an inner `id(n) IN ...` or a pre-bound entity)
     // narrows every cursor to its documents; how much that saves per source
     // shape is `Source::restricted_to`'s own statement.
+    let ScanSource { corpus, delta } = source;
     let allowed = allowed_docs(corpus, detail, filters);
     if allowed.as_ref().is_some_and(Vec::is_empty) {
         return Ok(Vec::new());
     }
-    let mut compiled = compile(graph, corpus, group, FRONTIER_ENTRY_BYTES)?;
+    let mut compiled = compile(graph, corpus, delta, group, FRONTIER_ENTRY_BYTES)?;
     if let Some(allowed) = &allowed {
         compiled.restrict_to(allowed);
     }

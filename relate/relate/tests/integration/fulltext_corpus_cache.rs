@@ -303,46 +303,57 @@ fn node_mutations_invalidate_selectively_and_match_oracle() {
         );
     }
 
-    // Invalidating writes: EACH must rebuild `ft_node` once and match the oracle.
+    // Invalidating writes: each outdates `ft_node` and must match the oracle. A
+    // population write rebuilds once; a property-only write is ranked from the
+    // stale corpus plus the edited documents instead (ADR-0973), no rebuild.
     let invalidating = [
         (
             "indexed-label create",
             format!("CREATE (:{L} {{id: 2, title: 'rust cache'}})"),
+            1,
         ),
         (
             "indexed prop edit",
             format!("MATCH (n:{L} {{id: 1}}) SET n.title = 'rust search updated'"),
+            0,
         ),
         (
             "indexed map merge",
             format!("MATCH (n:{L} {{id: 1}}) SET n += {{title: 'rust search merged'}}"),
+            0,
         ),
         (
             "indexed map replace drops title",
             format!("MATCH (n:{L} {{id: 2}}) SET n = {{id: 2, views: 7}}"),
+            0,
         ),
         (
             "indexed prop restore then remove",
             format!("MATCH (n:{L} {{id: 2}}) SET n.title = 'rust temp'"),
+            0,
         ),
         (
             "indexed prop remove",
             format!("MATCH (n:{L} {{id: 2}}) REMOVE n.title"),
+            0,
         ),
         (
             "covered label added to existing node",
             format!("CREATE (s:FtSeed {{id: 3, title: 'rust seeded'}}) SET s:{L}"),
+            1,
         ),
         (
             "covered label removed from node",
             format!("MATCH (n:{L} {{id: 3}}) REMOVE n:{L}"),
+            1,
         ),
         (
             "indexed-label delete",
             format!("MATCH (n:{L} {{id: 2}}) DETACH DELETE n"),
+            1,
         ),
     ];
-    for (name, write_stmt) in invalidating {
+    for (name, write_stmt, rebuilds) in invalidating {
         c.query(&write_stmt).unwrap();
         SINGLE_COUNTER.drain();
         check_agree(&mut c, &search_q, &p_rust, name);
@@ -350,10 +361,10 @@ fn node_mutations_invalidate_selectively_and_match_oracle() {
         check_agree(&mut c, proc_q, &p_rust, name);
         assert_eq!(
             SINGLE_COUNTER.builds(),
-            1,
-            "invalidating write `{name}` must trigger exactly one rebuild"
+            rebuilds,
+            "invalidating write `{name}`: rebuilds"
         );
-        assert_eq!(SINGLE_COUNTER.serves(), 2);
+        assert_eq!(SINGLE_COUNTER.serves(), 2 * rebuilds);
     }
 
     // Multi-label selective invalidation: writing `:FtMultiB` invalidates
@@ -373,8 +384,10 @@ fn node_mutations_invalidate_selectively_and_match_oracle() {
     ))
     .unwrap();
     check_agree(&mut c, multi_q, &p_multi, "covered multi label prop edit");
-    assert_eq!(MULTI_COUNTER.builds(), 1);
-    assert_eq!(MULTI_COUNTER.serves(), 1);
+    // An exact-term query is ranked from the stale corpus plus the edited
+    // document (ADR-0973): no rebuild and no cached-corpus serve.
+    assert_eq!(MULTI_COUNTER.builds(), 0);
+    assert_eq!(MULTI_COUNTER.serves(), 0);
 }
 
 /// Differential pin for relationship fulltext indexes: writes to other

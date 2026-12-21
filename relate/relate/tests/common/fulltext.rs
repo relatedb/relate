@@ -162,6 +162,41 @@ pub fn assert_agrees(
     }
 }
 
+/// The differential suites' `SEARCH` entry point over `(n:label)`: `$q` as
+/// the query, `LIMIT 10`, projecting `(n.id, score)` for [`answer`].
+pub fn search_answer(index: &str, label: &str) -> String {
+    let clause = search_statement_from(
+        label,
+        index,
+        QuerySource::Param,
+        AnalyzerOverride::Absent,
+        10,
+    );
+    format!("{clause} SCORE AS score RETURN n.id, score")
+}
+
+/// The unbounded `queryNodes` entry point with `$q`, projecting `(node.id,
+/// score)` for [`answer`].
+pub fn procedure_answer(index: &str) -> String {
+    format!(
+        "CALL db.index.fulltext.queryNodes('{index}', $q) \
+         YIELD node, score RETURN node.id, score"
+    )
+}
+
+/// The three entry-point statements a differential check covers: `SEARCH`, the
+/// bounded `queryNodes` form and the unbounded one.
+pub fn entry_statements(index: &str, label: &str) -> [String; 3] {
+    [
+        search_answer(index, label),
+        format!(
+            "CALL db.index.fulltext.queryNodes('{index}', $q, {{limit: 10}}) \
+             YIELD node, score RETURN node.id, score"
+        ),
+        procedure_answer(index),
+    ]
+}
+
 /// The `db.index.fulltext.queryNodes` statement prefix — the one spelling
 /// of the procedure call; the caller appends its own projection. The
 /// procedure has no analyzer form: the index's own analyzer always

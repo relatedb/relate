@@ -82,6 +82,7 @@ pub(crate) fn explain_node(
     let compiled = compile(
         graph,
         &corpus,
+        None,
         &group,
         std::mem::size_of::<TermMatch>() as u64,
     )?;

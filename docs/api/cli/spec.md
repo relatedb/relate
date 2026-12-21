@@ -2475,12 +2475,14 @@ every vector source the filter-first gate accepts `(filter-first: eligible)`
 `FulltextScanPostingsRead`, `FulltextScanDocsScored`, `FulltextScanCorpusWarm`,
 `FulltextScanCorpusBuilt` (derived: the sum of the three build outcomes),
 `FulltextScanCorpusCold`, `FulltextScanCorpusRebuilt`,
-`FulltextScanCorpusStatementBuilt`, `FulltextScanCorpusDocuments`,
-`FulltextScanBuildEnumerateNs`, `FulltextScanBuildReadTokenizeNs` and
-`FulltextScanBuildAssembleNs` (ADR-0930; together, on an operator that ran a
+`FulltextScanCorpusStatementBuilt`, `FulltextScanCorpusDelta`,
+`FulltextScanCorpusDocuments`, `FulltextScanBuildEnumerateNs`, `FulltextScanBuildReadTokenizeNs` and
+`FulltextScanBuildAssembleNs` (ADR-0930, ADR-0973; together, on an operator that ran a
 fulltext scan: posting entries read, documents scored, corpus resolves served
-warm, built cold in the shared cache, rebuilt there after a write, or built by
-the statement because the shared cache could not serve its snapshot, the
+warm, built cold in the shared cache, rebuilt there after a write, built by
+the statement because the shared cache could not serve its snapshot, or (an
+exact-term hit after a few edits) ranked from the stale cached corpus plus the
+edited documents with no build, the
 documents those builds processed and the nanoseconds they spent enumerating,
 reading and tokenizing, and assembling — `0` is "no build ran", a build that
 ran never reports `0`), and on the `COMBINE` operator `CombineFusedEntries` and
@@ -2492,7 +2494,7 @@ second), `Kind` (`vector`, `fulltext`, `combine`), `Index` (absent on a
 nested combine), `Candidates` (the fetched list's length summed over input
 rows) and the group of its kind spelled as above — `VectorScanValue`,
 `VectorScanCompanion`, `VectorScanFilterFirst` for a vector source (the path
-that served that source), the eleven `FulltextScan*` keys for a fulltext source,
+that served that source), the twelve `FulltextScan*` keys for a fulltext source,
 neither for a nested combine (its inner sources carry the scans). The
 operator's own `VectorScan*` group stays the sum over its sources. None of it
 changes rows, order, scores or errors.

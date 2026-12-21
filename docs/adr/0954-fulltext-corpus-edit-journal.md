@@ -113,3 +113,14 @@ not change from one that needs fresh statistics.
   are unchanged; no public interface, flag or wire shape changes.
 - A write the journal cannot name (population or relationship) forces the
   rebuild path for every query shape, as before.
+
+## Later references
+
+[ADR-0973](./0973-fulltext-delta-ranking-over-the-edit-journal.md) is the
+consumer the alternatives list left undecided: it ranks exact-term hits from
+the stale corpus plus the journaled documents, through the existing scoring
+merge, with a memory charge, a `corpus_delta` PROFILE fact and a refresh
+allowance. The overlay subsumes this ADR's miss proof: an absent term's
+corrected document frequency is zero, so the same answer (empty, no rebuild)
+comes from the one path, counted as a delta serve. The journal and its bounds
+stand.

@@ -2111,7 +2111,9 @@ The plan representation is the `PlanNode` tree:
   inside its own `COMBINE (…)` details text (ADR-0897). `fulltext_scan`
   (`relate::FulltextScanCounters`, ADR-0897) counts the fulltext scans the
   clause ran by their work facts — `postings_read`, `docs_scored`,
-  `corpus_warm` (a cache or memo hit), the build outcomes `corpus_cold` (the
+  `corpus_warm` (a cache or memo hit), `corpus_delta` (an exact-term hit ranked
+  from the stale cached corpus plus the documents edited since it was built, no
+  build; ADR-0973), the build outcomes `corpus_cold` (the
   first build of the index in the shared cache), `corpus_rebuilt` (a rebuild
   after a write) and `corpus_statement_built` (the statement built its own
   corpus because the shared cache could not serve its snapshot; ADR-0930;
@@ -2120,11 +2122,11 @@ The plan representation is the `PlanNode` tree:
   and `build_assemble_ns` phases (`0` when no build ran; a phase that ran
   reports at least `1`; example: [PROFILE a fulltext corpus
   build](examples/profile_fulltext_corpus.md)) — all zero when none ran, the
-  wire emitting the eleven `FulltextScan*` keys (`FulltextScanPostingsRead`,
+  wire emitting the twelve `FulltextScan*` keys (`FulltextScanPostingsRead`,
   `FulltextScanDocsScored`, `FulltextScanCorpusWarm`, `FulltextScanCorpusBuilt`
   (derived, `corpus_builds()`), `FulltextScanCorpusCold`,
   `FulltextScanCorpusRebuilt`, `FulltextScanCorpusStatementBuilt`,
-  `FulltextScanCorpusDocuments`, `FulltextScanBuildEnumerateNs`,
+  `FulltextScanCorpusDelta`, `FulltextScanCorpusDocuments`, `FulltextScanBuildEnumerateNs`,
   `FulltextScanBuildReadTokenizeNs`, `FulltextScanBuildAssembleNs`) together
   when any scan fact is nonzero. `combine` (`relate::CombineProfile`, ADR-0897; example: [PROFILE a COMBINE](examples/profile_combine.md); per-source `SCORE AS` result columns, ADR-0953: [Per-source scores in a COMBINE](examples/combine_source_scores.md)) is the `COMBINE`
   clause's record: `sources` holds one `CombineSourceRecord` per source in

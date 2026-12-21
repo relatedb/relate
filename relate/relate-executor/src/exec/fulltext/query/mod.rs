@@ -202,15 +202,13 @@ pub(super) struct Group {
 }
 
 impl Group {
-    /// The term when the whole query is one unqualified optional exact term.
-    pub(super) fn sole_unqualified_exact_term(&self) -> Option<&str> {
-        match self.clauses.as_slice() {
-            [clause] => match clause.exact_term()? {
-                (term, None) => Some(term),
-                (_, Some(_)) => None,
-            },
-            _ => None,
-        }
+    /// Whether every leaf of the tree is an exact term (qualified or not):
+    /// the shapes a delta overlay corrects (ADR-0973).
+    pub(super) fn all_exact_terms(&self) -> bool {
+        self.clauses.iter().all(|clause| match &clause.node {
+            Node::Leaf(leaf) => matches!(leaf.target, Target::Term(_)),
+            Node::Group(group) => group.all_exact_terms(),
+        })
     }
 }
 

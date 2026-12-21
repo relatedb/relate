@@ -131,3 +131,11 @@ in the key set of the fulltext group only. Everything else in §9 (the
   `FulltextScanCorpusBuilt` plan argument stays too. No wire key is removed.
 - A future reduction of the node-level group inside a `COMBINE` is a
   separate decision that this ADR does not prejudge.
+
+## Later references
+
+[ADR-0973](./0973-fulltext-delta-ranking-over-the-edit-journal.md) adds one
+fact to the group, `corpus_delta` (`FulltextScanCorpusDelta`): corpus resolves
+served from a stale cached corpus plus an overlay of the documents edited since
+it was built. It is neither warm nor built, so the key set is twelve keys and
+`corpus_built` stays the sum of the three build outcomes.

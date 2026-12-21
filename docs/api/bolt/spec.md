@@ -172,12 +172,14 @@ exact `Value` sweep and the binary companion's prune-and-rerank each served,
 ADR-0424 (approximate ids, exact scores, recall set by the expansion factor,
 ADR-0801), and the sweeps the filter-first pre-filter engaged (ADR-0894);
 the packed matrix was deleted, ADR-0786), on an operator that ran a
-fulltext scan the eleven `FulltextScan*` keys together (ADR-0897, ADR-0930):
+fulltext scan the twelve `FulltextScan*` keys together (ADR-0897, ADR-0930, ADR-0973):
 `FulltextScanPostingsRead`, `FulltextScanDocsScored`, `FulltextScanCorpusWarm`,
 `FulltextScanCorpusBuilt` (derived: the sum of the three build outcomes), the build outcomes `FulltextScanCorpusCold` (first build of an index in the
 shared cache), `FulltextScanCorpusRebuilt` (rebuilt after a write) and
 `FulltextScanCorpusStatementBuilt` (built by the statement because the shared
-cache could not serve its snapshot), `FulltextScanCorpusDocuments` and the
+cache could not serve its snapshot), `FulltextScanCorpusDelta` (an exact-term hit
+ranked from the stale cached corpus plus the documents edited since it was
+built: no build ran), `FulltextScanCorpusDocuments` and the
 three build phase times `FulltextScanBuildEnumerateNs`,
 `FulltextScanBuildReadTokenizeNs`, `FulltextScanBuildAssembleNs` (nanoseconds;
 `0` means no build ran, a build that ran never reports `0`), and on a

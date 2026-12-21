@@ -112,10 +112,11 @@ exact paths); `filter_first: 1` beside `value_scan: 1` or `companion: 1` marks a
 filtered search the filter-first pre-filter served (ADR-0894) — the exact
 sweep's fused arm or the companion's survivor-mask arm (ADR-0893) —
 `fulltext_scan` (`{postings_read, docs_scored, corpus_warm, corpus_built, corpus_cold,
-corpus_rebuilt, corpus_statement_built, corpus_documents, build_enumerate_ms,
+corpus_rebuilt, corpus_statement_built, corpus_delta, corpus_documents, build_enumerate_ms,
 build_read_tokenize_ms, build_assemble_ms}`, ADR-0897, ADR-0930: warm serve vs
-cold / rebuilt / statement-built corpus, with the build's documents and phase
-times, all `0` when no build ran), `combine` on a `COMBINE` operator (`{fused_entries, fused_bytes,
+cold / rebuilt / statement-built corpus, or `corpus_delta` (an exact-term hit
+ranked from the stale corpus plus the edited documents, no build), with the
+build's documents and phase times, all `0` when no build ran), `combine` on a `COMBINE` operator (`{fused_entries, fused_bytes,
 sources: [{source, kind, index, candidates, vector_scan | fulltext_scan}]}`:
 each source's own serving path and counts; EXPLAIN marks a
 filter-first-eligible vector source `(filter-first: eligible)` inside the

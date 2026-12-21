@@ -6,6 +6,7 @@
 
 use relate_core::Result;
 
+use super::delta::CorpusDelta;
 use super::query::{Group, Leaf, Node, Occur};
 use super::scoring::{field_sources, resolve_leaf, Source};
 use crate::fulltext_corpus::Corpus;
@@ -201,12 +202,14 @@ impl<'a> CompiledQuery<'a> {
 pub(super) fn compile<'a>(
     graph: &'a ExecGraph<'_>,
     corpus: &'a Corpus,
+    delta: Option<&'a CorpusDelta>,
     root: &Group,
     extra_cursor_bytes: u64,
 ) -> Result<CompiledQuery<'a>> {
     let mut compiler = QueryCompiler {
         graph,
         corpus,
+        delta,
         per_cursor_bytes: (std::mem::size_of::<Cursor<'_>>() as u64)
             .saturating_add(extra_cursor_bytes),
         leaf_boosts: Vec::new(),
@@ -225,6 +228,7 @@ pub(super) fn compile<'a>(
 struct QueryCompiler<'a, 'g> {
     graph: &'a ExecGraph<'g>,
     corpus: &'a Corpus,
+    delta: Option<&'a CorpusDelta>,
     per_cursor_bytes: u64,
     leaf_boosts: Vec<f64>,
     cursors: Vec<Cursor<'a>>,
@@ -255,7 +259,12 @@ impl<'a, 'g> QueryCompiler<'a, 'g> {
         let leaf_idx = self.leaf_boosts.len();
         self.leaf_boosts.push(leaf.boost);
         for (field, field_match) in resolve_leaf(leaf, self.corpus) {
-            let sources = field_sources(self.graph, &field_match, &self.corpus.fields[field])?;
+            let sources = field_sources(
+                self.graph,
+                &field_match,
+                &self.corpus.fields[field],
+                self.delta.map(|delta| delta.field(field)),
+            )?;
             self.graph.reserve_expression_vec(
                 &mut self.cursors,
                 sources.len(),

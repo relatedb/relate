@@ -438,6 +438,7 @@ fn fulltext_scan_json(scan: &crate::wire::PlanFulltextScanWire) -> Value {
         "corpus_cold": scan.corpus_cold,
         "corpus_rebuilt": scan.corpus_rebuilt,
         "corpus_statement_built": scan.corpus_statement_built,
+        "corpus_delta": scan.corpus_delta,
         "corpus_documents": scan.corpus_documents,
         "build_enumerate_ms": crate::wire::time_ns_ms(crate::wire::metric_i64(u128::from(scan.build_enumerate_ns))),
         "build_read_tokenize_ms": crate::wire::time_ns_ms(crate::wire::metric_i64(u128::from(scan.build_read_tokenize_ns))),

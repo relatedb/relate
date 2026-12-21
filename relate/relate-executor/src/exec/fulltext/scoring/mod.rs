@@ -15,6 +15,7 @@
 //! add — are the same addends in the same order and grouping the
 //! per-document walk produced, so every score is bit-identical to it.
 
+mod corrected;
 mod phrase;
 
 use std::cmp::Reverse;
@@ -22,6 +23,7 @@ use std::collections::BinaryHeap;
 
 use relate_core::Result;
 
+use super::delta::FieldDelta;
 use super::distance::bounded_distance;
 use super::query::{Leaf, Phrase, Target};
 use super::wildcard::Pattern;
@@ -29,6 +31,7 @@ use super::{DocHeap, DOC_HEAP_SLOT_BYTES};
 use crate::fulltext_corpus::{Corpus, CorpusField, DocTfIter, FieldStats, Posting, TermPostings};
 use crate::memory::vec_heap_exact;
 use crate::overlay::ExecGraph;
+use corrected::{CorrectedList, Scoring};
 use phrase::{PhraseMatches, ScheduledPhrase};
 
 /// Live Neo4j's fulltext similarity parameters (fitted on 2026.10.1
@@ -201,6 +204,9 @@ pub(super) enum Source<'a> {
         /// merge's cost gate reads ([`Source::seekable_df`]).
         df: usize,
     },
+    /// One exact alternative's stale list read through a delta overlay
+    /// (ADR-0973): the scores a fresh corpus would give.
+    Corrected(CorrectedList<'a>),
     /// A wildcard's matching lists, unioned: a constant 1.0 per document
     /// any of them carries, however many or how often.
     Union(PostingUnion<'a>),
@@ -226,7 +232,7 @@ impl<'a> Source<'a> {
         match self {
             Source::Weighted { df, .. } => Some(*df),
             Source::Restricted(restricted) => restricted.seekable_df(),
-            Source::Union(_) | Source::Phrase(_) => None,
+            Source::Union(_) | Source::Phrase(_) | Source::Corrected(_) => None,
         }
     }
 
@@ -239,7 +245,8 @@ impl<'a> Source<'a> {
         match self {
             Source::Weighted { postings, .. } => postings.seek_ge(target),
             // Lazily merged or allowlist-narrowed: read up to the target.
-            Source::Union(_) | Source::Phrase(_) | Source::Restricted(_) => {}
+            Source::Union(_) | Source::Phrase(_) | Source::Corrected(_) | Source::Restricted(_) => {
+            }
         }
         let mut yielded = 0;
         let mut found = None;
@@ -277,6 +284,7 @@ impl Iterator for Source<'_> {
                 let score = bm25_score(*weight, *idf, f64::from(tf), stat.doc_len(doc), *avgdl);
                 Some((doc, score))
             }
+            Source::Corrected(list) => list.next(),
             Source::Union(union) => union.next().map(|doc| (doc, 1.0)),
             Source::Phrase(matches) => matches.next(),
             Source::Restricted(restricted) => restricted.next(),
@@ -402,7 +410,11 @@ pub(super) fn field_sources<'a>(
     graph: &ExecGraph<'_>,
     field_match: &FieldMatch,
     corpus_field: &'a CorpusField,
+    delta: Option<&'a FieldDelta>,
 ) -> Result<Vec<Source<'a>>> {
+    if let Some(delta) = delta {
+        return corrected_sources(field_match, corpus_field, delta);
+    }
     let mut out = Vec::new();
     let stat = &corpus_field.stats;
     match field_match {
@@ -449,6 +461,45 @@ pub(super) fn field_sources<'a>(
             if let Some(scheduled) = ScheduledPhrase::schedule(phrase, stat) {
                 out.push(Source::Phrase(scheduled.matches()));
             }
+        }
+    }
+    Ok(out)
+}
+
+/// An exact-term match's streams read through a delta overlay (ADR-0973):
+/// each alternative's stale list corrected to the document frequency, document
+/// count and average length a fresh corpus would hold. A delta serve is
+/// planned only over trees of exact terms (`Group::all_exact_terms`), so any
+/// other match here is a planning defect, refused rather than scored against
+/// stale statistics.
+fn corrected_sources<'a>(
+    field_match: &FieldMatch,
+    corpus_field: &'a CorpusField,
+    delta: &'a FieldDelta,
+) -> Result<Vec<Source<'a>>> {
+    let FieldMatch::Weighted(alternatives) = field_match else {
+        return Err(relate_core::Error::internal(
+            "a delta overlay reached a clause that is not an exact term",
+        ));
+    };
+    let stat = &corpus_field.stats;
+    let (n, avgdl) = (delta.n(), delta.avgdl());
+    let mut out = Vec::new();
+    for alternative in alternatives {
+        let postings = stat.postings.get(&alternative.term);
+        let corrected = delta.term(postings, &alternative.term);
+        if corrected.df > 0 {
+            out.push(Source::Corrected(CorrectedList::new(
+                postings.map(TermPostings::doc_tf_iter),
+                delta.docs(),
+                corrected.added,
+                Scoring {
+                    weight: alternative.weight,
+                    idf: bm25_idf(n, corrected.df as f64),
+                    avgdl,
+                },
+                stat,
+            )));
         }
     }
     Ok(out)
@@ -506,7 +557,7 @@ mod tests {
     fn streams(field: &CorpusField, field_match: &FieldMatch) -> Vec<Vec<(u32, f64)>> {
         let g = crate::graph::Graph::default();
         let graph = ExecGraph::read(&g);
-        field_sources(&graph, field_match, field)
+        field_sources(&graph, field_match, field, None)
             .unwrap()
             .into_iter()
             .map(Iterator::collect)
@@ -610,7 +661,7 @@ mod tests {
             weight: 1.0,
         }]);
         let g = crate::graph::Graph::default();
-        field_sources(&ExecGraph::read(&g), &exact, &field).unwrap();
+        field_sources(&ExecGraph::read(&g), &exact, &field, None).unwrap();
         assert!(!field.directory_built());
         streams(&field, &FieldMatch::Constant(Pattern::must_parse("ab*")));
         assert!(field.directory_built());
@@ -710,7 +761,7 @@ mod tests {
             weight: 1.0,
         }]);
         let stream = || {
-            let mut sources = field_sources(&exec, &matched, &field).unwrap();
+            let mut sources = field_sources(&exec, &matched, &field, None).unwrap();
             sources.pop().unwrap()
         };
         let full: Vec<(u32, f64)> = stream().collect();

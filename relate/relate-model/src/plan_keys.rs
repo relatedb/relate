@@ -194,6 +194,10 @@ pub const FULLTEXT_SCAN_CORPUS_REBUILT: &str = "FulltextScanCorpusRebuilt";
 /// its own corpus (an uncommitted write overlay, an older snapshot, an
 /// at-ceiling memo's uncached build; ADR-0930).
 pub const FULLTEXT_SCAN_CORPUS_STATEMENT_BUILT: &str = "FulltextScanCorpusStatementBuilt";
+/// Corpus resolves a stale cached corpus served with an overlay of the
+/// documents edited since it was built, so no build ran (ADR-0973). Counted
+/// beside warm and built; the answer is the one a rebuild gives.
+pub const FULLTEXT_SCAN_CORPUS_DELTA: &str = "FulltextScanCorpusDelta";
 /// Documents the builds of the three build outcomes processed (ADR-0930).
 pub const FULLTEXT_SCAN_CORPUS_DOCUMENTS: &str = "FulltextScanCorpusDocuments";
 /// Nanoseconds the builds spent enumerating the indexed population
@@ -207,8 +211,8 @@ pub const FULLTEXT_SCAN_BUILD_READ_TOKENIZE_NS: &str = "FulltextScanBuildReadTok
 pub const FULLTEXT_SCAN_BUILD_ASSEMBLE_NS: &str = "FulltextScanBuildAssembleNs";
 /// The fulltext-scan group keys, in canonical wire order (postings read,
 /// docs scored, corpus warm / built (derived) / cold / rebuilt /
-/// statement-built, documents, the three build phase times).
-pub const FULLTEXT_SCAN_GROUP_KEYS: [&str; 11] = [
+/// statement-built, delta, documents, the three build phase times).
+pub const FULLTEXT_SCAN_GROUP_KEYS: [&str; 12] = [
     FULLTEXT_SCAN_POSTINGS_READ,
     FULLTEXT_SCAN_DOCS_SCORED,
     FULLTEXT_SCAN_CORPUS_WARM,
@@ -216,6 +220,7 @@ pub const FULLTEXT_SCAN_GROUP_KEYS: [&str; 11] = [
     FULLTEXT_SCAN_CORPUS_COLD,
     FULLTEXT_SCAN_CORPUS_REBUILT,
     FULLTEXT_SCAN_CORPUS_STATEMENT_BUILT,
+    FULLTEXT_SCAN_CORPUS_DELTA,
     FULLTEXT_SCAN_CORPUS_DOCUMENTS,
     FULLTEXT_SCAN_BUILD_ENUMERATE_NS,
     FULLTEXT_SCAN_BUILD_READ_TOKENIZE_NS,

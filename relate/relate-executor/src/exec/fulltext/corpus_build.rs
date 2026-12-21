@@ -339,6 +339,22 @@ fn post_document(
     Ok(())
 }
 
+/// The indexed fields' statistics over just the documents `ids` (slot `i` is
+/// `ids[i]`, document base 0): the builder's own tokenization and statistics
+/// rules applied to a handful of documents, so an overlay over a stale corpus
+/// ([`super::delta`]) reads exactly what a rebuild would post for them.
+pub(super) fn tokenize_documents(
+    graph: &ExecGraph<'_>,
+    detail: &IndexDetailSpec,
+    index: Analyzer,
+    ids: &[i64],
+) -> relate_core::Result<Vec<FieldStats>> {
+    Ok(build_chunk_nodes(graph, detail, index, ids, 0)?
+        .into_iter()
+        .map(|chunk| chunk.stats)
+        .collect())
+}
+
 /// The node arm's chunk: each field's values arrive in one batched read
 /// through the executor's canonical batch path (ADR-0832) — one
 /// interning and one store dispatch per (chunk, field); the per-document

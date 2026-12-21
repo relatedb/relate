@@ -762,11 +762,13 @@ de-chunk the frames first, and inflate when gzip was negotiated.
   exact `Value` sweep and the binary companion each served, and the sweeps
   the filter-first pre-filter engaged, ADR-0894 — the companion's ids are approximate and its
   scores exact, recall set by the expansion factor, ADR-0801; the packed
-  matrix was deleted, ADR-0786), the ADR-0897 entries (the eleven `FulltextScan*` keys together on an operator that ran a fulltext scan:
+  matrix was deleted, ADR-0786), the ADR-0897 entries (the twelve `FulltextScan*` keys together on an operator that ran a fulltext scan:
   `FulltextScanPostingsRead`, `FulltextScanDocsScored`, `FulltextScanCorpusWarm`,
   `FulltextScanCorpusBuilt` (derived: the sum of the three build outcomes),
   `FulltextScanCorpusCold`, `FulltextScanCorpusRebuilt`,
-  `FulltextScanCorpusStatementBuilt`, `FulltextScanCorpusDocuments` and the
+  `FulltextScanCorpusStatementBuilt`, `FulltextScanCorpusDelta` (an exact-term
+  hit ranked from the stale cached corpus plus the edited documents, no build;
+  ADR-0973), `FulltextScanCorpusDocuments` and the
   nanosecond build phases `FulltextScanBuildEnumerateNs`,
   `FulltextScanBuildReadTokenizeNs`, `FulltextScanBuildAssembleNs`, ADR-0930;
   on a `COMBINE` operator `CombineFusedEntries`, `CombineFusedBytes` and a

@@ -109,7 +109,15 @@ fn first_at_or_after(postings: &[Posting], doc: u32) -> usize {
     postings.partition_point(|posting| posting.doc < doc)
 }
 
-impl DocTfIter<'_> {
+impl<'a> DocTfIter<'a> {
+    /// A stream with no entries: the stale list of a term the field never held.
+    pub(crate) fn empty() -> Self {
+        Self {
+            postings: [].iter(),
+            prev_end: 0,
+        }
+    }
+
     /// Skip every remaining posting whose document is below `doc`, so the
     /// next entry is the first at or past it (a binary search over the
     /// remaining headers, the `tf` of the entries after the skip unchanged:

@@ -12,7 +12,10 @@ use relate_executor::take_fulltext_corpus_builds;
 use relate_model::EntityKind;
 
 use crate::common;
-use common::fulltext::{answer, assert_agrees, oracle};
+use common::fulltext::{
+    answer, assert_agrees, entry_statements, oracle, procedure_answer as procedure,
+    search_answer as search,
+};
 use common::plan::assert_searches;
 
 /// How a statement reaches the index: the clause plans a `SEARCH` operator, the
@@ -34,20 +37,6 @@ fn reset_builds(labels: &[&str], properties: &[&str]) {
 
 fn q(text: &str) -> BTreeMap<String, Value> {
     common::values::params(&[("q", Value::String(text.into()))])
-}
-
-fn search(index: &str, label: &str) -> String {
-    format!(
-        "MATCH (n:{label}) SEARCH n IN (FULLTEXT INDEX {index} FOR $q LIMIT 10) \
-         SCORE AS score RETURN n.id, score"
-    )
-}
-
-fn procedure(index: &str) -> String {
-    format!(
-        "CALL db.index.fulltext.queryNodes('{index}', $q) \
-         YIELD node, score RETURN node.id, score"
-    )
 }
 
 /// Seed `count` nodes `(:label {id, body: 'common base w<i>'})` with a body index.
@@ -88,10 +77,11 @@ fn a_proven_miss_after_node_edits_does_not_rebuild_and_leaves_the_slot_dirty() {
     assert_eq!(builds(LABEL, BODY), 0, "absent before and after the edits");
 
     // The miss leaves dirt pending: a hit on an untouched node needs fresh
-    // BM25 statistics because other documents changed length.
+    // BM25 statistics because other documents changed length. It is ranked
+    // from the stale corpus plus the edited documents (ADR-0973), no rebuild.
     let hit = answer(&mut c, &stmt, &q("w9"));
     assert_eq!(hit.len(), 1);
-    assert_eq!(builds(LABEL, BODY), 1);
+    assert_eq!(builds(LABEL, BODY), 0);
     assert_eq!(hit, oracle(&mut c, &stmt, &q("w9")));
 
     // An edit that introduces the term is a hit, and a pinned reader at the
@@ -105,7 +95,7 @@ fn a_proven_miss_after_node_edits_does_not_rebuild_and_leaves_the_slot_dirty() {
     reset_builds(LABEL, BODY);
     let rows = answer(&mut c, &stmt, &q("needle"));
     assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), [1]);
-    assert_eq!(builds(LABEL, BODY), 1);
+    assert_eq!(builds(LABEL, BODY), 0);
     assert_eq!(rows, oracle(&mut c, &stmt, &q("needle")));
 }
 
@@ -189,31 +179,41 @@ fn miss_proof_covers_the_base_query_and_its_syntactic_perturbations() {
                              YIELD node, score RETURN node.id AS id, score";
     let procedure_open = "CALL db.index.fulltext.queryNodes('ft_jrn_shape', $q) \
                           YIELD node, score RETURN node.id AS id, score";
-    let shapes: Vec<(String, Entry, &str, bool)> = vec![
-        (base.to_owned(), Entry::Search, "needle", true),
-        (base.to_owned(), Entry::Search, "NEEDLE", true),
-        (base.to_owned(), Entry::Search, "needle ", true),
-        (literal.to_owned(), Entry::Search, "needle", true),
-        (inner_where.to_owned(), Entry::Search, "needle", true),
-        (with_analyzer.to_owned(), Entry::Search, "needle", true),
-        (limit_1024, Entry::Search, "needle", true),
-        (limit_1025, Entry::Search, "needle", true),
+    // `(statement, entry, term, proven miss, rebuilds)`
+    let shapes: Vec<(String, Entry, &str, bool, u64)> = vec![
+        (base.to_owned(), Entry::Search, "needle", true, 0),
+        (base.to_owned(), Entry::Search, "NEEDLE", true, 0),
+        (base.to_owned(), Entry::Search, "needle ", true, 0),
+        (literal.to_owned(), Entry::Search, "needle", true, 0),
+        (inner_where.to_owned(), Entry::Search, "needle", true, 0),
+        (with_analyzer.to_owned(), Entry::Search, "needle", true, 0),
+        (limit_1024, Entry::Search, "needle", true, 0),
+        (limit_1025, Entry::Search, "needle", true, 0),
         (
             procedure_bounded.to_owned(),
             Entry::Procedure,
             "needle",
             true,
+            0,
         ),
-        (procedure_open.to_owned(), Entry::Procedure, "needle", true),
-        // Shapes outside the proof decline into the rebuild, never a wrong answer.
-        (base.to_owned(), Entry::Search, "needle*", false),
-        (base.to_owned(), Entry::Search, "\"needle delta\"", false),
-        (base.to_owned(), Entry::Search, "needle~1", false),
-        (base.to_owned(), Entry::Search, "common needle", false),
-        (base.to_owned(), Entry::Search, "body:needle", false),
-        (base.to_owned(), Entry::Search, "(needle)", false),
+        (
+            procedure_open.to_owned(),
+            Entry::Procedure,
+            "needle",
+            true,
+            0,
+        ),
+        // Not a proven miss, but exact-term trees are ranked from the stale
+        // corpus plus the edited documents: no rebuild (ADR-0973).
+        (base.to_owned(), Entry::Search, "common needle", false, 0),
+        (base.to_owned(), Entry::Search, "body:needle", false, 0),
+        (base.to_owned(), Entry::Search, "(needle)", false, 0),
+        // Shapes the overlay does not correct rebuild, never a wrong answer.
+        (base.to_owned(), Entry::Search, "needle*", false, 1),
+        (base.to_owned(), Entry::Search, "\"needle delta\"", false, 1),
+        (base.to_owned(), Entry::Search, "needle~1", false, 1),
     ];
-    for (statement, entry, term, proven) in shapes {
+    for (statement, entry, term, proven, rebuilds) in shapes {
         // Every row starts from its own store: warm, then one committed edit
         // that keeps every query absent.
         let (_db, mut c) = seeded("FtJrnShape", "ft_jrn_shape", 40);
@@ -234,7 +234,7 @@ fn miss_proof_covers_the_base_query_and_its_syntactic_perturbations() {
         );
         assert_eq!(
             builds(LABEL, BODY),
-            u64::from(!proven),
+            rebuilds,
             "{term:?} via {statement}: proven = {proven}"
         );
         assert_eq!(
@@ -264,14 +264,7 @@ const QUERIES: &[&str] = &[
 /// Every query shape, via `SEARCH`, the bounded procedure and the open
 /// procedure, equals the fresh-corpus oracle.
 fn agrees_with_fresh_corpus(c: &mut Connection, index: &str, label: &str, step: &str) {
-    let statements = [
-        search(index, label),
-        format!(
-            "CALL db.index.fulltext.queryNodes('{index}', $q, {{limit: 10}}) \
-             YIELD node, score RETURN node.id, score"
-        ),
-        procedure(index),
-    ];
+    let statements = entry_statements(index, label);
     assert_agrees(c, &statements, QUERIES, step);
 }
 

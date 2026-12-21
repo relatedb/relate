@@ -28,6 +28,9 @@ public class PlanFulltextScan {
     public long corpusRebuilt;
     @JsonProperty("corpus_statement_built")
     public long corpusStatementBuilt;
+    /** Exact-term hits ranked from a stale cached corpus plus the edited documents (ADR-0973). */
+    @JsonProperty("corpus_delta")
+    public long corpusDelta;
     @JsonProperty("corpus_documents")
     public long corpusDocuments;
     @JsonProperty("build_enumerate_ms")

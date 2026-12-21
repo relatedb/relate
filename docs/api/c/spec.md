@@ -684,13 +684,15 @@ plan.
   score-first decline; the packed
   matrix was deleted, ADR-0786), `fulltext_scan` (`{postings_read,
   docs_scored, corpus_warm, corpus_built, corpus_cold, corpus_rebuilt,
-  corpus_statement_built, corpus_documents, build_enumerate_ms,
+  corpus_statement_built, corpus_delta, corpus_documents, build_enumerate_ms,
   build_read_tokenize_ms, build_assemble_ms}` — the fulltext scans' work
-  facts and how the corpus was served, ADR-0897, ADR-0930: `corpus_built` is
+  facts and how the corpus was served, ADR-0897, ADR-0930, ADR-0973: `corpus_built` is
   the derived sum of the three build outcomes; `corpus_cold` is
   the first build of an index in the shared cache, `corpus_rebuilt` a rebuild
   after a write, `corpus_statement_built` a build the statement ran because the
-  shared cache could not serve its snapshot; `corpus_documents` and the three
+  shared cache could not serve its snapshot, `corpus_delta` an exact-term hit
+  ranked from the stale cached corpus plus the documents edited since it was
+  built (no build ran); `corpus_documents` and the three
   `build_*_ms` phase times cover those builds and are `0` when none ran, a
   build that ran never reports a `0` phase), `combine` (`{fused_entries, fused_bytes, sources: [{source,
   kind, index, candidates, vector_scan | fulltext_scan}]}` — on a `COMBINE`

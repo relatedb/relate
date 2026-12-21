@@ -35,6 +35,9 @@ fn store() -> relate::Connection {
 
 const SEARCH: &str = "MATCH (n:Doc) SEARCH n IN (FULLTEXT INDEX ft FOR 'alpha' LIMIT 5) \
                       SCORE AS s RETURN n.id AS id";
+/// A prefix query: the delta overlay corrects exact terms only.
+const PREFIX_SEARCH: &str = "MATCH (n:Doc) SEARCH n IN (FULLTEXT INDEX ft FOR 'alph*' LIMIT 5) \
+                             SCORE AS s RETURN n.id AS id";
 
 /// The node-level fulltext group of a PROFILE result, `None` when no
 /// operator carries one.
@@ -94,9 +97,24 @@ fn cold_then_hit_then_rebuild_after_an_edit() {
 
     assert_warm(profile(&mut c, SEARCH));
 
+    // An exact-term hit after an edit is ranked from the stale corpus plus
+    // the edited document: neither warm nor built (ADR-0973).
     c.query("MATCH (n:Doc {id: 0}) SET n.body = 'edited alpha'")
         .unwrap();
-    let rebuilt = profile(&mut c, SEARCH);
+    let delta = profile(&mut c, SEARCH);
+    assert_eq!(delta.corpus_delta, 1, "{delta:?}");
+    assert_eq!(
+        (
+            delta.corpus_warm,
+            delta.corpus_builds(),
+            delta.corpus_documents
+        ),
+        (0, 0, 0),
+        "{delta:?}"
+    );
+
+    // A shape the overlay does not correct rebuilds the corpus.
+    let rebuilt = profile(&mut c, PREFIX_SEARCH);
     assert_built(rebuilt, DOCS as u64);
     assert_eq!(
         (rebuilt.corpus_cold, rebuilt.corpus_rebuilt),
@@ -228,8 +246,10 @@ fn a_combine_attributes_corpus_builds_to_each_source() {
         panic!("two sources: {after:?}");
     };
     assert_warm(*first);
-    assert_built(*second, 10);
-    assert_eq!((second.corpus_cold, second.corpus_rebuilt), (0, 1));
+    // The edited index's exact-term source is ranked from the stale corpus
+    // plus the edited document (ADR-0973), not rebuilt.
+    assert_eq!(second.corpus_delta, 1, "{second:?}");
+    assert_eq!(second.corpus_builds(), 0, "{second:?}");
 
     // The plan document spells the same record fields.
     let result = c.query(statement).unwrap();
@@ -240,6 +260,7 @@ fn a_combine_attributes_corpus_builds_to_each_source() {
         "corpus_cold",
         "corpus_rebuilt",
         "corpus_statement_built",
+        "corpus_delta",
         "corpus_documents",
         "build_enumerate_ms",
         "build_read_tokenize_ms",
