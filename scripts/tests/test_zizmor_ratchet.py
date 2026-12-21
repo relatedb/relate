@@ -6,6 +6,9 @@ Run: python3 scripts/tests/test_zizmor_ratchet.py
 from __future__ import annotations
 
 import json
+import os
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "zizmor_ratchet.py"
 BASELINE = ROOT / ".github" / "zizmor-baseline.json"
+SEEDED = ROOT / "scripts" / "tests" / "fixtures" / "zizmor-seeded" / "seeded.yml"
 
 
 def finding(ident: str, path: str, *route, row: int = 1) -> dict:
@@ -153,6 +157,52 @@ class Exemption(RatchetCase):
         done = self.run_script("check", [self.a, unpinned], self.baseline)
         self.assertEqual(done.returncode, 1)
         self.assertIn("unpinned-uses", done.stderr)
+
+
+class Recall(unittest.TestCase):
+    """The pinned zizmor still reports every seeded defect, by rule id and step.
+
+    The ratchet only ever sees what zizmor reports, so a zizmor release that
+    quietly stops reporting a rule would read as a clean tree. The fixture
+    (never run, and outside .github/, so the ratchet's scan never sees it)
+    seeds one instance of each pattern the repository relies on zizmor for.
+    ZIZMOR names the command (the CI job's pinned one); without it, or a
+    `zizmor` on PATH, the test skips, unless ZIZMOR_REQUIRED=1 (CI) makes
+    that a failure.
+    """
+
+    # (rule id, step index, why the repository relies on it)
+    EXPECTED = [
+        ("template-injection", 2, "a PR title expanded into `run`"),
+        ("dangerous-triggers", None, "a pull_request_target workflow (here with a head checkout)"),
+        ("unpinned-uses", 1, "an unpinned third-party action"),
+        ("artipacked", 0, "persist-credentials left at its default"),
+    ]
+
+    def findings(self) -> list[tuple[str, int | None]]:
+        command = os.environ.get("ZIZMOR") or ("zizmor" if shutil.which("zizmor") else None)
+        if command is None:
+            if os.environ.get("ZIZMOR_REQUIRED") == "1":
+                self.fail("ZIZMOR_REQUIRED=1 but no zizmor command: set ZIZMOR or put zizmor on PATH")
+            self.skipTest("no zizmor command (set ZIZMOR, e.g. `uvx zizmor@1.33.1`)")
+        done = subprocess.run(
+            [*shlex.split(command), "--offline", "--format", "json", str(SEEDED.relative_to(ROOT))],
+            cwd=ROOT, capture_output=True, text=True, check=False,
+        )
+        found = []
+        for item in json.loads(done.stdout):
+            route = item["locations"][0]["symbolic"]["route"]["route"]
+            steps = [list(step.values())[0] for step in route]
+            index = steps[steps.index("steps") + 1] if "steps" in steps else None
+            found.append((item["ident"], index))
+        return found
+
+    def test_every_seeded_defect_is_reported(self):
+        found = self.findings()
+        for rule, index, why in self.EXPECTED:
+            with self.subTest(rule=rule):
+                hit = [f for f in found if f[0] == rule and (index is None or f[1] == index)]
+                self.assertTrue(hit, f"zizmor no longer reports {rule} ({why}); it reported {sorted(set(found))}")
 
 
 if __name__ == "__main__":
