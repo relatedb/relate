@@ -2631,7 +2631,7 @@ conn.query("RETURN 1 AS n")?; // the connection stays usable
 
 ### Statement timeout (ADR-0692)
 
-The budget bounds the whole statement, planning included: a statement still being parsed, bound or planned when the deadline passes (or a host cancel arrives) is stopped the same way and returns the same error, not only one that is executing (ADR-0979).
+The budget bounds the whole statement, planning included: a statement still being parsed, bound or planned when the deadline passes (or a host cancel arrives) is stopped the same way and returns the same error, not only one that is executing (ADR-0979); this includes the plan-only `classify` and `explain_plan`, which run under the connection's statement timeout.
 
 ```rust
 use std::time::Duration;

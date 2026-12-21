@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use super::cache::CacheUse;
 use super::render::RenderFacts;
 use super::Connection;
-use crate::{QueryResult, Result, Value};
+use crate::{CancelToken, QueryResult, Result, Value};
 
 impl Connection {
     /// Plan a statement and return its plan tree (ADR-0344) without
@@ -26,8 +26,21 @@ impl Connection {
     /// that cannot be planned fails with the same typed error `EXPLAIN`
     /// reports, and a planned write leaves the graph untouched.
     pub fn explain_plan(&mut self, cypher: &str) -> Result<crate::PlanNode> {
-        let result = self.dispatch_plan_only(|conn| conn.plan_body(cypher));
-        self.plan_only_epilogue(result, cypher)
+        self.explain_plan_under(cypher, &CancelToken::new())
+    }
+
+    /// [`Self::explain_plan`] under `token`: the connection's statement
+    /// deadline and cancel handle are armed over it, and the planning walks
+    /// poll it (ADR-0979), so a plan-only statement is bounded like a
+    /// running one.
+    pub(super) fn explain_plan_under(
+        &mut self,
+        cypher: &str,
+        token: &CancelToken,
+    ) -> Result<crate::PlanNode> {
+        let _armed = self.arm_polled_sources(token);
+        let result = self.dispatch_plan_only(|conn| conn.plan_body(cypher, token));
+        self.plan_only_epilogue(result, cypher, token)
     }
 
     /// Classify a statement without executing it (ADR-0773): the
@@ -91,8 +104,21 @@ impl Connection {
         cypher: &str,
         params: BTreeMap<String, Value>,
     ) -> Result<QueryResult> {
-        let result = self.dispatch_plan_only(|conn| conn.classify_body(cypher, &params));
-        self.plan_only_epilogue(result, cypher)
+        self.classify_under(cypher, params, &CancelToken::new())
+    }
+
+    /// [`Self::classify`] under `token` (the [`Self::explain_plan_under`]
+    /// shape): the gate classification the HTTP `READ` transaction and the
+    /// MCP tools run is bounded by the statement deadline too.
+    pub(super) fn classify_under(
+        &mut self,
+        cypher: &str,
+        params: BTreeMap<String, Value>,
+        token: &CancelToken,
+    ) -> Result<QueryResult> {
+        let _armed = self.arm_polled_sources(token);
+        let result = self.dispatch_plan_only(|conn| conn.classify_body(cypher, &params, token));
+        self.plan_only_epilogue(result, cypher, token)
     }
 
     /// The one worker dispatch of a plan-only body (`explain_plan`,
@@ -120,13 +146,22 @@ impl Connection {
     /// explicit transaction's scratch in an unknown state; fail it like
     /// any other query error. Planning admits no read, so the health check
     /// always applies.
-    fn plan_only_epilogue<T>(&mut self, result: Result<T>, statement: &str) -> Result<T> {
+    fn plan_only_epilogue<T>(
+        &mut self,
+        result: Result<T>,
+        statement: &str,
+        token: &CancelToken,
+    ) -> Result<T> {
         if result.is_err() {
             self.fail_txn();
         }
         self.inner.check_healthy()?;
         // ADR-0824: the one place a plan-only error learns its position.
-        result.map_err(|error| error.resolve_position(statement))
+        // A cancellation the statement deadline caused is its timeout.
+        result.map_err(|mut error| {
+            self.rewrite_deadline(token, &mut error);
+            error.resolve_position(statement)
+        })
     }
 
     /// The plan body, run on the connection's worker thread (ADR-0259):
@@ -136,10 +171,15 @@ impl Connection {
     /// plan cache (no lookup, no insert) so the tree keeps spelling the
     /// statement as written — a cached, auto-parameterized plan would
     /// render `$__AUTO_*__` in its seek lines.
-    fn plan_body(&mut self, cypher: &str) -> Result<crate::PlanNode> {
+    fn plan_body(&mut self, cypher: &str, token: &CancelToken) -> Result<crate::PlanNode> {
         let params = BTreeMap::new();
-        let admission =
-            self.admit_statement(cypher, &params, CacheUse::Bypass, web_time::Instant::now())?;
+        let admission = self.admit_running(
+            cypher,
+            &params,
+            CacheUse::Bypass,
+            web_time::Instant::now(),
+            token,
+        )?;
         let _read = self.inner.read_guard()?;
         let stats = crate::stats::GraphPatternStats::new(&self.inner.graph, &params);
         Ok(crate::plan_node::plan_tree(&admission.facts.plan.logical, &stats).root)
@@ -156,16 +196,14 @@ impl Connection {
         &mut self,
         cypher: &str,
         params: &BTreeMap<String, Value>,
+        token: &CancelToken,
     ) -> Result<QueryResult> {
         // Classification never runs the statement, so safe mode's shape
         // rules, which govern running, do not bind it: a shape they refuse
         // still reports its query type.
-        let admission = self.admit_waiving_safe_mode(
-            cypher,
-            params,
-            CacheUse::Bypass,
-            web_time::Instant::now(),
-        )?;
+        let admission = self.bounded_planning(token, |conn| {
+            conn.admit_waiving_safe_mode(cypher, params, CacheUse::Bypass, web_time::Instant::now())
+        })?;
         self.explain_run(cypher, params, &RenderFacts::from(&admission))
     }
 }

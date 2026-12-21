@@ -69,14 +69,10 @@ fn a_drained_commit_carries_the_drains_deadline_into_its_gate() {
         .drain_commit(&shared, super::TxnMode::Explicit, &token)
         .unwrap()
         .expect("the transaction wrote");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !token.timed_out() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the drain armed the statement deadline"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    relate_test_support::planning_cancel::wait_timed_out(
+        &token,
+        "the drain armed the statement deadline",
+    );
     let error = conn
         .rewriting_deadline(&token, || token.check())
         .expect_err("the gate's cancellation check sees the timeout");

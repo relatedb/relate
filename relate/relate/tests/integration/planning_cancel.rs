@@ -7,20 +7,13 @@
 use std::collections::BTreeMap;
 
 use relate::CancelToken;
+use relate_test_support::planning_cancel::{expired_token, nested_exists};
 
 use crate::common;
 
 use common::cancel::assert_cancelled;
 use common::fixtures::connection;
 use common::rows::scalar_one;
-
-fn nested_exists(depth: usize) -> String {
-    format!(
-        "RETURN {}1{}",
-        "EXISTS { RETURN ".repeat(depth),
-        " }".repeat(depth)
-    )
-}
 
 #[test]
 fn a_statement_cancelled_before_planning_ends_at_the_boundary_and_the_next_one_runs() {
@@ -32,19 +25,6 @@ fn a_statement_cancelled_before_planning_ends_at_the_boundary_and_the_next_one_r
         .expect_err("a cancelled statement must not plan or run");
     assert_cancelled(&error, "planning boundary");
     assert_eq!(scalar_one(&mut c, "RETURN 1 AS one"), relate::Value::Int(1));
-}
-
-/// A token whose statement deadline has already passed: the deadline's own
-/// timer fires it (the wait is for the event, never a measured duration).
-fn expired_token() -> CancelToken {
-    let token = CancelToken::new();
-    let _armed = relate_core::deadline::arm(&token, Some(std::time::Duration::from_millis(1)));
-    let give_up = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !token.timed_out() {
-        assert!(std::time::Instant::now() < give_up, "the deadline fires");
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    token
 }
 
 /// The deadline's cause survives the planning boundary: a statement whose

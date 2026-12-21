@@ -89,10 +89,14 @@ booleans.
   one poll stride of the token firing, on every surface.
 - The walk gains one thread-local access per visited body when armed (a
   counter bump; the token is read every 64th body).
-- The plan-only paths (`classify`, `explain_plan`, which the read gates of the network surfaces use) carry no statement token and are not armed: planning there is still unbounded. Giving them a token is a follow-up on the same mechanism.
+- The plan-only paths (`classify`, `explain_plan`) were not armed by the first change; see Later references.
 - A planning stage that does not use the shared descent (a hand recursion,
   the parser) is bounded only by the boundary check after it; each such
   stage found superlinear is given its own poll point on the same
   mechanism.
 - No wire or API shape changes: the existing `Cancelled` / `TimedOut`
   errors, now also raised for a statement cancelled while planning.
+
+## Later references
+
+- `classify` and `explain_plan` (the HTTP `READ` gate and the MCP tools plan through `classify`) now run under a statement token: the connection's statement deadline and cancel handle are armed over it and the same planning poll is armed around their admission, so they end at the planning boundary with `TimedOut` / `Cancelled` like a running statement. No signature changes; the mechanism is this ADR's.

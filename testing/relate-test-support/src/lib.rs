@@ -47,6 +47,7 @@ pub mod markdown_vault;
 pub mod nested_eval;
 pub mod peak_pool;
 pub mod plan_rung;
+pub mod planning_cancel;
 #[cfg(feature = "pokec")]
 pub mod pokec;
 pub mod preview;

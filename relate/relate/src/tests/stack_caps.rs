@@ -24,6 +24,7 @@ use crate::{
 use relate_error::SYNTAX_ERROR_CODE;
 use relate_parser::parser::{MAX_NESTING_DEPTH, MAX_QUERY_BYTES};
 use relate_test_support::cap_table::{assert_table_well_formed, judge, Expectation};
+use relate_test_support::planning_cancel::{nested as nested_subquery, Subquery};
 use relate_test_support::run_with_stack;
 use relate_test_support::values::wrapped_in_lists;
 
@@ -194,19 +195,15 @@ fn rows() -> Vec<Row> {
             format!("WITH {{a:null}} AS n RETURN n{}", ".a".repeat(n))
         }),
         Row::new("nesting: EXISTS subquery expression", nested(2), |n| {
-            format!("RETURN {}1{}", "EXISTS { RETURN ".repeat(n), " }".repeat(n))
+            nested_subquery(Subquery::Exists, n)
         })
         .answering(|_| Value::Bool(true)),
         Row::new("nesting: COUNT subquery expression", nested(2), |n| {
-            format!("RETURN {}1{}", "COUNT { RETURN ".repeat(n), " }".repeat(n))
+            nested_subquery(Subquery::Count, n)
         })
         .answering(|_| Value::Int(1)),
         Row::new("nesting: COLLECT subquery expression", nested(2), |n| {
-            format!(
-                "RETURN {}1{}",
-                "COLLECT { RETURN ".repeat(n),
-                " }".repeat(n)
-            )
+            nested_subquery(Subquery::Collect, n)
         })
         .answering(|n| wrapped_in_lists(Value::Int(1), n)),
         Row::new("nesting: DEFINE PROCEDURE body", nested(2), |n| {

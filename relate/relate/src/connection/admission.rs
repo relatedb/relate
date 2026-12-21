@@ -183,13 +183,26 @@ impl Connection {
         started: Instant,
         token: &CancelToken,
     ) -> Result<Admission> {
+        self.bounded_planning(token, |conn| {
+            conn.admit_statement(cypher, params, cache, started)
+        })
+    }
+
+    /// Run `plan` — an admission or a plan-only body, anything that parses,
+    /// lowers, binds and plans — with `token` armed as the thread's planning
+    /// poll (ADR-0979). The cancellation is checked before the result is
+    /// surfaced: a walk pruned mid-plan can leave an error of its own (a
+    /// half-built plan failing validation), which must not mask the
+    /// statement's cancellation or timeout.
+    pub(super) fn bounded_planning<T>(
+        &mut self,
+        token: &CancelToken,
+        plan: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
         let _planning = relate_core::arm_planning_poll(token);
-        let admission = self.admit_statement(cypher, params, cache, started);
-        // The cancellation first: a walk pruned mid-admission can leave an
-        // error of its own (a half-built plan failing validation), which
-        // must not mask the statement's cancellation or timeout.
+        let planned = plan(self);
         relate_core::check_planning()?;
-        admission
+        planned
     }
 
     /// [`Self::admit_statement`] with safe mode's shape rules waived, for

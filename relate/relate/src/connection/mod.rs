@@ -19,6 +19,8 @@ mod cancel_handle;
 mod columns;
 mod outcome;
 mod plan;
+#[cfg(test)]
+mod plan_tests;
 mod render;
 mod reservation;
 #[cfg(not(target_arch = "wasm32"))]

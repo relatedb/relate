@@ -8,38 +8,34 @@
 use crate::common;
 
 use relate::Value;
+use relate_test_support::planning_cancel::{nested, Subquery};
+use relate_test_support::values::wrapped_in_lists;
 
 use common::fixtures::connection;
 use common::plan::plan;
 use common::rows::{run, scalar};
 
-fn nested(open: &str, depth: usize) -> String {
-    format!("RETURN {}1{}", open.repeat(depth), " }".repeat(depth))
-}
-
 #[test]
 fn nested_exists_at_depth_100_answers() {
     let mut c = connection();
-    let q = nested("EXISTS { RETURN ", 100);
+    let q = nested(Subquery::Exists, 100);
     assert_eq!(scalar(&mut c, &q), Value::Bool(true));
 }
 
 #[test]
 fn nested_count_at_depth_100_answers() {
     let mut c = connection();
-    let q = nested("COUNT { RETURN ", 100);
+    let q = nested(Subquery::Count, 100);
     assert_eq!(scalar(&mut c, &q), Value::Int(1));
 }
 
 #[test]
 fn nested_collect_at_depth_100_answers() {
     let mut c = connection();
-    let q = nested("COLLECT { RETURN ", 100);
-    let shallow = scalar(&mut c, &nested("COLLECT { RETURN ", 2));
-    // The shallow answer is the nested list the body structure implies;
-    // depth 100 is the same shape wrapped further, and returns.
-    assert!(matches!(shallow, Value::List(_)));
-    assert!(matches!(scalar(&mut c, &q), Value::List(_)));
+    assert_eq!(
+        scalar(&mut c, &nested(Subquery::Collect, 100)),
+        wrapped_in_lists(Value::Int(1), 100)
+    );
 }
 
 /// A nested correlated subquery still reads its outer names: the single walk
