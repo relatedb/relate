@@ -1,3 +1,22 @@
+//! Process-wide assumption: this binary holds exactly ONE test, because it
+//! asserts the process high-water RSS (`process_peak_rss_bytes`); a sibling
+//! test on another thread of the same process would add its own peak to the
+//! measurement. Do not add tests here; give another RSS gate its own file.
+//! The RSS property is allocator-retention specific (mimalloc's purge delay),
+//! so it is isolated, not replaced by a counting-allocator proxy.
+//!
+//! NIGHTLY ONLY (`#[ignore]`, run by the `open-peak-rss` lane of
+//! `background-cadences.yml` with `-- --ignored`): the peak is not
+//! reproducible run to run, so it cannot gate a PR (no flaky gates). The
+//! mimalloc default purge delay is wall-clock, and the four test threads and
+//! four load threads interleave differently each run. Measured peak/held
+//! ratios against the 2.0 bound (held bytes identical, 227,213,088): macOS
+//! plain 1.573..1.756, nextest 1.653..1.773; Linux arm64 plain 1.714..1.888,
+//! nextest 1.628..1.822. mimalloc's own `mi_process_info` peak commit is not
+//! reproducible either: 387.5..405.0 MB with 4+4 threads, 286.3..336.2 MB
+//! with 1+1. The bound is deliberately not widened. The allocator-independent
+//! open budget stays per PR in `integration/open_peak_rss.rs`.
+//!
 //! Multi-store open peak RSS gate (ADR-0664): many stores opened and closed
 //! on four threads under the default mimalloc allocator keep the process
 //! high-water RSS within twice the steady-state memory they hold.
@@ -13,9 +32,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use relate::test_opts::writable;
-use relate::{Database, OpenOptions, SnapshotCodecKind, Value};
+use relate::{Database, OpenOptions, Value};
 use relate_test_support::sampling::process_peak_rss_bytes;
-use relate_test_support::{copy_dir_all, uri, walk_tree};
+use relate_test_support::{copy_dir_all, uri};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -78,6 +97,7 @@ fn check(db: &Database) -> u64 {
 }
 
 #[test]
+#[ignore = "nightly only: process peak RSS is not reproducible run to run; see the module docs"]
 fn concurrent_open_churn_keeps_peak_rss_within_twice_the_held_state() {
     assert_ne!(
         std::env::var("MIMALLOC_PURGE_DELAY").as_deref(),
@@ -136,58 +156,4 @@ fn concurrent_open_churn_keeps_peak_rss_within_twice_the_held_state() {
         peak <= 2 * held,
         "peak RSS {peak} exceeds twice the held steady state {held}"
     );
-}
-
-/// The open's transient budget over the snapshot's own bytes (ADR-0664,
-/// ADR-0555): everything an open holds beyond the store's persisted bytes
-/// — the staged install slices, the rebuild's partitions, the label cache
-/// — is a fixed budget, not a multiple of the store. The load charges the
-/// snapshot text and the staged slices (the same charge the rebuild's row
-/// buffers take), so the reported peak is that real budget: whatever the
-/// row count, it stays within one bound over the snapshot's bytes. The
-/// JSON codec is forced beside the build's default (Parquet in a default
-/// build), so the streaming loader's budget is gated in every build.
-#[test]
-fn open_peak_over_the_snapshots_own_bytes_is_a_fixed_budget() {
-    let root = tempfile::tempdir().unwrap();
-    for codec in [Some(SnapshotCodecKind::Json), None] {
-        for items in [2_000, 40_000] {
-            let path = root.path().join(format!("store-{items}-{:?}", codec));
-            {
-                let db = Database::open_with(
-                    uri(&path),
-                    OpenOptions {
-                        snapshot_codec: codec,
-                        ..writable()
-                    },
-                )
-                .unwrap();
-                db.connect()
-                    .unwrap()
-                    .execute(&format!(
-                        "UNWIND range(1, {items}) AS i \
-                         CREATE (:Item {{id: i}})-[:NEXT]->(:Leaf {{id: i}})"
-                    ))
-                    .unwrap();
-                db.checkpoint().unwrap();
-            }
-            let mut snapshot_bytes = 0u64;
-            walk_tree(&path, |file, _| {
-                snapshot_bytes += std::fs::metadata(file).unwrap().len();
-            });
-            let db = Database::open_with(
-                uri(&path),
-                OpenOptions {
-                    snapshot_codec: codec,
-                    ..writable()
-                },
-            )
-            .unwrap();
-            let peak = db.open_peak_transient_bytes();
-            assert!(
-                peak <= snapshot_bytes + 8 * 1024 * 1024,
-                "codec={codec:?} items={items}: peak {peak} over snapshot {snapshot_bytes}"
-            );
-        }
-    }
 }

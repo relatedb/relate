@@ -51,7 +51,10 @@ a process with the other tests would change what it tests. Under plain
   window (`BatchEnv`), or a pinned `common::env_seam::EnvSeamWindow`. `Database::open` reads these variables, so a sibling
   test would observe the change — including one that opens a `Database`
   directly instead of through `common::env_seam`.
-- it samples process-wide state, such as RSS.
+- it samples process-wide state, such as RSS. Such a file holds exactly one
+  test (`open_peak_rss_churn.rs`): two tests in one process would add their
+  peaks together. That one is also `#[ignore]`d and runs nightly (see
+  [`cadences.md`](cadences.md)), since the RSS peak is not reproducible.
 - it re-executes its own test binary as a child.
 - it uses the test crate root as its own (`crate::` paths, `#[path]`
   submodules), as `constraint_validation.rs` does.

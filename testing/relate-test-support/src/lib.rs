@@ -253,6 +253,18 @@ pub fn walk_tree<T>(
     out
 }
 
+/// Total bytes of every file under `root`; a missing `root` is 0. A symlink
+/// counts as its own entry (its link length), never its target, matching
+/// `walk_tree`, which does not follow links: a link to a large file or back
+/// into the tree neither inflates the sum nor loops.
+pub fn tree_bytes(root: &std::path::Path) -> u64 {
+    walk_tree(root, |file, _| {
+        std::fs::symlink_metadata(file).unwrap().len()
+    })
+    .into_iter()
+    .sum()
+}
+
 /// Copy the directory tree at `from` to `to` (created, with its parents):
 /// every regular file byte for byte, subdirectories included, in the one
 /// tree walk ([`fs_snapshot::visit_tree_entries`]) every tree reader here
@@ -635,5 +647,22 @@ mod tests {
             "the panic path restores too"
         );
         std::env::remove_var(VAR);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tree_bytes_tests {
+    use super::*;
+
+    #[test]
+    fn a_symlink_counts_as_itself_not_its_target() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("big"), vec![0u8; 100_000]).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(dir.path().join("big"), &link).unwrap();
+        let link_len = std::fs::symlink_metadata(&link).unwrap().len();
+        assert!(link_len < 4096);
+        assert_eq!(tree_bytes(dir.path()), 100_000 + link_len);
+        assert_eq!(tree_bytes(&dir.path().join("missing")), 0);
     }
 }

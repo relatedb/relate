@@ -30,6 +30,7 @@ merge.
 | wasm | `wasm` job: the two wasm32 `cargo check`s | `wasm-full`: headless-Firefox browser smokes, release-wasm bundle (ADR-0100), API examples | 6-hourly (:17) |
 | Multi-OS sweep | `os-smoke` (macOS), `os-filesystem` + `os-surface` (Windows): the OS-dependent delta — storage filesystem depth + one-query surface smokes | `os-sweep` (macOS + Windows): storage depth plus the **complete** surface harness suites (MCP stdio, Bolt, HTTP, CLI e2e bundles) | 6-hourly (:17) |
 | Proptest elevated counts | `test` job: storage property suites at the default 256 cases | `proptest-nightly.yml`: 10000 in-memory / 1024 recovery cases (ADR-0268) | nightly 03:00 UTC |
+| Open churn peak RSS (ADR-0664) | the fixed-budget `open_peak_transient_bytes` test in the shared integration binary (deterministic) | `open-peak-rss`: `open_peak_rss_churn`, `#[ignore]`d per PR, run with `-- --ignored` (process RSS peak varies run to run, so it cannot gate) | nightly 03:30 UTC |
 | Graph examples | (docs lanes) | `graph-examples-nightly.yml` | nightly |
 | Metamorphic query mutation | none (new lane; nothing was trimmed from a PR gate) | `metamorphic-nightly.yml`: pinned regression seeds gate, the daily seed explores (ADR-0962) | nightly 03:40 UTC |
 

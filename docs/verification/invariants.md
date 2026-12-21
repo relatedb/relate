@@ -308,9 +308,14 @@ Checks:
   `closed_expression_memory.rs`, `write_barrier_charge.rs` (same directory),
   `relate/relate-executor/src/exec/aggregate_charge_tests.rs`: per-site
   charge examples.
-- `relate/relate/tests/open_peak_rss.rs`: open peak over the snapshot's own
+- `relate/relate/tests/integration/open_peak_rss.rs`: open peak over the snapshot's own
   bytes is a fixed budget (open-time RSS, not a statement charge; adjacent
   evidence).
+- `relate/relate/tests/open_peak_rss_churn.rs`: multi-store open churn keeps
+  process peak RSS within twice the held state (ADR-0664). One test per
+  binary: the high-water RSS is process-wide, so a sibling test's peak would
+  count toward the bound. Nightly only (`open-peak-rss` lane, `--ignored`):
+  the peak is not run-to-run reproducible, so it is no per-PR gate.
 - `baselines/memory-controls.json`: the `memory-controls` CI job compares
   against the frozen envelope; an envelope miss only warns, a behavioural
   miss fails. `baselines/memory-shape-loadtest.json`: local

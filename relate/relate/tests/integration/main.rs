@@ -234,6 +234,7 @@ mod ontology_procedures;
 mod ontology_store;
 mod ontology_tools;
 mod ontology_transaction_rules;
+mod open_peak_rss;
 mod optional_degree_count_and_union_profile;
 mod order_by_function_case_match;
 mod order_by_id_scan_order;

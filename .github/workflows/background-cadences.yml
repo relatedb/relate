@@ -343,6 +343,27 @@ jobs:
       - name: Identity fixtures, full scale
         run: RELATE_FULL_DATA=1 cargo test --release -p relate-datasets --test identity -- --ignored
 
+  # The ADR-0664 multi-store open churn RSS gate. It asserts the process
+  # high-water RSS against 2x the held state under mimalloc's default purge
+  # delay; that peak is not reproducible run to run (wall-clock purge timing
+  # and thread interleaving), so it is `#[ignore]`d in the per-PR lanes and
+  # runs here, where a red run files a ticket instead of blocking a PR. The
+  # allocator-independent open budget (`open_peak_transient_bytes`) stays a
+  # per-PR test in the shared integration binary. The bound is not widened.
+  open-peak-rss:
+    name: Open churn peak RSS (ADR-0664)
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '30 3 * * *'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          cache-shared-key: open-peak-rss
+      - name: Open churn peak RSS gate
+        run: cargo test --locked -p relate --test open_peak_rss_churn -- --ignored --nocapture
+
   # The baseline image pins (REL8-2081): the pins in
   # scripts/baseline-env.sh keep the ADR-0071 class stable, so a moved
   # upstream tag is not a build failure — the lanes still resolve the pinned
