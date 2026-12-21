@@ -977,6 +977,9 @@ jobs:
           ACTIONS_RESULTS_URL: ${{ steps.cache-service.outputs.results-url }}
           ACTIONS_CACHE_SERVICE_V2: "on"
           SCCACHE_IDLE_TIMEOUT: "0"
+          # PRs read main's warm objects and write none ("PRs read, main
+          # writes", docs/testing/build-caches.md).
+          SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'pull_request' && 'READ_ONLY' || 'READ_WRITE' }}
         with:
           sccache: "true"
           free-disk: "false"
@@ -1796,6 +1799,8 @@ jobs:
           # artifacts were never cached and recompiled every run.
           cache-shared-key: smoke-v1
           cache-save-if-cold-only: "true"
+          # PRs restore main's entry and never save a copy of it.
+          cache-save-main-only: "true"
           cache-workspace-crates: "true"
           cache-target: loadtest-smoke
 

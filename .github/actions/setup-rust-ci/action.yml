@@ -59,6 +59,13 @@ inputs:
       Save the shared key only on a cold miss (last-writer-wins race
       avoidance between parallel lanes sharing one key).
     default: "false"
+  cache-save-main-only:
+    description: >-
+      Save the shared key only on a push to the default branch; every other
+      ref restores and never saves ("PRs read, main writes",
+      docs/testing/build-caches.md). Without it a lock change makes main and
+      each PR in flight save their own copy of the same entry.
+    default: "false"
   cache-workspace-crates:
     description: >-
       Cache the workspace crates' artifacts, not only third-party deps — the
@@ -158,7 +165,7 @@ runs:
       id: cache-shared
       with:
         shared-key: ${{ inputs.cache-shared-key }}
-        save-if: ${{ inputs.cache-save-if-cold-only != 'true' || steps.cache-shared.outputs.cache-hit != 'true' }}
+        save-if: ${{ (inputs.cache-save-if-cold-only != 'true' || steps.cache-shared.outputs.cache-hit != 'true') && (inputs.cache-save-main-only != 'true' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
         cache-workspace-crates: ${{ inputs.cache-workspace-crates }}
 
     # Plain variant: default content-hash key, default save behavior.

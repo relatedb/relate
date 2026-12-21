@@ -293,6 +293,28 @@ cold-compiled the full dependency tree per release.
   rotates the rust-cache lock-hash — the stale-generation restore plus
   sccache is the expected warm shape, same as the shared-key families).
 
+### Who writes a cache entry: PRs read, main writes
+
+A cache entry belongs to the ref that saved it, and a pull request restores
+`main`'s entries but not another PR's. When `Cargo.lock` changes, the key
+changes: `main` and every PR in flight start cold together, and each saves
+its own copy of the same entry. Lock changes land about three times a day, so
+each one costs `(1 + PRs in flight)` copies of the entry until LRU removes
+them. On 2026-12-21 the repository held 11.6 GB against GitHub's 10 GB limit;
+the seven open PR refs held 4.7 GB of it, 3.3 GB of that four extra copies of
+the 0.82 GB `smoke-v1` entry and 1.1 GB the PRs' own sccache objects.
+
+The rule for a shared-key lane: **PRs read, main writes.**
+
+- `cache-save-main-only: "true"` (preamble and `gosonic` input) makes the
+  shared key save only on a push to the default branch. `loadtest-smoke` sets
+  it; a PR in the window before `main` has saved is cold once, as before.
+- The Swift lane sets `SCCACHE_GHA_RW_MODE=READ_ONLY` on `pull_request`: a PR
+  reads `main`'s warm objects and writes none. Its own re-run no longer hits
+  objects the first run wrote; the PR that introduced this records that cost.
+- The other shared-key lanes (`dev`, `release`, `corpus`, the OS lanes) hold
+  one copy each today; a new shared-key lane should set the flag from the start.
+
 ### The Swift lane
 
 The `swift` lane (`make test-swift`) builds the same five release
