@@ -537,3 +537,9 @@ fn setting_a_null_bit_past_the_column_panics() {
 fn a_column_built_from_disagreeing_parts_panics() {
     Column::from_parts(NullBitmap::new(2), ColumnData::Int(vec![1]));
 }
+
+#[test]
+#[should_panic(expected = "a chunk's names and columns agree in count")]
+fn a_chunk_built_from_disagreeing_names_and_columns_panics() {
+    Chunk::from_columns(&["a".to_string()], Vec::new());
+}

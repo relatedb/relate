@@ -182,7 +182,7 @@ impl TermPostings {
         );
         let before = self.positions.len();
         self.positions.extend(positions);
-        assert!(
+        relate_core::invariant!(
             self.positions.len() > before,
             "a posting must carry at least one position"
         );
@@ -437,6 +437,12 @@ impl Corpus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "a posting must carry at least one position")]
+    fn a_posting_without_a_position_panics() {
+        TermPostings::default().push_doc(0, std::iter::empty());
+    }
 
     fn stats(element_starts: &[(u32, u32)]) -> FieldStats {
         FieldStats {

@@ -196,7 +196,7 @@ pub trait PropStore: Send + Sync + std::fmt::Debug {
     ///
     /// The default implementation loops [`Self::point`] into `out`.
     fn point_batch(&self, ts: u64, ids: &[NodeId], kid: PropKeyId, out: &mut [Option<Value>]) {
-        assert_eq!(
+        relate_core::invariant_eq!(
             ids.len(),
             out.len(),
             "ids and out lengths must match for point_batch"
@@ -386,7 +386,7 @@ impl Graph {
         kid: PropKeyId,
         out: &mut [Option<Value>],
     ) {
-        assert_eq!(
+        relate_core::invariant_eq!(
             ids.len(),
             out.len(),
             "ids and out lengths must match for point_batch_through"
@@ -424,8 +424,8 @@ impl Graph {
         outs: &mut [Vec<Option<Value>>],
         home: &mut ViewScratch,
     ) {
-        assert_eq!(kids.len(), outs.len(), "one out buffer per key");
-        assert!(
+        relate_core::invariant_eq!(kids.len(), outs.len(), "one out buffer per key");
+        relate_core::invariant!(
             outs.iter().all(|out| out.len() == ids.len()),
             "every out buffer holds one slot per id"
         );

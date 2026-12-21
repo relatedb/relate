@@ -151,7 +151,7 @@ impl CorpusDelta {
             Err(Error::Capacity { .. }) => return Ok(None),
             Err(other) => return Err(other),
         }
-        assert_eq!(
+        relate_core::invariant_eq!(
             fresh.len(),
             corpus.fields.len(),
             "the tokenizer posts one statistics table per indexed field"

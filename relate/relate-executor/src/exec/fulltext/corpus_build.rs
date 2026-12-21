@@ -491,8 +491,9 @@ fn assemble(
         .collect();
     for chunk in chunk_results {
         for (field, built) in fields.iter_mut().zip(chunk) {
-            assert_eq!(
-                field.property, built.property,
+            relate_core::invariant_eq!(
+                field.property,
+                built.property,
                 "a chunk's fields align with the index's definition order"
             );
             field.stats.merge(built.stats);

@@ -177,6 +177,12 @@ The executor's release-shipped assertions that stay plain `assert!` or
 | `exec/clause_arms.rs` `exec_create`, `exec/bulk/run.rs` `collect_delete_targets` | A disagreeing pairing would silently truncate in a `zip`: a wrong result when off; no covering proof. |
 | `graph/pair_postings.rs` `post` | A negative id would silently enter a persisted posting table: a wrong result when off; no covering proof. It is the table's one entry guard; `Slot::one`'s copy of the same check is redundant behind it and switchable. |
 | `exec/chunk.rs` `NullBitmap::get`, `NullBitmap::set` | Index-bounds guards on a per-row read and write: off, an out-of-range row inside the last word reads or sets a silent wrong bit; no covering proof. |
+| `span_table.rs` span grow | Growing a dead span would silently overlap other nodes' adjacency: a wrong result when off; a proptest is not a proof, so no covering proof. |
+| `exec/ctx.rs` strategy check | The message carries a cap word, and off silently drops the planned strategy. |
+| `graph/constraint_keys/seams.rs` before-image checks (two) | Off lets a wrong before-image silently corrupt the constraint key map; a type-level fix is ticketed elsewhere. |
+| `exec/chunk.rs` `Chunk::from_rows` | No production caller; off silently mis-assigns columns. |
+| `exec/call/mod.rs` `project_row` | A `QueryResult` is built at many sites and the `zip` silently truncates when off. |
+| `exec/fulltext/corpus_build.rs` `build_parallel` | A concurrency protocol across helpers: silently wrong index statistics when off. |
 | `exec/shortcut_common.rs` `grouped_row` | Silent wrong result when off; no covering proof. |
 | `eval/bytecode.rs` batch-row bounds (four) | The messages say a value exceeds `BATCH_ROWS`: a cap, and caps never switch. |
 | `ctx.rs` `at_clause_offset` | The message says the offset exceeds the part length: a cap word, so it stays a plain assertion. |
@@ -184,3 +190,19 @@ The executor's release-shipped assertions that stay plain `assert!` or
 | `graph/property_counts.rs` | Mutating conditions, split and protected (see the ADR follow-up). |
 | `graph/vortex_store.rs` | The experimental Vortex store is excluded. |
 | `const` assertions | A const context has no off form. |
+
+## Executor sites converted (slice 3b)
+
+Each is pure, takes no untrusted input and sits clear of `unsafe`; the proof
+that the check holds in every default build is named.
+
+| Site | Proof |
+| --- | --- |
+| `graph/prop_store.rs` `PropStore::point_batch` default, `point_batch_through` (length pairing) | Every caller sizes `out` from `ids` in the same call. |
+| `graph/prop_store.rs` `point_batches_through` (`kids`/`outs` count, per-buffer length) | The one caller builds one buffer of `ids.len()` slots per key. |
+| `fulltext_corpus.rs` `TermPostings::push_doc` | The one production caller (`exec/fulltext/corpus_build.rs`) passes one run from `tokens.chunk_by(..)`, and `chunk_by` never yields an empty slice whatever the text. |
+| `exec/chunk.rs` `encode_column` null arm | `classify()` proves every untyped value is null; pinned by the `typed_kind`/`typed_slot` tie test and the proptest in `chunk_tests.rs`. |
+| `exec/chunk.rs` `Chunk::from_columns` | Both production callers build the names and the columns from one list and push one value per column per row. |
+| `exec/fulltext/corpus_build.rs` `assemble` | Field alignment is established by the one `field_chunks(detail)` helper. |
+| `exec/fulltext/delta.rs` `CorpusDelta::build` | `fresh` comes from `field_chunks`, and the corpus is keyed by `FulltextCorpusKey::from_detail`, which includes `properties`. |
+| `exec/frontier/frontier.rs` `run_with_halt` | `shaped_for` is a wiring tag; with the check off no behaviour changes. |

@@ -368,7 +368,7 @@ pub(crate) fn run_with_halt<HALT: FnMut(&Parents<'_>, &[Endpoint]) -> Result<boo
     // The clause's sparse tables, shaped for the automaton at the
     // engagement — this run borrows the set wholesale and carries it
     // back out in the run.
-    assert!(
+    relate_core::invariant!(
         tables.shaped_for(states),
         "the clause's frontier tables are shaped for the run's automaton"
     );

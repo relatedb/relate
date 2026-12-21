@@ -508,7 +508,7 @@ pub(crate) fn encode_column(values: &[&Value]) -> Column {
                 let slot = match typed_slot(value) {
                     Some(slot) => slot,
                     None => {
-                        assert!(
+                        relate_core::invariant!(
                             value.is_null(),
                             "internal: classify() proved every untyped value is null"
                         );
@@ -628,7 +628,7 @@ impl Chunk {
     /// a caller may fabricate around.
     pub(crate) fn from_columns(names: &[String], columns: Vec<Column>) -> Self {
         let rows = columns.first().map_or(0, Column::len);
-        assert!(
+        relate_core::invariant!(
             names.len() == columns.len() && columns.iter().all(|c| c.len() == rows),
             "a chunk's names and columns agree in count and every column in length"
         );
