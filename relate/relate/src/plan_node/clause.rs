@@ -146,79 +146,14 @@ pub(super) fn clause_node(
             where_clause,
             search,
             ..
-        } => {
-            // ADR-0486: an index-servable start narrates as the seek —
-            // one derivation the operator rename and the estimate both
-            // read, so the narration and the estimate gate together on
-            // the same `Option`.
-            let seek = super::seek::index_seek(patterns, where_clause.as_ref(), stats);
-            // Virtual plan operators: the breakdown gates on the same
-            // `Option` as the narration — the plan never claims a seek
-            // the funnel would decline, so the steps exist exactly where
-            // the narrated seek does.
-            let fused = match (seek.as_ref(), patterns.as_slice()) {
-                (Some(seek), [pattern]) => super::fused::breakdown(pattern, seek, stats),
-                // A wider pattern list has no single seek-anchored chain to
-                // break down (the seek itself is derived from the one).
-                _ => None,
-            };
-            let (subject_operator, mut details) =
-                super::subject::match_subject(patterns, *optional, seek.as_ref());
-            if *optional {
-                details += ", optional";
-            }
-            if let Some(search) = search {
-                details += ", SEARCH ";
-                details += &search_source_text(&search.spec, stats);
-                // ADR-0894: the filter-first marker states static
-                // eligibility (ADR-0892 §6's plan-time half), never
-                // engagement — the runtime declines (a pre-bound binding,
-                // pending writes, the engagement bound) are PROFILE's
-                // `VectorScanFilterFirst` counter's facts.
-                if filter_first_eligible(search, stats) {
-                    details += ", filter-first: eligible";
-                }
-            }
-            // The residual a mixed base carries renders exactly the
-            // WHERE clause's way: whichever narrows the population's
-            // answer per candidate — the clause's own WHERE, or the
-            // start element's mixed base ([`super::seek::mixed_base`],
-            // the same classification the seek's derivation read) —
-            // the details say `WHERE filter`. Derived from the start
-            // element's classification alone, never the narrated seek
-            // and never carried on the seek: the entry rides the
-            // seekless shape's scan exactly as it rides its WHERE
-            // twin's, so one requirement narrates identically in both
-            // spellings.
-            let start_element_mixed =
-                super::subject::start_element(patterns).is_some_and(super::seek::mixed_base);
-            if where_clause.is_some() || start_element_mixed {
-                details += ", WHERE filter";
-            }
-            if let Some(strategy) = match_strategy {
-                details += ", strategy: ";
-                details += strategy.as_str();
-            }
-            ClauseNode {
-                fused,
-                estimate: super::estimate::clause_estimate(
-                    patterns,
-                    where_clause.as_ref(),
-                    seek.as_ref(),
-                    stats,
-                ),
-                warnings: super::warning::match_warnings(
-                    patterns,
-                    where_clause.as_ref(),
-                    stats,
-                    seek.as_ref(),
-                    search.as_deref(),
-                ),
-                notifications: super::notifications::match_notifications(patterns, stats),
-                pattern_engine: stats.pattern_engine(),
-                ..ClauseNode::new(subject_operator, details, Vec::new())
-            }
-        }
+        } => match_node(
+            *optional,
+            patterns,
+            where_clause.as_ref(),
+            search.as_deref(),
+            match_strategy,
+            stats,
+        ),
         Clause::Create { patterns, .. } => ClauseNode::new(
             "Create",
             super::subject::pattern_texts(patterns),
@@ -395,6 +330,86 @@ pub(super) fn clause_node(
             relate_planner::clause_keyword(command).to_string(),
             Vec::new(),
         ),
+    }
+}
+
+/// The node for one `MATCH` clause: the subject the seek derivation (or
+/// the scan) names, then the details its modifiers append — `optional`,
+/// `SEARCH`, `WHERE filter`, the strategy — and the estimate, warnings and
+/// notifications that read the same derived seek.
+fn match_node(
+    optional: bool,
+    patterns: &[relate_ir::PathPattern],
+    where_clause: Option<&Expr>,
+    search: Option<&relate_ir::SearchClause>,
+    match_strategy: Option<&MatchStrategy>,
+    stats: &dyn PlanStats,
+) -> ClauseNode {
+    // ADR-0486: an index-servable start narrates as the seek —
+    // one derivation the operator rename and the estimate both
+    // read, so the narration and the estimate gate together on
+    // the same `Option`.
+    let seek = super::seek::index_seek(patterns, where_clause, stats);
+    // Virtual plan operators: the breakdown gates on the same
+    // `Option` as the narration — the plan never claims a seek
+    // the funnel would decline, so the steps exist exactly where
+    // the narrated seek does.
+    let fused = match (seek.as_ref(), patterns) {
+        (Some(seek), [pattern]) => super::fused::breakdown(pattern, seek, stats),
+        // A wider pattern list has no single seek-anchored chain to
+        // break down (the seek itself is derived from the one).
+        _ => None,
+    };
+    let (subject_operator, mut details) =
+        super::subject::match_subject(patterns, optional, seek.as_ref());
+    if optional {
+        details += ", optional";
+    }
+    if let Some(search) = search {
+        details += ", SEARCH ";
+        details += &search_source_text(&search.spec, stats);
+        // ADR-0894: the filter-first marker states static
+        // eligibility (ADR-0892 §6's plan-time half), never
+        // engagement — the runtime declines (a pre-bound binding,
+        // pending writes, the engagement bound) are PROFILE's
+        // `VectorScanFilterFirst` counter's facts.
+        if filter_first_eligible(search, stats) {
+            details += ", filter-first: eligible";
+        }
+    }
+    // The residual a mixed base carries renders exactly the
+    // WHERE clause's way: whichever narrows the population's
+    // answer per candidate — the clause's own WHERE, or the
+    // start element's mixed base ([`super::seek::mixed_base`],
+    // the same classification the seek's derivation read) —
+    // the details say `WHERE filter`. Derived from the start
+    // element's classification alone, never the narrated seek
+    // and never carried on the seek: the entry rides the
+    // seekless shape's scan exactly as it rides its WHERE
+    // twin's, so one requirement narrates identically in both
+    // spellings.
+    let start_element_mixed =
+        super::subject::start_element(patterns).is_some_and(super::seek::mixed_base);
+    if where_clause.is_some() || start_element_mixed {
+        details += ", WHERE filter";
+    }
+    if let Some(strategy) = match_strategy {
+        details += ", strategy: ";
+        details += strategy.as_str();
+    }
+    ClauseNode {
+        fused,
+        estimate: super::estimate::clause_estimate(patterns, where_clause, seek.as_ref(), stats),
+        warnings: super::warning::match_warnings(
+            patterns,
+            where_clause,
+            stats,
+            seek.as_ref(),
+            search,
+        ),
+        notifications: super::notifications::match_notifications(patterns, stats),
+        pattern_engine: stats.pattern_engine(),
+        ..ClauseNode::new(subject_operator, details, Vec::new())
     }
 }
 
