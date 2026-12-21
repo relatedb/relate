@@ -4,7 +4,7 @@
 
 use crate::{Error, Result};
 
-use super::exact::{saturating_trunc_i64, DurationTiers, ExactAccumulator};
+use super::exact::{f64_to_i128_range, saturating_trunc_i64, DurationTiers, ExactAccumulator};
 use super::rejection::unparseable_duration_text;
 use super::split_leading_sign;
 use super::{
@@ -110,6 +110,10 @@ enum Part {
 struct Component {
     whole: i128,
     frac: f64,
+    /// The sign-applied numeral as the one `f64` Java's `Double.parseDouble`
+    /// reads from its text — the value the hour and minute components sum
+    /// through ([`flush_clock_components`]).
+    numeral: f64,
     unit: char,
     /// The numeral's fractional spelling, the one fact both the
     /// decimal-mark rule and the seconds precision budget read: `None`
@@ -214,14 +218,20 @@ impl<'a> ComponentScanner<'a> {
             } = self.state.feed(c)?
             {
                 let (whole, frac, frac_digits) = split_duration_numeral(&buf)?;
-                let (whole, frac) = if negative {
-                    (whole.checked_neg().ok_or_else(range_err)?, -frac)
+                let numeral: f64 = if frac_digits.is_some() {
+                    buf.parse().map_err(|_| unparseable_duration_text())?
                 } else {
-                    (whole, frac)
+                    whole as f64
+                };
+                let (whole, frac, numeral) = if negative {
+                    (whole.checked_neg().ok_or_else(range_err)?, -frac, -numeral)
+                } else {
+                    (whole, frac, numeral)
                 };
                 return Ok(Some(Component {
                     whole,
                     frac,
+                    numeral,
                     unit,
                     frac_digits,
                 }));
@@ -253,6 +263,9 @@ fn parse_duration_part(
     components: &mut Vec<ParsedComponent>,
 ) -> Result<()> {
     let mut scanner = ComponentScanner::new(s);
+    // The hour and minute components of the time half, held until the half
+    // ends: their fraction folds through one `f64` ([`flush_clock_components`]).
+    let mut clock = Vec::new();
     // The previous component's field; each half starts empty, so a lone
     // component of any unit parses.
     let mut previous: Option<DurationField> = None;
@@ -298,6 +311,10 @@ fn parse_duration_part(
             frac: component.frac,
             has_fraction: component.frac_digits.is_some(),
         });
+        if matches!(field, DurationField::Hours | DurationField::Minutes) {
+            clock.push((field, component));
+            continue;
+        }
         accumulate_component(
             field,
             component.whole,
@@ -306,7 +323,46 @@ fn parse_duration_part(
             tiers,
         )?;
     }
-    Ok(())
+    flush_clock_components(clock, tiers)
+}
+
+/// The hour and minute components land in the seconds lane. With no
+/// fraction among them each lands exactly, as every component does. With
+/// one (it can only be the last component, so it is the last of these
+/// too) Neo4j's parser sums them as doubles — each numeral
+/// `Double.parseDouble`d, times 3600 or 60 — and splits that sum into
+/// whole seconds and a truncated nanosecond remainder, while the seconds
+/// component beside them stays an exact decimal (live-verified 2026.11.0
+/// over 48 fractional hour/minute spellings: `PT7.999999999H` is
+/// `PT7H59M59.999996399S`, `PT999999999.999999999H` is `PT1000000000H`,
+/// `P100DT999999999H30.999999999M` is `P100DT999999999H31M`).
+///
+/// The floating-point fold is deliberate: it reproduces Neo4j's, so an
+/// exact whole-plus-fraction sum here would be the divergence.
+fn flush_clock_components(
+    clock: Vec<(DurationField, Component)>,
+    tiers: &mut DurationTiers,
+) -> Result<()> {
+    let fractional = clock.iter().any(|(_, c)| c.frac_digits.is_some());
+    if !fractional {
+        for (field, c) in clock {
+            accumulate_component(field, c.whole, c.frac, c.frac_digits, tiers)?;
+        }
+        return Ok(());
+    }
+    let seconds: f64 = clock
+        .iter()
+        .map(|(field, c)| {
+            let (_, scale) = field.tier_and_scale();
+            c.numeral * (scale / NANOS_PER_SECOND) as f64
+        })
+        .sum();
+    let whole = seconds.trunc();
+    let nanos = ((seconds - whole) * NANOS_PER_SECOND as f64).trunc();
+    tiers
+        .seconds
+        .add_whole(f64_to_i128_range(whole)?, NANOS_PER_SECOND)?;
+    tiers.seconds.add_whole(f64_to_i128_range(nanos)?, 1)
 }
 
 /// One scanned numeral component of the numeral spelling, kept for the
