@@ -81,6 +81,9 @@ profiler = ["dep:pprof"]
 # (spelling, mode) enumeration the engine, CLI and Bolt durability pins
 # iterate.
 durability = ["dep:relate"]
+# The store readers the identifier round-trip suites share (`store_names`):
+# the labels, relationship types and property keys a store reports.
+store_names = ["dep:relate"]
 # The ADR-0395 budget assertion (`nested_eval`): pulls the error registry
 # and the executor's budget constant. Only the two budget-test consumers
 # (relate-executor and relate as dev-deps) enable it, so the

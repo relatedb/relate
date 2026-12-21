@@ -201,6 +201,7 @@ pub const EXPRESSION_CAP: u64 = 1 << 20;
 pub const LABELS_QUERY: &str = "CALL db.labels() YIELD label RETURN label";
 pub const TYPES_QUERY: &str =
     "CALL db.relationshipTypes() YIELD relationshipType RETURN relationshipType";
+pub const KEYS_QUERY: &str = "CALL db.propertyKeys() YIELD propertyKey RETURN propertyKey";
 
 /// The large generated input those suites answer under the same cap — an
 /// order of magnitude past the cap's answer.

@@ -40,6 +40,7 @@ pub mod fused_seek;
 pub mod git;
 #[cfg(feature = "graph")]
 pub mod graph;
+pub mod hostile_names;
 pub mod input_caps;
 #[cfg(any(feature = "wire", feature = "loopback"))]
 pub mod loopback;
@@ -59,6 +60,8 @@ pub mod read_log;
 pub mod recording_engine;
 pub mod rng;
 pub mod stacks;
+#[cfg(feature = "store_names")]
+pub mod store_names;
 /// The merged-test-binary guard (`assert_every_file_is_declared`).
 pub mod test_binaries;
 

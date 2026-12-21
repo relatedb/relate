@@ -20,6 +20,7 @@ mod cypher_literal;
 mod cypher_mode;
 mod escape;
 mod formats;
+mod identifier_round_trip;
 mod json_pin;
 mod mode_pins;
 mod notifications;

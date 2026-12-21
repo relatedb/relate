@@ -162,6 +162,7 @@ mod hash_join_where_plan_shape;
 mod having_filters_the_page;
 mod hybrid_search;
 mod id_ordered_access;
+mod identifier_round_trip;
 mod index_constraint_coexistence;
 mod index_hint_validation;
 mod index_key_size_limit;

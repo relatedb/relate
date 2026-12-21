@@ -367,4 +367,32 @@ mod tests {
         let schema = schema_json(&db, Some(1000));
         assert_eq!(schema["we`ird"]["count"], json!(1));
     }
+
+    /// Plan item 1.18: `get_schema` writes each label into its sampling
+    /// queries through `quote_identifier_always`; every name of the shared
+    /// hostile corpus must come back as its own schema entry with the count
+    /// and the sampled property key it was created with.
+    #[test]
+    fn every_hostile_label_round_trips_through_the_sampling_queries() {
+        use relate_test_support::hostile_names::hostile_names;
+        for name in hostile_names() {
+            let db = Database::open(":memory:").unwrap();
+            let mut conn = db.connect().unwrap();
+            let id = quote_identifier_always(&name);
+            conn.query(&format!("CREATE (n:{id} {{{id}: 'x'}})-[:{id}]->(m)"))
+                .unwrap_or_else(|e| panic!("{name:?}: {e}"));
+            let schema = schema_json(&db, Some(1000));
+            assert_eq!(schema[name.as_str()]["count"], json!(1), "{name:?}");
+            assert_eq!(
+                schema[name.as_str()]["properties"][name.as_str()]["type"],
+                json!("String"),
+                "{name:?}"
+            );
+            assert_eq!(
+                schema[name.as_str()]["relationships"][name.as_str()]["direction"],
+                json!("out"),
+                "{name:?}"
+            );
+        }
+    }
 }

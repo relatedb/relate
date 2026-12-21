@@ -30,5 +30,5 @@ ureq = { workspace = true }
 relate = { workspace = true, features = ["parquet"] }
 # Loopback Query API fixture (ADR-0103 R3: surfaces dev-deps may target
 # testing/relate-test-support).
-relate-test-support = { workspace = true, features = ["loopback"] }
+relate-test-support = { workspace = true, features = ["loopback", "store_names"] }
 tempfile = { workspace = true }

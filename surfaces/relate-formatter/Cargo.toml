@@ -28,5 +28,5 @@ unicode-width = "0.2"
 relate = { workspace = true }
 # The shared traversal-rung fixture (LABS-1117): the same corridor and
 # statement the engine and surface tests pin, never a local copy.
-relate-test-support = { workspace = true }
+relate-test-support = { workspace = true, features = ["store_names"] }
 chrono = { workspace = true }
