@@ -723,6 +723,13 @@ test-common-sh:
 test-stage-timing:
 	sh $(CURDIR)/scripts/tests/test_stage_timing.sh
 
+## test-ca-patch-copies: The eMudhra CA workaround's post-condition — every copy
+##   (the composite action and the inline pre-checkout steps) is one text,
+##   matches certificate subjects not file names, and fails closed on a store
+##   holding an eMudhra certificate (needs openssl)
+test-ca-patch-copies:
+	$(PYTHON) $(CURDIR)/scripts/tests/test_ca_patch_copies.py
+
 ## test-stage-setup-scripts: Tests for the shared CI stage-setup scripts
 ##   (wait-for-port.sh, the wasm-toolchain and Docker-baseline wrappers)
 ##   and the .sonic/ci.yml drift-guard keeping each setup spelled once
@@ -777,7 +784,7 @@ test-load-perf-scripts:
 ## test-scripts: Every scripts/tests suite through one owner — the CI lanes
 ##   run this aggregate; membership is enforced by test_makefile_targets.sh
 test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-sign-repo-metadata \
-	test-build-apt-repo test-android-aar test-common-sh test-stage-timing \
+	test-build-apt-repo test-android-aar test-common-sh test-stage-timing test-ca-patch-copies \
 	test-stage-setup-scripts \
 	test-baseline-scripts test-bolt-compat-scripts test-adr-scripts \
 	test-release-scripts test-front-bench-scripts test-opencode-review-post \
