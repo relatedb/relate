@@ -36,7 +36,7 @@ jobs:
   fuzz:
     name: plan-work fuzz (20 minutes)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
     env:
@@ -53,12 +53,26 @@ jobs:
       # rust-cache), not a hand-copied block.
       - uses: ./.github/actions/setup-rust-ci
 
-      # The step budget (1500 s) holds the 1200 s run plus the first build's
-      # slack; a budget that fires is a hang to investigate, not a pass.
+      # Build apart from the timed run: the first build is minutes of compile
+      # that must not eat the fuzz budget (the first run's 1500 s step spent
+      # 400 s compiling and was killed mid-fuzz).
+      - name: Build the fuzzer
+        run: timeout 1500 cargo test --release -p relate --features fuzz-counters --test plan_work_fuzz --no-run
+
+      # The run budget is the fuzz seconds plus 300 s of slack for the
+      # warm-up and the final report. A budget that fires is a CUTOFF, a wrong
+      # sized run or a hang to investigate, never a clean pass and never a
+      # finding: the step says so and fails.
       - name: Run the fuzzer
         run: |
           set -o pipefail
-          timeout 1500 cargo test --release -p relate --features fuzz-counters --test plan_work_fuzz plan_work_fuzz_nightly -- --ignored --nocapture 2>&1 | tee fuzz.log
+          status=0
+          timeout 1500 cargo test --release -p relate --features fuzz-counters --test plan_work_fuzz plan_work_fuzz_nightly -- --ignored --nocapture 2>&1 | tee fuzz.log || status=$?
+          if [ "$status" -eq 124 ]; then
+            echo "CUTOFF: the run exceeded its 1500 s budget without finishing or printing a finding" | tee -a fuzz.log
+            echo "::error::CUTOFF: fuzz run killed by its time budget, not a fuzz finding"
+          fi
+          exit "$status"
 
       - name: Job summary
         if: always()
@@ -102,10 +116,26 @@ jobs:
 
       - uses: ./.github/actions/setup-rust-ci
 
+      # Build apart from the timed run: the first build is minutes of compile
+      # that must not eat the fuzz budget (the first run's 1500 s step spent
+      # 400 s compiling and was killed mid-fuzz).
+      - name: Build the fuzzer
+        run: timeout 1500 cargo test --release -p relate --features fuzz-counters --test plan_work_fuzz --no-run
+
+      # The run budget is the fuzz seconds plus 300 s of slack for the
+      # warm-up and the final report. A budget that fires is a CUTOFF, a wrong
+      # sized run or a hang to investigate, never a clean pass and never a
+      # finding: the step says so and fails.
       - name: Run the TCK-seeded fuzzer
         run: |
           set -o pipefail
-          timeout 1200 cargo test --release -p relate --features fuzz-counters --test plan_work_fuzz plan_work_fuzz_tck_nightly -- --ignored --nocapture 2>&1 | tee fuzz.log
+          status=0
+          timeout 900 cargo test --release -p relate --features fuzz-counters --test plan_work_fuzz plan_work_fuzz_tck_nightly -- --ignored --nocapture 2>&1 | tee fuzz.log || status=$?
+          if [ "$status" -eq 124 ]; then
+            echo "CUTOFF: the run exceeded its 900 s budget without finishing or printing a finding" | tee -a fuzz.log
+            echo "::error::CUTOFF: fuzz run killed by its time budget, not a fuzz finding"
+          fi
+          exit "$status"
 
       - name: Job summary
         if: always()
