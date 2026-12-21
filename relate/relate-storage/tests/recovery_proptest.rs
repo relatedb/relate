@@ -334,6 +334,7 @@ proptest! {
 }
 
 #[test]
+#[cfg(feature = "parquet")]
 fn parquet_first_checkpoint_crash_before_manifest_rename_recovers_wal() {
     use relate_executor::{Graph, RedoOp};
     use relate_storage::{checkpoint_with_lsn, open_store, SnapshotCodecKind, StoreTarget};

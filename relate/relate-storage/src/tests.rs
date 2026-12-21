@@ -131,11 +131,10 @@ pub(crate) fn wal_dir_state(vfs: &dyn Vfs, prefix: &str) -> Vec<(String, Vec<u8>
 /// (ADR-0127 Decision 1), one `:Person` node named "Ada".
 pub(crate) const LEGACY_JSON_GRAPH: &str = r#"{"nodes":[{"id":1,"labels":["Person"],"properties":{"name":"Ada"}}],"relationships":[],"indexes":[],"constraints":[],"next_node_id":2,"next_rel_id":1}"#;
 
-/// A Parquet-codec `Manifest` at `version` with no shard parts, index or
+/// An empty manifest at `version` with caller-provided IDs and LSN, no
 /// constraint definitions, or theater; at a pre-v3 version, the legacy
-/// monolith manifest (ADR-0127). The one place the multi-field literal is
-/// constructed; shared by the migrate-on-open tests and
-/// `snapshot::native::tests`.
+/// monolith manifest (ADR-0127). Delegates to [`Manifest::empty`]; shared by
+/// the migrate-on-open tests and `snapshot::native::tests`.
 #[cfg(parquet_codec)]
 pub(crate) fn bare_manifest(
     version: u32,
@@ -150,17 +149,7 @@ pub(crate) fn bare_manifest(
         next_rel_id,
         checkpoint_lsn,
         commit_ts,
-        node_parts: vec![],
-        rel_parts: vec![],
-        bytes_per_node: 0.0,
-        bytes_per_rel: 0.0,
-        codec: SnapshotCodecKind::Parquet,
-        indexes: vec![],
-        constraints: vec![],
-        theater: None,
-        ontology_path: None,
-        query_engine: relate_engine_api::MEMORY_QUERY_ENGINE.to_owned(),
-        write_engine: relate_engine_api::LOCAL_WRITE_ENGINE.to_owned(),
+        ..Manifest::empty(SnapshotCodecKind::Parquet)
     }
 }
 

@@ -85,10 +85,7 @@ fn write_generation(
     crate::codec::ensure_dump_shape(cut.snapshot_ts(), cut.next_node_id(), cut.next_rel_id())?;
     // Reject an oversized ontology document before any shard or anchor manifest is written.
     if let Some(doc) = cut.ontology_document() {
-        check_bounded_len(
-            &format!("{ONTOLOGY_DIR}/00000000000000000000000000000000.json"),
-            doc.len() as u64,
-        )?;
+        ontology::check_ontology_len(doc.len())?;
     }
     // Validate against the named catalog before creating *any* shard.
     let theater = cut.checkpoint_theater_for_write()?;
@@ -180,27 +177,7 @@ impl AnchorState {
 }
 
 fn publish_anchor_manifest(target: &StoreTarget) -> Result<()> {
-    let manifest = Manifest {
-        format_version: crate::version::manifest::version_for_write(
-            false,
-            SnapshotCodecKind::Parquet.writes_wide_parts(),
-        ),
-        next_node_id: 0,
-        next_rel_id: 0,
-        checkpoint_lsn: 0,
-        commit_ts: 0,
-        node_parts: Vec::new(),
-        rel_parts: Vec::new(),
-        bytes_per_node: 0.0,
-        bytes_per_rel: 0.0,
-        codec: SnapshotCodecKind::Parquet,
-        indexes: Vec::new(),
-        constraints: Vec::new(),
-        theater: None,
-        ontology_path: None,
-        query_engine: relate_engine_api::MEMORY_QUERY_ENGINE.to_owned(),
-        write_engine: relate_engine_api::LOCAL_WRITE_ENGINE.to_owned(),
-    };
+    let manifest = Manifest::empty(SnapshotCodecKind::Parquet);
     let bytes = encode_manifest(&manifest)?;
     put_object(target, MANIFEST_JSON, &bytes)
 }
