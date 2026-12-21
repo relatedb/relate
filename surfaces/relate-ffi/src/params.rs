@@ -28,7 +28,10 @@
 //! internal-stage error shape in the trailing `error_json` out-param, and
 //! leaves the builder unchanged and usable.
 
-#![allow(non_camel_case_types)]
+#![expect(
+    non_camel_case_types,
+    reason = "the C ABI types keep their relate_* names from relate.h"
+)]
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -483,7 +486,6 @@ pub unsafe extern "C" fn relate_params_put_date(
 /// # Safety
 /// See [`relate_params_put_null`]; `zone` null or NUL-terminated.
 #[no_mangle]
-#[allow(clippy::too_many_arguments)]
 #[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 #[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_time(
@@ -546,7 +548,6 @@ pub unsafe extern "C" fn relate_params_put_local_time(
 /// # Safety
 /// See [`relate_params_put_null`]; `zone` null or NUL-terminated.
 #[no_mangle]
-#[allow(clippy::too_many_arguments)]
 #[expect(clippy::multiple_unsafe_ops_per_block, reason = "one pointer contract")]
 #[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_datetime(
@@ -595,7 +596,6 @@ pub unsafe extern "C" fn relate_params_put_datetime(
 /// # Safety
 /// See [`relate_params_put_null`].
 #[no_mangle]
-#[allow(clippy::too_many_arguments)]
 #[expect(clippy::undocumented_unsafe_blocks, reason = "C ABI, see relate.h")]
 pub unsafe extern "C" fn relate_params_put_local_datetime(
     p: *mut relate_params,

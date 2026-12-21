@@ -5,7 +5,10 @@
 //! because `tabular` — the database and connection handles — is a client
 //! of it, not its home.
 
-#![allow(non_camel_case_types)]
+#![expect(
+    non_camel_case_types,
+    reason = "the C ABI types keep their relate_* names from relate.h"
+)]
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -69,7 +72,10 @@ pub struct relate_query_result {
     body: ResultBody,
 }
 
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the rows variant is the common one; boxing it adds an allocation per result"
+)]
 enum ResultBody {
     Rows(Rows),
     /// The ADR-0502 §2 error shape when the statement failed:

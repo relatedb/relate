@@ -1,4 +1,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
+// ADR-0963: every waiver is a reasoned `#[expect]`; the workspace table
+// adopts this once every crate is converted.
+#![deny(clippy::allow_attributes, clippy::allow_attributes_without_reason)]
 
 //! Relate C FFI — the typed ABI v2 (ADR-0502).
 //!

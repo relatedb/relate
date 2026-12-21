@@ -5,6 +5,9 @@
 //! Arrow-native tools (Pandas, Polars, DuckDB, etc.).
 
 #![forbid(unsafe_code)]
+// ADR-0963: every waiver is a reasoned `#[expect]`; the workspace table
+// adopts this once every crate is converted.
+#![deny(clippy::allow_attributes, clippy::allow_attributes_without_reason)]
 
 pub mod aggregate;
 pub mod from_arrow;

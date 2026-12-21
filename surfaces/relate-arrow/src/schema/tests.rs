@@ -4,7 +4,10 @@ use relate_model::value::IsoDuration;
 use relate_model::VectorCoords;
 
 #[test]
-#[allow(clippy::approx_constant)]
+#[expect(
+    clippy::approx_constant,
+    reason = "3.14 is the literal under test, not an approximation of PI"
+)]
 fn test_infer_type() {
     assert_eq!(infer_type(&CypherValue::Bool(true)), DataType::Boolean);
     assert_eq!(infer_type(&CypherValue::Int(42)), DataType::Int64);

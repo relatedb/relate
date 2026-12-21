@@ -19,7 +19,10 @@
 //!  "kind":"<binding kind>","message":"<message>"}
 //! ```
 
-#![allow(non_camel_case_types)]
+#![expect(
+    non_camel_case_types,
+    reason = "the C ABI types keep their relate_* names from relate.h"
+)]
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;

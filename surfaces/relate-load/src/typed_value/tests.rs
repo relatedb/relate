@@ -63,7 +63,10 @@ fn mappable_properties() -> BTreeMap<String, Value> {
 /// the values keep the engine types of ADR-0181 item 3.
 // The captured float happens to start with pi's digits; it is the
 // fixture's value, not the constant.
-#[allow(clippy::approx_constant)]
+#[expect(
+    clippy::approx_constant,
+    reason = "3.14 is the literal under test, not an approximation of PI"
+)]
 #[test]
 fn mappable_property_cells_decode_to_engine_values() {
     let properties = mappable_properties();

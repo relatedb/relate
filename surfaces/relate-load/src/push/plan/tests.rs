@@ -78,7 +78,6 @@ fn node_label_of(entity: &PlannedEntity) -> (&[String], &str, UpdatePolicy) {
     }
 }
 
-#[allow(clippy::type_complexity)]
 fn rel_of(entity: &PlannedEntity) -> (&str, &str, &[String], &str, &[String], UpdatePolicy) {
     match entity {
         PlannedEntity::Rel {

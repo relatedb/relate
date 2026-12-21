@@ -5,8 +5,6 @@
 //! entries, the budget) and the eighteen putter entry points stay in
 //! `params` — the decode policy is a separate stratum of the file.
 
-#![allow(non_camel_case_types)]
-
 use std::os::raw::c_char;
 
 use chrono::{FixedOffset, NaiveDate, NaiveDateTime, NaiveTime};
