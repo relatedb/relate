@@ -190,5 +190,30 @@ class SignerPin(unittest.TestCase):
         self.assertIn("ConvertTo-RelateThumbprint $signature.SignerCertificate.Thumbprint", TEXT)
 
 
+def function_body(text: str, name: str) -> str:
+    """The text of `function <name> { ... }`, up to its matching close brace."""
+    start = text.find(f"function {name} {{")
+    if start == -1:
+        raise AssertionError(f"function {name} missing")
+    depth = 0
+    for index in range(start, len(text)):
+        depth += text[index] == "{"
+        depth -= text[index] == "}"
+        if depth == 0 and index > start:
+            return text[start : index + 1]
+    raise AssertionError(f"function {name} never closes")
+
+
+class SharedHelpers(unittest.TestCase):
+    """The checksum helper both installers carry is one body, not two."""
+
+    def test_the_sha256_helper_matches_install_ps1(self) -> None:
+        installer = (ROOT / "distribution" / "install.ps1").read_text()
+        self.assertEqual(
+            function_body(TEXT, "Get-RelateFileSha256"),
+            function_body(installer, "Get-RelateFileSha256"),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

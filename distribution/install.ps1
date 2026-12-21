@@ -536,6 +536,27 @@ function Add-RelateUserPath {
     return $true
 }
 
+# A file's SHA-256, uppercase hex - through .NET, not Get-FileHash. Windows
+# PowerShell 5.1 started from a PowerShell 7 terminal inherits PowerShell 7's
+# PSModulePath, which hides the built-in Utility module's Get-FileHash ("not
+# recognized"); the .NET crypto classes are always present, and an explicit
+# Import-Module does not recover it (distribution/chocolatey carries the same
+# helper for the same reason).
+function Get-RelateFileSha256 {
+    param([string] $Path)
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        try {
+            return ([System.BitConverter]::ToString($sha256.ComputeHash($stream))).Replace('-', '')
+        } finally {
+            $stream.Close()
+        }
+    } finally {
+        $sha256.Dispose()
+    }
+}
+
 # The fail-closed integrity chain (ADR-0115, ADR-0457), in its one fixed
 # order: the small manifest and its signature download first; the signature
 # is verified against the pinned key; the signed version header is bound to
@@ -559,7 +580,7 @@ function Get-RelateVerifiedBinary {
 
     $binaryPath = Join-Path $WorkDir $Asset
     Invoke-RelateDownload -Url "$releaseUrl/$Asset" -Destination $binaryPath
-    $actual = (Get-FileHash -LiteralPath $binaryPath -Algorithm SHA256).Hash
+    $actual = Get-RelateFileSha256 -Path $binaryPath
     if ($actual -ine $expected) {
         Stop-RelateInstall "checksum verification failed for $Asset; installing nothing"
     }
