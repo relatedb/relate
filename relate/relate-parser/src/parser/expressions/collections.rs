@@ -95,7 +95,10 @@ impl<'a> Parser<'a> {
                 {
                     let path_var = SmallName::from_name(&first.literal);
                     self.next_token(); // consume =
-                    return self.parse_pattern_comprehension_body(Some(path_var), opener);
+                    return self.with_stack_charge(
+                        crate::stack_budget::PATTERN_COMPREHENSION_WEIGHT,
+                        |p| p.parse_pattern_comprehension_body(Some(path_var), opener),
+                    );
                 }
 
                 // Not a list comprehension, backup and parse as regular list
@@ -108,7 +111,10 @@ impl<'a> Parser<'a> {
             // Use lookahead to check if this looks like a pattern comprehension.
             // A pattern comprehension starts with a node pattern (a) followed by a relationship.
             if self.node_pattern_precedes_relationship()? {
-                return self.parse_pattern_comprehension_body(None, opener);
+                return self
+                    .with_stack_charge(crate::stack_budget::PATTERN_COMPREHENSION_WEIGHT, |p| {
+                        p.parse_pattern_comprehension_body(None, opener)
+                    });
             }
         }
 

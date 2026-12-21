@@ -20,13 +20,21 @@
 // per-level cost of each construct is in the ADR; each weight rounds it up.
 
 /// One expression nesting level (parenthesis, function call, CASE, map, ...).
-pub(crate) const EXPR_WEIGHT: u32 = 4;
+pub(crate) const EXPR_WEIGHT: u32 = 5;
 /// One statement-body level (CALL / EXISTS / COUNT / COLLECT / WHEN and
 /// FOREACH bodies): the ADR's one body weight. It sits above the measured
 /// 4.2-5.2 KB of the dearest body level (COUNT, COLLECT) so every body keeps
 /// the reserved headroom, though a FOREACH level measures only 3.5 KB; an
 /// EXISTS, COUNT or COLLECT level also pays its own expression level.
-pub(crate) const BODY_WEIGHT: u32 = 11;
+pub(crate) const BODY_WEIGHT: u32 = 13;
+/// Extra units for the right operand of `IN` and of the string predicates
+/// (`STARTS WITH`, `ENDS WITH`, `CONTAINS`, `=~`): their suffix frame sits
+/// between each pair of nested levels and is the dearest expression path
+/// after pattern comprehensions.
+pub(crate) const COMPARISON_RHS_WEIGHT: u32 = 1;
+/// Extra units for a pattern comprehension level: its pattern reader and
+/// speculative gates make it the dearest expression-shaped level.
+pub(crate) const PATTERN_COMPREHENSION_WEIGHT: u32 = 3;
 /// One clause nesting level: carried by [`BODY_WEIGHT`].
 pub(crate) const CLAUSE_WEIGHT: u32 = 0;
 /// One nested statement level: carried by [`BODY_WEIGHT`].

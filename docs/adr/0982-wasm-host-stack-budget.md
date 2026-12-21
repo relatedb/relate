@@ -118,3 +118,5 @@ overflows, so the exposure is mixed nesting, not one construct.
   the envelope), not the typed `RelateWasmDeadError` decision (5) names. The
   decision stands: the typed error is a public type and is deferred to the
   owner's breaking-change window; the wasm spec documents the shipped form.
+- The weights, the 440 KB margin and the probe inventory were revised on
+  the shipped bundle: see [[adr/0990-wasm-budget-weights-per-construct]].

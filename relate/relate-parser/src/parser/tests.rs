@@ -34,6 +34,7 @@ mod next;
 mod pattern_comprehension;
 mod patterns;
 mod qpp;
+mod recursion_inventory;
 mod schema;
 mod spans;
 mod stack_budget;

@@ -97,8 +97,8 @@ with no rows.
   Classify with
   `isWasmTrap` from `@relate/relate-wasm/trap.js`; `false` means the instance
   is still usable.
-- Deep nesting is bounded by a host-stack budget on wasm (about 236
-  nested expressions, about 63–86 nested subquery or `FOREACH` bodies, mixes
+- Deep nesting is bounded by a host-stack budget on wasm (about 188
+  nested expressions, about 52–72 nested subquery or `FOREACH` bodies, mixes
   summed) rather than the 500 levels of the other surfaces; past it the
   envelope carries `maximum nesting depth exceeded` and the handle stays
   usable. See the wasm spec's query input limits.

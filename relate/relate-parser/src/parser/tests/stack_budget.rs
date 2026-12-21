@@ -5,7 +5,7 @@ use relate_test_support::run_with_big_stack;
 
 // ---- The joint host-stack budget (ADR-0982) ----
 
-fn budgeted() -> ParseOptions {
+pub(super) fn budgeted() -> ParseOptions {
     ParseOptions {
         stack_budget: Some(WASM_BUDGET_UNITS),
         ..ParseOptions::default()
@@ -30,7 +30,7 @@ fn foreach(n: usize) -> String {
 
 /// The one assertion of "this is the host-stack budget's refusal", by its
 /// typed marker; the wording is pinned by one test alone.
-fn assert_budget_refusal(error: &crate::error::ParseError, what: &str) {
+pub(super) fn assert_budget_refusal(error: &crate::error::ParseError, what: &str) {
     assert_eq!(
         error.limit,
         Some(crate::error::ParseLimit::StackBudget),

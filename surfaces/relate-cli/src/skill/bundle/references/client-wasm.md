@@ -57,8 +57,8 @@ drop is the implicit rollback).
   `"lib": ["esnext", "dom"]`; with `skipLibCheck` on, the types resolve
   under any modern lib set.
 - **Nesting is budgeted by host stack** — the browser build has no worker
-  thread, so the nesting cap is a joint host-stack budget (about 236 nested
-  expressions, about 63–86 nested subquery or `FOREACH` bodies, mixes summed)
+  thread, so the nesting cap is a joint host-stack budget (about 188 nested
+  expressions, about 52–72 nested subquery or `FOREACH` bodies, mixes summed)
   instead of the 500 levels of the other surfaces; a statement past it returns
   the `maximum nesting depth exceeded` error envelope and the handle stays
   usable (wasm spec, "Query input limits").

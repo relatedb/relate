@@ -175,7 +175,8 @@ impl<'a> Parser<'a> {
         let op = match self.peek_type() {
             TokenType::IN => {
                 self.next_token();
-                let list = rhs(self)?;
+                let list =
+                    self.with_stack_charge(crate::stack_budget::COMPARISON_RHS_WEIGHT, rhs)?;
                 return Ok(Suffix::Parsed(self.node_from(
                     ExprKind::In(Box::new(InExpr { expr: left, list })),
                     start,
@@ -189,7 +190,8 @@ impl<'a> Parser<'a> {
                 // stays the `Comparison` every `=~` consumer already
                 // reads.
                 self.next_token();
-                let right = rhs(self)?;
+                let right =
+                    self.with_stack_charge(crate::stack_budget::COMPARISON_RHS_WEIGHT, rhs)?;
                 return Ok(Suffix::Parsed(self.node_from(
                     ExprKind::Comparison(Box::new(ComparisonExpr {
                         left,
@@ -207,7 +209,7 @@ impl<'a> Parser<'a> {
         if self.next_token().ty != TokenType::CONTAINS {
             self.expect(TokenType::WITH)?;
         }
-        let right = rhs(self)?;
+        let right = self.with_stack_charge(crate::stack_budget::COMPARISON_RHS_WEIGHT, rhs)?;
         Ok(Suffix::Parsed(self.node_from(
             ExprKind::StringMatch(Box::new(StringMatchExpr { left, op, right })),
             start,
