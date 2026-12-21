@@ -77,6 +77,8 @@ pub const BASE: usize = 2_000;
 /// comparison reads `BASE` and [`EIGHT_X`].
 pub const SCALES: [usize; 4] = [BASE, BASE * 4, EIGHT_X, BASE * 16];
 pub const EIGHT_X: usize = BASE * 8;
+/// The rows between the two scales the flatness comparison reads.
+pub const EXTRA_ROWS: u64 = (EIGHT_X - BASE) as u64;
 
 /// The store a case runs against.
 #[derive(Clone, Copy)]

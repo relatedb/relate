@@ -79,3 +79,6 @@ share fails there instead of landing as a separate binary. Change the generator,
 
 Under nextest (one process per test — the CI bundle lanes), the merge
 does not change how tests are isolated at runtime.
+
+The `meter_oracle` binary (a counting `#[global_allocator]`) is described in
+[`memory-meter-oracle.md`](memory-meter-oracle.md).

@@ -3,8 +3,9 @@
 //! Compares, per plan operator and per scale, what the statement ledger says
 //! a statement retained (`TokenLedger` peak, read from `PROFILE`'s
 //! `statement_peak_working_set_bytes`) with what a counting global allocator
-//! saw the process hold while the statement ran. It measures; it asserts no
-//! ratio. The committed assertions are structural: every corpus case ran at
+//! saw the process hold while the statement ran. It asserts no ratio; it
+//! asserts that NonBreakers stay flat (`meter_oracle/flatness.rs`, with its
+//! shrink-only known-not-flat list). The other assertions are structural: every corpus case ran at
 //! every scale, every measurement window opened was closed, the meter stayed
 //! under an absurd bound, and the classification of plan operators
 //! (`meter_oracle/classify.rs`) is exhaustive at compile time and agrees
@@ -42,13 +43,17 @@ mod allocator;
 mod classify;
 #[path = "meter_oracle/corpus.rs"]
 mod corpus;
+#[path = "meter_oracle/detector_checks.rs"]
+mod detector_checks;
+#[path = "meter_oracle/flatness.rs"]
+mod flatness;
 #[path = "meter_oracle/report.rs"]
 mod report;
 
 use relate::Database;
 use relate_test_support::counting_alloc::Counting;
 
-use allocator::Window;
+use allocator::{Footprint, Window};
 use classify::{classify as classification, kinds_in, Classification, ClauseKind};
 use corpus::{cases, render, Case, Owner, Setup, SCALES};
 use report::Measurement;
@@ -101,15 +106,13 @@ fn write_csv(dir: &std::path::Path, n: usize) -> String {
     name
 }
 
-/// One statement inside a window: its allocator peak above the window's
-/// start, and its result.
-fn windowed(conn: &mut relate::Connection, statement: &str) -> (u64, relate::QueryResult) {
+/// One statement inside a window: its allocator footprint, and its result.
+fn windowed(conn: &mut relate::Connection, statement: &str) -> (Footprint, relate::QueryResult) {
     let window = Window::open();
-    let result = conn.query(statement);
-    let peak = window.peak_rise();
+    let result = run(conn, statement);
+    let footprint = window.footprint();
     drop(window);
-    let result = result.unwrap_or_else(|e| panic!("`{statement}` failed: {e}"));
-    (peak, result)
+    (footprint, result)
 }
 
 /// The stores one scale's cases run on: the shared read-only graph, and a
@@ -163,10 +166,10 @@ fn measure(stores: &mut Stores<'_>, case: &Case, csv: &str) -> Measurement {
         // One unmeasured `RETURN 1` first: the baseline is the empty
         // statement's steady cost, not the connection's first-query cost.
         run(conn, "RETURN 1");
-        let baseline = windowed(conn, "RETURN 1").0;
+        let baseline = windowed(conn, "RETURN 1").0.peak_bytes;
         (baseline, windowed(conn, &statement).0)
     });
-    let (real_profile, profiled) = stores.on(case, &statement, |conn| {
+    let (profile_footprint, profiled) = stores.on(case, &statement, |conn| {
         windowed(conn, &format!("PROFILE {statement}"))
     });
     let meter = profiled
@@ -182,8 +185,10 @@ fn measure(stores: &mut Stores<'_>, case: &Case, csv: &str) -> Measurement {
         role: classify::role_of(case),
         scale,
         statement,
-        real_plain_bytes: real_plain,
-        real_profile_bytes: real_profile,
+        real_plain_bytes: real_plain.peak_bytes,
+        alloc_count: real_plain.alloc_count,
+        alloc_bytes: real_plain.alloc_bytes,
+        real_profile_bytes: profile_footprint.peak_bytes,
         baseline_bytes: baseline,
         meter_peak_bytes: meter,
     }
@@ -276,11 +281,15 @@ fn check_corpus(corpus: &[Case]) {
 
 #[test]
 fn the_meter_is_measured_against_allocator_peaks_per_operator() {
+    // Pure checks first: they allocate, so they run before any window opens.
+    detector_checks::run();
     let corpus = cases();
     check_tables(&corpus);
     check_corpus(&corpus);
 
-    let rows = measure_all(&corpus);
+    // One query thread: parallel morsel workers make allocator peaks vary
+    // run to run, and the gate needs numbers that repeat exactly.
+    let rows = relate_core::with_query_threads(1, || measure_all(&corpus));
     report::print_table(&rows);
     report::print_growth(&rows);
     if let Some(path) = std::env::var_os("RELATE_METER_REPORT") {
@@ -292,6 +301,12 @@ fn the_meter_is_measured_against_allocator_peaks_per_operator() {
         .expect("the report is written");
     }
 
+    let violations = flatness::violations(&report::growths(&rows), flatness::KNOWN_NOT_FLAT);
+    assert!(
+        violations.is_empty(),
+        "flatness violations:\n{}",
+        violations.join("\n")
+    );
     assert_eq!(
         rows.len(),
         corpus.len() * SCALES.len(),

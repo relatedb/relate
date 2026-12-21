@@ -22,6 +22,19 @@ static CLOSED: AtomicUsize = AtomicUsize::new(0);
 /// One measurement window: opens on construction, closes on drop.
 pub struct Window {
     baseline: i64,
+    allocs: u64,
+    bytes: u64,
+}
+
+/// What one window saw: the live-byte high-water above the start, and the
+/// allocation count and requested-byte sum since it opened. The count and
+/// the sum are tied to the workload (not to when memory is freed), so they
+/// repeat exactly on a deterministic run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Footprint {
+    pub peak_bytes: u64,
+    pub alloc_count: u64,
+    pub alloc_bytes: u64,
 }
 
 impl Window {
@@ -35,13 +48,21 @@ impl Window {
         OPENED.fetch_add(1, Ordering::SeqCst);
         let baseline = counting_alloc::live();
         counting_alloc::reset_peak();
-        Self { baseline }
+        Self {
+            baseline,
+            allocs: counting_alloc::allocs(),
+            bytes: counting_alloc::alloc_bytes(),
+        }
     }
 
-    /// The live-byte high-water above the level at `open`, so far.
-    pub fn peak_rise(&self) -> u64 {
-        u64::try_from(counting_alloc::peak_live() - self.baseline)
-            .expect("the high-water mark never falls below the level it restarted at")
+    /// What the window saw so far.
+    pub fn footprint(&self) -> Footprint {
+        Footprint {
+            peak_bytes: u64::try_from(counting_alloc::peak_live() - self.baseline)
+                .expect("the high-water mark never falls below the level it restarted at"),
+            alloc_count: counting_alloc::allocs() - self.allocs,
+            alloc_bytes: counting_alloc::alloc_bytes() - self.bytes,
+        }
     }
 }
 

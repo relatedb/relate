@@ -25,6 +25,9 @@ pub struct Measurement {
     pub statement: String,
     /// Allocator live-byte high-water of a plain run, above the window start.
     pub real_plain_bytes: u64,
+    /// Allocations the plain run made, and the bytes it requested in all.
+    pub alloc_count: u64,
+    pub alloc_bytes: u64,
     /// The same under `PROFILE`.
     pub real_profile_bytes: u64,
     /// `RETURN 1` on the same store just before the case.
@@ -58,10 +61,16 @@ impl Net {
 ///
 /// The constant matters because a flat operator's net peak can be a few
 /// hundred bytes: the 64 KiB term then dominates, so only growth beyond
-/// 64 KiB (plus the factor) counts; a leak under 64 KiB over 14,000 extra
-/// rows (about 4.7 bytes per row) is invisible by design.
+/// 64 KiB (plus the factor) counts. 8n - n is 14,000 rows, so growth of up
+/// to (0.5 * base + 65,536) / 14,000 bytes per row (4.68 from a zero base)
+/// is invisible by design.
 fn within(base: u64, observed: u64, factor: f64) -> bool {
     observed as f64 <= base as f64 * factor + FLAT_SLACK_BYTES as f64
+}
+
+/// The flatness predicate over a net pair: `n`'s and `8n`'s net real peak.
+pub fn flat_net(net_base: u64, net_8x: u64) -> bool {
+    within(net_base, net_8x, FLAT_SLACK_FACTOR)
 }
 
 pub const FLAT_SLACK_FACTOR: f64 = 1.5;
@@ -185,6 +194,11 @@ pub struct Growth {
     pub net_8x: u64,
     pub meter_base: u64,
     pub meter_8x: u64,
+    /// The plain run's allocation count and total requested bytes.
+    pub count_base: u64,
+    pub count_8x: u64,
+    pub bytes_base: u64,
+    pub bytes_8x: u64,
 }
 
 impl Growth {
@@ -197,11 +211,11 @@ impl Growth {
     }
 
     /// Whether the net peak stayed flat from `n` to `8n`; meaningful only
-    /// for a NonBreaker (`None` for a Breaker, which may grow). Reported,
-    /// never asserted: the seam a follow-up turns into an assert.
+    /// for a NonBreaker (`None` for a Breaker, which may grow). Asserted for
+    /// NonBreakers by `flatness::violations`.
     pub fn flat(&self) -> Option<bool> {
         match self.role {
-            Role::NonBreaker => Some(within(self.net_base, self.net_8x, FLAT_SLACK_FACTOR)),
+            Role::NonBreaker => Some(flat_net(self.net_base, self.net_8x)),
             Role::Breaker => None,
         }
     }
@@ -230,6 +244,10 @@ pub fn growths(rows: &[Measurement]) -> Vec<Growth> {
                 net_8x: big.net().bytes(),
                 meter_base: base.meter_peak_bytes,
                 meter_8x: big.meter_peak_bytes,
+                count_base: base.alloc_count,
+                count_8x: big.alloc_count,
+                bytes_base: base.alloc_bytes,
+                bytes_8x: big.alloc_bytes,
             }
         })
         .collect()
@@ -313,6 +331,8 @@ fields! {
     Statement => ("statement", "the synthetic Cypher at this scale"),
     Scale => ("scale", "fixture rows"),
     RealPlain => ("real_plain", "allocator live bytes (requested sizes), high-water of a plain run above the window start"),
+    AllocCount => ("alloc_count", "allocations the plain run made"),
+    AllocBytes => ("alloc_bytes", "bytes the plain run requested in all, freed or not"),
     RealProfile => ("real_profile", "the same for the PROFILE run of the same statement"),
     Baseline => ("baseline", "the same for `RETURN 1` on the same store just before the case"),
     Net => ("net_real", "real_plain - baseline; null when real_plain is below the baseline; every ratio reads it"),
@@ -331,6 +351,8 @@ impl Field {
             Field::Statement => json!(m.statement),
             Field::Scale => json!(m.scale),
             Field::RealPlain => json!(m.real_plain_bytes),
+            Field::AllocCount => json!(m.alloc_count),
+            Field::AllocBytes => json!(m.alloc_bytes),
             Field::RealProfile => json!(m.real_profile_bytes),
             Field::Baseline => json!(m.baseline_bytes),
             Field::Net => match m.net() {
