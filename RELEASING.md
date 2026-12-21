@@ -306,6 +306,11 @@ extension release's assets and relate-web is poked to pull it
 ([ADR-0546](docs/adr/0546-release-discovery-via-relate-web.md)) — see
 [the channel and its publisher](docs/api/extensions/spec.md#the-channel-and-its-publisher).
 
+A package's `hidden` flag is set in its `extension.json`, not in the
+publisher: the index row carries the newest published version's value
+(false when the manifest has no `hidden` key), so hiding a package from
+`extension list --available` is a manifest change plus a package release.
+
 **A CLI release that ships extension-system or importer changes must
 dispatch a package release for every first-party row.** The channel lists
 a package only after that package's first dispatch: the v0.14.0 lab

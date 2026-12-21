@@ -1171,7 +1171,10 @@ index and the packages are release artifacts:
   `publish-extensions-json.yml`), never hand-edited. It is a full
   snapshot regenerated from the live release list on every publish and
   backfill (the ADR-0250 §6 publisher contract), and it is signed or
-  not published at all.
+  not published at all. Each package row's `hidden` is the newest
+  published version's manifest `hidden` (false when the manifest has no
+  such key); a non-boolean `hidden`, or assets of one release that
+  disagree on it, refuse the publish.
 - **The packages** — one GitHub release per package version, tagged
   `relate-extensions-<name>-<X.Y.Z>`, carrying the per-platform
   tarballs `<name>-<X.Y.Z>-<os>-<arch>.tar.gz` as assets (`os`/`arch`
