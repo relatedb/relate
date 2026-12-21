@@ -11,11 +11,12 @@ test noticing.
 | Traversal depth, value depth, WAL payload, graph size, expression allocation | `relate/relate/tests/integration/cap_boundary.rs` | `test` |
 | Bolt: query size, PackStream depth, message size | `surfaces/relate-bolt/src/cap_boundary_tests.rs` | `relate-bolt` |
 | HTTP: body, head, header count, request JSON depth | `surfaces/relate-http/src/cap_boundary_tests.rs` | `test` |
+| Wire shape of the four text-payload refusals (value depth, traversal depth, query size, nesting depth): message, Neo4j code, GQLSTATUS, stage, binding kind | `relate/relate/tests/integration/cap_wire_golden.rs`, `surfaces/relate-bolt/src/cap_wire_golden_tests.rs`, `surfaces/relate-http/src/cap_wire_golden_tests.rs` | `test`, `relate-bolt` |
 
 Not yet covered, tracked as follow-ups: wasm (REL8-3921); MCP, CLI and the C
 ABI (REL8-3922); the nested-evaluation budget and the `LOAD CSV` byte cap
 (REL8-3923); typed (not text-prefixed) refusals for value depth, traversal
-depth and the size and nesting `Syntax` errors (REL8-3928).
+depth and the size and nesting `Syntax` errors (REL8-3928, parked).
 
 Every nesting row executes the statement at `N` through `Database` and the
 `EXISTS`, `COUNT`, `COLLECT`, `DEFINE PROCEDURE` and `COMBINE` rows also check

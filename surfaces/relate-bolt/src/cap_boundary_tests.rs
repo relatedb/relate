@@ -20,7 +20,7 @@ use crate::requests::Message;
 use crate::testutil::{connected_client, failure_map, field, success_map, try_read_msg};
 
 /// The documented query-text cap (ADR-0257, `docs/api/bolt/spec.md`): 4 MiB.
-const QUERY_CAP: usize = 4_194_304;
+pub(crate) const QUERY_CAP: usize = 4_194_304;
 
 /// How long a probe waits for the server's reply before reporting
 /// `Outcome::Other`. It only bounds a hang and is never compared to a

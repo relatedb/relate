@@ -47,6 +47,7 @@ mod cancel_handle;
 mod cancellation;
 mod canonical_registries;
 mod cap_boundary;
+mod cap_wire_golden;
 mod case_expression;
 mod case_fold_bytecode_plan_shape;
 mod catalog_procedure_columns;
