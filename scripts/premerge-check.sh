@@ -13,7 +13,7 @@
 # So: build the merge before making it. `merge-tree` decides the merge in
 # object space, the result is materialized in a scratch export, and the
 # workspace is type-checked there — then the repo guards CI's Lint job runs
-# (`cargo xtask check-boundaries`) run on that same tree. A conflict is
+# (`cargo xtask check-guards`, every guard in the table) run on that same tree. A conflict is
 # reported as a conflict; a tree that merges, compiles, and still breaks a
 # guard is the case this exists for.
 #
@@ -130,10 +130,14 @@ scratch=$(mktemp -d "${TMPDIR:-/tmp}/premerge-check.XXXXXX") \
     || fail "cannot create a scratch directory under ${TMPDIR:-/tmp}"
 cleanup() {
     if [ "${PREMERGE_KEEP:-0}" = "1" ]; then
-        echo "premerge-check: kept $scratch" >&2
+        echo "premerge-check: kept $scratch (its wt/ is a worktree registered in $REPO; retire it with: git -C $REPO worktree remove --force $scratch/wt)" >&2
         return
     fi
+    # The merged-tree worktree is registered in the repository: remove the
+    # directory, then prune, which clears the entry of a directory that is
+    # gone, so no admin entry outlives the run whichever step failed.
     rm -rf "$scratch"
+    git -C "$REPO" worktree prune || echo "premerge-check: could not prune worktree entries; run: git -C $REPO worktree prune" >&2
 }
 trap cleanup EXIT
 
@@ -274,17 +278,20 @@ verdict "$merge_status" "merge-tree" "$scratch/tree.err"
 tree=$(head -n 1 "$scratch/tree")
 echo "premerge-check: merged tree $tree"
 
-# Materialize exactly that tree. It is a tree, not a commit — a worktree
-# wants a commit-ish, so the tree is exported instead: the bytes checked
-# here are the merge's own, not a second merge's.
-{ mkdir -p "$scratch/wt" \
-    && git -C "$REPO" archive "$tree" | tar -x -C "$scratch/wt"; } \
-    || fail "could not materialize the merged tree"
+# Materialize exactly that tree, as a commit on both parents in a detached
+# worktree: the bytes checked here are the merge's own, and the history guards
+# (`shape`, `lint-baseline`, ... compare with the merge base) see the merge as
+# a commit on top of the base, the way main will. The commit is a dangling
+# object, never a ref; the cleanup trap removes the worktree.
+merge_commit=$(git -C "$REPO" -c user.name=premerge -c user.email=premerge@localhost \
+    commit-tree "$tree" -p "$base_ref" -p "$head_rev" -m "premerge-check: $head_rev onto $base_rev") \
+    || fail "could not commit the merged tree"
+git -C "$REPO" worktree add --detach "$scratch/wt" "$merge_commit" >/dev/null 2>"$scratch/wt.err" \
+    || fail "could not check out the merged tree" "$scratch/wt.err"
 
-# The one anchor for running a command inside the export: the `cd` and the
+# The one anchor for running a command inside the merged tree: the `cd` and the
 # shared CARGO_TARGET_DIR prefix are stated here, so every check the merged
-# tree gets runs the same way. The export is a tree, not a commit — nothing
-# else in the script may assume a working copy with a `.git`.
+# tree gets runs the same way.
 in_export() {
     (cd "$scratch/wt" && CARGO_TARGET_DIR="$target_dir" "$@")
 }
@@ -308,11 +315,13 @@ echo "premerge-check: the merged tree compiles"
 # crate boundary, or drifts a fixture copy) compiles fine and still breaks
 # main's Lint — the case a PR's own CI cannot report when its Lint job
 # fails on an unrelated setup step (REL8-2026: #671 merged with the ADR-0555
-# guard unrun). `check-boundaries` is the one command that runs all three,
-# and it reports its finding through the same status table: 1 is the guard
-# finding, anything else means the guard never ran.
-echo "premerge-check: checking the merged tree's repo guards (cargo xtask check-boundaries)"
-in_export cargo xtask check-boundaries || verdict $? "cargo xtask check-boundaries" "" \
+# guard unrun). `check-guards` is the one verb that runs the whole table
+# (the Lint job calls it too), and it reports its finding through the same
+# status table: 1 is a guard finding, anything else means a guard never ran.
+# The merged tree is a commit on the base, so every guard runs, history ones
+# included.
+echo "premerge-check: checking the merged tree's repo guards (cargo xtask check-guards)"
+in_export cargo xtask check-guards --base "$base_ref" || verdict $? "cargo xtask check-guards" "" \
     "THE MERGED TREE FAILS A REPO GUARD (see above)." \
     "CI's Lint job reports the same failure on main after the merge; fix it" \
     "on the branch and re-run."

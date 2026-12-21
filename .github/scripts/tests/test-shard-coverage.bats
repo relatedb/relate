@@ -38,7 +38,7 @@ relate-python -> python package lanes (maturin build + wheel smokes)
 relate-query-latency -> query-latency ratchet lane
 relate-serve -> the serve-bundle lane in feature-bundles (accept loop through the CLI serve tests)
 relate-wasm -> WASM lane (browser build + site parity)
-xtask -> lint stage (cargo xtask check-boundaries)
+xtask -> lint stage (cargo xtask check-guards)
 "
 
 # One manifest list (members / exclude) as bare path entries, one per

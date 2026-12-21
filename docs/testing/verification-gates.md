@@ -61,22 +61,19 @@ yet. Look it up by number once merged.
 ## Before you open a PR
 
 Run in this order, cheapest first. Do not open a PR (draft included) with a
-red one. `make verify-local` runs 1 to 5, then the cheap ratchets that exist on
-your tree (zizmor needs `pipx`; gitleaks and `lint-baseline` run once their
-PRs are on main), and the workspace lint (6) with `WITH_CLIPPY=1`; a gate
+red one. `make verify-local` runs 1 to 3, then the cheap ratchets that exist on
+your tree (zizmor needs `pipx`; gitleaks runs once its PR is on main), and the workspace lint (4) with `WITH_CLIPPY=1`; a gate
 that is not live on main yet is run only when your PR touches what it
 covers.
 
 1. `python3 scripts/check_adr_numbers.py --base origin/main` (ADR or PR-title changes)
 2. `cargo fmt --all --check`
-3. `cargo xtask check-boundaries`
-4. `cargo xtask shape --base origin/main`
-5. `cargo xtask check-unsafe` and `cargo xtask check-invariants`
-6. `cargo clippy --workspace --all-targets --exclude relate-python -- -D warnings` (use `rustup run 1.99.1` when your toolchain is newer than the pin)
-7. The touched crates' test suites, and the final gates in `AGENTS.md`.
-8. For engine changes that touch the Cypher language or results, the Cypher harness locally (below).
-9. `.github/scripts/stellar-prep.sh local` (the full round) before the push that opens the PR.
-10. For engine changes, the local latency A/B under Performance.
+3. `cargo xtask check-guards --base origin/main`: every repository guard from one table (boundaries, shape, unsafe, invariants, gate-change, dup, lint-baseline); `--list` names them, `--only NAME` runs one, none stops the others
+4. `cargo clippy --workspace --all-targets --exclude relate-python -- -D warnings` (use `rustup run 1.99.1` when your toolchain is newer than the pin)
+5. The touched crates' test suites, and the final gates in `AGENTS.md`.
+6. For engine changes that touch the Cypher language or results, the Cypher harness locally (below).
+7. `.github/scripts/stellar-prep.sh local` (the full round) before the push that opens the PR.
+8. For engine changes, the local latency A/B under Performance.
 
 Fetch first (`git fetch origin`): the ratchets compare with `origin/main`,
 and a stale base gives a wrong answer. Long runs sit under `timeout`;

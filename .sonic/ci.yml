@@ -172,19 +172,12 @@ stages:
       - cargo clippy -p relate-storage --all-targets --no-default-features -- -D warnings
       - cargo clippy -p relate --all-targets --no-default-features -- -D warnings
       - cargo test -p xtask
-      - cargo xtask check-boundaries
-      # Code-shape gate (ADR-0958): the allowlist ratchet compares with
-      # the merge base, so the lint job checks out full history (ci.yml).
-      - cargo xtask shape --base origin/main
-      - cargo xtask check-unsafe
-      # Switchable-invariant use rules (ADR-0983).
-      - cargo xtask check-invariants
-      # Gate-weakening lines in the diff: advisory, never fails.
-      - cargo xtask gate-change --base origin/main
-      # Duplicate-code report (ADR-0965): advisory, never fails the job.
-      - cargo xtask dup --base origin/main
-      # Lint-waiver gate (ADR-0963): the #[expect] count only shrinks.
-      - cargo xtask lint-baseline --base origin/main
+      # Every repository guard, one verb and one table (testing/xtask,
+      # `cargo xtask check-guards --list`): boundaries, shape, unsafe,
+      # invariants, gate-change, dup, lint-baseline. None stops the others;
+      # the summary lists each. The history guards compare with the merge
+      # base, so the lint job checks out full history (ci.yml).
+      - cargo xtask check-guards --base origin/main
       - python3 scripts/keyword_symbolic_name_probe.py --summary
       - python3 scripts/check-os-matrix.py
 

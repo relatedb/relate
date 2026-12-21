@@ -6,6 +6,7 @@ mod committed_list;
 mod dup;
 mod fixture_sync;
 mod gate_change;
+mod guards;
 mod invariants;
 mod lint_baseline;
 mod package_check;
@@ -38,6 +39,7 @@ Commands:
   shape             Check the code-shape rules: file-length ratchet, double public path (ADR-0958)
   check-unsafe      Check the unsafe-code policy: forbid(unsafe_code) on unsafe-free crates, workspace lint seam
   check-invariants  Check the switchable-invariant use rules (ADR-0983); --inventory lists assertion sites
+  check-guards      Run every repository guard from one table (--list, --only NAME); none stops the others
 
 Options:
   -h, --help  Print help
@@ -130,6 +132,7 @@ fn main() -> ExitCode {
         Some("check-unsafe") => subcommand(&args, CHECK_UNSAFE_HELP, check_unsafe),
         Some("lint-baseline") => lint_baseline::run(&args),
         Some("check-invariants") => invariants::run(&args),
+        Some("check-guards") => guards::run(&args),
         Some(other) => usage_error(&format!("unknown command '{other}'")),
         None => usage_error("missing command"),
     }

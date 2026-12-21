@@ -55,10 +55,9 @@ skip() { # $1 = name, $2 = reason
 
 gate adr-numbers python3 scripts/check_adr_numbers.py --base "$BASE"
 gate fmt cargo fmt --all --check
-gate check-boundaries cargo xtask check-boundaries
-gate shape cargo xtask shape --base "$BASE"
-gate check-unsafe cargo xtask check-unsafe
-gate check-invariants cargo xtask check-invariants
+# Every repository guard (boundaries, shape, unsafe, invariants, gate-change,
+# dup, lint-baseline) from the one table CI's Lint job runs.
+gate guards cargo xtask check-guards --base "$BASE"
 # The cheap ratchets that exist only once their PR is on main, or that need a
 # tool on PATH, run when they can and say so when they cannot.
 if [ -f scripts/zizmor_ratchet.py ]; then
@@ -82,9 +81,6 @@ if command -v cargo-semver-checks >/dev/null 2>&1; then
 	gate semver bash scripts/check-api-stability.sh "$BASE"
 else
 	skip semver "run scripts/install-cargo-semver-checks.sh first"
-fi
-if grep -q '"lint-baseline"' testing/xtask/src/main.rs 2>/dev/null; then
-	gate lint-baseline cargo xtask lint-baseline
 fi
 [ "$with_clippy" = 1 ] && gate clippy cargo clippy --workspace --all-targets --exclude relate-python -- -D warnings
 

@@ -15,6 +15,7 @@ cargo xtask check-unsafe
 cargo xtask gate-change
 cargo xtask dup
 cargo xtask lint-baseline
+cargo xtask check-guards
 ```
 
 ```text
@@ -29,6 +30,7 @@ Usage: cargo xtask <COMMAND> [OPTIONS]
 | `gate-change` | Advisory report of gate-weakening lines in the diff against the merge base (ADR-0977; also ignored tests, allowed lints, new `expect`s, lowered lint levels, clippy thresholds, `-A` flags, `deny.toml` exceptions); `--base REF`, never fails |
 | `dup` | Advisory report of new clones of 200+ tokens against the merge base; never fails (ADR-0965) |
 | `shape` | Code-shape gate: file-length ratchet and double public path (ADR-0958) |
+| `check-guards` | Run every repository guard from one table (`--list`, `--only NAME`, `--base REF`, `--tree-only`); none stops the others |
 | `lint-baseline` | Lint-waiver gate: the `#[expect]` count per crate and lint only shrinks (ADR-0963) |
 
 | Flag | Default | Description |
@@ -185,7 +187,39 @@ check-package: relate 1.0.0 packaged, 16 workspace crates patched, lib and 24 ex
 ## CI
 
 The `lint` job in [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)
-runs `cargo test -p xtask` and `cargo xtask check-boundaries`.
+runs `cargo test -p xtask` and `cargo xtask check-guards --base origin/main`
+(the one verb; see below). `scripts/premerge-check.sh` runs the full
+verb on the merged tree (checked out as a commit on the base, in a detached
+worktree), and `scripts/verify-local.sh` runs it too.
+
+## `check-guards`
+
+```text
+Usage: cargo xtask check-guards [--only NAME]... [--list] [--base REF] [--tree-only]
+```
+
+The one verb for the repository guards. The roster is a single table,
+`GUARDS` in [`src/guards.rs`](src/guards.rs): each row gives the guard's
+subcommand name, what it checks, and what it needs from the checkout
+(`tree only`, `needs git` for `git ls-files`, or `needs history` for the merge base and the commits between `--base` and `HEAD`). The run executes each
+row as a child of this same binary, the guard's own code path, under its own
+header (a `::group::` fold on GitHub Actions), and never stops at the first
+failure. It ends with a summary of `PASS`, `FAIL` or `SKIP` per guard.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--list` | off | Print each guard, what it needs (tree only, git, history), and what it checks |
+| `--only NAME` | all | Run only this guard; repeatable; an unknown name exits 2 |
+| `--base REF` | `origin/main` | The ref the history guards compare with |
+| `--tree-only` | off | Run only the guards that need nothing but the files (a tree export has no git) and list the rest as skipped |
+
+Exit status: `0` every guard that ran passed, `1` a guard reported findings,
+`2` a usage error or a guard that could not run (the worst of the guards).
+
+A drift test fails when a command in `cargo xtask --help` is neither a row of
+`GUARDS` nor listed with a reason in `NOT_GUARDS` (`check-package` and this
+verb), and when `.sonic/ci.yml`, a workflow or an action runs a guard on its
+own instead of through the verb. A new guard is one row there.
 
 ## `dup`
 
