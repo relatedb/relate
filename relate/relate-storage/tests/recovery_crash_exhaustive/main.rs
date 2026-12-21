@@ -253,11 +253,10 @@ fn inv_dur_3_h8_reopened_segment_assumed_synced_confirmed() {
     assert_reproduces(entry(Hyp::H8));
 }
 
-/// H2 (INV-DUR-1): under strict POSIX the barriered commit of
-/// `[AppendA, Sync]` vanishes: no directory sync ever covers `wal/`.
+/// Under strict POSIX the barriered commit of
+/// `[AppendA, Sync]` directory-syncs `wal/`.
 #[test]
-fn inv_dur_1_h2_new_segment_entry_never_synced_confirmed() {
-    assert_reproduces(entry(Hyp::H2));
+fn inv_dur_1_new_segment_entry_is_directory_synced() {
     let mut run = Run::on_memory(SnapshotCodecKind::Json);
     run.apply(Step::AppendA);
     run.apply(Step::Sync);
@@ -266,16 +265,12 @@ fn inv_dur_1_h2_new_segment_entry_never_synced_confirmed() {
     let synced_wal = run.vfs.trace().iter().any(
         |e| matches!(e, relate_test_support::crash_vfs::VfsEvent::DirSync { dir } if dir == "wal"),
     );
-    assert!(
-        !synced_wal,
-        "INV-DUR-1 H2: a directory sync of wal/ now exists"
-    );
+    assert!(synced_wal, "INV-DUR-1: a directory sync of wal/ now exists");
 }
 
-/// H2 (INV-DUR-1) is invisible when syncing a file also persists its entry:
-/// the same trace recovers every barriered commit.
+/// When syncing a file persists its entry, the trace recovers every barriered commit.
 #[test]
-fn inv_dur_1_h2_needs_strict_posix() {
+fn inv_dur_1_append_sync_recovers_when_entries_persist() {
     let found = explore(
         &[Step::AppendA, Step::Sync],
         SnapshotCodecKind::Json,

@@ -73,20 +73,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Whether the kind is a verdict on one recovered crash image (as
-    /// opposed to the open fixpoint, a crash inside the open, or the trace-wide
-    /// recycle ordering), the only shape a lost directory entry produces.
-    pub fn is_image_verdict(self) -> bool {
-        match self {
-            Kind::OpenFailed
-            | Kind::StateMismatch
-            | Kind::BarrieredCommitLost
-            | Kind::SuffixHole
-            | Kind::UnexplainedManifest => true,
-            Kind::OpenNotFixpoint | Kind::CrashInsideOpen | Kind::RecycleBeforePublication => false,
-        }
-    }
-
     /// The invariant this finding kind belongs to.
     pub fn invariant(self) -> Invariant {
         match self {

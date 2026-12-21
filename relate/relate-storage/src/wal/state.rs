@@ -139,15 +139,15 @@ impl WritableWal {
                 BarrierMode::Always => true,
                 BarrierMode::IfNeeded => !seg.synced,
             };
-            if needs_barrier {
-                seg.file.durability_barrier()?;
-                seg.synced = true;
-                issued = true;
-            }
             if !seg.dir_synced {
                 let path = super::scan::segment_path(&prefix, seg_id);
                 vfs.sync_dir(crate::vfs::virt_parent(&path).unwrap_or(""))?;
                 seg.dir_synced = true;
+                issued = true;
+            }
+            if needs_barrier {
+                seg.file.durability_barrier()?;
+                seg.synced = true;
                 issued = true;
             }
             Ok(issued)

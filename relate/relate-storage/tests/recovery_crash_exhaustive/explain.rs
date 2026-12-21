@@ -9,7 +9,7 @@ use relate_test_support::crash_vfs::{crash_image, CrashImage, Persistence, VfsEv
 
 use relate_test_support::crash_vfs::PersistenceBound;
 
-use crate::oracle::{check_image, Ctx, Depth, Finding, Invariant, Kind, Seen};
+use crate::oracle::{Ctx, Finding, Invariant, Kind};
 use crate::sut::{Model, Step};
 
 /// A hypothesis about the WAL and publication protocol (design section 8).
@@ -17,8 +17,6 @@ use crate::sut::{Model, Step};
 pub enum Hyp {
     /// An LSN hole across segments: a complete frame survives above a lost one.
     H1,
-    /// A new WAL segment's directory entry is never directory-synced.
-    H2,
     /// A zero-filled extended tail.
     H3,
     /// The JSON codec replaces `graph.json` before `manifest.json`.
@@ -85,7 +83,7 @@ impl ExpectedFailure {
 
 /// The confirmed defects. The list may only shrink: the driver fails when an
 /// entry stops reproducing, and fails on any finding no entry explains.
-pub const EXPECTED_FAILURES: [ExpectedFailure; 8] = [
+pub const EXPECTED_FAILURES: [ExpectedFailure; 7] = [
     ExpectedFailure {
         hypothesis: Hyp::H1,
         ticket: "REL8-3879",
@@ -94,16 +92,6 @@ pub const EXPECTED_FAILURES: [ExpectedFailure; 8] = [
         minimal: &[Step::AppendA, Step::RotateRelaxed, Step::AppendA, Step::Sync],
         codec: SnapshotCodecKind::Json,
         strict_posix_only: false,
-        zero_fill: false,
-    },
-    ExpectedFailure {
-        hypothesis: Hyp::H2,
-        ticket: "REL8-3880",
-        invariant: Invariant::Dur1,
-        summary: "a WAL segment's directory entry is never synced, so a barriered commit is lost",
-        minimal: &[Step::AppendA, Step::Sync],
-        codec: SnapshotCodecKind::Json,
-        strict_posix_only: true,
         zero_fill: false,
     },
     ExpectedFailure {
@@ -179,70 +167,12 @@ pub const EXPECTED_FAILURES: [ExpectedFailure; 8] = [
     },
 ];
 
-/// The trace with a directory sync of `wal` after every WAL file creation or
-/// rename: the protocol as it would run if H2 did not hold.
-struct Hardened {
-    trace: Vec<VfsEvent>,
-    /// `map[i]` is the length of the hardened prefix for an original prefix of `i`.
-    map: Vec<usize>,
-}
-
 /// The WAL directory of the codecs this suite runs (Parquet and JSON agree).
 pub(crate) const WAL_DIR: &str = SnapshotCodecKind::Json.wal_dir();
 
 fn wal_path_str(path: &str) -> bool {
     path.strip_prefix(WAL_DIR)
         .is_some_and(|rest| rest.starts_with('/'))
-}
-
-/// The path a directory operation touches under `wal/`: where a create or
-/// remove happens, or what a rename produces.
-fn wal_path(event: &VfsEvent) -> Option<&str> {
-    let path = match event {
-        VfsEvent::Create { path } | VfsEvent::Remove { path } => path,
-        VfsEvent::Rename { to, .. } => to,
-        _ => return None,
-    };
-    wal_path_str(path).then_some(path.as_str())
-}
-
-/// A WAL file creation or rename: the operations the hardening syncs after.
-/// A removal is a WAL directory operation but needs no sync of its own.
-fn is_wal_entry(event: &VfsEvent) -> bool {
-    !matches!(event, VfsEvent::Remove { .. }) && wal_path(event).is_some()
-}
-
-/// Whether the directory operation at `index` is already durable in the
-/// hardened prefix of length `at`: a later WAL entry operation inside it syncs
-/// the whole `wal` directory.
-fn synced_by_hardening(trace: &[VfsEvent], index: usize, at: usize) -> bool {
-    wal_path(&trace[index]).is_some() && trace[index..at].iter().any(is_wal_entry)
-}
-
-fn harden(trace: &[VfsEvent]) -> Hardened {
-    let mut out = Vec::with_capacity(trace.len() + 8);
-    let mut map = vec![0];
-    for event in trace {
-        out.push(event.clone());
-        if is_wal_entry(event) {
-            out.push(VfsEvent::DirSync {
-                dir: WAL_DIR.into(),
-            });
-        }
-        map.push(out.len());
-    }
-    Hardened { trace: out, map }
-}
-
-fn hardened_model(model: &Model, map: &[usize]) -> Model {
-    let mut model = model.clone();
-    for commit in &mut model.commits {
-        commit.end_idx = map[commit.end_idx];
-    }
-    for restart in &mut model.restarts {
-        *restart = map[*restart];
-    }
-    model
 }
 
 /// Whether the first frame missing from `img` was written, never barriered,
@@ -276,71 +206,9 @@ fn wal_segments(img: &CrashImage) -> Vec<(&str, usize)> {
         .collect()
 }
 
-/// The defect `finding` shows, if one is listed. Under strict POSIX the
-/// finding is H2 only when it has H2's shape: an image verdict that
-/// reproduces on the recorded trace and is clean once WAL entries are
-/// directory-synced. A finding of any other shape (a fixpoint or recycle
-/// finding, one that does not reproduce) is never attributed to H2; a failing
-/// replay is attributed to what still fails there.
+/// The defect `finding` shows, if one is listed.
 pub fn explain(ctx: &Ctx<'_>, finding: &Finding) -> Option<Hyp> {
-    let (model, trace) = (ctx.model, ctx.trace);
-    // Two unrelated reasons H2 cannot be the cause: entries already persist
-    // under this policy, or the finding came from a crash inside the
-    // recovery open (the outer image is healthy).
-    let entries_already_persist = crate::oracle::entries_persist(&finding.policy);
-    let crashed_inside_open = finding.inner.is_some();
-    if entries_already_persist || crashed_inside_open {
-        return structural(model, trace, finding);
-    }
-    if !finding.kinds.iter().all(|kind| kind.is_image_verdict()) {
-        return None;
-    }
-    let mut recheck_seen = Seen::default();
-    if check_image(
-        ctx,
-        finding.at,
-        &finding.persistence,
-        &finding.policy,
-        &mut recheck_seen,
-    )
-    .is_ok()
-    {
-        return None;
-    }
-    let hardened = harden(trace);
-    let model2 = hardened_model(model, &hardened.map);
-    let at = hardened.map[finding.at];
-    let persistence = match &finding.persistence {
-        Persistence::Torn { write, at } => Persistence::Torn {
-            write: hardened.map[*write],
-            at: *at,
-        },
-        Persistence::DirOrder { keep } => Persistence::DirOrder {
-            keep: keep
-                .iter()
-                .filter(|i| !synced_by_hardening(trace, **i, finding.at))
-                .map(|i| hardened.map[*i])
-                .collect(),
-        },
-        other => other.clone(),
-    };
-    let ctx = Ctx {
-        model: &model2,
-        trace: &hardened.trace,
-        codec: finding.codec,
-        depth: Depth::Recovery,
-        disk: ctx.disk,
-    };
-    match check_image(
-        &ctx,
-        at,
-        &persistence,
-        &finding.policy,
-        &mut Seen::default(),
-    ) {
-        Ok(()) => Some(Hyp::H2),
-        Err(still) => structural(&model2, &hardened.trace, &still),
-    }
+    structural(ctx.model, ctx.trace, finding)
 }
 
 fn structural(model: &Model, trace: &[VfsEvent], finding: &Finding) -> Option<Hyp> {
