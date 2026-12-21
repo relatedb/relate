@@ -432,7 +432,7 @@ returns the wire envelope's `error` with the `query timed out after …`
 text and the `TimedOut` code of ADR-0692; an open transaction fails as it
 does after any cancelled statement. Throws on a negative, NaN or unrepresentable
 `ms`. The deadline is polled, and the clock is read once every 256 polls,
-so a statement can overrun by the time those polls take.
+so a statement can overrun by the time those polls take. The budget covers parsing and planning as well as execution (ADR-0979).
 
 `classify(query: string, paramsJson: string | null): string` — classifies
 one Cypher statement **without executing it** (ADR-0773) and returns its

@@ -1225,6 +1225,7 @@ defaults apply on every serve-run Bolt surface.
   the request's `tx_timeout` (integer milliseconds in the `RUN` extra, or in
   the `BEGIN` extra for every statement of that transaction, each with its
   own clock), else the server default, under the ceiling when one is set.
+  The budget covers the whole statement, planning included (ADR-0979).
   `tx_timeout: 0` asks for no bound; a negative or non-Int value is a
   `Neo.ClientError.Request.Invalid` FAILURE and nothing executes. A request
   may extend the default as well as shorten it (as in Neo4j), so an

@@ -41,6 +41,7 @@ mod namespace;
 mod output_safety;
 mod path_construct;
 mod plan_sample;
+mod planning_poll;
 mod presence_bits;
 mod preview;
 mod query_threads;
@@ -108,6 +109,7 @@ pub use path_construct::{
 pub use plan_sample::{
     plan_sample_budget_override, resolve_plan_sample_budget, with_plan_sample_budget,
 };
+pub use planning_poll::{arm_planning_poll, check_planning, planning_pruned, PlanningPollGuard};
 pub use presence_bits::PresenceBits;
 pub use preview::{
     preview_feature_disabled_text, DetectorKind, GateOwner, GateSite, ParseOption, ParsedPreview,

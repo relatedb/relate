@@ -69,8 +69,8 @@ impl Connection {
         token: &CancelToken,
         stream: Option<&mut super::stream::ConsumerStream<'_>>,
     ) -> QueryOutcome {
-        let admission = match self.admit_statement(cypher, &params, CacheUse::Query, Instant::now())
-        {
+        let admitted = self.admit_running(cypher, &params, CacheUse::Query, Instant::now(), token);
+        let admission = match admitted {
             Ok(admission) => admission,
             Err(e) => return QueryOutcome::not_admitted(Err(e)),
         };

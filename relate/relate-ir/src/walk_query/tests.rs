@@ -539,3 +539,65 @@ fn subquery_outer_refs_treats_catalog_clauses_as_all() {
     let query = body(vec![Clause::Catalog(Box::new(catalog_clause))]);
     assert_eq!(subquery_outer_refs(&query), OuterRefs::All);
 }
+
+/// The planning poll (relate-core): a walk whose cost doubles per nesting
+/// level — the shape REL8-3925 was — ends the moment the armed token is
+/// cancelled, in work independent of the depth.
+mod planning_poll {
+    use super::*;
+    use crate::{body_descent_fixtures::body, SubqueryOrigin};
+
+    /// A sink that re-walks every subquery body from its own `on_expr`:
+    /// each level is walked twice, so the visit count doubles per level.
+    #[derive(Default)]
+    struct Doubling {
+        clauses: u64,
+    }
+
+    impl<'a> ClauseVisitor<'a> for Doubling {
+        fn on_clause(&mut self, _: &'a Clause, _: bool) -> ControlFlow<()> {
+            self.clauses += 1;
+            ControlFlow::Continue(())
+        }
+
+        fn on_expr(&mut self, expr: &'a Expr, _: ExprRole) -> ControlFlow<()> {
+            if let Expr::ExistsSubquery { query, .. } = expr {
+                let _ = walk_query_at(query, true, self);
+            }
+            ControlFlow::Continue(())
+        }
+    }
+
+    fn nested(depth: usize) -> Query {
+        let mut q = body(vec![Clause::Use {
+            graph: Expr::Variable("x".into()),
+        }]);
+        for _ in 0..depth {
+            q = body(vec![Clause::Use {
+                graph: Expr::ExistsSubquery {
+                    query: q,
+                    origin: SubqueryOrigin::Subquery,
+                },
+            }]);
+        }
+        q
+    }
+
+    #[test]
+    fn the_control_walk_doubles_per_level() {
+        let mut sink = Doubling::default();
+        let _ = walk_query_at(&nested(8), false, &mut sink);
+        assert!(sink.clauses > 1 << 8, "{}", sink.clauses);
+    }
+
+    #[test]
+    fn a_cancelled_token_ends_a_walk_that_would_never_finish() {
+        let token = relate_core::CancelToken::new();
+        token.cancel();
+        let _armed = relate_core::arm_planning_poll(&token);
+        let mut sink = Doubling::default();
+        // Depth 60 would be 2^60 visits; the poll prunes within a stride.
+        let _ = walk_query_at(&nested(60), false, &mut sink);
+        assert!(sink.clauses < 10_000, "{}", sink.clauses);
+    }
+}

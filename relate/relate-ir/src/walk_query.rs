@@ -521,11 +521,23 @@ pub fn query_any_value_def(query: &Query) -> bool {
 /// data — never derived from the callback order. The crate-internal
 /// visitor seam: the adapters and sinks in this module and the
 /// name-collection visitors (`walk/vars.rs`) ride it directly.
+///
+/// While a planning poll is armed and tripped (relate-core's
+/// `planning_pruned`), the walk returns `Continue` without descending: the
+/// result is then incomplete, and the caller's stage boundary
+/// (`check_planning`) fails the statement before it is consumed. Every
+/// recursion into a nested body passes through here, so this is the one gate.
 pub(crate) fn walk_query_at<'a, B, V: ClauseVisitor<'a, B>>(
     query: &'a Query,
     nested: bool,
     visitor: &mut V,
 ) -> ControlFlow<B> {
+    // The statement was cancelled while planning: do not descend. The result
+    // is incomplete and never consumed — the stage boundary's
+    // `check_planning` fails the statement first (planning poll).
+    if relate_core::planning_pruned() {
+        return ControlFlow::Continue(());
+    }
     // `NEXT` is a statement stage, not a nested body: every stage of the
     // chain walks at the head's own nesting, through the one stage cursor
     // (`Query::stages`), never a hand-rolled `while let` loop per stage.

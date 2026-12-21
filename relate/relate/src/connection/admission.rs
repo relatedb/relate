@@ -25,7 +25,7 @@ use super::Connection;
 use crate::gate::ResultStamp;
 use crate::plan_bytes::plan_bytes;
 use crate::plan_cache::{Extracted, HitPayload, MAX_CACHED_STATEMENT_BYTES};
-use crate::{Error, Result, Value};
+use crate::{CancelToken, Error, Result, Value};
 
 /// What [`Connection::admit_statement`] resolves: the parsed preamble
 /// mode plus the gated, classified logical plan — one bundle so
@@ -166,6 +166,30 @@ impl Connection {
             SafeRules::Enforce,
             RenderIntent::IfPreamble,
         )
+    }
+
+    /// [`Self::admit_statement`] for a statement that runs under `token`
+    /// (ADR-0979): the token is armed for the admission's walks only — never
+    /// for execution, whose runtime walks must not read a pruned result —
+    /// and a cancellation observed during admission fails it here, before
+    /// any consumer sees the admission. The one admission every running
+    /// statement enters: the worker body, a stale-plan retry and the
+    /// asserted-stack fast path.
+    pub(super) fn admit_running(
+        &mut self,
+        cypher: &str,
+        params: &BTreeMap<String, Value>,
+        cache: CacheUse,
+        started: Instant,
+        token: &CancelToken,
+    ) -> Result<Admission> {
+        let _planning = relate_core::arm_planning_poll(token);
+        let admission = self.admit_statement(cypher, params, cache, started);
+        // The cancellation first: a walk pruned mid-admission can leave an
+        // error of its own (a half-built plan failing validation), which
+        // must not mask the statement's cancellation or timeout.
+        relate_core::check_planning()?;
+        admission
     }
 
     /// [`Self::admit_statement`] with safe mode's shape rules waived, for

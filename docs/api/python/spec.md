@@ -345,6 +345,8 @@ finally:
 
 ## Statement timeout (ADR-0692)
 
+The budget bounds the whole statement, planning included: a statement still being parsed, bound or planned when the deadline passes (or a host cancel arrives) is stopped the same way and returns the same error, not only one that is executing (ADR-0979).
+
 - `Connection.statement_timeout` — the per-statement budget in seconds
   (`float`, or `None`, the default: no bound — the embedded library applies
   no default). Assigning `None` or `0` clears it; a negative or non-finite

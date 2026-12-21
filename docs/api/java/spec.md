@@ -600,7 +600,7 @@ conn.setNamespace("NEO4J");             // names match case-insensitively
   `query timed out after <N>s|<N>ms` (code
   `Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration`); the
   connection stays usable. `Duration.ZERO` clears the bound (the default:
-  none); a negative duration throws `IllegalArgumentException`.
+  none); a negative duration throws `IllegalArgumentException`. The budget covers parsing and planning as well as execution (ADR-0979).
 - `Connection.cancel()` → `relate_conn_cancel_handle` / `relate_cancel_handle_cancel`
   (ADR-0906): ends the statement running on the connection from another
   thread; the running `query` throws `RelateException` with the message

@@ -171,6 +171,8 @@ Every ontology tool invocation validates arguments via `OntologyToolCatalog`, en
 
 ### Statement timeout (ADR-0692)
 
+The budget bounds the whole statement, planning included: a statement still being parsed, bound or planned when the deadline passes (or a host cancel arrives) is stopped the same way and returns the same error, not only one that is executing (ADR-0979).
+
 `read_cypher` and `write_cypher` run each statement under a time budget: the
 call's `timeout_seconds` (a non-negative number; `0` asks for no bound),
 else the server default `--query-timeout-secs` (`relate serve`, default

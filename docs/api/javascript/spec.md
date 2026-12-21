@@ -459,7 +459,7 @@ not found: <name>`.
   `Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration` and the
   message `query timed out after <N>s|<N>ms`; the connection stays usable.
   `0` clears the bound (the default: none); a negative or non-integer value
-  throws a client-side `RelateError`. Wraps `relate_conn_set_statement_timeout`.
+  throws a client-side `RelateError`. Wraps `relate_conn_set_statement_timeout`. The budget covers parsing and planning as well as execution (ADR-0979).
 
   ```js
   conn.setStatementTimeout(200);

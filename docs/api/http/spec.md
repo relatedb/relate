@@ -307,6 +307,8 @@ statement rolls the fresh transaction back instead of leaking it.
 
 ### Statement timeout (ADR-0692)
 
+The budget bounds the whole statement, planning included: a statement still being parsed, bound or planned when the deadline passes (or a host cancel arrives) is stopped the same way and returns the same error, not only one that is executing (ADR-0979).
+
 Every statement runs under a wall-clock budget, enforced through the
 engine's `CancelToken` (ADR-0111): the request's `maxExecutionTime`
 (seconds), else the server default `--query-timeout-secs N`

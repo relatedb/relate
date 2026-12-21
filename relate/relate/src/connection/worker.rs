@@ -59,7 +59,7 @@ impl Connection {
         // three routes.
         let decision = catch_inline_panic(|| {
             if self.caller_stack_asserted {
-                self.decide_route_asserted(cypher, &params)
+                self.decide_route_asserted(cypher, &params, token)
             } else {
                 self.decide_route_probed(cypher, &params)
             }
@@ -133,12 +133,14 @@ impl Connection {
         &mut self,
         cypher: &str,
         params: &BTreeMap<String, Value>,
+        token: &CancelToken,
     ) -> Result<Route> {
-        let admission = self.admit_statement(
+        let admission = self.admit_running(
             cypher,
             params,
             super::cache::CacheUse::Query,
             web_time::Instant::now(),
+            token,
         )?;
         // The asserted thread carries the worker's own stack, so
         // REL8-1120's retry runs in place.
