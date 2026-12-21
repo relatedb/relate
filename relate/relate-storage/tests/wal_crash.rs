@@ -57,7 +57,7 @@ fn append_sync_persists_first_segment_under_strict_posix() {
     for prefix in ["wal", ""] {
         let inner = Arc::new(MemoryVfs::new());
         let vfs = CrashVfs::over(inner, true);
-        let mut wal = Wal::open(vfs.clone(), prefix, 0).unwrap();
+        let mut wal = Wal::open(Arc::<CrashVfs>::clone(&vfs), prefix, 0).unwrap();
         wal.append_commit(1, &[node_op(1)]).unwrap();
         assert_crash_recovery(&vfs, prefix, &[1]);
     }
@@ -68,7 +68,7 @@ fn append_rotate_append_sync_persists_rotated_segment_under_strict_posix() {
     for prefix in ["wal", ""] {
         let inner = Arc::new(MemoryVfs::new());
         let vfs = CrashVfs::over(inner, true);
-        let mut wal = Wal::open(vfs.clone(), prefix, 0).unwrap();
+        let mut wal = Wal::open(Arc::<CrashVfs>::clone(&vfs), prefix, 0).unwrap();
         wal.append_commit(1, &[node_op(1)]).unwrap();
         wal.rotate().unwrap();
         wal.append_commit(2, &[node_op(2)]).unwrap();
@@ -81,7 +81,7 @@ fn relaxed_rotate_syncs_dir_on_first_barrier_under_strict_posix() {
     for prefix in ["wal", ""] {
         let inner = Arc::new(MemoryVfs::new());
         let vfs = CrashVfs::over(inner, true);
-        let mut wal = Wal::open(vfs.clone(), prefix, 0).unwrap();
+        let mut wal = Wal::open(Arc::<CrashVfs>::clone(&vfs), prefix, 0).unwrap();
         wal.append_commit(1, &[node_op(1)]).unwrap();
         wal.rotate_relaxed().unwrap();
         wal.append_commit(2, &[node_op(2)]).unwrap();
@@ -94,7 +94,7 @@ fn relaxed_rotate_followed_by_barrier_rotate_syncs_dir_under_strict_posix() {
     for prefix in ["wal", ""] {
         let inner = Arc::new(MemoryVfs::new());
         let vfs = CrashVfs::over(inner, true);
-        let mut wal = Wal::open(vfs.clone(), prefix, 0).unwrap();
+        let mut wal = Wal::open(Arc::<CrashVfs>::clone(&vfs), prefix, 0).unwrap();
         wal.append_commit(1, &[node_op(1)]).unwrap();
         wal.rotate_relaxed().unwrap();
         wal.append_record(2, &[node_op(2)]).unwrap();
@@ -109,12 +109,12 @@ fn relaxed_rotate_followed_by_crash_reopen_append_sync_persists_under_strict_pos
         let inner = Arc::new(MemoryVfs::new());
         let vfs = CrashVfs::over(inner, true);
         {
-            let mut wal = Wal::open(vfs.clone(), prefix, 0).unwrap();
+            let mut wal = Wal::open(Arc::<CrashVfs>::clone(&vfs), prefix, 0).unwrap();
             wal.append_commit(1, &[node_op(1)]).unwrap();
             wal.rotate_relaxed().unwrap();
         }
         {
-            let mut wal = Wal::open(vfs.clone(), prefix, 0).unwrap();
+            let mut wal = Wal::open(Arc::<CrashVfs>::clone(&vfs), prefix, 0).unwrap();
             wal.append_commit(2, &[node_op(2)]).unwrap();
         }
         assert_crash_recovery(&vfs, prefix, &[1, 2]);
