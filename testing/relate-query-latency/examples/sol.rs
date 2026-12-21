@@ -221,11 +221,16 @@ fn profile_plan(conn: &mut Connection, text: &str) {
     print_node(&artifacts.root, 0);
 }
 
+/// A metric that may be absent: its count, or `-`.
+fn count_or_dash(n: Option<u64>) -> String {
+    n.map_or_else(|| "-".to_string(), |n| n.to_string())
+}
+
 fn print_node(node: &PlanNode, depth: usize) {
     let metrics = node.metrics.as_ref().map(|m| {
         format!(
             "rows={} db_hits={} time={:.3} ms start={:?}",
-            m.rows,
+            count_or_dash(m.rows),
             m.db_hits,
             m.time_ns as f64 / 1e6,
             m.start
@@ -324,7 +329,7 @@ fn time_explain(conn: &mut Connection, text: &str, min_time: Duration) -> Stats 
 /// One kernel variant: warmup, then rounds with the same shape as the
 /// engine loop. The returned rows are consumed (black-boxed) so the
 /// optimizer cannot elide the call.
-fn time_kernel(kernel: &(dyn Fn() -> SolRows), min_time: Duration) -> Stats {
+fn time_kernel(kernel: &dyn Fn() -> SolRows, min_time: Duration) -> Stats {
     // Warmup.
     let warm = kernel();
     std::hint::black_box(&warm);

@@ -137,7 +137,7 @@ fn params(pairs: &[(&str, Value)]) -> BTreeMap<String, Value> {
 /// One row value from a pair slice — [`params`]' conversion, wrapped as
 /// the row the batch statements read.
 fn map_row(pairs: &[(&str, Value)]) -> Value {
-    Value::Map(params(pairs).into())
+    Value::map(params(pairs))
 }
 
 /// Create the node set (`NODES` Person nodes) in batches, returning their
@@ -176,8 +176,11 @@ fn seed_knows(
         let mut rows = Vec::with_capacity(BATCH);
         for i in 0..n {
             rows.push(map_row(&[
-                ("s", Value::String(ids[i as usize].clone())),
-                ("e", Value::String(ids[(perm(i, k) % n) as usize].clone())),
+                ("s", Value::String(Arc::clone(&ids[i as usize]))),
+                (
+                    "e",
+                    Value::String(Arc::clone(&ids[(perm(i, k) % n) as usize])),
+                ),
                 ("k", Value::Int(k)),
             ]));
             if rows.len() == BATCH {
@@ -363,8 +366,8 @@ fn big_tx(store: &Path, mode: BigTxMode) -> BenchResult<()> {
     let mut rows: Vec<Value> = Vec::with_capacity(BATCH);
     for h in 0..hubs {
         for j in 0..per_hub {
-            let s = ids[h as usize].clone();
-            let e = ids[((h.wrapping_mul(2654435761) + j * 40503) % NODES) as usize].clone();
+            let s = Arc::clone(&ids[h as usize]);
+            let e = Arc::clone(&ids[((h.wrapping_mul(2654435761) + j * 40503) % NODES) as usize]);
             rows.push(map_row(&[
                 ("s", Value::String(s)),
                 ("e", Value::String(e)),
@@ -507,9 +510,9 @@ fn small_tx(store: &Path, threads: usize, per_thread: usize) -> BenchResult<()> 
     let tally = Tally::default();
     let mut handles = Vec::new();
     for t in 0..threads {
-        let db = db.clone();
-        let barrier = barrier.clone();
-        let tally = tally.clone();
+        let db = Arc::clone(&db);
+        let barrier = Arc::clone(&barrier);
+        let tally = Arc::clone(&tally);
         handles.push(std::thread::spawn(move || {
             small_tx_writer(&db, &barrier, &tally, t, threads, per_thread)
         }));
