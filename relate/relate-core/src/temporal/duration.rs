@@ -494,6 +494,29 @@ fn is_datetime_style_duration(date: &str, time: Option<&str>) -> bool {
     metadata_style(date, '-') || time.is_some_and(|t| metadata_style(t, ':'))
 }
 
+/// The datetime-style spelling's field ranges — the one home of the
+/// five whole-value limits (live-verified 2026.11.0:
+/// `P0001-12-31T24:59:59` and `P0001-12-31T23:60:60` answer,
+/// `P0001-13-01`, `P0001-12-32`, `PT25:00:00` and `PT00:61` are the
+/// unparseable text): months 0 to 12, days 0 to 31, hours 0 to 24,
+/// minutes and seconds 0 to 60 (a sixtieth second carries into the
+/// minute); the year is unbounded. The date and time halves both read
+/// them through [`within_limit`].
+const MAX_MONTH: i128 = 12;
+const MAX_DAY: i128 = 31;
+const MAX_HOUR: i128 = 24;
+const MAX_MINUTE: i128 = 60;
+const MAX_SECOND: i128 = 60;
+
+/// The one bound check of the datetime-style halves: a whole value past
+/// its field's limit is the unparseable duration text.
+fn within_limit(whole: i128, limit: i128) -> Result<i128> {
+    if whole > limit {
+        return Err(unparseable_duration_text());
+    }
+    Ok(whole)
+}
+
 fn parse_duration_datetime_style(
     date: &str,
     time: Option<&str>,
@@ -506,12 +529,13 @@ fn parse_duration_datetime_style(
         // Same exact-integer policy as [`parse_duration_part`]: the
         // colon-separated fields carry their whole part through i128
         // arithmetic, only the fraction through f64. The table states
-        // the visit order alone — each field's scale comes from the one
-        // [`DurationField`] table, never restated here.
-        const TIME_FIELDS: [DurationField; 3] = [
-            DurationField::Hours,
-            DurationField::Minutes,
-            DurationField::Seconds,
+        // the visit order and each field's largest whole value; each
+        // field's scale comes from the one [`DurationField`] table,
+        // never restated here.
+        const TIME_FIELDS: [(DurationField, i128); 3] = [
+            (DurationField::Hours, MAX_HOUR),
+            (DurationField::Minutes, MAX_MINUTE),
+            (DurationField::Seconds, MAX_SECOND),
         ];
         // The decimal-only-in-the-last-component rule, the numeral
         // spelling's own, carried across this half's fields: a
@@ -524,12 +548,13 @@ fn parse_duration_datetime_style(
         // and a field left over after it is a fourth with no slot
         // (`…T14:37:21:99`) that must not be dropped.
         let mut fields = t.split(':');
-        for (field, text) in TIME_FIELDS.iter().zip(fields.by_ref()) {
+        for ((field, limit), text) in TIME_FIELDS.iter().zip(fields.by_ref()) {
             if decimal_seen {
                 return Err(decimal_outside_last_component());
             }
             // The same accumulate step the numeral spelling takes.
             let (whole, frac, frac_digits) = split_duration_numeral(text)?;
+            within_limit(whole, *limit)?;
             decimal_seen = frac_digits.is_some();
             accumulate_component(*field, whole, frac, frac_digits, tiers)?;
         }
@@ -554,10 +579,13 @@ fn parse_duration_date(
         months.add_whole(parse_duration_date_field(year)?, MONTHS_PER_YEAR)?;
     }
     if let Some(month) = fields.next() {
-        months.add_whole(parse_duration_date_field(month)?, 1)?;
+        months.add_whole(
+            within_limit(parse_duration_date_field(month)?, MAX_MONTH)?,
+            1,
+        )?;
     }
     if let Some(day) = fields.next() {
-        days.add_whole(parse_duration_date_field(day)?, 1)?;
+        days.add_whole(within_limit(parse_duration_date_field(day)?, MAX_DAY)?, 1)?;
     }
     // The date half is exactly three fields; a fourth (`P2012-02-02-04`)
     // has no slot and must not be dropped.

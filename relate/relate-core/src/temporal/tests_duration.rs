@@ -740,3 +740,43 @@ fn negative_duration_components_use_one_decomposition() {
         crate::Value::Int(500_000_000)
     );
 }
+
+/// The datetime-style duration spelling bounds its fields: months 0 to
+/// 12, days 0 to 31, hours 0 to 24, minutes and seconds 0 to 60 (the
+/// answers are Neo4j 2026.11.0's, probed live). The G2 temporal-grammar
+/// differential found `P0001-13-01` and `P0001-12-32T25:00:00` accepted
+/// and normalised.
+#[test]
+fn the_datetime_style_duration_bounds_its_fields() {
+    for (text, expected) in [
+        ("P0001-12-31T24:59:59", "P2Y31DT24H59M59S"),
+        ("P0001-12-31T23:59:60", "P2Y31DT24H"),
+        ("P0001-12-31T23:60:00", "P2Y31DT24H"),
+        ("P0001-12-31T24:00:00", "P2Y31DT24H"),
+        ("P0001-00-00T00:00:00", "P1Y"),
+        ("P0001-12-31", "P2Y31D"),
+        ("P0001-12-31T00:00:60.5", "P2Y31DT1M0.5S"),
+        ("P2024-02-30T00:00:00", "P2024Y2M30D"),
+        ("PT24:30", "PT24H30M"),
+        ("PT00:60", "PT1H"),
+    ] {
+        assert_eq!(
+            parse_duration_iso(text).unwrap().iso_string(),
+            expected,
+            "{text}"
+        );
+    }
+    for text in [
+        "P0001-13-01T00:00:00",
+        "P0001-12-32T00:00:00",
+        "P0001-13-01",
+        "P0001-12-32",
+        "P0001-12-31T25:00:00",
+        "P0001-12-31T00:61",
+        "P0001-12-31T00:00:61",
+        "PT25:00:00",
+        "P2024-12-31T01:30:61",
+    ] {
+        assert!(parse_duration_iso(text).is_err(), "{text}");
+    }
+}
