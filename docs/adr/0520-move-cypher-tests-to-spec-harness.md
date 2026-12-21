@@ -3,7 +3,7 @@ type: adr
 area: infra
 claim: c1cd635a933fe5179538651e44871b47ce9850a3
 name: 0520-move-cypher-tests-to-spec-harness
-status: proposed
+status: accepted
 tags:
   - conformance
 title: The spec harness owns the Cypher language corpora; the in-repo TCK gate retires
@@ -198,3 +198,12 @@ engine PR, and the baseline refreshes on every merge by construction —
 no frozen count, no re-pin ceremony, so the stale-pin problem does not
 return. §5's landing-run numbers remain the record of the transfer run;
 no engine document republishes a current pass count as a claim.
+
+Implementation note. The decision has landed. The upstream openCypher
+compatibility corpora, the extension corpus and the CIP-derived eval suite
+live in the harness repository and run there against the pull request's
+Python wheel; the in-repo pinned corpus, its allowlist and its pass claim are
+retired, and the engine repository holds no scenario list. The required
+regression gate of ADR-0661 compares a pull request's failing ids with the
+machine-written baseline and is the one place a Cypher-contract regression
+turns a pull request red.

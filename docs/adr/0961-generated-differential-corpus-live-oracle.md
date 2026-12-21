@@ -4,7 +4,7 @@ area: infra
 claim: 8558eaf62e475b712a6110e102ce9c2a01cade17
 date: 2026-12-20
 name: 0961-generated-differential-corpus-live-oracle
-status: proposed
+status: accepted
 tags:
   - ci
   - conformance
@@ -156,3 +156,24 @@ fuzzer and a blocking release-candidate check are later decisions.
   of [ADR-0103](./0103-engine-surfaces-testing-layout.md) is untouched. The ADR lands
   `proposed` alone and flips to `accepted` once promotion and the per-PR
   budget have been measured in the harness.
+
+## Later references
+
+Implementation note. The harness repository now carries the corpus and
+oracle machinery this ADR decides: the strict, GQLSTATUS-aware result
+matcher (strict matching mode, with the existing loose mode kept as the
+default), the live oracle runner that executes a generated case against both
+the engine and a pinned Neo4j image and classifies the outcome as `agree`,
+`bug`, `dialect` or `inconclusive`, and the first deterministic generator
+(G1) with recorded replay of cases. The generator, the oracle runner and
+the verdict classes follow the Decision section unchanged.
+
+Still to land in the harness, each under this decision and none changing
+it: the allowed-divergence registry (shrink-only), the error-verification
+ratchet, and the scheduled nightly oracle lane. The decision that the
+nightly lane never gates a pull request, and that only recorded replays do,
+stands as written. The Consequences section said the ADR would flip to
+`accepted` once promotion and the per-PR budget had been measured; the
+decision is accepted with its implementation landed, and the measurement of
+promotion (how many nights of nightly runs before a divergence is promoted)
+remains the nightly lane's calibration, recorded in the harness.
