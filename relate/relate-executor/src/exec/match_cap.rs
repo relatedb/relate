@@ -1,11 +1,12 @@
 //! DISTINCT and row-limit caps for MATCH expansion.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroUsize;
 
 use relate_core::{Result, Value};
 use relate_ir::{
-    Clause, Direction, Expr, NodePattern, OrderItem, PathPattern, Projection, RelPattern,
+    cannot_fail_over_bound_names, Clause, Direction, Expr, NodePattern, OrderItem, PathPattern,
+    Projection, RelPattern,
 };
 use relate_names::{NamedToken, RelTypeId, SmallName};
 
@@ -417,6 +418,19 @@ pub(crate) fn ordered_limit_cap(
     let Some((start_np, rp, ty)) = ordered_expand_pattern(patterns, rel_var) else {
         return Ok(None);
     };
+    let bound: HashSet<SmallName> = patterns[0]
+        .nodes
+        .iter()
+        .filter_map(|n| n.variable.clone())
+        .chain(rp.variable.clone())
+        .collect();
+    if !s
+        .items
+        .iter()
+        .all(|item| cannot_fail_over_bound_names(&item.expr, &bound, params))
+    {
+        return Ok(None);
+    }
     if let Some(rows) = entering {
         if !ordered_stream_upholds(graph, start_np, rp, ty, params, rows)? {
             return Ok(None);

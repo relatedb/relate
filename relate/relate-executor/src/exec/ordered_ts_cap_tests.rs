@@ -3,7 +3,7 @@
 //! Split from `pushdown_tests.rs` so that file stays well under the 1k-line
 //! ceiling and the ordered-hop contract has one home.
 
-use super::test_support::{exec_cypher, hub_ts_out};
+use super::test_support::{exec_cypher, hub_ts_out, try_exec_cypher};
 use super::*;
 use crate::graph::Graph;
 
@@ -421,4 +421,94 @@ fn order_by_rel_ts_desc_limit_declines_when_alias_shadows_rel_var() {
         )),
         vec![10]
     );
+}
+
+/// REL8-3860 / GitHub #2218: `ORDER BY r.ts DESC LIMIT 1` must not hide a
+/// projection error on a later row (e.g. `1 / b.x` when the second row has
+/// `b.x = 0`) — `ordered_limit_cap` declines whenever any projected item can
+/// raise or reads a property off a non-pattern variable, while keeping safe
+/// projections on the capped 1-walk path.
+#[test]
+fn order_by_rel_ts_desc_limit_preserves_projection_errors() {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    let a = g.create_node(vec!["A".into()], BTreeMap::new()).unwrap();
+    let b1 = g
+        .create_node(
+            vec!["B".into()],
+            BTreeMap::from([("x".into(), Value::Int(1))]),
+        )
+        .unwrap();
+    let b2 = g
+        .create_node(
+            vec!["B".into()],
+            BTreeMap::from([("x".into(), Value::Int(0))]),
+        )
+        .unwrap();
+    // Outgoing: ts=2 -> x=1 (succeeds), ts=1 -> x=0 (divides by zero).
+    g.create_rel(
+        a,
+        b1,
+        "R".into(),
+        BTreeMap::from([("ts".into(), Value::Int(2))]),
+    )
+    .unwrap();
+    g.create_rel(
+        a,
+        b2,
+        "R".into(),
+        BTreeMap::from([("ts".into(), Value::Int(1))]),
+    )
+    .unwrap();
+    // Incoming on a second hub: same ts=2 -> x=1, ts=1 -> x=0.
+    let c = g.create_node(vec!["C".into()], BTreeMap::new()).unwrap();
+    g.create_rel(
+        b1,
+        c,
+        "IN_R".into(),
+        BTreeMap::from([("ts".into(), Value::Int(2))]),
+    )
+    .unwrap();
+    g.create_rel(
+        b2,
+        c,
+        "IN_R".into(),
+        BTreeMap::from([("ts".into(), Value::Int(1))]),
+    )
+    .unwrap();
+    g.commit_write();
+
+    for query in [
+        "MATCH (a:A)-[r:R]->(b) RETURN 1 / b.x AS v ORDER BY r.ts DESC LIMIT 1",
+        "MATCH (a:A)-[r:R]->(b) RETURN 1 / b.x AS v ORDER BY r.ts + 0 DESC LIMIT 1",
+        "MATCH (a:A)-[r:R]->(b) WITH 1 / b.x AS v ORDER BY r.ts DESC LIMIT 1 RETURN v",
+        "MATCH (c:C)<-[r:IN_R]-(b) RETURN 1 / b.x AS v ORDER BY r.ts DESC LIMIT 1",
+        "MATCH (c:C)<-[r:IN_R]-(b) WITH 1 / b.x AS v ORDER BY r.ts DESC LIMIT 1 RETURN v",
+        "MATCH (a:A)-[r:R]->(b) WHERE 1 / b.x > 0 RETURN r.ts AS ts ORDER BY r.ts DESC LIMIT 1",
+    ] {
+        let err = try_exec_cypher(&g, query)
+            .err()
+            .unwrap_or_else(|| panic!("expected division by zero for: {query}"))
+            .to_string();
+        assert!(err.contains("/ by zero"), "{query}: unexpected error {err}");
+    }
+
+    // Property access on a non-pattern entering variable must also decline the cap.
+    let entering_err = try_exec_cypher(
+        &g,
+        "WITH 1 AS k MATCH (a:A)-[r:R]->(b) RETURN k.bad AS v ORDER BY r.ts DESC LIMIT 1",
+    )
+    .err()
+    .expect("expected type error on non-pattern entering variable property read");
+    assert!(!entering_err.to_string().is_empty());
+
+    // Safe projections over pattern elements still stop after 1 neighbor walk.
+    take_neighbor_walks();
+    let safe = exec_cypher(
+        &g,
+        "MATCH (a:A)-[r:R]->(b) RETURN b.x AS x, r.ts AS ts ORDER BY r.ts DESC LIMIT 1",
+    );
+    let walks = take_neighbor_walks();
+    assert_eq!(safe.rows, vec![vec![Value::Int(1), Value::Int(2)]]);
+    assert_eq!(walks, 1);
 }
