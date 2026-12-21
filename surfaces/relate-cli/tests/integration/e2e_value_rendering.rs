@@ -81,3 +81,47 @@ fn to_string_of_non_finite_floats_matches_the_rendered_spelling() {
         serde_json::json!([{"pos": "Infinity", "neg": "-Infinity", "nan": "NaN"}])
     );
 }
+
+/// A backticked identifier decodes no escape, so `.mode cypher` cannot spell
+/// a name holding a control character: it writes no pair for it and says so,
+/// and a replay of the dump never stores a key other than the one dumped.
+#[test]
+fn test_cypher_mode_dump_replays_the_same_key_or_says_it_skipped_it() {
+    let dir = support::tempdir();
+    let store = dir.path().join("replay");
+    let store_arg = store.to_str().expect("utf-8 path");
+    // (column name, whether the dump can carry it)
+    let names = [
+        ("odd key", true),
+        ("a\nb", false),
+        ("a\tb", false),
+        ("a\rb", false),
+        ("a\u{1b}b", false),
+        ("a\u{7f}b", false),
+        ("a\u{85}b", false),
+    ];
+    for (name, writable) in names {
+        let query = format!("RETURN 1 AS `{name}`;");
+        let dump = mode_stdout(&Mode::Cypher, &query);
+        if writable {
+            assert!(!dump.contains("NOT WRITTEN"), "{name:?}: {dump:?}");
+        } else {
+            assert!(
+                dump.starts_with("// column ") && dump.contains("NOT WRITTEN, skipped"),
+                "{name:?} skipped silently: {dump:?}"
+            );
+            assert!(dump.contains("CREATE ()"), "{name:?}: {dump:?}");
+        }
+        let (status, _, stderr) = run_cli(Opts::new(&["-d", store_arg, dump.trim_end()]));
+        assert!(status.success(), "replay of {name:?}: {stderr}");
+    }
+    // Replayed into one store: only the writable name was stored, spelled
+    // exactly as dumped — no `\u{A}`-style text key from any other.
+    let key = support::query_single_row(
+        dir.path(),
+        &store,
+        &[],
+        "MATCH (n) UNWIND keys(n) AS k RETURN DISTINCT k",
+    );
+    assert_eq!(key, serde_json::json!({"k": "odd key"}));
+}

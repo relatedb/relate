@@ -2149,7 +2149,14 @@ pipe does not; `EXPLAIN` has no data table, so its plan table is the whole
 stderr output. The notification block follows the plan table on stderr
 (ADR-0363 decision 8). `-mode markdown` prints the data rows on stdout and
 the complete notification list after them (it has no plan table);
-`-mode csv` and `-mode cypher` print the rows only. The machine modes carry
+`-mode csv` and `-mode cypher` print the rows only. `-mode cypher` writes
+one replayable `CREATE ({…})` per row; a column, or a key of a map inside a
+value, whose name holds a control or format character is **not written**: a
+backticked identifier decodes no escape, so no spelling of that name replays
+as the same key. The row's `CREATE` omits the pair and a `// column … NOT
+WRITTEN, skipped` comment names the column and the reason (as it does for a
+value with no Cypher literal form), so a replay never stores a different key
+and a reader cannot take the `CREATE` for complete. The machine modes carry
 the plan and the notifications inside their own payload.
 
 
@@ -3392,7 +3399,7 @@ unchanged.
 | --- | --- |
 | `table`, `markdown` | Every cell **and header** escapes C0/C1/DEL control characters before layout: a literal backslash becomes `\\`, newline/tab/CR become `\n` / `\t` / `\r`, and every other control becomes `\u{XXXX}` with uppercase hex (e.g. `\u{1B}`), so an ESC/OSC-52 sequence can never reach the terminal. `markdown` additionally escapes `|` as `\|` so a value cannot inject table columns. Escaping runs before width math, so a raw control char (display width 0) still counts against a `.width` cap. |
 | `csv` | Every field (header or value) is hardened in three ordered steps: **escape** controls, **guard** spreadsheet formulas, then **quote** per RFC 4180. Escaping first turns a tab (`0x09`) into the two characters `\t` and every other unsafe character (C0/C1/DEL, `Cf` formats) into braced uppercase `\u{XXXX}` (e.g. `\u{1B}`); LF and CR stay raw so the quoting step keeps multi-line values byte-intact, and a literal backslash is left untouched. The formula guard then prefixes a single `'` to a field whose first character is `=`, `+`, `-`, `@`, or a raw CR (`0x0D`) — a leading tab has already become `\t`, so it no longer triggers the guard, while a field that is exactly CR still becomes `"'\r"`. |
-| `cypher` | String literals escape controls the lexer understands: `\n`, `\t`, `\r` becomes `\u000D`, and every other control becomes `\uXXXX` (uppercase). Identifiers, backticked property keys, and the `// column <name> (<TYPE>) omitted` comment path sanitize controls first, so a newline in an alias cannot break out of the comment or split the statement. |
+| `cypher` | String literals escape controls the lexer understands: `\n`, `\t`, `\r` becomes `\u000D`, and every other control becomes `\uXXXX` (uppercase). The `// column <name> (<TYPE>) NOT WRITTEN, skipped: …` comment sanitizes the name's controls first, so a newline in an alias cannot break out of the comment or split the statement; a property key holding a control or format character is never written (it has no faithful backticked spelling). |
 
 **stderr diagnostics** are sanitized too: every interpolated error or warning
 message routes through one printer that removes unsafe characters (Cc
