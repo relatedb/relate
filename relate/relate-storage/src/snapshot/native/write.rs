@@ -179,7 +179,8 @@ impl AnchorState {
 fn publish_anchor_manifest(target: &StoreTarget) -> Result<()> {
     let manifest = Manifest::empty(SnapshotCodecKind::Parquet);
     let bytes = encode_manifest(&manifest)?;
-    put_object(target, MANIFEST_JSON, &bytes)
+    put_object(target, MANIFEST_JSON, &bytes)?;
+    target.vfs.sync_dir("")
 }
 
 /// The invariant bundle threaded through the shard-write recursion

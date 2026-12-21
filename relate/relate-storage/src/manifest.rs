@@ -100,6 +100,7 @@ pub struct Manifest {
 impl Manifest {
     /// An empty manifest at checkpoint LSN 0 with no shard parts, catalog
     /// entries, theater, or ontology document.
+    #[cfg_attr(not(parquet_codec), allow(dead_code))]
     pub(crate) fn empty(codec: SnapshotCodecKind) -> Self {
         Self {
             format_version: crate::version::manifest::version_for_write(
