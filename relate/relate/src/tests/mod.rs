@@ -27,6 +27,7 @@ mod read_admission;
 mod resize;
 mod shortest_path;
 mod stack;
+mod stack_caps;
 mod support;
 mod token_changes;
 mod txn;

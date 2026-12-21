@@ -46,6 +46,7 @@ mod call_subquery_input_streams;
 mod cancel_handle;
 mod cancellation;
 mod canonical_registries;
+mod cap_boundary;
 mod case_expression;
 mod case_fold_bytecode_plan_shape;
 mod catalog_procedure_columns;

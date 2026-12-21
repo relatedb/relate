@@ -13,7 +13,7 @@ use crate::version::BoltVersion;
 /// The default read timeout armed on test client sockets: a guard against a
 /// wedged server, never the behavior under test (tests that pin a timing
 /// contract set their own).
-pub const CLIENT_READ_GUARD: Duration = Duration::from_secs(30);
+pub const CLIENT_READ_GUARD: Duration = Duration::from_secs(60);
 
 /// Spawn a one-connection server thread running the full `serve_conn`
 /// transport stack with `config` (no TLS, plaintext allowed, no WebSocket);

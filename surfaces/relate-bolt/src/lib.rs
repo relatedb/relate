@@ -37,6 +37,8 @@ mod version;
 pub mod websocket;
 
 #[cfg(test)]
+mod cap_boundary_tests;
+#[cfg(test)]
 mod fsm_policy_dialect_model_tests;
 #[cfg(test)]
 mod fsm_scan_model_tests;

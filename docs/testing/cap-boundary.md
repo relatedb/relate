@@ -1,0 +1,71 @@
+# Cap-boundary tables
+
+Every declared resource cap is pinned at exactly `N` (accepted) and `N + 1`
+(refused with the cap's typed error), one table per layer. A cap that is only
+tested far over its limit, or only at the limit, can drift by one without a
+test noticing.
+
+| Layer | Where | Runs in |
+| --- | --- | --- |
+| Query text size and every nesting construct (ADR-0257) | `relate/relate/src/tests/stack_caps.rs` | `test` (debug) and `stack-release` (the lane runs `cargo test -p relate --release --lib tests::stack`, which matches the module) |
+| Traversal depth, value depth, WAL payload, graph size, expression allocation | `relate/relate/tests/integration/cap_boundary.rs` | `test` |
+| Bolt: query size, PackStream depth, message size | `surfaces/relate-bolt/src/cap_boundary_tests.rs` | `relate-bolt` |
+| HTTP: body, head, header count, request JSON depth | `surfaces/relate-http/src/cap_boundary_tests.rs` | `test` |
+
+Not yet covered, tracked as follow-ups: wasm (REL8-3921); MCP, CLI and the C
+ABI (REL8-3922); the nested-evaluation budget and the `LOAD CSV` byte cap
+(REL8-3923); typed (not text-prefixed) refusals for value depth, traversal
+depth and the size and nesting `Syntax` errors (REL8-3928).
+
+The `EXISTS`, `COUNT` and `COLLECT` nesting rows prove `N` at the parser only:
+a statement nested to the cap never finishes planning (REL8-3925). The
+`DEFINE` and `COMBINE` rows do too, because they stop at a preview gate.
+
+The two helpers every table shares live in
+`testing/relate-test-support/src/cap_table.rs`: `judge` (the verdict of one
+row) and `assert_table_well_formed` (unique row keys, ticket ids of the form
+`REL8-<digits>`).
+
+## Reading a row
+
+A row names the cap, its `N`, a probe that runs the cap at a size, and the
+typed refusal expected at `N + 1`. The refusal is matched by variant and
+classification (`relate::error_info`: Neo4j code and stage, the `Capacity`
+kind, the Bolt FAILURE code, the HTTP status and GQLSTATUS) and never by
+message text.
+
+`N` is the largest accepted count of the cap's own unit. For a nesting cap it
+is the cap minus the levels the enclosing clauses occupy, so it differs by
+construct (499 nested parentheses, 500 `!` label negations); each row pins its
+own. For a cap priced in estimated bytes (graph size, expression allocation,
+WAL payload) the row reads the price from the refusal of a first run, sets the
+cap to exactly that figure on a fresh store, and then asserts that the
+priced size fits and one more unit crosses.
+
+## Known gaps shrink only
+
+A row whose behaviour is not the target one (an off-by-one cap, an untyped
+refusal, a wire status that is a contract question) carries a `KnownGap`
+with a filed ticket id and a reason (one ticket may cover several rows; the
+`REL8-0000` placeholder is refused). The row then asserts the **current**
+behaviour and fails with `remove the known-gap row, ticket REL8-N` as soon
+as the behaviour reaches the target, so closing the ticket forces the row out
+of the list. A row without a gap fails when it does not meet its target.
+File the ticket first: the placeholder `REL8-0000` fails the well-formedness test.
+
+## Adding a row
+
+1. Find the cap's constant and its enforcement point; decide `N`.
+2. Add a `Row` to the layer's `rows()` with a probe for the size. Build the
+   probe on the layer's existing harness (`Database` for the Rust API,
+   `testutil::connected_client` for Bolt, the loopback server for HTTP); do
+   not write a second one.
+3. State the typed refusal. If the real behaviour differs from the target,
+   add a `KnownGap` and describe the current behaviour as the row's
+   `current`.
+4. Keep the probe deterministic: no sleeps, no wall-clock, ephemeral ports.
+5. Keep the file under 1000 lines; split the table when it grows.
+
+A new cap row in a new file of the `relate` integration binary also needs the
+generator re-run (`scripts/merge-test-binaries.py relate/relate`, see
+[test-binaries.md](test-binaries.md)).

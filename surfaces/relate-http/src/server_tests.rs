@@ -18,7 +18,7 @@ mod streamed;
 
 /// Start the server on an ephemeral port in the background; return the
 /// port. The server runs until the test process ends.
-fn start(db: Database, config: HttpConfig) -> u16 {
+pub(crate) fn start(db: Database, config: HttpConfig) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || serve(Arc::new(db), listener, config));

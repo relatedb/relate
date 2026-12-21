@@ -26,6 +26,8 @@
 #![forbid(unsafe_code)]
 
 mod admission;
+#[cfg(test)]
+mod cap_boundary_tests;
 mod content_encoding;
 pub mod framing;
 pub mod http;

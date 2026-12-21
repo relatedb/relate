@@ -529,7 +529,7 @@ fn dispatch<S: Read>(
 // past 1000 lines), reached through this module.
 #[cfg(test)]
 #[path = "server_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 #[path = "embed_tests.rs"]
