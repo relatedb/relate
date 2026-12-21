@@ -254,7 +254,7 @@ fn inv_dur_3_h8_reopened_segment_assumed_synced_confirmed() {
 }
 
 /// Under strict POSIX the barriered commit of
-/// `[AppendA, Sync]` directory-syncs `wal/`.
+/// `[AppendA, Sync]` directory-syncs the WAL directory.
 #[test]
 fn inv_dur_1_new_segment_entry_is_directory_synced() {
     let mut run = Run::on_memory(SnapshotCodecKind::Json);
@@ -263,9 +263,12 @@ fn inv_dur_1_new_segment_entry_is_directory_synced() {
     run.apply(Step::Rotate);
     run.apply(Step::Checkpoint);
     let synced_wal = run.vfs.trace().iter().any(
-        |e| matches!(e, relate_test_support::crash_vfs::VfsEvent::DirSync { dir } if dir == "wal"),
+        |e| matches!(e, relate_test_support::crash_vfs::VfsEvent::DirSync { dir } if dir == explain::WAL_DIR),
     );
-    assert!(synced_wal, "INV-DUR-1: a directory sync of wal/ now exists");
+    assert!(
+        synced_wal,
+        "INV-DUR-1: a directory sync of the WAL directory now exists"
+    );
 }
 
 /// When syncing a file persists its entry, the trace recovers every barriered commit.
@@ -431,7 +434,7 @@ fn classify_synthetic(kind: Kind) -> (Located, Option<Hyp>) {
         at: trace.len(),
         inner: None,
     };
-    let hyp = explain::explain(&ctx, &finding);
+    let hyp = explain::explain(&ctx, &[Step::AppendA, Step::Sync], &finding);
     let located = Located {
         steps: vec![Step::AppendA, Step::Sync],
         finding,
@@ -468,6 +471,212 @@ fn inv_dur_1_canary_strict_posix_irreproducible_finding_is_unexplained() {
 fn inv_dur_2_canary_sweep_fails_on_an_unexplained_strict_posix_finding() {
     let (located, _) = classify_synthetic(Kind::OpenNotFixpoint);
     driver::assert_only_expected_failures(&[located], 3, &PersistenceBound::default());
+}
+
+/// The sequence's run and the first finding `explore` reports for it that
+/// the classifier attributes to `hyp`.
+fn listed_finding(steps: &[Step], hyp: Hyp, bound: &PersistenceBound) -> (Run, Finding) {
+    let found = explore(
+        steps,
+        SnapshotCodecKind::Json,
+        Disk::Memory,
+        bound,
+        Depth::Recovery,
+        &mut Seen::default(),
+    );
+    let finding = found
+        .into_iter()
+        .find(|l| l.hyp == Some(hyp))
+        .unwrap_or_else(|| panic!("{hyp:?} does not reproduce on {steps:?}"))
+        .finding;
+    let mut run = Run::on_memory(SnapshotCodecKind::Json);
+    for step in steps {
+        run.apply(*step);
+    }
+    (run, finding)
+}
+
+fn verdict(run: &Run, steps: &[Step], finding: &Finding) -> Option<Hyp> {
+    let trace = run.vfs.trace();
+    let ctx = Ctx {
+        model: &run.model,
+        trace: &trace,
+        codec: SnapshotCodecKind::Json,
+        depth: Depth::Fixpoint,
+        disk: Disk::Memory,
+    };
+    explain::explain(&ctx, steps, finding)
+}
+
+const H1_STEPS: [Step; 4] = [
+    Step::AppendA,
+    Step::RotateRelaxed,
+    Step::AppendA,
+    Step::Sync,
+];
+
+/// A finding that shows the hole image but carries a kind the hole defects
+/// never carry (a recovery that skips the hole *and* changes state again, or
+/// a bare state mismatch) is a new failure, not H1/H8.
+#[test]
+fn inv_dur_3_canary_a_hole_image_with_a_foreign_kind_is_not_h1() {
+    let (run, real) = listed_finding(&H1_STEPS, Hyp::H1, &PersistenceBound::default());
+    assert_eq!(verdict(&run, &H1_STEPS, &real), Some(Hyp::H1));
+    for extra in [
+        Kind::OpenNotFixpoint,
+        Kind::CrashInsideOpen,
+        Kind::OpenFailed,
+    ] {
+        let mut finding = real.clone();
+        finding.kinds.insert(extra);
+        assert_eq!(verdict(&run, &H1_STEPS, &finding), None, "{extra:?}");
+    }
+    let mut no_hole = real.clone();
+    no_hole.kinds = BTreeSet::from([Kind::StateMismatch, Kind::BarrieredCommitLost]);
+    assert_eq!(verdict(&run, &H1_STEPS, &no_hole), None);
+}
+
+/// An INV-DUR-2 finding on the recovery open of a hole image (the open
+/// itself misbehaving) is never absorbed as H1 or H8, with or without an
+/// inner image.
+#[test]
+fn inv_dur_2_canary_a_fixpoint_finding_on_a_hole_image_is_not_h1() {
+    let (run, real) = listed_finding(&H1_STEPS, Hyp::H1, &PersistenceBound::default());
+    for kind in [Kind::OpenNotFixpoint, Kind::CrashInsideOpen] {
+        let mut finding = real.clone();
+        finding.kinds = BTreeSet::from([Kind::SuffixHole, kind]);
+        assert_eq!(verdict(&run, &H1_STEPS, &finding), None, "{kind:?}");
+        finding.inner = Some(kill_image(&run.vfs));
+        assert_eq!(verdict(&run, &H1_STEPS, &finding), None, "{kind:?} + inner");
+    }
+}
+
+/// A hole needs the step that causes it: the same image shape from a
+/// sequence without a relaxed rotation (H1) or without a rotation after a
+/// restart (H8) is a new failure; so is an empty segment below the highest
+/// from a sequence that never rotated relaxed (H7).
+#[test]
+fn inv_dur_3_canary_a_defect_shape_without_its_enabling_step_is_not_listed() {
+    let bound = PersistenceBound::default();
+    let (run, real) = listed_finding(&H1_STEPS, Hyp::H1, &bound);
+    let plain = [Step::AppendA, Step::Rotate, Step::AppendA, Step::Sync];
+    assert_eq!(
+        verdict(&run, &plain, &real),
+        None,
+        "H1 without RotateRelaxed"
+    );
+    let h8_steps = [
+        Step::AppendA,
+        Step::Restart,
+        Step::Rotate,
+        Step::AppendA,
+        Step::Sync,
+    ];
+    let (run8, real8) = listed_finding(&h8_steps, Hyp::H8, &bound);
+    assert_eq!(verdict(&run8, &h8_steps, &real8), Some(Hyp::H8));
+    let no_rotation = [Step::AppendA, Step::Restart, Step::Sync];
+    assert_eq!(
+        verdict(&run8, &no_rotation, &real8),
+        None,
+        "H8 without a rotation"
+    );
+    let h7_steps = [
+        Step::AppendA,
+        Step::RotateRelaxed,
+        Step::AppendA,
+        Step::RotateRelaxed,
+    ];
+    let (run7, real7) = listed_finding(&h7_steps, Hyp::H7, &bound);
+    assert_eq!(verdict(&run7, &h7_steps, &real7), Some(Hyp::H7));
+    let strict = [Step::AppendA, Step::Rotate, Step::AppendA, Step::Rotate];
+    assert_eq!(
+        verdict(&run7, &strict, &real7),
+        None,
+        "H7 without RotateRelaxed"
+    );
+    let mut extra = real7.clone();
+    extra.kinds.insert(Kind::StateMismatch);
+    assert_eq!(
+        verdict(&run7, &h7_steps, &extra),
+        None,
+        "H7 with a foreign kind"
+    );
+}
+
+/// Which persistence choices a class covers.
+#[derive(Clone, Copy)]
+enum Choice {
+    Any,
+    Torn,
+}
+
+/// Every finding of `steps` whose kinds are exactly `kinds` is the H1 hole.
+fn assert_class_is_h1(steps: &[Step], kinds: &BTreeSet<Kind>, choice: Choice) {
+    let found = explore(
+        steps,
+        SnapshotCodecKind::Json,
+        Disk::Memory,
+        &PersistenceBound::default(),
+        Depth::Recovery,
+        &mut Seen::default(),
+    );
+    let class: Vec<_> = found
+        .iter()
+        .filter(|l| &l.finding.kinds == kinds)
+        .filter(|l| match choice {
+            Choice::Any => true,
+            Choice::Torn => matches!(l.finding.persistence, Persistence::Torn { .. }),
+        })
+        .collect();
+    assert!(!class.is_empty(), "{steps:?} shows no {kinds:?} finding");
+    for located in class {
+        assert_eq!(located.hyp, Some(Hyp::H1), "{:?}", located.finding.detail);
+    }
+}
+
+/// Class: a relaxed rotation, then a live restart, then the barrier. The
+/// first commit sits in the old segment, which the relaxed rotation never
+/// barriered; the restart adopts only the new segment, and the barrier covers
+/// the second commit alone. The restart sits after the loss, so it is not H8
+/// (H8 needs a barriered rotation skipped *because of* the restart).
+#[test]
+fn inv_dur_3_a_relaxed_rotation_then_restart_hole_is_h1() {
+    let steps = [
+        Step::AppendA,
+        Step::RotateRelaxed,
+        Step::AppendA,
+        Step::Restart,
+        Step::Sync,
+    ];
+    assert_class_is_h1(
+        &steps,
+        &BTreeSet::from([
+            Kind::StateMismatch,
+            Kind::BarrieredCommitLost,
+            Kind::SuffixHole,
+        ]),
+        Choice::Any,
+    );
+}
+
+/// Class: a relaxed rotation and a torn tail before the barrier. The first
+/// commit is unbarriered in the old segment, the second is complete in the
+/// new one, the third is torn: recovery replays the second across the hole.
+/// No barrier has covered anything yet, so no `BarrieredCommitLost`.
+#[test]
+fn inv_dur_3_a_relaxed_rotation_hole_beneath_a_torn_tail_is_h1() {
+    let steps = [
+        Step::AppendA,
+        Step::RotateRelaxed,
+        Step::AppendA,
+        Step::AppendA,
+        Step::Sync,
+    ];
+    assert_class_is_h1(
+        &steps,
+        &BTreeSet::from([Kind::StateMismatch, Kind::SuffixHole]),
+        Choice::Torn,
+    );
 }
 
 /// Every codec the enumeration covers keeps its WAL in the directory the

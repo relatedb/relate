@@ -443,7 +443,7 @@ pub fn recycle_after_publication(
         let VfsEvent::Remove { path } = event else {
             continue;
         };
-        if !(path.starts_with("wal/") && path.ends_with(".log")) {
+        if !(crate::explain::wal_path_str(path) && path.ends_with(".log")) {
             continue;
         }
         let max_lsn = model

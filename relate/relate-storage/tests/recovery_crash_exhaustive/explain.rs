@@ -34,7 +34,7 @@ pub enum Hyp {
 /// One confirmed defect awaiting its tracking record.
 pub struct ExpectedFailure {
     pub hypothesis: Hyp,
-    /// The tracking record; the placeholder is filled by the maintainer.
+    /// The tracking record.
     pub ticket: &'static str,
     pub invariant: Invariant,
     pub summary: &'static str,
@@ -145,7 +145,8 @@ pub const EXPECTED_FAILURES: [ExpectedFailure; 5] = [
 /// The WAL directory of the codecs this suite runs (Parquet and JSON agree).
 pub(crate) const WAL_DIR: &str = SnapshotCodecKind::Json.wal_dir();
 
-fn wal_path_str(path: &str) -> bool {
+/// Whether `path` is inside the WAL directory.
+pub(crate) fn wal_path_str(path: &str) -> bool {
     path.strip_prefix(WAL_DIR)
         .is_some_and(|rest| rest.starts_with('/'))
 }
@@ -181,30 +182,157 @@ fn wal_segments(img: &CrashImage) -> Vec<(&str, usize)> {
         .collect()
 }
 
-/// The defect `finding` shows, if one is listed.
-pub fn explain(ctx: &Ctx<'_>, finding: &Finding) -> Option<Hyp> {
-    structural(ctx.model, ctx.trace, finding)
+/// What a listed defect's findings look like, decided before any image is
+/// read: the finding kinds the defect may carry, the ones it must carry, and
+/// the steps without which the sequence cannot produce it. A finding is the
+/// defect only when every one of its kinds is allowed, every required kind is
+/// present and the sequence has the enabling steps: a finding with an extra
+/// kind, or from a sequence that cannot cause the defect, is a new failure
+/// that happens to share an image shape with it.
+struct Shape {
+    allowed: &'static [Kind],
+    required: &'static [Kind],
+    enabled_by: fn(&[Step]) -> bool,
 }
 
-fn structural(model: &Model, trace: &[VfsEvent], finding: &Finding) -> Option<Hyp> {
+impl Shape {
+    fn admits(&self, finding: &Finding, steps: &[Step]) -> bool {
+        finding.kinds.iter().all(|kind| self.allowed.contains(kind))
+            && self
+                .required
+                .iter()
+                .all(|kind| finding.kinds.contains(kind))
+            && (self.enabled_by)(steps)
+    }
+}
+
+/// The relaxed rotation is the only step that rotates without a barrier.
+fn uses_relaxed_rotation(steps: &[Step]) -> bool {
+    steps.contains(&Step::RotateRelaxed)
+}
+
+/// A rotation (a `Rotate`, or a `Checkpoint`, which rotates first) after a
+/// live restart: the rotation whose barrier the adopted segment's synced flag
+/// skips.
+fn rotates_after_a_restart(steps: &[Step]) -> bool {
+    steps
+        .iter()
+        .position(|step| *step == Step::Restart)
+        .is_some_and(|restart| {
+            steps[restart..]
+                .iter()
+                .any(|step| matches!(step, Step::Rotate | Step::Checkpoint))
+        })
+}
+
+/// No step is needed: the open alone creates the first segment.
+fn any_sequence(_: &[Step]) -> bool {
+    true
+}
+
+/// The kinds the hole defects (H1, H8) show: the complete frame above the
+/// hole, the barriered commit recovery then drops (only once a barrier has
+/// covered it: a crash before the barrier carries no such kind), and the
+/// state that differs from the model's. Never an INV-DUR-2 kind: a finding
+/// about the recovery open itself is not the hole's.
+const HOLE_KINDS: &[Kind] = &[
+    Kind::SuffixHole,
+    Kind::BarrieredCommitLost,
+    Kind::StateMismatch,
+];
+
+fn shape(hyp: Hyp) -> Shape {
+    match hyp {
+        Hyp::H1 => Shape {
+            allowed: HOLE_KINDS,
+            required: &[Kind::SuffixHole],
+            enabled_by: uses_relaxed_rotation,
+        },
+        Hyp::H8 => Shape {
+            allowed: HOLE_KINDS,
+            required: &[Kind::SuffixHole],
+            enabled_by: rotates_after_a_restart,
+        },
+        Hyp::H3 => Shape {
+            allowed: &[
+                Kind::OpenFailed,
+                Kind::BarrieredCommitLost,
+                Kind::SuffixHole,
+            ],
+            required: &[Kind::OpenFailed],
+            enabled_by: any_sequence,
+        },
+        // The creating open, or a recovery open that creates a segment, cut
+        // before the magic is written: the image that cannot open is the
+        // finding's (the inner image for a crash inside the open).
+        Hyp::H5 => Shape {
+            allowed: &[Kind::OpenFailed, Kind::CrashInsideOpen],
+            required: &[],
+            enabled_by: any_sequence,
+        },
+        Hyp::H7 => Shape {
+            allowed: &[Kind::OpenFailed],
+            required: &[Kind::OpenFailed],
+            enabled_by: uses_relaxed_rotation,
+        },
+    }
+}
+
+/// Whether opening `img` recovers exactly what the hole defects recover: the
+/// checkpointed prefix plus every complete frame above it, the frames lost
+/// to the hole simply absent (recovery skips the hole and replays what
+/// survives). A recovery that fails, stops early, replays something else or
+/// lands anywhere else is a different failure with the same kinds.
+fn recovery_skips_the_hole(model: &Model, codec: SnapshotCodecKind, img: &CrashImage) -> bool {
+    let Ok(c) = model.checkpoint_lsn(img) else {
+        return false;
+    };
+    let Ok((opened, _)) = crate::oracle::open_image(img, codec) else {
+        return false;
+    };
+    let expected = relate_executor::Graph::default();
+    for commit in &model.commits {
+        if commit.lsn <= c || commit.complete_in(img) {
+            expected
+                .apply_redo(commit.ops.clone(), commit.lsn)
+                .expect("model apply");
+        }
+    }
+    crate::state_support::state_json(&opened) == crate::state_support::state_json(&expected)
+}
+
+/// The defect `finding` shows, if one is listed. `steps` is the sequence that
+/// produced it.
+pub fn explain(ctx: &Ctx<'_>, steps: &[Step], finding: &Finding) -> Option<Hyp> {
+    structural(ctx.model, ctx.trace, steps, finding)
+}
+
+fn structural(model: &Model, trace: &[VfsEvent], steps: &[Step], finding: &Finding) -> Option<Hyp> {
     let img = finding.inner.clone().unwrap_or_else(|| {
         crash_image(trace, finding.at, &finding.persistence, &finding.policy)
             .expect("crash image of a recorded trace")
     });
+    let shows = |hyp: Hyp| shape(hyp).admits(finding, steps).then_some(hyp);
     if matches!(finding.persistence, Persistence::ZeroFill { .. }) {
-        return Some(Hyp::H3);
+        return shows(Hyp::H3);
     }
     if finding.kinds.contains(&Kind::SuffixHole) {
-        return Some(if lost_frame_predates_a_restart(model, trace, &img)? {
-            Hyp::H8
-        } else {
-            Hyp::H1
-        });
+        if !recovery_skips_the_hole(model, finding.codec, &img) {
+            return None;
+        }
+        // A lost frame that predates a restart is H8's when the sequence
+        // rotates after the restart; a relaxed rotation before it leaves the
+        // same hole whatever the restart did (H1's cause is enough).
+        let after_restart = lost_frame_predates_a_restart(model, trace, &img)?;
+        return after_restart
+            .then(|| shows(Hyp::H8))
+            .flatten()
+            .or_else(|| shows(Hyp::H1));
     }
     let segments = wal_segments(&img);
     if let [(_, len)] = segments[..] {
         if len < relate_storage::MAGIC.len() {
-            return Some(Hyp::H5);
+            return shows(Hyp::H5);
         }
     }
     let below_highest = &segments[..segments.len().saturating_sub(1)];
@@ -212,7 +340,7 @@ fn structural(model: &Model, trace: &[VfsEvent], finding: &Finding) -> Option<Hy
         .iter()
         .any(|(_, len)| *len < relate_storage::MAGIC.len())
     {
-        return Some(Hyp::H7);
+        return shows(Hyp::H7);
     }
     None
 }

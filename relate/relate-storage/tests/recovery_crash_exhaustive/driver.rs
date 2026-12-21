@@ -161,7 +161,7 @@ pub fn explore(
         for &at in &points {
             for p in persistence_choices(&trace, at, bound, &policy).expect("choices") {
                 if let Err(finding) = check_image(&ctx, at, &p, &policy, seen) {
-                    let hyp = explain(&ctx, &finding);
+                    let hyp = explain(&ctx, steps, &finding);
                     let finding = *finding;
                     out.push(Located {
                         steps: steps.to_vec(),

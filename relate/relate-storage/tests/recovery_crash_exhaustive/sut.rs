@@ -127,7 +127,14 @@ impl Model {
                 .ok_or_else(|| "graph.json holds bytes no checkpoint published".to_string());
         }
         let Some(path) = self.manifests.first().map(|(p, _, _)| p.as_str()) else {
-            return Ok(0);
+            // No checkpoint was recorded: an image holding a manifest anyway
+            // holds bytes no checkpoint published, never checkpoint LSN 0.
+            return match img.iter().find(|(path, _)| path.ends_with("manifest.json")) {
+                Some((path, _)) => Err(format!(
+                    "manifest {path} holds bytes no checkpoint published"
+                )),
+                None => Ok(0),
+            };
         };
         match img.file(path) {
             None => Ok(0),

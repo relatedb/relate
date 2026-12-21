@@ -159,6 +159,7 @@ jobs:
       # the stated bound. A depth, not a case count, so PROPTEST_CASES does not
       # apply; the pull-request lane runs the default depth.
       - name: recovery_crash_exhaustive (RELATE_CRASH_DEPTH=5)
+        timeout-minutes: 60
         env:
           RELATE_CRASH_DEPTH: "5"
         run: cargo test -p relate-storage --test recovery_crash_exhaustive -- --nocapture
