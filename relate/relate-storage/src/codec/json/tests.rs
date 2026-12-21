@@ -308,3 +308,94 @@ fn constraint_def_enforced_label_is_an_optional_durable_field() {
         .unwrap()
         .contains("enforced_label"));
 }
+
+#[test]
+fn preflight_stamp_strict_validation() {
+    // Both absent -> Ok(None) (legacy)
+    let legacy: load::Preflight = serde_json::from_str(r#"{"value_encoding": 2}"#).unwrap();
+    assert_eq!(legacy.stamp().unwrap(), None);
+
+    // Both present valid -> Ok(Some)
+    let valid: load::Preflight =
+        serde_json::from_str(r#"{"value_encoding": 2, "checkpoint_lsn": 5, "commit_ts": 100}"#)
+            .unwrap();
+    assert_eq!(
+        valid.stamp().unwrap(),
+        Some(PublishedStamp {
+            checkpoint_lsn: 5,
+            commit_ts: 100,
+        })
+    );
+
+    // Mismatched: checkpoint_lsn without commit_ts -> Err
+    let only_lsn: load::Preflight =
+        serde_json::from_str(r#"{"value_encoding": 2, "checkpoint_lsn": 5}"#).unwrap();
+    let err = only_lsn.stamp().unwrap_err();
+    assert!(err.to_string().contains("without commit_ts"), "{err}");
+
+    // Mismatched: commit_ts without checkpoint_lsn -> Err
+    let only_ts: load::Preflight =
+        serde_json::from_str(r#"{"value_encoding": 2, "commit_ts": 100}"#).unwrap();
+    let err = only_ts.stamp().unwrap_err();
+    assert!(err.to_string().contains("without checkpoint_lsn"), "{err}");
+
+    // Explicit null for checkpoint_lsn -> parse error
+    let Err(err) = serde_json::from_str::<load::Preflight>(
+        r#"{"value_encoding": 2, "checkpoint_lsn": null, "commit_ts": 100}"#,
+    ) else {
+        panic!("expected parse error on null checkpoint_lsn");
+    };
+    assert!(err.to_string().contains("invalid type: null"), "{err}");
+
+    // Explicit null for commit_ts -> parse error
+    let Err(err) = serde_json::from_str::<load::Preflight>(
+        r#"{"value_encoding": 2, "checkpoint_lsn": 5, "commit_ts": null}"#,
+    ) else {
+        panic!("expected parse error on null commit_ts");
+    };
+    assert!(err.to_string().contains("invalid type: null"), "{err}");
+
+    // commit_ts == u64::MAX -> Err
+    let max_ts: load::Preflight = serde_json::from_str(&format!(
+        r#"{{"value_encoding": 2, "checkpoint_lsn": 5, "commit_ts": {}}}"#,
+        u64::MAX
+    ))
+    .unwrap();
+    let err = max_ts.stamp().unwrap_err();
+    assert!(
+        err.to_string().contains("manifest timestamp exhausted"),
+        "{err}"
+    );
+}
+
+#[test]
+fn published_checkpoint_lsn_propagates_corrupt_graph_json_errors() {
+    let target = memory_store_with_codec(SnapshotCodecKind::Json).unwrap();
+
+    // Corrupt JSON in graph.json must not silently fall back
+    crate::snapshot::put_object(&target, GRAPH_JSON, b"{corrupt json").unwrap();
+    let err = published_checkpoint_lsn(&target).unwrap_err();
+    assert!(
+        err.to_string().contains("failed to parse graph JSON"),
+        "{err}"
+    );
+
+    // Non-UTF-8 bytes in graph.json must not silently fall back
+    crate::snapshot::put_object(&target, GRAPH_JSON, &[0xFF, 0xFE, 0xFD]).unwrap();
+    let err = published_checkpoint_lsn(&target).unwrap_err();
+    assert!(
+        err.to_string().contains("corrupt graph.json UTF-8"),
+        "{err}"
+    );
+}
+
+#[test]
+fn dump_embeds_checkpoint_lsn_and_commit_ts() {
+    let target = memory_store_with_codec(SnapshotCodecKind::Json).unwrap();
+    let graph = Graph::default();
+    crate::checkpoint_at(&target, &graph, 42, 100, None, &[]).unwrap();
+    let raw = crate::snapshot::get_object(&target, GRAPH_JSON).unwrap();
+    let val: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(val["checkpoint_lsn"], 42);
+    assert_eq!(val["commit_ts"], 100);
+}

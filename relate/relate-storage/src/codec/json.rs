@@ -125,12 +125,15 @@ pub fn load(target: &StoreTarget) -> Result<Graph> {
     Ok(load_with_checkpoint_lsn::<Graph>(target)?.graph)
 }
 
-/// Load the snapshot and the checkpoint LSN from the one envelope read,
-/// reporting the decoded `value_encoding` marker (ADR-0127 Decision 2) and
-/// the inline ontology document (ADR-0120 §6; `None` when the store holds
-/// none). `graph.json` is read exactly once; its rows decode and install
-/// as the arrays parse ([`load`]). The LSN is 0 when no manifest exists
-/// yet.
+pub(crate) use load::PublishedStamp;
+
+/// Load the snapshot and the checkpoint LSN, preferring the authoritative
+/// embedded stamp in `graph.json` when present (falling back to the
+/// envelope metadata for legacy stores), reporting the decoded
+/// `value_encoding` marker (ADR-0127 Decision 2) and the inline ontology
+/// document (ADR-0120 §6; `None` when the store holds none). `graph.json`
+/// is read exactly once; its rows decode and install as the arrays parse
+/// ([`load`]). The LSN is 0 when no manifest exists yet.
 pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
     target: &StoreTarget,
 ) -> Result<LoadedSnapshot<G>> {
@@ -198,9 +201,12 @@ fn load_text<G: relate_engine_api::SnapshotGraph>(
     // When graph.json carries checkpoint_lsn and commit_ts, they are
     // authoritative for the snapshot (published atomically with the graph
     // body). Legacy stores without them fall back to the envelope metadata.
-    let (commit_ts, checkpoint_lsn) = match (probe.checkpoint_lsn, probe.commit_ts) {
-        (Some(lsn), Some(ts)) => (Some(ts), lsn),
-        _ => (envelope_commit_ts, envelope_checkpoint_lsn),
+    let (commit_ts, checkpoint_lsn) = match probe.stamp()? {
+        Some(stamp) => (
+            crate::codec::envelope_commit_ts(stamp.commit_ts)?,
+            stamp.checkpoint_lsn,
+        ),
+        None => (envelope_commit_ts, envelope_checkpoint_lsn),
     };
     // Rows decode and install as the arrays parse (ADR-0555's bounded
     // slices): the open holds the text and one staged slice, never the
@@ -239,22 +245,31 @@ pub fn snapshot_data_bytes(target: &StoreTarget) -> Result<u64> {
 }
 
 pub(crate) fn has_published_snapshot(target: &StoreTarget) -> Result<bool> {
-    Ok(
-        object_exists(target, GRAPH_JSON)?
-            || object_exists(target, crate::snapshot::MANIFEST_JSON)?,
-    )
+    for name in SnapshotCodecKind::Json.checkpoint_objects() {
+        if object_exists(target, name)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Probe `graph.json` for its embedded checkpoint stamp without decoding rows.
+/// Corrupt UTF-8, malformed JSON, or invalid stamp pairs propagate as errors;
+/// an absent `graph.json` or legacy file without embedded stamp returns `Ok(None)`.
+pub(crate) fn probe_published(target: &StoreTarget) -> Result<Option<PublishedStamp>> {
+    if !object_exists(target, GRAPH_JSON)? {
+        return Ok(None);
+    }
+    let bytes = crate::snapshot::get_object(target, GRAPH_JSON)?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|e| Error::storage(format!("corrupt graph.json UTF-8: {e}")))?;
+    let probe = serde_json::from_str::<load::Preflight>(text).map_err(parse_failure)?;
+    probe.stamp()
 }
 
 pub(crate) fn published_checkpoint_lsn(target: &StoreTarget) -> Result<Option<u64>> {
-    if object_exists(target, GRAPH_JSON)? {
-        let bytes = crate::snapshot::get_object(target, GRAPH_JSON)?;
-        if let Ok(text) = std::str::from_utf8(&bytes) {
-            if let Ok(probe) = serde_json::from_str::<load::Preflight>(text) {
-                if let Some(lsn) = probe.checkpoint_lsn {
-                    return Ok(Some(lsn));
-                }
-            }
-        }
+    if let Some(stamp) = probe_published(target)? {
+        return Ok(Some(stamp.checkpoint_lsn));
     }
     super::classic_checkpoint_lsn(target)
 }
