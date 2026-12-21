@@ -72,3 +72,50 @@ jobs:
             grep -E '^plan-work-fuzz' -A 40 fuzz.log | head -n 60 || echo "no fuzzer output"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # The same fuzzer seeded from the public openCypher TCK: each
+  # `When executing query:` statement is wrapped in a seeded CALL/EXISTS/COUNT
+  # nesting. The corpus is Apache-2.0 and public, pinned to one commit so a
+  # run is reproducible (bump the pin deliberately); no secret is involved.
+  fuzz-tck:
+    name: plan-work fuzz, TCK-seeded (10 minutes)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      RELATE_QUERY_THREADS: "1"
+      RELATE_PLAN_FUZZ_SEED: ${{ github.run_id }}
+      RELATE_PLAN_FUZZ_SECONDS: "600"
+      RELATE_PLAN_FUZZ_TCK_DIR: ${{ github.workspace }}/openCypher/tck/features
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: opencypher/openCypher
+          ref: 677cbafabb8c3c5eed458fd3b1ec0daec8d67d23
+          path: openCypher
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-rust-ci
+
+      - name: Run the TCK-seeded fuzzer
+        run: |
+          set -o pipefail
+          timeout 1200 cargo test --release -p relate --features fuzz-counters --test plan_work_fuzz plan_work_fuzz_tck_nightly -- --ignored --nocapture 2>&1 | tee fuzz.log
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "### plan-work fuzz TCK-seeded nightly"
+            echo
+            echo "Seed: \`$RELATE_PLAN_FUZZ_SEED\`, budget: ${RELATE_PLAN_FUZZ_SECONDS} s"
+            echo
+            echo '```'
+            grep -E '^plan-work-fuzz' -A 40 fuzz.log | head -n 60 || echo "no fuzzer output"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

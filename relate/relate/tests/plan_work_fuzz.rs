@@ -26,6 +26,13 @@
 //! build (measured: 11 of 4,003). The bound sits an order of magnitude above
 //! the busiest generated input, so a verdict never depends on that jitter.
 //!
+//! Seeded nightly: the `#[ignore]`d `plan_work_fuzz_tck_nightly` draws its
+//! statements from the `When executing query:` doc strings of the `.feature`
+//! files under `RELATE_PLAN_FUZZ_TCK_DIR` (not vendored here; the spec
+//! harness holds them), each wrapped in `CALL`/`EXISTS`/`COUNT` nesting to a
+//! seeded depth (`plan_work_fuzz/tck_seed.rs`). Same seed and time-box knobs
+//! as the generated nightly.
+//!
 //! Nightly: the `#[ignore]`d `plan_work_fuzz_nightly` reads
 //! `RELATE_PLAN_FUZZ_SEED` (default 1) and `RELATE_PLAN_FUZZ_SECONDS`
 //! (default 1200), runs until the deadline or the first finding, and prints
@@ -39,6 +46,8 @@ mod generator;
 mod oracle;
 #[path = "plan_work_fuzz/smoke.rs"]
 mod smoke;
+#[path = "plan_work_fuzz/tck_seed.rs"]
+mod tck_seed;
 
 use relate_test_support::counting_alloc::Counting;
 use std::time::Duration;
@@ -62,6 +71,7 @@ fn env_u64(name: &str, default: u64) -> u64 {
 fn plan_work_fuzz() {
     relate_test_support::run_with_big_stack(|| {
         oracle::canary();
+        tck_seed::self_check();
         assert_eq!(generator::input(5, 9), generator::input(5, 9));
 
         let (_db, mut conn) = oracle::warm_connection();
@@ -183,4 +193,40 @@ fn walk_counter_sees_nesting(conn: &mut relate::Connection) {
         second <= 5 * first,
         "visits {v8}, {v16}, {v32}: growth beyond quadratic in nesting depth"
     );
+}
+
+/// The seeded nightly: statements from feature files wrapped in the nesting
+/// productions. `RELATE_PLAN_FUZZ_TCK_DIR` names the directory (required: an
+/// unset directory is a misconfigured run, not a skipped one);
+/// `RELATE_PLAN_FUZZ_SEED` and `RELATE_PLAN_FUZZ_SECONDS` as for the
+/// generated nightly.
+#[test]
+#[ignore = "time-boxed nightly run; RELATE_PLAN_FUZZ_TCK_DIR, RELATE_PLAN_FUZZ_SEED, RELATE_PLAN_FUZZ_SECONDS"]
+fn plan_work_fuzz_tck_nightly() {
+    relate_test_support::run_with_big_stack(|| {
+        let dir = std::env::var("RELATE_PLAN_FUZZ_TCK_DIR")
+            .expect("RELATE_PLAN_FUZZ_TCK_DIR names the directory of .feature files");
+        let seeds = tck_seed::load(std::path::Path::new(&dir));
+        assert!(!seeds.is_empty(), "no queries found under {dir}");
+        let seed = env_u64("RELATE_PLAN_FUZZ_SEED", 1);
+        let seconds = env_u64("RELATE_PLAN_FUZZ_SECONDS", 1200);
+        let (_db, mut conn) = oracle::warm_connection();
+        let mut tally = smoke::Tally::new();
+        let finding = smoke::until_inputs(
+            &mut conn,
+            seed,
+            Duration::from_secs(seconds),
+            &mut tally,
+            |seed, index| tck_seed::input(&seeds, seed, index),
+        );
+        println!(
+            "plan-work-fuzz tck nightly: seed={seed} seconds={seconds} seeds={}",
+            seeds.len()
+        );
+        println!("{}", tally.digest());
+        match finding {
+            Some(finding) => panic!("{}", finding.report()),
+            None => println!("plan-work-fuzz tck nightly: no finding"),
+        }
+    });
 }

@@ -65,14 +65,14 @@ impl Tally {
     }
 }
 
-/// Measure input `index` of `seed`: `Err` carries the finding.
+/// Measure `text`, input `index` of `seed`: `Err` carries the finding.
 fn one(
     conn: &mut relate::Connection,
     seed: u64,
     index: u64,
+    text: String,
     tally: &mut Tally,
 ) -> Result<(), Finding> {
-    let text = generator::input(seed, index);
     let measurement = measure(conn, &text);
     tally.add(&measurement);
     if measurement.verdict().is_finding() {
@@ -90,7 +90,7 @@ fn one(
 pub fn smoke(conn: &mut relate::Connection, per_seed: u64, tally: &mut Tally) -> Option<Finding> {
     for &seed in SEEDS {
         for index in 0..per_seed {
-            if let Err(finding) = one(conn, seed, index, tally) {
+            if let Err(finding) = one(conn, seed, index, generator::input(seed, index), tally) {
                 return Some(finding);
             }
         }
@@ -98,17 +98,30 @@ pub fn smoke(conn: &mut relate::Connection, per_seed: u64, tally: &mut Tally) ->
     None
 }
 
-/// Run `seed`'s stream until `deadline` or the first finding.
+/// Run `seed`'s generated stream until `deadline` or the first finding.
 pub fn until(
     conn: &mut relate::Connection,
     seed: u64,
     deadline: Duration,
     tally: &mut Tally,
 ) -> Option<Finding> {
+    until_inputs(conn, seed, deadline, tally, generator::input)
+}
+
+/// Run the stream `input(seed, index)` names until `deadline` or the first
+/// finding: the one deadline loop both the generated and the seeded streams
+/// ride.
+pub fn until_inputs(
+    conn: &mut relate::Connection,
+    seed: u64,
+    deadline: Duration,
+    tally: &mut Tally,
+    input: impl Fn(u64, u64) -> String,
+) -> Option<Finding> {
     let start = Instant::now();
     let mut index = 0;
     while start.elapsed() < deadline {
-        if let Err(finding) = one(conn, seed, index, tally) {
+        if let Err(finding) = one(conn, seed, index, input(seed, index), tally) {
             return Some(finding);
         }
         index += 1;
