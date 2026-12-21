@@ -103,13 +103,11 @@ pub(crate) fn fresh_sealed_chunk_floor_bytes(tombstone_count: usize) -> u64 {
     crate::memory::id_map_heap(tombstone_count, tombstone_bucket_stride())
 }
 
-/// Merge a delta chunk and a decoded sealed chunk in `cmp_ts_desc` order,
-/// halting early if `f` returns an error.
-pub(crate) fn try_merge_chunk<E>(
-    delta: Option<&DeltaChunk>,
-    sealed: &[Hop],
-    mut f: impl FnMut(Hop) -> std::result::Result<(), E>,
-) -> std::result::Result<(), E> {
+/// Merge a delta chunk — its raw hop slice and presence boundary derived
+/// inside, so each hop resolves through [`resolve`] and the pair never
+/// travels split — and a decoded sealed chunk in `cmp_ts_desc` order. Both
+/// inputs are already sorted; on a tie the delta hop goes first.
+pub(crate) fn merge_chunk(delta: Option<&DeltaChunk>, sealed: &[Hop], mut f: impl FnMut(Hop)) {
     // A missing delta chunk (a type whose hops all sealed away) is the
     // empty hop slice: the sealed stream still reads, merged against
     // nothing.
@@ -118,32 +116,20 @@ pub(crate) fn try_merge_chunk<E>(
     let (mut i, mut j) = (0, 0);
     while i < delta.len() && j < sealed.len() {
         if cmp_ts_desc(&sealed[j], &resolve(delta, delta_absent, i)) == Ordering::Less {
-            f(sealed[j])?;
+            f(sealed[j]);
             j += 1;
         } else {
-            f(resolve(delta, delta_absent, i))?;
+            f(resolve(delta, delta_absent, i));
             i += 1;
         }
     }
     while i < delta.len() {
-        f(resolve(delta, delta_absent, i))?;
+        f(resolve(delta, delta_absent, i));
         i += 1;
     }
     for hop in &sealed[j..] {
-        f(*hop)?;
+        f(*hop);
     }
-    Ok(())
-}
-
-/// Merge a delta chunk — its raw hop slice and presence boundary derived
-/// inside, so each hop resolves through [`resolve`] and the pair never
-/// travels split — and a decoded sealed chunk in `cmp_ts_desc` order. Both
-/// inputs are already sorted; on a tie the delta hop goes first.
-pub(crate) fn merge_chunk(delta: Option<&DeltaChunk>, sealed: &[Hop], mut f: impl FnMut(Hop)) {
-    let _ = try_merge_chunk(delta, sealed, |hop| {
-        f(hop);
-        Ok::<(), std::convert::Infallible>(())
-    });
 }
 
 /// Drop the hops whose tombstone stamp is at or below `horizon`, from the

@@ -96,6 +96,7 @@ pub(crate) use key_stats::{
 mod label_mutation;
 mod label_probe;
 mod label_reclaim;
+mod paging;
 mod pair_postings;
 mod pin;
 mod prop_read;
@@ -179,7 +180,7 @@ pub use fulltext_corpus_cache::{take_fulltext_corpus_builds, take_fulltext_corpu
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use adjacency::Side;
-pub(crate) use adjacency::{HopBuf, PeerHop, HOP_BATCH};
+pub(crate) use paging::{HopBuf, HopWalk, PeerHop, HOP_BATCH};
 pub use relate_planner::ContainsCount;
 pub(crate) use services::StoreServices;
 
