@@ -137,4 +137,37 @@ mod tests {
         );
         run(open(json!({"maxTraversalDepth": 800}))).unwrap();
     }
+
+    /// The options object's numeric caps at their documented edges, on the
+    /// native host (the wasm run of the same boundaries is
+    /// `bindings/tests/caps.rs`): `maxTraversalDepth` is a `u32`, so
+    /// `u32::MAX` decodes (the engine then refuses it past 10000) and the
+    /// next integer is no value the key takes; the byte and MiB keys are
+    /// `u64`.
+    #[test]
+    fn the_numeric_keys_decode_at_their_type_edges() {
+        let u32_max = u64::from(u32::MAX);
+        assert_eq!(
+            open(json!({"maxTraversalDepth": u32_max})).max_traversal_depth,
+            Some(u32::MAX)
+        );
+        let past =
+            JsOpenOptions::parse(Some(&json!({"maxTraversalDepth": u32_max + 1}).to_string()))
+                .unwrap_err();
+        assert!(past.starts_with("invalid RelateDb options: "), "{past}");
+        for key in [
+            "expressionMemoryLimit",
+            "expressionMemoBudget",
+            "logicalGraphSizeLimit",
+            "concurrentLogicalWorkspaceLimit",
+        ] {
+            let parsed = JsOpenOptions::parse(Some(&format!(r#"{{"{key}": {}}}"#, u64::MAX)));
+            assert!(parsed.is_ok(), "{key} takes u64::MAX");
+            let past = format!(r#"{{"{key}": {}}}"#, u128::from(u64::MAX) + 1);
+            assert!(
+                JsOpenOptions::parse(Some(&past)).is_err(),
+                "{key} refuses u64::MAX + 1"
+            );
+        }
+    }
 }

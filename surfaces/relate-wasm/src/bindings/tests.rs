@@ -6,6 +6,7 @@
 //! Reset and handle-state pins live in the `reset` child module, and
 //! REL8-3302's boundary-rule pins live in the `surrogate` child module.
 
+mod caps;
 mod reset;
 mod surrogate;
 

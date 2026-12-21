@@ -17,8 +17,10 @@ test noticing.
 | CLI limit flags: `--load-csv-max-bytes` (range and file size), `--max-traversal-depth` (range and hop bound), `--concurrent-logical-workspace-limit`, `--logical-graph-size-limit`, `--expression-memory-limit`, `--max-rows` | `surfaces/relate-cli/tests/integration/e2e_cap_boundary.rs` | `relate-cli` (the `full`, `agent`, `minimal` and `serve` lanes: no flag-gated rows) |
 | CLI `serve --max-connections`: N held connections admitted, the N+1th closed | `surfaces/relate-cli/tests/integration/e2e_cap_boundary_serve.rs` | `relate-cli` (`full`; needs both `http` and `mcp`) |
 | Extension mount (host side): rows per call, statements per call, request record cap | `surfaces/relate-cli/src/extensions/mcp/tests/tools.rs` (the accepted-at-N tests beside the existing refused-at-N+1 ones) | `relate-cli` |
+| wasm: the query-text row and the open `options` caps through `RelateDb` | `surfaces/relate-wasm/src/bindings/tests/caps.rs` | the wasm lib tests under the wasm-bindgen Node runner (`cargo test -p relate-wasm --target wasm32-unknown-unknown --lib`, runner set through `CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER`) |
+| wasm: the nesting rows, budget caps per inventory construct, fresh process per probe (ADR-0982, ADR-0990) | `surfaces/relate-wasm/tests/input-caps.test.mjs` | the `wasm-full` lane (`node --test`), against the built bundle |
 
-Not yet covered, tracked as follow-ups: wasm (REL8-3921); the nested-evaluation
+Not yet covered, tracked as follow-ups: the nested-evaluation
 budget and the `LOAD CSV` byte cap (REL8-3923); typed (not text-prefixed) refusals for value depth, traversal
 depth and the size and nesting `Syntax` errors (REL8-3928, parked).
 
@@ -50,6 +52,53 @@ and expression rows price the statement with the engine first (the method
 above) and run the CLI at exactly that limit and one byte below. `--timeout`,
 `--checkpoint-interval-secs` and the serve deadlines are durations, not
 size caps, and have no row.
+
+## The wasm rows
+
+The statements and `N` of the ADR-0257 rows are the shared table
+`testing/relate-test-support/src/input_caps.rs`. The query-text row runs
+in-instance (`surfaces/relate-wasm/src/bindings/tests/caps.rs`, through
+`execute`, `classify` and `executeScript`) together with the caps of the open
+`options` object: `maxTraversalDepth` (the default 500, a raised 700, the
+ceiling 10000, the lower edge 1 and 0), `expressionMemoBudget` (the largest
+MiB), `logicalGraphSizeLimit` and `expressionMemoryLimit` (priced by the
+engine on the same target, then exact at `N` and `N + 1`), the positive-only
+`concurrentLogicalWorkspaceLimit`, and the values that mean off.
+
+The nesting rows run in `surfaces/relate-wasm/tests/input-caps.test.mjs`
+against the built bundle, each statement in a fresh process on a fresh
+instance. On wasm there is no worker thread: the engine's frames run on the
+embedder's native call stack (about 1 MB in Node and on a page), not on the
+16 MiB link stack, and a near-cap statement spends a large share of it, so its
+outcome depends on the harness's own stack depth and the engine's tier. A
+fresh process makes the outcome a function of the build alone. The statements
+are not copied into JavaScript and not committed: the native test
+`tests/input_cap_statements.rs` renders the shared table to JSON under the
+cargo target directory (`relate-wasm-tests/input-cap-statements.json`, or the
+path in `RELATE_INPUT_CAP_STATEMENTS`) and the Node test reads it, so the
+`wasm-full` lane runs `cargo test -p relate-wasm --test input_cap_statements`
+first.
+
+**The wasm error is a string.** A statement refusal is the envelope's `error`
+text and an open refusal a thrown error's message: there is no typed code on
+the wire. Matching the documented head (`syntax error: `, `semantic error: `,
+`capacity exceeded: `, and for the expression cap its authored wording) is the
+contract until the wasm envelope is typed (REL8-3928); a row never matches
+the body of a message.
+
+**The host-stack budget (ADR-0982, ADR-0990).** On wasm the nesting cap of
+every construct of the parser's recursion inventory
+(`relate/relate-parser/tests/recursion-inventory.tsv`) is a joint budget of the
+host call stack, not the depth 500. The Node test maps each table row to its
+inventory construct (plus `in_list` and `pattern_comprehension`, which the table
+has no row for) and, through the shared `tests/probe-runner.mjs`, asserts the
+statement accepted at the construct's measured cap (`budgetCap`), and refused
+one level past it and at the table's `N`, each probe on a fresh process and
+instance, under the node default stack and under `--stack-size=480`. No floor
+is hard-coded. Only the UNION, NEXT and property chains stay at the depth 500
+(accepted at `N`, refused at `N + 1` with the `syntax error: ` head). The
+budget's refusal is told by the shared runner's `budget` verdict; which cap
+fired is untyped on the wire until the budget-typing work lands (REL8-3928).
 
 The two helpers every table shares live in
 `testing/relate-test-support/src/cap_table.rs`: `judge` (the verdict of one

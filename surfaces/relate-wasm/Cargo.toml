@@ -36,6 +36,12 @@ crc32fast = { workspace = true }
 # `RELATE_WASM_CARGO_FEATURES`.
 trap-probe = []
 
+# The ADR-0257 cap table `bindings/tests/caps.rs` shares with `relate`'s
+# `stack_caps`, and the two cap constants it is built from.
+[dev-dependencies]
+relate-parser = { workspace = true }
+relate-test-support = { workspace = true }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
