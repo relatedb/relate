@@ -16,7 +16,11 @@ name: cargo-deny
 # The `sources` job is the pull-request gate for where dependencies come
 # from (deny.toml [sources], ADR-0989): it runs on a pull request that
 # touches a manifest, the lock or deny.toml, and fails on any dependency
-# that is not from crates.io.
+# that is not from crates.io. The `advisories-new` job runs the advisory
+# check on a pull request too, but fails only on an advisory the PR itself
+# introduces (scripts/advisories_new.py). Both PR jobs read the merge base's
+# deny.toml, so a PR cannot loosen the policy it is judged by; a policy change
+# takes effect once it has landed.
 
 on:
   schedule:
@@ -72,6 +76,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install the pinned cargo-deny
@@ -98,9 +103,40 @@ jobs:
           sys.exit(bad)
           PY
 
+      # On a pull request the policy is the merge base's deny.toml, never the
+      # PR's own: widening the allowlist takes effect only after it lands.
       - name: Every dependency comes from an allowed source
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -eu
+          config=deny.toml
+          if [ "$EVENT" = pull_request ]; then
+            config="$RUNNER_TEMP/deny-base.toml"
+            git show "$(git merge-base "origin/$BASE_REF" HEAD):deny.toml" > "$config"
+          fi
           for lock in $(git ls-files 'Cargo.lock' '**/Cargo.lock'); do
-            cargo deny --manifest-path "$(dirname "$lock")/Cargo.toml" check sources
+            cargo deny --config "$config" --manifest-path "$(dirname "$lock")/Cargo.toml" check sources
           done
+
+  advisories-new:
+    name: cargo deny check advisories (introduced by this change)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the pinned cargo-deny
+        run: bash scripts/install-cargo-deny.sh
+
+      # Fails only on an advisory that hits a package this PR adds or whose
+      # version it changes against the merge-base Cargo.lock; an older
+      # advisory stays with the scheduled scan (ADR-0989).
+      - name: No advisory introduced by this change
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: python3 scripts/advisories_new.py --base "origin/$BASE_REF"

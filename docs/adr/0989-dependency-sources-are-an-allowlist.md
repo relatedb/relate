@@ -55,3 +55,11 @@ A source outside the allowlist needs a deliberate `allow-git` or
   entry; it is excluded from the workspace today and adds none.
 - Not a replacement for review of what a new crates.io dependency does; it
   closes the "where from" half only.
+
+## Later references
+
+Both pull-request jobs (`sources` and the advisories check for packages a PR
+introduces) judge a PR by the merge base's `deny.toml`, read with
+`git show`, never the PR's own copy. A PR that widens the allowlist or adds an
+advisory `ignore` entry therefore changes nothing for itself; the change takes
+effect once it has landed through review.
