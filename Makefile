@@ -638,6 +638,7 @@ test-release-scripts:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_install_smoke.py
 	$(PYTHON) $(CURDIR)/scripts/tests/test_third_party_licenses.py
 	$(PYTHON) $(CURDIR)/scripts/tests/test_crates_publish_order.py
+	$(PYTHON) $(CURDIR)/scripts/tests/test_golden_stores.py
 	sh $(CURDIR)/scripts/tests/test_release_bump.sh
 	sh $(CURDIR)/scripts/tests/test_release_advance.sh
 	sh $(CURDIR)/scripts/tests/test_toml_sh.sh

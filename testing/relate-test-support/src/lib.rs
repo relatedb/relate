@@ -216,6 +216,20 @@ pub fn virt_join(prefix: &str, name: &str) -> String {
 /// place.
 pub const GOLDEN_STORE_SETS: &[&str] = &["v0.8.0", "v0.16.0"];
 
+/// Every golden set described by a `GOLDEN.toml`-style record, as `(set
+/// directory, record path relative to `testdata/stores/`)`, oldest last. These
+/// sets hold many stores each (no single `graph.cl`), so the `graph.cl`
+/// suites that walk [`GOLDEN_STORE_SETS`] do not open them; the release-store
+/// gate (`golden_release_stores`) does, and a release that adds a recorded
+/// set edits this list.
+pub const GOLDEN_RECORDED_SETS: &[(&str, &str)] = &[
+    ("v1.7.0", "v1.7.0/GOLDEN.toml"),
+    (
+        "v1.5.0-checkpoint-only",
+        "GOLDEN-v1.5.0-checkpoint-only.toml",
+    ),
+];
+
 /// A committed fixture store: `subpath` below the versioned set `set` of
 /// `testdata/stores/` (a [`GOLDEN_STORE_SETS`] member, or another committed
 /// set directory such as `v1.5.0-checkpoint-only`). The one spelling of the

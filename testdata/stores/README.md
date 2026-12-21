@@ -162,3 +162,72 @@ asserted by `relate/relate/tests/integration/legacy_store_untouched.rs`.
 
 Like every set, never regenerated in place.
 
+
+## v1.7.0/
+
+Written by the **released** Relate `v1.7.0` CLI (format generation G2:
+manifest `format_version` 9, or 10 with an ontology; `MDBWAL03`, `MDBWAL04`
+once an ontology is pending; `value_encoding` 4 to 6), produced by
+`scripts/golden_stores.py produce v1.7.0` — never built from source. The
+producer downloads the release's CLI for the host platform with `gh release
+download`, verifies the SSHSIG over `SHA256SUMS` against the pinned release
+key (`distribution/release-signing-key.pub`, ADR-0115) and the binary's
+checksum, then runs it. `GOLDEN.toml` records, per store, the producing
+asset's SHA256, the SHA256 of every file, the format generation, what the
+store holds, `relate info --json`, and the answers a fixed read-only query
+set gave when the producing release read the store itself.
+`python3 scripts/golden_stores.py verify testdata/stores/v1.7.0` recomputes
+the hashes. Like every set it is never regenerated in place.
+
+Every graph store holds the same content as the v0.16.0 set (five schema
+objects on `:Person`, Ada and Charles with a `KNOWS` relationship, one
+surviving `:Tail` node, `neo4j`'s default language altered), so one query
+set answers all of them.
+
+- `parquet/`, `json/`, `bundle.rl` — clean close: the whole graph is in the
+  checkpoint.
+- `tail-full/`, `tail-json/`, `tail-bundle.rl` — the base is checkpointed and
+  the 14-statement tail (every WAL record kind) is left in the WAL: the
+  producer SIGKILLs a CLI that is running a long statement after the last
+  tail commit, so no close checkpoint runs.
+- `tail-everysecond/`, `tail-snapshot/` — the same kill with a two-statement
+  tail under `--durability-mode everysecond` and `snapshot`. All three modes
+  leave the same WAL tail after a process kill (the OS keeps the written
+  pages); the modes differ in when bytes are fsynced, not in the format.
+- `markdown/` — a markdown vault with two `:Tail` nodes (no schema
+  statements: a vault names every node and carries no index catalog).
+- `ontology/`, `ontology-tail/` — a stored ontology document
+  (`RELATE_PREVIEW=ontology`); the tail store leaves the pending
+  `db.ontology.set` and one node in an `MDBWAL04` segment.
+
+Opened by `relate/relate/tests/integration/golden_release_stores.rs` (plan
+2.10 leg A): hashes against `GOLDEN.toml`, a read-only open that changes no
+byte, a writable open that commits nothing (byte-identical for the clean
+stores; a tail store publishes its tail at close, as the producing release
+does too), and a first commit that migrates the store and reopens, all
+against the recorded answers.
+
+## Adding a golden set for a new format generation
+
+A change that makes the engine write a new format marker (a manifest
+`format_version`, a WAL magic, a `value_encoding`, new fields a loader must
+read) is a new generation. The leg-A test `a_commit_migrates_a_release_store_...`
+fails with "format changed" when a publishing checkpoint stops writing the
+manifest format the committed sets record. To clear it:
+
+1. Land the change; keep the old sets and their recorded answers as they
+   are (the old generation must still open and migrate).
+2. After a release writes the new format, run
+   `python3 scripts/golden_stores.py produce <version>` and commit the new
+   `testdata/stores/<version>/` set with its `GOLDEN.toml` (ADR-0974), and
+   add it to `GOLDEN_RECORDED_SETS` in `relate-test-support` (the one
+   inventory the leg-A gate reads).
+3. Update the expected manifest format in the leg-A test with that change.
+
+Never regenerate a committed set in place.
+
+## v1.5.0-checkpoint-only record
+
+`GOLDEN-v1.5.0-checkpoint-only.toml` sits beside the set (the set itself is
+never modified) in the same record format, with the answers recorded by the
+released v1.5.0 CLI, read-only, on a copy; the same leg-A test opens it.

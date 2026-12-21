@@ -146,6 +146,7 @@ mod function_catalogue_names;
 mod function_registry_gap;
 mod generator_batch_tail;
 mod generator_input_streams;
+mod golden_release_stores;
 mod gql_for;
 mod gql_value;
 mod gql_value_plan_shape;
