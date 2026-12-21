@@ -407,7 +407,7 @@ impl ExecGraph<'_> {
         (name, token): &relate_names::NamedToken<PropKeyId>,
         out: &mut [Option<Value>],
     ) {
-        assert_eq!(
+        relate_core::invariant_eq!(
             ids.len(),
             out.len(),
             "ids and out lengths must match for node_prop_batch"
@@ -443,7 +443,7 @@ impl ExecGraph<'_> {
         outs: &mut [Vec<Option<Value>>],
         home: &mut crate::graph::ViewScratch,
     ) {
-        assert_eq!(keys.len(), outs.len(), "one out buffer per key");
+        relate_core::invariant_eq!(keys.len(), outs.len(), "one out buffer per key");
         if self.has_write_overlay() {
             for (key, out) in keys.iter().zip(outs.iter_mut()) {
                 self.node_prop_batch(ids, key, out);

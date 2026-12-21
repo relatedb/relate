@@ -178,7 +178,7 @@ impl Column {
     /// column's contract, not something a caller may fabricate around.
     /// `pub(super)` for the sibling test module's operator-shaped columns.
     pub(super) fn from_parts(nulls: NullBitmap, data: ColumnData) -> Column {
-        assert_eq!(
+        relate_core::invariant_eq!(
             nulls.len(),
             data.len(),
             "a column's bitmap and buffer agree in length"

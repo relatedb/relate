@@ -68,3 +68,14 @@ proptest! {
         prop_assert_eq!(slot.civil_year().map(|y| y.to_vec()), Some(s.as_bytes()[..4].to_vec()));
     }
 }
+
+#[test]
+#[should_panic(expected = "a block holds 256 rows")]
+fn filling_a_block_past_its_capacity_panics() {
+    let mut block = StrBlock::new();
+    block.fill(
+        std::iter::repeat_n(Slot::ABSENT, STR_BLOCK + 1)
+            .collect::<Vec<_>>()
+            .into_iter(),
+    );
+}

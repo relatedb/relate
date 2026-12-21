@@ -133,7 +133,7 @@ impl<'a> StrBlock<'a> {
     /// The validity bit comes from the tag, and a row that is not a plain
     /// string is appended to the miss list by advancing its length.
     pub(crate) fn fill(&mut self, slots: impl ExactSizeIterator<Item = Slot<'a>>) {
-        assert!(slots.len() <= STR_BLOCK, "a block holds {STR_BLOCK} rows");
+        relate_core::invariant!(slots.len() <= STR_BLOCK, "a block holds {STR_BLOCK} rows");
         self.len = slots.len();
         self.valid = [0; STR_BLOCK / 64];
         self.missed = 0;

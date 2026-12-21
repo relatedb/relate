@@ -73,7 +73,7 @@ pub(super) fn grow_candidates(
     )? {
         check_binding_kind(binding_kind, fetched.kind)?;
         let seen = fetched.candidates.len();
-        assert!(
+        relate_core::invariant!(
             seen >= processed,
             "a wider SEARCH round returns a superset prefix of the narrower one"
         );

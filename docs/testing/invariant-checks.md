@@ -117,3 +117,22 @@ search above (exit 1 on a carrying file, 2 on an unreadable one).
 Tests: the default behaviour is pinned in `invariant_tests.rs`; the xtask
 compiles `invariant.rs` with `rustc` under no cfg, both cfgs and the switch
 alone (`cargo test -p xtask`).
+
+## Executor sites kept always-on
+
+The executor's release-shipped assertions that stay plain `assert!` or
+`assert_eq!`, each with the reason it was not switchable:
+
+| Site | Reason |
+| --- | --- |
+| `overlay/redo_log.rs` `restore_cursor` | A rollback cursor past the log would silently keep applied ops: a wrong result when off; no covering proof. |
+| `exec/clause_arms.rs` `exec_create`, `exec/bulk/run.rs` `collect_delete_targets` | A disagreeing pairing would silently truncate in a `zip`: a wrong result when off; no covering proof. |
+| `graph/pair_postings.rs` `post` | A negative id would silently enter a persisted posting table: a wrong result when off; no covering proof. It is the table's one entry guard; `Slot::one`'s copy of the same check is redundant behind it and switchable. |
+| `exec/chunk.rs` `NullBitmap::get`, `NullBitmap::set` | Index-bounds guards on a per-row read and write: off, an out-of-range row inside the last word reads or sets a silent wrong bit; no covering proof. |
+| `exec/shortcut_common.rs` `grouped_row` | Silent wrong result when off; no covering proof. |
+| `eval/bytecode.rs` batch-row bounds (four) | The messages say a value exceeds `BATCH_ROWS`: a cap, and caps never switch. |
+| `ctx.rs` `at_clause_offset` | The message says the offset exceeds the part length: a cap word, so it stays a plain assertion. |
+| `vector_popcount.rs`, `vector_similarity/widen.rs` | Beside `unsafe`; never switchable. |
+| `graph/property_counts.rs` | Mutating conditions, split and protected (see the ADR follow-up). |
+| `graph/vortex_store.rs` | The experimental Vortex store is excluded. |
+| `const` assertions | A const context has no off form. |

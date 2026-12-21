@@ -20,7 +20,7 @@ use relate_core::{
 
 use crate::row::{Row, RowNames};
 
-use super::chunk::{typed_kind, typed_slot, Chunk, ColumnData};
+use super::chunk::{typed_kind, typed_slot, Chunk, Column, ColumnData, NullBitmap};
 use crate::test_support::config_with_floor;
 use relate_model::VectorCoords;
 
@@ -518,4 +518,22 @@ proptest! {
     fn generated_batches_of_a_thousand_rows_round_trip(batch in batch(1000..=1200)) {
         round_trip(batch);
     }
+}
+
+#[test]
+#[should_panic(expected = "null bit read for row 3 of 3")]
+fn reading_a_null_bit_past_the_column_panics() {
+    NullBitmap::new(3).get(3);
+}
+
+#[test]
+#[should_panic(expected = "null bit set for row 5 of 2")]
+fn setting_a_null_bit_past_the_column_panics() {
+    NullBitmap::new(2).set(5);
+}
+
+#[test]
+#[should_panic(expected = "a column's bitmap and buffer agree in length")]
+fn a_column_built_from_disagreeing_parts_panics() {
+    Column::from_parts(NullBitmap::new(2), ColumnData::Int(vec![1]));
 }

@@ -262,3 +262,9 @@ fn published_distinct_reserves_in_the_table_that_took_most_keys() {
     assert!(others >= 42_000);
     assert_eq!(ints, 0);
 }
+
+#[test]
+#[should_panic(expected = "a posted node id is a persisted, non-negative id, got -1")]
+fn posting_a_negative_node_id_panics() {
+    Slot::one(-1);
+}

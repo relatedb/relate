@@ -137,7 +137,7 @@ pub fn function_catalog_rows(preview: PreviewFeatures) -> Vec<Row> {
             // Every advertised name owns at least one registry row; the
             // pairing is pinned by
             // `the_metadata_tables_cover_exactly_the_advertised_registry`.
-            assert!(
+            relate_core::invariant!(
                 !metas.is_empty(),
                 "no function_registry row for advertised `{raw}`"
             );

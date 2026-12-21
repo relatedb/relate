@@ -274,7 +274,7 @@ pub(super) fn explain_node_source<'a>(
     call: CallSpec<'a>,
     signature: &'static ProcSignature,
 ) -> Result<ComposeSource<'a>> {
-    assert_eq!(
+    relate_core::invariant_eq!(
         signature.returns.len(),
         EXPLAIN_NODE_COLUMNS,
         "the registry row and the produced cells share one column list"

@@ -174,7 +174,7 @@ fn row_from_snapshot(snap: relate_engine_api::LiveTransactionSnapshot) -> Result
             (column, cell)
         })
         .collect();
-    assert!(
+    relate_core::invariant!(
         filled.is_empty(),
         "snapshot cells {:?} name no SHOW TRANSACTIONS column",
         filled.keys().collect::<Vec<_>>()

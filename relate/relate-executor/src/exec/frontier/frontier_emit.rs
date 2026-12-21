@@ -764,7 +764,7 @@ fn chain_of(parents: &Parents<'_>, seed: NodeId, endpoint: &Endpoint) -> Chain {
     }
     // Release-checked, like every liveness invariant this reader states:
     // a parent chain terminates at the seed's start pair.
-    assert_eq!(
+    relate_core::invariant_eq!(
         nodes.last(),
         Some(&seed),
         "a parent chain terminates at the seed's start pair"

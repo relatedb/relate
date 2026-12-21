@@ -379,7 +379,7 @@ fn chain_positions(elements: &[PatternElement]) -> Option<Vec<ChainPosition<'_>>
     };
     let (hops, remainder) = elements[1..].as_chunks::<2>();
     // The odd length gate leaves `elements[1..]` even: no remainder.
-    assert!(
+    relate_core::invariant!(
         remainder.is_empty(),
         "an odd-length chain pairs its hops and nodes exactly"
     );

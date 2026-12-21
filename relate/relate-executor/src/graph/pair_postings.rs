@@ -65,7 +65,7 @@ enum SlotKind {
 
 impl Slot {
     fn one(id: NodeId) -> Self {
-        assert!(
+        relate_core::invariant!(
             id >= 0,
             "a posted node id is a persisted, non-negative id, got {id}"
         );
