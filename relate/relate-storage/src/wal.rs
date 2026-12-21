@@ -404,10 +404,9 @@ impl Wal {
     /// Durability barrier. No-op (0 ns) for a non-durable VFS.
     pub fn sync(&mut self) -> Result<u64> {
         let writable = self.state.active_writable_mut()?;
-        let durable = writable.source.vfs.durable();
         let t1 = Instant::now();
-        writable.sync_active()?;
-        if !durable {
+        let barrier_issued = writable.ensure_durable(BarrierMode::Always)?;
+        if !barrier_issued {
             return Ok(0);
         }
         #[cfg(test)]
@@ -557,8 +556,8 @@ pub(crate) use open::empty_memory_wal_vfs;
 pub(crate) use scan::parse_seg_name;
 use scan::*;
 use state::{
-    ClosedSegment, FollowSource, ReadOnlyWal, WalSource, WalState, WritableHealth, WritableSegment,
-    WritableWal,
+    BarrierMode, ClosedSegment, FollowSource, ReadOnlyWal, WalSource, WalState, WritableHealth,
+    WritableSegment, WritableWal,
 };
 
 use encoded::StampedOps;

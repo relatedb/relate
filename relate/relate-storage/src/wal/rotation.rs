@@ -8,7 +8,7 @@
 use relate_core::{Error, Result};
 
 use super::scan::{open_append, segment_path, write_magic};
-use super::{ClosedSegment, Wal, MAGIC};
+use super::{BarrierMode, ClosedSegment, Wal, MAGIC};
 
 #[derive(Clone, Copy)]
 enum RotationSync {
@@ -67,7 +67,7 @@ impl Wal {
         let (closed_id, barrier_issued) = {
             let w = self.state.active_writable_mut()?;
             let issued = if sync.syncs_old_segment() {
-                w.barrier_active_if_needed()?
+                w.ensure_durable(BarrierMode::IfNeeded)?
             } else {
                 false
             };

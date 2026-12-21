@@ -69,6 +69,7 @@ impl Wal {
         let active_path = segment_path(prefix, current_id);
         let file = open_append(&*vfs, &active_path)?;
         let trimmed_active = scan.trimmed_active;
+        let durable = vfs.durable();
         let state = WalState::Writable(WritableWal {
             source: WalSource::new(vfs, prefix, std::mem::take(&mut scan.closed)),
             seg_id: current_id,
@@ -76,7 +77,7 @@ impl Wal {
                 file,
                 active_magic: scan.current_magic,
                 synced: true,
-                dir_synced: true,
+                dir_synced: !durable,
             }),
         });
         let mut wal = Self::from_scan(scan, state, payload_cap);

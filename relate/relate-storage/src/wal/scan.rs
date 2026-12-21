@@ -65,8 +65,12 @@ pub(super) fn write_magic(vfs: &dyn Vfs, path: &str, magic: &[u8; 8], sync: bool
 /// not go through it.
 pub(super) fn write_empty_segment(vfs: &dyn Vfs, prefix: &str) -> Result<String> {
     vfs.create_dir_all(prefix)?;
+    if !prefix.is_empty() {
+        vfs.sync_dir(virt_parent(prefix).unwrap_or(""))?;
+    }
     let path = segment_path(prefix, FIRST_SEGMENT_ID);
     write_magic(vfs, &path, MAGIC, true)?;
+    vfs.sync_dir(prefix)?;
     Ok(path)
 }
 
