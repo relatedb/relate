@@ -142,12 +142,19 @@ fn write_files(
     inputs: &[Inputs<'_>],
     all_ids: &[i64],
 ) -> Result<Vec<Vec<ShardPart>>> {
-    let (target, graph, ts, target_bytes, rewrite) =
-        (ctx.target, ctx.graph, ctx.ts, ctx.target_bytes, ctx.rewrite);
+    let (target, graph, ts, target_bytes, rewrite, anchor) = (
+        ctx.target,
+        ctx.graph,
+        ctx.ts,
+        ctx.target_bytes,
+        ctx.rewrite,
+        ctx.anchor,
+    );
     let results = pool::map_ordered(tasks.len(), |task| {
         let FileTask { unit, file } = &tasks[task];
         let mut owned = Vec::new();
-        let mut local = ShardWrite::new(target, graph, ts, target_bytes, rewrite, &mut owned);
+        let mut local =
+            ShardWrite::new(target, graph, ts, target_bytes, rewrite, &mut owned, anchor);
         let parts = UnitWriter::new(&mut local, &inputs[*unit]).write(file, all_ids);
         // A failure stops the pool from claiming more files, and the
         // candidates this task created are owned either way.

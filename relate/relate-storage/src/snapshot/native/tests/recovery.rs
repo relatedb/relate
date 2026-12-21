@@ -294,3 +294,31 @@ fn crash_orphans_swept_only_after_validated_reopen_on_all_vfs() {
     );
     assert!(!object_exists(&memory, orphan).unwrap());
 }
+
+#[test]
+fn first_checkpoint_failure_on_second_shard_cleans_up_and_replays_from_lsn_zero() {
+    let mut target = memory_store();
+    let (vfs, prefix) = target.wal_vfs();
+    let mut wal = Wal::open(vfs, prefix, 0).unwrap();
+    let graph = Graph::default();
+    commit_two_nodes(&graph, &mut wal);
+    (target, _) = inject_vfs(&target, |fake| fake.fail_part = Some(2));
+    let err = checkpoint_at(&target, &graph, wal.lsn, graph.commit_ts(), 1).unwrap_err();
+    assert!(err.to_string().contains("injected second part"), "{err}");
+    // Anchor manifest is intact at checkpoint_lsn = 0:
+    let m = manifest(&target);
+    assert_eq!(m.checkpoint_lsn, 0);
+    assert!(m.node_parts.is_empty());
+    assert!(m.rel_parts.is_empty());
+    // Cleanup removed the unreferenced first part:
+    for dir in ["nodes", "relationships"] {
+        if target.vfs.exists(dir).unwrap() {
+            assert!(target.vfs.list_dir(dir).unwrap().is_empty());
+        }
+    }
+    // Store reopens cleanly at checkpoint_lsn = 0 and replays WAL from LSN 1:
+    let (restored, reopened_wal) = open_store::<Graph>(&target).unwrap();
+    assert_eq!(restored.live_node_count(), 2);
+    assert_eq!(reopened_wal.lsn, wal.lsn);
+    assert_eq!(manifest(&target).checkpoint_lsn, 0);
+}

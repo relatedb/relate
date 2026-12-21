@@ -332,3 +332,106 @@ proptest! {
         for_each_vfs(|store| check_joint_replay(store, &seq, cut));
     }
 }
+
+#[test]
+fn parquet_first_checkpoint_crash_before_manifest_rename_recovers_wal() {
+    use relate_executor::{Graph, RedoOp};
+    use relate_storage::{checkpoint_with_lsn, open_store, SnapshotCodecKind, StoreTarget};
+    use relate_test_support::crash_vfs::{
+        crash_image, persistence_choices, CrashPolicy, CrashVfs, DirOrderBound, EntryDurability,
+        Persistence, PersistenceBound, VfsEvent,
+    };
+
+    let mem = Arc::new(relate_storage::MemoryVfs::new());
+    let crash_vfs = CrashVfs::over(mem, true);
+    let target =
+        StoreTarget::from_vfs_with_codec(crash_vfs.clone(), SnapshotCodecKind::Parquet).unwrap();
+
+    let (_graph, mut wal) = open_store::<Graph>(&target).unwrap();
+    let op1 = RedoOp::CreateNode {
+        id: 0,
+        labels: vec!["Person".to_owned()].into(),
+        properties: Default::default(),
+    };
+    let op2 = RedoOp::CreateNode {
+        id: 1,
+        labels: vec!["Person".to_owned()].into(),
+        properties: Default::default(),
+    };
+    wal.append_commit(1, std::slice::from_ref(&op1)).unwrap();
+    wal.append_commit(2, std::slice::from_ref(&op2)).unwrap();
+    crash_vfs.sync_dir("wal").unwrap();
+
+    let reference_graph = Graph::default();
+    reference_graph.apply_redo(vec![op1], 1).unwrap();
+    reference_graph.apply_redo(vec![op2], 2).unwrap();
+
+    checkpoint_with_lsn(&target, &reference_graph, wal.lsn, None).unwrap();
+
+    let trace = crash_vfs.trace();
+
+    // Find the first point where a shard part is durable:
+    let first_part_durable = trace
+        .iter()
+        .position(
+            |e| matches!(e, VfsEvent::DirSync { dir } if dir == "nodes" || dir == "relationships"),
+        )
+        .expect("must have synced a shard directory");
+
+    // Find the generation-1 manifest rename (the last rename to manifest.json):
+    let manifest_rename = trace
+        .iter()
+        .rposition(|e| matches!(e, VfsEvent::Rename { to, .. } if to == "manifest.json"))
+        .expect("must have renamed manifest.json");
+
+    assert!(
+        first_part_durable < manifest_rename,
+        "first part must become durable before manifest.json rename"
+    );
+
+    let bound = PersistenceBound {
+        torn: false,
+        dir_order: DirOrderBound::Subsets {
+            max: std::num::NonZeroUsize::new(2).unwrap(),
+        },
+        zero_fill: false,
+    };
+
+    let policies = [
+        CrashPolicy::pessimistic(EntryDurability::DirSyncOnly),
+        CrashPolicy::pessimistic(EntryDurability::FileSyncPersists),
+    ];
+
+    let mut tested_images = 0;
+
+    for at in first_part_durable..manifest_rename {
+        for policy in &policies {
+            let choices = persistence_choices(&trace, at, &bound, policy).unwrap();
+            for choice in choices {
+                if !matches!(
+                    choice,
+                    Persistence::Kill | Persistence::PowerLoss | Persistence::DirOrder { .. }
+                ) {
+                    continue;
+                }
+                let image = crash_image(&trace, at, &choice, policy).unwrap();
+                let reopened_vfs =
+                    relate_test_support::crash_vfs::materialize_memory(&image).unwrap();
+                let reopened_target =
+                    StoreTarget::from_vfs_with_codec(reopened_vfs, SnapshotCodecKind::Parquet)
+                        .unwrap();
+
+                let (reopened, reopened_wal) = open_store::<Graph>(&reopened_target).unwrap();
+                assert_eq!(
+                    proptest_support::state_json(&reopened),
+                    proptest_support::state_json(&reference_graph),
+                    "recovery diverged at event {at}, choice {choice:?}, policy {policy:?}"
+                );
+                assert_eq!(reopened_wal.lsn, wal.lsn);
+                tested_images += 1;
+            }
+        }
+    }
+
+    assert!(tested_images > 0, "must test crash images in the window");
+}

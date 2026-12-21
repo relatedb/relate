@@ -309,6 +309,7 @@ fn reserve_candidate(
     kind: Kind,
     file: &Range<i64>,
 ) -> std::result::Result<(String, Box<dyn crate::vfs::VfsFile>), ShardError> {
+    ctx.anchor.ensure(ctx.target).map_err(ShardError::Fatal)?;
     let target = ctx.target;
     let dir = kind.dir();
     prepare_object_dir(target, dir, "shard directory").map_err(ShardError::Fatal)?;
@@ -400,7 +401,16 @@ mod tests {
         let store = memory_store();
         let graph = Graph::default();
         let mut owned = Vec::new();
-        let ctx = ShardWrite::new(&store, &graph, 1, 1 << 20, Rewrite::Incremental, &mut owned);
+        let anchor = AnchorState::noop();
+        let ctx = ShardWrite::new(
+            &store,
+            &graph,
+            1,
+            1 << 20,
+            Rewrite::Incremental,
+            &mut owned,
+            &anchor,
+        );
         let (a, b) = (part("a", 0), part("b", 1));
         // 20 columns of the largest name size per part: 1.3 MiB each, 2.6 MiB
         // together against the 2 MiB budget, 40 columns against the ceiling.

@@ -36,6 +36,7 @@ pub(crate) use shard_name::ShardName;
 pub(crate) use write::checkpoint_at;
 #[cfg(test)]
 use write::ewma_density;
+use write::AnchorState;
 use write::ShardWrite;
 #[cfg(test)]
 pub(crate) use write::{checkpoint_at_with_bytes, checkpoint_at_with_rewrite};

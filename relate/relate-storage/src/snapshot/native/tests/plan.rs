@@ -39,7 +39,8 @@ fn plan(rewrite: Rewrite, kind: Kind, target: u64, slots: &[Slot], ids: Ids<'_>)
     let store = memory_store();
     let graph = Graph::default();
     let mut owned = Vec::new();
-    let ctx = ShardWrite::new(&store, &graph, 1, target, rewrite, &mut owned);
+    let anchor = AnchorState::noop();
+    let ctx = ShardWrite::new(&store, &graph, 1, target, rewrite, &mut owned, &anchor);
     let steps = plan_units(&ctx, kind, slots, ids.all, ids.dirty, MIN_COLUMN_CAP).unwrap();
     steps
         .into_iter()

@@ -83,9 +83,17 @@ fn write_generation(
         )));
     }
     crate::codec::ensure_dump_shape(cut.snapshot_ts(), cut.next_node_id(), cut.next_rel_id())?;
+    // Reject an oversized ontology document before any shard or anchor manifest is written.
+    if let Some(doc) = cut.ontology_document() {
+        check_bounded_len(
+            &format!("{ONTOLOGY_DIR}/00000000000000000000000000000000.json"),
+            doc.len() as u64,
+        )?;
+    }
     // Validate against the named catalog before creating *any* shard.
     let theater = cut.checkpoint_theater_for_write()?;
     let prev = read_manifest(target)?.map(|(m, _)| m);
+    let anchor = AnchorState::new(prev.as_ref());
     // A kind with no previous parts is not checked by read_manifest. Reject
     // even an unused alias before a new leaf can be created through it.
     if let Some(root) = &target.native_root {
@@ -101,13 +109,16 @@ fn write_generation(
         target_bytes,
         cut.rewrite(),
         &mut owned,
+        &anchor,
     );
     // The publish phase is known statically: a prepare failure cleans up as
     // not-publishing, a publish failure as publishing.
-    let prepared = prepare_manifest(&mut ctx, cut, theater, prev.as_ref())
-        .map_err(|error| cleanup_unreferenced(target, &owned, Cleanup::NotPublished, error))?;
-    put_object(target, MANIFEST_JSON, &prepared.bytes)
-        .map_err(|error| cleanup_unreferenced(target, &owned, Cleanup::PublishAttempted, error))?;
+    let prepared = prepare_manifest(&mut ctx, cut, theater, prev.as_ref()).map_err(|error| {
+        cleanup_unreferenced(target, &owned, Cleanup::NotPublished, &anchor, error)
+    })?;
+    put_object(target, MANIFEST_JSON, &prepared.bytes).map_err(|error| {
+        cleanup_unreferenced(target, &owned, Cleanup::PublishAttempted, &anchor, error)
+    })?;
     retire_superseded(target, prev.as_ref(), &prepared.manifest, prepared.retired);
     // The shared checkpoint tail (ADR-0481 §4/§5): the mirror publishes
     // after the manifest it reflects.
@@ -117,6 +128,81 @@ fn write_generation(
     Ok(crate::version::PublishedMarker::ManifestVersion(
         prepared.manifest.format_version,
     ))
+}
+
+/// Tracks whether the lazy empty anchor `manifest.json` needs to be published
+/// (when `prev.is_none()`) and ensures it is written to disk before any shard
+/// or ontology object is created.
+pub(crate) struct AnchorState {
+    needed: bool,
+    published: std::sync::atomic::AtomicBool,
+    lock: std::sync::Mutex<()>,
+}
+
+impl AnchorState {
+    pub(super) fn new(prev: Option<&Manifest>) -> Self {
+        Self {
+            needed: prev.is_none(),
+            published: std::sync::atomic::AtomicBool::new(false),
+            lock: std::sync::Mutex::new(()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn noop() -> Self {
+        Self {
+            needed: false,
+            published: std::sync::atomic::AtomicBool::new(false),
+            lock: std::sync::Mutex::new(()),
+        }
+    }
+
+    pub(super) fn ensure(&self, target: &StoreTarget) -> Result<()> {
+        if !self.needed || self.published.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(());
+        }
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| Error::storage("anchor lock poisoned"))?;
+        if self.published.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(());
+        }
+        publish_anchor_manifest(target)?;
+        self.published
+            .store(true, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+
+    pub(super) fn was_published(&self) -> bool {
+        self.published.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+fn publish_anchor_manifest(target: &StoreTarget) -> Result<()> {
+    let manifest = Manifest {
+        format_version: crate::version::manifest::version_for_write(
+            false,
+            SnapshotCodecKind::Parquet.writes_wide_parts(),
+        ),
+        next_node_id: 0,
+        next_rel_id: 0,
+        checkpoint_lsn: 0,
+        commit_ts: 0,
+        node_parts: Vec::new(),
+        rel_parts: Vec::new(),
+        bytes_per_node: 0.0,
+        bytes_per_rel: 0.0,
+        codec: SnapshotCodecKind::Parquet,
+        indexes: Vec::new(),
+        constraints: Vec::new(),
+        theater: None,
+        ontology_path: None,
+        query_engine: relate_engine_api::MEMORY_QUERY_ENGINE.to_owned(),
+        write_engine: relate_engine_api::LOCAL_WRITE_ENGINE.to_owned(),
+    };
+    let bytes = encode_manifest(&manifest)?;
+    put_object(target, MANIFEST_JSON, &bytes)
 }
 
 /// The invariant bundle threaded through the shard-write recursion
@@ -130,6 +216,7 @@ pub(super) struct ShardWrite<'a> {
     pub(super) target_bytes: u64,
     pub(super) rewrite: Rewrite,
     pub(super) owned: &'a mut Vec<String>,
+    pub(super) anchor: &'a AnchorState,
 }
 
 impl<'a> ShardWrite<'a> {
@@ -142,6 +229,7 @@ impl<'a> ShardWrite<'a> {
         target_bytes: u64,
         rewrite: Rewrite,
         owned: &'a mut Vec<String>,
+        anchor: &'a AnchorState,
     ) -> Self {
         Self {
             target,
@@ -150,6 +238,7 @@ impl<'a> ShardWrite<'a> {
             target_bytes,
             rewrite,
             owned,
+            anchor,
         }
     }
 }
@@ -189,7 +278,9 @@ fn prepare_manifest(
     // sync, durable name — and `owned` collects it for the crash and
     // failure cleanup paths.
     let ontology_path = ontology
-        .map(|document| ontology::publish_ontology(ctx.target, prev, document, ctx.owned))
+        .map(|document| {
+            ontology::publish_ontology(ctx.target, prev, document, ctx.owned, ctx.anchor)
+        })
         .transpose()?;
     let manifest = Manifest {
         // The Parquet codec writes the wide pair, always (ADR-0553).
@@ -329,9 +420,13 @@ fn cleanup_unreferenced(
     target: &StoreTarget,
     owned: &[String],
     publishing: Cleanup,
+    anchor: &AnchorState,
     error: Error,
 ) -> Error {
     if owned.is_empty() {
+        if anchor.was_published() && matches!(publishing, Cleanup::NotPublished) {
+            let _ = target.vfs.remove_file(MANIFEST_JSON);
+        }
         return error;
     }
     // Manifest replacement can return an error *after* the rename. Never

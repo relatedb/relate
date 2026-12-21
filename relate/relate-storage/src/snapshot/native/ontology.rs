@@ -20,6 +20,7 @@ pub(super) fn publish_ontology(
     prev: Option<&Manifest>,
     document: &str,
     owned: &mut Vec<String>,
+    anchor: &AnchorState,
 ) -> Result<String> {
     if let Some(prev_path) = prev.and_then(|m| m.ontology_path.as_deref()) {
         if object_exists(target, prev_path)?
@@ -28,6 +29,7 @@ pub(super) fn publish_ontology(
             return Ok(prev_path.to_owned());
         }
     }
+    anchor.ensure(target)?;
     reserve_owned_object(
         &*target.vfs,
         ONTOLOGY_DIR,
