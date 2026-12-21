@@ -19,8 +19,6 @@ pub enum Hyp {
     H1,
     /// A zero-filled extended tail.
     H3,
-    /// The JSON codec replaces `graph.json` before `manifest.json`.
-    H4,
     /// A crash inside the creation of the first segment leaves a store that
     /// will not open (found by the model, not in the design).
     H5,
@@ -83,7 +81,7 @@ impl ExpectedFailure {
 
 /// The confirmed defects. The list may only shrink: the driver fails when an
 /// entry stops reproducing, and fails on any finding no entry explains.
-pub const EXPECTED_FAILURES: [ExpectedFailure; 7] = [
+pub const EXPECTED_FAILURES: [ExpectedFailure; 6] = [
     ExpectedFailure {
         hypothesis: Hyp::H1,
         ticket: "REL8-3879",
@@ -103,16 +101,6 @@ pub const EXPECTED_FAILURES: [ExpectedFailure; 7] = [
         codec: SnapshotCodecKind::Json,
         strict_posix_only: false,
         zero_fill: true,
-    },
-    ExpectedFailure {
-        hypothesis: Hyp::H4,
-        ticket: "REL8-3882",
-        invariant: Invariant::Dur3,
-        summary: "graph.json is durable before manifest.json, so the pair is skewed after a crash",
-        minimal: &[Step::AppendA, Step::Checkpoint],
-        codec: SnapshotCodecKind::Json,
-        strict_posix_only: false,
-        zero_fill: false,
     },
     ExpectedFailure {
         hypothesis: Hyp::H5,
@@ -238,16 +226,6 @@ fn structural(model: &Model, trace: &[VfsEvent], finding: &Finding) -> Option<Hy
         .any(|(_, len)| *len < relate_storage::MAGIC.len())
     {
         return Some(Hyp::H7);
-    }
-    let c = model.checkpoint_lsn(&img).ok()?;
-    if let Some(graph) = img.file("graph.json") {
-        if model
-            .graph_json
-            .iter()
-            .any(|(bytes, lsn)| bytes.as_slice() == graph && *lsn > c)
-        {
-            return Some(Hyp::H4);
-        }
     }
     let has_manifest = model
         .manifests

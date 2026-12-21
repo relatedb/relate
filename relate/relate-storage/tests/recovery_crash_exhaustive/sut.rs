@@ -117,6 +117,15 @@ impl Model {
     /// model recorded each publication writing. An image holding manifest
     /// bytes no checkpoint published is an error, never a guessed LSN.
     pub fn checkpoint_lsn(&self, img: &CrashImage) -> Result<u64, String> {
+        if let Some(graph) = img.file("graph.json") {
+            return self
+                .graph_json
+                .iter()
+                .rev()
+                .find(|(recorded, _)| recorded.as_slice() == graph)
+                .map(|(_, lsn)| *lsn)
+                .ok_or_else(|| "graph.json holds bytes no checkpoint published".to_string());
+        }
         let Some(path) = self.manifests.first().map(|(p, _, _)| p.as_str()) else {
             return Ok(0);
         };

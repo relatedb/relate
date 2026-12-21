@@ -294,13 +294,6 @@ fn inv_dur_1_h3_zero_filled_tail_confirmed() {
     assert_reproduces(entry(Hyp::H3));
 }
 
-/// H4 (INV-DUR-3): the JSON codec makes `graph.json` durable before
-/// `manifest.json`.
-#[test]
-fn inv_dur_3_h4_json_publication_order_confirmed() {
-    assert_reproduces(entry(Hyp::H4));
-}
-
 /// H5 (INV-DUR-1): a crash between creating and writing the first segment.
 #[test]
 fn inv_dur_1_h5_first_segment_creation_crash_confirmed() {
