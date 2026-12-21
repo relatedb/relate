@@ -481,6 +481,13 @@ jobs:
         run: cargo build -p relate-cli
       - name: WASM exported bundle reads back through the CLI (ADR-0935)
         run: RELATE_BIN="$PWD/target/debug/relate" node --test surfaces/relate-wasm/tests/export-bundle.test.mjs
+      # ADR-0982: a TEST bundle with the `trap-probe` feature (never shipped),
+      # last in the lane because it overwrites the cargo artifact the earlier
+      # steps' bundle came from.
+      - name: Build the trap-probe test bundle
+        run: RELATE_WASM_CARGO_FEATURES=trap-probe BUILD_WASM_OUT_DIR="$RUNNER_TEMP/pkg-probe" bash scripts/build-wasm.sh --mode release
+      - name: WASM dead-module latch refuses every call after a trap (ADR-0982)
+        run: RELATE_WASM_PKG="$RUNNER_TEMP/pkg-probe" node --test surfaces/relate-wasm/tests/dead-module.test.mjs
 
   # The full multi-OS sweep (ADR-0251 §2/§6): the continuous ci.yml lanes
   # run the OS-dependent delta (storage filesystem depth plus one-query

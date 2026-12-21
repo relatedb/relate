@@ -18,9 +18,15 @@ use crate::bindings::RelateDb;
 use crate::opfs::fake::Pool;
 
 fn assert_read_only_refuses_reset(handle: &mut RelateDb, query: &str, column: &str, expected: i64) {
-    assert!(matches!(handle.state.source(), Some(Source::Fixed)));
+    assert!(matches!(
+        handle.state.borrow().source(),
+        Some(Source::Fixed)
+    ));
     refusal_names(handle.reset(), READ_ONLY_REFUSAL);
-    assert!(matches!(handle.state.source(), Some(Source::Fixed)));
+    assert!(matches!(
+        handle.state.borrow().source(),
+        Some(Source::Fixed)
+    ));
     let read = envelope_of(&handle.execute(JsString::from(query), None, None));
     assert_eq!(read["rows"][0][column], expected);
 }
@@ -29,15 +35,15 @@ fn assert_read_only_refuses_reset(handle: &mut RelateDb, query: &str, column: &s
 fn a_failed_reset_parks_the_handle_where_writes_fail_closed() {
     let pool = Pool::new(8);
     let vfs = Arc::new(pool.open());
-    let mut handle = live_handle(OpenBacking::Opfs(Arc::clone(&vfs)), OpenOptions::default());
+    let handle = live_handle(OpenBacking::Opfs(Arc::clone(&vfs)), OpenOptions::default());
     assert!(matches!(
-        handle.state.source(),
+        handle.state.borrow().source(),
         Some(Source::Resettable(Resettable::Opfs { .. }))
     ));
 
     pool.fail_wipe();
     assert!(handle.reset().is_err(), "the refused flush fails the reset");
-    assert!(handle.state.source().is_none());
+    assert!(handle.state.borrow().source().is_none());
 
     let write = envelope_of(&handle.execute(JsString::from("CREATE (:NeverLanded)"), None, None));
     assert_names(envelope_error(&write), &[FAILED_RESET_REFUSAL]);
@@ -77,7 +83,7 @@ fn an_opfs_reset_wipes_the_pool_and_keeps_options_and_timeout() {
     };
     let mut handle = live_handle(OpenBacking::Opfs(Arc::clone(&vfs)), options);
     assert!(matches!(
-        handle.state.source(),
+        handle.state.borrow().source(),
         Some(Source::Resettable(Resettable::Opfs { .. }))
     ));
 
@@ -88,7 +94,7 @@ fn an_opfs_reset_wipes_the_pool_and_keeps_options_and_timeout() {
 
     handle.reset().unwrap();
     assert!(matches!(
-        handle.state.source(),
+        handle.state.borrow().source(),
         Some(Source::Resettable(Resettable::Opfs { .. }))
     ));
 
@@ -111,7 +117,7 @@ fn an_opfs_reset_wipes_the_pool_and_keeps_options_and_timeout() {
 fn a_reset_write_is_durable_and_the_pre_reset_row_is_gone() {
     let pool = Pool::new(8);
     {
-        let mut handle = live_handle(
+        let handle = live_handle(
             OpenBacking::Opfs(Arc::new(pool.open())),
             OpenOptions::default(),
         );
@@ -121,7 +127,7 @@ fn a_reset_write_is_durable_and_the_pre_reset_row_is_gone() {
         assert!(created["error"].is_null(), "post-reset write: {created}");
     }
 
-    let mut reopened = live_handle(
+    let reopened = live_handle(
         OpenBacking::Opfs(Arc::new(pool.open())),
         OpenOptions::default(),
     );
@@ -154,7 +160,7 @@ fn read_only_handles_refuse_reset_and_stay_usable() {
 
     let pool = Pool::new(8);
     {
-        let mut writer = live_handle(
+        let writer = live_handle(
             OpenBacking::Opfs(Arc::new(pool.open())),
             OpenOptions::default(),
         );
@@ -174,12 +180,12 @@ fn a_memory_reset_keeps_open_options() {
         ..OpenOptions::default()
     });
     assert!(matches!(
-        handle.state.source(),
+        handle.state.borrow().source(),
         Some(Source::Resettable(Resettable::Memory(_)))
     ));
     handle.reset().unwrap();
     assert!(matches!(
-        handle.state.source(),
+        handle.state.borrow().source(),
         Some(Source::Resettable(Resettable::Memory(_)))
     ));
     assert_depth_survives_reset(&mut handle);
@@ -187,7 +193,7 @@ fn a_memory_reset_keeps_open_options() {
 
 #[wasm_bindgen_test]
 fn a_memory_database_reset_returns_a_fresh_writable_memory_database() {
-    let mut handle = memory_handle(OpenOptions::default());
+    let handle = memory_handle(OpenOptions::default());
     handle.reset().unwrap();
     let created = envelope_of(&handle.execute(JsString::from("CREATE (:Landed)"), None, None));
     assert!(
@@ -212,7 +218,7 @@ fn a_reset_keeps_the_statement_timeout() {
 
 #[wasm_bindgen_test]
 fn a_reset_discards_an_open_transaction() {
-    let mut handle = memory_handle(OpenOptions::default());
+    let handle = memory_handle(OpenOptions::default());
     handle.begin().unwrap();
     handle.execute(JsString::from("CREATE (:Gone)"), None, None);
     handle.reset().unwrap();

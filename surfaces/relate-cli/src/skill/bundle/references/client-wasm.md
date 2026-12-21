@@ -115,9 +115,11 @@ drop is the implicit rollback).
 - **`isWasmTrap` for poisoned instances** — a Rust panic traps the module
   (JS sees a `WebAssembly.RuntimeError`), and so does stack exhaustion
   (`Maximum call stack size exceeded` in Chromium/WebKit, `too much
-  recursion` in Firefox; an overflowed instance then throws `recursive
-  use of an object detected…` on the next call). The instance is dead:
-  replace it (new worker or page reload). Classify with `isWasmTrap` from
+  recursion` in Firefox). The instance is dead and refuses every later
+  call with `engine poisoned: … reload the module and reopen the database`,
+  marked `code: "ENGINE_POISONED"` (an envelope `error` for `execute`/`classify`/`executeScript`, a throw
+  elsewhere, on every handle and on a new `RelateDb`): replace it (new
+  worker or page reload). Classify with `isWasmTrap` from
   `@relate/relate-wasm/trap.js`; false means the instance is still
   usable.
 - **Parse results with `parseEnvelope` for 64-bit integers** — `JSON.parse`

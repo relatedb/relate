@@ -399,7 +399,22 @@ envelope. A Rust **panic** on wasm32 traps the module (`panic = abort`
 is the wasm target default), which JS observes as a
 `WebAssembly.RuntimeError`; the instance is unusable after that and
 must be replaced (a new worker, or a page reload). Test for it with
-`isWasmTrap` below.
+`isWasmTrap` below. The module then refuses every later call (ADR-0982):
+`execute`, `classify` and `executeScript` return the error envelope, and every
+other method, every constructor and the free function `renderResult` throws, with the text `engine poisoned: this
+module stopped after a Rust panic (or a trap …) and cannot run again; reload
+the module and reopen the database`. The refusal does not touch the dead
+instance's state, so it holds on the handle that trapped, on every other
+handle, and on a new `RelateDb`. The stable discriminator is the string
+`"ENGINE_POISONED"`, never the text: a thrown refusal is an `Error` with an
+own `code` property of that value, and an envelope refusal carries a top-level
+`code` member beside `error` (additive; no other envelope has one). A call
+made from host code that runs inside a call (a re-entrant call from a
+callback) is refused the same way and latches the module dead, since a call
+still on the stack is indistinguishable from one that never returned. Re-entry is reachable only by replacing a global the engine calls
+mid-statement (`performance.now`, `Date.now`); no export takes a JS callback.
+If a future export ever does, revisit the latch (a distinct `ENGINE_BUSY`
+refusal that does not kill the module).
 
 `options` (ADR-0816) is `undefined`, `null`, or an object with one key,
 `readOnly` (boolean). `{ readOnly: true }` runs **this statement** under
@@ -576,8 +591,12 @@ replaced; false for any other error, after which the instance is still
 usable. A Rust panic arrives as a `WebAssembly.RuntimeError`; stack
 exhaustion arrives as each engine words it (Chromium/WebKit `Maximum
 call stack size exceeded`, Firefox `too much recursion`), and an
-overflowed instance throws `recursive use of an object detected…` on the
-next call — that instance is just as dead. Only Error values are
+dead instance answers every later call with the `engine poisoned` refusal
+(an instance from before ADR-0982 threw `recursive use of an object
+detected…`; that text still classifies) — that instance is just as dead.
+A thrown error whose `code` is `"ENGINE_POISONED"` classifies as a trap; a
+refusal cloned out of a worker loses its own `code`, so `isWasmTrap` also
+accepts the `engine poisoned: ` message prefix for that case only. Only Error values are
 classified: a trap always crosses the boundary as a `WebAssembly.RuntimeError`
 or a plain Error carrying its message (a RuntimeError cannot be
 structured-cloned out of a worker), and anything that is not an Error never

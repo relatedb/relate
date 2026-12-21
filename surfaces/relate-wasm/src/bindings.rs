@@ -14,12 +14,20 @@ use relate::{
 use relate_formatter::recording;
 use wasm_bindgen::prelude::*;
 
+use std::cell::RefCell;
+
 use self::handle::{HandleState, LiveHandle, OpenBacking};
 use self::request::{open_options, prepared_opfs, requested_mode, OpenRequest};
+use crate::liveness;
 
 #[wasm_bindgen(start)]
 pub fn __start() {
-    console_error_panic_hook::set_once();
+    // A panic aborts the instance (ADR-0982): latch it dead before the abort,
+    // then let the console hook report it.
+    std::panic::set_hook(Box::new(|info| {
+        liveness::mark_panicked();
+        console_error_panic_hook::hook(info);
+    }));
 }
 
 /// Opaque handle to a Relate database with one connection.
@@ -27,7 +35,10 @@ pub fn __start() {
 /// `new` is in-memory. [`RelateDb::open`] is an OPFS database (ADR-0145).
 #[wasm_bindgen]
 pub struct RelateDb {
-    state: HandleState,
+    // `&self` methods over a cell, not `&mut self`: after a trap a `&mut self`
+    // borrow flag stays set, and wasm-bindgen's shim would panic on the next
+    // call before this crate's code could refuse it (ADR-0982).
+    state: RefCell<HandleState>,
 }
 
 #[wasm_bindgen]
@@ -50,7 +61,8 @@ impl RelateDb {
         read_only: Option<bool>,
         preview: Option<String>,
         options: Option<JsValue>,
-    ) -> Result<RelateDb, JsError> {
+    ) -> Result<RelateDb, JsValue> {
+        require_live()?;
         let request = open_options(requested_mode(read_only), preview, options)?;
         Self::open_request(request, OpenBacking::Memory)
     }
@@ -69,7 +81,8 @@ impl RelateDb {
         read_only: Option<bool>,
         preview: Option<String>,
         options: Option<JsValue>,
-    ) -> Result<RelateDb, JsError> {
+    ) -> Result<RelateDb, JsValue> {
+        require_live()?;
         let (request, vfs) =
             prepared_opfs(uri, requested_mode(read_only), preview, options).await?;
         Self::open_request(request, OpenBacking::Opfs(vfs))
@@ -92,7 +105,8 @@ impl RelateDb {
         bytes: &[u8],
         preview: Option<String>,
         options: Option<JsValue>,
-    ) -> Result<RelateDb, JsError> {
+    ) -> Result<RelateDb, JsValue> {
+        require_live()?;
         let request = open_options(OpenMode::ReadOnly, preview, options)?;
         Self::open_request(request, OpenBacking::Bundle(bytes))
     }
@@ -114,7 +128,8 @@ impl RelateDb {
         uri: &str,
         preview: Option<String>,
         options: Option<JsValue>,
-    ) -> Result<RelateDb, JsError> {
+    ) -> Result<RelateDb, JsValue> {
+        require_live()?;
         let (request, vfs) = prepared_opfs(uri, OpenMode::Writable, preview, options).await?;
         Self::open_request(request, OpenBacking::CloneBundle { bytes, vfs })
     }
@@ -135,13 +150,16 @@ impl RelateDb {
     /// hands back no bytes rather than an empty image that looks like the
     /// caller's store.
     #[wasm_bindgen(js_name = exportBundle)]
-    pub fn export_bundle(&self) -> Result<Vec<u8>, JsError> {
+    pub fn export_bundle(&self) -> Result<Vec<u8>, JsValue> {
+        let _call = enter_call()?;
         // The served verdict comes from the handle's own state: a parked
         // handle hands back no bytes, a live one exports whatever it holds.
-        self.state
+        Ok(self
+            .state
+            .borrow()
             .export_database()?
             .export_bundle()
-            .map_err(to_js_err)
+            .map_err(to_js_err)?)
     }
 
     /// Run one statement (`relate::execute_wire_with_options`, ADR-0816):
@@ -154,11 +172,15 @@ impl RelateDb {
     /// `paramsJson` must be well-formed UTF-16 — the boundary rule
     /// `wire_string` enforces.
     pub fn execute(
-        &mut self,
+        &self,
         query: JsString,
         params_json: Option<JsString>,
         options: Option<JsValue>,
     ) -> String {
+        let _call = match liveness::enter() {
+            Ok(call) => call,
+            Err(dead) => return dead_envelope(dead),
+        };
         match self.execute_inner(query, params_json, options) {
             Ok(envelope) => envelope,
             Err(message) => error_envelope(&message).to_string(),
@@ -171,8 +193,10 @@ impl RelateDb {
     /// checked as the executor works, so a statement ends at its next poll,
     /// not mid-instruction.
     #[wasm_bindgen(js_name = setStatementTimeout)]
-    pub fn set_statement_timeout(&mut self, ms: Option<f64>) -> Result<(), JsError> {
-        let conn = self.state.conn_mut()?;
+    pub fn set_statement_timeout(&self, ms: Option<f64>) -> Result<(), JsValue> {
+        let _call = enter_call()?;
+        let mut state = self.state.borrow_mut();
+        let conn = state.conn_mut()?;
         let limit = statement_timeout(ms)?;
         conn.set_statement_timeout(limit);
         Ok(())
@@ -189,8 +213,10 @@ impl RelateDb {
     /// checked as the executor works, so a statement ends at its next
     /// poll, not mid-instruction.
     #[wasm_bindgen(js_name = setCancelSignal)]
-    pub fn set_cancel_signal(&mut self, signal: Option<js_sys::Int32Array>) -> Result<(), JsError> {
-        let conn = self.state.conn_mut()?;
+    pub fn set_cancel_signal(&self, signal: Option<js_sys::Int32Array>) -> Result<(), JsValue> {
+        let _call = enter_call()?;
+        let mut state = self.state.borrow_mut();
+        let conn = state.conn_mut()?;
         let signal = signal.map(cancel_signal).transpose()?;
         conn.set_cancel_signal(signal);
         Ok(())
@@ -207,7 +233,11 @@ impl RelateDb {
     /// as `execute` reports it. `query` and `paramsJson` follow the
     /// well-formedness rule `wire_string` enforces, with the same
     /// `error` envelope refusal.
-    pub fn classify(&mut self, query: JsString, params_json: Option<JsString>) -> String {
+    pub fn classify(&self, query: JsString, params_json: Option<JsString>) -> String {
+        let _call = match liveness::enter() {
+            Ok(call) => call,
+            Err(dead) => return dead_envelope(dead),
+        };
         match self.classify_inner(query, params_json) {
             Ok(envelope) => envelope,
             Err(message) => error_envelope(&message).to_string(),
@@ -221,11 +251,11 @@ impl RelateDb {
     /// enforces — a refusal is one `error` envelope and nothing runs,
     /// the undecodable params precedent.
     #[wasm_bindgen(js_name = executeScript)]
-    pub fn execute_script(
-        &mut self,
-        script: JsString,
-        params_json: Option<JsString>,
-    ) -> Vec<String> {
+    pub fn execute_script(&self, script: JsString, params_json: Option<JsString>) -> Vec<String> {
+        let _call = match liveness::enter() {
+            Ok(call) => call,
+            Err(dead) => return vec![dead_envelope(dead)],
+        };
         match self.execute_script_inner(script, params_json) {
             Ok(envelopes) => envelopes,
             Err(message) => vec![error_envelope(&message).to_string()],
@@ -239,8 +269,14 @@ impl RelateDb {
     /// unchanged, and nothing is durable until [`Self::commit`]. Nested
     /// `begin` throws `already in a transaction`. `BEGIN` as Cypher is
     /// a parse error (ADR-0028 §8) — this method is the surface.
-    pub fn begin(&mut self) -> Result<(), JsError> {
-        self.state.conn_mut()?.begin().map_err(to_js_err)
+    pub fn begin(&self) -> Result<(), JsValue> {
+        let _call = enter_call()?;
+        Ok(self
+            .state
+            .borrow_mut()
+            .conn_mut()?
+            .begin()
+            .map_err(to_js_err)?)
     }
 
     /// Durably commit the explicit transaction and return its bookmark
@@ -250,37 +286,67 @@ impl RelateDb {
     /// fabricated for a commit that crossed no WAL boundary. Throws `no
     /// transaction` when none is open, and `transaction failed; rollback
     /// required` when a statement error failed it.
-    pub fn commit(&mut self) -> Result<Option<String>, JsError> {
-        self.state.conn_mut()?.commit().map_err(to_js_err)
+    pub fn commit(&self) -> Result<Option<String>, JsValue> {
+        let _call = enter_call()?;
+        Ok(self
+            .state
+            .borrow_mut()
+            .conn_mut()?
+            .commit()
+            .map_err(to_js_err)?)
     }
 
     /// Discard the explicit transaction's writes (ADR-0028): nothing is
     /// appended. Throws `no transaction` when none is open. Connection
     /// drop — including [`Self::reset`] — is the implicit rollback, so
     /// an open transaction is never checkpointed.
-    pub fn rollback(&mut self) -> Result<(), JsError> {
-        self.state.conn_mut()?.rollback().map_err(to_js_err)
+    pub fn rollback(&self) -> Result<(), JsValue> {
+        let _call = enter_call()?;
+        Ok(self
+            .state
+            .borrow_mut()
+            .conn_mut()?
+            .rollback()
+            .map_err(to_js_err)?)
+    }
+
+    /// Force the module to die (the `trap-probe` test feature only):
+    /// `"panic"` runs a Rust panic, anything else a bare WebAssembly trap
+    /// that runs no Rust. Used to test the liveness latch.
+    #[cfg(feature = "trap-probe")]
+    #[wasm_bindgen(js_name = trapForTest)]
+    pub fn trap_for_test(&self, how: &str) -> String {
+        let _call = match liveness::enter() {
+            Ok(call) => call,
+            Err(dead) => return dead_envelope(dead),
+        };
+        if how == "panic" {
+            panic!("trap probe: forced panic");
+        }
+        core::arch::wasm32::unreachable()
     }
 
     /// Reset to a fresh, empty store of the same backing, keeping the
     /// handle's own open request (ADR-0719: a reset never silently
     /// narrows the dialect). Read-only handles and handles closed by a
     /// failed reset refuse.
-    pub fn reset(&mut self) -> Result<(), JsError> {
-        self.state.reset()
+    pub fn reset(&self) -> Result<(), JsValue> {
+        let _call = enter_call()?;
+        Ok(self.state.borrow_mut().reset()?)
     }
 }
 
 impl RelateDb {
     fn execute_inner(
-        &mut self,
+        &self,
         query: JsString,
         params_json: Option<JsString>,
         options: Option<JsValue>,
     ) -> Result<String, String> {
-        let workspace_limit = self.state.workspace_limit();
+        let mut state = self.state.borrow_mut();
+        let workspace_limit = state.workspace_limit();
         let (conn, query, params_json) =
-            wire_statement(&mut self.state, "query", &query, params_json.as_ref())?;
+            wire_statement(&mut state, "query", &query, params_json.as_ref())?;
         let options_json = json_text_from_js(options, "execute options")?;
         let _memory_guard = super::memory_guard::StatementMemoryGuard::arm(workspace_limit);
         Ok(execute_wire_with_options_text(
@@ -292,28 +358,35 @@ impl RelateDb {
     }
 
     fn classify_inner(
-        &mut self,
+        &self,
         query: JsString,
         params_json: Option<JsString>,
     ) -> Result<String, String> {
+        let mut state = self.state.borrow_mut();
         let (conn, query, params_json) =
-            wire_statement(&mut self.state, "query", &query, params_json.as_ref())?;
+            wire_statement(&mut state, "query", &query, params_json.as_ref())?;
         Ok(classify_wire(conn, &query, params_json.as_deref()).to_string())
     }
 
     fn execute_script_inner(
-        &mut self,
+        &self,
         script: JsString,
         params_json: Option<JsString>,
     ) -> Result<Vec<String>, String> {
-        let workspace_limit = self.state.workspace_limit();
+        let mut state = self.state.borrow_mut();
+        let workspace_limit = state.workspace_limit();
         let (conn, script, params_json) =
-            wire_statement(&mut self.state, "script", &script, params_json.as_ref())?;
+            wire_statement(&mut state, "script", &script, params_json.as_ref())?;
         let _memory_guard = super::memory_guard::StatementMemoryGuard::arm(workspace_limit);
         Ok(run_script_wire_text(conn, &script, params_json.as_deref()))
     }
 
-    fn open_request(request: OpenRequest, backing: OpenBacking<'_>) -> Result<RelateDb, JsError> {
+    // The open runs under the in-flight guard, so a trap inside it latches the
+    // module like any other call. The check is also what an async constructor
+    // needs: it passed its first check before an `await` during which the
+    // module may have died.
+    fn open_request(request: OpenRequest, backing: OpenBacking<'_>) -> Result<RelateDb, JsValue> {
+        let _call = enter_call()?;
         let live = backing.open(request.options)?;
         Ok(Self::from_live(live, &request.preview_warnings))
     }
@@ -322,9 +395,50 @@ impl RelateDb {
         emit_preview_warnings(request_warnings);
         emit_preview_warnings(live.preview_warnings());
         RelateDb {
-            state: HandleState::live(live),
+            state: RefCell::new(HandleState::live(live)),
         }
     }
+}
+
+/// Begin a call into the engine, or refuse with the coded `Error` when the
+/// instance is dead (ADR-0982).
+fn enter_call() -> Result<liveness::CallGuard, JsValue> {
+    liveness::enter().map_err(dead_error)
+}
+
+/// The constructors' liveness check: a dead instance opens nothing.
+fn require_live() -> Result<(), JsValue> {
+    liveness::require_live().map_err(dead_error)
+}
+
+/// The thrown refusal of a dead instance: an `Error` carrying the message and
+/// the stable additive `code` property callers match on, never the text.
+///
+/// Decision (5) of ADR-0982 names a typed `RelateWasmDeadError` with a cause;
+/// this plain `Error` is the interim shape, and the ADR's Later-references note
+/// records that the typed error is deferred to the owner's breaking-change
+/// window (the cause stays in the text and in [`liveness::Dead`]).
+/// `docs/api/wasm/spec.md` documents this form.
+fn dead_error(dead: liveness::Dead) -> JsValue {
+    let error = js_sys::Error::new(&dead.message());
+    js_sys::Reflect::set(
+        &error,
+        &JsValue::from_str("code"),
+        &JsValue::from_str(liveness::DEAD_CODE),
+    )
+    .expect("setting a property on a fresh Error cannot fail");
+    error.into()
+}
+
+/// The envelope refusal of a dead instance: the usual `error` text plus the
+/// same stable `code` member.
+fn dead_envelope(dead: liveness::Dead) -> String {
+    let mut envelope = error_envelope(&dead.message());
+    envelope
+        .as_object_mut()
+        .expect("the error envelope is an object")
+        .insert("code".into(), liveness::DEAD_CODE.into());
+    envelope.to_string()
 }
 
 fn wire_statement<'a>(
@@ -442,15 +556,16 @@ fn json_text_from_js(value: Option<JsValue>, what: &str) -> Result<Option<String
 /// graph, stats}` from `relate_formatter::recording`. Throws on an envelope
 /// that is not wire JSON.
 #[wasm_bindgen(js_name = renderResult)]
-pub fn render_result(envelopes: Vec<String>) -> Result<String, JsError> {
+pub fn render_result(envelopes: Vec<String>) -> Result<String, JsValue> {
+    let _call = enter_call()?;
     let values = envelopes
         .iter()
         .map(|text| serde_json::from_str(text))
         .collect::<Result<Vec<serde_json::Value>, _>>()
         .map_err(to_js_err)?;
-    recording::render(&values)
+    Ok(recording::render(&values)
         .map(|r| r.to_json().to_string())
-        .map_err(to_js_err)
+        .map_err(to_js_err)?)
 }
 
 fn to_js_err(err: impl std::fmt::Display) -> JsError {
@@ -472,8 +587,8 @@ fn js_value_message(value: JsValue) -> String {
 /// crosses through the `JsValue` and back. `pub` for the smoke tests,
 /// the policy's second consumer — a non-`#[wasm_bindgen]` item crosses
 /// into no shipped npm artifact.
-pub fn js_error_message(err: JsError) -> String {
-    js_value_message(JsValue::from(err))
+pub fn js_error_message(err: impl Into<JsValue>) -> String {
+    js_value_message(err.into())
 }
 
 #[cfg(test)]

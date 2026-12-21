@@ -42,7 +42,7 @@ fn a_lone_surrogate_query_refuses_with_the_error_envelope_and_runs_nothing() {
         &[0x61, 0xDC00],       // "a\uDC00": an unpaired low surrogate
         &[0xDC00, 0xD800],     // a reversed pair: each half stands alone
     ];
-    let mut handle = memory_handle(OpenOptions::default());
+    let handle = memory_handle(OpenOptions::default());
     for shape in ill_formed {
         // Each shape rides inside a WRITE whose mangled text would
         // parse and run, so the count pin below actually fails on a
@@ -75,7 +75,7 @@ fn a_lone_surrogate_query_refuses_with_the_error_envelope_and_runs_nothing() {
 /// refused before the engine sees the text, and nothing runs.
 #[wasm_bindgen_test]
 fn a_raw_lone_surrogate_params_json_refuses_and_runs_nothing() {
-    let mut handle = memory_handle(OpenOptions::default());
+    let handle = memory_handle(OpenOptions::default());
     let raw = || js_text_spliced(r#"{"p": "a"#, &[0xD800], r#"b"}"#);
     let envelope = envelope_of(&handle.execute(
         JsString::from("CREATE (:File {name: $p})"),
@@ -102,7 +102,7 @@ fn a_raw_lone_surrogate_params_json_refuses_and_runs_nothing() {
 /// pre-existing typed path, unchanged by the boundary rule.
 #[wasm_bindgen_test]
 fn a_json_escaped_lone_surrogate_params_json_keeps_the_engine_refusal() {
-    let mut handle = memory_handle(OpenOptions::default());
+    let handle = memory_handle(OpenOptions::default());
     for text in [r#"{"p": "\ud800"}"#, r#"{"p": "\udc00"}"#] {
         let envelope = envelope_of(&handle.execute(
             JsString::from("RETURN $p AS p"),
@@ -122,7 +122,7 @@ fn a_json_escaped_lone_surrogate_params_json_keeps_the_engine_refusal() {
 /// text carries the pair as raw code units or as the JSON escape form.
 #[wasm_bindgen_test]
 fn a_valid_surrogate_pair_crosses_untouched() {
-    let mut handle = memory_handle(OpenOptions::default());
+    let handle = memory_handle(OpenOptions::default());
     let raw_pair: Vec<u16> = format!(r#"{{"p": "{}"}}"#, '\u{1F600}')
         .encode_utf16()
         .collect();
@@ -178,7 +178,7 @@ struct RefusalCase {
 /// statement, not a partial run.
 #[wasm_bindgen_test]
 fn an_execute_script_refuses_a_lone_surrogate_with_one_envelope() {
-    let mut handle = memory_handle(OpenOptions::default());
+    let handle = memory_handle(OpenOptions::default());
     // Each case refuses one two-statement write script — the unit in the
     // script text, or in a raw paramsJson — whose mangled form would
     // answer two envelopes and create nodes, so every pin in the row

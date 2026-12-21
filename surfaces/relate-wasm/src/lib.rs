@@ -30,6 +30,10 @@ mod opfs;
 #[cfg(any(target_arch = "wasm32", test))]
 mod open_options;
 
+// The module's liveness latch (ADR-0982): shipped on wasm32, unit-tested natively.
+#[cfg(any(target_arch = "wasm32", test))]
+mod liveness;
+
 // Physical memory backstop (ADR-0975): live-bytes delta limit and linear-memory ceiling.
 #[cfg(any(target_arch = "wasm32", test))]
 mod memory_guard;

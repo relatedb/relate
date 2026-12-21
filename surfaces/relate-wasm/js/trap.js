@@ -31,7 +31,13 @@ export function isWasmTrap(err) {
     /unreachable|memory access out of bounds/i.test(err.message) ||
     // Stack exhaustion, as each engine words it.
     /call stack exhausted|maximum call stack size|too much recursion/i.test(err.message) ||
-    // An overflowed instance's borrow guard, thrown on the next call.
-    /recursive use of an object/i.test(err.message)
+    // An overflowed instance's borrow guard, thrown on the next call
+    // (a bundle before the liveness latch).
+    /recursive use of an object/i.test(err.message) ||
+    // The liveness latch's refusal of a call into a dead module (ADR-0982).
+    err.code === "ENGINE_POISONED" ||
+    // A refusal structured-cloned out of a worker keeps its message and
+    // loses its own `code` property.
+    err.message.startsWith("engine poisoned: ")
   );
 }

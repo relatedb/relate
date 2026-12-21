@@ -135,10 +135,17 @@ if [[ "$AUDITABLE" = 1 ]]; then
 fi
 
 echo "[build-wasm] mode=$MODE  ${CARGO_BUILD[*]} (--profile $PROFILE)"
+# RELATE_WASM_CARGO_FEATURES: extra cargo features for a TEST bundle only
+# (the liveness test's `trap-probe`); never set on a shipping build.
+FEATURE_ARGS=()
+if [[ -n "${RELATE_WASM_CARGO_FEATURES:-}" ]]; then
+  FEATURE_ARGS=(--features "$RELATE_WASM_CARGO_FEATURES")
+fi
 "${CARGO_BUILD[@]}" \
   --manifest-path "$CRATE_DIR/Cargo.toml" \
   --lib \
   --profile "$PROFILE" \
+  ${FEATURE_ARGS[@]+"${FEATURE_ARGS[@]}"} \
   --target wasm32-unknown-unknown
 
 # Honor CARGO_TARGET_DIR (the Pages deploy shares one target dir between

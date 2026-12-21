@@ -29,6 +29,13 @@ serde = { workspace = true }
 relate-storage = { workspace = true }
 crc32fast = { workspace = true }
 
+[features]
+# Test-only: exports `RelateDb.trapForTest` so a Node test can force a panic
+# and a bare trap and watch the liveness latch (ADR-0982). Never in a shipped
+# bundle: `scripts/build-wasm.sh` adds it only through
+# `RELATE_WASM_CARGO_FEATURES`.
+trap-probe = []
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"

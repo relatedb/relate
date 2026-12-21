@@ -92,7 +92,9 @@ with no rows.
   statement with `query cancelled`. It needs a cross-origin-isolated page and
   the `RelateDb` in a worker. Clear the flag after `execute` settles.
 - A Rust panic or stack exhaustion traps the module (`WebAssembly.RuntimeError`);
-  the instance is dead — create a new worker or reload. Classify with
+  the instance is dead and refuses every later call with `engine poisoned: …
+  reload the module and reopen the database` — create a new worker or reload.
+  Classify with
   `isWasmTrap` from `@relate/relate-wasm/trap.js`; `false` means the instance
   is still usable.
 - Deep nesting is bounded by a host-stack budget on wasm (about 236

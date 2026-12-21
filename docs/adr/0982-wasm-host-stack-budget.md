@@ -110,3 +110,11 @@ overflows, so the exposure is mixed nesting, not one construct.
 - Browsers and an optimised bundle may use a different stack per level;
   the budget is derived on the bundle that ships, and its half-stack
   headroom absorbs the difference measured so far.
+
+## Later references
+
+- The shipped poisoned-module refusal is a plain `Error` carrying the
+  `engine poisoned: …` message and the stable `code` `ENGINE_POISONED` (also in
+  the envelope), not the typed `RelateWasmDeadError` decision (5) names. The
+  decision stands: the typed error is a public type and is deferred to the
+  owner's breaking-change window; the wasm spec documents the shipped form.
