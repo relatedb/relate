@@ -92,7 +92,7 @@ impl<'a> Parser<'a> {
         let (line, col, offset, end) = if tok.ty == TokenType::EOF {
             // Past the last token. The stream carries no EOF token (it is
             // synthesized past the end), so an empty stream is offset 0.
-            let past = self.tokens.last().map_or(0, |last| last.end);
+            let past = self.end_of_input_offset();
             let (line, col) = line_col_at(self.source, past as usize);
             (line, col, past, past)
         } else {

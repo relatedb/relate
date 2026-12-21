@@ -330,3 +330,24 @@ fn test_parse_trim_comma_specification_forms() {
         }
     }
 }
+
+/// An empty or blank embed is a typed syntax error, not a panic: the embed's
+/// sub-parse of no text used to reach a cursor past an empty token stream.
+#[test]
+fn an_empty_interpolation_embed_is_a_syntax_error() {
+    for q in [
+        r#"RETURN s"{}" AS r"#,
+        "RETURN s'{}' AS r",
+        r#"RETURN s"a {} b" AS r"#,
+        r#"RETURN s"{ }" AS r"#,
+        "RETURN s'{\n}' AS r",
+        r#"RETURN COUNT { RETURN s"{}" } AS r"#,
+    ] {
+        let err = parse(q).expect_err(q);
+        assert!(
+            err.to_string().contains("interpolated string"),
+            "{q:?}: {err}"
+        );
+    }
+    assert!(parse(r#"RETURN s"{1}" AS r"#).is_ok());
+}

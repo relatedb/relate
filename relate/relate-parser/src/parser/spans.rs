@@ -6,6 +6,13 @@ use super::*;
 use relate_model::{Span, Spanned};
 
 impl<'a> Parser<'a> {
+    /// Where the input ends: where the last token ended, or 0 for a stream
+    /// holding no token (a blank interpolation embed). The one spelling of
+    /// the rule; error positions read it too.
+    pub(super) fn end_of_input_offset(&self) -> u32 {
+        self.tokens.last().map_or(0, |last| last.end)
+    }
+
     /// The byte offset of the token at the cursor: where the node about to
     /// be parsed begins. Capture it before consuming the node's first token.
     ///
@@ -14,13 +21,9 @@ impl<'a> Parser<'a> {
     pub(super) fn start_offset(&self) -> u32 {
         match self.tokens.get(self.pos) {
             Some(tok) => tok.offset,
-            // `tokenize` always ends the stream with the EOF token, so a
-            // non-empty stream is an invariant here, not a default.
-            None => self
-                .tokens
-                .last()
-                .map(|t| t.end)
-                .expect("the token stream ends with an EOF token"),
+            // The stream carries no EOF token (the parser's `peek` answers
+            // a synthetic one past the end): end of input.
+            None => self.end_of_input_offset(),
         }
     }
 
