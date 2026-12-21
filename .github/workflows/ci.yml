@@ -1645,6 +1645,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      # A restored target/ may carry an earlier run's record.
+      - name: Clear the stage timing record
+        run: rm -f target/smoke-timing.txt
+
       - uses: ./.github/actions/gosonic
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -1655,6 +1659,17 @@ jobs:
           cache-save-if-cold-only: "true"
           cache-workspace-crates: "true"
           cache-target: loadtest-smoke
+
+      # The stage's per-command record (.sonic/ci.yml, scripts/stage-timing.sh):
+      # each line is a label and the seconds that command took.
+      - name: Loadtest smoke stage timing
+        if: always()
+        run: |
+          if [ -f target/smoke-timing.txt ]; then
+            cat target/smoke-timing.txt
+          else
+            echo "no record: the stage stopped before its first command finished"
+          fi
 
       - name: Disk headroom (telemetry)
         if: always() && runner.os == 'Linux'

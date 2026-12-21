@@ -508,6 +508,9 @@ stages:
   loadtest-smoke:
     runner: sonic-rust
     before: *before-rust
+    # A hang guard, not a performance budget: a stage with no deadline can
+    # hold a runner forever. A healthy run takes about 590 s (REL8-3916).
+    timeout: 1800s
     environment:
       <<: *cargo-env
       CARGO_TARGET_DIR: /cargo-target/loadtest-smoke
@@ -518,12 +521,17 @@ stages:
       RELATE_BIN: /cargo-target/loadtest-smoke/debug/relate
     volumes: *cargo-cache
     commands:
-      - cargo build -p relate-cli --bin relate
-      - cargo test -p relate-datasets
+      # Each command runs through stage-timing.sh, which appends its label and
+      # seconds to a record the job prints afterwards (the stage's own output
+      # is not shown on a passing run): where the stage's time goes is the
+      # input to its cost.
+      - bash scripts/stage-timing.sh target/smoke-timing.txt cargo-build cargo build -p relate-cli --bin relate
+      - bash scripts/stage-timing.sh target/smoke-timing.txt datasets-compile cargo test -p relate-datasets --no-run
+      - bash scripts/stage-timing.sh target/smoke-timing.txt datasets-run cargo test -p relate-datasets
       # Every scripts/tests suite through its one owner (the Makefile's
       # test-scripts aggregate) — a new script guard extends that
       # prerequisite list, not this stage's command flow.
-      - make test-scripts
+      - bash scripts/stage-timing.sh target/smoke-timing.txt test-scripts make test-scripts
 
   loadtest-baselines:
     runner: sonic-rust
