@@ -26,6 +26,11 @@
 //!    artifact at all, so a registry fallback fails the check instead of
 //!    greening it.
 //!
+//! Before anything runs, a build environment whose rustflags name the
+//! unchecked-invariants cfg is refused, and after the build the extracted
+//! `relate-core` rlib is byte-scanned for the release witness (ADR-0983):
+//! a package built with the invariant checks switched off cannot pass.
+//!
 //! The closure follows normal and build dependency edges only — exactly
 //! the edges packaging rewrites into registry version requirements. Dev
 //! edges are excluded: path-only dev-deps are dropped by packaging
@@ -57,7 +62,9 @@ use std::path::{Path, PathBuf};
 use crate::workspace::{cargo_arg, expect_success, run_cargo, workspace_graph, Package, FACADE};
 use crate::Outcome;
 
-use evidence::{build_diagnostics, parse_build_evidence, verify_workspace_sources};
+use evidence::{
+    build_diagnostics, parse_build_evidence, verify_no_witness, verify_workspace_sources,
+};
 use package::{crate_tarball, extract_tarball, extracted_package};
 use patch::{patch_manifest, read_extracted_manifest, write_patched_manifest};
 use resolve::{load_resolved_metadata, resolved_closure};
@@ -113,6 +120,8 @@ pub(crate) fn check(root: &Path) -> Result<Summary, Outcome> {
             ),
         )
     })?;
+    crate::invariants::refuse_switch_in_env(std::env::vars_os())
+        .map_err(|e| said(Outcome::Findings, e))?;
     let packages = workspace_graph(&root).map_err(|e| said(Outcome::Error, e))?;
     package_and_build(&root, &packages)
 }
@@ -240,6 +249,7 @@ fn build_and_verify(
     let evidence = parse_build_evidence(build_stdout).map_err(|e| said(Outcome::Error, e))?;
     verify_workspace_sources(&evidence, root, closure, &extracted.manifest)
         .map_err(|e| said(Outcome::Findings, e))?;
+    verify_no_witness(&evidence, root, closure).map_err(|e| said(e.outcome(), e.to_string()))?;
     Ok(evidence.examples)
 }
 

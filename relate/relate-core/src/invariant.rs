@@ -27,10 +27,27 @@ compile_error!(
 #[inline(always)]
 pub fn pure<F: Fn() -> bool>(_condition: F) {}
 
-/// The off branch of every switched site. Empty in a default build.
+/// The release witness (ADR-0983): a fixed 32-byte marker present in an
+/// artifact if and only if the switch cfg was on when it was built. The
+/// bytes are the one spelling `cargo xtask check-invariants --artifact` and
+/// `check-package` search for; the xtask holds the same constant and a
+/// test compiles this file and scans the result for it.
+#[cfg(relate_unchecked_invariants)]
+#[used]
+static WITNESS: [u8; 32] = *b"RELATE-UNCHECKED-INVARIANTS-v1\0\0";
+
+/// The off branch of every switched site. Empty in a default build; under
+/// the switch it reads the marker through `black_box`, which `#[used]`
+/// alone does not guarantee: the linker would drop an unreferenced static
+/// from a binary.
 #[doc(hidden)]
 #[inline(always)]
-pub fn witness() {}
+pub fn witness() {
+    #[cfg(relate_unchecked_invariants)]
+    {
+        core::hint::black_box(&WITNESS);
+    }
+}
 
 /// `assert!` that a test build can switch off. A message is mandatory.
 #[doc(hidden)]

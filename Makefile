@@ -651,6 +651,8 @@ test-release-scripts:
 	sh $(CURDIR)/scripts/tests/test_sedi_sh.sh
 	sh $(CURDIR)/scripts/tests/test_check_linux_isa.sh
 	sh $(CURDIR)/scripts/tests/test_check_glibc_floor.sh
+	sh $(CURDIR)/scripts/tests/test_check_package_env.sh
+	sh $(CURDIR)/scripts/tests/test_witness_scan.sh
 	sh $(CURDIR)/scripts/tests/test_release_linux_floor.sh
 	sh $(CURDIR)/scripts/tests/test_check_smctl_healthcheck.sh
 

@@ -1670,13 +1670,47 @@ jobs:
           name: npm-main
           path: dist/*.tgz
 
+  # The release witness (ADR-0983): no shipped artifact may carry the marker
+  # a build with the unchecked-invariants cfg embeds. One scan over the built
+  # CLI binaries, FFI libraries (the android tarballs are `relate-ffi-<target>`
+  # too), wheels, wasm, npm packages, the Swift XCFramework zip, the Java
+  # jars (natives inside) and the NuGet packages, after every build job and
+  # before the tag; archives are unpacked first because the scan reads
+  # bytes. Not scanned: the apt/rpm repositories and the server image. The
+  # packages are built from the scanned linux binary, and the image is
+  # built after the tag from sources, never from a cfg-on build.
+  #
+  # Checked out at the workflow's default ref, not the stamped sha: the
+  # scan needs only the xtask and its marker constant, both source, and the
+  # artifacts come from download-artifact, so no cache-using step runs on
+  # a checkout of a ref the dispatch chose.
+  artifact-witness:
+    name: Artifact witness scan
+    needs: [release-owner, swift-stamp, cli, cli-linux-amd64, cli-linux-arm64, ffi, ffi-linux, android, python, java, dotnet-nupkg, npm-platform, npm-wasm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust-ci
+      # No name and no pattern: every artifact of the run, each under
+      # artifacts/<artifact name>/ (the action's documented default).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+      - uses: ./.github/actions/witness-scan
+        with:
+          dir: artifacts
+          required-groups: "relate-ffi-* relate-linux-* relate-darwin-* relate-windows-* python-wheels-* npm-platform-* npm-wasm swift-xcframework java-jars dotnet-nupkg"
+
   tag:
     name: Tag release
     # Tag only after all builds are green so a failed build never leaves a
     # published tag pointing at a release commit. The npm pack jobs are part
     # of the invariant: a broken npm package blocks the tag like every other
     # artifact, so the published npm version always equals the tag.
-    needs: [version, swift-stamp, cli, cli-linux-amd64, cli-linux-arm64, cli-linux-amd64-isa, apt-repo, rpm-repo, ffi, ffi-linux, android, python, java, dotnet-nupkg, npm-platform, npm-wasm, npm-main]
+    needs: [version, swift-stamp, cli, cli-linux-amd64, cli-linux-arm64, cli-linux-amd64-isa, apt-repo, rpm-repo, ffi, ffi-linux, android, python, java, dotnet-nupkg, npm-platform, npm-wasm, npm-main, artifact-witness]
     runs-on: ubuntu-latest
     permissions:
       contents: write

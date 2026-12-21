@@ -9,6 +9,8 @@ use std::process::{Command, Output};
 const SWITCH: &[&str] = &["--cfg", "relate_unchecked_invariants"];
 const ACKNOWLEDGED: &[&str] = &["--cfg", "relate_unchecked_invariants_acknowledged"];
 
+use super::witness::{file_has_marker, scan_files};
+
 const MODULE: &str = "relate/relate-core/src/invariant.rs";
 
 /// The fixture that exercises all four macros and prints what survived.
@@ -115,4 +117,42 @@ fn a_condition_that_needs_mutable_capture_does_not_compile_in_either_mode() {
             "{cfgs:?} accepted a mutating condition"
         );
     }
+}
+
+/// The scan over a built fixture: whether the marker is in its bytes.
+fn marker_in(cfgs: &[&[&str]]) -> bool {
+    let dir = crate::scratch_dir().expect("scratch dir");
+    let binary = compile(dir.path(), FOUR_MACROS, cfgs).expect("compiles");
+    file_has_marker(&binary).expect("the binary reads")
+}
+
+#[test]
+fn a_default_build_carries_no_witness_and_passes_the_scan() {
+    let dir = crate::scratch_dir().expect("scratch dir");
+    let binary = compile(dir.path(), FOUR_MACROS, &[]).expect("compiles");
+    assert!(scan_files(&[binary]).unwrap().is_empty());
+}
+
+#[test]
+fn the_acknowledgement_alone_carries_no_witness() {
+    assert!(!marker_in(&[ACKNOWLEDGED]));
+}
+
+#[test]
+fn a_build_with_both_cfgs_carries_the_witness_and_the_scan_fails_it() {
+    let dir = crate::scratch_dir().expect("scratch dir");
+    let binary =
+        compile(dir.path(), FOUR_MACROS, &[SWITCH, ACKNOWLEDGED]).expect("both cfgs compile");
+    let found = scan_files(&[binary]).unwrap();
+    assert_eq!(found.len(), 1, "the switched binary must fail the scan");
+}
+
+#[test]
+fn the_witness_survives_in_a_binary_that_calls_a_switched_site_only() {
+    // A minimal switched site, nothing else referencing the static: the
+    // linker must still keep the marker (black_box, not `#[used]` alone).
+    let body = "fn main() { crate::invariant!(std::env::args().count() == 0, \"m\"); }";
+    let dir = crate::scratch_dir().expect("scratch dir");
+    let binary = compile(dir.path(), body, &[SWITCH, ACKNOWLEDGED]).expect("compiles");
+    assert!(file_has_marker(&binary).unwrap());
 }

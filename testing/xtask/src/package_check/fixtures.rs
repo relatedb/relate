@@ -1,10 +1,26 @@
 //! Cross-stage test fixtures: the closure and build evidence the stage
 //! tests share. Compiled only under `cfg(test)`.
 
-use super::evidence::BuildEvidence;
+use super::evidence::{Artifact, BuildEvidence};
 use crate::test_fixtures::{facade_publish_members, facade_workspace};
 use crate::workspace::{Package, FACADE_DIR};
 use std::path::{Path, PathBuf};
+
+/// The fake workspace root every fixture path hangs from.
+pub(super) const ROOT: &str = "/ws";
+
+/// The fake extracted facade manifest the fixtures name.
+pub(super) const FACADE_MANIFEST: &str = "/tmp/pkg/relate-1.0.0/Cargo.toml";
+
+/// The fixture workspace root as a path.
+pub(super) fn root() -> &'static Path {
+    Path::new(ROOT)
+}
+
+/// The fixture manifest path of the workspace member in `dir`.
+pub(super) fn member_manifest(dir: &str) -> String {
+    format!("{ROOT}/{dir}/Cargo.toml")
+}
 
 /// One `compiler-artifact` record for `manifest` with the given target
 /// kind, serialized by `serde_json` so escaping is its business.
@@ -13,6 +29,7 @@ pub(super) fn artifact_record(manifest: &str, kind: &str) -> String {
         "reason": "compiler-artifact",
         "manifest_path": manifest,
         "target": { "kind": [kind] },
+        "filenames": [],
     })
     .to_string()
 }
@@ -41,25 +58,30 @@ pub(super) fn verification_closure() -> Vec<Package> {
 
 /// The artifacts a green build produces for `closure`, plus the
 /// extracted facade's own. Every member's workspace manifest is derived
-/// from its directory; relate-model's path is the one entry a caller
-/// varies (workspace or registry cache).
-pub(super) fn verification_evidence(
-    closure: &[Package],
-    relate_model_manifest: &str,
-) -> BuildEvidence {
-    let mut artifact_manifests: Vec<PathBuf> = closure
+/// from its directory; one member's, named by `varied` (package name and
+/// manifest path), is the entry a caller varies (workspace or registry
+/// cache).
+pub(super) fn verification_evidence(closure: &[Package], varied: (&str, &str)) -> BuildEvidence {
+    let (varied_name, varied_manifest) = varied;
+    let mut manifests: Vec<PathBuf> = closure
         .iter()
         .map(|package| {
-            if package.name == "relate-model" {
-                PathBuf::from(relate_model_manifest)
+            if package.name == varied_name {
+                PathBuf::from(varied_manifest)
             } else {
-                Path::new("/ws").join(&package.dir).join("Cargo.toml")
+                PathBuf::from(member_manifest(&package.dir))
             }
         })
         .collect();
-    artifact_manifests.push("/tmp/pkg/relate-1.0.0/Cargo.toml".into());
+    manifests.push(FACADE_MANIFEST.into());
     BuildEvidence {
-        artifact_manifests,
+        artifacts: manifests
+            .into_iter()
+            .map(|manifest| Artifact {
+                manifest,
+                files: Vec::new(),
+            })
+            .collect(),
         examples: 24,
     }
 }

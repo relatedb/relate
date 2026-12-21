@@ -11,6 +11,9 @@
 //!    mutating method; a false positive takes a `let`, never an exception;
 //! 4. the message carries no cap or budget word;
 //! 5. the cfg names appear only in the allowed files (prose is exempt).
+//!
+//! `--artifact <file>...` is the release check instead: it fails when a
+//! built artifact carries the release witness (see [`witness`]).
 
 mod inventory;
 mod rules;
@@ -19,6 +22,13 @@ mod rustc_tests;
 mod scan;
 #[cfg(test)]
 mod tests;
+mod witness;
+#[cfg(test)]
+mod witness_tests;
+
+#[cfg(test)]
+pub(crate) use witness::MARKER;
+pub(crate) use witness::{refuse_switch_in_env, scan_files};
 
 use std::fs;
 use std::path::Path;
@@ -91,6 +101,8 @@ const POLICY: Policy = Policy {
         Entry::File("Cargo.toml"),
         Entry::File("relate/relate-core/src/invariant.rs"),
         Entry::File("relate/relate-core/src/invariant_tests.rs"),
+        Entry::File("scripts/check-package.sh"),
+        Entry::File("scripts/tests/test_check_package_env.sh"),
         Entry::Dir("testing/xtask/src/invariants/"),
     ],
 };
@@ -151,17 +163,23 @@ calls only in allowed crates and outside denied modules, never in or around
 or budget word in the message, and the cfg names only in the allowed files.
 A policy entry no tracked file matches is stale and fails.
 
-Usage: cargo xtask check-invariants [--inventory]
+Usage: cargo xtask check-invariants [--inventory | --artifact FILE...]
 
 Options:
   --inventory  Print every production assert site as
                `<crate> <file>:<line> <macro> <release|debug> <fn> <unsafe-nearby|->`,
                the input of a conversion slice's classification; never fails
+  --artifact FILE...
+               Instead of the tree check, search each built artifact for the
+               32-byte witness the switch cfg embeds; a file that carries it
+               fails, an unreadable or missing file is an error. Unpack a
+               wheel or .tgz first: the search is over the bytes given
   -h, --help   Print help
 
 Exit status:
   0  no violations (or --inventory)
   1  one or more violations, each printed as `<file>:<line>: <reason>`
+     (`--artifact`: `<file>: <reason>`)
   2  usage error, or `git ls-files`, a source or a parse failed
 ";
 
@@ -169,12 +187,26 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     match args.get(1).map(String::as_str) {
         None => check_tree(),
         Some("--inventory") if args.len() == 2 => inventory::print(&workspace_root()),
+        Some("--artifact") => match &args[2..] {
+            [] => usage_error("--artifact needs at least one file"),
+            files => check_artifacts(files),
+        },
         Some("-h" | "--help") => {
             print!("{HELP}");
             ExitCode::SUCCESS
         }
         Some(other) => usage_error(&format!("unexpected argument '{other}'")),
     }
+}
+
+/// `--artifact`: the witness search over the named files.
+fn check_artifacts(files: &[String]) -> ExitCode {
+    let paths: Vec<_> = files.iter().map(std::path::PathBuf::from).collect();
+    let verdict = witness::scan_files(&paths).map(|violations| Verdict {
+        opening: format!("check-invariants --artifact: {} files", paths.len()),
+        violations,
+    });
+    report(verdict).exit_code()
 }
 
 fn check_tree() -> ExitCode {

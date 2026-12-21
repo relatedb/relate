@@ -24,6 +24,8 @@ on:
       - 'scripts/release_dryrun_installer.py'
       - 'scripts/tests/test_release_dryrun_installer.py'
       - 'scripts/check-package.sh'
+      - 'scripts/witness_scan.sh'
+      - '.github/actions/witness-scan/**'
       - 'distribution/install.ps1'
 
 permissions:
@@ -93,4 +95,13 @@ jobs:
       - uses: ./.github/actions/setup-rust-ci
       - run: python3 -m pip install --quiet maturin
       - name: Build the sdist, install it into a clean venv, answer a query
+        env:
+          DRYRUN_SDIST_WORK: ${{ runner.temp }}/sdist-install
         run: scripts/release_dryrun_sdist_install.sh
+      # The same step the release's artifact-witness job runs (ADR-0983),
+      # over the extension the sdist install just built; the group check
+      # fails the leg if no extension was built.
+      - uses: ./.github/actions/witness-scan
+        with:
+          dir: ${{ runner.temp }}/sdist-install/venv
+          required-groups: "lib/python*/site-packages/relate/_native*"

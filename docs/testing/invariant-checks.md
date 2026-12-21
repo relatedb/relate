@@ -28,8 +28,44 @@ declared in the workspace `unexpected_cfgs` check-cfg list. They never
 appear in `.cargo/config.toml`, a build script, a release or publish
 workflow or a Dockerfile; `check-invariants` fails any file outside the
 invariant module, the root manifest and the xtask that names them (prose
-is exempt). The weekly test lane that uses them, and the release-artifact
-witness, come in later slices.
+is exempt). The weekly test lane that uses them comes in a later slice.
+
+## The release witness
+
+A build with both cfgs embeds a fixed 32-byte marker
+(`RELATE-UNCHECKED-INVARIANTS-v1` and two NUL bytes, the `WITNESS` static in
+`invariant.rs`), and a default build never does: the static is compiled only
+under the switch. `#[used]` alone does not keep a static in a linked
+binary, so under the switch `invariant::witness()` reads it through
+`black_box` and the off branch of every switched site calls `witness()`;
+any artifact that contains a switched site therefore contains the marker.
+The default `witness()` is empty, so default codegen is unchanged.
+
+Releases are proven free of the cfg by looking for those bytes:
+
+- `cargo xtask check-invariants --artifact FILE...` fails when a named file
+  carries the marker and errors on a missing or unreadable one. It searches
+  bytes, so a wheel or `.tgz` is unpacked first: `scripts/witness_scan.sh DIR [GROUP...]`
+  does that, fails when a required artifact group is absent or the
+  directory is empty, and is the body of the `witness-scan` composite action. The release workflow's
+  `artifact-witness` job runs it over the CLI binaries, the FFI libraries,
+  the wheels, the wasm package and the npm packages, and gates the tag; the
+  heavy dry-run tier runs the same composite over the extension the sdist
+  install builds.
+- `scripts/check-package.sh` refuses (exit 1, naming the variable) when
+  `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` or a
+  `CARGO_TARGET_<triple>_RUSTFLAGS` names the cfg, and in `--verify` mode
+  (the heavy dry-run tier's crates-closure leg) byte-scans the
+  `relate-core` rlib cargo built from its archive; an absent rlib is an
+  error. `scripts/tests/test_check_package_env.sh` covers the refusal.
+- `cargo xtask check-package` applies the same refusal and scans the
+  extracted `relate-core` rlib through the same scanner. No CI lane runs
+  that command today, so it is covered by unit tests only.
+
+The tests compile `invariant.rs` directly with `rustc` (no workspace
+build): the default build carries no marker and passes the scan, a build
+with both cfgs carries it and fails the scan, the switch alone fails to
+compile.
 
 ## What may switch
 
@@ -66,6 +102,9 @@ assertion site (`<crate> <file>:<line> <macro> <release|debug> <fn>
 <unsafe-nearby|->`), reading the module tree and skipping `cfg(test)`
 items. It is classification input for a conversion slice, never a list and
 never a failure.
+
+`--artifact FILE...` replaces the tree check with the release witness
+search above (exit 1 on a carrying file, 2 on an unreadable one).
 
 ## Adding a site
 

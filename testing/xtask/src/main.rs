@@ -38,7 +38,7 @@ Commands:
   lint-baseline     Hold the `#[expect]` waiver count to the committed baseline (ADR-0963)
   shape             Check the code-shape rules: file-length ratchet, double public path (ADR-0958)
   check-unsafe      Check the unsafe-code policy: forbid(unsafe_code) on unsafe-free crates, workspace lint seam
-  check-invariants  Check the switchable-invariant use rules (ADR-0983); --inventory lists assertion sites
+  check-invariants  Check the switchable-invariant use rules (ADR-0983); --inventory lists assertion sites; --artifact FILE... proves built files free of the unchecked witness
   check-guards      Run every repository guard from one table (--list, --only NAME); none stops the others
 
 Options:

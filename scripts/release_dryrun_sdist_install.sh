@@ -9,11 +9,18 @@
 # belongs to the heavier tier, not per PR.
 #
 # Usage: scripts/release_dryrun_sdist_install.sh
-# Env:   none. Needs python3, maturin and cargo on PATH.
+# Env:   DRYRUN_SDIST_WORK (optional, kept). Needs python3, maturin and cargo on PATH.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# DRYRUN_SDIST_WORK keeps the work directory (the workflow scans the built
+# extension in it afterwards, ADR-0983); unset, a temp dir removed on exit.
+if [ -n "${DRYRUN_SDIST_WORK:-}" ]; then
+	work=$DRYRUN_SDIST_WORK
+	mkdir -p "$work"
+else
+	work=$(mktemp -d)
+	trap 'rm -rf "$work"' EXIT
+fi
 
 (cd "$root/surfaces/relate-python" && maturin sdist --out "$work/dist")
 sdists=("$work"/dist/*.tar.gz)
