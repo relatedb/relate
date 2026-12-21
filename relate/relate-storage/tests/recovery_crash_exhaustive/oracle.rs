@@ -273,8 +273,8 @@ pub fn check_image(
         disk,
     } = *ctx;
     let img = crash_image(trace, at, persistence, policy).expect("crash image of a recorded trace");
-    let finding = |kinds: &[Kind], detail: String| Finding {
-        kinds: kinds.iter().copied().collect(),
+    let finding = |kinds: BTreeSet<Kind>, detail: String| Finding {
+        kinds,
         detail,
         codec,
         policy: *policy,
@@ -284,19 +284,27 @@ pub fn check_image(
     };
     let Recovered { c, k, above } = match recovered_prefix(model, &img) {
         Ok(recovered) => recovered,
-        Err(detail) => return Err(Box::new(finding(&[Kind::UnexplainedManifest], detail))),
+        Err(detail) => {
+            return Err(Box::new(finding(
+                BTreeSet::from([Kind::UnexplainedManifest]),
+                detail,
+            )))
+        }
     };
-    let mut kinds = BTreeSet::new();
-    let mut detail = Vec::new();
+    // Each violation is one (kind, detail) entry: the kind set and the
+    // detail text are both derived from this list when a finding is built.
+    let mut violations: Vec<(Kind, String)> = Vec::new();
     if !above.is_empty() {
-        kinds.insert(Kind::SuffixHole);
-        detail.push(format!("frames {above:?} survive above the hole after {k}"));
+        violations.push((
+            Kind::SuffixHole,
+            format!("frames {above:?} survive above the hole after {k}"),
+        ));
     }
     let barriered = barriered_lsn(model, trace, at);
     if barriered > k {
-        kinds.insert(Kind::BarrieredCommitLost);
-        detail.push(format!(
-            "barrier covered commit {barriered}, image recovers to {k}"
+        violations.push((
+            Kind::BarrieredCommitLost,
+            format!("barrier covered commit {barriered}, image recovers to {k}"),
         ));
     }
     // Everything that changes what the check does with an image is part of
@@ -313,49 +321,51 @@ pub fn check_image(
             matches!(disk, Disk::Native(_)),
         ),
     );
-    if kinds.is_empty() && seen.0.contains(&key) {
+    if violations.is_empty() && seen.0.contains(&key) {
         return Ok(());
     }
     let expected = state_json(&model.prefix_graph(k));
     let mut inner = None;
     match open_image(&img, codec) {
         Err(e) => {
-            kinds.insert(Kind::OpenFailed);
-            detail.push(format!("open failed: {e}"));
+            violations.push((Kind::OpenFailed, format!("open failed: {e}")));
         }
         Ok((graph, vfs)) => {
             if state_json(&graph) != expected {
-                kinds.insert(Kind::StateMismatch);
-                detail.push(format!(
-                    "recovered state is not prefix {k}: got {} expected {}",
-                    trim(&state_json(&graph)),
-                    trim(&expected)
+                violations.push((
+                    Kind::StateMismatch,
+                    format!(
+                        "recovered state is not prefix {k}: got {} expected {}",
+                        trim(&state_json(&graph)),
+                        trim(&expected)
+                    ),
                 ));
             } else if depth == Depth::Fixpoint {
                 if let Some((kind, why, image)) = fixpoint(&img, &vfs, &expected, codec, policy) {
-                    kinds.insert(kind);
-                    detail.push(why);
+                    violations.push((kind, why));
                     inner = image;
                 }
             }
-            if kinds.is_empty() {
+            if violations.is_empty() {
                 if let Disk::Native(root) = disk {
                     if let Err(why) = native_agrees(&img, root, codec, &expected) {
-                        kinds.insert(Kind::StateMismatch);
-                        detail.push(why);
+                        violations.push((Kind::StateMismatch, why));
                     }
                 }
             }
         }
     }
-    if kinds.is_empty() {
+    if violations.is_empty() {
         seen.0.insert(key);
         Ok(())
     } else {
-        let mut found = finding(
-            &kinds.iter().copied().collect::<Vec<_>>(),
-            detail.join("; "),
-        );
+        let kinds = violations.iter().map(|(kind, _)| *kind).collect();
+        let detail = violations
+            .iter()
+            .map(|(_, why)| why.as_str())
+            .collect::<Vec<_>>()
+            .join("; ");
+        let mut found = finding(kinds, detail);
         found.inner = inner;
         Err(Box::new(found))
     }

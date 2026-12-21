@@ -284,7 +284,12 @@ fn wal_segments(img: &CrashImage) -> Vec<(&str, usize)> {
 /// replay is attributed to what still fails there.
 pub fn explain(ctx: &Ctx<'_>, finding: &Finding) -> Option<Hyp> {
     let (model, trace) = (ctx.model, ctx.trace);
-    if crate::oracle::entries_persist(&finding.policy) || finding.inner.is_some() {
+    // Two unrelated reasons H2 cannot be the cause: entries already persist
+    // under this policy, or the finding came from a crash inside the
+    // recovery open (the outer image is healthy).
+    let entries_already_persist = crate::oracle::entries_persist(&finding.policy);
+    let crashed_inside_open = finding.inner.is_some();
+    if entries_already_persist || crashed_inside_open {
         return structural(model, trace, finding);
     }
     if !finding.kinds.iter().all(|kind| kind.is_image_verdict()) {
