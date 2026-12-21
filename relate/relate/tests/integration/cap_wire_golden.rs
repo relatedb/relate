@@ -13,7 +13,8 @@ use relate::{
     MAX_VALUE_DEPTH,
 };
 use relate_error::client_message;
-use relate_parser::parser::MAX_QUERY_BYTES;
+use relate_model::limits::{LimitId, RefusalStage};
+use relate_parser::parser::{MAX_NESTING_DEPTH, MAX_QUERY_BYTES};
 
 const SYNTAX_CODE: &str = "Neo.ClientError.Statement.SyntaxError";
 const SEMANTIC_CODE: &str = "Neo.ClientError.Statement.SemanticError";
@@ -29,6 +30,19 @@ struct Golden {
     info: ErrorInfo,
     /// The C ABI / language bindings' `(kind, class)` pair.
     binding: (&'static str, &'static str),
+}
+
+/// The limits table records how this limit's refusal classifies today
+/// (ADR-0996): the row and the engine must agree.
+fn assert_row(id: LimitId, golden: &Golden) {
+    let refusal = id.row().refusal.expect("the row records its refusal");
+    assert_eq!(golden.info.gql_status, refusal.gql_status, "{}", id.name());
+    let stage = match golden.info.stage {
+        ErrorStage::Compile => RefusalStage::Compile,
+        ErrorStage::Runtime => RefusalStage::Runtime,
+        other @ ErrorStage::Internal => panic!("{other:?} is not a limit refusal stage"),
+    };
+    assert_eq!(stage, refusal.stage, "{}", id.name());
 }
 
 fn assert_golden(error: &Error, golden: &Golden) {
@@ -49,9 +63,7 @@ fn traversal_depth_refusal_wire_shape() {
             u64::from(MAX_TRAVERSAL_DEPTH) + 1
         ))
         .unwrap_err();
-    assert_golden(
-        &error,
-        &Golden {
+    let golden = Golden {
             message_head: "syntax error: TraversalDepthExceeded: This query allows paths up to 501 hops. This is a safety limit protecting against excessive traversal (not a database limit) — lower the path bound, or raise the traversal-depth limit (up to 10000).",
             client_head: "syntax error: TraversalDepthExceeded: This query allows paths up to 501 hops. This is a safety limit protecting against excessive traversal (not a database limit) — lower the path bound, or raise the traversal-depth limit (up to 10000).",
             info: ErrorInfo {
@@ -61,8 +73,9 @@ fn traversal_depth_refusal_wire_shape() {
                 retryable: false,
             },
             binding: ("SyntaxError", "SyntaxError"),
-        },
-    );
+    };
+    assert_golden(&error, &golden);
+    assert_row(LimitId::TraversalDepth, &golden);
 }
 
 #[test]
@@ -72,9 +85,7 @@ fn value_depth_refusal_wire_shape() {
             "RETURN reduce(acc = [], x IN range(1, {MAX_VALUE_DEPTH}) | [acc]) AS r"
         ))
         .unwrap_err();
-    assert_golden(
-        &error,
-        &Golden {
+    let golden = Golden {
             message_head: "ValueDepthExceeded: value nesting exceeds 500 levels; container nesting compounds per level (security limit).",
             client_head: "ValueDepthExceeded: value nesting exceeds 500 levels; container nesting compounds per level (security limit).",
             info: ErrorInfo {
@@ -84,8 +95,9 @@ fn value_depth_refusal_wire_shape() {
                 retryable: false,
             },
             binding: ("SemanticError", "SemanticError"),
-        },
-    );
+    };
+    assert_golden(&error, &golden);
+    assert_row(LimitId::ValueDepth, &golden);
 }
 
 #[test]
@@ -93,9 +105,7 @@ fn query_size_refusal_wire_shape() {
     let error = common::fixtures::connection()
         .query(&format!("RETURN 1{}", " ".repeat(MAX_QUERY_BYTES)))
         .unwrap_err();
-    assert_golden(
-        &error,
-        &Golden {
+    let golden = Golden {
             message_head: "syntax error: query text of 4194312 bytes exceeds the maximum query size of 4194304 bytes",
             client_head: "syntax error: query text of 4194312 bytes exceeds the maximum query size of 4194304 bytes",
             info: ErrorInfo {
@@ -105,18 +115,19 @@ fn query_size_refusal_wire_shape() {
                 retryable: false,
             },
             binding: ("SyntaxError", "SyntaxError"),
-        },
-    );
+    };
+    assert_golden(&error, &golden);
+    assert_row(LimitId::QueryTextBytes, &golden);
 }
 
 #[test]
 fn nesting_depth_refusal_wire_shape() {
+    // A hundred levels past the limit; the head text below pins the column.
+    const DEEP: usize = MAX_NESTING_DEPTH as usize + 100;
     let error = common::fixtures::connection()
-        .query(&format!("RETURN {}1{}", "(".repeat(600), ")".repeat(600)))
+        .query(&format!("RETURN {}1{}", "(".repeat(DEEP), ")".repeat(DEEP)))
         .unwrap_err();
-    assert_golden(
-        &error,
-        &Golden {
+    let golden = Golden {
             message_head: "syntax error: parse error: maximum nesting depth of 500 exceeded",
             client_head: "syntax error: parse error: maximum nesting depth of 500 exceeded (line 1, column 508 (offset: 507))",
             info: ErrorInfo {
@@ -126,6 +137,7 @@ fn nesting_depth_refusal_wire_shape() {
                 retryable: false,
             },
             binding: ("SyntaxError", "SyntaxError"),
-        },
-    );
+    };
+    assert_golden(&error, &golden);
+    assert_row(LimitId::NestingDepth, &golden);
 }

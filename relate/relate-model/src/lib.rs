@@ -7,6 +7,7 @@ mod bytes_text;
 pub mod canonical_key;
 pub mod folder_codec;
 pub mod identifier;
+pub mod limits;
 pub mod mcp_tools;
 pub mod name_list;
 mod offset;

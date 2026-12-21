@@ -46,7 +46,7 @@ pub const VEC_HEADER: u64 = 24;
 /// sizing-policy module both the execution view and the store services can
 /// consult downward; a configured open option replaces it and `none`/`0`
 /// disables it.
-pub const EXPRESSION_BUDGET_BYTES: u64 = 256 << 20;
+pub const EXPRESSION_BUDGET_BYTES: u64 = relate_model::limits::EXPRESSION_BUDGET_BYTES;
 
 /// The per-statement nested-evaluation budget (ADR-0395; 1 000 000 since
 /// ADR-0670, 100 000 until then): the fixed, no-knob default a store's
@@ -54,7 +54,7 @@ pub const EXPRESSION_BUDGET_BYTES: u64 = 256 << 20;
 /// store layer reads it without reaching up into the execution view;
 /// `crate::overlay::budget` re-exports it as the published
 /// `NESTED_EVAL_BUDGET`.
-pub const NESTED_EVAL_BUDGET: u64 = 1_000_000;
+pub const NESTED_EVAL_BUDGET: u64 = relate_model::limits::NESTED_EVALUATION_PASSES;
 
 /// The default shared memo budget in whole MiB (ADR-0657): the live bytes
 /// every budgeted memo of a statement may hold together. The open-time

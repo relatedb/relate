@@ -43,7 +43,7 @@ use crate::Error;
 /// off: the crossing then recursed ~2 frames/level, so the budget
 /// admitted ~20 000 frames ≈ 6 MB of walk, more than a 1 MiB caller
 /// thread holds.)
-pub const MAX_PLAN_WIRE_DEPTH: u32 = 1_000;
+pub const MAX_PLAN_WIRE_DEPTH: u32 = relate_model::limits::PLAN_WIRE_DEPTH;
 
 /// The depth policy one bridge crossing runs under: the ADR-0462
 /// data-value cap, or ADR-0628's plan-wire budget. Both crossings ride

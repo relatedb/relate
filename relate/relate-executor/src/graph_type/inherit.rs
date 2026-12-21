@@ -29,7 +29,7 @@ use super::syn;
 /// bounds itself here, aligned with that guard family's value
 /// neighborhood -- far above any real hierarchy, typed error at the
 /// boundary, never an 8 MiB stack overflow on a ~25k-link body.
-const MAX_INHERITANCE_DEPTH: usize = 500;
+const MAX_INHERITANCE_DEPTH: usize = relate_model::limits::INHERITANCE_DEPTH as usize;
 
 /// The inheritance graph of one whole body: for every node element type,
 /// the implied labels that identify another in-body node element type --

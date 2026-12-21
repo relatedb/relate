@@ -740,10 +740,13 @@ Process, not code shape:
   is reported as a conflict; a tree that merges and does not compile is
   the case it exists for. Rebase onto current `main` first when it pays
   (above), so the checked tree is the merged one
-- **Safety capabilities are declarative.** Resource caps,
-  statement-shape guardrails, read-only scope are selected through one
-  registry (LABS-703; the `PreviewFeatures` seam,
-  relate-core/src/preview.rs) so levels/profiles need no new machinery
+- **Safety capabilities are declarative.** Statement-shape guardrails and
+  read-only scope are selected through one registry (LABS-703; the
+  `PreviewFeatures` seam, relate-core/src/preview/mod.rs) so
+  levels/profiles need no new machinery. Implementation limits (nesting
+  depths, size caps, literal ranges) are not in that registry: each is a
+  row of the one limits table, `relate-model/src/limits.rs` (ADR-0996), and
+  a new limit constant is a new row there, never a constant elsewhere
 - **Rebase, never merge.** Branches stay linear: `git rebase <base>`,
   never `git merge <base>` — merge commits break GitHub's stacked-PR
   tooling and create conflicts the stack UI cannot resolve

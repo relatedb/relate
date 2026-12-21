@@ -56,7 +56,7 @@ struct GraphTypeConstraintVerbSpec {
 /// the CLI, the TCK, and Bolt -- funnels through the parser's entry points,
 /// each of which constructs through `Parser::new`, the one site the cap is
 /// enforced, so this single check covers them all.
-pub const MAX_QUERY_BYTES: usize = 4 * 1024 * 1024; // 4 MiB = 4 194 304
+pub const MAX_QUERY_BYTES: usize = relate_model::limits::QUERY_TEXT_BYTES as usize;
 
 /// ADR-0257: maximum nesting depth accepted while parsing. Enforced on
 /// expression nesting (every nested expression -- parenthesized constructs,
@@ -67,7 +67,7 @@ pub const MAX_QUERY_BYTES: usize = 4 * 1024 * 1024; // 4 MiB = 4 194 304
 /// which -- when the engine is embedded via the C ABI -- kills the host
 /// process instead of surfacing a recoverable error (LABS-69). The front-end
 /// lowering boundary enforces the same limit on its own walkers.
-pub const MAX_NESTING_DEPTH: u32 = 500;
+pub const MAX_NESTING_DEPTH: u32 = relate_model::limits::NESTING_DEPTH;
 
 /// ADR-0116 §2: the [`ParseError::detail`] tag on a parse failure for a
 /// recognized-but-unsupported database administration command (everything

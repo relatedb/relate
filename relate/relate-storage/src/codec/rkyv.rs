@@ -117,7 +117,7 @@ impl ValueTable {
 /// The deepest property nesting this codec reads *and* writes: the writer
 /// refuses what the reader would refuse, so a checkpoint never produces an
 /// archive its own load cannot decode.
-const MAX_VALUE_DEPTH: usize = 256;
+const MAX_VALUE_DEPTH: usize = relate_model::limits::STORAGE_VALUE_DEPTH as usize;
 
 /// The decode's work budget, spent by every item the archive's ids can
 /// make the decode materialize: one spend per value-table visit (our

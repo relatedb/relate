@@ -12,7 +12,7 @@ use crate::overlay::ExecGraph;
 /// The widest bar a call may request, in cells. It bounds the output
 /// (at most 3 bytes per cell) so a call can never size an allocation from
 /// an unchecked argument.
-const BAR_MAX_WIDTH: i64 = 1024;
+const BAR_MAX_WIDTH: i64 = relate_model::limits::BAR_WIDTH as i64;
 
 /// The eight fill levels in order: `FILL[i]` is a cell filled `i + 1`
 /// eighths from the left, ending in the full block.

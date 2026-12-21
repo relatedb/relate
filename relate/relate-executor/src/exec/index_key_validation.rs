@@ -20,7 +20,7 @@ use super::redo_slice::ValidationSlice;
 /// `DynamicSizeUtil.FIXED_MAX_KEY_VALUE_SIZE_CAP` — the cap the 8192-byte
 /// index page yields after its 17-byte offload header (`9 + 4 + 4`), kept
 /// fixed for larger pages. An entry whose key exceeds it cannot be stored.
-const RANGE_INDEX_KEY_VALUE_SIZE_CAP: usize = 8175;
+const RANGE_INDEX_KEY_VALUE_SIZE_CAP: usize = relate_model::limits::INDEX_KEY_BYTES as usize;
 
 /// The entity-id field every native index key carries, in bytes.
 const ENTITY_ID_SIZE: usize = 8;

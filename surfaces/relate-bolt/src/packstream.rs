@@ -276,7 +276,7 @@ pub(crate) fn struct_tag(data: &[u8]) -> Option<u8> {
 /// The container-depth limit: 128 nested containers, the root counting
 /// as 1. Shared by the byte codec's two directions and, through
 /// [`child_depth`], the engine-value conversion in `value_codec`.
-pub(crate) const MAX_DEPTH: usize = 128;
+pub(crate) const MAX_DEPTH: usize = relate_model::limits::BOLT_PACKSTREAM_DEPTH as usize;
 // Wire bytes alone do not bound the heap occupied by millions of one-byte
 // scalar values: each decodes to a whole `Pack` node. The budget counts what
 // the decoded message occupies — one `Pack` node per value (the root,

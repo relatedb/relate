@@ -18,12 +18,12 @@ use super::{Group, Leaf, Node, Occur, ParsedTerm, QueryClause};
 /// every document's tokens, and each phrase term looks up one posting list,
 /// so the clause count multiplies the work of one query; the bound is
 /// checked once at parse across the entire query tree (ADR-0578, ADR-0805).
-pub(super) const MAX_QUERY_CLAUSES: usize = 1024;
+pub(super) const MAX_QUERY_CLAUSES: usize = relate_model::limits::FULLTEXT_QUERY_CLAUSES as usize;
 
 /// Maximum parenthesis nesting depth (`((...))`), capping recursion in both
 /// the parser and the boolean-tree evaluator so hostile inputs fail cleanly
 /// with a syntax error rather than overflowing the stack (ADR-0927).
-pub(super) const MAX_GROUP_DEPTH: usize = 64;
+pub(super) const MAX_GROUP_DEPTH: usize = relate_model::limits::FULLTEXT_GROUP_DEPTH as usize;
 
 /// Split a word at its first unescaped `:` — the raw `field:` prefix and the
 /// term after it; a word without one is all term.

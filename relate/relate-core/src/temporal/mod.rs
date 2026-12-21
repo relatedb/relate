@@ -598,7 +598,12 @@ pub(super) fn decimal_comma_as_dot(s: &str) -> std::borrow::Cow<'_, str> {
 /// The seconds fraction's digit budget — the width the one published
 /// predicate ([`seconds_fraction_over_budget`]) compares against: the
 /// decimal width of the nanosecond resolution ([`NANOS_PER_SECOND`]).
-const SECONDS_FRACTION_DIGITS: usize = NANOS_PER_SECOND.ilog10() as usize;
+const SECONDS_FRACTION_DIGITS: usize = relate_model::limits::FRACTIONAL_SECONDS_DIGITS as usize;
+
+const _: () = assert!(
+    NANOS_PER_SECOND.ilog10() == relate_model::limits::FRACTIONAL_SECONDS_DIGITS,
+    "the table's fraction digits are the nanosecond resolution's decimal width"
+);
 
 /// Whether a seconds fraction of `digits` digits is wider than the
 /// nanosecond tier's decimal width ([`SECONDS_FRACTION_DIGITS`]) — the

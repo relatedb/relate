@@ -1,12 +1,14 @@
 //! `cargo xtask shape`: the deterministic code-shape gate (ADR-0958).
-//! Two checks over the tracked `.rs` files — the file-length ratchet
-//! ([`file_length`]) and the double public path ([`double_path`]) — each
+//! Three checks over the tracked `.rs` files — the file-length ratchet
+//! ([`file_length`]), the double public path ([`double_path`]) and limit
+//! constants outside the limits table ([`limit_const`]) — each
 //! excepted only through the committed [`ALLOWLIST`], which a ratchet
 //! against the merge base lets shrink and never grow.
 
 mod allowlist;
 pub(crate) mod double_path;
 mod file_length;
+mod limit_const;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -43,6 +45,10 @@ Checks, over every `.rs` file git tracks:
   double-path  `pub mod x` whose items the same module re-exports with
                `pub use x::...` / `pub use self::x::...` (`crate::x` in a
                crate root); sites not in the allowlist fail
+  limit-const  an integer `const` named `MAX_*`, `*_CAP` or `*_LIMIT` in
+               relate/ or surfaces/ outside the limits table
+               (relate-model/src/limits.rs, ADR-0996); sites not in the
+               allowlist fail
 Ratchet: against the allowlist at the merge base, a new entry or a raised
 recorded line count fails — the list only shrinks.
 
@@ -58,9 +64,11 @@ fn verdict(root: &Path, base_ref: &str) -> Result<Verdict, String> {
     let sources = tracked_sources(root)?;
     let measured = file_length::measure(&sources);
     let sites = double_path::scan(&sources)?;
+    let limit_sites = limit_const::scan(&sources)?;
 
     let mut violations = file_length::check(&measured, &allow);
     violations.extend(double_path::check(&sites, &allow));
+    violations.extend(limit_const::check(&limit_sites, &allow));
 
     let ratchet_note = match base_file(root, base_ref, ALLOWLIST)
         .map_err(|e| format!("{e} (fetch {base_ref} or pass --base <REF>)"))?
@@ -75,9 +83,10 @@ fn verdict(root: &Path, base_ref: &str) -> Result<Verdict, String> {
 
     Ok(Verdict {
         opening: format!(
-            "shape: {}, {} double-path sites, {ratchet_note}",
+            "shape: {}, {} double-path sites, {} limit constants, {ratchet_note}",
             file_length::summary(&measured),
             sites.len(),
+            limit_sites.len(),
         ),
         violations,
     })

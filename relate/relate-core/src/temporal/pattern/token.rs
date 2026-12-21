@@ -112,7 +112,7 @@ pub(super) enum Token {
 /// refusing the pattern here bounds all three walks by construction. A
 /// deeper pattern is a typed error instead of a stack overflow on the
 /// connection thread.
-const MAX_PATTERN_NESTING: usize = 500;
+const MAX_PATTERN_NESTING: usize = relate_model::limits::TEMPORAL_PATTERN_NESTING as usize;
 
 pub(super) fn tokenize(pattern: &str) -> Result<Vec<Token>> {
     let chars: Vec<char> = pattern.chars().collect();

@@ -2,6 +2,9 @@
 #
 #   file-length <path> <max-lines> -- <reason>
 #   double-path <file>::<module> -- <reason>
+#   limit-const <file>::<NAME> -- <reason>
+#   not-limit <file>::<NAME> -- <reason>   (a name that matches the rule but is no limit)
+#   limit-const-rule <n> -- <reason>       (the scan rule's version; raising it reseeds)
 #
 # The list only shrinks: CI compares it with the merge base and fails a new
 # entry or a raised line count. A file-length entry is the line count the
@@ -32,3 +35,260 @@ double-path testing/relate-datasets/src/lib.rs::load -- predates the one-public-
 double-path testing/relate-datasets/src/lib.rs::loadtest -- predates the one-public-path rule; drop the re-export or the `pub mod`
 double-path testing/relate-datasets/src/loadtest.rs::fraud -- predates the one-public-path rule; drop the re-export or the `pub mod`
 double-path testing/relate-datasets/src/loadtest.rs::identity -- predates the one-public-path rule; drop the re-export or the `pub mod`
+
+# limit-const: integer MAX_*/*_CAP/*_LIMIT constants outside the limits table (ADR-0996).
+limit-const relate/relate-codec-markdown/src/label_keys.rs::MAX_STEM_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-core/src/lib.rs::MAX_WIRE_MESSAGE_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-core/src/plan_sample.rs::MAX_PLAN_SAMPLE_BUDGET -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-core/src/query_threads.rs::MAX_QUERY_THREADS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-core/src/temporal/duration.rs::MAX_DAY -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-core/src/temporal/duration.rs::MAX_HOUR -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-core/src/temporal/duration.rs::MAX_MINUTE -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-core/src/temporal/duration.rs::MAX_MONTH -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-core/src/temporal/duration.rs::MAX_SECOND -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-core/src/temporal/field.rs::MAX_DURATION_SECONDS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-core/src/temporal/zone/grammar.rs::MAX_OFFSET_SECONDS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-core/src/value/depth.rs::MAX_DEPTH_WALK_STEPS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-engine-api/src/redo/mod.rs::MAX_ONTOLOGY_SPEC_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/adjacency/span_table.rs::MAX_SPAN_TYPES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/eval/bytecode.rs::MAX_BYTECODE_DEPTH -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/eval/bytecode.rs::MAX_BYTECODE_OPS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/eval/case_fold.rs::CONTAINS_ZERO_ALLOC_WORK_LIMIT -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/eval/membership_index.rs::MAX_UNACCOUNTED_INDEX_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/eval/regex_cache.rs::MAX_CACHED_PATTERN_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/eval/regex_cache.rs::MAX_CACHED_PROGRAM_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/eval/regex_dialect.rs::MAX_REWRITTEN_PATTERN_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/eval/regex_engine.rs::BACKTRACK_LIMIT -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/agg_fold/mod.rs::MAX_TOP_K_WINDOW -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/batch.rs::SMALL_BATCH_LIMIT -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/chain_dp.rs::MAX_DP_SPAN -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/frontier/frontier_cost.rs::ACTUAL_SEED_DEGREE_CAP -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/frontier/frontier_cost.rs::MAX_ESTIMATE_HOPS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/frontier/ms_bfs/mod.rs::MAX_SPAN -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/frontier/trail_depth_count.rs::MAX_COUNTED_TRAIL_HOPS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/fulltext/query/scan.rs::MAX_FUZZY_EDITS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/fulltext/scoring/mod.rs::MAX_FUZZY_EXPANSIONS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/fulltext/wildcard.rs::MAX_WILDCARD_PARTS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/gpm/shortest_route/anchor.rs::SEEK_LIST_LIMIT -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/gpm/shortest_route/anchor.rs::SEEK_PAIR_LIMIT -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/gpm/shortest_route/far_set.rs::MAX_SPAN -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/gpm/shortest_route/reach_cache.rs::REACH_CAP -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/join/csr_intersect.rs::MAX_CSR_CACHE_ENTRIES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/join/semi_mask.rs::MAX_DENSE_SPAN_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/kernels/matcher.rs::MAX_UNROLL_HOPS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/kernels/memo.rs::MAX_PAGES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/kernels/mod.rs::MAX_ESTIMATED_STAGE_ROWS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/kernels/value_hash.rs::MAX_DEPTH -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/match_chain_plan.rs::MAX_STAGES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/morsel_agg_types.rs::MAX_SCALAR_INDEX_GROUPS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/morsel_agg_varlen.rs::MAX_VARLEN_UNROLL_MAX -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/morsel_pipeline_count.rs::MAX_HUB_EDGE_WINDOW -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/morsel_pipeline_count.rs::MAX_HUB_SPLIT_STARTS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/morsel_two_hop_intersect.rs::MAX_INTERSECT_ENDPOINTS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/exec/walk_sampler.rs::MAX_START_SAMPLES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/graph/contains_memo.rs::CONTAINS_MEMO_CAP -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/graph/declared/point_nearest.rs::MAX_K -- cap on the candidate pool a nearest-point query asks for; a resource row for a later slice
+limit-const relate/relate-executor/src/graph/fulltext_edit_journal.rs::EDIT_JOURNAL_CAP -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/graph/key_stats/build.rs::MAX_SCAN_KEYS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/graph/key_stats/gate.rs::MAX_TEXT_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/graph/label_reclaim.rs::MAX_DEFERRED_SUSPECTS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/graph/label_set.rs::MAX_DENSE_SLOT -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/graph/two_hop_stats.rs::MAX_TWO_HOP_ENTRIES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/graph/two_hop_stats.rs::MAX_TWO_HOP_NODE_LABELS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/graph/two_hop_stats.rs::MAX_TWO_HOP_NODE_TYPES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/graph/vortex_store/build.rs::MAX_DENSE_CELLS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-executor/src/shortest/multi_source.rs::MAX_SPAN -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-front/src/ast/mod.rs::MAX_NESTING_DEPTH -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-front/src/compat_callables.rs::MAX_TABLE_ENTRIES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-front/src/local_callables/inline.rs::MAX_BOUND_ARGS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-front/src/local_callables/inline.rs::MAX_INLINE_PARAMS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-front/src/local_callables/inline.rs::MAX_SUBSTITUTED_STRING -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-front/src/local_callables/rewrite/mod.rs::MAX_CLONED_NODES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-markdown/src/yaml.rs::MAX_YAML_DEPTH -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-model/src/folder_codec.rs::MAX_COMPONENT_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-model/src/folder_codec.rs::MAX_FILE_NAME_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-model/src/folder_codec.rs::MAX_FOLDER_PATH_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-names/src/lib.rs::MAX_INLINE_LEN -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-ontology/src/error.rs::MAX_ISSUES_IN_ERROR -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-ontology/src/parse.rs::MAX_DOCUMENT_DEPTH -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-ontology/src/serialize.rs::MAX_SERIALIZE_DEPTH -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-ontology/src/tools/catalog.rs::MAX_TOOL_NAME_LEN -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-parser/src/parser/comprehension_where.rs::MAX_CONFIRMATION_DEPTH -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-parser/src/parser/comprehension_where.rs::MAX_PIPE_SCAN_TOKENS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-planner/src/comma_chain_merge.rs::MAX_SPLICE_PATTERNS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-planner/src/const_with.rs::MAX_CONST_EXPR_NODES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-planner/src/const_with.rs::MAX_TOTAL_SUBST_NODES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-planner/src/hit_veto/mod.rs::COMP_FOLD_LIMIT -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-planner/src/inline.rs::MAX_SHALLOW_EXPRESSION_DEPTH -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-planner/src/order/selectivity.rs::MAX_TERMS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-planner/src/order/walk_cost.rs::MAX_VARLEN_COST_HOPS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-planner/src/order/wcoj.rs::MAX_FUSED_MATCH_CLAUSES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-planner/src/passthrough_with.rs::MAX_CLAUSES_FOR_WITH_ERASURE -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-planner/src/passthrough_with.rs::MAX_PASSTHROUGH_ERASURES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/codec/folder/check.rs::MAX_CHECK_CALLS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/codec/parquet.rs::MAX_DECODED -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/codec/parquet.rs::MAX_FILE -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/codec/parquet.rs::MAX_HEADER -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/codec/parquet.rs::MAX_METADATA -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/codec/parquet.rs::MAX_PAGE -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/codec/parquet.rs::MAX_PAGES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/codec/parquet.rs::MAX_ROW_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/codec/parquet.rs::MAX_ROWS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/codec/parquet.rs::ROW_GROUP_CAP -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/codec/parquet/wide.rs::MAX_PROMOTED_KEY_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/codec/parquet/wide.rs::MAX_PROMOTED_KEY_TOTAL_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/codec/parquet/wide.rs::MAX_VECTOR_DECODE_BATCH_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/codec/parquet/wide.rs::MIN_COLUMN_CAP -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/codec/parquet/wide/vector.rs::MAX_PROMOTED_VECTOR_ROW_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/codec/sidecar/manifest.rs::MAX_SIDECAR -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/codec/sidecar/vault.rs::DRIFT_PATH_CAP -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/snapshot.rs::MAX_JSON_OBJECT -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/snapshot/native/coalesce/pool.rs::MAX_WORKERS -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/snapshot/native/mod.rs::MAX_WINDOW -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/vfs/bundle.rs::MAX_CATALOG_LEN -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/vfs/mod.rs::IO_WORKER_CAP -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate-storage/src/wal.rs::MAX_RECORD_PAYLOAD -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate/src/connection/attempt.rs::MAX_STALE_PLAN_RETRIES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate/src/open_config.rs::MAX_MEMO_BUDGET_MIB -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate/src/plan_cache.rs::MAX_CACHED_STATEMENT_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate/src/plan_cache.rs::VALUE_REPLAN_LIMIT -- predates the limits table; re-point it to a row or justify it
+limit-const relate/relate/src/token_budget.rs::PEAK_CACHE_CAP -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-arrow/src/geo_encoding.rs::MAX_GEOMETRY_DEPTH -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-arrow/src/record_batch.rs::MAX_VECTOR_CHILD_ELEMENTS -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-bolt/src/framing.rs::MAX_MESSAGE_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-bolt/src/framing.rs::MAX_PENDING_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-bolt/src/param_structs.rs::MAX_SUBSECOND -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-bolt/src/param_structs.rs::MAX_TIME_OF_DAY -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-bolt/src/websocket.rs::MAX_UPGRADE_REQUEST_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-bolt/src/websocket.rs::MAX_WS_FRAME_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-bolt/src/websocket.rs::MAX_WS_MESSAGE_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-cli/src/extensions/unpack.rs::MAX_MEMBERS -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-cli/src/extensions/unpack.rs::MAX_UNPACKED_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-cli/src/fetch_params.rs::MAX_SOURCE_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-cli/src/history.rs::MAX_ENTRIES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-cli/src/history.rs::MAX_FILE_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-cli/src/release_channel/http.rs::MAX_ASSET_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-cli/src/remote_db/staging.rs::MAX_BUNDLE_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-cli/src/skill/mod.rs::MAX_SKILL_MD_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-cli/src/telemetry/handle.rs::BACKLOG_CAP -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-cli/src/telemetry/spool.rs::MAX_CLAIMS_PER_SWEEP -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-cli/src/telemetry/spool.rs::MAX_PENDING_FILES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-cli/src/telemetry/spool.rs::MAX_SPOOL_FILE_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-codec-host/src/registry.rs::MAX_MANIFEST_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-eggs/src/canvas.rs::COORD_LIMIT -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-eggs/src/canvas.rs::MAX_CELLS -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-eggs/src/cowsay.rs::MAX_CHARS -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-eggs/src/explain_art.rs::MAX_ROWS -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-eggs/src/explain_art.rs::MAX_WIDTH -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-eggs/src/games/life.rs::MAX_COLS -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-eggs/src/games/life.rs::MAX_ROWS -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-eggs/src/graph.rs::MAX_DEPTH -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-eggs/src/graph.rs::MAX_NODES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-eggs/src/graph.rs::MAX_RELS -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-eggs/src/graph.rs::MAX_ROWS -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-eggs/src/matrix.rs::MAX_HEIGHT -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-eggs/src/matrix.rs::MAX_TEXT_CHARS -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-eggs/src/matrix.rs::MAX_WIDTH -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-feedback/src/authorization.rs::MAX_AUTHORIZATION_DAYS -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-feedback/src/policy.rs::MAX_MODEL_CHARS -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-feedback/src/report.rs::MAX_PAYLOAD_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-feedback/src/report.rs::MAX_TEXT_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-ffi/src/params.rs::MAX_PARAM_ENTRIES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-ffi/src/params.rs::MAX_PARAM_NAME_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-ffi/src/params.rs::MAX_PARAM_TOTAL_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-formatter/src/table.rs::MAX_CELL_CHARS -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-http/src/http.rs::MAX_HEADER_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-http/src/http.rs::MAX_HEADERS -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-import/src/report.rs::MAX_LISTED_REJECTS -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-import/src/source.rs::MAX_REMOTE_PARQUET_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-load/src/response.rs::MAX_ERROR_BODY -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-load/src/response.rs::MAX_RESPONSE_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const surfaces/relate-mcp/src/product/ontology.rs::MAX_SEARCH_QUERY_BYTES -- predates the limits table; re-point it to a row or justify it
+limit-const-rule 2 -- name rule widened to whole-word MAX/CAP/LIMIT and *_BYTES/*_DEPTH/*_PASSES, impl and trait consts scanned
+limit-const relate/relate-core/src/error.rs::WAL_PAYLOAD_CAP_BYTES -- per-commit WAL payload cap default; a row once the table carries resource knobs
+limit-const relate/relate-core/src/tokens.rs::PEAK_HOLD_CAP_MS -- cap on a token-bucket peak hold in milliseconds; a resource row
+limit-const relate/relate-executor/src/csv/mod.rs::LOAD_CSV_MAX_BYTES_CEILING -- ceiling for the LOAD CSV byte knob; a row beside load-csv-max-bytes
+limit-const relate/relate-executor/src/graph/homogeneity.rs::ENDPOINT_DISJOINT_MAX_SETS -- cap on label-set combinations the homogeneity check tracks; a resource row
+limit-const relate/relate-executor/src/graph/key_stats/mod.rs::BUDGET_BYTES -- byte budget of the published key statistics; a resource row
+limit-const relate/relate-executor/src/memory/mod.rs::DENSE_SPAN_CAP_BYTES -- cap on dense side-map reservation from a persisted id; a resource row
+limit-const relate/relate-executor/src/pattern_walk/mod.rs::DEFAULT_MAX_HOPS -- default hop bound of a pattern walk; a row beside traversal-depth
+limit-const relate/relate-executor/src/vector_config.rs::VECTOR_DIMENSIONS_MAX -- widest vector a store accepts; a language limit row
+limit-const relate/relate-model/src/wire/envelope.rs::DEFAULT_MAX_BYTES -- default result byte cap of a surface; a row with per-surface values
+limit-const relate/relate-model/src/wire/envelope.rs::DEFAULT_MAX_ROWS -- default result row cap of a surface; a row with per-surface values
+limit-const relate/relate-storage/src/codec/rkyv.rs::LZ4_MAX_EXPANSION -- decompression-bomb bound on a snapshot load; a resource row
+limit-const relate/relate/src/connection/stack.rs::MIN_REMAINING_STACK_BYTES -- stack headroom below which a statement is refused; a resource row
+limit-const relate/relate/src/token_budget.rs::ADMIT_HOLD_CAP_MS -- cap on an admission hold in milliseconds; a resource row
+limit-const surfaces/relate-bolt/src/cli_args.rs::DEFAULT_MAX_CONNECTIONS -- default connection cap of a server; a resource row
+limit-const surfaces/relate-bolt/src/cli_args.rs::DEFAULT_MAX_RESULT_BYTES -- default result byte cap of the Bolt server; a row with per-surface values
+limit-const surfaces/relate-cli/src/row_cap.rs::DEFAULT_AGENT_MAX_BYTES -- default agent-mode result byte cap; a row with per-surface values
+limit-const surfaces/relate-cli/src/row_cap.rs::DEFAULT_AGENT_MAX_ROWS -- default agent-mode result row cap; a row with per-surface values
+limit-const surfaces/relate-http/src/tx_limits.rs::DEFAULT_MAX_OPEN_TRANSACTIONS -- default open-transaction cap; a resource row
+limit-const surfaces/relate-mcp/src/result_cap.rs::DEFAULT_MAX_BYTES -- default result byte cap of a surface; a row with per-surface values
+limit-const surfaces/relate-mcp/src/result_cap.rs::DEFAULT_MAX_ROWS -- default result row cap of a surface; a row with per-surface values
+limit-const surfaces/relate-serve/src/lib.rs::DEFAULT_MAX_BODY_BYTES -- default request body cap; a resource row
+limit-const surfaces/relate-serve/src/lib.rs::DEFAULT_MAX_CONNECTIONS -- default connection cap of a server; a resource row
+limit-const surfaces/relate-serve/src/lib.rs::DEFAULT_WS_MAX_CONNECTIONS -- default websocket connection cap; a resource row
+limit-const surfaces/relate-wasm/src/memory_guard.rs::DEFAULT_LINEAR_MEMORY_LIMIT_BYTES -- wasm linear-memory guard default; a resource row
+limit-const surfaces/relate-wasm/src/memory_guard.rs::DEFAULT_LIVE_DELTA_LIMIT_BYTES -- wasm live-delta guard default; a resource row
+limit-const surfaces/relate-wasm/src/opfs/catalog.rs::CATALOG_MAX -- largest catalog file the wasm opfs store reads; a resource row
+not-limit relate/relate-core/src/temporal/civil_pack.rs::UNPACKED_MAX -- a representation bound of the format or type (a width or a promotion point), not a limit users meet
+not-limit relate/relate-core/src/tokens.rs::CHARGED_FIRST_STEP_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-core/src/tokens.rs::CHARGE_QUANTUM_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-core/src/value/map.rs::SMALL_MAX -- a representation bound of the format or type (a width or a promotion point), not a limit users meet
+not-limit relate/relate-engine-api/src/commit.rs::HEADER_MAX -- a representation bound of the format or type (a width or a promotion point), not a limit users meet
+not-limit relate/relate-engine-api/src/commit.rs::U64_DECIMAL_MAX -- a representation bound of the format or type (a width or a promotion point), not a limit users meet
+not-limit relate/relate-executor/src/exec/aggregate/table.rs::INDEX_BUCKET_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/exec/aggregate/table.rs::INDEX_SLOT_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/exec/chain_dp.rs::PER_WORKER_DP_BYTES -- a tuning threshold, target or estimate of an optimization; it refuses nothing
+not-limit relate/relate-executor/src/exec/fulltext/delta.rs::DELTA_DOC_TEXT_BYTES -- a tuning threshold, target or estimate of an optimization; it refuses nothing
+not-limit relate/relate-executor/src/exec/fulltext/merge.rs::FRONTIER_ENTRY_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/exec/fulltext/mod.rs::DOC_HEAP_SLOT_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/exec/gpm/shortest_route/fold.rs::ROW_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/exec/gpm/shortest_route/k_select.rs::CANDIDATE_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/exec/gpm/shortest_route/reach_cache.rs::ENTRY_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/exec/join/wcoj_grouped.rs::HASH_COUNT_ENTRY_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/exec/join/wcoj_grouped.rs::NODE_COUNT_ENTRY_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/exec/kernels/value_hash.rs::BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/graph/constraint_keys/mod.rs::COMPONENT_ESTIMATE_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/graph/constraint_keys/mod.rs::CONSTRAINT_KEY_ENTRY_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/graph/constraint_keys/mod.rs::HOLDER_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/graph/count_state.rs::LABEL_COUNT_ENTRY_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/graph/count_state.rs::LABEL_SET_ENTRY_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/graph/count_state.rs::PAIR_COUNT_ENTRY_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/graph/degree_stats.rs::HISTOGRAM_ENTRY_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/graph/free_ids.rs::MAX_FREE_IDS -- a tuning bound on how many reclaimed ids a pool retains; the surplus is dropped and nothing is refused
+not-limit relate/relate-executor/src/group_key.rs::NORM_NUM_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/group_key.rs::TEMPORAL_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/memory/mod.rs::ID_SCORE_BUCKET_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/memory/paged.rs::ID_MAX_DIR_PAGES -- a layout parameter of the id page directory; ids above it use the overflow side map and nothing is refused
+not-limit relate/relate-executor/src/memory/paged.rs::ID_MAX_PAGED_IDS -- a layout parameter of the id page directory (pages times page size); ids above it use the overflow side map and nothing is refused
+not-limit relate/relate-executor/src/shortest/scratch.rs::BFS_DENSE_MAX_SPAN -- a tuning threshold, target or estimate of an optimization; it refuses nothing
+not-limit relate/relate-executor/src/store/record.rs::TAG_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-executor/src/store/record/gather.rs::VARINT_MAX -- a representation bound of the format or type (a width or a promotion point), not a limit users meet
+not-limit relate/relate-model/src/folder_codec.rs::ATOMIC_TEMP_SUFFIX_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-planner/src/order/estimate.rs::PLAIN_LIMIT_FALLBACK_FACTOR -- a tuning threshold, target or estimate of an optimization; it refuses nothing
+not-limit relate/relate-planner/src/order/wcoj_cost.rs::EXACT_DP_MAX_VERTS -- a tuning threshold, target or estimate of an optimization; it refuses nothing
+not-limit relate/relate-storage/src/codec/model.rs::INSTALL_SLICE_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate-storage/src/snapshot/native/mod.rs::DEFAULT_SHARD_TARGET_BYTES -- a tuning threshold, target or estimate of an optimization; it refuses nothing
+not-limit relate/relate-storage/src/wal.rs::CHECKPOINT_BYTES -- a tuning threshold, target or estimate of an optimization; it refuses nothing
+not-limit relate/relate-storage/src/wal.rs::MEMORY_CHECKPOINT_BYTES -- a tuning threshold, target or estimate of an optimization; it refuses nothing
+not-limit relate/relate-storage/src/wal/encoded.rs::HEADER_MAX -- a representation bound of the format or type (a width or a promotion point), not a limit users meet
+not-limit relate/relate-storage/src/wal/encoded.rs::SMALL_RECORD_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate/src/commit/gate.rs::REL_ID_ENTRY_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate/src/fsm_model_tests/handoff.rs::MAX -- a search bound of a test model (frames the explored log can hold), not a limit users meet
+not-limit relate/relate/src/fsm_model_tests/handoff.rs::MAX_EPOCH -- a search bound of a test model (role changes explored), not a limit users meet
+not-limit relate/relate/src/plan_bytes.rs::NODE_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit relate/relate/src/query_worker.rs::QUERY_WORKER_STACK_BYTES -- a thread stack size, sized with the host, not a statement limit
+not-limit surfaces/relate-bolt/src/failures.rs::EXAMPLE_ROW_DECODED_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit surfaces/relate-bolt/src/framing.rs::READ_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit surfaces/relate-bolt/src/packstream.rs::NODE_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit surfaces/relate-bolt/src/server.rs::CONNECTION_STACK_BYTES -- a thread stack size, sized with the host, not a statement limit
+not-limit surfaces/relate-cli/src/extensions/unpack.rs::HEADER_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit surfaces/relate-ffi/src/params.rs::ENTRY_OVERHEAD_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit surfaces/relate-ffi/src/params.rs::VECTOR_COORD_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit surfaces/relate-http/src/content_encoding.rs::GZIP_THRESHOLD_BYTES -- a tuning threshold, target or estimate of an optimization; it refuses nothing
+not-limit surfaces/relate-http/src/framing.rs::FRAME_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit surfaces/relate-http/src/stream.rs::FRAME_BUFFER_BYTES -- a byte size of one item used for memory accounting or framing, not a limit
+not-limit surfaces/relate-http/src/stream.rs::STREAM_THRESHOLD_BYTES -- a tuning threshold, target or estimate of an optimization; it refuses nothing
+not-limit surfaces/relate-serve/src/lib.rs::DEFAULT_CONNECTION_STACK_BYTES -- a thread stack size, sized with the host, not a statement limit
+not-limit surfaces/relate-wasm/src/memory_guard.rs::WASM_PAGE_BYTES -- a byte size of one item used for memory accounting or framing, not a limit

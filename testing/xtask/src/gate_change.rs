@@ -495,6 +495,25 @@ mod tests {
     }
 
     #[test]
+    fn a_raised_limit_const_rule_and_a_not_limit_entry_are_reported() {
+        let d = diff(&[(
+            "testing/xtask/shape-allowlist.txt",
+            &[
+                ('-', "limit-const-rule 2 -- r"),
+                ('+', "limit-const-rule 3 -- r"),
+                ('+', "not-limit a.rs::X_BYTES -- r"),
+            ],
+        )]);
+        assert_eq!(
+            kinds(&d),
+            [
+                "entry added to a ratchet list",
+                "entry added to a ratchet list"
+            ]
+        );
+    }
+
+    #[test]
     fn a_growing_list_a_removed_gate_and_a_swallowed_failure_are_reported() {
         let d = diff(&[
             (

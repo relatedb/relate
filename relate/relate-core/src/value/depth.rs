@@ -33,7 +33,7 @@ use super::{Node, PropertyMap, Relationship, Value};
 /// ADR-0395's fixed budget (1 000 000 passes since ADR-0670). Lifting it would require a
 /// payload-newtype `Drop` for `Value` (never `impl Drop for Value`, which
 /// makes the move-out matches E0509), so a recursive drop cannot overflow.
-pub const MAX_VALUE_DEPTH: u32 = 500;
+pub const MAX_VALUE_DEPTH: u32 = relate_model::limits::VALUE_DEPTH;
 
 /// What the infallible renderers emit for a container nested past
 /// [`MAX_VALUE_DEPTH`] instead of recursing (ADR-0462). Unreachable behind

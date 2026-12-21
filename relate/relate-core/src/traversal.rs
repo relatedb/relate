@@ -16,10 +16,10 @@ use crate::{Error, Result};
 
 /// Hops an explicit traversal bound may ask for without opting in
 /// (`--max-traversal-depth` / `RELATE_MAX_TRAVERSAL_DEPTH`).
-pub const MAX_TRAVERSAL_DEPTH: u32 = 500;
+pub const MAX_TRAVERSAL_DEPTH: u32 = relate_model::limits::TRAVERSAL_DEPTH;
 
 /// The largest `--max-traversal-depth` value an open accepts (ADR-0843).
-pub const MAX_TRAVERSAL_DEPTH_CEILING: u32 = 10_000;
+pub const MAX_TRAVERSAL_DEPTH_CEILING: u32 = relate_model::limits::TRAVERSAL_DEPTH_CEILING;
 
 /// Validate a caller-supplied traversal depth. `name` is the flag or
 /// variable the caller read it from, so the error is self-explaining.

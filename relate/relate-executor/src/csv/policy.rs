@@ -23,7 +23,7 @@ use super::LOAD_CSV_MAX_BYTES_CEILING;
 
 /// The default per-file byte limit (8 MiB, ADR-0081), named here so every
 /// surface's help and spec can cite the one constant.
-pub const DEFAULT_LOAD_CSV_MAX_BYTES: u64 = 8_388_608;
+pub const DEFAULT_LOAD_CSV_MAX_BYTES: u64 = relate_model::limits::LOAD_CSV_MAX_BYTES;
 
 /// The scheme of a local-file URL, the one prefix [`local_url_path`] and
 /// [`reported_source`] share.
