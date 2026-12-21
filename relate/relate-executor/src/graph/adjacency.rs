@@ -87,7 +87,7 @@ impl Clone for HopBuf {
 /// estimator takes the side, so an out/in mix-up between the two halves
 /// cannot be written.
 #[derive(Clone, Copy)]
-pub(super) struct AdjSide<'a> {
+pub(crate) struct AdjSide<'a> {
     delta: &'a IdVec<TypedAdj>,
     sealed: &'a SealedArena,
 }
@@ -125,6 +125,50 @@ impl<'a> AdjSide<'a> {
             Some(type_ids) => {
                 for tid in type_ids {
                     by_type.for_each_hop_of(region, tid, ts, |hop| ids.push(hop.id));
+                }
+            }
+        });
+    }
+
+    /// Append at most `limit` visible hop ids of `node` at `ts` to `ids` in merged order
+    /// after skipping `skip` leading hops, and drop the store guard before returning.
+    pub(crate) fn copy_hop_ids_window(
+        &self,
+        node: NodeId,
+        ts: u64,
+        types: &RelTypes,
+        mut skip: usize,
+        limit: usize,
+        ids: &mut Vec<RelId>,
+    ) {
+        if limit == 0 {
+            return;
+        }
+        self.with_adj(node, |by_type, region| {
+            let mut visit = |hop: Hop| -> std::result::Result<(), ()> {
+                if skip > 0 {
+                    skip -= 1;
+                    return Ok(());
+                }
+                ids.push(hop.id);
+                if ids.len() == limit {
+                    return Err(());
+                }
+                Ok(())
+            };
+            match types.ids() {
+                None => {
+                    let _ = by_type.try_for_each_hop(region, ts, visit);
+                }
+                Some(type_ids) => {
+                    for tid in type_ids {
+                        if by_type
+                            .try_for_each_hop_of(region, tid, ts, &mut visit)
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
                 }
             }
         });
@@ -360,6 +404,22 @@ impl Graph {
         AdjSide {
             delta: &self.in_adj,
             sealed: &self.sealed_in,
+        }
+    }
+
+    /// The `index`-th adjacency side and scan direction for `dir`.
+    pub(crate) fn nth_side(
+        &self,
+        dir: relate_ir::Direction,
+        index: usize,
+    ) -> Option<(AdjSide<'_>, relate_ir::Direction)> {
+        use relate_ir::Direction;
+        match (dir, index) {
+            (Direction::Outgoing, 0) => Some((self.out_side(), Direction::Outgoing)),
+            (Direction::Incoming, 0) => Some((self.in_side(), Direction::Incoming)),
+            (Direction::Both, 0) => Some((self.out_side(), Direction::Outgoing)),
+            (Direction::Both, 1) => Some((self.in_side(), Direction::Incoming)),
+            _ => None,
         }
     }
 }
@@ -859,11 +919,17 @@ impl Graph {
         if ids.is_empty() {
             return Ok(());
         }
-        // Resolve visible endpoints in bounded 32-edge stack chunks (768 B,
-        // keeping deep recursive var-length stacks compact) under one `rels`
-        // read guard per chunk, dropping the guard before invoking `f` so
-        // re-entrant callers cannot deadlock and supernodes exit early without
-        // heap allocation.
+        self.resolve_visible_endpoints(ids, ts, f)
+    }
+
+    /// Resolve visible endpoints for `ids` at `ts` in bounded 32-edge stack chunks,
+    /// dropping the version guard before invoking `f`.
+    pub(crate) fn resolve_visible_endpoints<E>(
+        &self,
+        ids: &[RelId],
+        ts: u64,
+        mut f: impl FnMut(RelId, NodeId, NodeId) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
         const CHUNK: usize = 32;
         let mut resolved = [(0i64, 0i64, 0i64); CHUNK];
         for chunk in ids.chunks(CHUNK) {

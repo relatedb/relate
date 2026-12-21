@@ -885,6 +885,7 @@ impl<'a> ExecGraph<'a> {
 }
 
 mod adjacency;
+pub(crate) use adjacency::HopCursor;
 mod batch;
 mod catalog;
 mod label_probe;

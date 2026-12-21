@@ -179,9 +179,7 @@ pub use fulltext_corpus_cache::{take_fulltext_corpus_builds, take_fulltext_corpu
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use adjacency::Side;
-#[cfg(test)]
-pub(crate) use adjacency::HOP_BATCH;
-pub(crate) use adjacency::{HopBuf, PeerHop};
+pub(crate) use adjacency::{HopBuf, PeerHop, HOP_BATCH};
 pub use relate_planner::ContainsCount;
 pub(crate) use services::StoreServices;
 

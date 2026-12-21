@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use relate_core::{NodeId, RelId};
 use relate_ir::{Direction, RelPattern};
 
-use crate::graph::{HopBuf, PeerHop};
+use crate::graph::{HopBuf, PeerHop, HOP_BATCH};
 use crate::store::RelTypes;
 
 use super::scratch::WriteScratch;
@@ -290,5 +290,122 @@ impl ExecGraph<'_> {
             }
         }
         hops
+    }
+
+    /// Open a bounded-window cursor yielding at most [`HOP_BATCH`] neighbors at a time.
+    pub(crate) fn hop_cursor(
+        &self,
+        node: NodeId,
+        dir: Direction,
+        types: &RelTypes,
+    ) -> Result<HopCursor, relate_core::Error> {
+        let mut cursor = HopCursor {
+            node,
+            dir,
+            batch: Vec::new(),
+            cursor: 0,
+            side_idx: 0,
+            skip: 0,
+            exhausted: false,
+        };
+        cursor.refill(self, types)?;
+        Ok(cursor)
+    }
+}
+
+/// A bounded-window cursor pulling at most [`HOP_BATCH`] neighbors at a time.
+/// Independent of node degree in peak workspace ($O(1)$ allocations on read snapshots).
+pub(crate) struct HopCursor {
+    node: NodeId,
+    dir: Direction,
+    pub(crate) batch: Vec<PeerHop>,
+    cursor: usize,
+    side_idx: u8,
+    skip: usize,
+    exhausted: bool,
+}
+
+impl HopCursor {
+    pub(crate) fn next_hop(
+        &mut self,
+        graph: &ExecGraph<'_>,
+        types: &RelTypes,
+    ) -> Result<Option<PeerHop>, relate_core::Error> {
+        if self.cursor >= self.batch.len() {
+            if self.exhausted {
+                return Ok(None);
+            }
+            self.refill(graph, types)?;
+            if self.batch.is_empty() {
+                return Ok(None);
+            }
+        }
+        let hop = self.batch[self.cursor];
+        self.cursor += 1;
+        Ok(Some(hop))
+    }
+
+    fn refill(
+        &mut self,
+        graph: &ExecGraph<'_>,
+        types: &RelTypes,
+    ) -> Result<(), relate_core::Error> {
+        self.batch.clear();
+        self.cursor = 0;
+        if self.exhausted {
+            return Ok(());
+        }
+        match graph.scratch {
+            Some(cell) => {
+                graph.try_for_each_hop_overlay(cell, self.node, self.dir, types, |rid, peer| {
+                    graph.cancel_tick()?;
+                    self.batch.push(PeerHop { peer, rid });
+                    Ok::<(), relate_core::Error>(())
+                })?;
+                self.exhausted = true;
+                Ok(())
+            }
+            None => {
+                let ts = graph.snapshot_ts();
+                let mut ids = Vec::new();
+                while self.batch.len() < HOP_BATCH {
+                    let Some((side, scan_dir)) =
+                        graph.base.nth_side(self.dir, self.side_idx as usize)
+                    else {
+                        self.exhausted = true;
+                        break;
+                    };
+                    graph.cancel_tick()?;
+                    let needed = HOP_BATCH - self.batch.len();
+                    ids.clear();
+                    side.copy_hop_ids_window(self.node, ts, types, self.skip, needed, &mut ids);
+                    if ids.is_empty() {
+                        self.side_idx += 1;
+                        self.skip = 0;
+                        continue;
+                    }
+                    let pulled = ids.len();
+                    self.skip += pulled;
+
+                    let skip_self_loops =
+                        self.dir == Direction::Both && scan_dir == Direction::Incoming;
+                    graph
+                        .base
+                        .resolve_visible_endpoints(&ids, ts, |rid, start, end| {
+                            if skip_self_loops && start == end {
+                                return Ok::<(), std::convert::Infallible>(());
+                            }
+                            if let Some(peer) =
+                                crate::store::hop_other(self.node, start, end, self.dir)
+                            {
+                                self.batch.push(PeerHop { peer, rid });
+                            }
+                            Ok(())
+                        })
+                        .expect("endpoint resolution is infallible");
+                }
+                Ok(())
+            }
+        }
     }
 }

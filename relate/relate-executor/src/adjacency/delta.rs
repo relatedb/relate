@@ -12,8 +12,8 @@ use relate_names::RelTypeId;
 #[cfg(test)]
 use super::Tombstone;
 use super::{
-    hop_count, merge_chunk, SealedRegion, Supersede, COMPACTION_DELTA_FLOOR, PHYSICAL_READ_TS,
-    RESTORE_SEAL_HOPS, STABILITY_SEAL_FLOOR,
+    hop_count, merge_chunk, try_merge_chunk, SealedRegion, Supersede, COMPACTION_DELTA_FLOOR,
+    PHYSICAL_READ_TS, RESTORE_SEAL_HOPS, STABILITY_SEAL_FLOOR,
 };
 
 /// One hop in a typed chunk, as the chunk stores it: the rel id and its
@@ -537,6 +537,30 @@ impl TypedAdj {
             .map(move |c| (c.type_id, c.hops.len(), Self::sealed_len(sealed, c.type_id)))
     }
 
+    /// Visit `type_id`'s merged hop stream at read timestamp `ts`, halting early on error.
+    pub(crate) fn try_for_each_hop_of<E>(
+        &self,
+        sealed: Option<SealedRegion<'_>>,
+        type_id: RelTypeId,
+        ts: u64,
+        mut f: impl FnMut(Hop) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        try_visit_chunk(self.chunk_ref(type_id), sealed, type_id, ts, &mut f)
+    }
+
+    /// Visit every chunk's merged hop stream in first-seen type order, halting early on error.
+    pub(crate) fn try_for_each_hop<E>(
+        &self,
+        sealed: Option<SealedRegion<'_>>,
+        ts: u64,
+        mut f: impl FnMut(Hop) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        for chunk in &self.chunks {
+            try_visit_chunk(Some(chunk), sealed, chunk.type_id, ts, &mut f)?;
+        }
+        Ok(())
+    }
+
     /// Visit `type_id`'s merged hop stream at read timestamp `ts`: delta
     /// first, then the sealed stream, in `cmp_ts_desc` order, with the sealed
     /// hops a tombstone hides at `ts` dropped.
@@ -547,7 +571,10 @@ impl TypedAdj {
         ts: u64,
         mut f: impl FnMut(Hop),
     ) {
-        visit_chunk(self.chunk_ref(type_id), sealed, type_id, ts, &mut f);
+        let _ = self.try_for_each_hop_of(sealed, type_id, ts, |hop| {
+            f(hop);
+            Ok::<(), std::convert::Infallible>(())
+        });
     }
 
     /// Visit every chunk's merged hop stream in first-seen type order.
@@ -557,9 +584,10 @@ impl TypedAdj {
         ts: u64,
         mut f: impl FnMut(Hop),
     ) {
-        for chunk in &self.chunks {
-            visit_chunk(Some(chunk), sealed, chunk.type_id, ts, &mut f);
-        }
+        let _ = self.try_for_each_hop(sealed, ts, |hop| {
+            f(hop);
+            Ok::<(), std::convert::Infallible>(())
+        });
     }
 
     /// Visit `type_id`'s merged hop stream at `ts` under a caller-held
@@ -604,19 +632,16 @@ impl TypedAdj {
     }
 }
 
-fn visit_chunk(
+fn try_visit_chunk<E>(
     delta: Option<&DeltaChunk>,
     sealed: Option<SealedRegion<'_>>,
     type_id: RelTypeId,
     ts: u64,
-    f: &mut impl FnMut(Hop),
-) {
-    // A missing delta chunk is the empty hop slice and a missing sealed
-    // region the empty sealed stream — the one merge, against nothing,
-    // with the chunk passed whole so its boundary never travels split.
+    f: &mut impl FnMut(Hop) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
     match sealed {
-        Some(region) => merge_chunk(delta, &region.visible_hops(type_id, ts), &mut *f),
-        None => merge_chunk(delta, &[], &mut *f),
+        Some(region) => try_merge_chunk(delta, &region.visible_hops(type_id, ts), &mut *f),
+        None => try_merge_chunk(delta, &[], &mut *f),
     }
 }
 

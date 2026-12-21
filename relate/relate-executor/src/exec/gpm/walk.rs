@@ -37,6 +37,7 @@ use relate_core::tokens::{workspace_accounting, WorkspaceCharge};
 use relate_ir::{NodePattern, QuantifiedPathPattern, RelPattern};
 
 use crate::graph::PeerHop;
+use crate::overlay::HopCursor;
 
 use super::*;
 
@@ -239,15 +240,8 @@ pub(super) enum Frame<'a> {
 pub(super) enum RelPhase {
     Entry(GpmState),
     Armed(GpmState),
-    Loop {
-        state: GpmState,
-        neighbors: Vec<PeerHop>,
-        cursor: usize,
-    },
-    WaitingChild {
-        neighbors: Vec<PeerHop>,
-        cursor: usize,
-    },
+    Loop { state: GpmState, cursor: HopCursor },
+    WaitingChild { cursor: HopCursor },
 }
 
 impl RelPhase {
@@ -381,6 +375,10 @@ impl WalkMeter {
 
     pub(super) fn sub_neighbors(&mut self, bytes: u64) {
         self.neighbors_bytes = self.neighbors_bytes.saturating_sub(bytes);
+    }
+
+    pub(super) fn replace_neighbors(&mut self, old: u64, new: u64) {
+        self.neighbors_bytes = self.neighbors_bytes.saturating_sub(old).saturating_add(new);
     }
 
     pub(super) fn add_qpp(&mut self, bytes: u64) {
@@ -627,36 +625,31 @@ impl<'a> WalkMachine<'a, '_> {
                     rel_finish_level(&mut self.frames, opened_by, state);
                     return Ok(());
                 }
-                let mut neighbors = Vec::new();
-                self.gctx.graph.try_for_each_hop_resolved(
+                let cursor = self.gctx.graph.hop_cursor(
                     state.current,
                     exp.rel.direction,
                     &exp.filter.types,
-                    |rid, peer| {
-                        self.gctx.graph.cancel_tick()?;
-                        neighbors.push(PeerHop { peer, rid });
-                        Ok::<(), relate_core::Error>(())
-                    },
                 )?;
-                let cap_bytes = vec_cap_bytes(&neighbors);
+                let cap_bytes = vec_cap_bytes(&cursor.batch);
                 self.meter.add_neighbors(cap_bytes);
                 self.frames.push(Frame::Rel(rebuild(
-                    RelPhase::Loop {
-                        state,
-                        neighbors,
-                        cursor: 0,
-                    },
+                    RelPhase::Loop { state, cursor },
                     opened_by,
                 )));
                 Ok(())
             }
             RelPhase::Loop {
                 mut state,
-                neighbors,
-                cursor,
+                mut cursor,
             } => {
-                let Some(PeerHop { peer, rid }) = neighbors.get(cursor).copied() else {
-                    let cap_bytes = vec_cap_bytes(&neighbors);
+                let old_cap = vec_cap_bytes(&cursor.batch);
+                let hop = cursor.next_hop(self.gctx.graph, &exp.filter.types)?;
+                let new_cap = vec_cap_bytes(&cursor.batch);
+                if old_cap != new_cap {
+                    self.meter.replace_neighbors(old_cap, new_cap);
+                }
+                let Some(PeerHop { peer, rid }) = hop else {
+                    let cap_bytes = vec_cap_bytes(&cursor.batch);
                     self.meter.sub_neighbors(cap_bytes);
                     rel_finish_level(&mut self.frames, opened_by, state);
                     return Ok(());
@@ -670,11 +663,7 @@ impl<'a> WalkMachine<'a, '_> {
                     )?;
                 if !admitted {
                     self.frames.push(Frame::Rel(rebuild(
-                        RelPhase::Loop {
-                            state,
-                            neighbors,
-                            cursor: cursor + 1,
-                        },
+                        RelPhase::Loop { state, cursor },
                         opened_by,
                     )));
                     return Ok(());
@@ -683,7 +672,7 @@ impl<'a> WalkMachine<'a, '_> {
                 let hop = state.push_hop(self.gctx.graph, rid, peer);
                 let child = RelLevel::descended(exp, hops + 1, Some(hop), state);
                 self.frames.push(Frame::Rel(rebuild(
-                    RelPhase::WaitingChild { neighbors, cursor },
+                    RelPhase::WaitingChild { cursor },
                     opened_by,
                 )));
                 self.frames.push(Frame::Rel(child));
@@ -743,15 +732,11 @@ fn rel_finish_level(frames: &mut Vec<Frame<'_>>, opened_by: Option<HopFrame>, mu
     hop.pop(&mut state);
     match frames.pop() {
         Some(Frame::Rel(parent)) => {
-            let RelPhase::WaitingChild { neighbors, cursor } = parent.phase else {
+            let RelPhase::WaitingChild { cursor } = parent.phase else {
                 unreachable!("a hop-opened rel level finishes on a WaitingChild parent");
             };
             frames.push(Frame::Rel(RelLevel {
-                phase: RelPhase::Loop {
-                    state,
-                    neighbors,
-                    cursor: cursor + 1,
-                },
+                phase: RelPhase::Loop { state, cursor },
                 ..parent
             }));
         }
