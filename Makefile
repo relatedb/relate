@@ -681,12 +681,14 @@ test-pr-review-map:
 test-install-sh:
 	sh $(CURDIR)/scripts/tests/test_install_sh.sh
 
-## test-release-dryrun: The release dry-run installer leg (ADR-0967) —
+## test-release-dryrun: The release dry-run lane's unit suites (ADR-0967, ADR-0970) —
 ##   install.sh against a locally served, signed throwaway release over
 ##   real HTTPS, with the one-line patched-key copy guard and the tamper,
-##   wrong-key and wrong-version refusals (needs openssl and ssh-keygen)
+##   wrong-key and wrong-version refusals (needs openssl and ssh-keygen);
+##   the sdist and npm package checks' canaries
 test-release-dryrun:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_release_dryrun_installer.py
+	$(PYTHON) $(CURDIR)/scripts/tests/test_release_dryrun_packages.py
 
 ## test-sign-repo-metadata: The repository signing key suite — the
 ##   committed public key and fingerprint verify the committed fixture

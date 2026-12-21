@@ -21,6 +21,13 @@ on:
       - 'distribution/**'
       - 'scripts/release_dryrun_installer.py'
       - 'scripts/check-package.sh'
+      - 'scripts/release_dryrun_packages.py'
+      - 'scripts/tests/test_release_dryrun_packages.py'
+      - 'surfaces/relate-python/pyproject.toml'
+      - 'surfaces/relate-python/python/**'
+      - 'clients/javascript/**'
+      - 'surfaces/relate-python/README.md'
+      - 'LICENSE'
       - 'scripts/crates_publish_order.py'
       - '**/Cargo.toml'
       - 'Cargo.lock'
@@ -68,6 +75,24 @@ jobs:
       - uses: ./.github/actions/setup-rust-ci
       - name: Package the publish closure
         run: scripts/check-package.sh
+
+  # Packaging stage: the PyPI sdist and the npm packages the release would
+  # upload, assembled and inspected (ADR-0970). No engine compile; cargo is
+  # needed for `cargo metadata`, so the shared Rust preamble applies. Budget
+  # 10 minutes.
+  packages:
+    name: Dry-run sdist and npm packages (T1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust-ci
+      - name: Install the packaging tools
+        run: python3 -m pip install --quiet maturin twine
+      - name: Check the check functions (canaries)
+        run: python3 scripts/tests/test_release_dryrun_packages.py
+      - name: Assemble and inspect the sdist and the npm packages
+        run: python3 scripts/release_dryrun_packages.py all
 
   # B064, B577, B014: a crate that packages but does not build from its
   # .crate. Compiles the closure, so it is not per-PR: manual until the
