@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from typing import NamedTuple
 
 LANG_BY_EXT = {
     ".rs": "rust",
@@ -73,29 +74,38 @@ UNIT_PATTERNS["typescript"] = UNIT_PATTERNS["javascript"] + [
 
 BRACE_LANGS = {"rust", "javascript", "typescript", "go", "java", "c"}
 
-COMMENT_LINE = {
-    "rust": "//", "javascript": "//", "typescript": "//", "go": "//",
-    "java": "//", "c": "//", "python": "#",
-}
-
 # Enclosing-type push patterns for stable, unique unit IDs: methods inside
 # `impl Foo { }` / `class Foo:` become `path::Foo::method`.
 IMPL_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?impl(?:<[^>]*>)?\s+(?:(?:[A-Za-z_]\w*(?:::\w+)?)\s+for\s+)?([A-Za-z_]\w*)")
 CLASS_RE = re.compile(r"^\s*class\s+([A-Za-z_]\w*)")
 
 
+class Lexing(NamedTuple):
+    """How one language spells the lexical forms `strip_strings_comments` blanks."""
+
+    # The marker that starts a line comment.
+    comment_line: str
+    # The characters that open a quoted string.
+    string_quotes: str
+    # A complete char literal, for languages whose `'` is not always a quote.
+    char_literal: re.Pattern | None
+
+
+DEFAULT_LEXING = Lexing("//", "\"'`", None)
 # Rust's `'` opens either a char literal or a lifetime. Only a complete
 # char literal (`'x'`, `'\n'`, `'\u{1F600}'`, `'{'`) is a string to blank;
 # any other `'` is a lifetime tick and passes through. Treating it as a
 # quote would swallow the rest of the line — and the `{` of a signature
-# like `fn f<'a>(x: &'a str) -> &'a str {`.
-CHAR_LITERAL = {
-    "rust": re.compile(r"'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^\\'])'"),
+# like `fn f<'a>(x: &'a str) -> &'a str {`. The char literal owns `'`, so
+# it is not a string quote there.
+LEXING = {
+    "rust": Lexing(
+        "//",
+        "\"`",
+        re.compile(r"'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^\\'])'"),
+    ),
+    "python": Lexing("#", DEFAULT_LEXING.string_quotes, None),
 }
-# The characters that open a quoted string, per language. Rust's `'` is
-# owned by CHAR_LITERAL above, so it is not a string quote there.
-STRING_QUOTES = {"rust": "\"`"}
-DEFAULT_STRING_QUOTES = "\"'`"
 
 
 def strip_strings_comments(line: str, lang: str, in_block: bool) -> tuple[str, bool]:
@@ -107,9 +117,7 @@ def strip_strings_comments(line: str, lang: str, in_block: bool) -> tuple[str, b
     """
     out = []
     i = 0
-    marker = COMMENT_LINE.get(lang, "//")
-    quotes = STRING_QUOTES.get(lang, DEFAULT_STRING_QUOTES)
-    char_literal = CHAR_LITERAL.get(lang)
+    marker, quotes, char_literal = LEXING.get(lang, DEFAULT_LEXING)
     while i < len(line):
         ch = line[i]
         nxt = line[i + 1] if i + 1 < len(line) else ""
