@@ -38,12 +38,12 @@ pub(super) const SUBSECOND_KEYS: [&str; 3] = ["millisecond", "microsecond", "nan
 pub(super) const EPOCH_MILLIS_KEYS: &[&str] = &["epochMillis", "epochmillis"];
 pub(super) const EPOCH_SECONDS_KEYS: &[&str] = &["epochSeconds", "epochseconds"];
 
-/// The one presence notion: a field counts when it holds a non-null value. A
-/// null field is ignored by every reader, so it neither satisfies nor
-/// violates a rule, and the form classifier below decides presence the same
-/// way the reader does. The one exception is a null `time` key on the
-/// `datetime`/`localdatetime` constructors, rejected before any map route
-/// reads the map ([`check_null_time_source`]).
+/// The one presence notion: a field counts when it holds a non-null value.
+/// It reads a map after [`null_components_as_defaults`] has replaced every
+/// null component with its default (so none reaches it) and
+/// [`check_null_sources`] has rejected a null source key; the duration map is
+/// the one that still ignores null fields. The form classifier below decides
+/// presence the same way the reader does.
 fn present_value<'a>(m: &'a Fields, key: &str) -> Option<&'a Value> {
     m.get(key).filter(|value| !value.is_null())
 }
@@ -56,8 +56,8 @@ pub(super) fn present(m: &Fields, key: &str) -> bool {
 }
 
 /// Whether `key` is present holding null — the complement of [`present`]
-/// over a present key, read only by the one rule that does not ignore a
-/// null field ([`check_null_time_source`]).
+/// over a present key, read only by the one rule that rejects a null field
+/// ([`check_null_sources`]).
 fn holds_null(m: &Fields, key: &str) -> bool {
     matches!(m.get(key), Some(Value::Null))
 }
@@ -77,9 +77,11 @@ fn names_nothing_besides_timezone(m: &Fields) -> bool {
 }
 
 /// Whether any spelling of an aliased field carries a non-null value — the
-/// presence notion the form classifier and the epoch router both read, so a
-/// null-valued spelling neither selects a form nor routes a map to the epoch
-/// path.
+/// presence notion the form classifier and the epoch router both read. A
+/// null component spelling has already become its default
+/// ([`null_components_as_defaults`]) by the time they run, so a null that
+/// still reaches them (a `timezone`) is neither a form field nor an epoch
+/// spelling.
 pub(super) fn present_alias(m: &Fields, keys: &[&str]) -> bool {
     keys.iter().any(|key| present(m, key))
 }
@@ -313,18 +315,20 @@ pub(super) enum ValidatedMap<'a> {
 }
 
 /// The one map-argument policy, in the reference engine's order: the
-/// vocabulary, the zone placement, then a `time` key holding null
-/// ([`check_null_time_source`]) — for every route, so no route reads the null
+/// vocabulary, the zone placement, then a source key holding null
+/// ([`check_null_sources`]) — for every route, so no route reads the null
 /// key as absent — and last the route's own rules. A present epoch field
 /// selects the epoch route ([`validate_epoch`]); a timezone-only map is the
 /// clock reading, which needs nothing more; every other map is the
 /// component-field route, which adds the no-unit rejection and
-/// [`validate_fields`]. Null-valued entries are ignored by the classification,
-/// as every field reader ignores them.
+/// [`validate_fields`]. A null-valued component field has already become its
+/// default ([`null_components_as_defaults`]); the remaining null entries (a
+/// `timezone`) are ignored by the classification, as every field reader
+/// ignores them.
 pub(super) fn validate_map<'a>(kind: ClockKind, m: &'a Fields) -> Result<ValidatedMap<'a>> {
     check_vocabulary(kind, m)?;
     check_timezone(kind, m)?;
-    check_null_time_source(kind, m)?;
+    check_null_sources(kind, m)?;
     if let Some(field) = validate_epoch(m)? {
         return Ok(ValidatedMap::Epoch(field));
     }
@@ -362,23 +366,80 @@ fn check_timezone(kind: ClockKind, m: &Fields) -> Result<()> {
     Ok(())
 }
 
-/// A `time` key holding null on `datetime` or `localdatetime` is the time
-/// source the reference engine cannot construct: it selects the time source
+/// A source key holding null — `date`, `time`, `datetime` or an epoch field —
+/// is the source the reference engine cannot construct: it selects a source
 /// by the key, not by the value (`datetime({date: d, time: null})` raises
-/// `Cannot construct time from: NO_VALUE`, the `localdatetime` form
-/// `Cannot construct local time from: NO_VALUE`). Every other kind keeps the
-/// null-is-absent rule. A map holding nothing but nulls names no time source:
-/// it keeps its own rejection (no unit, or the clock form's null `timezone`).
-fn check_null_time_source(kind: ClockKind, m: &Fields) -> Result<()> {
-    let Some(noun) = kind.null_time_noun() else {
-        return Ok(());
-    };
-    if holds_null(m, "time") && names_any_value(m) {
-        return Err(Error::argument_error(format!(
-            "Cannot construct {noun} from: NO_VALUE"
-        )));
+/// `Cannot construct time from: NO_VALUE`; `date({year: 2024, date: null})`,
+/// `time({hour: 1, time: null})` and `datetime({year: 2024, epochMillis:
+/// null})` are the same rejection, live-verified on 2026.11.0). Every kind
+/// the vocabulary lets carry the key rejects it, whatever else the map
+/// holds, so no route reads the null key as absent.
+fn check_null_sources(kind: ClockKind, m: &Fields) -> Result<()> {
+    let time_noun = kind.null_time_noun().unwrap_or("time");
+    let sources = [
+        ("date", "date"),
+        ("time", time_noun),
+        ("datetime", "datetime"),
+    ]
+    .into_iter()
+    .chain(
+        EPOCH_SECONDS_KEYS
+            .iter()
+            .chain(EPOCH_MILLIS_KEYS)
+            .map(|key| (*key, *key)),
+    );
+    for (key, noun) in sources {
+        if holds_null(m, key) {
+            return Err(Error::argument_error(format!(
+                "Cannot construct {noun} from: NO_VALUE"
+            )));
+        }
     }
     Ok(())
+}
+
+/// The value a null-valued component field takes: the unit's default, as
+/// the reference engine reads it (live-verified on 2026.11.0: `year` is 0,
+/// the month, day, week, quarter, ordinal, day-of-week and day-of-quarter
+/// fields are 1, the time fields 0). `None` for a key that is no component
+/// field, so a null `timezone` or source key keeps its own rule.
+fn null_component_default(key: &str) -> Option<i64> {
+    let form_field = DATE_FORM_RULES
+        .iter()
+        .any(|rule| rule.primary_keys.contains(&key) || rule.day_keys.contains(&key));
+    match key {
+        "year" | "hour" | "minute" | "second" => Some(0),
+        _ if SUBSECOND_KEYS.contains(&key) => Some(0),
+        _ if form_field => Some(1),
+        _ => None,
+    }
+}
+
+/// The map with every null-valued component field replaced by its default,
+/// or `None` when there is none to replace. Neo4j counts a null-valued key
+/// as specified: it takes part in the presence and dependency rules (`day`
+/// without `month`, `second` without `minute`, two date forms mixed) and
+/// the one-unit rule (`date({year: null})` is `0000-01-01`, `date({})` is
+/// the missing-unit error), and its value is the unit's default. Reading
+/// the null as an absent field decided every one of those the other way.
+/// Applied once, before [`validate_map`] and the readers, so the policy and
+/// the reads see the same map; the duration map keeps its own rule (a null
+/// field there is ignored and a map of nulls names no unit).
+pub(super) fn null_components_as_defaults(m: &Fields) -> Option<Fields> {
+    if !m
+        .iter()
+        .any(|(key, value)| value.is_null() && null_component_default(key).is_some())
+    {
+        return None;
+    }
+    Some(
+        m.iter()
+            .map(|(key, value)| match (value, null_component_default(key)) {
+                (Value::Null, Some(default)) => (key.clone(), Value::Int(default)),
+                _ => (key.clone(), value.clone()),
+            })
+            .collect(),
+    )
 }
 
 /// The `date`/`time`/`datetime` source fields must hold the part they

@@ -234,12 +234,13 @@ fn clock_reading_map_constructs_the_current_value_in_the_zone() {
 fn samples_clock_sees_only_the_timezone_only_map() {
     let clock = component_map(&[("timezone", Value::String("UTC".into()))]);
     assert!(samples_clock(&clock));
-    // A null-valued sibling is ignored, like every field reader ignores it.
+    // A null-valued sibling counts as a specified field (it takes its
+    // default), so the map is no longer the clock reading.
     let with_null = component_map(&[
         ("timezone", Value::String("UTC".into())),
         ("year", Value::Null),
     ]);
-    assert!(samples_clock(&with_null));
+    assert!(!samples_clock(&with_null));
 
     for deterministic in [
         component_map(&[]),

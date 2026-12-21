@@ -220,26 +220,19 @@ fn temporal_map_quarter_components_are_validated() {
     .is_err());
 }
 
-/// LABS-711 review: the quarter probe and the day-of-quarter read are the
-/// same validated fact, so a null-valued `dayOfQuarter` behaves exactly like
-/// an absent one (the old `contains_key` probe forced the quarter's first
-/// month while the read contributed nothing).
+/// A null-valued component beside a `date` source overrides the source's
+/// component with the unit's default, as the reference engine reads it
+/// (live-verified on 2026.11.0: `date({date: 2024-05-06, day: null})` is
+/// `2024-05-01`). The old null-is-absent rule answered the source's own day.
 #[test]
-fn temporal_map_null_day_of_quarter_does_not_shift_the_quarter() {
-    let date = Value::temporal(parse_iso("date", "2020-09-15").unwrap());
-    let with_null = construct_date(Some(&component_map(&[
-        ("date", date.clone()),
-        ("quarter", Value::Int(3)),
-        ("dayOfQuarter", Value::Null),
-    ])))
-    .unwrap();
-    let absent = construct_date(Some(&component_map(&[
+fn a_null_component_beside_a_date_source_resets_to_its_default() {
+    let date = Value::temporal(parse_iso("date", "2024-05-06").unwrap());
+    let reset = construct_date(Some(&component_map(&[
         ("date", date),
-        ("quarter", Value::Int(3)),
+        ("day", Value::Null),
     ])))
     .unwrap();
-    assert_eq!(with_null, absent);
-    assert_eq!(with_null.iso_string(), "2020-09-15");
+    assert_eq!(reset.iso_string(), "2024-05-01");
 }
 
 /// A `datetime`/`localdatetime` needs a time-bearing source; a date (or a
@@ -561,10 +554,13 @@ fn datetime_null_time_rejection_is_present_key_only() {
     ])))
     .unwrap();
     assert_eq!(null_month.iso_string(), "2024-01-01T00:00Z");
-    // A map of nulls only names no unit before any source is read.
+    // A null source key is the source rejection even alone: Neo4j selects
+    // the source by the key (`datetime({date: null})` is 22N25).
     assert_eq!(
         construct_datetime(Some(&component_map(&[("time", Value::Null)]))),
-        Err(field_rules::at_least_one_unit())
+        Err(Error::argument_error(
+            "Cannot construct time from: NO_VALUE"
+        ))
     );
 }
 
@@ -623,7 +619,7 @@ fn localdatetime_null_time_rejection_is_present_key_only() {
     for (entries, expected) in [
         (
             vec![("time", Value::Null)],
-            field_rules::at_least_one_unit(),
+            Error::argument_error("Cannot construct local time from: NO_VALUE"),
         ),
         (
             vec![("date", date.clone()), ("time", Value::Null), zone],
@@ -642,23 +638,22 @@ fn localdatetime_null_time_rejection_is_present_key_only() {
     }
 }
 
-/// The `time` and `localtime` kinds keep the null-is-absent rule for a
-/// component field beside a null `time` key (outside the datetime-family
-/// rule above), and `duration({days: null})` keeps naming no unit.
+/// The `time` and `localtime` kinds reject a null `time` key beside a
+/// component field too (live-verified on 2026.11.0: `time({hour: 1, time:
+/// null})` and `localtime({hour: 1, time: null})` are 22N25), and
+/// `duration({days: null})` keeps naming no unit: the duration map ignores
+/// a null field.
 #[test]
-fn time_kinds_and_duration_keep_their_answers() {
+fn time_kinds_reject_a_null_time_source_and_duration_ignores_null_fields() {
     let hour = [("hour", Value::Int(1)), ("time", Value::Null)];
+    let rejection = Error::argument_error("Cannot construct time from: NO_VALUE");
     assert_eq!(
-        construct_time(Some(&component_map(&hour)))
-            .unwrap()
-            .iso_string(),
-        "01:00Z"
+        construct_time(Some(&component_map(&hour))),
+        Err(rejection.clone())
     );
     assert_eq!(
-        construct_localtime(Some(&component_map(&hour)))
-            .unwrap()
-            .iso_string(),
-        "01:00"
+        construct_localtime(Some(&component_map(&hour))),
+        Err(rejection)
     );
     assert_eq!(
         construct_duration(Some(&component_map(&[("days", Value::Null)]))),
@@ -688,5 +683,200 @@ fn the_map_head_keeps_the_clock_form_answers() {
             Err(Error::ty("Not supported: foo")),
             "{kind:?}"
         );
+    }
+}
+
+/// A null-valued key of a date/time constructor map counts as specified and
+/// takes the unit's default: it joins the presence and dependency rules and
+/// the one-unit rule, and its value is the default (year 0, month/day/week/
+/// quarter/ordinal/day-of-week/day-of-quarter 1, time fields 0). Every row
+/// is a spelling probed on Neo4j 2026.11.0 Enterprise with its own answer
+/// (`ERR` is a rejection; the code differs by case and is the error-code
+/// decision's, not this rule's). The G3 null-in-clause differential found
+/// 166 divergences here. The duration map is not in the table: it ignores a
+/// null field, as before.
+#[test]
+fn a_null_component_counts_as_specified_and_takes_its_default() {
+    use ClockKind::{Date, DateTime, LocalDateTime, LocalTime, Time};
+    const ERR: &str = "ERR";
+    /// One probed spelling: the kind, its keys (`None` is a null value) and the answer.
+    type Row<'a> = (ClockKind, &'a [(&'a str, Option<i64>)], &'a str);
+    let rows: &[Row<'_>] = &[
+        (Date, &[("year", None)], "0000-01-01"),
+        (Date, &[("year", None), ("month", None)], "0000-01-01"),
+        (Date, &[("year", None), ("month", Some(5))], "0000-05-01"),
+        (Date, &[("year", Some(2024)), ("month", None)], "2024-01-01"),
+        (
+            Date,
+            &[("year", Some(2024)), ("month", None), ("day", Some(5))],
+            "2024-01-05",
+        ),
+        (
+            Date,
+            &[("year", Some(2024)), ("month", Some(2)), ("day", None)],
+            "2024-02-01",
+        ),
+        (Date, &[("year", Some(2024)), ("week", None)], "2024-01-01"),
+        (
+            Date,
+            &[("year", Some(2024)), ("ordinalDay", None)],
+            "2024-01-01",
+        ),
+        (
+            Date,
+            &[("year", Some(2024)), ("quarter", None)],
+            "2024-01-01",
+        ),
+        (
+            Date,
+            &[("year", Some(2024)), ("week", Some(3)), ("dayOfWeek", None)],
+            "2024-01-15",
+        ),
+        (
+            Date,
+            &[("year", Some(2024)), ("week", None), ("dayOfWeek", Some(3))],
+            "2024-01-03",
+        ),
+        (
+            Date,
+            &[
+                ("year", Some(2024)),
+                ("quarter", Some(2)),
+                ("dayOfQuarter", None),
+            ],
+            "2024-04-01",
+        ),
+        (
+            Date,
+            &[
+                ("year", Some(2024)),
+                ("quarter", None),
+                ("dayOfQuarter", Some(3)),
+            ],
+            "2024-01-03",
+        ),
+        // The dependency rules see the null key: its prerequisite is missing.
+        (Date, &[("year", Some(2024)), ("day", None)], ERR),
+        (Date, &[("year", Some(2024)), ("dayOfWeek", None)], ERR),
+        (Date, &[("year", Some(2024)), ("dayOfQuarter", None)], ERR),
+        // Two date forms mixed, one of them a null key.
+        (
+            Date,
+            &[("year", Some(2024)), ("week", Some(5)), ("quarter", None)],
+            ERR,
+        ),
+        (Date, &[], ERR),
+        (LocalTime, &[("hour", None)], "00:00"),
+        (LocalTime, &[("hour", Some(1)), ("minute", None)], "01:00"),
+        (LocalTime, &[("hour", None), ("minute", Some(5))], "00:05"),
+        (
+            LocalTime,
+            &[("hour", Some(1)), ("minute", Some(2)), ("second", None)],
+            "01:02",
+        ),
+        (LocalTime, &[("hour", Some(1)), ("second", None)], ERR),
+        (LocalTime, &[("hour", Some(1)), ("millisecond", None)], ERR),
+        (LocalTime, &[("hour", Some(1)), ("microsecond", None)], ERR),
+        (LocalTime, &[("hour", Some(1)), ("nanosecond", None)], ERR),
+        (Time, &[("hour", None)], "00:00Z"),
+        (Time, &[("hour", Some(1)), ("minute", None)], "01:00Z"),
+        (Time, &[("hour", Some(1)), ("second", None)], ERR),
+        (LocalDateTime, &[("year", None)], "0000-01-01T00:00"),
+        (
+            LocalDateTime,
+            &[("year", Some(2024)), ("month", None)],
+            "2024-01-01T00:00",
+        ),
+        (
+            LocalDateTime,
+            &[
+                ("year", Some(2024)),
+                ("month", Some(1)),
+                ("day", Some(1)),
+                ("hour", None),
+                ("minute", Some(5)),
+            ],
+            "2024-01-01T00:05",
+        ),
+        (LocalDateTime, &[("year", Some(2024)), ("day", None)], ERR),
+        (LocalDateTime, &[("year", Some(2024)), ("hour", None)], ERR),
+        (
+            LocalDateTime,
+            &[("year", Some(2024)), ("minute", None)],
+            ERR,
+        ),
+        (
+            LocalDateTime,
+            &[("year", Some(2024)), ("second", None)],
+            ERR,
+        ),
+        (
+            LocalDateTime,
+            &[("year", Some(2024)), ("nanosecond", None)],
+            ERR,
+        ),
+        (DateTime, &[("year", None)], "0000-01-01T00:00Z"),
+        (
+            DateTime,
+            &[("year", Some(2024)), ("month", None)],
+            "2024-01-01T00:00Z",
+        ),
+        (DateTime, &[("year", Some(2024)), ("day", None)], ERR),
+        (DateTime, &[("year", Some(2024)), ("hour", None)], ERR),
+    ];
+    for (kind, entries, expected) in rows {
+        let fields: Vec<(&str, Value)> = entries
+            .iter()
+            .map(|(key, value)| (*key, value.map_or(Value::Null, Value::Int)))
+            .collect();
+        let map = component_map(&fields);
+        let got = super::construct::construct(*kind, Some(&map));
+        match (*expected, got) {
+            (ERR, Err(_)) => {}
+            (ERR, Ok(value)) => panic!(
+                "{kind:?} {entries:?}: expected a rejection, got {}",
+                value.iso_string()
+            ),
+            (iso, Ok(value)) => assert_eq!(value.iso_string(), iso, "{kind:?} {entries:?}"),
+            (iso, Err(error)) => panic!("{kind:?} {entries:?}: expected {iso}, got {error:?}"),
+        }
+    }
+}
+
+/// A null source key is rejected on every kind that carries it, beside other
+/// fields or alone (Neo4j 2026.11.0: 22N25).
+#[test]
+fn a_null_source_key_is_rejected_beside_other_fields() {
+    for (kind, entries) in [
+        (
+            ClockKind::Date,
+            vec![("year", Value::Int(2024)), ("date", Value::Null)],
+        ),
+        (
+            ClockKind::DateTime,
+            vec![("year", Value::Int(2024)), ("date", Value::Null)],
+        ),
+        (
+            ClockKind::DateTime,
+            vec![("year", Value::Int(2024)), ("datetime", Value::Null)],
+        ),
+        (
+            ClockKind::LocalDateTime,
+            vec![("year", Value::Int(2024)), ("datetime", Value::Null)],
+        ),
+        (
+            ClockKind::DateTime,
+            vec![("year", Value::Int(2024)), ("epochMillis", Value::Null)],
+        ),
+        (ClockKind::DateTime, vec![("epochSeconds", Value::Null)]),
+        (ClockKind::Date, vec![("date", Value::Null)]),
+        (
+            ClockKind::Time,
+            vec![("hour", Value::Int(1)), ("time", Value::Null)],
+        ),
+        (ClockKind::LocalTime, vec![("time", Value::Null)]),
+    ] {
+        let result = super::construct::construct(kind, Some(&component_map(&entries)));
+        assert!(result.is_err(), "{kind:?} {entries:?}: {result:?}");
     }
 }

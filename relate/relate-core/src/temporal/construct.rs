@@ -164,7 +164,11 @@ pub(super) fn date_from_week(year: i32, week: u32, dow: Weekday) -> Result<Naive
 /// literal fold consults this: a clock reading samples the clock, so folding
 /// it would bake a lowering-time instant into the plan.
 pub fn samples_clock(arg: &Value) -> bool {
-    matches!(arg, Value::Map(m) if field_rules::is_clock_reading(m))
+    let Value::Map(m) = arg else {
+        return false;
+    };
+    let defaulted = field_rules::null_components_as_defaults(m);
+    field_rules::is_clock_reading(defaulted.as_ref().unwrap_or(m))
 }
 
 /// The map-argument policy for a clock-capable kind: [`field_rules::validate_map`]
@@ -172,6 +176,8 @@ pub fn samples_clock(arg: &Value) -> bool {
 /// timezone-only map is the clock reading, every other map is the
 /// component-field map.
 fn construct_map(kind: ClockKind, m: &Fields) -> Result<Temporal> {
+    let defaulted = field_rules::null_components_as_defaults(m);
+    let m = defaulted.as_ref().unwrap_or(m);
     match field_rules::validate_map(kind, m)? {
         ValidatedMap::Epoch(field) => epoch_map(kind, m, field),
         ValidatedMap::Clock => clock::clock_from_map(kind, m),

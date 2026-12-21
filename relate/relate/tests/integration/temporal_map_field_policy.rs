@@ -16,7 +16,7 @@ use crate::common;
 use relate::Value;
 
 use common::fixtures::connection;
-use common::rows::{err_text, scalar_one, text};
+use common::rows::{assert_ce_rejection, err_text, scalar_one, text};
 
 /// B3: the lowercase epoch spelling is the same field as the camelCase one —
 /// it selects the epoch form and takes part in the exclusion. (Neo4j agrees:
@@ -65,18 +65,18 @@ fn a_non_temporal_source_field_is_rejected() {
     }
 }
 
-/// B5: a null-valued form field does not select the form, so it cannot shift
-/// the source date's year; the same field with a value does select it (the
-/// week form's ISO week-year default).
+/// B5: a null-valued form field counts as specified and takes its default, so
+/// `week: null` selects the week form at week 1 (the source date's ISO
+/// week-year); the same field with a value selects it at that week.
 #[test]
-fn a_null_form_field_does_not_select_the_form() {
+fn a_null_form_field_selects_its_form_at_the_default() {
     let mut c = connection();
     assert_eq!(
         text(
             &mut c,
             "RETURN toString(date({date: date('2021-01-01'), week: null})) AS x"
         ),
-        "2021-01-01"
+        "2020-01-03"
     );
     assert_eq!(
         text(
@@ -88,17 +88,16 @@ fn a_null_form_field_does_not_select_the_form() {
 }
 
 /// B6: the validator answers which epoch field is present and the reader
-/// reads exactly that one — a null-valued sibling neither wins the read nor
-/// fails it.
+/// reads exactly that one. A null-valued epoch key is a source the engine
+/// cannot construct, so it fails beside a valued sibling.
 #[test]
 fn the_selected_epoch_field_is_the_one_read() {
     let mut c = connection();
-    assert_eq!(
-        text(
-            &mut c,
-            "RETURN toString(datetime({epochMillis: null, epochSeconds: 5})) AS x"
-        ),
-        "1970-01-01T00:00:05Z"
+    assert_ce_rejection(
+        &mut c,
+        "RETURN datetime({epochMillis: null, epochSeconds: 5}) AS x",
+        "Cannot construct epochMillis from: NO_VALUE",
+        "ArgumentError",
     );
     assert_eq!(
         text(&mut c, "RETURN toString(datetime({epochseconds: 5})) AS x"),
@@ -189,20 +188,16 @@ fn a_civil_datetime_source_supplies_its_time_but_not_a_date() {
     assert!(err.contains("Cannot get the date of: +999999999"), "{err}");
 }
 
-/// RB3: the epoch router reads the same non-null presence notion as every
-/// other rule, so a null-valued epoch spelling neither selects the epoch form
-/// nor hides the component fields beside it. (Neo4j itself rejects the null
-/// epoch spelling; ignoring a null field is the engine's documented, stated
-/// divergence.)
+/// RB3: a null-valued epoch spelling is a source key the engine rejects, like
+/// Neo4j, whatever component fields sit beside it.
 #[test]
-fn a_null_epoch_field_leaves_the_component_form() {
+fn a_null_epoch_field_is_rejected_beside_component_fields() {
     let mut c = connection();
-    assert_eq!(
-        text(
-            &mut c,
-            "RETURN toString(datetime({epochMillis: null, year: 2020, month: 1, day: 1})) AS x"
-        ),
-        "2020-01-01T00:00:00Z"
+    assert_ce_rejection(
+        &mut c,
+        "RETURN datetime({epochMillis: null, year: 2020, month: 1, day: 1}) AS x",
+        "Cannot construct epochMillis from: NO_VALUE",
+        "ArgumentError",
     );
 }
 
