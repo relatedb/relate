@@ -194,15 +194,7 @@ impl Graph {
                 }
                 RedoOp::DropConstraint { name } => {
                     self.note_schema_change();
-                    self.catalog.lock().unwrap().drop_constraint(&name);
-                    self.theater
-                        .lock()
-                        .unwrap()
-                        .derived_constraints
-                        .remove(&name);
-                    self.legacy_unenforced.lock().unwrap().remove(&name);
-                    self.constraint_keys_drop(&name);
-                    self.invalidate_schema_snapshot();
+                    self.drop_named_constraint(&name);
                 }
                 RedoOp::CatalogDerivedConstraint { constraint } => {
                     self.note_schema_change();

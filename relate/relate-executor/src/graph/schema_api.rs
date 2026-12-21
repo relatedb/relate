@@ -230,6 +230,22 @@ impl Graph {
         }
         self.invalidate_schema_snapshot();
     }
+
+    /// Apply a `DropConstraint`: the catalog row, the derived-constraint and
+    /// legacy-unenforced records, and the constraint's key bookkeeping, then
+    /// the schema snapshot's invalidation. The name-keyed sibling of
+    /// [`Self::drop_named_index`].
+    pub(super) fn drop_named_constraint(&self, name: &str) {
+        self.catalog.lock().unwrap().drop_constraint(name);
+        self.theater
+            .lock()
+            .unwrap()
+            .derived_constraints
+            .remove(name);
+        self.legacy_unenforced.lock().unwrap().remove(name);
+        self.constraint_keys_drop(name);
+        self.invalidate_schema_snapshot();
+    }
 }
 
 #[cfg(test)]
