@@ -26,7 +26,7 @@ use relate_ir::{Direction, NodePattern, PathPattern};
 
 use crate::ctx::ExecCtx;
 use crate::exec::order_basis::OrderBasis;
-use crate::exec::ordered_source::{ordered_arm, ordered_node_id_arm, StartSource};
+use crate::exec::ordered_source::{ordered_start_source, StartSource};
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::{
     node_candidates_for_want, rel_list_binding, Binding, PathRow, RelFilter, RelHop, Selection,
@@ -423,25 +423,10 @@ fn resolve_start_source(
     let window = (start_scan && forced.is_none())
         .then(|| sink.node_window_basis())
         .flatten();
-    let walk = window
-        .as_ref()
-        .and_then(|basis| ordered_arm(graph, np, row, residual.conjuncts, params, basis));
-    let id_walk = if walk.is_none() {
-        window.as_ref().and_then(|basis| {
-            let (mut walk, exact_avail) =
-                ordered_node_id_arm(graph, np, row, residual.conjuncts, params, basis)?;
-            if let Some(avail) = exact_avail {
-                walk.try_skip_dense(graph, &caps, avail);
-            }
-            Some(walk)
-        })
-    } else {
-        None
-    };
-    let source = if let Some(walk) = walk {
-        StartSource::Walk(walk)
-    } else if let Some(id_walk) = id_walk {
-        StartSource::NodeIdWalk(id_walk)
+    let source = if let Some(source) =
+        ordered_start_source(graph, np, row, params, residual, &caps, window.as_ref())?
+    {
+        source
     } else if let Some(id) = forced {
         match forced_candidate(np, probe, id) {
             Some(ids) => StartSource::Ids(ids),

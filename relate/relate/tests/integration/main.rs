@@ -275,6 +275,7 @@ mod point_distance_parity;
 mod point_index;
 mod point_index_plan;
 mod point_list_crs;
+mod point_nearest_plan;
 mod pokec_fixture;
 mod predicate_list_coercion;
 mod procedure_validation;

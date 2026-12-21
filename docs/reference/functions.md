@@ -457,6 +457,11 @@ properties.
 A `POINT INDEX` accelerates both `point.withinBBox(prop, lo, hi)` and
 `point.distance(prop, center) < bound` predicates in a `WHERE` clause.
 
+On Cartesian 2D (SRID 7203) points it also serves the k nearest without a
+radius: `RETURN n.id AS id, point.distance(n.p, origin) AS d ORDER BY d, id
+LIMIT k` over one labelled node pattern with no `WHERE` (see the
+[geospatial guide](../guides/geospatial-queries.md#nearest-without-a-radius)).
+
 ## GQL / Neo4j extensions
 
 Implemented beyond the openCypher function set (Neo4j Cypher 25 / GQL alignment):

@@ -447,17 +447,26 @@ impl Graph {
         ts: u64,
         pred: &impl Fn(&Value) -> bool,
     ) -> bool {
-        self.nodes.get(&id).is_some_and(|vers| {
-            visible_version(&vers, ts).is_some_and(|ver| {
-                ver.live.has_labels(&self.interner, lids)
-                    && ver
-                        .live
-                        .props
-                        .view()
-                        .get(kid)
-                        .is_some_and(|v| pred(&v.to_owned()))
-            })
-        })
+        self.raw_node_value(id, lids, kid, ts)
+            .is_some_and(|value| pred(&value))
+    }
+
+    /// The `kid` value of `id`'s version visible at `ts`, when that version
+    /// carries every label in `lids` and the property: the value-returning
+    /// form of [`Self::raw_node_matches`] for a caller that classifies by it.
+    pub(in crate::graph) fn raw_node_value(
+        &self,
+        id: NodeId,
+        lids: &[LabelId],
+        kid: PropKeyId,
+        ts: u64,
+    ) -> Option<Value> {
+        let vers = self.nodes.get(&id)?;
+        let ver = visible_version(&vers, ts)?;
+        if !ver.live.has_labels(&self.interner, lids) {
+            return None;
+        }
+        ver.live.props.view().get(kid).map(|v| v.to_owned())
     }
 
     /// Re-check each posted candidate against the snapshot at `ts`: the

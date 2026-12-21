@@ -9,12 +9,13 @@ use relate_ir::{
 };
 use relate_names::SmallName;
 
+use super::classification::ProjectionFields;
 use super::scope::{names_output, reads_incoming_only};
 use crate::graph::Extremum;
 
 /// What a start-node or relationship candidate stream is ordered by — the first
 /// sort key of a window the walk may stop once it is full.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum OrderBasis {
     /// `id(var)` ascending (`Min`) or descending (`Max`): the order an
     /// id-ordered node or relationship scan delivers. A full window stops the
@@ -25,6 +26,16 @@ pub(crate) enum OrderBasis {
         var: SmallName,
         direction: Extremum,
         extra_vars: Vec<SmallName>,
+    },
+    /// All candidates through the kth distance, including the cutoff ties,
+    /// `k` being the page's `skip + limit`. The bound expressions stay
+    /// unresolved (like `origin`) until the arm evaluates them.
+    Nearest {
+        var: SmallName,
+        key: SmallName,
+        origin: Box<Expr>,
+        skip: Option<Box<Expr>>,
+        limit: Box<Expr>,
     },
     /// `var.key` from its smallest (`Min`) or largest (`Max`) end: the order a range index walk
     /// delivers its buckets in. A full window stops the walk at a bucket
@@ -41,9 +52,61 @@ impl OrderBasis {
     /// The node variable the basis orders.
     pub(crate) fn var(&self) -> &SmallName {
         match self {
-            OrderBasis::Id { var, .. } | OrderBasis::Property { var, .. } => var,
+            OrderBasis::Id { var, .. }
+            | OrderBasis::Nearest { var, .. }
+            | OrderBasis::Property { var, .. } => var,
         }
     }
+}
+
+/// The nearest shape: two aliased projections (the key property and its
+/// distance to a constant origin), ordered by the distance and optionally the
+/// property, with a constant page. Only the shape is decided here; the POINT
+/// pair serves it at run time (a missing or foreign value has a null distance
+/// that sorts after every real one).
+pub(super) fn nearest_basis(fields: &ProjectionFields<'_>) -> Option<OrderBasis> {
+    let ([id, distance], [first, rest @ ..]) = (fields.items, fields.order) else {
+        return None;
+    };
+    if fields.distinct
+        || fields.group_by.is_some()
+        || fields.where_clause.is_some()
+        || !first.ascending
+        || !matches!(&first.expr, Expr::Variable(v) if Some(v) == distance.alias.as_ref())
+    {
+        return None;
+    }
+    // The only tie-break the walk keeps whole is the projected property:
+    // every tie at the cutoff is read, so the window orders them.
+    match rest {
+        [] => {}
+        [second]
+            if second.ascending
+                && matches!(&second.expr, Expr::Variable(v) if Some(v) == id.alias.as_ref()) => {}
+        _ => return None,
+    }
+    let (var, _) = var_prop(&id.expr)?;
+    let args = crate::eval::named_call(&distance.expr, "point.distance", 2)?;
+    let (key, origin) = crate::eval::var_key_side(var, &args[0], &args[1])?;
+    if !origin.is_seek_const() {
+        let [Expr::Map(coords)] = crate::eval::named_call(origin, "point", 1)? else {
+            return None;
+        };
+        if coords.len() != 2 || !coords.iter().all(|(_, v)| v.is_seek_const()) {
+            return None;
+        }
+    }
+    let limit = fields.limit?;
+    if !limit.is_seek_const() || !fields.skip.is_none_or(Expr::is_seek_const) {
+        return None;
+    }
+    Some(OrderBasis::Nearest {
+        var: var.clone(),
+        key: key.clone(),
+        origin: Box::new(origin.clone()),
+        skip: fields.skip.map(|skip| Box::new(skip.clone())),
+        limit: Box::new(limit.clone()),
+    })
 }
 
 /// The basis a clause's `ORDER BY` names, when a candidate stream of that

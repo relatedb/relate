@@ -89,6 +89,11 @@ pub(crate) struct PointIndex {
     pts: HashMap<NodeId, (i32, f64, f64)>,
     tree: PointTree,
     dirty: HashSet<NodeId>,
+    /// Posted leaves the nearest walk found dead at the latest snapshot (a
+    /// delete or a label/property removal posts no dirty mark, and the
+    /// drain reposts a dead node's old version). The walk skips them; a
+    /// dirty re-post of the node clears the entry.
+    nearest_stale: HashSet<NodeId>,
     /// Sticky: a posted point carried a negative height. Heights enter the
     /// residual's distance with a +height radial multiplier, so a negative
     /// height can shrink the great-circle term — no bounded envelope is
@@ -101,6 +106,10 @@ pub(crate) struct PointIndex {
     /// band's |Δlat| bound — no bounded envelope is sound then, and
     /// distance seeks fall back to the full posting set.
     has_out_of_domain_latitude: bool,
+    /// Sticky: a posted Cartesian-2D point carried a height. A scan raises
+    /// `InvalidPoint` on it, so the nearest walk, which would step around
+    /// it, declines and leaves the error to the scan.
+    has_malformed_cartesian_2d: bool,
 }
 
 impl PointIndex {
@@ -160,7 +169,10 @@ impl DrainState for PointIndex {
     }
 }
 
+/// The one unposting path: the point, its leaf, and any remembered dead-leaf
+/// mark (a re-post or an unposting decides the node afresh).
 fn point_remove_node(st: &mut PointIndex, id: NodeId) {
+    st.nearest_stale.remove(&id);
     if let Some((_, x, y)) = st.pts.remove(&id) {
         if let Some(leaf) = leaf_of(id, x, y) {
             st.tree.remove_leaf(&leaf);
@@ -181,6 +193,9 @@ pub(crate) fn point_insert(
     if z.is_some_and(|z| z < 0.0) {
         st.has_negative_height = true;
     }
+    if crate::spatial::is_malformed_cartesian_2d(srid, z) {
+        st.has_malformed_cartesian_2d = true;
+    }
     if is_geographic(srid) && !latitude_in_domain(y) {
         st.has_out_of_domain_latitude = true;
     }
@@ -188,6 +203,11 @@ pub(crate) fn point_insert(
         st.tree.insert_leaf(leaf);
     }
 }
+
+#[path = "point_nearest.rs"]
+mod nearest;
+
+pub(crate) use nearest::MAX_K as NEAREST_MAX_K;
 
 struct TreeSeek<'a> {
     tree: &'a RTree<PointLeaf>,

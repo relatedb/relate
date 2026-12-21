@@ -437,6 +437,17 @@ fn required_coordinate(keys: &Keys, key: &str) -> Result<f64> {
     coordinate(keys, key)?.ok_or_else(|| coordinate_type_error(key))
 }
 
+/// A Cartesian-2D point carrying a height: a stored point whose srid
+/// contradicts its dimension, which `point.distance` raises on
+/// (`InvalidPoint`). Only a verbatim-storing path can produce one.
+pub(crate) fn is_malformed_cartesian_2d(srid: i32, z: Option<f64>) -> bool {
+    srid == Srid::Cartesian2D.code() && z.is_some()
+}
+
+pub(crate) fn finite_cartesian_2d(p: &relate_core::PointValue) -> bool {
+    p.srid == Srid::Cartesian2D.code() && p.z.is_none() && p.x.is_finite() && p.y.is_finite()
+}
+
 /// A point's two horizontal coordinates, `[x, y]` (longitude, latitude).
 fn xy(p: &relate_core::PointValue) -> [f64; 2] {
     [p.x, p.y]
@@ -506,7 +517,7 @@ fn inconsistent_dimension(srid: i32) -> Error {
 /// `Math.max` propagates it, so a NaN coordinate yields NaN distance rather
 /// than a fabricated zero. Hoisted out of the fold so the fold stays a plain
 /// per-axis maximum.
-fn pythagoras<const N: usize>(a: &[f64; N], b: &[f64; N]) -> f64 {
+pub(crate) fn pythagoras<const N: usize>(a: &[f64; N], b: &[f64; N]) -> f64 {
     if a.iter().zip(b).any(|(x, y)| (x - y).is_nan()) {
         return f64::NAN;
     }
@@ -577,7 +588,7 @@ fn has_null_argument(vals: &[Value], arity: usize) -> bool {
 /// CRS-family mismatch is null, not a number). The one distance core: the
 /// `point.distance` builtin and the `SpatialSeek::Distance` index seek over
 /// its comparison form both ride it.
-fn distance_between(
+pub(crate) fn distance_between(
     a: &relate_core::PointValue,
     b: &relate_core::PointValue,
 ) -> Result<Option<f64>> {

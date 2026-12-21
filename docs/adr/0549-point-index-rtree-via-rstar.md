@@ -90,3 +90,12 @@ unchanged `PointIndex` / `DrainState` contract:
 - The doc language ("R-tree point indexes") becomes accurate.
 - The tree enables a future k-nearest-neighbour syntax (not shipped here).
 - 3D/z stays in the residual (the envelope is 2D), unchanged.
+
+## Later references
+
+[ADR-0991](./0991-exact-nearest-over-the-point-index.md) ships the
+nearest-neighbour path this ADR said the tree enables: an exact
+`ORDER BY point.distance(..) LIMIT k` served by a best-first walk of this
+tree, as a candidate source for the ordered window. The tree, the reverse
+map and the drain are unchanged; the walk adds a leaf revalidation and a
+dead-leaf unposting step on top of the drain.

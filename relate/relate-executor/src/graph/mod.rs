@@ -146,6 +146,7 @@ pub(crate) use contains_memo::CONTAINS_SAMPLE_BOUND;
 pub use declared::StringIndex;
 #[cfg(test)]
 pub(crate) use declared::WalkOutcome;
+pub(crate) use declared::NEAREST_MAX_K;
 pub(crate) use declared::{
     spatial_holds, trigram_count, Extremum, OrderedPostedWalk, OrderedWalkStart, SpatialSeek,
     StringSeek,
