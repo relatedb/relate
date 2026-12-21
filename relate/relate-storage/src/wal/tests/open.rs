@@ -344,10 +344,97 @@ fn short_magic_repair_requires_clean_predecessor() {
     }
 }
 
-/// A short *closed* segment is corruption, not a torn rotate: the repair
-/// only ever touches the highest segment.
 #[test]
-fn short_magic_repair_refuses_short_closed_segment() {
+fn empty_closed_segment_after_relaxed_rotation_recovers() {
+    let vfs = wal_with_empty_closed_segment();
+    let wal = Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 0).unwrap();
+    assert_eq!(wal.lsn, 1);
+    let recs = wal.replay(0).unwrap();
+    assert_eq!(recs.len(), 1);
+    assert_eq!(recs[0].lsn, 1);
+}
+
+#[test]
+fn readonly_open_recovers_over_an_empty_closed_segment() {
+    let vfs = wal_with_empty_closed_segment();
+    let wal =
+        Wal::open_readonly(vfs as Arc<dyn Vfs>, "wal", 0, Error::WAL_PAYLOAD_CAP_BYTES).unwrap();
+    assert_eq!(wal.lsn, 1);
+    assert_eq!(wal.replay(0).unwrap().len(), 1);
+}
+
+#[test]
+fn non_magic_short_closed_segment_still_fails_open() {
+    let vfs = wal_with_empty_closed_segment();
+    vfs.open("wal/00000002.log", VfsOpen::create_truncate())
+        .unwrap()
+        .write_all(b"XYZ")
+        .unwrap();
+    let err = open_error(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal");
+    assert!(matches!(err, Error::Storage(_)), "{err}");
+    assert!(err.to_string().contains("truncated WAL magic"), "{err}");
+    assert_eq!(
+        crate::vfs::read_to_vec(&*vfs, "wal/00000002.log").unwrap(),
+        b"XYZ"
+    );
+}
+
+#[test]
+fn checkpoint_pin_skips_a_frameless_closed_tail() {
+    let vfs = wal_with_empty_closed_segment();
+    let mut wal = Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 0).unwrap();
+    assert_eq!(wal.checkpoint_pin().0, 1);
+    wal.append_record(2, &[]).unwrap();
+    wal.rotate().unwrap();
+    assert_eq!(wal.checkpoint_pin().0, 2);
+}
+
+#[test]
+fn recycling_removes_an_empty_closed_segment() {
+    let vfs = wal_with_empty_closed_segment();
+    let mut wal = Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 0).unwrap();
+    wal.append_record(2, &[]).unwrap();
+    assert_eq!(wal.checkpoint_pin().0, 1);
+    wal.recycle(1).unwrap();
+    assert!(!vfs.exists("wal/00000001.log").unwrap());
+    assert!(!vfs.exists("wal/00000002.log").unwrap());
+    assert_eq!(
+        wal.replay(0)
+            .unwrap()
+            .iter()
+            .map(|r| r.lsn)
+            .collect::<Vec<_>>(),
+        vec![2]
+    );
+}
+
+/// A short *closed* segment is skipped as frameless only when its contents
+/// are a proper magic prefix (a torn relaxed rotation); any other short
+/// content is corruption and stays a hard error.
+#[test]
+fn short_closed_segment_magic_prefix_is_frameless_and_other_content_fails() {
+    // Non-prefix content on the closed segment is corruption, not a torn
+    // rotation: the open fails and leaves the bytes alone.
+    let vfs = Arc::new(MemoryVfs::new());
+    vfs.create_dir_all("wal").unwrap();
+    vfs.open("wal/00000001.log", VfsOpen::create_truncate())
+        .unwrap()
+        .write_all(b"XYZ")
+        .unwrap();
+    write_magic(&*vfs, "wal/00000002.log", MAGIC, true).unwrap();
+    let err = open_error(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal");
+    assert!(
+        err.to_string().contains("truncated WAL magic"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        crate::vfs::read_to_vec(&*vfs, "wal/00000001.log").unwrap(),
+        b"XYZ"
+    );
+
+    // A proper magic prefix on the closed segment is a torn relaxed
+    // rotation: it holds no frame, is skipped, and the open succeeds over
+    // the healthy highest segment.
     let vfs = Arc::new(MemoryVfs::new());
     vfs.create_dir_all("wal").unwrap();
     vfs.open("wal/00000001.log", VfsOpen::create_truncate())
@@ -355,10 +442,9 @@ fn short_magic_repair_refuses_short_closed_segment() {
         .write_all(&MAGIC[..3])
         .unwrap();
     write_magic(&*vfs, "wal/00000002.log", MAGIC, true).unwrap();
-    assert!(
-        Wal::open(vfs, "wal", 0).is_err(),
-        "closed segment cannot be repaired"
-    );
+    let wal = Wal::open(vfs as Arc<dyn Vfs>, "wal", 0).unwrap();
+    assert_eq!(wal.lsn, 0);
+    assert!(wal.replay(0).unwrap().is_empty());
 }
 
 #[test]

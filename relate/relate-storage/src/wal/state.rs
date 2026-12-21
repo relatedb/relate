@@ -11,11 +11,19 @@ const READ_ONLY_ERR: &str = "database is read-only";
 const RELEASED_HISTORY_ERR: &str = "the WAL source was released (an ephemeral open): the record \
     history below the loaded LSN left with it";
 
+/// The high-water mark of a segment that delivered frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SegmentHigh {
+    pub(super) max_lsn: u64,
+    pub(super) commit_ts: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ClosedSegment {
     pub(super) seg_id: u32,
-    pub(super) max_lsn: u64,
-    pub(super) commit_ts: u64,
+    /// `None` = frameless: a torn relaxed rotation, or a segment that
+    /// scanned clean with no records.
+    pub(super) high: Option<SegmentHigh>,
 }
 
 pub(super) struct WalSource {
@@ -160,7 +168,7 @@ impl WritableWal {
             .closed
             .iter()
             .copied()
-            .partition(|seg| seg.max_lsn <= checkpoint_lsn);
+            .partition(|seg| seg.high.is_none_or(|h| h.max_lsn <= checkpoint_lsn));
         for seg in dead {
             let path = super::scan::segment_path(&self.source.prefix, seg.seg_id);
             if let Err(e) = self.source.vfs.remove_file(&path) {

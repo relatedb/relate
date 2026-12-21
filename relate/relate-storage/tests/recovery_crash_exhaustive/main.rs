@@ -315,11 +315,29 @@ fn inv_dur_1_a_torn_first_segment_creation_recovers_empty() {
     );
 }
 
-/// H7 (INV-DUR-1): two relaxed rotations can leave an empty segment below the
-/// highest.
+/// Two relaxed rotations can leave an empty closed segment below the highest;
+/// the open skips it as frameless and recovers the commits before it.
 #[test]
-fn inv_dur_1_h7_relaxed_rotations_empty_segment_confirmed() {
-    assert_reproduces(entry(Hyp::H7));
+fn inv_dur_1_an_empty_closed_segment_recovers() {
+    let found = explore(
+        &[
+            Step::AppendA,
+            Step::RotateRelaxed,
+            Step::AppendA,
+            Step::RotateRelaxed,
+        ],
+        SnapshotCodecKind::Json,
+        Disk::Memory,
+        &PersistenceBound::default(),
+        Depth::Recovery,
+        &mut Seen::default(),
+    );
+    if let Some(bad) = found
+        .iter()
+        .find(|l| l.hyp.is_none() || l.finding.kinds.contains(&Kind::OpenFailed))
+    {
+        panic!("an empty closed segment failed to recover: {bad:#?}");
+    }
 }
 
 /// Every expected failure names the tracking record it waits on.
@@ -565,8 +583,7 @@ fn inv_dur_2_canary_a_fixpoint_finding_on_a_hole_image_is_not_h1() {
 
 /// A hole needs the step that causes it: the same image shape from a
 /// sequence without a relaxed rotation (H1) or without a rotation after a
-/// restart (H8) is a new failure; so is an empty segment below the highest
-/// from a sequence that never rotated relaxed (H7).
+/// restart (H8) is a new failure.
 #[test]
 fn inv_dur_3_canary_a_defect_shape_without_its_enabling_step_is_not_listed() {
     let bound = PersistenceBound::default();
@@ -591,27 +608,6 @@ fn inv_dur_3_canary_a_defect_shape_without_its_enabling_step_is_not_listed() {
         verdict(&run8, &no_rotation, &real8),
         None,
         "H8 without a rotation"
-    );
-    let h7_steps = [
-        Step::AppendA,
-        Step::RotateRelaxed,
-        Step::AppendA,
-        Step::RotateRelaxed,
-    ];
-    let (run7, real7) = listed_finding(&h7_steps, Hyp::H7, &bound);
-    assert_eq!(verdict(&run7, &h7_steps, &real7), Some(Hyp::H7));
-    let strict = [Step::AppendA, Step::Rotate, Step::AppendA, Step::Rotate];
-    assert_eq!(
-        verdict(&run7, &strict, &real7),
-        None,
-        "H7 without RotateRelaxed"
-    );
-    let mut extra = real7.clone();
-    extra.kinds.insert(Kind::StateMismatch);
-    assert_eq!(
-        verdict(&run7, &h7_steps, &extra),
-        None,
-        "H7 with a foreign kind"
     );
 }
 

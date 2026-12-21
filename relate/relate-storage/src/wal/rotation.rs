@@ -8,7 +8,7 @@
 use relate_core::{Error, Result};
 
 use super::scan::{open_append, segment_path, write_magic};
-use super::{BarrierMode, ClosedSegment, Wal, MAGIC};
+use super::{BarrierMode, ClosedSegment, SegmentHigh, Wal, MAGIC};
 
 #[derive(Clone, Copy)]
 enum RotationSync {
@@ -74,10 +74,15 @@ impl Wal {
             (w.seg_id, issued)
         };
         self.record_barrier(barrier_issued);
+        // `self.commits > 0` is the live spelling of the scan's
+        // `scan.hint.is_some()`: a segment that delivered no frames has no
+        // high-water mark.
         let closed = ClosedSegment {
             seg_id: closed_id,
-            max_lsn: self.lsn,
-            commit_ts: self.last_commit_ts,
+            high: (self.commits > 0).then_some(SegmentHigh {
+                max_lsn: self.lsn,
+                commit_ts: self.last_commit_ts,
+            }),
         };
         self.swap_to_fresh_segment(sync)?;
         self.state.active_writable_mut()?.source.closed.push(closed);

@@ -142,7 +142,9 @@ fn walk_follow_segments(
         }
         let path = segment_path(ctx.prefix, seg);
         let active = active_id == seg;
-        if active && is_torn_short_magic(ctx.vfs, &path)? {
+        // A torn-short segment, highest or closed, holds no frames: skipping
+        // it delivers zero records and cannot open an LSN gap.
+        if is_torn_short_magic(ctx.vfs, &path)? {
             continue;
         }
         let (recs, end) = read_seg_limited(

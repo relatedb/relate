@@ -528,13 +528,17 @@ impl Wal {
         self.new_segment_magic.holds_ontology()
     }
 
-    /// LSN and `commit_ts` of the latest closed segment.
+    /// LSN and `commit_ts` of the latest framed closed segment, or the WAL
+    /// tip when no closed segment delivered frames.
     pub fn checkpoint_pin(&self) -> (u64, u64) {
         self.state
             .closed()
-            .last()
-            .map(|seg| (seg.max_lsn, seg.commit_ts))
-            .unwrap_or((self.lsn, self.last_commit_ts))
+            .iter()
+            .rev()
+            .find_map(|seg| seg.high)
+            .map_or((self.lsn, self.last_commit_ts), |h| {
+                (h.max_lsn, h.commit_ts)
+            })
     }
 
     /// Delete closed segments with `lsn <= checkpoint_lsn`.
@@ -556,8 +560,8 @@ pub(crate) use open::empty_memory_wal_vfs;
 pub(crate) use scan::parse_seg_name;
 use scan::*;
 use state::{
-    BarrierMode, ClosedSegment, FollowSource, ReadOnlyWal, WalSource, WalState, WritableHealth,
-    WritableSegment, WritableWal,
+    BarrierMode, ClosedSegment, FollowSource, ReadOnlyWal, SegmentHigh, WalSource, WalState,
+    WritableHealth, WritableSegment, WritableWal,
 };
 
 use encoded::StampedOps;

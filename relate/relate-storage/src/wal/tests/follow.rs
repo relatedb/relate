@@ -60,6 +60,35 @@ fn poll_follow_tolerates_a_short_highest_segment() {
     assert!(matches!(follower.poll_follow(0).unwrap(), WalCatchUp::Idle));
 }
 
+#[test]
+fn records_after_pages_over_an_empty_closed_segment() {
+    let vfs = wal_with_empty_closed_segment();
+    let mut wal = Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 0).unwrap();
+    let mut lsns = Vec::new();
+    loop {
+        let from = lsns.last().copied().unwrap_or(0);
+        let page = wal.records_after(from, 1).unwrap();
+        if page.is_empty() {
+            break;
+        }
+        lsns.extend(page.iter().map(|r| r.lsn));
+    }
+    assert_eq!(lsns, vec![1]);
+}
+
+/// A page hint below a frameless closed segment must not scan it: the
+/// hinted read crosses the empty segment to the active segment's record.
+#[test]
+fn records_after_hint_crosses_an_empty_closed_segment() {
+    let vfs = wal_with_empty_closed_segment();
+    let mut wal = Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 0).unwrap();
+    wal.append_record(2, &[]).unwrap();
+    let first = wal.records_after(0, 1).unwrap();
+    assert_eq!(first.iter().map(|r| r.lsn).collect::<Vec<_>>(), vec![1]);
+    let second = wal.records_after(1, 1).unwrap();
+    assert_eq!(second.iter().map(|r| r.lsn).collect::<Vec<_>>(), vec![2]);
+}
+
 /// A read-only open over an empty WAL whose highest segment is short must
 /// not leave a cursor under the magic, or every later poll fails the offset
 /// check even after the writer repairs the segment.

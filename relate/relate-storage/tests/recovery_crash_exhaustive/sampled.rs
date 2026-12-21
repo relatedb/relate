@@ -13,13 +13,11 @@
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
 use relate_storage::SnapshotCodecKind;
-use relate_test_support::crash_vfs::{crash_image, PersistenceBound};
+use relate_test_support::crash_vfs::PersistenceBound;
 
 use crate::driver::{check_last_step, Located, Scope};
-use crate::explain::{
-    rotates_after_a_restart, uses_relaxed_rotation, wal_segments, Hyp, EXPECTED_FAILURES,
-};
-use crate::oracle::{Depth, Disk, Kind, Seen};
+use crate::explain::{rotates_after_a_restart, uses_relaxed_rotation, Hyp, EXPECTED_FAILURES};
+use crate::oracle::{Depth, Disk, Seen};
 use crate::sut::{epoch_steps, Run, Step, Stop, CUT_ALPHABET};
 
 /// The seed every pull-request run draws from.
@@ -103,55 +101,7 @@ struct SampledFailure {
     shows: fn(&Run, &[Step], &Located) -> bool,
 }
 
-const SAMPLED_FAILURES: [SampledFailure; 1] = [SampledFailure {
-    ticket: "REL8-4037",
-    summary: "a restart adopts a segment whose magic was written but never synced, so a power loss leaves a store whose highest segment is shorter than the magic and fails to open",
-    witness: &[
-        Op::Plain(Step::Sync),
-        Op::Plain(Step::AppendA),
-        Op::Killed(Step::Rotate, 3),
-        Op::Plain(Step::AppendA),
-        Op::Plain(Step::Restart),
-        Op::Plain(Step::Rotate),
-    ],
-    shows: opens_on_a_sub_magic_highest_segment_after_a_restart,
-}];
-
-/// The signature of REL8-4037: the only kind is a failed open, some WAL
-/// segment of the image is shorter than the magic (the adopted segment, whose
-/// magic a power loss took, or one a later rotation left beside it), and the
-/// epoch holds a restart but no relaxed rotation (that is H7's). A failed open
-/// on any other image, or from a sequence with no restart, is a different
-/// failure.
-fn opens_on_a_sub_magic_highest_segment_after_a_restart(
-    run: &Run,
-    steps: &[Step],
-    located: &Located,
-) -> bool {
-    let finding = &located.finding;
-    if finding.kinds.len() != 1 || !finding.kinds.contains(&Kind::OpenFailed) {
-        return false;
-    }
-    // Without a restart there is no adopted segment; with a relaxed rotation
-    // the empty segment is H7's.
-    let epoch = epoch_steps(steps);
-    if !epoch.contains(&Step::Restart) || epoch.contains(&Step::RotateRelaxed) {
-        return false;
-    }
-    let image = finding.inner.clone().unwrap_or_else(|| {
-        crash_image(
-            &run.vfs.trace(),
-            finding.at,
-            &finding.persistence,
-            &finding.policy,
-        )
-        .expect("crash image of a recorded trace")
-    });
-    let segments = wal_segments(&image);
-    segments
-        .iter()
-        .any(|(_, len)| *len < relate_storage::MAGIC.len())
-}
+const SAMPLED_FAILURES: [SampledFailure; 0] = [];
 
 /// What a sampled sequence left: the run, the sequence it took and the
 /// findings of its last step no listed hole defect explains.

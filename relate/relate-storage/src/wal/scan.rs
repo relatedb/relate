@@ -6,7 +6,7 @@ use relate_engine_api::RedoOp;
 
 use crate::vfs::{atomic_write_stream, virt_join, virt_parent, Vfs, VfsFile, VfsOpen};
 
-use super::{ClosedSegment, SegmentMagic, WalCursor, WalRecord, MAGIC};
+use super::{ClosedSegment, SegmentHigh, SegmentMagic, WalCursor, WalRecord, MAGIC};
 
 /// The id of a brand-new WAL's first segment — the one name for the fact
 /// `write_empty_segment` writes, `Wal::open`'s no-segment branch pushes,
@@ -158,9 +158,15 @@ pub(super) fn scan_dir(
     let ids = list_segment_ids(vfs, prefix)?;
     let mut last_ts = 0;
     for id in &ids {
+        let path = segment_path(prefix, *id);
+        // A frameless segment (a torn relaxed rotation shorter than the
+        // magic) holds no frame; skipping it loses nothing.
+        if is_torn_short_magic(vfs, &path)? {
+            continue;
+        }
         scan_seg(
             vfs,
-            &segment_path(prefix, *id),
+            &path,
             0,
             ScanWindow {
                 from_lsn,
@@ -194,11 +200,14 @@ pub(super) fn records_after_inventory(
 
     let mut segs = Vec::new();
     for seg in f.closed {
+        let Some(high) = &seg.high else {
+            continue;
+        };
         if let Some(h) = hint {
             if seg.seg_id < h.seg_id {
                 continue;
             }
-        } else if seg.max_lsn <= from_lsn {
+        } else if high.max_lsn <= from_lsn {
             continue;
         }
         segs.push(seg.seg_id);
@@ -219,10 +228,10 @@ pub(super) fn records_after_inventory(
             f.closed
                 .iter()
                 .rev()
-                .find(|seg| seg.seg_id < *first)
-                .map(|seg| seg.commit_ts)
+                .filter(|seg| seg.seg_id < *first)
+                .find_map(|seg| seg.high)
         })
-        .unwrap_or(0);
+        .map_or(0, |h| h.commit_ts);
     for seg in segs {
         if out.len() >= limit {
             break;
@@ -606,9 +615,13 @@ pub(super) fn scan_segments(
     })
 }
 
-/// Closed segments scan identically in both modes: no short-header
-/// handling, no commit counting, no active-tail bookkeeping. Each yields its
-/// inventory row (id, max LSN, max commit timestamp).
+/// Closed segments scan identically in both modes: no commit counting, no
+/// active-tail bookkeeping. A closed segment shorter than the magic — empty
+/// or a proper magic prefix — is a torn relaxed rotation: it can hold no
+/// frame, so its inventory row is frameless (`high: None`) and it is never
+/// scanned; any other short content stays `scan_seg`'s hard error. Each
+/// scanned segment yields its inventory row (id, high-water mark when it
+/// delivered frames).
 fn scan_closed_segments(
     vfs: &dyn Vfs,
     prefix: &str,
@@ -619,6 +632,13 @@ fn scan_closed_segments(
     let mut closed = Vec::with_capacity(closed_ids.len());
     for &id in closed_ids {
         let path = segment_path(prefix, id);
+        if is_torn_short_magic(vfs, &path)? {
+            closed.push(ClosedSegment {
+                seg_id: id,
+                high: None,
+            });
+            continue;
+        }
         let scan = scan_seg(
             vfs,
             &path,
@@ -632,11 +652,12 @@ fn scan_closed_segments(
             |_| Ok(()),
         )?;
         recovery.absorb(&scan, &path);
-        let (max_lsn, commit_ts) = scan.hint.map_or((0, 0), |hint| (hint.lsn, hint.commit_ts));
         closed.push(ClosedSegment {
             seg_id: id,
-            max_lsn,
-            commit_ts,
+            high: scan.hint.map(|hint| SegmentHigh {
+                max_lsn: hint.lsn,
+                commit_ts: hint.commit_ts,
+            }),
         });
     }
     Ok(closed)

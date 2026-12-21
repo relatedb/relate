@@ -335,6 +335,22 @@ fn wal_short_active_header_replays_prefix_and_is_removed() {
     assert_eq!(wal.replay(0).unwrap().len(), 2);
 }
 
+/// The WAL image two relaxed rotations leave when the second rotation's
+/// closed segment lost its contents: segment 1 holds record 1, closed
+/// segment 2 is empty, and active segment 3 is empty.
+fn wal_with_empty_closed_segment() -> Arc<MemoryVfs> {
+    let vfs = Arc::new(MemoryVfs::new());
+    let mut wal = Wal::open(Arc::clone(&vfs) as Arc<dyn Vfs>, "wal", 0).unwrap();
+    wal.append_record(1, &[]).unwrap();
+    wal.rotate_relaxed().unwrap();
+    wal.append_record(2, &[]).unwrap();
+    wal.rotate_relaxed().unwrap();
+    drop(wal);
+    vfs.open("wal/00000002.log", VfsOpen::create_truncate())
+        .unwrap();
+    vfs
+}
+
 struct AppendFaultVfs {
     inner: MemoryVfs,
     fail_write: Arc<AtomicBool>,

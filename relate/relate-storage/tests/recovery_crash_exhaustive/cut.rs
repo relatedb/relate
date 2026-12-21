@@ -111,16 +111,16 @@ fn inv_dur_1_canary_a_resurrected_frame_is_a_state_mismatch() {
 /// replays a commit its snapshot already holds: with the commit's frame
 /// surviving the segment closes at its LSN (the pin is the store's LSN), and
 /// with the frame lost (the live restart adopted the segment as synced, H8)
-/// the pin is 0 under a snapshot holding the commit but no frame is left to
-/// replay. Either way the images before and after the recycle open to the one
-/// node (the stale pin of ADR-0985 decision 4 is a label, not a double apply).
+/// the pin is the WAL tip under a snapshot holding the commit but no frame is
+/// left to replay. Either way the pin is the store's LSN and the images before
+/// and after the recycle open to the one node (applied once).
 #[test]
 fn inv_dur_1_a_checkpoint_after_a_recovered_recycle_does_not_apply_a_commit_twice() {
     use Step::*;
-    for (steps, frame_survives) in [
-        (vec![AppendA, Sync, Checkpoint, PowerCut], true),
-        (vec![AppendA, Sync, Restart, Checkpoint, PowerCut], true),
-        (vec![AppendA, Restart, Checkpoint, PowerCut], false),
+    for steps in [
+        vec![AppendA, Sync, Checkpoint, PowerCut],
+        vec![AppendA, Sync, Restart, Checkpoint, PowerCut],
+        vec![AppendA, Restart, Checkpoint, PowerCut],
     ] {
         let mut run = Run::on_memory(SnapshotCodecKind::Json);
         for step in &steps {
@@ -128,8 +128,7 @@ fn inv_dur_1_a_checkpoint_after_a_recovered_recycle_does_not_apply_a_commit_twic
         }
         assert!(run.stopped().is_none(), "{steps:?}");
         let published = run.checkpoint_the_live_graph();
-        let expected_pin = if frame_survives { published.head } else { 0 };
-        assert_eq!(published.pin, expected_pin, "{steps:?}");
+        assert_eq!(published.pin, published.head, "{steps:?}");
         let expected = crate::state_support::state_json(&run.model.prefix_graph(published.head));
         for (name, img) in [
             ("before the recycle", published.before_recycle),
@@ -146,10 +145,10 @@ fn inv_dur_1_a_checkpoint_after_a_recovered_recycle_does_not_apply_a_commit_twic
     }
 }
 
-/// The stale-pin stop is stated, not silent: the checkpoint after a recovery
-/// that brought a recycled segment back is the one place the tier stops.
+/// A checkpoint after a recovery over a frameless closed tail pins the WAL
+/// tip (the checkpoint's LSN), not a frameless row, so the run does not stop.
 #[test]
-fn inv_dur_1_a_checkpoint_at_a_stale_pin_is_a_counted_stop() {
+fn inv_dur_1_a_checkpoint_after_a_recovered_recycle_is_not_a_stale_pin() {
     use Step::*;
     let mut run = Run::on_memory(SnapshotCodecKind::Json);
     for step in [AppendA, Restart, Checkpoint, PowerCut] {
@@ -157,5 +156,5 @@ fn inv_dur_1_a_checkpoint_at_a_stale_pin_is_a_counted_stop() {
     }
     assert_eq!(run.stopped(), None);
     run.apply(Checkpoint);
-    assert_eq!(run.stopped(), Some(Stop::StalePin));
+    assert_eq!(run.stopped(), None);
 }
