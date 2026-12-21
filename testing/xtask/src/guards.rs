@@ -97,6 +97,10 @@ const NOT_GUARDS: &[(&str, &str)] = &[
         "check-package",
         "packages the facade and builds it (release dry run), not a repository guard",
     ),
+    (
+        "corpus",
+        "bug-corpus tooling (ADR-0995): lint is checked by its own tests; materialize and verify build a throwaway tree and run suites, a monthly lane, not a tree guard",
+    ),
 ];
 
 pub(crate) const CHECK_GUARDS_HELP: &str = "\

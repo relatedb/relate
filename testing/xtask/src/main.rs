@@ -3,6 +3,7 @@
 mod boundaries;
 mod cfg_test;
 mod committed_list;
+mod corpus;
 mod dup;
 mod fixture_sync;
 mod gate_change;
@@ -33,6 +34,7 @@ Usage: cargo xtask <COMMAND> [OPTIONS]
 Commands:
   check-boundaries  Check workspace dependency edges against ADR-0103 rules R1-R5, R7-R9
   check-package     Package the `relate` facade and build the extracted crate against the workspace
+  corpus            Bug-corpus tooling: lint, materialize, verify (ADR-0995)
   gate-change       Report gate-weakening lines in the diff; advisory, never fails
   dup               Report clones a change introduced; advisory, never fails (ADR-0965)
   lint-baseline     Hold the `#[expect]` waiver count to the committed baseline (ADR-0963)
@@ -129,6 +131,7 @@ fn main() -> ExitCode {
         Some("shape") => shape::run(&args),
         Some("gate-change") => gate_change::run(&args),
         Some("dup") => dup::run(&args),
+        Some("corpus") => corpus::run(&args[1..]),
         Some("check-unsafe") => subcommand(&args, CHECK_UNSAFE_HELP, check_unsafe),
         Some("lint-baseline") => lint_baseline::run(&args),
         Some("check-invariants") => invariants::run(&args),

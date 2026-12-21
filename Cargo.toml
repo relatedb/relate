@@ -11,7 +11,8 @@ members = ["relate/*", "surfaces/*", "testing/*", "extensions/*"]
 # the fork. It builds standalone in its own report-only CI lane
 # (.github/workflows/vortex-lab.yml), keeps its own Cargo.lock, and the repo
 # pin (1.99.1) already clears the fork's 1.95 floor.
-exclude = ["testing/expand-workload", "testing/jepsen", "testing/relate-vortex-lab"]
+# testing/bug-corpus is plain reviewed files (ADR-0995), never a crate.
+exclude = ["testing/bug-corpus", "testing/expand-workload", "testing/jepsen", "testing/relate-vortex-lab"]
 # Deliberately outside the default set (plain `cargo build` / `cargo test`
 # skips them): surfaces/relate-python is a pyo3 cdylib linked through
 # maturin, testing/xtask backs the `cargo xtask` maintenance command, and

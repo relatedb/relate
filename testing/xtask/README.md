@@ -16,6 +16,7 @@ cargo xtask gate-change
 cargo xtask dup
 cargo xtask lint-baseline
 cargo xtask check-guards
+cargo xtask corpus lint
 ```
 
 ```text
@@ -32,6 +33,7 @@ Usage: cargo xtask <COMMAND> [OPTIONS]
 | `shape` | Code-shape gate: file-length ratchet and double public path (ADR-0958) |
 | `check-guards` | Run every repository guard from one table (`--list`, `--only NAME`, `--base REF`, `--tree-only`); none stops the others |
 | `lint-baseline` | Lint-waiver gate: the `#[expect]` count per crate and lint only shrinks (ADR-0963) |
+| `corpus` | Bug-corpus tooling (ADR-0995): `lint`, `materialize`, `verify`, `all-off`; see `## corpus` |
 
 | Flag | Default | Description |
 | --- | --- | --- |
@@ -305,3 +307,41 @@ summary line. Exit 0 clean, 1 violations, 2 usage or read/parse error.
 cargo xtask lint-baseline
 cargo xtask lint-baseline --update
 ```
+
+## `corpus`
+
+Bug-corpus tooling (ADR-0995). The corpus is reviewed plain files under
+`testing/bug-corpus/bugs/<ID>/` (`bug.toml` manifest, `inject.patch` for a
+runtime-switch bug); nothing here compiles corpus code into a product. The
+manifest is a restricted TOML subset: `key = <JSON value>` lines, unknown keys
+refused, pull request numbers only (a tracker id in a manifest is an error).
+
+```sh
+cargo xtask corpus lint
+cargo xtask corpus materialize --main "$(git rev-parse origin/main)" --out /tmp/corpus-tree
+cargo xtask corpus verify B123 --tree /tmp/corpus-tree
+cargo xtask corpus all-off --tree /tmp/corpus-tree
+```
+
+| Command | Description |
+| --- | --- |
+| `lint` | Parse every manifest and check every switch patch: it consults `corpus_on!("ID")`, every `corpus_trigger!` names its bug, and no predicate has a side effect (a deny-list lint: assignment, `&mut`, macro call, closure, loop, mutating method name). No tree needed |
+| `materialize --main SHA --out DIR` | `git worktree add --detach DIR SHA`, install the runtime module into `relate-core`, apply every switch bug by ladder tiers 1-2 (exact, then three-way). A bug neither tier places is printed `Unplaced` and the command exits 1; it is never skipped. Never push the tree |
+| `verify ID --tree DIR` | In the tree: each witness `package::test_filter` must fail with `RELATE_CORPUS_BUG=ID` and pass with it unset, and the reach and trigger canaries must fire in the off run. Prints `verified` or the problems |
+| `all-off --tree DIR` | Run the suites of every component the corpus names with every switch off and canaries on; prints per-package counts and per-bug canary line counts |
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--corpus DIR` | `testing/bug-corpus` | Corpus directory |
+| `--budget SECS` | `1800` | Budget of each `cargo test`; a run past it is killed and is an error, never a pass |
+| `--main`, `--out`, `--tree` | none | As above; required by the commands that name them |
+| `-h`, `--help` | off | Print help |
+
+Environment the materialized tree honors: `RELATE_CORPUS_BUG` (comma-separated
+bug ids switched on) and `RELATE_CORPUS_OUT` (a directory receiving
+`<ID>.reach` and `<ID>.trigger` lines). Each tree builds into its own
+`<tree>/target`: cargo hashes path crates relative to the workspace root, so
+two trees of one layout would otherwise reuse each other's artifacts.
+Not yet in this slice: ladder tier 3 (function re-anchoring), the vacuous
+predicate rate (needs per-test records from the monthly lane's runner) and the
+corpus data itself.
