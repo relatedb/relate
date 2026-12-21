@@ -28,7 +28,7 @@
 //! }
 //! ```
 //!
-//! # The five transitions
+//! # The six transitions
 //!
 //! | Transition | Real `Wal` API driven | Model effect |
 //! | --- | --- | --- |
@@ -37,6 +37,7 @@
 //! | `Rotate` | [`Wal::rotate`] | `segments += 1` when the segment holds records |
 //! | `Checkpoint` | [`Wal::checkpoint_pin`] + [`Wal::recycle`] | closes/recycles closed segments |
 //! | `Reload` | [`Wal::open`] over the same VFS | recomputes the open-segment record count |
+//! | `PowerCut` | pessimistic power-loss image, reopened | every commit survives; the file layout becomes unknown |
 //!
 //! **Reachable vs approximated.** `AppendCommit`, `Rotate`, and `Sync` are
 //! driven verbatim. A full `checkpoint_at` (snapshot dump) needs a
@@ -71,6 +72,9 @@ use proptest::strategy::BoxedStrategy;
 use proptest_state_machine::{ReferenceStateMachine, StateMachineTest};
 use relate_executor::RedoOp;
 use relate_storage::{MemoryVfs, Vfs, Wal};
+use relate_test_support::crash_vfs::{
+    crash_image, CrashPolicy, CrashVfs, EntryDurability, Persistence,
+};
 
 use super::{encode_ops, redo_op_sequence, WAL_PREFIX};
 
@@ -87,7 +91,23 @@ pub enum WalTransition {
     Checkpoint,
     /// Reopen the WAL over the same VFS at the last pinned checkpoint LSN.
     Reload,
+    /// Power is lost: only what the pessimistic image keeps survives, and the
+    /// WAL reopens on it at the last pinned checkpoint LSN. Every append is
+    /// barriered (`append_commit` syncs), so every commit survives; which
+    /// segment files do is not predicted (a recycle is not directory-synced, so
+    /// a recycled segment can come back), and the model stops comparing the
+    /// layout from here on.
+    PowerCut,
 }
+
+/// The policy a cut image is built under: syncing a file persists its entry.
+const CUT_POLICY: CrashPolicy = CrashPolicy::pessimistic(EntryDurability::FileSyncPersists);
+
+// This alphabet cannot reach the defects the crash model lists (H1 relaxed
+// rotation hole, H3, H5 sub-magic segment, H7 empty segment, H8 hole after a
+// restart): it has no relaxed rotation, never writes a frame without its
+// barrier, and a `Reload` reopens at the pinned LSN. A defect that does reach
+// this model surfaces as a plain divergence, never an allowed one.
 
 /// Canonical, comparable snapshot of a WAL's observable state: the LSN, a
 /// digest of the records still resident on disk, and the live segment count.
@@ -98,7 +118,9 @@ pub enum WalTransition {
 pub struct CanonicalWalState {
     pub lsn: u64,
     pub op_digest: u64,
-    pub segments: usize,
+    /// The live segment count, or `None` once a power cut made the layout
+    /// unpredictable.
+    pub segments: Option<usize>,
 }
 
 /// Stable 64-bit digest (FNV-1a) over the JSON encoding of `ops`.
@@ -141,9 +163,20 @@ pub fn segment_count(vfs: &dyn Vfs, prefix: &str) -> usize {
 
 /// Canonical snapshot of a real `Wal`: its LSN, the digest of every redo op the
 /// WAL still holds on disk (`replay(0)`), and its live segment count.
-pub fn canonical_wal_state(wal: &Wal, vfs: &dyn Vfs, prefix: &str) -> CanonicalWalState {
+///
+/// With `layout_known` false (after a power cut) the digest covers only the
+/// records above `checkpoint_lsn`, which a recycled segment that came back
+/// cannot change, and the segment count is not read.
+pub fn canonical_wal_state(
+    wal: &Wal,
+    vfs: &dyn Vfs,
+    prefix: &str,
+    layout_known: bool,
+    checkpoint_lsn: u64,
+) -> CanonicalWalState {
+    let from = if layout_known { 0 } else { checkpoint_lsn };
     let ops: Vec<RedoOp> = wal
-        .replay(0)
+        .replay(from)
         .expect("WAL replays without error")
         .into_iter()
         .flat_map(|record| record.ops)
@@ -151,7 +184,7 @@ pub fn canonical_wal_state(wal: &Wal, vfs: &dyn Vfs, prefix: &str) -> CanonicalW
     CanonicalWalState {
         lsn: wal.lsn,
         op_digest: op_digest(&ops),
-        segments: segment_count(vfs, prefix),
+        segments: layout_known.then(|| segment_count(vfs, prefix)),
     }
 }
 
@@ -179,6 +212,9 @@ pub struct WalModelState {
     recycled_upto: u64,
     /// LSN pinned by the most recent checkpoint; the value `Reload` reopens at.
     checkpoint_lsn: u64,
+    /// False after a power cut: segment files, the replay-from-0 digest and
+    /// the closed-segment flag are no longer predicted.
+    layout_known: bool,
 }
 
 impl WalModelState {
@@ -192,15 +228,30 @@ impl WalModelState {
             last_rotate_lsn: 0,
             recycled_upto: 0,
             checkpoint_lsn: 0,
+            layout_known: true,
         }
     }
 
-    /// The redo ops still resident on disk: every op committed at an LSN above
-    /// the recycled boundary. Matches what `Wal::replay(0)` returns.
+    /// The redo ops the WAL is answerable for: every op committed at an LSN
+    /// above the recycled boundary, which is what `Wal::replay(0)` returns while
+    /// the layout is known.
+    ///
+    /// After a power cut the boundary is the checkpoint LSN instead. A recycle
+    /// removes segments without a directory sync, so a recycled segment can come
+    /// back after power loss and `replay(0)` would return its records too: the
+    /// records at or below the pin belong to the snapshot, not to the WAL, and
+    /// are not compared. Everything above the pin is still compared in full (a
+    /// cut that lost one changes the digest and the LSN), which
+    /// `a_power_cut_compares_every_commit_above_the_pin` records.
     fn ops_on_disk(&self) -> Vec<RedoOp> {
+        let above = if self.layout_known {
+            self.recycled_upto
+        } else {
+            self.checkpoint_lsn
+        };
         self.commits
             .iter()
-            .filter(|(lsn, _)| *lsn > self.recycled_upto)
+            .filter(|(lsn, _)| *lsn > above)
             .flat_map(|(_, ops)| ops.iter().cloned())
             .collect()
     }
@@ -210,8 +261,18 @@ impl WalModelState {
         CanonicalWalState {
             lsn: self.lsn,
             op_digest: op_digest(&self.ops_on_disk()),
-            segments: self.segments,
+            segments: self.layout_known.then_some(self.segments),
         }
+    }
+
+    /// Whether the file layout is still predicted.
+    pub fn layout_known(&self) -> bool {
+        self.layout_known
+    }
+
+    /// The LSN the next `Reload` or cut reopens at.
+    pub fn checkpoint_lsn(&self) -> u64 {
+        self.checkpoint_lsn
     }
 }
 
@@ -232,15 +293,29 @@ impl ReferenceStateMachine for WalReferenceModel {
     // sequence — so a caller that must accept 0 should clamp to `1..` before
     // building the range, as the module example does.)
 
-    fn transitions(_state: &Self::State) -> BoxedStrategy<Self::Transition> {
-        prop_oneof![
-            4 => redo_op_sequence().prop_map(WalTransition::AppendCommit),
-            1 => Just(WalTransition::Rotate),
-            1 => Just(WalTransition::Sync),
-            1 => Just(WalTransition::Checkpoint),
-            1 => Just(WalTransition::Reload),
-        ]
-        .boxed()
+    fn transitions(state: &Self::State) -> BoxedStrategy<Self::Transition> {
+        let append = redo_op_sequence().prop_map(WalTransition::AppendCommit);
+        if state.layout_known {
+            prop_oneof![
+                4 => append,
+                1 => Just(WalTransition::Rotate),
+                1 => Just(WalTransition::Sync),
+                1 => Just(WalTransition::Checkpoint),
+                1 => Just(WalTransition::Reload),
+                1 => Just(WalTransition::PowerCut),
+            ]
+            .boxed()
+        } else {
+            // A checkpoint pins at the latest closed segment, which the cut
+            // made unpredictable: none is drawn, nor a second cut.
+            prop_oneof![
+                4 => append,
+                1 => Just(WalTransition::Rotate),
+                1 => Just(WalTransition::Sync),
+                1 => Just(WalTransition::Reload),
+            ]
+            .boxed()
+        }
     }
 
     fn apply(mut state: Self::State, transition: &Self::Transition) -> Self::State {
@@ -287,6 +362,10 @@ impl ReferenceStateMachine for WalReferenceModel {
                     .filter(|(lsn, _)| *lsn > state.last_rotate_lsn && *lsn > state.checkpoint_lsn)
                     .count() as u64;
             }
+            WalTransition::PowerCut => {
+                // Every commit was barriered, so none is lost; the layout is.
+                state.layout_known = false;
+            }
         }
         state
     }
@@ -295,6 +374,7 @@ impl ReferenceStateMachine for WalReferenceModel {
 /// The system under test: a real `Wal` on a private [`MemoryVfs`], plus the
 /// LSN the next `Reload` reopens at.
 pub struct WalSut {
+    crash: Arc<CrashVfs>,
     vfs: Arc<dyn Vfs>,
     prefix: String,
     checkpoint_lsn: u64,
@@ -303,9 +383,11 @@ pub struct WalSut {
 
 /// Open a fresh memory-backed WAL for a model run.
 pub fn init_wal_sut() -> WalSut {
-    let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
+    let crash = CrashVfs::over(Arc::new(MemoryVfs::new()), true);
+    let vfs: Arc<dyn Vfs> = Arc::clone(&crash) as _;
     let wal = Wal::open(Arc::clone(&vfs), WAL_PREFIX, 0).expect("open fresh memory WAL");
     WalSut {
+        crash,
         vfs,
         prefix: WAL_PREFIX.to_string(),
         checkpoint_lsn: 0,
@@ -355,22 +437,41 @@ impl StateMachineTest for WalStateMachineTest {
                 sut.wal = Wal::open(Arc::clone(&sut.vfs), &sut.prefix, sut.checkpoint_lsn)
                     .expect("reopen WAL over the same VFS");
             }
+            WalTransition::PowerCut => {
+                let trace = sut.crash.trace();
+                let image = crash_image(&trace, trace.len(), &Persistence::PowerLoss, &CUT_POLICY)
+                    .expect("power-cut image");
+                // The handle dies with the process; reopen on the image.
+                let crash = CrashVfs::over_image(&image, true).expect("the image seeds a disk");
+                sut.vfs = Arc::clone(&crash) as _;
+                sut.crash = crash;
+                sut.wal = Wal::open(Arc::clone(&sut.vfs), &sut.prefix, sut.checkpoint_lsn)
+                    .expect("a power-cut image opens");
+            }
         }
         sut
     }
 
     fn check_invariants(sut: &Self::SystemUnderTest, ref_state: &WalModelState) {
-        let actual = canonical_wal_state(&sut.wal, &*sut.vfs, &sut.prefix);
+        let actual = canonical_wal_state(
+            &sut.wal,
+            &*sut.vfs,
+            &sut.prefix,
+            ref_state.layout_known(),
+            ref_state.checkpoint_lsn(),
+        );
         let expected = ref_state.canonical();
         assert_eq!(
             actual, expected,
             "WAL canonical state diverged from the reference model"
         );
-        assert_eq!(
-            sut.wal.has_closed_segments(),
-            ref_state.segments > 1,
-            "closed-segment flag disagrees with the model's segment count"
-        );
+        if ref_state.layout_known() {
+            assert_eq!(
+                sut.wal.has_closed_segments(),
+                ref_state.segments > 1,
+                "closed-segment flag disagrees with the model's segment count"
+            );
+        }
     }
 }
 

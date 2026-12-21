@@ -111,7 +111,9 @@ Checks:
 - `relate/relate-storage/tests/proptest_support/wal_model.rs` (proptest
   reference model, driven by `wal_state_machine_proptest.rs`): LSN,
   resident-record digest and segment count over up to 64 transitions;
-  checkpoint is approximated as pin plus recycle; no crash transition.
+  checkpoint is approximated as pin plus recycle; a power-cut transition
+  (pessimistic image, every barriered commit survives) after which the
+  segment layout is no longer compared and no checkpoint is drawn.
 - `relate/relate-storage/tests/recovery_crash_exhaustive` (bounded-exhaustive
   crash model, ADR-0966): every crash image of every step sequence up to
   depth N, recovery against the model's own record; the cut tier continues

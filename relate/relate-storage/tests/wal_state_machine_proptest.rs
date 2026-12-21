@@ -43,3 +43,43 @@ proptest_state_machine::prop_state_machine! {
     #[test]
     fn wal_state_machine(sequential 1..=MAX_TRANSITIONS => WalStateMachineTest);
 }
+
+/// After a power cut the digest is cut at the checkpoint LSN, but every commit
+/// above the pin is still compared: with one commit below the pin and one
+/// above it, the model's digest holds exactly the one above, and the real WAL
+/// on the cut image agrees (the harness asserts the equality at each step).
+#[test]
+fn a_power_cut_compares_every_commit_above_the_pin() {
+    use proptest_state_machine::{ReferenceStateMachine, StateMachineTest};
+    use proptest_support::wal_model::{op_digest, WalModelState, WalReferenceModel, WalTransition};
+    use relate_executor::RedoOp;
+
+    let node = |id| {
+        vec![RedoOp::CreateNode {
+            id,
+            labels: Default::default(),
+            properties: Default::default(),
+        }]
+    };
+    let steps = [
+        WalTransition::AppendCommit(node(0)),
+        WalTransition::Rotate,
+        WalTransition::Checkpoint,
+        WalTransition::AppendCommit(node(1)),
+        WalTransition::PowerCut,
+    ];
+    let mut model = WalModelState::empty();
+    let mut sut = WalStateMachineTest::init_test(&model);
+    for step in steps {
+        model = WalReferenceModel::apply(model, &step);
+        sut = WalStateMachineTest::apply(sut, &model, step);
+        WalStateMachineTest::check_invariants(&sut, &model);
+    }
+    assert!(!model.layout_known(), "the cut made the layout unknown");
+    assert_eq!(
+        model.canonical().op_digest,
+        op_digest(&node(1)),
+        "only the commit above the pin is compared after the cut"
+    );
+    assert_eq!(model.canonical().lsn, 2);
+}
