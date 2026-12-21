@@ -169,3 +169,7 @@ mod params_builder_tests;
 #[cfg(test)]
 #[path = "tests/fuzz_decls.rs"]
 mod fuzz_decls_tests;
+
+#[cfg(test)]
+#[path = "tests/input_caps.rs"]
+mod input_caps_tests;

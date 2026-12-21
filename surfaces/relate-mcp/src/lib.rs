@@ -66,6 +66,8 @@ macro_rules! args {
     };
 }
 
+#[cfg(test)]
+mod cap_boundary_tests;
 mod errors;
 mod exposure;
 mod http;

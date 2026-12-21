@@ -7,14 +7,16 @@ test noticing.
 
 | Layer | Where | Runs in |
 | --- | --- | --- |
-| Query text size and every nesting construct (ADR-0257) | `relate/relate/src/tests/stack_caps.rs` | `test` (debug) and `stack-release` (the lane runs `cargo test -p relate --release --lib tests::stack`, which matches the module) |
+| Query text size and every nesting construct (ADR-0257) | `relate/relate/src/tests/stack_caps.rs` over the shared table `testing/relate-test-support/src/input_caps.rs` | `test` (debug) and `stack-release` (the lane runs `cargo test -p relate --release --lib tests::stack`, which matches the module) |
+| The same table through the C ABI: the accepted statement returns its value through the value accessors, the refusal is the error result's typed shape | `surfaces/relate-ffi/src/tests/input_caps.rs` | `relate-ffi` |
+| MCP: request JSON depth, tool statement bytes, `write_cypher` rows, `batch_cypher` statements, `search_tools` query bytes, HTTP body | `surfaces/relate-mcp/src/cap_boundary_tests.rs` | `relate-mcp` |
 | Traversal depth, value depth, WAL payload, graph size, expression allocation | `relate/relate/tests/integration/cap_boundary.rs` | `test` |
 | Bolt: query size, PackStream depth, message size | `surfaces/relate-bolt/src/cap_boundary_tests.rs` | `relate-bolt` |
 | HTTP: body, head, header count, request JSON depth | `surfaces/relate-http/src/cap_boundary_tests.rs` | `test` |
 | Wire shape of the four text-payload refusals (value depth, traversal depth, query size, nesting depth): message, Neo4j code, GQLSTATUS, stage, binding kind | `relate/relate/tests/integration/cap_wire_golden.rs`, `surfaces/relate-bolt/src/cap_wire_golden_tests.rs`, `surfaces/relate-http/src/cap_wire_golden_tests.rs` | `test`, `relate-bolt` |
 
-Not yet covered, tracked as follow-ups: wasm (REL8-3921); MCP, CLI and the C
-ABI (REL8-3922); the nested-evaluation budget and the `LOAD CSV` byte cap
+Not yet covered, tracked as follow-ups: wasm (REL8-3921); the CLI
+(REL8-3922); the nested-evaluation budget and the `LOAD CSV` byte cap
 (REL8-3923); typed (not text-prefixed) refusals for value depth, traversal
 depth and the size and nesting `Syntax` errors (REL8-3928, parked).
 
@@ -26,6 +28,14 @@ statement returns the query that follows its definitions, the `COMBINE` search
 finds its one node). The table opens its store with the `hybrid-search` and
 `local-callables` preview features through the typed `OpenOptions.preview`
 field, never through the process environment.
+
+The MCP table runs the request line cap-by-cap through `McpServer::handle_message`
+(the JSON-RPC code), the tool bodies through `Tools::call` (the `ToolError`
+variant, with the statement cap run at a small `Limits` so the accepted
+statement executes; the shipped 8 MiB figure is pinned by
+`the_shipped_limits_are_the_kit_numbers`), and the HTTP body cap over a
+loopback socket (the status). The stdio transport has no request-size cap (a
+line is read to its newline), so it has no row: REL8-3964.
 
 The two helpers every table shares live in
 `testing/relate-test-support/src/cap_table.rs`: `judge` (the verdict of one
@@ -64,8 +74,11 @@ File the ticket first: the placeholder `REL8-0000` fails the well-formedness tes
 1. Find the cap's constant and its enforcement point; decide `N`.
 2. Add a `Row` to the layer's `rows()` with a probe for the size. Build the
    probe on the layer's existing harness (`Database` for the Rust API,
-   `testutil::connected_client` for Bolt, the loopback server for HTTP); do
-   not write a second one.
+   `testutil::connected_client` for Bolt, the loopback server for HTTP,
+   `McpServer::handle_message` and `Tools::call` for MCP, `support::Session`
+   for the C ABI); do not write a second one. A new ADR-0257 nesting
+   construct is one row of `input_caps::rows` and every layer that runs the
+   table picks it up.
 3. State the typed refusal. If the real behaviour differs from the target,
    add a `KnownGap` and describe the current behaviour as the row's
    `current`.

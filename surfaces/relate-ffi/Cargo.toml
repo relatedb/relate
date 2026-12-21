@@ -20,6 +20,9 @@ rkyv-codec = ["relate/rkyv-codec"]
 # The one workspace home of the process-wide preview-opt-in test fixture
 # (ADR-0378); no features — the preview module is un-gated.
 relate-test-support = { workspace = true }
+# The ADR-0257 caps and the syntax error code the C ABI input-cap table pins.
+relate-parser = { workspace = true }
+relate-error = { workspace = true }
 # Scratch stores for the locked-open tests.
 tempfile = { workspace = true }
 

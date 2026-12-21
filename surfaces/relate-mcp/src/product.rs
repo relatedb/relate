@@ -3,6 +3,8 @@
 //! [`crate::tools::Tools`] execution bodies.
 
 mod ontology;
+#[cfg(test)]
+pub(crate) use ontology::MAX_SEARCH_QUERY_BYTES;
 mod schema;
 
 use std::time::Duration;

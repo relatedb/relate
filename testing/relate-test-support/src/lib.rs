@@ -40,6 +40,7 @@ pub mod fused_seek;
 pub mod git;
 #[cfg(feature = "graph")]
 pub mod graph;
+pub mod input_caps;
 #[cfg(any(feature = "wire", feature = "loopback"))]
 pub mod loopback;
 pub mod markdown_vault;
