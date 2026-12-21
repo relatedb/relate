@@ -281,8 +281,8 @@ impl LifecycleCommand {
 ///    flag;
 /// 2. then the store flag — a sighting on a row that homes it
 ///    redirects to the row's post-verb example; a sighting on a
-///    storeless row falls through to the query (that grammar owns the
-///    store, the one documented exception, REL8-2969);
+///    storeless row (`clone`, `extension`, `agent-context`) states that
+///    the verb takes no store flag (REL8-2969);
 /// 3. then the snapshot-format flag (REL8-1207) — a refusing row names
 ///    its own post-verb spelling when it has one (`serve`, `clone`) and
 ///    states the refusal otherwise;
@@ -303,47 +303,28 @@ pub(super) fn rider_conflict(spec: &crate::help::CommandSpec, riders: &[Rider]) 
     }
     Rider::WALK
         .into_iter()
-        .filter(|rider| riders.contains(rider))
-        .find_map(
-            |rider| match rider_answer(rider, spec.word, spec.riders.home(rider)) {
-                RiderAnswer::Refuse(message) => Some(message),
-                RiderAnswer::Pass => None,
-            },
-        )
+        .find(|rider| riders.contains(rider))
+        .map(|rider| rider_answer(rider, spec.word, spec.riders.home(rider)))
 }
 
-/// What one sighted rider does on a refusing row: refuse with its message,
-/// or pass so the walk moves on to the next rider.
-enum RiderAnswer {
-    /// The usage error the walk stops at.
-    Refuse(String),
-    /// The row leaves this rider to its own grammar — the one documented
-    /// exception (REL8-2969): a store flag sighted on a row that homes no
-    /// store flag (a storeless verb: `clone`, `extension`,
-    /// `agent-context`), whose own grammar owns the store.
-    Pass,
-}
-
-/// One rider's answer on a refusing row — the message shapes of the
+/// One rider's refusal on a refusing row — the message shapes of the
 /// walk, stated per rider in one place: the access fence redirects to
 /// its home or takes the shared refusal; the store flag redirects to its
-/// home and otherwise [`RiderAnswer::Pass`]es (the walk continues); the
-/// snapshot format names its home or states the refusal; the query is
-/// always the shared refusal.
-fn rider_answer(rider: Rider, word: &str, home: Option<&str>) -> RiderAnswer {
+/// home and otherwise states that the verb takes no store flag (a
+/// storeless verb, REL8-2969); the snapshot format names its home or
+/// states the refusal; the query is always the shared refusal.
+fn rider_answer(rider: Rider, word: &str, home: Option<&str>) -> String {
     match rider {
-        Rider::Access => RiderAnswer::Refuse(match home {
+        Rider::Access => match home {
             Some(example) => redirect(word, crate::parse_error::ACCESS_FLAG, example),
             None => shared_refusal(word),
-        }),
-        Rider::Store => match home {
-            Some(example) => {
-                RiderAnswer::Refuse(redirect(word, crate::parse_error::STORE_FLAG, example))
-            }
-            None => RiderAnswer::Pass,
         },
-        Rider::Format => RiderAnswer::Refuse(format_refusal(word, home)),
-        Rider::Query => RiderAnswer::Refuse(shared_refusal(word)),
+        Rider::Store => match home {
+            Some(example) => redirect(word, crate::parse_error::STORE_FLAG, example),
+            None => format!("{word} takes no {} flag", crate::parse_error::STORE_FLAG),
+        },
+        Rider::Format => format_refusal(word, home),
+        Rider::Query => shared_refusal(word),
     }
 }
 

@@ -46,21 +46,43 @@ fn a_refusing_command_conflicts_with_a_query_or_any_access_flag() {
         rider_conflict(HelpTopic::Clone.spec(), &[Rider::Access]),
         Some(conflict.to_string())
     );
-    // A clean combination conflicts with nothing — the store slot
-    // included: clone's row homes no store flag, so the sighting stays
-    // its positional grammar's own business (the documented exception).
+    // A clean combination conflicts with nothing.
     assert_eq!(rider_conflict(HelpTopic::Clone.spec(), &[]), None);
-    assert_eq!(
-        rider_conflict(HelpTopic::Clone.spec(), &[Rider::Store]),
-        None
-    );
-    // The walk continues past a storeless store sighting: a query
-    // riding the same line still takes its refusal — the storeless
-    // exception must not swallow the query step (REL8-2959's ordered
-    // walk).
+    // The walk answers the store flag before the query: a storeless
+    // row states the verb takes no store flag, whatever else rides the
+    // line.
     assert_eq!(
         rider_conflict(HelpTopic::Clone.spec(), &[Rider::Query, Rider::Store]),
-        Some(conflict.to_string())
+        Some("clone takes no --database flag".to_string())
+    );
+}
+
+#[test]
+fn a_storeless_verb_refuses_a_preverb_store_flag() {
+    // The storeless rows home no store flag, so a pre-verb `-d`/`--database`
+    // is a usage error rather than a silently dropped path (ADR-0306 §6's
+    // never-silent rule, applied to the store flag).
+    assert_eq!(
+        rider_conflict(HelpTopic::Clone.spec(), &[Rider::Store]),
+        Some("clone takes no --database flag".to_string())
+    );
+}
+
+#[cfg(feature = "extensions")]
+#[test]
+fn extension_refuses_a_preverb_store_flag() {
+    assert_eq!(
+        rider_conflict(HelpTopic::Extension.spec(), &[Rider::Store]),
+        Some("extension takes no --database flag".to_string())
+    );
+}
+
+#[cfg(feature = "agent-context")]
+#[test]
+fn agent_context_refuses_a_preverb_store_flag() {
+    assert_eq!(
+        rider_conflict(HelpTopic::AgentContext.spec(), &[Rider::Store]),
+        Some("agent-context takes no --database flag".to_string())
     );
 }
 

@@ -1422,7 +1422,9 @@ clone --to-snapshot-format F SOURCE DEST)`) and the rest state the refusal
 (`info does not take --snapshot-format`) — exit 2 at parse, never a
 silently-dropped flag that left a clone at the source codec. The store-less verbs
 (`clone`, `extension`, `agent-context`) take no store flag in any
-position, and the verbs that run no store and no statement (`skill`,
+position: a pre-verb `-d`/`--database` on one of them is a usage error
+(`clone takes no --database flag`, exit 2 at parse, nothing runs), never
+a silently-dropped path. And the verbs that run no store and no statement (`skill`,
 `upgrade`, `telemetry`, `feedback`, `agent-feedback`) accept a rider as
 inert — the accepted-and-inert class the `--namespace` row states for
 the same commands.

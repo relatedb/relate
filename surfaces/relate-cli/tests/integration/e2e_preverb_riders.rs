@@ -148,3 +148,41 @@ fn test_a_preverb_read_only_before_push_is_a_usage_error() {
         "push cannot be combined with a query or an access flag (--read-only)",
     );
 }
+
+/// A pre-verb `-d`/`--database` before a storeless verb is refused: the
+/// verb takes no store flag, and the sighting used to be dropped with
+/// exit 0 (`clone` ran anyway). The destination is not created.
+#[test]
+fn test_a_preverb_database_before_clone_is_refused_and_clones_nothing() {
+    let home = tempdir();
+    let src = home.path().join("a");
+    seed_database(home.path(), &src, &[], "CREATE (:A)");
+    let dest = home.path().join("b");
+    refused_rider_in(
+        home.path(),
+        &["-d", "x"],
+        &["clone", src.to_str().unwrap(), dest.to_str().unwrap()],
+        "Error: clone takes no --database flag",
+    );
+    assert!(!dest.exists(), "the refused clone must not run");
+}
+
+#[cfg(feature = "extensions")]
+#[test]
+fn test_a_preverb_database_before_extension_is_refused() {
+    refused_rider(
+        &["-d", "x"],
+        &["extension", "list"],
+        "Error: extension takes no --database flag",
+    );
+}
+
+#[cfg(feature = "agent-context")]
+#[test]
+fn test_a_preverb_database_before_agent_context_is_refused() {
+    refused_rider(
+        &["-d", "x"],
+        &["agent-context"],
+        "Error: agent-context takes no --database flag",
+    );
+}

@@ -126,8 +126,8 @@ pub(crate) enum RiderPolicy {
     /// from the slot that holds it, parse_error's one vocabulary fact —
     /// never stated per row), and a sighted homed rider redirects there
     /// instead of refusing. A storeless row (`clone`, `extension`,
-    /// `agent-context`) homes nothing and leaves a store sighting to
-    /// its own grammar.
+    /// `agent-context`) homes no store flag, so a store sighting is
+    /// refused as a flag the verb does not take (REL8-2969).
     Refused {
         /// The post-verb example each rider a verb's own grammar takes
         /// after the verb is redirected to, keyed by the rider (the
@@ -136,8 +136,8 @@ pub(crate) enum RiderPolicy {
         /// access, store and snapshot-format flags, `clone` the snapshot
         /// format under its own spelling (`--to-snapshot-format`), the
         /// store-taking verbs the store flag. A rider with no home is
-        /// refused outright (the store flag on a storeless row is its
-        /// grammar's own business, REL8-2969). The row-table test checks
+        /// refused outright (the store flag on a storeless row states
+        /// that the verb takes none, REL8-2969). The row-table test checks
         /// each home against the flag the verb's grammar really takes.
         homes: &'static [(Rider, &'static str)],
     },
