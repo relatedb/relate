@@ -511,6 +511,19 @@ jobs:
       - name: Install cargo-nextest
         run: bash scripts/install-nextest.sh
 
+      # MEASUREMENT DRAFT: hand the cache-service URL and token to the two
+      # compiling steps below through their step env only (never GITHUB_ENV),
+      # masked, so no other step (and no test code) sees the write token.
+      - name: Cache service for the compiling steps
+        id: cache_service
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const token = process.env.ACTIONS_RUNTIME_TOKEN || '';
+            if (token) core.setSecret(token);
+            core.setOutput('token', token);
+            core.setOutput('results_url', process.env.ACTIONS_RESULTS_URL || '');
+
       # The draft's fmt signal — seconds, no compile (the lint job's
       # workspace fmt + clippy wait for ready-for-review).
       - name: Check formatting
@@ -519,14 +532,38 @@ jobs:
       # 21 `test result: ok` suites locally in <1 min serial; nextest
       # runs them in parallel (~15 s). Doctests wait for the full lanes.
       - name: Light unit suites (core, catalog, model, parser, error, splitter, front, formatter, feedback)
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+          SCCACHE_ERROR_LOG: /tmp/sccache-errors.log
+          SCCACHE_LOG: warn
+          ACTIONS_CACHE_SERVICE_V2: "on"
+          ACTIONS_RESULTS_URL: ${{ steps.cache_service.outputs.results_url }}
+          ACTIONS_RUNTIME_TOKEN: ${{ steps.cache_service.outputs.token }}
         run: |
           cargo nextest run -p relate-core -p relate-catalog             -p relate-model -p relate-parser -p relate-error             -p relate-splitter -p relate-front -p relate-formatter             -p relate-feedback
 
       # The draft's clippy signal for the same crate set; the full
       # workspace clippy (lint job) waits for ready-for-review.
       - name: Clippy (light crates)
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+          SCCACHE_ERROR_LOG: /tmp/sccache-errors.log
+          SCCACHE_LOG: warn
+          ACTIONS_CACHE_SERVICE_V2: "on"
+          ACTIONS_RESULTS_URL: ${{ steps.cache_service.outputs.results_url }}
+          ACTIONS_RUNTIME_TOKEN: ${{ steps.cache_service.outputs.token }}
         run: |
           cargo clippy -p relate-core -p relate-catalog             -p relate-model -p relate-parser -p relate-error             -p relate-splitter -p relate-front -p relate-formatter             -p relate-feedback             --all-targets -- -D warnings
+
+      - name: sccache statistics
+        if: always()
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+        run: |
+          sccache --show-stats || true
+          head -c 3000 /tmp/sccache-errors.log 2>/dev/null || echo "no sccache error log"
 
   # The bit kernel's execution gate, in one lane with two targets.
   #
