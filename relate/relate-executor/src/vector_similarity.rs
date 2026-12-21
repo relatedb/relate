@@ -580,4 +580,6 @@ impl<'a> PreparedQuery<'a> {
 }
 
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod tests;

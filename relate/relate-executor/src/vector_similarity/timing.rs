@@ -9,11 +9,12 @@ use std::time::Instant;
 
 use relate_model::{f16_bits_to_f32, VectorCoords};
 
+use super::super::test_support::{finite_pattern, lcg, Half};
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use super::super::widen;
 use super::super::{similarity, similarity_coords};
 use super::super::{similarity_packed, similarity_row, PreparedQuery};
-use super::{finite_pattern, lcg, normal_pattern, pack, Half};
+use super::{normal_pattern, pack};
 use crate::vector_config::StorableMetric;
 
 const DIM: usize = 1024;

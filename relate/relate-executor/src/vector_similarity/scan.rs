@@ -355,6 +355,9 @@ pub(super) fn cosine_accum<T: Copy>(
     load16: impl Fn(&[T; 16]) -> [f32; 16],
     decode1: impl Fn(T) -> f32,
 ) -> (f64, f64) {
+    // `query_fits` guards every caller, so the widths always agree; the
+    // zip below would otherwise truncate silently.
+    debug_assert_eq!(q.len(), row.len());
     let mut dot = [0.0f32; 16];
     let mut norm = [0.0f32; 16];
     let mut dot64 = 0.0f64;
@@ -394,6 +397,9 @@ pub(super) fn euclid_accum<T: Copy>(
     load16: impl Fn(&[T; 16]) -> [f32; 16],
     decode1: impl Fn(T) -> f32,
 ) -> f64 {
+    // `query_fits` guards every caller, so the widths always agree; the
+    // zip below would otherwise truncate silently.
+    debug_assert_eq!(q.len(), row.len());
     let mut dist = [0.0f32; 16];
     let mut sum64 = 0.0f64;
     let mut blocks = 0;
@@ -726,3 +732,6 @@ pub(super) mod sse2 {
         sum64
     }
 }
+
+#[cfg(test)]
+mod tests;
