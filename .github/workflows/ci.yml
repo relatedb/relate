@@ -1655,7 +1655,11 @@ jobs:
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: loadtest-smoke
           rust-cache: "true"
-          cache-shared-key: dev-v2
+          # Its own key family (docs/testing/build-caches.md): this lane builds
+          # the test profile (opt-level 1) of the datasets tests, which no
+          # other `dev-v2` lane saves, so under the shared key those
+          # artifacts were never cached and recompiled every run.
+          cache-shared-key: smoke-v1
           cache-save-if-cold-only: "true"
           cache-workspace-crates: "true"
           cache-target: loadtest-smoke

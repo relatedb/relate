@@ -107,7 +107,8 @@ not once per job:
 
 | Key | Jobs | Profile |
 | --- | --- | --- |
-| `dev` | `test` (3 shards), `feature-bundles`, `python`, `relate-bolt`, `relate-clients`, `npm-smoke`, `loadtest-smoke` | dev (`CARGO_PROFILE_DEV_DEBUG=line-tables-only` in every member so the restored cache is fingerprint-compatible — the trim `test` already needed for disk) |
+| `dev` | `test` (3 shards), `feature-bundles`, `python`, `relate-bolt`, `relate-clients`, `npm-smoke` | dev (`CARGO_PROFILE_DEV_DEBUG=line-tables-only` in every member so the restored cache is fingerprint-compatible — the trim `test` already needed for disk) |
+| `smoke` | `loadtest-smoke` | dev profile plus the test profile of `relate-datasets` (`[profile.test] opt-level = 1`): a family of its own because the shared `dev` key is saved by whichever lane wins the cold race, and no other lane builds these artifacts |
 | `release` | `stack-release`, `doc-examples`, `notebook` | release |
 | `corpus` | `corpus` (merged TCK + CIP-eval, ADR-0252) | corpus (pre-existing, ADR-0212) |
 | `os-filesystem`, `os-surface` | the Windows lanes | pre-existing per-lane keys |
