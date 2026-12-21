@@ -78,6 +78,8 @@ jobs:
           fi
           dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1
       - name: Free runner disk (Linux)
         if: runner.os == 'Linux'
@@ -112,6 +114,8 @@ jobs:
       CI_COMPARE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Check the Sonic socket policy
         run: bash scripts/check-sonic-socket-policy.sh
@@ -128,6 +132,7 @@ jobs:
       - name: Check out gosonic
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           repository: triha74/gosonic
           ref: 36b8e47f575c2436515e3ba5f4819771131e83ff
           path: gosonic-src
@@ -184,6 +189,8 @@ jobs:
       CI_COMPARE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Check the Sonic socket policy
         run: bash scripts/check-sonic-socket-policy.sh
@@ -200,6 +207,7 @@ jobs:
       - name: Check out gosonic
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           repository: triha74/gosonic
           ref: 36b8e47f575c2436515e3ba5f4819771131e83ff
           path: gosonic-src
@@ -273,6 +281,8 @@ jobs:
           fi
           dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
@@ -330,6 +340,8 @@ jobs:
           fi
           dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1
       - name: Free runner disk (Linux)
         if: runner.os == 'Linux'
@@ -360,6 +372,8 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Compare the pins with Docker Hub
         env:
           GH_TOKEN: ${{ github.token }}
@@ -379,6 +393,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       # The export round trip below also builds the native CLI (ADR-0935),
       # so the job joins the shared preamble (sccache, the pinned toolchain
       # with the wasm32 target, free-disk, mold, the per-target cache key)
@@ -447,6 +463,8 @@ jobs:
         os: [macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1
 

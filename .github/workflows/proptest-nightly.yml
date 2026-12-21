@@ -69,6 +69,8 @@ jobs:
           fi
           dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Keep @rev in sync with rust-toolchain.toml (channel = "1.99.1"):
       # the action installs the toolchain named by @rev, including any
@@ -120,6 +122,8 @@ jobs:
           fi
           dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Keep @rev in sync with rust-toolchain.toml (channel = "1.99.1").
       - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1

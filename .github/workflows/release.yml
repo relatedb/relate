@@ -73,6 +73,8 @@ jobs:
           exit 1
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
   # LABS-1690: the license gate for the shipped dependency closure. Early and
   # parallel with the version bump, report-only for now (violations and
@@ -196,6 +198,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.version.outputs.sha }}
 
       # Shared Rust preamble (sccache + rust-cache; the preamble's
@@ -419,6 +422,8 @@ jobs:
       # tree — never the stamped ref, so no repo script executes from a
       # ref-overridden checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Embedded dependency manifests, same as the other CLI legs
       # (RELEASING.md, "Embedded dependency manifests").
@@ -433,6 +438,7 @@ jobs:
       # config table.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.swift-stamp.outputs.sha }}
 
       - name: Build (auditable)
@@ -490,6 +496,8 @@ jobs:
           fi
           dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: relate-linux-amd64
@@ -545,6 +553,8 @@ jobs:
       # tree — never the stamped ref, so no repo script executes from a
       # ref-overridden checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install cargo-auditable (pinned)
         run: bash scripts/install-cargo-auditable.sh "$RUNNER_TEMP/cargo-auditable" >> "$GITHUB_PATH"
@@ -554,6 +564,7 @@ jobs:
       # version.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.swift-stamp.outputs.sha }}
 
       # The image's rustup installs the cross target's standard library;
@@ -625,6 +636,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.swift-stamp.outputs.sha }}
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -681,6 +693,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.swift-stamp.outputs.sha }}
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -726,6 +739,8 @@ jobs:
       # tree — never the stamped ref, so no repo script executes from a
       # ref-overridden checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Embedded dependency manifests: the non-Windows legs build through
       # cargo-auditable (pinned install, the install-binaryen.sh pattern), so
@@ -744,6 +759,7 @@ jobs:
       # version.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.swift-stamp.outputs.sha }}
 
       # Shared Rust preamble (sccache + rust-cache; the preamble's
@@ -907,6 +923,8 @@ jobs:
       # tree — never the stamped ref, so no repo script executes from a
       # ref-overridden checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Embedded dependency manifests for the shipped FFI libraries: every
       # leg (Windows included — no lane owns a leg of this job) builds
@@ -927,6 +945,7 @@ jobs:
       # version.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.swift-stamp.outputs.sha }}
 
       # Shared Rust preamble (sccache + rust-cache; the preamble's
@@ -1001,6 +1020,8 @@ jobs:
       # tree — never the stamped ref, so no repo script executes from a
       # ref-overridden checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Embedded dependency manifests, same contract as the ffi job's
       # legs (RELEASING.md, "Embedded dependency manifests"): the cdylib
@@ -1015,6 +1036,7 @@ jobs:
       # version.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.swift-stamp.outputs.sha }}
 
       # The x86-64 leg builds on the image's own host target; the arm64
@@ -1096,6 +1118,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.swift-stamp.outputs.sha }}
       - uses: ./.github/actions/setup-rust-ci
         with:
@@ -1155,6 +1178,7 @@ jobs:
       # version.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.swift-stamp.outputs.sha }}
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -1204,6 +1228,7 @@ jobs:
       # (the pom is a sweep surface).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.swift-stamp.outputs.sha }}
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -1289,6 +1314,7 @@ jobs:
       # release version.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.swift-stamp.outputs.sha }}
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -1391,6 +1417,7 @@ jobs:
       # carries the release version stamped by scripts/release-bump.sh.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.swift-stamp.outputs.sha }}
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -1450,6 +1477,8 @@ jobs:
       # tree — never the stamped ref, so no repo script executes from a
       # ref-overridden checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Embedded dependency manifest for the wasm bundle: build-wasm.sh
       # --auditable drives the cargo step through the pinned cargo-auditable,
@@ -1460,6 +1489,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.swift-stamp.outputs.sha }}
 
       # Keep @rev in sync with rust-toolchain.toml (channel = "1.99.1"):
@@ -1521,6 +1551,7 @@ jobs:
           dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.swift-stamp.outputs.sha }}
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -1642,6 +1673,7 @@ jobs:
           dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.swift-stamp.outputs.sha }}
 
       # docker_smoke.py connects to the running container over Bolt with the
@@ -2079,6 +2111,7 @@ jobs:
           dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.swift-stamp.outputs.sha }}
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

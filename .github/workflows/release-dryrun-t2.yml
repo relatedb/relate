@@ -52,6 +52,8 @@ jobs:
         shell: [powershell, pwsh]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Git for Windows ships the openssl the throwaway CA needs.
       - name: Put Git's openssl on PATH
         shell: pwsh
@@ -72,6 +74,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-rust-ci
       - name: Package every published crate and build it from its archive
         run: scripts/check-package.sh --verify
@@ -84,6 +88,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-rust-ci
       - run: python3 -m pip install --quiet maturin
       - name: Build the sdist, install it into a clean venv, answer a query

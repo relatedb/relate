@@ -63,6 +63,8 @@ jobs:
       URI_BULK: /work/bulk-loadtest-data
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       # Same rate-limit relief as the CI loadtest gate (LABS-248).
       - name: Log in to Docker Hub

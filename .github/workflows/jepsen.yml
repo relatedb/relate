@@ -63,6 +63,7 @@ jobs:
           dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           ref: ${{ github.event.inputs.ref || github.ref }}
 
       # Seconds, paid before the ~18-minute image build: a topology YAML

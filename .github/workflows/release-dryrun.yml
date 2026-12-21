@@ -53,6 +53,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # B050, B071: the installer resolves the release list and downloads
       # assets through its https seams with no GitHub API request; B117,
       # B200: digest handling; B208, B269, B539: the Linux floor refusals run
@@ -72,6 +74,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-rust-ci
       - name: Package the publish closure
         run: scripts/check-package.sh
@@ -86,6 +90,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-rust-ci
       - name: Install the packaging tools
         run: python3 -m pip install --quiet maturin twine

@@ -85,6 +85,7 @@ jobs:
           dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           repository: triha74/gosonic
           ref: 36b8e47f575c2436515e3ba5f4819771131e83ff
 
@@ -148,6 +149,7 @@ jobs:
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - id: detect
@@ -268,6 +270,7 @@ jobs:
           dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Check CHANGELOG.md entry placement
@@ -351,6 +354,8 @@ jobs:
           fi
           dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Previous run's failed checks
         id: prev
@@ -409,6 +414,7 @@ jobs:
       # commits between it and the PR head.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - uses: ./.github/actions/gosonic
@@ -463,6 +469,8 @@ jobs:
           - name: light
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/gosonic
         with:
@@ -497,6 +505,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-rust-ci
         with:
@@ -573,6 +583,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Install qemu-user and the aarch64 cross toolchain
         run: |
@@ -656,10 +668,11 @@ jobs:
       - name: Compile the merged tree
         env:
           PREMERGE_TARGET_DIR: ${{ github.workspace }}/target
-        run: |
-          scripts/premerge-check.sh \
-            "${{ github.event.pull_request.head.sha }}" \
-            "${{ github.event.pull_request.base.ref }}"
+          # Through the environment, never interpolated into the script: the
+          # base ref is a branch name, which is free text.
+          PREMERGE_HEAD: ${{ github.event.pull_request.head.sha }}
+          PREMERGE_BASE: ${{ github.event.pull_request.base.ref }}
+        run: scripts/premerge-check.sh "$PREMERGE_HEAD" "$PREMERGE_BASE"
 
   # The same bar on the commit that already landed. The lane above checks
   # before the merge; this one checks after it, so a merge that slipped
@@ -677,6 +690,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-rust-ci
         with:
@@ -715,6 +730,7 @@ jobs:
       # so this job builds the branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
       # Shared preamble: toolchain + plain cache only (macOS — the mold and
@@ -840,6 +856,7 @@ jobs:
       # merge with main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
       # sccache's GitHub Actions backend needs the cache service address
@@ -950,6 +967,7 @@ jobs:
       # so this job builds the branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
       # ADR-0251 §2 Windows lanes: NTFS metadata I/O dominates the Windows
@@ -1008,6 +1026,7 @@ jobs:
       # so this job builds the branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
       # Same ImDisk ramdisk step as `os-filesystem`.
@@ -1146,6 +1165,7 @@ jobs:
       # so this job builds the branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
       - uses: ./.github/actions/gosonic
@@ -1186,6 +1206,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/gosonic
         with:
@@ -1224,6 +1246,8 @@ jobs:
         os: [linux-4-core-x86]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/gosonic
         with:
@@ -1251,6 +1275,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/gosonic
         with:
@@ -1340,6 +1366,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/gosonic
         with:
@@ -1370,6 +1398,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/gosonic
         with:
@@ -1403,6 +1433,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/gosonic
         with:
@@ -1462,6 +1494,8 @@ jobs:
           - { leg: smoke }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/gosonic
         with:
@@ -1495,6 +1529,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/gosonic
         with:
@@ -1541,6 +1577,8 @@ jobs:
       BASELINE_RUNNER: github-actions:${{ vars.LOADTEST_RUNNER }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       # Same rate-limit relief as the loadtest-baselines gate (LABS-248).
       - name: Log in to Docker Hub
@@ -1584,6 +1622,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/gosonic
         with:
@@ -1613,6 +1653,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/gosonic
         with:
@@ -1644,6 +1686,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       # A restored target/ may carry an earlier run's record.
       - name: Clear the stage timing record
@@ -1709,6 +1753,8 @@ jobs:
       LOADTEST_WARN_ON_DIFFERENT_CPU: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       # Same rate-limit relief as the bolt image build (LABS-248).
       - name: Log in to Docker Hub
@@ -1785,6 +1831,8 @@ jobs:
       CI_COMPARE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Log in to Docker Hub
         if: env.DOCKERHUB_USERNAME != ''
@@ -1855,6 +1903,8 @@ jobs:
       CI_COMPARE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Log in to Docker Hub
         if: env.DOCKERHUB_USERNAME != ''
@@ -1944,6 +1994,8 @@ jobs:
           fi
           dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Validate the harness topology
         working-directory: testing/jepsen
@@ -1972,6 +2024,8 @@ jobs:
         shard: *test_shards
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/gosonic
         with:
@@ -2002,6 +2056,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/gosonic
         with:
