@@ -1,0 +1,85 @@
+[package]
+name = "relate-open-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.relate]
+path = ".."
+
+# A test-only target that proves the lane can see a crash and an
+# over-allocation. Never part of a build the workspace gates run.
+[features]
+seeded-defect = []
+
+[lib]
+path = "src/lib.rs"
+bench = false
+test = false
+
+[[bin]]
+name = "bundle"
+path = "fuzz_targets/bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wal_segment"
+path = "fuzz_targets/wal_segment.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manifest"
+path = "fuzz_targets/manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parquet_shard"
+path = "fuzz_targets/parquet_shard.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "graph_json"
+path = "fuzz_targets/graph_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "relate_yaml"
+path = "fuzz_targets/relate_yaml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vault_md"
+path = "fuzz_targets/vault_md.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "seeded_defect"
+path = "fuzz_targets/seeded_defect.rs"
+test = false
+doc = false
+bench = false
+required-features = ["seeded-defect"]
+
+# Detached from the workspace on purpose: a fuzz crate builds only under
+# `cargo fuzz` (libfuzzer sanitizer flags), never in the workspace gates.
+[workspace]
