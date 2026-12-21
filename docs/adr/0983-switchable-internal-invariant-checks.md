@@ -5,7 +5,7 @@ claim: 072d3581492542f0fd4a01a70d0df29e055ce7a9
 date: 2026-12-21
 deciders: the maintainers
 name: 0983-switchable-internal-invariant-checks
-status: proposed
+status: accepted
 tags:
   - ci
   - perf
@@ -51,7 +51,8 @@ tests): those sites carry reliance data, not cost data.
    consult, so no build is mixed, and is declared in the workspace
    check-cfg list ([ADR-0963](./0963-clippy-lint-policy-and-expect-baselines.md)).
 2. **A second acknowledgement.** The cfg alone is a `compile_error!` unless
-   a second, test-only cfg is set too; docs call it unsupported, test-only.
+   a second, test-only cfg, `relate_unchecked_invariants_acknowledged`, is
+   set too; docs call it unsupported, test-only.
 3. **The macros.** `invariant!` and `invariant_eq!`, with `debug_` forms,
    replace the matching assertion site by site. By default each expands to
    exactly that assertion: same message, location and debug/release
@@ -140,8 +141,8 @@ protected after its split.
 ## Migration
 
 One PR per slice, each off `main`: (1) macros, both cfgs, tests under
-both, `check-invariants`, the lint entry, the property-count splits and the
-core sites; (2) the release witness and `check-package` evidence; (3)
+both, `check-invariants`, the lint entry and the core sites (the
+property-count splits landed on their own); (2) the release witness and `check-package` evidence; (3)
 executor release-shipped sites, after a masked re-scan, since a scan that
 skips all code after a file's first test item undercounts; (4) executor
 debug-only sites, after their second classification; (5) storage,

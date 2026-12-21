@@ -33,6 +33,8 @@ pub mod file_identity;
 /// The one path-glob matcher (ADR-0804, ADR-0837).
 pub mod glob;
 pub mod integer_args;
+#[doc(hidden)]
+pub mod invariant;
 mod list_returns;
 mod literal;
 mod load_pool;

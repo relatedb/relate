@@ -106,7 +106,7 @@ enum AttrEffect {
 }
 
 /// Classify the tokens inside an attribute's brackets. A cfg predicate is
-/// judged by the crate's one `cfg(test)` rule, `double_path::test_only`.
+/// judged by the crate's one `cfg(test)` rule, `cfg_test::cfg_is_test_only`.
 /// Tokens that do not parse as an attribute meta (a macro attribute with
 /// free-form arguments) are ordinary code, so they are kept.
 fn attr_effect(inner: TokenStream) -> Result<AttrEffect, String> {
@@ -114,17 +114,7 @@ fn attr_effect(inner: TokenStream) -> Result<AttrEffect, String> {
         // A macro attribute with free-form arguments is ordinary code.
         return Ok(AttrEffect::Keep);
     };
-    // An unreadable `cfg` predicate is an error, as in `double_path`: the
-    // tree says something we cannot decide.
-    let cfg_test = match &meta {
-        Meta::List(l) if l.path.is_ident("cfg") => {
-            let pred = l
-                .parse_args::<Meta>()
-                .map_err(|e| format!("unreadable cfg predicate: {e}"))?;
-            crate::shape::double_path::test_only(&pred)
-        }
-        _ => false,
-    };
+    let cfg_test = crate::cfg_test::cfg_is_test_only(&meta)?;
     Ok(if meta.path().is_ident("doc") {
         AttrEffect::DropAttr
     } else if meta.path().is_ident("test") || cfg_test {

@@ -73,6 +73,12 @@ license = "Apache-2.0"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+# The internal-invariant switch and its acknowledgement (ADR-0983): rustc
+# `--cfg`s only, never Cargo features, so the check-cfg list declares them.
+unexpected_cfgs = { level = "warn", check-cfg = [
+  "cfg(relate_unchecked_invariants)",
+  "cfg(relate_unchecked_invariants_acknowledged)",
+] }
 
 # Clippy lint policy (ADR-0963): restriction/pedantic lints with a
 # measured baseline. A waiver is `#[expect(lint, reason = "...")]`; the

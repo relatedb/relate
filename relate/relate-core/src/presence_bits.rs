@@ -44,7 +44,7 @@ impl PresenceBits {
 
     /// Marks slot `i` present. Panics when `i` is outside the slot range.
     pub fn set(&mut self, i: usize) {
-        assert!(i < self.len_bits, "slot {i} outside 0..{}", self.len_bits);
+        crate::invariant!(i < self.len_bits, "slot {i} outside 0..{}", self.len_bits);
         self.words[i / 64] |= 1u64 << (i % 64);
     }
 
@@ -173,7 +173,7 @@ impl PresenceBits {
     /// Whether slot `i` is present. Panics when `i` is outside the slot
     /// range — an out-of-range answer would silently hide a caller bug.
     pub fn test(&self, i: usize) -> bool {
-        assert!(i < self.len_bits, "slot {i} outside 0..{}", self.len_bits);
+        crate::invariant!(i < self.len_bits, "slot {i} outside 0..{}", self.len_bits);
         (self.words[i / 64] >> (i % 64)) & 1 == 1
     }
 
@@ -185,7 +185,7 @@ impl PresenceBits {
     /// Opens a new absent slot at `i`: every occupant at `i` or above moves
     /// up one position. Panics when `i` is outside `0..=len`.
     pub fn insert_shift(&mut self, i: usize) {
-        assert!(i <= self.len_bits, "slot {i} outside 0..={}", self.len_bits);
+        crate::invariant!(i <= self.len_bits, "slot {i} outside 0..={}", self.len_bits);
         let (word, bit) = (i / 64, i % 64);
         self.len_bits += 1;
         self.words.resize(words_needed(self.len_bits), 0);
@@ -205,7 +205,7 @@ impl PresenceBits {
     /// Drops slot `i`: every occupant above `i` moves down one position.
     /// Panics when `i` is outside the slot range.
     pub fn remove_shift(&mut self, i: usize) {
-        assert!(i < self.len_bits, "slot {i} outside 0..{}", self.len_bits);
+        crate::invariant!(i < self.len_bits, "slot {i} outside 0..{}", self.len_bits);
         let (word, bit) = (i / 64, i % 64);
         self.len_bits -= 1;
         let low_mask = (1u64 << bit) - 1;

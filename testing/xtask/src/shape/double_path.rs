@@ -7,38 +7,15 @@
 
 use std::collections::BTreeSet;
 
-use syn::punctuated::Punctuated;
-use syn::{Attribute, Item, Meta, Token, UseTree, Visibility};
+use syn::{Item, UseTree, Visibility};
 
 use super::allowlist::Allowlist;
+use crate::cfg_test::is_cfg_test;
 use crate::committed_list;
 use crate::ratchet::Source;
 
 fn is_public(vis: &Visibility) -> bool {
     matches!(vis, Visibility::Public(_))
-}
-
-/// Whether a `cfg` predicate holds only under `cfg(test)`: `test` itself,
-/// or an `all(..)` with such a member. `not(..)`/`any(..)` never do.
-pub(crate) fn test_only(meta: &Meta) -> bool {
-    match meta {
-        Meta::Path(p) => p.is_ident("test"),
-        Meta::List(list) if list.path.is_ident("all") => list
-            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-            .is_ok_and(|members| members.iter().any(test_only)),
-        _ => false,
-    }
-}
-
-/// An unreadable `cfg` predicate is an error, the same policy as an
-/// unparsable source file: the tree says something we cannot decide.
-fn is_cfg_test(attrs: &[Attribute]) -> Result<bool, syn::Error> {
-    for a in attrs.iter().filter(|a| a.path().is_ident("cfg")) {
-        if test_only(&a.parse_args::<Meta>()?) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// Collect the leading module name of every path a `use` tree re-exports
@@ -67,7 +44,7 @@ fn collect(
     crate_root: bool,
     scope: &str,
     out: &mut Vec<String>,
-) -> Result<(), syn::Error> {
+) -> Result<(), String> {
     let mut pub_mods = BTreeSet::new();
     let mut reexported = BTreeSet::new();
     for item in items {
@@ -97,8 +74,8 @@ fn collect(
 /// The modules of `src` that are both `pub mod` and re-exported from,
 /// as `<module path>` (`x`, or `outer::x` for an inline nested module).
 /// `crate_root` is true for a crate's `lib.rs`/`main.rs`.
-pub(super) fn sites(src: &str, crate_root: bool) -> Result<Vec<String>, syn::Error> {
-    let file = syn::parse_file(src)?;
+pub(super) fn sites(src: &str, crate_root: bool) -> Result<Vec<String>, String> {
+    let file = syn::parse_file(src).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     collect(&file.items, crate_root, "", &mut out)?;
     Ok(out)

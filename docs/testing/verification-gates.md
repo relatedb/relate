@@ -26,6 +26,7 @@ applies it), **escalate** (stop and ask the owner).
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Code shape | live on main | No `.rs` file over 1000 lines, no `pub mod x` plus re-export of its items; the allowlist may only shrink | per-PR, lint stage (not path-filtered) | in Lint, 5.4 min for the stage | `cargo xtask shape --base origin/main` | fix (split the file, drop the re-export); ratchet: delete the entry you made obsolete, never add one | [0958](../adr/0958-code-shape-rules-are-an-xtask-gate.md) |
 | Unsafe policy | live on main | Every crate without `unsafe` carries `#![forbid(unsafe_code)]` in every target root | per-PR, lint stage (not path-filtered) | in Lint (same stage) | `cargo xtask check-unsafe` | fix (remove the `unsafe`, or restore the forbid); a new `unsafe` in a forbidden crate removes its forbid in the same diff, which is a review decision, not a way past the gate | [0959](../adr/0959-unsafe-code-policy-gate.md) |
+| Invariant checks | pending #2334 | `invariant!`-family calls stay inside the allowed crates, outside denied modules, in no `unsafe` or `const` context, with a side-effect-free condition, no cap word in the message, and the cfg names only in allowed files | per-PR, lint stage (not path-filtered) | in Lint (same stage), seconds | `cargo xtask check-invariants` (`--inventory` lists assertion sites) | fix (use a plain `assert!` for a protected check, split a side effect into a `let`); a stale policy entry is a review decision | [0983](../adr/0983-switchable-internal-invariant-checks.md) |
 | Crate boundaries | live on main | Dependency rules R1-R5, R7, R9 over the resolved workspace graph | per-PR, lint stage | in Lint (same stage) | `cargo xtask check-boundaries` | fix; escalate if the layout itself must change (needs an ADR) | [0103](../adr/0103-engine-surfaces-testing-layout.md) |
 | ADR numbers | live on main | ADR mint proof, numbering, status of cited ADRs; no CIP references | per-PR | 1 min | `python3 scripts/check_adr_numbers.py --base origin/main` | fix | [0621](../adr/0621-adr-markdown-vault.md) |
 | Invariant registry | live on main | Not a check: one table of named invariants, each with an id, a home and an evidence class. New checks name the id they serve | review | n/a (review) | [`docs/verification/invariants.md`](../verification/invariants.md) | fix (add the id to your test or gate) | [0964](../adr/0964-named-verification-invariants.md) |
@@ -65,7 +66,7 @@ covers.
 2. `cargo fmt --all --check`
 3. `cargo xtask check-boundaries`
 4. `cargo xtask shape --base origin/main`
-5. `cargo xtask check-unsafe`
+5. `cargo xtask check-unsafe` and `cargo xtask check-invariants`
 6. `cargo clippy --workspace --all-targets --exclude relate-python -- -D warnings` (use `rustup run 1.99.1` when your toolchain is newer than the pin)
 7. The touched crates' test suites, and the final gates in `AGENTS.md`.
 8. For engine changes that touch the Cypher language or results, the Cypher harness locally (below).

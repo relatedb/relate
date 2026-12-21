@@ -58,6 +58,7 @@ gate fmt cargo fmt --all --check
 gate check-boundaries cargo xtask check-boundaries
 gate shape cargo xtask shape --base "$BASE"
 gate check-unsafe cargo xtask check-unsafe
+gate check-invariants cargo xtask check-invariants
 # The cheap ratchets that exist only once their PR is on main, or that need a
 # tool on PATH, run when they can and say so when they cannot.
 if [ -f scripts/zizmor_ratchet.py ]; then

@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
 mod boundaries;
+mod cfg_test;
 mod committed_list;
 mod dup;
 mod fixture_sync;
 mod gate_change;
+mod invariants;
 mod lint_baseline;
 mod package_check;
 mod publish_closure;
@@ -35,6 +37,7 @@ Commands:
   lint-baseline     Hold the `#[expect]` waiver count to the committed baseline (ADR-0963)
   shape             Check the code-shape rules: file-length ratchet, double public path (ADR-0958)
   check-unsafe      Check the unsafe-code policy: forbid(unsafe_code) on unsafe-free crates, workspace lint seam
+  check-invariants  Check the switchable-invariant use rules (ADR-0983); --inventory lists assertion sites
 
 Options:
   -h, --help  Print help
@@ -126,6 +129,7 @@ fn main() -> ExitCode {
         Some("dup") => dup::run(&args),
         Some("check-unsafe") => subcommand(&args, CHECK_UNSAFE_HELP, check_unsafe),
         Some("lint-baseline") => lint_baseline::run(&args),
+        Some("check-invariants") => invariants::run(&args),
         Some(other) => usage_error(&format!("unknown command '{other}'")),
         None => usage_error("missing command"),
     }
