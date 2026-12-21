@@ -463,6 +463,26 @@ pub(super) fn scan_seg(
     })
 }
 
+/// How a scan treats what it finds. A writable recovery repairs a torn new
+/// magic and records tolerated tails for the later trim; a read-only follow
+/// skips a torn highest segment as frameless and never trims.
+#[derive(Clone, Copy)]
+pub(super) enum ScanMode {
+    Writable,
+    ReadOnly,
+}
+
+impl ScanMode {
+    /// Whether this scan records a segment's tolerated tail for the later
+    /// trim: the one policy the fold and the scan's report both read.
+    fn records_trims(self) -> bool {
+        match self {
+            Self::Writable => true,
+            Self::ReadOnly => false,
+        }
+    }
+}
+
 pub(super) struct SegmentScan {
     pub(super) closed: Vec<ClosedSegment>,
     pub(super) lsn: u64,
@@ -491,14 +511,16 @@ pub(super) struct SegmentScan {
 /// through the scan window's `last_ts` out-param.
 struct Recovery {
     checkpoint_lsn: u64,
+    mode: ScanMode,
     cursor: Option<WalCursor>,
     trims: Vec<(String, u64)>,
 }
 
 impl Recovery {
-    fn new(checkpoint_lsn: u64) -> Self {
+    fn new(checkpoint_lsn: u64, mode: ScanMode) -> Self {
         Self {
             checkpoint_lsn,
+            mode,
             cursor: None,
             trims: Vec::new(),
         }
@@ -512,15 +534,18 @@ impl Recovery {
     }
 
     /// Absorb one scanned segment: adopt its read cursor and, on writable
-    /// recovery only, record a tolerated tail for the later trim.
-    fn absorb(&mut self, scan: &SegScan, path: &str, writable: bool) {
+    /// recovery only, record a tolerated tail for the later trim. Reports
+    /// whether a tail was recorded, so the caller never re-derives it.
+    fn absorb(&mut self, scan: &SegScan, path: &str) -> bool {
         if let Some(hint) = scan.hint {
             self.cursor = Some(hint);
         }
-        if writable {
-            if let Some(at) = scan.tail_at {
+        match scan.tail_at {
+            Some(at) if self.mode.records_trims() => {
                 self.trims.push((path.to_string(), at));
+                true
             }
+            _ => false,
         }
     }
 }
@@ -533,21 +558,14 @@ pub(super) fn scan_segments(
     prefix: &str,
     ids: &[u32],
     checkpoint_lsn: u64,
-    writable: bool,
+    mode: ScanMode,
 ) -> Result<SegmentScan> {
     let (&current_id, closed_ids) = ids
         .split_last()
         .ok_or_else(|| Error::storage("WAL segment list is empty"))?;
     let mut last_commit_ts = 0u64;
-    let mut recovery = Recovery::new(checkpoint_lsn);
-    let closed = scan_closed_segments(
-        vfs,
-        prefix,
-        closed_ids,
-        writable,
-        &mut recovery,
-        &mut last_commit_ts,
-    )?;
+    let mut recovery = Recovery::new(checkpoint_lsn, mode);
+    let closed = scan_closed_segments(vfs, prefix, closed_ids, &mut recovery, &mut last_commit_ts)?;
     let path = segment_path(prefix, current_id);
     let mut current_commits = 0u64;
     let scan = scan_active_segment(
@@ -555,7 +573,7 @@ pub(super) fn scan_segments(
         &path,
         current_id,
         !closed_ids.is_empty(),
-        writable,
+        mode,
         &mut last_commit_ts,
         |rec| {
             if rec.lsn > checkpoint_lsn {
@@ -563,7 +581,7 @@ pub(super) fn scan_segments(
             }
         },
     )?;
-    recovery.absorb(&scan, &path, writable);
+    let trimmed_active = recovery.absorb(&scan, &path);
     // A frameless segment's physical length is where the active segment
     // resumes — exactly as a fully scanned segment resumes at its tolerated
     // tail, if any, or its physical end.
@@ -579,7 +597,7 @@ pub(super) fn scan_segments(
         current_commits,
         cursor: recovery.cursor,
         trims: recovery.trims,
-        trimmed_active: writable && scan.tail_at.is_some(),
+        trimmed_active,
         current_magic: scan.magic,
     })
 }
@@ -591,7 +609,6 @@ fn scan_closed_segments(
     vfs: &dyn Vfs,
     prefix: &str,
     closed_ids: &[u32],
-    writable: bool,
     recovery: &mut Recovery,
     last_commit_ts: &mut u64,
 ) -> Result<Vec<ClosedSegment>> {
@@ -610,7 +627,7 @@ fn scan_closed_segments(
             SegSource { id, active: false },
             |_| Ok(()),
         )?;
-        recovery.absorb(&scan, &path, writable);
+        recovery.absorb(&scan, &path);
         let (max_lsn, commit_ts) = scan.hint.map_or((0, 0), |hint| (hint.lsn, hint.commit_ts));
         closed.push(ClosedSegment {
             seg_id: id,
@@ -633,17 +650,20 @@ fn scan_active_segment(
     path: &str,
     id: u32,
     predecessor_verified: bool,
-    writable: bool,
+    mode: ScanMode,
     last_commit_ts: &mut u64,
     mut on_record: impl FnMut(&WalRecord),
 ) -> Result<SegScan> {
     // A short highest header is interpretable only with a verified
     // predecessor — the one load-bearing precondition both modes share.
-    if !writable && predecessor_verified && is_torn_short_magic(vfs, path)? {
-        return Ok(SegScan::frameless());
-    }
-    if writable && predecessor_verified {
-        repair_short_new_magic(vfs, path)?;
+    if predecessor_verified {
+        match mode {
+            ScanMode::ReadOnly if is_torn_short_magic(vfs, path)? => {
+                return Ok(SegScan::frameless());
+            }
+            ScanMode::ReadOnly => {}
+            ScanMode::Writable => repair_short_new_magic(vfs, path)?,
+        }
     }
     scan_seg(
         vfs,

@@ -55,7 +55,7 @@ impl Wal {
         // Tolerated-tail trims are applied only after every segment has been
         // scanned without error: a hard failure must leave all WAL bytes
         // untouched (ADR-0114).
-        let mut scan = scan_segments(&*vfs, prefix, &ids, checkpoint_lsn, true)?;
+        let mut scan = scan_segments(&*vfs, prefix, &ids, checkpoint_lsn, ScanMode::Writable)?;
         let mut trimmed_tails = Vec::new();
         for (path, end) in &scan.trims {
             let discarded_bytes = replace_torn_tail(&*vfs, path, *end)?;
@@ -146,7 +146,7 @@ impl Wal {
             ));
         }
         let current_id = *ids.last().unwrap();
-        let mut scan = scan_segments(&*vfs, prefix, &ids, checkpoint_lsn, false)?;
+        let mut scan = scan_segments(&*vfs, prefix, &ids, checkpoint_lsn, ScanMode::ReadOnly)?;
         let active_path = segment_path(prefix, current_id);
         let _ = vfs.open(&active_path, VfsOpen::read_only())?;
         let cursor = scan.cursor.take().unwrap_or(WalCursor {
