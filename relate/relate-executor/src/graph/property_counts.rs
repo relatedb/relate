@@ -69,8 +69,9 @@ impl KindCounts {
     }
 
     fn remove(&mut self, key: PropKey, shape: ValueShape) {
+        let removed = self.slot(key).remove(shape);
         assert!(
-            self.slot(key).remove(shape),
+            removed,
             "property counts drifted: a counted value is missing at its removal"
         );
     }
@@ -143,8 +144,9 @@ impl KindCounts {
             .checked_sub(replaced.rows)
             .expect("property counts drifted: more rows replaced than counted");
         for (key, counts) in replaced.slots() {
+            let subtracted = self.slot(key).subtract(counts);
             assert!(
-                self.slot(key).subtract(counts),
+                subtracted,
                 "property counts drifted: a replaced row's values were never counted"
             );
         }
