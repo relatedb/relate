@@ -547,10 +547,21 @@ jobs:
           matrix: shard=${{ matrix.shard.name }}
           rust-cache: "true"
           free-disk: "false"
-          cache-shared-key: dev-v2
+          # MEASUREMENT DRAFT: its own key family so the first run is a cold
+          # miss that saves the marker, and a re-run is the warm measurement.
+          cache-shared-key: ${{ matrix.shard.name == 'light' && 'dev-mt-v2' || 'dev-v2' }}
           cache-save-if-cold-only: "true"
           cache-workspace-crates: "true"
           cache-target: test-${{ matrix.shard.name }}
+          source-mtimes: ${{ matrix.shard.name == 'light' && 'true' || 'false' }}
+
+      - name: Test stage timing
+        if: always()
+        env:
+          SHARD: ${{ matrix.shard.name }}
+        run: |
+          if [ -f "target/test-timing-$SHARD.txt" ]; then cat "target/test-timing-$SHARD.txt"; else echo "no record"; fi
+          if [ -f "$RUNNER_TEMP/source-sha" ]; then echo "marker: $(cat "$RUNNER_TEMP/source-sha")"; else echo "marker: none"; fi
 
       # The stage's per-phase record and nextest's JUnit file (.sonic/ci.yml,
       # scripts/stage-timing.sh, scripts/nextest_timing_report.py): compile vs

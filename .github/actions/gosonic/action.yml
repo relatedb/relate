@@ -44,6 +44,13 @@ inputs:
     description: Cache workspace crate artifacts, not only third-party deps.
     required: false
     default: "false"
+  source-mtimes:
+    description: >-
+      Make the checkout's source mtimes agree with the restored build cache
+      (scripts/source-mtimes.sh): only crates whose sources differ from the
+      cache's build recompile. Needs rust-cache and cache-target.
+    required: false
+    default: "false"
   sccache:
     description: Passed through to setup-rust-ci. Part of the cache env hash.
     required: false
@@ -105,6 +112,35 @@ runs:
       shell: bash
       run: bash scripts/sonic-cache-sync.sh seed "${{ inputs.cache-target }}"
 
+    # The marker rides its own tiny cache entry (rust-cache keeps only the
+    # cargo-managed parts of target/, which dropped a dotfile in it). Each cold
+    # build saves a NEW entry (run id suffix); a restore takes the latest. A
+    # marker is trusted only when the restored target actually holds artifacts
+    # (checked below), so a marker without its target falls back to a full rebuild.
+    - name: Restore the source-mtimes marker
+      if: inputs.rust-cache == 'true' && inputs.source-mtimes == 'true' && success()
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/source-sha
+        key: source-mtimes-${{ inputs.cache-shared-key }}-${{ inputs.cache-target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          source-mtimes-${{ inputs.cache-shared-key }}-${{ inputs.cache-target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+
+    - name: Source mtimes from the cache's build
+      id: source_mtimes
+      if: inputs.rust-cache == 'true' && inputs.source-mtimes == 'true' && success()
+      shell: bash
+      env:
+        CACHE_TARGET: ${{ inputs.cache-target }}
+        MARKER: ${{ runner.temp }}/source-sha
+      run: |
+        if [ -s "$MARKER" ] && [ -z "$(ls -A "target/${CACHE_TARGET}" 2>/dev/null)" ]; then
+          echo "source-mtimes: marker restored without its target; ignoring it"
+          rm -f -- "$MARKER"
+        fi
+        bash scripts/source-mtimes.sh apply "$MARKER"
+        if [ -s "$MARKER" ]; then echo "had_marker=true" >> "$GITHUB_OUTPUT"; else echo "had_marker=false" >> "$GITHUB_OUTPUT"; fi
+
     # Root stages run with every capability dropped, so they cannot create
     # files in a directory the runner owns. The memory reports, the
     # compare doc, and the verdict are written into target/, which is
@@ -158,6 +194,20 @@ runs:
         fi
         args+=("${{ inputs.stage }}")
         gosonic "${args[@]}"
+
+    - name: Record the source commit the cache was built from
+      if: inputs.rust-cache == 'true' && inputs.source-mtimes == 'true' && success() && steps.source_mtimes.outputs.had_marker != 'true'
+      shell: bash
+      env:
+        MARKER: ${{ runner.temp }}/source-sha
+      run: bash scripts/source-mtimes.sh record "$MARKER"
+
+    - name: Save the source-mtimes marker
+      if: inputs.rust-cache == 'true' && inputs.source-mtimes == 'true' && success() && steps.source_mtimes.outputs.had_marker != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/source-sha
+        key: source-mtimes-${{ inputs.cache-shared-key }}-${{ inputs.cache-target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
     - name: Copy Sonic cargo volumes back to rust-cache
       if: inputs.rust-cache == 'true' && success()
