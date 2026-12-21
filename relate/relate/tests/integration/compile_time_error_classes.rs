@@ -112,11 +112,18 @@ fn static_statement_shape_rejections_are_syntax_errors() {
 /// as the SyntaxError class, whether the failure is the region parse's
 /// unparsed remainder or the literal's whole-text match; a bracketed numeric
 /// offset (`[+02:00]`, `[+02]`) names none either.
+///
+/// The rejection is a plan-time rule, so `EXPLAIN` raises it too. That is
+/// deliberate (ADR-0566 item 5): a reference-engine probe accepts these under
+/// `EXPLAIN` and raises a data exception only at execution, and the engine
+/// keeps the earlier, statement-text rejection on every route.
 #[test]
 fn literal_temporal_failures_keep_their_class() {
     let mut conn = connection();
     for (query, class) in [
         ("RETURN date('2022-1') AS x", SYNTAX),
+        ("RETURN date('not a date') AS x", SYNTAX),
+        ("RETURN datetime('foo') AS x", SYNTAX),
         ("RETURN datetime('2024-02-29T10:15[GMT+2]') AS x", SYNTAX),
         (
             "RETURN datetime('2024-02-29T10:15[UTC+02:00]') AS x",
@@ -135,7 +142,15 @@ fn literal_temporal_failures_keep_their_class() {
         ),
         ("RETURN duration('P1.5Y1M') AS x", "ArgumentError"),
     ] {
-        assert_eq!(error_class_literal(&mut conn, query), class, "`{query}`");
+        // Plan-time rows raise the same class on every route, `EXPLAIN`
+        // included, so each row is judged both ways.
+        for statement in [query.to_string(), format!("EXPLAIN {query}")] {
+            assert_eq!(
+                error_class_literal(&mut conn, &statement),
+                class,
+                "`{statement}`"
+            );
+        }
     }
 }
 

@@ -377,7 +377,8 @@ fn rule_size_argument(env: &Env, args: &[Expr]) -> Result<()> {
 /// A temporal constructor over a fully-static one-argument string form is
 /// constructed at compile time: a literal that cannot construct is a
 /// front-end rejection, not a row-time one (live Neo4j: `date('2022-1')` is a
-/// SyntaxError). The construction's own argument-value class — an out-of-range
+/// SyntaxError). The rejection is deliberate and applies under `EXPLAIN` too
+/// (ADR-0566 item 5): it is not deferred to execution start. The construction's own argument-value class — an out-of-range
 /// zone offset, a named zone on a date-less time — is live's ArgumentError and
 /// is kept; a duration whose lanes overflow (a value fault, live's
 /// run-time ArgumentError under 22N28) is left to the run-time call, so

@@ -3,7 +3,7 @@ type: adr
 area: cypher
 claim: f072c3d86b9e55f8e11919c17a946e945675b159
 name: 0566-compile-time-static-rejections-are-syntax-errors
-status: proposed
+status: accepted
 tags:
   - conformance
   - errors
@@ -63,6 +63,17 @@ runtime half intact.
    the front end rejects.
 4. A feature gate's own rejection (preview not enabled) keeps its
    authored class; this ADR says nothing about gated constructs.
+5. **A temporal literal that cannot construct is rejected at plan time,
+   `EXPLAIN` included.** `RETURN date('2022-1')`, `EXPLAIN RETURN
+   date('not a date')` and the other temporal constructors over one
+   literal string fail as the SyntaxError class during semantic analysis,
+   not at execution start. This is deliberate: one statement-text rule
+   answers the same on every route, and a statement that would fail on
+   its only possible input fails before it runs. A reference-engine probe
+   on 2026.09 differs (it accepts these under `EXPLAIN` and raises a
+   22N35/22N36 data exception only when the statement executes); the
+   divergence is accepted and recorded here rather than followed, and a
+   later change to the reference does not by itself reopen it.
 
 ## Alternatives considered
 
