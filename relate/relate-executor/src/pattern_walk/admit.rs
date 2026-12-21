@@ -41,7 +41,8 @@ use super::{binding, hop_bounds, within_hop_bounds, PathRow, UsedRels, VarWalk};
 /// GPM walk's rel admission, the eval walker's node/rel admission
 /// (pattern comprehensions, pattern predicates, expression shortest
 /// paths), and the one-hop folds — evaluates it here, with one error
-/// policy: a null map is empty, a non-storable value is the typed
+/// policy: a null map is a type error for every role (live Neo4j rejects
+/// `CREATE (n:L $p)` with a null `$p` rather than create an empty node), a non-storable value is the typed
 /// `InvalidPropertyType` verdict of the crate-root property-policy walk
 /// ([`crate::props::admit_props`]), a non-map value is a typed error,
 /// and no caller silently rejects on a malformed map. Null *entries*
@@ -55,17 +56,26 @@ pub(crate) fn map_from_expr(
 ) -> Result<BTreeMap<String, Value>> {
     match eval(graph, row, expr, params)? {
         Value::Map(m) => admit_props(Arc::unwrap_or_clone(m), role.nulls()),
-        // A null map constrains nothing and stores nothing: the
-        // absent-map meaning, the same for both roles.
-        Value::Null => Ok(BTreeMap::new()),
-        _ => Err(Error::ty("pattern properties must be a map")),
+        // A null map is the typed error a non-map value is, for a reader and
+        // a writer alike: reading it as empty would match everything, and
+        // storing it as empty would create an element from data that was
+        // never a map. The front end rejects a whole-map parameter in a
+        // MATCH or MERGE pattern before execution; this keeps the evaluator
+        // uniform whichever caller reaches it.
+        _ => Err(not_a_map()),
     }
 }
 
+/// The one rejection of a pattern property map that is not a map: a
+/// non-map value, and a null one.
+fn not_a_map() -> Error {
+    Error::ty("pattern properties must be a map")
+}
+
 /// What a pattern element's property map is evaluated for — the one fact
-/// that picks its [`NullPolicy`]. The evaluator owns the null source (a
-/// null map is the empty map for both roles) and the non-map error text,
-/// so the policy carries the entry half alone.
+/// that picks its [`NullPolicy`] and what a null map means (empty for a
+/// reader, a type error for a writer). The evaluator owns both and the
+/// non-map error text, so the policy carries the entry half alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PatternMapRole {
     /// CREATE/MERGE materialization: the map is stored ([`NullPolicy::Drop`]
@@ -656,4 +666,45 @@ pub(crate) fn walk_var_length(
     }
 
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::Graph;
+
+    fn admit(role: PatternMapRole, value: Value) -> Result<BTreeMap<String, Value>> {
+        let graph = Graph::default();
+        let params = BTreeMap::from([("p".to_string(), value)]);
+        map_from_expr(
+            &ExecGraph::read(&graph),
+            &Row::new(),
+            &Expr::Parameter("p".into()),
+            role,
+            &params,
+        )
+    }
+
+    /// A null map is the one typed error in every role, so the evaluator
+    /// never reads it as an empty (match-everything) map; the front end
+    /// rejects a whole-map parameter in a MATCH or MERGE before it gets
+    /// here, so only this direct call reaches the reader arm.
+    #[test]
+    fn a_null_map_is_a_typed_error_for_every_role() {
+        for role in [PatternMapRole::Match, PatternMapRole::Create] {
+            let err = admit(role, Value::Null).expect_err("a null map is not a map");
+            assert!(
+                err.to_string().contains("pattern properties must be a map"),
+                "{role:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_map_still_admits_in_every_role() {
+        let map = Value::map(BTreeMap::from([("a".to_string(), Value::Int(1))]));
+        for role in [PatternMapRole::Match, PatternMapRole::Create] {
+            assert_eq!(admit(role, map.clone()).expect("a map admits").len(), 1);
+        }
+    }
 }

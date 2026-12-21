@@ -83,6 +83,7 @@ mod constraint_numeric_equivalence;
 mod count_subquery_declaration;
 mod count_subquery_distinct_union_arms;
 mod create_mode;
+mod create_null_property_map_param;
 mod cyclic_count_subquery;
 mod cypher25_dialect;
 mod cypher_annotations_closed;
