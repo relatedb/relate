@@ -219,7 +219,7 @@ anchored-equality point read on a range-indexed `(label, property)` pair,
 for a per-row keyed lookup (LABS-1083: an equality predicate whose bound
 is a row expression, or a label disjunction's per-arm union — the
 `Details` string reading `RANGE INDEX <var>:<Label>(<prop>)`, one target
-per arm, with no count of its own), the `Details` string of the counted
+per arm, with no count of its own; a lookup on several keys names every index it reads: one `(<prop>, <prop>)` target for a composite index the keys cover, or one target per index joined by ` INTERSECT ` when separate single-property indexes serve them (ADR-0942); a `MERGE` carries the same line in its details.), the `Details` string of the counted
 seeks reading `RANGE INDEX <var>:<Label>(<prop>) WHERE <prop> <op> <bound>` and
 `EstimatedRows` carrying the seek's own count. A POINT-indexed `point.distance`
 (`<`/`<=`/`>`/`>=`) or `point.withinBBox` window narrates the same

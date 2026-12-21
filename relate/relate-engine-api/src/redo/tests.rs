@@ -715,15 +715,15 @@ fn detail(
     }
 }
 
-/// Every component of a composite range index serves an equality seek: the
-/// executor materializes and seeks each covered pair, so a trailing property
-/// is covered too.
+/// A composite range index is one group of its ordered properties, and every
+/// component still materializes a posting.
 #[test]
-fn range_seek_pairs_cover_every_composite_component() {
+fn range_seek_group_keeps_a_composite_index_whole() {
     let composite = detail(false, &["Person"], &["first", "last"], IndexKindSpec::Range);
+    let (label, properties) = composite.range_seek_group().expect("a range group");
     assert_eq!(
-        composite.range_seek_pairs(),
-        [("Person", "first"), ("Person", "last")]
+        (label, properties),
+        ("Person", &["first".to_string(), "last".to_string()][..])
     );
     assert_eq!(
         composite.covered_pairs().len(),
@@ -732,20 +732,23 @@ fn range_seek_pairs_cover_every_composite_component() {
     );
 }
 
-/// A relationship index never contributes a node `(label, property)` pair,
-/// even though its type name could collide with a node label.
+/// A relationship index never yields a node group, even though its type name
+/// could collide with a node label.
 #[test]
-fn range_seek_pairs_exclude_relationship_indexes() {
+fn range_seek_group_excludes_relationship_indexes() {
     let relationship = detail(true, &["Person"], &["x"], IndexKindSpec::Range);
-    assert!(relationship.range_seek_pairs().is_empty());
+    assert!(relationship.range_seek_group().is_none());
 }
 
 /// A property name is one name: a comma inside it is never split, and a
 /// non-range kind serves no equality seek.
 #[test]
-fn range_seek_pairs_keep_a_comma_bearing_property_name_whole() {
+fn range_seek_group_keeps_a_comma_bearing_property_name_whole() {
     let comma = detail(false, &["Order"], &["ship,date"], IndexKindSpec::Range);
-    assert_eq!(comma.range_seek_pairs(), [("Order", "ship,date")]);
+    let (_, properties) = comma.range_seek_group().expect("a range group");
+    assert_eq!(properties, ["ship,date".to_string()]);
     let text = detail(false, &["Order"], &["ship,date"], IndexKindSpec::Text);
-    assert!(text.range_seek_pairs().is_empty());
+    assert!(text.range_seek_group().is_none());
+    let multi = detail(false, &["A", "B"], &["x"], IndexKindSpec::Range);
+    assert!(multi.range_seek_group().is_none());
 }

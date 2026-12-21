@@ -1957,7 +1957,7 @@ The plan representation is the `PlanNode` tree:
   is a row expression, or a label disjunction served as the per-arm union
   of keyed postings, the details reading
   `RANGE INDEX <var>:<Label>(<prop>)` (one target per arm, no `WHERE`
-  clause: the bound is per row) with no count of its own — an
+  clause: the bound is per row; a lookup on several keys names every index it reads: one `(<prop>, <prop>)` target for a composite index the keys cover, or one target per index joined by ` INTERSECT ` when separate single-property indexes serve them (ADR-0942); a `MERGE` carries the same line in its details.) with no count of its own — an
   aggregation names its grouping keys, a
   `Create`/`Merge` carries its
   pattern text. `estimate` (`Option<PlanEstimate { rows, provenance }>`, `estimated_rows()` reads the rows) is filled at tree construction from the

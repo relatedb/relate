@@ -21,7 +21,7 @@
 
 use std::collections::BTreeMap;
 
-use relate_executor::{StringIndex, StringStart};
+use relate_executor::{RangeIndexGroup, StringIndex, StringStart};
 use relate_ir::{BinaryOp, DisjunctionArms, Expr, LabelScanShape, NodePattern, PathPattern};
 use relate_model::identifier::parameter_reference;
 use relate_names::SmallName;
@@ -402,17 +402,23 @@ fn keyed_label_seek(
         LabelScanShape::All => return None,
     };
     let var = node.variable.as_ref().map(|v| v.to_string());
-    // Every key in a candidate group must be index-served on every arm
-    // (the pattern map's anchored equalities serve as one unit; each WHERE
-    // conjunct is its own single-key candidate).
-    let every_arm_serves = |key: &str| {
-        arms.arms()
-            .all(|mut arm| arm.any(|label| label.with_str(|l| stats.range_index_serves(l, key))))
-    };
-    let winner = keyed_seek_candidates(node, where_clause, pattern_vars)
+    // One derivation serves the accept gate and the line: a candidate is
+    // admitted when every arm has indexes covering every key (the pattern
+    // map's anchored equalities are one unit; each WHERE conjunct its own
+    // single-key candidate), and the line names those very indexes.
+    let groups = stats.range_index_groups();
+    let (winner, served) = keyed_seek_candidates(node, where_clause, pattern_vars)
         .into_iter()
-        .find(|cand| {
-            rank.admits(&cand.keys) && cand.keys.iter().all(|key| every_arm_serves(key))
+        .filter(|cand| rank.admits(&cand.keys))
+        .find_map(|cand| {
+            let served: Option<Vec<_>> = arms
+                .arms()
+                .map(|arm| {
+                    let labels: Vec<String> = arm.map(|label| label.to_string()).collect();
+                    ArmIndexes::serving(&groups, labels, &cand.keys)
+                })
+                .collect();
+            served.map(|served| (cand, served))
         })?;
     let operator = match winner.kind {
         KeyedSeekKind::Point => NODE_BY_LABEL_SEEK,
@@ -420,28 +426,77 @@ fn keyed_label_seek(
     };
     Some(IndexSeek {
         operator,
-        line: keyed_seek_line(var.as_deref(), &arms, &winner.keys),
+        line: keyed_seek_line(var.as_deref(), &served),
         rows: None,
     })
 }
 
+/// One label arm of a keyed lookup with the indexes that serve its keys.
+struct ArmIndexes<'g> {
+    labels: Vec<String>,
+    indexes: Vec<&'g RangeIndexGroup>,
+}
+
+impl<'g> ArmIndexes<'g> {
+    /// The indexes the arm's lookup on `keys` reads, `None` when `keys` is
+    /// empty or some key has no index on the arm (the narration then
+    /// declines: the plan never claims a seek it cannot name). Keys are
+    /// taken in sorted order, so the line reads the same whichever way the
+    /// predicate was spelled; each takes the index covering the most
+    /// still-uncovered keys (a composite index the keys cover whole before
+    /// a single-property one, ties to the narrower index, then the
+    /// catalog's order).
+    fn serving(
+        groups: &'g [RangeIndexGroup],
+        labels: Vec<String>,
+        keys: &[String],
+    ) -> Option<Self> {
+        if keys.is_empty() {
+            return None;
+        }
+        let mut remaining: Vec<&String> = keys.iter().collect();
+        remaining.sort();
+        let mut indexes: Vec<&'g RangeIndexGroup> = Vec::new();
+        while let Some(&key) = remaining.first() {
+            let group = groups
+                .iter()
+                .filter(|g| labels.contains(&g.label) && g.properties.contains(key))
+                .min_by_key(|g| {
+                    let covers = g
+                        .properties
+                        .iter()
+                        .filter(|p| remaining.contains(p))
+                        .count();
+                    (std::cmp::Reverse(covers), g.properties.len())
+                })?;
+            remaining.retain(|k| !group.properties.contains(*k));
+            if !indexes.iter().any(|used| std::ptr::eq(*used, group)) {
+                indexes.push(group);
+            }
+        }
+        Some(Self { labels, indexes })
+    }
+}
+
 /// The keyed lookup's details line: `RANGE INDEX
-/// <var>:<L1>:<L2>(<prop>[, <prop>…])` — the serving index target per arm,
-/// comma-joined for a disjunction's union — with no `WHERE` clause: the
+/// <var>:<L1>:<L2>(<prop>[, <prop>…])` — the indexes the lookup reads per
+/// arm, comma-joined for a disjunction's union — with no `WHERE` clause: the
 /// bound is per-row (the statement's own `WHERE` filter, which the
-/// details already name), unlike the counted seeks' spelled bounds. An
-/// anonymous start element names no variable, the counted line's way.
-fn keyed_seek_line(var: Option<&str>, arms: &DisjunctionArms<'_>, keys: &[String]) -> String {
-    let key = keys.join(", ");
+/// details already name), unlike the counted seeks' spelled bounds. A
+/// composite index the keys cover is one `(a, b)` target; keys served by
+/// separate indexes name each, joined by `INTERSECT` (the probe reads every
+/// one). An anonymous start element names no variable, the counted line's
+/// way.
+fn keyed_seek_line(var: Option<&str>, arms: &[ArmIndexes<'_>]) -> String {
     let targets: Vec<String> = arms
-        .arms()
+        .iter()
         .map(|arm| {
-            let labels: Vec<String> = arm.map(|label| label.to_string()).collect();
-            let target = match var {
-                Some(var) => format!("{var}:{}", labels.join(":")),
-                None => format!(":{}", labels.join(":")),
-            };
-            format!("{target}({key})")
+            let target = format!("{}:{}", var.unwrap_or(""), arm.labels.join(":"));
+            arm.indexes
+                .iter()
+                .map(|index| format!("{target}({})", index.properties.join(", ")))
+                .collect::<Vec<_>>()
+                .join(" INTERSECT ")
         })
         .collect();
     format!("RANGE INDEX {}", targets.join(", "))

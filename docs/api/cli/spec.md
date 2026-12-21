@@ -2054,7 +2054,7 @@ or a label disjunction served as the per-arm union of keyed postings
 (`p:Model OR p:Source`, LABS-1083) — narrates `NodeByLabelSeek`, the
 details reading `RANGE INDEX <var>:<Label>(<prop>)` (one target per arm,
 comma-joined, no `WHERE` clause: the bound is per row) with no count of
-its own, the label-count estimate staying.
+its own, the label-count estimate staying. A lookup on several keys names every index it reads: one `(<prop>, <prop>)` target for a composite index the keys cover, or one target per index joined by ` INTERSECT ` when separate single-property indexes serve them (ADR-0942); a `MERGE` carries the same line in its details.
 
 A seek-started `MATCH` also breaks down in the tree (ADR-0622): the fused
 operator carries **display-only child steps** — the seek step itself, then

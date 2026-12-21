@@ -552,7 +552,7 @@ mod tests {
         fn has_property_index(&self) -> bool {
             false
         }
-        fn range_indexed_properties(&self) -> Vec<crate::stats::RangeIndexedProperty> {
+        fn range_index_groups(&self) -> Vec<relate_executor::RangeIndexGroup> {
             Vec::new()
         }
     }

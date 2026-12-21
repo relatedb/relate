@@ -156,7 +156,7 @@ impl Graph {
     /// The committed catalog detail of one named index (the theater's
     /// typed row), `None` when no such index exists — the plan-time
     /// eligibility read (the filter-first vector search's static gate,
-    /// ADR-0894), beside [`Self::range_indexed_node_properties`].
+    /// ADR-0894), beside [`Self::range_indexed_node_groups`].
     pub fn index_detail(&self, name: &str) -> Option<crate::redo::IndexDetailSpec> {
         self.theater
             .lock()

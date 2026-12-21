@@ -231,6 +231,13 @@ pub(super) fn clause_node(
             ..
         } => {
             let mut details = vec![super::subject::pattern_text(pattern)];
+            // The match half reads the same keyed lookup a MATCH of the
+            // pattern does (the runtime funnel is shared), so it narrates
+            // the indexes it reads the same way.
+            if let Some(seek) = super::seek::index_seek(std::slice::from_ref(pattern), None, stats)
+            {
+                details.push(seek.line);
+            }
             if !on_create.is_empty() {
                 details.push("ON CREATE SET".to_string());
             }

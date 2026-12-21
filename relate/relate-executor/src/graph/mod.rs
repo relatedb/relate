@@ -71,6 +71,7 @@ mod contains_memo;
 mod count_snapshot;
 mod count_state;
 mod declared;
+pub use declared::RangeIndexGroup;
 mod degree_stats;
 mod degree_stats_estimate;
 mod degree_stats_incident;

@@ -268,20 +268,19 @@ impl Graph {
         }
     }
 
-    /// The node `(label, property)` pairs the store's RANGE indexes serve an
-    /// equality seek on, read from the typed catalog details
-    /// ([`IndexDetailSpec::range_seek_pairs`]) rather than re-parsed from the
-    /// rendered `:Label(property)` text: every component of a composite range
-    /// index is covered, a relationship index contributes no node pair, and a
-    /// comma-bearing property name stays one name.
-    pub fn range_indexed_node_properties(&self) -> Vec<(String, String)> {
+    /// Every node RANGE index as `(label, ordered properties)`, read through
+    /// the typed catalog details ([`IndexDetailSpec::range_seek_group`]) and
+    /// never a re-parse of the rendered `:Label(property)` text: the fact the
+    /// plan's `MissingIndex` notification and its seek line test against. A
+    /// composite index is one entry; a relationship index has none.
+    pub fn range_indexed_node_groups(&self) -> Vec<RangeIndexGroup> {
         self.theater
             .lock()
             .unwrap()
             .index_details
             .values()
-            .flat_map(IndexDetailSpec::range_seek_pairs)
-            .map(|(label, property)| (label.to_string(), property.to_string()))
+            .filter_map(IndexDetailSpec::range_seek_group)
+            .map(|(label, props)| RangeIndexGroup::new(label, props))
             .collect()
     }
 
@@ -592,5 +591,28 @@ mod tests {
         // A pattern label the interner never saw is carried by no node.
         let ghost = vec!["N".to_string(), "Ghost".to_string()];
         assert_eq!(g.lookup_range_seek(&ghost, "x", &seek, after), Some(vec![]));
+    }
+}
+
+/// One node RANGE index: its label and ordered properties. A composite index
+/// is one group of several properties, not several single-property indexes —
+/// the store-catalog fact the plan's seek line and `MissingIndex`
+/// notification read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RangeIndexGroup {
+    pub label: String,
+    pub properties: Vec<String>,
+}
+
+impl RangeIndexGroup {
+    /// The one construction: `label` and `properties` in index order.
+    pub fn new<S: AsRef<str>>(label: &str, properties: impl IntoIterator<Item = S>) -> Self {
+        Self {
+            label: label.to_string(),
+            properties: properties
+                .into_iter()
+                .map(|p| p.as_ref().to_string())
+                .collect(),
+        }
     }
 }

@@ -127,6 +127,9 @@ pub(super) struct Seeking {
     equalities: Vec<(&'static str, &'static str, u64)>,
     ranges: Vec<(&'static str, &'static str, u64)>,
     indexed: Vec<(&'static str, &'static str)>,
+    /// The composite RANGE indexes `(label, ordered properties)`, each one
+    /// group the keyed-lookup narration reads whole.
+    composite: Vec<(&'static str, Vec<&'static str>)>,
     /// The POINT-indexed `(label, property, window rows)` the spatial
     /// stub answers for any function-call conjunct (ADR-0838).
     spatial: Vec<(&'static str, &'static str, u64)>,
@@ -173,6 +176,7 @@ pub(super) fn seeking(
         equalities: equalities.to_vec(),
         ranges: ranges.to_vec(),
         indexed: Vec::new(),
+        composite: Vec::new(),
         spatial: Vec::new(),
         strings: Vec::new(),
         property_indexed: false,
@@ -186,6 +190,16 @@ impl Seeking {
     /// narration reads (LABS-1083) — the store's typed index facts.
     pub(super) fn indexed(mut self, pairs: &[(&'static str, &'static str)]) -> Self {
         self.indexed = pairs.to_vec();
+        self
+    }
+
+    /// One composite RANGE index on `label` over `properties`, in order.
+    pub(super) fn indexed_composite(
+        mut self,
+        label: &'static str,
+        properties: &[&'static str],
+    ) -> Self {
+        self.composite.push((label, properties.to_vec()));
         self
     }
 
@@ -283,13 +297,14 @@ impl PlanStats for Seeking {
                 },
             )
     }
-    fn range_indexed_properties(&self) -> Vec<crate::stats::RangeIndexedProperty> {
-        self.indexed
+    fn range_index_groups(&self) -> Vec<relate_executor::RangeIndexGroup> {
+        let singles = self
+            .indexed
             .iter()
-            .map(|(label, property)| crate::stats::RangeIndexedProperty {
-                label: (*label).to_string(),
-                property: (*property).to_string(),
-            })
+            .map(|(label, property)| (*label, vec![*property]));
+        singles
+            .chain(self.composite.iter().cloned())
+            .map(|(label, properties)| relate_executor::RangeIndexGroup::new(label, properties))
             .collect()
     }
 }

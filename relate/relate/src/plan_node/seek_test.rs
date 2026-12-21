@@ -670,3 +670,63 @@ fn a_string_start_narrates_the_index_that_serves_it() {
     let seek = index_seek(&patterns, Some(&mixed), &ranged).expect("both serve");
     assert!(seek.line.starts_with("RANGE INDEX n:P(age)"));
 }
+
+/// A `WHERE` of equality conjuncts on `var`, one per `(prop)` in order, each
+/// bound to a per-row expression.
+fn row_bound_conjuncts(var: &str, props: &[&str]) -> Expr {
+    props
+        .iter()
+        .map(|prop| comparison(var, prop, BinaryOp::Eq, row_bound("n", prop)))
+        .reduce(|left, right| Expr::Binary {
+            op: BinaryOp::And,
+            left: Box::new(left),
+            right: Box::new(right),
+        })
+        .expect("at least one conjunct")
+}
+
+/// A complete key names the indexes the lookup reads: a composite index the
+/// keys cover is one `(a, b)` target, separate single-property indexes are
+/// each named and joined by `INTERSECT`, in sorted key order whichever way
+/// the predicate was spelled (ADR-0942).
+#[test]
+fn a_complete_key_names_the_indexes_it_reads() {
+    let patterns = [compact(vec![node(Some("m"), &["Model"])], Vec::new())];
+    let base = || seeking(&[("Model", 4)], &[], &[], BTreeMap::new());
+    let composite = base().indexed_composite("Model", &["a", "b"]);
+    let singles = base().indexed(&[("Model", "a"), ("Model", "b")]);
+    for (stats, want) in [
+        (&composite, "RANGE INDEX m:Model(a, b)"),
+        (&singles, "RANGE INDEX m:Model(a) INTERSECT m:Model(b)"),
+    ] {
+        for order in [["a", "b"], ["b", "a"]] {
+            let where_clause = row_bound_conjuncts("m", &order);
+            let seek = index_seek(&patterns, Some(&where_clause), stats)
+                .expect("a complete key on served pairs keys");
+            assert_eq!(seek.operator, "NodeByLabelSeek");
+            assert_eq!(seek.line, want, "{order:?}");
+        }
+    }
+    // A composite index plus a separate index for a third key: the composite
+    // takes its two keys whole, the single index the rest.
+    let mixed = base()
+        .indexed_composite("Model", &["a", "b"])
+        .indexed(&[("Model", "c")]);
+    let where_clause = row_bound_conjuncts("m", &["a", "b", "c"]);
+    let seek = index_seek(&patterns, Some(&where_clause), &mixed).expect("every key served");
+    assert_eq!(seek.line, "RANGE INDEX m:Model(a, b) INTERSECT m:Model(c)");
+}
+
+/// A key no index serves on the arm declines the narration rather than
+/// naming a partial set of indexes: the plan never claims a seek it cannot
+/// name.
+#[test]
+fn a_complete_key_with_an_unserved_key_declines_the_composite_line() {
+    let patterns = [compact(vec![node(Some("m"), &["Model"])], Vec::new())];
+    let stats = seeking(&[("Model", 4)], &[], &[], BTreeMap::new()).indexed(&[("Model", "a")]);
+    let where_clause = row_bound_conjuncts("m", &["a", "b"]);
+    // `a` alone still keys (its own single-key candidate); the two-key
+    // candidate is not admitted, so no line names `b`.
+    let seek = index_seek(&patterns, Some(&where_clause), &stats).expect("the served key keys");
+    assert_eq!(seek.line, "RANGE INDEX m:Model(a)");
+}

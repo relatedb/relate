@@ -490,21 +490,13 @@ impl IndexDetailSpec {
         }
     }
 
-    /// The node `(label, property)` pairs this index serves an equality seek
-    /// on. Derived from [`Self::covered_pairs`] so the entity, label-count
-    /// and kind gates live once: only a single-label node RANGE index
-    /// contributes, and it contributes **every** covered property — the
-    /// executor materializes and seeks each component of a composite index,
-    /// so leading-only coverage would under-report it. A relationship index
-    /// never yields a node pair, and a property name is never split on a
-    /// comma.
-    pub fn range_seek_pairs(&self) -> Vec<(&str, &str)> {
-        self.covered_pairs()
-            .into_iter()
-            .filter_map(|(label, property, kind)| {
-                (kind == IndexKindSpec::Range).then_some((label, property))
-            })
-            .collect()
+    /// A single-label node RANGE index's label and its ordered properties: a
+    /// composite index stays one index, not several single-property ones.
+    /// Every gate is [`Self::covered_pairs`]'s (a relationship or multi-label
+    /// index has no group; the kind is the first covered pair's).
+    pub fn range_seek_group(&self) -> Option<(&str, &[String])> {
+        let (label, _, kind) = self.covered_pairs().into_iter().next()?;
+        (kind == IndexKindSpec::Range).then_some((label, self.properties.as_slice()))
     }
 }
 
