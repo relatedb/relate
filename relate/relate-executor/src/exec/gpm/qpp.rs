@@ -397,7 +397,9 @@ pub(super) fn qpp_descend(
         else {
             unreachable!("the owner level holds its trail in Body while its body walks");
         };
-        for (name, values) in &mut qtrail.lists {
+        let old_bytes = qtrail.retained_bytes();
+        for i in 0..qtrail.lists.len() {
+            let name = Arc::clone(&qtrail.lists[i].0);
             let val = if level
                 .expansion
                 .qpp
@@ -415,16 +417,11 @@ pub(super) fn qpp_descend(
             } else {
                 iteration
                     .row
-                    .get(name)
+                    .get(&name)
                     .expect("a complete iteration row binds every vocabulary name")
                     .clone()
             };
-            if relate_core::tokens::workspace_accounting() {
-                qtrail.elements_heap = qtrail
-                    .elements_heap
-                    .saturating_add(crate::workspace::owned_heap(&val));
-            }
-            values.push(val);
+            qtrail.push_value(i, val);
         }
         qtrail.trail.row = iteration.row;
         qtrail.trail.used = iteration.used;
@@ -434,7 +431,8 @@ pub(super) fn qpp_descend(
             .nodes
             .extend(iteration.nodes.into_iter().skip(1));
         qtrail.trail.rels.extend(iteration.rels);
-        meter.qpp_bytes = qtrail.retained_bytes();
+        let new_bytes = qtrail.retained_bytes();
+        meter.replace_qpp(old_bytes, new_bytes);
         QppLevel::descended(level, owner, next_reduces, qtrail)
     };
     frames.push(Frame::Qpp(child));
@@ -448,7 +446,7 @@ fn qpp_finish_level(
     meter: &mut WalkMeter,
 ) {
     let Some(owner) = parent else {
-        meter.qpp_bytes = 0;
+        meter.sub_qpp(qtrail.retained_bytes());
         return;
     };
     let Some(Frame::Qpp(parent_level)) = frames.get_mut(owner) else {
@@ -456,20 +454,13 @@ fn qpp_finish_level(
     };
     match parent_level.phase {
         QppPhase::WaitingChild => {
+            let old_bytes = qtrail.retained_bytes();
             qtrail.trail.nodes.truncate(parent_level.marks.0);
             qtrail.trail.rels.truncate(parent_level.marks.1);
             let target_len = parent_level.count as usize;
-            for (_, values) in &mut qtrail.lists {
-                if relate_core::tokens::workspace_accounting() && values.len() > target_len {
-                    for val in &values[target_len..] {
-                        qtrail.elements_heap = qtrail
-                            .elements_heap
-                            .saturating_sub(crate::workspace::owned_heap(val));
-                    }
-                }
-                values.truncate(target_len);
-            }
-            meter.qpp_bytes = qtrail.retained_bytes();
+            qtrail.truncate_lists(target_len);
+            let new_bytes = qtrail.retained_bytes();
+            meter.replace_qpp(old_bytes, new_bytes);
             parent_level.phase = QppPhase::Body(qtrail);
         }
         _ => unreachable!("a descent-pushed level finishes on a WaitingChild parent"),

@@ -76,19 +76,15 @@ fn qpp_group_accumulators_peak_memory_scales_linearly_not_quadratically() {
     );
 }
 
-#[test]
-fn tight_workspace_limit_refuses_unbounded_var_length_walk() {
+fn assert_unbounded_walk_refused(statement: &str) {
     let g = chain(100);
     let cap = 4096;
     let mut ledger = capped_ledger(cap);
     let guard = LedgerGuard::install(&mut ledger);
 
-    let err = try_exec_cypher(
-        &g,
-        "MATCH (a:C {id: 0})-[r:NEXT_TO*]->(b:C) RETURN count(*)",
-    )
-    .err()
-    .expect("expected workspace limit refusal");
+    let err = try_exec_cypher(&g, statement)
+        .err()
+        .expect("expected workspace limit refusal");
     assert_pool_refusal(err);
 
     let (current, _, _) = workspace_meter().expect("a ledger is installed");
@@ -100,24 +96,41 @@ fn tight_workspace_limit_refuses_unbounded_var_length_walk() {
 }
 
 #[test]
+fn tight_workspace_limit_refuses_unbounded_var_length_walk() {
+    assert_unbounded_walk_refused("MATCH (a:C {id: 0})-[r:NEXT_TO*]->(b:C) RETURN count(*)");
+}
+
+#[test]
 fn tight_workspace_limit_refuses_unbounded_qpp_walk() {
-    let g = chain(100);
-    let cap = 4096;
-    let mut ledger = capped_ledger(cap);
-    let guard = LedgerGuard::install(&mut ledger);
-
-    let err = try_exec_cypher(
-        &g,
+    assert_unbounded_walk_refused(
         "MATCH (a:C {id: 0}) ((x)-[r:NEXT_TO]->(y)){1,} (b:C) RETURN count(*)",
-    )
-    .err()
-    .expect("expected workspace limit refusal");
-    assert_pool_refusal(err);
-
-    let (current, _, _) = workspace_meter().expect("a ledger is installed");
-    assert_eq!(
-        current, 0,
-        "workspace charge must be cleanly released after refusal"
     );
-    drop(guard);
+}
+
+#[test]
+fn consecutive_quantified_groups_charge_additively() {
+    let g = chain(50);
+    let (_, peak_single) = metered_peak(|| {
+        exec_cypher(
+            &g,
+            "MATCH (a:C {id: 0}) ((x)-[r:NEXT_TO]->(y)){1,10} (b:C {id: 10}) RETURN count(r)",
+        )
+    });
+    let (_, peak_both) = metered_peak(|| {
+        exec_cypher(
+            &g,
+            "MATCH (a:C {id: 0}) ((x)-[r:NEXT_TO]->(y)){1,10} (b:C {id: 10}) ((u)-[s:NEXT_TO]->(v)){1,10} (c:C {id: 20}) RETURN count(s)",
+        )
+    });
+    assert!(
+        peak_both > peak_single,
+        "consecutive quantified groups must charge both live retained states (peak_both={peak_both} > peak_single={peak_single})"
+    );
+}
+
+#[test]
+fn tight_workspace_limit_refuses_consecutive_quantified_groups() {
+    assert_unbounded_walk_refused(
+        "MATCH (a:C {id: 0}) ((x)-[r:NEXT_TO]->(y)){1,} (b:C) ((u)-[s:NEXT_TO]->(v)){1,} (c:C) RETURN count(*)",
+    );
 }

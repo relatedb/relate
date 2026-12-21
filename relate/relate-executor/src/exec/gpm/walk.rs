@@ -250,6 +250,44 @@ pub(super) enum RelPhase {
     },
 }
 
+impl RelPhase {
+    pub(super) fn state(&self) -> Option<&GpmState> {
+        match self {
+            RelPhase::Entry(state) | RelPhase::Armed(state) | RelPhase::Loop { state, .. } => {
+                Some(state)
+            }
+            RelPhase::WaitingChild { .. } => None,
+        }
+    }
+}
+
+/// Helper returning the exact heap capacity in bytes of a vector.
+#[inline]
+pub(super) fn vec_cap_bytes<T>(v: &Vec<T>) -> u64 {
+    crate::memory::vec_heap_exact(v.capacity(), std::mem::size_of::<T>() as u64)
+}
+
+fn gpm_state_bytes(state: &GpmState) -> u64 {
+    let mut bytes = vec_cap_bytes(&state.nodes);
+    bytes = bytes.saturating_add(vec_cap_bytes(&state.rels));
+    bytes = bytes.saturating_add(crate::workspace::buffer_bytes(
+        state.used.len(),
+        std::mem::size_of::<relate_core::RelId>() as u64,
+    ));
+    bytes = bytes.saturating_add(crate::workspace::row_landing_bytes(state.row.values()));
+    bytes
+}
+
+fn meter_retained_bytes(frames: &Vec<Frame<'_>>, meter: &WalkMeter) -> u64 {
+    let mut total = vec_cap_bytes(frames).saturating_add(meter.total_bytes());
+    for frame in frames {
+        if let Some(state) = frame.gpm_state() {
+            total = total.saturating_add(gpm_state_bytes(state));
+        }
+    }
+    total
+}
+
 /// The mutable walk state and accumulated group lists passed linearly down
 /// and up the repetition levels of a quantified group expansion. Carried
 /// inside [`QppPhase::{Entry, Armed, Body}`] so [`QppPhase::WaitingChild`]
@@ -257,7 +295,7 @@ pub(super) enum RelPhase {
 pub(super) struct QppTrail {
     pub(super) trail: GpmState,
     pub(super) lists: Vec<(Arc<str>, Vec<Value>)>,
-    pub(super) elements_heap: u64,
+    elements_heap: u64,
 }
 
 impl QppTrail {
@@ -269,14 +307,33 @@ impl QppTrail {
         }
     }
 
+    pub(super) fn push_value(&mut self, list_idx: usize, val: Value) {
+        if workspace_accounting() {
+            self.elements_heap = self
+                .elements_heap
+                .saturating_add(crate::workspace::owned_heap(&val));
+        }
+        self.lists[list_idx].1.push(val);
+    }
+
+    pub(super) fn truncate_lists(&mut self, target_len: usize) {
+        for (_, values) in &mut self.lists {
+            if workspace_accounting() && values.len() > target_len {
+                for val in &values[target_len..] {
+                    self.elements_heap = self
+                        .elements_heap
+                        .saturating_sub(crate::workspace::owned_heap(val));
+                }
+            }
+            values.truncate(target_len);
+        }
+    }
+
     pub(super) fn retained_bytes(&self) -> u64 {
         let mut bytes = self.elements_heap;
-        bytes = bytes
-            .saturating_add((self.trail.nodes.capacity() * std::mem::size_of::<NodeId>()) as u64);
-        bytes = bytes
-            .saturating_add((self.trail.rels.capacity() * std::mem::size_of::<RelId>()) as u64);
+        bytes = bytes.saturating_add(vec_cap_bytes(&self.lists));
         for (_, values) in &self.lists {
-            bytes = bytes.saturating_add((values.capacity() * std::mem::size_of::<Value>()) as u64);
+            bytes = bytes.saturating_add(vec_cap_bytes(values));
         }
         bytes
     }
@@ -289,11 +346,63 @@ pub(super) enum QppPhase {
     WaitingChild,
 }
 
+impl QppPhase {
+    pub(super) fn state(&self) -> Option<&GpmState> {
+        match self {
+            QppPhase::Entry(qtrail) | QppPhase::Armed(qtrail) | QppPhase::Body(qtrail) => {
+                Some(&qtrail.trail)
+            }
+            QppPhase::WaitingChild => None,
+        }
+    }
+}
+
+impl<'a> Frame<'a> {
+    fn gpm_state(&self) -> Option<&GpmState> {
+        match self {
+            Frame::Step { state, .. } => Some(state),
+            Frame::Rel(level) => level.phase.state(),
+            Frame::Qpp(level) => level.phase.state(),
+        }
+    }
+}
+
 /// Running meter tracking dynamic heap allocations retained by the walk machine.
 #[derive(Default)]
 pub(super) struct WalkMeter {
-    pub(super) neighbors_bytes: u64,
-    pub(super) qpp_bytes: u64,
+    neighbors_bytes: u64,
+    qpp_bytes: u64,
+}
+
+impl WalkMeter {
+    pub(super) fn add_neighbors(&mut self, bytes: u64) {
+        self.neighbors_bytes = self.neighbors_bytes.saturating_add(bytes);
+    }
+
+    pub(super) fn sub_neighbors(&mut self, bytes: u64) {
+        self.neighbors_bytes = self.neighbors_bytes.saturating_sub(bytes);
+    }
+
+    pub(super) fn add_qpp(&mut self, bytes: u64) {
+        self.qpp_bytes = self.qpp_bytes.saturating_add(bytes);
+    }
+
+    pub(super) fn sub_qpp(&mut self, bytes: u64) {
+        self.qpp_bytes = self.qpp_bytes.saturating_sub(bytes);
+    }
+
+    pub(super) fn replace_qpp(&mut self, old: u64, new: u64) {
+        self.qpp_bytes = self.qpp_bytes.saturating_sub(old).saturating_add(new);
+    }
+
+    pub(super) fn total_bytes(&self) -> u64 {
+        self.neighbors_bytes.saturating_add(self.qpp_bytes)
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.neighbors_bytes = 0;
+        self.qpp_bytes = 0;
+    }
 }
 
 /// The GPM walk machine: the driver loop over the frame stack. Built once
@@ -339,19 +448,11 @@ impl<'a> WalkMachine<'a, '_> {
         }
     }
 
-    fn meter_retained_bytes(&self) -> u64 {
-        let frames_bytes = (self.frames.capacity() * std::mem::size_of::<Frame<'a>>()) as u64;
-        frames_bytes
-            .saturating_add(self.meter.neighbors_bytes)
-            .saturating_add(self.meter.qpp_bytes)
-    }
-
     fn sync_charge(&mut self) -> Result<()> {
-        if !workspace_accounting() {
-            return Ok(());
-        }
-        let total = self.meter_retained_bytes();
-        self.charge.resize(total)
+        let frames = &self.frames;
+        let meter = &self.meter;
+        self.charge
+            .resize_with(|| meter_retained_bytes(frames, meter))
     }
 
     /// Run one start state's whole walk: the element walk from `index`
@@ -370,7 +471,7 @@ impl<'a> WalkMachine<'a, '_> {
         self.sync_charge()?;
         let walked = self.drive();
         self.frames.clear();
-        self.meter = WalkMeter::default();
+        self.meter.reset();
         let _ = self.charge.resize(0);
         walked
     }
@@ -392,9 +493,9 @@ impl<'a> WalkMachine<'a, '_> {
                 Frame::Rel(_) => self.rel()?,
                 Frame::Qpp(_) => {
                     qpp::qpp_entry(self.gctx, &mut self.frames, &mut self.meter)?;
-                    self.sync_charge()?;
                 }
             }
+            self.sync_charge()?;
         }
         Ok(())
     }
@@ -418,14 +519,9 @@ impl<'a> WalkMachine<'a, '_> {
             // The sequence's end: the terminal.
             let (_, _, state) = pop_step(&mut self.frames);
             return match terminal {
-                None => {
-                    let res = (*self.sink)(state);
-                    self.sync_charge()?;
-                    res
-                }
+                None => (*self.sink)(state),
                 Some(owner) => {
-                    qpp::qpp_descend(self.gctx, &mut self.frames, owner, state, &mut self.meter)?;
-                    self.sync_charge()
+                    qpp::qpp_descend(self.gctx, &mut self.frames, owner, state, &mut self.meter)
                 }
             };
         };
@@ -441,7 +537,6 @@ impl<'a> WalkMachine<'a, '_> {
                     *index += 1;
                 } else {
                     self.frames.pop();
-                    self.sync_charge()?;
                 }
                 Ok(())
             }
@@ -457,12 +552,12 @@ impl<'a> WalkMachine<'a, '_> {
                 self.frames.push(Frame::Rel(RelLevel::seeded(
                     seq, rel, filter, tail, bounds, base, state,
                 )));
-                self.sync_charge()
+                Ok(())
             }
             Slot::Group(qpp, predicates, body) => {
                 let tail = expansion_tail(slots, index);
                 let (_, _, state) = pop_step(&mut self.frames);
-                self.meter.qpp_bytes = qpp::qpp_seed(
+                let bytes = qpp::qpp_seed(
                     self.gctx,
                     &mut self.frames,
                     qpp,
@@ -471,7 +566,8 @@ impl<'a> WalkMachine<'a, '_> {
                     tail,
                     state,
                 )?;
-                self.sync_charge()
+                self.meter.add_qpp(bytes);
+                Ok(())
             }
         }
     }
@@ -524,12 +620,11 @@ impl<'a> WalkMachine<'a, '_> {
                 if let Some((seq, index, state)) = continuation {
                     self.frames.push(Frame::Step { seq, index, state });
                 }
-                self.sync_charge()
+                Ok(())
             }
             RelPhase::Armed(state) => {
                 if hops >= exp.bounds.1 {
                     rel_finish_level(&mut self.frames, opened_by, state);
-                    self.sync_charge()?;
                     return Ok(());
                 }
                 let mut neighbors = Vec::new();
@@ -543,8 +638,8 @@ impl<'a> WalkMachine<'a, '_> {
                         Ok::<(), relate_core::Error>(())
                     },
                 )?;
-                let cap_bytes = (neighbors.capacity() * std::mem::size_of::<PeerHop>()) as u64;
-                self.meter.neighbors_bytes = self.meter.neighbors_bytes.saturating_add(cap_bytes);
+                let cap_bytes = vec_cap_bytes(&neighbors);
+                self.meter.add_neighbors(cap_bytes);
                 self.frames.push(Frame::Rel(rebuild(
                     RelPhase::Loop {
                         state,
@@ -553,7 +648,7 @@ impl<'a> WalkMachine<'a, '_> {
                     },
                     opened_by,
                 )));
-                self.sync_charge()
+                Ok(())
             }
             RelPhase::Loop {
                 mut state,
@@ -561,11 +656,9 @@ impl<'a> WalkMachine<'a, '_> {
                 cursor,
             } => {
                 let Some(PeerHop { peer, rid }) = neighbors.get(cursor).copied() else {
-                    let cap_bytes = (neighbors.capacity() * std::mem::size_of::<PeerHop>()) as u64;
-                    self.meter.neighbors_bytes =
-                        self.meter.neighbors_bytes.saturating_sub(cap_bytes);
+                    let cap_bytes = vec_cap_bytes(&neighbors);
+                    self.meter.sub_neighbors(cap_bytes);
                     rel_finish_level(&mut self.frames, opened_by, state);
-                    self.sync_charge()?;
                     return Ok(());
                 };
                 let completion = exp.admission_completion(self.gctx);
@@ -594,7 +687,7 @@ impl<'a> WalkMachine<'a, '_> {
                     opened_by,
                 )));
                 self.frames.push(Frame::Rel(child));
-                self.sync_charge()
+                Ok(())
             }
             RelPhase::WaitingChild { .. } => {
                 unreachable!("a WaitingChild rel level never runs while its child holds the state")
