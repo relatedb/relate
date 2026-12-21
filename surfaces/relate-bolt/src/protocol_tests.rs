@@ -67,15 +67,25 @@ fn handshake_timeout_mid_versions_starts_no_session() {
         &mut client,
         "a client stalled before the version exchange must be closed by the handshake timeout",
     );
-    // And no session ever started: a HELLO written afterwards hits a dead
-    // socket (write errors or the next read is still EOF).
+    // And no session ever started: bytes written afterwards hit a dead
+    // socket. The server closed with those bytes unread, so the peer may
+    // answer with a reset instead of a clean EOF (macOS does so under
+    // load): both mean "closed", and what must never happen is data coming
+    // back, which a started session would send. Exactly two error kinds
+    // count as closed: ConnectionReset (macOS os error 54: the peer closed
+    // with our bytes unread, so TCP answers RST) and ConnectionAborted.
     let _ = client.write_all(&[0u8; 4]);
     let mut b = [0u8; 1];
-    assert_eq!(
-        client.read(&mut b).expect("closed read"),
-        0,
-        "no session may start after an aborted negotiation"
-    );
+    match client.read(&mut b) {
+        Ok(read) => assert_eq!(read, 0, "no session may start after an aborted negotiation"),
+        Err(e) => assert!(
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            ),
+            "the closed socket may reset but not fail otherwise: {e}"
+        ),
+    }
 }
 
 /// A client that drips a message one byte per read window survives every
