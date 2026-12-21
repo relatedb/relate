@@ -9,6 +9,10 @@
 
 use std::os::raw::c_char;
 
+// Link the FFI crate: the `extern "C"` declarations below resolve against its
+// `#[no_mangle]` exports, and a dependency nothing names is not linked.
+extern crate relate_ffi;
+
 /// The opaque builder handle (ADR-0502 §4).
 #[repr(C)]
 pub struct relate_params {
