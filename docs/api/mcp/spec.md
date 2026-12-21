@@ -132,6 +132,15 @@ result metadata (column types, engine-reported elapsed and its ADR-0491
 phase split) as every other surface. The reference's row objects and
 counter vocabulary are unchanged inside the envelope.
 
+### Query input limits (ADR-0257)
+
+The `statement` argument of `read_cypher`, `write_cypher` and `update_schema` is subject to two hard input limits, enforced in the engine's parser before planning or execution:
+
+- **Query text size: 4 MiB (4 194 304 bytes).** The cap counts the UTF-8 bytes of one statement's text and is checked before lexing: a text of exactly 4 194 304 bytes is accepted, 4 194 305 bytes is refused.
+- **Nesting depth: 500.** Parser nesting (parenthesized expressions, list and map literals, `NOT` and unary-minus chains, function arguments, `CASE`, subqueries and similar) is capped at 500 levels; the front-end lowering boundary enforces the same cap again. The enclosing clause occupies levels of the 500, so the deepest nesting that is accepted depends on the construct and on the clauses around it (between 497 and 501 of the construct itself, for example 499 nested parentheses in `RETURN`), and one level more is refused.
+
+A refused statement is an `isError: true` tool result (not a JSON-RPC protocol error) whose text is `Error: syntax error: …` and names the exceeded limit. The MCP tools apply their own, larger pre-engine cap first: a `statement` over 8 MiB (8 388 608 bytes) is refused with `the statement exceeds the 8388608-byte statement cap` before it reaches the engine, so a statement between 4 MiB and 8 MiB reaches the parser and fails with the syntax error above.
+
 ### Tool-name mapping
 
 Relate names its tools after itself rather than Neo4j; every other

@@ -858,6 +858,15 @@ except relate.ProgrammingError as e:
     e.retryable   # False
 ```
 
+## Query input limits (ADR-0257)
+
+Every statement passed to `Connection.execute` or `Cursor.execute` is subject to two hard input limits, enforced in the engine's parser before planning or execution:
+
+- **Query text size: 4 MiB (4 194 304 bytes).** The cap counts the UTF-8 bytes of one statement's text and is checked before lexing: a text of exactly 4 194 304 bytes is accepted, 4 194 305 bytes is refused.
+- **Nesting depth: 500.** Parser nesting (parenthesized expressions, list and map literals, `NOT` and unary-minus chains, function arguments, `CASE`, subqueries and similar) is capped at 500 levels; the front-end lowering boundary enforces the same cap again. The enclosing clause occupies levels of the 500, so the deepest nesting that is accepted depends on the construct and on the clauses around it (between 497 and 501 of the construct itself, for example 499 nested parentheses in `RETURN`), and one level more is refused.
+
+A refused statement raises `relate.ProgrammingError` (the DB-API class for a syntax error) with `neo4j_code` `Neo.ClientError.Statement.SyntaxError`, `gql_status` `42N06`, `stage` `"compile"` and a message that names the exceeded limit. The process never aborts and the connection stays usable.
+
 ## Error mapping for namespace errors
 
 The fixed-namespace error kinds map onto the DB-API tree as follows

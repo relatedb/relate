@@ -111,6 +111,15 @@ a worker thread reports its own error to whoever reads that call's outputs.
 
 See [`examples/error_channel.c`](examples/error_channel.c).
 
+## Query input limits (ADR-0257)
+
+Every statement passed to `relate_query_params` or `relate_classify_params` is subject to two hard input limits, enforced in the engine's parser before any planning or execution:
+
+- **Query text size: 4 MiB (4 194 304 bytes).** The cap counts the UTF-8 bytes of one statement's text and is checked before lexing: a text of exactly 4 194 304 bytes is accepted, 4 194 305 bytes is refused.
+- **Nesting depth: 500.** Parser nesting (parenthesized expressions, list and map literals, `NOT` and unary-minus chains, function arguments, `CASE`, subqueries and similar) is capped at 500 levels; the front-end lowering boundary enforces the same cap again. The enclosing clause occupies levels of the 500, so the deepest nesting that is accepted depends on the construct and on the clauses around it (between 497 and 501 of the construct itself, for example 499 nested parentheses in `RETURN`), and one level more is refused.
+
+A refused statement is a **statement failure** (see the error channel above): the call returns `RELATE_OK` with an error result, `relate_result_is_error(r)` is 1, and `relate_result_error_json(r)` carries `"kind":"SyntaxError"`, `"code":"Neo.ClientError.Statement.SyntaxError"`, `"gql_status":"42N06"`, `"stage":"compile"` and a message that names the exceeded limit. The process never aborts and the connection stays usable.
+
 ## Ownership rules
 
 The return type is the rule: **mutable `char *` is caller-owned,

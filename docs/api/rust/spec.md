@@ -1470,15 +1470,23 @@ Every query through `relate::Database` (`Connection::query`,
 `query_with_params`, `execute`) is subject to two hard input limits,
 enforced in `relate_parser::parse`:
 
-- **Query text size: 4 MiB (4 194 304 bytes).** Checked before lexing;
-  oversized input fails with a `Syntax` error naming the limit.
-- **Nesting depth: 500.** Expression/primary nesting (parenthesized
-  expressions, list/map literals, `NOT` chains, function arguments,
-  subqueries) and statement nesting beyond 500 levels fails with a
-  `Syntax` error naming the limit. The same limit is enforced again at
-  the front-end lowering boundary.
+- **Query text size: 4 MiB (4 194 304 bytes).** The cap counts the UTF-8
+  bytes of one statement's text and is checked before lexing: exactly
+  4 194 304 bytes is accepted, 4 194 305 bytes is refused.
+- **Nesting depth: 500.** Parser nesting (parenthesized expressions,
+  list/map literals, `NOT` and unary-minus chains, function arguments,
+  `CASE`, subqueries and similar) is capped at 500 levels, and the same
+  limit is enforced again at the front-end lowering boundary. The
+  enclosing clause occupies levels of the 500, so the deepest nesting
+  that is accepted depends on the construct and the clauses around it
+  (between 497 and 501 of the construct itself, for example 499 nested
+  parentheses in `RETURN`); one level more is refused.
 
-Both produce typed errors — never process aborts or unbounded allocation.
+A refused statement returns `Error::Syntax` whose message names the
+exceeded limit. `relate::error_info` classifies it as Neo4j code
+`Neo.ClientError.Statement.SyntaxError`, GQLSTATUS `42N06`, stage
+`Compile` (not retryable). The process never aborts and the connection
+stays usable.
 
 ## Value nesting depth (ADR-0462)
 

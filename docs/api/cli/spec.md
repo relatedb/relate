@@ -2614,6 +2614,15 @@ The `capacity` kind is the one memory/capacity-limit family: the
 whose record is too large to journal, its message naming the record and
 the cap (ADR-0494). All are `fatal_error`, exit 1, `retryable: false`.
 
+### Query input limits (ADR-0257)
+
+Each statement of a query run is subject to two hard input limits, enforced in the engine's parser before planning or execution (a script is split into statements first, so the size cap applies to each statement's text):
+
+- **Query text size: 4 MiB (4 194 304 bytes).** The cap counts the UTF-8 bytes of one statement's text and is checked before lexing: a text of exactly 4 194 304 bytes is accepted, 4 194 305 bytes is refused.
+- **Nesting depth: 500.** Parser nesting (parenthesized expressions, list and map literals, `NOT` and unary-minus chains, function arguments, `CASE`, subqueries and similar) is capped at 500 levels; the front-end lowering boundary enforces the same cap again. The enclosing clause occupies levels of the 500, so the deepest nesting that is accepted depends on the construct and on the clauses around it (between 497 and 501 of the construct itself, for example 499 nested parentheses in `RETURN`), and one level more is refused.
+
+A refused statement is a syntax error like any other in the table above: exit **6** (`validation_error`), a stderr line `Error: syntax error: …` that names the exceeded limit, and, in the JSON-family output modes, an envelope with `"kind":"syntax"`.
+
 ### Did-you-mean command suggestions
 
 When a statement fails to parse and its first word is plausibly a mistyped

@@ -867,6 +867,15 @@ HTTP status and `code` by failure:
 | 500 | `50N42` | engine-internal error; the message is genericized per the ADR-0260 trust-boundary rule (OPLANE_REQ-00340359) |
 | 500 | `42000` | IO, storage and locked failures — the server's own failure, previously mis-filed as a 400; the message is genericized the same way |
 
+## Query input limits (ADR-0257)
+
+The `statement` of every request on the auto-commit and transaction routes is subject to two hard input limits, enforced in the engine's parser before planning or execution (the request-body cap is separate and larger by default):
+
+- **Query text size: 4 MiB (4 194 304 bytes).** The cap counts the UTF-8 bytes of one statement's text and is checked before lexing: a text of exactly 4 194 304 bytes is accepted, 4 194 305 bytes is refused.
+- **Nesting depth: 500.** Parser nesting (parenthesized expressions, list and map literals, `NOT` and unary-minus chains, function arguments, `CASE`, subqueries and similar) is capped at 500 levels; the front-end lowering boundary enforces the same cap again. The enclosing clause occupies levels of the 500, so the deepest nesting that is accepted depends on the construct and on the clauses around it (between 497 and 501 of the construct itself, for example 499 nested parentheses in `RETURN`), and one level more is refused.
+
+A refused statement is answered **400** with code `42N06` (the *malformed request body / Cypher syntax error* row of the table above) and a message that names the exceeded limit. In a managed transaction the transaction stays open for the client to close.
+
 ## Lifecycle
 
 One request per connection; the response closes it

@@ -390,8 +390,12 @@ references a parameter missing from the RUN parameters fails the RUN with
 and RESET recovers. A parameter supplied as `null` stays `null`.
 
 `RUN` queries are subject to the ADR-0257 input limits: query text of at
-most 4 MiB (4 194 304 bytes) and nesting depth of at most 500. Violations
-fail as syntax errors naming the exceeded limit.
+most 4 MiB (4 194 304 bytes; exactly that is accepted, one byte more is
+refused) and nesting depth of at most 500 (the enclosing clause occupies
+levels, so the accepted nesting of one construct is 497 to 501 depending on
+the construct and the clauses around it). Violations fail the RUN with
+`Neo.ClientError.Statement.SyntaxError` and a message naming the exceeded
+limit; the connection stays usable (FAILURE, then RESET recovers).
 
 Those limits bound static shape; nesting multiplies dynamically. Per
 ADR-0395, every top-level statement also carries a **nested evaluation

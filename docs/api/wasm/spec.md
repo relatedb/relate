@@ -67,6 +67,15 @@ Constraints (ADR-0085, ADR-0145):
 - **Single-threaded.** No background checkpoint timer. `:memory:` calls
   may run on the page thread. OPFS calls run in a dedicated worker.
 
+## Query input limits (ADR-0257)
+
+Every statement passed to `execute`, `executeScript` (each statement) and `classify` is subject to two hard input limits, enforced in the engine's parser before planning or execution:
+
+- **Query text size: 4 MiB (4 194 304 bytes).** The cap counts the UTF-8 bytes of one statement's text and is checked before lexing: a text of exactly 4 194 304 bytes is accepted, 4 194 305 bytes is refused.
+- **Nesting depth: 500.** Parser nesting (parenthesized expressions, list and map literals, `NOT` and unary-minus chains, function arguments, `CASE`, subqueries and similar) is capped at 500 levels; the front-end lowering boundary enforces the same cap again. The enclosing clause occupies levels of the 500, so the deepest nesting that is accepted depends on the construct and on the clauses around it (between 497 and 501 of the construct itself, for example 499 nested parentheses in `RETURN`), and one level more is refused.
+
+A refused statement is not a thrown exception: the call returns the wire envelope with `error` set to `syntax error: …` naming the exceeded limit (and, where the engine can locate it, `line`, `column` and `offset`); the handle stays usable.
+
 ## Statement deadline (ADR-0692, ADR-0815)
 
 The browser build has no timer thread, so the engine's timer-driven
