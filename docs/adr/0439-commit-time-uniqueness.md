@@ -3,7 +3,7 @@ type: adr
 area: engine
 claim: 5798c270ad9a66d0453660cb9673e523348ab0e9
 name: 0439-commit-time-uniqueness
-status: proposed
+status: accepted
 tags:
   - catalog
   - write-path
