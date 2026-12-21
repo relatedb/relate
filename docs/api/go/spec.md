@@ -125,6 +125,17 @@ non-printable characters appear as `\uXXXX` escapes and the echo is bounded
 (64 characters for a value, 256 for a payload), so a hostile native library
 cannot inject log lines (CWE-117).
 
+## Query input limits (ADR-0257)
+
+Every statement passed to `Query`, `QueryParams`, `Classify` and `ClassifyParams` is subject to two hard input limits, enforced in the engine's parser before planning or execution:
+
+- **Query text size: 4 MiB (4 194 304 bytes).** The cap counts the UTF-8 bytes of one statement's text and is checked before lexing: a text of exactly 4 194 304 bytes is accepted, 4 194 305 bytes is refused.
+- **Nesting depth: 500.** Parser nesting (parenthesized expressions, list and map literals, `NOT` and unary-minus chains, function arguments, `CASE`, subqueries and similar) is capped at 500 levels; the front-end lowering boundary enforces the same cap again. The enclosing clause occupies levels of the 500, so the deepest nesting that is accepted depends on the construct and on the clauses around it (between 497 and 501 of the construct itself, for example 499 nested parentheses in `RETURN`), and one level more is refused.
+
+A refused statement is a statement failure: the call returns the `*relate.Error` (and no result) with `Code` `Neo.ClientError.Statement.SyntaxError`, `GQLStatus` `42N06`, `Stage` `StageCompile`, `Kind` `"SyntaxError"`, `Retryable` `false` and a `Message` that names the exceeded limit. The process never aborts and the connection stays usable.
+
+The client enforces no size or depth cap of its own: the statement text goes to the C ABI unchanged and the engine's limits are the only ones.
+
 ## Values (ADR-0502 §1)
 
 `Query` and `QueryParams` decode each cell through the typed value walker. The
