@@ -85,3 +85,19 @@ stays advisory and no baseline file exists.
   about 20 seconds on a warm cache.
 - The measured precision, the filters, and the re-entry condition are
   recorded here so a later gate proposal starts from the evidence.
+
+## Later references
+
+- The re-entry condition was measured on the whole production tree: the
+  report at a 150-token window (the 200-token window yields only 11 runs,
+  too few for the 30-sample requirement) finds 30 clone runs. Two readers
+  judged all 30 independently, one reading the code of every place and
+  the other a second model reading it without sight of the first's
+  verdicts. Precision (true positives plus half the borderlines) was 28%
+  (5 true positive, 7 borderline, 18 false positive) and 30% (7, 4, 19),
+  with 25 of 30 verdicts agreeing, against the 60% bar. Both readers
+  called only ten runs real, among them one declared pinned cross-crate
+  twin; the remaining false positives are the classes named above
+  (validation and token-fact tables, trait-impl twins). The report stays
+  advisory, no baseline file exists, and a gate proposal would start from
+  a filter that removes those classes, not from a lower bar.
