@@ -5,15 +5,15 @@
 //! against the merge base lets shrink and never grow.
 
 mod allowlist;
-mod double_path;
+pub(crate) mod double_path;
 mod file_length;
 
 use std::path::Path;
 use std::process::ExitCode;
 
 use crate::committed_list;
-use crate::ratchet::{base_file, tracked_sources, Base, DEFAULT_BASE};
-use crate::{report, Verdict};
+use crate::ratchet::{base_file, tracked_sources, Base};
+use crate::{parse_ratchet_args, report, RatchetArgs, Verdict};
 use allowlist::Allowlist;
 
 /// Committed allowlist, relative to the workspace root.
@@ -84,26 +84,12 @@ fn verdict(root: &Path, base_ref: &str) -> Result<Verdict, String> {
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
-    let mut base_ref = None;
-    let mut rest = args.iter().skip(1);
-    while let Some(arg) = rest.next() {
-        match arg.as_str() {
-            "-h" | "--help" => {
-                print!("{HELP}");
-                return ExitCode::SUCCESS;
-            }
-            "--base" => match rest.next() {
-                Some(r) => base_ref = Some(r.as_str()),
-                None => return crate::usage_error("--base needs a ref"),
-            },
-            other => return crate::usage_error(&format!("unexpected argument '{other}'")),
+    match parse_ratchet_args(args, HELP, false) {
+        Ok(RatchetArgs { base_ref, .. }) => {
+            report(verdict(&crate::workspace_root(), base_ref)).exit_code()
         }
+        Err(exit) => exit,
     }
-    report(verdict(
-        &crate::workspace_root(),
-        base_ref.unwrap_or(DEFAULT_BASE),
-    ))
-    .exit_code()
 }
 
 #[cfg(test)]

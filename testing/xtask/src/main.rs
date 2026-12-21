@@ -2,8 +2,10 @@
 
 mod boundaries;
 mod committed_list;
+mod dup;
 mod fixture_sync;
 mod gate_change;
+mod lint_baseline;
 mod package_check;
 mod publish_closure;
 mod ratchet;
@@ -29,6 +31,8 @@ Commands:
   check-boundaries  Check workspace dependency edges against ADR-0103 rules R1-R5, R7-R9
   check-package     Package the `relate` facade and build the extracted crate against the workspace
   gate-change       Report gate-weakening lines in the diff; advisory, never fails
+  dup               Report clones a change introduced; advisory, never fails (ADR-0965)
+  lint-baseline     Hold the `#[expect]` waiver count to the committed baseline (ADR-0963)
   shape             Check the code-shape rules: file-length ratchet, double public path (ADR-0958)
   check-unsafe      Check the unsafe-code policy: forbid(unsafe_code) on unsafe-free crates, workspace lint seam
 
@@ -119,7 +123,9 @@ fn main() -> ExitCode {
         Some("check-package") => subcommand(&args, CHECK_PACKAGE_HELP, check_package),
         Some("shape") => shape::run(&args),
         Some("gate-change") => gate_change::run(&args),
+        Some("dup") => dup::run(&args),
         Some("check-unsafe") => subcommand(&args, CHECK_UNSAFE_HELP, check_unsafe),
+        Some("lint-baseline") => lint_baseline::run(&args),
         Some(other) => usage_error(&format!("unknown command '{other}'")),
         None => usage_error("missing command"),
     }
@@ -142,6 +148,44 @@ fn subcommand(args: &[String], help: &str, run: fn() -> ExitCode) -> ExitCode {
 fn usage_error(message: &str) -> ExitCode {
     eprintln!("error: {message}\n\n{HELP}");
     ExitCode::from(2)
+}
+
+/// The arguments of a ratchet command: the ref its list is compared with
+/// and, for a command that can rewrite its list, whether to.
+struct RatchetArgs<'a> {
+    base_ref: &'a str,
+    update: bool,
+}
+
+/// Parse `args` (the command name first) for a ratchet command: `--base
+/// <REF>`, `--update` when `takes_update`, and `-h`/`--help`. `Err` is the
+/// exit status to return: success once `help` is printed, 2 for a usage
+/// error. The one flag loop every ratchet command shares.
+fn parse_ratchet_args<'a>(
+    args: &'a [String],
+    help: &str,
+    takes_update: bool,
+) -> Result<RatchetArgs<'a>, ExitCode> {
+    let mut parsed = RatchetArgs {
+        base_ref: ratchet::DEFAULT_BASE,
+        update: false,
+    };
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                print!("{help}");
+                return Err(ExitCode::SUCCESS);
+            }
+            "--update" if takes_update => parsed.update = true,
+            "--base" => match rest.next() {
+                Some(r) => parsed.base_ref = r.as_str(),
+                None => return Err(usage_error("--base needs a ref")),
+            },
+            other => return Err(usage_error(&format!("unexpected argument '{other}'"))),
+        }
+    }
+    Ok(parsed)
 }
 
 /// What one check concluded: its violations, and the opening of the one

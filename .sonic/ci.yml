@@ -179,6 +179,10 @@ stages:
       - cargo xtask check-unsafe
       # Gate-weakening lines in the diff: advisory, never fails.
       - cargo xtask gate-change --base origin/main
+      # Duplicate-code report (ADR-0965): advisory, never fails the job.
+      - cargo xtask dup --base origin/main
+      # Lint-waiver gate (ADR-0963): the #[expect] count only shrinks.
+      - cargo xtask lint-baseline --base origin/main
       - python3 scripts/keyword_symbolic_name_probe.py --summary
       - python3 scripts/check-os-matrix.py
 

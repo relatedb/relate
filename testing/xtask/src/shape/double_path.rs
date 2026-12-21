@@ -20,7 +20,7 @@ fn is_public(vis: &Visibility) -> bool {
 
 /// Whether a `cfg` predicate holds only under `cfg(test)`: `test` itself,
 /// or an `all(..)` with such a member. `not(..)`/`any(..)` never do.
-fn test_only(meta: &Meta) -> bool {
+pub(crate) fn test_only(meta: &Meta) -> bool {
     match meta {
         Meta::Path(p) => p.is_ident("test"),
         Meta::List(list) if list.path.is_ident("all") => list

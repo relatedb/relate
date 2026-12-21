@@ -3,7 +3,7 @@
 Workspace maintenance tasks for Relate, run through the
 `cargo xtask` alias defined in [`.cargo/config.toml`](../../.cargo/config.toml)
 (`xtask = "run -p xtask --"`). Depends only on `std`, `serde`,
-`serde_json`, `syn` (the `shape` gate's parser) and `tempfile`.
+`serde_json`, `syn` (the `shape` gate's parser), `proc-macro2` (the `dup` report's lexer) and `tempfile`.
 
 ## Usage
 
@@ -13,6 +13,8 @@ cargo xtask check-package
 cargo xtask shape
 cargo xtask check-unsafe
 cargo xtask gate-change
+cargo xtask dup
+cargo xtask lint-baseline
 ```
 
 ```text
@@ -25,7 +27,9 @@ Usage: cargo xtask <COMMAND> [OPTIONS]
 | `check-unsafe` | Check the unsafe-code policy (ADR-0959): `forbid(unsafe_code)` on unsafe-free crates, the workspace lint seam |
 | `check-package` | Package the `relate` facade and build the extracted crate against the workspace |
 | `gate-change` | Advisory report of gate-weakening lines in the diff against the merge base (ADR-0977); `--base REF`, never fails |
+| `dup` | Advisory report of new clones of 200+ tokens against the merge base; never fails (ADR-0965) |
 | `shape` | Code-shape gate: file-length ratchet and double public path (ADR-0958) |
+| `lint-baseline` | Lint-waiver gate: the `#[expect]` count per crate and lint only shrinks (ADR-0963) |
 
 | Flag | Default | Description |
 | --- | --- | --- |
@@ -183,6 +187,32 @@ check-package: relate 1.0.0 packaged, 16 workspace crates patched, lib and 24 ex
 The `lint` job in [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)
 runs `cargo test -p xtask` and `cargo xtask check-boundaries`.
 
+## `dup`
+
+```text
+Usage: cargo xtask dup [OPTIONS]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--base <REF>` | `origin/main` | Ref whose merge base the report compares against; a ref that does not resolve exits 2 |
+| `-h`, `--help` | off | Print help and exit 0 |
+
+Env: `GITHUB_STEP_SUMMARY`, when set, receives the report as a job summary; a summary that cannot be written prints a warning and does not change the exit status.
+
+Finds token windows of 200 tokens that occur at two or more places in the
+working tree and did not at the merge base, and prints each run as
+`<path>:<lines> == <path>:<lines>`. Identifiers and literals are
+normalised; doc attributes, `use` items, `#[test]`/`#[cfg(test)]` items,
+test files, generated tables, data tables and match-arm tables are left
+out. Advisory (ADR-0965): exit 0 with or without findings, 2 on a usage or
+read/parse error.
+
+```sh
+cargo xtask dup
+cargo xtask dup --base origin/main
+```
+
 ## `shape`
 
 ```text
@@ -213,4 +243,31 @@ read/parse error.
 ```sh
 cargo xtask shape
 cargo xtask shape --base origin/main
+```
+
+## `lint-baseline`
+
+```text
+Usage: cargo xtask lint-baseline [OPTIONS]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--base <REF>` | `origin/main` | Ref whose merge base the baseline ratchet compares against; a ref that does not resolve exits 2 |
+| `--update` | off | Rewrite `testing/xtask/lint-baseline.txt` from the tree; the ratchet still fails a new or raised entry |
+| `-h`, `--help` | off | Print help and exit 0 |
+
+Counts every `#[expect(..)]` in a tracked `.rs` file on the parsed syntax
+tree (ADR-0963), keyed by crate directory and lint, including `#![expect]`
+and `cfg_attr(.., expect(..))`, and compares the counts with the committed
+`testing/xtask/lint-baseline.txt` (`<crate-dir> <lint> <count>`). A waiver
+the file does not record fails; a recorded count the tree no longer reaches
+fails until the file is lowered; against the file at the merge base, a new
+entry or a raised count fails. `testing/relate-vortex-lab/` is outside the
+scan. Output is one `<crate> <lint>: <reason>` line per violation, then a
+summary line. Exit 0 clean, 1 violations, 2 usage or read/parse error.
+
+```sh
+cargo xtask lint-baseline
+cargo xtask lint-baseline --update
 ```
