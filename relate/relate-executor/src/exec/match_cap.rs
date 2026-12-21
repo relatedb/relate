@@ -1,12 +1,12 @@
 //! DISTINCT and row-limit caps for MATCH expansion.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
 use relate_core::{Result, Value};
 use relate_ir::{
-    cannot_fail_over_bound_names, Clause, Direction, Expr, NodePattern, OrderItem, PathPattern,
-    Projection, RelPattern,
+    cannot_fail_over_bound_names, path_pattern_cannot_raise_over_bound_names, Clause, Direction,
+    Expr, NodePattern, OrderItem, PathPattern, Projection, RelPattern,
 };
 use relate_names::{NamedToken, RelTypeId, SmallName};
 
@@ -18,7 +18,7 @@ use crate::row::Row;
 
 use super::order::resolve_page_bounds;
 use super::order::window_capacity;
-use super::scope::is_shadowed_by_projection;
+use super::scope::{is_shadowed_by_projection, map_like_bound_names};
 use super::sink::SinkProjection;
 
 /// Stop MATCH once `RETURN/WITH DISTINCT … LIMIT n` has enough distinct keys.
@@ -396,6 +396,20 @@ fn row_limit_want(
     Ok(PageWant::of(suffix.skip_limit_want(graph, params)?))
 }
 
+fn ordered_walk_cannot_fail(
+    patterns: &[PathPattern],
+    items: &[Projection],
+    params: &BTreeMap<String, Value>,
+) -> bool {
+    let bound = map_like_bound_names(patterns);
+    patterns
+        .iter()
+        .all(|p| path_pattern_cannot_raise_over_bound_names(p, &bound, params))
+        && items
+            .iter()
+            .all(|item| cannot_fail_over_bound_names(&item.expr, &bound, params))
+}
+
 pub(crate) fn ordered_limit_cap(
     suffix: &[Clause],
     patterns: &[PathPattern],
@@ -418,17 +432,7 @@ pub(crate) fn ordered_limit_cap(
     let Some((start_np, rp, ty)) = ordered_expand_pattern(patterns, rel_var) else {
         return Ok(None);
     };
-    let bound: HashSet<SmallName> = patterns[0]
-        .nodes
-        .iter()
-        .filter_map(|n| n.variable.clone())
-        .chain(rp.variable.clone())
-        .collect();
-    if !s
-        .items
-        .iter()
-        .all(|item| cannot_fail_over_bound_names(&item.expr, &bound, params))
-    {
+    if !ordered_walk_cannot_fail(patterns, s.items, params) {
         return Ok(None);
     }
     if let Some(rows) = entering {

@@ -285,3 +285,48 @@ pub(crate) fn fill_columns<'n>(
             .map(|name| result_column(row, name).clone()),
     );
 }
+
+/// The names `patterns` bind to provably map-like live graph elements — a node
+/// or a single-hop plain relationship. Var-length relationships, quantified
+/// groups, and named paths are excluded because property reads on lists or
+/// paths raise at runtime.
+pub(crate) fn map_like_bound_names(
+    patterns: &[PathPattern],
+) -> std::collections::HashSet<relate_names::SmallName> {
+    let mut bound = std::collections::HashSet::new();
+    for pattern in patterns {
+        for node in &pattern.nodes {
+            if let Some(variable) = &node.variable {
+                bound.insert(variable.clone());
+            }
+        }
+        for rel in &pattern.rels {
+            if let Some(variable) = map_like_rel_name(rel) {
+                bound.insert(variable.clone());
+            }
+        }
+        for element in &pattern.elements {
+            match relate_ir::PatternPayload::of(element) {
+                relate_ir::PatternPayload::Node(node) => {
+                    if let Some(variable) = &node.variable {
+                        bound.insert(variable.clone());
+                    }
+                }
+                relate_ir::PatternPayload::Relationship(rel) => {
+                    if let Some(variable) = map_like_rel_name(rel) {
+                        bound.insert(variable.clone());
+                    }
+                }
+                relate_ir::PatternPayload::Quantified(_) => {}
+            }
+        }
+    }
+    bound
+}
+
+fn map_like_rel_name(rel: &relate_ir::RelPattern) -> Option<&relate_names::SmallName> {
+    rel.quantification
+        .is_plain_single()
+        .then_some(rel.variable.as_ref())
+        .flatten()
+}

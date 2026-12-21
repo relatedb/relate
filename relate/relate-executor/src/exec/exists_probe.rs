@@ -8,14 +8,13 @@
 
 use crate::UsedSet;
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use relate_core::{Result, Value};
 use relate_ir::{
     cannot_fail_over_bound_names, classify_aggregate, AggregateKind, BinaryOp, Clause, Expr,
-    MatchMode, OrderItem, PathPattern, PatternPayload, PlainMatch, Projection, RelPattern,
+    MatchMode, OrderItem, PathPattern, PlainMatch, Projection,
 };
-use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
 use crate::eval::eval;
@@ -278,68 +277,10 @@ fn existence_neutral_return(
     if return_has_window(group_by, order, skip, limit) {
         return false;
     }
-    let bound = map_like_bound_names(patterns);
+    let bound = super::scope::map_like_bound_names(patterns);
     items
         .iter()
         .all(|item| cannot_fail_over_bound_names(&item.expr, &bound, params))
-}
-
-/// The exempt set's one walk: the names `patterns` bind to provably
-/// map-like values — a node, or a single-hop plain relationship. Every
-/// other binding a pattern makes is a list or a path: a var-length
-/// relationship's name (`-[r:R*]->`), a quantified group's inner
-/// element names and its subpath variable, a named path and its length
-/// variable — all excluded, because the engine raises on a property
-/// read over every one of them, so a projection reading such a name
-/// keeps the engine path that performs it. Both views of the pattern
-/// are walked, exactly as the scope walk
-/// ([`super::scope::for_each_pattern_bound_name`]) walks them: the compact
-/// `nodes`/`rels` pair (a var-length rel keeps its name there with its
-/// `var_length` marker, the one the filter excludes it by) and the GPM
-/// `elements` sequence, whose `Quantified` groups bind lists and are
-/// skipped whole — each element through [`PatternPayload::of`],
-/// relate-ir's one canonical three-variant dispatch.
-fn map_like_bound_names(patterns: &[PathPattern]) -> HashSet<SmallName> {
-    let mut bound = HashSet::new();
-    for pattern in patterns {
-        for node in &pattern.nodes {
-            if let Some(variable) = &node.variable {
-                bound.insert(variable.clone());
-            }
-        }
-        for rel in &pattern.rels {
-            if let Some(variable) = map_like_rel_name(rel) {
-                bound.insert(variable.clone());
-            }
-        }
-        for element in &pattern.elements {
-            match PatternPayload::of(element) {
-                PatternPayload::Node(node) => {
-                    if let Some(variable) = &node.variable {
-                        bound.insert(variable.clone());
-                    }
-                }
-                PatternPayload::Relationship(rel) => {
-                    if let Some(variable) = map_like_rel_name(rel) {
-                        bound.insert(variable.clone());
-                    }
-                }
-                PatternPayload::Quantified(_) => {}
-            }
-        }
-    }
-    bound
-}
-
-/// A relationship's name when it binds one relationship: a single-hop
-/// plain hop. A var-length or quantified spelling binds a list, so its
-/// name is not map-like and answers `None` — the one filter both views
-/// of the pattern's relationships read.
-fn map_like_rel_name(rel: &RelPattern) -> Option<&SmallName> {
-    if !rel.quantification.is_plain_single() {
-        return None;
-    }
-    rel.variable.as_ref()
 }
 
 struct BoolCount<'a> {

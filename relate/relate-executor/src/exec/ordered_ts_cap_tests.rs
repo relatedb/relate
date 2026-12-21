@@ -485,6 +485,7 @@ fn order_by_rel_ts_desc_limit_preserves_projection_errors() {
         "MATCH (c:C)<-[r:IN_R]-(b) RETURN 1 / b.x AS v ORDER BY r.ts DESC LIMIT 1",
         "MATCH (c:C)<-[r:IN_R]-(b) WITH 1 / b.x AS v ORDER BY r.ts DESC LIMIT 1 RETURN v",
         "MATCH (a:A)-[r:R]->(b) WHERE 1 / b.x > 0 RETURN r.ts AS ts ORDER BY r.ts DESC LIMIT 1",
+        "MATCH (a:A)-[r:R]->(b:B WHERE 1 / b.x > 0) RETURN r.ts AS ts ORDER BY r.ts DESC LIMIT 1",
     ] {
         let err = try_exec_cypher(&g, query)
             .err()

@@ -232,6 +232,22 @@ pub fn cannot_fail_over_bound_names(
     )
 }
 
+/// Whether every constraint carried by `pattern` (pattern-level `WHERE`,
+/// node/relationship label/type expressions, inline property maps, inline
+/// `WHERE` clauses, and quantified elements) cannot raise over the proven
+/// map-like live element variables in `bound`.
+pub fn path_pattern_cannot_raise_over_bound_names(
+    pattern: &PathPattern,
+    bound: &HashSet<SmallName>,
+    params: &BTreeMap<String, Value>,
+) -> bool {
+    with_elements_only(
+        |name| bound.contains(name),
+        ParamPolicy::BoundIn(params),
+        |scope| path_pattern_cannot_raise(pattern, scope),
+    )
+}
+
 fn properties_cannot_raise(props: &Expr, scope: &SafetyScope<'_>) -> bool {
     matches!(props, Expr::Map(entries) if entries.iter().all(|(_, v)| safe_operand(v, scope)))
 }
