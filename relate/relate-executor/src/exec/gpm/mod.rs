@@ -21,7 +21,6 @@ use super::completion::Completion;
 use super::pushdown::Residual;
 use crate::pattern_walk::{
     bind_path_length, bind_path_names, memoized_path_rung, node_candidates, rel_edge_ok, RelFilter,
-    RelHop,
 };
 use crate::row::{Row, RowRung};
 
@@ -32,6 +31,7 @@ mod group_predicates;
 mod inline_predicates;
 mod parallel_count;
 mod qpp;
+mod rel;
 mod selector;
 mod shortest_route;
 mod sink;

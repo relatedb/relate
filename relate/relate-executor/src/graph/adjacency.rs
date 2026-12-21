@@ -40,20 +40,21 @@ pub(crate) struct HopPage {
 }
 
 impl HopPage {
+    fn restart(&mut self, type_idx: usize) {
+        *self = Self {
+            type_idx,
+            ..Self::default()
+        };
+    }
+
     /// Advance to the next type chunk, resetting within-chunk indices and clearing the sealed cache.
     pub(crate) fn advance_chunk(&mut self) {
-        self.type_idx += 1;
-        self.delta_idx = 0;
-        self.sealed_idx = 0;
-        self.sealed = None;
+        self.restart(self.type_idx + 1);
     }
 
     /// Reset position and cache for the next adjacency side.
     pub(crate) fn reset(&mut self) {
-        self.type_idx = 0;
-        self.delta_idx = 0;
-        self.sealed_idx = 0;
-        self.sealed = None;
+        self.restart(0);
     }
 
     /// Heap capacity in bytes retained by the decoded sealed chunk cache.

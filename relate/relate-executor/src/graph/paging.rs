@@ -30,8 +30,8 @@ pub(crate) struct PeerHop {
 /// copy of a search must never carry a node's hop list.
 #[derive(Default)]
 pub(crate) struct HopBuf {
-    pub(super) ids: Vec<RelId>,
-    pub(super) hops: Vec<PeerHop>,
+    pub(crate) ids: Vec<RelId>,
+    pub(crate) hops: Vec<PeerHop>,
 }
 
 impl HopBuf {

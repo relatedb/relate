@@ -36,9 +36,9 @@ use std::sync::Arc;
 use relate_core::tokens::{workspace_accounting, WorkspaceCharge};
 use relate_ir::{NodePattern, QuantifiedPathPattern, RelPattern};
 
-use crate::graph::PeerHop;
 use crate::overlay::HopCursor;
 
+use super::rel;
 use super::*;
 
 /// Which element sequence a frame walks: the pattern's top level, or the
@@ -71,11 +71,11 @@ pub(super) struct RelExpansion<'a> {
 }
 
 impl<'a> RelExpansion<'a> {
-    fn stop_completion(self, gctx: &GpmCtx<'_>) -> Completion {
+    pub(super) fn stop_completion(self, gctx: &GpmCtx<'_>) -> Completion {
         gctx.completion_at(self.seq, self.continue_at)
     }
 
-    fn admission_completion(self, gctx: &GpmCtx<'_>) -> Completion {
+    pub(super) fn admission_completion(self, gctx: &GpmCtx<'_>) -> Completion {
         if !defers_inline(self.rel) {
             return Completion::Complete;
         }
@@ -204,20 +204,22 @@ impl<'a> QppLevel<'a> {
     /// never passed beside them — the truncation point cannot disagree
     /// with the trail it is built from.
     pub(super) fn descended(
-        parent: &Self,
+        expansion: QppExpansion<'a>,
         owner: usize,
+        count: u32,
         reduces: Vec<qpp::BranchReduce<'a>>,
         qtrail: QppTrail,
     ) -> Self {
         let marks = (qtrail.trail.nodes.len(), qtrail.trail.rels.len());
-        let charge = gpm_state_bytes(&qtrail.trail);
+        let phase = QppPhase::Entry(qtrail);
+        let charge = phase.state_charge();
         QppLevel {
             parent: Some(owner),
-            expansion: parent.expansion.clone(),
-            count: parent.count + 1,
+            expansion,
+            count,
             reduces,
             marks,
-            phase: QppPhase::Entry(qtrail),
+            phase,
             charge,
         }
     }
@@ -268,6 +270,10 @@ impl RelPhase<'_> {
             RelPhase::WaitingChild { .. } => None,
         }
     }
+
+    pub(super) fn state_charge(&self) -> u64 {
+        self.state().map_or(0, gpm_state_bytes)
+    }
 }
 
 /// Helper returning the exact heap capacity in bytes of a vector.
@@ -285,11 +291,6 @@ pub(super) fn gpm_state_bytes(state: &GpmState) -> u64 {
     ));
     bytes = bytes.saturating_add(crate::workspace::row_landing_bytes(state.row.values()));
     bytes
-}
-
-#[cfg(any(test, debug_assertions))]
-fn scan_frames_state_bytes(frames: &[Frame<'_>]) -> u64 {
-    frames.iter().map(Frame::charge).sum()
 }
 
 /// A quantified group accumulator list with recorded per-value charges in a single entry buffer.
@@ -374,6 +375,17 @@ pub(super) enum QppPhase {
     WaitingChild,
 }
 
+impl QppPhase {
+    pub(super) fn state_charge(&self) -> u64 {
+        match self {
+            QppPhase::Entry(t) | QppPhase::Armed(t) | QppPhase::Body(t) => {
+                gpm_state_bytes(&t.trail)
+            }
+            QppPhase::WaitingChild => 0,
+        }
+    }
+}
+
 impl<'a> Frame<'a> {
     pub(super) fn charge(&self) -> u64 {
         match self {
@@ -384,71 +396,52 @@ impl<'a> Frame<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ChargeKind {
+    FrameState = 0,
+    Neighbors = 1,
+    Qpp = 2,
+}
+
 /// Running meter tracking dynamic heap allocations retained by the walk machine.
 #[derive(Default)]
 pub(super) struct WalkMeter {
-    frames_state_bytes: u64,
-    neighbors_bytes: u64,
-    qpp_bytes: u64,
+    bytes: [u64; 3],
 }
 
 impl WalkMeter {
-    pub(super) fn add_frame_state(&mut self, bytes: u64) {
-        self.frames_state_bytes = self.frames_state_bytes.saturating_add(bytes);
+    pub(super) fn add(&mut self, kind: ChargeKind, bytes: u64) {
+        let slot = &mut self.bytes[kind as usize];
+        *slot = slot.saturating_add(bytes);
     }
 
-    pub(super) fn sub_frame_state(&mut self, bytes: u64) {
-        self.frames_state_bytes = self.frames_state_bytes.saturating_sub(bytes);
+    pub(super) fn sub(&mut self, kind: ChargeKind, bytes: u64) {
+        let slot = &mut self.bytes[kind as usize];
+        *slot = slot.saturating_sub(bytes);
     }
 
-    pub(super) fn replace_frame_state(&mut self, old: u64, new: u64) {
-        self.frames_state_bytes = self
-            .frames_state_bytes
-            .saturating_sub(old)
-            .saturating_add(new);
+    pub(super) fn replace(&mut self, kind: ChargeKind, old: u64, new: u64) {
+        let slot = &mut self.bytes[kind as usize];
+        *slot = slot.saturating_sub(old).saturating_add(new);
     }
 
-    pub(super) fn add_neighbors(&mut self, bytes: u64) {
-        self.neighbors_bytes = self.neighbors_bytes.saturating_add(bytes);
-    }
-
-    pub(super) fn sub_neighbors(&mut self, bytes: u64) {
-        self.neighbors_bytes = self.neighbors_bytes.saturating_sub(bytes);
-    }
-
-    pub(super) fn replace_neighbors(&mut self, old: u64, new: u64) {
-        self.neighbors_bytes = self.neighbors_bytes.saturating_sub(old).saturating_add(new);
-    }
-
-    pub(super) fn add_qpp(&mut self, bytes: u64) {
-        self.qpp_bytes = self.qpp_bytes.saturating_add(bytes);
-    }
-
-    pub(super) fn sub_qpp(&mut self, bytes: u64) {
-        self.qpp_bytes = self.qpp_bytes.saturating_sub(bytes);
-    }
-
-    pub(super) fn replace_qpp(&mut self, old: u64, new: u64) {
-        self.qpp_bytes = self.qpp_bytes.saturating_sub(old).saturating_add(new);
+    pub(super) fn get(&self, kind: ChargeKind) -> u64 {
+        self.bytes[kind as usize]
     }
 
     pub(super) fn total_bytes(&self) -> u64 {
-        self.frames_state_bytes
-            .saturating_add(self.neighbors_bytes)
-            .saturating_add(self.qpp_bytes)
+        self.bytes.iter().copied().fold(0u64, u64::saturating_add)
     }
 
     pub(super) fn reset(&mut self) {
-        self.frames_state_bytes = 0;
-        self.neighbors_bytes = 0;
-        self.qpp_bytes = 0;
+        self.bytes = [0; 3];
     }
 }
 
 /// The frame stack tracking active walk frames and their incremental meter state.
 pub(super) struct FrameStack<'a> {
-    pub(super) frames: Vec<Frame<'a>>,
-    pub(super) meter: WalkMeter,
+    frames: Vec<Frame<'a>>,
+    meter: WalkMeter,
 }
 
 impl<'a> FrameStack<'a> {
@@ -460,13 +453,13 @@ impl<'a> FrameStack<'a> {
     }
 
     pub(super) fn push(&mut self, frame: Frame<'a>) {
-        self.meter.add_frame_state(frame.charge());
+        self.meter.add(ChargeKind::FrameState, frame.charge());
         self.frames.push(frame);
     }
 
     pub(super) fn pop(&mut self) -> Option<Frame<'a>> {
         let frame = self.frames.pop()?;
-        self.meter.sub_frame_state(frame.charge());
+        self.meter.sub(ChargeKind::FrameState, frame.charge());
         Some(frame)
     }
 
@@ -481,6 +474,56 @@ impl<'a> FrameStack<'a> {
         }
     }
 
+    pub(super) fn top(&self) -> Option<&Frame<'a>> {
+        self.frames.last()
+    }
+
+    pub(super) fn step_head(&self) -> (Seq, usize) {
+        match self.frames.last() {
+            Some(Frame::Step { seq, index, .. }) => (*seq, *index),
+            _ => unreachable!("the step arm runs with a step frame on top"),
+        }
+    }
+
+    pub(super) fn advance_step(
+        &mut self,
+        gctx: &GpmCtx<'_>,
+        node: &'a NodePattern,
+        seq: Seq,
+        index: usize,
+    ) -> Result<bool> {
+        let completion = gctx.completion_at(seq, index + 1);
+        let (step_idx, state, charge) = match self.frames.last_mut() {
+            Some(Frame::Step {
+                index,
+                state,
+                charge,
+                ..
+            }) => (index, state, charge),
+            _ => unreachable!("the step arm runs with a step frame on top"),
+        };
+        let old_charge = *charge;
+        if gpm_accept_node(gctx, node, state, completion)? {
+            *step_idx += 1;
+            let new_charge = gpm_state_bytes(state);
+            if old_charge != new_charge {
+                self.meter
+                    .replace(ChargeKind::FrameState, old_charge, new_charge);
+                *charge = new_charge;
+            }
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub(super) fn qpp_level_mut(&mut self, owner: usize) -> &mut QppLevel<'a> {
+        match self.frames.get_mut(owner) {
+            Some(Frame::Qpp(l)) => l,
+            _ => unreachable!("the level at owner must be a Qpp level"),
+        }
+    }
+
     pub(super) fn len(&self) -> usize {
         self.frames.len()
     }
@@ -490,8 +533,30 @@ impl<'a> FrameStack<'a> {
         self.meter.reset();
     }
 
+    pub(super) fn add_charge(&mut self, kind: ChargeKind, bytes: u64) {
+        self.meter.add(kind, bytes);
+    }
+
+    pub(super) fn sub_charge(&mut self, kind: ChargeKind, bytes: u64) {
+        self.meter.sub(kind, bytes);
+    }
+
+    pub(super) fn replace_charge(&mut self, kind: ChargeKind, old: u64, new: u64) {
+        self.meter.replace(kind, old, new);
+    }
+
     pub(super) fn retained_bytes(&self) -> u64 {
         vec_cap_bytes(&self.frames).saturating_add(self.meter.total_bytes())
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn frame_state_bytes(&self) -> u64 {
+        self.meter.get(ChargeKind::FrameState)
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn scan_frames_state_bytes(&self) -> u64 {
+        self.frames.iter().map(Frame::charge).sum()
     }
 }
 
@@ -539,8 +604,8 @@ impl<'a> WalkMachine<'a, '_> {
     fn sync_charge(&mut self) -> Result<()> {
         #[cfg(debug_assertions)]
         debug_assert_eq!(
-            self.stack.meter.frames_state_bytes,
-            scan_frames_state_bytes(&self.stack.frames),
+            self.stack.frame_state_bytes(),
+            self.stack.scan_frames_state_bytes(),
             "incremental frames_state_bytes drifted from full scan"
         );
         let stack = &self.stack;
@@ -562,10 +627,11 @@ impl<'a> WalkMachine<'a, '_> {
             state,
             charge,
         });
-        self.sync_charge()?;
-        let walked = self.drive();
+        let walked = self.sync_charge().and_then(|()| self.drive());
         self.stack.clear();
-        let _ = self.charge.resize(0);
+        self.charge
+            .resize(0)
+            .expect("releasing a workspace charge never refuses");
         walked
     }
 
@@ -577,13 +643,13 @@ impl<'a> WalkMachine<'a, '_> {
     /// the arms never re-read the top frame to recover it.
     fn drive(&mut self) -> Result<()> {
         while !self.gctx.halted() {
-            let Some(frame) = self.stack.frames.last() else {
+            let Some(frame) = self.stack.top() else {
                 return Ok(());
             };
             // The driver's invariant: only the top frame runs.
             match frame {
                 Frame::Step { .. } => self.step()?,
-                Frame::Rel(_) => self.rel()?,
+                Frame::Rel(_) => rel::rel_entry(self.gctx, &mut self.stack, &mut self.budget)?,
                 Frame::Qpp(_) => {
                     qpp::qpp_entry(self.gctx, &mut self.stack)?;
                 }
@@ -599,7 +665,7 @@ impl<'a> WalkMachine<'a, '_> {
     /// element pops this frame and pushes its expansion seeded with the
     /// state; the sequence's end is its terminal.
     fn step(&mut self) -> Result<()> {
-        let (seq, index) = step_head(&self.stack.frames);
+        let (seq, index) = self.stack.step_head();
         // `Seq` resolved once into the two facts it stands for: the
         // element table the position indexes, and the terminal the
         // sequence's end takes (the pattern's sink at the top level; the
@@ -618,21 +684,7 @@ impl<'a> WalkMachine<'a, '_> {
         };
         match slot {
             Slot::Node(node) => {
-                // The four-stage node-accept pipeline (`gpm_accept_node`)
-                // — a failed stage drops the state, before the following
-                // elements enumerate for it.
-                // The path completes at the top level's last element.
-                let completion = self.gctx.completion_at(seq, index + 1);
-                let (index, state, charge) = step_fields(&mut self.stack.frames);
-                let old_charge = *charge;
-                if gpm_accept_node(self.gctx, node, state, completion)? {
-                    *index += 1;
-                    let new_charge = gpm_state_bytes(state);
-                    if old_charge != new_charge {
-                        self.stack.meter.replace_frame_state(old_charge, new_charge);
-                        *charge = new_charge;
-                    }
-                } else {
+                if !self.stack.advance_step(self.gctx, node, seq, index)? {
                     let (_, _, _) = self.stack.pop_step();
                 }
                 Ok(())
@@ -663,130 +715,8 @@ impl<'a> WalkMachine<'a, '_> {
                     tail,
                     state,
                 )?;
-                self.stack.meter.add_qpp(qpp_bytes);
+                self.stack.add_charge(ChargeKind::Qpp, qpp_bytes);
                 Ok(())
-            }
-        }
-    }
-
-    fn rel(&mut self) -> Result<()> {
-        let Some(Frame::Rel(level)) = self.stack.pop() else {
-            unreachable!("the rel arm runs with a rel level on top");
-        };
-        let exp = level.exp;
-        let hops = level.hops;
-        let opened_by = level.opened_by;
-        let rebuild = |phase: RelPhase<'a>, opened_by| {
-            let charge = phase.state().map_or(0, gpm_state_bytes);
-            RelLevel {
-                exp,
-                hops,
-                phase,
-                opened_by,
-                charge,
-            }
-        };
-        match level.phase {
-            RelPhase::Entry(state) => {
-                let continuation = if hops < exp.bounds.0
-                    || target_rejects_before_clone(self.gctx, &state, exp.target)?
-                {
-                    None
-                } else {
-                    let GpmCtx { graph, params, .. } = *self.gctx;
-                    let mut accepted = state.clone();
-                    let bound =
-                        gpm_bind_rel(graph, &mut accepted.row, exp.rel, &state.rels[exp.base..]);
-                    if bound
-                        && self.gctx.walk.early.holds_at(
-                            graph,
-                            &accepted.row,
-                            exp.rel.variable.as_ref(),
-                            params,
-                        )?
-                        && gpm_accept_target(
-                            self.gctx,
-                            &mut accepted,
-                            exp.target,
-                            exp.stop_completion(self.gctx),
-                        )?
-                    {
-                        Some((exp.seq, exp.continue_at, accepted))
-                    } else {
-                        None
-                    }
-                };
-                self.stack
-                    .push(Frame::Rel(rebuild(RelPhase::Armed(state), opened_by)));
-                if let Some((seq, index, state)) = continuation {
-                    let charge = gpm_state_bytes(&state);
-                    self.stack.push(Frame::Step {
-                        seq,
-                        index,
-                        state,
-                        charge,
-                    });
-                }
-                Ok(())
-            }
-            RelPhase::Armed(state) => {
-                if hops >= exp.bounds.1 {
-                    rel_finish_level(&mut self.stack, opened_by, state);
-                    return Ok(());
-                }
-                let cursor = self.gctx.graph.hop_cursor(
-                    state.current,
-                    exp.rel.direction,
-                    &exp.filter.types,
-                )?;
-                self.stack.meter.add_neighbors(cursor.retained_bytes());
-                self.stack.push(Frame::Rel(rebuild(
-                    RelPhase::Loop { state, cursor },
-                    opened_by,
-                )));
-                Ok(())
-            }
-            RelPhase::Loop {
-                mut state,
-                mut cursor,
-            } => {
-                let old_bytes = cursor.retained_bytes();
-                let hop = cursor.next_hop(self.gctx.graph)?;
-                let new_bytes = cursor.retained_bytes();
-                if old_bytes != new_bytes {
-                    self.stack.meter.replace_neighbors(old_bytes, new_bytes);
-                }
-                let Some(PeerHop { peer, rid }) = hop else {
-                    self.stack.meter.sub_neighbors(cursor.retained_bytes());
-                    rel_finish_level(&mut self.stack, opened_by, state);
-                    return Ok(());
-                };
-                let completion = exp.admission_completion(self.gctx);
-                self.gctx.graph.cancel_tick()?;
-                self.budget.charge()?;
-                let admitted = !(self.gctx.walk.enforce_unique && state.used.contains(&rid))
-                    && rel_admission_ok(
-                        self.gctx, &mut state, exp.rel, exp.filter, completion, rid,
-                    )?;
-                if !admitted {
-                    self.stack.push(Frame::Rel(rebuild(
-                        RelPhase::Loop { state, cursor },
-                        opened_by,
-                    )));
-                    return Ok(());
-                }
-                self.gctx.walk.tallies.walk();
-                let hop = state.push_hop(self.gctx.graph, rid, peer);
-                let child = RelLevel::descended(exp, hops + 1, Some(hop), state);
-                self.stack.push(Frame::Rel(rebuild(
-                    RelPhase::WaitingChild { cursor },
-                    opened_by,
-                )));
-                self.stack.push(Frame::Rel(child));
-                Ok(())
-            }
-            RelPhase::WaitingChild { .. } => {
-                unreachable!("a WaitingChild rel level never runs while its child holds the state")
             }
         }
     }
@@ -802,105 +732,6 @@ fn expansion_tail<'a>(slots: &[Slot<'a>], index: usize) -> (Option<&'a NodePatte
         Some(Slot::Node(node)) => (Some(node), index + 2),
         _ => (None, index + 1),
     }
-}
-
-/// The step frame's head, copied — the step arm's one guard on the
-/// driver's dispatch invariant (the driver runs the step arm only on a
-/// step frame), for the arm's read-only uses.
-fn step_head(frames: &[Frame<'_>]) -> (Seq, usize) {
-    match frames.last() {
-        Some(Frame::Step { seq, index, .. }) => (*seq, *index),
-        _ => unreachable!("the step arm runs with a step frame on top"),
-    }
-}
-
-/// The step frame's mutable fields — the same invariant as
-/// [`step_head`], for the node arm's in-place advance.
-fn step_fields<'f>(frames: &'f mut [Frame<'_>]) -> (&'f mut usize, &'f mut GpmState, &'f mut u64) {
-    match frames.last_mut() {
-        Some(Frame::Step {
-            index,
-            state,
-            charge,
-            ..
-        }) => (index, state, charge),
-        _ => unreachable!("the step arm runs with a step frame on top"),
-    }
-}
-
-fn rel_finish_level<'a>(
-    stack: &mut FrameStack<'a>,
-    opened_by: Option<HopFrame>,
-    mut state: GpmState,
-) {
-    let Some(hop) = opened_by else {
-        return;
-    };
-    hop.pop(&mut state);
-    match stack.pop() {
-        Some(Frame::Rel(parent)) => {
-            let RelPhase::WaitingChild { cursor } = parent.phase else {
-                unreachable!("a hop-opened rel level finishes on a WaitingChild parent");
-            };
-            let charge = gpm_state_bytes(&state);
-            stack.push(Frame::Rel(RelLevel {
-                phase: RelPhase::Loop { state, cursor },
-                charge,
-                ..parent
-            }));
-        }
-        _ => unreachable!("a hop-opened rel level finishes on a WaitingChild parent"),
-    }
-}
-
-/// The per-neighbor rel admission pipeline — the type-expression label
-/// match and the property-map comparison (the classic walker's own
-/// spelling of the pair, `rel_edge_ok`: the type through the rel's stub,
-/// the wanted property entries read key by key — never the full record,
-/// LABS-853), then the inline `WHERE` (with the rel variable bound to
-/// its stub for the predicate's read — property reads go through the
-/// graph, `prop`'s graph-first policy) — the one spelling the walk's
-/// per-neighbor loop reads; the classic walker reads the same
-/// `rel_edge_ok` beside `static_rel_type_ok` (`hop_candidate`). Both
-/// engines enumerate by the element's static `types` (interned ids,
-/// LABS-801): the resolved `filter` is the walk's once-computed verdict,
-/// and `rel_edge_ok` reads it through the `RelHop` carrier.
-fn rel_admission_ok(
-    gctx: &GpmCtx<'_>,
-    state: &mut GpmState,
-    rel: &RelPattern,
-    filter: &RelFilter,
-    completion: Completion,
-    rid: RelId,
-) -> Result<bool> {
-    let GpmCtx { graph, params, .. } = *gctx;
-    if !rel_edge_ok(
-        graph,
-        rid,
-        RelHop {
-            pattern: rel,
-            filter,
-        },
-        &state.row,
-        params,
-    )? {
-        return Ok(false);
-    }
-    // The rel's optional inline `WHERE`, the one per-edge spelling
-    // (`rel_inline_where_ok`): the absent gate and the stub row live
-    // there; this site's delta is the readiness fold, deferring an
-    // unready predicate — or, before the path completes, a raising one —
-    // to the completion check.
-    let deferred = &mut state.deferred;
-    crate::pattern_walk::rel_inline_where_ok(
-        graph,
-        &state.row,
-        rel,
-        rid,
-        |predicate_row, predicate| {
-            deferred.admit_inline_where(graph, predicate_row, Some(predicate), params, completion)
-        },
-    )
 }
 
 #[cfg(test)]
