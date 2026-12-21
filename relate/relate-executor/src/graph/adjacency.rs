@@ -30,6 +30,22 @@ pub(super) struct ChunkHops {
     pub(super) hops: usize,
 }
 
+/// Resume position within a single adjacency side's typed chunks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HopPagePos {
+    pub(crate) type_idx: usize,
+    pub(crate) delta_idx: usize,
+    pub(crate) sealed_idx: usize,
+    pub(crate) done: bool,
+}
+
+fn type_id_at(by_type: &TypedAdj, types: &RelTypes, type_idx: usize) -> Option<RelTypeId> {
+    match types.ids() {
+        None => by_type.chunks.get(type_idx).map(|c| c.type_id),
+        Some(mut it) => it.nth(type_idx),
+    }
+}
+
 /// One direction's adjacency pair: the live delta map and the sealed side
 /// table beside it (ADR-0551), borrowed together. The pairing
 /// (`out_adj`/`sealed_out`, `in_adj`/`sealed_in`) is stated once, in
@@ -80,82 +96,64 @@ impl<'a> AdjSide<'a> {
         });
     }
 
-    /// Append at most `limit` visible hop ids of `node` at `ts` to `ids` in merged order,
-    /// resuming from `pos`, and update `pos`.
+    /// Append at most `limit` visible hop ids of `node` at `ts` to `buf.ids` in merged order,
+    /// resuming from `pos`, caching the decoded sealed chunk in `buf.sealed`, and update `pos`.
     pub(crate) fn copy_hop_ids_page(
         &self,
-        pos: &mut super::paging::HopPagePos,
+        pos: &mut HopPagePos,
         node: NodeId,
         ts: u64,
         types: &RelTypes,
         limit: usize,
-        ids: &mut Vec<RelId>,
+        buf: &mut super::paging::HopBuf,
     ) {
         if limit == 0 || pos.done {
             return;
         }
-        let target_len = ids.len().saturating_add(limit);
-        self.with_adj(node, |by_type, region| loop {
-            if ids.len() >= target_len {
-                return;
-            }
-            let (chunk, type_id) = match types.ids() {
-                None => {
-                    if pos.type_idx >= by_type.chunks.len() {
-                        pos.done = true;
-                        return;
-                    }
-                    let chunk = &by_type.chunks[pos.type_idx];
-                    (Some(chunk), chunk.type_id)
-                }
-                Some(mut it) => {
-                    let Some(tid) = it.nth(pos.type_idx) else {
-                        pos.done = true;
-                        return;
-                    };
-                    (by_type.chunks.iter().find(|c| c.type_id == tid), tid)
-                }
-            };
-
-            let sealed = region.map_or_else(Vec::new, |r| r.visible_hops(type_id, ts));
-            let (delta, delta_absent): (&[crate::adjacency::AdjHop], u32) =
-                chunk.map_or((&[], 0), |c| (&c.hops, c.absent_len()));
-
-            while pos.delta_idx < delta.len() && pos.sealed_idx < sealed.len() {
-                if ids.len() >= target_len {
+        let target_len = buf.ids.len().saturating_add(limit);
+        self.with_adj(node, |by_type, region| {
+            loop {
+                if buf.ids.len() >= target_len {
                     return;
                 }
-                let d_hop = crate::adjacency::resolve(delta, delta_absent, pos.delta_idx);
-                let s_hop = &sealed[pos.sealed_idx];
-                if crate::adjacency::cmp_ts_desc(s_hop, &d_hop) == std::cmp::Ordering::Less {
-                    ids.push(s_hop.id);
-                    pos.sealed_idx += 1;
-                } else {
-                    ids.push(d_hop.id);
-                    pos.delta_idx += 1;
-                }
-            }
+                let Some(type_id) = type_id_at(by_type, types, pos.type_idx) else {
+                    pos.done = true;
+                    return;
+                };
 
-            while pos.delta_idx < delta.len() {
-                if ids.len() >= target_len {
+                let chunk = by_type.chunks.iter().find(|c| c.type_id == type_id);
+                if buf.sealed_type_idx != Some(pos.type_idx) {
+                    buf.sealed = region.map_or_else(Vec::new, |r| r.visible_hops(type_id, ts));
+                    buf.sealed_type_idx = Some(pos.type_idx);
+                }
+
+                let ids = &mut buf.ids;
+                let stopped = crate::adjacency::merge_chunk_from(
+                    chunk,
+                    &buf.sealed,
+                    &mut pos.delta_idx,
+                    &mut pos.sealed_idx,
+                    |hop| {
+                        ids.push(hop.id);
+                        if ids.len() >= target_len {
+                            std::ops::ControlFlow::Break(())
+                        } else {
+                            std::ops::ControlFlow::Continue(())
+                        }
+                    },
+                );
+
+                if stopped.is_break() {
                     return;
                 }
-                let d_hop = crate::adjacency::resolve(delta, delta_absent, pos.delta_idx);
-                ids.push(d_hop.id);
-                pos.delta_idx += 1;
-            }
 
-            while pos.sealed_idx < sealed.len() {
-                if ids.len() >= target_len {
-                    return;
-                }
-                ids.push(sealed[pos.sealed_idx].id);
-                pos.sealed_idx += 1;
+                // Current type's chunk is exhausted.
+                pos.delta_idx = 0;
+                pos.sealed_idx = 0;
+                pos.type_idx += 1;
+                buf.sealed.clear();
+                buf.sealed_type_idx = None;
             }
-
-            pos.delta_idx = 0;
-            pos.sealed_idx = 0;
-            pos.type_idx += 1;
         });
     }
 
@@ -804,18 +802,12 @@ impl Graph {
         buf: &mut super::paging::HopBuf,
         mut f: impl FnMut(&[super::paging::PeerHop]) -> std::result::Result<(), E>,
     ) -> std::result::Result<(), E> {
-        let owned_buf = std::mem::take(buf);
         let mut walk =
-            super::paging::HopWalk::with_buf(self, id, dir, ts, types.clone(), owned_buf);
-        let mut res = Ok(());
+            super::paging::HopWalk::with_borrowed_buf(self, id, dir, ts, types.clone(), buf);
         while let Some(batch) = walk.next_batch(self) {
-            if let Err(e) = f(batch) {
-                res = Err(e);
-                break;
-            }
+            f(batch)?;
         }
-        *buf = walk.into_buf();
-        res
+        Ok(())
     }
 
     /// The one typed-chunk walk skeleton: chunk selection by the resolved

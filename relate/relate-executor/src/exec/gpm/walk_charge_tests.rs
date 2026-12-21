@@ -134,3 +134,14 @@ fn tight_workspace_limit_refuses_consecutive_quantified_groups() {
         "MATCH (a:C {id: 0}) ((x)-[r:NEXT_TO]->(y)){1,} (b:C) ((u)-[s:NEXT_TO]->(v)){1,} (c:C) RETURN count(*)",
     );
 }
+
+#[test]
+fn undirected_gpm_walk_over_self_loop_dedups_rel_id() {
+    let g = Graph::default();
+    exec_autocommit(&g, "CREATE (a:N {id: 1}) CREATE (a)-[:LOOP]->(a)").unwrap();
+    let res1 = exec_cypher(&g, "MATCH (a:N {id: 1})-[r:LOOP]-(b) RETURN count(r)");
+    assert_eq!(res1.rows, vec![vec![relate_core::Value::Int(1)]]);
+
+    let res2 = exec_cypher(&g, "MATCH (a:N {id: 1})-[r:LOOP*1..1]-(b) RETURN count(r)");
+    assert_eq!(res2.rows, vec![vec![relate_core::Value::Int(1)]]);
+}

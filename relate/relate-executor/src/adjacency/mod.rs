@@ -103,33 +103,57 @@ pub(crate) fn fresh_sealed_chunk_floor_bytes(tombstone_count: usize) -> u64 {
     crate::memory::id_map_heap(tombstone_count, tombstone_bucket_stride())
 }
 
-/// Merge a delta chunk — its raw hop slice and presence boundary derived
-/// inside, so each hop resolves through [`resolve`] and the pair never
-/// travels split — and a decoded sealed chunk in `cmp_ts_desc` order. Both
-/// inputs are already sorted; on a tie the delta hop goes first.
-pub(crate) fn merge_chunk(delta: Option<&DeltaChunk>, sealed: &[Hop], mut f: impl FnMut(Hop)) {
+use std::ops::ControlFlow;
+
+/// Merge a delta chunk and a decoded sealed chunk in `cmp_ts_desc` order,
+/// resuming from `(delta_idx, sealed_idx)` and stopping early if `f` returns `ControlFlow::Break(())`.
+pub(crate) fn merge_chunk_from(
+    delta: Option<&DeltaChunk>,
+    sealed: &[Hop],
+    delta_idx: &mut usize,
+    sealed_idx: &mut usize,
+    mut f: impl FnMut(Hop) -> ControlFlow<()>,
+) -> ControlFlow<()> {
     // A missing delta chunk (a type whose hops all sealed away) is the
     // empty hop slice: the sealed stream still reads, merged against
     // nothing.
     let (delta, delta_absent): (&[AdjHop], u32) =
         delta.map_or((&[], 0), |c| (&c.hops, c.absent_len()));
-    let (mut i, mut j) = (0, 0);
-    while i < delta.len() && j < sealed.len() {
-        if cmp_ts_desc(&sealed[j], &resolve(delta, delta_absent, i)) == Ordering::Less {
-            f(sealed[j]);
-            j += 1;
+    while *delta_idx < delta.len() && *sealed_idx < sealed.len() {
+        let d_hop = resolve(delta, delta_absent, *delta_idx);
+        let s_hop = sealed[*sealed_idx];
+        if cmp_ts_desc(&s_hop, &d_hop) == Ordering::Less {
+            *sealed_idx += 1;
+            f(s_hop)?;
         } else {
-            f(resolve(delta, delta_absent, i));
-            i += 1;
+            *delta_idx += 1;
+            f(d_hop)?;
         }
     }
-    while i < delta.len() {
-        f(resolve(delta, delta_absent, i));
-        i += 1;
+    while *delta_idx < delta.len() {
+        let d_hop = resolve(delta, delta_absent, *delta_idx);
+        *delta_idx += 1;
+        f(d_hop)?;
     }
-    for hop in &sealed[j..] {
-        f(*hop);
+    while *sealed_idx < sealed.len() {
+        let s_hop = sealed[*sealed_idx];
+        *sealed_idx += 1;
+        f(s_hop)?;
     }
+    ControlFlow::Continue(())
+}
+
+/// Merge a delta chunk — its raw hop slice and presence boundary derived
+/// inside, so each hop resolves through [`resolve`] and the pair never
+/// travels split — and a decoded sealed chunk in `cmp_ts_desc` order. Both
+/// inputs are already sorted; on a tie the delta hop goes first.
+pub(crate) fn merge_chunk(delta: Option<&DeltaChunk>, sealed: &[Hop], mut f: impl FnMut(Hop)) {
+    let mut delta_idx = 0;
+    let mut sealed_idx = 0;
+    let _ = merge_chunk_from(delta, sealed, &mut delta_idx, &mut sealed_idx, |hop| {
+        f(hop);
+        ControlFlow::Continue(())
+    });
 }
 
 /// Drop the hops whose tombstone stamp is at or below `horizon`, from the

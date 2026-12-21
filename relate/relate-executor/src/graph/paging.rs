@@ -4,12 +4,14 @@
 //! high-degree nodes retain at most [`HOP_BATCH`] hops in flight, keeping peak
 //! workspace independent of node degree.
 
+use std::ops::{Deref, DerefMut};
+
 use relate_core::{NodeId, RelId};
 use relate_ir::Direction;
 
 use crate::store::RelTypes;
 
-use super::adjacency::AdjSide;
+use super::adjacency::{AdjSide, HopPagePos};
 use super::Graph;
 
 /// Most hops one [`Graph::try_for_each_hop_batch_resolved_at`] call resolves.
@@ -32,6 +34,8 @@ pub(crate) struct PeerHop {
 pub(crate) struct HopBuf {
     pub(super) ids: Vec<RelId>,
     pub(super) hops: Vec<PeerHop>,
+    pub(super) sealed: Vec<crate::adjacency::Hop>,
+    pub(super) sealed_type_idx: Option<usize>,
 }
 
 impl HopBuf {
@@ -62,6 +66,10 @@ impl HopBuf {
                 self.hops.capacity(),
                 std::mem::size_of::<PeerHop>() as u64,
             ))
+            .saturating_add(crate::memory::vec_heap_exact(
+                self.sealed.capacity(),
+                std::mem::size_of::<crate::adjacency::Hop>() as u64,
+            ))
     }
 }
 
@@ -71,38 +79,45 @@ impl Clone for HopBuf {
     }
 }
 
-/// Resume position within a single adjacency side's typed chunks.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct HopPagePos {
-    pub(crate) type_idx: usize,
-    pub(crate) delta_idx: usize,
-    pub(crate) sealed_idx: usize,
-    pub(crate) done: bool,
+/// Buffer storage slot: either an owned [`HopBuf`] or a borrowed `&mut HopBuf`.
+pub(crate) enum HopBufSlot<'b> {
+    Owned(HopBuf),
+    Borrowed(&'b mut HopBuf),
 }
 
-/// Lifecycle state of a resumable [`HopWalk`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WalkState {
-    Active,
-    Done,
+impl Deref for HopBufSlot<'_> {
+    type Target = HopBuf;
+    fn deref(&self) -> &HopBuf {
+        match self {
+            HopBufSlot::Owned(b) => b,
+            HopBufSlot::Borrowed(b) => b,
+        }
+    }
+}
+
+impl DerefMut for HopBufSlot<'_> {
+    fn deref_mut(&mut self) -> &mut HopBuf {
+        match self {
+            HopBufSlot::Owned(b) => b,
+            HopBufSlot::Borrowed(b) => b,
+        }
+    }
 }
 
 /// A resumable walk over a node's visible hops yielding at most [`HOP_BATCH`]
 /// neighbors per batch. Reuses internal buffers across refills.
-pub(crate) struct HopWalk<'a> {
+pub(crate) struct HopWalk<'a, 'b> {
     node: NodeId,
     dir: Direction,
     ts: u64,
     types: RelTypes,
-    buf: HopBuf,
-    sides: [(AdjSide<'a>, Direction); 2],
-    sides_len: u8,
-    side_idx: u8,
+    buf: HopBufSlot<'b>,
+    sides: [Option<(AdjSide<'a>, Direction)>; 2],
+    side_idx: usize,
     pos: HopPagePos,
-    state: WalkState,
 }
 
-impl<'a> HopWalk<'a> {
+impl<'a> HopWalk<'a, 'static> {
     /// Open a new resumable walk over `node`'s visible hops at `ts`.
     pub(crate) fn new(
         graph: &'a Graph,
@@ -111,26 +126,41 @@ impl<'a> HopWalk<'a> {
         ts: u64,
         types: RelTypes,
     ) -> Self {
-        Self::with_buf(graph, node, dir, ts, types, HopBuf::default())
+        Self::with_slot(
+            graph,
+            node,
+            dir,
+            ts,
+            types,
+            HopBufSlot::Owned(HopBuf::default()),
+        )
     }
+}
 
-    /// Open a new resumable walk reusing an existing [`HopBuf`].
-    pub(crate) fn with_buf(
+impl<'a, 'b> HopWalk<'a, 'b> {
+    /// Open a new resumable walk reusing a caller-owned [`HopBuf`].
+    pub(crate) fn with_borrowed_buf(
         graph: &'a Graph,
         node: NodeId,
         dir: Direction,
         ts: u64,
         types: RelTypes,
-        buf: HopBuf,
+        buf: &'b mut HopBuf,
     ) -> Self {
-        let mut sides = [
-            (graph.out_side(), Direction::Outgoing),
-            (graph.in_side(), Direction::Incoming),
-        ];
-        let mut sides_len = 0;
-        for (side, scan_dir) in graph.sides(dir) {
-            sides[sides_len] = (side, scan_dir);
-            sides_len += 1;
+        Self::with_slot(graph, node, dir, ts, types, HopBufSlot::Borrowed(buf))
+    }
+
+    fn with_slot(
+        graph: &'a Graph,
+        node: NodeId,
+        dir: Direction,
+        ts: u64,
+        types: RelTypes,
+        buf: HopBufSlot<'b>,
+    ) -> Self {
+        let mut sides = [None, None];
+        for (i, (side, scan_dir)) in graph.sides(dir).enumerate() {
+            sides[i] = Some((side, scan_dir));
         }
         HopWalk {
             node,
@@ -139,29 +169,18 @@ impl<'a> HopWalk<'a> {
             types,
             buf,
             sides,
-            sides_len: sides_len as u8,
             side_idx: 0,
             pos: HopPagePos::default(),
-            state: if sides_len == 0 {
-                WalkState::Done
-            } else {
-                WalkState::Active
-            },
         }
     }
 
     /// Pull the next batch of at most [`HOP_BATCH`] resolved visible hops, or `None` if done.
-    pub(crate) fn next_batch<'w>(&'w mut self, graph: &Graph) -> Option<&'w [PeerHop]> {
-        if self.state == WalkState::Done {
-            return None;
-        }
+    pub(crate) fn next_batch(&mut self, graph: &Graph) -> Option<&[PeerHop]> {
         self.buf.hops.clear();
         while self.buf.hops.len() < HOP_BATCH {
-            if (self.side_idx as usize) >= (self.sides_len as usize) {
-                self.state = WalkState::Done;
+            let Some(Some((side, scan_dir))) = self.sides.get(self.side_idx).copied() else {
                 break;
-            }
-            let (side, scan_dir) = self.sides[self.side_idx as usize];
+            };
             let needed = HOP_BATCH - self.buf.hops.len();
             self.buf.ids.clear();
             side.copy_hop_ids_page(
@@ -170,28 +189,30 @@ impl<'a> HopWalk<'a> {
                 self.ts,
                 &self.types,
                 needed,
-                &mut self.buf.ids,
+                &mut self.buf,
             );
             if self.buf.ids.is_empty() {
                 self.side_idx += 1;
                 self.pos = HopPagePos::default();
+                self.buf.sealed.clear();
+                self.buf.sealed_type_idx = None;
                 continue;
             }
             let skip_self_loops = self.dir == Direction::Both && scan_dir == Direction::Incoming;
+            let HopBuf { ids, hops, .. } = &mut *self.buf;
             graph
-                .resolve_visible_endpoints(&self.buf.ids, self.ts, |rid, start, end| {
+                .resolve_visible_endpoints(ids, self.ts, |rid, start, end| {
                     if skip_self_loops && start == end {
                         return Ok::<(), std::convert::Infallible>(());
                     }
                     if let Some(peer) = crate::store::hop_other(self.node, start, end, self.dir) {
-                        self.buf.hops.push(PeerHop { peer, rid });
+                        hops.push(PeerHop { peer, rid });
                     }
                     Ok(())
                 })
                 .expect("endpoint resolution is infallible");
         }
         if self.buf.hops.is_empty() {
-            self.state = WalkState::Done;
             None
         } else {
             Some(&self.buf.hops)
@@ -201,10 +222,5 @@ impl<'a> HopWalk<'a> {
     /// Exact heap bytes retained by the walk's internal buffers.
     pub(crate) fn retained_bytes(&self) -> u64 {
         self.buf.retained_bytes()
-    }
-
-    /// Recover the underlying [`HopBuf`] on completion.
-    pub(crate) fn into_buf(self) -> HopBuf {
-        self.buf
     }
 }
