@@ -7,6 +7,8 @@ mod recognize;
 mod search;
 mod walk;
 mod walk_query;
+#[cfg(feature = "fuzz-counters")]
+mod work_counter;
 
 pub use aggregates::{
     aggregate_arity, classify_aggregate, is_agg_call, is_agg_expr, is_agg_fn, AggregateArity,
@@ -46,3 +48,6 @@ pub use walk_query::{
     walk_pattern_payloads, walk_query, walk_query_with, walk_value_clauses, ClausePhase,
     ClauseVisitor, ExprRole, OuterRefs, PatternPayload, QueryPhase, WalkDescent,
 };
+#[cfg(feature = "fuzz-counters")]
+#[doc(hidden)]
+pub use work_counter::{reset_visits, visits};

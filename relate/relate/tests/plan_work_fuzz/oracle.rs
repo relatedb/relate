@@ -8,16 +8,43 @@
 use relate_test_support::counting_alloc::{allocs, reset_counts};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-/// Allocations the front end may spend per byte of statement text. Measured
-/// inputs sit at 14 per byte at the 99.9th percentile; pathological ones at
-/// 1,100 to 167,000.
-pub const PER_BYTE: u64 = 200;
-/// Allocations any statement may spend whatever its length.
-pub const FIXED: u64 = 50_000;
+/// A linear budget: `per_byte` for every byte of statement text plus a
+/// `fixed` part any statement may spend whatever its length.
+#[derive(Clone, Copy)]
+pub struct Budget {
+    pub per_byte: u64,
+    pub fixed: u64,
+}
+
+impl Budget {
+    /// The most a statement of `len` bytes may spend.
+    pub const fn of(self, len: usize) -> u64 {
+        self.per_byte * len as u64 + self.fixed
+    }
+}
+
+/// Allocations the front end may spend. Measured inputs sit at 14 per byte
+/// at the 99.9th percentile; pathological ones at 1,100 to 167,000.
+pub const ALLOCS: Budget = Budget {
+    per_byte: 200,
+    fixed: 50_000,
+};
+
+/// Walk visits (the shared IR walkers' node count, `fuzz-counters` builds
+/// only) the front end may spend.
+pub const WALK: Budget = Budget {
+    per_byte: 40,
+    fixed: 2_000,
+};
 
 /// The most allocations a statement of `len` bytes may spend.
 pub fn bound(len: usize) -> u64 {
-    PER_BYTE * len as u64 + FIXED
+    ALLOCS.of(len)
+}
+
+/// The most walk visits a statement of `len` bytes may spend.
+pub fn walk_bound(len: usize) -> u64 {
+    WALK.of(len)
 }
 
 /// What the engine answered, not whether it was within bound.
@@ -45,11 +72,22 @@ impl Outcome {
     }
 }
 
+#[cfg(feature = "fuzz-counters")]
+use relate_ir::{reset_visits, visits};
+#[cfg(not(feature = "fuzz-counters"))]
+fn reset_visits() {}
+#[cfg(not(feature = "fuzz-counters"))]
+fn visits() -> u64 {
+    0
+}
+
 /// One measured `EXPLAIN`.
 #[derive(Clone, Copy, Debug)]
 pub struct Measurement {
     pub len: usize,
     pub allocs: u64,
+    /// Walk visits; always 0 without the `fuzz-counters` feature.
+    pub visits: u64,
     pub outcome: Outcome,
 }
 
@@ -58,6 +96,9 @@ pub struct Measurement {
 pub enum Verdict {
     Within,
     OverBound,
+    /// The shared walkers visited more nodes than the text length allows:
+    /// work repeated without allocating (`fuzz-counters` builds only).
+    OverWalk,
     Panicked,
     Failed,
 }
@@ -70,6 +111,7 @@ impl Verdict {
             Verdict::OverBound => 1,
             Verdict::Panicked => 2,
             Verdict::Failed => 3,
+            Verdict::OverWalk => 4,
         }
     }
 
@@ -81,18 +123,19 @@ impl Verdict {
 
 /// Judge `allocs` spent by a statement of `len` bytes: the whole oracle,
 /// apart from the measuring.
-pub fn judge(len: usize, allocs: u64, outcome: Outcome) -> Verdict {
+pub fn judge(len: usize, allocs: u64, visits: u64, outcome: Outcome) -> Verdict {
     match outcome {
         Outcome::Panicked => Verdict::Panicked,
         Outcome::Failed => Verdict::Failed,
         Outcome::Planned | Outcome::Rejected if allocs > bound(len) => Verdict::OverBound,
+        Outcome::Planned | Outcome::Rejected if visits > walk_bound(len) => Verdict::OverWalk,
         Outcome::Planned | Outcome::Rejected => Verdict::Within,
     }
 }
 
 impl Measurement {
     pub fn verdict(&self) -> Verdict {
-        judge(self.len, self.allocs, self.outcome)
+        judge(self.len, self.allocs, self.visits, self.outcome)
     }
 
     /// The outcome tag and verdict tag, for the digest.
@@ -107,8 +150,10 @@ impl Measurement {
 pub fn measure(conn: &mut relate::Connection, statement: &str) -> Measurement {
     let explain = format!("EXPLAIN {statement}");
     reset_counts();
+    reset_visits();
     let result = catch_unwind(AssertUnwindSafe(|| conn.query(&explain).map(|_| ())));
     let spent = allocs();
+    let visited = visits();
     let outcome = match result {
         Ok(Ok(())) => Outcome::Planned,
         Ok(Err(relate::Error::Internal(_) | relate::Error::Storage(_) | relate::Error::Io(_))) => {
@@ -120,6 +165,7 @@ pub fn measure(conn: &mut relate::Connection, statement: &str) -> Measurement {
     Measurement {
         len: statement.len(),
         allocs: spent,
+        visits: visited,
         outcome,
     }
 }
@@ -158,14 +204,38 @@ pub const FNV_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 /// check that cannot fail is no check; this fails the run if `judge` ever
 /// passes a count over the bound, fails one under it, or lets a panic or an internal failure by.
 pub fn canary() {
-    for len in [0usize, 1, 100, 4000] {
+    const CANARY_LENS: [usize; 4] = [0, 1, 100, 4000];
+    for len in CANARY_LENS {
         let limit = bound(len);
-        assert_eq!(judge(len, limit, Outcome::Planned), Verdict::Within);
-        assert_eq!(judge(len, limit + 1, Outcome::Planned), Verdict::OverBound);
-        assert_eq!(judge(len, limit + 1, Outcome::Rejected), Verdict::OverBound);
-        assert_eq!(judge(len, 0, Outcome::Rejected), Verdict::Within);
-        assert_eq!(judge(len, 0, Outcome::Panicked), Verdict::Panicked);
-        assert_eq!(judge(len, 0, Outcome::Failed), Verdict::Failed);
+        assert_eq!(judge(len, limit, 0, Outcome::Planned), Verdict::Within);
+        assert_eq!(
+            judge(len, limit + 1, 0, Outcome::Planned),
+            Verdict::OverBound
+        );
+        assert_eq!(
+            judge(len, limit + 1, 0, Outcome::Rejected),
+            Verdict::OverBound
+        );
+        assert_eq!(judge(len, 0, 0, Outcome::Rejected), Verdict::Within);
+        assert_eq!(judge(len, 0, 0, Outcome::Panicked), Verdict::Panicked);
+        assert_eq!(judge(len, 0, 0, Outcome::Failed), Verdict::Failed);
     }
     assert_eq!(bound(100), 200 * 100 + 50_000);
+    for len in CANARY_LENS {
+        let limit = walk_bound(len);
+        assert_eq!(judge(len, 0, limit, Outcome::Planned), Verdict::Within);
+        assert_eq!(
+            judge(len, 0, limit + 1, Outcome::Planned),
+            Verdict::OverWalk
+        );
+        assert_eq!(
+            judge(len, 0, limit + 1, Outcome::Rejected),
+            Verdict::OverWalk
+        );
+        // A count over the allocation bound is reported as that, first.
+        assert_eq!(
+            judge(len, bound(len) + 1, limit + 1, Outcome::Planned),
+            Verdict::OverBound
+        );
+    }
 }

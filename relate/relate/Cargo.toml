@@ -15,6 +15,9 @@ workspace = true
 default = ["parquet"]
 # Parquet snapshot codec (ADR-0105).
 parquet = ["relate-storage/parquet"]
+# Test seam, default off (ADR-0978 follow-up): the planning-work fuzzer's walk
+# counter, forwarded to relate-ir.
+fuzz-counters = ["relate-ir/fuzz-counters"]
 # EXPERIMENTAL codec (ADR-0105's additive-feature rule); default off.
 rkyv-codec = ["relate-storage/rkyv-codec"]
 # Research-only speed-of-light kernels: forwards the executor's

@@ -2,7 +2,8 @@ name: plan-work fuzz nightly
 
 # Planning-work fuzzer (ADR-0978): seeded, structure-aware statements are
 # planned with EXPLAIN and the allocation count of each is held to a bound
-# linear in its length. One run is one seed (the run id) for 20 minutes or
+# linear in its length, and (ADR-0984) so is the walk-visit count of the shared
+# IR walker, counted under the `fuzz-counters` feature. One run is one seed (the run id) for 20 minutes or
 # until the first finding. A finding is a red lane with the seed, input index
 # and statement text in the log and the job summary; the lane files nothing.
 # Triage: replay the statement as a row of
@@ -57,7 +58,7 @@ jobs:
       - name: Run the fuzzer
         run: |
           set -o pipefail
-          timeout 1500 cargo test --release -p relate --test plan_work_fuzz plan_work_fuzz_nightly -- --ignored --nocapture 2>&1 | tee fuzz.log
+          timeout 1500 cargo test --release -p relate --features fuzz-counters --test plan_work_fuzz plan_work_fuzz_nightly -- --ignored --nocapture 2>&1 | tee fuzz.log
 
       - name: Job summary
         if: always()

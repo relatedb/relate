@@ -667,6 +667,8 @@ pub(crate) fn walk_expr<'a, B, V: ClauseVisitor<'a, B>>(
     role: ExprRole,
     visitor: &mut V,
 ) -> ControlFlow<B> {
+    #[cfg(feature = "fuzz-counters")]
+    crate::work_counter::tick();
     visitor.on_expr(expr, role)?;
     if !visitor.descent().descends_into_exprs() {
         return ControlFlow::Continue(());

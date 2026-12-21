@@ -29,3 +29,7 @@ relate-core = { workspace = true }
 # copy of `relate-ir` whose types do not unify with the crate under
 # test). A dependent enables it from its `[dev-dependencies]`.
 test-hooks = []
+# Non-default test seam (ADR-0978 follow-up): the shared walkers count the
+# nodes they visit so the planning-work fuzzer can bound walk work by text
+# length. Off in every bundle; no shipped build enables it.
+fuzz-counters = []
