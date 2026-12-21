@@ -356,6 +356,33 @@ impl ServeChild {
         stderr
     }
 
+    /// Hand the piped stderr to a reader thread and return its lines as
+    /// they are printed. The thread keeps draining until the child exits,
+    /// so the pipe never fills; after this call the stderr is no longer
+    /// available to [`Self::sigint_and_drain_stderr`]. Lets a test wait for
+    /// the startup banner (printed once every listener is bound) instead
+    /// of probing a port with a connection that would hold a slot.
+    pub fn stderr_lines(&mut self) -> std::sync::mpsc::Receiver<String> {
+        use std::io::BufRead;
+        let stderr = self.child.stderr.take().expect("serve stderr is piped");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // Raw bytes, lossily decoded: a non-UTF-8 byte in a line must
+            // not end the drain (the child would block on a full pipe),
+            // and a read error is the pipe closing with the child.
+            let mut reader = std::io::BufReader::new(stderr);
+            let mut line = Vec::new();
+            while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                let text = String::from_utf8_lossy(&line).trim_end().to_owned();
+                line.clear();
+                if tx.send(text).is_err() {
+                    break;
+                }
+            }
+        });
+        rx
+    }
+
     /// SIGINT the child, wait for the exit, and drain its stderr for
     /// assertions. A hang is a failure with the same kill-and-panic
     /// fallback [`Self::stop`] has — a server that misses SIGINT must not

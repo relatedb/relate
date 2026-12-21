@@ -608,3 +608,60 @@ fn the_record_cap_is_fatal() {
         format!("the extension MCP request exceeds the {limit}-byte record cap")
     );
 }
+
+#[test]
+fn a_call_at_the_rows_cap_runs() {
+    let tight = Caps {
+        rows_per_statement: 1,
+        ..Caps::MOUNT
+    };
+    let mut input = opened();
+    input.push(call(
+        2,
+        mcp::WRITE_CYPHER,
+        json!({
+            "statement": "UNWIND $rows AS row CREATE (n:Greet {id: row.id})",
+            "parameters": {"rows": [{"id": 1}]},
+        }),
+    ));
+    let outcome = run_with(input, "per-batch", tight);
+    assert!(outcome.result.is_ok(), "{:?}", outcome.result);
+    assert_eq!(node_count(&outcome.db), 1);
+}
+
+#[test]
+fn a_batch_at_the_statements_cap_runs() {
+    let tight = Caps {
+        statements: 1,
+        ..Caps::MOUNT
+    };
+    let mut input = opened();
+    input.push(call(
+        2,
+        mcp::BATCH_CYPHER,
+        json!({"statements": [{"statement": "CREATE (n:A)"}]}),
+    ));
+    let outcome = run_with(input, "per-batch", tight);
+    assert!(outcome.result.is_ok(), "{:?}", outcome.result);
+    assert_eq!(node_count(&outcome.db), 1);
+}
+
+#[test]
+fn a_request_line_exactly_at_the_record_cap_is_framed() {
+    let tight = Caps {
+        statement_bytes: 256,
+        ..Caps::MOUNT
+    };
+    let limit = usize::try_from(tight.mcp_request_bytes()).expect("the cap fits in memory");
+    let request = call(2, mcp::READ_CYPHER, json!({"statement": "RETURN 1 AS s"})).to_string();
+    let padded = format!("{request}{}", " ".repeat(limit - request.len()));
+    assert_eq!(padded.len(), limit);
+    let mut lines: Vec<String> = opened().iter().map(Value::to_string).collect();
+    lines.push(padded);
+    let outcome = run_raw(lines, "per-batch", tight);
+    assert!(outcome.result.is_ok(), "{:?}", outcome.result);
+    assert_eq!(
+        tool_result(&outcome.responses[1])["rows"],
+        json!([{"s": 1}])
+    );
+}

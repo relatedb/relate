@@ -43,7 +43,9 @@ use relate_load::{Credentials, LoadOpts};
 mod response;
 mod server;
 
-pub use response::{dechunk, gunzip, header_value, header_values, max_frame_size, split_response};
+pub use response::{
+    dechunk, gunzip, header_value, header_values, max_frame_size, split_response, status_code,
+};
 pub use server::{
     spawn_capture_server, spawn_capture_server_with_delay, spawn_scripted_answers,
     spawn_scripted_responses, spawn_scripted_responses_capturing,

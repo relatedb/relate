@@ -14,10 +14,12 @@ test noticing.
 | Bolt: query size, PackStream depth, message size | `surfaces/relate-bolt/src/cap_boundary_tests.rs` | `relate-bolt` |
 | HTTP: body, head, header count, request JSON depth | `surfaces/relate-http/src/cap_boundary_tests.rs` | `test` |
 | Wire shape of the four text-payload refusals (value depth, traversal depth, query size, nesting depth): message, Neo4j code, GQLSTATUS, stage, binding kind | `relate/relate/tests/integration/cap_wire_golden.rs`, `surfaces/relate-bolt/src/cap_wire_golden_tests.rs`, `surfaces/relate-http/src/cap_wire_golden_tests.rs` | `test`, `relate-bolt` |
+| CLI limit flags: `--load-csv-max-bytes` (range and file size), `--max-traversal-depth` (range and hop bound), `--concurrent-logical-workspace-limit`, `--logical-graph-size-limit`, `--expression-memory-limit`, `--max-rows` | `surfaces/relate-cli/tests/integration/e2e_cap_boundary.rs` | `relate-cli` (the `full`, `agent`, `minimal` and `serve` lanes: no flag-gated rows) |
+| CLI `serve --max-connections`: N held connections admitted, the N+1th closed | `surfaces/relate-cli/tests/integration/e2e_cap_boundary_serve.rs` | `relate-cli` (`full`; needs both `http` and `mcp`) |
+| Extension mount (host side): rows per call, statements per call, request record cap | `surfaces/relate-cli/src/extensions/mcp/tests/tools.rs` (the accepted-at-N tests beside the existing refused-at-N+1 ones) | `relate-cli` |
 
-Not yet covered, tracked as follow-ups: wasm (REL8-3921); the CLI
-(REL8-3922); the nested-evaluation budget and the `LOAD CSV` byte cap
-(REL8-3923); typed (not text-prefixed) refusals for value depth, traversal
+Not yet covered, tracked as follow-ups: wasm (REL8-3921); the nested-evaluation
+budget and the `LOAD CSV` byte cap (REL8-3923); typed (not text-prefixed) refusals for value depth, traversal
 depth and the size and nesting `Syntax` errors (REL8-3928, parked).
 
 Every nesting row executes the statement at `N` through `Database` and the
@@ -36,6 +38,18 @@ statement executes; the shipped 8 MiB figure is pinned by
 `the_shipped_limits_are_the_kit_numbers`), and the HTTP body cap over a
 loopback socket (the status). The stdio transport has no request-size cap (a
 line is read to its newline), so it has no row: REL8-3964.
+
+The CLI table reads each row's outcome as the exit code plus, for a refused
+statement, the `kind` of the `--jsonl` error envelope (the closed vocabulary
+of the CLI spec's query-run errors table): a refused flag value is exit 2, a
+capacity refusal exit 1 kind `capacity`, an admission rejection exit 6 kind
+`syntax`. A floor row reads the other way (`N` is the smallest accepted value,
+the refused one is below it). The `LOAD CSV` byte cap is a known gap
+(REL8-3923): it answers kind `execution`, not a capacity kind. The graph-size
+and expression rows price the statement with the engine first (the method
+above) and run the CLI at exactly that limit and one byte below. `--timeout`,
+`--checkpoint-interval-secs` and the serve deadlines are durations, not
+size caps, and have no row.
 
 The two helpers every table shares live in
 `testing/relate-test-support/src/cap_table.rs`: `judge` (the verdict of one
