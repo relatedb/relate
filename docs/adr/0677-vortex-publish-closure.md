@@ -120,3 +120,7 @@ this ADR gives its final dependency layout. If the Vortex fork publishes
 a versioned release that satisfies the MSRV, the git dependency re-enters
 as a plain version and this layout can collapse back into the published
 crates.
+
+[ADR-0968](./0968-release-dryrun-crates-closure-leg.md) generalises
+`scripts/check-package.sh` from the two seam crates to every published crate,
+taking the set from the publish-order script.

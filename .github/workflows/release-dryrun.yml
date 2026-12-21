@@ -3,9 +3,9 @@ name: Release dry-run
 # Tier 1 of the release dry-run (ADR-0967): the release-pipeline steps that
 # otherwise run only when a release is cut, exercised on every pull request
 # that can affect them, without publishing anything. This lane compiles
-# nothing, so it does not take the shared Rust build caches; the legs that
-# compile (wheel, npm, crates closure) join as their own jobs and will use
-# ./.github/actions/setup-rust-ci.
+# nothing; the crates-closure job uses cargo, so it takes the shared Rust
+# preamble (./.github/actions/setup-rust-ci). The legs that compile (wheel,
+# extracted-crate builds) join as their own jobs and use it too.
 #
 # Budget: 15 minutes (the job's timeout is the budget; a run that hits it is a
 # finding, not a cost to wait out). The installer leg's first CI run is timed
@@ -20,6 +20,10 @@ on:
       - '.github/workflows/release-dryrun.yml'
       - 'distribution/**'
       - 'scripts/release_dryrun_installer.py'
+      - 'scripts/check-package.sh'
+      - 'scripts/crates_publish_order.py'
+      - '**/Cargo.toml'
+      - 'Cargo.lock'
       - 'scripts/tests/test_release_dryrun_installer.py'
       - 'scripts/tests/test_install_sh.sh'
       - 'scripts/tests/lib/install_sh_*.sh'
@@ -51,3 +55,30 @@ jobs:
         run: make test-release-dryrun
       - name: Stub-curl installer harness (the same paths trigger it)
         run: make test-install-sh
+
+  # Publish-stage bugs: a manifest cargo cannot package (unversioned or
+  # path-only dependency, missing file, publish-set drift) fails here, not at
+  # the cut. Budget 10 minutes; packaging only, nothing compiles.
+  crates-closure:
+    name: Dry-run crates closure (T1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust-ci
+      - name: Package the publish closure
+        run: scripts/check-package.sh
+
+  # B064, B577, B014: a crate that packages but does not build from its
+  # .crate. Compiles the closure, so it is not per-PR: manual until the
+  # merge-queue tier lands. Budget 40 minutes, cold cache.
+  crates-closure-verify:
+    name: Dry-run crates closure, build from archive (T2)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust-ci
+      - name: Package and build the publish closure from the archives
+        run: scripts/check-package.sh --verify
