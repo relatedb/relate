@@ -754,6 +754,8 @@ mod gpm_tests;
 #[cfg(test)]
 mod unify_tests;
 #[cfg(test)]
+mod walk_charge_tests;
+#[cfg(test)]
 mod walk_order_tests;
 #[cfg(test)]
 mod walk_stack_tests;

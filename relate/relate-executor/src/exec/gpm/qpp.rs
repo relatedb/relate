@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use super::walk::{Frame, QppExpansion, QppLevel, QppPhase, Seq};
+use super::walk::{Frame, QppExpansion, QppLevel, QppPhase, QppTrail, Seq, WalkMeter};
 use super::*;
 use relate_ir::{PatternElement, QuantifiedPathPattern};
 
@@ -155,7 +155,7 @@ pub(super) fn qpp_seed<'a>(
     body: usize,
     tail: (Option<&'a NodePattern>, usize),
     trail: GpmState,
-) -> Result<()> {
+) -> Result<u64> {
     // The group's whole rebinding vocabulary — inner element names plus
     // the subpath variable — from the one spelling every consumer reads.
     // (A predicate reading a later-declared singleton is no longer
@@ -180,10 +180,12 @@ pub(super) fn qpp_seed<'a>(
         .collect();
     let lists = names
         .iter()
-        .map(|name| (Arc::from(name.as_str()), Arc::new(Vec::new())))
+        .map(|name| (Arc::from(name.as_str()), Vec::new()))
         .collect();
     let reduces = active_reduces(gctx, &names, &trail.row);
     let marks = (trail.nodes.len(), trail.rels.len());
+    let qtrail = QppTrail::new(trail, lists);
+    let qpp_bytes = qtrail.retained_bytes();
     frames.push(Frame::Qpp(QppLevel {
         parent: None,
         expansion: QppExpansion {
@@ -196,21 +198,23 @@ pub(super) fn qpp_seed<'a>(
             predicates: Arc::clone(predicates),
         },
         count: 0,
-        lists,
         reduces,
         marks,
-        phase: QppPhase::Entry(trail),
+        phase: QppPhase::Entry(qtrail),
     }));
-    Ok(())
+    Ok(qpp_bytes)
 }
 
-pub(super) fn qpp_entry(gctx: &GpmCtx<'_>, frames: &mut Vec<Frame<'_>>) -> Result<()> {
+pub(super) fn qpp_entry(
+    gctx: &GpmCtx<'_>,
+    frames: &mut Vec<Frame<'_>>,
+    meter: &mut WalkMeter,
+) -> Result<()> {
     let GpmCtx { graph, params, .. } = *gctx;
     let Some(Frame::Qpp(QppLevel {
         parent,
         expansion,
         count,
-        lists,
         reduces,
         marks,
         phase,
@@ -220,25 +224,26 @@ pub(super) fn qpp_entry(gctx: &GpmCtx<'_>, frames: &mut Vec<Frame<'_>>) -> Resul
     };
     let owner = frames.len();
     match phase {
-        QppPhase::Entry(trail) => {
+        QppPhase::Entry(qtrail) => {
             let continuation = if count < expansion.qpp.min
-                || target_rejects_before_clone(gctx, &trail, expansion.target)?
-                || !lists
+                || target_rejects_before_clone(gctx, &qtrail.trail, expansion.target)?
+                || !qtrail
+                    .lists
                     .iter()
                     .all(|(name, values)| prebound_pins(expansion.prebound.get(&**name), values))
             {
                 None
             } else {
-                let mut accepted = trail.clone();
+                let mut accepted = qtrail.trail.clone();
                 if expansion.predicates.defers() {
                     accepted
                         .deferred
                         .push_qpp(DeferredQpp::new(&expansion.predicates, count));
                 }
-                for (name, values) in lists.iter() {
+                for (name, values) in qtrail.lists.iter() {
                     accepted
                         .row
-                        .insert((*name).to_string(), Value::List(Arc::clone(values)));
+                        .insert((*name).to_string(), Value::List(Arc::new(values.clone())));
                 }
                 let completion = gctx.completion_at(Seq::Top, expansion.continue_at);
                 if gpm_accept_target(gctx, &mut accepted, expansion.target, completion)? {
@@ -251,10 +256,9 @@ pub(super) fn qpp_entry(gctx: &GpmCtx<'_>, frames: &mut Vec<Frame<'_>>) -> Resul
                 parent,
                 expansion,
                 count,
-                lists,
                 reduces,
                 marks,
-                phase: QppPhase::Armed(trail),
+                phase: QppPhase::Armed(qtrail),
             }));
             if let Some((index, state)) = continuation {
                 frames.push(Frame::Step {
@@ -265,30 +269,30 @@ pub(super) fn qpp_entry(gctx: &GpmCtx<'_>, frames: &mut Vec<Frame<'_>>) -> Resul
             }
             Ok(())
         }
-        QppPhase::Armed(mut trail) => {
+        QppPhase::Armed(mut qtrail) => {
             if count >= expansion.max {
-                qpp_finish_level(frames, parent, trail);
+                qpp_finish_level(frames, parent, qtrail, meter);
                 return Ok(());
             }
             // Flat label-alternation lowerings do not open on a Node element and have no iteration walk.
             let Some(PatternElement::Node(first)) = expansion.qpp.elements.first() else {
-                qpp_finish_level(frames, parent, trail);
+                qpp_finish_level(frames, parent, qtrail, meter);
                 return Ok(());
             };
-            let mut clean = std::mem::take(&mut trail.row);
-            for (name, _) in lists.iter() {
+            let mut clean = std::mem::take(&mut qtrail.trail.row);
+            for (name, _) in qtrail.lists.iter() {
                 clean.shift_remove(name);
             }
-            let current = trail.current;
+            let current = qtrail.trail.current;
             if !gpm_bind_boundary_node(graph, params, first, current, &mut clean)? {
-                qpp_finish_level(frames, parent, trail);
+                qpp_finish_level(frames, parent, qtrail, meter);
                 return Ok(());
             }
             let mut local_start = Vec::new();
             push_visible_node(graph, current, &mut local_start);
             let iter_start = GpmState {
                 row: clean,
-                used: std::mem::take(&mut trail.used),
+                used: std::mem::take(&mut qtrail.trail.used),
                 current,
                 nodes: local_start,
                 rels: Vec::new(),
@@ -302,10 +306,9 @@ pub(super) fn qpp_entry(gctx: &GpmCtx<'_>, frames: &mut Vec<Frame<'_>>) -> Resul
                 parent,
                 expansion,
                 count,
-                lists,
                 reduces,
                 marks,
-                phase: QppPhase::Body(trail),
+                phase: QppPhase::Body(qtrail),
             }));
             frames.push(Frame::Step {
                 seq,
@@ -314,8 +317,8 @@ pub(super) fn qpp_entry(gctx: &GpmCtx<'_>, frames: &mut Vec<Frame<'_>>) -> Resul
             });
             Ok(())
         }
-        QppPhase::Body(trail) => {
-            qpp_finish_level(frames, parent, trail);
+        QppPhase::Body(qtrail) => {
+            qpp_finish_level(frames, parent, qtrail, meter);
             Ok(())
         }
         QppPhase::WaitingChild => {
@@ -327,8 +330,18 @@ pub(super) fn qpp_entry(gctx: &GpmCtx<'_>, frames: &mut Vec<Frame<'_>>) -> Resul
 /// Whether one pre-bound pin holds for this stop's accumulated list — the
 /// legacy exact-trail compatibility half of the stop's gate, spelled once
 /// so the stop-offer's check is a quantified fold over the pins.
-fn prebound_pins(pinned: Option<&Value>, values: &Arc<Vec<Value>>) -> bool {
-    pinned.is_none_or(|pinned| pinned.eq_non_null(&Value::List(Arc::clone(values))))
+fn prebound_pins(pinned: Option<&Value>, values: &[Value]) -> bool {
+    match pinned {
+        None => true,
+        Some(Value::List(pinned_list)) => {
+            pinned_list.len() == values.len()
+                && pinned_list
+                    .iter()
+                    .zip(values)
+                    .all(|(a, b)| a.eq_non_null(b))
+        }
+        Some(_) => false,
+    }
 }
 
 /// The body-end descent — the recursive `gpm_qpp_dfs`'s `descend`
@@ -341,6 +354,7 @@ pub(super) fn qpp_descend(
     frames: &mut Vec<Frame<'_>>,
     owner: usize,
     iteration: GpmState,
+    meter: &mut WalkMeter,
 ) -> Result<()> {
     // The halt gate has one home — the driver's loop, which never
     // dispatches a frame once the rider halted — so this entry, like the
@@ -378,10 +392,13 @@ pub(super) fn qpp_descend(
         // exists because the body walk binds each named element at its
         // accept and returns only complete iterations — an absent binding
         // is an invariant break, never a skip.
-        let mut next_lists = level.lists.clone();
-        for (name, values) in &mut next_lists {
-            let list = Arc::make_mut(values);
-            if level
+        let QppPhase::Body(mut qtrail) =
+            std::mem::replace(&mut level.phase, QppPhase::WaitingChild)
+        else {
+            unreachable!("the owner level holds its trail in Body while its body walks");
+        };
+        for (name, values) in &mut qtrail.lists {
+            let val = if level
                 .expansion
                 .qpp
                 .subpath_variable
@@ -390,38 +407,48 @@ pub(super) fn qpp_descend(
             {
                 // the subpath variable observes the iteration's path —
                 // the one place an iteration's slices materialize
-                list.push(Value::from_path(super::materialize_path(
+                Value::from_path(super::materialize_path(
                     graph,
                     &iteration.nodes,
                     &iteration.rels,
-                )));
+                ))
             } else {
-                list.push(
-                    iteration
-                        .row
-                        .get(name)
-                        .expect("a complete iteration row binds every vocabulary name")
-                        .clone(),
-                );
+                iteration
+                    .row
+                    .get(name)
+                    .expect("a complete iteration row binds every vocabulary name")
+                    .clone()
+            };
+            if relate_core::tokens::workspace_accounting() {
+                qtrail.elements_heap = qtrail
+                    .elements_heap
+                    .saturating_add(crate::workspace::owned_heap(&val));
             }
+            values.push(val);
         }
-        let QppPhase::Body(mut trail) = std::mem::replace(&mut level.phase, QppPhase::WaitingChild)
-        else {
-            unreachable!("the owner level holds its trail in Body while its body walks");
-        };
-        trail.row = iteration.row;
-        trail.used = iteration.used;
-        trail.current = iteration.current;
-        trail.nodes.extend(iteration.nodes.into_iter().skip(1));
-        trail.rels.extend(iteration.rels);
-        QppLevel::descended(level, owner, next_lists, next_reduces, trail)
+        qtrail.trail.row = iteration.row;
+        qtrail.trail.used = iteration.used;
+        qtrail.trail.current = iteration.current;
+        qtrail
+            .trail
+            .nodes
+            .extend(iteration.nodes.into_iter().skip(1));
+        qtrail.trail.rels.extend(iteration.rels);
+        meter.qpp_bytes = qtrail.retained_bytes();
+        QppLevel::descended(level, owner, next_reduces, qtrail)
     };
     frames.push(Frame::Qpp(child));
     Ok(())
 }
 
-fn qpp_finish_level(frames: &mut [Frame<'_>], parent: Option<usize>, mut trail: GpmState) {
+fn qpp_finish_level(
+    frames: &mut [Frame<'_>],
+    parent: Option<usize>,
+    mut qtrail: QppTrail,
+    meter: &mut WalkMeter,
+) {
     let Some(owner) = parent else {
+        meter.qpp_bytes = 0;
         return;
     };
     let Some(Frame::Qpp(parent_level)) = frames.get_mut(owner) else {
@@ -429,9 +456,21 @@ fn qpp_finish_level(frames: &mut [Frame<'_>], parent: Option<usize>, mut trail: 
     };
     match parent_level.phase {
         QppPhase::WaitingChild => {
-            trail.nodes.truncate(parent_level.marks.0);
-            trail.rels.truncate(parent_level.marks.1);
-            parent_level.phase = QppPhase::Body(trail);
+            qtrail.trail.nodes.truncate(parent_level.marks.0);
+            qtrail.trail.rels.truncate(parent_level.marks.1);
+            let target_len = parent_level.count as usize;
+            for (_, values) in &mut qtrail.lists {
+                if relate_core::tokens::workspace_accounting() && values.len() > target_len {
+                    for val in &values[target_len..] {
+                        qtrail.elements_heap = qtrail
+                            .elements_heap
+                            .saturating_sub(crate::workspace::owned_heap(val));
+                    }
+                }
+                values.truncate(target_len);
+            }
+            meter.qpp_bytes = qtrail.retained_bytes();
+            parent_level.phase = QppPhase::Body(qtrail);
         }
         _ => unreachable!("a descent-pushed level finishes on a WaitingChild parent"),
     }
