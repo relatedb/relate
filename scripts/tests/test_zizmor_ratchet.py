@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""scripts/zizmor_ratchet.py: new findings fail, resolved ones do not, lines do not matter.
+
+Run: python3 scripts/tests/test_zizmor_ratchet.py
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "zizmor_ratchet.py"
+BASELINE = ROOT / ".github" / "zizmor-baseline.json"
+
+
+def finding(ident: str, path: str, *route, row: int = 1) -> dict:
+    steps = [{"Key": k} if isinstance(k, str) else {"Index": k} for k in route]
+    return {
+        "ident": ident,
+        "locations": [{
+            "symbolic": {"key": {"Local": {"verbatim_path": path}}, "route": {"route": steps}},
+            "concrete": {"location": {"start_point": {"row": row, "column": 0}}},
+        }],
+    }
+
+
+class Ratchet(unittest.TestCase):
+    def run_script(self, command: str, findings: list[dict], baseline: Path) -> subprocess.CompletedProcess:
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
+            json.dump(findings, handle)
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), command, "--input", handle.name, "--baseline", str(baseline)],
+            capture_output=True, text=True,
+        )
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.baseline = Path(self.tmp.name) / "baseline.json"
+        self.a = finding("artipacked", ".github/workflows/a.yml", "jobs", "build", "steps", 0)
+        self.run_script("update", [self.a], self.baseline)
+
+    def test_the_same_findings_pass_whatever_their_lines(self):
+        moved = finding("artipacked", ".github/workflows/a.yml", "jobs", "build", "steps", 0, row=99)
+        done = self.run_script("check", [moved], self.baseline)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_new_finding_fails_and_is_named(self):
+        new = finding("template-injection", ".github/workflows/b.yml", "jobs", "x", "steps", 2)
+        done = self.run_script("check", [self.a, new], self.baseline)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("template-injection|.github/workflows/b.yml|jobs/x/steps/[2]", done.stderr)
+
+    def test_a_second_occurrence_of_an_accepted_identity_fails(self):
+        done = self.run_script("check", [self.a, self.a], self.baseline)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("now 2, allowed 1", done.stderr)
+
+    def test_a_resolved_finding_passes_and_says_so(self):
+        done = self.run_script("check", [], self.baseline)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("resolved", done.stdout)
+
+    def test_update_shrinks_the_baseline_so_the_gain_is_held(self):
+        self.run_script("update", [], self.baseline)
+        done = self.run_script("check", [self.a], self.baseline)
+        self.assertEqual(done.returncode, 1)
+
+    def test_an_unknown_baseline_version_refuses(self):
+        self.baseline.write_text(json.dumps({"version": 99, "findings": []}))
+        done = self.run_script("check", [], self.baseline)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("unknown baseline version", done.stderr)
+
+    def test_a_key_that_looks_like_an_index_is_a_different_identity(self):
+        by_key = finding("artipacked", ".github/workflows/a.yml", "jobs", "build", "steps", "0")
+        done = self.run_script("check", [by_key], self.baseline)
+        self.assertEqual(done.returncode, 1, done.stdout)
+
+    def test_an_unknown_route_step_refuses(self):
+        odd = finding("artipacked", ".github/workflows/a.yml", "jobs")
+        odd["locations"][0]["symbolic"]["route"]["route"].append({"Mystery": 1})
+        done = self.run_script("check", [odd], self.baseline)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("unknown route step", done.stderr)
+
+    def test_a_finding_of_an_unrecognised_shape_refuses_with_a_message(self):
+        done = self.run_script("check", [{"ident": "x"}], self.baseline)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("unrecognised shape", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_a_malformed_baseline_entry_refuses_with_a_message(self):
+        self.baseline.write_text(json.dumps({"version": 1, "findings": [{"id": "a", "count": "two"}]}))
+        done = self.run_script("check", [], self.baseline)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("positive integer count", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_the_committed_baseline_is_well_formed_and_sorted(self):
+        document = json.loads(BASELINE.read_text())
+        ids = [entry["id"] for entry in document["findings"]]
+        self.assertEqual(ids, sorted(ids))
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertTrue(all(entry["count"] >= 1 for entry in document["findings"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

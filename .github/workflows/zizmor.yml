@@ -1,0 +1,38 @@
+name: zizmor
+
+# A ratchet over zizmor's offline findings for .github/ (ADR-0980). It runs on
+# a pull request that touches workflow or action files, in about a second
+# (zizmor is a static scan, no build), and fails on any finding the committed
+# baseline (.github/zizmor-baseline.json) does not already accept. The online
+# audits are left out on purpose: they depend on the network and on upstream
+# branches that move without a change here.
+
+on:
+  pull_request:
+    paths:
+      - ".github/**"
+      - "scripts/zizmor_ratchet.py"
+
+# Read-only: the scan reads the checkout and reports.
+permissions:
+  contents: read
+
+concurrency:
+  group: zizmor-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  zizmor:
+    name: zizmor ratchet
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the ratchet
+        env:
+          # The pin the baseline was written with: a new zizmor version can
+          # add audits, so it is bumped with a regenerated baseline.
+          ZIZMOR: pipx run zizmor==1.33.1
+        run: python3 scripts/zizmor_ratchet.py check

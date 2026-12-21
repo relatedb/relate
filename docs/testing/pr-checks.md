@@ -48,6 +48,7 @@ so re-check it against the files when it matters.
 | `release-dryrun-t2.yml` | schedule (nightly), merge queue, dispatch, and PRs to `main` editing it | its own files, `distribution/install.ps1` | Runs on a PR only for those paths (heavier tier: install.ps1 on Windows, crates built from archives, sdist install; 45-minute budget per job, ADR-0971) |
 | `mixpanel-probe.yml` | opened, synchronize, reopened, ready_for_review; base `main` | `surfaces/relate-feedback/**`, CLI telemetry | Runs (live network write) |
 | `review-scripts-test.yml` | default | `scripts/**`, `.github/scripts/**` and related | Runs |
+| `zizmor.yml` | default | `.github/**`, `scripts/zizmor_ratchet.py` | Runs (static scan, about a second; fails on a finding the baseline does not accept, ADR-0980) |
 | `third-party-licenses.yml` | default | lockfile, `deny.toml`, `about.toml`, notices | Runs |
 | `vortex-lab.yml` | default | `testing/relate-vortex-lab/**` | Runs |
 | `cancel-on-merge.yml` | closed | all | Cancels the PR's in-flight runs on merge, which turns pending checks into failures |

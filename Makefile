@@ -730,6 +730,11 @@ test-stage-timing:
 test-ca-patch-copies:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_ca_patch_copies.py
 
+## test-zizmor-ratchet: scripts/zizmor_ratchet.py — a new finding fails, a
+##   resolved one does not, lines do not matter, the committed baseline is sorted
+test-zizmor-ratchet:
+	$(PYTHON) $(CURDIR)/scripts/tests/test_zizmor_ratchet.py
+
 ## test-stage-setup-scripts: Tests for the shared CI stage-setup scripts
 ##   (wait-for-port.sh, the wasm-toolchain and Docker-baseline wrappers)
 ##   and the .sonic/ci.yml drift-guard keeping each setup spelled once
@@ -784,7 +789,7 @@ test-load-perf-scripts:
 ## test-scripts: Every scripts/tests suite through one owner — the CI lanes
 ##   run this aggregate; membership is enforced by test_makefile_targets.sh
 test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-sign-repo-metadata \
-	test-build-apt-repo test-android-aar test-common-sh test-stage-timing test-ca-patch-copies \
+	test-build-apt-repo test-android-aar test-common-sh test-stage-timing test-ca-patch-copies test-zizmor-ratchet \
 	test-stage-setup-scripts \
 	test-baseline-scripts test-bolt-compat-scripts test-adr-scripts \
 	test-release-scripts test-front-bench-scripts test-opencode-review-post \
