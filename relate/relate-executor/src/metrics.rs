@@ -526,6 +526,15 @@ pub enum StartReason {
 }
 
 impl StartReason {
+    /// Every reason, in declaration order: the iteration source the
+    /// plan-wire parity pin walks against the wire vocabulary table.
+    pub const ALL: [StartReason; 4] = [
+        StartReason::BoundPivot,
+        StartReason::Cheapest,
+        StartReason::SeekAnchored,
+        StartReason::IndexZero,
+    ];
+
     /// The reason's stable wire name (LABS-369): the vocabulary the plan
     /// args and the renderers spell, read from its single source
     /// ([`plan_keys`](relate_model::wire::plan_keys)), as the rung names are.
@@ -559,6 +568,17 @@ pub enum KernelRung {
 }
 
 impl KernelRung {
+    /// Every rung, in declaration order: the iteration source the
+    /// plan-wire parity pin walks against the wire vocabulary table.
+    /// [`Chain`](Self::Chain) appears once, at a representative depth —
+    /// the wire name does not vary with `hops`.
+    pub const ALL: [KernelRung; 4] = [
+        KernelRung::Chain { hops: 3 },
+        KernelRung::FrontierNfa,
+        KernelRung::ShortestRoute,
+        KernelRung::Walker,
+    ];
+
     /// The rung's stable wire name (the `StartReason::as_str` pattern).
     /// The names live in the wire vocabulary (`KernelRungWire`'s
     /// constants), so the executor and every surface spell them once; the

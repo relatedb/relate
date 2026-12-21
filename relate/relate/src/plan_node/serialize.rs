@@ -594,25 +594,12 @@ mod tests {
             .chain(FrontierDecline::ALL.iter().map(|reason| reason.as_str()))
             .collect();
         assert_eq!(declines, plan_keys::DECLINE_REASONS);
-        let starts: Vec<&str> = [
-            StartReason::BoundPivot,
-            StartReason::Cheapest,
-            StartReason::SeekAnchored,
-            StartReason::IndexZero,
-        ]
-        .iter()
-        .map(|reason| reason.as_str())
-        .collect();
+        let starts: Vec<&str> = StartReason::ALL
+            .iter()
+            .map(|reason| reason.as_str())
+            .collect();
         assert_eq!(starts, plan_keys::REASONS);
-        let rungs: Vec<&str> = [
-            KernelRung::Chain { hops: 3 },
-            KernelRung::FrontierNfa,
-            KernelRung::ShortestRoute,
-            KernelRung::Walker,
-        ]
-        .iter()
-        .map(|rung| rung.as_str())
-        .collect();
+        let rungs: Vec<&str> = KernelRung::ALL.iter().map(|rung| rung.as_str()).collect();
         assert_eq!(rungs, plan_keys::KERNEL_RUNGS);
     }
 
