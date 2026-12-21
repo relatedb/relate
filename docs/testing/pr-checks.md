@@ -28,6 +28,12 @@ so re-check it against the files when it matters.
   is workspace clippy with every non-Vortex feature on (`scripts/clippy-all-features.sh`, ADR-0963), so code behind an
   optional feature is linted too. The list drops `default`, `relate-python`,
   and any feature that is, or enables, a Vortex one.
+- **`CI gate`** is the aggregate check of `ci.yml` (ADR-0976): it waits for
+  every other job of the workflow, passes when each succeeded or was skipped
+  and fails when any failed or was cancelled. It is the one name a ruleset
+  can require for `ci.yml`; jobs of other workflows (spec harness, the
+  reviews) stay separate contexts. A draft's run reports as `CI gate (draft)`, never the
+  required name.
 - **Doc-only changes** skip the code lanes in `ci.yml` (`code=false`) at any
   state.
 

@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - ".github/scripts/**"
+      # The CI gate's needs list is pinned against ci.yml's jobs
+      # (test_ci_gate.py): a ci.yml-only edit must run it (ADR-0976).
+      - ".github/workflows/ci.yml"
       - "scripts/**"
       - "Makefile"
       - "surfaces/relate-cli/tests/fixtures/releases.json"
@@ -96,6 +99,8 @@ jobs:
 
       - name: Check the all-features clippy feature list
         run: python3 scripts/tests/test_non_vortex_features.py
+      - name: Check the CI gate job (needs list and workflow-only verdict)
+        run: python3 scripts/tests/test_ci_gate.py
 
       - name: Check releases.json skeleton contract
         run: python3 scripts/compare-releases-json-skeletons.py

@@ -186,7 +186,14 @@ jobs:
             fi
           fi
 
-          files="$(git diff --name-only "$range" 2>/dev/null || true)"
+          # A pull request's diff must succeed: a failed diff read as "no
+          # files" would skip every code job and open the CI gate. A push
+          # keeps the tolerant read (a new branch has no base to diff).
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            files="$(git diff --name-only "$range")"
+          else
+            files="$(git diff --name-only "$range" 2>/dev/null || true)"
+          fi
           echo "changed files:"; echo "${files:-<none>}"
 
           code=false
@@ -2147,3 +2154,35 @@ jobs:
         if: always() && runner.os == 'Linux'
         run: scripts/report-disk.sh
 
+  # ADR-0976: the one aggregate check context. It waits for every other job
+  # of this workflow and reports even when one failed, so a ruleset can
+  # require this single name instead of the matrix-expanded job names
+  # (which a skipped matrix never reports). A skipped job (doc-only change,
+  # draft, push-only lane) passes; a failed or cancelled one closes the
+  # gate. scripts/tests/test_ci_gate.py pins the list below to the jobs
+  # above, so a new job cannot be added without being gated or exempted.
+  ci-gate:
+    # A draft's run (fast gate only, heavy jobs skipped) reports under its
+    # own name, so its green verdict can never satisfy the required `CI gate`
+    # context once the PR is ready: the ready run reports the real name.
+    name: ${{ github.event.pull_request.draft && 'CI gate (draft)' || 'CI gate' }}
+    needs: [sonic-init, changes, changelog-placement, failfast, lint, lint-features, test, draft-smoke, isa-baseline, merge-compiles, main-compiles, os-smoke, swift, os-filesystem, os-surface, feature-bundles, stack-release, python, link-check, adr-numbers, doc-examples, notebook, corpus, relate-bolt, relate-clients, query-latency, wasm, npm-smoke, loadtest-smoke, loadtest-baselines, memory-controls, memory-shape, jepsen-harness-sanity]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # The verdict is computed by the workflow's own expressions, with no
+      # checkout: a pull request cannot change it without editing this
+      # file, which is the one a ruleset protects (ADR-0976).
+      - name: A needed job failed or was cancelled
+        id: verdict
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "::error::a job this gate needs failed or was cancelled"
+          echo "$NEEDS"
+          exit 1
+      - name: Every needed job succeeded or was skipped
+        run: echo "CI gate open"
