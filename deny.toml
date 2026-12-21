@@ -27,6 +27,8 @@ ignore = [
     { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.26 is reached only through pprof and inferno in testing/relate-test-support, parsing locally produced profiler output — never untrusted XML; the fix (0.41) needs an inferno release built on it" }, # expiry: 2027-05-14
     { id = "RUSTSEC-2026-0195", reason = "same pprof and inferno tooling chain as RUSTSEC-2026-0194, reading local profile data only; no untrusted XML reaches the parser" }, # expiry: 2027-05-14
     { id = "RUSTSEC-2025-0134", reason = "relate-bolt loads PEM key material through rustls-pemfile 2; the crate is unmaintained and its replacement (rustls-pki-types' PEM API) is a relate-bolt change beyond this scan — re-triage at expiry" }, # expiry: 2027-05-14
+    { id = "RUSTSEC-2026-0543", reason = "informational: unmaintained, no vulnerability or unsoundness; relate-core's temporal engine depends on chrono (ADR-0021) and arrow/parquet pull chrono transitively; replacing it is the migration tracked in REL8-3933, re-check at expiry" }, # expiry: 2027-03-21
+    { id = "RUSTSEC-2026-0555", reason = "informational: unmaintained, no vulnerability or unsoundness; relate-core's temporal engine depends on chrono and chrono-tz (ADR-0021) and arrow/parquet pull chrono transitively; replacing it is the migration tracked in REL8-3933, re-check at expiry" }, # expiry: 2027-03-21
 ]
 
 [bans]
