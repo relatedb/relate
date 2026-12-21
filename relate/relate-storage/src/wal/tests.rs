@@ -685,6 +685,9 @@ impl Vfs for ReadFaultVfs {
         }
         self.inner.rename(from, to)
     }
+    fn sync_dir(&self, path: &str) -> Result<()> {
+        self.inner.sync_dir(path)
+    }
 }
 
 #[test]

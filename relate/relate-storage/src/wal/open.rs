@@ -76,6 +76,7 @@ impl Wal {
                 file,
                 active_magic: scan.current_magic,
                 synced: true,
+                dir_synced: true,
             }),
         });
         let mut wal = Self::from_scan(scan, state, payload_cap);

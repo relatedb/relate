@@ -4,7 +4,7 @@ use std::io::SeekFrom;
 use relate_core::{Error, Result};
 use relate_engine_api::RedoOp;
 
-use crate::vfs::{atomic_write_stream, virt_join, Vfs, VfsFile, VfsOpen};
+use crate::vfs::{atomic_write_stream, virt_join, virt_parent, Vfs, VfsFile, VfsOpen};
 
 use super::{ClosedSegment, SegmentMagic, WalCursor, WalRecord, MAGIC};
 
@@ -48,6 +48,7 @@ pub(super) fn write_magic(vfs: &dyn Vfs, path: &str, magic: &[u8; 8], sync: bool
     // short or empty header.
     if sync {
         file.sync_all()?;
+        vfs.sync_dir(virt_parent(path).unwrap_or(""))?;
     }
     Ok(())
 }

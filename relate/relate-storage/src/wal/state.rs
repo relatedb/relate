@@ -40,6 +40,7 @@ pub(super) struct WritableSegment {
     pub(super) file: Box<dyn VfsFile>,
     pub(super) active_magic: SegmentMagic,
     pub(super) synced: bool,
+    pub(super) dir_synced: bool,
 }
 
 pub(super) enum WritableHealth {
@@ -79,6 +80,7 @@ impl WritableWal {
         next_id: u32,
         next_file: Box<dyn VfsFile>,
         magic: SegmentMagic,
+        dir_synced: bool,
     ) -> Result<()> {
         let durable = self.source.vfs.durable();
         match &mut self.health {
@@ -88,11 +90,61 @@ impl WritableWal {
                 if durable {
                     seg.synced = false;
                 }
+                seg.dir_synced = dir_synced || !durable;
                 self.seg_id = next_id;
                 Ok(())
             }
             WritableHealth::Poisoned => Err(WalState::poisoned_error()),
         }
+    }
+
+    pub(super) fn sync_active(&mut self) -> Result<()> {
+        let durable = self.source.vfs.durable();
+        if !durable {
+            if let WritableHealth::Active(seg) = &mut self.health {
+                seg.synced = true;
+                seg.dir_synced = true;
+            }
+            return Ok(());
+        }
+        let prefix = self.source.prefix.clone();
+        let seg_id = self.seg_id;
+        let vfs = Arc::clone(&self.source.vfs);
+        self.with_active(|seg| {
+            seg.file.durability_barrier()?;
+            seg.synced = true;
+            if !seg.dir_synced {
+                let path = super::scan::segment_path(&prefix, seg_id);
+                vfs.sync_dir(crate::vfs::virt_parent(&path).unwrap_or(""))?;
+                seg.dir_synced = true;
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn barrier_active_if_needed(&mut self) -> Result<bool> {
+        let durable = self.source.vfs.durable();
+        if !durable {
+            return Ok(false);
+        }
+        let prefix = self.source.prefix.clone();
+        let seg_id = self.seg_id;
+        let vfs = Arc::clone(&self.source.vfs);
+        self.with_active(|seg| {
+            let mut issued = false;
+            if !seg.synced {
+                seg.file.durability_barrier()?;
+                seg.synced = true;
+                issued = true;
+            }
+            if !seg.dir_synced {
+                let path = super::scan::segment_path(&prefix, seg_id);
+                vfs.sync_dir(crate::vfs::virt_parent(&path).unwrap_or(""))?;
+                seg.dir_synced = true;
+                issued = true;
+            }
+            Ok(issued)
+        })
     }
 
     pub(super) fn recycle(&mut self, checkpoint_lsn: u64) -> Result<()> {
@@ -241,7 +293,7 @@ impl WalState {
                 source,
                 health: WritableHealth::Active(seg),
                 ..
-            }) => Some((source.vfs.durable(), seg.synced)),
+            }) => Some((source.vfs.durable(), seg.synced && seg.dir_synced)),
             Self::Writable(WritableWal {
                 health: WritableHealth::Poisoned,
                 ..

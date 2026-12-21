@@ -66,15 +66,8 @@ impl Wal {
     fn close_active_segment(&mut self, sync: RotationSync) -> Result<()> {
         let (closed_id, barrier_issued) = {
             let w = self.state.active_writable_mut()?;
-            let durable = w.source.vfs.durable();
-            let issued = if sync.syncs_old_segment() && durable {
-                w.with_active(|seg| {
-                    if seg.synced {
-                        return Ok(false);
-                    }
-                    seg.file.durability_barrier()?;
-                    Ok(true)
-                })?
+            let issued = if sync.syncs_old_segment() {
+                w.barrier_active_if_needed()?
             } else {
                 false
             };
@@ -103,7 +96,8 @@ impl Wal {
             }
         };
         let path = segment_path(&w.source.prefix, next_id);
-        let next = match write_magic(&*w.source.vfs, &path, magic.bytes(), sync.syncs_new_magic())
+        let sync_new = sync.syncs_new_magic();
+        let next = match write_magic(&*w.source.vfs, &path, magic.bytes(), sync_new)
             .and_then(|()| open_append(&*w.source.vfs, &path))
         {
             Ok(next) => next,
@@ -112,7 +106,7 @@ impl Wal {
                 return Err(e);
             }
         };
-        w.install_segment(next_id, next, magic)?;
+        w.install_segment(next_id, next, magic, sync_new)?;
         self.bytes = MAGIC.len() as u64;
         Ok(())
     }

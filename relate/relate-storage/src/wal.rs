@@ -406,13 +406,7 @@ impl Wal {
         let writable = self.state.active_writable_mut()?;
         let durable = writable.source.vfs.durable();
         let t1 = Instant::now();
-        writable.with_active(|seg| {
-            if durable {
-                seg.file.durability_barrier()?;
-            }
-            seg.synced = true;
-            Ok(())
-        })?;
+        writable.sync_active()?;
         if !durable {
             return Ok(0);
         }
