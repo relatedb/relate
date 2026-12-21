@@ -351,7 +351,6 @@ fn schema_condition_tokens_carry_their_documented_gql_status() {
             ),
             "50N12",
         ),
-        (Error::semantic("DuplicatedIndexName"), "22N71"),
         (Error::semantic("IndexAlreadyExists"), "22N70"),
         (Error::semantic("EquivalentSchemaRuleAlreadyExists"), "22N70"),
         (

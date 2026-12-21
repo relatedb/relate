@@ -225,8 +225,6 @@ nested_error_classes! {
     ConstraintNotFound,
     /// A `DROP CONSTRAINT` of a dependent constraint (`50N12`).
     DependentConstraintManagedIndividually,
-    /// An index with the same name already exists (`22N71`).
-    DuplicatedIndexName,
     /// An index under another name already covers the same schema
     /// (`22N70`, ADR-0878).
     IndexAlreadyExists,
@@ -346,9 +344,7 @@ impl NestedErrorClass {
             ConstraintNotFound | DependentConstraintManagedIndividually => {
                 ClassRow::Condition(GQLSTATUS_CONSTRAINT_DROP_FAILED)
             }
-            DuplicatedIndexName | IndexWithNameAlreadyExists => {
-                ClassRow::Condition(GQLSTATUS_INDEX_DUPLICATED_NAME)
-            }
+            IndexWithNameAlreadyExists => ClassRow::Condition(GQLSTATUS_INDEX_DUPLICATED_NAME),
             EquivalentSchemaRuleAlreadyExists | IndexAlreadyExists => {
                 ClassRow::Condition(GQLSTATUS_INDEX_EQUIVALENT)
             }
@@ -408,7 +404,7 @@ impl NestedErrorClass {
 /// recognized names are the ones [`NestedErrorClass`] closes over.
 pub fn nested_error_class(payload: &str) -> Option<NestedErrorClass> {
     // A leading name token: a `<Class>:` prefix, or the whole payload when
-    // the engine raised the bare token (`Error::semantic("DuplicatedIndexName")`).
+    // the engine raised the bare token (`Error::semantic("IndexWithNameAlreadyExists")`).
     // The names are distinct and the historical match was exact equality,
     // so this lookup over [`NestedErrorClass::ALL`] is behavior-identical to
     // the exact-match arms it replaces — and a new variant joins the scan by
@@ -506,6 +502,18 @@ mod tests {
         assert_eq!(nested_error_class("no class here"), None);
         assert_eq!(nested_error_class("nested ParameterMissing: p"), None);
         assert_eq!(nested_error_class(""), None);
+    }
+
+    /// An index-name collision has one class, the reference's
+    /// `IndexWithNameAlreadyExists` (`22N71`); the old engine-side spelling
+    /// `DuplicatedIndexName` is no class of its own and is not adopted.
+    #[test]
+    fn an_index_name_collision_has_one_class() {
+        assert_eq!(
+            nested_error_class("IndexWithNameAlreadyExists"),
+            Some(NestedErrorClass::IndexWithNameAlreadyExists)
+        );
+        assert_eq!(nested_error_class("DuplicatedIndexName"), None);
     }
 
     /// The closed vocabulary: every class in [`NestedErrorClass::ALL`] is
