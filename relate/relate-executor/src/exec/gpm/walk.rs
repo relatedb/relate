@@ -90,29 +90,32 @@ impl<'a> RelExpansion<'a> {
     }
 }
 
-pub(super) struct RelLevel<'a> {
+pub(super) struct RelPrefix<'a> {
     pub(super) exp: RelExpansion<'a>,
     pub(super) hops: u32,
-    pub(super) phase: RelPhase<'a>,
     pub(super) opened_by: Option<HopFrame>,
+}
+
+impl<'a> RelPrefix<'a> {
+    pub(super) fn with_phase(self, phase: RelPhase<'a>) -> RelLevel<'a> {
+        let charge = phase.state_charge();
+        RelLevel {
+            prefix: self,
+            phase,
+            charge,
+        }
+    }
+}
+
+pub(super) struct RelLevel<'a> {
+    pub(super) prefix: RelPrefix<'a>,
+    pub(super) phase: RelPhase<'a>,
     pub(super) charge: u64,
 }
 
 impl<'a> RelLevel<'a> {
-    pub(super) fn with(
-        exp: RelExpansion<'a>,
-        hops: u32,
-        opened_by: Option<HopFrame>,
-        phase: RelPhase<'a>,
-    ) -> Self {
-        let charge = phase.state_charge();
-        RelLevel {
-            exp,
-            hops,
-            phase,
-            opened_by,
-            charge,
-        }
+    pub(super) fn split(self) -> (RelPrefix<'a>, RelPhase<'a>) {
+        (self.prefix, self.phase)
     }
 
     pub(super) fn descended(
@@ -121,7 +124,12 @@ impl<'a> RelLevel<'a> {
         opened_by: Option<HopFrame>,
         state: GpmState,
     ) -> Self {
-        Self::with(exp, hops, opened_by, RelPhase::Entry(state))
+        RelPrefix {
+            exp,
+            hops,
+            opened_by,
+        }
+        .with_phase(RelPhase::Entry(state))
     }
 
     pub(super) fn seeded(
@@ -133,8 +141,8 @@ impl<'a> RelLevel<'a> {
         base: usize,
         state: GpmState,
     ) -> Self {
-        Self::with(
-            RelExpansion {
+        RelPrefix {
+            exp: RelExpansion {
                 seq,
                 rel,
                 filter,
@@ -143,10 +151,10 @@ impl<'a> RelLevel<'a> {
                 bounds,
                 base,
             },
-            0,
-            None,
-            RelPhase::Entry(state),
-        )
+            hops: 0,
+            opened_by: None,
+        }
+        .with_phase(RelPhase::Entry(state))
     }
 }
 
@@ -309,6 +317,9 @@ pub(super) fn vec_cap_bytes<T>(v: &Vec<T>) -> u64 {
 }
 
 pub(super) fn gpm_state_bytes(state: &GpmState) -> u64 {
+    if !workspace_accounting() {
+        return 0;
+    }
     let mut bytes = vec_cap_bytes(&state.nodes);
     bytes = bytes.saturating_add(vec_cap_bytes(&state.rels));
     bytes = bytes.saturating_add(crate::workspace::buffer_bytes(
@@ -461,6 +472,7 @@ impl WalkMeter {
         *slot = slot.saturating_sub(old).saturating_add(new);
     }
 
+    #[cfg(debug_assertions)]
     pub(super) fn get(&self, kind: ChargeKind) -> u64 {
         match kind {
             ChargeKind::FrameState => self.frames_state,
