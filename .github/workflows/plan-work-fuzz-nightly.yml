@@ -49,7 +49,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # The canonical Rust preamble (sccache, pinned toolchain, mold,
+      # The canonical Rust preamble (pinned toolchain, mold,
       # rust-cache), not a hand-copied block.
       - uses: ./.github/actions/setup-rust-ci
 

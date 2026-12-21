@@ -135,6 +135,20 @@ service is down, the preamble probes the backend with a server start first
 and exports `RUSTC_WRAPPER` only on success — on an outage the lanes compile
 uncached instead of going red (ADR-0331).
 
+**sccache status (measured).** The paragraph above describes the mechanism.
+The preamble's `sccache` input is now **off by default**: on the Linux host
+lanes the Actions cache service never served it. Every one of 46 Test jobs
+failed the backend probe, and a measurement draft that gave the Draft smoke
+lane the Swift lane's token step still saw 412 compile requests with 0 hits,
+320 misses and 108 write errors on the `linux-4-core-x86` runner (a warm
+re-run took 5m40s, no gain). It is on only where hits are measured: the Swift
+lane (1,128 requests, 1,035 hits, 0 misses, 0 write errors; the job takes
+about 4 minutes against about 30 without it) and the release workflow's
+macOS legs, which keep their explicit `sccache: "true"` until measured. A lane
+that wants it sets the input and, on a runner that needs it, the Swift lane's
+cache-service step. The rust-cache restore on the Linux lanes is the compile
+cache now.
+
 Trade-off to watch: a shared key means last-saver-wins per `Cargo.lock`
 hash, so jobs with divergent feature sets partially recompile after a save
 from a different member — still strictly better than the per-job cold

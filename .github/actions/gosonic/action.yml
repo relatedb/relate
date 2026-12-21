@@ -47,7 +47,7 @@ inputs:
   sccache:
     description: Passed through to setup-rust-ci. Part of the cache env hash.
     required: false
-    default: "true"
+    default: "false"
   free-disk:
     description: Passed through to setup-rust-ci.
     required: false

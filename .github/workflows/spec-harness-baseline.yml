@@ -110,7 +110,7 @@ jobs:
           python-version: "3.12"
 
       # The same Rust preamble the PR lane uses (toolchain 1.99,
-      # sccache, mold, rust-cache) with the PR lane's release-profile
+      # mold, rust-cache) with the PR lane's release-profile
       # cache key — the merge run shares the PR lane's artifact shape.
       - uses: ./.github/actions/setup-rust-ci
         if: env.DOCS_ONLY != '1'

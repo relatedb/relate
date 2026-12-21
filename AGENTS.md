@@ -439,7 +439,8 @@ Process, not code shape:
 - **A CI lane that compiles Rust joins the shared build caches.** Any
   workflow job that builds the engine, directly or through a script
   (`cargo build`, `maturin`, a benchmark harness's `run.sh env`), runs
-  `./.github/actions/setup-rust-ci` first (pinned toolchain, mold, sccache;
+  `./.github/actions/setup-rust-ci` first (pinned toolchain, mold; sccache is off by default and on only
+  where it measurably works;
   [`docs/testing/build-caches.md`](docs/testing/build-caches.md)). A
   cold from-source build in a lane that runs per PR is a finding, not a
   cost of doing business: the SQLite gate spent 12-19 minutes building

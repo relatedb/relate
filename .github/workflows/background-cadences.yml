@@ -426,7 +426,7 @@ jobs:
     name: WASM full (browser smokes + release bundle)
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '17 */6 * * *'
     runs-on: ubuntu-latest
-    # Checkout plus the sccache and wasm-toolchain release downloads the
+    # Checkout plus the wasm-toolchain release download the
     # setup action fetches through the API with the job token.
     permissions:
       contents: read
@@ -435,7 +435,7 @@ jobs:
         with:
           persist-credentials: false
       # The export round trip below also builds the native CLI (ADR-0935),
-      # so the job joins the shared preamble (sccache, the pinned toolchain
+      # so the job joins the shared preamble (the pinned toolchain
       # with the wasm32 target, free-disk, mold, the per-target cache key)
       # instead of hand-rolling it — the native compile is served from the
       # shared compile cache.

@@ -82,3 +82,16 @@ with a `::warning::` in the log) instead of failing every Rust job.
   reuse to content-addressed reuse; this ADR is the later reference for it.
 - Cold-cache runs (new `Cargo.lock`) still pay one full compile; warm runs are
   served by sccache hits.
+
+## Later references
+
+Measured since: sccache serves hits only where its GitHub Actions backend
+works. On the Linux host lanes it did not: all 46 Test jobs failed the
+backend probe, and a draft that gave the Draft smoke lane the Swift lane's
+token step recorded 412 compile requests, 0 hits, 320 misses and 108 write
+errors (no gain). The Swift (iOS / macOS) lane does: 1,128 requests, 1,035
+hits, 0 misses, 0 write errors, the job taking about 4 minutes against about
+30. The preamble's `sccache` input therefore defaults to off and a lane opts
+in; this ADR's decision (content-addressed compiles over mtime normalization)
+stands for the lanes that opt in, and the Linux lanes rely on the rust-cache
+restore.
