@@ -122,6 +122,12 @@ test-all: test test-python
 lint:
 	cargo fmt --all --check && cargo clippy --workspace --all-targets --exclude relate-python -- -D warnings
 
+## verify-local: Run the verification gates live on main, cheapest first
+##   (scripts/verify-local.sh; WITH_CLIPPY=1 adds the workspace lint;
+##   table of all gates: docs/testing/verification-gates.md)
+verify-local:
+	sh $(CURDIR)/scripts/verify-local.sh $(if $(WITH_CLIPPY),--with-clippy)
+
 ## run: Run the CLI with an in-memory database
 run:
 	cargo run -p relate-cli -- :memory:

@@ -207,6 +207,14 @@ No behavior without tests.
   the other gates never lint; the serve nextest leg stays in the
   cli-bundles lane, LABS-638)
 
+**Verification gates beyond these** (shape ratchet, unsafe policy, API/ABI
+diff, crash model, release dry-run, …) are tabled in
+[`docs/testing/verification-gates.md`](docs/testing/verification-gates.md):
+status, local command, and how to react when red. Run the local ones
+before opening a PR (`make verify-local`). A ratchet or allowlist only
+shrinks — never add an entry to make a PR pass; a gate you cannot fix is
+escalated, never bypassed. A PR that adds or changes a gate updates its row.
+
 ## Crate layout
 
 One Cargo workspace, one `Cargo.lock`. Every member directly under exactly
