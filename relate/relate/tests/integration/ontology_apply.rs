@@ -12,13 +12,10 @@ use relate::Value;
 use relate_ontology::PINNED_SCHEMA_URI as SCHEMA_URI;
 
 use common::ontology::{
-    apply_row, report_with_message, set_doc, skip_element_and_property, skip_kind, skip_message,
-    string_list, ApplyRow, MOVIES,
+    apply_row, assert_graph_type_is_empty, report_with_message, set_doc, skip_element_and_property,
+    skip_kind, skip_message, string_list, ApplyRow, MOVIES, SHOW_SPEC,
 };
 use common::rows::err_text;
-
-/// The one read of the current graph type's specification.
-const SHOW_SPEC: &str = "SHOW CURRENT GRAPH TYPE YIELD specification RETURN specification";
 
 /// (5) `apply` (ADR-0226 §2/§3, revised by ADR-0667): fails when no ontology
 /// is stored; fails naming the constraint when existing data violates the
@@ -46,11 +43,7 @@ fn apply_semantics() {
     let err = err_text(conn.query("CALL db.ontology.apply()"));
     assert!(err.contains("ConstraintValidationFailed"), "{err}");
     assert!(err.contains("id_Actor_key"), "{err}");
-    assert_eq!(
-        common::rows::scalar_one(&mut conn, SHOW_SPEC),
-        Value::String("{}".into()),
-        "the failed apply changed nothing"
-    );
+    assert_graph_type_is_empty(&mut conn, "the failed apply changed nothing");
 
     // Fix the data; apply succeeds and answers the delta row.
     conn.query("MATCH (a:Actor) SET a.id = 'a0'").unwrap();
@@ -139,9 +132,9 @@ fn apply_semantics() {
     assert_eq!(created, 0);
     assert_eq!(dropped, 23, "the 21 movies constraints and Genre's 2");
     assert!(skipped.is_empty());
-    assert_eq!(
-        common::rows::scalar_one(&mut conn, SHOW_SPEC),
-        Value::String("{}".into())
+    assert_graph_type_is_empty(
+        &mut conn,
+        "an empty-but-valid ontology leaves the graph type empty",
     );
 
     // apply inside an explicit transaction (ADR-0121 §3), then rollback
@@ -151,11 +144,7 @@ fn apply_semantics() {
     let ApplyRow { created, .. } = apply_row(&mut conn);
     assert_eq!(created, 21);
     conn.rollback().unwrap();
-    assert_eq!(
-        common::rows::scalar_one(&mut conn, SHOW_SPEC),
-        Value::String("{}".into()),
-        "rollback discards the applied graph type"
-    );
+    assert_graph_type_is_empty(&mut conn, "rollback discards the applied graph type");
     conn.begin().unwrap();
     apply_row(&mut conn);
     conn.commit().unwrap();
@@ -323,10 +312,9 @@ fn apply_rejects_main_valid_but_unconvertible_documents() {
         let err = err_text(conn.query("CALL db.ontology.apply()"));
         assert!(err.contains(needle), "{doc}: {err}");
         // The failed apply changed nothing.
-        assert_eq!(
-            common::rows::scalar_one(&mut conn, SHOW_SPEC),
-            Value::String("{}".into()),
-            "{doc}"
+        assert_graph_type_is_empty(
+            &mut conn,
+            &format!("the failed apply of {doc} changed nothing"),
         );
     }
 }
@@ -536,9 +524,5 @@ fn apply_handles_relationships_with_dropped_node_endpoints() {
         err.contains("ConstraintValidationFailed"),
         "expected data violation on existing bad relationship, got: {err}"
     );
-    assert_eq!(
-        common::rows::scalar_one(&mut conn_bad, SHOW_SPEC),
-        Value::String("{}".into()),
-        "the failed apply changed nothing"
-    );
+    assert_graph_type_is_empty(&mut conn_bad, "the failed apply changed nothing");
 }

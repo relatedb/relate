@@ -14,7 +14,7 @@ use relate_storage::{MemoryVfs, SnapshotCodecKind, Vfs};
 
 use common::checkpoint::{assert_checkpoint_format, ExpectedOntology};
 use common::namespace::assert_system_ontologies_hidden;
-use common::ontology::{get_doc, set_doc};
+use common::ontology::{assert_graph_type_is_empty, get_doc, set_doc, SHOW_SPEC};
 use common::rows::err_text;
 use common::store::{magics, opts, plant_ontology_record, seed_store};
 
@@ -305,10 +305,7 @@ fn pre_bump_stored_document_opens_and_fails_its_readers() {
     );
     assert!(!err.contains("internal error"), "{err}");
     // The failed apply changed nothing.
-    let result = conn
-        .query("SHOW CURRENT GRAPH TYPE YIELD specification RETURN specification")
-        .unwrap();
-    assert_eq!(result.rows[0][0], Value::String("{}".into()));
+    assert_graph_type_is_empty(&mut conn, "the failed apply changed nothing");
 
     // `set` still gates the same document: the hard cutover has no
     // migration and no alias, and the stored bytes are untouched.
@@ -340,7 +337,7 @@ fn an_older_released_stored_document_renders_and_applies() {
     seed_store(&uri, SnapshotCodecKind::Json);
 
     let older = common::ontology::older_released(DOC, common::ontology::RETIRED_MAIN_URI);
-    common::store::plant_ontology_record(&uri, &older);
+    plant_ontology_record(&uri, &older);
 
     let db = common::env_seam::try_open(uri.to_str().unwrap(), common::ontology::options())
         .expect("an older released document opens");
@@ -366,11 +363,7 @@ fn an_older_released_stored_document_renders_and_applies() {
     // `apply` reads it through the same gate: the document applies.
     conn.query("CALL db.ontology.apply()").unwrap();
     assert!(
-        common::rows::text(
-            &mut conn,
-            "SHOW CURRENT GRAPH TYPE YIELD specification RETURN specification",
-        )
-        .contains("Person"),
+        common::rows::text(&mut conn, SHOW_SPEC).contains("Person"),
         "the applied graph type is current"
     );
 }
@@ -434,8 +427,5 @@ fn invalid_stored_document_fails_apply_but_renders_in_get() {
         "{err}"
     );
     // The failed apply changed nothing.
-    let result = conn
-        .query("SHOW CURRENT GRAPH TYPE YIELD specification RETURN specification")
-        .unwrap();
-    assert_eq!(result.rows[0][0], Value::String("{}".into()));
+    assert_graph_type_is_empty(&mut conn, "the failed apply changed nothing");
 }

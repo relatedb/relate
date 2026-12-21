@@ -113,6 +113,20 @@ pub fn get_doc(conn: &mut relate::Connection, cypher: &str) -> relate::Value {
     result.rows[0][0].clone()
 }
 
+/// The one read of the current graph type's specification.
+pub const SHOW_SPEC: &str = "SHOW CURRENT GRAPH TYPE YIELD specification RETURN specification";
+
+/// Assert the current graph type is empty (`{}`): every apply path (refused,
+/// rolled back, or one that empties the type) must leave `{}`. `context`
+/// names the case in the failure message.
+pub fn assert_graph_type_is_empty(conn: &mut relate::Connection, context: &str) {
+    assert_eq!(
+        super::rows::scalar_one(conn, SHOW_SPEC),
+        relate::Value::String("{}".into()),
+        "{context}"
+    );
+}
+
 /// `db.ontology.apply`'s one result row (ADR-0667, revised by ADR-0826):
 /// the applied model's name else id, the created and dropped counts,
 /// and the structured skip reports — one map per skipped part, in the

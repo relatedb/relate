@@ -16,11 +16,8 @@ use relate_ontology::{MAX_SUPPORTED_SPEC_VERSION, PINNED_SCHEMA_URI as SCHEMA_UR
 use relate_storage::{MemoryVfs, Vfs};
 
 use common::namespace::assert_system_ontologies_hidden;
-use common::ontology::{canonical, get_doc, set_doc, DOC_JSON, MOVIES};
+use common::ontology::{canonical, get_doc, set_doc, DOC_JSON, MOVIES, SHOW_SPEC};
 use common::rows::err_text;
-
-/// The one read of the current graph type's specification.
-const SHOW_SPEC: &str = "SHOW CURRENT GRAPH TYPE YIELD specification RETURN specification";
 
 /// A small valid document as freely formatted YAML — the twin of
 /// `DOC_JSON` (the two denote one document, and the codec's
