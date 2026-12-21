@@ -83,7 +83,9 @@ fn find_boundary_image(
 fn append_a_checkpoint_across_all_crash_images_and_policies() {
     let inner = Arc::new(MemoryVfs::new());
     let vfs = CrashVfs::over(inner, true);
-    let target = StoreTarget::from_vfs_with_codec(vfs.clone(), SnapshotCodecKind::Json).unwrap();
+    let target =
+        StoreTarget::from_vfs_with_codec(Arc::<CrashVfs>::clone(&vfs), SnapshotCodecKind::Json)
+            .unwrap();
 
     let (graph, mut wal) = open_store::<Graph>(&target).unwrap();
     let op_a = make_node_op(1, "Alice");
@@ -120,7 +122,7 @@ fn append_a_checkpoint_across_all_crash_images_and_policies() {
 
         let reopened_vfs = materialize_memory(&boundary_image).unwrap();
         let reopened_target =
-            StoreTarget::from_vfs_with_codec(reopened_vfs.clone(), SnapshotCodecKind::Json)
+            StoreTarget::from_vfs_with_codec(Arc::clone(&reopened_vfs), SnapshotCodecKind::Json)
                 .unwrap();
 
         // Both writable and read-only opens must succeed
@@ -193,7 +195,9 @@ fn append_a_checkpoint_across_all_crash_images_and_policies() {
 fn second_checkpoint_crash_between_graph_json_and_manifest_json() {
     let inner = Arc::new(MemoryVfs::new());
     let vfs = CrashVfs::over(inner, true);
-    let target = StoreTarget::from_vfs_with_codec(vfs.clone(), SnapshotCodecKind::Json).unwrap();
+    let target =
+        StoreTarget::from_vfs_with_codec(Arc::<CrashVfs>::clone(&vfs), SnapshotCodecKind::Json)
+            .unwrap();
 
     // Initial commit and first checkpoint
     let (graph, mut wal) = open_store::<Graph>(&target).unwrap();
@@ -240,7 +244,8 @@ fn second_checkpoint_crash_between_graph_json_and_manifest_json() {
 
     let reopened_vfs = materialize_memory(&image).unwrap();
     let reopened_target =
-        StoreTarget::from_vfs_with_codec(reopened_vfs.clone(), SnapshotCodecKind::Json).unwrap();
+        StoreTarget::from_vfs_with_codec(Arc::clone(&reopened_vfs), SnapshotCodecKind::Json)
+            .unwrap();
 
     // Reopen must succeed WITHOUT "WAL commit timestamp 200 must advance past 200" error
     let (reopened_graph, mut reopened_wal) =
