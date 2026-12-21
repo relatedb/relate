@@ -27,17 +27,27 @@ Options:
                 (default: origin/main)
   -h, --help    Print help
 
-Reports: lines added to a ratchet or allowlist file (shape-allowlist,
-row_vec_allowlist, publish_closure, lint-baseline); gate commands removed
-from, or failure-swallowing text added to, `.sonic/ci.yml` and the
-workflow files; a workflow `needs:` line that changed (the old line is
-reported, so a dropped `CI gate` entry shows); any line naming
-EXPECTED_FAILURES. When `GITHUB_STEP_SUMMARY` is set the report is appended
-to it.
+Reports:
+  ratchet lists   lines added to shape-allowlist, row_vec_allowlist,
+                  publish_closure, lint-baseline
+  CI files        gate commands removed from `.sonic/ci.yml` and the
+                  workflows, a changed `needs:` line, failure-swallowing
+                  text (`continue-on-error`, `|| true`), an added `-A` lint
+                  flag
+  Rust sources    an added `#[ignore`, `allow(` or `expect(` attribute
+                  (`expect` is reported apart as the sanctioned waiver;
+                  `allow` is skipped once `allow_attributes` is denied in
+                  the workspace manifest)
+  Cargo.toml      a lint level set below deny, or a deny/forbid line removed
+  clippy.toml     any changed line (a threshold)
+  deny.toml       an added advisory `ignore`, ban `skip`, source or license
+                  allow entry
+  anywhere        any line naming EXPECTED_FAILURES
+When `GITHUB_STEP_SUMMARY` is set the report is appended to it.
 
 Exit status:
   0  report printed, with or without findings
-  2  usage error, or git could not be read
+  2  usage error, git could not be read, or the workspace Cargo.toml could not be read
 ";
 
 /// Files whose added lines grow an exception list.
@@ -71,9 +81,172 @@ fn removes_command(path: &str, line: &str) -> bool {
 /// Substrings of an added CI line that swallow a failure.
 const SWALLOWS: &[&str] = &["continue-on-error", "|| true", "|| :"];
 
+/// Whether an added `deny.toml` line grows an exception list: an advisory
+/// `ignore`, a `bans` `skip`/`skip-tree`, a `sources` allow list, a license
+/// `allow` or `exceptions` entry. The file has no other table whose entries
+/// open with `{` or a quote, and a `--unified=0` diff carries no section
+/// context to say more.
+fn adds_deny_exception(t: &str) -> bool {
+    const KEYS: &[&str] = &[
+        "ignore",
+        "skip",
+        "skip-tree",
+        "allow",
+        "allow-registry",
+        "allow-git",
+        "exceptions",
+    ];
+    if t.starts_with('{') || t.starts_with('"') {
+        return true;
+    }
+    t.split_once('=')
+        .is_some_and(|(key, value)| KEYS.contains(&key.trim()) && !value.trim().starts_with("[]"))
+}
+
+/// What a Rust attribute does to the lint or test gate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Waiver {
+    Ignore,
+    Allow,
+    /// The sanctioned waiver form (ADR-0963).
+    Expect,
+}
+
+/// Each waiver with the source token that declares it and its finding text:
+/// the one table of the vocabulary.
+const WAIVERS: &[(Waiver, &str, &str)] = &[
+    (Waiver::Ignore, "ignore", "test ignored"),
+    (Waiver::Allow, "allow(", "lint allowed"),
+    (Waiver::Expect, "expect(", "new expect (sanctioned waiver)"),
+];
+
+impl Waiver {
+    fn what(self) -> &'static str {
+        WAIVERS
+            .iter()
+            .find(|(w, ..)| *w == self)
+            .map_or("lint or test waived", |(.., what)| what)
+    }
+}
+
+/// The waiver a trimmed Rust line declares: `#[x`, `#![x`, or `x` inside a
+/// `cfg_attr`.
+fn waiver(t: &str) -> Option<Waiver> {
+    let body = t.strip_prefix("#![").or_else(|| t.strip_prefix("#["))?;
+    let in_cfg_attr = body.starts_with("cfg_attr(");
+    WAIVERS
+        .iter()
+        .find(|(_, token, _)| {
+            if in_cfg_attr {
+                body.contains(token)
+            } else {
+                body.starts_with(token)
+            }
+        })
+        .map(|(w, ..)| *w)
+}
+
+/// A lint level, ordered from weakest to strongest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Level {
+    Allow,
+    Warn,
+    Deny,
+    Forbid,
+}
+
+/// The level a manifest line sets (`key = "deny"`, `{ level = "warn", .. }`).
+fn level_of(t: &str) -> Option<Level> {
+    const LEVELS: &[(&str, Level)] = &[
+        ("\"allow\"", Level::Allow),
+        ("\"warn\"", Level::Warn),
+        ("\"deny\"", Level::Deny),
+        ("\"forbid\"", Level::Forbid),
+    ];
+    if !t.contains('=') {
+        return None;
+    }
+    LEVELS
+        .iter()
+        .find(|(quoted, _)| t.contains(quoted))
+        .map(|(_, level)| *level)
+}
+
+/// The lint policy a diff is read against, from the workspace manifest.
+#[derive(Debug, Default)]
+struct LintPolicy {
+    /// Clippy's `allow_attributes` is at deny or forbid, so a bare `allow`
+    /// already fails the lint gate and the report would double-count it.
+    allow_attributes_rejected: bool,
+}
+
+impl LintPolicy {
+    fn from_manifest(manifest: &str) -> Self {
+        let allow_attributes_rejected = manifest.lines().any(|l| {
+            l.split_once('=')
+                .is_some_and(|(key, _)| key.trim() == "allow_attributes")
+                && level_of(l).is_some_and(|level| level >= Level::Deny)
+        });
+        Self {
+            allow_attributes_rejected,
+        }
+    }
+}
+
+/// Whether an added CI line allows a lint on the command line (`-A name`,
+/// `-Aname`).
+fn allows_lint_on_command_line(t: &str) -> bool {
+    t.split_whitespace().any(|w| w.starts_with("-A"))
+}
+
+/// Which kind of gate file a path is, decided once per changed line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileKind {
+    RatchetList,
+    RustSource,
+    CargoManifest,
+    ClippyConfig,
+    DenyConfig,
+    CiConfig,
+    Other,
+}
+
+fn file_kind(path: &str) -> FileKind {
+    if LISTS.contains(&path) {
+        FileKind::RatchetList
+    } else if path.ends_with(".rs") {
+        FileKind::RustSource
+    } else if path.ends_with("Cargo.toml") {
+        FileKind::CargoManifest
+    } else if path.ends_with("clippy.toml") {
+        FileKind::ClippyConfig
+    } else if path == "deny.toml" {
+        FileKind::DenyConfig
+    } else if is_ci_file(path) {
+        FileKind::CiConfig
+    } else {
+        FileKind::Other
+    }
+}
+
+/// Whether a diff line was added or removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    Added,
+    Removed,
+}
+
+/// One added or removed line of a diff, with the path it belongs to.
+#[derive(Debug, PartialEq, Eq)]
+struct ChangedLine {
+    path: String,
+    change: Change,
+    line: String,
+}
+
 /// One weakening line in a file.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Finding {
+struct Finding {
     path: String,
     what: &'static str,
     line: String,
@@ -89,7 +262,7 @@ enum Section {
 /// The added (`+`) and removed (`-`) lines of a `--unified=0` diff, per
 /// file. A deleted file (`+++ /dev/null`) is attributed to its old path,
 /// so its lines report as removals under the path they were removed from.
-pub(crate) fn changed_lines(diff: &str) -> Vec<(String, char, String)> {
+fn changed_lines(diff: &str) -> Vec<ChangedLine> {
     let mut out = Vec::new();
     let mut section = Section::Hunks {
         path: String::new(),
@@ -118,11 +291,18 @@ pub(crate) fn changed_lines(diff: &str) -> Vec<(String, char, String)> {
                 }
             }
             Section::Hunks { path } => {
-                if let Some(l) = raw.strip_prefix('+') {
-                    out.push((path.clone(), '+', l.to_string()));
+                let (change, line) = if let Some(l) = raw.strip_prefix('+') {
+                    (Change::Added, l)
                 } else if let Some(l) = raw.strip_prefix('-') {
-                    out.push((path.clone(), '-', l.to_string()));
-                }
+                    (Change::Removed, l)
+                } else {
+                    continue;
+                };
+                out.push(ChangedLine {
+                    path: path.clone(),
+                    change,
+                    line: line.to_string(),
+                });
             }
         }
     }
@@ -134,33 +314,75 @@ fn is_comment(line: &str) -> bool {
     t.is_empty() || t.starts_with('#')
 }
 
-/// The weakening lines among `changed`.
-pub(crate) fn findings(changed: &[(String, char, String)]) -> Vec<Finding> {
+/// What a CI-file line weakens, if anything.
+fn ci_weakening(path: &str, c: &ChangedLine, t: &str) -> Vec<&'static str> {
     let mut out = Vec::new();
-    for (path, sign, line) in changed {
-        let mut push = |what| {
-            out.push(Finding {
-                path: path.clone(),
-                what,
-                line: line.trim().to_string(),
-            });
-        };
-        if line.contains("EXPECTED_FAILURES") {
-            push("EXPECTED_FAILURES touched");
-        }
-        if LISTS.contains(&path.as_str()) && *sign == '+' && !is_comment(line) {
-            push("entry added to a ratchet list");
-        }
-        if is_ci_file(path) && !is_comment(line) {
-            let t = line.trim();
-            match sign {
-                '-' if removes_command(path, line) => {
-                    push("CI command removed");
-                }
-                '-' if t.starts_with("needs:") => push("needs list changed"),
-                '+' if SWALLOWS.iter().any(|c| t.contains(c)) => push("failure swallowed"),
-                _ => {}
+    match c.change {
+        Change::Added => {
+            if allows_lint_on_command_line(t) {
+                out.push("lint allowed on a command line");
             }
+            if SWALLOWS.iter().any(|s| t.contains(s)) {
+                out.push("failure swallowed");
+            }
+        }
+        Change::Removed => {
+            if removes_command(path, &c.line) {
+                out.push("CI command removed");
+            }
+            if t.starts_with("needs:") {
+                out.push("needs list changed");
+            }
+        }
+    }
+    out
+}
+
+/// What the line weakens in its own kind of file: a line can weaken twice.
+fn kind_weakening(c: &ChangedLine, policy: &LintPolicy) -> Vec<&'static str> {
+    let t = c.line.trim();
+    let kind = file_kind(&c.path);
+    // A Rust attribute starts with `#`, so only the other kinds skip comments.
+    if kind != FileKind::RustSource && is_comment(&c.line) {
+        return Vec::new();
+    }
+    if kind == FileKind::CiConfig {
+        return ci_weakening(&c.path, c, t);
+    }
+    let one = match (kind, c.change) {
+        (FileKind::RatchetList, Change::Added) => Some("entry added to a ratchet list"),
+        (FileKind::RustSource, Change::Added) => waiver(t)
+            .filter(|w| !(*w == Waiver::Allow && policy.allow_attributes_rejected))
+            .map(Waiver::what),
+        (FileKind::CargoManifest, Change::Added) => level_of(t)
+            .filter(|l| *l < Level::Deny)
+            .map(|_| "lint level lowered"),
+        (FileKind::CargoManifest, Change::Removed) => level_of(t)
+            .filter(|l| *l >= Level::Deny)
+            .map(|_| "lint level removed or lowered"),
+        (FileKind::ClippyConfig, _) => Some("clippy threshold changed"),
+        (FileKind::DenyConfig, Change::Added) => {
+            adds_deny_exception(t).then_some("deny.toml exception added")
+        }
+        _ => None,
+    };
+    one.into_iter().collect()
+}
+
+/// The weakening lines among `changed`.
+fn findings(changed: &[ChangedLine], policy: &LintPolicy) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for c in changed {
+        let expected = c
+            .line
+            .contains("EXPECTED_FAILURES")
+            .then_some("EXPECTED_FAILURES touched");
+        for what in expected.into_iter().chain(kind_weakening(c, policy)) {
+            out.push(Finding {
+                path: c.path.clone(),
+                what,
+                line: c.line.trim().to_string(),
+            });
         }
     }
     out
@@ -193,7 +415,10 @@ fn report(root: &Path, base_ref: &str) -> Result<String, String> {
         root,
         &["diff", "--unified=0", "--no-color", merge_base.trim(), "--"],
     )?;
-    Ok(render(base_ref, &findings(&changed_lines(&diff))))
+    let manifest =
+        fs::read_to_string(root.join("Cargo.toml")).map_err(|e| format!("Cargo.toml: {e}"))?;
+    let policy = LintPolicy::from_manifest(&manifest);
+    Ok(render(base_ref, &findings(&changed_lines(&diff), &policy)))
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
@@ -239,70 +464,236 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
 mod tests {
     use super::*;
 
-    const DIFF: &str = "\
-diff --git a/testing/xtask/shape-allowlist.txt b/testing/xtask/shape-allowlist.txt
---- a/testing/xtask/shape-allowlist.txt
-+++ b/testing/xtask/shape-allowlist.txt
-@@ -3,0 +4,2 @@
-+# a comment
-+file-length big.rs 1500 -- table
-diff --git a/.sonic/ci.yml b/.sonic/ci.yml
---- a/.sonic/ci.yml
-+++ b/.sonic/ci.yml
-@@ -10,2 +10,2 @@
--      - cargo xtask shape --base origin/main
-+      - cargo xtask shape --base origin/main || true
--      - echo hello
-+      - echo bye
-";
+    /// A `--unified=0` diff of `files`, each a path and its `(sign, line)` rows.
+    fn diff(files: &[(&str, &[(char, &str)])]) -> String {
+        let mut out = String::new();
+        for (path, rows) in files {
+            let _ = writeln!(
+                out,
+                "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@"
+            );
+            for (sign, line) in *rows {
+                let _ = writeln!(out, "{sign}{line}");
+            }
+        }
+        out
+    }
+
+    fn whats_under(diff: &str, policy: &LintPolicy) -> Vec<(String, &'static str)> {
+        findings(&changed_lines(diff), policy)
+            .into_iter()
+            .map(|f| (f.path, f.what))
+            .collect()
+    }
+
+    fn whats(diff: &str) -> Vec<(String, &'static str)> {
+        whats_under(diff, &LintPolicy::default())
+    }
+
+    fn kinds(diff: &str) -> Vec<&'static str> {
+        whats(diff).into_iter().map(|(_, w)| w).collect()
+    }
 
     #[test]
     fn a_growing_list_a_removed_gate_and_a_swallowed_failure_are_reported() {
-        let found = findings(&changed_lines(DIFF));
-        let whats: Vec<_> = found.iter().map(|f| (f.path.as_str(), f.what)).collect();
+        let d = diff(&[
+            (
+                "testing/xtask/shape-allowlist.txt",
+                &[
+                    ('+', "# a comment"),
+                    ('+', "file-length big.rs 1500 -- table"),
+                ],
+            ),
+            (
+                ".sonic/ci.yml",
+                &[
+                    ('-', "      - cargo xtask shape --base origin/main"),
+                    ('+', "      - cargo xtask shape --base origin/main || true"),
+                    ('-', "      - echo hello"),
+                    ('+', "      - echo bye"),
+                ],
+            ),
+        ]);
         assert_eq!(
-            whats,
+            whats(&d),
             [
                 (
-                    "testing/xtask/shape-allowlist.txt",
+                    "testing/xtask/shape-allowlist.txt".to_string(),
                     "entry added to a ratchet list"
                 ),
-                (".sonic/ci.yml", "CI command removed"),
-                (".sonic/ci.yml", "failure swallowed"),
-                (".sonic/ci.yml", "CI command removed"),
+                (".sonic/ci.yml".to_string(), "CI command removed"),
+                (".sonic/ci.yml".to_string(), "failure swallowed"),
+                (".sonic/ci.yml".to_string(), "CI command removed"),
             ]
         );
     }
 
     #[test]
     fn a_shrinking_list_and_comment_edits_are_quiet() {
-        let diff = "diff --git a/x b/x\n--- a/testing/xtask/shape-allowlist.txt\n+++ b/testing/xtask/shape-allowlist.txt\n@@ -1 +1 @@\n-file-length a.rs 1100\n+# note\n";
-        assert!(findings(&changed_lines(diff)).is_empty());
+        let d = diff(&[(
+            "testing/xtask/shape-allowlist.txt",
+            &[('-', "file-length a.rs 1100"), ('+', "# note")],
+        )]);
+        assert!(whats(&d).is_empty());
     }
 
     #[test]
     fn expected_failures_is_reported_anywhere() {
-        let diff = "diff --git a/x b/x\n--- a/docs/x.md\n+++ b/docs/x.md\n@@ -1 +1 @@\n+EXPECTED_FAILURES += 3\n";
-        assert_eq!(findings(&changed_lines(diff)).len(), 1);
+        let d = diff(&[("docs/x.md", &[('+', "EXPECTED_FAILURES += 3")])]);
+        assert_eq!(kinds(&d), ["EXPECTED_FAILURES touched"]);
     }
 
     #[test]
     fn a_removed_line_starting_with_dashes_is_a_line_not_a_header() {
-        let diff = "diff --git a/x b/x\n--- a/.github/workflows/x.yml\n+++ b/.github/workflows/x.yml\n@@ -1 +1 @@\n--- cargo test -p x\n";
-        let found = findings(&changed_lines(diff));
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].what, "CI command removed");
+        let d = diff(&[(".github/workflows/x.yml", &[('-', "-- cargo test -p x")])]);
+        assert_eq!(kinds(&d), ["CI command removed"]);
     }
 
     #[test]
     fn a_deleted_file_reports_removals_under_its_old_path() {
-        let diff = "diff --git a/testing/xtask/shape-allowlist.txt b/testing/xtask/shape-allowlist.txt\ndeleted file mode 100644\n--- a/testing/xtask/shape-allowlist.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-file-length a.rs 1100\n-file-length b.rs 1200\n";
-        let lines = changed_lines(diff);
+        let d = "diff --git a/testing/xtask/shape-allowlist.txt b/testing/xtask/shape-allowlist.txt\ndeleted file mode 100644\n--- a/testing/xtask/shape-allowlist.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-file-length a.rs 1100\n-file-length b.rs 1200\n";
+        let lines = changed_lines(d);
         assert_eq!(lines.len(), 2);
-        assert!(lines
-            .iter()
-            .all(|(p, s, _)| p == "testing/xtask/shape-allowlist.txt" && *s == '-'));
-        assert!(findings(&lines).is_empty());
+        assert!(lines.iter().all(|c| {
+            c.path == "testing/xtask/shape-allowlist.txt" && c.change == Change::Removed
+        }));
+        assert!(whats(d).is_empty());
+    }
+
+    #[test]
+    fn an_ignored_test_and_an_allowed_lint_are_reported_when_added() {
+        let d = diff(&[(
+            "a/src/lib.rs",
+            &[
+                ('+', "    #[ignore = \"slow\"]"),
+                ('+', "#![allow(dead_code)]"),
+                ('+', "    #[allow(clippy::too_many_arguments)]"),
+                ('+', "#[cfg_attr(test, allow(unused))]"),
+            ],
+        )]);
+        assert_eq!(
+            kinds(&d),
+            [
+                "test ignored",
+                "lint allowed",
+                "lint allowed",
+                "lint allowed"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_added_expect_is_reported_apart_and_enforced_allow_is_skipped() {
+        let d = diff(&[(
+            "a/src/lib.rs",
+            &[
+                ('+', "#[expect(dead_code, reason = \"x\")]"),
+                ('+', "#[allow(dead_code)]"),
+            ],
+        )]);
+        let both = ["new expect (sanctioned waiver)", "lint allowed"];
+        assert_eq!(kinds(&d), both);
+        let enforced =
+            LintPolicy::from_manifest("[workspace.lints.clippy]\nallow_attributes = \"deny\"\n");
+        let under: Vec<_> = whats_under(&d, &enforced)
+            .into_iter()
+            .map(|(_, w)| w)
+            .collect();
+        assert_eq!(under, [both[0]]);
+        let lax = LintPolicy::from_manifest("[workspace.lints.clippy]\nptr_arg = \"deny\"\n");
+        assert!(!lax.allow_attributes_rejected);
+    }
+
+    #[test]
+    fn removing_an_ignore_or_an_allow_and_mentioning_them_in_strings_is_quiet() {
+        let d = diff(&[(
+            "a/src/lib.rs",
+            &[
+                ('-', "    #[ignore]"),
+                ('-', "#[allow(dead_code)]"),
+                ('+', "    let s = \"#[ignore]\";"),
+                ('+', "    // #[allow(dead_code)] was here"),
+            ],
+        )]);
+        assert!(whats(&d).is_empty());
+    }
+
+    #[test]
+    fn a_lowered_or_removed_lint_level_is_reported_in_cargo_toml() {
+        let d = diff(&[(
+            "Cargo.toml",
+            &[
+                ('-', "unwrap_used = \"deny\""),
+                ('+', "unwrap_used = \"warn\""),
+                ('+', "dead_code = { level = \"allow\", priority = 1 }"),
+                ('+', "# note = \"allow\""),
+            ],
+        )]);
+        assert_eq!(
+            kinds(&d),
+            [
+                "lint level removed or lowered",
+                "lint level lowered",
+                "lint level lowered"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_raised_lint_level_is_quiet() {
+        let d = diff(&[(
+            "Cargo.toml",
+            &[
+                ('-', "unwrap_used = \"warn\""),
+                ('+', "unwrap_used = \"deny\""),
+            ],
+        )]);
+        assert!(whats(&d).is_empty());
+    }
+
+    #[test]
+    fn a_clippy_threshold_change_and_a_command_line_allow_are_reported() {
+        let d = diff(&[
+            (
+                "clippy.toml",
+                &[
+                    ('-', "too-many-lines-threshold = 100"),
+                    ('+', "too-many-lines-threshold = 300"),
+                ],
+            ),
+            (
+                ".sonic/ci.yml",
+                &[
+                    ('+', "      - cargo clippy -- -D warnings -A deprecated"),
+                    ('+', "      - cargo clippy -- -Adeprecated"),
+                ],
+            ),
+        ]);
+        assert_eq!(
+            kinds(&d),
+            [
+                "clippy threshold changed",
+                "clippy threshold changed",
+                "lint allowed on a command line",
+                "lint allowed on a command line"
+            ]
+        );
+    }
+
+    #[test]
+    fn deny_toml_exceptions_are_reported_and_other_edits_are_quiet() {
+        let d = diff(&[(
+            "deny.toml",
+            &[
+                ('+', "    { id = \"RUSTSEC-2099-0001\", reason = \"x\" },"),
+                ('+', "skip = [{ crate = \"a@1\" }]"),
+                ('+', "    \"MPL-2.0\","),
+                ('+', "allow-git = []"),
+                ('+', "# note"),
+                ('+', "multiple-versions = \"warn\""),
+            ],
+        )]);
+        assert_eq!(kinds(&d), ["deny.toml exception added"; 3]);
     }
 
     #[test]

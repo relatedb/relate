@@ -48,3 +48,12 @@ it does not gate.
   hunting for them.
 - Promoting it to a blocking check needs the owner's policy and a measured
   false-positive rate.
+
+## Later references
+
+- The report grows detectors in the same advisory form (still exit 0, still the
+  job summary): an added `#[ignore]`, `#[allow]` (skipped once
+  `allow_attributes` is denied workspace-wide) or `#[expect]` (reported apart
+  as the sanctioned waiver, ADR-0963), a lint level lowered in a
+  `Cargo.toml`, a changed `clippy.toml` line, a `-A` flag added to a CI
+  command, and an exception added to `deny.toml`.

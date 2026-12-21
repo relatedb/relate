@@ -26,7 +26,7 @@ Usage: cargo xtask <COMMAND> [OPTIONS]
 | `check-boundaries` | Check workspace dependency edges against ADR-0103 rules R1-R5 |
 | `check-unsafe` | Check the unsafe-code policy (ADR-0959): `forbid(unsafe_code)` on unsafe-free crates, the workspace lint seam |
 | `check-package` | Package the `relate` facade and build the extracted crate against the workspace |
-| `gate-change` | Advisory report of gate-weakening lines in the diff against the merge base (ADR-0977); `--base REF`, never fails |
+| `gate-change` | Advisory report of gate-weakening lines in the diff against the merge base (ADR-0977; also ignored tests, allowed lints, new `expect`s, lowered lint levels, clippy thresholds, `-A` flags, `deny.toml` exceptions); `--base REF`, never fails |
 | `dup` | Advisory report of new clones of 200+ tokens against the merge base; never fails (ADR-0965) |
 | `shape` | Code-shape gate: file-length ratchet and double public path (ADR-0958) |
 | `lint-baseline` | Lint-waiver gate: the `#[expect]` count per crate and lint only shrinks (ADR-0963) |
