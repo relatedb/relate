@@ -41,6 +41,7 @@
 #[path = "../state_support/mod.rs"]
 mod state_support;
 
+mod cut;
 mod driver;
 mod explain;
 mod oracle;
@@ -332,7 +333,7 @@ fn inv_dur_1_oracle_detects_a_wrong_recovered_state() {
     run.apply(Step::Sync);
     let trace = run.vfs.trace();
     let mut model = run.model.clone();
-    model.commits[0].ops = sut::ops_for(sut::Shape::B, 1);
+    model.commits[0].ops = sut::ops_for(sut::Shape::B, 1, 0);
     let ctx = Ctx {
         model: &model,
         trace: &trace,

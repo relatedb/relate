@@ -94,7 +94,7 @@ ADR, which names the invariants it must meet.
 | Evidence | sampled |
 | Trusted base | VFS/OS semantics (write, platform barrier, rename, directory sync); WAL frame CRC detects torn and corrupt frames; serde_json and Parquet decoders; proptest; Rust compiler and std |
 | Gap | Crash points are WAL truncations at commit boundaries plus two injected checkpoint faults. No enumeration of crash points over checkpoint publication files; no fsync-loss VFS in PR or nightly lanes (LazyFS runs on demand). The recovery properties cover the JSON and Parquet codecs only: the markdown vault codec has no round-trip or recovery property. Eight of the 17 mapped escaped bugs are vault-codec fidelity defects (keys, links, frontmatter), mapped here for want of a closer row; no apply(C, W) statement covers a codec's key rules. Generated op sequences hold at most 16 ops. |
-| Home | none yet; target: spec — a recovery reference model extending `relate/relate-storage/tests/proptest_support/wal_model.rs` with crash/restart and checkpoint-publication transitions |
+| Home | `relate/relate-storage/tests/recovery_crash_exhaustive` (the crash model, ADR-0966, with power cuts, ADR-0985) plus a protocol specification to be named |
 | ADRs | [ADR-0014](../adr/0014-single-wal-write-path.md), [ADR-0086](../adr/0086-bounded-persistence-input.md), [ADR-0105](../adr/0105-optional-parquet-codec.md), [ADR-0114](../adr/0114-wal-recovery-rejects-undecodable-records.md), [ADR-0127](../adr/0127-store-version-compatibility.md), [ADR-0145](../adr/0145-wasm-opfs-vfs.md), [ADR-0746](../adr/0746-vault-open-refuses-unparseable-frontmatter.md), [ADR-0884](../adr/0884-read-only-open-admits-a-store-with-no-wal-segment.md) (accepted); [ADR-0406](../adr/0406-markdown-vault-snapshot-codec.md) (proposed) |
 | Escaped bugs | 17 |
 
@@ -112,6 +112,11 @@ Checks:
   reference model, driven by `wal_state_machine_proptest.rs`): LSN,
   resident-record digest and segment count over up to 64 transitions;
   checkpoint is approximated as pin plus recycle; no crash transition.
+- `relate/relate-storage/tests/recovery_crash_exhaustive` (bounded-exhaustive
+  crash model, ADR-0966): every crash image of every step sequence up to
+  depth N, recovery against the model's own record; the cut tier continues
+  the sequence after a power cut (one test per tier). Known defects are
+  listed in `explain.rs` and may only shrink.
 - `relate/relate/tests/integration/recovery_fails_closed.rs`: an
   undecodable WAL frame or an unsupported store version fails the open
   and leaves the segment bytes unchanged.
@@ -135,7 +140,7 @@ Checks:
 | Evidence | sampled |
 | Trusted base | as INV-DUR-1 |
 | Gap | No check opens a generated store twice and compares graph and bytes; no crash is injected inside open (between tail trim and replay, during empty-segment repair, during orphan sweep). No escaped bug maps here, so its priority rests on the cost of a failure, not on observed frequency. |
-| Home | none yet; target: spec — the INV-DUR-1 recovery model with a crash-during-open transition |
+| Home | `relate/relate-storage/tests/recovery_crash_exhaustive` (the crash model: fixpoint and crash-inside-open sweeps) plus a protocol specification to be named |
 | ADRs | [ADR-0077](../adr/0077-embedded-durability-boundary.md), [ADR-0114](../adr/0114-wal-recovery-rejects-undecodable-records.md), [ADR-0854](../adr/0854-legacy-store-migrates-at-first-publishing-checkpoint.md), [ADR-0884](../adr/0884-read-only-open-admits-a-store-with-no-wal-segment.md) (accepted) |
 | Escaped bugs | 0 |
 

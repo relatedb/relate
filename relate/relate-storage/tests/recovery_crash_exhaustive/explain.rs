@@ -207,7 +207,7 @@ impl Shape {
 }
 
 /// The relaxed rotation is the only step that rotates without a barrier.
-fn uses_relaxed_rotation(steps: &[Step]) -> bool {
+pub(crate) fn uses_relaxed_rotation(steps: &[Step]) -> bool {
     steps.contains(&Step::RotateRelaxed)
 }
 

@@ -19,6 +19,7 @@ use relate_test_support::crash_vfs::{
     VfsEvent,
 };
 
+use crate::oracle::recovered_prefix;
 use crate::state_support::state_json;
 
 /// The policy a kill image is built under: syncing a file persists its entry.
@@ -40,8 +41,9 @@ macro_rules! steps {
             $($(#[$doc])* $variant,)+
         }
 
-        /// Every step, in the order the driver enumerates.
-        pub const ALPHABET: &[Step] = &[$(Step::$variant),+];
+        /// Every step, power cut last; the one-epoch sweeps use
+        /// [`ALPHABET`], which drops it.
+        pub const CUT_ALPHABET: &[Step] = &[$(Step::$variant),+];
     };
 }
 
@@ -60,7 +62,49 @@ steps! {
     Checkpoint,
     /// Drop the handle and run the recovery open on the live store.
     Restart,
+    /// A power loss: the store continues on the pessimistic image (nothing
+    /// unsynced survives) as a new epoch, the model rebased to what the image
+    /// recovers to (ADR-0985). Only [`CUT_ALPHABET`] holds it.
+    PowerCut,
 }
+
+/// Why a run stopped where the model cannot judge it. Each is counted by the
+/// sweep and named in its report: a stop is a stated limit of the tier, never
+/// a silent skip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stop {
+    /// A cut image holds a manifest no checkpoint published (a finding of the
+    /// shorter sequence).
+    CutImageUnexplained,
+    /// A cut image does not open (a finding of the shorter sequence).
+    CutOpenFailed,
+    /// A cut image opens to a state other than the model's (a finding of the
+    /// shorter sequence).
+    CutRecoveredElsewhere,
+    /// A checkpoint whose pin is below the store's LSN: the engine dumps the
+    /// live graph under the lower label, and the oracle has no data-LSN
+    /// notion (ADR-0985).
+    StalePin,
+}
+
+/// The steps of the one-epoch sweeps: every step but the power cut.
+pub const ALPHABET: &[Step] = match CUT_ALPHABET.split_last() {
+    Some((Step::PowerCut, rest)) => rest,
+    _ => panic!("the power cut is the last step"),
+};
+
+/// The steps since the last power cut: the ones that can have caused what an
+/// image of the current epoch shows (a rotation before a cut left its bytes
+/// in a world that no longer exists).
+pub fn epoch_steps(steps: &[Step]) -> &[Step] {
+    match steps.iter().rposition(|step| *step == Step::PowerCut) {
+        Some(cut) => &steps[cut + 1..],
+        None => steps,
+    }
+}
+
+/// The policy the cut image is built under: syncing a file persists its entry.
+pub const CUT_POLICY: CrashPolicy = KILL_POLICY;
 
 /// The shape of one appended commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,17 +204,28 @@ impl Model {
     }
 }
 
+/// What one epoch adds to a property value: larger than any LSN a sequence
+/// reaches, so two epochs never produce the same value at one LSN.
+const EPOCH_STRIDE: i64 = 1_000_000;
+
 /// The ops of the commit shape `step` at `lsn` (ids derive from the LSN, so
 /// no two commits collide and every sequence is applicable).
-pub fn ops_for(shape: Shape, lsn: u64) -> Vec<RedoOp> {
+pub fn ops_for(shape: Shape, lsn: u64, epoch: u64) -> Vec<RedoOp> {
     let id = lsn as i64;
+    // The property values carry the epoch, so a frame of an earlier epoch
+    // that resurfaces at the same LSN replays to a different state.
+    assert!(
+        lsn < EPOCH_STRIDE as u64,
+        "an LSN must stay below the epoch stride"
+    );
+    let tag = id + EPOCH_STRIDE * epoch as i64;
     let props =
         |k: &str, v: i64| PropertyMap::share(BTreeMap::from([(k.to_string(), Value::Int(v))]));
     match shape {
         Shape::A => vec![RedoOp::CreateNode {
             id,
             labels: vec!["A".to_string()].into(),
-            properties: props("v", id),
+            properties: props("v", tag),
         }],
         Shape::B => vec![
             RedoOp::CreateNode {
@@ -188,12 +243,12 @@ pub fn ops_for(shape: Shape, lsn: u64) -> Vec<RedoOp> {
                 start: id,
                 end: id + 1000,
                 rel_type: "R".to_string(),
-                properties: props("w", id),
+                properties: props("w", tag),
             },
             RedoOp::SetNodeProp {
                 id,
                 key: "p".to_string(),
-                value: Value::Int(id),
+                value: Value::Int(tag),
             },
         ],
     }
@@ -205,6 +260,14 @@ pub struct Run {
     target: StoreTarget,
     wal: Option<Wal>,
     pub model: Model,
+    codec: SnapshotCodecKind,
+    /// Power cuts so far; salts the ops of the commits appended after them.
+    epoch: u64,
+    /// Set when the run went somewhere the model cannot judge, so it goes no further:
+    /// a cut whose image did not recover to what the model says (a finding of
+    /// the shorter sequence), or a checkpoint whose pin is below the store's
+    /// LSN (see [`Run::checkpoint`]).
+    stopped: Option<Stop>,
 }
 
 impl Run {
@@ -220,6 +283,9 @@ impl Run {
             target,
             wal: Some(wal),
             model: Model::default(),
+            codec,
+            epoch: 0,
+            stopped: None,
         }
     }
 
@@ -232,8 +298,16 @@ impl Run {
         self.wal.as_mut().expect("handle is open")
     }
 
+    /// Whether the run stopped where the model cannot judge it.
+    pub fn stopped(&self) -> Option<Stop> {
+        self.stopped
+    }
+
     /// Drive one transition on the real store and record it in the model.
     pub fn apply(&mut self, step: Step) {
+        if self.stopped.is_some() {
+            return;
+        }
         match step {
             Step::AppendA => self.append(Shape::A),
             Step::AppendB => self.append(Shape::B),
@@ -248,12 +322,13 @@ impl Run {
             }
             Step::Checkpoint => self.checkpoint(),
             Step::Restart => self.restart(),
+            Step::PowerCut => self.power_cut(),
         }
     }
 
     fn append(&mut self, shape: Shape) {
         let lsn = self.wal().lsn + 1;
-        let ops = ops_for(shape, lsn);
+        let ops = ops_for(shape, lsn, self.epoch);
         let begin = self.vfs.trace().len();
         self.vfs.mark(Annotation::new("append_begin", &[lsn]));
         self.wal().append_record(lsn, &ops).expect("append_record");
@@ -274,10 +349,20 @@ impl Run {
         });
     }
 
+    /// The checkpoint publication, on the pin the WAL names.
     fn checkpoint(&mut self) {
         let wal = self.wal();
         wal.rotate().expect("rotate before pin");
         let (pin, _ts) = wal.checkpoint_pin();
+        if pin < wal.lsn {
+            // After a recovery that leaves a closed segment of already
+            // checkpointed commits, the pin is 0 below the store's LSN: the
+            // engine dumps the live graph under the lower label, and the
+            // model's dump of `prefix(pin)` would be a different state. The
+            // oracle has no data-LSN notion yet, so the run stops here.
+            self.stopped = Some(Stop::StalePin);
+            return;
+        }
         let begin = self.vfs.trace().len();
         self.vfs.mark(Annotation::new("checkpoint_begin", &[pin]));
         let graph = self.model.prefix_graph(pin);
@@ -325,6 +410,43 @@ impl Run {
         self.wal().recycle(pin).expect("recycle");
     }
 
+    /// A power loss and the recovery open of what survived, as a new epoch on
+    /// a fresh trace. The model keeps the commits the image recovers to, as
+    /// frames the image holds durably (the new trace seeds them synced).
+    fn power_cut(&mut self) {
+        self.wal = None;
+        let trace = self.vfs.trace();
+        let img = crash_image(&trace, trace.len(), &Persistence::PowerLoss, &CUT_POLICY)
+            .expect("power-cut image");
+        let Ok(recovered) = recovered_prefix(&self.model, &img) else {
+            self.stopped = Some(Stop::CutImageUnexplained);
+            return;
+        };
+        let vfs = CrashVfs::over_image(&img, true).expect("the cut image seeds a disk");
+        let target = StoreTarget::from_vfs_with_codec(Arc::clone(&vfs) as _, self.codec)
+            .expect("target over the cut image");
+        let Ok((graph, wal)) = open_store::<Graph>(&target) else {
+            self.stopped = Some(Stop::CutOpenFailed);
+            return;
+        };
+        self.model
+            .commits
+            .retain(|commit| commit.lsn <= recovered.k);
+        for commit in &mut self.model.commits {
+            commit.end_idx = 0;
+        }
+        self.model.restarts.clear();
+        let state = state_json(&graph);
+        if wal.lsn != recovered.k || state != state_json(&self.model.prefix_graph(recovered.k)) {
+            self.stopped = Some(Stop::CutRecoveredElsewhere);
+            return;
+        }
+        self.epoch += 1;
+        self.vfs = vfs;
+        self.target = target;
+        self.wal = Some(wal);
+    }
+
     fn restart(&mut self) {
         self.wal = None;
         self.model.restarts.push(self.vfs.trace().len());
@@ -336,5 +458,38 @@ impl Run {
             "INV-DUR-2: a live restart changed the state"
         );
         self.wal = Some(wal);
+    }
+}
+
+/// What [`Run::checkpoint_the_live_graph`] leaves.
+pub struct LiveCheckpoint {
+    /// The pin the WAL named.
+    pub pin: u64,
+    /// The LSN of the graph dumped (the store's LSN).
+    pub head: u64,
+    /// The kill image after publication, before the recycle.
+    pub before_recycle: CrashImage,
+    /// The kill image after the recycle.
+    pub after_recycle: CrashImage,
+}
+
+impl Run {
+    /// The checkpoint the engine publishes: the live graph under the pin the
+    /// WAL names, which can be below the store's LSN after a recovery.
+    pub fn checkpoint_the_live_graph(&mut self) -> LiveCheckpoint {
+        let head = self.wal().lsn;
+        let live = self.model.prefix_graph(head);
+        let wal = self.wal();
+        wal.rotate().expect("rotate");
+        let (pin, _ts) = wal.checkpoint_pin();
+        checkpoint_with_lsn(&self.target, &live, pin, None).expect("dump");
+        let before_recycle = kill_image(&self.vfs);
+        self.wal().recycle(pin).expect("recycle");
+        LiveCheckpoint {
+            pin,
+            head,
+            before_recycle,
+            after_recycle: kill_image(&self.vfs),
+        }
     }
 }

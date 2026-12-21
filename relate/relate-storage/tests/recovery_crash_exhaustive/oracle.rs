@@ -102,9 +102,22 @@ pub struct Finding {
 /// Images already verified clean, keyed by content and everything the check
 /// does with it (expectation, depth, codec, crash policy, disk).
 #[derive(Default)]
-pub struct Seen(HashSet<u64>);
+pub struct Seen(HashSet<u64>, Stops);
+
+/// How many sequences stopped, by reason (see [`crate::sut::Stop`]).
+pub type Stops = std::collections::BTreeMap<crate::sut::Stop, usize>;
 
 impl Seen {
+    /// Record that a sequence stopped where the model cannot judge it.
+    pub fn stopped(&mut self, stop: crate::sut::Stop) {
+        *self.1.entry(stop).or_default() += 1;
+    }
+
+    /// The stops recorded so far.
+    pub fn stops(&self) -> &Stops {
+        &self.1
+    }
+
     /// How many distinct (image, check) pairs have been verified clean.
     pub fn verified(&self) -> usize {
         self.0.len()
@@ -147,18 +160,18 @@ pub fn fingerprint(img: &CrashImage, key: impl Hash) -> u64 {
 
 /// What the model says an image recovers to: `c(I)`, `k(I)` and the LSNs of
 /// complete frames above the first hole.
-struct Recovered {
+pub(crate) struct Recovered {
     /// `c(I)`, the checkpoint LSN of the image's manifest.
-    c: u64,
+    pub(crate) c: u64,
     /// `k(I)`, the largest LSN whose frame and every one below it (above `c`)
     /// is complete: `D(I) = prefix(commits, k)`.
-    k: u64,
+    pub(crate) k: u64,
     /// LSNs of complete frames above `k`.
-    above: Vec<u64>,
+    pub(crate) above: Vec<u64>,
 }
 
 /// Derive the expectation for `img` from the model's own record.
-fn recovered_prefix(model: &Model, img: &CrashImage) -> Result<Recovered, String> {
+pub(crate) fn recovered_prefix(model: &Model, img: &CrashImage) -> Result<Recovered, String> {
     let c = model.checkpoint_lsn(img)?;
     let mut k = c;
     while model

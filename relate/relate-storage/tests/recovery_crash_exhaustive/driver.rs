@@ -10,11 +10,12 @@ use relate_test_support::crash_vfs::{
     crash_points, persistence_choices, CrashPolicy, EntryDurability, PersistenceBound,
 };
 
-use crate::explain::{explain, stale_message, Hyp, EXPECTED_FAILURES};
+use crate::explain::{explain, stale_message, uses_relaxed_rotation, Hyp, EXPECTED_FAILURES};
 use crate::oracle::{
     check_image, entries_persist, recycle_after_publication, Ctx, Depth, Disk, Finding, Kind, Seen,
+    Stops,
 };
-use crate::sut::{Run, Step, ALPHABET, KILL_POLICY};
+use crate::sut::{epoch_steps, Run, Step, Stop, ALPHABET, KILL_POLICY};
 
 /// The environment knob naming the sequence-length bound.
 pub const DEPTH_ENV: &str = "RELATE_CRASH_DEPTH";
@@ -49,14 +50,14 @@ pub fn codecs() -> Vec<SnapshotCodecKind> {
         .collect()
 }
 
-/// Every sequence of exactly `len` steps.
-pub fn sequences(len: usize) -> Vec<Vec<Step>> {
+/// Every sequence of exactly `len` steps over `alphabet`.
+pub fn sequences(alphabet: &[Step], len: usize) -> Vec<Vec<Step>> {
     let mut all = vec![Vec::new()];
     for _ in 0..len {
         all = all
             .into_iter()
             .flat_map(|seq| {
-                ALPHABET.iter().map(move |step| {
+                alphabet.iter().map(move |step| {
                     let mut next = seq.clone();
                     next.push(*step);
                     next
@@ -96,7 +97,7 @@ impl Located {
             kinds: self.finding.kinds.iter().copied().collect(),
             codec: self.finding.codec.as_str(),
             entries_persist: entries_persist(&self.finding.policy),
-            relaxed: self.steps.contains(&Step::RotateRelaxed),
+            relaxed: epoch_steps(&self.steps).contains(&Step::RotateRelaxed),
         }
     }
 }
@@ -126,6 +127,33 @@ pub fn explore(
         lo = hi;
         run.apply(*step);
         hi = run.vfs.trace().len();
+        if *step == Step::PowerCut {
+            // A new epoch's trace starts at the seeded image: the cut image
+            // was a crash point of the shorter sequence, and the open that
+            // follows is INV-DUR-2's.
+            lo = hi;
+        }
+    }
+    if let Some(stop) = run.stopped() {
+        if stop == Stop::CutRecoveredElsewhere {
+            // The one cut that may recover to other than the model's prefix
+            // is the relaxed rotation's hole (H1): recovery keeps the frames
+            // above it. Any other sequence is an unexplained recovery.
+            let cut = steps
+                .iter()
+                .rposition(|step| *step == Step::PowerCut)
+                .expect("a cut stopped the run");
+            assert!(
+                uses_relaxed_rotation(epoch_steps(&steps[..cut])),
+                "a power cut recovered to a state the model does not hold, with no relaxed rotation to explain it: {steps:?}"
+            );
+        }
+        seen.stopped(stop);
+        return Vec::new();
+    }
+    if steps.last() == Some(&Step::PowerCut) {
+        // The cut image was a crash point of the shorter sequence.
+        return Vec::new();
     }
     let trace = run.vfs.trace();
     let ctx = Ctx {
@@ -161,7 +189,7 @@ pub fn explore(
         for &at in &points {
             for p in persistence_choices(&trace, at, bound, &policy).expect("choices") {
                 if let Err(finding) = check_image(&ctx, at, &p, &policy, seen) {
-                    let hyp = explain(&ctx, steps, &finding);
+                    let hyp = explain(&ctx, epoch_steps(steps), &finding);
                     let finding = *finding;
                     out.push(Located {
                         steps: steps.to_vec(),
@@ -210,12 +238,36 @@ pub fn explore_all(
     bound: &PersistenceBound,
     depth: Depth,
 ) -> Vec<Located> {
+    explore_all_in(ALPHABET, n, disk, bound, depth)
+}
+
+/// [`explore_all`] over `alphabet`.
+pub fn explore_all_in(
+    alphabet: &[Step],
+    n: usize,
+    disk: Disk<'_>,
+    bound: &PersistenceBound,
+    depth: Depth,
+) -> Vec<Located> {
+    explore_all_counted(alphabet, n, disk, bound, depth).0
+}
+
+/// [`explore_all_in`], with the sequences that stopped where the model cannot
+/// judge them, by reason.
+pub fn explore_all_counted(
+    alphabet: &[Step],
+    n: usize,
+    disk: Disk<'_>,
+    bound: &PersistenceBound,
+    depth: Depth,
+) -> (Vec<Located>, Stops) {
     let jobs: Vec<(Vec<Step>, SnapshotCodecKind)> = (0..=n)
-        .flat_map(sequences)
+        .flat_map(|len| sequences(alphabet, len))
         .flat_map(|seq| codecs().into_iter().map(move |codec| (seq.clone(), codec)))
         .collect();
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
     let chunk = jobs.len().div_ceil(workers).max(1);
+    let mut stops = Stops::new();
     let mut found: Vec<Located> = std::thread::scope(|scope| {
         let handles: Vec<_> = jobs
             .chunks(chunk)
@@ -230,20 +282,25 @@ pub fn explore_all(
                                 kept.keep(located);
                             }
                         }
-                        kept.into_vec()
+                        (kept.into_vec(), seen.stops().clone())
                     })
                     .expect("spawn")
             })
             .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().expect("worker"))
-            .collect()
+        let mut all = Vec::new();
+        for handle in handles {
+            let (part, stopped) = handle.join().expect("worker");
+            all.extend(part);
+            for (stop, count) in stopped {
+                *stops.entry(stop).or_default() += count;
+            }
+        }
+        all
     });
     found.sort_by_key(|l| l.steps.len());
     let mut seen_signature = std::collections::BTreeSet::new();
     found.retain(|l| l.hyp.is_none() || seen_signature.insert(l.signature()));
-    found
+    (found, stops)
 }
 
 /// Assert the INV-DUR contract over `found`, the findings of every sequence
