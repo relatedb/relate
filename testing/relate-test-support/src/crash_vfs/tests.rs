@@ -197,6 +197,28 @@ fn arm_crash_after_lets_n_mutating_calls_through_then_dies_before_the_next() {
 }
 
 #[test]
+fn revive_serves_calls_again_over_the_same_trace_and_disk() {
+    let (mem, vfs) = memory();
+    vfs.arm_crash_after(2);
+    let mut f = vfs.open("f", VfsOpen::create_truncate()).unwrap();
+    f.write_all(b"a").unwrap();
+    assert!(f.write_all(b"b").is_err());
+    assert_eq!(vfs.state(), CrashState::Dead);
+    vfs.revive();
+    assert_eq!(vfs.state(), CrashState::Live);
+    assert_eq!(vfs.trace().len(), 2, "the refused call left no event");
+    f.write_all(b"c").unwrap();
+    assert_eq!(vfs.trace().len(), 3);
+    assert_eq!(read_to_vec(&*mem, "f").unwrap(), b"ac");
+    vfs.revive();
+    assert_eq!(
+        vfs.state(),
+        CrashState::Live,
+        "reviving a live wrapper is a no-op"
+    );
+}
+
+#[test]
 fn a_non_mutating_open_spends_no_budget_but_dies_if_already_dead() {
     let (_, vfs) = memory();
     drop(vfs.open("f", VfsOpen::create_truncate()).unwrap());

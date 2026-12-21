@@ -15,8 +15,8 @@ use relate_storage::{
     checkpoint_with_lsn, open_store, MemoryVfs, SnapshotCodecKind, StoreTarget, Vfs, Wal,
 };
 use relate_test_support::crash_vfs::{
-    crash_image, Annotation, CrashImage, CrashPolicy, CrashVfs, EntryDurability, Persistence,
-    VfsEvent,
+    crash_image, Annotation, CrashImage, CrashPolicy, CrashState, CrashVfs, EntryDurability,
+    Persistence, VfsEvent,
 };
 
 use crate::oracle::recovered_prefix;
@@ -85,6 +85,13 @@ pub enum Stop {
     /// live graph under the lower label, and the oracle has no data-LSN
     /// notion (ADR-0985).
     StalePin,
+    /// The image a killed step left holds a manifest no checkpoint published.
+    KillImageUnexplained,
+    /// The image a killed step left does not open.
+    KillOpenFailed,
+    /// The image a killed step left opens to other than the model's prefix
+    /// (the relaxed rotation's hole, H1, or a restart's adopted segment, H8).
+    KillRecoveredElsewhere,
 }
 
 /// The steps of the one-epoch sweeps: every step but the power cut.
@@ -327,26 +334,91 @@ impl Run {
     }
 
     fn append(&mut self, shape: Shape) {
+        self.append_attempt(shape).expect("append_record");
+    }
+
+    /// Append one commit. The model records it only when the call returned: a
+    /// frame is three writes (checksum, length, payload) and the last is the
+    /// call's final mutation, so a call the kill interrupted left a torn
+    /// frame, which is no commit (the recovery open trims it).
+    fn append_attempt(&mut self, shape: Shape) -> relate_core::Result<()> {
         let lsn = self.wal().lsn + 1;
         let ops = ops_for(shape, lsn, self.epoch);
         let begin = self.vfs.trace().len();
         self.vfs.mark(Annotation::new("append_begin", &[lsn]));
-        self.wal().append_record(lsn, &ops).expect("append_record");
+        let result = self.wal().append_record(lsn, &ops);
         self.vfs.mark(Annotation::new("append_end", &[lsn]));
         let trace = self.vfs.trace();
-        let writes = trace[begin..]
+        let writes: Vec<_> = trace[begin..]
             .iter()
             .filter_map(|event| match event {
                 VfsEvent::Write { path, off, data } => Some((path.clone(), *off, data.clone())),
                 _ => None,
             })
             .collect();
-        self.model.commits.push(Commit {
-            lsn,
-            ops,
-            writes,
-            end_idx: trace.len(),
-        });
+        if result.is_ok() {
+            self.model.commits.push(Commit {
+                lsn,
+                ops,
+                writes,
+                end_idx: trace.len(),
+            });
+        }
+        result.map(|_| ())
+    }
+
+    /// Run `step` (not a checkpoint, restart or cut) with the process killed
+    /// after `after` more mutating calls. A step that finishes inside the
+    /// budget is a plain step; one the kill interrupts leaves its bytes in the
+    /// trace, and the process restarts on them: the model keeps the commits
+    /// the kill image recovers to, and the open must agree. Returns whether
+    /// the kill interrupted the step (the sequence then holds a restart).
+    pub fn apply_killed(&mut self, step: Step, after: usize) -> bool {
+        if self.stopped.is_some() {
+            return false;
+        }
+        self.vfs.arm_crash_after(after);
+        let outcome = match step {
+            Step::AppendA => self.append_attempt(Shape::A),
+            Step::AppendB => self.append_attempt(Shape::B),
+            Step::Sync => self.wal().sync().map(|_| ()),
+            Step::Rotate => self.wal().rotate().map(|_| ()),
+            Step::RotateRelaxed => self.wal().rotate_relaxed().map(|_| ()),
+            Step::Checkpoint | Step::Restart | Step::PowerCut => {
+                panic!("{step:?} is not killed mid-step")
+            }
+        };
+        let killed = self.vfs.state() == CrashState::Dead;
+        self.vfs.revive();
+        match outcome {
+            Ok(()) => return false,
+            // An error the kill did not cause is the store's own, never a
+            // crash to model.
+            Err(error) if !killed => panic!("{step:?} failed without a kill: {error}"),
+            Err(_) => {}
+        }
+        self.wal = None;
+        self.model.restarts.push(self.vfs.trace().len());
+        let img = kill_image(&self.vfs);
+        let Ok(recovered) = recovered_prefix(&self.model, &img) else {
+            self.stopped = Some(Stop::KillImageUnexplained);
+            return true;
+        };
+        self.model
+            .commits
+            .retain(|commit| commit.lsn <= recovered.k);
+        let Ok((graph, wal)) = open_store::<Graph>(&self.target) else {
+            self.stopped = Some(Stop::KillOpenFailed);
+            return true;
+        };
+        if wal.lsn != recovered.k
+            || state_json(&graph) != state_json(&self.model.prefix_graph(recovered.k))
+        {
+            self.stopped = Some(Stop::KillRecoveredElsewhere);
+            return true;
+        }
+        self.wal = Some(wal);
+        true
     }
 
     /// The checkpoint publication, on the pin the WAL names.

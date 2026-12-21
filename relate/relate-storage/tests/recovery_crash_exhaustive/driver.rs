@@ -155,6 +155,41 @@ pub fn explore(
         // The cut image was a crash point of the shorter sequence.
         return Vec::new();
     }
+    let scope = Scope {
+        codec,
+        disk,
+        bound,
+        depth,
+    };
+    check_last_step(&run, steps, (lo, hi), &scope, seen)
+}
+
+/// What a check runs under: the codec, the disk, the persistence bound and
+/// how deeply to check each image.
+#[derive(Clone, Copy)]
+pub struct Scope<'a> {
+    pub codec: SnapshotCodecKind,
+    pub disk: Disk<'a>,
+    pub bound: &'a PersistenceBound,
+    pub depth: Depth,
+}
+
+/// Check every crash point of the step that ran in the trace range
+/// `(lo, hi]` of `run`, against the run's model: the one check both the
+/// exhaustive driver and the sampled tier make.
+pub fn check_last_step(
+    run: &Run,
+    steps: &[Step],
+    (lo, hi): (usize, usize),
+    scope: &Scope<'_>,
+    seen: &mut Seen,
+) -> Vec<Located> {
+    let Scope {
+        codec,
+        disk,
+        bound,
+        depth,
+    } = *scope;
     let trace = run.vfs.trace();
     let ctx = Ctx {
         model: &run.model,

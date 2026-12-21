@@ -102,3 +102,10 @@ listing a finding.
   label of a manifest from the LSN of the data it holds.
 - Later work (a sampled tier over longer traces, a protocol specification)
   extends the alphabet or the oracle through a new ADR.
+
+## Later references
+
+- `SAMPLED_FAILURES` is the sampled tier's list under the same admission
+  rule as `EXPECTED_FAILURES` (ticket, strict signature, shrink-only
+  witness): a kill is not a step, so a defect only the sampled tier reaches
+  cannot be a step sequence.

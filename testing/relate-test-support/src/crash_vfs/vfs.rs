@@ -162,6 +162,27 @@ impl CrashVfs {
         };
     }
 
+    /// The process comes back: the wrapper serves calls again over the same
+    /// trace and the same disk, as after a kill that restarts the process on
+    /// what it left behind (every write it made persisted; a power loss
+    /// is a [`crate::crash_vfs::crash_image`] instead). Calls the dead
+    /// process refused stay absent from the trace.
+    ///
+    /// ```
+    /// use relate_storage::{MemoryVfs, Vfs, VfsOpen};
+    /// use relate_test_support::crash_vfs::{CrashState, CrashVfs};
+    /// use std::sync::Arc;
+    /// let vfs = CrashVfs::over(Arc::new(MemoryVfs::new()), true);
+    /// vfs.arm_crash_after(0);
+    /// assert!(vfs.open("f", VfsOpen::create_truncate()).is_err());
+    /// vfs.revive();
+    /// assert_eq!(vfs.state(), CrashState::Live);
+    /// assert!(vfs.open("f", VfsOpen::create_truncate()).is_ok());
+    /// ```
+    pub fn revive(&self) {
+        self.lock().state = CrashState::Live;
+    }
+
     /// Serve a call that never mutates, unless dead.
     fn read<R>(&self, f: impl FnOnce() -> Result<R>) -> Result<R> {
         self.lock().admit(Call::Read)?;

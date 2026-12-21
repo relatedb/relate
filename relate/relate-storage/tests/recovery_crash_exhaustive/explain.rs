@@ -175,7 +175,7 @@ fn lost_frame_predates_a_restart(
     }))
 }
 
-fn wal_segments(img: &CrashImage) -> Vec<(&str, usize)> {
+pub(crate) fn wal_segments(img: &CrashImage) -> Vec<(&str, usize)> {
     img.iter()
         .filter(|(path, _)| wal_path_str(path) && path.ends_with(".log"))
         .map(|(path, bytes)| (path, bytes.len()))
@@ -214,7 +214,7 @@ pub(crate) fn uses_relaxed_rotation(steps: &[Step]) -> bool {
 /// A rotation (a `Rotate`, or a `Checkpoint`, which rotates first) after a
 /// live restart: the rotation whose barrier the adopted segment's synced flag
 /// skips.
-fn rotates_after_a_restart(steps: &[Step]) -> bool {
+pub(crate) fn rotates_after_a_restart(steps: &[Step]) -> bool {
     steps
         .iter()
         .position(|step| *step == Step::Restart)

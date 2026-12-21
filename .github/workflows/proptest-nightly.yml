@@ -161,11 +161,17 @@ jobs:
       # The bounded-exhaustive crash model (ADR-0966): every sequence of at
       # most RELATE_CRASH_DEPTH steps, every crash point, every crash image in
       # the stated bound. A depth, not a case count, so PROPTEST_CASES does not
-      # apply; the pull-request lane runs the default depth.
+      # apply to the exhaustive tiers; the pull-request lane runs the default
+      # depth. The binary's sampled tier (kills and power cuts over sequences of
+      # up to 10 transitions) does read the job's PROPTEST_CASES (1024) and
+      # PROPTEST_RNG_SEED.
       - name: recovery_crash_exhaustive (RELATE_CRASH_DEPTH=5)
         timeout-minutes: 60
         env:
           RELATE_CRASH_DEPTH: "5"
+          # The sampled tier's seed: a fixed one unless set, so the nightly
+          # draws new sequences each run (the run id names the seed).
+          PROPTEST_RNG_SEED: ${{ github.run_id }}
         run: cargo test -p relate-storage --test recovery_crash_exhaustive -- --nocapture
 
       - name: Upload proptest regression files

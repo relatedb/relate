@@ -45,6 +45,7 @@ mod cut;
 mod driver;
 mod explain;
 mod oracle;
+mod sampled;
 mod sut;
 
 use std::sync::Arc;
