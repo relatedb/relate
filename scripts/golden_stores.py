@@ -20,7 +20,7 @@ SIGKILL-ing a CLI that is running a long statement after its last tail
 commit, so no close-time checkpoint ever runs.
 
 Usage:
-  golden_stores.py produce VERSION [--out DIR] [--workdir DIR] [--keep-workdir]
+  golden_stores.py produce VERSION [--set NAME] [--out DIR] [--workdir DIR] [--keep-workdir]
   golden_stores.py verify  VERSION_DIR
 
 `produce` writes DIR/VERSION/ (default testdata/stores/); the workdir
@@ -28,6 +28,10 @@ Usage:
 unless --keep-workdir. `verify` recomputes every recorded file hash.
 
 Flags:
+  --set NAME        the store set to build: the default set, or `json-markers`
+                    (two JSON directories that carry the ontology and uuid
+                    `value_encoding` markers the default set does not); the
+                    json-markers set is written to DIR/VERSION-json-markers
   --out DIR         parent directory for the VERSION directory
                     (default: testdata/stores)
   --workdir DIR     scratch directory for the download (must not exist or be
@@ -197,7 +201,7 @@ STORES = [
     dict(name="bundle", path="bundle.rl", fmt="parquet", durability="full", tail="full",
          killed=False, queries="core",
          what="Single-file .rl bundle; the same content as `parquet`"),
-    dict(name="markdown", path="markdown", fmt="markdown", durability="full", tail="light",
+    dict(name="markdown", path="markdown", fmt="markdown", durability="full", tail="vault",
          killed=False, queries="light",
          what="Markdown vault with a small Tail graph (no schema statements)"),
     dict(name="tail-full", path="tail-full", fmt="parquet", durability="full", tail="full",
@@ -223,7 +227,24 @@ STORES = [
          what="Parquet directory; the ontology set and a node left in the WAL (SIGKILL)"),
 ]
 
-QUERY_SETS = {"core": CORE_QUERIES, "light": LIGHT_QUERIES, "ontology": ONTOLOGY_QUERIES}
+UUID_BASE = ["CREATE (:Ident {id: uuid('123e4567-e89b-12d3-a456-426614174000'), n: 1})"]
+UUID_QUERIES = {"idents": "MATCH (n:Ident) RETURN toString(n.id) AS id, n.n AS n ORDER BY n"}
+
+# The JSON codec stamps `value_encoding` by content: an ontology document is
+# 5 and a uuid property is 6 (the default set's JSON stores hold neither, so
+# they carry 4). One store each, produced by the same release.
+JSON_MARKER_STORES = [
+    dict(name="json-ontology", path="json-ontology", fmt="json", durability="full",
+         tail="ontology", killed=False, queries="ontology",
+         what="JSON directory with a stored ontology document (value_encoding 5)"),
+    dict(name="json-uuid", path="json-uuid", fmt="json", durability="full",
+         tail="uuid", killed=False, queries="uuid",
+         what="JSON directory with a uuid property (value_encoding 6)"),
+]
+STORE_SETS = {"default": STORES, "json-markers": JSON_MARKER_STORES}
+
+QUERY_SETS = {"core": CORE_QUERIES, "light": LIGHT_QUERIES, "ontology": ONTOLOGY_QUERIES,
+              "uuid": UUID_QUERIES}
 LONG_STATEMENT = "UNWIND range(1, 100000000000) AS x WITH x WHERE x < 0 RETURN count(*) AS c"
 DONE_MARKER = "golden-tail-done"
 
@@ -380,14 +401,23 @@ def statements_for(spec: dict) -> tuple[list[str], list[str], list[str]]:
     """(base, tail, extra CLI args) of one store. The base is always
     published by a clean close; the tail either joins it (clean store) or is
     left in the WAL by a SIGKILL (killed store)."""
-    if spec["queries"] == "ontology":
+    kind = spec["tail"]
+    if kind == "ontology":
         extra = ["--preview", "ontology", "--param", "ontology=" + json.dumps(
             json.dumps(ONTOLOGY_DOC, sort_keys=True, separators=(",", ":")))]
         tail = [ONTOLOGY_SET] + ONTOLOGY_TAIL
-        return (ONTOLOGY_BASE, tail, extra) if spec["killed"] else ([], [ONTOLOGY_SET] + ONTOLOGY_BASE + ONTOLOGY_TAIL, extra)
-    if spec["fmt"] == "markdown":
+        if spec["killed"]:
+            return ONTOLOGY_BASE, tail, extra
+        return [], [ONTOLOGY_SET] + ONTOLOGY_BASE + ONTOLOGY_TAIL, extra
+    if kind == "uuid":
+        return [], UUID_BASE, []
+    if kind == "vault":
         return [], VAULT_TAIL, []
-    return SCHEMA + GRAPH, TAIL if spec["tail"] == "full" else LIGHT_TAIL, []
+    if kind == "full":
+        return SCHEMA + GRAPH, TAIL, []
+    if kind == "light":
+        return SCHEMA + GRAPH, LIGHT_TAIL, []
+    raise GoldenError(f"no statement plan for store {spec['name']} (tail {kind!r})")
 
 
 def build_store(cli: Cli, spec: dict, store: Path) -> None:
@@ -419,6 +449,7 @@ def toml_str(value: str) -> str:
 
 
 def render(version: str, generation: str, release_sha: str, asset: str, stores: list[dict]) -> str:
+    used = {entry["spec"]["queries"] for entry in stores}
     out = [
         f"# Golden store set produced by the released relate {version}.",
         "# Written by scripts/golden_stores.py; never regenerated in place.",
@@ -431,6 +462,8 @@ def render(version: str, generation: str, release_sha: str, asset: str, stores: 
         "",
     ]
     for qname, queries in QUERY_SETS.items():
+        if qname not in used:
+            continue
         out.append(f"[queries.{qname}]")
         for key, query in queries.items():
             out.append(f"{key} = {toml_str(query)}")
@@ -483,7 +516,9 @@ def produce(args: argparse.Namespace) -> int:
     generation = GENERATIONS.get(version)
     if generation is None:
         raise GoldenError(f"no format generation recorded for {version} (GENERATIONS)")
-    target = Path(args.out) / version
+    set_stores = STORE_SETS[args.set]
+    suffix = "" if args.set == "default" else f"-{args.set}"
+    target = Path(args.out) / f"{version}{suffix}"
     if target.exists():
         raise GoldenError(f"{target} exists: a golden set is never regenerated in place")
     own_workdir = args.workdir is None
@@ -502,8 +537,10 @@ def produce(args: argparse.Namespace) -> int:
             raise GoldenError(f"downloaded binary reports {reported!r}, expected {version}")
         built = workdir / "built"
         built.mkdir()
+        for spec in set_stores:
+            statements_for(spec)  # an unknown corpus fails here, typed, before any build
         stores = []
-        for spec in STORES:
+        for spec in set_stores:
             store = built / spec["path"]
             build_store(cli, spec, store)
             preview = "ontology" if spec["queries"] == "ontology" else None
@@ -529,7 +566,7 @@ def check_answers_agree(stores: list[dict]) -> None:
     by_content: dict[tuple, dict] = {}
     for entry in stores:
         spec = entry["spec"]
-        if spec["tail"] == "full" and spec["fmt"] != "markdown":
+        if spec["tail"] == "full":
             key = ("core",)
         elif spec["queries"] == "ontology":
             key = ("ontology",)
@@ -557,6 +594,7 @@ def main(argv: list[str]) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("produce")
     p.add_argument("version")
+    p.add_argument("--set", choices=sorted(STORE_SETS), default="default")
     p.add_argument("--out", default=str(DEFAULT_OUT))
     p.add_argument("--workdir")
     p.add_argument("--keep-workdir", action="store_true")

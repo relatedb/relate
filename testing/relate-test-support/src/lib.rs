@@ -227,6 +227,7 @@ pub const GOLDEN_STORE_SETS: &[&str] = &["v0.8.0", "v0.16.0"];
 /// set edits this list.
 pub const GOLDEN_RECORDED_SETS: &[(&str, &str)] = &[
     ("v1.7.0", "v1.7.0/GOLDEN.toml"),
+    ("v1.7.0-json-markers", "v1.7.0-json-markers/GOLDEN.toml"),
     (
         "v1.5.0-checkpoint-only",
         "GOLDEN-v1.5.0-checkpoint-only.toml",

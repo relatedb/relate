@@ -27,10 +27,7 @@ const PENDING: &[Marker] = &[Marker::ValueEncoding(value_encoding::BYTES_VERSION
 /// a set built to carry it (the JSON codec's ontology and uuid encodings).
 /// A ratchet, not a promise: it may only shrink, and each entry goes when a
 /// release-built set carries the marker.
-const RELEASED_UNCOVERED: &[Marker] = &[
-    Marker::ValueEncoding(value_encoding::ONTOLOGY_VERSION),
-    Marker::ValueEncoding(value_encoding::UUID_VERSION),
-];
+const RELEASED_UNCOVERED: &[Marker] = &[];
 
 /// Every marker the registry says this binary writes. The experimental
 /// legacy manifest pair (3, 4) is the experimental codecs' and is left out

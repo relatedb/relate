@@ -207,6 +207,17 @@ stores; a tail store publishes its tail at close, as the producing release
 does too), and a first commit that migrates the store and reopens, all
 against the recorded answers.
 
+## v1.7.0-json-markers/
+
+Two JSON directories written by the same released `v1.7.0` CLI
+(`scripts/golden_stores.py produce v1.7.0 --set json-markers`) for the
+`value_encoding` markers the `v1.7.0` set does not carry: `json-ontology/`
+holds a stored ontology document (`value_encoding` 5, `RELATE_PREVIEW=
+ontology`) and `json-uuid/` a node with a uuid property (`value_encoding`
+6). The JSON codec stamps the marker by content, so the default set's JSON
+stores, which hold neither, carry 4. Opened by the same leg-A test through
+`GOLDEN_RECORDED_SETS`; never regenerated in place.
+
 ## Adding a golden set for a new format generation
 
 A change that makes the engine write a new format marker (a manifest

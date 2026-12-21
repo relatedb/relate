@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import json
 import tomllib
 import unittest
 from pathlib import Path
@@ -215,11 +216,35 @@ class CommittedSet(unittest.TestCase):
         self.assertEqual(record["set"]["generation"], golden.GENERATIONS["v1.7.0"])
 
     def test_a_set_is_never_regenerated_in_place(self) -> None:
-        args = golden.argparse.Namespace(
-            version="v1.7.0", out=str(self.set_dir.parent), workdir=None,
-            keep_workdir=False, repo=golden.DEFAULT_REPO)
-        with self.assertRaisesRegex(golden.GoldenError, "never regenerated in place"):
-            golden.produce(args)
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / "v1.7.0").mkdir()
+        with mock.patch("sys.stderr") as err:
+            code = golden.main(["produce", "v1.7.0", "--out", str(tmp)])
+        self.assertEqual(code, 1)
+        self.assertIn("never regenerated in place", "".join(c.args[0] for c in err.write.call_args_list))
+
+    def test_every_spec_of_every_set_has_a_statement_plan(self) -> None:
+        for name, stores in golden.STORE_SETS.items():
+            for spec in stores:
+                with self.subTest(set=name, store=spec["name"]):
+                    golden.statements_for(spec)
+        with self.assertRaises(golden.GoldenError):
+            golden.statements_for({"name": "x", "tail": "nonesuch", "killed": False})
+
+    def test_every_extra_set_is_recorded_beside_the_default_and_carries_its_markers(self) -> None:
+        markers = {"json-ontology": 5, "json-uuid": 6}
+        for name, stores in golden.STORE_SETS.items():
+            if name == "default":
+                continue
+            directory = self.set_dir.parent / f"{self.set_dir.name}-{name}"
+            record = tomllib.loads((directory / "GOLDEN.toml").read_text())
+            self.assertEqual(set(record["stores"]), {s["name"] for s in stores})
+            self.assertEqual(record["set"]["generation"], golden.GENERATIONS[self.set_dir.name])
+            for store in stores:
+                graph = json.loads((directory / store["path"] / "graph.json").read_text())
+                self.assertEqual(graph["value_encoding"], markers[store["name"]], store["name"])
+            self.assertEqual(self.run_verify(directory), 0)
 
 
 if __name__ == "__main__":
