@@ -23,6 +23,11 @@ so re-check it against the files when it matters.
   a `-draft` suffix while a PR is a draft, so the flip does not cancel the
   draft run still in flight; a new push in the same state cancels its
   predecessor.
+- **Lint** and **Lint (all features)** (ready PRs) run in parallel: the first is
+  fmt, workspace clippy with default features and the xtask gates; the second
+  is workspace clippy with every non-Vortex feature on (`scripts/clippy-all-features.sh`, ADR-0963), so code behind an
+  optional feature is linted too. The list drops `default`, `relate-python`,
+  and any feature that is, or enables, a Vortex one.
 - **Doc-only changes** skip the code lanes in `ci.yml` (`code=false`) at any
   state.
 

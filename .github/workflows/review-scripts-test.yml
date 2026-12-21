@@ -86,6 +86,9 @@ jobs:
       - name: Run the PR review digest suite
         run: python3 scripts/tests/test_pr_review_digest.py
 
+      - name: Check the all-features clippy feature list
+        run: python3 scripts/tests/test_non_vortex_features.py
+
       - name: Check releases.json skeleton contract
         run: python3 scripts/compare-releases-json-skeletons.py
 

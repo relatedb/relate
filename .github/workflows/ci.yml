@@ -428,6 +428,39 @@ jobs:
         if: always() && runner.os == 'Linux'
         run: scripts/report-disk.sh
 
+  # Workspace clippy with every non-Vortex feature on (ADR-0963), parallel to
+  # `lint` so the extra run does not lengthen it: PR wall time is set by
+  # the test lanes, which this sits under. Own rust-cache key (the feature
+  # set builds different artifacts than lint's).
+  lint-features:
+    name: Lint (all features)
+    needs: [changes, sonic-init]
+    # Waits for ready-for-review like `lint`.
+    if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    # Checkout, the gosonic artifact download, and the Sonic stage's
+    # token-authenticated release downloads.
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: ./.github/actions/gosonic
+        with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
+          stage: lint-features
+          # Plain per-job key, mold and sccache off, as for `lint`.
+          rust-cache: "true"
+          sccache: "false"
+          mold: "false"
+          cache-target: lint-features
+
+      - name: Disk headroom (telemetry)
+        if: always() && runner.os == 'Linux'
+        run: scripts/report-disk.sh
+
   test:
     name: Test (${{ matrix.os }} / ${{ matrix.shard.name }})
     # One Sonic test stage per shard. The crate lists for each shard live in

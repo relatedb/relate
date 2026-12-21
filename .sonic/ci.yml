@@ -114,6 +114,7 @@ suites:
     - loadtest-smoke
   full-test:
     - lint
+    - lint-features
     - test
     - feature-bundles
     - stack-release
@@ -178,6 +179,21 @@ stages:
       - cargo xtask check-unsafe
       - python3 scripts/keyword_symbolic_name_probe.py --summary
       - python3 scripts/check-os-matrix.py
+
+  # The all-features clippy run (ADR-0963), its own stage so CI runs it as a
+  # job parallel to `lint`: code behind an optional feature is never linted
+  # by the default run. The feature list comes from
+  # scripts/non_vortex_features.py, which leaves out Vortex features
+  # (excluded from the gates like the vortex lab).
+  lint-features:
+    runner: sonic-rust
+    before: *before-rust
+    environment:
+      <<: *cargo-env
+      CARGO_TARGET_DIR: /cargo-target/lint-features
+    volumes: *cargo-cache
+    commands:
+      - bash scripts/clippy-all-features.sh
 
   test:
     runner: sonic-rust
