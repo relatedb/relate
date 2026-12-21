@@ -34,7 +34,10 @@ use super::{
 mod incremental;
 
 pub(super) use incremental::prepare_incremental;
-use incremental::{resolve_unchanged_bodies, retain_untouched_embeddings, Decline, RekeyPlan};
+use incremental::{
+    changes_since_partial, resolve_unchanged_bodies, retain_untouched_embeddings, Decline,
+    RekeyPlan,
+};
 
 /// The checkpoint's wall clock, read once by the orchestrator — the
 /// derived views stay pure over plan + changes (the changelog's date
@@ -321,14 +324,15 @@ fn plan_node(
 /// Outgoing link lists by source node id, then relationship type.
 type LinksByStart = BTreeMap<i64, BTreeMap<String, Vec<md::LinkEntry>>>;
 
-#[derive(Clone, Copy)]
-enum Scope<'a> {
+/// The nodes a render covers: every node (a full encode) or the rekeyed,
+/// dirty and new ones (an incremental encode).
+enum Scope {
     All,
-    Only(&'a BTreeSet<i64>),
+    Only(BTreeSet<i64>),
 }
 
-impl Scope<'_> {
-    fn contains(self, id: i64) -> bool {
+impl Scope {
+    fn contains(&self, id: i64) -> bool {
         match self {
             Self::All => true,
             Self::Only(ids) => ids.contains(&id),
@@ -339,7 +343,7 @@ impl Scope<'_> {
 fn build_links_for(
     relationships: &[EncodeRel],
     plans: &BTreeMap<i64, NodePlan>,
-    scope: Scope<'_>,
+    scope: &Scope,
 ) -> Result<LinksByStart> {
     let mut links_by_start: LinksByStart = BTreeMap::new();
     for rel in relationships {
@@ -389,7 +393,7 @@ struct RenderContext<'a> {
     vector_props: &'a BTreeSet<(String, String)>,
     rel_types: &'a BTreeSet<String>,
     bodies: &'a MarkdownBodyProperties,
-    scope: Scope<'a>,
+    scope: &'a Scope,
 }
 
 fn node_embeddings<'a>(
@@ -528,6 +532,61 @@ impl<'a> ExistingMap<'a> {
         )
     }
 
+    /// Full encodes honour a changed body-property set; an incremental
+    /// one declines to the full path when it would change.
+    fn resolve_bodies(
+        &self,
+        explicit_bodies: Option<&MarkdownBodyProperties>,
+        previous: &MarkdownBodyProperties,
+    ) -> std::result::Result<super::ResolvedBodies, Decline> {
+        match self {
+            Self::Loaded(_) => Ok(super::resolve_bodies(explicit_bodies, previous)?),
+            Self::PathOnly { .. } => resolve_unchanged_bodies(explicit_bodies, previous),
+        }
+    }
+
+    /// An incremental encode cannot re-learn the schema: a changed one
+    /// declines to the full path.
+    fn require_learned_unchanged(
+        &self,
+        learned: &LearnedSchema,
+        previous: &LearnedSchema,
+    ) -> std::result::Result<(), Decline> {
+        match self {
+            Self::Loaded(_) => Ok(()),
+            Self::PathOnly { .. } if learned != previous => Err(Decline::Fallback),
+            Self::PathOnly { .. } => Ok(()),
+        }
+    }
+
+    /// The render scope and the embeddings carried over: a full encode
+    /// renders every node; an incremental one renders the rekeyed, dirty
+    /// and new ones and keeps the rest's embeddings.
+    fn render_set(
+        &self,
+        nodes: &[EncodeNode],
+        rels: &[EncodeRel],
+        plans: &BTreeMap<i64, NodePlan>,
+        previous_embeddings: &BTreeMap<EmbeddingKey, Json>,
+        vector_properties: &BTreeSet<(String, String)>,
+    ) -> std::result::Result<(Scope, BTreeMap<EmbeddingKey, Json>), Decline> {
+        match self {
+            Self::Loaded(_) => Ok((Scope::All, BTreeMap::new())),
+            Self::PathOnly { files, dirty_nodes } => {
+                let rekey = RekeyPlan::from_plans(nodes, rels, plans);
+                let render_set = rekey.render_set(nodes, plans, dirty_nodes, files);
+                let embeddings = retain_untouched_embeddings(
+                    previous_embeddings,
+                    nodes,
+                    plans,
+                    &render_set,
+                    vector_properties,
+                )?;
+                Ok((Scope::Only(render_set), embeddings))
+            }
+        }
+    }
+
     fn folded_paths(&self) -> BTreeSet<String> {
         match self {
             Self::Loaded(files) => folded_paths(files.keys().copied()),
@@ -558,41 +617,22 @@ fn encode_with(
     let super::ResolvedBodies {
         materialized: bodies,
         recorded,
-    } = match &existing {
-        ExistingMap::Loaded(_) => super::resolve_bodies(explicit_bodies, &record.bodies)?,
-        ExistingMap::PathOnly { .. } => resolve_unchanged_bodies(explicit_bodies, &record.bodies)?,
-    };
+    } = existing.resolve_bodies(explicit_bodies, &record.bodies)?;
     let learned = regenerate_learned(&record.learned, nodes, rels, &bodies)?;
-    if matches!(existing, ExistingMap::PathOnly { .. }) && learned != record.learned {
-        return Err(Decline::Fallback);
-    }
+    existing.require_learned_unchanged(&learned, &record.learned)?;
 
     let existing_folded = existing.folded_paths();
     let plans = plan_node_files(nodes, &learned, &existing_folded, &bodies)?;
 
-    let render_set;
-    let (scope, mut embeddings) = match &existing {
-        ExistingMap::Loaded(_) => (Scope::All, BTreeMap::new()),
-        ExistingMap::PathOnly { files, dirty_nodes } => {
-            let rekey = RekeyPlan::from_plans(nodes, rels, &plans);
-            render_set = rekey.render_set(nodes, &plans, dirty_nodes, files);
-            let embeddings = retain_untouched_embeddings(
-                &record.embeddings,
-                nodes,
-                &plans,
-                &render_set,
-                vector_properties,
-            )?;
-            (Scope::Only(&render_set), embeddings)
-        }
-    };
+    let (scope, mut embeddings) =
+        existing.render_set(nodes, rels, &plans, &record.embeddings, vector_properties)?;
 
-    let links_by_start = build_links_for(rels, &plans, scope)?;
+    let links_by_start = build_links_for(rels, &plans, &scope)?;
     let ctx = RenderContext {
         vector_props: vector_properties,
         rel_types: &learned.rel_types,
         bodies: &bodies,
-        scope,
+        scope: &scope,
     };
     let rendered = render_node_files(nodes, &plans, links_by_start, &ctx, &mut embeddings)?;
     let planned_paths: BTreeSet<&str> = plans.values().map(|plan| plan.path.as_str()).collect();
@@ -675,28 +715,4 @@ fn changes_since_loaded(
     }
     append_removed(existing.keys().copied(), planned_paths, &mut changes);
     changes
-}
-
-fn changes_since_partial(
-    existing: &BTreeMap<String, ExistingFile<'_>>,
-    planned_paths: &BTreeSet<&str>,
-    rendered: &BTreeMap<String, Vec<u8>>,
-) -> std::result::Result<Vec<views::Change>, Decline> {
-    let mut changes = Vec::new();
-    for (path, bytes) in rendered {
-        match existing.get(path.as_str()) {
-            None => changes.push(views::Change::Added(path.clone())),
-            Some(ExistingFile::PathOnly) => return Err(Decline::Fallback),
-            Some(ExistingFile::Loaded(current)) if *current != bytes.as_slice() => {
-                changes.push(views::Change::Changed(path.clone()));
-            }
-            Some(ExistingFile::Loaded(_)) => {}
-        }
-    }
-    append_removed(
-        existing.keys().map(String::as_str),
-        planned_paths,
-        &mut changes,
-    );
-    Ok(changes)
 }

@@ -8,8 +8,12 @@ use serde_json::Value as Json;
 
 use super::super::label_keys::LabelKeyPlan;
 use super::super::record::{EmbeddingKey, LearnedSchema, MarkdownRecord};
+use super::super::views;
 use super::super::{MarkdownBodyProperties, NodePlan, ResolvedBodies};
-use super::{derive_node, folded_paths, is_rekeyed, node_embeddings, planned_path, primary_label};
+use super::{
+    append_removed, derive_node, folded_paths, is_rekeyed, node_embeddings, planned_path,
+    primary_label,
+};
 
 pub(super) enum Decline {
     Fallback,
@@ -238,4 +242,28 @@ pub(super) fn retain_untouched_embeddings(
         retained.insert(entry_key.clone(), value.clone());
     }
     Ok(retained)
+}
+
+pub(super) fn changes_since_partial(
+    existing: &BTreeMap<String, ExistingFile<'_>>,
+    planned_paths: &BTreeSet<&str>,
+    rendered: &BTreeMap<String, Vec<u8>>,
+) -> std::result::Result<Vec<views::Change>, Decline> {
+    let mut changes = Vec::new();
+    for (path, bytes) in rendered {
+        match existing.get(path.as_str()) {
+            None => changes.push(views::Change::Added(path.clone())),
+            Some(ExistingFile::PathOnly) => return Err(Decline::Fallback),
+            Some(ExistingFile::Loaded(current)) if *current != bytes.as_slice() => {
+                changes.push(views::Change::Changed(path.clone()));
+            }
+            Some(ExistingFile::Loaded(_)) => {}
+        }
+    }
+    append_removed(
+        existing.keys().map(String::as_str),
+        planned_paths,
+        &mut changes,
+    );
+    Ok(changes)
 }
