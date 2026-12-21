@@ -34,7 +34,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Callable
 
-SCHEMA = 1
+SCHEMA = 2
 PAGE = 100
 FAST_GATE = "CI gate (draft)"
 FULL_GATE = "CI gate"
@@ -176,24 +176,30 @@ def main_coverage(runs: list[dict]) -> dict:
 # ---- M1, M3: per job -------------------------------------------------------
 
 def job_stats(jobs_by_run: list[tuple[dict, list[dict]]]) -> dict:
-    """Failures count only in a run that was not cancelled: a cancelled run's
-    aggregate gate job reports failure without any lane being red."""
+    """Per job name, over the sampled runs only (so `red` is a count in a
+    red-heavy sample, never a rate). A skipped job is counted apart and has
+    no wall time; the percentiles are over timed passing runs, `timed` is
+    their n. A cancelled run's aggregate gate job reports failure without
+    any lane being red, so a cancelled run is not read at all."""
     stats: dict[str, dict] = {}
     for run, jobs in jobs_by_run:
-        run_kind = classify(run["conclusion"])
+        if classify(run["conclusion"]) == "superseded":
+            continue
         for job in jobs:
             name = job["name"].split(" (")[0]
-            s = stats.setdefault(name, {"runs": 0, "red": 0, "wall": []})
-            if run_kind == "superseded":
+            s = stats.setdefault(name, {"sampled": 0, "red": 0, "skipped": 0, "wall": []})
+            s["sampled"] += 1
+            if job["conclusion"] == "skipped":
+                s["skipped"] += 1
                 continue
-            s["runs"] += 1
             kind = classify(job["conclusion"])
             s["red"] += kind == "red"
             if kind == "pass" and job.get("started_at") and job.get("completed_at"):
                 s["wall"].append(minutes(ts(job["started_at"]), ts(job["completed_at"])))
     return {
-        n: {"runs": s["runs"], "red": s["red"], "wall_p50_min": pct(s["wall"], .5), "wall_p90_min": pct(s["wall"], .9)}
-        for n, s in sorted(stats.items()) if s["runs"]
+        n: {"sampled": s["sampled"], "red": s["red"], "skipped": s["skipped"], "timed": len(s["wall"]),
+            "wall_p50_min": pct(s["wall"], .5), "wall_p90_min": pct(s["wall"], .9)}
+        for n, s in sorted(stats.items())
     }
 
 
@@ -269,11 +275,12 @@ def collect(fetch: Fetch, days: int, now: dt.datetime, max_job_runs: int = 40, m
 
     phase(f"runs listed: {len(main_runs)} main, {len(pr_runs)} pull_request, {len(other)} all workflows")
 
-    def sample_jobs(runs: list[dict]) -> list[tuple[dict, list[dict]]]:
+    def sample_jobs(runs: list[dict], sample: dict) -> list[tuple[dict, list[dict]]]:
         done = [r for r in runs if r["status"] == "completed" and classify(r["conclusion"]) != "superseded"]
         red = [r for r in done if classify(r["conclusion"]) == "red"][-max_red_runs:]
         green = [r for r in done if classify(r["conclusion"]) == "pass"][-max_job_runs:]
         picked = red + green
+        sample.update(red_runs=len(red), passing_runs=len(green), completed_runs=len(done))
         notes.append(f"jobs read for the newest {len(red)} red and {len(green)} passing runs of {len(done)} completed")
         out = []
         for r in picked:
@@ -283,9 +290,11 @@ def collect(fetch: Fetch, days: int, now: dt.datetime, max_job_runs: int = 40, m
             out.append((r, paged(fetch, f"actions/runs/{r['id']}/jobs?filter=latest", "jobs")))
         return out
 
-    main_jobs = sample_jobs(main_runs)
+    main_sample: dict = {}
+    pr_sample: dict = {}
+    main_jobs = sample_jobs(main_runs, main_sample)
     phase("main jobs read")
-    pr_jobs = sample_jobs(pr_runs)
+    pr_jobs = sample_jobs(pr_runs, pr_sample)
     phase("pull request jobs read")
     stages = []
     # Closed PRs newest-updated first: stop at the first page that is entirely older than the window.
@@ -308,9 +317,9 @@ def collect(fetch: Fetch, days: int, now: dt.datetime, max_job_runs: int = 40, m
         "schema": SCHEMA, "generated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "window_days": days,
         "notes": notes,
         "workflows_main": workflow_rates(other),
-        "ci_main": {"coverage": main_coverage(main_runs), "jobs": job_stats(main_jobs)},
+        "ci_main": {"coverage": main_coverage(main_runs), "sample": main_sample, "jobs": job_stats(main_jobs)},
         "ci_pull_request": {"workflows": workflow_rates([dict(r, name="CI (pull_request)") for r in pr_runs]),
-                            "jobs": job_stats(pr_jobs)},
+                            "sample": pr_sample, "jobs": job_stats(pr_jobs)},
         "prs": {"merged": len(stages), "total_min_p50": pct(totals, .5), "total_min_p90": pct(totals, .9), "stages": stages},
         "not_in_v1": ["M7 findings by severity per bot", "M8 ruleset would-have-blocked (needs REPO_POLICY_TOKEN)",
                       "M9 escapes (needs the bug corpus)", "tier escapes (needs the verify-local check table)"],
@@ -328,9 +337,15 @@ def render(m: dict) -> str:
     for n, w in m["workflows_main"].items():
         lines.append(f"| {n} | {w['shas']} | {w['red']} | {w['superseded_only']} | {w['flake']} | {w['reattempted']} |")
     for title, key in (("CI jobs on main", "ci_main"), ("CI jobs on pull requests", "ci_pull_request")):
-        lines += ["", f"## {title} (runs not cancelled; wall of passing runs)", "", "| job | runs | red | p50 min | p90 min |", "| --- | --- | --- | --- | --- |"]
+        sm = m[key]["sample"]
+        lines += ["", f"## {title} (runs not cancelled)", "",
+                  f"Sampled: the newest {sm['red_runs']} red + {sm['passing_runs']} passing of {sm['completed_runs']} completed runs. "
+                  "Red runs are over-sampled, so `red` is a count in this sample, never a rate; the percentiles are over timed passing runs (`timed` is their n), skipped jobs are counted apart.",
+                  "", "| job | sampled | red | skipped | timed | p50 min | p90 min |", "| --- | --- | --- | --- | --- | --- | --- |"]
         for n, j in m[key]["jobs"].items():
-            lines.append(f"| {n} | {j['runs']} | {j['red']} | {j['wall_p50_min']} | {j['wall_p90_min']} |")
+            p50 = "n/a" if j["wall_p50_min"] is None else j["wall_p50_min"]
+            p90 = "n/a" if j["wall_p90_min"] is None else j["wall_p90_min"]
+            lines.append(f"| {n} | {j['sampled']} | {j['red']} | {j['skipped']} | {j['timed']} | {p50} | {p90} |")
     p = m["prs"]
     lines += ["", f"## Merged PRs (M5, M6): {p['merged']} PRs, opened to merged p50 {p['total_min_p50']} min, p90 {p['total_min_p90']} min", "",
               "| PR | total | " + " | ".join(("to_merge" if k == "merged" else k) for k in STAGES[1:]) + " |", "| --- | --- | " + " | ".join("---" for _ in STAGES[1:]) + " |"]

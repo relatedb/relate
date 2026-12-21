@@ -23,8 +23,8 @@ Exit 0 when the files are written; 2 when a read failed (the endpoint is named; 
 
 | Metric | Source |
 | --- | --- |
-| Red and flake rate per workflow and job, main and pull requests | `actions/workflows/ci.yml/runs`, `actions/runs/{id}/jobs`. Only a `failure` conclusion is red; a cancelled run is superseded |
-| p50 and p90 wall of passing jobs | job `started_at` and `completed_at` |
+| Red and flake rate per workflow (all runs), and red counts per job (sampled runs only: the job tables name the sample and carry no rate), main and pull requests | `actions/workflows/ci.yml/runs`, `actions/runs/{id}/jobs`. Only a `failure` conclusion is red; a cancelled run is superseded |
+| p50 and p90 wall of timed passing jobs, with their n (`timed`); skipped jobs are counted apart and print `n/a` | job `started_at` and `completed_at` |
 | Main coverage: next completed run passed, push to verdict delay, commits covered per failing verdict | the main push run list, sorted by creation time |
 | Per merged PR: stage durations and head changes per stage | `pulls/{n}`, `issues/{n}/timeline`, `commits/{head}/check-runs` (`CI gate (draft)`, `CI gate`, the three review checks) |
 

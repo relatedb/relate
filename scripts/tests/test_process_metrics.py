@@ -83,8 +83,32 @@ class JobStats(unittest.TestCase):
         bad = (run(3, 9, "failure"), [self.job("Test (linux / a)", "failure", 0, 3)])
         s = pm.job_stats([cancelled, ok, bad])
         self.assertNotIn("CI gate", s)
-        self.assertEqual((s["Test"]["runs"], s["Test"]["red"]), (3, 1))
+        self.assertEqual((s["Test"]["sampled"], s["Test"]["red"]), (3, 1))
         self.assertEqual(s["Test"]["wall_p50_min"], 14.0)
+
+    def test_a_skipped_job_is_counted_apart_and_never_timed(self):
+        runs = [
+            (run(1, 0, "success"), [self.job("Draft smoke", "skipped", 0, 0), self.job("Test (a)", "success", 0, 8)]),
+            (run(2, 5, "success"), [self.job("Draft smoke", "skipped", 0, 0), self.job("Test (a)", "success", 0, 12)]),
+        ]
+        s = pm.job_stats(runs)
+        self.assertEqual((s["Draft smoke"]["sampled"], s["Draft smoke"]["skipped"], s["Draft smoke"]["timed"]), (2, 2, 0))
+        self.assertIsNone(s["Draft smoke"]["wall_p50_min"])
+        self.assertEqual((s["Test"]["timed"], s["Test"]["skipped"]), (2, 0))
+
+    def test_the_rendered_table_names_the_sample_and_marks_untimed_jobs_n_a(self):
+        runs = [(run(1, 0, "success"), [self.job("Draft smoke", "skipped", 0, 0), self.job("Test (a)", "success", 0, 8)])]
+        sample = {"red_runs": 0, "passing_runs": 1, "completed_runs": 217}
+        jobs = pm.job_stats(runs)
+        side = {"coverage": {}, "sample": sample, "jobs": jobs}
+        m = {"window_days": 7, "generated_at": "t", "notes": [], "not_in_v1": [], "ci_main": side, "ci_pull_request": side,
+             "workflows_main": {}, "prs": {"merged": 0, "total_min_p50": None, "total_min_p90": None, "stages": []}}
+        m["ci_main"] = dict(side, coverage={"pushes": 0, "outcomes": {}, "green_share": None, "delay_min": {}, "commits_covered_per_failing_verdict": []})
+        text = pm.render(m)
+        self.assertIn("the newest 0 red + 1 passing of 217 completed runs", text)
+        self.assertIn("never a rate", text)
+        self.assertIn("| Draft smoke | 1 | 0 | 1 | 0 | n/a | n/a |", text)
+        self.assertIn("| Test | 1 | 0 | 0 | 1 | 8.0 | 8.0 |", text)
 
 
 class PrStages(unittest.TestCase):
