@@ -66,6 +66,12 @@ nothing to pull — are protocol breaches that close the connection with
 `Neo.ClientError.Request.Invalid` (ADR-0314). See the
 [query-type example](examples/query_type.md).
 
+At 5.4 the ending summary of a statement that has notifications also carries
+a `statuses` list beside the legacy `notifications` list (ADR-0941): Neo4j's
+GQL status entries, so a driver's `gql_status_objects` reports the specific
+status (`01N50` for an unknown label, not a generic `01N42`). See the
+[GQL statuses example](examples/gql_statuses.md).
+
 Compatibility with the latest Neo4j is probed, not assumed: a boltkit
 wire probe and a one-time neo4rs 0.9.0-rc.10 driver probe compared
 every driver-visible behavior against **Neo4j 2026.09.0 (Community) at

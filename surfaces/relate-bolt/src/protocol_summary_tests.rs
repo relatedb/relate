@@ -218,6 +218,7 @@ fn the_ending_summary_renders_the_engine_phase_split_in_seconds() {
         Duration::from_millis(3),
         codec,
         &NotificationConfig::default(),
+        !result.rows.is_empty(),
     )
     .unwrap();
     let mut expected_keys = vec!["type", "t_first", "t_last"];

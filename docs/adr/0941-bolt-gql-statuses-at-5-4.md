@@ -22,14 +22,17 @@ ends a result as a `notifications` list of five-key entries (`code`,
 `title`, `description`, `severity`, `category`), and ADR-0484 negotiates
 Bolt 5.4, whose only notification shape is that legacy list.
 
-The Neo4j Python driver (6.1.0, the one verified) builds its GQL status
-objects in one of two ways. When the ending metadata carries a `statuses`
-list it reads it as sent. When it does not, it synthesizes one status object
-per legacy entry and cannot recover a specific status: the Python driver
-fixes `01N42` (warning, unknown warning) for severity `WARNING` and `03N42`
-(informational, unknown notification) otherwise, reading only `description`, `title`, `category`, `severity`,
-`position` and `neo4j_code` from the entry; the other official drivers are
-to be checked in the implementation change. A `gql_status` key added to a
+The Neo4j drivers build their GQL status objects in one of two ways. When
+the ending metadata carries a `statuses` list they read it as sent. When it
+does not, they synthesize one status object per legacy entry and cannot
+recover a specific status: the Python driver (6.1.0 and 5.28.8) fixes `01N42`
+(warning, unknown warning) for severity `WARNING` and `03N42` (informational,
+unknown notification) otherwise, reading only `description`, `title`,
+`category`, `severity`, `position` and `neo4j_code` from the entry. The Go
+driver (5.28.5 and 6.0.0) reads `statuses` the same way; the Java driver
+(5.28.5 and 6.3.0) reads it only at a newer Bolt version and keeps the
+legacy synthesis at 5.4, and the Python 5.15 and 4.4 drivers predate GQL
+status objects. A `gql_status` key added to a
 legacy entry is never read. The engine already knows the specific status of
 every notification it raises (`01N50`, `01N51`, `01N52` for an unknown label,
 relationship type and property key, and the rest of the vocabulary), and the
@@ -41,7 +44,8 @@ reads as `01N42` in a driver's `gql_status_objects`.
 1. **An additive `statuses` key on the ending SUCCESS.** The SUCCESS that
    ends a result (the PULL or DISCARD with `has_more == false`) carries a
    `statuses` list **only when the statement has notifications after the
-   ADR-0484 decision 8 filter**. A statement with no notifications sends
+   ADR-0484 decision 8 filter, and only on a 5.4 connection**; a 4.4
+   connection's summary is exactly what it was. A statement with no notifications sends
    exactly the ending summary it sends today, with no extra key, no extra
    work and no extra bytes.
 
@@ -76,7 +80,9 @@ reads as `01N42` in a driver's `gql_status_objects`.
 
 5. **No version change.** The negotiated version stays 5.4; no new version
    is offered. The key is additive and unknown ending-metadata keys are
-   ignored by every driver that does not read it.
+   ignored by every driver that does not read it; the implementation change
+   proves it against the official Python, Go and Java drivers, including a
+   driver that reads only the legacy list and a 4.4 driver.
 
 ## Consequences
 
@@ -91,13 +97,12 @@ reads as `01N42` in a driver's `gql_status_objects`.
   Notifications section stay true for the legacy list; the section gains the
   `statuses` key description and the protocol tests gain the new shape.
 - The shape is Neo4j's, but Neo4j sends `statuses` at newer Bolt versions;
-  at 5.4 it is a Relate extension that the Python driver reads without a
-  version check. A driver that gates the key by negotiated version keeps the legacy
-  synthesis and keeps reporting `01N42`; the specific status is still on the
-  legacy entry's `code`.
+  at 5.4 it is a Relate extension that the Python and Go drivers read without
+  a version check. A driver that gates the key by negotiated version (the
+  Java driver) keeps the legacy synthesis and keeps reporting `01N42`; the
+  specific status is still on the legacy entry's `code`.
 - The result status needs the row and column facts the ending SUCCESS
-  already has at the PULL; the implementation PR confirms this and, if a
-  fact is missing, that is a finding on this ADR.
+  already has at the PULL: the buffered result's column count and row count.
 
 ## Alternatives rejected
 

@@ -38,6 +38,13 @@ impl Dialect {
         self.version().speaks_5x()
     }
 
+    /// Whether the ending SUCCESS carries the `statuses` list beside the
+    /// legacy notifications (ADR-0941): a 5.x connection only, so a 4.4
+    /// connection's summary stays exactly what it was.
+    pub(crate) fn carries_gql_statuses(self) -> bool {
+        self.speaks_5x()
+    }
+
     /// Apply negotiated `patch_bolt` patches on Bolt 4.4 and return the
     /// HELLO SUCCESS metadata names; a no-op returning `None` on Bolt 5.4.
     pub(crate) fn negotiate_patches(

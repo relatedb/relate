@@ -749,6 +749,51 @@ impl Notification {
     pub fn operator_id(&self) -> Option<usize> {
         self.operator_id
     }
+
+    /// The Neo4j-shaped description: the instance detail with the effective
+    /// remedy folded in as ` (remedy: <remedy>)` (ADR-0363 decision 12).
+    /// The one spelling both the legacy `description` and a status entry's
+    /// `status_description` read, so the two cannot disagree.
+    pub fn folded_description(&self) -> String {
+        format!("{} (remedy: {})", self.description(), self.remedy())
+    }
+
+    /// The precedence class of the kind's GQLSTATUS (see
+    /// [`GqlStatusClass`]).
+    pub fn gql_status_class(&self) -> GqlStatusClass {
+        GqlStatusClass::of(self.gql_status())
+    }
+}
+
+/// The GQLSTATUS classes a status list orders by, in Neo4j's precedence:
+/// no data, then warnings, then success, then informational (ADR-0941
+/// decision 3). The derived `Ord` is that precedence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GqlStatusClass {
+    /// Class `02`: no data.
+    NoData,
+    /// Class `01`: a warning.
+    Warning,
+    /// Class `00`: successful completion, including the `00NA*` schema notes.
+    Success,
+    /// Class `03`: informational.
+    Informational,
+}
+
+impl GqlStatusClass {
+    /// The class of a GQLSTATUS value — its two-character class code. Every
+    /// status the engine sends is in the vocabulary or is one of the three
+    /// result statuses, all in these four classes (the vocabulary test pins
+    /// it), so another class is a broken invariant, not a value to default.
+    pub fn of(gql_status: &str) -> GqlStatusClass {
+        match gql_status.get(..2) {
+            Some("02") => GqlStatusClass::NoData,
+            Some("01") => GqlStatusClass::Warning,
+            Some("00") => GqlStatusClass::Success,
+            Some("03") => GqlStatusClass::Informational,
+            _ => panic!("GQLSTATUS {gql_status:?} is outside the classes 00, 01, 02 and 03"),
+        }
+    }
 }
 
 /// The engine-native notification keys (ADR-0363 decision 9) — the
@@ -773,6 +818,31 @@ pub mod notification_keys {
     pub const OPERATOR_ID: &str = "operator_id";
     /// The response envelope's always-present notification list.
     pub const NOTIFICATIONS: &str = "notifications";
+    /// The Bolt ending summary's GQL status list (ADR-0941).
+    pub const STATUSES: &str = "statuses";
+}
+
+/// The keys of one entry of the Bolt ending summary's `statuses` list and
+/// of its `diagnostic_record` (ADR-0941 decision 2) — Neo4j's spellings,
+/// single-sourced beside [`notification_keys`] whose `GQL_STATUS` and
+/// `TITLE` the entry shares.
+pub mod status_keys {
+    /// The entry's description text.
+    pub const STATUS_DESCRIPTION: &str = "status_description";
+    /// The notification code, on a notification entry only.
+    pub const NEO4J_CODE: &str = "neo4j_code";
+    /// The entry's diagnostic record map.
+    pub const DIAGNOSTIC_RECORD: &str = "diagnostic_record";
+    /// The record's default `OPERATION` key.
+    pub const OPERATION: &str = "OPERATION";
+    /// The record's default `OPERATION_CODE` key.
+    pub const OPERATION_CODE: &str = "OPERATION_CODE";
+    /// The record's default `CURRENT_SCHEMA` key.
+    pub const CURRENT_SCHEMA: &str = "CURRENT_SCHEMA";
+    /// A notification's severity inside the record.
+    pub const SEVERITY: &str = "_severity";
+    /// A notification's category inside the record.
+    pub const CLASSIFICATION: &str = "_classification";
 }
 
 /// The seven diagnostic fields of one notification's engine-native wire
@@ -854,11 +924,7 @@ pub fn notification_to_neo4j_entries(notification: &Notification) -> Vec<(&'stat
         (notification_keys::TITLE, notification.title().to_string()),
         (
             notification_keys::DESCRIPTION,
-            format!(
-                "{} (remedy: {})",
-                notification.description(),
-                notification.remedy()
-            ),
+            notification.folded_description(),
         ),
         (
             notification_keys::SEVERITY,

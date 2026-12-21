@@ -74,7 +74,13 @@ fn consume_buffered<W: Write>(
         Ok(()) => {
             *cursor += take;
             if *cursor == result.rows.len() {
-                Page::Ending(summary::ending(result, *streamed, codec, notifications)?)
+                Page::Ending(summary::ending(
+                    result,
+                    *streamed,
+                    codec,
+                    notifications,
+                    !result.rows.is_empty(),
+                )?)
             } else {
                 Page::HasMore
             }

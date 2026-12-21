@@ -107,6 +107,7 @@ python3 surfaces/relate-bolt/tests/python_driver_smoke.py
 python3 docs/api/bolt/examples/namespace.py
 python3 docs/api/bolt/examples/access_mode.py
 python3 docs/api/bolt/examples/query_type.py
+python3 docs/api/bolt/examples/gql_statuses.py
 python3 docs/api/bolt/examples/temporal_params.py
 python3 docs/api/bolt/examples/logon.py
 npm ci --prefix docs/api/bolt/examples/websocket

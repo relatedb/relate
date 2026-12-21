@@ -398,6 +398,9 @@ mod route_auth;
 #[path = "protocol_runtime_error_tests.rs"]
 mod runtime_error_tests;
 #[cfg(test)]
+#[path = "protocol_statuses_tests.rs"]
+mod statuses_tests;
+#[cfg(test)]
 #[path = "protocol_stream_tests.rs"]
 mod stream_tests;
 #[cfg(test)]

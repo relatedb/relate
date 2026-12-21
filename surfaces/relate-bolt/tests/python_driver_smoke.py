@@ -167,7 +167,36 @@ def notification_smoke(driver):
     assert entry["severity"] == "INFORMATION", entry
     assert entry["category"] == "PERFORMANCE", entry
     assert "(remedy: " in entry["description"], entry
-    print("notification smoke: ending summary carries the cartesian notification")
+    # ADR-0941: the ending summary also carries the `statuses` list, which
+    # the driver reads as sent for `gql_status_objects` — the engine's
+    # specific status per notification, the result status leading its
+    # precedence group (EXPLAIN has no columns: the omitted result).
+    assert [g.gql_status for g in summary.gql_status_objects] == ["00001", "03N90"], (
+        summary.gql_status_objects
+    )
+    cartesian_status = summary.gql_status_objects[1]
+    assert cartesian_status.is_notification, cartesian_status
+    assert cartesian_status.status_description == entry["description"], cartesian_status
+    # A warning keeps its own status, not the driver's generic 01N42.
+    _, summary, _ = driver.execute_query("EXPLAIN MATCH (n:NotALabel) RETURN n")
+    assert [g.gql_status for g in summary.gql_status_objects] == ["01N50", "00001"], (
+        summary.gql_status_objects
+    )
+    # A profiled statement streams its row: the result status is 00000
+    # (the streamed result reaches the summary with its rows already
+    # written, so the status comes from the stream, not the result).
+    _, summary, _ = driver.execute_query("PROFILE MATCH (a:Person), (b:City) RETURN a, b")
+    assert [g.gql_status for g in summary.gql_status_objects] == ["00000", "03N90"], (
+        summary.gql_status_objects
+    )
+    # A statement without notifications sends no list: the driver's own
+    # success status stands, nothing empty or malformed.
+    _, summary, _ = driver.execute_query("RETURN 1 AS n")
+    assert [g.gql_status for g in summary.gql_status_objects] == ["00000"], (
+        summary.gql_status_objects
+    )
+    print("notification smoke: ending summary carries the cartesian notification "
+          "and its GQL statuses")
 
 
 def assert_database_not_found(call, name):

@@ -290,6 +290,43 @@ than failing a legal driver value. A wrong-typed value or an unknown
 severity fails `Neo.ClientError.Request.Invalid`. Pinned by
 `surfaces/relate-bolt/tests/compat/scripts/protocol/notifications-filter.bolt`.
 
+### GQL statuses (ADR-0941)
+
+At 5.4 the ending SUCCESS of a statement that has notifications also
+carries a `statuses` list, right after `notifications` and before the
+plan pair. It is **omitted whenever `notifications` is** — a statement with
+no notifications (or whose notifications the filter dropped) sends neither
+key — and is never sent at 4.4, whose summary is exactly what it was. Each
+entry is a map in Neo4j's `statuses` shape, in this key order:
+
+| key | value |
+| --- | --- |
+| `gql_status` | the five-character GQLSTATUS: the notification kind's specific status (`01N50`, `01N51`, `01N52`, `03N90`, …) or the result status |
+| `status_description` | the notification's `description` text exactly as the legacy entry carries it, or the result status's note |
+| `neo4j_code` | the notification's `code` (notification entries only) |
+| `title` | the notification's `title` (notification entries only) |
+| `diagnostic_record` | a map: `OPERATION` (`""`), `OPERATION_CODE` (`"0"`), `CURRENT_SCHEMA` (`"/"`) and, for a notification, `_severity` and `_classification` (the legacy `severity` and `category`) |
+
+There is no `_position` key. The list always carries **one result status**,
+because a driver that reads `statuses` adds none of its own: `00000` when
+the result returned rows, `02000` (`note: no data`) when it has columns but
+returned no rows, `00001` (`note: successful completion - omitted result`)
+when the statement returns no columns (an `EXPLAIN`, a write without
+`RETURN`). Entries are ordered by Neo4j's precedence — no data, then
+warnings, then success (the result status leading, then the `00NA*` schema
+notes), then informational — with notification order kept inside a class.
+
+The legacy `notifications` list is unchanged: same key, five keys, order and
+filter. Both lists come from the one filtered notification list, so a
+`statuses` entry and its `notifications` entry cannot disagree. The Python
+(5.28.8 and 6.1.0) and Go (5.28.5 and 6.0.0) drivers surface `statuses` in
+`gql_status_objects` / `GqlStatusObjects()`; the Java driver (5.28.5 and
+6.3.0) and the Python 5.15 and 4.4 drivers keep reading the legacy list and
+are unaffected. Pinned by `surfaces/relate-bolt/src/protocol_statuses_tests.rs`
+and the three driver smokes (`tests/python_driver_smoke.py`,
+`go_driver_smoke`, `java_driver_smoke`); see the
+[GQL statuses example](examples/gql_statuses.md).
+
 ### Parameter value decoding (ADR-0177)
 
 A RUN's second field is a PackStream map of parameters. Scalars — `Null`,

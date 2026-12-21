@@ -96,6 +96,12 @@ impl ValueCodec {
         Self { dialect, namespace }
     }
 
+    /// Whether the connection's ending SUCCESS carries the `statuses` list
+    /// (ADR-0941), read from the one dialect fact.
+    pub(crate) fn carries_gql_statuses(self) -> bool {
+        self.dialect.carries_gql_statuses()
+    }
+
     /// The element id of node `id` when the structures carry one: the
     /// engine helper's string against the codec's namespace — the one
     /// source `elementId()` reads (ADR-0116 §7) — or the typed failure

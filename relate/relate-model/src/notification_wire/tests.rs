@@ -655,3 +655,47 @@ fn notification_list_serializes_in_order() {
         "Relate.Notification.Statement.EstimationMiss"
     );
 }
+
+/// Every kind's GQLSTATUS lands in one of the four classes a status list
+/// orders by (ADR-0941 decision 3), so `GqlStatusClass::of` never meets a
+/// vocabulary status it cannot classify; a warning severity is the warning
+/// class and an informational kind never is.
+#[test]
+fn every_vocabulary_status_has_a_precedence_class() {
+    for kind in NotificationKind::ALL.iter().copied() {
+        let class = GqlStatusClass::of(kind.gql_status());
+        assert_eq!(
+            class == GqlStatusClass::Warning,
+            kind.severity() == NotificationSeverity::Warning,
+            "{kind:?} ({}) severity and class disagree",
+            kind.gql_status()
+        );
+    }
+}
+
+#[test]
+fn gql_status_classes_order_by_neo4j_precedence() {
+    assert_eq!(GqlStatusClass::of("02000"), GqlStatusClass::NoData);
+    assert_eq!(GqlStatusClass::of("01N50"), GqlStatusClass::Warning);
+    assert_eq!(GqlStatusClass::of("00000"), GqlStatusClass::Success);
+    assert_eq!(GqlStatusClass::of("00NA0"), GqlStatusClass::Success);
+    assert_eq!(GqlStatusClass::of("03N90"), GqlStatusClass::Informational);
+    assert!(GqlStatusClass::NoData < GqlStatusClass::Warning);
+    assert!(GqlStatusClass::Warning < GqlStatusClass::Success);
+    assert!(GqlStatusClass::Success < GqlStatusClass::Informational);
+}
+
+/// The folded description is the one text the legacy `description` entry
+/// carries, so a status entry that reads it cannot drift.
+#[test]
+fn folded_description_is_the_legacy_description_entry() {
+    let notification = Notification::new(NotificationKind::CartesianProduct, "two patterns");
+    let entries = notification_to_neo4j_entries(&notification);
+    let legacy = &entries
+        .iter()
+        .find(|(key, _)| *key == notification_keys::DESCRIPTION)
+        .expect("the legacy entry carries a description")
+        .1;
+    assert_eq!(&notification.folded_description(), legacy);
+    assert!(legacy.contains("(remedy: "));
+}

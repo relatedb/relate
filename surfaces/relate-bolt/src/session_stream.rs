@@ -279,7 +279,15 @@ pub(super) fn consume_stream<W: Write>(
             namespace,
         } => {
             let codec = ValueCodec::new(dialect, namespace);
-            let metadata = summary::ending(&result, elapsed.snapshot(), codec, notifications)?;
+            // No batch was ever delivered: the rows, if any, are the
+            // buffered result's own.
+            let metadata = summary::ending(
+                &result,
+                elapsed.snapshot(),
+                codec,
+                notifications,
+                !result.rows.is_empty(),
+            )?;
             Ok(StreamConsume::Ended { conn, metadata })
         }
         StreamBody::Active {
@@ -335,11 +343,15 @@ pub(super) fn consume_stream<W: Write>(
                             Ending::Stalled => Ok(StreamConsume::Stalled { conn }),
                             Ending::Completed(result) => match *result {
                                 Ok(Executed::Rows(result)) => {
+                                    // This stream delivered batches, and a
+                                    // delivered batch is never empty, while
+                                    // the streamed result carries no rows.
                                     let metadata = summary::ending(
                                         &result,
                                         elapsed.snapshot(),
                                         codec,
                                         notifications,
+                                        true,
                                     )?;
                                     Ok(StreamConsume::Ended { conn, metadata })
                                 }

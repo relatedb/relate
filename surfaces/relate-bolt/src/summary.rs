@@ -11,7 +11,7 @@ use relate_model::wire::STAT_COUNTERS;
 
 use crate::fields::NotificationConfig;
 use crate::packstream::{encode_error, try_struct_msg, Pack};
-use crate::protocol_notification_summary::notifications_summary_pair;
+use crate::protocol_notification_summary::{notification_summary_pairs, ResultStatus};
 use crate::protocol_plan_summary::plan_summary_pair;
 use crate::value_codec::ValueCodec;
 
@@ -161,23 +161,34 @@ pub(crate) fn has_more() -> Metadata {
 /// when the list is empty or the filter dropped it all, and both keys are
 /// absent from RUN SUCCESS. A
 /// path-invariant break in the plan value is an engine contract break kept
-/// loud through the returned io error.
+/// loud through the returned io error. `rows_returned` is whether the
+/// result returned any row — the caller's fact, because a streamed result
+/// reaches here with its rows already written (`result.rows` is empty), so
+/// the `statuses` list's result status (ADR-0941) cannot read it off the
+/// result.
 pub(crate) fn ending(
     result: &QueryResult,
     t_last: Duration,
     codec: ValueCodec,
     notification_config: &NotificationConfig,
+    rows_returned: bool,
 ) -> std::io::Result<Metadata> {
     // The plan pair can fail (a path-invariant break), so build both pairs
     // before any metadata is assembled.
     let plan = plan_summary_pair(result.plan_root(), codec)?;
-    let notifications = notifications_summary_pair(result.notifications(), notification_config);
+    let notifications = notification_summary_pairs(
+        result.notifications(),
+        notification_config,
+        codec
+            .carries_gql_statuses()
+            .then(|| ResultStatus::of(result.header.columns.len(), rows_returned)),
+    );
     let bookmark = bookmark_entry(result.bookmark.as_deref());
     let stats = stats(&result.stats);
     let capacity = 12
         + usize::from(bookmark.is_some())
         + usize::from(stats.is_some())
-        + usize::from(notifications.is_some())
+        + notifications.len()
         + usize::from(plan.is_some());
     let mut metadata = Vec::with_capacity(capacity);
     metadata.extend(bookmark);
@@ -218,9 +229,7 @@ pub(crate) fn ending(
         "db",
         Pack::String(result.header.namespace.to_string()),
     ));
-    if let Some(pair) = notifications {
-        metadata.push(pair);
-    }
+    metadata.extend(notifications);
     if let Some(pair) = plan {
         metadata.push(pair);
     }

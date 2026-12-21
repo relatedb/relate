@@ -825,8 +825,8 @@ mod notification_wire;
 
 pub use notification_wire::{
     notification_keys, notification_to_neo4j_entries, notification_to_neo4j_json,
-    notification_to_wire_json, notifications_to_wire_json, Notification, NotificationCategory,
-    NotificationKind, NotificationSeverity,
+    notification_to_wire_json, notifications_to_wire_json, status_keys, GqlStatusClass,
+    Notification, NotificationCategory, NotificationKind, NotificationSeverity,
 };
 
 // ---------------------------------------------------------------------------
