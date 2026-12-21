@@ -30,11 +30,36 @@ pub(crate) struct PeerHop {
 /// copy of a search must never carry a node's hop list.
 #[derive(Default)]
 pub(crate) struct HopBuf {
-    pub(crate) ids: Vec<RelId>,
-    pub(crate) hops: Vec<PeerHop>,
+    pub(super) ids: Vec<RelId>,
+    pub(super) hops: Vec<PeerHop>,
 }
 
 impl HopBuf {
+    /// Clear the active window of resolved hops.
+    pub(crate) fn clear_window(&mut self) {
+        self.hops.clear();
+    }
+
+    /// Retain only hops matching the predicate within the active window.
+    pub(crate) fn retain_window(&mut self, f: impl FnMut(&PeerHop) -> bool) {
+        self.hops.retain(f);
+    }
+
+    /// Extend the active window with hops from a slice.
+    pub(crate) fn extend_window(&mut self, hops: &[PeerHop]) {
+        self.hops.extend_from_slice(hops);
+    }
+
+    /// Return the active window from `start`.
+    pub(crate) fn window(&self, start: usize) -> &[PeerHop] {
+        &self.hops[start..]
+    }
+
+    /// Length of the active window of hops.
+    pub(crate) fn window_len(&self) -> usize {
+        self.hops.len()
+    }
+
     /// The exact heap capacity in bytes retained by the hop and id buffers.
     pub(crate) fn retained_bytes(&self) -> u64 {
         crate::memory::vec_heap_exact(self.ids.capacity(), std::mem::size_of::<RelId>() as u64)

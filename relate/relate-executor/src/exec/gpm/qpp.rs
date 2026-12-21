@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use super::walk::{
     ChargeKind, ChargedList, Frame, FrameStack, QppExpansion, QppLevel, QppPhase, QppTrail, Seq,
+    StepFrame,
 };
 use super::*;
 use relate_ir::{PatternElement, QuantifiedPathPattern};
@@ -241,12 +242,12 @@ pub(super) fn qpp_entry<'a>(gctx: &GpmCtx<'_>, stack: &mut FrameStack<'a>) -> Re
             }));
             if let Some((index, state)) = continuation {
                 let charge = walk::gpm_state_bytes(&state);
-                stack.push(Frame::Step {
+                stack.push(Frame::Step(StepFrame {
                     seq: Seq::Top,
                     index,
                     state,
                     charge,
-                });
+                }));
             }
             Ok(())
         }
@@ -295,12 +296,12 @@ pub(super) fn qpp_entry<'a>(gctx: &GpmCtx<'_>, stack: &mut FrameStack<'a>) -> Re
                 charge,
             }));
             let charge = walk::gpm_state_bytes(&iter_start);
-            stack.push(Frame::Step {
+            stack.push(Frame::Step(StepFrame {
                 seq,
                 index: 1,
                 state: iter_start,
                 charge,
-            });
+            }));
             Ok(())
         }
         QppPhase::Body(qtrail) => {
@@ -366,11 +367,7 @@ pub(super) fn qpp_descend(
     // dispatches a frame once the rider halted — so this entry, like the
     // step arm's, relies on it.
     let GpmCtx { graph, params, .. } = *gctx;
-    // The owner level, accessed once: the read phase (the predicates,
-    // the reduce folds, the accumulators' extension) and the trail take
-    // all run under this one borrow — the child is built owned inside it
-    // and pushed after it ends.
-    let (expansion, count, next_reduces, mut qtrail, old_level_charge, old_qpp_bytes) = {
+    {
         let level = stack.qpp_level_mut(owner);
         // Quantifications never nest, so the iteration carries no
         // deferred claim of its own.
@@ -384,28 +381,14 @@ pub(super) fn qpp_descend(
         {
             return Ok(());
         }
-        gctx.walk.tallies.hop();
-        let mut next_reduces = level.reduces.clone();
-        if !advance_reduces(gctx, &mut next_reduces, &iteration.row)? {
-            return Ok(());
-        }
-        let QppPhase::Body(qtrail) = std::mem::replace(&mut level.phase, QppPhase::WaitingChild)
-        else {
-            unreachable!("the owner level holds its trail in Body while its body walks");
-        };
-        let old_charge = level.charge;
-        level.charge = 0;
-        let old_bytes = qtrail.retained_bytes();
-        (
-            level.expansion.clone(),
-            level.count,
-            next_reduces,
-            qtrail,
-            old_charge,
-            old_bytes,
-        )
-    };
-    stack.replace_charge(ChargeKind::FrameState, old_level_charge, 0);
+    }
+    gctx.walk.tallies.hop();
+    let mut next_reduces = stack.qpp_level_mut(owner).reduces.clone();
+    if !advance_reduces(gctx, &mut next_reduces, &iteration.row)? {
+        return Ok(());
+    }
+    let (expansion, count, mut qtrail) = stack.take_qpp_trail(owner);
+    let old_qpp_bytes = qtrail.retained_bytes();
     for i in 0..qtrail.lists.len() {
         let name = Arc::clone(&qtrail.lists[i].0);
         let val = if expansion
@@ -444,30 +427,10 @@ pub(super) fn qpp_descend(
     Ok(())
 }
 
-fn qpp_finish_level(stack: &mut FrameStack<'_>, parent: Option<usize>, mut qtrail: QppTrail) {
+fn qpp_finish_level(stack: &mut FrameStack<'_>, parent: Option<usize>, qtrail: QppTrail) {
     let Some(owner) = parent else {
         stack.sub_charge(ChargeKind::Qpp, qtrail.retained_bytes());
         return;
     };
-    let old_bytes = qtrail.retained_bytes();
-    let (new_bytes, old_charge, new_charge) = {
-        let parent_level = stack.qpp_level_mut(owner);
-        match parent_level.phase {
-            QppPhase::WaitingChild => {
-                qtrail.trail.nodes.truncate(parent_level.marks.0);
-                qtrail.trail.rels.truncate(parent_level.marks.1);
-                let target_len = parent_level.count as usize;
-                qtrail.truncate_lists(target_len);
-                let new_bytes = qtrail.retained_bytes();
-                let old_charge = parent_level.charge;
-                parent_level.phase = QppPhase::Body(qtrail);
-                let new_charge = parent_level.phase.state_charge();
-                parent_level.charge = new_charge;
-                (new_bytes, old_charge, new_charge)
-            }
-            _ => unreachable!("a descent-pushed level finishes on a WaitingChild parent"),
-        }
-    };
-    stack.replace_charge(ChargeKind::Qpp, old_bytes, new_bytes);
-    stack.replace_charge(ChargeKind::FrameState, old_charge, new_charge);
+    stack.restore_qpp_trail(owner, qtrail);
 }

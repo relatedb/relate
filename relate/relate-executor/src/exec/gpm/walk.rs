@@ -196,13 +196,15 @@ pub(super) struct QppLevel<'a> {
 }
 
 impl<'a> QppLevel<'a> {
-    /// One level descended from `parent`'s: the expansion-invariant half
-    /// carried whole (one clone), the level's own state the caller's.
-    /// The `owner` is the frame index the descent runs from — the child
-    /// returns its trail there when it finishes. The child's count and
-    /// truncation marks are derived here from the parent and the trail,
-    /// never passed beside them — the truncation point cannot disagree
-    /// with the trail it is built from.
+    pub(super) fn with_phase(mut self, phase: QppPhase) -> Self {
+        self.charge = phase.state_charge();
+        self.phase = phase;
+        self
+    }
+
+    /// One level descended from `expansion`: the count is advanced by the caller,
+    /// and the truncation marks are derived here from `qtrail` — the truncation point
+    /// cannot disagree with the trail it is built from.
     pub(super) fn descended(
         expansion: QppExpansion<'a>,
         owner: usize,
@@ -211,18 +213,25 @@ impl<'a> QppLevel<'a> {
         qtrail: QppTrail,
     ) -> Self {
         let marks = (qtrail.trail.nodes.len(), qtrail.trail.rels.len());
-        let phase = QppPhase::Entry(qtrail);
-        let charge = phase.state_charge();
         QppLevel {
             parent: Some(owner),
             expansion,
             count,
             reduces,
             marks,
-            phase,
-            charge,
+            phase: QppPhase::WaitingChild,
+            charge: 0,
         }
+        .with_phase(QppPhase::Entry(qtrail))
     }
+}
+
+/// One element-walk position: process `seq`'s element at `index` against `state`.
+pub(super) struct StepFrame {
+    pub(super) seq: Seq,
+    pub(super) index: usize,
+    pub(super) state: GpmState,
+    pub(super) charge: u64,
 }
 
 /// One activation of the walk — the explicit-stack spelling of what the
@@ -231,21 +240,8 @@ impl<'a> QppLevel<'a> {
 /// work is done; only the top frame runs.
 #[allow(clippy::large_enum_variant)]
 pub(super) enum Frame<'a> {
-    /// One element-walk position: process `seq`'s element at `index`
-    /// against `state` — the recursive `gpm_walk_elements` activation.
-    /// A node element's accept advances `index` in place; a relationship
-    /// or quantified element pops this frame and pushes its expansion
-    /// seeded with the state; the sequence's end is the terminal (the
-    /// pattern's sink, or the quantified arm's body-end descent).
-    Step {
-        seq: Seq,
-        index: usize,
-        state: GpmState,
-        charge: u64,
-    },
-    /// One [`RelLevel`] hop level — the rel arm's frame.
+    Step(StepFrame),
     Rel(RelLevel<'a>),
-    /// One [`QppLevel`] repetition level — the quantified arm's frame.
     Qpp(QppLevel<'a>),
 }
 
@@ -389,7 +385,7 @@ impl QppPhase {
 impl<'a> Frame<'a> {
     pub(super) fn charge(&self) -> u64 {
         match self {
-            Frame::Step { charge, .. } => *charge,
+            Frame::Step(step) => step.charge,
             Frame::Rel(level) => level.charge,
             Frame::Qpp(level) => level.charge,
         }
@@ -398,43 +394,61 @@ impl<'a> Frame<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ChargeKind {
-    FrameState = 0,
-    Neighbors = 1,
-    Qpp = 2,
+    FrameState,
+    Neighbors,
+    Qpp,
 }
 
 /// Running meter tracking dynamic heap allocations retained by the walk machine.
 #[derive(Default)]
 pub(super) struct WalkMeter {
-    bytes: [u64; 3],
+    frames_state: u64,
+    neighbors: u64,
+    qpp: u64,
 }
 
 impl WalkMeter {
+    fn slot(&mut self, kind: ChargeKind) -> &mut u64 {
+        match kind {
+            ChargeKind::FrameState => &mut self.frames_state,
+            ChargeKind::Neighbors => &mut self.neighbors,
+            ChargeKind::Qpp => &mut self.qpp,
+        }
+    }
+
     pub(super) fn add(&mut self, kind: ChargeKind, bytes: u64) {
-        let slot = &mut self.bytes[kind as usize];
+        let slot = self.slot(kind);
         *slot = slot.saturating_add(bytes);
     }
 
     pub(super) fn sub(&mut self, kind: ChargeKind, bytes: u64) {
-        let slot = &mut self.bytes[kind as usize];
+        let slot = self.slot(kind);
         *slot = slot.saturating_sub(bytes);
     }
 
     pub(super) fn replace(&mut self, kind: ChargeKind, old: u64, new: u64) {
-        let slot = &mut self.bytes[kind as usize];
+        let slot = self.slot(kind);
         *slot = slot.saturating_sub(old).saturating_add(new);
     }
 
     pub(super) fn get(&self, kind: ChargeKind) -> u64 {
-        self.bytes[kind as usize]
+        match kind {
+            ChargeKind::FrameState => self.frames_state,
+            ChargeKind::Neighbors => self.neighbors,
+            ChargeKind::Qpp => self.qpp,
+        }
     }
 
     pub(super) fn total_bytes(&self) -> u64 {
-        self.bytes.iter().copied().fold(0u64, u64::saturating_add)
+        self.frames_state
+            .saturating_add(self.neighbors)
+            .saturating_add(self.qpp)
     }
 
     pub(super) fn reset(&mut self) {
-        self.bytes = [0; 3];
+        self.frames_state = 0;
+        self.neighbors = 0;
+        self.qpp = 0;
     }
 }
 
@@ -467,9 +481,7 @@ impl<'a> FrameStack<'a> {
     /// terminal and both expansion seeds).
     pub(super) fn pop_step(&mut self) -> (Seq, usize, GpmState) {
         match self.pop() {
-            Some(Frame::Step {
-                seq, index, state, ..
-            }) => (seq, index, state),
+            Some(Frame::Step(step)) => (step.seq, step.index, step.state),
             _ => unreachable!("the step arm pops the step frame it dispatched on"),
         }
     }
@@ -480,7 +492,7 @@ impl<'a> FrameStack<'a> {
 
     pub(super) fn step_head(&self) -> (Seq, usize) {
         match self.frames.last() {
-            Some(Frame::Step { seq, index, .. }) => (*seq, *index),
+            Some(Frame::Step(step)) => (step.seq, step.index),
             _ => unreachable!("the step arm runs with a step frame on top"),
         }
     }
@@ -489,27 +501,20 @@ impl<'a> FrameStack<'a> {
         &mut self,
         gctx: &GpmCtx<'_>,
         node: &'a NodePattern,
-        seq: Seq,
-        index: usize,
     ) -> Result<bool> {
-        let completion = gctx.completion_at(seq, index + 1);
-        let (step_idx, state, charge) = match self.frames.last_mut() {
-            Some(Frame::Step {
-                index,
-                state,
-                charge,
-                ..
-            }) => (index, state, charge),
+        let step = match self.frames.last_mut() {
+            Some(Frame::Step(step)) => step,
             _ => unreachable!("the step arm runs with a step frame on top"),
         };
-        let old_charge = *charge;
-        if gpm_accept_node(gctx, node, state, completion)? {
-            *step_idx += 1;
-            let new_charge = gpm_state_bytes(state);
+        let completion = gctx.completion_at(step.seq, step.index + 1);
+        let old_charge = step.charge;
+        if gpm_accept_node(gctx, node, &mut step.state, completion)? {
+            step.index += 1;
+            let new_charge = gpm_state_bytes(&step.state);
             if old_charge != new_charge {
                 self.meter
                     .replace(ChargeKind::FrameState, old_charge, new_charge);
-                *charge = new_charge;
+                step.charge = new_charge;
             }
             Ok(true)
         } else {
@@ -522,6 +527,43 @@ impl<'a> FrameStack<'a> {
             Some(Frame::Qpp(l)) => l,
             _ => unreachable!("the level at owner must be a Qpp level"),
         }
+    }
+
+    pub(super) fn take_qpp_trail(&mut self, owner: usize) -> (QppExpansion<'a>, u32, QppTrail) {
+        let level = match self.frames.get_mut(owner) {
+            Some(Frame::Qpp(l)) => l,
+            _ => unreachable!("the level at owner must be a Qpp level"),
+        };
+        let QppPhase::Body(qtrail) = std::mem::replace(&mut level.phase, QppPhase::WaitingChild)
+        else {
+            unreachable!("the owner level holds its trail in Body while its body walks");
+        };
+        let old_charge = level.charge;
+        level.charge = 0;
+        self.meter.sub(ChargeKind::FrameState, old_charge);
+        (level.expansion.clone(), level.count, qtrail)
+    }
+
+    pub(super) fn restore_qpp_trail(&mut self, owner: usize, mut qtrail: QppTrail) {
+        let level = match self.frames.get_mut(owner) {
+            Some(Frame::Qpp(l)) => l,
+            _ => unreachable!("the level at owner must be a Qpp level"),
+        };
+        let QppPhase::WaitingChild = level.phase else {
+            unreachable!("a descent-pushed level finishes on a WaitingChild parent");
+        };
+        let old_qpp_bytes = qtrail.retained_bytes();
+        qtrail.trail.nodes.truncate(level.marks.0);
+        qtrail.trail.rels.truncate(level.marks.1);
+        let target_len = level.count as usize;
+        qtrail.truncate_lists(target_len);
+        let new_qpp_bytes = qtrail.retained_bytes();
+        level.phase = QppPhase::Body(qtrail);
+        let charge = level.phase.state_charge();
+        level.charge = charge;
+        self.meter
+            .replace(ChargeKind::Qpp, old_qpp_bytes, new_qpp_bytes);
+        self.meter.add(ChargeKind::FrameState, charge);
     }
 
     pub(super) fn len(&self) -> usize {
@@ -621,12 +663,12 @@ impl<'a> WalkMachine<'a, '_> {
     pub(super) fn run(&mut self, index: usize, state: GpmState) -> Result<()> {
         self.budget.reset();
         let charge = gpm_state_bytes(&state);
-        self.stack.push(Frame::Step {
+        self.stack.push(Frame::Step(StepFrame {
             seq: Seq::Top,
             index,
             state,
             charge,
-        });
+        }));
         let walked = self.sync_charge().and_then(|()| self.drive());
         self.stack.clear();
         self.charge
@@ -648,7 +690,7 @@ impl<'a> WalkMachine<'a, '_> {
             };
             // The driver's invariant: only the top frame runs.
             match frame {
-                Frame::Step { .. } => self.step()?,
+                Frame::Step(_) => self.step()?,
                 Frame::Rel(_) => rel::rel_entry(self.gctx, &mut self.stack, &mut self.budget)?,
                 Frame::Qpp(_) => {
                     qpp::qpp_entry(self.gctx, &mut self.stack)?;
@@ -684,7 +726,7 @@ impl<'a> WalkMachine<'a, '_> {
         };
         match slot {
             Slot::Node(node) => {
-                if !self.stack.advance_step(self.gctx, node, seq, index)? {
+                if !self.stack.advance_step(self.gctx, node)? {
                     let (_, _, _) = self.stack.pop_step();
                 }
                 Ok(())

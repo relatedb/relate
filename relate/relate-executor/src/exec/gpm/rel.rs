@@ -10,7 +10,10 @@ use crate::exec::completion::Completion;
 use crate::graph::PeerHop;
 use crate::pattern_walk::{RelFilter, RelHop};
 
-use super::walk::{gpm_state_bytes, ChargeKind, Frame, FrameStack, RelLevel, RelPhase};
+use super::walk::{
+    gpm_state_bytes, ChargeKind, Frame, FrameStack, RelExpansion, RelLevel, RelPhase, Seq,
+    StepFrame,
+};
 use super::{
     gpm_accept_target, gpm_bind_rel, rel_edge_ok, target_rejects_before_clone, GpmCtx, GpmState,
     HopFrame,
@@ -39,42 +42,16 @@ pub(super) fn rel_entry<'a>(
     };
     match level.phase {
         RelPhase::Entry(state) => {
-            let continuation =
-                if hops < exp.bounds.0 || target_rejects_before_clone(gctx, &state, exp.target)? {
-                    None
-                } else {
-                    let GpmCtx { graph, params, .. } = *gctx;
-                    let mut accepted = state.clone();
-                    let bound =
-                        gpm_bind_rel(graph, &mut accepted.row, exp.rel, &state.rels[exp.base..]);
-                    if bound
-                        && gctx.walk.early.holds_at(
-                            graph,
-                            &accepted.row,
-                            exp.rel.variable.as_ref(),
-                            params,
-                        )?
-                        && gpm_accept_target(
-                            gctx,
-                            &mut accepted,
-                            exp.target,
-                            exp.stop_completion(gctx),
-                        )?
-                    {
-                        Some((exp.seq, exp.continue_at, accepted))
-                    } else {
-                        None
-                    }
-                };
+            let continuation = rel_accepted_stop(gctx, &exp, hops, &state)?;
             stack.push(Frame::Rel(rebuild(RelPhase::Armed(state), opened_by)));
             if let Some((seq, index, state)) = continuation {
                 let charge = gpm_state_bytes(&state);
-                stack.push(Frame::Step {
+                stack.push(Frame::Step(StepFrame {
                     seq,
                     index,
                     state,
                     charge,
-                });
+                }));
             }
             Ok(())
         }
@@ -209,4 +186,29 @@ pub(super) fn rel_admission_ok(
             deferred.admit_inline_where(graph, predicate_row, Some(predicate), params, completion)
         },
     )
+}
+
+fn rel_accepted_stop(
+    gctx: &GpmCtx<'_>,
+    exp: &RelExpansion<'_>,
+    hops: u32,
+    state: &GpmState,
+) -> Result<Option<(Seq, usize, GpmState)>> {
+    if hops < exp.bounds.0 || target_rejects_before_clone(gctx, state, exp.target)? {
+        return Ok(None);
+    }
+    let GpmCtx { graph, params, .. } = *gctx;
+    let mut accepted = state.clone();
+    let bound = gpm_bind_rel(graph, &mut accepted.row, exp.rel, &state.rels[exp.base..]);
+    if bound
+        && gctx
+            .walk
+            .early
+            .holds_at(graph, &accepted.row, exp.rel.variable.as_ref(), params)?
+        && gpm_accept_target(gctx, &mut accepted, exp.target, exp.stop_completion(gctx))?
+    {
+        Ok(Some((exp.seq, exp.continue_at, accepted)))
+    } else {
+        Ok(None)
+    }
 }

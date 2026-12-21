@@ -203,11 +203,14 @@ impl ExecGraph<'_> {
             ),
             Some(_) => {
                 let mut cursor = self.hop_cursor_with(id, dir, types, std::mem::take(buf));
-                while let Some(batch) = cursor.next_batch(self)? {
-                    f(batch)?;
-                }
+                let result = (|| {
+                    while let Some(batch) = cursor.next_batch(self)? {
+                        f(batch)?;
+                    }
+                    Ok(())
+                })();
                 *buf = cursor.into_buf();
-                Ok(())
+                result
             }
         }
     }
@@ -336,10 +339,10 @@ impl HopCursor<'_> {
     }
 
     fn window(&mut self, graph: &ExecGraph<'_>) -> Result<&[PeerHop], relate_core::Error> {
-        if self.cursor >= self.buf.hops.len() {
+        if self.cursor >= self.buf.window_len() {
             self.refill(graph)?;
         }
-        Ok(&self.buf.hops[self.cursor..])
+        Ok(self.buf.window(self.cursor))
     }
 
     pub(crate) fn next_hop(
@@ -359,12 +362,12 @@ impl HopCursor<'_> {
         graph: &ExecGraph<'_>,
     ) -> Result<Option<&[PeerHop]>, relate_core::Error> {
         self.window(graph)?;
-        if self.cursor >= self.buf.hops.len() {
+        if self.cursor >= self.buf.window_len() {
             return Ok(None);
         }
         let start = self.cursor;
-        self.cursor = self.buf.hops.len();
-        Ok(Some(&self.buf.hops[start..]))
+        self.cursor = self.buf.window_len();
+        Ok(Some(self.buf.window(start)))
     }
 
     /// The exact heap capacity in bytes retained by the cursor and its walk.
@@ -383,28 +386,26 @@ impl HopCursor<'_> {
     }
 
     fn refill(&mut self, graph: &ExecGraph<'_>) -> Result<(), relate_core::Error> {
-        self.buf.hops.clear();
+        self.buf.clear_window();
         self.cursor = 0;
 
         let has_scratch = self.scratch.is_some();
-        while self.buf.hops.is_empty() {
+        while self.buf.window_len() == 0 {
             let Some(base_batch) = self.walk.next_batch(graph.base, &mut self.buf) else {
                 break;
             };
             graph.cancel_ticks_n(base_batch.len())?;
             if has_scratch {
-                self.buf.hops.retain(|h| graph.rel_exists(h.rid));
+                self.buf.retain_window(|h| graph.rel_exists(h.rid));
             }
         }
 
-        if self.buf.hops.is_empty() {
+        if self.buf.window_len() == 0 {
             if let Some(scratch) = &mut self.scratch {
                 let start_idx = scratch.cursor;
                 let end_idx = (start_idx + HOP_BATCH).min(scratch.items.len());
                 if start_idx < end_idx {
-                    self.buf
-                        .hops
-                        .extend_from_slice(&scratch.items[start_idx..end_idx]);
+                    self.buf.extend_window(&scratch.items[start_idx..end_idx]);
                     scratch.cursor = end_idx;
                     graph.cancel_ticks_n(end_idx - start_idx)?;
                 }
