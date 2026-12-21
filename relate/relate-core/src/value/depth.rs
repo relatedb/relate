@@ -27,7 +27,9 @@ use super::{Node, PropertyMap, Relationship, Value};
 /// construction fails with a typed `ValueDepthExceeded` error instead of
 /// building a value that later overflows a recursive walker.
 ///
-/// Fixed constant, no knob: the same house rule as ADR-0257's 4 MiB/500 and
+/// Fixed constant, no knob (this is [`MAX_VALUE_DEPTH`] itself; the depth
+/// walk's step bound, [`MAX_DEPTH_WALK_STEPS`], is likewise a fixed constant in
+/// production, see [`DepthWalk`]): the same house rule as ADR-0257's 4 MiB/500 and
 /// ADR-0395's fixed budget (1 000 000 passes since ADR-0670). Lifting it would require a
 /// payload-newtype `Drop` for `Value` (never `impl Drop for Value`, which
 /// makes the move-out matches E0509), so a recursive drop cannot overflow.
@@ -447,6 +449,41 @@ pub(crate) fn descends(depth: u32) -> bool {
     next_depth(depth).is_some()
 }
 
+/// The outcome of one depth walk: it either completed with the exact depth
+/// or ran out of its step budget. A saturated walk is read three ways, each
+/// named: [`DepthWalk::fail_closed`] (a guard refuses), [`claim_holds_within`]
+/// (a debug-only check skips the unmeasured element), and the depth tests,
+/// which match the variants directly through the `#[cfg(test)]` seam
+/// `Value::walk_with_budget`.
+pub(super) enum DepthWalk {
+    Complete(u32),
+    Saturated,
+}
+
+impl DepthWalk {
+    /// Fail closed (ADR-0462): a saturated walk answers [`u32::MAX`], over
+    /// any cap, so a guard can refuse but never hang.
+    fn fail_closed(self) -> u32 {
+        match self {
+            DepthWalk::Complete(depth) => depth,
+            DepthWalk::Saturated => u32::MAX,
+        }
+    }
+}
+
+/// Fail-open counterpart of [`Value::depth_within`]: whether no element of
+/// `values` is measurably deeper than `child_depth`. An element whose walk
+/// saturates `budget` is unmeasured and skipped (a valid program can build a
+/// list whose walk saturates); only a completed walk deeper than the claim
+/// fails it.
+#[cfg(any(debug_assertions, test))]
+pub(super) fn claim_holds_within(values: &[Value], child_depth: u32, budget: u64) -> bool {
+    values.iter().all(|v| match v.walk_within(budget) {
+        DepthWalk::Complete(depth) => depth <= child_depth,
+        DepthWalk::Saturated => true,
+    })
+}
+
 impl Value {
     /// Whether every container in this value nests at most `limit` levels
     /// deep (ADR-0462). Iterative over an explicit worklist — never
@@ -483,22 +520,23 @@ impl Value {
     /// [`MAX_DEPTH_WALK_STEPS`] conservatively answers [`u32::MAX`] (over any
     /// cap), so it can refuse but never hang.
     pub fn depth(&self) -> u32 {
-        self.depth_capped().unwrap_or(u32::MAX)
+        self.walk_within(MAX_DEPTH_WALK_STEPS).fail_closed()
     }
 
-    /// [`Value::depth`] with the ADR-0462 step bound: `None` when the walk
-    /// exceeds [`MAX_DEPTH_WALK_STEPS`], which every caller treats as
-    /// over-cap.
-    fn depth_capped(&self) -> Option<u32> {
+    /// One depth walk bounded by `budget` steps (ADR-0462). Private: the
+    /// production entry is [`Value::depth`], which always passes
+    /// [`MAX_DEPTH_WALK_STEPS`]; only [`claim_holds_within`] and the test
+    /// seam pass another budget.
+    fn walk_within(&self, budget: u64) -> DepthWalk {
         // A scalar root is depth 0 and a container whose children are all
         // scalars is depth 1: the answer needs no worklist, memo or heap
         // allocation. The common small result (a one-element list, a flat
         // map) never reaches the walk below, which is for values that nest.
         match container(self) {
-            None => return Some(0),
+            None => return DepthWalk::Complete(0),
             Some((_, mut children)) => {
                 if children.all(|child| container(child).is_none()) {
-                    return Some(1);
+                    return DepthWalk::Complete(1);
                 }
             }
         }
@@ -508,8 +546,8 @@ impl Value {
         let mut steps: u64 = 0;
         while let Some(frame) = stack.pop() {
             steps += 1;
-            if steps > MAX_DEPTH_WALK_STEPS {
-                return None;
+            if steps > budget {
+                return DepthWalk::Saturated;
             }
             match frame {
                 Frame::Enter(value, retainable) => {
@@ -557,7 +595,20 @@ impl Value {
                 }
             }
         }
-        results.pop()
+        // A completed walk leaves exactly the root's result. Asserted in
+        // debug only: an `expect` here would add a panic path to the release
+        // `Value::depth` hot path.
+        debug_assert_eq!(results.len(), 1, "a completed depth walk leaves one result");
+        results
+            .pop()
+            .map_or(DepthWalk::Saturated, DepthWalk::Complete)
+    }
+
+    /// Test seam: [`Value::walk_within`] with a tiny budget, so a small
+    /// value reaches the saturated walk. Not compiled into production.
+    #[cfg(test)]
+    pub(super) fn walk_with_budget(&self, budget: u64) -> DepthWalk {
+        self.walk_within(budget)
     }
 
     /// The depth check for a caller that already knows the result's depth —
@@ -589,11 +640,14 @@ impl Value {
     /// `reduce`/`allReduce` wrap fast path) may call this, passing the depth
     /// they track per iteration. Every other caller must use
     /// [`Value::checked_list`]. Release builds trust the caller and stay
-    /// O(1); debug builds assert every element is within the claimed depth.
+    /// O(1); debug builds assert every element whose depth walk completes is within
+    /// the claimed depth (an element whose walk saturates is unmeasured and
+    /// skipped, see [`claim_holds_within`]).
     #[doc(hidden)]
     pub fn checked_list_with_depth(values: Vec<Value>, child_depth: u32) -> crate::Result<Value> {
+        #[cfg(any(debug_assertions, test))]
         debug_assert!(
-            values.iter().all(|v| v.depth_within(child_depth)),
+            claim_holds_within(&values, child_depth, MAX_DEPTH_WALK_STEPS),
             "checked_list_with_depth: an element is deeper than the claimed child_depth"
         );
         Self::checked_list_at_level(values, child_level(child_depth))

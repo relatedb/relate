@@ -7,6 +7,7 @@
 //! `std::mem::forget`: their derived recursive `Drop` is only depth-safe
 //! behind the construction cap, and these fixtures are deliberately past it.
 
+use super::depth::{claim_holds_within as claim_holds, DepthWalk};
 use super::*;
 use std::sync::Arc;
 
@@ -277,4 +278,36 @@ fn a_flat_container_is_depth_one_and_agrees_with_the_walk() {
     // The checked constructors read the same answer.
     assert!(Value::checked_list(vec![Value::Int(1)]).is_ok());
     assert!(Value::checked_map(BTreeMap::from([("a".to_string(), Value::Int(1))])).is_ok());
+}
+
+/// REL8-3975: the debug claim check skips an element whose depth walk
+/// saturates its step budget, and still fails a completed walk deeper than
+/// the claim. A tiny budget stands in for the production 10M-step one.
+#[test]
+fn claim_holds_skips_a_saturated_walk_and_fails_a_completed_deeper_one() {
+    // Walk steps: one Enter and one Exit per container, one per scalar.
+    let acc = Value::List(
+        (0..5)
+            .map(Value::Int)
+            .chain([Value::List(Vec::new().into())])
+            .collect::<Vec<_>>()
+            .into(),
+    );
+    let budget = 9;
+    assert!(
+        matches!(acc.walk_with_budget(budget), DepthWalk::Complete(2)),
+        "acc fits"
+    );
+    let wrapped = Value::List(vec![acc.clone()].into());
+    assert!(
+        matches!(wrapped.walk_with_budget(budget), DepthWalk::Saturated),
+        "[acc] saturates"
+    );
+
+    // The reduce `[acc]` claim: child depth = acc's depth. Unmeasured: holds.
+    assert!(claim_holds(std::slice::from_ref(&acc), 2, budget));
+    assert!(claim_holds(std::slice::from_ref(&wrapped), 2, budget));
+    // A completed walk deeper than the claim still fails.
+    assert!(!claim_holds(std::slice::from_ref(&acc), 1, budget));
+    assert!(!claim_holds(&[nested(3)], 2, budget));
 }
