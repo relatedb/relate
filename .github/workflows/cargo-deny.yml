@@ -1,4 +1,4 @@
-name: cargo-deny advisories
+name: cargo-deny
 
 # Scheduled RustSec advisory scan (supply-chain hardening).
 #
@@ -12,6 +12,11 @@ name: cargo-deny advisories
 # Findings are triaged in deny.toml: every advisory is either fixed in
 # Cargo.lock or carries a reasoned, expiring ignore entry. A red run
 # means a new advisory or a lock change that needs re-triage.
+#
+# The `sources` job is the pull-request gate for where dependencies come
+# from (deny.toml [sources], ADR-0989): it runs on a pull request that
+# touches a manifest, the lock or deny.toml, and fails on any dependency
+# that is not from crates.io.
 
 on:
   schedule:
@@ -20,6 +25,14 @@ on:
   # The scheduled trigger only fires on the default branch; a manual run
   # lets a feature branch exercise the scan before merge.
   workflow_dispatch:
+  pull_request:
+    paths:
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - "**/.cargo/**"
+      - deny.toml
+      - scripts/install-cargo-deny.sh
+      - .github/workflows/cargo-deny.yml
 
 # Read-only: the scan installs a pinned cargo-deny and reports findings.
 permissions:
@@ -35,6 +48,7 @@ env:
 jobs:
   advisories:
     name: cargo deny check advisories
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,3 +63,44 @@ jobs:
 
       - name: Scan Cargo.lock against the RustSec advisory database
         run: cargo deny check advisories
+
+  sources:
+    name: cargo deny check sources
+    # The advisories scan is scheduled; only the source allowlist gates a PR.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned cargo-deny
+        run: bash scripts/install-cargo-deny.sh
+
+      # The allowlist reads the lock's recorded source. A cargo config that
+      # replaces crates.io keeps the lock saying crates.io while the bytes
+      # come from elsewhere, so a tracked config may not declare one.
+      - name: No tracked cargo config replaces a source
+        run: |
+          python3 - <<'PY'
+          import subprocess, sys, tomllib
+          files = subprocess.run(
+              ["git", "ls-files", "*.cargo/config", "*.cargo/config.toml"],
+              check=True, capture_output=True, text=True,
+          ).stdout.split()
+          bad = 0
+          for path in files:
+              with open(path, "rb") as fh:
+                  doc = tomllib.load(fh)  # a parse error fails the step
+              if "source" in doc:  # any spelling: [source.x], source = {..}, quoted keys
+                  print(f"::error file={path}::a [source] table replaces a registry or git source and bypasses the sources allowlist (ADR-0989)")
+                  bad = 1
+          sys.exit(bad)
+          PY
+
+      - name: Every dependency comes from an allowed source
+        run: |
+          set -eu
+          for lock in $(git ls-files 'Cargo.lock' '**/Cargo.lock'); do
+            cargo deny --manifest-path "$(dirname "$lock")/Cargo.toml" check sources
+          done
