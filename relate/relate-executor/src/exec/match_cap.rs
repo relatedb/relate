@@ -140,18 +140,20 @@ impl ReturnWithSuffix<'_> {
 
     /// The row count the suffix's `SKIP s LIMIT n` truncates the clause's
     /// output to (`s + n`): the want both row-limit caps share. `None`
-    /// when the suffix carries no `LIMIT` or the add overflows. Both
-    /// bounds resolve through the one paging spelling
-    /// ([`resolve_page_bounds`]; a missing `SKIP` defaults to 0), so the
-    /// cap's bound errors are the projection's own. `distinct_limit_cap`
-    /// reaches this only after declining any `SKIP`, so its want there is
-    /// the bare `LIMIT` count.
+    /// when the suffix carries no `LIMIT`, either bound is not row-invariant
+    /// (a `rand()` bound resolved ahead of the projection would be evaluated
+    /// twice and could keep fewer rows than the projection's own resolution
+    /// pages), or the add overflows. Both bounds resolve through the one
+    /// paging spelling ([`resolve_page_bounds`]; a missing `SKIP` defaults to
+    /// 0), so the cap's bound errors are the projection's own.
+    /// `distinct_limit_cap` reaches this only after declining any `SKIP`, so
+    /// its want there is the bare `LIMIT` count.
     pub(crate) fn skip_limit_want(
         &self,
         graph: &ExecGraph<'_>,
         params: &BTreeMap<String, Value>,
     ) -> Result<Option<usize>> {
-        if self.limit.is_none() {
+        if self.limit.is_none() || !page_bounds_are_row_invariant(self.skip, self.limit) {
             return Ok(None);
         }
         let bounds = resolve_page_bounds(graph, params, self.skip, self.limit)?;

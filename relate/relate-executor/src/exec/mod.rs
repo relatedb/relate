@@ -892,6 +892,8 @@ mod label_set_groups_tests;
 #[cfg(test)]
 mod limit_where_tests;
 #[cfg(test)]
+mod match_cap_tests;
+#[cfg(test)]
 mod match_chain_tests;
 #[cfg(test)]
 mod match_fold_tests;
