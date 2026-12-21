@@ -4,7 +4,7 @@ area: engine
 date: 2026-09-22
 deciders: CypherLite maintainers
 name: 0257-query-input-limits
-status: proposed
+status: accepted
 tags:
   - security
 title: "Query input limits: max query-text size and max nesting depth"
@@ -112,3 +112,33 @@ surfaces so that generators of Cypher know the contract.
   battery (including the depth guards) now runs before the scope
   validators, so a query that is invalid under both may report a
   different first error than before.
+
+## Later references
+
+Implementation note. Every condition this decision set is now met, and the
+decision stands as written:
+
+- Both limits are enforced and refused with typed errors: query text above
+  4 194 304 bytes, and nesting deeper than 500.
+- Tests exercise exactly the limit and the limit plus one through the
+  database for every nesting construct (nested `EXISTS`, `COUNT` and
+  `COLLECT` subqueries, `DEFINE` and `COMBINE`, the expression and
+  structural nestings), with the accepted statement executing and returning
+  its value, not only parsing. They run in the debug and the release lanes
+  (the release stack lane runs the nesting rows), and the surface suites
+  repeat the boundary over Bolt and HTTP.
+- Both values are documented in the public spec of every surface: the Rust
+  API, C ABI, CLI, Python, Bolt, HTTP, MCP and WASM specs, and the
+  JavaScript, Java, Go, Swift and .NET client specs.
+- A nested-subquery planning cost that grew exponentially with depth was
+  found while exercising the limit at its maximum; the fix walks each
+  nested body once, and the limit now executes at its maximum depth in
+  well under a second.
+
+Pull requests: #2273 (boundary tests for every declared cap), #2275 and
+#2287 (limits in the surface and client specs), #2276 (the planning fix),
+#2286 (the nesting rows execute at the limit).
+
+Still open and tracked separately, none changing this decision: the WASM
+boundary test, the MCP, CLI and C ABI boundary tests, and whether HTTP
+should answer an oversized statement with a 413 rather than a 400.
