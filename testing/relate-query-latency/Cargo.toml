@@ -15,6 +15,8 @@ workspace = true
 
 [dependencies]
 relate = { workspace = true, features = ["parquet"] }
+# The one parse of RELATE_QUERY_THREADS (the exact counts need one worker).
+relate-core = { workspace = true }
 # The in-house fraud graph generator (R4: testing/* may depend on any
 # workspace package) — the fraud-qpp corpus workload's data source and
 # oracle (ADR-0479).
@@ -109,3 +111,9 @@ required-features = ["research"]
 [[example]]
 name = "update_bench"
 required-features = ["research"]
+
+# The exact work counts of the suite (ADR-0992): installs the counting
+# allocator, which the timed `query-latency` binary must not carry.
+[[bin]]
+name = "perf-det"
+path = "src/bin/perf-det.rs"

@@ -154,7 +154,7 @@ pub fn run_query(
     cfg: &RunConfig,
     watchdog: &Watchdog,
 ) -> QueryOutcome {
-    let first = match execute(conn, &format!("PROFILE {}", q.text), cfg.timeout, watchdog) {
+    let first = match execute(conn, &q.profile_text(), cfg.timeout, watchdog) {
         Ok((r, _)) => r,
         Err(err) => return QueryOutcome::failed(q, err.status(), err.into_message()),
     };
@@ -201,7 +201,7 @@ pub fn run_query(
 /// `db_hits`, summed (the plan's one executed-children walk skips the arms
 /// that never ran). A result with no plan is a PROFILE the engine did not
 /// stamp: an error naming that, never a zero.
-fn profile_db_hits(result: &QueryResult) -> Result<u64, String> {
+pub(crate) fn profile_db_hits(result: &QueryResult) -> Result<u64, String> {
     fn sum(node: &relate::PlanNode) -> u64 {
         node.metrics.as_ref().map_or(0, |m| m.db_hits)
             + node.executed_children().map(sum).sum::<u64>()

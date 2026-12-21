@@ -4125,6 +4125,7 @@ dependencies = [
  "clap",
  "csv",
  "relate",
+ "relate-core",
  "relate-datasets",
  "relate-splitter",
  "relate-test-support",

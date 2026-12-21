@@ -143,7 +143,7 @@ pub(crate) fn build_kind() -> &'static str {
 /// Write `value` as pretty JSON with a trailing newline, creating the
 /// report's parent directories — the one writer every report delegates
 /// to.
-pub(crate) fn write_pretty_json<T: Serialize>(value: &T, path: &Path) -> Result<()> {
+pub fn write_pretty_json<T: Serialize>(value: &T, path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("creating {}: {e}", parent.display()))?;

@@ -825,6 +825,12 @@ test-build-xcframework:
 test-load-perf-scripts:
 	sh $(CURDIR)/scripts/tests/test_load_perf.sh
 
+## test-perf-det-scripts: the exact-work-count comparison, report and
+##   improvement-only rules (ADR-0992) against fixture reports
+test-perf-det-scripts:
+	$(PYTHON) $(CURDIR)/scripts/tests/test_perf_det_compare.py
+	$(PYTHON) $(CURDIR)/scripts/tests/test_perf_det_variance.py
+
 ## test-scripts: Every scripts/tests suite through one owner — the CI lanes
 ##   run this aggregate; membership is enforced by test_makefile_targets.sh
 test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-sign-repo-metadata \
@@ -835,7 +841,7 @@ test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-sig
 	test-stamp-swift-package \
 	test-build-xcframework test-rename-residuals test-merge-test-binaries \
 	test-makefile-targets test-premerge-check \
-	test-load-perf-scripts test-pr-classify test-pr-review-map
+	test-load-perf-scripts test-perf-det-scripts test-pr-classify test-pr-review-map
 
 VERSION ?= $(shell sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)
 

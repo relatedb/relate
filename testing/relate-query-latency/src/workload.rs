@@ -135,6 +135,14 @@ pub struct Query {
     pub sha256: String,
 }
 
+impl Query {
+    /// The `PROFILE` form of the statement: the one spelling every
+    /// checked execution (latency run and exact counts) sends.
+    pub fn profile_text(&self) -> String {
+        format!("PROFILE {}", self.text)
+    }
+}
+
 /// The query file of `qid`.
 pub fn query_path(qid: u32) -> PathBuf {
     workload_dir().join(format!("queries/q{qid:02}.cypher"))
@@ -315,6 +323,11 @@ pub fn pinned_sha256(sf: ScaleFactor) -> Result<String> {
     let archive = format!("{}.tar.zst", sf.dataset_name());
     let pins = fetch::parse_pins(&read(&path)?, &path)?;
     Ok(fetch::pin_sha256(&pins, &archive, &path)?)
+}
+
+/// A query id: one of [`QIDS`].
+pub fn qid_parser() -> clap::builder::RangedI64ValueParser<u32> {
+    clap::value_parser!(u32).range(i64::from(*QIDS.start())..=i64::from(*QIDS.end()))
 }
 
 #[cfg(test)]

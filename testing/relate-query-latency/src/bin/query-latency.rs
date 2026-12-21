@@ -4,12 +4,12 @@ use std::time::Duration;
 use clap::{Args as ClapArgs, Parser, Subcommand};
 use relate_datasets::fraud::FraudConfig;
 use relate_query_latency::corpus::{run_corpus, CorpusConfig, Lane, SeedPolicy, StoreWorkload};
-use relate_query_latency::fetch::{data_root, ensure_dataset};
+use relate_query_latency::fetch::{ensure_dataset, DataArgs};
 use relate_query_latency::profile::{profile, ProfileOptions, Sampler};
 use relate_query_latency::run::RunConfig;
 use relate_query_latency::suite::{report_name, run_suite, GraphOptions, SuiteOptions};
 use relate_query_latency::work_root;
-use relate_query_latency::workload::{IndexProfile, ScaleFactor, QIDS};
+use relate_query_latency::workload::{qid_parser, IndexProfile, ScaleFactor, QIDS};
 use relate_test_support::profiler::DEFAULT_FREQUENCY;
 
 #[derive(Parser, Debug)]
@@ -20,27 +20,6 @@ use relate_test_support::profiler::DEFAULT_FREQUENCY;
 struct Args {
     #[command(subcommand)]
     command: Command,
-}
-
-/// The data cache flag, shared by every subcommand that reads the data
-/// set. The `RELATE_QUERY_LATENCY_DATA` fallback lives in
-/// [`data_root`], not the clap arg — a relocated cache via the env var
-/// is not a passed `--data`.
-#[derive(ClapArgs, Debug)]
-struct DataArgs {
-    /// Data cache directory (default: $RELATE_QUERY_LATENCY_DATA,
-    /// else target/query-latency/data).
-    #[arg(long = "data")]
-    dir: Option<PathBuf>,
-}
-
-impl DataArgs {
-    /// The one default resolution of the data-cache directory: the
-    /// passed flag, else the env var, else the work-root default —
-    /// every `--data` reader resolves through here.
-    fn root(&self) -> PathBuf {
-        self.dir.clone().unwrap_or_else(data_root)
-    }
 }
 
 /// The graph-benchmark-ldbc-store flags, shared by the workloads that
@@ -431,11 +410,6 @@ fn store_lane(
         },
         run,
     )
-}
-
-/// A query id: one of [`QIDS`].
-fn qid_parser() -> clap::builder::RangedI64ValueParser<u32> {
-    clap::value_parser!(u32).range(i64::from(*QIDS.start())..=i64::from(*QIDS.end()))
 }
 
 fn main() {
