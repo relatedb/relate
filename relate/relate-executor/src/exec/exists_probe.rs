@@ -277,7 +277,7 @@ fn existence_neutral_return(
     if return_has_window(group_by, order, skip, limit) {
         return false;
     }
-    let bound = super::scope::map_like_bound_names(patterns);
+    let bound = relate_ir::BindingKinds::element_names(patterns);
     items
         .iter()
         .all(|item| cannot_fail_over_bound_names(&item.expr, &bound, params))

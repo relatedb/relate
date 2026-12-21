@@ -1,6 +1,6 @@
 //! Live binding-kind tracking across a query part's clauses.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use relate_names::SmallName;
 
@@ -49,6 +49,18 @@ impl BindingKinds {
     /// variables introduced by `patterns`.
     pub fn record_patterns(&mut self, patterns: &[PathPattern]) {
         self.record_patterns_filtered(patterns, |_| true);
+    }
+
+    /// Names `patterns` bind to single map-like live graph elements (nodes and
+    /// single-hop plain relationships), derived from [`Self::record_patterns`].
+    pub fn element_names(patterns: &[PathPattern]) -> HashSet<SmallName> {
+        let mut kinds = Self::new();
+        kinds.record_patterns(patterns);
+        kinds
+            .bindings
+            .into_iter()
+            .filter_map(|(name, kind)| (kind == BindingKind::Element).then_some(name))
+            .collect()
     }
 
     fn record_name(&mut self, var: &SmallName, kind: BindingKind, allow: &impl Fn(&str) -> bool) {

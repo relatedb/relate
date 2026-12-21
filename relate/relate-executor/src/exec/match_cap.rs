@@ -18,7 +18,7 @@ use crate::row::Row;
 
 use super::order::resolve_page_bounds;
 use super::order::window_capacity;
-use super::scope::{is_shadowed_by_projection, map_like_bound_names};
+use super::scope::is_shadowed_by_projection;
 use super::sink::SinkProjection;
 
 /// Stop MATCH once `RETURN/WITH DISTINCT … LIMIT n` has enough distinct keys.
@@ -401,7 +401,7 @@ fn ordered_walk_cannot_fail(
     items: &[Projection],
     params: &BTreeMap<String, Value>,
 ) -> bool {
-    let bound = map_like_bound_names(patterns);
+    let bound = relate_ir::BindingKinds::element_names(patterns);
     patterns
         .iter()
         .all(|p| path_pattern_cannot_raise_over_bound_names(p, &bound, params))

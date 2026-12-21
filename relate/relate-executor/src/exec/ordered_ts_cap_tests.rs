@@ -501,7 +501,12 @@ fn order_by_rel_ts_desc_limit_preserves_projection_errors() {
     )
     .err()
     .expect("expected type error on non-pattern entering variable property read");
-    assert!(!entering_err.to_string().is_empty());
+    assert!(
+        entering_err
+            .to_string()
+            .contains("property access on a non-map value"),
+        "unexpected error: {entering_err}"
+    );
 
     // Safe projections over pattern elements still stop after 1 neighbor walk.
     take_neighbor_walks();
