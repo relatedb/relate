@@ -1,5 +1,6 @@
-//! The per-site rules of `check-invariants`: where a call may be, what it
-//! may sit in, what its condition may do, what its message may say.
+//! The rules of `check-invariants`: the policy table against the tree, the
+//! cfg names, and the per-site rules (where a call may be, what it may sit
+//! in, what its condition may do, what its message may say).
 
 use proc_macro2::{TokenStream, TokenTree};
 use syn::parse::ParseStream;
@@ -7,7 +8,7 @@ use syn::visit::{self, Visit};
 use syn::{BinOp, Expr, ExprAssign, ExprBinary, ExprCall, ExprMethodCall, ExprReference, Token};
 
 use super::scan::{Found, Site};
-use super::{matches_any, MacroKind, Policy};
+use super::{matches_any, MacroKind, Policy, SWITCH_CFG};
 use crate::ratchet::Source;
 
 /// Words that mark a message as a cap or budget site; whole words, any
@@ -69,6 +70,51 @@ fn parse_arguments(tokens: TokenStream, conditions: usize) -> syn::Result<Argume
         })
     };
     syn::parse::Parser::parse2(parser, tokens)
+}
+
+/// The policy table against the tree: an entry no file matches is stale,
+/// and a deny entry outside every allow entry can never apply.
+pub(super) fn policy_entries(files: &[Source], policy: &Policy, violations: &mut Vec<String>) {
+    for entry in policy
+        .allow
+        .iter()
+        .chain(policy.deny)
+        .chain(policy.cfg_files)
+    {
+        if !files.iter().any(|f| entry.matches(&f.path)) {
+            violations.push(format!(
+                "{}: stale policy entry, no file in the tree matches it",
+                entry.path()
+            ));
+        }
+    }
+    for entry in policy.deny {
+        let carved_from_allow = files
+            .iter()
+            .any(|f| entry.matches(&f.path) && matches_any(policy.allow, &f.path));
+        if !carved_from_allow {
+            violations.push(format!(
+                "{}: deny entry outside every allow entry, it can never apply",
+                entry.path()
+            ));
+        }
+    }
+}
+
+/// Rule 5: the cfg names appear only in the allowed files.
+pub(super) fn cfg_names(file: &Source, policy: &Policy, violations: &mut Vec<String>) {
+    if file.text.contains(SWITCH_CFG) && !matches_any(policy.cfg_files, &file.path) {
+        violations.push(format!(
+            "{}: names the `{SWITCH_CFG}` cfg outside its allowed files ({})",
+            file.path,
+            policy
+                .cfg_files
+                .iter()
+                .map(|entry| entry.path())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
 }
 
 pub(super) fn apply(file: &Source, policy: &Policy, found: &Found, violations: &mut Vec<String>) {

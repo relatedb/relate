@@ -258,44 +258,10 @@ fn calls_macro(masked: &str) -> bool {
 /// Every rule over `files` under `policy`.
 fn check(files: &[Source], policy: &Policy) -> Result<Outcome, String> {
     let mut violations = Vec::new();
-    for entry in policy
-        .allow
-        .iter()
-        .chain(policy.deny)
-        .chain(policy.cfg_files)
-    {
-        if !files.iter().any(|f| entry.matches(&f.path)) {
-            violations.push(format!(
-                "{}: stale policy entry, no file in the tree matches it",
-                entry.path()
-            ));
-        }
-    }
-    for entry in policy.deny {
-        let carved_from_allow = files
-            .iter()
-            .any(|f| entry.matches(&f.path) && matches_any(policy.allow, &f.path));
-        if !carved_from_allow {
-            violations.push(format!(
-                "{}: deny entry outside every allow entry, it can never apply",
-                entry.path()
-            ));
-        }
-    }
+    rules::policy_entries(files, policy, &mut violations);
     let mut sites = 0;
     for file in files {
-        if file.text.contains(SWITCH_CFG) && !matches_any(policy.cfg_files, &file.path) {
-            violations.push(format!(
-                "{}: names the `{SWITCH_CFG}` cfg outside its allowed files ({})",
-                file.path,
-                policy
-                    .cfg_files
-                    .iter()
-                    .map(|entry| entry.path())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
+        rules::cfg_names(file, policy, &mut violations);
         if file.path.ends_with(".rs") && calls_macro(&mask(&file.text)) {
             let parsed = syn::parse_file(&file.text)
                 .map_err(|e| format!("{}: does not parse: {e}", file.path))?;
