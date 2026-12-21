@@ -279,6 +279,7 @@ mod point_list_crs;
 mod point_nearest_plan;
 mod pokec_fixture;
 mod predicate_list_coercion;
+mod privilege_write_path_matrix;
 mod procedure_validation;
 mod procedure_yield_where;
 mod profile_far_node_equality;

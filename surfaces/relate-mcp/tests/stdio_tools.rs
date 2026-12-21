@@ -617,6 +617,42 @@ fn stdio_read_only_disables_write_cypher() {
     assert_eq!(tool_text(&response), "unknown tool 'write_cypher'");
 }
 
+/// A tool hidden at list time stays hidden at call time: every product
+/// tool whose hints say it is not read-only is refused by name on a
+/// read-only server, with the same answer as an unknown tool — the one
+/// filter `tools/list` and `tools/call` share. A tool added to the table
+/// is covered with no edit here.
+#[test]
+fn stdio_read_only_refuses_every_non_read_only_tool_called_by_name() {
+    let mut session = StdioSession::spawn_store(SpawnSpec {
+        mode: OpenMode::ReadOnly,
+        ..SpawnSpec::default()
+    });
+    session.initialize();
+    let listed = tool_names(&mut session);
+    let hidden: Vec<&str> = relate_wire::mcp::product_tools()
+        .filter(|(spec, _)| !spec.hints().read_only)
+        .map(|(spec, _)| spec.name())
+        .collect();
+    assert!(
+        hidden.contains(&"write_cypher"),
+        "the table has no writing tool left to check"
+    );
+    for (id, name) in (100..).zip(hidden) {
+        assert!(
+            !listed.iter().any(|l| l == name),
+            "{name} is listed on a read-only server"
+        );
+        let response = session.call_tool(id, name, json!({"statement": "CREATE (n)"}));
+        assert_eq!(response["result"]["isError"], json!(true), "{name}");
+        assert_eq!(
+            tool_text(&response),
+            format!("unknown tool '{name}'"),
+            "{name}"
+        );
+    }
+}
+
 /// Seed a native directory store the test process holds writable, with one
 /// committed `(:T)` node: the beside-a-writer sessions (ADR-0306) serve this
 /// store while the writer keeps committing. Bind the tuple as
