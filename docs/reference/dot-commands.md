@@ -6,6 +6,24 @@ Enter and do not require a trailing `;` (a `;` is tolerated). Any other
 command starting with `.` fails with `Error: unknown command <name>` (exit 1
 in non-interactive mode).
 
+### The `:` spelling
+
+Every dot-command also answers to its `cypher-shell` spelling, a leading `:`
+in place of the `.` (ADR-0946): `:begin`, `:commit`, `:rollback`, `:param`,
+`:history`, `:help`, `:exit`, `:info`, `:timer`, `:timeout`, `:checkpoint`
+and `:quit`. A colon line is the dot command of the same name, with its
+arguments, output and exit codes, and takes an optional trailing `;`. There is
+one command table: a colon line is rewritten to its dot spelling before the
+lookup, so a command added later has its colon spelling by construction. Only
+a statement-initial `:` is a command; a `:` inside a Cypher statement is
+Cypher. A script written for `cypher-shell` therefore runs unchanged.
+
+The `cypher-shell` commands with no counterpart here (`:use`, `:source`,
+`:connect`, `:disconnect`, `:impersonate`, `:access-mode`, `:sysinfo`) print
+an error naming the command and why, exit 1, and stop a piped or `-c` run, so
+a script never runs half-translated. An unknown name fails with
+`Error: unknown command :name`.
+
 On a TTY the prompt is a rustyline editor (ADR-0073): arrow keys, Home/End,
 and emacs bindings edit the current line, and up/down and Ctrl-R walk the
 session history (ADR-0945), which persists in `.relate/history` or
@@ -50,8 +68,10 @@ cypher> .help
   .info
   .history [N] [TEXT] | .history clear
   .timer on|off
+  .timeout [DURATION|off]
   .param {map} | NAME => expr | [list] | clear   (also .params)
-  .quit
+  .quit   (also .exit)
+  Every command also answers to a leading : (:begin, :param, :exit)
 ```
 
 ### `.history`

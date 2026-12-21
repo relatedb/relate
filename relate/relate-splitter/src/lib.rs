@@ -92,7 +92,7 @@ enum TrailingFragment {
     Empty(CommentState),
     /// Top-level Cypher content has been seen; terminates on `;`.
     Cypher(LexState),
-    /// A statement-initial top-level `.` (seen with nothing pending):
+    /// A statement-initial top-level `.` or `:` (seen with nothing pending):
     /// line-based CLI command terminated by `\n` or `;`. Preceding comment and
     /// whitespace text is cleared on entry; dot-command arguments are free
     /// text rather than Cypher, so Cypher quote and comment states do not
@@ -248,7 +248,7 @@ impl Scanner {
             CommentStep::Terminated => self.emit_current(),
             CommentStep::TopLevelChar => match owner {
                 CommentOwner::Empty if ch.is_whitespace() => self.text.push(ch),
-                CommentOwner::Empty if ch == '.' => {
+                CommentOwner::Empty if ch == '.' || ch == ':' => {
                     self.text.clear();
                     self.text.push(ch);
                     self.fragment = TrailingFragment::DotCommand;
@@ -293,7 +293,7 @@ impl Scanner {
 /// [`input_is_complete`] so they never diverge.
 ///
 /// Top-level `;` terminates any statement; a statement-initial top-level `.`
-/// (see [`TrailingFragment::DotCommand`]) also terminates on newline, dropping
+/// or `:` (see [`TrailingFragment::DotCommand`]) also terminates on newline, dropping
 /// any preceding comment/whitespace text.
 fn scan(input: &str) -> Scanner {
     let input = relate_core::strip_leading_bom(input);

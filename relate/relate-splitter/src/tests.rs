@@ -480,3 +480,30 @@ fn trailing_fragment_transitions_and_resets() {
         TrailingFragment::Empty(CommentState::TopLevel)
     );
 }
+
+#[test]
+fn test_split_statements_colon_command_is_line_based_like_a_dot_command() {
+    assert_eq!(
+        split_statements(":begin\nRETURN 1;\n:commit;\n:param {a: 1}\n"),
+        vec![
+            ":begin".to_string(),
+            "RETURN 1".to_string(),
+            ":commit".to_string(),
+            ":param {a: 1}".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn test_split_statements_colon_inside_cypher_is_not_a_command() {
+    assert_eq!(
+        split_statements("RETURN {a: 1}\n:begin;"),
+        vec!["RETURN {a: 1}\n:begin".to_string()]
+    );
+}
+
+#[test]
+fn test_input_is_complete_colon_command() {
+    assert!(input_is_complete(":begin"));
+    assert!(!input_is_complete("RETURN 1 AS x\n:begin"));
+}

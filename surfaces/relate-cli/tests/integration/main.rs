@@ -20,6 +20,7 @@ mod e2e_classify;
 mod e2e_cli;
 mod e2e_clone;
 mod e2e_cold_start;
+mod e2e_colon_commands;
 mod e2e_command_suggestion;
 mod e2e_commit_cap;
 mod e2e_durability;

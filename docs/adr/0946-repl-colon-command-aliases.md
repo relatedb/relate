@@ -5,7 +5,7 @@ claim: d1a87d8c28302806a89f2b349a1c7b54c22e07e7
 date: 2026-12-17
 deciders: Relate maintainers
 name: 0946-repl-colon-command-aliases
-status: proposed
+status: accepted
 tags:
   - cli
   - repl

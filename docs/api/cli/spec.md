@@ -3252,6 +3252,24 @@ unsupported (cooked stdin, no cursor-key editing). Statements end with `;`.
 `.begin` / `.commit` / `.rollback` / `.checkpoint` / `.info` /
 `.timer on|off` / `.timeout [DURATION|off]` / `.param` / `.params` / `.history [N] [TEXT]` /
 `.history clear` / `.quit`.
+Each of these also answers to its `cypher-shell` spelling, a statement-initial
+`:` in place of the `.` (ADR-0946, [dot commands](../../reference/dot-commands.md#the--spelling)):
+a colon line is the dot command of the same name, with its arguments, output
+and exit codes, and an optional trailing `;`, so a `cypher-shell` script runs
+unchanged. A `:begin` … `:commit` block is one transaction: in a piped or
+`--file`-style run a failing statement stops the run, the open transaction is
+rolled back as a unit, and running the same file again is safe. There is no
+`--atomic` option. The `cypher-shell` commands map as follows:
+
+| `cypher-shell` | Relate |
+| --- | --- |
+| `:begin` `:commit` `:rollback` | alias of `.begin` `.commit` `.rollback` |
+| `:exit` | alias of `.exit` |
+| `:help` | alias of `.help` |
+| `:param` | alias of `.param` (`:params` likewise) |
+| `:history` | alias of `.history` |
+| `:use` `:source` `:connect` `:disconnect` `:impersonate` `:access-mode` `:sysinfo` | gap: an error naming the command, exit 1, the run stops |
+
 `.param {map}`, `.param NAME => expr`, bare `.param` (or `.param list`,
 `.params`) and `.param clear` set, list and clear the session's query
 parameters (ADR-0944, [dot commands](../../reference/dot-commands.md#param--params)):

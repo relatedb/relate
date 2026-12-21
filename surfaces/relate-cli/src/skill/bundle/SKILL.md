@@ -156,7 +156,9 @@ what the graph actually holds.
 - REPL dot-commands: `.help .quit .exit .begin .commit .rollback
   .checkpoint .info .history [N] [TEXT] .history clear .timer on|off .param`. `.param {k: expr}` /
   `.param NAME => expr` set typed session parameters, bare `.param` lists
-  them, `.param clear` drops them. `.info` prints store metadata (persistent
+  them, `.param clear` drops them. Each command also answers to its cypher-shell
+  spelling with a leading `:` (`:begin`, `:commit`, `:param`, `:exit`), so a
+  cypher-shell script runs unchanged; `:use` and `:source` are refused. `.info` prints store metadata (persistent
   databases), exact live node/rel counts, and the index/constraint catalog —
   read-only, safe to run anytime. REPL editing is readline-style with
   history (arrow keys, Ctrl-R; `.history [N] [TEXT]` lists or filters it,

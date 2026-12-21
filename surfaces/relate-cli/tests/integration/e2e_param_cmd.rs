@@ -6,15 +6,7 @@
 
 use crate::support;
 
-use support::{run_cli, CliRunOptions as Opts};
-
-/// Run `script` on stdin against an in-memory store with JSON-lines output.
-fn run(script: &str, extra: &[&str]) -> (Option<i32>, String, String) {
-    let mut args = vec!["query", "--jsonl"];
-    args.extend_from_slice(extra);
-    let (status, stdout, stderr) = run_cli(Opts::new(&args).with_stdin(script.as_bytes()));
-    (status.code(), stdout, stderr)
-}
+use support::run_script as run;
 
 fn lines(stdout: &str) -> Vec<&str> {
     stdout.lines().collect()

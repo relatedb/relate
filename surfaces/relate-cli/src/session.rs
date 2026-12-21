@@ -23,6 +23,7 @@ use relate_formatter::{Formatter, Mode};
 use relate_model::CypherValue;
 use relate_splitter::split_statements;
 
+use crate::colon;
 use crate::eggs;
 use crate::exec_query::{self, RenderOpts};
 use crate::history::{self, HistorySetting, SessionHistory};
@@ -480,6 +481,14 @@ fn exec_relate_input(exec: &mut Exec<'_>, input: &str) -> i32 {
 }
 
 fn exec_relate_stmt(exec: &mut Exec<'_>, stmt: &str, at: Option<Position>) -> i32 {
+    // ADR-0946: a colon line is the dot command of the same name; the
+    // spelling the user typed is kept for the unknown-command error.
+    let resolved = match colon::resolve(stmt) {
+        Ok(resolved) => resolved,
+        Err(message) => return report_message(&message),
+    };
+    let typed = resolved.typed;
+    let stmt = resolved.line.as_ref();
     // ADR-0945: `history::parse` owns what a `.history` line is.
     if let Some(command) = history::parse(stmt) {
         return history::run(command, &mut exec.history.borrow_mut());
@@ -498,7 +507,8 @@ fn exec_relate_stmt(exec: &mut Exec<'_>, stmt: &str, at: Option<Position>) -> i3
             println!("  .timer on|off");
             println!("  .timeout [DURATION|off]");
             println!("  .param {{map}} | NAME => expr | [list] | clear   (also .params)");
-            println!("  .quit");
+            println!("  .quit   (also .exit)");
+            println!("  Every command also answers to a leading : (:begin, :param, :exit)");
             0
         }
         ".timer" => {
@@ -547,7 +557,7 @@ fn exec_relate_stmt(exec: &mut Exec<'_>, stmt: &str, at: Option<Position>) -> i3
         ".checkpoint" => report(&exec.db.checkpoint()),
         ".info" => exec.info(),
         ".param" | ".params" => exec.param(&stmt.trim_start()[cmd.len()..]),
-        other if other.starts_with('.') => {
+        _ if cmd.starts_with('.') => {
             if let Some(code) = eggs::try_dispatch(
                 stmt,
                 exec.db,
@@ -556,7 +566,7 @@ fn exec_relate_stmt(exec: &mut Exec<'_>, stmt: &str, at: Option<Position>) -> i3
             ) {
                 return code;
             }
-            print_error(format_args!("Error: unknown command {other}"));
+            print_error(format_args!("Error: unknown command {typed}"));
             1
         }
         _ => {

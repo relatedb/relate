@@ -424,6 +424,17 @@ pub fn run_cli(options: CliRunOptions<'_>) -> (ExitStatus, String, String) {
     run_command(cli_command(), options)
 }
 
+/// Run `script` on stdin as `relate query --jsonl` plus `extra` args and
+/// return (exit code, stdout, stderr): the one script-on-stdin runner for the
+/// suites that drive a whole shell session.
+#[allow(dead_code)] // Only the shell-command suites use it.
+pub fn run_script(script: &str, extra: &[&str]) -> (Option<i32>, String, String) {
+    let mut args = vec!["query", "--jsonl"];
+    args.extend_from_slice(extra);
+    let (status, stdout, stderr) = run_cli(CliRunOptions::new(&args).with_stdin(script.as_bytes()));
+    (status.code(), stdout, stderr)
+}
+
 /// [`run_cli`] against an explicit binary path, with the same scrub, env
 /// policy and capture: the upgrade suite stages a copy of the binary in a
 /// scratch directory (a package-managed fixture needs the marker beside the

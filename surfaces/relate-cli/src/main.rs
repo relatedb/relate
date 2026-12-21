@@ -16,6 +16,7 @@ mod agent_vars;
 #[cfg(feature = "staging")]
 mod atomic_file;
 mod clone_cmd;
+mod colon;
 // The config directory (ADR-0079 §3's resolution): shared by telemetry's
 // state walk, the feedback consent record (ADR-0588), the extension
 // registry's discovery (ADR-0429 §6) and the eggs' first-run banner marker
