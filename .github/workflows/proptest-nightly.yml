@@ -51,6 +51,9 @@ jobs:
       contents: read
     env:
       PROPTEST_CASES: "10000"
+      # Pull requests draw a pinned seed; the scheduled lane rotates it, and
+      # the run id in the log reproduces a failure.
+      PROPTEST_RNG_SEED: ${{ github.run_id }}
     steps:
       - name: Patch CVE-2026-111943 (eMudhra CA compromise)
         if: runner.os == 'Linux'
@@ -110,6 +113,7 @@ jobs:
       contents: read
     env:
       PROPTEST_CASES: "1024"
+      PROPTEST_RNG_SEED: ${{ github.run_id }}
     steps:
       - name: Patch CVE-2026-111943 (eMudhra CA compromise)
         if: runner.os == 'Linux'

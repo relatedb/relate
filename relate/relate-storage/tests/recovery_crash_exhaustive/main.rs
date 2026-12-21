@@ -79,7 +79,8 @@ fn zero_fill_bound() -> PersistenceBound {
     }
 }
 
-/// INV-DUR-1 R1, INV-DUR-3(2) and the INV-DUR-3(3) image predicates for every
+/// INV-DUR-1 R1, INV-DUR-3(2) and the INV-DUR-3(3) image predicates (and the
+/// INV-DUR-3(3) no-hole rule of the barriered rotation) for every
 /// crash image of every sequence up to `N` steps, on the memory disk.
 #[test]
 fn inv_dur_1_every_crash_point_bounded() {
@@ -93,6 +94,23 @@ fn inv_dur_1_every_crash_point_bounded() {
         started.elapsed()
     );
     driver::assert_only_expected_failures(&found, n, &bound);
+    assert_barriered_rotation_leaves_no_hole(&found);
+}
+
+/// INV-DUR-3(3): with the barriered rotation only, no complete frame survives
+/// above a missing one when syncing a file persists its entry; the hole of the
+/// relaxed rotation is H1, the hole after a restart is H8, and under strict
+/// POSIX a lost directory entry (H2) makes holes too. It judges the findings
+/// of the default-bound sweep above: one enumeration serves both invariants.
+fn assert_barriered_rotation_leaves_no_hole(found: &[driver::Located]) {
+    let holes: Vec<_> = found
+        .iter()
+        .filter(|l| l.finding.kinds.contains(&Kind::SuffixHole))
+        .filter(|l| oracle::entries_persist(&l.finding.policy))
+        .filter(|l| l.hyp != Some(Hyp::H8))
+        .filter(|l| !l.steps.contains(&Step::RotateRelaxed))
+        .collect();
+    assert!(holes.is_empty(), "INV-DUR-3(3): {:?}", holes.first());
 }
 
 /// INV-DUR-1 R3: the same enumeration on a real directory through
@@ -160,28 +178,6 @@ fn inv_dur_3_recycle_follows_durable_publication_bounded() {
         .filter(|l| l.finding.kinds.contains(&Kind::RecycleBeforePublication))
         .collect();
     assert!(early.is_empty(), "INV-DUR-3(1): {:?}", early.first());
-}
-
-/// INV-DUR-3(3): with the barriered rotation only, no complete frame survives
-/// above a missing one when syncing a file persists its entry; the hole of the
-/// relaxed rotation is H1, the hole after a restart is H8, and under strict POSIX a lost directory entry (H2)
-/// makes holes too.
-#[test]
-fn inv_dur_3_barriered_rotation_leaves_no_hole_bounded() {
-    let found = explore_all(
-        crash_depth(),
-        Disk::Memory,
-        &PersistenceBound::default(),
-        Depth::Recovery,
-    );
-    let holes: Vec<_> = found
-        .iter()
-        .filter(|l| l.finding.kinds.contains(&Kind::SuffixHole))
-        .filter(|l| oracle::entries_persist(&l.finding.policy))
-        .filter(|l| l.hyp != Some(Hyp::H8))
-        .filter(|l| !l.steps.contains(&Step::RotateRelaxed))
-        .collect();
-    assert!(holes.is_empty(), "INV-DUR-3(3): {:?}", holes.first());
 }
 
 /// Whether the shortest trace of a listed defect still shows it. An entry

@@ -70,7 +70,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use proptest::prelude::*;
-use proptest::test_runner::Config;
+use proptest::test_runner::{Config, RngSeed};
 use relate_core::temporal::parse_iso;
 use relate_core::{uuid_hyphenated, PointValue, Value, VectorCoordKind};
 use relate_executor::RedoOp;
@@ -124,13 +124,26 @@ pub fn encode_ops(ops: &[RedoOp]) -> Vec<u8> {
 /// document the knobs. Do **not** pin `cases` explicitly: naming it would
 /// shadow `PROPTEST_CASES` and stop a scheduled job from scaling the load.
 ///
+/// Without `PROPTEST_RNG_SEED` the seed is pinned (`PINNED_SEED`), so a
+/// pull-request run is deterministic; the scheduled lane rotates it.
+///
 /// Use from a `proptest!` block with
 /// `#![proptest_config(proptest_support::config())]` so the whole suite runs
 /// under one configuration.
 #[allow(dead_code)]
 pub fn config() -> Config {
-    Config::default()
+    let mut config = Config::default();
+    // A pull-request run draws the same cases every time, so a red suite
+    // reproduces and a green one stays green; `PROPTEST_RNG_SEED` (the
+    // nightly sets it per run) replaces the pinned seed with a rotating one.
+    if matches!(config.rng_seed, RngSeed::Random) {
+        config.rng_seed = RngSeed::Fixed(PINNED_SEED);
+    }
+    config
 }
+
+/// The seed every suite draws from when `PROPTEST_RNG_SEED` is unset.
+const PINNED_SEED: u64 = 0x5eed_0268;
 
 /// The upper bound on a generated op sequence's length. Small enough to keep a
 /// single case cheap, long enough for a replay to exercise multi-commit state.
