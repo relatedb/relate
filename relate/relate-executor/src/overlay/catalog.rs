@@ -7,8 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use relate_catalog::{ConstraintDef, IndexDef};
 use relate_core::Result;
 
+use crate::graph::index_reads::IndexReadStats;
 use crate::graph::{QueryStats, ShowSchema};
-use crate::redo::{CatalogName, IndexFacts, RedoOp};
+use crate::redo::{CatalogName, IndexFacts, IndexKindSpec, RedoOp};
 
 use super::{ExecGraph, WriteScratch};
 
@@ -208,6 +209,19 @@ impl<'a> ExecGraph<'a> {
             }
         }
         map.into_values().collect()
+    }
+
+    /// The committed graph's read counter for one declared index
+    /// (ADR-0957); the overlay holds no counters of its own.
+    pub(crate) fn index_read_stats(
+        &self,
+        kind: IndexKindSpec,
+        relationship: bool,
+        labels: &[String],
+        properties: &[String],
+    ) -> Option<IndexReadStats> {
+        self.base
+            .index_read_stats(kind, relationship, labels, properties)
     }
 
     pub fn named_indexes(&self) -> Vec<IndexDef> {

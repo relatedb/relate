@@ -12,7 +12,7 @@ use relate_names::{LabelId, PropKeyId};
 
 use super::index_postings::EqualityRoute;
 use super::order::{self, SpatialSeek, StringIndex, StringSeek};
-use super::{intersect_acc, point, text, DrainState};
+use super::{intersect_acc, point, text, CountedIndex, DrainState};
 use crate::graph::range_seek::cmp_holds;
 use crate::graph::*;
 use crate::tiered_set::{id_word, TieredWordSet, WordHash};
@@ -23,7 +23,7 @@ impl Graph {
     /// decline (the caller scans), as does a pair that vanished between
     /// `indexed_labels` and here — a concurrent `DROP INDEX` must not be
     /// reported as zero rows.
-    fn lookup_indexed<St: DrainState>(
+    fn lookup_indexed<St: DrainState + CountedIndex>(
         &self,
         pairs: &CoreMap<(LabelId, PropKeyId), St>,
         labels: &[String],
@@ -34,12 +34,18 @@ impl Graph {
     ) -> Option<Vec<NodeId>> {
         let (kid, lids) = self.indexed_labels(labels, key, pairs)?;
         let mut acc: Option<HashSet<NodeId>> = None;
-        for lid in lids {
+        for &lid in &lids {
             self.drain_pair(pairs, lid, kid);
             let st = pairs.get(&(lid, kid))?;
             let next = scan(&st)?;
             drop(st);
             intersect_acc(&mut acc, next);
+        }
+        // Counted once the seek was served, never when it declined to a scan.
+        for &lid in &lids {
+            if let Some(st) = pairs.get(&(lid, kid)) {
+                st.record_read();
+            }
         }
         Some(self.finish_ids(acc.into_iter().flatten(), labels, key, ts, pred))
     }
@@ -258,6 +264,11 @@ impl Graph {
                 matched.extend(ids);
             }
         }
+        // An `IN` list is one seek of each label's index, however many values
+        // it probes (ADR-0957).
+        for lid in &lids {
+            self.record_range_read(*lid, kid);
+        }
         Some(self.finish_ids(matched, labels, key, ts, |v| values.matches(v)))
     }
 
@@ -299,6 +310,7 @@ impl Graph {
     ) -> Option<()> {
         self.drain_pair(&self.indexes.range_pairs, lid, kid);
         let st = self.indexes.range_pairs.get(&(lid, kid))?;
+        st.record_read();
         order::equality_each(&st, value, visit);
         Some(())
     }
@@ -489,6 +501,8 @@ impl Graph {
             let Some(st) = self.indexes.range_pairs.get(&(arm.best_lid, kid)) else {
                 return Ok(None);
             };
+            // The streaming count is one read of each arm's index (ADR-0957).
+            st.record_read();
             let Some(step) = cmp.each(&st, |id| {
                 *examined += 1;
                 on_tick()?;

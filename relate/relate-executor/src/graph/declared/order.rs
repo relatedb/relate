@@ -163,6 +163,8 @@ pub(crate) enum Extremum {
 
 #[derive(Debug, Default)]
 pub(crate) struct RangeIndex {
+    /// Lookups this index served (ADR-0957).
+    reads: super::super::index_reads::IndexReads,
     pub(super) order: BTreeMap<OrderKey, Postings>,
     /// Order keys this node was posted under, so a drain removes it without
     /// scanning every key in the index.
@@ -811,6 +813,12 @@ pub(super) fn prefix_count(order: &BTreeMap<OrderKey, Postings>, prefix: &str) -
         count = count.saturating_add(ids.len());
     });
     count
+}
+
+impl crate::graph::index_reads::CountedIndex for RangeIndex {
+    fn reads(&self) -> &crate::graph::index_reads::IndexReads {
+        &self.reads
+    }
 }
 
 #[cfg(test)]

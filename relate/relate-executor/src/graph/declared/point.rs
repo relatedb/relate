@@ -81,6 +81,8 @@ impl PointTree {
 
 #[derive(Debug, Default)]
 pub(crate) struct PointIndex {
+    /// Lookups this index served (ADR-0957).
+    reads: super::super::index_reads::IndexReads,
     /// Every posted point by node: removal needs the coordinates to unpost
     /// from the tree, the seal reads them, and the residual's non-point
     /// arm falls back to the full posting set.
@@ -435,6 +437,12 @@ fn distance_envelopes(
         (delta.sin() / lat.cos().abs()).asin().to_degrees()
     };
     lon_envelopes(origin_x - lon_delta, origin_x + lon_delta, miny, maxy)
+}
+
+impl crate::graph::index_reads::CountedIndex for PointIndex {
+    fn reads(&self) -> &crate::graph::index_reads::IndexReads {
+        &self.reads
+    }
 }
 
 #[cfg(test)]

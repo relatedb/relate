@@ -122,6 +122,8 @@ impl GramPostings {
 
 #[derive(Debug, Default)]
 pub(crate) struct GramIndex {
+    /// Lookups this index served (ADR-0957).
+    reads: super::super::index_reads::IndexReads,
     grams: GramPostings,
     by_node: HashMap<NodeId, Vec<Arc<str>>>,
     dirty: HashSet<NodeId>,
@@ -282,6 +284,12 @@ fn gram_candidates<'a>(st: &'a GramIndex, grams: &[u64]) -> impl Iterator<Item =
         .iter()
         .copied()
         .filter(move |id| rest.iter().all(|list| list.binary_search(id).is_ok()))
+}
+
+impl crate::graph::index_reads::CountedIndex for GramIndex {
+    fn reads(&self) -> &crate::graph::index_reads::IndexReads {
+        &self.reads
+    }
 }
 
 #[cfg(test)]

@@ -83,6 +83,7 @@ mod id_vec;
 mod index;
 mod index_lookup;
 mod index_postings;
+pub(crate) mod index_reads;
 mod key_stats;
 mod two_hop_stats;
 #[cfg(test)]

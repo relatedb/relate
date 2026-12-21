@@ -235,6 +235,7 @@ impl Graph {
                     .is_some_and(|st| st.cursor_matches_variant(k)),
             })
             .unwrap_or(WalkCursor::Open);
+        self.record_range_read(pair.0, pair.1);
         Some(OrderedPostedWalk {
             pair,
             ts,
@@ -275,6 +276,7 @@ impl Graph {
             Extremum::Min => (lower_cursor, upper_cursor),
             Extremum::Max => (upper_cursor, lower_cursor),
         };
+        self.record_range_read(pair.0, pair.1);
         Some(OrderedPostedWalk {
             pair,
             ts,

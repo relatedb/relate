@@ -14,6 +14,7 @@ use relate_core::{NodeId, Value};
 use relate_names::{LabelId, PropKeyId};
 
 use super::order;
+use crate::graph::index_reads::CountedIndex;
 use crate::graph::recheck::RecheckSpec;
 use crate::graph::*;
 
@@ -133,6 +134,12 @@ impl Graph {
                 TryResult::Locked => {}
                 TryResult::Absent => return None,
             }
+        }
+        // One joint seek reads every index it intersected (ADR-0957), counted
+        // once the guards resolved and not when a pair vanished.
+        lead_guard.record_read();
+        for (guard, _) in &guards {
+            guard.record_read();
         }
         let mut members = Vec::with_capacity(guards.len());
         for (guard, value) in &guards {

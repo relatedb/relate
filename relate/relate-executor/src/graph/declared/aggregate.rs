@@ -165,6 +165,8 @@ impl Graph {
                     &mut f,
                 )?;
             }
+            // Counted once the fold was served, never when it declined.
+            self.record_range_read(pair.0, pair.1);
         } else {
             if !self.prop_pair_built(pair) {
                 return Ok(None);

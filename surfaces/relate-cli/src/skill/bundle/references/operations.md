@@ -262,6 +262,7 @@ relate serve -d ./mydata --read-only --preview ontology --mcp 8000 --tools off
 
 ```cypher
 SHOW INDEXES;             -- name, type, entityType, labelsOrTypes, properties
+SHOW INDEXES YIELD name, readCount, lastRead WHERE readCount = 0;  -- RANGE/TEXT/POINT indexes no lookup has used since the store opened
 SHOW CONSTRAINTS;         -- property/type constraints incl. owning index
 SHOW FUNCTIONS;           -- every built-in the binder accepts
 CALL db.schema.nodeTypeProperties();  -- inferred node property types + mandatory

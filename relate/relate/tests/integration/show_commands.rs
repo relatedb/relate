@@ -114,6 +114,85 @@ fn show_indexes_cross_joined_with_show_range_indexes_repeats_each_row() {
     );
 }
 
+/// A declared index counts the lookups it serves (ADR-0957): `readCount`
+/// starts at 0 with a null `lastRead`, one seek is one count however many
+/// rows it returns, and a statement that no index serves adds nothing.
+#[test]
+fn a_range_index_counts_the_seeks_it_serves() {
+    let mut c = connection();
+    c.query("CREATE INDEX person_age FOR (n:Person) ON (n.age)")
+        .unwrap();
+    c.query("UNWIND range(1, 20) AS i CREATE (:Person {age: i})")
+        .unwrap();
+    let read = |c: &mut relate::Connection| {
+        common::rows::rows(
+            c,
+            "SHOW INDEXES YIELD name, readCount, lastRead \
+             WHERE name = 'person_age' RETURN readCount, lastRead IS NULL AS never",
+        )
+    };
+    assert_eq!(
+        read(&mut c),
+        vec![vec![Value::Int(0), Value::Bool(true)]],
+        "an unread index"
+    );
+    c.query("MATCH (n:Person) WHERE n.age > 5 RETURN count(n)")
+        .unwrap();
+    c.query("MATCH (n:Person {age: 7}) RETURN n").unwrap();
+    assert_eq!(
+        read(&mut c),
+        vec![vec![Value::Int(2), Value::Bool(false)]],
+        "one count per seek"
+    );
+    c.query("MATCH (n:Person) RETURN count(n)").unwrap();
+    assert_eq!(
+        read(&mut c),
+        vec![vec![Value::Int(2), Value::Bool(false)]],
+        "a scan no index serves adds nothing"
+    );
+}
+
+/// `trackedSince` is never null: an unused index and a lookup index (which has
+/// no counter) both report a time, as Neo4j's column does (ADR-0957).
+#[test]
+fn tracked_since_is_never_null() {
+    let mut c = connection();
+    c.query("CREATE INDEX person_age FOR (n:Person) ON (n.age)")
+        .unwrap();
+    let rows = common::rows::rows(
+        &mut c,
+        "SHOW INDEXES YIELD name, trackedSince RETURN count(*) AS total, \
+         count(trackedSince) AS tracked",
+    );
+    assert_eq!(rows, vec![vec![Value::Int(3), Value::Int(3)]]);
+}
+
+/// An aborted write rebuilds the declared indexes' postings, but not their
+/// history: the reads an index has served survive a rollback (ADR-0957).
+#[test]
+fn a_rolled_back_write_keeps_the_reads_an_index_served() {
+    let mut c = connection();
+    c.query("CREATE INDEX person_age FOR (n:Person) ON (n.age)")
+        .unwrap();
+    c.query("CREATE (:Person {age: 1})").unwrap();
+    c.query("MATCH (n:Person {age: 1}) RETURN n").unwrap();
+    let read_count = |c: &mut relate::Connection| {
+        common::rows::rows(
+            c,
+            "SHOW INDEXES YIELD name, readCount WHERE name = 'person_age' RETURN readCount",
+        )
+    };
+    assert_eq!(read_count(&mut c), vec![vec![Value::Int(1)]]);
+    c.begin().unwrap();
+    c.query("CREATE (:Person {age: 2})").unwrap();
+    c.rollback().unwrap();
+    assert_eq!(
+        read_count(&mut c),
+        vec![vec![Value::Int(1)]],
+        "the rollback rebuilt the postings and kept the count"
+    );
+}
+
 /// Live Neo4j lists `SHOW FUNCTIONS` in name order (`abs`, `acos`, then
 /// `all`…), arity rows of one name adjacent.
 #[test]

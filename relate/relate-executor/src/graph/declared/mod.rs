@@ -11,6 +11,7 @@ use relate_core::{NodeId, Value};
 use crate::redo::{IndexDetailSpec, IndexKindSpec};
 
 use super::index_postings::PairVersion;
+use super::index_reads::{carry_reads, pair_stats, restore_reads, CountedIndex, IndexReadStats};
 use super::*;
 use relate_names::PropKeyId;
 
@@ -36,6 +37,14 @@ pub(super) use point::{point_insert, spatial_ids};
 pub(crate) use text::trigram_count;
 pub(super) use text::GramIndex;
 
+/// The read counters of every declared index, by kind, held across a rebuild
+/// ([`Graph::carry_declared_reads`]).
+pub(super) struct CarriedReads {
+    gram: Vec<((LabelId, PropKeyId), IndexReadStats)>,
+    range: Vec<((LabelId, PropKeyId), IndexReadStats)>,
+    point: Vec<((LabelId, PropKeyId), IndexReadStats)>,
+}
+
 /// The executor-side store one covered pair's index kind keeps: the one
 /// mapping from a kind to what its create materializes and its drop retires,
 /// so the two per-kind switches cannot drift apart.
@@ -59,6 +68,22 @@ impl PairBacking {
             IndexKindSpec::Point => Some(PairBacking::Point),
             IndexKindSpec::Vector => Some(PairBacking::Vector),
             IndexKindSpec::Fulltext | IndexKindSpec::Lookup => None,
+        }
+    }
+
+    /// The read counter of the index this kind keeps over `pair` (ADR-0957);
+    /// `None` for a vector index, whose cache answers by scan and has no
+    /// per-lookup read, and for a pair not built.
+    fn read_stats(
+        self,
+        graph: &Graph,
+        pair: &(relate_names::LabelId, relate_names::PropKeyId),
+    ) -> Option<IndexReadStats> {
+        match self {
+            PairBacking::Gram => pair_stats(&graph.indexes.gram_pairs, pair),
+            PairBacking::Range => pair_stats(&graph.indexes.range_pairs, pair),
+            PairBacking::Point => pair_stats(&graph.indexes.point_pairs, pair),
+            PairBacking::Vector => None,
         }
     }
 
@@ -119,6 +144,30 @@ pub(super) trait DrainState: Default {
 }
 
 impl Graph {
+    /// The read counter of the declared index over one node `(label,
+    /// property)` pair, by kind (ADR-0957). `None` when no such pair is
+    /// published (a lookup, vector or fulltext index, a relationship or
+    /// composite index, or a pair not built yet): the caller renders the
+    /// index as never read.
+    pub(crate) fn index_read_stats(
+        &self,
+        kind: IndexKindSpec,
+        relationship: bool,
+        labels: &[String],
+        properties: &[String],
+    ) -> Option<IndexReadStats> {
+        // The pair maps are node pairs: a relationship index has no counter
+        // here, and must never read a same-named node index's.
+        let ([label], [property], false) = (labels, properties, relationship) else {
+            return None;
+        };
+        let pair = (
+            self.interner.label_id(label)?,
+            self.interner.key_id(property)?,
+        );
+        PairBacking::of(kind)?.read_stats(self, &pair)
+    }
+
     pub(super) fn declared_dirty(&self, lid: LabelId, kid: PropKeyId, id: NodeId) {
         Self::mark_dirty(&self.indexes.gram_pairs, lid, kid, id);
         Self::mark_dirty(&self.indexes.range_pairs, lid, kid, id);
@@ -180,6 +229,26 @@ impl Graph {
                 .expect("covered_pairs yields only kinds with a backing store")
                 .retire(self, pk);
         }
+    }
+
+    /// Every declared index's counter, taken before a whole-graph index
+    /// rebuild clears the pair maps (ADR-0957): the postings are rebuilt, the
+    /// history of reads is not, so an aborted write does not zero what an
+    /// index has served.
+    pub(super) fn carry_declared_reads(&self) -> CarriedReads {
+        CarriedReads {
+            gram: carry_reads(&self.indexes.gram_pairs),
+            range: carry_reads(&self.indexes.range_pairs),
+            point: carry_reads(&self.indexes.point_pairs),
+        }
+    }
+
+    /// Put [`Self::carry_declared_reads`]'s counters back on the rebuilt
+    /// pairs; an index the rebuild no longer holds is not restored.
+    pub(super) fn restore_declared_reads(&self, carried: CarriedReads) {
+        restore_reads(&self.indexes.gram_pairs, carried.gram);
+        restore_reads(&self.indexes.range_pairs, carried.range);
+        restore_reads(&self.indexes.point_pairs, carried.point);
     }
 
     pub(super) fn rebuild_declared_indexes(&self) {

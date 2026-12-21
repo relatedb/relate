@@ -10,6 +10,7 @@ use relate_model::identifier::quote_identifier_always;
 use relate_model::EntityKind;
 
 use crate::eval::{eval, filter_rows_where};
+use crate::graph::index_reads::IndexReadStats;
 use crate::graph::QueryStats;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
@@ -507,6 +508,39 @@ pub(crate) fn string_list(values: impl IntoIterator<Item = String>) -> Value {
             .collect::<Vec<_>>()
             .into(),
     )
+}
+
+/// The `readCount`, `lastRead` and `trackedSince` cells of one `SHOW
+/// INDEXES` row (ADR-0957): an index with no counter reads 0 and null for
+/// both times. A count that overflows the column's `i64` is not a state a
+/// process reaches, so it fails loudly instead of clamping.
+pub(crate) fn read_stat_cells(stats: Option<IndexReadStats>) -> (Value, Value, Value) {
+    let Some(stats) = stats else {
+        // Never null, as Neo4j's column is: an index with no counter has
+        // tracked since this process began tracking.
+        return (
+            Value::Int(0),
+            Value::Null,
+            utc_cell(crate::graph::index_reads::tracking_began()),
+        );
+    };
+    let count = i64::try_from(stats.count).expect("a read count fits the SHOW column's i64");
+    (
+        Value::Int(count),
+        stats.last_read.map_or(Value::Null, utc_cell),
+        utc_cell(stats.since),
+    )
+}
+
+/// A UTC `DATETIME` cell for microseconds since the epoch.
+pub(crate) fn utc_cell(micros: i64) -> Value {
+    Value::temporal(relate_core::Temporal::DateTime {
+        utc: chrono::DateTime::from_timestamp_micros(micros)
+            .expect("a clock reading is in chrono's range")
+            .naive_utc(),
+        offset: 0,
+        zone: None,
+    })
 }
 
 /// The SHOW cell of an optional string column — the string, or the

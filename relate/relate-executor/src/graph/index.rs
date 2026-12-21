@@ -307,6 +307,7 @@ impl Graph {
         // Equality and string postings are both lazy (ADR-0063), and
         // relationship equality pairs are lazy the same way (ADR-0185):
         // drop them; the next seek rebuilds from the live graph on demand.
+        let carried_reads = self.carry_declared_reads();
         self.indexes.clear();
         let ts = self.commit_ts();
         // The label index needs only the interned label ids the live row
@@ -326,6 +327,7 @@ impl Graph {
         // indexes. `rebuild_declared_indexes` refills the pairs named by
         // TEXT / RANGE / POINT; anything else stays a scan.
         self.rebuild_declared_indexes();
+        self.restore_declared_reads(carried_reads);
         // Checkpoint restore installs `index_details` without going through
         // `apply_redo`, so the charge cache is still empty until here.
         self.refresh_index_charge();

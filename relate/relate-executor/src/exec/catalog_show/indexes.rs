@@ -10,7 +10,9 @@ use crate::row::Row;
 
 use super::super::QueryResult;
 use super::{entity_pattern, entity_variable};
-use crate::exec::catalog::{backtick, catalog_row, optional_string_cell, string_list};
+use crate::exec::catalog::{
+    backtick, catalog_row, optional_string_cell, read_stat_cells, string_list,
+};
 use crate::exec::default_lookup::{effective_index_rules, IndexRuleOrigin};
 use crate::redo::{backing_constraint_by_name, IndexDetailSpec, IndexFacts, IndexKindSpec};
 
@@ -231,6 +233,10 @@ fn index_row(
         (string_list(facts.labels.clone()), string_list(properties))
     };
     let create_statement = optional_string_cell(create_statement.as_deref());
+    let stats =
+        ctx.graph
+            .index_read_stats(kind, facts.relationship, &facts.labels, &facts.properties);
+    let (read_count, last_read, tracked_since) = read_stat_cells(stats);
     catalog_row([
         ("id", crate::exec::catalog::schema_id_cell(committed)),
         ("name", Value::String(idx.name.as_str().into())),
@@ -242,16 +248,9 @@ fn index_row(
         ("properties", properties_value),
         ("indexProvider", Value::String(kind.provider_name().into())),
         ("owningConstraint", owning),
-        ("lastRead", Value::Null),
-        ("readCount", Value::Int(0)),
-        (
-            "trackedSince",
-            Value::temporal(relate_core::Temporal::DateTime {
-                utc: chrono::Utc::now().naive_utc() - chrono::Duration::minutes(1),
-                offset: 0,
-                zone: None,
-            }),
-        ),
+        ("lastRead", last_read),
+        ("readCount", read_count),
+        ("trackedSince", tracked_since),
         ("options", options_value),
         ("failureMessage", Value::String("".into())),
         ("createStatement", create_statement),
@@ -264,6 +263,7 @@ fn index_row(
 /// argument-count budget.
 #[derive(Clone, Copy)]
 struct IndexRowContext<'a> {
+    graph: &'a ExecGraph<'a>,
     index_options: &'a BTreeMap<String, BTreeMap<String, Value>>,
     current: &'a relate_parser::GraphTypeBody,
     derived: &'a BTreeMap<String, relate_model::Constraint>,
@@ -311,6 +311,7 @@ pub(crate) fn show_indexes_rows(
     let captured = graph.capture_schema()?;
     let current = captured.show.data.current_graph_type.to_body();
     let ctx = IndexRowContext {
+        graph,
         index_options: &captured.show.data.index_options,
         current: &current,
         derived: &captured.show.data.derived_constraints,
