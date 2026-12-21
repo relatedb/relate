@@ -40,6 +40,9 @@ _env_spec = importlib.util.spec_from_file_location("loadtest_env", _ENV)
 _env = importlib.util.module_from_spec(_env_spec)
 _env_spec.loader.exec_module(_env)  # type: ignore[union-attr]
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import gate_guard  # noqa: E402
+
 # The p50 band factor: measured p50 must stay within this multiple of the
 # envelope's worst-of-N p50 (plus the absolute floor below). 3.0, not the
 # ADR-0245 text's 1.5: the envelope is frozen by the freeze workflow on a
@@ -64,34 +67,22 @@ def load(path: Path) -> dict:
     return json.loads(path.read_text())
 
 
-def keyed(queries: list[dict], what: str) -> tuple[dict[tuple, dict], list[str]]:
-    """The (qid, index profile) view of a report's or an envelope's queries,
-    and a hard-failure diagnostic per duplicated key (the freeze side refuses
-    the same): a later entry must never silently overwrite an earlier one."""
-    view: dict[tuple, dict] = {}
-    diags: list[str] = []
-    for q in queries:
-        key = (q.get("qid"), q.get("index_profile"))
-        if key in view:
-            diags.append(f"{what}: duplicate (qid, index_profile) entry q{key[0]}/{key[1]}")
-        view[key] = q
-    return view, diags
-
-
 def band_ceiling(envelope: float, ratio: float, floor: float) -> float:
     """The one band formula (ADR-0245): max(ratio x envelope, envelope + floor)."""
     return max(ratio * envelope, envelope + floor)
 
 
-def band_diags(base: dict, rep: dict, *, value_of, envelope_of, ratio, floor, message) -> list[str]:
+def band_failures(base: dict, rep: dict, *, value_of, envelope_key, ratio, floor, message) -> list[str]:
     """The one band loop: per (qid, index profile) of the envelope, the
-    report's value against `band_ceiling` of the envelope's. An envelope
-    entry `envelope_of` gives None for (frozen before the field existed) is
-    skipped. hard_failures already refused a report missing any envelope key,
-    so the report lookup is total here; a broken call order raises."""
+    report's value against `band_ceiling` of the envelope's `envelope_key`
+    number. An envelope entry without that key (frozen before the field
+    existed; `gate_guard.number_at` is None only for an absent key) is
+    skipped. hard_failures already refused a report missing any envelope key
+    and any present non-numeric envelope value, so the lookups are total
+    here; a broken call order raises."""
     diags: list[str] = []
     for key in sorted(base):
-        env = envelope_of(base[key])
+        env = gate_guard.number_at(base[key], envelope_key)
         if env is None:
             continue
         value = value_of(rep[key])
@@ -101,37 +92,47 @@ def band_diags(base: dict, rep: dict, *, value_of, envelope_of, ratio, floor, me
     return diags
 
 
-def hard_failures(baseline: dict, report: dict, rep: dict, base: dict) -> list[str]:
-    """The unconditional layer: answers, coverage, required fields on
-    both sides, both schemas. Judged in every environment class — a
-    malformed report or envelope fails loudly, never passes on defaults
-    (the no-silent-fallbacks rule)."""
+def _report_failures(report: dict, rep: dict) -> list[str]:
+    """Per-query answer and required-field diagnostics of the report."""
     diags: list[str] = []
     for key, q in rep.items():
         if q.get("status") is None:
-            diags.append(f"q{key[0]}/{key[1]} missing status")
+            diags.append(f"{gate_guard.query_label(key)} missing status")
         elif q["status"] != "ok":
             diags.append(
-                f"q{key[0]}/{key[1]} not ok: {q['status']} {q.get('detail') or ''}"
+                f"{gate_guard.query_label(key)} not ok: {q['status']} {q.get('detail') or ''}"
             )
-        p50_ns = (q.get("engine") or {}).get("p50_ns")
-        if isinstance(p50_ns, bool) or not isinstance(p50_ns, (int, float)):
-            diags.append(f"q{key[0]}/{key[1]} missing or non-numeric engine.p50_ns")
-        if not isinstance(q.get("db_hits"), int):
-            diags.append(f"q{key[0]}/{key[1]} missing db_hits")
-    if report.get("peak_rss_bytes") is None:
-        diags.append("report missing peak_rss_bytes")
+        if not gate_guard.is_number((q.get("engine") or {}).get("p50_ns")):
+            diags.append(f"{gate_guard.query_label(key)} missing or non-numeric engine.p50_ns")
+        if not gate_guard.is_count(q.get("db_hits")):
+            diags.append(f"{gate_guard.query_label(key)} missing db_hits")
+    if not gate_guard.is_number(report.get("peak_rss_bytes")):
+        diags.append("report missing or non-numeric peak_rss_bytes")
+    return diags
+
+
+def _envelope_failures(baseline: dict, base: dict, rep: dict) -> list[str]:
+    """Coverage of the envelope's keys by the report, and the envelope's own
+    required fields (run level and per entry)."""
+    diags: list[str] = []
+    # Absent envelope peak RSS is a legacy envelope (skipped); present and
+    # not a number is a corrupted one.
+    if "peak_rss_bytes" in baseline and not gate_guard.is_number(baseline["peak_rss_bytes"]):
+        diags.append("envelope has non-numeric peak_rss_bytes")
     for key in sorted(base):
         if key not in rep:
-            diags.append(f"q{key[0]}/{key[1]} missing from the report")
-        if base[key].get("p50_ms") is None:
-            diags.append(f"q{key[0]}/{key[1]} envelope entry missing p50_ms")
+            diags.append(f"{gate_guard.query_label(key)} missing from the report")
+        if not gate_guard.is_number(base[key].get("p50_ms")):
+            diags.append(f"{gate_guard.query_label(key)} envelope entry missing or non-numeric p50_ms")
         # Absent db_hits is a legacy entry (skipped); present and not a
         # number is a corrupted one.
-        if "db_hits" in base[key] and (
-            isinstance(base[key]["db_hits"], bool) or not isinstance(base[key]["db_hits"], int)
-        ):
-            diags.append(f"q{key[0]}/{key[1]} envelope entry has non-numeric db_hits")
+        if "db_hits" in base[key] and not gate_guard.is_count(base[key]["db_hits"]):
+            diags.append(f"{gate_guard.query_label(key)} envelope entry has non-numeric db_hits")
+    return diags
+
+
+def _schema_failures(baseline: dict, report: dict) -> list[str]:
+    diags: list[str] = []
     if baseline.get("schema_version") != 1:
         diags.append(f"unknown envelope schema_version {baseline.get('schema_version')}")
     # The report's own schema (report.rs SCHEMA, bumped when a field
@@ -142,18 +143,30 @@ def hard_failures(baseline: dict, report: dict, rep: dict, base: dict) -> list[s
     return diags
 
 
+def hard_failures(baseline: dict, report: dict, rep: dict, base: dict) -> list[str]:
+    """The unconditional layer: answers, coverage, required fields on
+    both sides, both schemas. Judged in every environment class — a
+    malformed report or envelope fails loudly, never passes on defaults
+    (the no-silent-fallbacks rule)."""
+    return (
+        _report_failures(report, rep)
+        + _envelope_failures(baseline, base, rep)
+        + _schema_failures(baseline, report)
+    )
+
+
 def bands(base: dict, rep: dict) -> list[str]:
     """The class-gated layer: per-query p50 bands (ADR-0245). Runs only
     on a clean, class-matched pair — the callers gate it."""
-    return band_diags(
+    return band_failures(
         base,
         rep,
         value_of=lambda q: q["engine"]["p50_ns"] / 1e6,
-        envelope_of=lambda e: e["p50_ms"],
+        envelope_key="p50_ms",
         ratio=P50_RATIO,
         floor=P50_FLOOR_MS,
         message=lambda key, p50, allowed, env: (
-            f"q{key[0]}/{key[1]} p50 {p50:.3f} ms > {allowed:.3f} ms "
+            f"{gate_guard.query_label(key)} p50 {p50:.3f} ms > {allowed:.3f} ms "
             f"(envelope {env:.3f} ms; ADR-0245 bands)"
         ),
     )
@@ -165,15 +178,15 @@ def db_hits_bands(base: dict, rep: dict) -> list[str]:
     fixed graph and plan, so this layer is not class-gated: it judges every
     environment. An envelope entry frozen before the field existed carries
     no db_hits and is skipped until the next freeze."""
-    return band_diags(
+    return band_failures(
         base,
         rep,
         value_of=lambda q: q["db_hits"],
-        envelope_of=lambda e: e["db_hits"] if "db_hits" in e else None,
+        envelope_key="db_hits",
         ratio=DB_HITS_RATIO,
         floor=DB_HITS_FLOOR,
         message=lambda key, hits, allowed, env: (
-            f"q{key[0]}/{key[1]} db_hits {hits} > {allowed:.0f} "
+            f"{gate_guard.query_label(key)} db_hits {hits} > {allowed:.0f} "
             f"(envelope {env}; ADR-0245 store-read band)"
         ),
     )
@@ -193,8 +206,8 @@ def verdict(
     `ok`, `fail`, `warn`, or `incompatible` (class mismatch: the p50 and memory
     bands skipped, hard failures and the store-read band already
     judged)."""
-    rep, rep_dups = keyed(report.get("queries") or [], "report")
-    base, base_dups = keyed(baseline.get("queries") or [], "envelope")
+    rep, rep_dups = gate_guard.keyed(report.get("queries") or [], "report")
+    base, base_dups = gate_guard.keyed(baseline.get("queries") or [], "envelope")
     diags = rep_dups + base_dups + hard_failures(baseline, report, rep, base)
     if diags:
         return "fail", diags
@@ -208,9 +221,9 @@ def verdict(
         return "incompatible", []
 
     cpu_match = _env.compare_cpu_models(baseline, report)
-    band_diags = bands(base, rep)
-    env_rss = baseline.get("peak_rss_bytes")
-    rss = report.get("peak_rss_bytes")
+    p50_failures = bands(base, rep)
+    env_rss = gate_guard.number_at(baseline, "peak_rss_bytes")
+    rss = gate_guard.number_at(report, "peak_rss_bytes")
     if env_rss is not None and rss is not None and rss > RSS_RATIO * env_rss:
         diags.append(f"peak RSS {rss} > {RSS_RATIO}x {env_rss}")
 
@@ -218,7 +231,7 @@ def verdict(
         warn_msg = f"WARNING: {cpu_match.warning_message}"
         if warn_on_different_cpu:
             warnings = [warn_msg]
-            for d in band_diags:
+            for d in p50_failures:
                 warnings.append(f"WARNING: {d} (different CPUs; timing regression not failed)")
             if diags:
                 return "fail", diags + warnings
@@ -226,7 +239,7 @@ def verdict(
         # Fail-closed default: prominent warning banner always printed, but timing regressions FAIL the gate
         diags.insert(0, warn_msg)
 
-    diags.extend(band_diags)
+    diags.extend(p50_failures)
     if diags:
         return "fail", diags
     if cpu_match.is_mismatch:

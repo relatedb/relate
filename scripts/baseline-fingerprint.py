@@ -33,8 +33,11 @@ normalize_cpu_model = _env.normalize_cpu_model
 runner_label = _env.runner_label
 
 
-def _labelled_model(text: str, label: str) -> str | None:
-    """First non-empty `<label>: value` line of /proc/cpuinfo- or lscpu-shaped text."""
+def _labelled_model(text: str | None, label: str) -> str | None:
+    """First non-empty `<label>: value` line of /proc/cpuinfo- or lscpu-shaped
+    text; None when the source yielded no text (an absent source, not empty text)."""
+    if text is None:
+        return None
     for line in text.splitlines():
         if line.startswith(label) and ":" in line:
             norm = normalize_cpu_model(line.split(":", 1)[1])
@@ -77,11 +80,9 @@ def detect_cpu_model() -> str | None:
     import platform
 
     sources = (
-        lambda: _labelled_model(_read_text("/proc/cpuinfo") or "", "model name"),
-        lambda: _labelled_model(_probe_stdout(["lscpu"]) or "", "Model name"),
-        lambda: normalize_cpu_model(
-            _probe_stdout(["sysctl", "-n", "machdep.cpu.brand_string"]) or ""
-        ),
+        lambda: _labelled_model(_read_text("/proc/cpuinfo"), "model name"),
+        lambda: _labelled_model(_probe_stdout(["lscpu"]), "Model name"),
+        lambda: normalize_cpu_model(_probe_stdout(["sysctl", "-n", "machdep.cpu.brand_string"])),
         lambda: normalize_cpu_model(platform.processor()),
     )
     for source in sources:

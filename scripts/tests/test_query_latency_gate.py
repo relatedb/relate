@@ -117,6 +117,18 @@ class QueryLatencyFreezeTests(unittest.TestCase):
             self.assertEqual(result.process.returncode, 1, stat)
             self.assertIn(f"q7/upstream report has no engine.{stat}", result.process.stderr)
 
+    def test_envelope_refuses_a_report_without_peak_rss(self):
+        for bad in (None, True, "3GB"):
+            result = self.run_freeze([report([query(1, "upstream", 1_000_000)], peak_rss=bad)])
+            self.assertEqual(result.process.returncode, 1, bad)
+            self.assertIn("report has no peak_rss_bytes", result.process.stderr)
+
+    def test_envelope_refuses_a_duplicate_key(self):
+        q = query(1, "upstream", 1_000_000)
+        result = self.run_freeze([report([q, dict(q)])])
+        self.assertEqual(result.process.returncode, 1)
+        self.assertIn("duplicate (qid, index_profile) entry q1/upstream", result.process.stderr)
+
     def test_envelope_refuses_mixed_environment_classes(self):
         other = LOCAL_ENV
         result = self.run_freeze([
@@ -180,6 +192,26 @@ class QueryLatencyCompareTests(unittest.TestCase):
         status, diags = ql_compare.verdict(self.base(), report([q, query(19, "upstream", 130_000_000)]))
         self.assertEqual(status, "fail")
         self.assertTrue(any("non-numeric engine.p50_ns" in d for d in diags), diags)
+
+    def test_a_boolean_is_never_a_number(self):
+        q = query(1, "upstream", 200_000)
+        q["db_hits"] = True
+        status, diags = ql_compare.verdict(self.base(), report([q, query(19, "upstream", 130_000_000)]))
+        self.assertEqual(status, "fail")
+        self.assertTrue(any("q1/upstream missing db_hits" in d for d in diags), diags)
+
+    def test_a_corrupted_envelope_p50_or_peak_rss_is_a_hard_failure(self):
+        rep = report([query(1, "upstream", 200_000), query(19, "upstream", 130_000_000)])
+        base = self.base()
+        base["queries"][0]["p50_ms"] = "0.2"
+        status, diags = ql_compare.verdict(base, rep)
+        self.assertEqual(status, "fail")
+        self.assertTrue(any("missing or non-numeric p50_ms" in d for d in diags), diags)
+        base = self.base()
+        base["peak_rss_bytes"] = "3GB"
+        status, diags = ql_compare.verdict(base, rep)
+        self.assertEqual(status, "fail")
+        self.assertTrue(any("envelope has non-numeric peak_rss_bytes" in d for d in diags), diags)
 
     def test_a_corrupted_envelope_db_hits_is_a_hard_failure(self):
         base = self.base()
