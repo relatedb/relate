@@ -24,9 +24,10 @@
 //! [`check_list`] pins the list's own shape (no duplicates, no Breaker, a
 //! well-formed ticket per row).
 
-use crate::classify::{role_of, Role};
+use crate::classify::role_of;
 use crate::corpus::{Case, CaseId, EXTRA_ROWS};
 use crate::report::Growth;
+use crate::vocabulary::Role;
 
 /// One NonBreaker that is known not to be flat.
 pub struct KnownNotFlat {

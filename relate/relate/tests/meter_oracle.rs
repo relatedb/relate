@@ -49,14 +49,17 @@ mod detector_checks;
 mod flatness;
 #[path = "meter_oracle/report.rs"]
 mod report;
+#[path = "meter_oracle/vocabulary.rs"]
+mod vocabulary;
 
 use relate::Database;
 use relate_test_support::counting_alloc::Counting;
 
 use allocator::{Footprint, Window};
-use classify::{classify as classification, kinds_in, Classification, ClauseKind};
+use classify::{classify as classification, kinds_in, Classification};
 use corpus::{cases, render, Case, Owner, Setup, SCALES};
 use report::Measurement;
+use vocabulary::ClauseKind;
 
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;

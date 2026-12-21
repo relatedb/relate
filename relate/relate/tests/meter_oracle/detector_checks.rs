@@ -10,14 +10,14 @@
 //! 4.79 B/row from 3,000 B. Growth under that is invisible BY DESIGN (the
 //! blind spot); above it the case is detected.
 
-use crate::classify::ClauseKind;
-use crate::classify::Role;
 use crate::corpus::{cases, BASE, EIGHT_X, EXTRA_ROWS};
 use crate::corpus::{CaseId, Owner};
 use crate::flatness::{
     budget_violations, check_list, violations, Budget, KnownNotFlat, KNOWN_NOT_FLAT,
 };
 use crate::report::{flat_net, growths, Growth, Measurement, FLAT_SLACK_BYTES};
+use crate::vocabulary::ClauseKind;
+use crate::vocabulary::Role;
 
 fn growth(case: CaseId, net_base: u64, net_8x: u64) -> Growth {
     Growth {

@@ -12,46 +12,7 @@
 use relate_ir::{Clause, Query};
 
 use crate::corpus::{Case, CaseId, Owner};
-
-/// Declares [`ClauseKind`] and its `ALL` from one list, so a kind cannot be
-/// missing from `ALL`: the enum and the list are the same tokens.
-macro_rules! clause_kinds {
-    ($($kind:ident),+ $(,)?) => {
-        /// One variant of [`Clause`], without its fields.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum ClauseKind {
-            $($kind),+
-        }
-
-        impl ClauseKind {
-            /// Every kind, for the witness check and the report.
-            pub const ALL: &'static [ClauseKind] = &[$(ClauseKind::$kind),+];
-        }
-    };
-}
-
-clause_kinds!(
-    Catalog,
-    Match,
-    Create,
-    Merge,
-    Call,
-    Delete,
-    Set,
-    Remove,
-    With,
-    Unwind,
-    Return,
-    CreateIndex,
-    DropIndex,
-    ShowIndexes,
-    Finish,
-    LoadCsv,
-    CallSubquery,
-    Conditional,
-    Foreach,
-    Use,
-);
+use crate::vocabulary::{ClauseKind, Role};
 
 /// Exhaustive over [`Clause`]: no `_ =>` arm.
 pub fn kind_of(clause: &Clause) -> ClauseKind {
@@ -77,17 +38,6 @@ pub fn kind_of(clause: &Clause) -> ClauseKind {
         Clause::Foreach { .. } => ClauseKind::Foreach,
         Clause::Use { .. } => ClauseKind::Use,
     }
-}
-
-/// Whether a retaining case is a declared breaker (ADR-0555: sort, collect,
-/// distinct, join build side, aggregate, the write set, ...) or must stream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    /// May retain state proportional to its input; each charges it.
-    Breaker,
-    /// Must not retain in proportion to input rows: its peak is flat in the
-    /// row count.
-    NonBreaker,
 }
 
 /// What the oracle does with one kind of clause.

@@ -13,8 +13,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
 
-use crate::classify::{classify, Classification, ClauseKind, Role};
+use crate::classify::{classify, Classification};
 use crate::corpus::{CaseId, Owner, BASE, EIGHT_X};
+use crate::vocabulary::{ClauseKind, Role};
 
 /// What one statement run measured.
 pub struct Measurement {

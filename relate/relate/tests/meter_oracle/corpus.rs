@@ -5,7 +5,7 @@
 //! `{n}` below is the scale: the node count of the fixture or the length of
 //! the generated range.
 
-use crate::classify::{ClauseKind, Role};
+use crate::vocabulary::{ClauseKind, Role};
 
 /// Every case. A case is named here once and classified in `classify.rs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
