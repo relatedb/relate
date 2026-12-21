@@ -91,3 +91,10 @@ store without opening it.
   pending list makes that window visible.
 - The recorded answers are a contract: changing one needs the same review
   as changing a query result.
+
+## Later references
+
+- Decision 5's coverage check landed as a test in the storage crate that reads
+  the version registry and the committed stores' own bytes, with a pending
+  list and a list of released markers no committed set carries yet; both lists
+  can only shrink.

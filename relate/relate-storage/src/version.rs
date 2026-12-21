@@ -571,3 +571,7 @@ pub(crate) struct LegacyMarker {
 #[cfg(test)]
 #[path = "version/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "version/golden_coverage.rs"]
+mod golden_coverage;

@@ -223,6 +223,10 @@ manifest format the committed sets record. To clear it:
    add it to `GOLDEN_RECORDED_SETS` in `relate-test-support` (the one
    inventory the leg-A gate reads).
 3. Update the expected manifest format in the leg-A test with that change.
+4. The coverage test (`relate-storage`, `version/golden_coverage.rs`, ADR-0974
+   decision 5) fails until a committed set carries every marker the
+   registry writes: a marker no release has written yet goes in its
+   `PENDING` list, and leaves it when the set that carries it lands.
 
 Never regenerate a committed set in place.
 
