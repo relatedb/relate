@@ -12,6 +12,7 @@ cargo xtask check-boundaries
 cargo xtask check-package
 cargo xtask shape
 cargo xtask check-unsafe
+cargo xtask gate-change
 ```
 
 ```text
@@ -23,6 +24,7 @@ Usage: cargo xtask <COMMAND> [OPTIONS]
 | `check-boundaries` | Check workspace dependency edges against ADR-0103 rules R1-R5 |
 | `check-unsafe` | Check the unsafe-code policy (ADR-0959): `forbid(unsafe_code)` on unsafe-free crates, the workspace lint seam |
 | `check-package` | Package the `relate` facade and build the extracted crate against the workspace |
+| `gate-change` | Advisory report of gate-weakening lines in the diff against the merge base (ADR-0977); `--base REF`, never fails |
 | `shape` | Code-shape gate: file-length ratchet and double public path (ADR-0958) |
 
 | Flag | Default | Description |
