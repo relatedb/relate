@@ -345,8 +345,11 @@ fn parquet_first_checkpoint_crash_before_manifest_rename_recovers_wal() {
 
     let mem = Arc::new(relate_storage::MemoryVfs::new());
     let crash_vfs = CrashVfs::over(mem, true);
-    let target =
-        StoreTarget::from_vfs_with_codec(crash_vfs.clone(), SnapshotCodecKind::Parquet).unwrap();
+    let target = StoreTarget::from_vfs_with_codec(
+        Arc::<CrashVfs>::clone(&crash_vfs),
+        SnapshotCodecKind::Parquet,
+    )
+    .unwrap();
 
     let (_graph, mut wal) = open_store::<Graph>(&target).unwrap();
     let op1 = RedoOp::CreateNode {
