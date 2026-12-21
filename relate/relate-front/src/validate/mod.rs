@@ -263,7 +263,7 @@ pub(crate) fn statement_any_clause_node(
 
 /// Whether any expression of `stmt` — at any nesting depth — satisfies
 /// `pred`. [`statement_any_clause`]'s expression half.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn statement_any_expr(
     stmt: &Statement,
     pred: impl Fn(&Expr) -> bool,

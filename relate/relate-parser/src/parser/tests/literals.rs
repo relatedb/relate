@@ -155,7 +155,10 @@ fn test_parse_octal_integer() {
 }
 
 #[test]
-#[allow(clippy::approx_constant)]
+#[expect(
+    clippy::approx_constant,
+    reason = "3.14 is the literal under test, not an approximation of PI"
+)]
 fn test_parse_float_literal() {
     let stmt = parse("RETURN 3.14").unwrap();
     match &stmt.clauses[0] {

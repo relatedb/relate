@@ -107,7 +107,7 @@ mod tests {
             relate_test_support::hex(&sha2::Sha256::digest(include_bytes!(
                 "unicode_identifier/tables.rs"
             ))),
-            "69f67498e36039faf967554111cd95cad385fdbb5727ceaaf71655bdad7ff2eb",
+            "e06be39115dd308b7ac5625bbfd562bea6f970579788804cbfe6bc81c90cd067",
             "unicode_identifier/tables.rs drifted from the generator output; regenerate with \
              `python3 scripts/gen-unicode-identifier-tables.py` and update this pin"
         );

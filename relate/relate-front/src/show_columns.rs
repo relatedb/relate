@@ -386,12 +386,7 @@ pub fn catalog_info(clause: &Clause) -> Option<CatalogInfo<'_>> {
                 yields: $yields,
                 // Optional so only the commands carrying arguments spell
                 // them; every other entry stays empty.
-                arguments: {
-                    #[allow(unused_mut)]
-                    let mut arguments: Vec<&Expr> = Vec::new();
-                    $(arguments.extend($arguments);)?
-                    arguments
-                },
+                arguments: std::iter::empty::<&Expr>()$(.chain($arguments))?.collect(),
                 where_expr: $where,
                 stages: $stages,
                 prefill: $prefill,

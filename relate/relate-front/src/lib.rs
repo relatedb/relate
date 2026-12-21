@@ -1,5 +1,9 @@
 //! Relate parser front-end lowered to the Relate IR (ADR-0046).
 
+// ADR-0963: every waiver is a reasoned `#[expect]`; the workspace table
+// adopts this once every crate is converted.
+#![deny(clippy::allow_attributes, clippy::allow_attributes_without_reason)]
+
 pub mod agg;
 pub(crate) mod ast;
 mod call_scope;

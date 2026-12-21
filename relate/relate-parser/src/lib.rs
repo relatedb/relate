@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+// ADR-0963: every waiver is a reasoned `#[expect]`; the workspace table
+// adopts this once every crate is converted.
+#![deny(clippy::allow_attributes, clippy::allow_attributes_without_reason)]
 
 pub mod ast;
 // The auto-parameter vocabulary in both directions (ADR-0503/0718) and
