@@ -116,6 +116,7 @@ pub fn validate_graph_type_body(
     canonicalizer_input: bool,
 ) -> Result<(), EngineError> {
     // Rule groups run in the order their errors take precedence.
+    check_token_names(body)?;
     let tables = ElementTables::of(body);
     check_identifying_labels(body, &tables)?;
     check_alias_namespace(body, scope)?;
@@ -130,6 +131,21 @@ pub fn validate_graph_type_body(
     check_constraint_arity_and_names(body)?;
     check_constraint_keys(body, &tables, canonicalizer_input)?;
     check_independent_property_types(body)
+}
+
+/// The one token-name rule of a graph-type body: a label, relationship
+/// type or property key is never empty or null-byte-bearing (Neo4j's
+/// wording), refused here before any rule group resolves the name.
+pub(super) fn check_token_name(name: &SmallName) -> Result<(), EngineError> {
+    name.with_str(|n| {
+        if relate_core::is_valid_token_name(n) {
+            return Ok(());
+        }
+        Err(syn(format!(
+            "{} is not a valid token name. Token names cannot be empty or contain any null-bytes.",
+            relate_core::quote_message(n)
+        )))
+    })
 }
 
 /// Whether any element type's properties carry a `DEFAULT ON COMMIT`

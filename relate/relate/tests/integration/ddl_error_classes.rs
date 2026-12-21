@@ -426,3 +426,27 @@ fn graph_type_alter_missing_element_is_a_syntax_error() {
         "SyntaxError"
     );
 }
+
+/// A graph type never carries an empty label, relationship type or
+/// property key: each is refused up front with the one token-name error
+/// (Neo4j's wording), never the internal storage error the empty label
+/// used to reach once a relationship pattern named it. A non-empty body
+/// of the same shape is admitted.
+#[test]
+fn graph_type_bodies_refuse_empty_token_names() {
+    use common::rows::{assert_rejected, assert_syntax_error};
+    let needle =
+        "'' is not a valid token name. Token names cannot be empty or contain any null-bytes.";
+    let mut conn = connection();
+    for statement in [
+        "ALTER CURRENT GRAPH TYPE SET { (:`` => { p :: STRING }), (:``)-[:R]->(:``) }",
+        "ALTER CURRENT GRAPH TYPE SET { (:`` => { p :: STRING }) }",
+        "ALTER CURRENT GRAPH TYPE SET { (:X => { p :: STRING }), (:X)-[:``]->(:X) }",
+        "ALTER CURRENT GRAPH TYPE SET { (:X => { `` :: STRING }) }",
+    ] {
+        let error = assert_rejected(&mut conn, statement, needle);
+        assert_syntax_error(&error);
+    }
+    conn.query("ALTER CURRENT GRAPH TYPE SET { (:X => { p :: STRING }), (:X)-[:R]->(:X) }")
+        .expect("the non-empty control is admitted");
+}

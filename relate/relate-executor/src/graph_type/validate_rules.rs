@@ -53,6 +53,36 @@ impl<'a> ElementTables<'a> {
     }
 }
 
+/// Every label, relationship type and property key the body spells —
+/// element types, their properties, in-situ endpoint and constraint-target
+/// labels, and constraint properties — passes [`check_token_name`].
+pub(super) fn check_token_names(body: &GraphTypeBody) -> Result<(), EngineError> {
+    let element_ref = |r: &GraphTypeElementRef| match r {
+        GraphTypeElementRef::InSitu { label, .. } => check_token_name(label),
+        GraphTypeElementRef::Any | GraphTypeElementRef::AliasRef(_) => Ok(()),
+    };
+    for nt in &body.node_types {
+        check_token_name(&nt.identifying_label)?;
+        nt.implied_labels.iter().try_for_each(check_token_name)?;
+        nt.properties
+            .iter()
+            .try_for_each(|p| check_token_name(&p.name))?;
+    }
+    for et in &body.edge_types {
+        check_token_name(&et.identifying_label)?;
+        et.properties
+            .iter()
+            .try_for_each(|p| check_token_name(&p.name))?;
+        element_ref(&et.source)?;
+        element_ref(&et.target)?;
+    }
+    for c in &body.constraints {
+        element_ref(&c.target)?;
+        c.properties.iter().try_for_each(check_token_name)?;
+    }
+    Ok(())
+}
+
 /// Rule 5/6: node and edge types each have their own identifying-label
 /// namespace — a set collapsing two types of one kind is a duplicate.
 pub(super) fn check_identifying_labels(

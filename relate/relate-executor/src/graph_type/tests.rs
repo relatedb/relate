@@ -428,3 +428,20 @@ fn graph_type_spec_capture_rejects_an_unresolved_options_parameter() {
         "{error}"
     );
 }
+
+#[test]
+fn a_nul_bearing_token_name_is_refused_and_named() {
+    let mut body = body_of("ALTER CURRENT GRAPH TYPE SET { (:X => { p :: STRING }) }");
+    body.node_types[0].identifying_label = "a\0b".into();
+    let error = validate_graph_type_body(
+        &body,
+        relate_core::PreviewFeatures::none(),
+        GraphTypeScope::Alteration,
+        false,
+    )
+    .expect_err("a NUL-bearing label is refused");
+    assert_eq!(
+        error.to_string(),
+        "SyntaxError: 'a\\u{0}b' is not a valid token name. Token names cannot be empty or contain any null-bytes."
+    );
+}

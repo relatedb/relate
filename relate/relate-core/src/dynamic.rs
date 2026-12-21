@@ -187,10 +187,18 @@ fn string_name(token: DynamicNameToken, value: &Value) -> Result<String, Dynamic
     }
 }
 
-/// The one token-name check: rejects an empty name or one carrying a NUL
-/// byte (42I11), and returns the owned spelling of a valid name.
+/// The one token-name predicate: a label, relationship type or property
+/// key is neither empty nor NUL-bearing. Every surface that validates a
+/// token name consults this and keeps only its own authored error.
+pub fn is_valid_token_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains('\0')
+}
+
+/// The one token-name check for dynamic positions: rejects a name
+/// [`is_valid_token_name`] refuses (42I11), and returns the owned spelling
+/// of a valid name.
 fn validated_name(token: DynamicNameToken, name: &str) -> Result<String, DynamicAccessError> {
-    if name.is_empty() || name.contains('\0') {
+    if !is_valid_token_name(name) {
         Err(DynamicAccessError::InvalidName {
             token,
             input: name.to_string(),

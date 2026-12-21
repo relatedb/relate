@@ -74,7 +74,8 @@ pub use convert::{
 pub use declared_returns::{declared_return, static_call_return, DeclaredReturn, ListReturn};
 pub use determinism::{is_aggregate_nondeterministic, is_statement_volatile};
 pub use dynamic::{
-    dynamic_label_names, dynamic_property_key, DynamicAccessError, DynamicNameToken,
+    dynamic_label_names, dynamic_property_key, is_valid_token_name, DynamicAccessError,
+    DynamicNameToken,
 };
 pub use env_value::{is_blank_env_value, present_env_value, EnvValueNotUtf8};
 pub use error::{
