@@ -56,6 +56,10 @@ fn distinct_limit_cap_declines_volatile_expressions() {
             "MATCH (n:D) WITH DISTINCT rand() < 0.5 AS k LIMIT 2 RETURN k",
             false,
         ),
+        (
+            "MATCH (n:D) WITH DISTINCT n.i AS k LIMIT toInteger(rand() * 5) + 1 RETURN k",
+            false,
+        ),
         ("MATCH (n:D) WITH DISTINCT n.i AS k LIMIT 2 RETURN k", true),
     ] {
         let clauses = clauses_of(cypher);

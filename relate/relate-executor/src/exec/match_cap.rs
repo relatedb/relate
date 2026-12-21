@@ -138,6 +138,10 @@ impl ReturnWithSuffix<'_> {
         !self.distinct && self.one_row_per_match()
     }
 
+    fn row_invariant_limit_page(&self) -> bool {
+        self.limit.is_some() && page_bounds_are_row_invariant(self.skip, self.limit)
+    }
+
     /// The row count the suffix's `SKIP s LIMIT n` truncates the clause's
     /// output to (`s + n`): the want both row-limit caps share. `None`
     /// when the suffix carries no `LIMIT`, either bound is not row-invariant
@@ -153,7 +157,7 @@ impl ReturnWithSuffix<'_> {
         graph: &ExecGraph<'_>,
         params: &BTreeMap<String, Value>,
     ) -> Result<Option<usize>> {
-        if self.limit.is_none() || !page_bounds_are_row_invariant(self.skip, self.limit) {
+        if !self.row_invariant_limit_page() {
             return Ok(None);
         }
         let bounds = resolve_page_bounds(graph, params, self.skip, self.limit)?;
@@ -468,11 +472,8 @@ fn plain_limit_suffix(suffix: &[Clause]) -> Option<ReturnWithSuffix<'_>> {
 /// resolves alike — a `rand()` bound resolved ahead of the projection
 /// could keep fewer rows than the projection's own resolution pages.
 fn eager_page_suffix(suffix: &[Clause]) -> Option<ReturnWithSuffix<'_>> {
-    plain_limit_suffix(suffix).filter(|s| {
-        s.limit.is_some()
-            && s.pages_one_row_per_match()
-            && page_bounds_are_row_invariant(s.skip, s.limit)
-    })
+    plain_limit_suffix(suffix)
+        .filter(|s| s.pages_one_row_per_match() && s.row_invariant_limit_page())
 }
 
 /// Static admission check for [`page_want`], read before any page bounds are
