@@ -116,6 +116,64 @@ pub fn column_type_name(value: &Value) -> &'static str {
     column_type_kind(value).name()
 }
 
+/// Converts a wire-side [`CypherValue`] into the engine [`Value`].
+///
+/// # Panics
+///
+/// Panics when `v` is, or contains, a `CypherValue::Path` whose `nodes` are
+/// not all `CypherValue::Node` or whose `relationships` are not all
+/// `CypherValue::Relationship`: `CypherValue::Path` erases its element
+/// types, so a hand-built path can carry a non-entity member, and that is an
+/// invariant violation, never a silently dropped element. The engine, the
+/// typed-JSON decoder and every parameter API never build such a value; a
+/// caller holding an unvalidated value validates first (the sibling helpers
+/// `cypher_to_node` and `cypher_to_relationship` return a `Result`).
+///
+/// ```
+/// use relate_core::{cypher_to_value, Value};
+/// use relate_model::{CypherValue, IndexMap};
+///
+/// let node = |id| CypherValue::Node {
+///     id,
+///     labels: vec![],
+///     properties: IndexMap::new(),
+/// };
+/// let path = CypherValue::Path {
+///     nodes: vec![node(1), node(2)],
+///     relationships: vec![CypherValue::Relationship {
+///         id: 10,
+///         start_id: 1,
+///         end_id: 2,
+///         rel_type: "KNOWS".into(),
+///         properties: IndexMap::new(),
+///     }],
+/// };
+/// assert!(matches!(cypher_to_value(&path), Value::Path(_)));
+/// ```
+///
+/// A path whose `nodes` hold a non-node member panics:
+///
+/// ```should_panic(expected = "CypherValue::Path nodes must be CypherValue::Node")
+/// use relate_core::cypher_to_value;
+/// use relate_model::CypherValue;
+///
+/// cypher_to_value(&CypherValue::Path {
+///     nodes: vec![CypherValue::Int(1)],
+///     relationships: vec![],
+/// });
+/// ```
+///
+/// So does one whose `relationships` hold a non-relationship member:
+///
+/// ```should_panic(expected = "CypherValue::Path relationships must be CypherValue::Relationship")
+/// use relate_core::cypher_to_value;
+/// use relate_model::CypherValue;
+///
+/// cypher_to_value(&CypherValue::Path {
+///     nodes: vec![],
+///     relationships: vec![CypherValue::Int(1)],
+/// });
+/// ```
 pub fn cypher_to_value(v: &CypherValue) -> Value {
     match v {
         CypherValue::Null => Value::Null,
