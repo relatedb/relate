@@ -28,7 +28,7 @@ use crate::test_support::config_with_floor;
 use crate::QueryResult;
 
 use super::frontier_rider_tests::{differential, differential_declined, ring_graph, seed_id};
-use super::nfa::compile;
+use super::nfa::{compile, Pool};
 use super::rearival_tests::{multigraph, multigraph_case, pattern_body, VOCAB};
 use super::with_frontier_disabled;
 use crate::exec::kernels::take_kernel_engagements;
@@ -43,18 +43,48 @@ enum Kind {
     DistinctEndpoints,
     /// Un-ordered capped emission (`LIMIT`, `SKIP + LIMIT`): per-row
     /// validity — Decision 4's row-order exclusion. The row set of a
-    /// contract-free prefix is never compared. Carries the uncapped
+    /// contract-free prefix is never compared. Carries the cap suffix
+    /// the template ends with (the statement minus it is the uncapped
     /// twin whose stood-down DFS enumeration is the per-row validity
-    /// oracle (every capped row must be one of its rows) — every capped
-    /// shape of the vocabulary has one, the invariant the field states
-    /// in place of an Option.
-    Capped { uncapped: &'static str },
+    /// oracle: every capped row must be one of its rows) and the
+    /// emitted-row bound the cap states (`want`).
+    Capped { cap: &'static str, want: usize },
     /// An EXISTS verdict: answer-set equality (one boolean row).
     Exists,
     /// An answer-shape decline (the [`STATEMENTS`] entries tagged with
     /// it are the representative list): identical rows, zero
     /// engagements — the fall-through's own proof.
     Decline,
+}
+
+impl Kind {
+    /// Whether the frontier serves this consumer under `pool` — the one
+    /// policy the coverage matrix's engagement aggregate reads. The
+    /// walk-pool EXISTS cell is the structural decline (its own pin
+    /// below); the answer-shape declines never engage. Exhaustive: a
+    /// new `Kind` fails to compile here until its engagement is chosen.
+    fn engages(self, pool: Pool) -> bool {
+        match self {
+            Kind::DistinctEndpoints | Kind::Capped { .. } => true,
+            Kind::Exists => pool == Pool::Default,
+            Kind::Decline => false,
+        }
+    }
+}
+
+/// Every pool the statement vocabulary runs under, in declaration
+/// order.
+const POOLS: [Pool; 2] = [Pool::Default, Pool::Walk];
+
+/// The match-mode prefix a pool contributes to a statement: the default
+/// pool's unwritten mode (DIFFERENT RELATIONSHIPS ⇒ TRAIL) and bounded
+/// REPEATABLE ELEMENTS (the only walk spelling the parser accepts).
+/// Exhaustive: a new pool fails to compile here until it is spelled.
+fn pool_mode(pool: Pool) -> &'static str {
+    match pool {
+        Pool::Default => "",
+        Pool::Walk => "REPEATABLE ELEMENTS ",
+    }
 }
 
 /// One statement shape of the differential vocabulary: the template
@@ -90,13 +120,15 @@ const STATEMENTS: &[Statement] = &[
     Statement {
         template: "MATCH {mode}p = {body} RETURN p LIMIT 3",
         kind: Kind::Capped {
-            uncapped: "MATCH {mode}p = {body} RETURN p",
+            cap: " LIMIT 3",
+            want: 3,
         },
     },
     Statement {
         template: "MATCH {mode}p = {body} RETURN p, y.id AS y SKIP 1 LIMIT 3",
         kind: Kind::Capped {
-            uncapped: "MATCH {mode}p = {body} RETURN p, y.id AS y",
+            cap: " SKIP 1 LIMIT 3",
+            want: 3,
         },
     },
     Statement {
@@ -117,25 +149,27 @@ const STATEMENTS: &[Statement] = &[
     },
 ];
 
-/// The match-mode prefixes the statement vocabulary runs under: the
-/// default pool (the unwritten mode, DIFFERENT RELATIONSHIPS ⇒ TRAIL)
-/// and the walk pool (bounded REPEATABLE ELEMENTS — the only walk
-/// spelling the parser accepts).
-const MODES: &[&str] = &["", "REPEATABLE ELEMENTS "];
-/// The default pool's index in [`MODES`].
-const DEFAULT_POOL: usize = 0;
-/// The walk pool's index in [`MODES`].
-const WALK: usize = 1;
-/// The capped templates' emitted-row bound (`LIMIT 3` and
-/// `SKIP 1 LIMIT 3` alike).
-const CAPPED_WANT: usize = 3;
-
 /// One statement of the vocabulary: the template with its mode and
 /// pattern slots substituted.
-fn statement_text(template: &str, body: &str, mode: usize) -> String {
+fn statement_text(template: &str, body: &str, pool: Pool) -> String {
     template
-        .replace("{mode}", MODES[mode])
+        .replace("{mode}", pool_mode(pool))
         .replace("{body}", body)
+}
+
+impl Statement {
+    /// The capped statement's uncapped twin — the template minus its
+    /// cap suffix — with the slots substituted.
+    fn uncapped_text(&self, body: &str, pool: Pool) -> String {
+        let Kind::Capped { cap, .. } = self.kind else {
+            panic!("{} is not a capped statement", self.template)
+        };
+        let template = self
+            .template
+            .strip_suffix(cap)
+            .unwrap_or_else(|| panic!("{} ends with its cap {cap:?}", self.template));
+        statement_text(template, body, pool)
+    }
 }
 
 /// One statement's A/B runs plus the drained counter facts — the
@@ -182,7 +216,8 @@ fn assert_capped_rows(
     cypher: &str,
     result: &QueryResult,
     seed: NodeId,
-    walk_pool: bool,
+    pool: Pool,
+    want: usize,
     oracle: &QueryResult,
 ) {
     let nfa = compile(g, &patterns(cypher)[0], PatternEngine::Auto)
@@ -200,7 +235,7 @@ fn assert_capped_rows(
         .position(|column| column == "p")
         .unwrap_or_else(|| panic!("{cypher}: no `p` column"));
     assert!(
-        result.rows.len() <= CAPPED_WANT,
+        result.rows.len() <= want,
         "{cypher}: the cap bounds the rows: {}",
         result.rows.len()
     );
@@ -217,7 +252,7 @@ fn assert_capped_rows(
             u32::try_from(path.rels.len()).is_ok_and(|hops| nfa.min_hops <= hops && hops <= max),
             "{cypher}: the witness is hop-bounded: {row:?}"
         );
-        if !walk_pool {
+        if pool == Pool::Default {
             let mut seen = HashSet::new();
             assert!(
                 path.rels.iter().all(|rel| seen.insert(rel.id)),
@@ -243,10 +278,10 @@ fn assert_statement(
     g: &Graph,
     statement: &Statement,
     body: &str,
-    mode: usize,
+    pool: Pool,
     seed: NodeId,
 ) -> bool {
-    let cypher = statement_text(statement.template, body, mode);
+    let cypher = statement_text(statement.template, body, pool);
     let ab = statement_ab(g, &cypher);
     // An engagement requires the frontier's BFS to have run, and at most
     // that one rung takes a shape. A capped run that ends before its cap
@@ -278,7 +313,7 @@ fn assert_statement(
         // Whether the rung served the cap or declined it (`short-cap`,
         // the walker's rows), the row count is the DFS cap rider's own:
         // `LIMIT n` answers `min(n, total)` rows, never one per pair.
-        Kind::Capped { uncapped } => {
+        Kind::Capped { want, .. } => {
             assert_eq!(ab.engaged.columns, ab.dfs.columns, "{cypher}");
             assert_eq!(
                 ab.engaged.rows.len(),
@@ -286,8 +321,8 @@ fn assert_statement(
                 "{cypher}: the capped answer's row count is the DFS cap's"
             );
             let oracle =
-                with_frontier_disabled(|| exec_cypher(g, &statement_text(uncapped, body, mode)));
-            assert_capped_rows(g, &cypher, &ab.engaged, seed, mode == WALK, &oracle);
+                with_frontier_disabled(|| exec_cypher(g, &statement.uncapped_text(body, pool)));
+            assert_capped_rows(g, &cypher, &ab.engaged, seed, pool, want, &oracle);
         }
         Kind::Decline => {
             assert!(!ab.ran, "the answer-shape gate declines {cypher}");
@@ -367,27 +402,23 @@ fn statement_vocabulary_matrix_matches_the_dfs_stand_down() {
     let built = multigraph_fixture();
     const SEED: usize = 2;
     let anchor = built.nodes[SEED];
-    let mut engaged: HashSet<(usize, usize)> = HashSet::new();
+    let mut engaged: Vec<(usize, Pool)> = Vec::new();
     for pattern in 0..VOCAB.len() {
         let body = pattern_body(pattern, SEED);
         for (index, statement) in STATEMENTS.iter().enumerate() {
-            for mode in 0..MODES.len() {
-                if assert_statement(&built.graph, statement, &body, mode, anchor) {
-                    engaged.insert((index, mode));
+            for pool in POOLS {
+                if assert_statement(&built.graph, statement, &body, pool, anchor) {
+                    engaged.push((index, pool));
                 }
             }
         }
     }
     for (index, statement) in STATEMENTS.iter().enumerate() {
-        for mode in 0..MODES.len() {
-            let engageable = matches!(
-                statement.kind,
-                Kind::DistinctEndpoints | Kind::Capped { .. }
-            ) || (statement.kind == Kind::Exists && mode == DEFAULT_POOL);
-            if engageable {
+        for pool in POOLS {
+            if statement.kind.engages(pool) {
                 assert!(
-                    engaged.contains(&(index, mode)),
-                    "statement {index} under pool {mode} never engaged"
+                    engaged.contains(&(index, pool)),
+                    "statement {index} under pool {pool:?} never engaged"
                 );
             }
         }
@@ -414,8 +445,8 @@ proptest! {
         let built = multigraph(n, &edges);
         let anchor = built.nodes[seed];
         for statement in STATEMENTS {
-            for mode in 0..MODES.len() {
-                assert_statement(&built.graph, statement, &body, mode, anchor);
+            for pool in POOLS {
+                assert_statement(&built.graph, statement, &body, pool, anchor);
             }
         }
     }
@@ -462,7 +493,15 @@ fn walk_pool_row_statements_match_the_dfs_repeatable_spelling() {
             "MATCH REPEATABLE ELEMENTS p = (x:Geo {id:'n0'})-[:LINK*1..3]-(y:Geo) RETURN p",
         )
     });
-    assert_capped_rows(&g, query, &engaged, seed_id(&g, "n0"), true, &oracle);
+    assert_capped_rows(
+        &g,
+        query,
+        &engaged,
+        seed_id(&g, "n0"),
+        Pool::Walk,
+        3,
+        &oracle,
+    );
 }
 
 /// The capped consumer's `SKIP + LIMIT` shape (the cap rider's `Plain`
@@ -488,7 +527,15 @@ fn capped_skip_and_limit_stay_valid_under_the_frontier() {
             "MATCH p = (x:Geo {id:'n0'})-[:LINK*1..4]-(y:Geo) RETURN p",
         )
     });
-    assert_capped_rows(&g, query, &engaged, seed_id(&g, "n0"), false, &oracle);
+    assert_capped_rows(
+        &g,
+        query,
+        &engaged,
+        seed_id(&g, "n0"),
+        Pool::Default,
+        3,
+        &oracle,
+    );
     let dfs = with_frontier_disabled(|| exec_cypher(&g, query));
     assert!(
         dfs.rows.len() <= 3,
@@ -572,7 +619,8 @@ fn re_arrival_shapes_answer_identically_as_statements() {
         capped,
         &engaged,
         triangle.nodes[0],
-        false,
+        Pool::Default,
+        2,
         &oracle,
     );
 
