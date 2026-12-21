@@ -736,6 +736,12 @@ test-ca-patch-copies:
 test-zizmor-ratchet:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_zizmor_ratchet.py
 
+## test-gitleaks-scan: scripts/gitleaks-scan.sh on a throwaway repository — a
+##   committed token fails redacted, a clean or empty range passes (skips
+##   loudly without gitleaks)
+test-gitleaks-scan:
+	bash $(CURDIR)/scripts/tests/test_gitleaks_scan.sh
+
 ## test-stage-setup-scripts: Tests for the shared CI stage-setup scripts
 ##   (wait-for-port.sh, the wasm-toolchain and Docker-baseline wrappers)
 ##   and the .sonic/ci.yml drift-guard keeping each setup spelled once
@@ -790,7 +796,7 @@ test-load-perf-scripts:
 ## test-scripts: Every scripts/tests suite through one owner — the CI lanes
 ##   run this aggregate; membership is enforced by test_makefile_targets.sh
 test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-sign-repo-metadata \
-	test-build-apt-repo test-android-aar test-common-sh test-stage-timing test-ca-patch-copies test-zizmor-ratchet \
+	test-build-apt-repo test-android-aar test-common-sh test-stage-timing test-ca-patch-copies test-zizmor-ratchet test-gitleaks-scan \
 	test-stage-setup-scripts \
 	test-baseline-scripts test-bolt-compat-scripts test-adr-scripts \
 	test-release-scripts test-front-bench-scripts test-opencode-review-post \

@@ -241,6 +241,15 @@ tap_run_failure \
   "github-download treats a literal GITHUB_TOKEN forward as unset" \
   env -u GH_TOKEN GITHUB_ACTIONS=true GITHUB_TOKEN=GITHUB_TOKEN \
   sh "$ROOT/scripts/github-download.sh" --repo mozilla/sccache --tag v0.19.0 --asset sccache.tar.gz -o "$sandbox/out"
+# A repository named like its owner is valid (gitleaks/gitleaks): it must get
+# as far as the token policy, not die in the OWNER/NAME check.
+tap_run_success \
+  "github-download accepts OWNER/OWNER and stops at the token policy" \
+  sh -c 'env -u GH_TOKEN GITHUB_ACTIONS=true GITHUB_TOKEN= sh "$1/scripts/github-download.sh" --repo gitleaks/gitleaks --tag v1 --asset a -o "$2/out" 2>&1 | grep -q "GITHUB_TOKEN is required"' _ "$ROOT" "$sandbox"
+tap_run_failure \
+  "github-download rejects a repo with no slash" \
+  env -u GH_TOKEN GITHUB_ACTIONS=false \
+  sh "$ROOT/scripts/github-download.sh" --repo gitleaks --tag v1 --asset a -o "$sandbox/out"
 tap_run_failure \
   "github-download rejects a raw URL that is not raw.githubusercontent.com" \
   env -u GH_TOKEN -u GITHUB_TOKEN -u GITHUB_ACTIONS \
