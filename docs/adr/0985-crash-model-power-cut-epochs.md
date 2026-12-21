@@ -109,3 +109,9 @@ listing a finding.
   rule as `EXPECTED_FAILURES` (ticket, strict signature, shrink-only
   witness): a kill is not a step, so a defect only the sampled tier reaches
   cannot be a step sequence.
+- The protocol specification decision 7 leaves to be named is
+  `relate/relate-storage/src/wal/tests/model_check_crash.rs`, a kla model of
+  the log's written-against-durable split, checkpoint publication, recycle,
+  power loss and restart. It models the fixed protocol of ADR-1011; the `lifecycle.rs` tests pin its
+  barrier and reopen rules in the engine, and a negative control (a barrier
+  that covers only the active segment) must stay caught.

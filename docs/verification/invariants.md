@@ -96,7 +96,7 @@ ADR, which names the invariants it must meet.
 | Evidence | sampled |
 | Trusted base | VFS/OS semantics (write, platform barrier, rename, directory sync); WAL frame CRC detects torn and corrupt frames; serde_json and Parquet decoders; proptest; Rust compiler and std |
 | Gap | Crash points are WAL truncations at commit boundaries plus two injected checkpoint faults. No enumeration of crash points over checkpoint publication files; no fsync-loss VFS in PR or nightly lanes (LazyFS runs on demand). The crash model covers the JSON and Parquet codecs exhaustively and the markdown vault codec in its sampled tier only (named nodes, a bound without torn writes), where crash images inside a checkpoint publication fail to recover in four listed ways; the vault's other fidelity (keys, links, frontmatter, value types) has no round-trip property, and the structured folder codec, other folder codecs and the single-file bundle are unmodelled. Eight of the 17 mapped escaped bugs are vault-codec fidelity defects (keys, links, frontmatter), mapped here for want of a closer row; no apply(C, W) statement covers a codec's key rules. Generated op sequences hold at most 16 ops. |
-| Home | `relate/relate-storage/tests/recovery_crash_exhaustive` (the crash model, ADR-0966, with power cuts, ADR-0985) plus a protocol specification to be named |
+| Home | `relate/relate-storage/tests/recovery_crash_exhaustive` (the crash model, ADR-0966, with power cuts, ADR-0985) plus `relate/relate-storage/src/wal/tests/model_check_crash.rs` (the kla crash and publication model) plus a protocol specification to be named |
 | ADRs | [ADR-0014](../adr/0014-single-wal-write-path.md), [ADR-0086](../adr/0086-bounded-persistence-input.md), [ADR-0105](../adr/0105-optional-parquet-codec.md), [ADR-0114](../adr/0114-wal-recovery-rejects-undecodable-records.md), [ADR-0127](../adr/0127-store-version-compatibility.md), [ADR-0145](../adr/0145-wasm-opfs-vfs.md), [ADR-0746](../adr/0746-vault-open-refuses-unparseable-frontmatter.md), [ADR-0884](../adr/0884-read-only-open-admits-a-store-with-no-wal-segment.md), [ADR-1011](../adr/1011-wal-recovery-recovers-torn-segments.md), [ADR-1028](../adr/1028-wal-recovery-tolerates-out-of-order-zero-header.md) (accepted); [ADR-0406](../adr/0406-markdown-vault-snapshot-codec.md) (proposed) |
 | Escaped bugs | 17 |
 
@@ -128,6 +128,15 @@ Checks:
   survive either way. A proof test plants a model that insists the pin
   advanced, and one that insists it did not, and shows a fixed seed
   catches each. The relaxed rotation is not drawn.
+- `relate/relate-storage/src/wal/tests/model_check_crash.rs` (kla, exhaustive
+  over its bounds): per-segment written against durable LSN, removal pending
+  against durable, manifest written against durable and the checkpoint
+  phase, under power loss and restart; INV-DUR-1 (full) and INV-DUR-3(3) at
+  every power-loss image. It models the fixed protocol (a barrier covers
+  every earlier unsynced segment, a reopen adopts the active segment
+  unsynced, ADR-1011); the `wal/tests/lifecycle.rs` tests pin both rules in
+  the engine, one conformance test ties the open's sub-magic rule, and a
+  negative control shows the pre-fix barrier is caught.
 - `relate/relate-storage/tests/recovery_crash_exhaustive` (bounded-exhaustive
   crash model, ADR-0966): every crash image of every step sequence up to
   depth N, recovery against the model's own record; the cut tier continues
@@ -185,8 +194,8 @@ Checks:
 | memory | No acknowledged commit survives process exit (the Jepsen `memory-vfs` lane is the negative control). |
 | Evidence | sampled |
 | Trusted base | platform barrier and directory-sync semantics (table in ADR-0077); atomic rename; Parquet writer; Jepsen and LazyFS; Rust compiler and std |
-| Gap | The order "publish durably, then recycle" is a statement sequence in `pin_dump_and_recycle` (`relate/relate/src/checkpoint.rs`); the Database-level crash model checks it over sampled sequences, and no kla model of the publication exists. Still unmodelled: concurrent commits and group-commit batches, a checkpoint racing commits (ADR-0643), `.rl` bundles, the Markdown and structured codecs, native directories, followers, the real one-second `everysecond` window (the timer is covered by one liveness test, since a barrier that never ran only lowers the model's floor), and writes reordered within one sync window. |
-| Home | partial: `relate/relate/tests/integration/durability_crash_model.rs` (ADR-0966, ADR-0985); target: spec — a kla model of checkpoint publication and recycle per durability mode |
+| Gap | The order "publish durably, then recycle" is a statement sequence in `pin_dump_and_recycle` (`relate/relate/src/checkpoint.rs`), checked by two injected-failure examples and by a kla model that abstracts the publication to its manifest write and directory sync; no enumeration covers the publication's individual file operations. The group-commit model has no barrier, so "acknowledge after barrier" in `full` is unmodelled. Relaxed-mode loss bounds and power loss are checked only on demand; the nightly runs `full` under kill -9, which keeps the page cache. Still unmodelled: concurrent commits and group-commit batches, a checkpoint racing commits (ADR-0643), `.rl` bundles, the Markdown and structured codecs, native directories, followers, the real one-second `everysecond` window (the timer is covered by one liveness test, since a barrier that never ran only lowers the model's floor), and writes reordered within one sync window. |
+| Home | `relate/relate-storage/src/wal/tests/model_check_crash.rs` (kla: publication order, recycle and the suffix-loss rule over every power-loss image; `full` only) plus the crash model `relate/relate-storage/tests/recovery_crash_exhaustive` (ADR-0966, ADR-0985); also `relate/relate/tests/integration/durability_crash_model.rs` (the Database-level sampled model) |
 | ADRs | [ADR-0014](../adr/0014-single-wal-write-path.md), [ADR-0019](../adr/0019-group-commit-shared-fsync.md), [ADR-0020](../adr/0020-segmented-wal-concurrent-checkpoint.md), [ADR-0041](../adr/0041-timed-checkpoint.md), [ADR-0077](../adr/0077-embedded-durability-boundary.md), [ADR-0089](../adr/0089-immutable-checkpoint-shard-publication.md), [ADR-0646](../adr/0646-checkpoint-nothing-to-publish-writes-nothing.md), [ADR-0854](../adr/0854-legacy-store-migrates-at-first-publishing-checkpoint.md), [ADR-0933](../adr/0933-schema-mirror-temp-leftover.md) (accepted); [ADR-0098](../adr/0098-safe-atomic-replacement.md), [ADR-0470](../adr/0470-serve-durability-mode.md), [ADR-0643](../adr/0643-checkpoint-cuts-before-the-dump.md) (proposed) |
 | Escaped bugs | 3 |
 
@@ -209,6 +218,11 @@ Checks:
   audited against the trace's barriers.
 - `relate/relate-storage/tests/wal_state_machine_proptest.rs`: the
   checkpoint transition keeps segment count and digest equal to the model.
+- `relate/relate-storage/src/wal/tests/model_check_crash.rs` (kla): recycle
+  only after a durably published checkpoint (INV-DUR-3(1)), and a lost
+  commit is always a suffix (INV-DUR-3(3)), over power loss, directory-sync
+  and restart events; a negative control recycles before the manifest is
+  durable and must fail.
 - `relate/relate/src/fsm_model_tests/group_commit.rs` (kla):
   bounded-exhaustive waiter protocol (completion at most once, no
   stranded waiter, no deadlock); adjacent evidence.

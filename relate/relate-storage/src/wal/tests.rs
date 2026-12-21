@@ -11,6 +11,8 @@ mod faults;
 mod follow;
 #[path = "tests/lifecycle.rs"]
 mod lifecycle;
+#[path = "tests/model_check_crash.rs"]
+mod model_check_crash;
 #[path = "tests/model_check_encoded.rs"]
 mod model_check_encoded;
 #[path = "tests/model_check_wal.rs"]
