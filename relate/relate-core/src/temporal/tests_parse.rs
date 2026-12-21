@@ -699,3 +699,48 @@ fn nine_digit_and_shorter_fractions_parse_and_neighbor_rejections_keep_their_tex
         );
     }
 }
+
+/// A seven-digit compact run is `YYYYDDD`, the year and the day of the
+/// year, never `YYYYMMD`: chrono's one-digit-tolerant `%m%d` read
+/// `0001012` as January 2nd (live-verified 2026.11.0: Neo4j answers
+/// 0001-01-12, `0990129` 0990-05-09). Only the eight-digit run is the
+/// compact calendar; the G2 temporal-grammar differential found it.
+#[test]
+fn a_seven_digit_compact_run_is_the_ordinal_form_in_every_date_kind() {
+    for (kind, text, expected) in [
+        ("date", "0001012", "0001-01-12"),
+        ("date", "0990129", "0990-05-09"),
+        ("date", "2024060", "2024-02-29"),
+        ("date", "2024366", "2024-12-31"),
+        ("datetime", "0001012", "0001-01-12T00:00Z"),
+        ("localdatetime", "0001012", "0001-01-12T00:00"),
+        ("localdatetime", "0990129T2330", "0990-05-09T23:30"),
+        ("datetime", "0990129T2330", "0990-05-09T23:30Z"),
+    ] {
+        assert_eq!(
+            parse_iso(kind, text).unwrap().iso_string(),
+            expected,
+            "{kind}({text})"
+        );
+    }
+    // The eight-digit calendar and six-digit year-month stay.
+    assert_eq!(
+        parse_iso("date", "20240229").unwrap().iso_string(),
+        "2024-02-29"
+    );
+    assert_eq!(
+        parse_iso("date", "202402").unwrap().iso_string(),
+        "2024-02-01"
+    );
+    // A short or long digit run that is no compact form declines.
+    for text in [
+        "2024367",
+        "2024000",
+        "2024001x",
+        "20240",
+        "2024-1-1x",
+        "202402291",
+    ] {
+        assert!(parse_iso("date", text).is_err(), "date({text})");
+    }
+}

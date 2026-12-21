@@ -117,13 +117,24 @@ fn dashed_calendar_date(t: &str) -> Option<NaiveDate> {
     Ymd { year, month, day }.to_chrono()
 }
 
-/// The compact ISO calendar row of [`DATE_FORMS`]: chrono's `%Y%m%d`.
+/// The compact ISO calendar row of [`DATE_FORMS`]: `YYYYMMDD`, exactly
+/// eight digits read as fixed-width fields ([`fixed_digit_run`]'s, the
+/// one proof) — never chrono's `%Y%m%d`, whose one-digit month and day
+/// would read the seven-digit `0001012` as 0001-01-2, where it is the
+/// compact ordinal row's year and day-of-year (live-verified 2026.11.0:
+/// `date('0001012')` answers 0001-01-12).
 /// Unsigned alone — the reference engine takes no sign on a compact
 /// spelling, a signed digit run reading as the year-alone row's
 /// expanded year there (live-verified 2026.10.2: `date('+20240101')`
 /// answers +20240101-01-01, never 2024-01-01).
 fn compact_calendar_date(t: &str) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(t, "%Y%m%d").ok()
+    fixed_digit_run(t, 8)?;
+    Ymd {
+        year: i64::from(fixed_digit_run(&t[..4], 4)?),
+        month: fixed_digit_run(&t[4..6], 2)?,
+        day: fixed_digit_run(&t[6..], 2)?,
+    }
+    .to_chrono()
 }
 
 /// The year-month completion row of [`DATE_FORMS`] — `±YYYY-MM`, the
