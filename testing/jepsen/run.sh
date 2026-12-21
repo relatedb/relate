@@ -14,6 +14,10 @@
 #            NO faults by default (NEMESIS=kill adds the crash cycle).
 #   bank     the Elle rw-register lane, additionally checked by jepsen's
 #            bank checker (conservation, non-negativity).
+#   write-skew  the G2 probe: two concurrent txns per round read a pair
+#            and each writes only its own half; the lane PASSES only
+#            when write skew is admitted (SI models valid,
+#            [:serializable] invalid with :G2-item, a skew observed).
 #   compare  the Neo4j differential workload (on demand only, never
 #            per-PR): a random graph + ops over the shared openCypher
 #            floor against BOTH Relate and the neo4j:5.26.0
@@ -73,8 +77,8 @@ RELATE_IMAGE="${RELATE_IMAGE:-relate-bolt:latest}"
 export RELATE_IMAGE
 
 case "$WORKLOAD" in
-  set|counter|bank|compare) ;;
-  *) echo "unknown WORKLOAD: $WORKLOAD (set|counter|bank|compare)" >&2; exit 2 ;;
+  set|counter|bank|write-skew|compare) ;;
+  *) echo "unknown WORKLOAD: $WORKLOAD (set|counter|bank|write-skew|compare)" >&2; exit 2 ;;
 esac
 
 # The schedule's own compose needs: mid-checkpoint's kills must land on
@@ -103,6 +107,7 @@ if [ -z "${TIME_LIMIT:-}" ]; then
         *)                            TIME_LIMIT=70  ;;
       esac ;;
     counter|bank) TIME_LIMIT=330 ;;
+    write-skew)   TIME_LIMIT=60  ;;
     compare)      TIME_LIMIT=600 ;;
   esac
 fi

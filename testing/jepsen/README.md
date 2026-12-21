@@ -7,7 +7,7 @@ builds, n=1 because two containers cannot write one store) — crossed by four i
 axes of lanes:
 
 - **Workloads** (`--workload`): `set` (v1, LABS-650, the crash-durability family),
-  `counter` / `bank` (LABS-652, the Elle transactional lanes), `compare` (LABS-657, the
+  `counter` / `bank` (LABS-652, the Elle transactional lanes), `write-skew` (the G2 probe), `compare` (LABS-657, the
   Neo4j differential — on demand only).
 - **Fault schedules** (`--nemesis`, set family): `kill9` (v1's default), `pause`,
   `sigterm-kill9`, `mid-checkpoint` (LABS-651), `poweroff` (LABS-654, the lazyfs rig).
@@ -89,6 +89,35 @@ makes the SI history serializable in commit order. `[:strict-serializable]` runs
 A `client-hygiene` checker fails any run where a client completion hit a harness-class
 error (invariant guard, unrecognized throw) or a connection-class error with no faults
 in play — an all-erroring run is red, not quietly green.
+
+### The write-skew probe (`--workload write-skew`)
+
+The counter and bank lanes gate on `[:serializable]` only because their read set is a
+subset of their write set. The probe shows the other side: Relate's snapshot isolation
+**admits write skew** (Adya G2-item) when the read set is larger than the write set.
+
+One op is one round on a fresh pair of `:Doctor` nodes (both on call). Two concurrent
+explicit transactions each `BEGIN`, read **both** doctors, meet at a two-party barrier
+(so both reads precede either write — the skew is certain, not a race), and each takes
+only **its own** doctor off call (disjoint write sets, so first-committer-wins aborts
+neither) and commits. The invariant "at least one doctor on call" breaks.
+
+Expected verdicts (the lane PASSES only when all hold):
+
+| Checker | Expected |
+| --- | --- |
+| `:elle-si` (`[:snapshot-isolation :strong-session-snapshot-isolation]`) | valid |
+| `:elle-not-serializable` (`[:serializable]`, wrapped in `expect-anomaly`) | invalid with `:G2-item` (the wrapper reports `:valid? true`; the real verdict rides `:expected-verdict`) |
+| `:skew-observed` | at least one round with both sides committed and nobody on call; none with both committed and someone on call |
+| `:client-hygiene` | no harness-class client errors |
+
+A run that never produces a skew is **red** (inconclusive proves nothing). Run:
+`WORKLOAD=write-skew ./run.sh` (default 60 s, no faults; `--nemesis kill` is accepted but
+not the point). It runs in the nightly `jepsen.yml` workflow as its own step. The
+checker verdicts are pinned by `write_skew_test.clj` on synthetic histories
+(`docker compose run --rm --no-deps control clojure -M:test`). Run one workload on any ref
+in CI with `gh workflow run jepsen.yml --ref <branch> -f workload=write-skew` (or `counter`,
+`bank`, `set`); blank runs the default certification.
 
 ### The compare workload (LABS-657) — on demand only
 
@@ -509,6 +538,7 @@ Output lands here in the repo (the control container bind-mounts it):
 | `src/jepsen/relate/set.clj` | the v1 set workload (generator, handlers, checkers) |
 | `src/jepsen/relate/counter.clj` | the Elle counter lane |
 | `src/jepsen/relate/bank.clj` | the Elle bank lane |
+| `src/jepsen/relate/write_skew.clj` | the write-skew probe (SI admits G2) |
 | `src/jepsen/relate/elle.clj` | the curated anomaly set as jepsen checkers |
 | `src/jepsen/relate/granularity.clj` | the conflict-granularity measurement program |
 | `src/jepsen/relate/nemesis.clj` | the fault nemeses (kill/SIGTERM/pause/poweroff) with per-fault verification, the storage-lock probe, and the checkpoint-LSN sampler |

@@ -21,6 +21,14 @@ on:
       ref:
         description: Branch or tag to certify (blank = this workflow's ref)
         default: ""
+      workload:
+        description: >-
+          Run ONLY this workload through run.sh (WORKLOAD: set, counter,
+          bank, write-skew, compare; run.sh rejects anything else) and
+          skip the HTTP and write-skew steps. Blank = the default
+          certification: the set lane, the HTTP lane and the write-skew
+          probe.
+        default: ""
 
 concurrency:
   group: jepsen-${{ github.ref }}
@@ -124,6 +132,10 @@ jobs:
         working-directory: testing/jepsen
         env:
           TIME_LIMIT: ${{ github.event.inputs.time_limit || '90' }}
+          # Blank (nightly, plain dispatch) = run.sh's default, the set
+          # lane; a value runs that one workload on any ref, e.g.
+          # `gh workflow run jepsen.yml --ref <branch> -f workload=counter`.
+          WORKLOAD: ${{ github.event.inputs.workload }}
         run: |
           set -uo pipefail
           rc=0
@@ -140,7 +152,7 @@ jobs:
       # fails when either does (the combined annotation at the end).
       - name: Run the harness (HTTP surface, kill -9 nemesis)
         id: jepsen-http
-        if: always()
+        if: always() && github.event.inputs.workload == ''
         working-directory: testing/jepsen
         env:
           TIME_LIMIT: ${{ github.event.inputs.time_limit || '90' }}
@@ -153,13 +165,35 @@ jobs:
             echo "::error::Jepsen HTTP harness exit $rc (0 = all checks passed, 1 = a check failed, 2 = unknown, 254 = bad arguments); the report is in the run summary; the run log is the jepsen-http-run-log artifact and the store the jepsen-run artifact"
           fi
 
-      - name: Fail when either lane failed
+      # The write-skew probe: the engine's snapshot isolation must ADMIT
+      # write skew (SI models valid, [:serializable] invalid with
+      # :G2-item, at least one round really skewed). Its own run.sh
+      # invocation and step, so its verdict never hides the others'.
+      - name: Run the write-skew probe (snapshot isolation admits G2)
+        id: jepsen-write-skew
+        if: always() && github.event.inputs.workload == ''
+        working-directory: testing/jepsen
+        run: |
+          set -uo pipefail
+          rc=0
+          WORKLOAD=write-skew ./run.sh || rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          if [[ "$rc" -ne 0 ]]; then
+            echo "::error::Jepsen write-skew probe exit $rc (0 = write skew admitted as expected, 1 = a check failed, 2 = unknown, 254 = bad arguments); the run log is the jepsen-run-log artifact and the store the jepsen-run artifact"
+          fi
+
+      - name: Fail when any lane failed
         if: always()
         env:
           HTTP_RC: ${{ steps.jepsen-http.outputs.rc }}
+          WRITE_SKEW_RC: ${{ steps.jepsen-write-skew.outputs.rc }}
         run: |
           if [[ "${HTTP_RC:-0}" != "0" ]]; then
             echo "::error::Jepsen HTTP lane failed (rc=$HTTP_RC)"
+            exit 1
+          fi
+          if [[ "${WRITE_SKEW_RC:-0}" != "0" ]]; then
+            echo "::error::Jepsen write-skew probe failed (rc=$WRITE_SKEW_RC)"
             exit 1
           fi
 

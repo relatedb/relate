@@ -125,6 +125,42 @@ fn explicit_txn_failed_requires_rollback() {
     assert_eq!(r.rows[0][0], Value::Int(0));
 }
 
+fn count_kept_and_partial(conn: &mut crate::Connection) -> [i64; 2] {
+    ["Kept", "Partial"].map(|label| {
+        let r = conn
+            .query(&format!("MATCH (n:{label}) RETURN count(n) AS n"))
+            .unwrap();
+        match r.rows[0][0] {
+            Value::Int(n) => n,
+            ref other => panic!("count was not an integer: {other:?}"),
+        }
+    })
+}
+
+#[test]
+fn explicit_txn_statement_failing_mid_write_discards_the_whole_transaction() {
+    let db = Database::open(":memory:").unwrap();
+    let mut c = db.connect().unwrap();
+    let mut other = db.connect().unwrap();
+    c.begin().unwrap();
+    c.query("CREATE (:Kept {v: 1})").unwrap();
+    // The third row divides by zero after the first two rows were created.
+    assert!(c
+        .query("UNWIND [2, 1, 0] AS x CREATE (:Partial {v: 10 / x})")
+        .is_err());
+    assert!(c.in_transaction());
+    // Neither the earlier write nor the statement's partial rows are
+    // visible to another connection while the transaction is open.
+    assert_eq!(count_kept_and_partial(&mut other), [0, 0], "leaked");
+    assert_eq!(
+        c.commit().unwrap_err().to_string(),
+        "semantic error: transaction failed; rollback required"
+    );
+    c.rollback().unwrap();
+    assert_eq!(count_kept_and_partial(&mut c), [0, 0], "survived");
+    assert_eq!(count_kept_and_partial(&mut other), [0, 0], "survived");
+}
+
 #[test]
 fn explicit_txn_read_only_commit_is_noop() {
     let db = Database::open(":memory:").unwrap();

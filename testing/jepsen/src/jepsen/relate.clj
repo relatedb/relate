@@ -62,6 +62,13 @@
     non-negativity). Both lanes optionally run under the kill cycle
     (--nemesis kill).
 
+  - write-skew: the G2 probe — two concurrent transactions per round
+    read BOTH of a doctor pair, meet at a barrier, and each writes only
+    its own doctor (disjoint write sets, so first-committer-wins aborts
+    neither). The history must pass the snapshot-isolation models, must
+    FAIL [:serializable] with :G2-item, and at least one round must
+    really skew; see write_skew.clj.
+
   - compare (LABS-657): the Neo4j-differential workload — a random
     graph and op generator over the shared openCypher floor, executed
     against BOTH Relate and a real-Neo4j reference container, each
@@ -113,7 +120,8 @@
                                [nemesis :as cnem]
                                [schedule :as schedule]
                                [set :as set]
-                               [workload :as w]]))
+                               [workload :as w]
+                               [write-skew :as write-skew]]))
 
 (def ^:const default-nemesis-interval
   "Seconds of calm before each fault-cycle step (fault or recovery)."
@@ -221,10 +229,10 @@
    [nil "--fault-fifo PATH" "The lazyfs fault FIFO's path inside the DB container (poweroff nemesis only — config/default.toml's fifo_path)"
     :default "/tmp/faults.fifo"]
    ;; Workload selection and the Elle lanes' pools.
-   [nil "--workload NAME" "set (the crash-durability family, default), counter or bank (the Elle lanes), or compare (the Neo4j differential, on demand only)"
+   [nil "--workload NAME" "set (the crash-durability family, default), counter or bank (the Elle lanes), write-skew (the G2 probe: write skew must be admitted), or compare (the Neo4j differential, on demand only)"
     :parse-fn keyword
     :default :set
-    :validate [#{:set :counter :bank :compare} "Must be set, counter, bank, or compare"]]
+    :validate [#{:set :counter :bank :write-skew :compare} "Must be set, counter, bank, write-skew, or compare"]]
    [nil "--counters N" "counter lane: distinct :Counter keys (the lane design's 4-8 pool)"
     :parse-fn parse-long
     :default 4
@@ -323,7 +331,7 @@
       ;; any other validated word is a schedule row's key
       {:schedule (schedule/row nemesis)})
 
-    (:counter :bank)
+    (:counter :bank :write-skew)
     (case nemesis
       nil   {:fault-cycle nil}
       :none {:fault-cycle nil}
@@ -489,7 +497,8 @@
   (case (:workload opts)
     :set     (set-lane opts)
     :counter (elle-lane opts counter/workload)
-    :bank    (elle-lane opts bank/workload)))
+    :bank    (elle-lane opts bank/workload)
+    :write-skew (elle-lane opts write-skew/workload)))
 
 (defn relate-test
   "Dispatches on --workload: the compare lane is self-contained
@@ -530,6 +539,7 @@
     clojure -M:run test --nemesis poweroff --test-count 5   # lazyfs lane
     clojure -M:run test --workload counter --concurrency 5 --time-limit 330
     clojure -M:run test --workload bank    --concurrency 5 --time-limit 330
+    clojure -M:run test --workload write-skew --concurrency 5 --time-limit 60
     clojure -M:run test --workload compare --ops 300 --seed 7
 
   Exit codes are jepsen's: 0 all checks passed, 1 a check failed,

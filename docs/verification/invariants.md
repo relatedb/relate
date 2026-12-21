@@ -219,6 +219,10 @@ Checks:
   (list-append) and bank (rw-register) histories checked for SI and
   strong-session SI, gated on serializable. The only place strong-session SI
   is asserted.
+- `testing/jepsen/src/jepsen/relate/write_skew.clj` (nightly Jepsen workflow):
+  the write-skew probe. Two barrier-synchronized transactions per round read
+  a pair and each writes only its own half; the history must pass the SI
+  models, fail `[:serializable]` with `:G2-item`, and show a real skew.
 - `relate/relate/src/tests/txn.rs`: read-your-writes; `explicit_txn_conflict_at_commit`
   (the second committer gets the conflict); a second connection sees only
   committed data.
