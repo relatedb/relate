@@ -16,8 +16,9 @@ use std::collections::HashMap;
 
 use super::comprehension_where::ComprehensionWhereContext;
 use super::side_effects::PatternSideEffectFlags;
-use super::Parser;
+use super::{ParseResult, Parser};
 use crate::ast::NodePattern;
+use crate::error::{ParseError, ParseLimit};
 
 /// Which always-restore lookahead a memoized verdict belongs to — the
 /// gate half of the verdict-memo key, so each gate's verdicts stay
@@ -41,8 +42,36 @@ pub(super) enum ProbeGate {
     SeparatorConfirmation,
 }
 
-/// The verdict-memo key's three dimensions: the probe-start position, the
-/// gate, and the comprehension context the gate's parse ran under. The
+/// What an always-restore lookahead concluded. A host-stack budget refusal
+/// inside the probe is a limit, not a grammar mismatch (ADR-0982): it must
+/// reach the caller as the nesting error, never be read as `NoMatch` and
+/// parsed on as the other reading. The refusal rides the variant, so the
+/// re-raise reports the site the charge overflowed at.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Verdict {
+    Match,
+    NoMatch,
+    BudgetRefused(ParseError),
+}
+
+impl Verdict {
+    /// The verdict of a probe's parse: `Ok(cond)` is a match or not, a
+    /// limit-tagged error is the limit, any other error is no match.
+    fn of(parsed: ParseResult<bool>) -> Self {
+        match parsed {
+            Ok(true) => Self::Match,
+            Ok(false) => Self::NoMatch,
+            Err(e) if e.limit == Some(ParseLimit::StackBudget) => Self::BudgetRefused(e),
+            Err(_) => Self::NoMatch,
+        }
+    }
+}
+
+/// The verdict-memo key's dimensions: the probe-start position, the
+/// gate, the host-stack cost already spent (ADR-0982: a probe refused for
+/// the budget at a deep position must not answer the same position reached
+/// with headroom; always 0 on a build with no budget, so the key is the
+/// same there), and the comprehension context the gate's parse ran under. The
 /// parse is deterministic and a probe restores the position and every
 /// side-effect flag before returning, so a verdict depends on exactly
 /// this triple — the context is a dimension because the gates' parses
@@ -55,6 +84,7 @@ pub(super) enum ProbeGate {
 pub(super) struct VerdictKey {
     pos: usize,
     gate: ProbeGate,
+    stack_cost: u32,
     comprehension_where: Option<ComprehensionWhereContext>,
 }
 
@@ -101,7 +131,7 @@ pub(super) struct Speculation {
     /// map can itself hold a pattern predicate, so an unmemoized probe
     /// re-descends the whole nested term at every level; with the memo
     /// each position's verdict is computed once per context.
-    verdicts: HashMap<VerdictKey, bool>,
+    verdicts: HashMap<VerdictKey, Verdict>,
     /// Parked node-pattern parse verdicts, keyed by the `(`'s absolute
     /// token index — see the cache policy on [`Self`].
     node_patterns: HashMap<usize, CachedNodePattern>,
@@ -109,12 +139,12 @@ pub(super) struct Speculation {
 
 impl Speculation {
     /// The memoized verdict for a key, if probed before.
-    pub(super) fn verdict(&self, key: VerdictKey) -> Option<bool> {
-        self.verdicts.get(&key).copied()
+    pub(super) fn verdict(&self, key: VerdictKey) -> Option<Verdict> {
+        self.verdicts.get(&key).cloned()
     }
 
     /// Record a verdict for a key.
-    pub(super) fn record_verdict(&mut self, key: VerdictKey, verdict: bool) {
+    pub(super) fn record_verdict(&mut self, key: VerdictKey, verdict: Verdict) {
         self.verdicts.insert(key, verdict);
     }
 
@@ -170,7 +200,8 @@ impl<'a> Parser<'a> {
         out
     }
 
-    /// The one memoized-verdict policy for always-restore lookaheads:
+    /// The one memoized-verdict policy for always-restore lookaheads (`at`
+    /// is the position the probe's parse starts from, the key's position):
     /// look the [`VerdictKey`] (position, gate, comprehension context)
     /// verdict up, run the probe under [`Self::probe`] on a miss, insert
     /// the verdict. Both lookahead gates ride this — the `=`-form
@@ -181,22 +212,34 @@ impl<'a> Parser<'a> {
     pub(super) fn probe_verdict(
         &mut self,
         gate: ProbeGate,
-        probe: impl FnOnce(&mut Self) -> bool,
-    ) -> bool {
+        at: usize,
+        probe: impl FnOnce(&mut Self) -> ParseResult<bool>,
+    ) -> ParseResult<bool> {
         let key = VerdictKey {
-            pos: self.pos,
+            pos: at,
             gate,
+            stack_cost: self.stack_cost,
             comprehension_where: self
                 .comprehension_where
                 .as_ref()
                 .map(super::comprehension_where::ActiveComprehensionWhere::context),
         };
-        if let Some(verdict) = self.speculation.verdict(key) {
-            return verdict;
+        let verdict = match self.speculation.verdict(key) {
+            Some(verdict) => verdict,
+            None => {
+                let verdict = Verdict::of(self.probe(probe));
+                self.speculation.record_verdict(key, verdict.clone());
+                verdict
+            }
+        };
+        match verdict {
+            Verdict::Match => Ok(true),
+            Verdict::NoMatch => Ok(false),
+            // The limit is the answer: the committing parse would be
+            // refused at this depth too, so raise the budget error here
+            // rather than parse on as the other reading.
+            Verdict::BudgetRefused(refusal) => Err(refusal),
         }
-        let verdict = self.probe(probe);
-        self.speculation.record_verdict(key, verdict);
-        verdict
     }
 
     /// Take the node-pattern parse parked at the current position, if a

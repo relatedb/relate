@@ -606,7 +606,7 @@ impl<'a> Parser<'a> {
         // parenthesized key and never has `)` right after the `(`.
         if self.peek_type() == TokenType::LeftParen
             && self.peek_at(1).ty == TokenType::RightParen
-            && !self.node_pattern_precedes_relationship()
+            && !self.node_pattern_precedes_relationship()?
         {
             self.next_token();
             self.next_token();
@@ -704,10 +704,16 @@ impl<'a> Parser<'a> {
         let list_expr = self.parse_expression()?;
         self.expect(TokenType::Pipe)?;
 
-        let mut clauses = Vec::new();
-        while self.peek_type() != TokenType::RightParen {
-            clauses.push(self.parse_clause()?);
-        }
+        // The body is the FOREACH level's host-stack cost (ADR-0982): the
+        // clause counter itself carries no weight, because every nested body
+        // sits in a clause and would be charged twice.
+        let clauses = self.with_stack_charge(crate::stack_budget::BODY_WEIGHT, |p| {
+            let mut clauses = Vec::new();
+            while p.peek_type() != TokenType::RightParen {
+                clauses.push(p.parse_clause()?);
+            }
+            Ok(clauses)
+        })?;
         self.next_token(); // consume )
 
         Ok(Clause::Foreach(Spanned::synthetic(ForeachClause {

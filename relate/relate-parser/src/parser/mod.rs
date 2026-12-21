@@ -302,6 +302,10 @@ struct Parser<'a> {
     /// the `statement_depth` cap never engages on that cycle (LABS-69).
     /// Capped at [`MAX_NESTING_DEPTH`].
     clause_depth: u32,
+    /// The running total of the nesting counters' weights, in
+    /// [`crate::stack_budget`] units (ADR-0982): charged on every counter
+    /// enter and released on its exit, refused past `options.stack_budget`.
+    stack_cost: u32,
     /// The active comprehension-WHERE context and its one-pass pipe scan,
     /// owned as one unit by [`Parser::with_comprehension_where`].
     comprehension_where: Option<ActiveComprehensionWhere>,
@@ -367,6 +371,7 @@ macro_rules! depth_guard_family {
         enter = $enter:ident,
         exit = $exit:ident,
         with = $with:ident,
+        weight = $weight:expr,
         enter_doc = $enter_doc:expr,
         exit_doc = $exit_doc:expr,
         with_doc = $with_doc:expr $(,)?
@@ -378,6 +383,7 @@ macro_rules! depth_guard_family {
                     "maximum nesting depth of {MAX_NESTING_DEPTH} exceeded"
                 )));
             }
+            self.charge_stack($weight)?;
             self.$field += 1;
             Ok(())
         }
@@ -385,6 +391,7 @@ macro_rules! depth_guard_family {
         #[doc = $exit_doc]
         fn $exit(&mut self) {
             self.$field = self.$field.saturating_sub(1);
+            self.stack_cost = self.stack_cost.saturating_sub($weight);
         }
 
         #[doc = $with_doc]
@@ -469,6 +476,7 @@ impl<'a> Parser<'a> {
             block_depth: 0,
             expr_depth: 0,
             clause_depth: 0,
+            stack_cost: 0,
             comprehension_where: None,
             exists_subquery_depth: 0,
             speculation: Speculation::default(),
@@ -613,6 +621,64 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Charge `weight` units of host stack against the budget, or refuse
+    /// with the typed nesting error (ADR-0982). With no budget set (every
+    /// target but wasm) this is a no-op and ADR-0257's level cap alone
+    /// applies. On refusal the running total is unchanged, so a speculative
+    /// re-parse at a shallower position is not poisoned.
+    fn charge_stack(&mut self, weight: u32) -> ParseResult<()> {
+        if let Some(budget) = self.options.stack_budget {
+            if self.stack_cost.saturating_add(weight) > budget {
+                // No figures: inside an interpolation embed `budget` is the
+                // remainder the enclosing parse left, not the build's budget.
+                return Err(self.stack_budget_error());
+            }
+            self.stack_cost += weight;
+        }
+        Ok(())
+    }
+
+    /// The one spelling of the host-stack budget refusal (ADR-0982), tagged
+    /// so a probe recognises it (`Verdict::of`).
+    fn stack_budget_error(&self) -> ParseError {
+        // No figures: inside an interpolation embed the budget is the
+        // remainder the enclosing parse left, not the build's budget.
+        self.error(
+            "maximum nesting depth exceeded: this statement's nesting spends the host \
+             stack budget of this build",
+        )
+        .with_limit(crate::error::ParseLimit::StackBudget)
+    }
+
+    /// The options an interpolation-embed sub-parse runs under: the same
+    /// gates, with the host-stack budget reduced by what this parser has
+    /// already spent (ADR-0982), because the sub-parser's own counters start
+    /// at zero while its frames sit on top of this parser's.
+    fn embed_options(&self) -> crate::lexer::ParseOptions {
+        crate::lexer::ParseOptions {
+            stack_budget: self
+                .options
+                .stack_budget
+                .map(|budget| budget.saturating_sub(self.stack_cost)),
+            ..self.options
+        }
+    }
+
+    /// Runs `f` with `weight` units of host stack charged for its duration
+    /// (ADR-0982): the construct-level form of the counters' own charge, for
+    /// a nesting site whose cost the generic counters do not carry. Released
+    /// on every exit path.
+    fn with_stack_charge<T>(
+        &mut self,
+        weight: u32,
+        f: impl FnOnce(&mut Self) -> ParseResult<T>,
+    ) -> ParseResult<T> {
+        self.charge_stack(weight)?;
+        let result = f(self);
+        self.stack_cost = self.stack_cost.saturating_sub(weight);
+        result
+    }
+
     // ---- Top level ----
 
     depth_guard_family! {
@@ -620,6 +686,7 @@ impl<'a> Parser<'a> {
         enter = enter_expr_depth,
         exit = exit_expr_depth,
         with = with_expr_depth,
+        weight = crate::stack_budget::EXPR_WEIGHT,
         enter_doc = "ADR-0257: enter one level of expression nesting. \
             Returns a typed error naming the limit once [`MAX_NESTING_DEPTH`] \
             levels are already active, instead of recursing until the process \
@@ -641,6 +708,7 @@ impl<'a> Parser<'a> {
         enter = enter_clause_depth,
         exit = exit_clause_depth,
         with = with_clause_depth,
+        weight = crate::stack_budget::CLAUSE_WEIGHT,
         enter_doc = "ADR-0257: enter one level of clause nesting. Returns a \
             typed error naming the limit once [`MAX_NESTING_DEPTH`] levels \
             are already active, instead of recursing until the process aborts \
@@ -659,6 +727,7 @@ impl<'a> Parser<'a> {
         enter = enter_statement_depth,
         exit = exit_statement_depth,
         with = with_statement_depth,
+        weight = crate::stack_budget::STATEMENT_WEIGHT,
         enter_doc = "ADR-0257: enter one level of statement nesting. Returns \
             a typed error naming the limit once [`MAX_NESTING_DEPTH`] levels \
             are already active, instead of recursing until the process aborts \
@@ -675,6 +744,7 @@ impl<'a> Parser<'a> {
         enter = enter_block_depth,
         exit = exit_block_depth,
         with = with_block_depth,
+        weight = crate::stack_budget::BODY_WEIGHT,
         enter_doc = "ADR-0257: enter one level of statement-block nesting. \
             Returns a typed error naming the limit once \
             [`MAX_NESTING_DEPTH`] levels are already active, instead of \
@@ -696,6 +766,7 @@ impl<'a> Parser<'a> {
         enter = enter_pattern_element_depth,
         exit = exit_pattern_element_depth,
         with = with_pattern_element_depth,
+        weight = crate::stack_budget::PATTERN_ELEMENT_WEIGHT,
         enter_doc = "Enter one level of pattern-element label/type chain \
             nesting (a node pattern's labels, a relationship pattern's \
             types). Scoped by the element parsers around their \

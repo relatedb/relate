@@ -490,7 +490,10 @@ fn an_inline_node_pattern_where_pipe_is_nesting_owned_in_every_context() {
             // fragment's beginning.
             opener: 0,
         }),
-        |p| p.node_pattern_precedes_relationship(),
+        |p| {
+            p.node_pattern_precedes_relationship()
+                .expect("no budget in this parse")
+        },
     );
     assert!(
         under_map_required,
@@ -498,7 +501,9 @@ fn an_inline_node_pattern_where_pipe_is_nesting_owned_in_every_context() {
     );
     // The probe restored the position; the same `(` outside any context
     // computes the same verdict.
-    let plain = parser.node_pattern_precedes_relationship();
+    let plain = parser
+        .node_pattern_precedes_relationship()
+        .expect("no budget in this parse");
     assert!(
         plain,
         "outside any context the same position's verdict is its own — and equal"

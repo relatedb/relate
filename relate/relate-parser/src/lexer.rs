@@ -22,7 +22,7 @@ pub(crate) use string::{decode_escape_char, decode_unicode_escape_chars};
 /// the dialect floor. One struct so a speculative or nested parse inherits
 /// its caller's dialect by plain field copy; the flags are `Copy`, never
 /// re-derived per site.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(clippy::struct_excessive_bools, reason = "predates the lint")]
 pub struct ParseOptions {
     /// The `obfuscated-literals` gate: a run of exactly six `*` lexes as
@@ -45,6 +45,23 @@ pub struct ParseOptions {
     /// for a variable-length relationship bound (`*1..$n`). Off, the
     /// parameter after `*`/`..` keeps the floor's refusal.
     pub varlen_param_bounds: bool,
+    /// The host-stack budget in [`crate::stack_budget`] units, or `None`
+    /// for the ADR-0257 depth cap alone. The wasm build defaults to
+    /// [`crate::stack_budget::WASM_BUDGET_UNITS`] (ADR-0982); every other
+    /// target defaults to `None`.
+    pub stack_budget: Option<u32>,
+}
+
+impl Default for ParseOptions {
+    fn default() -> Self {
+        Self {
+            obfuscated_literals: false,
+            mixed_label_syntax: false,
+            cypher_annotations: false,
+            varlen_param_bounds: false,
+            stack_budget: crate::stack_budget::DEFAULT_BUDGET_UNITS,
+        }
+    }
 }
 
 /// Tokenizes a Cypher query string into a list of tokens.

@@ -16,6 +16,7 @@ pub mod error;
 pub mod lexer;
 mod normalize;
 pub mod parser;
+pub(crate) mod stack_budget;
 pub mod token;
 pub mod type_normalize;
 

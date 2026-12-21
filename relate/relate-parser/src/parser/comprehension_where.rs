@@ -291,7 +291,7 @@ impl<'a> Parser<'a> {
         &mut self,
         pipe_pos: usize,
         pipe_prefix: Option<TokenType>,
-    ) -> bool {
+    ) -> ParseResult<bool> {
         // The confirmation depth cap: a confirmation whose parse is itself
         // nested inside more than a few enclosing confirmations keeps the
         // chain grammar (the merge-base behavior) instead — each
@@ -302,9 +302,9 @@ impl<'a> Parser<'a> {
         // (a handful of levels at most); the memoized-confirmations
         // complexity pin parses 25 levels well under it.
         if self.speculation.depth >= MAX_CONFIRMATION_DEPTH {
-            return false;
+            return Ok(false);
         }
-        self.probe_verdict(ProbeGate::SeparatorConfirmation, |parser| {
+        self.probe_verdict(ProbeGate::SeparatorConfirmation, pipe_pos, |parser| {
             parser.restore_pos(pipe_pos);
             // consume the `|` again, then the grammar-owned pipe
             // prefix if the caller's grammar spells one (the label
@@ -313,7 +313,9 @@ impl<'a> Parser<'a> {
             if pipe_prefix.is_some_and(|prefix| parser.peek_type() == prefix) {
                 parser.next_token();
             }
-            parser.parse_expression().is_ok() && parser.map_ends_at_the_closer()
+            parser
+                .parse_expression()
+                .map(|_| parser.map_ends_at_the_closer())
         })
     }
 
@@ -374,6 +376,11 @@ impl<'a> Parser<'a> {
         let pipe_saved_flags = self.side_effects;
         self.next_token(); // consume the `|`
         let continuation = parse(self);
+        // A resource limit is neither a continuation nor a grammar
+        // mismatch: it ends the parse, whichever reading would follow.
+        if matches!(&continuation, Err(e) if e.is_limit()) {
+            return continuation.map(Some);
+        }
         let not_a_continuation = match &continuation {
             Ok(_) => tail_ends_where(self),
             Err(_) => true,
@@ -391,7 +398,7 @@ impl<'a> Parser<'a> {
         // never re-parse exponentially.
         let yields = self.comprehension_where.is_some()
             && not_a_continuation
-            && self.separator_reading_parses(pipe_saved_pos, pipe_prefix);
+            && self.separator_reading_parses(pipe_saved_pos, pipe_prefix)?;
         if yields {
             self.restore_pos(pipe_saved_pos);
             self.side_effects = pipe_saved_flags;

@@ -91,7 +91,7 @@ impl<'a> Parser<'a> {
                 // `[true = (1 = 1)]` and `[x = 1]` stay list literals (matching
                 // Neo4j, where a pattern never follows a literal).
                 if self.peek_type() == TokenType::Equals
-                    && self.pattern_comprehension_follows_equals()
+                    && self.pattern_comprehension_follows_equals()?
                 {
                     let path_var = SmallName::from_name(&first.literal);
                     self.next_token(); // consume =
@@ -107,7 +107,7 @@ impl<'a> Parser<'a> {
         if first.ty == TokenType::LeftParen {
             // Use lookahead to check if this looks like a pattern comprehension.
             // A pattern comprehension starts with a node pattern (a) followed by a relationship.
-            if self.node_pattern_precedes_relationship() {
+            if self.node_pattern_precedes_relationship()? {
                 return self.parse_pattern_comprehension_body(None, opener);
             }
         }
@@ -158,12 +158,13 @@ impl<'a> Parser<'a> {
     /// without the memo a nested
     /// `[v = (n {p: ...}) | ...]` shape re-probes the whole nested term at
     /// every level -- 2^k parse cost on a sub-KB query (LABS-183).
-    pub(super) fn pattern_comprehension_follows_equals(&mut self) -> bool {
+    pub(super) fn pattern_comprehension_follows_equals(&mut self) -> ParseResult<bool> {
         debug_assert_eq!(self.peek_type(), TokenType::Equals);
-        self.probe_verdict(ProbeGate::EqualsComprehension, |parser| {
+        self.probe_verdict(ProbeGate::EqualsComprehension, self.pos, |parser| {
             parser.next_token(); // consume =
-            parser.parse_pattern_path().is_ok()
-                && matches!(parser.peek_type(), TokenType::Pipe | TokenType::WHERE)
+            parser
+                .parse_pattern_path()
+                .map(|_| matches!(parser.peek_type(), TokenType::Pipe | TokenType::WHERE))
         })
     }
 
@@ -187,10 +188,10 @@ impl<'a> Parser<'a> {
     /// the LABS-1603 discrepancy), and each reader-accepted form it
     /// missed (`$param` whole-map shorthand, `IS`-introduced label
     /// specs) re-opened the MATCH-vs-predicate dialect split.
-    pub(in crate::parser) fn node_pattern_precedes_relationship(&mut self) -> bool {
+    pub(in crate::parser) fn node_pattern_precedes_relationship(&mut self) -> ParseResult<bool> {
         debug_assert_eq!(self.peek_type(), TokenType::LeftParen);
-        self.probe_verdict(ProbeGate::LeftParenNodePattern, |parser| {
-            parser.parse_node_pattern().is_ok_and(|_| {
+        self.probe_verdict(ProbeGate::LeftParenNodePattern, self.pos, |parser| {
+            parser.parse_node_pattern().map(|_| {
                 parser.peek_type().is_relationship_start()
                     && parser.peek_at(1).ty.continues_relationship_head()
             })

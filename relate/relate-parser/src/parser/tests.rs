@@ -36,6 +36,7 @@ mod patterns;
 mod qpp;
 mod schema;
 mod spans;
+mod stack_budget;
 mod statements;
 mod strings;
 mod subqueries;

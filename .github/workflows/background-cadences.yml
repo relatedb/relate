@@ -472,6 +472,8 @@ jobs:
         run: node --test surfaces/relate-wasm/tests/batch-budget.test.mjs
       - name: WASM workspace limit refuses cleanly
         run: node --test surfaces/relate-wasm/tests/workspace-limit.test.mjs
+      - name: WASM host-stack budget holds under half the host stack (ADR-0982)
+        run: node --test surfaces/relate-wasm/tests/host-stack.test.mjs
       # ADR-0935: the export test writes graph.rl and reads it back through
       # the product CLI, so build the binary here rather than relying on a
       # release build.

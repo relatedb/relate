@@ -104,7 +104,7 @@ fn find_embed_close(chars: &[char], start: usize) -> Option<usize> {
 pub(super) fn parse_interp_body(
     body: &str,
     options: crate::lexer::ParseOptions,
-) -> Result<Vec<crate::ast::InterpPart>, String> {
+) -> Result<Vec<crate::ast::InterpPart>, crate::error::ParseError> {
     use crate::ast::InterpPart;
 
     let chars: Vec<char> = body.chars().collect();
@@ -114,11 +114,16 @@ pub(super) fn parse_interp_body(
     while i < chars.len() {
         let c = chars[i];
         if c == '\\' && i + 1 < chars.len() {
-            i += push_interp_escape(&mut text, &chars, i)?;
+            i += push_interp_escape(&mut text, &chars, i)
+                .map_err(|message| crate::error::ParseError::new(message, 1, 1))?;
             continue;
         }
         if c == '}' {
-            return Err("unmatched } in interpolated string".into());
+            return Err(crate::error::ParseError::new(
+                "unmatched } in interpolated string",
+                1,
+                1,
+            ));
         }
         if c != '{' {
             text.push(c);
@@ -126,11 +131,23 @@ pub(super) fn parse_interp_body(
             continue;
         }
         let Some(j) = find_embed_close(&chars, i + 1) else {
-            return Err("unterminated { expression } in interpolated string".into());
+            return Err(crate::error::ParseError::new(
+                "unterminated { expression } in interpolated string",
+                1,
+                1,
+            ));
         };
         let expr_src: String = chars[i + 1..j].iter().collect();
-        let expr = parse_embedded_expression_str(&expr_src, options)
-            .map_err(|e| format!("invalid expression in interpolated string: {e}"))?;
+        // A resource limit keeps its marker through the re-worded message,
+        // so an enclosing probe raises it (ADR-0982).
+        let expr = parse_embedded_expression_str(&expr_src, options).map_err(|e| {
+            crate::error::ParseError::new(
+                format!("invalid expression in interpolated string: {e}"),
+                1,
+                1,
+            )
+            .with_limit_of(&e)
+        })?;
         if !text.is_empty() {
             parts.push(InterpPart::Text(std::mem::take(&mut text)));
         }

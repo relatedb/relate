@@ -570,3 +570,45 @@ self.onmessage = async (event) => {
   }
 };
 "#;
+
+/// ADR-0982: every statement-body and expression nest, at the documented
+/// parser cap, either runs or is refused with the typed nesting error. It
+/// never overflows the host's call stack (a trap here would kill the test
+/// page): the joint host-stack budget refuses first. The browser this runs
+/// in is the host-stack measurement for that browser.
+#[wasm_bindgen_test]
+fn deep_nests_are_refused_with_a_typed_error_not_a_stack_overflow() {
+    let r = |s: &str, n: usize| s.repeat(n);
+    let nests = [
+        format!("RETURN {}1{}", r("(", 499), r(")", 499)),
+        format!("RETURN {}1{}", r("abs(", 499), r(")", 499)),
+        format!("RETURN {}1{}", r("EXISTS { RETURN ", 499), r(" }", 499)),
+        format!("RETURN {}1{}", r("COUNT { RETURN ", 499), r(" }", 499)),
+        format!("RETURN {}1{}", r("COLLECT { RETURN ", 499), r(" }", 499)),
+        format!(
+            "{}RETURN 1 AS x{}",
+            r("CALL { ", 499),
+            r(" } RETURN x", 499)
+        ),
+        format!(
+            "{}CREATE (:A){}",
+            r("FOREACH (x IN [1] | ", 499),
+            r(")", 499)
+        ),
+        format!(
+            "{}RETURN 1 AS x{}",
+            r("WHEN true THEN { ", 499),
+            r(" }", 499)
+        ),
+    ];
+    for query in &nests {
+        let mut db = RelateDb::new(None, None, None).expect("open :memory:");
+        let out = db.execute(JsString::from(query.as_str()), None, None);
+        let envelope = envelope_of(&out);
+        let error = envelope["error"].as_str().unwrap_or("");
+        assert!(
+            error.contains("host stack budget"),
+            "a 499-level nest is refused by the host-stack budget, got: {error}"
+        );
+    }
+}

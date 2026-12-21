@@ -332,8 +332,15 @@ impl<'a> Parser<'a> {
             }
             TokenType::InterpString => {
                 self.next_token();
-                let parts = parse_interp_body(&tok.literal, self.options)
-                    .map_err(|e| self.error_at_token(&tok, e).with_detail("UnexpectedSyntax"))?;
+                let parts = parse_interp_body(&tok.literal, self.embed_options()).map_err(|e| {
+                    let at_token = self.error_at_token(&tok, e.message.clone());
+                    // A limit keeps its marker, not a grammar detail.
+                    if e.is_limit() {
+                        at_token.with_limit_of(&e)
+                    } else {
+                        at_token.with_detail("UnexpectedSyntax")
+                    }
+                })?;
                 Ok(self.node(ExprKind::StringInterp(parts), start))
             }
             TokenType::TRUE => {
@@ -363,7 +370,7 @@ impl<'a> Parser<'a> {
             TokenType::LeftBracket => self.parse_list_literal(),
             TokenType::LeftBrace => self.parse_brace_primary(),
             TokenType::LeftParen => {
-                if self.node_pattern_precedes_relationship() {
+                if self.node_pattern_precedes_relationship()? {
                     return self.parse_pattern_predicate();
                 }
                 self.next_token();
@@ -738,7 +745,7 @@ impl<'a> Parser<'a> {
             // validator already reports `pattern predicates are only valid
             // in WHERE`, so this lookahead must not hijack it.
             if self.peek_type() == TokenType::LeftParen
-                && self.node_pattern_precedes_relationship()
+                && self.node_pattern_precedes_relationship()?
                 && self.pipe_before_closing_paren()
             {
                 return Err(self.error(

@@ -1,5 +1,16 @@
 use std::fmt;
 
+/// A resource limit a parse refused at, as opposed to a grammar mismatch
+/// (ADR-0982): a speculative probe that meets one must raise it, never read
+/// it as "the other reading". Crate-internal; a limit renders as the same
+/// syntax error as any other, so no consumer sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParseLimit {
+    /// The host-stack budget of a build that sets one
+    /// ([`crate::stack_budget`]).
+    StackBudget,
+}
+
 /// A parser error with source position information.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParseError {
@@ -25,6 +36,8 @@ pub struct ParseError {
     /// past the last token. `None` when the parser was not over statement
     /// text (an interpolation fragment) or the error names no token.
     pub span: Option<relate_model::Span>,
+    /// The resource limit this error is, when it is one (never rendered).
+    pub(crate) limit: Option<ParseLimit>,
 }
 
 impl ParseError {
@@ -36,7 +49,27 @@ impl ParseError {
             source_line: None,
             detail: None,
             span: None,
+            limit: None,
         }
+    }
+
+    /// Whether this error is a resource-limit refusal rather than a grammar
+    /// mismatch: the one test a probe and the pipe disambiguation share.
+    pub(crate) fn is_limit(&self) -> bool {
+        self.limit.is_some()
+    }
+
+    /// Carries `source`'s resource-limit marker, if any, onto this error: the
+    /// one way a re-worded or re-located error keeps its limit.
+    pub(crate) fn with_limit_of(mut self, source: &ParseError) -> Self {
+        self.limit = source.limit;
+        self
+    }
+
+    /// Marks this error as a resource-limit refusal (see [`ParseLimit`]).
+    pub(crate) fn with_limit(mut self, limit: ParseLimit) -> Self {
+        self.limit = Some(limit);
+        self
     }
 
     /// Locates this error at `span` (see [`ParseError::span`]).
