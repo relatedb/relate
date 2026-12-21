@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 
 use relate_core::{Result, Value};
 use relate_ir::{
-    cannot_fail_over_bound_names, classify_aggregate, AggregateKind, BinaryOp, Clause, Expr,
-    MatchMode, OrderItem, PathPattern, PlainMatch, Projection,
+    classify_aggregate, AggregateKind, BinaryOp, BindingKinds, Clause, Expr, MatchMode, OrderItem,
+    PathPattern, PlainMatch, Projection,
 };
 
 use crate::ctx::ExecCtx;
@@ -252,12 +252,12 @@ fn return_has_window(
 /// `SKIP`/`LIMIT` page — the keys' evaluation is the engine's, and the
 /// probe answers without projecting) — and every projection item an
 /// evaluation that cannot raise
-/// ([`cannot_fail_over_bound_names`], over the body's map-like bound
-/// names — [`map_like_bound_names`] — and `params`, the CLI spelling
-/// `RETURN 1` as an auto-parameter): the probe skips the projection
-/// whole, so it may consume only items whose skipped evaluation cannot
-/// hide an error the engine would raise. `DISTINCT` collapses rows but
-/// never empties a non-empty set, so it stays neutral.
+/// ([`BindingKinds::projection_cannot_raise`], over the body's live element
+/// bindings and `params`, the CLI spelling `RETURN 1` as an
+/// auto-parameter): the probe skips the projection whole, so it may consume
+/// only items whose skipped evaluation cannot hide an error the engine would
+/// raise. `DISTINCT` collapses rows but never empties a non-empty set, so it
+/// stays neutral.
 fn existence_neutral_return(
     clause: &Clause,
     patterns: &[PathPattern],
@@ -277,10 +277,7 @@ fn existence_neutral_return(
     if return_has_window(group_by, order, skip, limit) {
         return false;
     }
-    let bound = relate_ir::BindingKinds::element_names(patterns);
-    items
-        .iter()
-        .all(|item| cannot_fail_over_bound_names(&item.expr, &bound, params))
+    BindingKinds::from_patterns(patterns).projection_cannot_raise(items, params)
 }
 
 struct BoolCount<'a> {

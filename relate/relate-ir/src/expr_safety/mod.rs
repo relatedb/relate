@@ -143,7 +143,7 @@ fn parameter_is_raise_free(expr: &Expr, policy: ParamPolicy<'_>) -> bool {
 
 /// Variable-kind lookup and parameter policy shared by every predicate and
 /// operand classifier in this module.
-struct SafetyScope<'a> {
+pub(super) struct SafetyScope<'a> {
     kind: &'a dyn Fn(&SmallName) -> Option<BindingKind>,
     params: ParamPolicy<'a>,
 }
@@ -229,22 +229,6 @@ pub fn cannot_fail_over_bound_names(
         |name| bound.contains(name),
         ParamPolicy::BoundIn(params),
         |scope| safe_operand(expr, scope),
-    )
-}
-
-/// Whether every constraint carried by `pattern` (pattern-level `WHERE`,
-/// node/relationship label/type expressions, inline property maps, inline
-/// `WHERE` clauses, and quantified elements) cannot raise over the proven
-/// map-like live element variables in `bound`.
-pub fn path_pattern_cannot_raise_over_bound_names(
-    pattern: &PathPattern,
-    bound: &HashSet<SmallName>,
-    params: &BTreeMap<String, Value>,
-) -> bool {
-    with_elements_only(
-        |name| bound.contains(name),
-        ParamPolicy::BoundIn(params),
-        |scope| path_pattern_cannot_raise(pattern, scope),
     )
 }
 
@@ -404,7 +388,7 @@ impl PredicateSafety {
 
 /// Whether `e` can be evaluated to a value without raising under `scope` — the
 /// one operand grammar every safety entry point in this module delegates to.
-fn safe_operand(e: &Expr, scope: &SafetyScope<'_>) -> bool {
+pub(super) fn safe_operand(e: &Expr, scope: &SafetyScope<'_>) -> bool {
     match e {
         e if is_literal_expr(e) => true,
         Expr::Parameter(_) => parameter_is_raise_free(e, scope.params),

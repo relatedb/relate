@@ -5,8 +5,8 @@ use std::num::NonZeroUsize;
 
 use relate_core::{Result, Value};
 use relate_ir::{
-    cannot_fail_over_bound_names, path_pattern_cannot_raise_over_bound_names, Clause, Direction,
-    Expr, NodePattern, OrderItem, PathPattern, Projection, RelPattern,
+    BindingKinds, Clause, Direction, Expr, NodePattern, OrderItem, PathPattern, Projection,
+    RelPattern,
 };
 use relate_names::{NamedToken, RelTypeId, SmallName};
 
@@ -396,18 +396,21 @@ fn row_limit_want(
     Ok(PageWant::of(suffix.skip_limit_want(graph, params)?))
 }
 
+/// Whether every constraint across `patterns` and every expression in `items`
+/// is proven raise-free over the matched element bindings and `params`.
+///
+/// An ordered LIMIT cap stops traversal early once `LIMIT` rows are produced.
+/// If any dropped row would have raised during pattern filtering or projection
+/// evaluation (e.g. division by zero or invalid property access), stopping early
+/// would silently swallow an error the un-capped query must raise (REL8-3860).
 fn ordered_walk_cannot_fail(
     patterns: &[PathPattern],
     items: &[Projection],
     params: &BTreeMap<String, Value>,
 ) -> bool {
-    let bound = relate_ir::BindingKinds::element_names(patterns);
-    patterns
-        .iter()
-        .all(|p| path_pattern_cannot_raise_over_bound_names(p, &bound, params))
-        && items
-            .iter()
-            .all(|item| cannot_fail_over_bound_names(&item.expr, &bound, params))
+    let kinds = BindingKinds::from_patterns(patterns);
+    kinds.match_parts_cannot_raise_with_params(patterns, None, params)
+        && kinds.projection_cannot_raise(items, params)
 }
 
 pub(crate) fn ordered_limit_cap(

@@ -1,12 +1,13 @@
 //! Live binding-kind tracking across a query part's clauses.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
+use relate_core::Value;
 use relate_names::SmallName;
 
-use crate::{Clause, Expr, NodePattern, PathPattern, PatternPayload, RelPattern};
+use crate::{Clause, Expr, NodePattern, PathPattern, PatternPayload, Projection, RelPattern};
 
-use super::{cannot_raise_in, path_pattern_cannot_raise, ParamPolicy, SafetyScope};
+use super::{cannot_raise_in, path_pattern_cannot_raise, safe_operand, ParamPolicy, SafetyScope};
 
 /// Proven live kind of one in-scope variable (mutually exclusive — a variable
 /// binds at most one kind at any clause boundary).
@@ -24,10 +25,10 @@ pub(super) enum BindingKind {
 /// bind a single element; var-length or quantified relationships bind a list of
 /// elements. Shared by [`BindingKinds::record_rel`] and QPP-local kind lookup.
 pub(super) fn rel_binding_kind(rel: &RelPattern) -> BindingKind {
-    if rel.quantification.is_var_length() {
-        BindingKind::ElementList
-    } else {
+    if rel.quantification.is_plain_single() {
         BindingKind::Element
+    } else {
+        BindingKind::ElementList
     }
 }
 
@@ -51,16 +52,12 @@ impl BindingKinds {
         self.record_patterns_filtered(patterns, |_| true);
     }
 
-    /// Names `patterns` bind to single map-like live graph elements (nodes and
-    /// single-hop plain relationships), derived from [`Self::record_patterns`].
-    pub fn element_names(patterns: &[PathPattern]) -> HashSet<SmallName> {
+    /// Create a new tracker populated with live element, path, and
+    /// variable-length relationship-list variables introduced by `patterns`.
+    pub fn from_patterns(patterns: &[PathPattern]) -> Self {
         let mut kinds = Self::new();
         kinds.record_patterns(patterns);
         kinds
-            .bindings
-            .into_iter()
-            .filter_map(|(name, kind)| (kind == BindingKind::Element).then_some(name))
-            .collect()
     }
 
     fn record_name(&mut self, var: &SmallName, kind: BindingKind, allow: &impl Fn(&str) -> bool) {
@@ -169,18 +166,20 @@ impl BindingKinds {
         }
     }
 
-    fn with_scope<R>(&self, f: impl FnOnce(&SafetyScope<'_>) -> R) -> R {
+    fn with_scope<R>(&self, params: ParamPolicy<'_>, f: impl FnOnce(&SafetyScope<'_>) -> R) -> R {
         let kind = |name: &SmallName| self.bindings.get(name).copied();
         f(&SafetyScope {
             kind: &kind,
-            params: ParamPolicy::ValidatedAtOpen,
+            params,
         })
     }
 
     /// Whether `expr` is a predicate proven never to raise under these live
     /// binding kinds.
     pub fn cannot_raise(&self, expr: &Expr) -> bool {
-        self.with_scope(|scope| cannot_raise_in(expr, scope))
+        self.with_scope(ParamPolicy::ValidatedAtOpen, |scope| {
+            cannot_raise_in(expr, scope)
+        })
     }
 
     /// Whether every predicate, property map, and label/type expression across
@@ -192,9 +191,36 @@ impl BindingKinds {
         patterns: &[PathPattern],
         where_clause: Option<&Expr>,
     ) -> bool {
-        self.with_scope(|scope| {
+        self.with_scope(ParamPolicy::ValidatedAtOpen, |scope| {
             where_clause.is_none_or(|w| cannot_raise_in(w, scope))
                 && patterns.iter().all(|p| path_pattern_cannot_raise(p, scope))
+        })
+    }
+
+    /// Whether every predicate, property map, and label/type expression across
+    /// a `MATCH` clause's `patterns` and `where_clause` is proven never to
+    /// raise under these live binding kinds with concrete `params`.
+    pub fn match_parts_cannot_raise_with_params(
+        &self,
+        patterns: &[PathPattern],
+        where_clause: Option<&Expr>,
+        params: &BTreeMap<String, Value>,
+    ) -> bool {
+        self.with_scope(ParamPolicy::BoundIn(params), |scope| {
+            where_clause.is_none_or(|w| cannot_raise_in(w, scope))
+                && patterns.iter().all(|p| path_pattern_cannot_raise(p, scope))
+        })
+    }
+
+    /// Whether every expression in `items` cannot raise when evaluated over
+    /// these live binding kinds and statement parameters.
+    pub fn projection_cannot_raise(
+        &self,
+        items: &[Projection],
+        params: &BTreeMap<String, Value>,
+    ) -> bool {
+        self.with_scope(ParamPolicy::BoundIn(params), |scope| {
+            items.iter().all(|item| safe_operand(&item.expr, scope))
         })
     }
 

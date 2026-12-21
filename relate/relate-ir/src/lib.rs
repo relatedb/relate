@@ -18,9 +18,8 @@ pub use ast::*;
 pub use expr_safety::{
     bare_node_constraints_cannot_raise, cannot_fail_over_bound_names, cannot_fail_over_node,
     cannot_raise_over, collect_safe_element_vars, element_constraints_cannot_raise,
-    id_call_variable, is_boolean_prop_predicate, is_literal_expr,
-    path_pattern_cannot_raise_over_bound_names, property_root_variable, where_cannot_fail,
-    where_cannot_fail_over_vars, BindingKinds,
+    id_call_variable, is_boolean_prop_predicate, is_literal_expr, property_root_variable,
+    where_cannot_fail, where_cannot_fail_over_vars, BindingKinds,
 };
 // `var_prop` and `var_prop_owned` are re-exported by `pub use ast::*`
 // above: they are pure `Expr`-shape recognizers and live in `ast`
