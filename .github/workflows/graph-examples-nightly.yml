@@ -75,7 +75,18 @@ jobs:
         env:
           RELATE_GRAPH_EXAMPLES: "1"
           RELATE_BIN: ${{ github.workspace }}/target/release/relate
-        run: cargo test --release -p relate-graph-examples --test differential -- --nocapture
+        # REL8-4188: the job is killed ("runner received a shutdown signal")
+        # about 15 minutes in on most nights. The sampler prints memory, disk,
+        # load, the top processes and docker stats every 30 s into this step's
+        # log (so the last minutes survive the kill) and into the report dir
+        # (so the artifact carries the series): the cause is observed before
+        # deciding between sharding and a bigger runner.
+        run: |
+          mkdir -p testing/relate-graph-examples/target/graph-examples
+          scripts/ci-sample-resources.sh 30 testing/relate-graph-examples/target/graph-examples/resource-samples.txt &
+          sampler=$!
+          trap 'kill "$sampler" 2>/dev/null || true' EXIT
+          cargo test --release -p relate-graph-examples --test differential -- --nocapture
 
       # On failure, capture the reference container's logs and inspect
       # output into the report dir so the upload step below ships them.
@@ -121,6 +132,7 @@ jobs:
             testing/relate-graph-examples/target/graph-examples/reference-*.log
             testing/relate-graph-examples/target/graph-examples/reference-*.inspect.json
             testing/relate-graph-examples/target/graph-examples/reference-diagnostics.txt
+            testing/relate-graph-examples/target/graph-examples/resource-samples.txt
             !testing/relate-graph-examples/target/graph-examples/*.env
           if-no-files-found: warn
 

@@ -154,6 +154,8 @@ jobs:
         run: node --test surfaces/relate-wasm/tests/judges.test.mjs
       - name: Check the shard exemption checker
         run: python3 scripts/tests/test_check_shard_exemptions.py
+      - name: Check the CI resource sampler
+        run: python3 scripts/tests/test_ci_sample_resources.py
       - name: Check every workflow job runs in a timebox
         run: python3 scripts/tests/test_workflow_timeouts.py
       - name: Check the fuzz and Jepsen lane failures carry the remediation block
