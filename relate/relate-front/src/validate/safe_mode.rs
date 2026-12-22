@@ -19,8 +19,6 @@ use crate::ast::collect::{clause_node_names, projected_node_scope};
 use crate::ast::naming::effective_expr;
 use crate::validate::UniqueNodeKey;
 
-mod write_tail;
-
 /// The opt-in safe-mode shape rules (LABS-680, ADR-0477).
 ///
 /// Safe mode is a policy, not a database limit: every rule below refuses a
@@ -45,11 +43,10 @@ mod write_tail;
 ///    refuses even beside a reducing aggregate, because collect() buffers
 ///    and returns every row. A constant-only `RETURN 1`, a SHOW/CALL-only
 ///    statement, and a write tail (`WITH … SET`/`DELETE`) are exempt.
-/// 3. **Whole-store writes** (ADR-0849). A non-optional `MATCH (n)` with no
-///    label, property map or `WHERE`, on a variable no earlier clause
-///    bound, directly followed by a `DELETE`, `DETACH DELETE`, `SET` or
-///    `REMOVE` of `n` is refused; any narrowing or intervening clause
-///    keeps it legal.
+/// 3. **Whole-store writes** (ADR-0849, ADR-1009). Enforced by provenance
+///    analysis in `relate-planner`'s clause-level semantic validation over
+///    the lowered statement, after the two front-end guardrails above (so
+///    error-precedence order is unchanged).
 pub(crate) fn validate_statement_shape(
     clauses: &[Clause],
     safe_mode: bool,
@@ -69,22 +66,29 @@ pub(crate) fn validate_statement_shape(
 
 /// One guardrail safe mode can enforce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    dead_code,
+    reason = "WholeStoreWrite runs in relate-planner (ADR-1009)"
+)]
 pub(crate) enum SafetyFeature {
     /// Guardrail 1: label-less new nodes.
     LabelLessCreate,
     /// Guardrail 2: unbounded reads.
     UnboundedRead,
-    /// Guardrail 3: an unfiltered whole-store `MATCH (n)` feeding a write.
+    /// Guardrail 3: whole-store writes (provenance analysis in `relate-planner`,
+    /// ADR-1009).
     WholeStoreWrite,
 }
 
 /// The per-guardrail check signature.
 type ShapeCheck = fn(&[Clause], &[UniqueNodeKey]) -> Result<(), EngineError>;
 
-/// The feature-to-check table: one row per guardrail, in error-precedence
-/// order (the historical label check runs before the read check). The third
-/// field is whether `safe_mode: true` turns the row on by default; LABS-703's
-/// declarative `--safe=<feature list>` will select a subset of these rows.
+/// The feature-to-check table: one row per front-end guardrail, in
+/// error-precedence order (the historical label check runs before the read
+/// check; Guardrail 3 runs next in `relate-planner` over the lowered
+/// statement, ADR-1009). The third field is whether `safe_mode: true` turns
+/// the row on by default; LABS-703's declarative `--safe=<feature list>` will
+/// select a subset of these rows.
 const SAFETY_CHECKS: &[(SafetyFeature, ShapeCheck, bool)] = &[
     (
         SafetyFeature::LabelLessCreate,
@@ -92,11 +96,6 @@ const SAFETY_CHECKS: &[(SafetyFeature, ShapeCheck, bool)] = &[
         true,
     ),
     (SafetyFeature::UnboundedRead, validate_bounded_reads, true),
-    (
-        SafetyFeature::WholeStoreWrite,
-        write_tail::validate_whole_store_writes,
-        true,
-    ),
 ];
 
 /// The one safe-mode refusal constructor: the message names the shape, the
@@ -527,29 +526,33 @@ fn is_unique_key_lookup(clauses: &[Clause], unique_keys: &[UniqueNodeKey]) -> bo
     let PatternElement::Node(node) = &path.elements[0] else {
         return false;
     };
-    let mut required_labels = IdentHashSet::<SmallName>::default();
-    if let Some(le) = &node.label_expr {
-        collect_required_labels(&le.node, &mut required_labels);
-    }
+    // ADR-1009: delegate label/property extraction to the one canonical
+    // lowered-IR definition in `relate_ir` so the unique-key exemption and
+    // whole-store-write narrowing share one table.
+    let Ok(lowered_node) = crate::lower::pattern::lower_node(node) else {
+        return false;
+    };
+    let path_where = match path.where_expr.as_ref() {
+        Some(w) => match crate::lower::expr::lower_expr(w) {
+            Ok(e) => Some(e),
+            Err(_) => return false,
+        },
+        None => None,
+    };
+    let match_where = match mc.where_expr.as_ref() {
+        Some(w) => match crate::lower::expr::lower_expr(w) {
+            Ok(e) => Some(e),
+            Err(_) => return false,
+        },
+        None => None,
+    };
+    let (required_labels, pinned_props) = relate_ir::unique_key_node_labels_and_props(
+        &lowered_node,
+        path_where.as_ref(),
+        match_where.as_ref(),
+    );
     if required_labels.is_empty() {
         return false;
-    }
-    let mut pinned_props = IdentHashSet::<SmallName>::default();
-    let var = node.variable.as_ref();
-    for (prop, rhs) in node.properties.map_entries() {
-        pin_static_scalar(&mut pinned_props, prop, rhs, var);
-    }
-    if let Some(var) = var {
-        for where_expr in [
-            node.where_expr.as_ref(),
-            path.where_expr.as_ref(),
-            mc.where_expr.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            collect_equality_pinned_props(where_expr, var, &mut pinned_props);
-        }
     }
     unique_keys.iter().any(|uk| {
         !uk.properties.is_empty()
@@ -561,92 +564,6 @@ fn is_unique_key_lookup(clauses: &[Clause], unique_keys: &[UniqueNodeKey]) -> bo
                 .iter()
                 .all(|prop| pinned_props.iter().any(|p| p.with_str(|s| s == prop)))
     })
-}
-
-fn collect_required_labels(expr: &relate_parser::LabelExpr, out: &mut IdentHashSet<SmallName>) {
-    match expr {
-        relate_parser::LabelExpr::Label(name) => {
-            out.insert(name.clone());
-        }
-        relate_parser::LabelExpr::And(terms) => {
-            for term in terms {
-                collect_required_labels(term, out);
-            }
-        }
-        relate_parser::LabelExpr::Wildcard
-        | relate_parser::LabelExpr::Dynamic(_)
-        | relate_parser::LabelExpr::Not(_)
-        | relate_parser::LabelExpr::Or(_) => {}
-    }
-}
-
-fn pin_static_scalar(
-    out: &mut IdentHashSet<SmallName>,
-    prop: &SmallName,
-    rhs: &Expr,
-    var: Option<&SmallName>,
-) {
-    if !rhs_disqualifies_unique_key(rhs, var) {
-        out.insert(prop.clone());
-    }
-}
-
-fn collect_equality_pinned_props(expr: &Expr, var: &SmallName, out: &mut IdentHashSet<SmallName>) {
-    match &expr.unparen().kind {
-        ExprKind::Binary(bin) if bin.op.eq_ignore_ascii_case("AND") => {
-            collect_equality_pinned_props(&bin.left, var, out);
-            collect_equality_pinned_props(&bin.right, var, out);
-        }
-        ExprKind::Comparison(cmp) if cmp.op == "=" => {
-            let (prop, value) = match (
-                var_static_property(&cmp.left, var),
-                var_static_property(&cmp.right, var),
-            ) {
-                (Some(prop), _) => (prop, &cmp.right),
-                (None, Some(prop)) => (prop, &cmp.left),
-                (None, None) => return,
-            };
-            pin_static_scalar(out, prop, value, Some(var));
-        }
-        _ => {}
-    }
-}
-
-fn var_static_property<'a>(expr: &'a Expr, var: &SmallName) -> Option<&'a SmallName> {
-    let ExprKind::Property(prop) = &expr.unparen().kind else {
-        return None;
-    };
-    let property = prop.static_property()?;
-    match &prop.expr.unparen().kind {
-        ExprKind::Variable(name) if name == var => Some(property),
-        _ => None,
-    }
-}
-
-/// True when a unique-key equality RHS cannot be treated as a single scalar key:
-/// it references the matched node variable itself (`p.code = p.other`), embeds
-/// a graph-reading expression (pattern comprehension, pattern predicate, or
-/// `EXISTS`/`COUNT`/`COLLECT` subquery), or fails the expression walk.
-fn rhs_disqualifies_unique_key(expr: &Expr, var: Option<&SmallName>) -> bool {
-    let mut disqualified = false;
-    let walked = crate::ast::tree::walk_expr(expr, &mut |e| {
-        match &e.kind {
-            ExprKind::Variable(name) if var.is_some_and(|target| name == target) => {
-                disqualified = true;
-            }
-            ExprKind::PatternComprehension(_)
-            | ExprKind::PatternPredicate(_)
-            | ExprKind::ExistsSubquery(_)
-            | ExprKind::CountSubquery(_)
-            | ExprKind::CollectSubquery(_) => {
-                disqualified = true;
-            }
-            _ => {}
-        }
-        Ok(())
-    });
-    // Fail closed if the expression walk itself errors (e.g. depth cap).
-    walked.is_err() || disqualified
 }
 
 #[cfg(test)]

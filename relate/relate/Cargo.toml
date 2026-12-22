@@ -65,6 +65,6 @@ tempfile = { workspace = true }
 crc32fast = { workspace = true }
 # The golden-store record's file hashes (tests/integration/golden_release_stores.rs).
 sha2 = { workspace = true }
-relate-test-support = { workspace = true, features = ["durability", "fold_shapes", "nested_eval", "pokec", "read_log", "store_names", "vfs_walk"] }
+relate-test-support = { workspace = true, features = ["durability", "fold_shapes", "nested_eval", "pokec", "read_log", "safe_invariance", "store_names", "vfs_walk"] }
 mimalloc = { workspace = true }
 kla = { workspace = true }

@@ -26,6 +26,11 @@ use crate::pattern::{
 };
 
 use super::chain::validate_nested_body;
+use super::safe_mode::{
+    check_delete_provenance, check_remove_provenance, check_set_provenance, expr_provenance,
+    join_prov_envs, project_provenance, record_call_yield_provenance, record_create_provenance,
+    record_match_provenance, ProvEntry, ProvEnv,
+};
 use super::write::ClausePosition;
 use super::{name_is_admissible, Scope};
 
@@ -43,6 +48,7 @@ pub(super) fn check_match_clause(
     clause: &Clause,
 ) -> Result<()> {
     let Clause::Match {
+        optional,
         patterns,
         where_clause,
         search,
@@ -92,6 +98,15 @@ pub(super) fn check_match_clause(
     }
     if let Some(w) = where_clause {
         check_match_where(scope.expr_ctx(), is_write_procedure, w)?;
+    }
+    if let Some(prov) = &mut scope.safe_mode {
+        record_match_provenance(
+            prov,
+            *optional,
+            patterns,
+            where_clause.as_ref(),
+            search.as_deref(),
+        );
     }
 
     Ok(())
@@ -155,7 +170,11 @@ pub(super) fn check_create_clause(
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     patterns: &[PathPattern],
 ) -> Result<()> {
-    check_write_patterns(scope, is_write_procedure, patterns, WriteClause::Create)
+    check_write_patterns(scope, is_write_procedure, patterns, WriteClause::Create)?;
+    if let Some(prov) = &mut scope.safe_mode {
+        record_create_provenance(prov, patterns);
+    }
+    Ok(())
 }
 
 pub(super) fn check_merge_clause(
@@ -171,8 +190,15 @@ pub(super) fn check_merge_clause(
         std::slice::from_ref(pattern),
         WriteClause::Merge,
     )?;
+    if let Some(prov) = &mut scope.safe_mode {
+        record_create_provenance(prov, std::slice::from_ref(pattern));
+    }
     for item in on_create.iter().chain(on_match.iter()) {
         check_set_item(scope.expr_ctx(), is_write_procedure, item)?;
+    }
+    if let Some(prov) = &scope.safe_mode {
+        check_set_provenance(prov, on_create)?;
+        check_set_provenance(prov, on_match)?;
     }
 
     Ok(())
@@ -182,6 +208,7 @@ pub(super) fn check_call_clause(
     scope: &mut Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     position: ClausePosition<'_>,
+    name: &SmallName,
     args: &CallArgs,
     yield_items: &YieldItems,
     where_clause: Option<&Expr>,
@@ -197,14 +224,22 @@ pub(super) fn check_call_clause(
         ));
     }
     let mut seen = std::collections::HashSet::new();
-    for name in yield_items.effective_names() {
-        if !name_is_admissible(&scope.env, &mut seen, name) {
-            return Err(name.with_str(Error::duplicate_variable));
+    for yield_name in yield_items.effective_names() {
+        if !name_is_admissible(&scope.env, &mut seen, yield_name) {
+            return Err(yield_name.with_str(Error::duplicate_variable));
         }
-        scope.env.insert_name(name.clone(), Binding::Value);
+        scope.env.insert_name(yield_name.clone(), Binding::Value);
     }
     if let Some(predicate) = where_clause {
         check_pred(scope.expr_ctx(), is_write_procedure, predicate)?;
+    }
+    if let Some(prov) = &mut scope.safe_mode {
+        record_call_yield_provenance(
+            prov,
+            name,
+            yield_items.effective_names().cloned(),
+            where_clause,
+        );
     }
 
     Ok(())
@@ -247,6 +282,9 @@ pub(super) fn check_delete_clause(
                 return Err(Error::syntax("InvalidDelete: cannot delete a non-entity"));
             }
         }
+    }
+    if let Some(prov) = &scope.safe_mode {
+        check_delete_provenance(prov, expressions)?;
     }
 
     Ok(())
@@ -321,6 +359,9 @@ pub(super) fn check_set_clause(
     for item in items {
         check_set_item(scope.expr_ctx(), is_write_procedure, item)?;
     }
+    if let Some(prov) = &scope.safe_mode {
+        check_set_provenance(prov, items)?;
+    }
 
     Ok(())
 }
@@ -332,6 +373,9 @@ pub(super) fn check_remove_clause(
 ) -> Result<()> {
     for item in items {
         check_remove_item(scope.expr_ctx(), is_write_procedure, item)?;
+    }
+    if let Some(prov) = &scope.safe_mode {
+        check_remove_provenance(prov, items)?;
     }
 
     Ok(())
@@ -532,7 +576,11 @@ pub(super) fn check_with_clause(
         },
         is_write_procedure,
     )?;
-    scope.advance_with_projection(projected, has_star);
+    let projected_prov = scope
+        .safe_mode
+        .as_ref()
+        .map(|prov| project_provenance(prov, items, limit.as_ref(), where_clause.as_ref()));
+    scope.advance_with_projection(projected, projected_prov, has_star);
 
     Ok(())
 }
@@ -623,6 +671,10 @@ pub(super) fn check_unwind_clause(
     scope
         .env
         .insert_name(alias.clone(), Binding::of_unwind_source(expression));
+    if let Some(prov) = &mut scope.safe_mode {
+        let entry = expr_provenance(expression, prov);
+        prov.insert(alias.to_string(), entry);
+    }
 
     Ok(())
 }
@@ -636,6 +688,9 @@ pub(super) fn check_load_csv_clause(
     check_expr(scope.expr_ctx(), is_write_procedure, url)?;
     scope.refuse_value_const_shadow(variable)?;
     scope.env.insert_name(variable.clone(), Binding::Map);
+    if let Some(prov) = &mut scope.safe_mode {
+        prov.insert(variable.to_string(), ProvEntry::narrowed());
+    }
 
     Ok(())
 }
@@ -652,7 +707,7 @@ fn check_conditional_arm(
     query: &Query,
     scope: &Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, Option<ProvEnv>)> {
     if let Some(predicate) = predicate {
         check_pred(scope.expr_ctx(), is_write_procedure, predicate)?;
     }
@@ -660,7 +715,7 @@ fn check_conditional_arm(
         query,
         "NoExpressionAlias: expressions returned by conditional clauses must use AS",
     )?;
-    super::chain::validate_query_with_env(
+    super::chain::validate_query_with_provenance(
         query,
         super::chain::StageSeed::branch(scope),
         is_write_procedure,
@@ -689,13 +744,17 @@ pub(super) fn check_conditional_clause(
     let (predicate, first) = bodies
         .next()
         .expect("the fallible arm enumeration refused the branchless conditional");
-    let expected = check_conditional_arm(predicate, first, scope, is_write_procedure)?;
+    let (expected, mut next_prov) =
+        check_conditional_arm(predicate, first, scope, is_write_procedure)?;
     for (predicate, query) in bodies {
-        let names = check_conditional_arm(predicate, query, scope, is_write_procedure)?;
+        let (names, arm_prov) = check_conditional_arm(predicate, query, scope, is_write_procedure)?;
         if !relate_model::name_list::same_name_multiset(&expected, &names) {
             return Err(Error::syntax(
                 "ColumnNameConflict: conditional branches must return the same columns",
             ));
+        }
+        if let (Some(acc), Some(p)) = (&mut next_prov, arm_prov) {
+            join_prov_envs(acc, p);
         }
     }
     let mut next: Env = expected
@@ -706,8 +765,13 @@ pub(super) fn check_conditional_clause(
         if let Some(binding) = scope.env.get(import) {
             next.entry(import.clone()).or_insert(*binding);
         }
+        if let (Some(prev), Some(acc)) = (&scope.safe_mode, &mut next_prov) {
+            if let Some(entry) = prev.get(import) {
+                acc.entry(import.clone()).or_insert_with(|| entry.clone());
+            }
+        }
     }
-    scope.advance_projection(next, &expected);
+    scope.advance_projection(next, next_prov, &expected);
 
     Ok(())
 }
@@ -720,9 +784,13 @@ pub(super) fn check_foreach_clause(
     clauses: &[Clause],
 ) -> Result<()> {
     check_expr(scope.expr_ctx(), is_write_procedure, list)?;
+    let list_prov = scope
+        .safe_mode
+        .as_ref()
+        .map(|prov| expr_provenance(list, prov));
     validate_nested_body(
         clauses,
-        super::Scope::foreach_body(scope, variable),
+        super::Scope::foreach_body(scope, variable, list_prov),
         is_write_procedure,
     )?;
 

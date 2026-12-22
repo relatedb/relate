@@ -18,8 +18,8 @@ use relate_executor::{is_ontology_store_op, is_ontology_write_procedure, CHECKPO
 use relate_ir::{Clause, Query};
 use relate_planner::{
     admin_command_heads_statement, composed_show_current_user, composed_show_databases,
-    composed_system_offence, is_database_admin_command, is_write, plan_with_tokens, query_type,
-    query_type_under_guard, unsupported_system_clause_names, LogicalPlan, QueryType,
+    composed_system_offence, is_database_admin_command, is_write, plan_with_tokens_and_safe_mode,
+    query_type, query_type_under_guard, unsupported_system_clause_names, LogicalPlan, QueryType,
     SystemComposition,
 };
 
@@ -174,6 +174,7 @@ impl Connection {
         &self,
         query: Query,
         params: &BTreeMap<String, Value>,
+        safe_mode: bool,
     ) -> Result<(crate::plan_coherence::AdmittedPlan, ResultStamp)> {
         let read = self.inner.read_guard()?;
         let stamps = crate::plan_coherence::PlanStamps::read_under_guard(&self.inner, &read);
@@ -181,6 +182,7 @@ impl Connection {
             query,
             params,
             crate::stats::ValuePricing::FromValues,
+            safe_mode,
         )?;
         let has_absent_tokens = crate::plan_footprint::plan_has_absent_tokens(&logical);
         let coherence = crate::plan_coherence::PlanCoherence {
@@ -200,10 +202,11 @@ impl Connection {
         query: Query,
         params: &BTreeMap<String, Value>,
         pricing: crate::stats::ValuePricing,
+        safe_mode: bool,
     ) -> Result<(LogicalPlan, Option<u64>, ResultStamp, CachedGateFacts)> {
         let _auto = relate_core::AutoLiteralGuard::install(params);
         let (logical, key_stats_epoch) =
-            self.plan_stamped_with_active_auto_literals(query, params, pricing)?;
+            self.plan_stamped_with_active_auto_literals(query, params, pricing, safe_mode)?;
         let (stamp, facts) =
             self.gates_classify_compiling_with_active_auto_literals(&logical, params)?;
         Ok((logical, key_stats_epoch, stamp, facts))
@@ -240,7 +243,7 @@ impl Connection {
         // Same bound-literal window the parameterized parse uses, so a
         // float slice bound fails here the way the original literal does.
         let _auto = relate_core::AutoLiteralGuard::install(params);
-        self.plan_stamped_with_active_auto_literals(query, params, pricing)
+        self.plan_stamped_with_active_auto_literals(query, params, pricing, false)
     }
 
     fn plan_stamped_with_active_auto_literals(
@@ -248,6 +251,7 @@ impl Connection {
         query: Query,
         params: &BTreeMap<String, Value>,
         pricing: crate::stats::ValuePricing,
+        safe_mode: bool,
     ) -> Result<(LogicalPlan, Option<u64>)> {
         let mut is_write_proc = |name: &str| call_is_write(&self.inner.graph, name);
         let stats =
@@ -257,7 +261,8 @@ impl Connection {
         let epoch = graph.key_stats_epoch();
         #[cfg(test)]
         self.consult_key_stats_for_test(&stats);
-        let plan = plan_with_tokens(query, &mut is_write_proc, &stats, graph)?;
+        let plan =
+            plan_with_tokens_and_safe_mode(query, &mut is_write_proc, &stats, graph, safe_mode)?;
         Ok((plan, stats.consulted_key_stats().then_some(epoch)))
     }
 

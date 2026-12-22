@@ -11,6 +11,7 @@ use relate_ir::{Clause, Expr, Query};
 
 use crate::binding::{next_stage_scope, Env};
 
+use super::safe_mode::{join_prov_envs, ProvEnv};
 use super::subquery::validate_stage_star_rule;
 use super::write::WriteHistory;
 use super::Scope;
@@ -98,11 +99,16 @@ impl StageSeed {
     /// A fresh statement's seed: nothing inherited, nothing excluded, no
     /// write behind — the planner's entry, and nothing else.
     pub(crate) fn statement() -> Self {
+        Self::statement_with_safe_mode(false)
+    }
+
+    pub(crate) fn statement_with_safe_mode(safe_mode: bool) -> Self {
         Self {
             scope: Scope::stage(
                 Env::new(),
                 crate::agg::Imports::new(),
                 super::ValueFacts::Unenclosed,
+                safe_mode.then(ProvEnv::new),
             ),
             names: Vec::new(),
             scope_clause: ScopeClause::None,
@@ -118,10 +124,11 @@ impl StageSeed {
         env: Env,
         names: Vec<String>,
         value: super::ValueFacts,
+        safe_mode: Option<ProvEnv>,
     ) -> Self {
         let imports = env.keys().cloned().collect();
         Self {
-            scope: Scope::stage(env, imports, value),
+            scope: Scope::stage(env, imports, value, safe_mode),
             names,
             scope_clause,
             write_history: WriteHistory::empty(),
@@ -141,7 +148,12 @@ impl StageSeed {
     pub(crate) fn branch(outer: &Scope) -> Self {
         let imports = outer.value.consts().iter().cloned().collect();
         Self {
-            scope: Scope::stage(outer.env.clone(), imports, outer.value.clone()),
+            scope: Scope::stage(
+                outer.env.clone(),
+                imports,
+                outer.value.clone(),
+                outer.safe_mode.clone(),
+            ),
             ..Self::statement()
         }
     }
@@ -179,9 +191,23 @@ impl StageSeed {
     /// for a statement, a `CALL` body's declared or whole-row imports)
     /// stays exempt from the grouping-key discipline in every later
     /// stage.
-    pub(crate) fn successor(mut self, output_names: &[String], write_behind: WriteHistory) -> Self {
+    pub(crate) fn successor(
+        mut self,
+        output_names: &[String],
+        output_prov: Option<ProvEnv>,
+        write_behind: WriteHistory,
+    ) -> Self {
         let (env, mut names) = next_stage_scope(&self.scope.env, &self.names, output_names);
-        self.scope.advance_projection(env, output_names);
+        let next_prov = self.scope.safe_mode.as_ref().map(|seed_prov| {
+            let mut merged = seed_prov.clone();
+            if let Some(out) = output_prov {
+                for (name, entry) in out {
+                    merged.insert(name, entry);
+                }
+            }
+            merged
+        });
+        self.scope.advance_projection(env, next_prov, output_names);
         names.retain(|name| !self.scope.value.is_star_excluded(name));
         self.names = names;
         self.write_history = write_behind;
@@ -190,10 +216,12 @@ impl StageSeed {
 }
 
 /// What one validated stage hands its `NEXT` successor: the columns it
-/// exports, and the 42I25 write history behind it — the seed's incoming
-/// fact folded with this stage's own unbatched writes.
+/// exports, their safe-mode provenances (when safe mode is on), and the 42I25
+/// write history behind it — the seed's incoming fact folded with this stage's
+/// own unbatched writes.
 struct StageValidation {
     output_names: Vec<String>,
+    output_prov: Option<ProvEnv>,
     write_behind: WriteHistory,
 }
 
@@ -254,17 +282,22 @@ fn validate_stage_with_env(
         }
     }
     let mut write_behind = WriteHistory::empty();
+    let mut stage_prov: Option<ProvEnv> = seed.scope.safe_mode.as_ref().map(|_| ProvEnv::new());
     for part in &query.parts {
         let mut part_scope = seed.scope.clone();
         if super::validate_value_defs(&part.value_defs, &mut part_scope, is_write_procedure)? {
             super::in_transactions::reject_part_direct_in_transactions(part)?;
         }
-        write_behind = write_behind.union(super::validate_clauses_with_env(
+        let (part_writes, part_prov) = super::validate_clauses_with_env(
             &part.clauses,
             part_scope,
             seed.write_history,
             is_write_procedure,
-        )?);
+        )?;
+        write_behind = write_behind.union(part_writes);
+        if let (Some(acc), Some(p)) = (&mut stage_prov, part_prov) {
+            join_prov_envs(acc, p);
+        }
         if concluding != ConcludingScope::Expression
             && part
                 .clauses
@@ -288,6 +321,7 @@ fn validate_stage_with_env(
     )?;
     Ok(StageValidation {
         output_names,
+        output_prov: stage_prov,
         write_behind,
     })
 }
@@ -311,15 +345,26 @@ fn validate_stage_with_env(
 /// later stages still see the same imports.
 pub(crate) fn validate_query_with_env(
     query: &Query,
-    mut seed: StageSeed,
+    seed: StageSeed,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     concluding: ConcludingScope,
 ) -> Result<Vec<String>> {
+    validate_query_with_provenance(query, seed, is_write_procedure, concluding)
+        .map(|(names, _)| names)
+}
+
+pub(crate) fn validate_query_with_provenance(
+    query: &Query,
+    mut seed: StageSeed,
+    is_write_procedure: &mut impl FnMut(&str) -> bool,
+    concluding: ConcludingScope,
+) -> Result<(Vec<String>, Option<ProvEnv>)> {
     if super::validate_value_defs(&query.value_defs, &mut seed.scope, is_write_procedure)? {
         super::in_transactions::reject_direct_in_transactions(query)?;
     }
     let StageValidation {
         output_names,
+        output_prov,
         write_behind,
     } = validate_stage_with_env(query, &seed, is_write_procedure, concluding)?;
     if let ScopeClause::Declared { excluded_imports } = &seed.scope_clause {
@@ -332,9 +377,9 @@ pub(crate) fn validate_query_with_env(
                 "NoExpressionAlias: expression in RETURN followed by NEXT must use AS",
             )?;
             refuse_value_const_rebind_before_next(query, seed.scope.value.consts())?;
-            validate_query_with_env(
+            validate_query_with_provenance(
                 next,
-                seed.successor(&output_names, write_behind),
+                seed.successor(&output_names, output_prov, write_behind),
                 is_write_procedure,
                 concluding,
             )
@@ -343,7 +388,7 @@ pub(crate) fn validate_query_with_env(
             if concluding == ConcludingScope::Judged {
                 refuse_concluding_result_subquery(query)?;
             }
-            Ok(output_names)
+            Ok((output_names, output_prov))
         }
     }
 }
@@ -434,11 +479,12 @@ mod tests {
             env,
             vec!["a".to_string()],
             crate::validate::ValueFacts::enclosed_empty(),
+            None,
         );
         assert_eq!(body.scope_clause, declared);
         assert!(body.scope.value.encloses_clause_list());
 
-        let next = body.successor(&["x".to_string()], WriteHistory::empty());
+        let next = body.successor(&["x".to_string()], None, WriteHistory::empty());
         assert_eq!(next.scope_clause, declared);
         assert!(next.scope.value.encloses_clause_list());
     }

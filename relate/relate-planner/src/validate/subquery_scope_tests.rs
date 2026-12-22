@@ -114,6 +114,7 @@ fn body_exports(
             env,
             seed_names.to_vec(),
             crate::validate::ValueFacts::Unenclosed,
+            None,
         ),
         &mut |_| false,
         crate::validate::chain::ConcludingScope::Body,

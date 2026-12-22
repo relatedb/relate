@@ -41,7 +41,12 @@ fn a_write_on_a_read_only_store_is_an_access_mode_refusal_with_or_without_safe_m
         let (_dir, db) = read_only_store(safe_mode);
         // The first two are label-less new nodes safe mode refuses, the
         // second behind a read; the last is the shape it admits.
-        for statement in ["CREATE (n)", "MATCH (a:X) CREATE (n)", "CREATE (n:X)"] {
+        for statement in [
+            "CREATE (n)",
+            "MATCH (a:X) CREATE (n)",
+            "CREATE (n:X)",
+            "MATCH (n) DETACH DELETE n",
+        ] {
             let mut conn = db.connect().unwrap();
             let error = assert_rejected(
                 &mut conn,
@@ -140,10 +145,7 @@ fn a_whole_store_write_is_refused_and_leaves_the_store_intact() {
             matches!(error, Error::Semantic(_)),
             "{statement}: {error:?}"
         );
-        assert!(
-            error.to_string().contains("every node in the store"),
-            "{error}"
-        );
+        assert!(error.to_string().contains("whole-store write"), "{error}");
     }
     // Both nodes survive the refused writes (the read is bounded, as safe
     // mode requires).

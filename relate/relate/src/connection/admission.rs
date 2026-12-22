@@ -547,8 +547,15 @@ impl Connection {
         let mode = parsed.preamble;
         let pre_rewrite_notices = render.capture_pre_rewrite_notices(mode, &parsed.query);
         // LABS-832: the PLAN phase — binding, logical planning and the
-        // admission classification, measured always-on.
-        let (admitted_plan, stamp) = self.plan_gate_classify(parsed.query, params)?;
+        // admission classification, measured always-on. ADR-1009: safe mode's
+        // whole-store-write provenance check runs inside planner validation
+        // (waived for `EXPLAIN` and `classify`, matching the front-end rules).
+        let plan_safe_mode = safe_mode && mode != PreambleMode::Explain;
+        let (admitted_plan, stamp) = self
+            .plan_gate_classify(parsed.query, params, plan_safe_mode)
+            .map_err(|refusal| {
+                self.refusal_or_access_mode(cypher, preview, params, plan_safe_mode, refusal)
+            })?;
         let plan_dur = plan_started.elapsed();
         let bytes = plan_bytes(&admitted_plan.logical);
         let post_explain = crate::plan_cache::PostExplainFacts::from_plan(&admitted_plan.logical);

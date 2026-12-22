@@ -314,7 +314,7 @@ pub fn plan_with_stats(
     stats: &dyn PatternStats,
 ) -> Result<LogicalPlan> {
     let memo = StatsMemo::new(stats);
-    plan_checked(query, is_write_procedure, &memo, None)
+    plan_checked(query, is_write_procedure, &memo, None, false)
 }
 
 /// [`plan_with_stats`] with token resolution against `resolver` (ADR-0541):
@@ -330,8 +330,20 @@ pub fn plan_with_tokens(
     stats: &dyn PatternStats,
     resolver: &dyn TokenResolver,
 ) -> Result<LogicalPlan> {
+    plan_with_tokens_and_safe_mode(query, is_write_procedure, stats, resolver, false)
+}
+
+/// [`plan_with_tokens`] with ADR-1009's safe-mode whole-store-write provenance
+/// check enabled when `safe_mode` is `true`.
+pub fn plan_with_tokens_and_safe_mode(
+    query: Query,
+    is_write_procedure: &mut impl FnMut(&str) -> bool,
+    stats: &dyn PatternStats,
+    resolver: &dyn TokenResolver,
+    safe_mode: bool,
+) -> Result<LogicalPlan> {
     let memo = StatsMemo::new(stats);
-    plan_checked(query, is_write_procedure, &memo, Some(resolver))
+    plan_checked(query, is_write_procedure, &memo, Some(resolver), safe_mode)
 }
 
 /// Validate one statement, optionally resolve its tokens against `resolver`,
@@ -354,10 +366,11 @@ pub(crate) fn plan_checked(
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     stats: &dyn PatternStats,
     resolver: Option<&dyn TokenResolver>,
+    safe_mode: bool,
 ) -> Result<LogicalPlan> {
     validate_query_with_env(
         &query,
-        StageSeed::statement(),
+        StageSeed::statement_with_safe_mode(safe_mode),
         is_write_procedure,
         ConcludingScope::Judged,
     )?;

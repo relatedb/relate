@@ -186,7 +186,7 @@ fn lower_element_properties(properties: &cl::PatternProperties) -> Result<Option
     }
 }
 
-pub(super) fn lower_node(n: &cl::NodePattern) -> Result<mdb::NodePattern> {
+pub(crate) fn lower_node(n: &cl::NodePattern) -> Result<mdb::NodePattern> {
     let label_expr = n
         .label_expr
         .as_ref()

@@ -358,10 +358,10 @@ fn lower_group_by(
 
 mod clause;
 mod existence;
-mod expr;
+pub(crate) mod expr;
 mod literal_chain;
 mod next_fuse;
-mod pattern;
+pub(crate) mod pattern;
 mod search_filter;
 
 // The authored-label twin the facade's column restore reads (ADR-0663).

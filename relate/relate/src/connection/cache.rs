@@ -383,8 +383,13 @@ impl Connection {
                 } else {
                     crate::stats::ValuePricing::FromValues
                 };
-                let (replanned, key_stats_epoch, stamp, gate_facts) =
-                    self.plan_and_classify_under_guard((*query).clone(), effective_ref, pricing)?;
+                let (replanned, key_stats_epoch, stamp, gate_facts) = self
+                    .plan_and_classify_under_guard(
+                        (*query).clone(),
+                        effective_ref,
+                        pricing,
+                        self.inner.resolved.safe_mode,
+                    )?;
                 let replanned = Arc::new(replanned);
                 let footprint =
                     Arc::new(self.footprint_under_guard(&replanned, effective_ref, pricing));
@@ -532,6 +537,7 @@ impl Connection {
         // entry in the cached compile either. A failed compile (including
         // a guard health error) declines the cache: the uncached tail
         // re-runs every stage and reports the error there.
+        let policy_safe_mode = policy.safe_mode;
         let Ok(parsed) = self.parse_with_store_predicate(source, preview, policy, effective_ref)
         else {
             return Ok(None);
@@ -545,10 +551,12 @@ impl Connection {
         // statistics stamp comes out of the same planning call, read under
         // that guard before the plan is built.
         let stamps = crate::plan_coherence::PlanStamps::read_under_guard(&self.inner, &read);
+        let plan_safe_mode = policy_safe_mode && parsed.preamble != PreambleMode::Explain;
         let Ok((plan, key_stats_epoch, stamp, gate_facts)) = self.plan_and_classify_under_guard(
             parsed.query.clone(),
             effective_ref,
             crate::stats::ValuePricing::FromValues,
+            plan_safe_mode,
         ) else {
             return Ok(None);
         };

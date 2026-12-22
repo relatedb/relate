@@ -79,3 +79,12 @@ limit.
   (`MATCH ()-[r]->() DELETE r`) is not covered: it deletes no nodes and the
   stores that matter keep their nodes, but the maintainers may widen the rule.
 - Docs: the CLI, Bolt and Rust specs name the new shape beside the first two.
+
+## Later references
+
+- [ADR-1009](./1009-safe-mode-whole-store-write-follows-data-flow.md) replaces
+  the clause-shape mechanism here with provenance analysis in the planner's
+  clause-level semantic validation, covering writes through `WITH`, `UNWIND`,
+  `FOREACH`, `CALL`, `UNION`, relationship patterns, dynamic labels, and
+  procedure yields while keeping the goal and `SafeModeViolation` error
+  contract unchanged.

@@ -59,6 +59,8 @@ pub mod range_index;
 pub mod read_log;
 pub mod recording_engine;
 pub mod rng;
+#[cfg(feature = "safe_invariance")]
+pub mod safe_invariance;
 pub mod stacks;
 #[cfg(feature = "store_names")]
 pub mod store_names;

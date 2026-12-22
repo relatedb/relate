@@ -626,7 +626,7 @@ fn test_safe_refuses_agent_shapes_and_legitimate_controls_pass() {
     for (query, shape) in [
         ("MATCH (n) RETURN n", "unbounded read"),
         ("CREATE (n)", "without a label"),
-        ("MATCH (n) DETACH DELETE n", "every node in the store"),
+        ("MATCH (n) DETACH DELETE n", "whole-store write"),
         // PROFILE runs the statement, so it stays checked.
         ("PROFILE MATCH (n) RETURN n", "unbounded read"),
     ] {

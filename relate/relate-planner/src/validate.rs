@@ -16,6 +16,7 @@ pub(crate) mod chain;
 mod clause;
 mod conditional;
 pub(crate) mod in_transactions;
+pub(crate) mod safe_mode;
 mod subquery;
 pub(crate) mod write;
 
@@ -152,6 +153,9 @@ pub(crate) struct Scope {
     pub(crate) imports: crate::agg::Imports,
     pub(crate) shadowable: HashSet<String>,
     pub(crate) value: ValueFacts,
+    /// Present iff safe mode is enabled (ADR-1009): tracks per-binding entity
+    /// provenance through the exact same scope transitions as `env`.
+    pub(crate) safe_mode: Option<safe_mode::ProvEnv>,
 }
 
 impl Scope {
@@ -162,12 +166,18 @@ impl Scope {
     /// ([`chain::StageSeed::imports`]'s doc). Nothing is shadowable (a
     /// same-scope rebinding is a type conflict). The VALUE facts ride
     /// with it as one value.
-    pub(crate) fn stage(env: Env, imports: crate::agg::Imports, value: ValueFacts) -> Self {
+    pub(crate) fn stage(
+        env: Env,
+        imports: crate::agg::Imports,
+        value: ValueFacts,
+        safe_mode: Option<safe_mode::ProvEnv>,
+    ) -> Self {
         Self {
             env,
             imports,
             shadowable: HashSet::new(),
             value,
+            safe_mode,
         }
     }
 
@@ -183,6 +193,7 @@ impl Scope {
             imports,
             shadowable,
             value,
+            safe_mode: None,
         }
     }
 
@@ -199,7 +210,7 @@ impl Scope {
     /// ([`Self::drop_name`]).
     fn comprehension_body(env: Env, value: ValueFacts, path_shadow: Option<&SmallName>) -> Self {
         let imports = env.keys().cloned().collect();
-        let mut scope = Self::stage(env, imports, value);
+        let mut scope = Self::stage(env, imports, value, None);
         if let Some(name) = path_shadow {
             scope.drop_name(name);
         }
@@ -225,13 +236,20 @@ impl Scope {
     /// declared in the body's own scope, even when an enclosing scope bound
     /// the same name — is not. The enclosing VALUE facts carry over, the
     /// loop variable's own spelling dropped from them.
-    pub(crate) fn foreach_body(outer: &Scope, loop_variable: &SmallName) -> Self {
+    pub(crate) fn foreach_body(
+        outer: &Scope,
+        loop_variable: &SmallName,
+        list_prov: Option<safe_mode::ProvEntry>,
+    ) -> Self {
         let mut scope = outer.clone();
         scope.imports = crate::agg::Imports::new();
         scope.shadowable =
             without_value_consts(outer.env.keys().cloned().collect(), outer.value.consts());
         scope.drop_name(loop_variable);
         scope.env.insert_name(loop_variable.clone(), Binding::Value);
+        if let (Some(prov), Some(entry)) = (&mut scope.safe_mode, list_prov) {
+            prov.insert(loop_variable.to_string(), entry);
+        }
         scope
     }
 
@@ -245,28 +263,25 @@ impl Scope {
             self.imports.remove(text);
             self.shadowable.remove(text);
             self.value.remove(text);
+            if let Some(prov) = &mut self.safe_mode {
+                prov.remove(text);
+            }
         });
         self.env.remove_name(name);
     }
 
-    /// The projection-boundary transition every clause that projects a
-    /// new scope shares — a `WITH`, a conditional's arms, a `NEXT` stage's
-    /// successor: assigns the boundary's new `env` and advances the VALUE
-    /// facts in the same step — the VALUE constants stay in `env`
-    /// (visible to every later clause), their kinds read from the
-    /// incoming `env` (the one carrier) and re-seated in the boundary's,
-    /// and the star exclusion is re-derived as the constants `exported`
-    /// did not list by name — a later `RETURN *` expands to them again
-    /// only when the boundary exported them. The one transition the
-    /// three boundaries ride ([`chain::StageSeed::successor`]'s chain
-    /// form): no caller sequences the env assignment and the VALUE
-    /// advance by hand.
-    pub(crate) fn advance_projection(&mut self, env: Env, exported: &[String]) {
-        self.re_seat_env(env);
+    pub(crate) fn advance_projection(
+        &mut self,
+        env: Env,
+        prov: Option<safe_mode::ProvEnv>,
+        exported: &[String],
+    ) {
+        self.re_seat_env(env, prov);
         self.value.exclude_unexported(exported);
     }
 
-    fn re_seat_env(&mut self, mut env: Env) {
+    fn re_seat_env(&mut self, mut env: Env, prov: Option<safe_mode::ProvEnv>) {
+        let mut next_prov = prov;
         for name in self.value.consts() {
             let binding = self
                 .env
@@ -274,20 +289,33 @@ impl Scope {
                 .copied()
                 .expect("a VALUE constant is always bound in the scope's env");
             env.insert(name.clone(), binding);
+            if let (Some(prev), Some(next)) = (&self.safe_mode, &mut next_prov) {
+                if let Some(entry) = prev.get(name) {
+                    next.insert(name.clone(), entry.clone());
+                }
+            }
         }
         self.env = env;
+        if let Some(next) = next_prov {
+            self.safe_mode = Some(next);
+        }
     }
 
     /// The `WITH` boundary's projection advance, end to end.
-    pub(crate) fn advance_with_projection(&mut self, projected: Env, has_star: bool) {
+    pub(crate) fn advance_with_projection(
+        &mut self,
+        projected: Env,
+        projected_prov: Option<safe_mode::ProvEnv>,
+        has_star: bool,
+    ) {
         let exported: Vec<String> = projected.keys().cloned().collect();
         if has_star {
             let mut env = self.env.clone();
             env.extend(projected);
-            self.re_seat_env(env);
+            self.re_seat_env(env, projected_prov);
             self.value.include_exported(&exported);
         } else {
-            self.advance_projection(projected, &exported);
+            self.advance_projection(projected, projected_prov, &exported);
         }
     }
 
@@ -361,7 +389,7 @@ pub(crate) fn validate_value_defs(
             .filter(|(k, _)| visible.contains(k.as_str()))
             .map(|(k, v)| (k.clone(), *v))
             .collect();
-        let mut clause_bindings: Vec<(SmallName, Binding)> =
+        let mut clause_bindings: Vec<(SmallName, Binding, Option<safe_mode::ProvEntry>)> =
             Vec::with_capacity(clause.bindings.len());
         let mut seen: HashSet<String> = HashSet::with_capacity(clause.bindings.len());
         for binding in &clause.bindings {
@@ -378,11 +406,18 @@ pub(crate) fn validate_value_defs(
                 Expr::Variable(v) => resolve_bound(&const_env, v)?,
                 other => Binding::of_static_expr(other).unwrap_or(Binding::Value),
             };
-            clause_bindings.push((binding.name.clone(), kind));
+            let prov = scope
+                .safe_mode
+                .as_ref()
+                .map(|p| safe_mode::expr_provenance(&binding.expr, p));
+            clause_bindings.push((binding.name.clone(), kind, prov));
         }
-        for (name, kind) in clause_bindings {
+        for (name, kind, prov) in clause_bindings {
             let key = name.to_string();
             scope.env.insert(key.clone(), kind);
+            if let (Some(prov_env), Some(entry)) = (&mut scope.safe_mode, prov) {
+                prov_env.insert(key.clone(), entry);
+            }
             scope.value.insert_const(key);
         }
     }
@@ -480,10 +515,11 @@ pub(crate) fn validate_clauses_with_env(
     mut scope: Scope,
     mut write_history: WriteHistory,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
-) -> Result<WriteHistory> {
+) -> Result<(WriteHistory, Option<safe_mode::ProvEnv>)> {
     refuse_empty_part(clauses)?;
     let substantive = crate::clause_kind::query_clause_count(clauses);
     refuse_composed_ddl(clauses, substantive, &scope.value)?;
+    let mut return_prov: Option<safe_mode::ProvEnv> = None;
     for (clause_index, c) in clauses.iter().enumerate() {
         let position = ClausePosition {
             clauses,
@@ -509,6 +545,7 @@ pub(crate) fn validate_clauses_with_env(
                 ..
             } => check_merge_clause(&mut scope, is_write_procedure, pattern, on_create, on_match)?,
             Clause::Call {
+                name,
                 args,
                 yield_items,
                 where_clause,
@@ -517,6 +554,7 @@ pub(crate) fn validate_clauses_with_env(
                 &mut scope,
                 is_write_procedure,
                 position,
+                name,
                 args,
                 yield_items,
                 where_clause.as_ref(),
@@ -527,7 +565,17 @@ pub(crate) fn validate_clauses_with_env(
             Clause::Set { items, .. } => check_set_clause(&scope, is_write_procedure, items)?,
             Clause::Remove { items, .. } => check_remove_clause(&scope, is_write_procedure, items)?,
             Clause::With { .. } => check_with_clause(&mut scope, is_write_procedure, c)?,
-            Clause::Return { .. } => check_return_clause(&scope, is_write_procedure, c)?,
+            Clause::Return { items, limit, .. } => {
+                check_return_clause(&scope, is_write_procedure, c)?;
+                if let Some(prov) = &scope.safe_mode {
+                    return_prov = Some(safe_mode::project_provenance(
+                        prov,
+                        items,
+                        limit.as_ref(),
+                        None,
+                    ));
+                }
+            }
             Clause::Unwind { expression, alias } => {
                 check_unwind_clause(&mut scope, is_write_procedure, expression, alias)?
             }
@@ -564,7 +612,7 @@ pub(crate) fn validate_clauses_with_env(
         }
         write_history = write_history.after(c, is_write_procedure);
     }
-    Ok(write_history)
+    Ok((write_history, return_prov))
 }
 
 /// The one spelling of the UNION joiner-uniformity rule: a query's part
@@ -653,15 +701,15 @@ mod value_facts_tests {
         let mut value = ValueFacts::enclosed_empty();
         value.insert_const("c".to_string());
         value.insert_const("d".to_string());
-        let mut scope = Scope::stage(env, crate::agg::Imports::new(), value);
+        let mut scope = Scope::stage(env, crate::agg::Imports::new(), value, None);
 
         let mut projected = Env::new();
         projected.insert("c".to_string(), Binding::Value);
-        scope.advance_with_projection(projected, false);
+        scope.advance_with_projection(projected, None, false);
         assert!(!scope.value.is_star_excluded("c"));
         assert!(scope.value.is_star_excluded("d"));
 
-        scope.advance_with_projection(Env::new(), true);
+        scope.advance_with_projection(Env::new(), None, true);
         assert!(!scope.value.is_star_excluded("c"));
         assert!(scope.value.is_star_excluded("d"));
         assert!(scope.env.contains_key("c"));

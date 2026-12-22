@@ -19,8 +19,9 @@ use crate::binding::{resolve_bound, Binding, Env, EnvBridge};
 use crate::expr_text::expr_text;
 use crate::names::{explicit_return_names, query_with_persistent_imports};
 
-use super::chain::{validate_query_with_env, ConcludingScope, ScopeClause, StageSeed};
+use super::chain::{validate_query_with_provenance, ConcludingScope, ScopeClause, StageSeed};
 use super::in_transactions::{check_in_transactions_modifiers, contains_in_transactions, Depth};
+use super::safe_mode::{ProvEntry, ProvEnv};
 use super::write::ClausePosition;
 use super::Scope;
 
@@ -149,6 +150,12 @@ pub(super) fn check_call_subquery_clause(
     }
     let visible: Vec<String> = outer.env.keys().cloned().collect();
     let mut imported = imported_scope(&outer.env, scope)?;
+    let mut imported_prov = outer.safe_mode.as_ref().map(|outer_prov| {
+        imported
+            .keys()
+            .filter_map(|k| outer_prov.get(k).map(|v| (k.clone(), v.clone())))
+            .collect::<ProvEnv>()
+    });
     let body_value = if outer.value.encloses_clause_list() {
         super::ValueFacts::enclosed_empty()
     } else {
@@ -166,6 +173,9 @@ pub(super) fn check_call_subquery_clause(
             let incoming = if value_closed_body(outer, scope, query) {
                 refuse_value_importing_with(outer, query)?;
                 imported = Env::new();
+                if let Some(p) = &mut imported_prov {
+                    p.clear();
+                }
                 Vec::new()
             } else {
                 scope.body_incoming_names(&query.parts, &visible)
@@ -182,9 +192,15 @@ pub(super) fn check_call_subquery_clause(
         }
     };
     let scoped_query = query_with_persistent_imports(query, &persistent_imports);
-    let output_names = validate_query_with_env(
+    let (output_names, output_prov) = validate_query_with_provenance(
         &scoped_query,
-        StageSeed::body(scope_clause, imported, seed_names, body_value),
+        StageSeed::body(
+            scope_clause,
+            imported,
+            seed_names,
+            body_value,
+            imported_prov,
+        ),
         is_write_procedure,
         ConcludingScope::Body,
     )?;
@@ -193,7 +209,7 @@ pub(super) fn check_call_subquery_clause(
             .iter()
             .map(|name| (name.clone(), Binding::Value))
             .collect();
-        outer.advance_projection(next, &output_names);
+        outer.advance_projection(next, output_prov, &output_names);
         return Ok(());
     }
     if let Some(tx) = in_transactions {
@@ -205,9 +221,19 @@ pub(super) fn check_call_subquery_clause(
         .and_then(|tx| tx.report_status.as_ref());
     reject_post_call_collisions(&outer.env, &explicit, &output_names, status_name)?;
     for name in output_names {
+        if let Some(outer_prov) = &mut outer.safe_mode {
+            let entry = output_prov
+                .as_ref()
+                .and_then(|p| p.get(&name).cloned())
+                .unwrap_or_else(ProvEntry::narrowed);
+            outer_prov.insert(name.clone(), entry);
+        }
         outer.env.insert(name, Binding::Value);
     }
     if let Some(status) = status_name {
+        if let Some(outer_prov) = &mut outer.safe_mode {
+            outer_prov.insert(status.to_string(), ProvEntry::narrowed());
+        }
         outer.env.insert(status.to_string(), Binding::Map);
     }
 

@@ -258,6 +258,7 @@ fn memoized_planning_matches_unmemoized() {
         &mut |_| false,
         &stats,
         None,
+        false,
     )
     .unwrap();
     assert_eq!(format!("{memoized:?}"), format!("{raw:?}"));
