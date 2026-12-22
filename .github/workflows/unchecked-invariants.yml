@@ -36,11 +36,12 @@ jobs:
     # Checkout and the nextest release download are the only token uses.
     permissions:
       contents: read
-    # Measured on a 10-core laptop: ~4.5 min cold build, ~4-5.5 min of tests.
-    # The 4-core runner is not measured until the first dispatch from main;
-    # the script's own budgets (2400 s per build step, 1500 s of tests) sit
-    # inside this bound, so a hang surfaces as a named failure first.
-    timeout-minutes: 75
+    # Measured on this runner from main: run 50938923753 took 24 min wall
+    # and run 50954065436 22.6 min (tests ~430-450 s of it), so 45 min is
+    # ~1.9x the slower run. The script's own budgets (2400 s per build
+    # step, 1500 s of tests) bound each phase, so a hang surfaces as a
+    # named failure first.
+    timeout-minutes: 45
     steps:
       - name: Patch CVE-2026-111943 (eMudhra CA compromise)
         if: runner.os == 'Linux'
