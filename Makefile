@@ -789,6 +789,13 @@ test-remediation:
 test-advisories-new:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_advisories_new.py
 
+## test-cargo-deny-sources: Seeded-failure proof for the dependency-sources gate
+##   (ADR-0989) — `cargo deny check sources` under deny.toml fails on a git
+##   dependency and passes a path-only control; hermetic (a file:// git
+##   fixture; skips loudly without cargo-deny unless RELATE_REQUIRE_TOOLS=1)
+test-cargo-deny-sources:
+	sh $(CURDIR)/scripts/tests/test_cargo_deny_sources.sh
+
 ## test-remediation-ci: the lint and dependency gates configured in CI end a
 ##   failure with why / how to fix / escalation
 test-remediation-ci:
@@ -893,7 +900,7 @@ test-perf-det-scripts:
 ## test-scripts: Every scripts/tests suite through one owner — the CI lanes
 ##   run this aggregate; membership is enforced by test_makefile_targets.sh
 test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-release-dryrun-seeded test-sign-repo-metadata \
-	test-build-apt-repo test-android-aar test-common-sh test-stage-timing test-ca-patch-copies test-zizmor-ratchet test-cache-save-guard test-remediation test-process-metrics test-advisories-new test-gitleaks-scan test-remediation-ci test-nextest-timing-report \
+	test-build-apt-repo test-android-aar test-common-sh test-stage-timing test-ca-patch-copies test-zizmor-ratchet test-cache-save-guard test-remediation test-process-metrics test-advisories-new test-cargo-deny-sources test-gitleaks-scan test-remediation-ci test-nextest-timing-report \
 	test-stage-setup-scripts \
 	test-baseline-scripts test-bolt-compat-scripts test-adr-scripts test-api-gate-scripts \
 	test-release-scripts test-front-bench-scripts test-opencode-review-post \

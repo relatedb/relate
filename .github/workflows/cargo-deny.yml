@@ -36,6 +36,8 @@ on:
       - "**/.cargo/**"
       - deny.toml
       - scripts/install-cargo-deny.sh
+      - scripts/tests/test_cargo_deny_sources.sh
+      - scripts/tests/lib/tap.sh
       - .github/workflows/cargo-deny.yml
 
 # Read-only: the scan installs a pinned cargo-deny and reports findings.
@@ -83,6 +85,14 @@ jobs:
 
       - name: Install the pinned cargo-deny
         run: bash scripts/install-cargo-deny.sh
+
+      # The gate proves itself: a git dependency in a scratch crate must
+      # fail `cargo deny check sources` under this checkout's deny.toml
+      # (ADR-0989). RELATE_REQUIRE_TOOLS makes a missing tool a failure.
+      - name: A git dependency fails the sources check (seeded proof)
+        env:
+          RELATE_REQUIRE_TOOLS: "1"
+        run: sh scripts/tests/test_cargo_deny_sources.sh
 
       # The allowlist reads the lock's recorded source. A cargo config that
       # replaces crates.io keeps the lock saying crates.io while the bytes
