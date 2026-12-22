@@ -28,29 +28,51 @@
 //! }
 //! ```
 //!
-//! # The six transitions
+//! # The seven transitions
 //!
 //! | Transition | Real `Wal` API driven | Model effect |
 //! | --- | --- | --- |
 //! | `AppendCommit(ops)` | [`Wal::append_commit`] (append + sync) | `lsn += 1`, ops recorded |
 //! | `Sync` | [`Wal::sync`] | none (durability only) |
 //! | `Rotate` | [`Wal::rotate`] | `segments += 1` when the segment holds records |
-//! | `Checkpoint` | [`Wal::checkpoint_pin`] + [`Wal::recycle`] | closes/recycles closed segments |
+//! | `Checkpoint` | [`Wal::checkpoint_pin`], `checkpoint_with_lsn` (a real publication), [`Wal::recycle`] | closes/recycles closed segments |
 //! | `Reload` | [`Wal::open`] over the same VFS | recomputes the open-segment record count |
 //! | `PowerCut` | pessimistic power-loss image, reopened | every commit survives; the file layout becomes unknown |
+//! | `Killed(step, n)` | `step` with the process killed after `n` mutating calls, then reopened | the step's effect, then a `Reload` |
 //!
 //! **Reachable vs approximated.** `AppendCommit`, `Rotate`, and `Sync` are
-//! driven verbatim. A full `checkpoint_at` (snapshot dump) needs a
-//! `StoreTarget` + `Graph` and is out of scope for a `Wal`-only reference
-//! model, so `Checkpoint` drives the **WAL-side effect** of a checkpoint — the
-//! pin (`checkpoint_pin`) and the segment deletion (`recycle`) — which is the
-//! only part that changes the canonical WAL state; the snapshot itself lives
-//! outside the `Wal`. `Reload` reopens the WAL through the public
-//! [`Wal::open`] on the *same* `MemoryVfs`, which is exactly what
-//! `open_store`/`load_with_wal` do after locating the persisted checkpoint LSN;
-//! the harness passes the LSN pinned by the last `Checkpoint`, so a reloaded
-//! `Wal` sees the same "un-checkpointed records" boundary a real recovery
-//! would.
+//! driven verbatim. `Checkpoint` publishes a real checkpoint through
+//! `checkpoint_with_lsn` on the pin the WAL names (an empty `Graph`: the
+//! model predicts the WAL, not the snapshot's content), reads the published LSN
+//! back with `published_checkpoint_lsn`, and recycles at that pin. The
+//! harness holds the published LSN to the model's pin after every transition
+//! and to a lower bound on the recovered LSN, and the resident-record digest
+//! shows `recycle` never dropped a frame above it. After a power cut the pin
+//! is not predictable (the cut can bring a recycled segment back), so the
+//! checkpoint there rotates and publishes at the tip. `Reload` reopens the WAL
+//! through the public [`Wal::open`] on the *same* `MemoryVfs`, which is exactly
+//! what `open_store`/`load_with_wal` do after locating the persisted checkpoint
+//! LSN; the harness passes the LSN pinned by the last `Checkpoint`.
+//!
+//! **A kill inside a step.** `Killed(step, n)` arms `CrashVfs::arm_crash_after`
+//! so the process dies inside `step` (a commit append, a sync, a rotation),
+//! revives the VFS and reopens the WAL on what the kill left (the Kill image:
+//! the page cache survives). The recovered state must be a prefix (INV-DUR-3,
+//! suffix loss only): the append's LSN is the one before or the one after, and
+//! the digest comparison shows the frame is whole or absent. The model has
+//! to be deterministic, so a lost append is retried on the reopened WAL and ends
+//! in the state the step would have left. A kill that tore a frame makes the
+//! reopen start a fresh segment, and the budget decides whether one is torn, so
+//! the file layout is no longer predicted after a kill (like after a cut). The
+//! budget is drawn below the step's measured call count, so the process always
+//! dies inside the step and the harness asserts it did. The one kill the
+//! model does not draw is a checkpoint's publication.
+//!
+//! **Not drawn: the relaxed rotation.** `Wal::rotate_relaxed` is left to the
+//! crash model's exhaustive tiers: its two listed defects (H1's hole, H7's
+//! empty segment) compose in a long sequence into images that no
+//! expected-failure entry admits (the sampled tier excludes it for the same
+//! reason), so here it would report listed defects as new divergences.
 //!
 //! # Model state
 //!
@@ -70,10 +92,12 @@ use std::sync::Arc;
 use proptest::prelude::*;
 use proptest::strategy::BoxedStrategy;
 use proptest_state_machine::{ReferenceStateMachine, StateMachineTest};
-use relate_executor::RedoOp;
-use relate_storage::{MemoryVfs, Vfs, Wal};
+use relate_executor::{Graph, RedoOp};
+use relate_storage::{
+    checkpoint_with_lsn, published_checkpoint_lsn, MemoryVfs, StoreTarget, Vfs, Wal,
+};
 use relate_test_support::crash_vfs::{
-    crash_image, CrashPolicy, CrashVfs, EntryDurability, Persistence,
+    crash_image, CrashPolicy, CrashState, CrashVfs, EntryDurability, Persistence,
 };
 
 use super::{encode_ops, redo_op_sequence, WAL_PREFIX};
@@ -87,7 +111,8 @@ pub enum WalTransition {
     Sync,
     /// Close the open segment so a checkpoint can dump up to its LSN.
     Rotate,
-    /// Pin the closed segments and recycle those at or below the pinned LSN.
+    /// Publish a checkpoint at the pin and recycle the closed segments at or
+    /// below it. After a power cut the pin is the tip of the log.
     Checkpoint,
     /// Reopen the WAL over the same VFS at the last pinned checkpoint LSN.
     Reload,
@@ -98,7 +123,33 @@ pub enum WalTransition {
     /// a recycled segment can come back), and the model stops comparing the
     /// layout from here on.
     PowerCut,
+    /// Run a step with the process killed after this many mutating calls (a
+    /// budget the step may not use up, in which case it completes), then
+    /// reopen the WAL as a restart would.
+    Killed(KilledStep, usize),
 }
+
+/// The steps a kill can interrupt: a checkpoint's publication is not killed
+/// mid-way, and a reload or a cut is not a step that writes.
+#[derive(Clone, Debug)]
+pub enum KilledStep {
+    /// A commit append and its barrier.
+    Append(Vec<RedoOp>),
+    /// The durability barrier.
+    Sync,
+    /// A rotation.
+    Rotate,
+}
+
+/// The fewest mutating VFS calls each killable step makes (measured from a
+/// `CrashVfs` trace by `a_kill_budget_is_always_spent_inside_its_step`). A
+/// kill budget is drawn below them, so the process always dies inside the
+/// step: the model can then say the layout is unpredicted without knowing the
+/// budget. A commit append is three writes and a barrier, a barrier one sync,
+/// a rotation (of a segment holding records) four calls.
+pub const APPEND_CALLS: usize = 4;
+pub const SYNC_CALLS: usize = 1;
+pub const ROTATE_CALLS: usize = 4;
 
 /// The policy a cut image is built under: syncing a file persists its entry.
 const CUT_POLICY: CrashPolicy = CrashPolicy::pessimistic(EntryDurability::FileSyncPersists);
@@ -256,6 +307,27 @@ impl WalModelState {
             .collect()
     }
 
+    /// `Wal::rotate`: a no-op while the open segment holds no records, and
+    /// otherwise closes it and opens a fresh one.
+    fn rotate(&mut self) {
+        if self.open_commits > 0 {
+            self.segments += 1;
+            self.open_commits = 0;
+            self.last_rotate_lsn = self.lsn;
+        }
+    }
+
+    /// `Wal::open` recomputes the open segment's record count as the records
+    /// above the checkpoint LSN; appends and rotations do not touch the file
+    /// layout.
+    fn reload(&mut self) {
+        self.open_commits = self
+            .commits
+            .iter()
+            .filter(|(lsn, _)| *lsn > self.last_rotate_lsn && *lsn > self.checkpoint_lsn)
+            .count() as u64;
+    }
+
     /// The canonical snapshot this state predicts.
     pub fn canonical(&self) -> CanonicalWalState {
         CanonicalWalState {
@@ -295,7 +367,19 @@ impl ReferenceStateMachine for WalReferenceModel {
 
     fn transitions(state: &Self::State) -> BoxedStrategy<Self::Transition> {
         let append = redo_op_sequence().prop_map(WalTransition::AppendCommit);
+        let kill_append = (redo_op_sequence(), 0..APPEND_CALLS)
+            .prop_map(|(ops, after)| WalTransition::Killed(KilledStep::Append(ops), after));
+        let kill_sync =
+            (0..SYNC_CALLS).prop_map(|after| WalTransition::Killed(KilledStep::Sync, after));
         if state.layout_known {
+            // A rotation of an empty segment is a no-op: no call to kill in.
+            let kill_rotate = if state.open_commits > 0 {
+                (0..ROTATE_CALLS)
+                    .prop_map(|after| WalTransition::Killed(KilledStep::Rotate, after))
+                    .boxed()
+            } else {
+                Just(WalTransition::Rotate).boxed()
+            };
             prop_oneof![
                 4 => append,
                 1 => Just(WalTransition::Rotate),
@@ -303,16 +387,22 @@ impl ReferenceStateMachine for WalReferenceModel {
                 1 => Just(WalTransition::Checkpoint),
                 1 => Just(WalTransition::Reload),
                 1 => Just(WalTransition::PowerCut),
+                1 => kill_append,
+                1 => kill_sync,
+                1 => kill_rotate,
             ]
             .boxed()
         } else {
-            // A checkpoint pins at the latest closed segment, which the cut
-            // made unpredictable: none is drawn, nor a second cut.
+            // No second cut, and no kill inside a rotation: its outcome is
+            // visible only in the segment layout, which is no longer predicted.
             prop_oneof![
                 4 => append,
                 1 => Just(WalTransition::Rotate),
                 1 => Just(WalTransition::Sync),
+                1 => Just(WalTransition::Checkpoint),
                 1 => Just(WalTransition::Reload),
+                1 => kill_append,
+                1 => kill_sync,
             ]
             .boxed()
         }
@@ -329,14 +419,14 @@ impl ReferenceStateMachine for WalReferenceModel {
                 state.open_commits += 1;
             }
             WalTransition::Sync => {}
-            WalTransition::Rotate => {
-                // `Wal::rotate` is a no-op while the open segment holds no
-                // records, and otherwise closes it and opens a fresh one.
-                if state.open_commits > 0 {
-                    state.segments += 1;
-                    state.open_commits = 0;
-                    state.last_rotate_lsn = state.lsn;
-                }
+            WalTransition::Rotate => state.rotate(),
+            WalTransition::Checkpoint if !state.layout_known => {
+                // After a cut the latest closed segment is not predicted, so
+                // the harness rotates and publishes at the tip: the log holds
+                // nothing above the pin once it is recycled.
+                state.rotate();
+                state.checkpoint_lsn = state.lsn;
+                state.recycled_upto = state.lsn;
             }
             WalTransition::Checkpoint => {
                 // `checkpoint_pin` reports the latest closed segment's LSN, or
@@ -352,15 +442,23 @@ impl ReferenceStateMachine for WalReferenceModel {
                     state.checkpoint_lsn = state.lsn;
                 }
             }
-            WalTransition::Reload => {
-                // `Wal::open` recomputes the open segment's record count as the
-                // records above the checkpoint LSN; appends and rotations do
-                // not touch the file layout.
-                state.open_commits = state
-                    .commits
-                    .iter()
-                    .filter(|(lsn, _)| *lsn > state.last_rotate_lsn && *lsn > state.checkpoint_lsn)
-                    .count() as u64;
+            WalTransition::Reload => state.reload(),
+            WalTransition::Killed(step, _) => {
+                // The step's effect (a lost append is retried by the harness;
+                // a rotation the kill may have undone is not predicted, its
+                // only observable is the file layout), then the restart.
+                match step {
+                    KilledStep::Append(ops) => {
+                        state = Self::apply(state, &WalTransition::AppendCommit(ops.clone()));
+                    }
+                    KilledStep::Sync | KilledStep::Rotate => {}
+                }
+                state.reload();
+                // A torn frame makes the reopen start a fresh segment, and
+                // whether the kill tore one depends on the budget: the file
+                // layout is no longer predicted, like after a cut. The kill
+                // always fires (the budget is below the step's call count).
+                state.layout_known = false;
             }
             WalTransition::PowerCut => {
                 // Every commit was barriered, so none is lost; the layout is.
@@ -376,6 +474,8 @@ impl ReferenceStateMachine for WalReferenceModel {
 pub struct WalSut {
     crash: Arc<CrashVfs>,
     vfs: Arc<dyn Vfs>,
+    /// The store the checkpoints publish into: the same disk the `Wal` writes.
+    target: StoreTarget,
     prefix: String,
     checkpoint_lsn: u64,
     wal: Wal,
@@ -387,11 +487,80 @@ pub fn init_wal_sut() -> WalSut {
     let vfs: Arc<dyn Vfs> = Arc::clone(&crash) as _;
     let wal = Wal::open(Arc::clone(&vfs), WAL_PREFIX, 0).expect("open fresh memory WAL");
     WalSut {
+        target: store_target(&vfs),
         crash,
         vfs,
         prefix: WAL_PREFIX.to_string(),
         checkpoint_lsn: 0,
         wal,
+    }
+}
+
+fn store_target(vfs: &Arc<dyn Vfs>) -> StoreTarget {
+    StoreTarget::from_vfs(Arc::clone(vfs))
+}
+
+impl WalSut {
+    /// Reopen the WAL over the current disk at the last pinned checkpoint LSN.
+    fn reopen(&mut self) {
+        self.wal = Wal::open(Arc::clone(&self.vfs), &self.prefix, self.checkpoint_lsn)
+            .expect("reopen WAL over the same VFS");
+    }
+
+    /// Publish a checkpoint at `pin`, read the published LSN back, and
+    /// recycle at it.
+    fn publish_and_recycle(&mut self, pin: u64) {
+        checkpoint_with_lsn(&self.target, &Graph::default(), pin, None)
+            .expect("checkpoint publication on a memory store");
+        assert_eq!(
+            published_checkpoint_lsn(&self.target).expect("the published LSN reads back"),
+            pin,
+            "the published checkpoint LSN is not the pin it was published at"
+        );
+        self.wal.recycle(pin).expect("recycle never fails");
+        self.checkpoint_lsn = pin;
+    }
+
+    /// Run `step` with the process killed after `after` mutating calls, then
+    /// restart on what the kill left. `post` is the model's state after the
+    /// step.
+    fn killed(&mut self, step: KilledStep, after: usize, post: &WalModelState) {
+        let before = self.wal.lsn;
+        self.crash.arm_crash_after(after);
+        let (lsn, outcome) = match &step {
+            KilledStep::Append(ops) => (post.lsn, self.wal.append_commit(post.lsn, ops)),
+            KilledStep::Sync => (before, self.wal.sync()),
+            KilledStep::Rotate => (before, self.wal.rotate().map(|_| 0)),
+        };
+        let killed = self.crash.state() == CrashState::Dead;
+        self.crash.revive();
+        assert!(killed, "kill budget {after} outlived the step: {outcome:?}");
+        self.reopen();
+        match step {
+            KilledStep::Append(ops) => {
+                // Suffix loss only: the commit is whole (the digest check
+                // shows its ops) or absent, never half there.
+                assert!(
+                    self.wal.lsn == before || self.wal.lsn == lsn,
+                    "a kill recovered LSN {} from {before}: more than the one in flight",
+                    self.wal.lsn
+                );
+                if self.wal.lsn == before {
+                    self.wal
+                        .append_commit(lsn, &ops)
+                        .expect("the lost commit is retried");
+                }
+            }
+            KilledStep::Sync => {
+                assert_eq!(self.wal.lsn, before, "a kill inside a sync moved the LSN")
+            }
+            KilledStep::Rotate => {
+                assert_eq!(
+                    self.wal.lsn, before,
+                    "a kill inside a rotation moved the LSN"
+                );
+            }
+        }
     }
 }
 
@@ -429,14 +598,18 @@ impl StateMachineTest for WalStateMachineTest {
                     .expect("rotate on a memory WAL never fails");
             }
             WalTransition::Checkpoint => {
-                let (pin_lsn, _ts) = sut.wal.checkpoint_pin();
-                sut.wal.recycle(pin_lsn).expect("recycle never fails");
-                sut.checkpoint_lsn = pin_lsn;
+                let pin = if ref_state.layout_known() {
+                    sut.wal.checkpoint_pin().0
+                } else {
+                    sut.wal
+                        .rotate()
+                        .expect("rotate on a memory WAL never fails");
+                    sut.wal.lsn
+                };
+                sut.publish_and_recycle(pin);
             }
-            WalTransition::Reload => {
-                sut.wal = Wal::open(Arc::clone(&sut.vfs), &sut.prefix, sut.checkpoint_lsn)
-                    .expect("reopen WAL over the same VFS");
-            }
+            WalTransition::Killed(step, after) => sut.killed(step, after, ref_state),
+            WalTransition::Reload => sut.reopen(),
             WalTransition::PowerCut => {
                 let trace = sut.crash.trace();
                 let image = crash_image(&trace, trace.len(), &Persistence::PowerLoss, &CUT_POLICY)
@@ -445,8 +618,8 @@ impl StateMachineTest for WalStateMachineTest {
                 let crash = CrashVfs::over_image(&image, true).expect("the image seeds a disk");
                 sut.vfs = Arc::clone(&crash) as _;
                 sut.crash = crash;
-                sut.wal = Wal::open(Arc::clone(&sut.vfs), &sut.prefix, sut.checkpoint_lsn)
-                    .expect("a power-cut image opens");
+                sut.target = store_target(&sut.vfs);
+                sut.reopen();
             }
         }
         sut
@@ -464,6 +637,19 @@ impl StateMachineTest for WalStateMachineTest {
         assert_eq!(
             actual, expected,
             "WAL canonical state diverged from the reference model"
+        );
+        // The published checkpoint is the last pin, and a lower bound on what
+        // the log recovers to.
+        let published = published_checkpoint_lsn(&sut.target).expect("the published LSN reads");
+        assert_eq!(
+            published,
+            ref_state.checkpoint_lsn(),
+            "the published checkpoint LSN is not the model's pin"
+        );
+        assert!(
+            published <= sut.wal.lsn,
+            "the published checkpoint {published} is above the recovered LSN {}",
+            sut.wal.lsn
         );
         if ref_state.layout_known() {
             assert_eq!(

@@ -111,9 +111,17 @@ Checks:
 - `relate/relate-storage/tests/proptest_support/wal_model.rs` (proptest
   reference model, driven by `wal_state_machine_proptest.rs`): LSN,
   resident-record digest and segment count over up to 64 transitions;
-  checkpoint is approximated as pin plus recycle; a power-cut transition
-  (pessimistic image, every barriered commit survives) after which the
-  segment layout is no longer compared and no checkpoint is drawn.
+  checkpoint publishes through `checkpoint_with_lsn` on the WAL's pin (an
+  empty graph: the snapshot's content is not modelled), reads the
+  published LSN back, holds it to the model's pin and below the recovered
+  LSN, and recycles at it; it is drawn after a power cut too (rotate and
+  publish at the tip). A power-cut transition (pessimistic image, every
+  barriered commit survives) and a kill inside an append, a sync or a
+  rotation (reopen on the Kill image: LSN one before or after, never a
+  torn frame) end the segment-layout comparison. The relaxed rotation is
+  not drawn (its listed defects compose into images no expected-failure
+  entry admits); a checkpoint's own publication is not killed here (the
+  crash model covers it).
 - `relate/relate-storage/tests/recovery_crash_exhaustive` (bounded-exhaustive
   crash model, ADR-0966): every crash image of every step sequence up to
   depth N, recovery against the model's own record; the cut tier continues
