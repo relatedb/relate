@@ -183,13 +183,86 @@ fn rows() -> Vec<Row> {
     ]
 }
 
+/// The table's one rule for a row: exactly `N` observes `at_n`, `N + 1` is
+/// judged against the row's expectation.
+fn check_row(row: &Row) {
+    let at_n = (row.probe)(row.n);
+    assert_eq!(at_n, row.at_n, "cap `{}` at N = {}", row.cap, row.n);
+    let over = (row.probe)(row.n + 1);
+    judge(row.cap, &row.expectation, |refusal| refusal.matches(&over));
+}
+
 #[test]
 fn every_bolt_cap_is_exact_at_n_and_refused_at_n_plus_1() {
     for row in rows() {
-        let at_n = (row.probe)(row.n);
-        assert_eq!(at_n, row.at_n, "cap `{}` at N = {}", row.cap, row.n);
-        let over = (row.probe)(row.n + 1);
-        judge(row.cap, &row.expectation, |refusal| refusal.matches(&over));
+        check_row(&row);
+    }
+}
+
+/// The table's own seeded proof (ADR-0257): the same rule over a model of a
+/// server whose cap is the documented one, one too high, or one too low, no
+/// engine source touched. A cap shifted either way must read red; the exact
+/// cap, green.
+mod a_shifted_cap_reads_red {
+    use super::*;
+
+    const MODEL_CAP: usize = 100;
+
+    fn model(cap: usize, size: usize) -> Outcome {
+        if size <= cap {
+            Outcome::Accepted
+        } else {
+            Outcome::Failure(SYNTAX_ERROR_CODE.to_string())
+        }
+    }
+    fn exact(size: usize) -> Outcome {
+        model(MODEL_CAP, size)
+    }
+    fn one_too_high(size: usize) -> Outcome {
+        model(MODEL_CAP + 1, size)
+    }
+    fn one_too_low(size: usize) -> Outcome {
+        model(MODEL_CAP - 1, size)
+    }
+
+    fn row(probe: fn(usize) -> Outcome) -> Row {
+        Row {
+            cap: "model cap",
+            n: MODEL_CAP,
+            probe,
+            at_n: Outcome::Accepted,
+            expectation: Expectation::Target(Refusal::Failure(SYNTAX_ERROR_CODE)),
+        }
+    }
+
+    fn panic_text(probe: fn(usize) -> Outcome) -> String {
+        let row = row(probe);
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check_row(&row)))
+            .expect_err("a shifted cap must read red");
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .expect("the table panics with a formatted message")
+    }
+
+    #[test]
+    fn the_exact_cap_is_green() {
+        check_row(&row(exact));
+    }
+
+    #[test]
+    fn a_cap_one_too_high_does_not_meet_its_target() {
+        let text = panic_text(one_too_high);
+        assert!(
+            text.contains("`model cap` does not meet its target"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_cap_one_too_low_refuses_what_it_must_accept() {
+        let text = panic_text(one_too_low);
+        assert!(text.contains("cap `model cap` at N = 100"), "{text}");
     }
 }
 
