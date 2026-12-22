@@ -529,8 +529,16 @@ impl ScanMode {
     }
 }
 
+/// One closed segment's policy-free scan row: its id and the high-water
+/// mark it delivered, if any. The WAL stamps the durability standing when it
+/// adopts the inventory.
+pub(super) struct ScannedSegment {
+    pub(super) seg_id: u32,
+    pub(super) high: Option<SegmentHigh>,
+}
+
 pub(super) struct SegmentScan {
-    pub(super) closed: Vec<ClosedSegment>,
+    pub(super) closed: Vec<ScannedSegment>,
     pub(super) lsn: u64,
     pub(super) last_commit_ts: u64,
     /// Where the active segment's appended bytes resume: its tolerated tail
@@ -664,37 +672,32 @@ fn scan_closed_segments(
     closed_ids: &[u32],
     recovery: &mut Recovery,
     last_commit_ts: &mut u64,
-) -> Result<Vec<ClosedSegment>> {
+) -> Result<Vec<ScannedSegment>> {
     let mut closed = Vec::with_capacity(closed_ids.len());
     for &id in closed_ids {
         let path = segment_path(prefix, id);
-        if is_torn_short_magic(vfs, &path)? {
-            closed.push(ClosedSegment {
-                seg_id: id,
-                high: None,
-            });
-            continue;
-        }
-        let scan = scan_seg(
-            vfs,
-            &path,
-            0,
-            ScanWindow {
-                from_lsn: 0,
-                limit: usize::MAX,
-                last_ts: last_commit_ts,
-            },
-            SegSource { id, active: false },
-            |_| Ok(()),
-        )?;
-        recovery.absorb(&scan, &path);
-        closed.push(ClosedSegment {
-            seg_id: id,
-            high: scan.hint.map(|hint| SegmentHigh {
+        let high = if is_torn_short_magic(vfs, &path)? {
+            None
+        } else {
+            let scan = scan_seg(
+                vfs,
+                &path,
+                0,
+                ScanWindow {
+                    from_lsn: 0,
+                    limit: usize::MAX,
+                    last_ts: last_commit_ts,
+                },
+                SegSource { id, active: false },
+                |_| Ok(()),
+            )?;
+            recovery.absorb(&scan, &path);
+            scan.hint.map(|hint| SegmentHigh {
                 max_lsn: hint.lsn,
                 commit_ts: hint.commit_ts,
-            }),
-        });
+            })
+        };
+        closed.push(ScannedSegment { seg_id: id, high });
     }
     Ok(closed)
 }

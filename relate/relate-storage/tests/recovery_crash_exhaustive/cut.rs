@@ -6,10 +6,9 @@
 use relate_storage::SnapshotCodecKind;
 use relate_test_support::crash_vfs::PersistenceBound;
 
-use crate::driver::{self, crash_depth, explore_all_counted};
-use crate::explain;
+use crate::driver::{self, crash_depth};
 use crate::oracle::{check_image, Ctx, Depth, Disk, Kind};
-use crate::sut::{epoch_steps, ops_for, Run, Shape, Step, Stop, CUT_ALPHABET, CUT_POLICY};
+use crate::sut::{ops_for, Run, Shape, Step, CUT_ALPHABET, CUT_POLICY};
 
 /// The sequence-length bound of the cut sweep: the one-epoch sweep's `N`
 /// (the cut alphabet is one step wider, and the sweep still measures a few
@@ -21,42 +20,22 @@ fn cut_depth() -> usize {
 /// INV-DUR-1 R1, INV-DUR-3(2) and the INV-DUR-3(3) image predicates for every
 /// crash image of every sequence up to `N` steps that may power-cut and
 /// continue: a commit lost in a cut never reappears (the salted ops make a
-/// resurrected frame a state mismatch), and every listed defect is seen only
-/// through its own epoch's steps.
+/// resurrected frame a state mismatch), and every crash image of every
+/// sequence is checked.
 #[test]
 fn inv_dur_1_every_crash_point_after_a_power_cut_bounded() {
     let n = cut_depth();
     let bound = PersistenceBound::default();
-    let (found, stops) =
-        explore_all_counted(CUT_ALPHABET, n, Disk::Memory, &bound, Depth::Recovery);
-    eprintln!(
-        "INV-DUR-1 power cut N={n}: {} retained findings, stopped sequences {stops:?}",
-        found.len()
+    driver::sweep_counted(
+        CUT_ALPHABET,
+        "INV-DUR-1 power cut",
+        n,
+        driver::Sweep {
+            disk: Disk::Memory,
+            bound: &bound,
+            depth: Depth::Recovery,
+        },
     );
-    // A cut image with an unexplained manifest, or that does not open, is a
-    // finding of the shorter sequence; one that recovers to other than the
-    // model's prefix is H1's hole (the driver checks its sequence says so).
-    let cut_stops: Vec<_> = stops
-        .keys()
-        .filter(|stop| !matches!(stop, Stop::StalePin | Stop::CutRecoveredElsewhere))
-        .collect();
-    assert!(
-        cut_stops.is_empty(),
-        "sequences stopped at a cut: {stops:?}"
-    );
-    driver::assert_only_expected_failures(&found, n);
-}
-
-/// A rotation before a cut does not explain a hole after it: the explainer
-/// sees only the steps of the current epoch.
-#[test]
-fn inv_dur_3_canary_a_rotation_before_a_cut_is_not_the_cause_after_it() {
-    use Step::*;
-    let steps = [AppendA, RotateRelaxed, AppendA, PowerCut, AppendA, Sync];
-    assert!(explain::uses_relaxed_rotation(&steps));
-    assert!(!explain::uses_relaxed_rotation(epoch_steps(&steps)));
-    assert_eq!(epoch_steps(&steps), &[AppendA, Sync]);
-    assert_eq!(epoch_steps(&[AppendA, Sync]), &[AppendA, Sync]);
 }
 
 /// A barriered commit survives a cut; an unbarriered one is gone; the store
@@ -108,12 +87,12 @@ fn inv_dur_1_canary_a_resurrected_frame_is_a_state_mismatch() {
 }
 
 /// A checkpoint after a recovery that brought a recycled segment back never
-/// replays a commit its snapshot already holds: with the commit's frame
-/// surviving the segment closes at its LSN (the pin is the store's LSN), and
-/// with the frame lost (the live restart adopted the segment as synced, H8)
-/// the pin is the WAL tip under a snapshot holding the commit but no frame is
-/// left to replay. Either way the pin is the store's LSN and the images before
-/// and after the recycle open to the one node (applied once).
+/// replays a commit its snapshot already holds: a live restart adopts the
+/// segment unsynced, so the checkpoint's rotate barriers it and the frame
+/// survives (the pin is the store's LSN); a frame lost outright leaves the
+/// pin at the WAL tip under a snapshot holding the commit with no frame left
+/// to replay. Either way the pin is the store's LSN and the images before and
+/// after the recycle open to the one node (applied once).
 #[test]
 fn inv_dur_1_a_checkpoint_after_a_recovered_recycle_does_not_apply_a_commit_twice() {
     use Step::*;

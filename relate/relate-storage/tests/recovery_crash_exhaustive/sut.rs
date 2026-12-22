@@ -20,7 +20,6 @@ use relate_test_support::crash_vfs::{
 };
 
 use crate::facts::CodecFacts;
-use crate::oracle::recovered_prefix;
 use crate::state_support::state_json;
 
 /// The policy a kill image is built under: syncing a file persists its entry.
@@ -30,6 +29,39 @@ pub const KILL_POLICY: CrashPolicy = CrashPolicy::pessimistic(EntryDurability::F
 pub fn kill_image(vfs: &CrashVfs) -> CrashImage {
     let trace = vfs.trace();
     crash_image(&trace, trace.len(), &Persistence::Kill, &KILL_POLICY).expect("kill image")
+}
+
+/// What the model says an image recovers to: `c(I)`, `k(I)` and the LSNs of
+/// complete frames above the first hole.
+pub(crate) struct Recovered {
+    /// `c(I)`, the checkpoint LSN of the image's manifest.
+    pub(crate) c: u64,
+    /// `k(I)`, the largest LSN whose frame and every one below it (above `c`)
+    /// is complete: `D(I) = prefix(commits, k)`.
+    pub(crate) k: u64,
+    /// LSNs of complete frames above `k`.
+    pub(crate) above: Vec<u64>,
+}
+
+/// Derive the expectation for `img` from the model's own record.
+pub(crate) fn recovered_prefix(model: &Model, img: &CrashImage) -> Result<Recovered, String> {
+    let c = model.checkpoint_lsn(img)?;
+    let mut k = c;
+    while model
+        .commits
+        .iter()
+        .find(|f| f.lsn == k + 1)
+        .is_some_and(|f| f.complete_in(img))
+    {
+        k += 1;
+    }
+    let above = model
+        .commits
+        .iter()
+        .filter(|f| f.lsn > k && f.complete_in(img))
+        .map(|f| f.lsn)
+        .collect();
+    Ok(Recovered { c, k, above })
 }
 
 /// Declares [`Step`] and [`ALPHABET`] from one variant list, so a new step
@@ -69,30 +101,40 @@ steps! {
     PowerCut,
 }
 
+/// Why an image stopped the run where the model cannot judge it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ImageStop {
+    /// The image holds a manifest no checkpoint published (a finding of the
+    /// shorter sequence).
+    Unexplained,
+    /// The image does not open (a finding of the shorter sequence).
+    OpenFailed,
+    /// The image opens to other than the model's prefix.
+    RecoveredElsewhere,
+}
+
 /// Why a run stopped where the model cannot judge it. Each is counted by the
 /// sweep and named in its report: a stop is a stated limit of the tier, never
 /// a silent skip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stop {
-    /// A cut image holds a manifest no checkpoint published (a finding of the
-    /// shorter sequence).
-    CutImageUnexplained,
-    /// A cut image does not open (a finding of the shorter sequence).
-    CutOpenFailed,
-    /// A cut image opens to a state other than the model's (a finding of the
-    /// shorter sequence).
-    CutRecoveredElsewhere,
+    /// A power-cut image stopped the run.
+    Cut(ImageStop),
+    /// A killed step's image stopped the run.
+    Kill(ImageStop),
     /// A checkpoint whose pin is below the store's LSN: the engine dumps the
     /// live graph under the lower label, and the oracle has no data-LSN
     /// notion (ADR-0985).
     StalePin,
-    /// The image a killed step left holds a manifest no checkpoint published.
-    KillImageUnexplained,
-    /// The image a killed step left does not open.
-    KillOpenFailed,
-    /// The image a killed step left opens to other than the model's prefix
-    /// (the relaxed rotation's hole, H1, or a restart's adopted segment, H8).
-    KillRecoveredElsewhere,
+}
+
+impl Stop {
+    /// Whether a sequence that stopped here may continue without failing the
+    /// run: a stale checkpoint pin is the one state the model cannot judge
+    /// (ADR-0985).
+    pub fn is_allowed(self) -> bool {
+        matches!(self, Self::StalePin)
+    }
 }
 
 /// The steps of the one-epoch sweeps: every step but the power cut.
@@ -100,16 +142,6 @@ pub const ALPHABET: &[Step] = match CUT_ALPHABET.split_last() {
     Some((Step::PowerCut, rest)) => rest,
     _ => panic!("the power cut is the last step"),
 };
-
-/// The steps since the last power cut: the ones that can have caused what an
-/// image of the current epoch shows (a rotation before a cut left its bytes
-/// in a world that no longer exists).
-pub fn epoch_steps(steps: &[Step]) -> &[Step] {
-    match steps.iter().rposition(|step| *step == Step::PowerCut) {
-        Some(cut) => &steps[cut + 1..],
-        None => steps,
-    }
-}
 
 /// The policy the cut image is built under: syncing a file persists its entry.
 pub const CUT_POLICY: CrashPolicy = KILL_POLICY;
@@ -423,31 +455,44 @@ impl Run {
         self.stopped
     }
 
+    /// The epoch the run is in: a power cut advances it onto a fresh trace
+    /// seeded from the cut image.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     /// Drive one transition on the real store and record it in the model.
     pub fn apply(&mut self, step: Step) {
         if self.stopped.is_some() {
             return;
         }
-        match step {
-            Step::AppendA => self.append(Shape::A),
-            Step::AppendB => self.append(Shape::B),
-            Step::Sync => {
-                self.wal().sync().expect("sync");
-            }
-            Step::Rotate => {
-                self.wal().rotate().expect("rotate");
-            }
-            Step::RotateRelaxed => {
-                self.wal().rotate_relaxed().expect("rotate_relaxed");
-            }
-            Step::Checkpoint => self.checkpoint(),
-            Step::Restart => self.restart(),
-            Step::PowerCut => self.power_cut(),
+        if let Err(error) = self.transition(step) {
+            panic!("{step:?} failed: {error}");
         }
     }
 
-    fn append(&mut self, shape: Shape) {
-        self.append_attempt(shape).expect("append_record");
+    /// Run `step`'s transition on the store; `Checkpoint`, `Restart` and
+    /// `PowerCut` never fail and return `Ok(())`.
+    fn transition(&mut self, step: Step) -> relate_core::Result<()> {
+        match step {
+            Step::AppendA => self.append_attempt(Shape::A),
+            Step::AppendB => self.append_attempt(Shape::B),
+            Step::Sync => self.wal().sync().map(|_| ()),
+            Step::Rotate => self.wal().rotate().map(|_| ()),
+            Step::RotateRelaxed => self.wal().rotate_relaxed().map(|_| ()),
+            Step::Checkpoint => {
+                self.checkpoint();
+                Ok(())
+            }
+            Step::Restart => {
+                self.restart();
+                Ok(())
+            }
+            Step::PowerCut => {
+                self.power_cut();
+                Ok(())
+            }
+        }
     }
 
     /// Append one commit. The model records it only when the call returned: a
@@ -492,14 +537,10 @@ impl Run {
         }
         self.vfs.arm_crash_after(after);
         let outcome = match step {
-            Step::AppendA => self.append_attempt(Shape::A),
-            Step::AppendB => self.append_attempt(Shape::B),
-            Step::Sync => self.wal().sync().map(|_| ()),
-            Step::Rotate => self.wal().rotate().map(|_| ()),
-            Step::RotateRelaxed => self.wal().rotate_relaxed().map(|_| ()),
             Step::Checkpoint | Step::Restart | Step::PowerCut => {
                 panic!("{step:?} is not killed mid-step")
             }
+            _ => self.transition(step),
         };
         let killed = self.vfs.state() == CrashState::Dead;
         self.vfs.revive();
@@ -514,21 +555,21 @@ impl Run {
         self.model.restarts.push(self.vfs.trace().len());
         let img = kill_image(&self.vfs);
         let Ok(recovered) = recovered_prefix(&self.model, &img) else {
-            self.stopped = Some(Stop::KillImageUnexplained);
+            self.stopped = Some(Stop::Kill(ImageStop::Unexplained));
             return true;
         };
         self.model
             .commits
             .retain(|commit| commit.lsn <= recovered.k);
         let Ok((graph, wal)) = open_store::<Graph>(&self.target) else {
-            self.stopped = Some(Stop::KillOpenFailed);
+            self.stopped = Some(Stop::Kill(ImageStop::OpenFailed));
             return true;
         };
         if wal.lsn != recovered.k
             || codec_state(self.codec, &graph)
                 != codec_state(self.codec, &self.model.prefix_graph(recovered.k))
         {
-            self.stopped = Some(Stop::KillRecoveredElsewhere);
+            self.stopped = Some(Stop::Kill(ImageStop::RecoveredElsewhere));
             return true;
         }
         self.wal = Some(wal);
@@ -610,14 +651,14 @@ impl Run {
         let img = crash_image(&trace, trace.len(), &Persistence::PowerLoss, &CUT_POLICY)
             .expect("power-cut image");
         let Ok(recovered) = recovered_prefix(&self.model, &img) else {
-            self.stopped = Some(Stop::CutImageUnexplained);
+            self.stopped = Some(Stop::Cut(ImageStop::Unexplained));
             return;
         };
         let vfs = CrashVfs::over_image(&img, true).expect("the cut image seeds a disk");
         let target = StoreTarget::from_vfs_with_codec(Arc::clone(&vfs) as _, self.codec)
             .expect("target over the cut image");
         let Ok((graph, wal)) = open_store::<Graph>(&target) else {
-            self.stopped = Some(Stop::CutOpenFailed);
+            self.stopped = Some(Stop::Cut(ImageStop::OpenFailed));
             return;
         };
         self.model
@@ -631,7 +672,7 @@ impl Run {
         if wal.lsn != recovered.k
             || state != codec_state(self.codec, &self.model.prefix_graph(recovered.k))
         {
-            self.stopped = Some(Stop::CutRecoveredElsewhere);
+            self.stopped = Some(Stop::Cut(ImageStop::RecoveredElsewhere));
             return;
         }
         self.epoch += 1;

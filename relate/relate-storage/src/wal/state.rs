@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use relate_core::{Error, Result};
 
-use crate::vfs::{Vfs, VfsFile};
+use crate::vfs::{Vfs, VfsFile, VfsOpen};
 
+use super::scan::ScannedSegment;
 use super::{SegmentMagic, WalCursor};
 
 const POISONED_ERR: &str = "uncertain WAL outcome; close and reopen";
@@ -11,19 +12,150 @@ const READ_ONLY_ERR: &str = "database is read-only";
 const RELEASED_HISTORY_ERR: &str = "the WAL source was released (an ephemeral open): the record \
     history below the loaded LSN left with it";
 
-/// The high-water mark of a segment that delivered frames.
+/// A segment's standing against the durability barrier (ADR-0077): a
+/// non-durable VFS has no barrier to issue, and a durable VFS segment
+/// carries the two facts a barrier settles — whether its directory entry is
+/// synced and whether a barrier covers its appended bytes. One value serves
+/// the active segment and every framed closed segment, so a barrier is owed
+/// exactly when the value says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Durability {
+    /// A non-durable VFS: no barrier exists to issue.
+    Volatile,
+    /// A durable VFS segment's two durability facts.
+    Durable {
+        dir_synced: bool,
+        bytes_synced: bool,
+    },
+}
+
+impl Durability {
+    /// A segment adopted at open: the previous process may have closed it
+    /// with a relaxed rotation or died before its barrier, so a durable VFS
+    /// adopts it with neither fact settled (ADR-1011).
+    pub(super) fn adopted(durable: bool) -> Self {
+        Self::created(durable, false)
+    }
+
+    /// A fresh segment whose directory entry a barriered rotation synced
+    /// (`dir_synced`); its bytes are not covered yet.
+    pub(super) fn created(durable: bool, dir_synced: bool) -> Self {
+        if durable {
+            Self::Durable {
+                dir_synced,
+                bytes_synced: false,
+            }
+        } else {
+            Self::Volatile
+        }
+    }
+
+    /// Whether a barrier is owed to this segment's bytes.
+    pub(super) fn needs_barrier(self) -> bool {
+        matches!(
+            self,
+            Self::Durable {
+                bytes_synced: false,
+                ..
+            }
+        )
+    }
+
+    fn needs_dir_sync(self) -> bool {
+        matches!(
+            self,
+            Self::Durable {
+                dir_synced: false,
+                ..
+            }
+        )
+    }
+
+    /// The segment with its directory-entry fact set to `dir_synced`.
+    fn with_dir(self, dir_synced: bool) -> Self {
+        match self {
+            Self::Durable { bytes_synced, .. } => Self::Durable {
+                dir_synced,
+                bytes_synced,
+            },
+            Self::Volatile => Self::Volatile,
+        }
+    }
+
+    /// The segment with its bytes fact set to `bytes_synced`.
+    fn with_bytes(self, bytes_synced: bool) -> Self {
+        match self {
+            Self::Durable { dir_synced, .. } => Self::Durable {
+                dir_synced,
+                bytes_synced,
+            },
+            Self::Volatile => Self::Volatile,
+        }
+    }
+
+    /// The segment after the syncs it was owed: `dir_synced` and `barriered`
+    /// say which facts the call settled.
+    fn after_sync(self, dir_synced: bool, barriered: bool) -> Self {
+        match self {
+            Self::Durable {
+                dir_synced: had_dir,
+                bytes_synced: had_bytes,
+            } => self
+                .with_dir(had_dir || dir_synced)
+                .with_bytes(had_bytes || barriered),
+            Self::Volatile => Self::Volatile,
+        }
+    }
+
+    /// The segment after its directory entry was synced.
+    fn with_dir_synced(self) -> Self {
+        self.after_sync(true, false)
+    }
+
+    /// The segment after a barrier covered its bytes.
+    fn barriered(self) -> Self {
+        self.after_sync(false, true)
+    }
+
+    fn is_volatile(self) -> bool {
+        matches!(self, Self::Volatile)
+    }
+
+    /// The segment after an append: its bytes are no longer covered.
+    pub(super) fn appended(self) -> Self {
+        self.with_bytes(false)
+    }
+
+    /// Whether the segment's directory entry is synced and its bytes are
+    /// covered (or none is needed).
+    #[cfg(test)]
+    pub(super) fn is_synced(self) -> bool {
+        match self {
+            Self::Volatile => true,
+            Self::Durable {
+                dir_synced,
+                bytes_synced,
+            } => dir_synced && bytes_synced,
+        }
+    }
+}
+
+/// The high-water mark of a closed segment that delivered frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SegmentHigh {
     pub(super) max_lsn: u64,
     pub(super) commit_ts: u64,
 }
 
+/// One closed segment in the WAL's inventory: its scanned high-water mark
+/// (frameless when `None`) and its durability standing. `ensure_durable`
+/// barriers every unsynced framed segment before it barriers the active one
+/// (ADR-1011).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ClosedSegment {
     pub(super) seg_id: u32,
-    /// `None` = frameless: a torn relaxed rotation, or a segment that
-    /// scanned clean with no records.
     pub(super) high: Option<SegmentHigh>,
+    pub(super) durability: Durability,
 }
 
 pub(super) struct WalSource {
@@ -34,7 +166,19 @@ pub(super) struct WalSource {
 }
 
 impl WalSource {
-    pub(super) fn new(vfs: Arc<dyn Vfs>, prefix: &str, closed: Vec<ClosedSegment>) -> Self {
+    /// Adopt the scanned inventory: the open cannot know what the previous
+    /// process barriered, so every closed row starts at
+    /// [`Durability::adopted`] (ADR-1011).
+    pub(super) fn new(vfs: Arc<dyn Vfs>, prefix: &str, scanned: Vec<ScannedSegment>) -> Self {
+        let durability = Durability::adopted(vfs.durable());
+        let closed = scanned
+            .into_iter()
+            .map(|seg| ClosedSegment {
+                seg_id: seg.seg_id,
+                high: seg.high,
+                durability,
+            })
+            .collect();
         Self {
             vfs,
             prefix: prefix.to_string(),
@@ -42,38 +186,48 @@ impl WalSource {
             page_hint: None,
         }
     }
+
+    /// Sync the WAL directory `dir` and mark every closed row's directory
+    /// entry synced: the directory-entry half of the barrier step.
+    fn sync_entries(&mut self, dir: &str) -> Result<()> {
+        self.vfs.sync_dir(dir)?;
+        for seg in &mut self.closed {
+            seg.durability = seg.durability.with_dir_synced();
+        }
+        Ok(())
+    }
+
+    /// Barrier every framed closed segment no barrier has covered yet, in
+    /// segment order: a barrier must never make a later frame durable above
+    /// an earlier unsynced one (INV-DUR-3(3), ADR-1011).
+    fn barrier_closed(&mut self) -> Result<()> {
+        for seg in &mut self.closed {
+            if seg.high.is_none() || !seg.durability.needs_barrier() {
+                continue;
+            }
+            let path = super::scan::segment_path(&self.prefix, seg.seg_id);
+            self.vfs
+                .open(&path, VfsOpen::read_write())?
+                .durability_barrier()?;
+            seg.durability = seg.durability.barriered();
+        }
+        Ok(())
+    }
 }
 
 pub(super) struct WritableSegment {
     pub(super) file: Box<dyn VfsFile>,
     pub(super) active_magic: SegmentMagic,
-    pub(super) synced: bool,
-    pub(super) dir_synced: bool,
+    pub(super) durability: Durability,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BarrierMode {
     Always,
     IfNeeded,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SegmentDurability {
-    VolatileUnsynced,
-    VolatileSynced,
-    NeedsSync,
-    Synced,
-}
-
-impl SegmentDurability {
-    #[cfg(test)]
-    pub(super) fn is_synced(self) -> bool {
-        matches!(self, Self::Synced | Self::VolatileSynced)
-    }
-
-    pub(super) fn needs_sync(self) -> bool {
-        matches!(self, Self::NeedsSync)
-    }
+    /// No barrier at all: a relaxed rotation's close, which leaves the
+    /// closed segment's barrier to the next one that is issued.
+    Never,
 }
 
 pub(super) enum WritableHealth {
@@ -96,8 +250,18 @@ impl WritableWal {
         &mut self,
         f: impl FnOnce(&mut WritableSegment) -> Result<T>,
     ) -> Result<T> {
+        self.with_writable(|_, seg| f(seg))
+    }
+
+    /// The active segment's step with the closed-segment inventory in reach:
+    /// the one poisoned gate and poison-on-error policy every writable
+    /// transition shares.
+    fn with_writable<T>(
+        &mut self,
+        f: impl FnOnce(&mut WalSource, &mut WritableSegment) -> Result<T>,
+    ) -> Result<T> {
         match &mut self.health {
-            WritableHealth::Active(seg) => match f(seg) {
+            WritableHealth::Active(seg) => match f(&mut self.source, seg) {
                 Ok(val) => Ok(val),
                 Err(err) => {
                     self.poison();
@@ -116,49 +280,60 @@ impl WritableWal {
         dir_synced: bool,
     ) -> Result<()> {
         let durable = self.source.vfs.durable();
-        match &mut self.health {
-            WritableHealth::Active(seg) => {
-                drop(std::mem::replace(&mut seg.file, next_file));
-                seg.active_magic = magic;
-                if durable {
-                    seg.synced = false;
-                }
-                seg.dir_synced = dir_synced || !durable;
-                self.seg_id = next_id;
-                Ok(())
-            }
-            WritableHealth::Poisoned => Err(WalState::poisoned_error()),
+        self.with_writable(|_, seg| {
+            drop(std::mem::replace(&mut seg.file, next_file));
+            seg.active_magic = magic;
+            seg.durability = Durability::created(durable, dir_synced);
+            Ok(())
+        })?;
+        self.seg_id = next_id;
+        Ok(())
+    }
+
+    /// The active segment's durability standing, `None` on a poisoned WAL.
+    pub(super) fn active_durability(&self) -> Option<Durability> {
+        match &self.health {
+            WritableHealth::Active(seg) => Some(seg.durability),
+            WritableHealth::Poisoned => None,
         }
     }
 
-    pub(super) fn ensure_durable(&mut self, mode: BarrierMode) -> Result<bool> {
-        let durable = self.source.vfs.durable();
-        let prefix = self.source.prefix.clone();
+    /// Apply `mode`'s barrier to the active segment (and any closed segment
+    /// still owed one), returning whether a barrier or directory sync was
+    /// issued and the active segment's resulting durability standing.
+    pub(super) fn ensure_durable(&mut self, mode: BarrierMode) -> Result<(bool, Durability)> {
         let seg_id = self.seg_id;
-        let vfs = Arc::clone(&self.source.vfs);
-        self.with_active(|seg| {
-            if !durable {
-                seg.synced = true;
-                seg.dir_synced = true;
-                return Ok(false);
-            }
-            let mut issued = false;
-            let needs_barrier = match mode {
-                BarrierMode::Always => true,
-                BarrierMode::IfNeeded => !seg.synced,
+        self.with_writable(|source, seg| {
+            let durability = seg.durability;
+            let (barrier_owed, dir_sync_owed) = match mode {
+                BarrierMode::Always => (!durability.is_volatile(), durability.needs_dir_sync()),
+                BarrierMode::IfNeeded => (durability.needs_barrier(), durability.needs_dir_sync()),
+                BarrierMode::Never => (false, false),
             };
-            if !seg.dir_synced {
-                let path = super::scan::segment_path(&prefix, seg_id);
-                vfs.sync_dir(crate::vfs::virt_parent(&path).unwrap_or(""))?;
-                seg.dir_synced = true;
-                issued = true;
+            if !barrier_owed && !dir_sync_owed {
+                return Ok((false, durability));
             }
-            if needs_barrier {
+            // A barrier must never make a later frame durable above an
+            // earlier unsynced one (INV-DUR-3(3), ADR-1011): cover every
+            // closed segment not yet barriered before the directory sync
+            // that publishes the active segment's entry (a torn image of the
+            // active segment must never be reachable while an earlier
+            // segment's bytes are not durable), then the active segment. A
+            // relaxed rotation closes a segment without a barrier and an
+            // open cannot tell what the previous process barriered, so the
+            // closed segments' barrier is deferred to here: the snapshot path
+            // issues none.
+            source.barrier_closed()?;
+            if dir_sync_owed {
+                let path = super::scan::segment_path(&source.prefix, seg_id);
+                source.sync_entries(crate::vfs::virt_parent(&path).unwrap_or(""))?;
+                seg.durability = seg.durability.with_dir_synced();
+            }
+            if barrier_owed {
                 seg.file.durability_barrier()?;
-                seg.synced = true;
-                issued = true;
+                seg.durability = seg.durability.barriered();
             }
-            Ok(issued)
+            Ok((true, seg.durability))
         })
     }
 
@@ -326,33 +501,16 @@ impl WalState {
         }
     }
 
-    fn active_durability(&self) -> Option<SegmentDurability> {
+    fn active_durability(&self) -> Option<Durability> {
         match self {
-            Self::Writable(WritableWal {
-                source,
-                health: WritableHealth::Active(seg),
-                ..
-            }) => {
-                let is_synced = seg.synced && seg.dir_synced;
-                Some(match (source.vfs.durable(), is_synced) {
-                    (false, false) => SegmentDurability::VolatileUnsynced,
-                    (false, true) => SegmentDurability::VolatileSynced,
-                    (true, false) => SegmentDurability::NeedsSync,
-                    (true, true) => SegmentDurability::Synced,
-                })
-            }
-            Self::Writable(WritableWal {
-                health: WritableHealth::Poisoned,
-                ..
-            })
-            | Self::ReadOnly(_)
-            | Self::Released => None,
+            Self::Writable(w) => w.active_durability(),
+            Self::ReadOnly(_) | Self::Released => None,
         }
     }
 
     pub(super) fn needs_sync(&self) -> bool {
         self.active_durability()
-            .is_some_and(SegmentDurability::needs_sync)
+            .is_some_and(Durability::needs_barrier)
     }
 
     #[cfg(test)]
@@ -390,8 +548,7 @@ impl WalState {
 
     #[cfg(test)]
     pub(super) fn is_synced(&self) -> bool {
-        self.active_durability()
-            .is_some_and(SegmentDurability::is_synced)
+        self.active_durability().is_some_and(Durability::is_synced)
     }
 
     #[cfg(test)]

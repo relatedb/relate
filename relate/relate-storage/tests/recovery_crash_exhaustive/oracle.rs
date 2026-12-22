@@ -14,18 +14,12 @@ use std::sync::Arc;
 use relate_executor::Graph;
 use relate_storage::{open_store, SnapshotCodecKind, StoreTarget};
 use relate_test_support::crash_vfs::{
-    crash_image, crash_points, persistence_choices, CrashImage, CrashPolicy, CrashVfs,
-    EntryDurability, Persistence, PersistenceBound, VfsEvent,
+    crash_image, crash_points, persistence_choices, CrashImage, CrashPolicy, CrashVfs, Persistence,
+    PersistenceBound, VfsEvent,
 };
 use serde_json::Value as Json;
 
-use crate::sut::codec_state;
-use crate::sut::{kill_image, Model};
-
-/// Whether the policy lets a file sync persist the file's own new entry.
-pub fn entries_persist(policy: &CrashPolicy) -> bool {
-    policy.entry_durability == EntryDurability::FileSyncPersists
-}
+use crate::sut::{codec_state, kill_image, recovered_prefix, Model, Recovered};
 
 /// The durability invariant a [`Kind`] belongs to; the id every report names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -90,10 +84,7 @@ impl Kind {
 pub struct Finding {
     pub kinds: BTreeSet<Kind>,
     pub detail: String,
-    pub codec: SnapshotCodecKind,
-    pub policy: CrashPolicy,
     pub persistence: Persistence,
-    pub at: usize,
     /// For an INV-DUR-2 I3 finding, the image a crash inside the recovery
     /// open left (the outer image is healthy).
     pub inner: Option<CrashImage>,
@@ -116,6 +107,16 @@ impl Seen {
     /// The stops recorded so far.
     pub fn stops(&self) -> &Stops {
         &self.1
+    }
+
+    /// Whether `key`'s image was already verified clean.
+    pub fn has(&self, key: u64) -> bool {
+        self.0.contains(&key)
+    }
+
+    /// Record that `key`'s image was verified clean.
+    pub fn record(&mut self, key: u64) {
+        self.0.insert(key);
     }
 
     /// How many distinct (image, check) pairs have been verified clean.
@@ -156,39 +157,6 @@ pub fn fingerprint(img: &CrashImage, key: impl Hash) -> u64 {
     img.iter().collect::<Vec<_>>().hash(&mut hasher);
     key.hash(&mut hasher);
     hasher.finish()
-}
-
-/// What the model says an image recovers to: `c(I)`, `k(I)` and the LSNs of
-/// complete frames above the first hole.
-pub(crate) struct Recovered {
-    /// `c(I)`, the checkpoint LSN of the image's manifest.
-    pub(crate) c: u64,
-    /// `k(I)`, the largest LSN whose frame and every one below it (above `c`)
-    /// is complete: `D(I) = prefix(commits, k)`.
-    pub(crate) k: u64,
-    /// LSNs of complete frames above `k`.
-    pub(crate) above: Vec<u64>,
-}
-
-/// Derive the expectation for `img` from the model's own record.
-pub(crate) fn recovered_prefix(model: &Model, img: &CrashImage) -> Result<Recovered, String> {
-    let c = model.checkpoint_lsn(img)?;
-    let mut k = c;
-    while model
-        .commits
-        .iter()
-        .find(|f| f.lsn == k + 1)
-        .is_some_and(|f| f.complete_in(img))
-    {
-        k += 1;
-    }
-    let above = model
-        .commits
-        .iter()
-        .filter(|f| f.lsn > k && f.complete_in(img))
-        .map(|f| f.lsn)
-        .collect();
-    Ok(Recovered { c, k, above })
 }
 
 /// The largest LSN a barrier completed before trace position `at` covers.
@@ -275,21 +243,12 @@ pub fn check_image(
     let finding = |kinds: BTreeSet<Kind>, detail: String| Finding {
         kinds,
         detail,
-        codec,
-        policy: *policy,
         persistence: persistence.clone(),
-        at,
         inner: None,
     };
-    let Recovered { c, k, above } = match recovered_prefix(model, &img) {
-        Ok(recovered) => recovered,
-        Err(detail) => {
-            return Err(Box::new(finding(
-                BTreeSet::from([Kind::UnexplainedManifest]),
-                detail,
-            )))
-        }
-    };
+    let unexplained_manifest =
+        |detail: String| Box::new(finding(BTreeSet::from([Kind::UnexplainedManifest]), detail));
+    let Recovered { c, k, above } = recovered_prefix(model, &img).map_err(unexplained_manifest)?;
     // Each violation is one (kind, detail) entry: the kind set and the
     // detail text are both derived from this list when a finding is built.
     let mut violations: Vec<(Kind, String)> = Vec::new();
@@ -320,40 +279,37 @@ pub fn check_image(
             matches!(disk, Disk::Native(_)),
         ),
     );
-    if violations.is_empty() && seen.0.contains(&key) {
+    if violations.is_empty() && seen.has(key) {
         return Ok(());
     }
-    let mut expected = codec_state(codec, &model.prefix_graph(k));
-    let rolled_forward = match model.roll_forward_lsn(&img) {
-        // Rolling forward never goes below what the image already holds:
-        // an older intent recovering older is a lost commit, not a roll.
-        Ok(lsn) => lsn
-            .filter(|lsn| *lsn >= k)
-            .map(|lsn| codec_state(codec, &model.prefix_graph(lsn))),
-        Err(detail) => {
-            return Err(Box::new(finding(
-                BTreeSet::from([Kind::UnexplainedManifest]),
-                detail,
-            )))
-        }
-    };
+    let expected_prefix = codec_state(codec, &model.prefix_graph(k));
+    // Rolling forward never goes below what the image already holds: an
+    // older intent recovering older is a lost commit, not a roll.
+    let rolled_forward = model
+        .roll_forward_lsn(&img)
+        .map_err(unexplained_manifest)?
+        .filter(|lsn| *lsn >= k)
+        .map(|lsn| codec_state(codec, &model.prefix_graph(lsn)));
     let mut inner = None;
     match open_image(&img, codec) {
         Err(e) => {
             violations.push((Kind::OpenFailed, format!("open failed: {e}")));
         }
         Ok((graph, vfs)) => {
+            let got = codec_state(codec, &graph);
             // An open that rolls a journaled checkpoint forward recovers the
             // newer checkpoint, which is as correct as the older one.
-            if rolled_forward.is_some_and(|rolled| rolled == codec_state(codec, &graph)) {
-                expected = codec_state(codec, &graph);
-            }
-            if codec_state(codec, &graph) != expected {
+            let expected = if rolled_forward.as_ref().is_some_and(|rolled| *rolled == got) {
+                got.clone()
+            } else {
+                expected_prefix
+            };
+            if got != expected {
                 violations.push((
                     Kind::StateMismatch,
                     format!(
                         "recovered state is not prefix {k}: got {} expected {}",
-                        trim(&codec_state(codec, &graph)),
+                        trim(&got),
                         trim(&expected)
                     ),
                 ));
@@ -373,7 +329,7 @@ pub fn check_image(
         }
     }
     if violations.is_empty() {
-        seen.0.insert(key);
+        seen.record(key);
         Ok(())
     } else {
         let kinds = violations.iter().map(|(kind, _)| *kind).collect();
@@ -460,17 +416,27 @@ fn fixpoint(
     None
 }
 
-/// INV-DUR-3(1) over the recorded trace, for removals in `(lo, hi]`: when a
+/// INV-DUR-3(1) over the recorded trace, for removals in `removals`: when a
 /// WAL segment is removed, the durable image at that instant already holds a
 /// manifest covering every commit in the segment.
 pub fn recycle_after_publication(
     model: &Model,
     trace: &[VfsEvent],
-    lo: usize,
-    hi: usize,
+    removals: std::ops::Range<usize>,
     policy: &CrashPolicy,
-) -> Result<(), String> {
-    for (index, event) in trace.iter().enumerate().take(hi).skip(lo) {
+) -> Result<(), Finding> {
+    let finding = |detail: String| Finding {
+        kinds: [Kind::RecycleBeforePublication].into(),
+        detail,
+        persistence: Persistence::PowerLoss,
+        inner: None,
+    };
+    for (index, event) in trace
+        .iter()
+        .enumerate()
+        .take(removals.end)
+        .skip(removals.start)
+    {
         let VfsEvent::Remove { path } = event else {
             continue;
         };
@@ -485,11 +451,11 @@ pub fn recycle_after_publication(
             .max()
             .unwrap_or(0);
         let durable = crash_image(trace, index, &Persistence::PowerLoss, policy).expect("image");
-        let c = model.checkpoint_lsn(&durable)?;
+        let c = model.checkpoint_lsn(&durable).map_err(finding)?;
         if c < max_lsn {
-            return Err(format!(
+            return Err(finding(format!(
                 "{path} (commits up to {max_lsn}) removed with durable manifest at {c}"
-            ));
+            )));
         }
     }
     Ok(())

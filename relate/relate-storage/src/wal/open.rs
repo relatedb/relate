@@ -76,8 +76,12 @@ impl Wal {
             health: WritableHealth::Active(WritableSegment {
                 file,
                 active_magic: scan.current_magic,
-                synced: true,
-                dir_synced: !durable,
+                // An open cannot know whether the previous process barriered
+                // the frames it adopts or synced the directory entry, so a
+                // durable VFS adopts the segment as unsynced and the first
+                // barrier covers it; a non-durable VFS has no barrier to issue
+                // (ADR-1011).
+                durability: Durability::adopted(durable),
             }),
         });
         let mut wal = Self::from_scan(scan, state, payload_cap);

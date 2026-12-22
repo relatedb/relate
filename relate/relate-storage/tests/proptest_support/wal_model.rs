@@ -80,11 +80,9 @@
 //! and the committed prefix survive either way: the digest above the real pin
 //! and the LSN are compared in full, and the layout stays unpredicted.
 //!
-//! **Not drawn: the relaxed rotation.** `Wal::rotate_relaxed` is left to the
-//! crash model's exhaustive tiers: its two listed defects (H1's hole, H7's
-//! empty segment) compose in a long sequence into images that no
-//! expected-failure entry admits (the sampled tier excludes it for the same
-//! reason), so here it would report listed defects as new divergences.
+//! **Not drawn: the relaxed rotation.** The transitions here do not include
+//! `Wal::rotate_relaxed`; the crash model's exhaustive and sampled tiers
+//! cover it.
 //!
 //! # Model state
 //!

@@ -263,7 +263,7 @@ impl Wal {
             seg.file.write_all(&crc.to_le_bytes())?;
             seg.file.write_all(&len.to_le_bytes())?;
             seg.file.write_all(payload)?;
-            seg.synced = false;
+            seg.durability = seg.durability.appended();
             Ok(())
         })?;
         self.lsn = lsn;
@@ -410,7 +410,7 @@ impl Wal {
     pub fn sync(&mut self) -> Result<u64> {
         let writable = self.state.active_writable_mut()?;
         let t1 = Instant::now();
-        let barrier_issued = writable.ensure_durable(BarrierMode::Always)?;
+        let (barrier_issued, _durability) = writable.ensure_durable(BarrierMode::Always)?;
         if !barrier_issued {
             return Ok(0);
         }
@@ -566,8 +566,8 @@ pub(crate) use open::empty_memory_wal_vfs;
 pub(crate) use scan::parse_seg_name;
 use scan::*;
 use state::{
-    BarrierMode, ClosedSegment, FollowSource, ReadOnlyWal, SegmentHigh, WalSource, WalState,
-    WritableHealth, WritableSegment, WritableWal,
+    BarrierMode, ClosedSegment, Durability, FollowSource, ReadOnlyWal, SegmentHigh, WalSource,
+    WalState, WritableHealth, WritableSegment, WritableWal,
 };
 
 use encoded::StampedOps;

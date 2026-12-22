@@ -6,6 +6,354 @@
 
 use super::*;
 
+use relate_test_support::crash_vfs::{
+    crash_image, CrashPolicy, EntryDurability, Persistence, VfsEvent,
+};
+
+/// The `VfsEvent` stream the test VFS and its file handles append to.
+struct Trace(std::sync::Mutex<Vec<VfsEvent>>);
+
+impl Trace {
+    fn new() -> Arc<Self> {
+        Arc::new(Self(std::sync::Mutex::new(Vec::new())))
+    }
+
+    fn record(&self, event: VfsEvent) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).push(event);
+    }
+
+    fn events(&self) -> Vec<VfsEvent> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// A durable `MemoryVfs` recording the crash-model trace. The shared
+/// `crash_vfs` wrappers implement the test-support crate's own
+/// `relate-storage` instance, which a lib unit test cannot pass to this
+/// crate's `Wal`; this adapter records the same `VfsEvent` stream so the
+/// crash image is built by the one shared `crash_image` model.
+struct TraceVfs {
+    inner: MemoryVfs,
+    trace: Arc<Trace>,
+}
+
+impl TraceVfs {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: MemoryVfs::new(),
+            trace: Trace::new(),
+        })
+    }
+
+    fn record(&self, event: VfsEvent) {
+        self.trace.record(event);
+    }
+
+    fn trace(&self) -> Vec<VfsEvent> {
+        self.trace.events()
+    }
+}
+
+impl Vfs for TraceVfs {
+    fn durable(&self) -> bool {
+        true
+    }
+    fn create_dir_all(&self, path: &str) -> Result<()> {
+        self.inner.create_dir_all(path)
+    }
+    fn create_dir_all_for_atomic(&self, path: &str) -> Result<()> {
+        self.inner.create_dir_all_for_atomic(path)
+    }
+    fn list_dir(&self, path: &str) -> Result<Vec<String>> {
+        self.inner.list_dir(path)
+    }
+    fn exists(&self, path: &str) -> Result<bool> {
+        self.inner.exists(path)
+    }
+    fn metadata(&self, path: &str) -> Result<VfsMeta> {
+        self.inner.metadata(path)
+    }
+    fn open(&self, path: &str, opts: VfsOpen) -> Result<Box<dyn VfsFile>> {
+        if opts.reads_only() {
+            return self.inner.open(path, opts);
+        }
+        let existed = self.inner.exists(path)?;
+        let file = self.inner.open(path, opts)?;
+        if !existed {
+            self.record(VfsEvent::Create {
+                path: path.to_string(),
+            });
+        } else if opts.truncate {
+            self.record(VfsEvent::SetLen {
+                path: path.to_string(),
+                len: 0,
+            });
+        }
+        Ok(Box::new(TraceFile {
+            inner: file,
+            path: path.to_string(),
+            append: opts.append,
+            trace: Arc::clone(&self.trace),
+        }))
+    }
+    fn remove_file(&self, path: &str) -> Result<()> {
+        let existed = self.inner.exists(path)?;
+        self.inner.remove_file(path)?;
+        if existed {
+            self.record(VfsEvent::Remove {
+                path: path.to_string(),
+            });
+        }
+        Ok(())
+    }
+    fn remove_dir_all(&self, path: &str) -> Result<()> {
+        self.inner.remove_dir_all(path)?;
+        self.record(VfsEvent::RemoveTree {
+            path: path.to_string(),
+        });
+        Ok(())
+    }
+    fn rename(&self, from: &str, to: &str) -> Result<()> {
+        self.inner.rename(from, to)?;
+        self.record(VfsEvent::Rename {
+            from: from.to_string(),
+            to: to.to_string(),
+        });
+        Ok(())
+    }
+    fn sync_dir(&self, path: &str) -> Result<()> {
+        self.inner.sync_dir(path)?;
+        self.record(VfsEvent::DirSync {
+            dir: path.to_string(),
+        });
+        Ok(())
+    }
+}
+
+struct TraceFile {
+    inner: Box<dyn VfsFile>,
+    path: String,
+    append: bool,
+    trace: Arc<Trace>,
+}
+
+impl TraceFile {
+    fn record(&self, event: VfsEvent) {
+        self.trace.record(event);
+    }
+}
+
+impl VfsFile for TraceFile {
+    fn write_all(&mut self, buf: &[u8]) -> Result<()> {
+        let off = if self.append {
+            self.inner.len()?
+        } else {
+            self.inner.stream_position()?
+        };
+        self.inner.write_all(buf)?;
+        if !buf.is_empty() {
+            self.record(VfsEvent::Write {
+                path: self.path.clone(),
+                off,
+                data: buf.to_vec(),
+            });
+        }
+        Ok(())
+    }
+    fn read_exact(&mut self, buf: &mut [u8]) -> Result<()> {
+        self.inner.read_exact(buf)
+    }
+    fn seek(&mut self, pos: std::io::SeekFrom) -> Result<u64> {
+        self.inner.seek(pos)
+    }
+    fn sync_all(&mut self) -> Result<()> {
+        self.inner.sync_all()?;
+        self.record(VfsEvent::FileSync {
+            path: self.path.clone(),
+        });
+        Ok(())
+    }
+    fn durability_barrier(&mut self) -> Result<()> {
+        self.inner.durability_barrier()?;
+        self.record(VfsEvent::Barrier {
+            path: self.path.clone(),
+        });
+        Ok(())
+    }
+    fn set_len(&mut self, len: u64) -> Result<()> {
+        self.inner.set_len(len)?;
+        self.record(VfsEvent::SetLen {
+            path: self.path.clone(),
+            len,
+        });
+        Ok(())
+    }
+    fn len(&self) -> Result<u64> {
+        self.inner.len()
+    }
+}
+
+/// Open a writable WAL on `vfs` at the shared `wal` prefix.
+fn trace_wal(vfs: &Arc<TraceVfs>) -> Wal {
+    Wal::open(Arc::clone(vfs) as Arc<dyn Vfs>, "wal", 0).unwrap()
+}
+
+fn barrier_paths(vfs: &TraceVfs) -> Vec<String> {
+    vfs.trace()
+        .into_iter()
+        .filter_map(|event| match event {
+            VfsEvent::Barrier { path } => Some(path),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The WAL records the pessimistic power-loss image of `vfs` recovers, in
+/// replay order.
+fn recovered_lsns(vfs: &TraceVfs) -> Vec<u64> {
+    let trace = vfs.trace();
+    let policy = CrashPolicy::pessimistic(EntryDurability::FileSyncPersists);
+    let img = crash_image(&trace, trace.len(), &Persistence::PowerLoss, &policy)
+        .expect("power-loss image");
+    let disk = MemoryVfs::new();
+    for (path, bytes) in img.iter() {
+        if let Some((parent, _)) = path.rsplit_once('/') {
+            disk.create_dir_all(parent).unwrap();
+        }
+        let mut file = disk.open(path, VfsOpen::create_truncate()).unwrap();
+        file.write_all(bytes).unwrap();
+        file.sync_all().unwrap();
+    }
+    Wal::open(Arc::new(disk), "wal", 0)
+        .expect("open power-loss image")
+        .replay(0)
+        .expect("replay")
+        .iter()
+        .map(|rec| rec.lsn)
+        .collect()
+}
+
+/// An open adopts the active segment as unsynced on a durable VFS, so the
+/// first rotation barriers it before any later frame can become durable.
+#[test]
+fn reopen_adopts_the_active_segment_unsynced_and_rotate_barriers_it() {
+    let vfs = TraceVfs::new();
+    {
+        let mut wal = trace_wal(&vfs);
+        wal.append_record(1, &[]).unwrap();
+    }
+    let mut wal = trace_wal(&vfs);
+    assert!(!wal.is_synced(), "an open adopts the segment unsynced");
+    let before = barrier_paths(&vfs).len();
+    wal.rotate().unwrap();
+    assert_eq!(
+        &barrier_paths(&vfs)[before..],
+        ["wal/00000001.log"],
+        "the rotation barriers the adopted segment"
+    );
+}
+
+/// An open adopts the active segment as unsynced on a durable VFS, so the
+/// first sync barriers it.
+#[test]
+fn reopen_adopts_the_active_segment_unsynced_and_sync_barriers_it() {
+    let vfs = TraceVfs::new();
+    {
+        let mut wal = trace_wal(&vfs);
+        wal.append_record(1, &[]).unwrap();
+    }
+    let mut wal = trace_wal(&vfs);
+    assert!(!wal.is_synced(), "an open adopts the segment unsynced");
+    let before = barrier_paths(&vfs).len();
+    wal.sync().unwrap();
+    assert_eq!(&barrier_paths(&vfs)[before..], ["wal/00000001.log"]);
+    assert!(wal.is_synced());
+}
+
+/// A relaxed rotation closes its segment without a barrier; the next barrier
+/// covers the closed segment before the active one (INV-DUR-3(3)).
+#[test]
+fn relaxed_rotation_then_sync_barriers_the_closed_segment_before_the_active() {
+    let vfs = TraceVfs::new();
+    let mut wal = trace_wal(&vfs);
+    wal.append_record(1, &[]).unwrap();
+    wal.rotate_relaxed().unwrap();
+    assert!(
+        barrier_paths(&vfs).is_empty(),
+        "a relaxed rotation issues no barrier"
+    );
+    wal.append_record(2, &[]).unwrap();
+    wal.sync().unwrap();
+    assert_eq!(
+        barrier_paths(&vfs),
+        ["wal/00000001.log", "wal/00000002.log"]
+    );
+    assert_eq!(recovered_lsns(&vfs), [1, 2]);
+}
+
+/// A segment a relaxed rotation closed while already synced is not barriered
+/// again by the next barrier.
+#[test]
+fn relaxed_rotation_of_a_synced_segment_does_not_barrier_it_again() {
+    let vfs = TraceVfs::new();
+    let mut wal = trace_wal(&vfs);
+    wal.append_record(1, &[]).unwrap();
+    wal.sync().unwrap();
+    wal.rotate_relaxed().unwrap();
+    wal.append_record(2, &[]).unwrap();
+    wal.sync().unwrap();
+    assert_eq!(
+        barrier_paths(&vfs),
+        ["wal/00000001.log", "wal/00000002.log"]
+    );
+}
+
+/// Recycling a closed segment that was never barriered removes it, so no
+/// barrier is issued for it.
+#[test]
+fn relaxed_rotation_then_recycle_issues_no_barrier() {
+    let vfs = TraceVfs::new();
+    let mut wal = trace_wal(&vfs);
+    wal.append_record(1, &[]).unwrap();
+    wal.rotate_relaxed().unwrap();
+    wal.recycle(1).unwrap();
+    assert!(barrier_paths(&vfs).is_empty());
+    wal.append_record(2, &[]).unwrap();
+    wal.sync().unwrap();
+    assert_eq!(barrier_paths(&vfs), ["wal/00000002.log"]);
+}
+
+/// A segment adopted as closed at open is barriered before the active one,
+/// so the frames it holds become durable ahead of later ones.
+#[test]
+fn reopen_with_a_closed_segment_barriers_it_before_the_active() {
+    let vfs = TraceVfs::new();
+    {
+        let mut wal = trace_wal(&vfs);
+        wal.append_record(1, &[]).unwrap();
+        wal.rotate().unwrap();
+        wal.append_record(2, &[]).unwrap();
+    }
+    let mut wal = trace_wal(&vfs);
+    let before = barrier_paths(&vfs).len();
+    wal.append_record(3, &[]).unwrap();
+    wal.sync().unwrap();
+    assert_eq!(
+        &barrier_paths(&vfs)[before..],
+        ["wal/00000001.log", "wal/00000002.log"]
+    );
+    assert_eq!(recovered_lsns(&vfs), [1, 2, 3]);
+}
+
+/// A non-durable VFS has no barrier to issue, so an open keeps the active
+/// segment synced.
+#[test]
+fn memory_open_stays_synced() {
+    let vfs = Arc::new(MemoryVfs::new());
+    let wal = Wal::open(vfs, "wal", 0).unwrap();
+    assert!(wal.is_synced());
+}
+
 #[test]
 fn records_after_limit_and_caught_up() {
     let (_dir, mut wal) = file_wal();

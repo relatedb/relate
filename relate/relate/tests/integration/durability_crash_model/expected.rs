@@ -36,10 +36,33 @@ pub struct DbExpectedFailure {
 }
 
 impl DbExpectedFailure {
+    /// Every witness of this defect: the literal step tables and the ones
+    /// derived from the measured manifest-rename call count.
+    fn all_witnesses(&self) -> Vec<(Mode, Vec<Step>)> {
+        let derived = self.rename_witnesses.iter().map(|mode| {
+            let after = super::first_manifest_rename_calls(*mode);
+            (
+                *mode,
+                vec![Step::Commit, Step::KillInCheckpoint { after }, Step::Commit],
+            )
+        });
+        let literal = self
+            .witnesses
+            .iter()
+            .map(|(mode, steps)| (*mode, steps.to_vec()));
+        literal.chain(derived).collect()
+    }
+
+    /// Whether this defect applies to the build's snapshot codec: a
+    /// Parquet-only defect cannot show without the codec.
+    fn applicable(&self) -> bool {
+        !self.parquet_only || cfg!(feature = "parquet")
+    }
+
     /// Whether `violation`, found by `steps` in `mode`, is this defect.
     pub fn explains(&self, mode: Mode, steps: &[Step], violation: &Violation) -> bool {
         self.modes.contains(&mode)
-            && (!self.parquet_only || cfg!(feature = "parquet"))
+            && self.applicable()
             && self.check == violation.check
             && self.sources.contains(&violation.source)
             && (self.enabled_by)(steps)
@@ -58,13 +81,6 @@ fn then_writes(steps: &[Step], first: fn(&Step) -> bool) -> bool {
         .is_some_and(|at| steps[at + 1..].iter().any(is_write))
 }
 
-fn restart_or_kill(step: &Step) -> bool {
-    matches!(
-        step,
-        Step::Restart | Step::KillInCommit { .. } | Step::KillInCheckpoint { .. }
-    )
-}
-
 fn checkpoint_kill(step: &Step) -> bool {
     matches!(step, Step::KillInCheckpoint { .. })
 }
@@ -77,38 +93,7 @@ fn kill(step: &Step) -> bool {
 }
 
 /// The confirmed defects. The list may only shrink.
-pub const DB_EXPECTED_FAILURES: [DbExpectedFailure; 3] = [
-    DbExpectedFailure {
-        ticket: "REL8-3886",
-        summary: "a reopened WAL marks the segment it adopts synced, so the next rotation skips its barrier: \
-                  a frame written before the restart (a killed commit's, or a relaxed mode's unbarriered one) \
-                  is lost beneath later durable frames after a power cut",
-        modes: &[Mode::Full, Mode::EverySecond],
-        check: Check::NotPrefix,
-        sources: &[Source::Cut, Source::LastStep],
-        enabled_by: |steps| then_writes(steps, restart_or_kill),
-        witnesses: &[
-            (
-                Mode::Full,
-                &[
-                    Step::KillInCommit { after: 3 },
-                    Step::KillInCheckpoint { after: 2 },
-                    Step::Commit,
-                ],
-            ),
-            (
-                Mode::EverySecond,
-                &[
-                    Step::Commit,
-                    Step::Restart,
-                    Step::KillInCheckpoint { after: 2 },
-                    Step::Commit,
-                ],
-            ),
-        ],
-        rename_witnesses: &[],
-        parquet_only: false,
-    },
+pub const DB_EXPECTED_FAILURES: [DbExpectedFailure; 2] = [
     DbExpectedFailure {
         ticket: "REL8-4150",
         summary: "a store on a non-durable VFS recycles the WAL segment a recovery left closed without a dump, \
@@ -155,26 +140,47 @@ pub const DB_EXPECTED_FAILURES: [DbExpectedFailure; 3] = [
     },
 ];
 
+/// The retired reopen-barrier defect (REL8-3886): the two witnesses that
+/// showed it — a killed commit or a relaxed-mode restart followed by a
+/// checkpoint and a commit — recover the whole prefix now that a reopen
+/// adopts the segment unsynced and a barrier covers every earlier unsynced
+/// segment first.
+#[test]
+fn the_retired_reopen_barrier_witnesses_run_clean() {
+    for (mode, steps) in [
+        (
+            Mode::Full,
+            &[
+                Step::KillInCommit { after: 3 },
+                Step::KillInCheckpoint { after: 2 },
+                Step::Commit,
+            ][..],
+        ),
+        (
+            Mode::EverySecond,
+            &[
+                Step::Commit,
+                Step::Restart,
+                Step::KillInCheckpoint { after: 2 },
+                Step::Commit,
+            ][..],
+        ),
+    ] {
+        if let Err(violation) = super::run_deep(mode, steps) {
+            panic!("{mode:?} {}: {}", super::literal(steps), violation.detail);
+        }
+    }
+}
+
 /// Each listed defect still reproduces on its witnesses; a fix retires its
 /// entry.
 #[test]
 fn the_listed_db_defects_still_reproduce() {
     for entry in &DB_EXPECTED_FAILURES {
-        let derived = entry.rename_witnesses.iter().map(|mode| {
-            let after = super::first_manifest_rename_calls(*mode);
-            (
-                *mode,
-                vec![Step::Commit, Step::KillInCheckpoint { after }, Step::Commit],
-            )
-        });
-        let literal = entry
-            .witnesses
-            .iter()
-            .map(|(mode, steps)| (*mode, steps.to_vec()));
-        for (mode, steps) in literal.chain(derived) {
+        for (mode, steps) in entry.all_witnesses() {
             let steps = &steps[..];
-            let found = super::run_at(mode, steps, Some(true)).err();
-            if entry.parquet_only && !cfg!(feature = "parquet") {
+            let found = super::run_deep(mode, steps).err();
+            if !entry.applicable() {
                 assert!(
                     found.is_none(),
                     "{} is a Parquet-codec defect but shows without the codec on {mode:?} {}: {:?}",

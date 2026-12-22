@@ -17,12 +17,20 @@ enum RotationSync {
 }
 
 impl RotationSync {
-    fn syncs_old_segment(self) -> bool {
-        matches!(self, Self::Barrier)
+    /// The barrier the rotation applies to the old segment: a barriered
+    /// rotation closes it durably, a relaxed one issues no barrier (the
+    /// checkpoint is the durable cut).
+    fn old_segment_barrier(self) -> BarrierMode {
+        match self {
+            Self::Barrier => BarrierMode::IfNeeded,
+            Self::Relaxed => BarrierMode::Never,
+        }
     }
 
+    /// Whether the rotation syncs the new segment's magic and directory
+    /// entry.
     fn syncs_new_magic(self) -> bool {
-        matches!(self, Self::Barrier)
+        !matches!(self.old_segment_barrier(), BarrierMode::Never)
     }
 }
 
@@ -64,14 +72,10 @@ impl Wal {
     }
 
     fn close_active_segment(&mut self, sync: RotationSync) -> Result<()> {
-        let (closed_id, barrier_issued) = {
+        let (closed_id, barrier_issued, closed_durability) = {
             let w = self.state.active_writable_mut()?;
-            let issued = if sync.syncs_old_segment() {
-                w.ensure_durable(BarrierMode::IfNeeded)?
-            } else {
-                false
-            };
-            (w.seg_id, issued)
+            let (issued, durability) = w.ensure_durable(sync.old_segment_barrier())?;
+            (w.seg_id, issued, durability)
         };
         self.record_barrier(barrier_issued);
         // `self.commits > 0` is the live spelling of the scan's
@@ -83,6 +87,7 @@ impl Wal {
                 max_lsn: self.lsn,
                 commit_ts: self.last_commit_ts,
             }),
+            durability: closed_durability,
         };
         self.swap_to_fresh_segment(sync)?;
         self.state.active_writable_mut()?.source.closed.push(closed);

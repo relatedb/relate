@@ -66,9 +66,7 @@ impl CodecFacts {
     /// publication performs an order of magnitude more mutating calls than a
     /// snapshot-file codec's (a journal, one file per node, the manifest), so
     /// under the full bound its images cost seconds a sequence; it is judged
-    /// without torn writes and with only the renames' reorderings, which
-    /// still reaches most listed defects (a witness is judged under the full
-    /// bound).
+    /// without torn writes and with only the renames' reorderings.
     pub fn sampled_bound(self) -> PersistenceBound {
         if self.is_vault() {
             crate::no_tear_no_reorder()

@@ -36,29 +36,23 @@
 //!
 //! # Confirmed defects
 //!
-//! [`explain::EXPECTED_FAILURES`] lists every defect the model confirmed. They
-//! are not fixed here. A finding is accepted only when its image shows a
-//! listed defect's signature, and a listed defect that stops reproducing
-//! fails its test, so the list can only shrink.
+//! Every finding is a failure: the confirmed-defect list is empty.
 
 #[path = "../state_support/mod.rs"]
 mod state_support;
 
 mod cut;
 mod driver;
-mod explain;
 mod facts;
 mod oracle;
 mod sampled;
 mod sut;
 
 use std::sync::Arc;
-use std::time::Instant;
 
-use driver::{crash_depth, explore, explore_all, Located};
-use explain::{ExpectedFailure, Hyp, EXPECTED_FAILURES};
+use driver::{crash_depth, explore_all, Located};
 use oracle::Finding;
-use oracle::{check_image, Ctx, Depth, Disk, Invariant, Kind, Seen};
+use oracle::{check_image, Ctx, Depth, Disk, Kind, Seen};
 use relate_storage::{open_store, SnapshotCodecKind, StoreTarget};
 use relate_test_support::crash_vfs::{
     CrashImage, CrashVfs, DirOrderBound, Persistence, PersistenceBound,
@@ -85,66 +79,36 @@ fn zero_fill_bound() -> PersistenceBound {
     }
 }
 
-/// A red run says what to do: the stale-entry message and the unexplained
-/// finding both end with the remediation block.
-#[test]
-fn the_stale_message_ends_with_the_remediation() {
-    let entry = &EXPECTED_FAILURES[0];
-    let text = explain::stale_message(&[(entry, "no longer seen".to_string())]);
-    for part in ["Why it is a rule:", "How to fix:", "Escalate when:"] {
-        assert!(text.contains(part), "{text}");
-    }
-}
-
-/// INV-DUR-1 R1, INV-DUR-3(2) and the INV-DUR-3(3) image predicates (and the
-/// INV-DUR-3(3) no-hole rule of the barriered rotation) for every
-/// crash image of every sequence up to `N` steps, on the memory disk.
+/// INV-DUR-1 R1, INV-DUR-3(2) and the INV-DUR-3(3) image predicates including
+/// the no-hole rule for every crash image of every sequence up to `N` steps,
+/// on the memory disk.
 #[test]
 fn inv_dur_1_every_crash_point_bounded() {
-    let n = crash_depth();
-    let started = Instant::now();
-    let bound = PersistenceBound::default();
-    let found = explore_all(n, Disk::Memory, &bound, Depth::Recovery);
-    eprintln!(
-        "INV-DUR-1 memory N={n}: {} retained findings, all expected, {:?}",
-        found.len(),
-        started.elapsed()
+    driver::sweep(
+        "INV-DUR-1 memory",
+        crash_depth(),
+        driver::Sweep {
+            disk: Disk::Memory,
+            bound: &PersistenceBound::default(),
+            depth: Depth::Recovery,
+        },
     );
-    driver::assert_only_expected_failures(&found, n);
-    assert_barriered_rotation_leaves_no_hole(&found);
-}
-
-/// INV-DUR-3(3): with the barriered rotation only, no complete frame survives
-/// above a missing one when syncing a file persists its entry; the hole of the
-/// relaxed rotation is H1, the hole after a restart is H8, and under strict
-/// POSIX a lost directory entry (H2) makes holes too. It judges the findings
-/// of the default-bound sweep above: one enumeration serves both invariants.
-fn assert_barriered_rotation_leaves_no_hole(found: &[driver::Located]) {
-    let holes: Vec<_> = found
-        .iter()
-        .filter(|l| l.finding.kinds.contains(&Kind::SuffixHole))
-        .filter(|l| oracle::entries_persist(&l.finding.policy))
-        .filter(|l| l.hyp != Some(Hyp::H8))
-        .filter(|l| !l.steps.contains(&Step::RotateRelaxed))
-        .collect();
-    assert!(holes.is_empty(), "INV-DUR-3(3): {:?}", holes.first());
 }
 
 /// INV-DUR-1 R3: the same enumeration on a real directory through
 /// `NativeVfs`, with every clean image also reopened natively.
 #[test]
 fn inv_dur_1_native_vfs_crash_points_bounded() {
-    let n = crash_depth().min(2);
-    let started = Instant::now();
     let root = tempfile::tempdir().expect("native root");
-    let bound = no_tear_no_reorder();
-    let found = explore_all(n, Disk::Native(root.path()), &bound, Depth::Recovery);
-    eprintln!(
-        "INV-DUR-1 native N={n}: {} findings, {:?}",
-        found.len(),
-        started.elapsed()
+    driver::sweep(
+        "INV-DUR-1 native",
+        crash_depth().min(2),
+        driver::Sweep {
+            disk: Disk::Native(root.path()),
+            bound: &no_tear_no_reorder(),
+            depth: Depth::Recovery,
+        },
     );
-    driver::assert_only_expected_failures(&found, n);
 }
 
 /// INV-DUR-2 I1/I2 (opening a recovered store is a byte fixpoint) and I3 (a
@@ -152,32 +116,15 @@ fn inv_dur_1_native_vfs_crash_points_bounded() {
 /// state), for every crash image of every sequence up to `N` steps.
 #[test]
 fn inv_dur_2_open_is_a_fixpoint_and_a_crash_inside_it_recovers_bounded() {
-    let n = crash_depth().min(3);
-    let started = Instant::now();
-    let bound = PersistenceBound::default();
-    let found = explore_all(n, Disk::Memory, &bound, Depth::Fixpoint);
-    eprintln!(
-        "INV-DUR-2 N={n}: {} findings, {:?}",
-        found.len(),
-        started.elapsed()
+    driver::sweep(
+        "INV-DUR-2",
+        crash_depth().min(3),
+        driver::Sweep {
+            disk: Disk::Memory,
+            bound: &PersistenceBound::default(),
+            depth: Depth::Fixpoint,
+        },
     );
-    let fixpoint: Vec<_> = found
-        .iter()
-        .filter(|l| {
-            l.finding
-                .kinds
-                .iter()
-                .any(|kind| kind.invariant() == Invariant::Dur2)
-        })
-        .filter(|l| l.hyp.is_none())
-        .collect();
-    assert!(
-        fixpoint.is_empty(),
-        "INV-DUR-2: {} unexplained findings; first: {:?}",
-        fixpoint.len(),
-        fixpoint.first()
-    );
-    driver::assert_only_expected_failures(&found, n);
 }
 
 /// INV-DUR-3(1): a WAL segment is removed only after the manifest covering
@@ -186,80 +133,17 @@ fn inv_dur_2_open_is_a_fixpoint_and_a_crash_inside_it_recovers_bounded() {
 fn inv_dur_3_recycle_follows_durable_publication_bounded() {
     let found = explore_all(
         crash_depth(),
-        Disk::Memory,
-        &no_tear_no_reorder(),
-        Depth::Recovery,
+        driver::Sweep {
+            disk: Disk::Memory,
+            bound: &no_tear_no_reorder(),
+            depth: Depth::Recovery,
+        },
     );
     let early: Vec<_> = found
         .iter()
         .filter(|l| l.finding.kinds.contains(&Kind::RecycleBeforePublication))
         .collect();
     assert!(early.is_empty(), "INV-DUR-3(1): {:?}", early.first());
-}
-
-/// Whether the shortest trace of a listed defect still shows it. An entry
-/// that does not apply (codec not compiled) counts as reproducing.
-fn reproduces(entry: &ExpectedFailure) -> bool {
-    if !entry.applies(entry.minimal.len()) {
-        return true;
-    }
-    let found = explore(
-        entry.minimal,
-        entry.codec,
-        Disk::Memory,
-        &PersistenceBound::default(),
-        Depth::Recovery,
-        &mut Seen::default(),
-    );
-    found.iter().any(|l| {
-        l.hyp == Some(entry.hypothesis)
-            && (!entry.strict_posix_only || !oracle::entries_persist(&l.finding.policy))
-    })
-}
-
-/// The shortest trace of a listed defect still shows it. Each entry's test
-/// reads only its own entry; when one fails, the message names every entry
-/// that no longer reproduces, since one fix can retire several.
-fn assert_reproduces(entry: &ExpectedFailure) {
-    if reproduces(entry) {
-        return;
-    }
-    let stale: Vec<_> = EXPECTED_FAILURES
-        .iter()
-        .filter(|candidate| !reproduces(candidate))
-        .map(|candidate| {
-            (
-                candidate,
-                format!(
-                    "{} (minimal trace {:?})",
-                    candidate.summary, candidate.minimal
-                ),
-            )
-        })
-        .collect();
-    panic!("{}", explain::stale_message(&stale));
-}
-
-fn entry(hyp: Hyp) -> &'static ExpectedFailure {
-    EXPECTED_FAILURES
-        .iter()
-        .find(|e| e.hypothesis == hyp)
-        .unwrap_or_else(|| panic!("{hyp:?} is not in EXPECTED_FAILURES"))
-}
-
-/// H1 (INV-DUR-3): `[AppendA, RotateRelaxed, AppendA, Sync]` loses commit 1
-/// and keeps commit 2.
-#[test]
-fn inv_dur_3_h1_relaxed_rotation_hole_confirmed() {
-    assert_reproduces(entry(Hyp::H1));
-}
-
-/// H8 (INV-DUR-3): after a live restart the adopted segment is treated as
-/// synced, so `[AppendA, Restart, Rotate, AppendA, Sync]` loses commit 1 and
-/// keeps commit 2.
-#[test]
-fn inv_dur_3_h8_reopened_segment_assumed_synced_confirmed() {
-    assert_reproduces(entry(Hyp::H8));
 }
 
 /// Under strict POSIX the barriered commit of
@@ -280,96 +164,62 @@ fn inv_dur_1_new_segment_entry_is_directory_synced() {
     );
 }
 
+/// Every crash image of `steps` recovers cleanly on the JSON codec over the
+/// memory disk — the shared defaults of the one-epoch recovery checks.
+fn assert_recovers_clean(steps: &[Step], bound: &PersistenceBound) {
+    driver::assert_witnesses_clean(
+        &[steps],
+        SnapshotCodecKind::Json,
+        driver::Sweep {
+            disk: Disk::Memory,
+            bound,
+            depth: Depth::Recovery,
+        },
+    );
+}
+
+/// A red run says what to do: the remediation block names the rule, the fix
+/// and the escalation path.
+#[test]
+fn the_remediation_names_rule_fix_and_escalation() {
+    for part in ["Why it is a rule:", "How to fix:", "Escalate when:"] {
+        assert!(driver::FIX.contains(part), "{}", driver::FIX);
+    }
+}
+
 /// When syncing a file persists its entry, the trace recovers every barriered commit.
 #[test]
 fn inv_dur_1_append_sync_recovers_when_entries_persist() {
-    let found = explore(
-        &[Step::AppendA, Step::Sync],
-        SnapshotCodecKind::Json,
-        Disk::Memory,
-        &PersistenceBound::default(),
-        Depth::Recovery,
-        &mut Seen::default(),
-    );
-    let strict_free: Vec<_> = found
-        .iter()
-        .filter(|l| oracle::entries_persist(&l.finding.policy))
-        .filter(|l| l.hyp != Some(Hyp::H8))
-        .collect();
-    assert!(strict_free.is_empty(), "{:?}", strict_free.first());
+    assert_recovers_clean(&[Step::AppendA, Step::Sync], &PersistenceBound::default());
 }
 
 /// A zero-filled unsynced tail of the active segment recovers the durable
 /// prefix (opt-in crash kind).
 #[test]
 fn inv_dur_1_a_zero_filled_tail_recovers_the_durable_prefix() {
-    let found = explore(
-        &[Step::AppendA],
-        SnapshotCodecKind::Json,
-        Disk::Memory,
-        &zero_fill_bound(),
-        Depth::Recovery,
-        &mut Seen::default(),
-    );
-    assert!(found.is_empty(), "{:#?}", found.first());
+    assert_recovers_clean(&[Step::AppendA], &zero_fill_bound());
 }
 
 /// INV-DUR-1: every crash image of the creating open — including one cut
 /// between creating the first segment and writing its magic — recovers.
 #[test]
 fn inv_dur_1_a_torn_first_segment_creation_recovers_empty() {
-    let found = explore(
-        &[],
-        SnapshotCodecKind::Json,
-        Disk::Memory,
-        &PersistenceBound::default(),
-        Depth::Recovery,
-        &mut Seen::default(),
-    );
-    assert!(
-        found.is_empty(),
-        "INV-DUR-1: {} finding(s); first: {:#?}",
-        found.len(),
-        found.first()
-    );
+    assert_recovers_clean(&[], &PersistenceBound::default());
 }
 
 /// Two relaxed rotations can leave an empty closed segment below the highest;
 /// the open skips it as frameless and recovers the commits before it.
 #[test]
 fn inv_dur_1_an_empty_closed_segment_recovers() {
-    let found = explore(
+    assert_recovers_clean(
         &[
             Step::AppendA,
             Step::RotateRelaxed,
             Step::AppendA,
             Step::RotateRelaxed,
         ],
-        SnapshotCodecKind::Json,
-        Disk::Memory,
         &PersistenceBound::default(),
-        Depth::Recovery,
-        &mut Seen::default(),
     );
-    if let Some(bad) = found
-        .iter()
-        .find(|l| l.hyp.is_none() || l.finding.kinds.contains(&Kind::OpenFailed))
-    {
-        panic!("an empty closed segment failed to recover: {bad:#?}");
-    }
-}
-
-/// Every expected failure names the tracking record it waits on.
-#[test]
-fn inv_dur_1_expected_failures_name_their_ticket_field() {
-    for entry in &EXPECTED_FAILURES {
-        assert!(
-            entry.ticket.starts_with("REL8-"),
-            "{:?} has no tracking record",
-            entry.hypothesis
-        );
-        assert!(!entry.summary.is_empty());
-    }
 }
 
 /// INV-DUR-1 negative control: the oracle reports a mismatch when the model's
@@ -460,250 +310,78 @@ fn inv_dur_1_a_killed_store_recovers_every_written_commit() {
     assert_eq!(state_json(&graph), state_json(&run.model.prefix_graph(3)));
 }
 
-/// A strict-POSIX finding of `kind` on the healthy image of `[AppendA, Sync]`,
-/// and the verdict the classifier gives it.
-fn classify_synthetic(kind: Kind) -> (Located, Option<Hyp>) {
-    let mut run = Run::on_memory(SnapshotCodecKind::Json);
-    run.apply(Step::AppendA);
-    run.apply(Step::Sync);
-    let trace = run.vfs.trace();
-    let ctx = Ctx {
-        model: &run.model,
-        trace: &trace,
-        codec: SnapshotCodecKind::Json,
-        depth: Depth::Recovery,
-        disk: Disk::Memory,
-    };
-    let finding = Finding {
-        kinds: BTreeSet::from([kind]),
-        detail: "synthetic".into(),
-        codec: SnapshotCodecKind::Json,
-        policy: driver::POLICIES[1],
-        persistence: Persistence::Kill,
-        at: trace.len(),
-        inner: None,
-    };
-    let hyp = explain::explain(&ctx, &[Step::AppendA, Step::Sync], &finding);
-    let located = Located {
+/// A synthetic finding of `kind` on the healthy image of `[AppendA, Sync]`.
+fn synthetic_finding(kind: Kind) -> Located {
+    Located {
         steps: vec![Step::AppendA, Step::Sync],
-        finding,
-        hyp,
-    };
-    (located, hyp)
+        finding: Finding {
+            kinds: BTreeSet::from([kind]),
+            detail: "synthetic".into(),
+            persistence: Persistence::Kill,
+            inner: None,
+        },
+    }
 }
 
-/// Canary: a strict-POSIX INV-DUR-2 fixpoint finding is not H2's shape and
-/// must stay unexplained, not be attributed to the lost directory entry.
-#[test]
-fn inv_dur_2_canary_strict_posix_fixpoint_finding_is_unexplained() {
-    assert_eq!(classify_synthetic(Kind::OpenNotFixpoint).1, None);
-    assert_eq!(classify_synthetic(Kind::CrashInsideOpen).1, None);
-}
-
-/// Canary: a strict-POSIX recycle-ordering finding (no crash image) is
-/// unexplained.
-#[test]
-fn inv_dur_1_canary_strict_posix_non_image_finding_is_unexplained() {
-    assert_eq!(classify_synthetic(Kind::RecycleBeforePublication).1, None);
-}
-
-/// Canary: an image verdict that does not reproduce on the recorded trace
-/// (what a native-only failure looks like to the in-memory replay) is not H2.
-#[test]
-fn inv_dur_1_canary_strict_posix_irreproducible_finding_is_unexplained() {
-    assert_eq!(classify_synthetic(Kind::StateMismatch).1, None);
-}
-
-/// Canary: the sweep fails on an unexplained strict-POSIX finding.
+/// Canary: the sweep fails on any finding, naming its invariant.
 #[test]
 #[should_panic(expected = "unexplained findings")]
-fn inv_dur_2_canary_sweep_fails_on_an_unexplained_strict_posix_finding() {
-    let (located, _) = classify_synthetic(Kind::OpenNotFixpoint);
-    driver::assert_only_expected_failures(&[located], 3);
+fn inv_dur_2_canary_sweep_fails_on_a_finding() {
+    driver::assert_no_findings(&[synthetic_finding(Kind::OpenNotFixpoint)]);
 }
 
-/// The sequence's run and the first finding `explore` reports for it that
-/// the classifier attributes to `hyp`.
-fn listed_finding(steps: &[Step], hyp: Hyp, bound: &PersistenceBound) -> (Run, Finding) {
-    let found = explore(
-        steps,
-        SnapshotCodecKind::Json,
-        Disk::Memory,
-        bound,
-        Depth::Recovery,
-        &mut Seen::default(),
-    );
-    let finding = found
-        .into_iter()
-        .find(|l| l.hyp == Some(hyp))
-        .unwrap_or_else(|| panic!("{hyp:?} does not reproduce on {steps:?}"))
-        .finding;
-    let mut run = Run::on_memory(SnapshotCodecKind::Json);
-    for step in steps {
-        run.apply(*step);
-    }
-    (run, finding)
-}
-
-fn verdict(run: &Run, steps: &[Step], finding: &Finding) -> Option<Hyp> {
-    let trace = run.vfs.trace();
-    let ctx = Ctx {
-        model: &run.model,
-        trace: &trace,
-        codec: SnapshotCodecKind::Json,
-        depth: Depth::Fixpoint,
-        disk: Disk::Memory,
-    };
-    explain::explain(&ctx, steps, finding)
-}
-
-const H1_STEPS: [Step; 4] = [
-    Step::AppendA,
-    Step::RotateRelaxed,
-    Step::AppendA,
-    Step::Sync,
-];
-
-/// A finding that shows the hole image but carries a kind the hole defects
-/// never carry (a recovery that skips the hole *and* changes state again, or
-/// a bare state mismatch) is a new failure, not H1/H8.
+/// INV-DUR-3(3): a relaxed rotation followed by a barrier recovers the whole
+/// prefix — the barrier covers the closed segment before the active one.
 #[test]
-fn inv_dur_3_canary_a_hole_image_with_a_foreign_kind_is_not_h1() {
-    let (run, real) = listed_finding(&H1_STEPS, Hyp::H1, &PersistenceBound::default());
-    assert_eq!(verdict(&run, &H1_STEPS, &real), Some(Hyp::H1));
-    for extra in [
-        Kind::OpenNotFixpoint,
-        Kind::CrashInsideOpen,
-        Kind::OpenFailed,
+fn inv_dur_3_a_relaxed_rotation_recovers_the_durable_prefix() {
+    for steps in [
+        vec![
+            Step::AppendA,
+            Step::RotateRelaxed,
+            Step::AppendA,
+            Step::Sync,
+        ],
+        vec![
+            Step::AppendA,
+            Step::RotateRelaxed,
+            Step::AppendA,
+            Step::AppendA,
+            Step::Sync,
+        ],
+        vec![
+            Step::AppendA,
+            Step::RotateRelaxed,
+            Step::AppendA,
+            Step::Restart,
+            Step::Sync,
+        ],
     ] {
-        let mut finding = real.clone();
-        finding.kinds.insert(extra);
-        assert_eq!(verdict(&run, &H1_STEPS, &finding), None, "{extra:?}");
-    }
-    let mut no_hole = real.clone();
-    no_hole.kinds = BTreeSet::from([Kind::StateMismatch, Kind::BarrieredCommitLost]);
-    assert_eq!(verdict(&run, &H1_STEPS, &no_hole), None);
-}
-
-/// An INV-DUR-2 finding on the recovery open of a hole image (the open
-/// itself misbehaving) is never absorbed as H1 or H8, with or without an
-/// inner image.
-#[test]
-fn inv_dur_2_canary_a_fixpoint_finding_on_a_hole_image_is_not_h1() {
-    let (run, real) = listed_finding(&H1_STEPS, Hyp::H1, &PersistenceBound::default());
-    for kind in [Kind::OpenNotFixpoint, Kind::CrashInsideOpen] {
-        let mut finding = real.clone();
-        finding.kinds = BTreeSet::from([Kind::SuffixHole, kind]);
-        assert_eq!(verdict(&run, &H1_STEPS, &finding), None, "{kind:?}");
-        finding.inner = Some(kill_image(&run.vfs));
-        assert_eq!(verdict(&run, &H1_STEPS, &finding), None, "{kind:?} + inner");
+        assert_recovers_clean(&steps, &PersistenceBound::default());
     }
 }
 
-/// A hole needs the step that causes it: the same image shape from a
-/// sequence without a relaxed rotation (H1) or without a rotation after a
-/// restart (H8) is a new failure.
+/// INV-DUR-3(3): a restart adopts the active segment unsynced, so the next
+/// rotation barriers it before any later frame is synced.
 #[test]
-fn inv_dur_3_canary_a_defect_shape_without_its_enabling_step_is_not_listed() {
-    let bound = PersistenceBound::default();
-    let (run, real) = listed_finding(&H1_STEPS, Hyp::H1, &bound);
-    let plain = [Step::AppendA, Step::Rotate, Step::AppendA, Step::Sync];
-    assert_eq!(
-        verdict(&run, &plain, &real),
-        None,
-        "H1 without RotateRelaxed"
-    );
-    let h8_steps = [
-        Step::AppendA,
-        Step::Restart,
-        Step::Rotate,
-        Step::AppendA,
-        Step::Sync,
-    ];
-    let (run8, real8) = listed_finding(&h8_steps, Hyp::H8, &bound);
-    assert_eq!(verdict(&run8, &h8_steps, &real8), Some(Hyp::H8));
-    let no_rotation = [Step::AppendA, Step::Restart, Step::Sync];
-    assert_eq!(
-        verdict(&run8, &no_rotation, &real8),
-        None,
-        "H8 without a rotation"
-    );
-}
-
-/// Which persistence choices a class covers.
-#[derive(Clone, Copy)]
-enum Choice {
-    Any,
-    Torn,
-}
-
-/// Every finding of `steps` whose kinds are exactly `kinds` is the H1 hole.
-fn assert_class_is_h1(steps: &[Step], kinds: &BTreeSet<Kind>, choice: Choice) {
-    let found = explore(
-        steps,
-        SnapshotCodecKind::Json,
-        Disk::Memory,
-        &PersistenceBound::default(),
-        Depth::Recovery,
-        &mut Seen::default(),
-    );
-    let class: Vec<_> = found
-        .iter()
-        .filter(|l| &l.finding.kinds == kinds)
-        .filter(|l| match choice {
-            Choice::Any => true,
-            Choice::Torn => matches!(l.finding.persistence, Persistence::Torn { .. }),
-        })
-        .collect();
-    assert!(!class.is_empty(), "{steps:?} shows no {kinds:?} finding");
-    for located in class {
-        assert_eq!(located.hyp, Some(Hyp::H1), "{:?}", located.finding.detail);
+fn inv_dur_3_a_restart_then_rotation_recovers_the_durable_prefix() {
+    for steps in [
+        vec![
+            Step::AppendA,
+            Step::Restart,
+            Step::Rotate,
+            Step::AppendA,
+            Step::Sync,
+        ],
+        vec![
+            Step::AppendA,
+            Step::RotateRelaxed,
+            Step::Restart,
+            Step::AppendA,
+            Step::Sync,
+        ],
+    ] {
+        assert_recovers_clean(&steps, &PersistenceBound::default());
     }
-}
-
-/// Class: a relaxed rotation, then a live restart, then the barrier. The
-/// first commit sits in the old segment, which the relaxed rotation never
-/// barriered; the restart adopts only the new segment, and the barrier covers
-/// the second commit alone. The restart sits after the loss, so it is not H8
-/// (H8 needs a barriered rotation skipped *because of* the restart).
-#[test]
-fn inv_dur_3_a_relaxed_rotation_then_restart_hole_is_h1() {
-    let steps = [
-        Step::AppendA,
-        Step::RotateRelaxed,
-        Step::AppendA,
-        Step::Restart,
-        Step::Sync,
-    ];
-    assert_class_is_h1(
-        &steps,
-        &BTreeSet::from([
-            Kind::StateMismatch,
-            Kind::BarrieredCommitLost,
-            Kind::SuffixHole,
-        ]),
-        Choice::Any,
-    );
-}
-
-/// Class: a relaxed rotation and a torn tail before the barrier. The first
-/// commit is unbarriered in the old segment, the second is complete in the
-/// new one, the third is torn: recovery replays the second across the hole.
-/// No barrier has covered anything yet, so no `BarrieredCommitLost`.
-#[test]
-fn inv_dur_3_a_relaxed_rotation_hole_beneath_a_torn_tail_is_h1() {
-    let steps = [
-        Step::AppendA,
-        Step::RotateRelaxed,
-        Step::AppendA,
-        Step::AppendA,
-        Step::Sync,
-    ];
-    assert_class_is_h1(
-        &steps,
-        &BTreeSet::from([Kind::StateMismatch, Kind::SuffixHole]),
-        Choice::Torn,
-    );
 }
 
 /// Every codec the enumeration covers keeps its WAL where the model's path

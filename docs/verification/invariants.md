@@ -127,13 +127,12 @@ Checks:
   holds every later comparison to it; the commits above it and the LSN
   survive either way. A proof test plants a model that insists the pin
   advanced, and one that insists it did not, and shows a fixed seed
-  catches each. The relaxed rotation is not drawn (its listed defects
-  compose into images no expected-failure entry admits).
+  catches each. The relaxed rotation is not drawn.
 - `relate/relate-storage/tests/recovery_crash_exhaustive` (bounded-exhaustive
   crash model, ADR-0966): every crash image of every step sequence up to
   depth N, recovery against the model's own record; the cut tier continues
-  the sequence after a power cut (one test per tier). Known defects are
-  listed in `explain.rs` and may only shrink.
+  the sequence after a power cut (one test per tier). No defect is open, so
+  every finding fails the run.
 - `relate/relate/tests/integration/recovery_fails_closed.rs`: an
   undecodable WAL frame or an unsupported store version fails the open
   and leaves the segment bytes unchanged.
