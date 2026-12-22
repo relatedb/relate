@@ -14,8 +14,8 @@ use std::sync::Arc;
 use relate::{Connection, Database, OpenOptions, Value, ValueMap};
 use relate_test_support::rng::Rng;
 
-use crate::common::fixtures::local_file_url;
-use crate::property_roundtrip_perturbation::{read_seed, SeedOnPanic};
+use super::common::fixtures::local_file_url;
+use super::property_roundtrip_perturbation::{read_seed, SeedOnPanic};
 
 struct BatchEntities {
     merge_node_id: String,

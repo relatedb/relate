@@ -294,7 +294,7 @@ fn verify_all(
     assert_paid_rel(conn, "tx-0", Value::Int(5), 1);
     assert_paid_rel(conn, "tx-1", Value::Float(12.5), 2);
 
-    // Verify overwritten types: final type was List([10, 20, 30])
+    // Verify overwritten types: final type was List([10, 20, 30]) after `SET e = $m`
     for (kind, eid) in [
         (EntityKind::Node, targets.mutated_node_id),
         (EntityKind::Rel, targets.mutated_rel_id),
@@ -302,7 +302,10 @@ fn verify_all(
         let pattern = kind.pattern();
         let res = conn
             .query_with_params(
-                &format!("MATCH {pattern} WHERE elementId(e) = $id RETURN e.typed_key"),
+                &format!(
+                    "MATCH {pattern} WHERE elementId(e) = $id \
+                     RETURN e.typed_key, e.fresh_uninterned_k IS NULL, size(keys(e))"
+                ),
                 BTreeMap::from([("id".into(), Value::String(Arc::from(eid)))]),
             )
             .unwrap();
@@ -316,6 +319,8 @@ fn verify_all(
             "overwritten type check failed for {}",
             kind.name()
         );
+        assert_eq!(res.rows[0][1], Value::Bool(true));
+        assert_eq!(res.rows[0][2], Value::Int(1));
     }
 
     // Verify null removal: `null_target` is absent from properties(e) and is null
@@ -619,8 +624,9 @@ fn property_roundtrip_perturbation_nodes_and_rels_across_wal_and_checkpoint() {
             (EntityKind::Rel, &mutated_rel_id),
         ] {
             let pattern = kind.pattern();
-            let mut params = BTreeMap::new();
-            params.insert("id".into(), Value::String(Arc::from(target_id.as_str())));
+            let eid_param =
+                BTreeMap::from([("id".into(), Value::String(Arc::from(target_id.as_str())))]);
+            let mut params = eid_param.clone();
             params.insert("val".into(), Value::String(Arc::from("fresh_single")));
             conn.query_with_params(
                 &format!(
@@ -630,11 +636,25 @@ fn property_roundtrip_perturbation_nodes_and_rels_across_wal_and_checkpoint() {
             )
             .unwrap();
 
-            let mut add_map = BTreeMap::new();
-            add_map.insert("fresh_add_1".into(), Value::Int(777));
-            add_map.insert("fresh_add_2".into(), Value::Float(888.5));
-            let mut add_params = BTreeMap::new();
-            add_params.insert("id".into(), Value::String(Arc::from(target_id.as_str())));
+            // Verify SET e.k = $v immediately:
+            let chk_set_k = conn
+                .query_with_params(
+                    &format!(
+                        "MATCH {pattern} WHERE elementId(e) = $id RETURN e.fresh_uninterned_k"
+                    ),
+                    eid_param.clone(),
+                )
+                .unwrap();
+            assert_eq!(
+                chk_set_k.rows[0][0],
+                Value::String(Arc::from("fresh_single"))
+            );
+
+            let add_map = BTreeMap::from([
+                ("fresh_add_1".into(), Value::Int(777)),
+                ("fresh_add_2".into(), Value::Float(888.5)),
+            ]);
+            let mut add_params = eid_param.clone();
             add_params.insert("m".into(), Value::Map(Arc::new(ValueMap::from(add_map))));
             conn.query_with_params(
                 &format!("MATCH {pattern} WHERE elementId(e) = $id SET e += $m"),
@@ -642,24 +662,56 @@ fn property_roundtrip_perturbation_nodes_and_rels_across_wal_and_checkpoint() {
             )
             .unwrap();
 
-            // Re-set to exact final expected state
-            let mut rep_map = BTreeMap::new();
-            rep_map.insert(
+            // Verify SET e += $map immediately (retains previous property + adds map):
+            let chk_add_map = conn
+                .query_with_params(
+                    &format!("MATCH {pattern} WHERE elementId(e) = $id RETURN e.fresh_uninterned_k, e.fresh_add_1, e.fresh_add_2"),
+                    eid_param.clone(),
+                )
+                .unwrap();
+            assert_eq!(
+                chk_add_map.rows[0],
+                vec![
+                    Value::String(Arc::from("fresh_single")),
+                    Value::Int(777),
+                    Value::Float(888.5)
+                ]
+            );
+
+            // Re-set with SET e = $map (replaces all properties with map)
+            let rep_map = BTreeMap::from([(
                 "typed_key".into(),
                 Value::List(Arc::new(vec![
                     Value::Int(10),
                     Value::Int(20),
                     Value::Int(30),
                 ])),
-            );
-            let mut rep_params = BTreeMap::new();
-            rep_params.insert("id".into(), Value::String(Arc::from(target_id.as_str())));
+            )]);
+            let mut rep_params = eid_param.clone();
             rep_params.insert("m".into(), Value::Map(Arc::new(ValueMap::from(rep_map))));
             conn.query_with_params(
                 &format!("MATCH {pattern} WHERE elementId(e) = $id SET e = $m"),
                 rep_params,
             )
             .unwrap();
+
+            // Verify SET e = $map immediately (previous properties replaced, only typed_key remains):
+            let chk_rep = conn
+                .query_with_params(
+                    &format!("MATCH {pattern} WHERE elementId(e) = $id RETURN e.fresh_uninterned_k IS NULL, e.typed_key, size(keys(e))"),
+                    eid_param,
+                )
+                .unwrap();
+            assert_eq!(chk_rep.rows[0][0], Value::Bool(true));
+            assert_eq!(
+                chk_rep.rows[0][1],
+                Value::List(Arc::new(vec![
+                    Value::Int(10),
+                    Value::Int(20),
+                    Value::Int(30)
+                ]))
+            );
+            assert_eq!(chk_rep.rows[0][2], Value::Int(1));
         }
 
         struct ShrinkStep<'a> {
