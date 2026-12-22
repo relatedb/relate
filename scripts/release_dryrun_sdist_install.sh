@@ -22,9 +22,15 @@ else
 	trap 'rm -rf "$work"' EXIT
 fi
 
+# The run owns its outputs: a kept work directory may hold an earlier run's
+# sdist, which would otherwise count here.
+rm -rf "$work/dist"
 (cd "$root/surfaces/relate-python" && maturin sdist --out "$work/dist")
-sdists=("$work"/dist/*.tar.gz)
-if [ "${#sdists[@]}" -ne 1 ] || [ ! -f "${sdists[0]}" ]; then
+sdists=()
+for candidate in "$work"/dist/*.tar.gz; do
+	[ -f "$candidate" ] && sdists+=("$candidate")
+done
+if [ "${#sdists[@]}" -ne 1 ]; then
 	echo "release-dryrun-sdist: expected exactly one sdist, found ${#sdists[@]}" >&2
 	exit 1
 fi

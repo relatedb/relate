@@ -717,6 +717,17 @@ test-release-dryrun:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_release_dryrun_installer.py
 	$(PYTHON) $(CURDIR)/scripts/tests/test_release_dryrun_packages.py
 
+## test-release-dryrun-seeded: Seeded-failure proof for the heavy dry-run's
+##   archive-build and sdist-venv legs (ADR-0968, ADR-0971) — check-package.sh
+##   --verify fails on a crate whose archive lacks a file it reads and the
+##   default mode fails on an unversioned path dependency; the sdist install
+##   leg goes red on wrong rows, a missing build input, an unimportable
+##   package and zero or two sdists (needs cargo and a venv with pip; skips
+##   loudly without them unless RELATE_REQUIRE_TOOLS=1)
+test-release-dryrun-seeded:
+	sh $(CURDIR)/scripts/tests/test_check_package_verify.sh
+	$(PYTHON) $(CURDIR)/scripts/tests/test_release_dryrun_sdist_install.py
+
 ## test-sign-repo-metadata: The repository signing key suite — the
 ##   committed public key and fingerprint verify the committed fixture
 ##   signature, and sign-repo-metadata.sh signs, self-verifies and fails
@@ -871,7 +882,7 @@ test-perf-det-scripts:
 
 ## test-scripts: Every scripts/tests suite through one owner — the CI lanes
 ##   run this aggregate; membership is enforced by test_makefile_targets.sh
-test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-sign-repo-metadata \
+test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-release-dryrun-seeded test-sign-repo-metadata \
 	test-build-apt-repo test-android-aar test-common-sh test-stage-timing test-ca-patch-copies test-zizmor-ratchet test-cache-save-guard test-process-metrics test-advisories-new test-gitleaks-scan test-nextest-timing-report \
 	test-stage-setup-scripts \
 	test-baseline-scripts test-bolt-compat-scripts test-adr-scripts test-api-gate-scripts \

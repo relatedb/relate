@@ -24,6 +24,9 @@ on:
       - 'scripts/release_dryrun_installer.py'
       - 'scripts/tests/test_release_dryrun_installer.py'
       - 'scripts/check-package.sh'
+      - 'scripts/tests/test_check_package_verify.sh'
+      - 'scripts/tests/test_release_dryrun_sdist_install.py'
+      - 'scripts/tests/fixtures/check-package/**'
       - 'scripts/witness_scan.sh'
       - '.github/actions/witness-scan/**'
       - 'distribution/install.ps1'
@@ -79,6 +82,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust-ci
+      - name: Seeded failures for the archive-build gate
+        run: sh scripts/tests/test_check_package_verify.sh
+        env:
+          RELATE_REQUIRE_TOOLS: "1"
       - name: Package every published crate and build it from its archive
         run: scripts/check-package.sh --verify
 
@@ -94,6 +101,10 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust-ci
       - run: python3 -m pip install --quiet maturin
+      - name: Seeded failures for the sdist install leg
+        run: python3 scripts/tests/test_release_dryrun_sdist_install.py
+        env:
+          RELATE_REQUIRE_TOOLS: "1"
       - name: Build the sdist, install it into a clean venv, answer a query
         env:
           DRYRUN_SDIST_WORK: ${{ runner.temp }}/sdist-install

@@ -32,6 +32,8 @@ on:
       - '**/Cargo.toml'
       - 'Cargo.lock'
       - 'scripts/tests/test_release_dryrun_installer.py'
+      - 'scripts/tests/test_check_package_verify.sh'
+      - 'scripts/tests/fixtures/check-package/**'
       - 'scripts/tests/test_install_sh.sh'
       - 'scripts/tests/lib/install_sh_*.sh'
   workflow_dispatch:
@@ -77,6 +79,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust-ci
+      # The gate must fail when it should: a seeded unversioned path
+      # dependency and a seeded archive-only build failure (tiny
+      # zero-dependency fixture crates, offline).
+      - name: Seeded failures for the closure gate
+        run: sh scripts/tests/test_check_package_verify.sh
+        env:
+          RELATE_REQUIRE_TOOLS: "1"
       - name: Package the publish closure
         run: scripts/check-package.sh
 
