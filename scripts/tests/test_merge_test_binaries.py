@@ -16,6 +16,7 @@ import unittest
 
 from script_loader import ROOT, load
 
+remediation = load("remediation", ROOT / "scripts" / "remediation.py")
 merge = load("merge_test_binaries", ROOT / "scripts" / "merge-test-binaries.py")
 
 BINARY = merge.DEFAULT_BINARY
@@ -25,6 +26,23 @@ BINARY = merge.DEFAULT_BINARY
 # The glob is fixed-depth (`<group>/<crate>/tests/<binary>/main.rs` — every
 # workspace member sits at `<group>/<crate>/`), so a build tree cannot match
 # it: its paths are deeper and differently shaped.
+
+
+def separate_message(path: str, found) -> str:
+    """The failure text for a merged file the scan would keep separate: the
+    rule that matched, the first matching line, the fix, the escalation."""
+    if found is None:
+        return ""
+    return (
+        f"{path} would be kept separate: {found.reason}\n"
+        f"  first match, line {found.line_number}: {found.line}"
+        + remediation.block(
+            "test-binary layout",
+            "docs/testing/test-binaries.md (one shared binary per crate)",
+            found.rule.fix,
+            "the file must own the crate root and its own binary is not acceptable: ask the human driver",
+        )
+    )
 
 
 def crates() -> list[str]:
@@ -81,10 +99,38 @@ class LayoutTests(unittest.TestCase):
             plan = layout(crate)
             for stem in plan.existing:
                 with self.subTest(crate=crate, file=stem):
-                    self.assertIsNone(
-                        merge.isolation_reason((plan.target / f"{stem}.rs").read_text()),
-                        f"{crate}/tests/{BINARY}/{stem}.rs would be kept separate",
-                    )
+                    path = f"{crate}/tests/{BINARY}/{stem}.rs"
+                    found = merge.isolation((plan.target / f"{stem}.rs").read_text())
+                    self.assertIsNone(found, separate_message(path, found))
+
+
+class SeparateMessageTests(unittest.TestCase):
+    """The layout failure names the rule, the line and the fix, so a red run
+    is diagnosed from its text (a `use crate::support::{x}` once read as
+    nothing but 'would be kept separate')."""
+
+    def test_a_braced_crate_import_names_the_rule_the_line_and_the_fix(self):
+        text = "use crate::support::{open_db, Fixture};\n\n#[test]\nfn t() {}\n"
+        found = merge.isolation(text)
+        message = separate_message("relate/tests/integration/x.rs", found)
+        self.assertIn("it owns the test crate root", message)
+        self.assertIn("line 1: use crate::support::{open_db, Fixture};", message)
+        self.assertIn("import the helper module bare (`use crate::support;`)", message)
+        self.assertIn("refer to `support::item`", message)
+        self.assertIn("docs/testing/test-binaries.md", message)
+        self.assertIn("Escalate when:", message)
+
+    def test_the_reported_line_is_code_never_a_comment(self):
+        text = "// uses set_var in prose\nfn t() { std::env::set_var(\"A\", \"1\"); }\n"
+        found = merge.isolation(text)
+        self.assertEqual(found.line_number, 2)
+
+    def test_the_bare_form_is_not_kept_separate(self):
+        self.assertIsNone(merge.isolation("use crate::support;\n\nfn t() {}\n"))
+
+    def test_every_rule_has_a_fix(self):
+        for reason, rule in merge.ISOLATION_PATTERNS.items():
+            self.assertTrue(rule.fix, reason)
 
 
 class ReferenceRewriteTests(unittest.TestCase):
