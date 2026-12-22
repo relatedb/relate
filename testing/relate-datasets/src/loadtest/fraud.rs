@@ -696,7 +696,12 @@ pub fn assert_fraud_invariants(conn: &mut Connection) -> Result<()> {
                     )));
                 }
             };
-            let count = row[1].as_int().unwrap_or(0);
+            let count = row[1].as_int().ok_or_else(|| {
+                relate::Error::semantic(format!(
+                    "fraud invariant violated: expected integer transfer count, got {:?}",
+                    row[1]
+                ))
+            })?;
             if count > 0 && vol <= 0.0 {
                 return Err(relate::Error::semantic(format!(
                     "fraud invariant violated: expected positive volume for {count} transfers, got {vol}"

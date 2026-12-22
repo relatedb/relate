@@ -1,8 +1,11 @@
 //! Deterministic perturbation test covering node and relationship property
 //! round-trips across `CompactProps` boundaries (0..=129 properties, fresh
-//! uninterned keys, `{id, amount, ts}` shapes, diverse value types, varied
-//! label sets and relationship types) through in-memory reads, WAL-only
-//! reopen, and checkpoint reopen (ADR-0909, ADR-1007).
+//! uninterned keys, diverse value types, backtick-quoted names, Unicode
+//! names, case collisions, polymorphic types, type overwriting, null removals,
+//! SET mutations, REMOVE shrinking across boundaries 129 -> 64 -> 31 -> 3 -> 0,
+//! relationship RANGE/TEXT indexes, UNIQUE/EXISTENCE constraints, aggregations,
+//! second-connection reads, and read-only opens) through in-memory reads,
+//! WAL-only reopen, and checkpoint reopen (ADR-0909, ADR-1007, REL8-4102).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -10,16 +13,45 @@ use std::sync::Arc;
 use relate::{Connection, Database, Value, ValueMap};
 use relate_test_support::rng::Rng;
 
-const PROP_COUNTS: [usize; 14] = [0, 1, 2, 3, 7, 15, 16, 31, 32, 63, 64, 127, 128, 129];
+pub(crate) const PROP_COUNTS: [usize; 14] = [0, 1, 2, 3, 7, 15, 16, 31, 32, 63, 64, 127, 128, 129];
 
-struct SampleValues {
-    date: Value,
-    datetime: Value,
-    point: Value,
+pub(crate) fn read_seed() -> u64 {
+    match std::env::var("RELATE_PERTURB_SEED") {
+        Ok(s) => {
+            let trimmed = s.trim().replace('_', "");
+            if let Some(hex) = trimmed
+                .strip_prefix("0x")
+                .or_else(|| trimmed.strip_prefix("0X"))
+            {
+                u64::from_str_radix(hex, 16).expect("invalid hex in RELATE_PERTURB_SEED")
+            } else {
+                trimmed
+                    .parse::<u64>()
+                    .expect("invalid integer in RELATE_PERTURB_SEED")
+            }
+        }
+        Err(_) => 0xD1CE_CAFE_2026_1007,
+    }
+}
+
+pub(crate) fn install_seed_panic_hook(seed: u64) {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        eprintln!("\n=======================================================");
+        eprintln!("FAILURE: RELATE_PERTURB_SEED=0x{seed:016x}");
+        eprintln!("=======================================================\n");
+        prev(info);
+    }));
+}
+
+pub(crate) struct SampleValues {
+    pub(crate) date: Value,
+    pub(crate) datetime: Value,
+    pub(crate) point: Value,
 }
 
 impl SampleValues {
-    fn from_conn(conn: &mut Connection) -> Self {
+    pub(crate) fn from_conn(conn: &mut Connection) -> Self {
         let res = conn
             .query("RETURN date('2025-03-14'), datetime('2025-03-14T12:30:45Z'), point({x: 1.5, y: 2.5})")
             .unwrap();
@@ -31,7 +63,7 @@ impl SampleValues {
         }
     }
 
-    fn next_value(&self, rng: &mut Rng, seq: usize) -> Value {
+    pub(crate) fn next_value(&self, rng: &mut Rng, seq: usize) -> Value {
         match seq % 11 {
             0 => Value::Int((rng.next_u64() as i64) % 100_000 - 50_000),
             1 => Value::Int(if rng.below(2) == 0 {
@@ -69,20 +101,20 @@ impl SampleValues {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EntityKind {
+pub(crate) enum EntityKind {
     Node,
     Rel,
 }
 
 impl EntityKind {
-    fn pattern(self) -> &'static str {
+    pub(crate) fn pattern(self) -> &'static str {
         match self {
             Self::Node => "(e)",
             Self::Rel => "()-[e]->()",
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Node => "node",
             Self::Rel => "rel",
@@ -90,12 +122,12 @@ impl EntityKind {
     }
 }
 
-struct ExpectedEntity {
-    eid: String,
-    props: BTreeMap<String, Value>,
+pub(crate) struct ExpectedEntity {
+    pub(crate) eid: String,
+    pub(crate) props: BTreeMap<String, Value>,
 }
 
-fn create_entity(
+pub(crate) fn create_entity(
     conn: &mut Connection,
     query: &str,
     mut params: BTreeMap<String, Value>,
@@ -110,23 +142,46 @@ fn create_entity(
     ExpectedEntity { eid, props }
 }
 
+fn special_property_key(i: usize, prefix: &str) -> String {
+    match i {
+        0 => format!("prop with space_{prefix}"),
+        1 => format!("a-b.c_{prefix}"),
+        2 => format!("日本語_key_{prefix}"),
+        3 => format!("café_µ_{prefix}"),
+        4 => format!("Amount_{prefix}"),
+        5 => format!("amount_{prefix}"),
+        6 => format!("Id_{prefix}"),
+        7 => format!("id_{prefix}"),
+        other => format!("{prefix}_{other}"),
+    }
+}
+
 fn build_unique_props(
     rng: &mut Rng,
     samples: &SampleValues,
     prefix: &str,
     count: usize,
+    poly_value: Option<Value>,
 ) -> BTreeMap<String, Value> {
     let mut props = BTreeMap::new();
     for i in 0..count {
-        let suffix = rng.next_u64() & 0xFFFF;
-        let key = format!("{prefix}_{i}_{suffix:04x}");
-        let val = samples.next_value(rng, i);
+        let key = special_property_key(i, prefix);
+        let val = match i {
+            4 => Value::Int(100),
+            5 => Value::Int(200),
+            6 => Value::String(Arc::from("ID_UPPER")),
+            7 => Value::String(Arc::from("id_lower")),
+            _ => samples.next_value(rng, i),
+        };
         props.insert(key, val);
+    }
+    if let Some(pv) = poly_value {
+        props.insert("poly_key".to_string(), pv);
     }
     props
 }
 
-fn verify_entity(conn: &mut Connection, kind: EntityKind, entity: &ExpectedEntity) {
+pub(crate) fn verify_entity(conn: &mut Connection, kind: EntityKind, entity: &ExpectedEntity) {
     let pattern = kind.pattern();
     let kind_name = kind.name();
 
@@ -218,7 +273,22 @@ fn assert_paid_rel(conn: &mut Connection, id: &str, amount: Value, ts: i64) {
     );
 }
 
-fn verify_all(conn: &mut Connection, nodes: &[ExpectedEntity], rels: &[ExpectedEntity]) {
+struct MutatedEntities<'a> {
+    idx_rel_type: &'a str,
+    mutated_node_id: &'a str,
+    mutated_rel_id: &'a str,
+    null_node_id: &'a str,
+    null_rel_id: &'a str,
+    shrink_node_id: &'a str,
+    shrink_rel_id: &'a str,
+}
+
+fn verify_all(
+    conn: &mut Connection,
+    nodes: &[ExpectedEntity],
+    rels: &[ExpectedEntity],
+    targets: &MutatedEntities<'_>,
+) {
     for n in nodes {
         verify_entity(conn, EntityKind::Node, n);
     }
@@ -227,33 +297,184 @@ fn verify_all(conn: &mut Connection, nodes: &[ExpectedEntity], rels: &[ExpectedE
     }
     assert_paid_rel(conn, "tx-0", Value::Int(5), 1);
     assert_paid_rel(conn, "tx-1", Value::Float(12.5), 2);
+
+    // Verify overwritten types: final type was List([10, 20, 30])
+    for (kind_str, eid) in [
+        ("node", targets.mutated_node_id),
+        ("rel", targets.mutated_rel_id),
+    ] {
+        let pattern = if kind_str == "node" {
+            "(e)"
+        } else {
+            "()-[e]->()"
+        };
+        let res = conn
+            .query_with_params(
+                &format!("MATCH {pattern} WHERE elementId(e) = $id RETURN e.typed_key"),
+                BTreeMap::from([("id".into(), Value::String(Arc::from(eid)))]),
+            )
+            .unwrap();
+        assert_eq!(
+            res.rows[0][0],
+            Value::List(Arc::new(vec![
+                Value::Int(10),
+                Value::Int(20),
+                Value::Int(30)
+            ])),
+            "overwritten type check failed for {kind_str}"
+        );
+    }
+
+    // Verify null removal: `null_target` is absent from properties(e) and is null
+    for (kind_str, eid) in [("node", targets.null_node_id), ("rel", targets.null_rel_id)] {
+        let pattern = if kind_str == "node" {
+            "(e)"
+        } else {
+            "()-[e]->()"
+        };
+        let res = conn
+            .query_with_params(
+                &format!(
+                    "MATCH {pattern} WHERE elementId(e) = $id \
+                     RETURN e.null_target IS NULL, e.kept_prop, properties(e)"
+                ),
+                BTreeMap::from([("id".into(), Value::String(Arc::from(eid)))]),
+            )
+            .unwrap();
+        assert_eq!(res.rows[0][0], Value::Bool(true));
+        assert_eq!(res.rows[0][1], Value::String(Arc::from("stay")));
+        let Value::Map(map) = &res.rows[0][2] else {
+            panic!("expected map");
+        };
+        assert!(!map.contains_key("null_target"), "key was not removed");
+        assert_eq!(
+            map.get("kept_prop"),
+            Some(&Value::String(Arc::from("stay")))
+        );
+    }
+
+    // Verify shrunken entities (129 -> 0): properties are completely empty
+    for (kind_str, eid) in [
+        ("node", targets.shrink_node_id),
+        ("rel", targets.shrink_rel_id),
+    ] {
+        let pattern = if kind_str == "node" {
+            "(e)"
+        } else {
+            "()-[e]->()"
+        };
+        let res = conn
+            .query_with_params(
+                &format!("MATCH {pattern} WHERE elementId(e) = $id RETURN properties(e), e.sk_0"),
+                BTreeMap::from([("id".into(), Value::String(Arc::from(eid)))]),
+            )
+            .unwrap();
+        let Value::Map(map) = &res.rows[0][0] else {
+            panic!("expected map");
+        };
+        assert!(
+            map.is_empty(),
+            "shrunken entity {kind_str} properties not empty: {map:?}"
+        );
+        assert_eq!(res.rows[0][1], Value::Null);
+    }
+
+    // Verify relationship RANGE index, TEXT index, UNIQUE constraint, sum, order
+    let idx_rel = targets.idx_rel_type;
+    let range_eq = conn
+        .query(&format!(
+            "MATCH ()-[r:{idx_rel}]->() WHERE r.num_idx = 30 RETURN count(r)"
+        ))
+        .unwrap();
+    assert_eq!(range_eq.rows, vec![vec![Value::Int(1)]]);
+
+    let range_gte = conn
+        .query(&format!(
+            "MATCH ()-[r:{idx_rel}]->() WHERE r.num_idx >= 30 RETURN count(r)"
+        ))
+        .unwrap();
+    assert_eq!(range_gte.rows, vec![vec![Value::Int(3)]]);
+
+    let text_contains = conn
+        .query(&format!(
+            "MATCH ()-[r:{idx_rel}]->() WHERE r.text_idx CONTAINS 'query' RETURN count(r)"
+        ))
+        .unwrap();
+    assert_eq!(text_contains.rows, vec![vec![Value::Int(3)]]);
+
+    let agg_res = conn
+        .query(&format!(
+            "MATCH ()-[r:{idx_rel}]->() RETURN sum(r.num_idx), count(r)"
+        ))
+        .unwrap();
+    // 10 + 20 + 30 + 40 + 50 = 150
+    assert_eq!(agg_res.rows, vec![vec![Value::Int(150), Value::Int(5)]]);
+
+    let order_res = conn
+        .query(&format!(
+            "MATCH ()-[r:{idx_rel}]->() RETURN r.num_idx ORDER BY r.num_idx DESC"
+        ))
+        .unwrap();
+    assert_eq!(
+        order_res.rows,
+        vec![
+            vec![Value::Int(50)],
+            vec![Value::Int(40)],
+            vec![Value::Int(30)],
+            vec![Value::Int(20)],
+            vec![Value::Int(10)]
+        ]
+    );
 }
 
 #[test]
 fn property_roundtrip_perturbation_nodes_and_rels_across_wal_and_checkpoint() {
+    let seed = read_seed();
+    install_seed_panic_hook(seed);
+    eprintln!("RELATE_PERTURB_SEED=0x{seed:016x}");
+
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("db").to_str().unwrap().to_string();
 
-    let mut rng = Rng(0xD1CE_CAFE_2026_1007);
-    let label_sets: [&str; 4] = ["", ":L0", ":L0:L1", ":L0:L1:L2:L3"];
+    let mut rng = Rng(seed);
+
+    // Randomize node labels and relationship types per run from the seed
+    let label_salt = rng.next_u64() & 0xFFFF;
+    let rel_salt = rng.next_u64() & 0xFFFF;
+    let label_sets: [String; 4] = [
+        "".to_string(),
+        format!(":L_{label_salt:04x}_0"),
+        format!(":L_{label_salt:04x}_0:L_{label_salt:04x}_1"),
+        format!(
+            ":L_{label_salt:04x}_0:L_{label_salt:04x}_1:L_{label_salt:04x}_2:L_{label_salt:04x}_3"
+        ),
+    ];
+    let idx_rel_type = format!("REL_IDX_{rel_salt:04x}");
+
     let mut nodes: Vec<ExpectedEntity> = Vec::new();
     let mut rels: Vec<ExpectedEntity> = Vec::new();
 
-    // Stage 1: Create all entities and verify in-memory reads.
+    let mutated_node_id: String;
+    let mutated_rel_id: String;
+    let null_node_id: String;
+    let null_rel_id: String;
+    let shrink_node_id: String;
+    let shrink_rel_id: String;
+
+    // Stage 1: Create all entities, apply all mutations, and verify in-memory reads.
     {
         let db = Database::open(&path).unwrap();
         let mut conn = db.connect().unwrap();
         let samples = SampleValues::from_conn(&mut conn);
 
-        // Anchor nodes for relationships (0 properties so `id`/`amount`/`ts` stay uninterned).
+        // Anchor nodes for relationships.
         let anchor_res = conn
             .query("CREATE (a), (b) RETURN elementId(a), elementId(b)")
             .unwrap();
         let anchor_a = anchor_res.rows[0][0].as_string().unwrap().to_string();
         let anchor_b = anchor_res.rows[0][1].as_string().unwrap().to_string();
 
-        // Create `{id, amount, ts}` relationships FIRST (Int and Float amount) while
-        // no other entity has interned `"id"`, `"amount"`, or `"ts"`.
+        // Create `{id, amount, ts}` relationships FIRST.
         for (idx, amount) in [Value::Int(5), Value::Float(12.5)].into_iter().enumerate() {
             let props = BTreeMap::from([
                 (
@@ -275,10 +496,26 @@ fn property_roundtrip_perturbation_nodes_and_rels_across_wal_and_checkpoint() {
             ));
         }
 
-        // Create nodes spanning 0..=129 properties and 0/1/2/4 labels.
+        // Create nodes spanning 0..=129 properties and randomized labels.
+        // Include polymorphic `poly_key` values across entities.
+        let poly_node_vals = [
+            Some(Value::Int(1001)),
+            Some(Value::String(Arc::from("node_poly_string"))),
+            Some(Value::Float(42.125)),
+            Some(Value::List(Arc::new(vec![
+                Value::Int(1),
+                Value::Int(2),
+                Value::Int(3),
+            ]))),
+        ];
         for (idx, &count) in PROP_COUNTS.iter().enumerate() {
-            let props = build_unique_props(&mut rng, &samples, &format!("nk{idx}"), count);
-            let labels = label_sets[idx % label_sets.len()];
+            let poly = if idx < poly_node_vals.len() {
+                poly_node_vals[idx].clone()
+            } else {
+                None
+            };
+            let props = build_unique_props(&mut rng, &samples, &format!("nk{idx}"), count, poly);
+            let labels = &label_sets[idx % label_sets.len()];
             nodes.push(create_entity(
                 &mut conn,
                 &format!("CREATE (n{labels} $props) RETURN elementId(n)"),
@@ -287,10 +524,24 @@ fn property_roundtrip_perturbation_nodes_and_rels_across_wal_and_checkpoint() {
             ));
         }
 
-        // Create relationships spanning 0..=129 properties and varied relationship types.
+        // Create relationships spanning 0..=129 properties and randomized types.
+        let poly_rel_vals = [
+            Some(Value::Int(-2002)),
+            Some(Value::String(Arc::from("rel_poly_string"))),
+            Some(Value::Float(-88.5)),
+            Some(Value::List(Arc::new(vec![
+                Value::Float(0.5),
+                Value::Float(1.5),
+            ]))),
+        ];
         for (idx, &count) in PROP_COUNTS.iter().enumerate() {
-            let props = build_unique_props(&mut rng, &samples, &format!("rk{idx}"), count);
-            let rel_type = format!("REL_T{}", idx % 5);
+            let poly = if idx < poly_rel_vals.len() {
+                poly_rel_vals[idx].clone()
+            } else {
+                None
+            };
+            let props = build_unique_props(&mut rng, &samples, &format!("rk{idx}"), count, poly);
+            let rel_type = format!("REL_{rel_salt:04x}_{}", idx % 5);
             let mut params = BTreeMap::new();
             params.insert("a".into(), Value::String(Arc::from(anchor_a.as_str())));
             params.insert("b".into(), Value::String(Arc::from(anchor_b.as_str())));
@@ -305,14 +556,333 @@ fn property_roundtrip_perturbation_nodes_and_rels_across_wal_and_checkpoint() {
             ));
         }
 
-        verify_all(&mut conn, &nodes, &rels);
+        fn set_typed_sequence(conn: &mut Connection, eid: &str, is_node: bool) {
+            let pattern = if is_node { "(e)" } else { "()-[e]->()" };
+            for v in [
+                Value::String(Arc::from("converted string")),
+                Value::Float(99.5),
+                Value::Bool(true),
+                Value::List(Arc::new(vec![
+                    Value::Int(10),
+                    Value::Int(20),
+                    Value::Int(30),
+                ])),
+            ] {
+                let mut params = BTreeMap::new();
+                params.insert("id".into(), Value::String(Arc::from(eid)));
+                params.insert("v".into(), v);
+                conn.query_with_params(
+                    &format!("MATCH {pattern} WHERE elementId(e) = $id SET e.typed_key = $v"),
+                    params,
+                )
+                .unwrap();
+            }
+        }
+
+        // 1. Overwrite an existing key with different types:
+        // Int -> String -> Float -> Bool -> List
+        let n_mut = conn
+            .query("CREATE (n {typed_key: 10}) RETURN elementId(n)")
+            .unwrap();
+        mutated_node_id = n_mut.rows[0][0].as_string().unwrap().to_string();
+        set_typed_sequence(&mut conn, &mutated_node_id, true);
+
+        let r_mut = conn
+            .query("CREATE ()-[r:MUT_REL {typed_key: 10}]->() RETURN elementId(r)")
+            .unwrap();
+        mutated_rel_id = r_mut.rows[0][0].as_string().unwrap().to_string();
+        set_typed_sequence(&mut conn, &mutated_rel_id, false);
+
+        // 2. Setting a key to null (SET e.k = null):
+        let n_null = conn
+            .query(
+                "CREATE (n {null_target: 'to be removed', kept_prop: 'stay'}) RETURN elementId(n)",
+            )
+            .unwrap();
+        null_node_id = n_null.rows[0][0].as_string().unwrap().to_string();
+        conn.query_with_params(
+            "MATCH (n) WHERE elementId(n) = $id SET n.null_target = null",
+            BTreeMap::from([("id".into(), Value::String(Arc::from(null_node_id.as_str())))]),
+        )
+        .unwrap();
+
+        let r_null = conn
+            .query(
+                "CREATE ()-[r:NULL_REL {null_target: 'to be removed', kept_prop: 'stay'}]->() \
+                 RETURN elementId(r)",
+            )
+            .unwrap();
+        null_rel_id = r_null.rows[0][0].as_string().unwrap().to_string();
+        conn.query_with_params(
+            "MATCH ()-[r]->() WHERE elementId(r) = $id SET r.null_target = null",
+            BTreeMap::from([("id".into(), Value::String(Arc::from(null_rel_id.as_str())))]),
+        )
+        .unwrap();
+
+        // 3. SET e.k = $v, SET e += $map, SET e = $map with fresh uninterned property names:
+        for (kind_str, target_id) in [("node", &mutated_node_id), ("rel", &mutated_rel_id)] {
+            let pattern = if kind_str == "node" {
+                "(e)"
+            } else {
+                "()-[e]->()"
+            };
+            let mut params = BTreeMap::new();
+            params.insert("id".into(), Value::String(Arc::from(target_id.as_str())));
+            params.insert("val".into(), Value::String(Arc::from("fresh_single")));
+            conn.query_with_params(
+                &format!(
+                    "MATCH {pattern} WHERE elementId(e) = $id SET e.fresh_uninterned_k = $val"
+                ),
+                params,
+            )
+            .unwrap();
+
+            let mut add_map = BTreeMap::new();
+            add_map.insert("fresh_add_1".into(), Value::Int(777));
+            add_map.insert("fresh_add_2".into(), Value::Float(888.5));
+            let mut add_params = BTreeMap::new();
+            add_params.insert("id".into(), Value::String(Arc::from(target_id.as_str())));
+            add_params.insert("m".into(), Value::Map(Arc::new(ValueMap::from(add_map))));
+            conn.query_with_params(
+                &format!("MATCH {pattern} WHERE elementId(e) = $id SET e += $m"),
+                add_params,
+            )
+            .unwrap();
+
+            // Re-set to exact final expected state
+            let mut rep_map = BTreeMap::new();
+            rep_map.insert(
+                "typed_key".into(),
+                Value::List(Arc::new(vec![
+                    Value::Int(10),
+                    Value::Int(20),
+                    Value::Int(30),
+                ])),
+            );
+            let mut rep_params = BTreeMap::new();
+            rep_params.insert("id".into(), Value::String(Arc::from(target_id.as_str())));
+            rep_params.insert("m".into(), Value::Map(Arc::new(ValueMap::from(rep_map))));
+            conn.query_with_params(
+                &format!("MATCH {pattern} WHERE elementId(e) = $id SET e = $m"),
+                rep_params,
+            )
+            .unwrap();
+        }
+
+        struct ShrinkStep<'a> {
+            remove_clause: &'a str,
+            removed_sample_key: &'a str,
+            remaining_key: Option<&'a str>,
+            remaining_val: Option<Value>,
+            expected_len: i64,
+        }
+
+        fn shrink_boundary(conn: &mut Connection, eid: &str, is_node: bool, step: &ShrinkStep<'_>) {
+            let pattern = if is_node { "(e)" } else { "()-[e]->()" };
+            conn.query_with_params(
+                &format!(
+                    "MATCH {pattern} WHERE elementId(e) = $id REMOVE {}",
+                    step.remove_clause
+                ),
+                BTreeMap::from([("id".into(), Value::String(Arc::from(eid)))]),
+            )
+            .unwrap();
+            let query_str = if let Some(rk) = step.remaining_key {
+                format!(
+                    "MATCH {pattern} WHERE elementId(e) = $id \
+                     RETURN e.`{}` IS NULL, e.`{rk}`, size(keys(e))",
+                    step.removed_sample_key
+                )
+            } else {
+                format!(
+                    "MATCH {pattern} WHERE elementId(e) = $id \
+                     RETURN e.`{}` IS NULL, properties(e), size(keys(e))",
+                    step.removed_sample_key
+                )
+            };
+            let check = conn
+                .query_with_params(
+                    &query_str,
+                    BTreeMap::from([("id".into(), Value::String(Arc::from(eid)))]),
+                )
+                .unwrap();
+            assert_eq!(check.rows[0][0], Value::Bool(true));
+            if let Some(ref rv) = step.remaining_val {
+                assert_eq!(&check.rows[0][1], rv);
+            }
+            assert_eq!(check.rows[0][2], Value::Int(step.expected_len));
+        }
+
+        let mut shrink_props = BTreeMap::new();
+        for i in 0..129 {
+            shrink_props.insert(format!("sk_{i}"), Value::Int(i as i64));
+        }
+        let s_n = create_entity(
+            &mut conn,
+            "CREATE (n $props) RETURN elementId(n)",
+            BTreeMap::new(),
+            shrink_props.clone(),
+        );
+        shrink_node_id = s_n.eid;
+
+        let mut s_rel_params = BTreeMap::new();
+        s_rel_params.insert("a".into(), Value::String(Arc::from(anchor_a.as_str())));
+        s_rel_params.insert("b".into(), Value::String(Arc::from(anchor_b.as_str())));
+        let s_r = create_entity(
+            &mut conn,
+            "MATCH (a), (b) WHERE elementId(a) = $a AND elementId(b) = $b \
+             CREATE (a)-[r:SHRINK_REL $props]->(b) RETURN elementId(r)",
+            s_rel_params,
+            shrink_props,
+        );
+        shrink_rel_id = s_r.eid;
+
+        // Shrink boundaries 129 -> 64 -> 31 -> 3 -> 0:
+        let rem_64_128 = (64..129)
+            .map(|i| format!("e.sk_{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let rem_31_63 = (31..64)
+            .map(|i| format!("e.sk_{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let rem_3_30 = (3..31)
+            .map(|i| format!("e.sk_{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        let steps = [
+            ShrinkStep {
+                remove_clause: &rem_64_128,
+                removed_sample_key: "sk_64",
+                remaining_key: Some("sk_63"),
+                remaining_val: Some(Value::Int(63)),
+                expected_len: 64,
+            },
+            ShrinkStep {
+                remove_clause: &rem_31_63,
+                removed_sample_key: "sk_31",
+                remaining_key: Some("sk_30"),
+                remaining_val: Some(Value::Int(30)),
+                expected_len: 31,
+            },
+            ShrinkStep {
+                remove_clause: &rem_3_30,
+                removed_sample_key: "sk_3",
+                remaining_key: Some("sk_2"),
+                remaining_val: Some(Value::Int(2)),
+                expected_len: 3,
+            },
+            ShrinkStep {
+                remove_clause: "e.sk_0, e.sk_1, e.sk_2",
+                removed_sample_key: "sk_0",
+                remaining_key: None,
+                remaining_val: None,
+                expected_len: 0,
+            },
+        ];
+
+        for (is_node, eid) in [(true, &shrink_node_id), (false, &shrink_rel_id)] {
+            for step in &steps {
+                shrink_boundary(&mut conn, eid, is_node, step);
+            }
+        }
+
+        // 5. Relationship RANGE index, TEXT index, UNIQUE constraint, EXISTENCE constraint:
+        conn.query(&format!(
+            "CREATE RANGE INDEX r_range_idx IF NOT EXISTS FOR ()-[r:{idx_rel_type}]-() ON (r.num_idx)"
+        ))
+        .unwrap();
+        conn.query(&format!(
+            "CREATE TEXT INDEX r_text_idx IF NOT EXISTS FOR ()-[r:{idx_rel_type}]-() ON (r.text_idx)"
+        ))
+        .unwrap();
+        conn.query(&format!(
+            "CREATE CONSTRAINT r_uniq_c IF NOT EXISTS FOR ()-[r:{idx_rel_type}]-() REQUIRE r.uniq_idx IS UNIQUE"
+        ))
+        .unwrap();
+        conn.query(&format!(
+            "CREATE CONSTRAINT r_exist_c IF NOT EXISTS FOR ()-[r:{idx_rel_type}]-() REQUIRE r.exist_idx IS NOT NULL"
+        ))
+        .unwrap();
+
+        for i in 1..=5 {
+            let text_val = if i % 2 == 1 {
+                format!("query sample text {i}")
+            } else {
+                format!("other content {i}")
+            };
+            let mut params = BTreeMap::new();
+            params.insert("a".into(), Value::String(Arc::from(anchor_a.as_str())));
+            params.insert("b".into(), Value::String(Arc::from(anchor_b.as_str())));
+            params.insert("num".into(), Value::Int((i * 10) as i64));
+            params.insert("text".into(), Value::String(Arc::from(text_val)));
+            params.insert("uniq".into(), Value::String(Arc::from(format!("u_{i}"))));
+            params.insert("exist".into(), Value::Int(i as i64));
+            conn.query_with_params(
+                &format!(
+                    "MATCH (a), (b) WHERE elementId(a) = $a AND elementId(b) = $b \
+                     CREATE (a)-[r:{idx_rel_type} {{num_idx: $num, text_idx: $text, uniq_idx: $uniq, exist_idx: $exist}}]->(b)"
+                ),
+                params,
+            )
+            .unwrap();
+        }
+
+        // Verify duplicate constraint rejection:
+        let dup_attempt = conn.query_with_params(
+            &format!(
+                "MATCH (a), (b) WHERE elementId(a) = $a AND elementId(b) = $b \
+                 CREATE (a)-[r:{idx_rel_type} {{num_idx: 999, text_idx: 'dup', uniq_idx: 'u_1', exist_idx: 1}}]->(b)"
+            ),
+            BTreeMap::from([
+                ("a".into(), Value::String(Arc::from(anchor_a.as_str()))),
+                ("b".into(), Value::String(Arc::from(anchor_b.as_str()))),
+            ]),
+        );
+        assert!(
+            dup_attempt.is_err(),
+            "duplicate unique constraint must be rejected"
+        );
+
+        let targets = MutatedEntities {
+            idx_rel_type: &idx_rel_type,
+            mutated_node_id: &mutated_node_id,
+            mutated_rel_id: &mutated_rel_id,
+            null_node_id: &null_node_id,
+            null_rel_id: &null_rel_id,
+            shrink_node_id: &shrink_node_id,
+            shrink_rel_id: &shrink_rel_id,
+        };
+
+        // Verify in-memory reads across all entities
+        verify_all(&mut conn, &nodes, &rels, &targets);
+
+        // Second connection check on the open database
+        let mut conn2 = db.connect().unwrap();
+        verify_all(&mut conn2, &nodes, &rels, &targets);
     }
+
+    let targets = MutatedEntities {
+        idx_rel_type: &idx_rel_type,
+        mutated_node_id: &mutated_node_id,
+        mutated_rel_id: &mutated_rel_id,
+        null_node_id: &null_node_id,
+        null_rel_id: &null_rel_id,
+        shrink_node_id: &shrink_node_id,
+        shrink_rel_id: &shrink_rel_id,
+    };
 
     // Stage 2: Reopen from WAL only, verify every entity, then checkpoint.
     {
         let db = Database::open(&path).unwrap();
         let mut conn = db.connect().unwrap();
-        verify_all(&mut conn, &nodes, &rels);
+        verify_all(&mut conn, &nodes, &rels, &targets);
+
+        // Second connection on WAL reopen
+        let mut conn2 = db.connect().unwrap();
+        verify_all(&mut conn2, &nodes, &rels, &targets);
+
         let cp = conn.query("CALL db.checkpoint()").unwrap();
         assert_eq!(cp.rows[0][0], Value::Bool(true));
     }
@@ -321,6 +891,13 @@ fn property_roundtrip_perturbation_nodes_and_rels_across_wal_and_checkpoint() {
     {
         let db = Database::open(&path).unwrap();
         let mut conn = db.connect().unwrap();
-        verify_all(&mut conn, &nodes, &rels);
+        verify_all(&mut conn, &nodes, &rels, &targets);
+    }
+
+    // Stage 4: Read-only open (Database::open_read_only(&path)) and verify all entities.
+    {
+        let ro_db = Database::open_read_only(&path).unwrap();
+        let mut ro_conn = ro_db.connect().unwrap();
+        verify_all(&mut ro_conn, &nodes, &rels, &targets);
     }
 }

@@ -210,7 +210,7 @@ impl KeySpec {
     /// relationship twin of [`KeySpec::live_node_tuple`]. Relationship
     /// constraints have no backing-index postings at all, so this map is
     /// their only exact committed-state probe.
-    fn live_rel_tuple(&self, _interner: &Interner, rel: &LiveRel) -> Option<KeyTuple> {
+    fn live_rel_tuple(&self, rel: &LiveRel) -> Option<KeyTuple> {
         let SpecSide::Rel { type_id } = self.side else {
             return None;
         };
@@ -613,7 +613,7 @@ impl Graph {
                 let Some(live) = super::live_version(vers) else {
                     return;
                 };
-                if let Some(tuple) = spec.live_rel_tuple(&self.interner, live.live) {
+                if let Some(tuple) = spec.live_rel_tuple(live.live) {
                     holders.entry(tuple).or_default().push(EntityId::Rel(id));
                 }
             });
