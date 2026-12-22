@@ -28,6 +28,9 @@ If you've already fixed something, open an issue with:
 2. **Your fix** — paste the diff (`git diff`), or link the branch in your fork.
 
 A maintainer applies it and credits you with a `Co-authored-by` line.
+Every report that is fixed is also credited by GitHub handle in the notes
+of the release that ships the fix. If you would rather not be named,
+say so in your issue.
 Example: [#193](https://github.com/relatedb/relate/issues/193) described a
 docs fix across 13 files, and it was merged within a day.
 

@@ -1,0 +1,6 @@
+# GitHub logins never credited in the release notes' reporter thank-you:
+# the maintainers (their own issues are not outside reports), and anyone
+# who asked in their issue not to be named. One login per line, `#` comments.
+# Maintainers
+jexp
+oskarhane

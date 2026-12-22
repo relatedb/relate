@@ -649,6 +649,24 @@ Process, not code shape:
   into the released section as maintainer record, and the release-notes
   generator treats it as Internal-rollup source only, never as
   release-notes material
+- **Credit the reporter** (ADR-1016) — there are no outside pull requests,
+  so a report is the contribution, and two things recognise it:
+  - **Release notes, automatic.** The release-notes run ends with a
+    `## Thank you to our reporters` block (how many issues, how many
+    people, `@handle: #N` per person), built by
+    `.github/scripts/release-notes-thanks.sh` from issues **closed as
+    completed** between the previous tag and this one. So close a fixed
+    issue as *completed* and a declined or duplicate one as *not planned*
+    — the close reason is the whole input. `.github/release-notes-thanks-exclude.txt`
+    lists who is never credited: add a new maintainer there, and a reporter
+    who asks (in their issue) not to be named
+  - **`Co-authored-by`, by judgment.** When the reporter supplied the
+    diff, the failing test or the root cause the fix is built on, the
+    fixing PR's squashed commit carries
+    `Co-authored-by: <name> <<id>+<login>@users.noreply.github.com>`
+    (`gh api users/<login> -q .id` for the id). A report that only
+    described the symptom is credited in the notes, not in a trailer.
+    Never invent an email address
 - **Read the `changelog:` label before merging** — the pr-classify Action
   labels every PR (drafts included) `changelog:none|internal|user-facing`
   from the diff itself, the same three-way split as the fragment kinds

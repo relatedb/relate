@@ -236,6 +236,21 @@ jobs:
             "${PREV_TAG}" "${RELEASE_TAG}" target/release-notes/corpus.md
           echo "[release-notes] usage corpus: $(wc -l < target/release-notes/corpus.md) lines"
 
+      - name: Build the reporter thank-you block
+        # Deterministic, no model: the people whose issues were closed as
+        # completed in the tag range, by handle and issue number
+        # (release-notes-thanks.sh). Built here in the trusted zone, into
+        # RUNNER_TEMP — outside target/release-notes/, the one directory
+        # the agent may write — and appended to the notes at the prepend
+        # step, so the agent can neither edit it nor see it, and no issue
+        # title reaches the release body.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/release-notes-thanks.sh \
+            "${PREV_TAG}" "${RELEASE_TAG}" "${RUNNER_TEMP}/thanks.md"
+          cat "${RUNNER_TEMP}/thanks.md"
+
       - name: Verify Fireworks API key
         env:
           FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
@@ -428,7 +443,14 @@ jobs:
           # text policy: body file + notes file in, merged body file out. The
           # workflow keeps the gh release view/edit orchestration.
           gh release view "${RELEASE_TAG}" --json body -q '.body' > /tmp/current-body.md
-          .github/scripts/release-notes-prepend.sh /tmp/current-body.md target/release-notes/notes.md /tmp/release-body.md
+          # The reporter thank-you block (possibly empty) closes the
+          # generated notes; the prepend script sees one notes file.
+          cp target/release-notes/notes.md /tmp/notes-with-thanks.md
+          if [ -s "${RUNNER_TEMP}/thanks.md" ]; then
+            printf '\n' >> /tmp/notes-with-thanks.md
+            cat "${RUNNER_TEMP}/thanks.md" >> /tmp/notes-with-thanks.md
+          fi
+          .github/scripts/release-notes-prepend.sh /tmp/current-body.md /tmp/notes-with-thanks.md /tmp/release-body.md
           gh release edit "${RELEASE_TAG}" --notes-file /tmp/release-body.md
           echo "[release-notes] GitHub release ${RELEASE_TAG} updated"
 

@@ -35,7 +35,7 @@ write_gh_stub() {
       # inject the GH_STUB_FAIL guard for that subcommand right after it.
       # The guard stays keyed on the bare subcommand word (list, view, …)
       # — the pre-existing contract the suites set GH_STUB_FAIL against.
-      if [[ "$line" =~ ^[[:space:]]*\"(release|pr)\ ([a-z]+)\"\)$ ]]; then
+      if [[ "$line" =~ ^[[:space:]]*\"(release|pr|issue)\ ([a-z]+)\"\)$ ]]; then
         printf '    [ "${GH_STUB_FAIL:-}" != "%s" ] || { echo "gh stub: simulated %s failure" >&2; exit 1; }\n' \
           "${BASH_REMATCH[2]}" "${BASH_REMATCH[2]}"
       fi

@@ -137,3 +137,8 @@ become load-bearing for highlights, so they are worth writing well.
   fragment — and §5's trust model holds: fragments are
   pull-request-reviewed text frozen at merge, assembled into the
   released section before the tag.
+- [ADR-1016](./1016-release-notes-credit-the-reporters-whose-issues-were-fixed.md)
+  appends a deterministic reporter thank-you block to the generated notes.
+  The corpus, the area groups and the input trust model are unchanged: the
+  block is built by a script from validated handles and issue numbers, and
+  the agent never sees or writes it.
