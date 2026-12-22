@@ -151,3 +151,23 @@ fn explain_rejects_the_same_parameter_typed_operand() {
         "unexpected error {rendered:?}"
     );
 }
+
+#[test]
+fn a_wrong_typed_dynamic_key_is_rejected_on_a_null_target() {
+    // The key is only known at run time (a stored property), so admission
+    // cannot reject it; the operand is still evaluated when the target is
+    // null (an `OPTIONAL MATCH` that found nothing), exactly as on a present
+    // target.
+    for query in [
+        "MATCH (h:Holder) OPTIONAL MATCH (n:Nobody) SET n[h.k] = 1 RETURN n",
+        "MATCH (h:Holder) OPTIONAL MATCH (n:Nobody) REMOVE n[h.k] RETURN n",
+    ] {
+        let mut conn = connection();
+        conn.query("CREATE (:Holder {k: 5})").unwrap();
+        let rendered = conn.query(query).expect_err(query).to_string();
+        assert!(
+            rendered.contains("Invalid input 'INTEGER' for node or relationship property key"),
+            "`{query}`: unexpected error {rendered:?}"
+        );
+    }
+}
