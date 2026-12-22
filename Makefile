@@ -762,6 +762,12 @@ test-ca-patch-copies:
 test-zizmor-ratchet:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_zizmor_ratchet.py
 
+## test-cache-save-guard: scripts/check_cache_save_main_only.py — every cache
+##   step that can save from a pull request is refused, the main-only shapes pass,
+##   and the repository itself is clean
+test-cache-save-guard:
+	$(PYTHON) $(CURDIR)/scripts/tests/test_check_cache_save_main_only.py
+
 ## test-advisories-new: scripts/advisories_new.py — only an advisory on an added
 ##   or version-changed package counts; an unreadable scan never passes
 test-advisories-new:
@@ -866,7 +872,7 @@ test-perf-det-scripts:
 ## test-scripts: Every scripts/tests suite through one owner — the CI lanes
 ##   run this aggregate; membership is enforced by test_makefile_targets.sh
 test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-sign-repo-metadata \
-	test-build-apt-repo test-android-aar test-common-sh test-stage-timing test-ca-patch-copies test-zizmor-ratchet test-process-metrics test-advisories-new test-gitleaks-scan test-nextest-timing-report \
+	test-build-apt-repo test-android-aar test-common-sh test-stage-timing test-ca-patch-copies test-zizmor-ratchet test-cache-save-guard test-process-metrics test-advisories-new test-gitleaks-scan test-nextest-timing-report \
 	test-stage-setup-scripts \
 	test-baseline-scripts test-bolt-compat-scripts test-adr-scripts test-api-gate-scripts \
 	test-release-scripts test-front-bench-scripts test-opencode-review-post \

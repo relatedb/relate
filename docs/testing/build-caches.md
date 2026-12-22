@@ -320,14 +320,22 @@ the 0.82 GB `smoke-v1` entry and 1.1 GB the PRs' own sccache objects.
 
 The rule for a shared-key lane: **PRs read, main writes.**
 
-- `cache-save-main-only: "true"` (preamble and `gosonic` input) makes the
-  shared key save only on a push to the default branch. `loadtest-smoke` sets
-  it; a PR in the window before `main` has saved is cold once, as before.
+- Every rust-cache step saves only on the default branch: `setup-rust-ci`'s
+  shared and plain variants set `save-if` to a default-branch check (combined
+  with `cache-save-if-cold-only` for the shared one), and so do the nightly and
+  lab workflows' own steps. A PR in the window before `main` has saved is cold
+  once, as before. The guard `scripts/check_cache_save_main_only.py` (the
+  zizmor workflow, `make verify-local`) fails any rust-cache step without that
+  `save-if`, any `actions/cache/save` without a default-branch `if`, and any
+  combined `actions/cache` in a pull-request workflow. Why: an entry saved from
+  a pull request is scoped to `refs/pull/N/merge`, only that PR can read it,
+  and it still counts against the 10 GB pool, where it evicts what `main`
+  saved (measured: 12.85 GB of a 15.6 GB pool was PR-scoped, 61 entries of
+  300-480 MB each).
 - The Swift lane sets `SCCACHE_GHA_RW_MODE=READ_ONLY` on `pull_request`: a PR
   reads `main`'s warm objects and writes none. Its own re-run no longer hits
   objects the first run wrote; the PR that introduced this records that cost.
-- The other shared-key lanes (`dev`, `release`, `corpus`, the OS lanes) hold
-  one copy each today; a new shared-key lane should set the flag from the start.
+- 
 
 ### The Swift lane
 

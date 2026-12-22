@@ -2069,8 +2069,6 @@ jobs:
           # artifacts were never cached and recompiled every run.
           cache-shared-key: smoke-v1
           cache-save-if-cold-only: "true"
-          # PRs restore main's entry and never save a copy of it.
-          cache-save-main-only: "true"
           cache-workspace-crates: "true"
           cache-target: loadtest-smoke
 

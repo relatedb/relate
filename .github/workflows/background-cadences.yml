@@ -92,6 +92,7 @@ jobs:
         run: scripts/free-disk.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
           shared-key: ldbc
       - name: Fetch the SF0.1 extract (19 MB, cached in target/)
         run: cargo run --release -p relate-query-latency -- fetch --sf 0.1
@@ -366,6 +367,7 @@ jobs:
         run: scripts/free-disk.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
           shared-key: fixtures
       # Release: at scale=1.0 the debug profile crawls.
       - name: Fraud fixtures, full scale
@@ -529,6 +531,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
           shared-key: os-sweep
 
       - name: MSVC developer environment

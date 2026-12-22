@@ -16,6 +16,8 @@ on:
     paths:
       - ".github/**"
       - "scripts/zizmor_ratchet.py"
+      - "scripts/check_cache_save_main_only.py"
+      - "scripts/tests/test_check_cache_save_main_only.py"
       - "scripts/tests/test_zizmor_ratchet.py"
       - "scripts/tests/fixtures/zizmor-seeded/**"
 
@@ -42,6 +44,13 @@ jobs:
           # add audits, so it is bumped with a regenerated baseline.
           ZIZMOR: pipx run zizmor==1.33.1
         run: python3 scripts/zizmor_ratchet.py check
+      # Every cache step saves from the default branch only ("PRs read, main
+      # writes", docs/testing/build-caches.md): a PR-scoped entry is readable
+      # by that PR alone and evicts main's entries from the 10 GB pool.
+      - name: Cache steps save from the default branch only
+        run: |
+          python3 scripts/check_cache_save_main_only.py
+          python3 scripts/tests/test_check_cache_save_main_only.py
       - name: The pinned zizmor still reports every seeded defect
         env:
           ZIZMOR: pipx run zizmor==1.33.1
