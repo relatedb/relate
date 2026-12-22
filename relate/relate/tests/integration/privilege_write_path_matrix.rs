@@ -34,8 +34,10 @@ use crate::common;
 use common::env_seam;
 use common::ontology;
 use common::rows::first_column_ints;
+use common::store::opts as store_opts;
+use common::vault::vault_note;
 use relate::test_opts::{following, read_only, writable};
-use relate::{AccessMode, Connection, OpenMode, OpenOptions};
+use relate::{AccessMode, Connection, OpenMode, OpenOptions, SnapshotCodecKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Mode {
@@ -278,6 +280,26 @@ fn expected(row: &str, mode: Mode) -> Out {
     }
 }
 
+/// The store under test: a native directory store, or a markdown vault
+/// (a folder of notes, ADR-0406) whose every commit is written back as
+/// file edits, so a write that got through would show in the tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Store {
+    Native,
+    Vault,
+}
+
+/// A bootstrapped vault with one `Person` note, `Ada`.
+fn seeded_vault(dir: &Path) -> std::path::PathBuf {
+    let path = dir.join("vault");
+    vault_note(&path, "Person", "Ada");
+    drop(env_seam::open(
+        path.to_str().unwrap(),
+        store_opts(SnapshotCodecKind::Markdown),
+    ));
+    path
+}
+
 fn seeded(dir: &Path) -> std::path::PathBuf {
     let path = dir.join("store");
     let db = env_seam::open(path.to_str().unwrap(), ontology::with_ontology(writable()));
@@ -326,9 +348,16 @@ fn node_count(conn: &mut Connection) -> i64 {
 
 /// Opens a seeded store in `mode`, runs `body` on its connection, and
 /// returns what it gave back with the store bytes before and after.
-fn in_mode<T>(mode: Mode, body: impl FnOnce(&mut Connection) -> T) -> (T, StoreBytes, StoreBytes) {
+fn in_mode<T>(
+    store: Store,
+    mode: Mode,
+    body: impl FnOnce(&mut Connection) -> T,
+) -> (T, StoreBytes, StoreBytes) {
     let dir = tempfile::tempdir().unwrap();
-    let path = seeded(dir.path());
+    let path = match store {
+        Store::Native => seeded(dir.path()),
+        Store::Vault => seeded_vault(dir.path()),
+    };
     let uri = path.to_str().unwrap();
     let opts = match mode {
         Mode::ReadOnlyOpen => read_only(),
@@ -338,6 +367,13 @@ fn in_mode<T>(mode: Mode, body: impl FnOnce(&mut Connection) -> T) -> (T, StoreB
             ..Default::default()
         },
         Mode::AccessRead | Mode::ReadTransaction => writable(),
+    };
+    let opts = match store {
+        Store::Native => opts,
+        Store::Vault => OpenOptions {
+            snapshot_codec: Some(SnapshotCodecKind::Markdown),
+            ..opts
+        },
     };
     let db = env_seam::open(uri, ontology::with_ontology(opts));
     let mut conn = db.connect().unwrap();
@@ -362,10 +398,10 @@ fn arm(conn: &mut Connection, mode: Mode) {
     }
 }
 
-fn run_table(rows: &[Row]) -> Vec<(Mode, &'static str, Out, i64, i64)> {
+fn run_table(store: Store, rows: &[Row]) -> Vec<(Mode, &'static str, Out, i64, i64)> {
     let mut seen = Vec::new();
     for mode in MODES {
-        let (cells, before, after) = in_mode(mode, |conn| {
+        let (cells, before, after) = in_mode(store, mode, |conn| {
             let mut cells = Vec::new();
             for row in rows {
                 arm(conn, mode);
@@ -376,8 +412,14 @@ fn run_table(rows: &[Row]) -> Vec<(Mode, &'static str, Out, i64, i64)> {
             }
             cells
         });
-        if mode.is_open() {
-            assert_eq!(before, after, "{mode:?}: the store's bytes changed");
+        // A vault writes every commit back as file edits, so its tree is
+        // checked in every mode; the native store only on the opens, where
+        // the files are not the writable handle's.
+        if mode.is_open() || store == Store::Vault {
+            assert_eq!(
+                before, after,
+                "{store:?} {mode:?}: the store's bytes changed"
+            );
         }
         seen.extend(cells.into_iter().map(|(n, o, a, b)| (mode, n, o, a, b)));
     }
@@ -393,9 +435,9 @@ fn same(observed: &Out, pinned: &Out) -> bool {
     }
 }
 
-fn check(rows: &[Row]) {
+fn check(store: Store, rows: &[Row]) {
     let mut bad = Vec::new();
-    for (mode, name, out, start, end) in run_table(rows) {
+    for (mode, name, out, start, end) in run_table(store, rows) {
         if out == Out::RanApplied || start != end {
             bad.push(format!(
                 "WROTE {mode:?} / {name}: {out:?}, nodes {start} -> {end}"
@@ -412,18 +454,54 @@ fn check(rows: &[Row]) {
 
 #[test]
 fn no_statement_form_writes_in_any_read_only_mode() {
-    check(STATEMENTS);
+    check(Store::Native, STATEMENTS);
 }
 
 #[test]
 fn no_procedure_writes_in_any_read_only_mode() {
-    check(PROCEDURES);
+    check(Store::Native, PROCEDURES);
+}
+
+/// The vault's write-back path: every data write, in every mode, is
+/// refused and leaves the notes' bytes as they were. The vault holds
+/// one `Person`, so each statement has a node to change.
+const VAULT_STATEMENTS: &[Row] = &[
+    Row {
+        name: "vault CREATE",
+        cypher: "CREATE (:Person {title: 'Bea'})",
+        ontology: false,
+    },
+    Row {
+        name: "vault MERGE",
+        cypher: "MERGE (:Person {title: 'Cy'})",
+        ontology: false,
+    },
+    Row {
+        name: "vault SET",
+        cypher: "MATCH (p:Person) SET p.title = 'Changed'",
+        ontology: false,
+    },
+    Row {
+        name: "vault REMOVE",
+        cypher: "MATCH (p:Person) REMOVE p.body",
+        ontology: false,
+    },
+    Row {
+        name: "vault DELETE",
+        cypher: "MATCH (p:Person) DETACH DELETE p",
+        ontology: false,
+    },
+];
+
+#[test]
+fn a_vault_is_never_written_back_in_a_read_only_mode() {
+    check(Store::Vault, VAULT_STATEMENTS);
 }
 
 #[test]
 fn a_read_runs_in_every_mode() {
     for mode in MODES {
-        let (out, _, _) = in_mode(mode, |conn| {
+        let (out, _, _) = in_mode(Store::Native, mode, |conn| {
             classify(conn.query("MATCH (n:Seed) RETURN n.k"))
         });
         assert_eq!(out, Out::RanNoEffect, "{mode:?}");
