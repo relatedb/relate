@@ -77,6 +77,19 @@ pub(crate) fn carry_position_keys(from: &crate::row::Row, to: &mut crate::row::R
     }
 }
 
+/// A row on `names` holding `values`, then the hidden position columns of
+/// the incoming `from` row: the one build of a projection's output row that
+/// keeps `linenumber()` and `file()` answering (ADR-0731).
+pub(crate) fn row_with_position_keys(
+    names: &crate::row::RowNames,
+    values: Vec<relate_core::Value>,
+    from: &crate::row::Row,
+) -> crate::row::Row {
+    let mut out = crate::row::Row::from_names(names, values);
+    carry_position_keys(from, &mut out);
+    out
+}
+
 /// One memo per statement, shared across its nested clauses even when the
 /// execution view is reused for subsequent statements.
 pub(crate) struct CsvReader<'a> {

@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashSet};
 use relate_core::{Result, Value};
 use relate_ir::Clause;
 
+use crate::csv::row_with_position_keys;
 use crate::eval::{eval, expr_within, is_agg_expr, ClosedSlot};
 use crate::overlay::{is_internal_column, ExecGraph};
 use crate::row::{Row, RowNames};
@@ -177,7 +178,53 @@ impl<'a> SinkProjection<'a> {
     ) -> Result<Row> {
         let mut values = self.item_values(graph, row, params)?;
         values.extend(keys);
-        Ok(Row::from_names(&self.analysis.names, values))
+        Ok(self.assemble(row, values))
+    }
+
+    /// The projected items' values for `row` and the `ORDER BY` keys parked
+    /// after them. Each item is evaluated once against the incoming row.
+    /// Keys read the projected row: the incoming bindings with each item's
+    /// value written over its output name; without a key there is no scope
+    /// row to build.
+    fn items_and_parked(
+        &self,
+        graph: &ExecGraph<'_>,
+        row: &Row,
+        params: &BTreeMap<String, Value>,
+    ) -> Result<(Vec<Value>, Vec<Value>)> {
+        let mut values = self.item_values(graph, row, params)?;
+        if self.order.is_empty() {
+            return Ok((values, Vec::new()));
+        }
+        let parked = if self.analysis.keys_read_projected_only {
+            // The position columns are readable by a key (`ORDER BY
+            // linenumber()`) though no item names them; they follow the
+            // items in the scope and are cut off again below.
+            let scope = row_with_position_keys(&self.analysis.item_row_names, values, row);
+            let parked = parked_values(&self.order, &scope, |expr, scope| {
+                eval(graph, scope, expr, params)
+            })?;
+            values = scope.into_values();
+            values.truncate(self.item_names().len());
+            parked
+        } else {
+            let mut scope = row.clone();
+            for (name, value) in self.item_names().iter().zip(&values) {
+                scope.insert(name.clone(), value.clone());
+            }
+            parked_values(&self.order, &scope, |expr, scope| {
+                eval(graph, scope, expr, params)
+            })?
+        };
+        Ok((values, parked))
+    }
+
+    /// The one output-row assembly both entry points end in: the items and
+    /// parked order keys on the precomputed schema, then the hidden `LOAD CSV`
+    /// position columns of the incoming `row` (ADR-0731), so `linenumber()`
+    /// and `file()` still answer after the projected `WITH`.
+    fn assemble(&self, row: &Row, values: Vec<Value>) -> Row {
+        row_with_position_keys(&self.analysis.names, values, row)
     }
 
     /// The projected items' values for `row`, in item order. The buffer is
@@ -266,34 +313,9 @@ pub(crate) fn finish_match_row(
     projection: &SinkProjection<'_>,
     params: &BTreeMap<String, Value>,
 ) -> Result<Row> {
-    // Each item evaluated once against the incoming row. The result
-    // columns are the projection's precomputed names, so the row's schema
-    // is an `Arc` clone.
-    let mut values = projection.item_values(graph, row, params)?;
-    // `ORDER BY` keys read the projected row: the incoming bindings with
-    // each item's value written over its output name. Without a key there
-    // is no scope row to build — the parked values follow the items, and
-    // the output schema already carries their columns.
-    if !projection.order.is_empty() {
-        let parked = if projection.analysis.keys_read_projected_only {
-            let scope = Row::from_names(&projection.analysis.item_row_names, values);
-            let parked = parked_values(&projection.order, &scope, |expr, scope| {
-                eval(graph, scope, expr, params)
-            })?;
-            values = scope.into_values();
-            parked
-        } else {
-            let mut scope = row.clone();
-            for (name, value) in projection.item_names().iter().zip(&values) {
-                scope.insert(name.clone(), value.clone());
-            }
-            parked_values(&projection.order, &scope, |expr, scope| {
-                eval(graph, scope, expr, params)
-            })?
-        };
-        values.extend(parked);
-    }
-    Ok(Row::from_names(&projection.analysis.names, values))
+    let (mut values, parked) = projection.items_and_parked(graph, row, params)?;
+    values.extend(parked);
+    Ok(projection.assemble(row, values))
 }
 
 #[cfg(test)]
