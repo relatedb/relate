@@ -405,6 +405,21 @@ rate.
   schedule a follow-up deletion PR for the bespoke rungs it supersedes
   (driving pattern dispatch rungs down toward 3–4: general morsel pipeline,
   frontier NFA for regular/QPP, shortest-path engine)
+- **Specialisations are declared, switchable and differentially tested**
+  (ADR-1010). Any path, storage form, rung, constant or threshold that
+  fires only for one data shape, schema, name, benchmark query or dataset
+  size — in storage, planner or executor — needs an accepted ADR naming
+  the general path it shortcuts, an off switch (diagnostic switch read at
+  open, cfg or test hook) that runs the general path, and a test that
+  requires identical answers on and off over generated data whose schema
+  varies (unique names, counts across representation boundaries, types,
+  node vs relationship), after WAL and checkpoint reopen for storage
+- **Benchmark vocabulary never appears in engine code; benchmarks check
+  their answers** (ADR-1010). No property key, label or relationship type
+  from a dataset, loadtest or benchmark query as a string literal in
+  `relate/*/src` non-test code — the allowlist cites an ADR per term and
+  file, and only shrinks. Every loadtest and benchmark checks its results
+  (non-empty, non-null, expected aggregates) outside the timed loop
 - **Dedup refactors preserve semantics** (kill/reap on deadline, error
   text); doc comments stay attached to their item; `use` blocks ordered
 
