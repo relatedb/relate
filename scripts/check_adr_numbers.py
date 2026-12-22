@@ -118,6 +118,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import remediation
 from collections import defaultdict
 from collections.abc import Iterator
 from pathlib import Path
@@ -684,6 +685,12 @@ def main() -> int:
     if failures:
         for failure in failures:
             print(f"{PROGRAM}: {failure}", file=sys.stderr)
+        remediation.emit(
+            "ADR number check",
+            "ADR-0621 and docs/adr-vault.md: ADR numbers are minted once, carry a mint proof, and an implementation PR cites only accepted ADRs.",
+            "Mint the number with `python3 scripts/adr_mint.py` after the text is written (same change as the file); cite only `accepted` or `superseded` ADRs in the title; land a `proposed` ADR alone.",
+            None,
+        )
         return 1
     print(
         f"ok: {len(added)} ADR file(s) added "

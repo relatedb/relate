@@ -32,6 +32,7 @@ import os
 import shlex
 import subprocess
 import sys
+import remediation
 from pathlib import Path
 from typing import NoReturn
 
@@ -177,6 +178,12 @@ def main(argv: list[str]) -> int:
         print(f"NEW zizmor finding: {line}", file=sys.stderr)
     if new:
         print(f"zizmor_ratchet: {len(new)} new finding(s); fix them or, with a reason in the PR, update the baseline", file=sys.stderr)
+        remediation.emit(
+            "zizmor ratchet",
+            "the workflow-security baseline only shrinks: a new finding is a new hole in CI.",
+            "Fix the workflow (pin the action by SHA, drop the unsafe expression or permission). Never raise the baseline to pass.",
+            "a finding that cannot be fixed (an upstream action constraint) goes to the human driver with the reason in the PR body.",
+        )
         return 1
     print(f"zizmor_ratchet: ok, {sum(current.values())} findings, none new")
     return 0

@@ -134,6 +134,7 @@ class SdistInstallLeg(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.box, ignore_errors=True)
         (self.box / "scripts").mkdir()
         shutil.copy(SCRIPT, self.box / "scripts" / SCRIPT.name)
+        shutil.copy(ROOT / "scripts" / "remediation.sh", self.box / "scripts" / "remediation.sh")
         (self.box / "surfaces" / "relate-python").mkdir(parents=True)
         self.prepared = self.box / "prepared"
         self.prepared.mkdir()
@@ -170,6 +171,9 @@ class SdistInstallLeg(unittest.TestCase):
     def assert_red(self, run: Run, needle: str) -> None:
         self.assertNotEqual(run.status, 0, run.out)
         self.assertIn(needle, run.out)
+        # Every red exit ends with the remediation block (why, fix, escalation).
+        self.assertIn("How to fix:", run.out)
+        self.assertIn("Escalate when:", run.out)
         self.assertNotIn("release-dryrun-sdist: ok", run.out)
 
     def seed(self, name: str, module: str, **kw) -> None:

@@ -126,6 +126,15 @@ failing-id gate does.
 
 ## When a gate is red
 
+- **A failing gate prints its own remediation.** Every gate that can fail
+  a PR or main ends its failure with a block: why it is a rule (the ADR),
+  how to fix it, and where to escalate when the fix is not yours (for a
+  public API or C ABI break: keep the API, or ask the human driver; a
+  maintainer applies `api-break-approved`, never you). `cargo xtask
+  check-guards` prints it per failed guard (`Guard::fix`), the script gates
+  through `scripts/remediation.py` and `scripts/remediation.sh`, and
+  `scripts/tests/test_remediation.py` fails a gate script that drops it. A
+  new gate ships its block in the same change.
 - **GitHub does not enforce these checks.** At the time of writing the
   only ruleset on `main` blocks deletion and force-push; no status check
   is required by GitHub. A "required" check such as the ADR-0661 gate is

@@ -38,4 +38,14 @@ if [ "${#args[@]}" -eq 0 ]; then
   echo "check-api-stability: no published crate affected since $merge_base; nothing to compare" >&2
   exit 0
 fi
-exec cargo semver-checks check-release --baseline-rev "$merge_base" "${args[@]}"
+# shellcheck source=scripts/remediation.sh
+. "$here/remediation.sh"
+rc=0
+cargo semver-checks check-release --baseline-rev "$merge_base" "${args[@]}" || rc=$?
+if [ "$rc" -eq 1 ]; then
+  remediation "public API semver (cargo-semver-checks)" \
+    "ADR-0960: a published crate's public API is a contract; breaking it breaks downstream users." \
+    "Keep the API: restore the removed or changed item, or add the new form beside it and deprecate the old one." \
+    "the break is intended: a human maintainer applies the \`api-break-approved\` label after your last push (it is not yours to apply), and the PR body and the governing ADR must name the break."
+fi
+exit "$rc"

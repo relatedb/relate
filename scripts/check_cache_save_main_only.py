@@ -20,6 +20,7 @@ import glob
 import os
 import re
 import sys
+import remediation
 
 STEP_USES = re.compile(r"^(\s*)(?:- )?uses:\s*(Swatinem/rust-cache|actions/cache(?:/(?:save|restore))?)@")
 NAMES_MAIN = re.compile(r"default_branch|refs/heads/main")
@@ -82,6 +83,13 @@ def main(argv):
     found = findings(os.path.abspath(root))
     for line in found:
         print(line, file=sys.stderr)
+    if found:
+        remediation.emit(
+            "cache saves from the default branch only",
+            "docs/testing/build-caches.md: a pull-request cache entry is unreadable by main and evicts main's entries.",
+            "Make the cache step save only on the default branch (`save-if: ${{ github.ref == 'refs/heads/main' }}` or the action's equivalent), or restore read-only.",
+            None,
+        )
     return 1 if found else 0
 
 

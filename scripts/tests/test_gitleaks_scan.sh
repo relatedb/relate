@@ -27,7 +27,7 @@ work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 cd "$work"
 git init -q -b main . && git config user.email t@example.invalid && git config user.name t
 cp "$repo_root/.gitleaks.toml" .
-mkdir scripts && cp "$repo_root/scripts/gitleaks-scan.sh" scripts/
+mkdir scripts && cp "$repo_root/scripts/gitleaks-scan.sh" "$repo_root/scripts/remediation.sh" scripts/
 echo "hello" > a.txt && git add -A && git commit -q -m base
 base="$(git rev-parse HEAD)"
 
@@ -39,6 +39,7 @@ leak="$(git rev-parse HEAD)"
 out="$(scripts/gitleaks-scan.sh "$base" "$leak" 2>&1)"; status=$?
 check "a committed token is a finding" "$status" 1
 if grep -q "$token" <<<"$out"; then fail=$((fail+1)); echo "not ok - the secret appears in the output"; else pass=$((pass+1)); fi
+if grep -q "How to fix:" <<<"$out" && grep -q "Escalate when:.*gitleaks.toml" <<<"$out"; then pass=$((pass+1)); else fail=$((fail+1)); echo "not ok - a finding ends with the remediation block"; fi
 
 git rm -q leak.env && echo "world" >> a.txt && git add -A && git commit -q -m clean
 clean="$(git rev-parse HEAD)"

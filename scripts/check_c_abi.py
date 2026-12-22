@@ -23,6 +23,7 @@ import argparse
 import re
 import subprocess
 import sys
+import remediation
 from pathlib import Path
 
 HEADER = "surfaces/relate-ffi/include/relate.h"
@@ -225,6 +226,12 @@ def main(argv: list[str]) -> int:
         print(f"BREAKING  {line}")
     if breaking:
         print(f"check_c_abi: {len(breaking)} breaking change(s) to the C ABI", file=sys.stderr)
+        remediation.emit(
+            "C ABI header diff",
+            "ADR-0960 and AGENTS.md rule 2: the C ABI is the one contract every client wraps; a breaking header change breaks all of them.",
+            "Keep the old symbol or signature and add the new one beside it (additive changes pass).",
+            "the break is intended: escalate to the human driver, name it in the PR body and the governing ADR; a maintainer applies the `api-break-approved` label (not yours to apply).",
+        )
         return 1
     print("check_c_abi: additive or unchanged")
     return 0

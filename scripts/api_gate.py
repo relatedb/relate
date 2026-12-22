@@ -34,6 +34,7 @@ from typing import Any, Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import remediation  # noqa: E402
 from gh import field, flatten_pages, gh_json  # noqa: E402 — the one gh policy (scripts/lib/gh.py)
 from crates_publish_order import (  # noqa: E402
     CRATES_IO_REGISTRY,
@@ -238,6 +239,13 @@ def cmd_approval(args: argparse.Namespace) -> int:
 
     ok = approved(events, pr_author=author, label=args.label, permission_of=permission, head_pushed_at=pushed_at)
     print(f"api_gate: label '{args.label}' {'applied by a maintainer after the head commit' if ok else 'not applied by a maintainer other than the author after the head commit'}")
+    if not ok:
+        remediation.emit(
+            "public API break approval",
+            "ADR-0960: a breaking change to a public Rust or C API needs a human maintainer's explicit approval.",
+            "Keep the API (restore the item or add the new form beside it) and push; the check re-runs.",
+            "the break is intended: ask the human driver; a maintainer other than the author applies the `api-break-approved` label after the last push (not yours to apply), and the PR body and ADR name the break.",
+        )
     return 0 if ok else 1
 
 

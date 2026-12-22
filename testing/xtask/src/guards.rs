@@ -20,6 +20,22 @@ pub(crate) struct Guard {
     pub(crate) checks: &'static str,
     /// What the guard reads beyond the files themselves.
     pub(crate) needs: Needs,
+    /// What to do when it fails: why it is a rule, how to fix it, and who
+    /// to ask when the fix is not the author's call. Printed under the
+    /// summary for every failed guard (a failure must say what to do, not
+    /// only what it found).
+    pub(crate) fix: Fix,
+}
+
+/// A failed guard's remediation block.
+pub(crate) struct Fix {
+    /// The rule behind the guard: an ADR number.
+    pub(crate) rule: &'static str,
+    /// How to make the guard pass.
+    pub(crate) how: &'static str,
+    /// Where the change is not the author's to make; `None` for a guard
+    /// with no escalation path, and for the advisory ones that cannot fail.
+    pub(crate) escalate: Option<&'static str>,
 }
 
 /// What a guard needs from the checkout it runs in.
@@ -52,41 +68,81 @@ pub(crate) const GUARDS: &[Guard] = &[
         name: "check-boundaries",
         checks: "dependency edges (ADR-0103 R1-R5, R7-R9), executor Vec<Row>, fixture copy, wasm package, publish closure",
         needs: Needs::Tree,
+        fix: Fix {
+            rule: "ADR-0103",
+            how: "Move the dependency or the code to the layer the message names (engine crates never depend on surfaces, extensions or testing; a heavy new dependency in `relate/*` needs its own ADR); do not add an exception to the check.",
+            escalate: Some("a layering exception or a new heavy engine dependency is an architecture decision: write the ADR first and ask the human driver."),
+        },
     },
     Guard {
         name: "shape",
         checks: "code shape: file-length ratchet, double public path (ADR-0958)",
         needs: Needs::History,
+        fix: Fix {
+            rule: "ADR-0958",
+            how: "Split the file that crossed 1000 lines, or remove the second public path (`pub mod` plus a re-export of its items); a file already over the limit may only shrink.",
+            escalate: Some("never add an allowlist entry to pass; an entry for a file you did not grow is escalated to the human driver."),
+        },
     },
     Guard {
         name: "check-unsafe",
         checks: "unsafe-code policy: forbid(unsafe_code) on unsafe-free crates, workspace lint seam",
         needs: Needs::Tree,
+        fix: Fix {
+            rule: "ADR-0959",
+            how: "Remove the `unsafe`, or add `#![forbid(unsafe_code)]` to the crate the message names; unsafe is allowed only in the crates the policy lists.",
+            escalate: Some("new unsafe in a crate the policy forbids it in needs an ADR and the human driver."),
+        },
     },
     Guard {
         name: "check-invariants",
         checks: "switchable-invariant use rules (ADR-0983)",
         needs: Needs::Git,
+        fix: Fix {
+            rule: "ADR-0983",
+            how: "Use the switchable-invariant macros the way the message says (checked sites carry a proof marker; never switch off a security, capacity or limit check).",
+            escalate: Some("a check that must stay on in release builds is not switchable: ask the human driver."),
+        },
     },
     Guard {
         name: "gate-change",
         checks: "gate-weakening lines in the diff (advisory, never fails)",
         needs: Needs::History,
+        fix: Fix {
+            rule: "ADR-0977",
+            how: "Advisory only: it lists lines that weaken a gate. Read each line; keep the gate or justify the change in the PR body.",
+            escalate: None,
+        },
     },
     Guard {
         name: "dup",
         checks: "clones the change introduced (advisory, never fails, ADR-0965)",
         needs: Needs::History,
+        fix: Fix {
+            rule: "ADR-0965",
+            how: "Advisory only: it lists clones the change introduced. Reuse the existing helper or state the reason for the copy in the PR body.",
+            escalate: None,
+        },
     },
     Guard {
         name: "check-vocabulary",
         checks: "benchmark vocabulary never appears as a literal in engine code (allowlist only shrinks)",
         needs: Needs::Tree,
+        fix: Fix {
+            rule: "ADR-1010",
+            how: "Remove the benchmark literal (dataset, query-id or benchmark name) from engine code; engine behaviour must not be keyed on a benchmark. The allowlist only shrinks.",
+            escalate: Some("never add an allowlist entry to pass; an entry that needs an ADR goes to the human driver."),
+        },
     },
     Guard {
         name: "lint-baseline",
         checks: "lint-waiver gate: the #[expect] count only shrinks (ADR-0963)",
         needs: Needs::History,
+        fix: Fix {
+            rule: "ADR-0963",
+            how: "Remove the `#[expect]` you added by fixing the lint, or delete one elsewhere; the per-crate waiver counts only shrink.",
+            escalate: Some("never raise the baseline to pass; a lint that cannot be fixed is escalated to the human driver."),
+        },
     },
 ];
 
@@ -244,10 +300,10 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     }
     let github = std::env::var_os("GITHUB_ACTIONS").is_some();
     let selected = |g: &&Guard| options.only.is_empty() || options.only.iter().any(|n| n == g.name);
-    let mut summary: Vec<(&str, Ran)> = Vec::new();
+    let mut summary: Vec<(&Guard, Ran)> = Vec::new();
     for guard in GUARDS.iter().filter(selected) {
         if options.tree_only && guard.needs != Needs::Tree {
-            summary.push((guard.name, Ran::Skipped));
+            summary.push((guard, Ran::Skipped));
             continue;
         }
         announce(guard.name, github);
@@ -256,11 +312,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             eprintln!("error: {message}");
         }
         close_group(github);
-        summary.push((guard.name, ran));
+        summary.push((guard, ran));
     }
     println!("==== check-guards summary ====");
     let mut worst = Outcome::Clean;
-    for (name, ran) in &summary {
+    for (guard, ran) in &summary {
         let (label, outcome) = match ran {
             Ran::Exit(Outcome::Clean) => ("PASS", Outcome::Clean),
             Ran::Exit(Outcome::Findings) => ("FAIL", Outcome::Findings),
@@ -268,10 +324,35 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             Ran::Spawn(_) => ("FAIL (could not start)", Outcome::Error),
             Ran::Skipped => ("SKIP (needs a git checkout)", Outcome::Clean),
         };
-        println!("{label:<24} {name}");
+        println!("{label:<24} {}", guard.name);
         worst = worst.max(outcome);
     }
+    for (guard, ran) in &summary {
+        if matches!(
+            ran,
+            Ran::Exit(Outcome::Findings | Outcome::Error) | Ran::Spawn(_)
+        ) {
+            print!("{}", remediation(guard));
+        }
+    }
     worst.exit_code()
+}
+
+/// The block printed under the summary for a failed guard: the rule behind
+/// it, how to fix it, and where to escalate when the fix is not the author's.
+pub(crate) fn remediation(guard: &Guard) -> String {
+    let mut text = format!(
+        "\n---- {name} failed ----\nWhy it is a rule: {rule} (docs/adr).\nHow to fix: {how}\n",
+        name = guard.name,
+        rule = guard.fix.rule,
+        how = guard.fix.how
+    );
+    match guard.fix.escalate {
+        Some(path) => text.push_str(&format!("Escalate when: {path}\n")),
+        None => text.push_str("Escalation: none; fix the finding.\n"),
+    }
+    text.push_str("All gates: docs/testing/verification-gates.md\n");
+    text
 }
 
 #[cfg(test)]
@@ -379,6 +460,40 @@ mod tests {
             sonic_runs_verb,
             ".sonic/ci.yml's lint stage must run `cargo xtask check-guards` (a comment does not count)"
         );
+    }
+
+    #[test]
+    fn every_guard_names_its_rule_and_a_fix_in_its_failure_text() {
+        for guard in GUARDS {
+            let text = remediation(guard);
+            assert!(text.contains(guard.name), "{text}");
+            assert!(
+                guard.fix.rule.starts_with("ADR-"),
+                "`{}` cites no ADR",
+                guard.name
+            );
+            assert!(
+                text.contains(guard.fix.rule) && text.contains("How to fix: "),
+                "{text}"
+            );
+            assert!(
+                guard.fix.how.len() > 20,
+                "`{}` has no real fix text",
+                guard.name
+            );
+            assert!(text.contains("Escalat"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_guard_that_can_fail_with_a_hard_rule_names_an_escalation_or_says_none() {
+        let shape = GUARDS
+            .iter()
+            .find(|g| g.name == "shape")
+            .expect("shape row");
+        assert!(remediation(shape).contains("Escalate when: "));
+        let dup = GUARDS.iter().find(|g| g.name == "dup").expect("dup row");
+        assert!(remediation(dup).contains("Escalation: none"));
     }
 
     #[test]

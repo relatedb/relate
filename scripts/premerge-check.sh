@@ -98,9 +98,18 @@ fail() {
 # status (1 — "do not merge") are stated here, never at each arm that
 # concludes one. Only the lines that explain the verdict stay at the site.
 STATUS_DO_NOT_MERGE=1
+# The one remediation block a "do not merge" verdict ends with, printed by
+# scripts/remediation.sh (the shared shape every gate uses).
+merged_tree_remediation() {
+    remediation "premerge-check (the merged tree)" \
+        "the merge bar is the merged tree, not the head (AGENTS.md)." \
+        "rebase onto current main, fix the code or the test on the branch, re-run scripts/premerge-check.sh --pr <PR>." \
+        ""
+}
 do_not_merge() {
     echo >&2
     printf 'premerge-check: %s\n' "$@" >&2
+    merged_tree_remediation
     exit "$STATUS_DO_NOT_MERGE"
 }
 
@@ -111,6 +120,7 @@ do_not_merge() {
 do_not_merge_block() {
     echo "premerge-check: $1" >&2
     sed -n '2,40p' "$2" >&2
+    merged_tree_remediation
     exit "$STATUS_DO_NOT_MERGE"
 }
 
@@ -140,6 +150,10 @@ usage_lib="$REPO/scripts/lib/usage.sh"
 [ -f "$usage_lib" ] && [ -r "$usage_lib" ] || fail "cannot load scripts/lib/usage.sh (incomplete checkout?)"
 # shellcheck source=lib/usage.sh
 source "$usage_lib"
+remediation_lib="$REPO/scripts/remediation.sh"
+[ -f "$remediation_lib" ] && [ -r "$remediation_lib" ] || fail "cannot load scripts/remediation.sh (incomplete checkout?)"
+# shellcheck source=remediation.sh
+source "$remediation_lib"
 
 # The scratch export is the first thing acquired and the first thing
 # released: the trap is installed with it, above every path that can exit.
@@ -358,6 +372,16 @@ in_export cargo xtask check-guards --base "$base_ref" || verdict $? "cargo xtask
     "on the branch and re-run."
 
 echo "premerge-check: the merged tree passes the repo guards"
+
+# The cache-save guard lives in the scripts suite, which this check does not
+# run, so a workflow merged after the rule (a branch based before it) passed
+# every per-PR check and broke main. Run it on the merged tree here.
+echo "premerge-check: checking the merged tree's cache saves (scripts/check_cache_save_main_only.py)"
+in_export python3 scripts/check_cache_save_main_only.py . || verdict $? "check_cache_save_main_only.py" "" \
+    "THE MERGED TREE SAVES A CI CACHE FROM A PULL REQUEST (see above)." \
+    "a workflow on the branch or on $base_rev lacks a default-branch save-if;" \
+    "rebase onto $base_rev and add the save-if (docs/testing/build-caches.md)."
+echo "premerge-check: the merged tree's cache saves are main-only"
 
 # The test round. A semantic conflict compiles and passes the guards: one
 # side changes a behaviour, the other side's test, already on `main`,

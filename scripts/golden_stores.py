@@ -57,6 +57,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import remediation
 import tempfile
 import tomllib
 from pathlib import Path
@@ -586,6 +587,13 @@ def verify(args: argparse.Namespace) -> int:
         if actual != store["files"]:
             print(f"{name}: file hashes differ", file=sys.stderr)
             bad += 1
+    if bad:
+        remediation.emit(
+            "golden stores",
+            "a released binary's stores must stay readable: a changed golden file means a stored format moved.",
+            "Restore compatibility: the engine must open the old store and read it back unchanged. Never regenerate a golden store to pass.",
+            "an intended format change needs an ADR, a format marker bump and the human driver before any golden file is touched.",
+        )
     return 1 if bad else 0
 
 

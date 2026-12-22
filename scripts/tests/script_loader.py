@@ -32,6 +32,11 @@ def capture_stderr(main: Callable[[list[str]], int], argv: list[str]) -> tuple[i
 
 
 def load(name: str, path: Path) -> ModuleType:
+    # A subject runs with its own directory first on sys.path, as it does
+    # when a workflow runs it, so a sibling helper (`import remediation`)
+    # resolves the same way.
+    if str(path.parent) not in sys.path:
+        sys.path.insert(0, str(path.parent))
     spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
     assert spec.loader is not None

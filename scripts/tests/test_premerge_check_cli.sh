@@ -58,6 +58,7 @@ repo="$sandbox/repo"
 mkdir -p "$repo/scripts/lib"
 cp "$SCRIPT" "$repo/scripts/premerge-check.sh"
 cp "$ROOT/scripts/lib/usage.sh" "$repo/scripts/lib/usage.sh"
+cp "$ROOT/scripts/remediation.sh" "$repo/scripts/remediation.sh"
 git -C "$repo" init -q -b main
 git -C "$repo" config user.email t@example.invalid
 git -C "$repo" config user.name t

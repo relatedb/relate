@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import shlex
 import sys
+import remediation
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -255,6 +256,12 @@ def main(argv: list[str]) -> int:
     if errors:
         for error in errors:
             print(error, file=sys.stderr)
+        remediation.emit(
+            "OS matrix smoke-only rule",
+            "macOS and Windows jobs are filesystem-depth and surface smoke only; the full suites run on Linux.",
+            "Move the heavy step to a Linux job, or keep to the allowed smoke commands the message names.",
+            "a new OS-job step outside the allowed set: ask the human driver.",
+        )
         return 1
     print(f"{path}: macOS and Windows jobs are filesystem depth and surface smoke only")
     return 0

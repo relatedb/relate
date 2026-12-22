@@ -12,6 +12,23 @@
 # Env:   DRYRUN_SDIST_WORK (optional, kept). Needs python3, maturin and cargo on PATH.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
+here=$(cd "$(dirname "$0")" && pwd)
+[ -f "$here/remediation.sh" ] && [ -r "$here/remediation.sh" ] || { echo "release-dryrun-sdist: cannot load scripts/remediation.sh (incomplete checkout?)" >&2; exit 2; }
+# shellcheck source=remediation.sh
+. "$here/remediation.sh"
+# Every failing exit (the build, the install, the query check, a wrong
+# sdist count) ends with the one remediation block.
+finish() {
+	status=$?
+	if [ "$status" -ne 0 ]; then
+		remediation "release dry-run, sdist install" \
+			"ADR-0971: the sdist is built and installed before every tag; a broken sdist is a broken pip install for users." \
+			"Fix the step the output above names (maturin build, exactly one sdist, pip install, the query check); do not skip the leg." \
+			"a change to what the sdist ships needs the human driver."
+	fi
+	[ -z "${cleanup_dir:-}" ] || rm -rf "$cleanup_dir"
+}
+trap finish EXIT
 # DRYRUN_SDIST_WORK keeps the work directory (the workflow scans the built
 # extension in it afterwards, ADR-0983); unset, a temp dir removed on exit.
 if [ -n "${DRYRUN_SDIST_WORK:-}" ]; then
@@ -19,7 +36,7 @@ if [ -n "${DRYRUN_SDIST_WORK:-}" ]; then
 	mkdir -p "$work"
 else
 	work=$(mktemp -d)
-	trap 'rm -rf "$work"' EXIT
+	cleanup_dir=$work
 fi
 
 # The run owns its outputs: a kept work directory may hold an earlier run's

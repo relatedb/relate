@@ -20,6 +20,8 @@
 # 2 usage or tool error. A scan that finds nothing in an EMPTY range is a
 # success, not an error: a PR with no new commits has nothing to leak.
 set -euo pipefail
+# shellcheck source=scripts/remediation.sh
+. "$(cd "$(dirname "$0")" && pwd)/remediation.sh"
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 gitleaks="${GITLEAKS:-gitleaks}"
@@ -62,6 +64,12 @@ set +e
 status=$?
 set -e
 case "$status" in
-  0|1) exit "$status" ;;
+  0) exit 0 ;;
+  1)
+    remediation "gitleaks (secret scan)" \
+      "a committed secret is exposed for good once pushed; the scan runs on every PR commit." \
+      "Remove the secret from the commit (rewrite the branch before pushing again), rotate it, and keep the value out of the tree." \
+      "a false positive is exempted in .gitleaks.toml through its own reviewed change, never with an ignore file or an allow marker."
+    exit 1 ;;
   *) echo "gitleaks-scan: gitleaks failed (exit $status)" >&2; exit 2 ;;
 esac

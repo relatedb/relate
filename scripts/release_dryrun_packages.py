@@ -27,6 +27,7 @@ missing a file or a path dependency).
 from __future__ import annotations
 
 import json
+import remediation
 import os
 import subprocess
 import sys
@@ -177,6 +178,13 @@ def main(argv: list[str]) -> int:
             print(f"#   {problem}")
     print(f"1..{len(checks)}")
     print(f"# pass {len(checks) - failed}, fail {failed} (of {len(checks)})")
+    if failed:
+        remediation.emit(
+            "release dry-run, package contents leg",
+            "ADR-0970: the sdist and the npm tarballs must contain what users install; a missing file ships a broken package.",
+            "Fix what the failing line names in the shipped artifact or the release pipeline (installer, package contents, sdist); the dry run exists so a broken release is found before the tag.",
+            "a file that is meant to leave the package is an ADR-worthy change: ask the human driver; never trim the check.",
+        )
     return 1 if failed else 0
 
 

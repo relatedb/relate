@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import remediation
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -133,7 +134,15 @@ def report(run: Run, expected: dict[str, str], result: tuple[list[str], list[str
             print(f"  {item}")
     for problem in problems:
         print(f"PROBLEM: {problem}")
-    return 1 if unexpected or stale or timeouts or problems else 0
+    failed = bool(unexpected or stale or timeouts or problems)
+    if failed:
+        remediation.emit(
+            "unchecked-invariants lane",
+            "ADR-0983: the build with invariant checks off must fail only where the committed list says it does; the list only shrinks.",
+            "An unlisted failure is a real defect (the check was load-bearing): keep the check on there. A stale entry: delete it from scripts/unchecked-invariants-expected-failures.txt.",
+            "never add a list entry to pass; a check that must stay on belongs outside the switchable set: ask the human driver.",
+        )
+    return 1 if failed else 0
 
 
 def main(argv: list[str]) -> int:

@@ -39,6 +39,7 @@ without the GitHub API), B117 and B200 (digest handling), B208/B269/B539
 from __future__ import annotations
 
 import contextlib
+import remediation
 import difflib
 import argparse
 import functools
@@ -459,6 +460,13 @@ def main(argv: list[str]) -> int:
 def finish(report: Report) -> int:
     print(f"1..{report.n}")
     print(f"# pass {report.n - report.failed}, fail {report.failed} (of {report.n})")
+    if report.failed:
+        remediation.emit(
+            "release dry-run, installer leg",
+            "ADR-0967: the shipped installer is run against a local release before every tag; a failing scenario is a broken install for users.",
+            "Fix what the failing line names in the shipped artifact or the release pipeline (installer, package contents, sdist); the dry run exists so a broken release is found before the tag.",
+            "a scenario that must change (pinned key, flags) needs an ADR and the human driver; never loosen a scenario to pass.",
+        )
     return 1 if report.failed else 0
 
 
