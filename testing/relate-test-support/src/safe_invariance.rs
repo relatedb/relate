@@ -188,7 +188,7 @@ pub fn refusal_rule(error: &str) -> Option<Rule> {
 
 /// How one statement ended, from its answers on the safe-off store (`off`),
 /// the safe-on store (`on`) and the second safe-off store (`off_again`).
-fn classify(
+pub fn classify(
     label: &str,
     statement: &str,
     off: &Result<String, Failure>,
@@ -291,7 +291,8 @@ pub struct Tally {
 }
 
 impl Tally {
-    fn add(&mut self, outcomes: Vec<Outcome>) {
+    /// Record one scenario's outcomes.
+    pub fn add(&mut self, outcomes: Vec<Outcome>) {
         self.scenarios += 1;
         for outcome in outcomes {
             match outcome {

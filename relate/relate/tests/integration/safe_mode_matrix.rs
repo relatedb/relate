@@ -14,7 +14,7 @@
 
 use relate::Database;
 use relate_test_support::safe_invariance::{
-    answer, open, parse_scenarios, refusal_rule, run_all, Failure, Rule,
+    answer, classify, open, parse_scenarios, refusal_rule, run_all, Failure, Outcome, Rule, Tally,
 };
 
 const MATRIX: &str = include_str!("../fixtures/safe_mode/matrix.tsv");
@@ -203,5 +203,91 @@ fn safe_mode_changes_no_answer_it_admits() {
 fn a_red_row_says_what_to_do() {
     for part in ["Why it is a rule:", "How to fix:", "Escalate when:"] {
         assert!(FIX.contains(part), "{part}");
+    }
+}
+
+/// The invariance checker's own seeded proof (ADR-0477, ADR-0849): the
+/// answers a run would see if safe mode changed a result, fed to the
+/// classifier directly, no engine source touched. A recorded run that
+/// rewrote `DISTINCT` in the engine produced exactly these shapes.
+mod a_seeded_difference_reads_red {
+    use super::*;
+
+    fn ok(s: &str) -> Result<String, Failure> {
+        Ok(s.to_string())
+    }
+
+    fn judged(
+        off: &Result<String, Failure>,
+        on: &Result<String, Failure>,
+        off_again: &Result<String, Failure>,
+    ) -> Outcome {
+        classify(
+            "f :: s [0]",
+            "UNWIND [1, 1, 2] AS x RETURN DISTINCT x",
+            off,
+            on,
+            off_again,
+        )
+    }
+
+    #[test]
+    fn equal_answers_agree_and_a_changed_answer_is_a_diff() {
+        let (two, three) = (ok("[1, 2]"), ok("[1, 1, 2]"));
+        assert_eq!(judged(&two, &two, &two), Outcome::Same);
+        let Outcome::Diff(diff) = judged(&two, &three, &two) else {
+            panic!("a stable safe-off answer that safe mode changed must be a Diff");
+        };
+        assert_eq!(diff.scenario, "f :: s [0]");
+        assert_eq!(
+            (diff.off.as_str(), diff.on.as_str()),
+            ("Ok(\"[1, 2]\")", "Ok(\"[1, 1, 2]\")")
+        );
+    }
+
+    #[test]
+    fn a_changed_error_is_a_diff_not_an_agreement() {
+        let err = |m: &str| Err(Failure::Error(m.to_string()));
+        let off = ok("[1]");
+        assert!(matches!(judged(&off, &err("boom"), &off), Outcome::Diff(_)));
+        assert_eq!(
+            judged(&err("boom"), &err("boom"), &err("boom")),
+            Outcome::SameError
+        );
+    }
+
+    #[test]
+    fn a_panic_in_one_mode_only_is_a_diff() {
+        let off = ok("[1]");
+        assert!(matches!(
+            judged(&off, &Err(Failure::Panic), &off),
+            Outcome::Diff(_)
+        ));
+        assert!(matches!(
+            judged(&Err(Failure::Panic), &off, &Err(Failure::Panic)),
+            Outcome::Diff(_)
+        ));
+        assert_eq!(
+            judged(&Err(Failure::Panic), &Err(Failure::Panic), &off),
+            Outcome::Panicked
+        );
+    }
+
+    /// An answer the safe-off store cannot repeat is the blind spot the
+    /// report counts: never a failure, and never read as `Same`.
+    #[test]
+    fn an_answer_the_safe_off_store_cannot_repeat_is_unstable_not_same() {
+        assert_eq!(
+            judged(&ok("[1]"), &ok("[2]"), &ok("[3]")),
+            Outcome::Unstable
+        );
+    }
+
+    #[test]
+    fn a_difference_reaches_the_count_the_exit_status_reads() {
+        let mut tally = Tally::default();
+        tally.add(vec![judged(&ok("[1, 2]"), &ok("[1, 1, 2]"), &ok("[1, 2]"))]);
+        assert_eq!(tally.diffs.len(), 1);
+        assert!(tally.report().contains("DIFFERENT 1"), "{}", tally.report());
     }
 }
