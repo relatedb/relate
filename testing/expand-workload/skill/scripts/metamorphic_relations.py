@@ -248,12 +248,41 @@ def param_lift(inst: Instance) -> Optional[Plan]:
     return Plan(inst.stmt, inst.mutant(out), _equal_check(inst.total_order))
 
 
+# --- in-int / agg-lit-split -------------------------------------------------
+# Relation: an integral float in an `IN [..]` list names the same member as the
+# integer it spells (`3.0` and `3` are equal under IN, in a SEARCH filter as in a
+# WHERE), and a
+# literal projected beside an aggregate gives the same rows as the aggregate
+# computed first and the literal projected after it (also over an empty input,
+# where the grouping is empty and one row still comes back).
+
+
+def _same_rows(op, paged_ok=False):
+    """Base and mutant rows are equal. `paged_ok`: the rewrite changes no candidate set, so a LIMIT cannot cut differently."""
+
+    def relation(inst: Instance) -> Optional[Plan]:
+        if not paged_ok and _LIMIT_SKIP.search(inst.query) and not inst.total_order:
+            return None
+        out = op(inst.query)
+        if out is None:
+            return None
+        return Plan(inst.stmt, inst.mutant(out), _equal_check(inst.total_order))
+
+    return relation
+
+
+in_int = _same_rows(mq.in_int, paged_ok=True)
+agg_lit_split = _same_rows(mq.agg_lit_split)
+
+
 RELATIONS: Dict[str, Relation] = {
     "dir-flip": dir_flip,
     "opt-wrap": opt_wrap,
     "distinct": distinct,
     "limit-page": limit_page,
     "param-lift": param_lift,
+    "in-int": in_int,
+    "agg-lit-split": agg_lit_split,
 }
 
 EXCLUDED = {

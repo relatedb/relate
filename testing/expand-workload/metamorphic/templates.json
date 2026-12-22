@@ -153,6 +153,14 @@
       "id": "t23",
       "query": "MATCH (p:Person) WHERE p.name IN ['<<NAME>>', '<<NAME>>'] RETURN p.id AS id, p.age AS age ORDER BY id LIMIT <<N>>",
       "total_order": true
+    },
+    {
+      "id": "t24",
+      "query": "MATCH (n:Person) SEARCH n IN (FULLTEXT INDEX ft FOR '<<NAME>>' WHERE id(n) IN [<<N>>.0, 3.0, 5] LIMIT 50) RETURN n.id AS i"
+    },
+    {
+      "id": "t25",
+      "query": "UNWIND [] AS u RETURN <<N>> AS k, count(*) AS c GROUP BY ()"
     }
   ]
 }

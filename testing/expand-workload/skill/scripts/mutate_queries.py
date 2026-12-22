@@ -140,6 +140,32 @@ def order_expr(query):
     return (query.rstrip() + f" ORDER BY size(keys({m.group(1)})) DESC", {})
 
 
+IN_FLOAT_LIST = re.compile(r"\bIN\s+\[([^\[\]]*\b\d+\.0\b[^\[\]]*)\]")
+
+
+def in_int(query):
+    """in-int: an integral float in an `IN [..]` list is spelled as the integer it names (`3.0` -> `3`)."""
+    m = IN_FLOAT_LIST.search(query)
+    if not m:
+        return None
+    items = re.sub(r"\b(\d+)\.0\b", r"\1", m.group(1))
+    return (query[: m.start(1)] + items + query[m.end(1):], {})
+
+
+LITERAL_BESIDE_AGG = re.compile(
+    r"\bRETURN\s+(\d+|'[^']*')\s+AS\s+(\w+)\s*,\s*(\w+\([^()]*\))\s+AS\s+(\w+)(?:\s+GROUP\s+BY\s+\(\s*\))?\s*$", re.I
+)
+
+
+def agg_lit_split(query):
+    """agg-lit-split: `RETURN lit AS k, agg(..) AS c` becomes `WITH agg(..) AS c RETURN lit AS k, c AS c`."""
+    m = LITERAL_BESIDE_AGG.search(query)
+    if not m:
+        return None
+    lit, k, agg, c = m.groups()
+    return (query[: m.start()] + f"WITH {agg} AS {c} RETURN {lit} AS {k}, {c} AS {c}", {})
+
+
 OPERATORS = {
     "dir-flip": flip_direction,
     "opt-wrap": opt_wrap,
@@ -148,6 +174,8 @@ OPERATORS = {
     "limit-page": limit_page,
     "param-lift": param_lift,
     "with-split": with_split,
+    "in-int": in_int,
+    "agg-lit-split": agg_lit_split,
     "order-expr": order_expr,
 }
 

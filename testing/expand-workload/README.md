@@ -35,7 +35,7 @@ to 18 more, all 21 validated clean.
 ## Metamorphic nightly lane (ADR-0962)
 
 `skill/scripts/metamorphic_relations.py` pairs the `mutate_queries.py`
-operators `dir-flip`, `opt-wrap`, `distinct`, `limit-page` and `param-lift`
+operators `dir-flip`, `opt-wrap`, `distinct`, `limit-page`, `param-lift`, `in-int` (an integral float in an `IN` list spelled as the integer) and `agg-lit-split` (a literal beside an aggregate projected after it)
 with the relation each mutant must keep against its base (bag-equal, set,
 page slice, parameter-equal), each with stated preconditions; `agg-swap` has no
 sound relation and is excluded. `metamorphic_oracle.py` runs base and mutant
