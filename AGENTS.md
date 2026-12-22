@@ -215,6 +215,44 @@ before opening a PR (`make verify-local`). A ratchet or allowlist only
 shrinks — never add an entry to make a PR pass; a gate you cannot fix is
 escalated, never bypassed. A PR that adds or changes a gate updates its row.
 
+### Hard gates you can hit
+
+A failing gate prints its own remediation (rule, fix, escalation); the full
+table is [`docs/testing/verification-gates.md`](docs/testing/verification-gates.md).
+Never add an allowlist or baseline entry, never apply `api-break-approved`
+yourself, never merge over a red gate: escalate to the human driver.
+
+- **Public API semver / C ABI diff** (ADR-0960): keep the API, or add the
+  new form beside it. An intended break is escalated; a maintainer applies
+  `api-break-approved` after your last push and the PR body and ADR name the
+  break.
+- **`cargo xtask check-guards`** (shape, unsafe, invariants, vocabulary,
+  lint-baseline, boundaries): fix the code; ratchets only shrink, an entry
+  that cannot be avoided goes to the human driver.
+- **Claims** (`check-claims`): a gate row flipped to `live on main` is cited
+  on `docs/claims.md` in the same change; the failure prints the exact line.
+- **ADR number check** (ADR-0621): mint with `scripts/adr_mint.py` once the
+  text is written; an implementation PR cites only accepted ADRs.
+- **Merged-tree check** (`scripts/premerge-check.sh`): rebase onto main, fix
+  the code or the test on the branch; no bypass.
+- **Cache saves main-only, zizmor, gitleaks, golden stores**: fix the
+  workflow, secret or compatibility break; exemptions go through their own
+  reviewed change.
+- **Release dry-run** (ADR-0967, 0968, 0970, 0971): a manifest, include list or
+  sdist that cannot be packaged or installed fails the PR that introduced
+  it; fix the packaging, never skip the leg.
+- **Job timeouts** (`timeout-minutes` on every CI job): a job past its
+  limit shows `cancelled` and "exceeded the maximum execution time"; treat
+  it as a hang to investigate and ticket, never raise the limit to pass.
+- **Answer audits and matrices** (loadtest/perf-det audits, safe-mode and
+  constraint matrices, crash model): a wrong answer is an engine bug, file
+  it with the reproduction; a shrink-only list entry is never added to pass.
+
+A PR that adds a hard gate, or a limit that can fail another agent's PR,
+lands in the same change a line here and a failure message that names the
+rule, the fix and the escalation, with a test that the message appears —
+never a silent new limit.
+
 ## Crate layout
 
 One Cargo workspace, one `Cargo.lock`. Every member directly under exactly
