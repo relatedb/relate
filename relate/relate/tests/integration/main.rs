@@ -290,6 +290,7 @@ mod profile_warnings;
 mod profile_working_set;
 mod projection_paren_transparency;
 mod property_index_numeric_equivalence;
+mod property_roundtrip_perturbation;
 mod publish_race;
 mod qpp_deferred_predicate;
 mod qpp_group_variable_after_projection;
