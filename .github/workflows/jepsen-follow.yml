@@ -27,7 +27,7 @@ on:
         default: "0"
 
 concurrency:
-  group: jepsen-follow-${{ github.ref }}
+  group: jepsen-follow-${{ github.ref }}-${{ github.event.inputs.rig || 'volume' }}
   cancel-in-progress: true
 
 env:
@@ -144,6 +144,15 @@ jobs:
             exit "$rc"
           fi
 
+      # The jepsen store names its run directories with a colon timestamp,
+      # a character the artifact upload refuses: archive it first.
+      - name: Archive the jepsen store
+        if: always()
+        working-directory: testing/jepsen
+        run: |
+          mkdir -p runs
+          if [ -d store ]; then tar czf runs/jepsen-store.tgz store; fi
+
       - name: Upload run log and store
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -151,5 +160,5 @@ jobs:
           name: jepsen-follow-run
           path: |
             testing/jepsen/runs/[0-9]*T[0-9]*Z-follow*.log
-            testing/jepsen/store/
+            testing/jepsen/runs/jepsen-store.tgz
           if-no-files-found: warn
