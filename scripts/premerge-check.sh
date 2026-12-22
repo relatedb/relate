@@ -10,6 +10,10 @@
 # clean, and the definition the branch deleted is gone. Nothing conflicts;
 # nothing compiles.
 #
+# Then the tests that can see the conflict run on that tree (see "test
+# round" below): a semantic conflict compiles, passes every guard, and
+# fails only a test one side wrote against the other's old behaviour.
+#
 # So: build the merge before making it. `merge-tree` decides the merge in
 # object space, the result is materialized in a scratch export, and the
 # workspace is type-checked there — then the repo guards CI's Lint job runs
@@ -35,16 +39,31 @@
 #                 a local commit, else exit 2). A shorter
 #                 hex spelling is a name like any other: it is fetched.
 #
-# Env:
+# Env (all optional):
+#   PREMERGE_TESTS        default 1; 0 skips the merged-tree test round
+#                         (below).
+#   PREMERGE_CRATE_TESTS  default 1; 0 drops the unit tests of the crates the
+#                         pull request changes (the selection's third part).
+#   PREMERGE_WORKTREE     default: a scratch checkout removed on exit. When
+#                         set, a persistent directory for the merged-tree
+#                         checkout, created on first use and moved to each
+#                         merge commit after (kept). Dedicated: never edited
+#                         by hand and never shared with a feature worktree.
+#                         With a warm PREMERGE_TARGET_DIR it is what makes
+#                         a run take seconds: see the test round below.
 #   PREMERGE_TARGET_DIR   cargo target dir (default: a scratch dir removed
-#                         with the export). A relative value is resolved
+#                         with the export; cold, minutes). Give it a warm,
+#                         dedicated directory no feature worktree builds
+#                         into: a shared one poisons incremental artifacts.
+#                         A relative value is resolved
 #                         against the CALLER's cwd, not the export's.
 #   PREMERGE_KEEP=1       keep the scratch export and print its path, for
 #                         inspecting a failure by hand.
 #
-# Exit: 0 the merged tree type-checks and passes the repo guards; 1 the
-#       merge conflicts, the merged tree does not compile, or it fails a
-#       repo guard — either way, do not merge; 2 usage or environment error
+# Exit: 0 the merged tree type-checks, passes the repo guards and the test
+#       round; 1 the merge conflicts, the merged tree does not compile, it
+#       fails a repo guard, or a selected test fails on it — either way, do
+#       not merge; 2 usage or environment error
 #       (nothing was concluded about the merge).
 
 set -euo pipefail
@@ -286,14 +305,26 @@ echo "premerge-check: merged tree $tree"
 merge_commit=$(git -C "$REPO" -c user.name=premerge -c user.email=premerge@localhost \
     commit-tree "$tree" -p "$base_ref" -p "$head_rev" -m "premerge-check: $head_rev onto $base_rev") \
     || fail "could not commit the merged tree"
-git -C "$REPO" worktree add --detach "$scratch/wt" "$merge_commit" >/dev/null 2>"$scratch/wt.err" \
-    || fail "could not check out the merged tree" "$scratch/wt.err"
+# A persistent PREMERGE_WORKTREE moves to the merge commit in place: only the
+# files that differ are rewritten, so the unchanged ones keep their mtimes
+# and a warm PREMERGE_TARGET_DIR rebuilds only what changed. A fresh export
+# has new paths and new mtimes on every file, which recompiles the whole
+# workspace (cold: ~11 minutes).
+if [ -n "${PREMERGE_WORKTREE:-}" ] && [ -e "$PREMERGE_WORKTREE/.git" ]; then
+    wt=$PREMERGE_WORKTREE
+    git -C "$wt" checkout -q -f --detach "$merge_commit" 2>"$scratch/wt.err" \
+        || fail "could not move PREMERGE_WORKTREE to the merged tree" "$scratch/wt.err"
+else
+    wt=${PREMERGE_WORKTREE:-$scratch/wt}
+    git -C "$REPO" worktree add --detach "$wt" "$merge_commit" >/dev/null 2>"$scratch/wt.err" \
+        || fail "could not check out the merged tree" "$scratch/wt.err"
+fi
 
 # The one anchor for running a command inside the merged tree: the `cd` and the
 # shared CARGO_TARGET_DIR prefix are stated here, so every check the merged
 # tree gets runs the same way.
 in_export() {
-    (cd "$scratch/wt" && CARGO_TARGET_DIR="$target_dir" "$@")
+    (cd "$wt" && CARGO_TARGET_DIR="$target_dir" "$@")
 }
 
 echo "premerge-check: type-checking the merged tree (target dir $target_dir)"
@@ -327,3 +358,58 @@ in_export cargo xtask check-guards --base "$base_ref" || verdict $? "cargo xtask
     "on the branch and re-run."
 
 echo "premerge-check: the merged tree passes the repo guards"
+
+# The test round. A semantic conflict compiles and passes the guards: one
+# side changes a behaviour, the other side's test, already on `main`,
+# expects the old one, and each side's own CI is green (#2395 made graph
+# types refuse NUL names after #2392's identifier_round_trip, already on
+# main, expected acceptance). The merged tree runs the tests that could
+# tell: the test files the pull request changes, and the test files changed
+# on `main` since the merge base — the tests the pull request's CI never ran
+# against its code (scripts/premerge-test-filter.py owns the selection and
+# prints one nextest filterset). A selected test failing here is reported as
+# a MERGED-TREE TEST FAILURE, apart from a compile error: the test targets
+# build in the same warm target dir. Run it with a dedicated, warm
+# PREMERGE_TARGET_DIR that no feature worktree shares: a shared one poisons
+# incremental artifacts.
+if [ "${PREMERGE_TESTS:-1}" != "0" ]; then
+    command -v python3 >/dev/null || fail "python3 is not on PATH (the test round selects with it)"
+    cargo nextest --version >/dev/null 2>&1 \
+        || fail "cargo-nextest is not installed (the test round needs it; PREMERGE_TESTS=0 skips the round)"
+    merge_base=$(git -C "$REPO" merge-base "$base_ref" "$head_rev") \
+        || fail "no merge base between $base_rev and $head_rev"
+    filter_args=()
+    [ "${PREMERGE_CRATE_TESTS:-1}" = "1" ] && filter_args+=(--crates)
+    filterset=$(python3 "$REPO/scripts/premerge-test-filter.py" "$wt" "$merge_base" "$head_rev" "$base_ref" "${filter_args[@]+"${filter_args[@]}"}") \
+        || fail "could not select the tests for the merged tree"
+    if [ -z "$filterset" ]; then
+        echo "premerge-check: no test file changed on either side; the test round has nothing to run"
+    else
+        echo "premerge-check: running the selected tests on the merged tree (cargo nextest)"
+        started=$SECONDS
+        # Live output and the log for the summary: the status is nextest's,
+        # read from PIPESTATUS (the tee must not mask it).
+        set +e
+        in_export cargo nextest run --workspace --exclude relate-python \
+            -E "$filterset" --no-fail-fast --no-tests=pass 2>&1 | tee "$scratch/nextest.log"
+        test_status=${PIPESTATUS[0]}
+        set -e
+        test_count=$(awk '/Summary/ { for (i = 2; i <= NF; i++) if ($i ~ /^tests?$/ && $(i + 1) == "run:") n = $(i - 1) } END { print n }' "$scratch/nextest.log")
+        echo "premerge-check: test round: ${test_count:-0} tests selected and run, $((SECONDS - started))s (target: about 60s warm)"
+        # nextest: 100 = a test failed, 101 = the test targets did not build.
+        case $test_status in
+            0) ;;
+            100)
+                do_not_merge "MERGED-TREE TEST FAILURE (see above)." \
+                    "a test on the merged tree fails: the head and $base_rev disagree about" \
+                    "behaviour, though each one's own CI is green. Rebase onto $base_rev," \
+                    "reconcile the test or the code, and re-run." ;;
+            101)
+                do_not_merge "THE MERGED TREE'S TESTS DO NOT COMPILE (see above)." \
+                    "the code compiles, a test target does not: rebase onto $base_rev," \
+                    "fix, and re-run." ;;
+            *) fail "cargo nextest could not run (status $test_status)" ;;
+        esac
+        echo "premerge-check: the selected tests pass on the merged tree"
+    fi
+fi

@@ -764,6 +764,10 @@ jobs:
       - name: Compile the merged tree
         env:
           PREMERGE_TARGET_DIR: ${{ github.workspace }}/target
+          # CI runs the whole test matrix on the PR; the merged-tree test
+          # round is the local check's (it needs cargo-nextest, which this
+          # lane does not install).
+          PREMERGE_TESTS: "0"
           # Through the environment, never interpolated into the script: the
           # base ref is a branch name, which is free text.
           PREMERGE_HEAD: ${{ github.event.pull_request.head.sha }}
