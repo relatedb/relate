@@ -149,3 +149,16 @@ debug-only sites, after their second classification; (5) storage,
 write-path and facade sites; (6) the weekly lane and its outcome diff.
 Deferred: integer overflow checks as a separate lane dimension, and
 re-classifying the split side-effecting checks.
+
+## Later references
+
+Section 8 describes the weekly lane's comparison as a diff of per-test
+outcomes between a checks-on and a checks-off run of the same commit. The
+lane implements it as a committed, shrink-only list of expected failures
+(`scripts/unchecked-invariants-expected-failures.txt`). The checks-on run of
+the same commit is main's normal CI, where these tests pass, so the list is
+the stricter equivalent: it additionally fails when a listed test stops
+failing, and it needs no second full run. An entry is removed only together
+with the change to its site. The lane's usage and the rules for adding and
+removing an entry are in
+[`docs/testing/invariant-checks.md`](../testing/invariant-checks.md).

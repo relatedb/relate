@@ -780,6 +780,13 @@ test-gitleaks-scan:
 test-nextest-timing-report:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_nextest_timing_report.py
 
+## test-unchecked-invariants-scripts: scripts/unchecked_invariants_compare.py
+##   against negative fixtures (an unlisted failure, a listed test that now
+##   passes or is absent, a timeout, an empty run, bad lists) and its
+##   determinism; the weekly lane's verdict logic, no build
+test-unchecked-invariants-scripts:
+	sh $(CURDIR)/scripts/tests/test_unchecked_invariants_compare.sh
+
 ## test-stage-setup-scripts: Tests for the shared CI stage-setup scripts
 ##   (wait-for-port.sh, the wasm-toolchain and Docker-baseline wrappers)
 ##   and the .sonic/ci.yml drift-guard keeping each setup spelled once
@@ -847,7 +854,8 @@ test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-sig
 	test-stamp-swift-package \
 	test-build-xcframework test-rename-residuals test-merge-test-binaries \
 	test-makefile-targets test-premerge-check \
-	test-load-perf-scripts test-perf-det-scripts test-pr-classify test-pr-review-map
+	test-load-perf-scripts test-perf-det-scripts test-pr-classify test-pr-review-map \
+	test-unchecked-invariants-scripts
 
 VERSION ?= $(shell sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)
 

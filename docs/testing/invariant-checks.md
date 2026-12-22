@@ -30,6 +30,54 @@ workflow or a Dockerfile; `check-invariants` fails any file outside the
 invariant module, the root manifest and the xtask that names them (prose
 is exempt). The weekly test lane that uses them comes in a later slice.
 
+## The weekly unchecked lane
+
+`.github/workflows/unchecked-invariants.yml` runs weekly (Sundays 02:20 UTC)
+and on dispatch (`gh workflow run unchecked-invariants.yml --ref BRANCH`),
+never per PR and never a merge gate. It is research evidence for the
+switchable checks: which tests rely on one. Locally:
+`bash scripts/unchecked-invariants-lane.sh`.
+
+What it does, in one script:
+
+1. Builds the xtask and the `relate-core` test binary by default, and
+   asserts `cargo xtask check-invariants --artifact` exits 0 on it.
+2. Builds the tests of `relate-core`, `relate-executor` and `relate` with
+   both cfgs in a cold target directory of its own (the workflow's cache
+   step is off, so no per-PR key is read or written). The cfgs are added to
+   the host's `CARGO_TARGET_<triple>_RUSTFLAGS`, keeping what it holds (the
+   mold flag, the x86-64 pin); a bare `RUSTFLAGS` would replace the config's
+   pin. It then asserts the same scan exits 1 on the unchecked build's
+   `relate-core` test binary, so a lane that silently built default code
+   cannot pass.
+3. Runs the tests under the nextest `unchecked` profile (`.config/nextest.toml`):
+   two retries (a pass on a retry is reported as flaky), a per-test kill after 5 x 120 s, reported as a timeout, so a
+   check acting as a loop bound fails the lane instead of hanging it, and
+   `--no-fail-fast`, so every failure is collected.
+4. Diffs the failing set with `scripts/unchecked-invariants-expected-failures.txt`
+   through `scripts/unchecked_invariants_compare.py` (the nextest JUnit file
+   in, three sorted sets out, deterministic): red on a failure not on the
+   list, on a listed test that passes, is skipped or is absent, on any
+   timeout (listed or not), and on a run with fewer than
+   `UNCHECKED_MIN_TESTS` tests.
+
+The list holds the tests that fail by design: each asserts that a switched
+check fires (`#[should_panic]` on the check, or on its message). It only
+shrinks. To remove an entry, change the site (the check goes plain, or the
+test goes) in the same change; to add one, a switched site was converted
+whose test pins it: the conversion PR adds the entry with its reason, the
+lane's own run showing the failure. Never add an entry for a failure that
+is not a check firing.
+
+Scope: the three crates that carry every converted site and its tests;
+widen `UNCHECKED_PACKAGES` once a conversion lands elsewhere. Budget and
+env: the script header and the workflow (`timeout-minutes`).
+
+Not diffed against a checks-on run of the same commit (ADR-0983 section 8
+describes that wider comparison): the committed list stands for the
+message-pinning tests, and the CI test lanes already carry the checks-on
+result.
+
 ## The release witness
 
 A build with both cfgs embeds a fixed 32-byte marker
@@ -41,7 +89,7 @@ binary, so under the switch `invariant::witness()` reads it through
 any artifact that contains a switched site therefore contains the marker.
 The default `witness()` is empty, so default codegen is unchanged.
 
-Releases are proven free of the cfg by looking for those bytes:
+Releases are proven free of the cfg by looking for those bytes (known blind spot: the release workflow's static check that each required group matches an upload name cannot see the `cli` job's `${{ matrix.artifact }}` upload, which matches any text, so the `relate-darwin-*` and `relate-windows-*` groups pass it by that wildcard):
 
 - `cargo xtask check-invariants --artifact FILE...` fails when a named file
   carries the marker and errors on a missing or unreadable one. It searches

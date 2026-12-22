@@ -103,6 +103,7 @@ const POLICY: Policy = Policy {
         Entry::File("relate/relate-core/src/invariant_tests.rs"),
         Entry::File("scripts/check-package.sh"),
         Entry::File("scripts/tests/test_check_package_env.sh"),
+        Entry::File("scripts/unchecked-invariants-lane.sh"),
         Entry::Dir("testing/xtask/src/invariants/"),
     ],
 };

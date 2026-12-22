@@ -30,3 +30,17 @@ path = "junit.xml"
 [[profile.default.overrides]]
 filter = "package(relate-bolt)"
 retries = 0
+
+# The weekly unchecked-invariants lane (ADR-0983, docs/testing/invariant-checks.md,
+# scripts/unchecked-invariants-lane.sh). Two retries: wall-clock band tests
+# (relate::nested_body_shapes) fail under the lane's own parallel load, and a
+# by-design failure fails every attempt, so the final failing set stays the
+# exact set; a pass after a retry is listed as flaky in the report, never
+# silent. A test past period x terminate-after is killed and reported as a
+# timeout (a check acting as a loop bound), never waited out.
+[profile.unchecked]
+retries = 2
+slow-timeout = { period = "120s", terminate-after = 5 }
+
+[profile.unchecked.junit]
+path = "junit.xml"
