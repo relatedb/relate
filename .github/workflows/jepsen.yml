@@ -145,6 +145,53 @@ jobs:
             exit "$rc"
           fi
 
+      # The relaxed durability modes over Bolt (ADR-0470, ADR-0077): the same
+      # set + kill -9 harness against the image built above (RELATE_IMAGE is
+      # run.sh's default, the stock tag `make docker` just loaded), once per
+      # mode. Each lane is checked against its OWN contract by the harness
+      # (src/jepsen/relate.clj): everysecond may lose acks from the last ~1 s
+      # before a kill and nothing older; snapshot may lose acks since the last
+      # completed checkpoint (the 2 s interval below) and nothing older. A
+      # lane that loses an older ack, or whose container does not really run
+      # the mode, exits nonzero and is red like the full lane. A private
+      # JEPSEN_SUFFIX keeps each lane's container and volume its own. Not run
+      # when a single workload was dispatched.
+      - name: Run the harness (everysecond mode, kill -9 nemesis)
+        id: jepsen-everysecond
+        if: always() && github.event.inputs.workload == ''
+        working-directory: testing/jepsen
+        env:
+          TIME_LIMIT: ${{ github.event.inputs.time_limit || '90' }}
+          LANE: everysecond
+          CHECKPOINT_INTERVAL_SECS: "300"
+          JEPSEN_SUFFIX: everysecond
+        run: |
+          set -uo pipefail
+          rc=0
+          ./run.sh || rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          if [[ "$rc" -ne 0 ]]; then
+            echo "::error::Jepsen everysecond lane exit $rc (0 = acked writes older than the 1 s loss window all survived, 1 = a check failed, 2 = unknown, 254 = bad arguments); the run log is the jepsen-run-log artifact"
+          fi
+
+      - name: Run the harness (snapshot mode, 2 s checkpoint interval, kill -9 nemesis)
+        id: jepsen-snapshot
+        if: always() && github.event.inputs.workload == ''
+        working-directory: testing/jepsen
+        env:
+          TIME_LIMIT: ${{ github.event.inputs.time_limit || '90' }}
+          LANE: snapshot
+          CHECKPOINT_INTERVAL_SECS: "2"
+          JEPSEN_SUFFIX: snapshot
+        run: |
+          set -uo pipefail
+          rc=0
+          ./run.sh || rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          if [[ "$rc" -ne 0 ]]; then
+            echo "::error::Jepsen snapshot lane exit $rc (0 = acked writes older than the checkpoint interval all survived, 1 = a check failed, 2 = unknown, 254 = bad arguments); the run log is the jepsen-run-log artifact"
+          fi
+
       # The HTTP Query API v2 surface lane (REL8-655): the same invariants
       # over the HTTP wire (auto-commit per request; the ack boundary is
       # the consumed 200 envelope). The step runs even when the Bolt lane
@@ -187,7 +234,17 @@ jobs:
         env:
           HTTP_RC: ${{ steps.jepsen-http.outputs.rc }}
           WRITE_SKEW_RC: ${{ steps.jepsen-write-skew.outputs.rc }}
+          EVERYSECOND_RC: ${{ steps.jepsen-everysecond.outputs.rc }}
+          SNAPSHOT_RC: ${{ steps.jepsen-snapshot.outputs.rc }}
         run: |
+          if [[ "${EVERYSECOND_RC:-0}" != "0" ]]; then
+            echo "::error::Jepsen everysecond lane failed (rc=$EVERYSECOND_RC)"
+            exit 1
+          fi
+          if [[ "${SNAPSHOT_RC:-0}" != "0" ]]; then
+            echo "::error::Jepsen snapshot lane failed (rc=$SNAPSHOT_RC)"
+            exit 1
+          fi
           if [[ "${HTTP_RC:-0}" != "0" ]]; then
             echo "::error::Jepsen HTTP lane failed (rc=$HTTP_RC)"
             exit 1
