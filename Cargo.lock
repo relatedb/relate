@@ -3738,6 +3738,7 @@ dependencies = [
  "rand 0.9.5",
  "relate",
  "relate-core",
+ "relate-import",
  "relate-storage",
  "relate-test-support",
  "serde",

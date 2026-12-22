@@ -13,6 +13,8 @@ workspace = true
 [dependencies]
 relate = { workspace = true, features = ["parquet"] }
 relate-core = { workspace = true }
+# The import path is the subject of `import-point-loadtest` (R4).
+relate-import = { workspace = true }
 relate-storage = { workspace = true, features = ["parquet"] }
 # The canonical platform samplers and harness helpers (R4:
 # testing/* may depend on any workspace package).

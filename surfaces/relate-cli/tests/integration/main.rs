@@ -48,6 +48,7 @@ mod e2e_git_to_graph;
 mod e2e_help;
 mod e2e_history;
 mod e2e_import;
+mod e2e_import_point;
 mod e2e_importers_catalog;
 mod e2e_info;
 mod e2e_jsonl;

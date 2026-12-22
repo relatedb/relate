@@ -579,6 +579,33 @@ barrier is a memory write — a local `make bulk-loadtest` with the
 default `--dir /tmp/...` therefore measures **no real fsync cost**;
 point `--dir` at a disk-backed path when the barrier is the question.
 
+## Import load test with point columns
+
+`import-point-loadtest` measures `relate import` itself (ADR-0972), so the
+loading goes through the import path, not Cypher `CREATE`. It generates one
+CSV per shape with the same row count and times the import of each into a
+fresh store: `scalar` (the coordinates as plain `float` columns, the
+parse-cost floor) and `point` (per row a 2D `point`, a 3D
+`point{crs:wgs-84-3d}` and a two-element `point[]`). After each timed import
+the store is reopened and audited outside the timed region (ADR-1010): the
+node count, and for `point` the stored point count (four per row), must match
+what was generated. A wrong answer marks the entry failed and the run exits 1
+after the report is written. Generation and audit are never timed.
+
+```bash
+cargo run -p relate-datasets --release --bin import-point-loadtest -- --rows 200000 --reps 3
+```
+
+| Flag                  | Default                                  | Meaning                                                                          |
+| --------------------- | ---------------------------------------- | -------------------------------------------------------------------------------- |
+| `--rows <N>`          | `200000`                                 | Rows per generated CSV                                                           |
+| `--shapes <LIST>`     | `scalar,point`                           | Comma-separated shapes to measure: `scalar`, `point`                             |
+| `--reps <N>`          | `1`                                      | Measured repetitions per shape; each re-generates its CSV and store, untimed     |
+| `--dir <PATH>`        | `target/import-point-loadtest-data`      | Directory for the generated CSVs and the imported stores                         |
+| `--out <PATH>`        | `target/import-point-loadtest.json`      | Report JSON path (`schema_version` 1: one entry per shape and rep with `duration_ms`, `rows_per_sec`, `peak_rss_bytes`, `error`) |
+
+The binary reads no environment variables of its own.
+
 ## Benchmark harness: topology bytes + expansion throughput
 
 Per-dataset baseline for the topology-compression experiments: **topology

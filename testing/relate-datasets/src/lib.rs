@@ -7,6 +7,7 @@ pub mod codec;
 pub mod fraud;
 pub mod harness;
 pub mod identity;
+pub mod import_points;
 pub mod load;
 pub mod loadtest;
 pub mod memory;
