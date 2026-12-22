@@ -38,7 +38,7 @@ to 18 more, all 21 validated clean.
 operators `dir-flip`, `opt-wrap`, `distinct`, `limit-page`, `param-lift`, `in-int` (an integral float in an `IN` list spelled as the integer) and `agg-lit-split` (a literal beside an aggregate projected after it)
 with the relation each mutant must keep against its base (bag-equal, set,
 page slice, parameter-equal), each with stated preconditions; `agg-swap` has no
-sound relation and is excluded. `metamorphic_oracle.py` runs base and mutant
+sound relation and is excluded. A template with an `equiv` field carries a second fixed statement the engine must answer identically (the `equiv` relation); the statements hold no placeholders. `metamorphic_oracle.py` runs base and mutant
 against the `relate` CLI over the fixture in `metamorphic/` and writes JSONL
 divergences. `.github/workflows/metamorphic-nightly.yml` runs it nightly.
 

@@ -24,7 +24,7 @@ import tempfile
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import metamorphic_relations as rel
 
@@ -95,9 +95,12 @@ class Template:
     id: str
     query: str
     total_order: bool
+    equiv: Optional[str] = None
 
     def __post_init__(self):
         rel.require_total_order(self.id, self.query, self.total_order)
+        if self.equiv is not None and (PLACEHOLDER.search(self.query) or PLACEHOLDER.search(self.equiv)):
+            raise ValueError(f"template {self.id}: an equiv pair is two fixed statements, no placeholders")
 
 
 @dataclass(frozen=True)
@@ -118,7 +121,10 @@ def load_spec(path=None):
         total_order = t.get("total_order", False)
         if not isinstance(total_order, bool):
             raise ValueError(f"template {t['id']}: total_order must be a JSON boolean, got {total_order!r}")
-        templates.append(Template(t["id"], t["query"], total_order))
+        equiv = t.get("equiv")
+        if equiv is not None and not isinstance(equiv, str):
+            raise ValueError(f"template {t['id']}: equiv must be a statement string, got {equiv!r}")
+        templates.append(Template(t["id"], t["query"], total_order, equiv))
     return Spec(vocab, templates)
 
 
@@ -138,7 +144,7 @@ def instance(spec, seed, index):
     rng = _rng(seed, index)
     tmpl = rng.choice(spec.templates)
     query = PLACEHOLDER.sub(lambda m: str(rng.choice(spec.vocab[m.group(1)])), tmpl.query)
-    return rel.Instance(tmpl.id, index, query, {}, tmpl.total_order)
+    return rel.Instance(tmpl.id, index, query, {}, tmpl.total_order, tmpl.equiv)
 
 
 def instance_for_id(spec, seed, instance_id):

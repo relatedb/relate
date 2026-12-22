@@ -161,6 +161,16 @@
     {
       "id": "t25",
       "query": "UNWIND [] AS u RETURN <<N>> AS k, count(*) AS c GROUP BY ()"
+    },
+    {
+      "id": "e01",
+      "query": "RETURN point.distance(point({x: 0, y: 0}), 5) AS d",
+      "equiv": "RETURN null AS d"
+    },
+    {
+      "id": "e02",
+      "query": "MATCH p = ((a)-[:KNOWS]->(b) WHERE size(keys({ p IN [1] | toString(p): p })) = 1) RETURN count(*) AS c",
+      "equiv": "MATCH p = ((a)-[:KNOWS]->(b) WHERE size(keys({ q IN [1] | toString(q): q })) = 1) RETURN count(*) AS c"
     }
   ]
 }

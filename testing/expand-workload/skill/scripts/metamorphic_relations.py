@@ -38,6 +38,7 @@ class Instance:
     query: str
     params: dict
     total_order: bool
+    equiv: Optional[str] = None
 
     def __post_init__(self):
         require_total_order(self.id, self.query, self.total_order)
@@ -275,6 +276,19 @@ in_int = _same_rows(mq.in_int, paged_ok=True)
 agg_lit_split = _same_rows(mq.agg_lit_split)
 
 
+# --- equiv -------------------------------------------------------------------
+# Relation: a template that carries an `equiv` statement states a documented
+# identity the engine must keep: the two fixed statements give the same rows
+# (a value equals itself, a wrong-typed argument is null, a bound variable's
+# name does not matter). The other relations return no plan for such a template.
+
+
+def equiv(inst: Instance) -> Optional[Plan]:
+    if inst.equiv is None:
+        return None
+    return Plan(inst.stmt, Stmt(inst.equiv, {}), _equal_check(inst.total_order))
+
+
 RELATIONS: Dict[str, Relation] = {
     "dir-flip": dir_flip,
     "opt-wrap": opt_wrap,
@@ -283,7 +297,11 @@ RELATIONS: Dict[str, Relation] = {
     "param-lift": param_lift,
     "in-int": in_int,
     "agg-lit-split": agg_lit_split,
+    "equiv": equiv,
 }
+
+# Relations driven by a template's own `equiv` statement, not by a mutate_queries operator.
+DATA_DRIVEN = {"equiv"}
 
 EXCLUDED = {
     "agg-swap": "count->collect, avg->sum, min->max change the answer; no relation links the two results",
@@ -293,7 +311,7 @@ EXCLUDED = {
 
 # Every mutate_queries operator is related or excluded with a reason, never neither.
 assert not set(RELATIONS) & set(EXCLUDED), "an operator is both related and excluded"
-assert set(RELATIONS) | set(EXCLUDED) == set(mq.OPERATORS), "an operator has neither relation nor exclusion"
+assert (set(RELATIONS) - DATA_DRIVEN) | set(EXCLUDED) == set(mq.OPERATORS), "an operator has neither relation nor exclusion"
 
 
 def wrong_distinct(inst: Instance) -> Optional[Plan]:

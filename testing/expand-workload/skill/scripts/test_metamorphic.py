@@ -141,7 +141,7 @@ class Instances(unittest.TestCase):
         self.assertTrue(set(v["AGE"]) <= ages | {max(ages) + 5})
 
     def test_operators_partition(self):
-        self.assertEqual(set(rel.RELATIONS) | set(rel.EXCLUDED), set(mq.OPERATORS))
+        self.assertEqual((set(rel.RELATIONS) - rel.DATA_DRIVEN) | set(rel.EXCLUDED), set(mq.OPERATORS))
         self.assertFalse(set(rel.RELATIONS) & set(rel.EXCLUDED))
 
 
