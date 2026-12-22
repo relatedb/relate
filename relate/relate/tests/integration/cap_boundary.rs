@@ -245,6 +245,24 @@ fn expression_probe(slots: u64) -> Result<(), Error> {
     expression_probe_at(expression_limit_fitting_the_range(), slots)
 }
 
+/// The most parts a fulltext wildcard term may hold (`MAX_WILDCARD_PARTS` in
+/// `relate-executor`'s `exec/fulltext/wildcard.rs`). The row pins
+/// the documented figure: if the cap moves, this row says so.
+const WILDCARD_PARTS: u64 = 256;
+
+/// A fulltext query whose one wildcard term holds `parts` parts (`parts - 1`
+/// letters and a trailing `*`), run through the procedure on a fresh store.
+fn wildcard_probe(parts: u64) -> Result<(), Error> {
+    let mut conn = common::fixtures::connection();
+    conn.query("CREATE FULLTEXT INDEX ft FOR (n:Doc) ON EACH [n.title]")?;
+    let term = format!("{}*", "a".repeat(parts as usize - 1));
+    conn.query_with_params(
+        "CALL db.index.fulltext.queryNodes('ft', $q) YIELD node RETURN count(node) AS n",
+        common::values::params(&[("q", Value::String(term.into()))]),
+    )
+    .map(|_| ())
+}
+
 // ---- the table --------------------------------------------------------------
 
 fn rows() -> Vec<Row> {
@@ -290,6 +308,12 @@ fn rows() -> Vec<Row> {
             || RANGE_SLOTS,
             expression_probe,
             Expect::CapacityExpression,
+        ),
+        target(
+            "fulltext wildcard term parts (MAX_WILDCARD_PARTS)",
+            || WILDCARD_PARTS,
+            wildcard_probe,
+            Expect::Syntax,
         ),
     ]
 }

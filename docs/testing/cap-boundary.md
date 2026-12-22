@@ -10,7 +10,7 @@ test noticing.
 | Query text size and every nesting construct (ADR-0257) | `relate/relate/src/tests/stack_caps.rs` over the shared table `testing/relate-test-support/src/input_caps.rs` | `test` (debug) and `stack-release` (the lane runs `cargo test -p relate --release --lib tests::stack`, which matches the module) |
 | The same table through the C ABI: the accepted statement returns its value through the value accessors, the refusal is the error result's typed shape | `surfaces/relate-ffi/src/tests/input_caps.rs` | `relate-ffi` |
 | MCP: request JSON depth, tool statement bytes, `write_cypher` rows, `batch_cypher` statements, `search_tools` query bytes, HTTP body | `surfaces/relate-mcp/src/cap_boundary_tests.rs` | `relate-mcp` |
-| Traversal depth, value depth, WAL payload, graph size, expression allocation | `relate/relate/tests/integration/cap_boundary.rs` | `test` |
+| Traversal depth, value depth, WAL payload, graph size, expression allocation, fulltext wildcard term parts | `relate/relate/tests/integration/cap_boundary.rs` | `test` |
 | Bolt: query size, PackStream depth, message size | `surfaces/relate-bolt/src/cap_boundary_tests.rs` | `relate-bolt` |
 | HTTP: body, head, header count, request JSON depth | `surfaces/relate-http/src/cap_boundary_tests.rs` | `test` |
 | Wire shape of the four text-payload refusals (value depth, traversal depth, query size, nesting depth): message, Neo4j code, GQLSTATUS, stage, binding kind | `relate/relate/tests/integration/cap_wire_golden.rs`, `surfaces/relate-bolt/src/cap_wire_golden_tests.rs`, `surfaces/relate-http/src/cap_wire_golden_tests.rs` | `test`, `relate-bolt` |
