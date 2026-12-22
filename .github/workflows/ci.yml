@@ -888,10 +888,15 @@ jobs:
         with:
           node-version: "22"
 
+      # ~/.m2 keyed on the poms, so a warm lane asks Maven Central for almost
+      # nothing (the 429s above). Saved from the default branch only: an entry
+      # saved from a pull request is readable by that PR alone.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
+          cache: maven
+          cache-read-only: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
@@ -956,7 +961,26 @@ jobs:
           export RELATE_LIB
           # Java: bundle the debug native, then PackagedJarIT loads the built
           # jars in child JVMs with RELATE_LIB removed (ADR-0490).
-          mvn -q -f clients/java/pom.xml -Drelate.ffi.dir="$RELATE_LIB_DIR" '-Dtest=DatabaseTest#returnOne,Native*Test' verify
+          # Maven Central rate-limits a shared runner IP (HTTP 429 on the
+          # first artifact: "maven-enforcer-plugin:pom (absent): Could not
+          # transfer artifact"). Retry only a transfer failure, never a test
+          # failure, with a growing pause.
+          java_smoke() {
+            mvn -q -f clients/java/pom.xml -Drelate.ffi.dir="$RELATE_LIB_DIR" '-Dtest=DatabaseTest#returnOne,Native*Test' verify
+          }
+          mvn_log="$(mktemp)"
+          for attempt in 1 2 3 4; do
+            if java_smoke >"$mvn_log" 2>&1; then
+              cat "$mvn_log"
+              break
+            fi
+            cat "$mvn_log"
+            if [ "$attempt" = 4 ] || ! grep -q 'Could not transfer artifact' "$mvn_log"; then
+              exit 1
+            fi
+            echo "maven: artifact transfer failed (attempt $attempt of 4); retrying in $((attempt * 30)) s"
+            sleep $((attempt * 30))
+          done
           if [[ "${RUNNER_OS}" == "Windows" ]]; then
             # cgo links with mingw ld. The Rust cdylib import library is
             # MSVC COFF, so build a mingw import library from the DLL.
