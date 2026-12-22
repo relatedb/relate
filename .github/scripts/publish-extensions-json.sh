@@ -96,29 +96,38 @@ TRIPLE_RX='[0-9]+\.[0-9]+\.[0-9]+'
 TAG_RX="^${TAG_PREFIX}(${NAME_RX})-(${TRIPLE_RX})\$"
 ASSET_RX="^(${NAME_RX})-(${TRIPLE_RX})-(darwin|linux)-(amd64|arm64)\.tar\.gz\$"
 
-if [ "$#" -ne 2 ] || [ -z "${1:-}" ] || [ -z "${2:-}" ]; then
-  echo "::error::Usage: publish-extensions-json.sh OUTPUT_JSON OUTPUT_SIG"
+# This script's one refusal shape (publish-releases-json.sh keeps its own): a
+# `::error::` diagnostic and exit 1, with both outputs untouched. refuse() is
+# the common case: the reason, then what is not being published (the full
+# document unless the caller names a narrower thing: an incomplete document, an
+# unsigned index).
+error_exit() { # $1 = the complete diagnostic
+  echo "::error::$1"
   exit 1
+}
+refuse() { # $1 = reason, $2 = what is not published (default: extensions.json)
+  error_exit "$1; refusing to publish ${2:-extensions.json}"
+}
+
+if [ "$#" -ne 2 ] || [ -z "${1:-}" ] || [ -z "${2:-}" ]; then
+  error_exit "Usage: publish-extensions-json.sh OUTPUT_JSON OUTPUT_SIG"
 fi
 OUTPUT_JSON="$1"
 OUTPUT_SIG="$2"
 
 for tool in gh jq ssh-keygen tar shasum; do
   if ! command -v "$tool" > /dev/null 2>&1; then
-    echo "::error::${tool} not found on PATH; refusing to publish extensions.json"
-    exit 1
+    refuse "${tool} not found on PATH"
   fi
 done
 
 generated_at="${PUBLISH_EXTENSIONS_JSON_GENERATED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 if ! printf '%s\n' "$generated_at" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'; then
-  echo "::error::generated_at '${generated_at}' is not an RFC 3339 UTC (Z) timestamp; refusing to publish extensions.json"
-  exit 1
+  refuse "generated_at '${generated_at}' is not an RFC 3339 UTC (Z) timestamp"
 fi
 
 if [ -z "${RELEASE_SIGNING_PRIVATE_KEY:-}" ]; then
-  echo "::error::RELEASE_SIGNING_PRIVATE_KEY is not set; the channel index is signed or not published"
-  exit 1
+  error_exit "RELEASE_SIGNING_PRIVATE_KEY is not set; the channel index is signed or not published"
 fi
 
 TMP_DIR="$(mktemp -d)"
@@ -127,8 +136,7 @@ trap 'rm -rf "${TMP_DIR}"' EXIT
 # --- 1. Release list: the channel's package releases ---------------
 if ! gh release list --limit "${LIST_LIMIT}" \
   --json tagName,isDraft,isPrerelease > "${TMP_DIR}/list.json"; then
-  echo "::error::gh release list failed; refusing to publish an incomplete extensions.json"
-  exit 1
+  refuse "gh release list failed" "an incomplete extensions.json"
 fi
 
 # Published (non-draft), non-prerelease, and the channel's package
@@ -146,21 +154,18 @@ while IFS= read -r tag; do
     continue # not a package release (e.g. a CLI release tag)
   fi
   if [[ ! "$tag" =~ ${TAG_RX} ]]; then
-    echo "::error::tag '${tag}' claims the ${TAG_PREFIX} prefix but does not follow the package-release convention ${TAG_PREFIX}<name>-<X.Y.Z>; refusing to publish extensions.json"
-    exit 1
+    refuse "tag '${tag}' claims the ${TAG_PREFIX} prefix but does not follow the package-release convention ${TAG_PREFIX}<name>-<X.Y.Z>"
   fi
   pkg_name="${BASH_REMATCH[1]}"
   pkg_version="${BASH_REMATCH[2]}"
 
   # --- 2. One package release: its platform tarballs --------------
   if ! gh release view "$tag" --json tagName,assets > "${TMP_DIR}/view.json"; then
-    echo "::error::gh release view '${tag}' failed; refusing to publish an incomplete extensions.json"
-    exit 1
+    refuse "gh release view '${tag}' failed" "an incomplete extensions.json"
   fi
   jq -r '.assets[].name' "${TMP_DIR}/view.json" > "${TMP_DIR}/assets.txt"
   if [ ! -s "${TMP_DIR}/assets.txt" ]; then
-    echo "::error::release '${tag}' carries no platform tarballs; refusing to publish extensions.json"
-    exit 1
+    refuse "release '${tag}' carries no platform tarballs"
   fi
 
   : > "${TMP_DIR}/asset-rows.jsonl"
@@ -174,16 +179,14 @@ while IFS= read -r tag; do
       continue
     fi
     if [[ ! "$asset" =~ ${ASSET_RX} ]]; then
-      echo "::error::asset '${asset}' on release '${tag}' does not follow the channel convention <name>-<X.Y.Z>-<os>-<arch>.tar.gz; refusing to publish extensions.json"
-      exit 1
+      refuse "asset '${asset}' on release '${tag}' does not follow the channel convention <name>-<X.Y.Z>-<os>-<arch>.tar.gz"
     fi
     a_name="${BASH_REMATCH[1]}"
     a_version="${BASH_REMATCH[2]}"
     a_os="${BASH_REMATCH[3]}"
     a_arch="${BASH_REMATCH[4]}"
     if [ "$a_name" != "$pkg_name" ] || [ "$a_version" != "$pkg_version" ]; then
-      echo "::error::asset '${asset}' on release '${tag}' does not name the release's package and version; refusing to publish extensions.json"
-      exit 1
+      refuse "asset '${asset}' on release '${tag}' does not name the release's package and version"
     fi
 
     # The tarball is small: download it once for its SHA256 (the
@@ -194,13 +197,11 @@ while IFS= read -r tag; do
     # second asset.
     if ! gh release download "$tag" --pattern "$asset" \
       --clobber --output "${TMP_DIR}/asset.tar.gz"; then
-      echo "::error::gh release download '${asset}' from '${tag}' failed; refusing to publish an incomplete extensions.json"
-      exit 1
+      refuse "gh release download '${asset}' from '${tag}' failed" "an incomplete extensions.json"
     fi
     sha256="$(shasum -a 256 "${TMP_DIR}/asset.tar.gz" | cut -d' ' -f1)"
     if ! manifest="$(tar -xzOf "${TMP_DIR}/asset.tar.gz" extension.json)"; then
-      echo "::error::asset '${asset}' on release '${tag}' does not carry a readable extension.json; refusing to publish extensions.json"
-      exit 1
+      refuse "asset '${asset}' on release '${tag}' does not carry a readable extension.json"
     fi
     # One read of the four fields the index needs from the manifest,
     # fail-closed on any shape but the package manifest's (a name, a
@@ -209,17 +210,14 @@ while IFS= read -r tag; do
     # convention names carry no spaces, so the single line round-trips.
     if ! manifest_fields="$(jq -r 'if ((.name | type) == "string") and ((.version | type) == "string") and ((.protocol | type) == "string") and ((if has("hidden") then .hidden else false end) | type) == "boolean" then "\(.name) \(.version) \(.protocol) \(if has("hidden") then .hidden else false end)" else empty end' <<<"$manifest")" \
       || [ -z "${manifest_fields}" ]; then
-      echo "::error::asset '${asset}' on release '${tag}' carries a manifest that is not the package manifest shape (name, version, protocol strings; hidden a boolean when present); refusing to publish extensions.json"
-      exit 1
+      refuse "asset '${asset}' on release '${tag}' carries a manifest that is not the package manifest shape (name, version, protocol strings; hidden a boolean when present)"
     fi
     read -r m_name m_version m_protocol m_hidden <<<"${manifest_fields}"
     if [ "$m_name" != "$pkg_name" ] || [ "$m_version" != "$pkg_version" ]; then
-      echo "::error::asset '${asset}' on release '${tag}' carries a manifest naming '${m_name}' ${m_version}, not the release's '${pkg_name}' ${pkg_version}; refusing to publish extensions.json"
-      exit 1
+      refuse "asset '${asset}' on release '${tag}' carries a manifest naming '${m_name}' ${m_version}, not the release's '${pkg_name}' ${pkg_version}"
     fi
     if [ -z "$m_protocol" ]; then
-      echo "::error::asset '${asset}' on release '${tag}' carries a manifest whose protocol is empty; refusing to publish extensions.json"
-      exit 1
+      refuse "asset '${asset}' on release '${tag}' carries a manifest whose protocol is empty"
     fi
     jq -c -n --arg protocol "$m_protocol" --argjson hidden "$m_hidden" \
       '{protocol: $protocol, hidden: $hidden}' >> "${TMP_DIR}/manifest-rows.jsonl"
@@ -235,8 +233,7 @@ while IFS= read -r tag; do
   done < "${TMP_DIR}/assets.txt"
 
   if [ ! -s "${TMP_DIR}/asset-rows.jsonl" ]; then
-    echo "::error::release '${tag}' carries no platform tarball (only the channel's own index files); refusing to publish extensions.json"
-    exit 1
+    refuse "release '${tag}' carries no platform tarball (only the channel's own index files)"
   fi
   # Every asset of one release must agree on each manifest field the
   # row carries: one assertion over the per-asset rows, so the agreed
@@ -245,8 +242,7 @@ while IFS= read -r tag; do
     distinct="$(jq -s --arg f "$field" '[.[][$f]] | unique | length' "${TMP_DIR}/manifest-rows.jsonl")"
     if [ "$distinct" -ne 1 ]; then
       values="$(jq -s -r --arg f "$field" '[.[][$f]] | unique | map(tostring) | join(" vs ")' "${TMP_DIR}/manifest-rows.jsonl")"
-      echo "::error::the assets of release '${tag}' disagree on the manifest ${field} (${values}); refusing to publish extensions.json"
-      exit 1
+      refuse "the assets of release '${tag}' disagree on the manifest ${field} (${values})"
     fi
   done
   jq -c -n \
@@ -313,8 +309,7 @@ if ! jq -e '
               and (.asset | test("^[^/[:space:]]+$"))
               and (.sha256 | test("^[a-f0-9]{64}$")))))
 ' "${TMP_DIR}/extensions.json" > /dev/null; then
-  echo "::error::the assembled extensions.json fails the channel schema; refusing to publish"
-  exit 1
+  error_exit "the assembled extensions.json fails the channel schema; refusing to publish"
 fi
 
 # --- 5. Sign (the one release signing key, ADR-0115) ---------------
@@ -327,8 +322,7 @@ cp "${TMP_DIR}/extensions.json" "$signing_copy"
 # ssh-keygen writes the signature beside the file it signs; the
 # copy keeps the output path the script's own two arguments own.
 if ! ssh-keygen -Y sign -f "$keyfile" -n relate-release "$signing_copy"; then
-  echo "::error::signing extensions.json failed; refusing to publish an unsigned index"
-  exit 1
+  refuse "signing extensions.json failed" "an unsigned index"
 fi
 test -s "${signing_copy}.sig"
 
