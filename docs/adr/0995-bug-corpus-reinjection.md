@@ -5,7 +5,7 @@ claim: 2d683f93c97fdf90e781562a0d0a9f6c39e0b664
 date: 2026-12-21
 deciders: Relate maintainers
 name: 0995-bug-corpus-reinjection
-status: proposed
+status: accepted
 tags:
   - testing
   - ci
