@@ -110,9 +110,19 @@ fn write_csv(dir: &std::path::Path, n: usize) -> String {
 }
 
 /// One statement inside a window: its allocator footprint, and its result.
-fn windowed(conn: &mut relate::Connection, statement: &str) -> (Footprint, relate::QueryResult) {
+/// `seeded_leak` is the checked-in canary's lever (ADR-0969): that many bytes
+/// are leaked inside the window after the statement runs, standing in for an
+/// operator that retains memory in proportion to its input. Real runs pass 0.
+fn windowed(
+    conn: &mut relate::Connection,
+    statement: &str,
+    seeded_leak: usize,
+) -> (Footprint, relate::QueryResult) {
     let window = Window::open();
     let result = run(conn, statement);
+    if seeded_leak > 0 {
+        std::mem::forget(vec![0u8; seeded_leak]);
+    }
     let footprint = window.footprint();
     drop(window);
     (footprint, result)
@@ -162,18 +172,18 @@ impl Stores<'_> {
 /// bookkeeping in it) beside the baseline of `RETURN 1` on the same store,
 /// and the meter and allocator peak of a `PROFILE` run of the same
 /// statement on an identical store.
-fn measure(stores: &mut Stores<'_>, case: &Case, csv: &str) -> Measurement {
+fn measure(stores: &mut Stores<'_>, case: &Case, csv: &str, leak_per_row: usize) -> Measurement {
     let scale = stores.scale;
     let statement = render(case.template, scale, csv);
     let (baseline, real_plain) = stores.on(case, &statement, |conn| {
         // One unmeasured `RETURN 1` first: the baseline is the empty
         // statement's steady cost, not the connection's first-query cost.
         run(conn, "RETURN 1");
-        let baseline = windowed(conn, "RETURN 1").0.peak_bytes;
-        (baseline, windowed(conn, &statement).0)
+        let baseline = windowed(conn, "RETURN 1", 0).0.peak_bytes;
+        (baseline, windowed(conn, &statement, leak_per_row * scale).0)
     });
     let (profile_footprint, profiled) = stores.on(case, &statement, |conn| {
-        windowed(conn, &format!("PROFILE {statement}"))
+        windowed(conn, &format!("PROFILE {statement}"), 0)
     });
     let meter = profiled
         .plan
@@ -197,10 +207,10 @@ fn measure(stores: &mut Stores<'_>, case: &Case, csv: &str) -> Measurement {
     }
 }
 
-fn measure_all(corpus: &[Case]) -> Vec<Measurement> {
+fn measure_all(corpus: &[Case], scales: &[usize], leak_per_row: usize) -> Vec<Measurement> {
     let dir = tempfile::tempdir().expect("a temp directory");
     let mut rows = Vec::new();
-    for scale in SCALES {
+    for &scale in scales {
         let csv = write_csv(dir.path(), scale);
         let shared = graph_db(scale);
         let mut stores = Stores {
@@ -209,7 +219,7 @@ fn measure_all(corpus: &[Case]) -> Vec<Measurement> {
             scale,
         };
         for case in corpus {
-            rows.push(measure(&mut stores, case, &csv));
+            rows.push(measure(&mut stores, case, &csv, leak_per_row));
         }
     }
     rows
@@ -292,7 +302,7 @@ fn the_meter_is_measured_against_allocator_peaks_per_operator() {
 
     // One query thread: parallel morsel workers make allocator peaks vary
     // run to run, and the gate needs numbers that repeat exactly.
-    let rows = relate_core::with_query_threads(1, || measure_all(&corpus));
+    let rows = relate_core::with_query_threads(1, || measure_all(&corpus, &SCALES, 0));
     report::print_table(&rows);
     report::print_growth(&rows);
     if let Some(path) = std::env::var_os("RELATE_METER_REPORT") {
@@ -328,4 +338,48 @@ fn the_meter_is_measured_against_allocator_peaks_per_operator() {
             m.meter_peak_bytes
         );
     }
+    a_leak_that_grows_with_the_input_reads_red(&corpus, &rows);
+}
+
+/// The oracle's own canary (ADR-0969): the real pipeline (window, growth,
+/// budget, message) over the real `UnwindStream` statement, with a leak of 64
+/// bytes per input row injected inside the plain window, no engine source
+/// touched. The unleaked rows already measured are the control and must read
+/// flat; the leaked run must read red naming the case, its budget and the
+/// remediation. A detector that stops seeing growth fails here, not in some
+/// later leak. Runs in the same test: measurement windows never nest, so a
+/// second `#[test]` could not share the process.
+fn a_leak_that_grows_with_the_input_reads_red(corpus: &[Case], control: &[Measurement]) {
+    const LEAK_PER_ROW: usize = 64;
+    let unwind: Vec<Case> = corpus
+        .iter()
+        .filter(|c| c.id == corpus::CaseId::UnwindStream)
+        .cloned()
+        .collect();
+    assert_eq!(unwind.len(), 1, "the corpus has the UnwindStream case");
+    let flat = |rows: &[Measurement]| -> Vec<String> {
+        flatness::violations(&report::growths(rows), flatness::KNOWN_NOT_FLAT)
+            .into_iter()
+            .filter(|v| v.contains("UnwindStream"))
+            .collect()
+    };
+    assert!(
+        flat(control).is_empty(),
+        "control: the real operator reads flat"
+    );
+
+    let scales = [corpus::BASE, corpus::EIGHT_X];
+    let leaked = relate_core::with_query_threads(1, || measure_all(&unwind, &scales, LEAK_PER_ROW));
+    let found = flat(&leaked);
+    assert!(
+        found
+            .iter()
+            .any(|v| v
+                .contains("UnwindStream is a NonBreaker and grew past its budget: net peak bytes")),
+        "a leak of {LEAK_PER_ROW} bytes per row must read red on the net peak, got {found:?}"
+    );
+    assert!(
+        found.iter().all(|v| v.contains("This is a regression")),
+        "{found:?}"
+    );
 }

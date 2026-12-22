@@ -100,6 +100,7 @@ pub fn render(template: &str, n: usize, csv: &str) -> String {
         .replace("{csv}", csv)
 }
 
+#[derive(Clone)]
 pub struct Case {
     pub id: CaseId,
     pub owner: Owner,
