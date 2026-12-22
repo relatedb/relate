@@ -1523,7 +1523,8 @@ jobs:
   # ready-for-review and for a change under relate/ (the `engine` output of
   # `changes`; every published crate lives there). Both fail on a breaking diff
   # unless a maintainer other than the author applied the
-  # `api-break-approved` label (scripts/api_gate.py approval); after
+  # `api-break-approved` label (until 2027-01-04 the author's own label
+  # counts, ADR-1017) (scripts/api_gate.py approval); after
   # labelling, re-run the failed job. Budget: c-abi-diff under 1 minute,
   # api-semver 20 minutes (measured locally: 823 s for 18 crates, ~45 s each).
   # Why here and not in .sonic/ci.yml: the Sonic file holds the portable

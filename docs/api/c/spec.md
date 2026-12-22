@@ -26,7 +26,7 @@ Additive changes pass: new functions, enum members, typedefs and constants.
 Breaking changes fail: a removed or changed prototype (parameter names are
 ignored), a removed enum member or changed value, any struct field change,
 and a removed or changed typedef or constant. A break passes only with the
-`api-break-approved` label applied by a maintainer other than the author.
+`api-break-approved` label applied by a maintainer other than the author (until 2027-01-04 the author's own label counts, ADR-1017).
 
 ## Platform requirements
 

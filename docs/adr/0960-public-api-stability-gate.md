@@ -109,3 +109,9 @@ base ref and its label events, which exist only on the forge.
   feature-flag combinations other than the default are not covered.
 - Parameter-name-only edits to the header and doc-comment edits are clean by
   construction.
+
+## Later references
+
+[ADR-1017](./1017-api-break-approval-counts-the-authors-label-until-2027-01-04.md) lets the approval count a maintainer's label on their own
+pull request when it is applied before 2027-01-04; from then on the author
+rule above applies again.

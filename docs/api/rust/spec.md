@@ -388,7 +388,8 @@ can affect (those owning a changed file and their workspace dependents)
 against the pull request's merge base, never the base branch's tip
 (`scripts/check-api-stability.sh [BASE_REF]`).
 A semver-breaking change fails the `Public API semver` job unless a
-maintainer other than the author applied the `api-break-approved` label.
+maintainer other than the author applied the `api-break-approved` label
+(until 2027-01-04 the author's own label counts, ADR-1017).
 The tool is pinned in `scripts/install-cargo-semver-checks.sh`.
 
 ## Package contents (crates.io)

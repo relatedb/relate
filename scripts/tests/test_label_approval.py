@@ -39,6 +39,23 @@ class Approval(unittest.TestCase):
 
         self.assertFalse(label.approved([self.ev("labeled", "author")], pr_author="author", label=self.L, permission_of=admin, head_pushed_at=self.HEAD))
 
+    def test_the_author_window_counts_only_when_a_gate_passes_one(self):
+        def admin(_login: str) -> str:
+            return "admin"
+
+        until = "2027-01-04T00:00:00Z"
+
+        def ok(at: str, head: str = self.HEAD, window: str | None = until) -> bool:
+            return label.approved([self.ev("labeled", "author", at=at)], pr_author="author", label=self.L, permission_of=admin, head_pushed_at=head, author_may_approve_until=window)
+
+        self.assertTrue(ok("2026-01-03T00:00:00Z"))
+        self.assertFalse(ok("2026-01-03T00:00:00Z", window=None))
+        self.assertFalse(ok(until, head="2026-12-31T00:00:00Z"))
+        self.assertFalse(ok("2027-02-01T00:00:00Z", head="2027-01-31T00:00:00Z"))
+
+    def test_the_author_window_still_needs_a_maintainer(self):
+        self.assertFalse(label.approved([self.ev("labeled", "author")], pr_author="author", label=self.L, permission_of=self.perm, head_pushed_at=self.HEAD, author_may_approve_until="2027-01-04T00:00:00Z"))
+
     def test_non_maintainer_and_bot_do_not_count(self):
         self.assertFalse(self.ok([self.ev("labeled", "rando")]))
         self.assertFalse(self.ok([self.ev("labeled", "boss", "Bot")]))

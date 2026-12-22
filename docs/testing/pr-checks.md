@@ -70,7 +70,8 @@ runs on every pull request, drafts included, and `Public API semver
 (cargo-semver-checks)` runs on ready pull requests that change files under
 `relate/`. Both
 fail on a breaking diff unless a maintainer other than the author has
-applied the `api-break-approved` label. `ci.yml` does not trigger on
+applied the `api-break-approved` label (until 2027-01-04 the author's own
+label counts, ADR-1017). `ci.yml` does not trigger on
 `labeled`, so after labelling someone re-runs the failed job by hand. The
 semver job compares only the published crates the change can affect, against
 the merge base, and restores its own `semver-v1` rust-cache entry; a main push

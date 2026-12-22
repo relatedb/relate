@@ -37,11 +37,16 @@ def approved(
     label: str,
     permission_of: Callable[[str], str],
     head_pushed_at: str,
+    author_may_approve_until: str | None = None,
 ) -> bool:
     """True when the latest event for `label` is an application by a
     maintainer who is neither the PR author nor a bot, made at or after
     the head's push (a push after the approval revokes it; ISO-8601 UTC
-    timestamps compare as strings). A later removal supersedes it."""
+    timestamps compare as strings). A later removal supersedes it.
+
+    `author_may_approve_until` is a gate's own time-boxed exception: a
+    label the author applied before that instant counts too. Only the
+    API-break escape passes one (ADR-1017); every other gate leaves it unset."""
     decisive = [e for e in events if e.get("event") in ("labeled", "unlabeled") and e.get("label", {}).get("name") == label]
     if not decisive:
         return False
@@ -53,7 +58,7 @@ def approved(
         last["event"] == "labeled"
         and actor.get("type") == "User"
         and bool(login)
-        and login != pr_author
+        and (login != pr_author or (author_may_approve_until is not None and created_at < author_may_approve_until))
         and created_at >= head_pushed_at
         and permission_of(login) in APPROVER_PERMISSIONS
     )
@@ -79,7 +84,7 @@ def head_reached_pr_at(suites: list[dict[str, Any]], events: list[dict[str, Any]
     return pushed_at
 
 
-def approval_verdict(repo: str, pr: int, label: str) -> bool:
+def approval_verdict(repo: str, pr: int, label: str, *, author_may_approve_until: str | None = None) -> bool:
     """Whether `label` is held on PR `pr` by a maintainer other than its author,
     applied no earlier than the head's push. The verdict only: each gate prints
     its own remediation."""
@@ -93,4 +98,11 @@ def approval_verdict(repo: str, pr: int, label: str) -> bool:
     def permission(login: str) -> str:
         return field(api(f"repos/{repo}/collaborators/{login}/permission"), "permission", str, error=ApprovalError)
 
-    return approved(events, pr_author=author, label=label, permission_of=permission, head_pushed_at=pushed_at)
+    return approved(
+        events,
+        pr_author=author,
+        label=label,
+        permission_of=permission,
+        head_pushed_at=pushed_at,
+        author_may_approve_until=author_may_approve_until,
+    )

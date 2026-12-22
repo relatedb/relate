@@ -47,6 +47,10 @@ from crates_publish_order import (  # noqa: E402
 )
 
 APPROVAL_LABEL = "api-break-approved"
+# The author's own label counts when applied before this instant (ADR-1017):
+# while the gates are built out, one maintainer account authors every PR.
+# This gate's exception only: scripts/label_approval.py applies it nowhere else.
+SELF_APPROVAL_UNTIL = "2027-01-04T00:00:00Z"
 
 
 class ApiGateError(Exception):
@@ -177,14 +181,14 @@ def cmd_packages(args: argparse.Namespace) -> int:
 
 
 def cmd_approval(args: argparse.Namespace) -> int:
-    ok = approval_verdict(args.repo, args.pr, args.label)
-    print(f"api_gate: label '{args.label}' {'applied by a maintainer after the head commit' if ok else 'not applied by a maintainer other than the author after the head commit'}")
+    ok = approval_verdict(args.repo, args.pr, args.label, author_may_approve_until=SELF_APPROVAL_UNTIL)
+    print(f"api_gate: label '{args.label}' {'applied by a maintainer after the head commit' if ok else 'not applied by an approving maintainer after the head commit'}")
     if not ok:
         remediation.emit(
             "public API break approval",
             "ADR-0960: a breaking change to a public Rust or C API needs a human maintainer's explicit approval.",
             "Keep the API (restore the item or add the new form beside it) and push; the check re-runs.",
-            "the break is intended: ask the human driver; a maintainer other than the author applies the `api-break-approved` label after the last push (not yours to apply), and the PR body and ADR name the break.",
+            "the break is intended: ask the human driver; a maintainer applies the `api-break-approved` label after the last push (not yours to apply; until SELF_APPROVAL_UNTIL the maintainer may be the PR author, ADR-1017), and the PR body and ADR name the break.",
         )
     return 0 if ok else 1
 

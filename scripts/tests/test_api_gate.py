@@ -109,5 +109,37 @@ class Affected(unittest.TestCase):
         self.assertEqual(self.hit(["rust-toolchain.toml"]), everything)
 
 
+class AuthorWindow(unittest.TestCase):
+    """ADR-1017: the author's own label counts until SELF_APPROVAL_UNTIL, and only here."""
+
+    def verdict_kwargs(self, module, argv):
+        seen = {}
+
+        def fake(repo, pr, label, **kwargs):
+            seen.update(kwargs)
+            return True
+
+        original = module.approval_verdict
+        module.approval_verdict = fake
+        try:
+            gate.cmd_approval(argv)
+        finally:
+            module.approval_verdict = original
+        return seen
+
+    def test_the_api_gate_passes_its_window(self):
+        import argparse
+
+        seen = self.verdict_kwargs(gate, argparse.Namespace(repo="o/r", pr=1, label=gate.APPROVAL_LABEL))
+        self.assertEqual(seen.get("author_may_approve_until"), gate.SELF_APPROVAL_UNTIL)
+        self.assertEqual(gate.SELF_APPROVAL_UNTIL, "2027-01-04T00:00:00Z")
+
+    def test_no_other_gate_passes_a_window(self):
+        for path in sorted((ROOT / "scripts").rglob("*.py")) + sorted((ROOT / ".github").rglob("*.py")):
+            if path.name in ("api_gate.py", "label_approval.py") or "tests" in path.parts:
+                continue
+            self.assertNotIn("author_may_approve_until", path.read_text(), f"{path}: the author window is the API-break gate's alone (ADR-1017)")
+
+
 if __name__ == "__main__":
     unittest.main()
