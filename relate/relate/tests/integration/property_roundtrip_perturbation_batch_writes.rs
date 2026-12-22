@@ -15,7 +15,7 @@ use relate::{Connection, Database, OpenOptions, Value, ValueMap};
 use relate_test_support::rng::Rng;
 
 use crate::common::fixtures::local_file_url;
-use crate::property_roundtrip_perturbation::{install_seed_panic_hook, read_seed};
+use crate::property_roundtrip_perturbation::{read_seed, SeedOnPanic};
 
 struct BatchEntities {
     merge_node_id: String,
@@ -139,7 +139,7 @@ fn verify_batch_state(conn: &mut Connection, entities: &BatchEntities) {
 #[test]
 fn property_roundtrip_perturbation_batch_write_paths() {
     let seed = read_seed();
-    install_seed_panic_hook(seed);
+    let _seed_guard = SeedOnPanic(seed);
     eprintln!("RELATE_PERTURB_SEED=0x{seed:016x} (batch write paths)");
 
     let mut rng = Rng(seed ^ 0xA5A5_5A5A_BEEF_CAFE);
