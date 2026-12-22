@@ -21,8 +21,8 @@
 //! and is printed on failure. Unset, the run is three small fixed seeds
 //! (`PER_PR_SEEDS`, a few seconds) plus every seed in
 //! `schema_perturbation_seeds.txt`. The nightly lane sets a rotating seed
-//! (`proptest-nightly.yml`). Seeded-defect proof: with `Payload::Triple`
-//! restored from before ADR-1007 the fixed seed must fail
+//! (`proptest-nightly.yml`). Seeded-defect proof: `seeded.rs` corrupts the
+//! store behind the oracle and the gate must go red
 //! (`docs/testing/verification-gates.md`).
 
 use std::collections::BTreeMap;
@@ -875,3 +875,5 @@ fn schema_perturbation_fixed_seed_and_corpus_round_trip_every_write_path() {
         run_seed(seed);
     }
 }
+
+mod seeded;
