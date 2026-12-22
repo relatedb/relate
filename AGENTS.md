@@ -241,6 +241,12 @@ yourself, never merge over a red gate: escalate to the human driver.
 - **Release dry-run** (ADR-0967, 0968, 0970, 0971): a manifest, include list or
   sdist that cannot be packaged or installed fails the PR that introduced
   it; fix the packaging, never skip the leg.
+- **Shard coverage exemptions** (`.github/scripts/tests/shard-exemptions.txt`,
+  checked by `scripts/check_shard_exemptions.py` from the base copy): the
+  table only shrinks. Put the crate in a shard list in `.sonic/ci.yml` and
+  delete its line; a new line passes only with `shard-exemption-approved`
+  from a maintainer other than the author after your last push, never
+  yours to apply. The old in-code `EXEMPTED` table never comes back.
 - **Job timeouts** (`timeout-minutes` on every CI job): a job past its
   limit shows `cancelled` and "exceeded the maximum execution time"; treat
   it as a hang to investigate and ticket, never raise the limit to pass.
