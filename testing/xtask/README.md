@@ -26,6 +26,7 @@ Usage: cargo xtask <COMMAND> [OPTIONS]
 | --- | --- |
 | `check-boundaries` | Check workspace dependency edges against ADR-0103 rules R1-R5 |
 | `check-unsafe` | Check the unsafe-code policy (ADR-0959): `forbid(unsafe_code)` on unsafe-free crates, the workspace lint seam |
+| `check-vocabulary` | Check that no benchmark vocabulary (labels, relationship types, property keys of the datasets and benchmark queries) is a whole string literal in engine code beyond the shrink-only `vocabulary_allowlist.txt` (ADR-1010); `--list` prints the hits, `--write-seed` writes the first allowlist once |
 | `check-package` | Package the `relate` facade and build the extracted crate against the workspace |
 | `gate-change` | Advisory report of gate-weakening lines in the diff against the merge base (ADR-0977; also ignored tests, allowed lints, new `expect`s, lowered lint levels, clippy thresholds, `-A` flags, `deny.toml` exceptions); `--base REF`, never fails |
 | `dup` | Advisory report of new clones of 200+ tokens against the merge base; never fails (ADR-0965) |

@@ -79,6 +79,11 @@ pub(crate) const GUARDS: &[Guard] = &[
         needs: Needs::History,
     },
     Guard {
+        name: "check-vocabulary",
+        checks: "benchmark vocabulary never appears as a literal in engine code (allowlist only shrinks)",
+        needs: Needs::Tree,
+    },
+    Guard {
         name: "lint-baseline",
         checks: "lint-waiver gate: the #[expect] count only shrinks (ADR-0963)",
         needs: Needs::History,
