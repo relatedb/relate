@@ -614,6 +614,10 @@ impl LoadtestDataset for FraudLoadtest {
         assert_fraud_invariants(conn)
     }
 
+    fn verify_answers(self, conn: &mut Connection, graph: &FraudGraph) -> Result<()> {
+        super::fraud_audit::verify(conn, graph)
+    }
+
     fn snapshot_scalars(self, conn: &mut Connection) -> Result<BTreeMap<String, i64>> {
         Ok(BTreeMap::from([
             (
