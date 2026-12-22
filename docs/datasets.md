@@ -558,6 +558,14 @@ Report JSON: schema 3 — `config.durability_mode`, `config.commit_timing`,
 `config.sample_dir`, and a per-entry `commit_timing` string (omitted when
 `--commit-timing` is off).
 
+Answer audit (ADR-1010): after each (op, size) measurement, outside every
+timed statement, the final repetition's graph is checked against what the op
+is defined to produce (`create`: `size` nodes; `merge-with-constraint`:
+`size` nodes with `size` distinct ids; `update`: every age one higher;
+`delete`: no nodes). A wrong graph marks that entry failed (its `error`
+names the check and both values), and any failed entry makes the run exit 1
+after the report is written.
+
 The `bulk-loadtest` workflow dispatch (Actions tab) runs the ladder
 across all three durability modes in the pinned ADR-0070 Docker
 environment on the loadtest runner class and uploads the per-mode
