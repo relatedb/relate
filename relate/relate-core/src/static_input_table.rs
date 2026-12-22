@@ -270,6 +270,30 @@ const STATIC_INPUT_SIGNATURES: &[StaticInputSignature] = &[
     unary("endnode", &[RELATIONSHIP_SLOT]),
     unary("nodes", &[PATH_SLOT]),
     unary("relationships", &[PATH_SLOT]),
+    // The entity-typed inputs (live 2026.11.0: `id(1)`, `elementId(1)`,
+    // `keys(1)` are the compile-time mismatch whatever the row count, an
+    // empty `UNWIND` and an untaken `CASE` branch included). A map-valued
+    // caller parameter admits through its union kind; a property read stays
+    // the runtime's.
+    unary("id", &[ENTITY_SLOT]),
+    unary("elementid", &[ENTITY_SLOT]),
+    unary("keys", &[MAP_ENTITY_SLOT]),
+    // `toFloat` refuses a list too (live: `toFloat([1])`), unlike
+    // `toInteger`/`toBoolean`'s deferred list: the corpus pins no runtime
+    // answer for it.
+    unary(
+        "tofloat",
+        &[StaticInputSlot {
+            accepts: &[
+                StaticArgKind::String,
+                StaticArgKind::Integer,
+                StaticArgKind::Float,
+                StaticArgKind::Null,
+            ],
+            expected: "Float, Integer or String",
+            lists: ListAdmission::Plain,
+        }],
+    ),
     StaticInputSignature {
         name: "tointeger",
         min_args: 1,
@@ -379,6 +403,29 @@ const NODE_SLOT: StaticInputSlot = StaticInputSlot {
 const RELATIONSHIP_SLOT: StaticInputSlot = StaticInputSlot {
     accepts: &[StaticArgKind::Relationship, StaticArgKind::Null],
     expected: crate::path_construct::path_element_expected_name(1),
+    lists: ListAdmission::Plain,
+};
+
+/// `id`/`elementId`'s input: a node or a relationship.
+const ENTITY_SLOT: StaticInputSlot = StaticInputSlot {
+    accepts: &[
+        StaticArgKind::Node,
+        StaticArgKind::Relationship,
+        StaticArgKind::Null,
+    ],
+    expected: "Node or Relationship",
+    lists: ListAdmission::Plain,
+};
+
+/// `keys`'s input: a map, a node or a relationship.
+const MAP_ENTITY_SLOT: StaticInputSlot = StaticInputSlot {
+    accepts: &[
+        StaticArgKind::Map,
+        StaticArgKind::Node,
+        StaticArgKind::Relationship,
+        StaticArgKind::Null,
+    ],
+    expected: "Map, Node or Relationship",
     lists: ListAdmission::Plain,
 };
 

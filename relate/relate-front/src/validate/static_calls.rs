@@ -22,8 +22,8 @@
 //! SyntaxError class.
 
 use relate_core::{
-    front_arity, is_valid_path_construct_arity, map_entity_mismatch_detail, LiteralValueKind,
-    PreviewFeatures, Value, PATH_CONSTRUCT_ARITY,
+    front_arity, is_valid_path_construct_arity, LiteralValueKind, PreviewFeatures, Value,
+    PATH_CONSTRUCT_ARITY,
 };
 use relate_error::{EngineError, ErrorKind};
 use relate_model::HasSpan;
@@ -182,7 +182,6 @@ fn check_static_function_call(fc: &FunctionCallExpr) -> Result<(), EngineError> 
             check_vector_similarity_call(&fc.args, &name)
         }
         "properties" => check_properties_argument(&fc.args),
-        "keys" => check_keys_argument(&fc.args),
         "replace" => check_replace_limit(&fc.args),
         n if relate_core::temporal::is_constructor(n) => check_temporal_call(&fc.args),
         _ => Ok(()),
@@ -213,20 +212,8 @@ fn check_properties_argument(args: &[Expr]) -> Result<(), EngineError> {
     })
 }
 
-/// `keys()` reads the same operand family as `properties()`: a node, a
-/// relationship or a map. Live 2026.10.1 rejects a literal of any other
-/// kind at compile time (SyntaxError 22G03, `Type mismatch: expected Map,
-/// Node or Relationship but was String`); `keys(null)` stays null and a
-/// runtime-typed operand stays runtime-decided — the executor's runtime
-/// arm refuses that one per row with the same sentence.
-fn check_keys_argument(args: &[Expr]) -> Result<(), EngineError> {
-    check_sole_argument(args, MAP_OR_NULL, |ty| {
-        map_entity_mismatch_detail(ty.camel_name())
-    })
-}
-
 /// The one single-operand gate the one-argument builtins share — the
-/// map-like operand of `properties()` and `keys()`, the statically-typed
+/// map-like operand of `properties()`, the statically-typed
 /// STRING inputs: only the one-argument shape is judged (every other count
 /// defers to the arity rule), statically gated against the caller's
 /// `allowed` family, with the caller's authored mismatch `detail`.

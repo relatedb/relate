@@ -5,7 +5,7 @@
 //! `substring`, `replace`'s string positions, `normalize`'s input,
 //! `size`, the numeric family, `head`/`tail`, the entity-typed
 //! `labels`/`startNode`/`endNode`/`nodes`/`relationships`,
-//! `toInteger`/`toBoolean` (everything but a list), `isEmpty`, the Float
+//! `toInteger`/`toBoolean` (everything but a list), `toFloat`, `id`/`elementId`/`keys`, `isEmpty`, the Float
 //! math family (`log`, `sin`, …, `atan2`, `isNaN`), the numeric aggregates
 //! (`sum`/`avg` also admitting a Duration), `round`'s precision and mode,
 //! and `type`/`last` — and the argument shapes beyond the literal: a pattern-bound entity, a
@@ -21,7 +21,7 @@ use crate::common;
 
 use common::builtin_arguments::{assert_compile_time_rejected, param_type_mismatch, type_mismatch};
 use common::fixtures::connection;
-use common::rows::{assert_error_class, assert_rejected, err_text, scalar_one};
+use common::rows::{assert_error_class, assert_rejected, err_text, run, scalar_one};
 use common::values::params;
 use relate::Value;
 
@@ -699,4 +699,92 @@ fn arity_is_decided_before_the_argument_type() {
         let text = err_text(conn.query(query));
         assert!(text.contains("InvalidNumberOfArguments"), "{query}: {text}");
     }
+}
+
+const ENTITY: &str = "Node or Relationship";
+const MAP_ENTITY: &str = "Map, Node or Relationship";
+const FLOAT_INPUT: &str = "Float, Integer or String";
+
+/// `id`/`elementId`/`keys`/`toFloat` judge their input against the
+/// signature during semantic analysis (live 2026.11.0), bare and under
+/// `EXPLAIN` alike: the rejection is the plan-time one.
+#[test]
+fn entity_and_float_inputs_of_a_wrong_static_kind_are_refused() {
+    let mut conn = connection();
+    for (body, expected, kind) in [
+        ("RETURN id(1)", ENTITY, "Integer"),
+        ("WITH 1 AS a RETURN id(a)", ENTITY, "Integer"),
+        ("RETURN id([1])", ENTITY, "List<Integer>"),
+        ("RETURN id({a: 1})", ENTITY, "Map"),
+        ("RETURN elementId('a')", ENTITY, "String"),
+        ("WITH 1 AS a RETURN elementId(a)", ENTITY, "Integer"),
+        ("WITH 1 AS a RETURN keys(a)", MAP_ENTITY, "Integer"),
+        ("WITH 's' AS a RETURN keys(a)", MAP_ENTITY, "String"),
+        ("RETURN keys([1, 2])", MAP_ENTITY, "List<Integer>"),
+        ("RETURN toFloat(true)", FLOAT_INPUT, "Boolean"),
+        (
+            "WITH [1] AS a RETURN toFloat(a)",
+            FLOAT_INPUT,
+            "List<Integer>",
+        ),
+        ("RETURN toFloat({a: 1})", FLOAT_INPUT, "Map"),
+        ("RETURN toFloat(date())", FLOAT_INPUT, "Date"),
+    ] {
+        let want = type_mismatch(expected, kind);
+        for statement in [body.to_string(), format!("EXPLAIN {body}")] {
+            assert_compile_time_rejected(&mut conn, &statement, params(&[]), &want);
+        }
+    }
+}
+
+/// The same rows never need a row to be produced: an empty `UNWIND`, an
+/// untaken `CASE` branch, a short-circuited operand and a `WHERE false`
+/// match are all refused.
+#[test]
+fn a_never_evaluated_entity_or_float_call_is_refused() {
+    let mut conn = connection();
+    for (body, expected, kind) in [
+        ("UNWIND [] AS x RETURN id(1)", ENTITY, "Integer"),
+        (
+            "RETURN CASE WHEN false THEN toFloat(true) END",
+            FLOAT_INPUT,
+            "Boolean",
+        ),
+        ("RETURN false AND (id(1) = 1)", ENTITY, "Integer"),
+        (
+            "MATCH (n) WHERE false RETURN keys(1)",
+            MAP_ENTITY,
+            "Integer",
+        ),
+    ] {
+        assert_compile_time_rejected(&mut conn, body, params(&[]), &type_mismatch(expected, kind));
+    }
+}
+
+/// The negative boundary, every shape live 2026.11.0 admits under
+/// `EXPLAIN`: null, the admitted kinds, an entity binding, a
+/// runtime-decided value (a property read, a parameter, a union) and
+/// `toFloat`'s string and number inputs.
+#[test]
+fn entity_and_float_inputs_the_reference_admits_stay_answers() {
+    let mut conn = connection();
+    for body in [
+        "RETURN id(null), elementId(null), keys(null), toFloat(null)",
+        "RETURN toFloat('1'), toFloat(1), toFloat(1.5)",
+        "RETURN keys({a: 1})",
+        "MATCH (n) RETURN id(n), elementId(n), keys(n), toFloat(n.q)",
+        "MATCH ()-[r]->() RETURN id(r), elementId(r), keys(r)",
+        "MATCH (n) RETURN keys(n.q), id(n.q)",
+        "WITH null AS a RETURN id(a), keys(a), toFloat(a)",
+        "UNWIND [1, 'a'] AS v RETURN toFloat(v)",
+        "WITH coalesce(null, 1) AS a RETURN toFloat(a)",
+        "WITH CASE WHEN rand() > 0.5 THEN 1 ELSE 'a' END AS a RETURN toFloat(a)",
+        "RETURN toFloatOrNull(true), toFloatOrNull([1])",
+    ] {
+        // Admission is both phases: the statement answers, and it plans.
+        run(&mut conn, body);
+        run(&mut conn, &format!("EXPLAIN {body}"));
+    }
+    // A parameter has no bound value here: the statement only plans.
+    run(&mut conn, "EXPLAIN RETURN id($p), keys($p), toFloat($p)");
 }

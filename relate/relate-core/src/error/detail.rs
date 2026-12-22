@@ -72,11 +72,10 @@ pub fn expected_type_detail(expected: &str, actual: &str) -> String {
 }
 
 /// The one spelling of the map-entity operand mismatch — `Type mismatch:
-/// expected Map, Node or Relationship but was <Type>` — that `keys()`'s
-/// compile-time literal gate (relate-front) and its executor runtime arm
-/// share, so the two layers cannot drift. The actual name is the caller's
-/// vocabulary: [`crate::LiteralValueKind::camel_name`] at the static gate,
-/// [`crate::camel_value_name`] per row.
+/// expected Map, Node or Relationship but was <Type>` — `keys()`'s executor
+/// runtime arm, whose actual name is [`crate::camel_value_name`] per row.
+/// The compile-time half is the static input table's `keys` row, which
+/// spells the same sentence from its slot's expected phrase.
 pub fn map_entity_mismatch_detail(actual: &str) -> String {
     format!("Type mismatch: expected Map, Node or Relationship but was {actual}")
 }

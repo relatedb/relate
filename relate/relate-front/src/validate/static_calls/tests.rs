@@ -454,16 +454,10 @@ fn keys_rejects_a_wrong_kind_literal_with_lives_text() {
         ("RETURN keys('HELLO')", "String"),
         ("RETURN keys(1)", "Integer"),
         ("RETURN keys(true)", "Boolean"),
-        ("RETURN keys([1, 2])", "List"),
+        ("RETURN keys([1, 2])", "List<Integer>"),
         ("RETURN keys(1.5)", "Float"),
     ] {
-        let err = parse_and_check_static_calls(query)
-            .expect_err(&format!("`{query}` must be rejected at compile time"));
-        let want = format!("Type mismatch: expected Map, Node or Relationship but was {kind}");
-        assert!(
-            err.to_string().contains(&want),
-            "`{query}` must carry `{want}`, got {err}"
-        );
+        assert_static_mismatch(query, "Map, Node or Relationship", kind);
     }
 }
 
@@ -487,7 +481,7 @@ fn keys_null_map_and_runtime_operands_stay_green() {
         "RETURN keys(null) AS k",
         "RETURN keys({a: 1}) AS k",
         "MATCH (n) RETURN keys(n) AS k",
-        "WITH 's' AS x RETURN keys(x) AS k",
+        "MATCH (n) RETURN keys(n.p) AS k",
     ]);
 }
 
