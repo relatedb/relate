@@ -286,8 +286,10 @@ stages:
         if [ "$shard" = storage ]; then
           # Feature-gated test helper no dependent enables yet: its own
           # suites and doctests run here (the crash-injecting VFS), on the
-          # shard with the most slack.
-          bash scripts/stage-timing.sh "$rec" crash-vfs-nextest cargo nextest run -p relate-test-support --features crash_vfs
+          # shard with the most slack. `safe_invariance` rides the same
+          # run: its checker's lib tests (the engine is already built in
+          # this shard for relate-cli) ran in no lane before.
+          bash scripts/stage-timing.sh "$rec" crash-vfs-nextest cargo nextest run -p relate-test-support --features crash_vfs,safe_invariance
           bash scripts/stage-timing.sh "$rec" crash-vfs-doc-tests cargo test --doc -p relate-test-support --features crash_vfs
         fi
 
