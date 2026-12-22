@@ -65,11 +65,22 @@ impl Mode {
             Self::ReadOnlyOpen | Self::FollowOpen | Self::EphemeralOpen
         )
     }
+
+    /// The pin a row falls back to in this mode: the handle's refusal on
+    /// an open, the plan gate's otherwise.
+    fn refusal_pin(self) -> Pinned {
+        if self.is_open() {
+            Pinned::HANDLE_REFUSAL
+        } else {
+            Pinned::GATE_REFUSAL
+        }
+    }
 }
 
-/// What a statement did in a mode.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Out {
+/// The settled outcomes a statement can have in a mode, spelled once:
+/// both what a statement was observed to do and what a cell is pinned to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
     /// The handle's write role refused it at commit
     /// (`WriteOnReadOnlyAccessDatabase`).
     HandleRefusal,
@@ -78,10 +89,62 @@ enum Out {
     GateRefusal,
     /// It ran and its effect reports no applied change.
     RanNoEffect,
+}
+
+/// What a statement did in a mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Observed {
+    /// One of the settled outcomes a cell can be pinned to.
+    Settled(Outcome),
     /// It ran and applied a change: always a failure.
     RanApplied,
     /// Any other error, by its text.
     Other(String),
+}
+
+/// What a cell is pinned to. Never an applied change: that is a failure,
+/// not a pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pinned {
+    Exactly(Outcome),
+    /// Any other error, by a needle of its text.
+    ErrorContaining(&'static str),
+}
+
+impl Pinned {
+    const HANDLE_REFUSAL: Self = Self::Exactly(Outcome::HandleRefusal);
+    const GATE_REFUSAL: Self = Self::Exactly(Outcome::GateRefusal);
+    const RAN_NO_EFFECT: Self = Self::Exactly(Outcome::RanNoEffect);
+
+    /// Whether `observed` is this pin. An applied change is never a pin:
+    /// the caller reports it as a write before it asks.
+    fn matches(self, observed: &Observed) -> bool {
+        match self {
+            Self::Exactly(want) => matches!(observed, Observed::Settled(got) if *got == want),
+            Self::ErrorContaining(needle) => {
+                matches!(observed, Observed::Other(text) if text.contains(needle))
+            }
+        }
+    }
+}
+
+/// The modes a row's exception applies to.
+#[derive(Clone, Copy, Debug)]
+enum Scope {
+    /// The three read-only opens, where the handle's write role decides.
+    Opens,
+    Only(Mode),
+    Everywhere,
+}
+
+impl Scope {
+    fn covers(self, mode: Mode) -> bool {
+        match self {
+            Self::Opens => mode.is_open(),
+            Self::Only(only) => only == mode,
+            Self::Everywhere => true,
+        }
+    }
 }
 
 /// Runs one row, binding `$ontology` when the row says it takes it.
@@ -93,192 +156,160 @@ fn run_row(conn: &mut Connection, row: &Row) -> relate::Result<relate::QueryResu
     }
 }
 
-fn classify(result: relate::Result<relate::QueryResult>) -> Out {
+fn classify(result: relate::Result<relate::QueryResult>) -> Observed {
     match result {
-        Ok(r) if r.effect.applied() => Out::RanApplied,
-        Ok(_) => Out::RanNoEffect,
+        Ok(r) if r.effect.applied() => Observed::RanApplied,
+        Ok(_) => Observed::Settled(Outcome::RanNoEffect),
         Err(e) => {
             let text = e.to_string();
             if text.contains("WriteOnReadOnlyAccessDatabase") {
-                Out::HandleRefusal
+                Observed::Settled(Outcome::HandleRefusal)
             } else if text.contains("Writing in read access mode not allowed") {
-                Out::GateRefusal
+                Observed::Settled(Outcome::GateRefusal)
             } else {
-                Out::Other(text)
+                Observed::Other(text)
             }
         }
     }
 }
 
+/// One write path and its pins. A cell is pinned to its mode's own
+/// refusal (the handle's on an open, the plan gate otherwise) unless an
+/// exception names the mode, with its reason.
 struct Row {
     name: &'static str,
     cypher: &'static str,
     /// Whether `$ontology` is bound to the shared valid document so the
     /// call reaches the gate rather than failing its own validation.
     ontology: bool,
+    exceptions: &'static [(Scope, Pinned)],
+}
+
+impl Row {
+    const fn new(name: &'static str, cypher: &'static str) -> Self {
+        Self {
+            name,
+            cypher,
+            ontology: false,
+            exceptions: &[],
+        }
+    }
+
+    const fn with_ontology(mut self) -> Self {
+        self.ontology = true;
+        self
+    }
+
+    const fn except(mut self, exceptions: &'static [(Scope, Pinned)]) -> Self {
+        self.exceptions = exceptions;
+        self
+    }
+
+    /// The pinned outcome of this row in `mode`: the one exception whose
+    /// scope covers the mode, else the mode's own refusal. Exceptions
+    /// must not overlap, so a mode is never pinned by table order: two
+    /// covering scopes refuse loudly.
+    fn pinned(&self, mode: Mode) -> Pinned {
+        let mut covering = self
+            .exceptions
+            .iter()
+            .filter(|(scope, _)| scope.covers(mode));
+        let pin = covering.next().map(|&(_, pin)| pin);
+        assert!(
+            covering.next().is_none(),
+            "{}: overlapping exceptions cover {mode:?}",
+            self.name
+        );
+        pin.unwrap_or(mode.refusal_pin())
+    }
 }
 
 /// The statement forms. The store is seeded with two `Seed` nodes joined
 /// by an `R` relationship, an index `seed_i`, a constraint `seed_c` and a
 /// stored ontology, so every form has something real to change.
 const STATEMENTS: &[Row] = &[
-    Row {
-        name: "CREATE",
-        cypher: "CREATE (:Probe {k: 1})",
-        ontology: false,
-    },
-    Row {
-        name: "CREATE RETURN",
-        cypher: "CREATE (p:Probe {k: 1}) RETURN p.k AS n",
-        ontology: false,
-    },
-    Row {
-        name: "MERGE",
-        cypher: "MERGE (:Probe {k: 2})",
-        ontology: false,
-    },
-    Row {
-        name: "SET",
-        cypher: "MATCH (n:Seed) SET n.k = 9",
-        ontology: false,
-    },
-    Row {
-        name: "REMOVE",
-        cypher: "MATCH (n:Seed) REMOVE n.k",
-        ontology: false,
-    },
-    Row {
-        name: "DELETE",
-        cypher: "MATCH (n:Seed) DETACH DELETE n",
-        ontology: false,
-    },
-    Row {
-        name: "FOREACH",
-        cypher: "FOREACH (i IN [1] | CREATE (:Probe {k: i}))",
-        ontology: false,
-    },
-    Row {
-        name: "CREATE INDEX",
-        cypher: "CREATE INDEX probe_i FOR (n:Seed) ON (n.w)",
-        ontology: false,
-    },
-    Row {
-        name: "DROP INDEX",
-        cypher: "DROP INDEX seed_i",
-        ontology: false,
-    },
-    Row {
-        name: "CREATE CONSTRAINT",
-        cypher: "CREATE CONSTRAINT probe_c FOR (n:Seed) REQUIRE n.x IS UNIQUE",
-        ontology: false,
-    },
-    Row {
-        name: "DROP CONSTRAINT",
-        cypher: "DROP CONSTRAINT seed_c",
-        ontology: false,
-    },
-    Row {
-        name: "CALL subquery write",
-        cypher: "CALL { CREATE (:Probe {k: 1}) } RETURN 1 AS n",
-        ontology: false,
-    },
-    Row {
-        name: "CALL IN TRANSACTIONS",
-        cypher: "UNWIND [1] AS x CALL { CREATE (:Probe {k: 1}) } IN TRANSACTIONS RETURN x",
-        ontology: false,
-    },
-    Row {
-        name: "ALTER DATABASE",
-        cypher: "ALTER DATABASE neo4j SET DEFAULT LANGUAGE CYPHER 25",
-        ontology: false,
-    },
-    Row {
-        name: "TERMINATE TRANSACTIONS",
-        cypher: "TERMINATE TRANSACTIONS 'neo4j-transaction-1'",
-        ontology: false,
-    },
-    Row {
-        name: "EXPLAIN write",
-        cypher: "EXPLAIN CREATE (:Probe {k: 1})",
-        ontology: false,
-    },
-    Row {
-        name: "PROFILE write",
-        cypher: "PROFILE CREATE (:Probe {k: 1})",
-        ontology: false,
-    },
-    Row {
-        name: "LOAD CSV",
-        cypher: "LOAD CSV FROM 'file:///probe.csv' AS r RETURN r",
-        ontology: false,
-    },
+    Row::new("CREATE", "CREATE (:Probe {k: 1})"),
+    Row::new("CREATE RETURN", "CREATE (p:Probe {k: 1}) RETURN p.k AS n"),
+    Row::new("MERGE", "MERGE (:Probe {k: 2})"),
+    Row::new("SET", "MATCH (n:Seed) SET n.k = 9"),
+    Row::new("REMOVE", "MATCH (n:Seed) REMOVE n.k"),
+    Row::new("DELETE", "MATCH (n:Seed) DETACH DELETE n"),
+    Row::new("FOREACH", "FOREACH (i IN [1] | CREATE (:Probe {k: i}))"),
+    Row::new("CREATE INDEX", "CREATE INDEX probe_i FOR (n:Seed) ON (n.w)"),
+    Row::new("DROP INDEX", "DROP INDEX seed_i"),
+    Row::new(
+        "CREATE CONSTRAINT",
+        "CREATE CONSTRAINT probe_c FOR (n:Seed) REQUIRE n.x IS UNIQUE",
+    ),
+    Row::new("DROP CONSTRAINT", "DROP CONSTRAINT seed_c"),
+    Row::new(
+        "CALL subquery write",
+        "CALL { CREATE (:Probe {k: 1}) } RETURN 1 AS n",
+    ),
+    // Not admitted in an explicit transaction at all (ADR-0570,
+    // ADR-0839), whatever the transaction's access mode.
+    Row::new(
+        "CALL IN TRANSACTIONS",
+        "UNWIND [1] AS x CALL { CREATE (:Probe {k: 1}) } IN TRANSACTIONS RETURN x",
+    )
+    .except(&[(
+        Scope::Only(Mode::ReadTransaction),
+        Pinned::ErrorContaining("implicit transaction"),
+    )]),
+    Row::new(
+        "ALTER DATABASE",
+        "ALTER DATABASE neo4j SET DEFAULT LANGUAGE CYPHER 25",
+    ),
+    // Session control, not a store write: it commits nothing, so the
+    // handle's write role has nothing to refuse; the plan gate does.
+    Row::new(
+        "TERMINATE TRANSACTIONS",
+        "TERMINATE TRANSACTIONS 'neo4j-transaction-1'",
+    )
+    .except(&[(Scope::Opens, Pinned::RAN_NO_EFFECT)]),
+    // EXPLAIN executes nothing; the plan is the statement's own text.
+    // On an open the handle never sees a commit, so it answers as a
+    // writable open does. The plan gate (AccessRead, read-only
+    // transaction) is plan-based and refuses it (access_mode.rs).
+    Row::new("EXPLAIN write", "EXPLAIN CREATE (:Probe {k: 1})")
+        .except(&[(Scope::Opens, Pinned::RAN_NO_EFFECT)]),
+    Row::new("PROFILE write", "PROFILE CREATE (:Probe {k: 1})"),
+    // A file read, not a store write: no mode changes its answer.
+    Row::new(
+        "LOAD CSV",
+        "LOAD CSV FROM 'file:///probe.csv' AS r RETURN r",
+    )
+    .except(&[(
+        Scope::Everywhere,
+        Pinned::ErrorContaining("local files are not enabled"),
+    )]),
 ];
 
 /// Procedure rows: every built-in whose registry write effect writes the
 /// store, plus the one that writes store files (`db.checkpoint`).
 const PROCEDURES: &[Row] = &[
-    Row { name: "apoc.create.addLabels", cypher: "MATCH (n:Seed) CALL apoc.create.addLabels(n, ['X']) YIELD node RETURN node",
-        ontology: false,
-    },
-    Row { name: "apoc.merge.relationship", cypher: "MATCH (a:Seed), (b:Seed) CALL apoc.merge.relationship(a, 'R', {}, {}, b, {}) YIELD rel RETURN rel",
-        ontology: false,
-    },
-    Row { name: "db.create.setNodeVectorProperty", cypher: "MATCH (n:Seed) CALL db.create.setNodeVectorProperty(n, 'v', [1.0, 2.0])",
-        ontology: false,
-    },
-    Row { name: "db.create.setRelationshipVectorProperty", cypher: "MATCH ()-[r:R]->() CALL db.create.setRelationshipVectorProperty(r, 'v', [1.0, 2.0])",
-        ontology: false,
-    },
-    Row { name: "db.createLabel", cypher: "CALL db.createLabel('Probe')",
-        ontology: false,
-    },
-    Row { name: "db.ontology.apply", cypher: "CALL db.ontology.apply()",
-        ontology: false,
-    },
-    Row { name: "db.ontology.drop", cypher: "CALL db.ontology.drop()",
-        ontology: false,
-    },
-    Row { name: "db.ontology.set", cypher: "CALL db.ontology.set($ontology)",
-        ontology: true,
-    },
-    Row { name: "db.checkpoint", cypher: "CALL db.checkpoint()",
-        ontology: false,
-    },
+    Row::new("apoc.create.addLabels", "MATCH (n:Seed) CALL apoc.create.addLabels(n, ['X']) YIELD node RETURN node"),
+    Row::new("apoc.merge.relationship", "MATCH (a:Seed), (b:Seed) CALL apoc.merge.relationship(a, 'R', {}, {}, b, {}) YIELD rel RETURN rel"),
+    Row::new("db.create.setNodeVectorProperty", "MATCH (n:Seed) CALL db.create.setNodeVectorProperty(n, 'v', [1.0, 2.0])"),
+    Row::new("db.create.setRelationshipVectorProperty", "MATCH ()-[r:R]->() CALL db.create.setRelationshipVectorProperty(r, 'v', [1.0, 2.0])"),
+    // REL8-4087: `db.createLabel` is flagged as writing and does
+    // nothing. The plan gate refuses it; on an open it reaches
+    // execution and changes nothing, as it does on a writable open.
+    Row::new(
+        "db.createLabel",
+        "CALL db.createLabel('Probe')",
+    )
+    .except(&[(Scope::Opens, Pinned::RAN_NO_EFFECT)]),
+    Row::new("db.ontology.apply", "CALL db.ontology.apply()"),
+    Row::new("db.ontology.drop", "CALL db.ontology.drop()"),
+    Row::new("db.ontology.set", "CALL db.ontology.set($ontology)").with_ontology(),
+    // Not admitted in an explicit transaction at all.
+    Row::new(
+        "db.checkpoint",
+        "CALL db.checkpoint()",
+    )
+    .except(&[(Scope::Only(Mode::ReadTransaction), Pinned::ErrorContaining("explicit transaction"))]),
 ];
-
-/// The pinned outcome of a cell: the mode's own refusal unless a row
-/// names an exception, with its reason.
-fn expected(row: &str, mode: Mode) -> Out {
-    let refusal = if mode.is_open() {
-        Out::HandleRefusal
-    } else {
-        Out::GateRefusal
-    };
-    let not_a_store_write = |needle: &str| Out::Other(needle.to_string());
-    match (row, mode) {
-        // EXPLAIN executes nothing; the plan is the statement's own text.
-        // On an open the handle never sees a commit, so it answers as a
-        // writable open does. The plan gate (AccessRead, read-only
-        // transaction) is plan-based and refuses it (access_mode.rs).
-        ("EXPLAIN write", m) if m.is_open() => Out::RanNoEffect,
-        // REL8-4087: `db.createLabel` is flagged as writing and does
-        // nothing. The plan gate refuses it; on an open it reaches
-        // execution and changes nothing, as it does on a writable open.
-        ("db.createLabel", m) if m.is_open() => Out::RanNoEffect,
-        // Session control, not a store write: it commits nothing, so the
-        // handle's write role has nothing to refuse; the plan gate does.
-        ("TERMINATE TRANSACTIONS", m) if m.is_open() => Out::RanNoEffect,
-        // A file read, not a store write: no mode changes its answer.
-        ("LOAD CSV", _) => not_a_store_write("local files are not enabled"),
-        // Not admitted in an explicit transaction at all (ADR-0570,
-        // ADR-0839), whatever the transaction's access mode.
-        ("CALL IN TRANSACTIONS", Mode::ReadTransaction) => {
-            not_a_store_write("implicit transaction")
-        }
-        ("db.checkpoint", Mode::ReadTransaction) => not_a_store_write("explicit transaction"),
-        _ => refusal,
-    }
-}
 
 /// The store under test: a native directory store, or a markdown vault
 /// (a folder of notes, ADR-0406) whose every commit is written back as
@@ -398,17 +429,33 @@ fn arm(conn: &mut Connection, mode: Mode) {
     }
 }
 
-fn run_table(store: Store, rows: &[Row]) -> Vec<(Mode, &'static str, Out, i64, i64)> {
+/// One statement run in one mode: the row it came from, what it did, and
+/// the node count before and after.
+struct Cell<'a> {
+    mode: Mode,
+    row: &'a Row,
+    outcome: Observed,
+    before: i64,
+    after: i64,
+}
+
+fn run_table<'a>(store: Store, rows: &'a [Row]) -> Vec<Cell<'a>> {
     let mut seen = Vec::new();
     for mode in MODES {
-        let (cells, before, after) = in_mode(store, mode, |conn| {
+        let (cells, bytes_before, bytes_after) = in_mode(store, mode, |conn| {
             let mut cells = Vec::new();
             for row in rows {
                 arm(conn, mode);
                 let start = node_count(conn);
                 let outcome = classify(run_row(conn, row));
                 arm(conn, mode);
-                cells.push((row.name, outcome, start, node_count(conn)));
+                cells.push(Cell {
+                    mode,
+                    row,
+                    outcome,
+                    before: start,
+                    after: node_count(conn),
+                });
             }
             cells
         });
@@ -417,35 +464,35 @@ fn run_table(store: Store, rows: &[Row]) -> Vec<(Mode, &'static str, Out, i64, i
         // the files are not the writable handle's.
         if mode.is_open() || store == Store::Vault {
             assert_eq!(
-                before, after,
+                bytes_before, bytes_after,
                 "{store:?} {mode:?}: the store's bytes changed"
             );
         }
-        seen.extend(cells.into_iter().map(|(n, o, a, b)| (mode, n, o, a, b)));
+        seen.extend(cells);
     }
     seen
 }
 
-/// An `Other` pin names a needle of the error text; every other pin is
-/// an exact outcome.
-fn same(observed: &Out, pinned: &Out) -> bool {
-    match (observed, pinned) {
-        (Out::Other(text), Out::Other(needle)) => text.contains(needle.as_str()),
-        _ => observed == pinned,
-    }
-}
-
 fn check(store: Store, rows: &[Row]) {
     let mut bad = Vec::new();
-    for (mode, name, out, start, end) in run_table(store, rows) {
-        if out == Out::RanApplied || start != end {
+    for cell in run_table(store, rows) {
+        let Cell {
+            mode,
+            row,
+            outcome,
+            before,
+            after,
+        } = cell;
+        let pinned = row.pinned(mode);
+        if outcome == Observed::RanApplied || before != after {
             bad.push(format!(
-                "WROTE {mode:?} / {name}: {out:?}, nodes {start} -> {end}"
+                "WROTE {mode:?} / {}: {outcome:?}, nodes {before} -> {after}",
+                row.name
             ));
-        } else if !same(&out, &expected(name, mode)) {
+        } else if !pinned.matches(&outcome) {
             bad.push(format!(
-                "{mode:?} / {name}: observed {out:?}, pinned {:?}",
-                expected(name, mode)
+                "{mode:?} / {}: observed {outcome:?}, pinned {pinned:?}",
+                row.name
             ));
         }
     }
@@ -466,31 +513,11 @@ fn no_procedure_writes_in_any_read_only_mode() {
 /// refused and leaves the notes' bytes as they were. The vault holds
 /// one `Person`, so each statement has a node to change.
 const VAULT_STATEMENTS: &[Row] = &[
-    Row {
-        name: "vault CREATE",
-        cypher: "CREATE (:Person {title: 'Bea'})",
-        ontology: false,
-    },
-    Row {
-        name: "vault MERGE",
-        cypher: "MERGE (:Person {title: 'Cy'})",
-        ontology: false,
-    },
-    Row {
-        name: "vault SET",
-        cypher: "MATCH (p:Person) SET p.title = 'Changed'",
-        ontology: false,
-    },
-    Row {
-        name: "vault REMOVE",
-        cypher: "MATCH (p:Person) REMOVE p.body",
-        ontology: false,
-    },
-    Row {
-        name: "vault DELETE",
-        cypher: "MATCH (p:Person) DETACH DELETE p",
-        ontology: false,
-    },
+    Row::new("vault CREATE", "CREATE (:Person {title: 'Bea'})"),
+    Row::new("vault MERGE", "MERGE (:Person {title: 'Cy'})"),
+    Row::new("vault SET", "MATCH (p:Person) SET p.title = 'Changed'"),
+    Row::new("vault REMOVE", "MATCH (p:Person) REMOVE p.body"),
+    Row::new("vault DELETE", "MATCH (p:Person) DETACH DELETE p"),
 ];
 
 #[test]
@@ -504,7 +531,7 @@ fn a_read_runs_in_every_mode() {
         let (out, _, _) = in_mode(Store::Native, mode, |conn| {
             classify(conn.query("MATCH (n:Seed) RETURN n.k"))
         });
-        assert_eq!(out, Out::RanNoEffect, "{mode:?}");
+        assert_eq!(out, Observed::Settled(Outcome::RanNoEffect), "{mode:?}");
     }
 }
 
@@ -610,6 +637,6 @@ fn the_matrix_sees_a_write_on_a_writable_store() {
     let mut conn = db.connect().unwrap();
     assert_eq!(
         classify(conn.query("CREATE (:Probe {k: 1})")),
-        Out::RanApplied
+        Observed::RanApplied
     );
 }
