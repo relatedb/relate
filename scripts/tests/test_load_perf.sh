@@ -24,6 +24,9 @@ tap_sandbox load-perf-test
 # then behave" preamble and the chmod; the per-case body is its argument.
 # $1 = stub name, $2 = the body that runs for anything but --version.
 mkdir "$sandbox/bin"
+# The one item count every case shares: the script is told to load it
+# (run_with) and the stubs answer the read-back with it.
+range=100
 engine_stub() {
 	{
 		printf '%s\n' '#!/bin/sh'
@@ -39,7 +42,10 @@ engine_stub() {
 # prints exactly one timings line — the shape `--jsonl --timings` produces
 # for a write statement.
 engine_stub relate \
-	'printf '"'"'{"timings":{"elapsed_ms":1234.9,"execute_ms":1234.5,"parse_ms":1.0},"planCache":"miss"}\n'"'"
+	'case "$2" in
+MATCH*) printf '"'"'{"c":'"$range"'}\n'"'"' ;;
+*) printf '"'"'{"timings":{"elapsed_ms":1234.9,"execute_ms":1234.5,"parse_ms":1.0},"planCache":"miss"}\n'"'"' ;;
+esac'
 
 # The time(1) stubs speak one format each, so the probe picks the right
 # branch per test: the GNU stub implements `-v -o FILE`, the BSD stub
@@ -102,7 +108,7 @@ chmod +x "$sandbox/bin/time-gnu" "$sandbox/bin/time-bsd" \
 run_with() { # $1 = time stub, $2.. = script args
 	stub=$1
 	shift
-	LOAD_PERF_RANGE=100 LOAD_PERF_TIME="$sandbox/bin/$stub" \
+	LOAD_PERF_RANGE=$range LOAD_PERF_TIME="$sandbox/bin/$stub" \
 		sh "$SCRIPT" "$@"
 }
 
@@ -177,6 +183,36 @@ tap_run_failure "a failed query fails the script" run_with time-gnu \
 engine_stub relate-mute "printf '[]\\n'"
 tap_run_failure "a run without a timings line fails the script" run_with time-gnu \
 	"$sandbox/bin/relate-mute" 1 "$sandbox/out-mute"
+
+# Failure rule 2b: the store must hold what the statement created. The
+# lossy stubs run the load, then answer the read-back with one item fewer —
+# nodes in one, relationships in the other — and the unreadable stub
+# answers the read-back with no count at all: each fails by name, and none
+# publishes a report.
+lossy_stub() { # $1 = stub name, $2 = node count, $3 = relationship count
+	engine_stub "$1" 'case "$2" in
+MATCH\ \(n\)*) printf '"'"'{"c":'"$2"'}\n'"'"' ;;
+MATCH*) printf '"'"'{"c":'"$3"'}\n'"'"' ;;
+*) printf '"'"'{"timings":{"elapsed_ms":1.0,"execute_ms":1.0},"planCache":"miss"}\n'"'"' ;;
+esac'
+}
+lossy_stub relate-lossy-nodes $((range - 1)) $range
+lossy_stub relate-lossy-rels $range $((range - 1))
+tap_run_failure "a store short one node fails the script" run_with time-gnu \
+	"$sandbox/bin/relate-lossy-nodes" 1 "$sandbox/out-lossy-nodes"
+tap_run_failure "a store short one relationship fails the script" run_with time-gnu \
+	"$sandbox/bin/relate-lossy-rels" 1 "$sandbox/out-lossy-rels"
+tap_run_capture "$sandbox/lossy.out" "$sandbox/lossy.err" -- run_with time-gnu \
+	"$sandbox/bin/relate-lossy-nodes" 1 "$sandbox/out-lossy-nodes2"
+[ "$tap_status" -ne 0 ] && grep -q "loaded nodes=$((range - 1)) relationships=$range, expected $range of each" "$sandbox/lossy.err"; \
+	tap_check "the failure names, on stderr, the counts it read and the count it expected" $?
+[ ! -f "$sandbox/out-lossy-nodes/REPORT.md" ] && [ ! -f "$sandbox/out-lossy-rels/report.txt" ]; \
+	tap_check "a short load publishes neither report artifact" $?
+engine_stub relate-nocount 'printf '"'"'{"timings":{"elapsed_ms":1.0,"execute_ms":1.0},"planCache":"miss"}\n'"'"
+tap_run_capture "$sandbox/nocount.out" "$sandbox/nocount.err" -- run_with time-gnu \
+	"$sandbox/bin/relate-nocount" 1 "$sandbox/out-nocount"
+[ "$tap_status" -ne 0 ] && grep -q 'nodes=unreadable relationships=unreadable' "$sandbox/nocount.err"; \
+	tap_check "a read-back with no count is unreadable, not zero" $?
 
 # Failure rule 3 (the fabrication guard): a time(1) whose per-round output
 # never matched must fail as unreadable — a 0.00s row is a measurement the

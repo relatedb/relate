@@ -40,7 +40,12 @@ summary and uploads it as an artifact.
 - **Reporting, never gating.** No envelope, no bands; a number cannot
   redden a build (the sqlite-gate rule, the ADR-0482 §4 precedent). Only
   a run the script cannot read back — a failed query, a missing timings
-  line — fails.
+  line — fails. So does a load that did not load: after each round the
+  script reads the store back and requires `LOAD_PERF_RANGE` nodes and as
+  many relationships (one self-loop each); a short or unreadable count
+  fails the round by name rather than reporting a time for a smaller
+  load. `make test-load-perf-scripts` proves it with stubs that lose one
+  node, one relationship, or answer no count.
 - **Run-to-run on one host class.** Absolute times are host-class
   properties. CI rows compare with CI rows; a dev-box row (the load
   stamps say whether it was quiet) compares with nothing but its

@@ -7,7 +7,8 @@
 # Reporting only — the sqlite-gate lane's rule: no number fails this
 # script, only a run it cannot read back does (a failed query, a missing
 # timings line, a time(1) output whose fields never matched, a load stamp
-# that never came back). Extractions print nothing when their label never
+# that never came back, a store that does not hold LOAD_PERF_RANGE nodes
+# and as many relationships after the load). Extractions print nothing when their label never
 # matched, so a missing field reaches the unreadable-run gate as an empty
 # string, never as a fabricated 0. Comparisons are the reader's job, on
 # the job summary or the PR, because absolute numbers are host-class
@@ -181,6 +182,26 @@ extract_bsd() { # sets wall, user, sys, rss_kb (empty when a label never matched
 # spoke the label yields an empty stamp and the gate refuses it by name.
 load_stamp() { uptime 2>/dev/null | sed -n 's/.*load averages*: //p'; }
 
+# One read-back query's single count: the `c` column of its one jsonl row,
+# print-on-match only like every other extraction here, so an unreadable
+# answer is an empty string the caller refuses, never a fabricated 0.
+count_of() { # $1 = a statement returning one row with a `c` column
+	"$BIN" query "$1" -d "$DB" --jsonl 2>/dev/null \
+		| sed -n 's/^{"c":\([0-9][0-9]*\)}$/\1/p' | head -n 1
+}
+
+# The load is only a measurement if it loaded: read the store back and
+# require RANGE nodes and RANGE relationships (the statement creates one
+# self-loop relationship per node). A timing for a load that dropped items,
+# or a count that cannot be read, is a run that did not happen.
+check_loaded() { # uses the loop's round; fails when the store is short
+	nodes=$(count_of 'MATCH (n) RETURN count(n) AS c')
+	rels=$(count_of 'MATCH ()-[r]->() RETURN count(r) AS c')
+	[ "$nodes" = "$RANGE" ] && [ "$rels" = "$RANGE" ] && return 0
+	echo "load-perf: round $round loaded nodes=${nodes:-unreadable} relationships=${rels:-unreadable}, expected $RANGE of each — see $OUT" >&2
+	return 1
+}
+
 VERSION=$("$BIN" --version 2>/dev/null | head -n 1)
 VERSION=${VERSION:-unknown}
 
@@ -230,6 +251,8 @@ while [ "$round" -lt "$ROUNDS" ]; do
 		echo "load-perf: round $round unreadable (missing:$missing) — see $OUT" >&2
 		exit 1
 	fi
+
+	check_loaded || exit 1
 
 	echo "| $round | $(fmt_seconds "$execute_ms") | ${wall}s | ${user}s | ${sys}s | $(fmt_mb "$rss_kb") | $PRE → $POST |" >>"$REPORT"
 
