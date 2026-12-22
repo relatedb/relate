@@ -610,17 +610,24 @@ impl LoadtestDataset for FraudLoadtest {
         load_fraud(conn, graph)
     }
 
+    fn verify_loaded(self, conn: &mut Connection) -> Result<()> {
+        assert_fraud_invariants(conn)
+    }
+
     fn snapshot_scalars(self, conn: &mut Connection) -> Result<BTreeMap<String, i64>> {
-        let accounts = scalar(conn, "MATCH (a:Account) RETURN count(a) AS n")?;
-        let customers = scalar(conn, "MATCH (c:Customer) RETURN count(c) AS n")?;
-        let transfers = scalar(conn, "MATCH ()-[t:TRANSFER]->() RETURN count(t) AS n")?;
-        if transfers > 0 {
-            assert_fraud_invariants(conn)?;
-        }
         Ok(BTreeMap::from([
-            ("accounts".into(), accounts),
-            ("customers".into(), customers),
-            ("transfers".into(), transfers),
+            (
+                "accounts".into(),
+                scalar(conn, "MATCH (a:Account) RETURN count(a) AS n")?,
+            ),
+            (
+                "customers".into(),
+                scalar(conn, "MATCH (c:Customer) RETURN count(c) AS n")?,
+            ),
+            (
+                "transfers".into(),
+                scalar(conn, "MATCH ()-[t:TRANSFER]->() RETURN count(t) AS n")?,
+            ),
         ]))
     }
 

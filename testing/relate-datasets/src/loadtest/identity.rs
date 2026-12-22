@@ -664,19 +664,28 @@ impl LoadtestDataset for IdentityLoadtest {
         load_identity(conn, graph)
     }
 
+    fn verify_loaded(self, conn: &mut Connection) -> Result<()> {
+        assert_identity_invariants(conn)
+    }
+
     fn snapshot_scalars(self, conn: &mut Connection) -> Result<BTreeMap<String, i64>> {
-        let users = scalar(conn, "MATCH (u:User) RETURN count(u) AS n")?;
-        let groups = scalar(conn, "MATCH (g:Group) RETURN count(g) AS n")?;
-        let roles = scalar(conn, "MATCH (r:Role) RETURN count(r) AS n")?;
-        let memberships = scalar(conn, "MATCH ()-[m:MEMBER_OF]->() RETURN count(m) AS n")?;
-        if users > 0 {
-            assert_identity_invariants(conn)?;
-        }
         Ok(BTreeMap::from([
-            ("users".into(), users),
-            ("groups".into(), groups),
-            ("roles".into(), roles),
-            ("memberships".into(), memberships),
+            (
+                "users".into(),
+                scalar(conn, "MATCH (u:User) RETURN count(u) AS n")?,
+            ),
+            (
+                "groups".into(),
+                scalar(conn, "MATCH (g:Group) RETURN count(g) AS n")?,
+            ),
+            (
+                "roles".into(),
+                scalar(conn, "MATCH (r:Role) RETURN count(r) AS n")?,
+            ),
+            (
+                "memberships".into(),
+                scalar(conn, "MATCH ()-[m:MEMBER_OF]->() RETURN count(m) AS n")?,
+            ),
         ]))
     }
 
@@ -765,16 +774,32 @@ pub fn assert_identity_invariants(conn: &mut Connection) -> Result<()> {
         )));
     }
 
-    let stale_roles = scalar(
+    // HAS_ROLE (`until` where present):
+    // When `until` is present in properties(g), it must read back non-null.
+    // If `clear_expiry` has run, the property is legitimately removed.
+    let until_mismatches = scalar(
         conn,
         "MATCH (:User)-[g:HAS_ROLE]->(:Role) \
-         WHERE g.until IS NOT NULL \
+         WHERE properties(g)['until'] IS NOT NULL AND g.until IS NULL \
          RETURN count(g) AS n",
     )?;
-    if stale_roles == 0 {
-        return Err(relate::Error::semantic(
-            "identity invariant violated: expected HAS_ROLE with until property to exist",
-        ));
+    if until_mismatches > 0 {
+        return Err(relate::Error::semantic(format!(
+            "identity invariant violated: {until_mismatches} HAS_ROLE edges have null `until` despite property presence"
+        )));
+    }
+
+    let stale_roles = conn.query(
+        "MATCH (:User)-[g:HAS_ROLE]->(:Role) \
+         WHERE g.until IS NOT NULL \
+         RETURN g.until AS until LIMIT 5",
+    )?;
+    for row in &stale_roles.rows {
+        if matches!(row.first(), Some(relate::Value::Null) | None) {
+            return Err(relate::Error::semantic(
+                "identity invariant violated: HAS_ROLE.until read back as null",
+            ));
+        }
     }
 
     // Representative read query 1: Effective access (effective_permissions)

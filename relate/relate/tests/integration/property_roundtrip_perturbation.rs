@@ -8,28 +8,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use relate::{Connection, Database, Value, ValueMap};
+use relate_test_support::rng::Rng;
 
 const PROP_COUNTS: [usize; 14] = [0, 1, 2, 3, 7, 15, 16, 31, 32, 63, 64, 127, 128, 129];
-
-struct Rng(u64);
-
-impl Rng {
-    fn new(seed: u64) -> Self {
-        Self(seed)
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn range(&mut self, upper: usize) -> usize {
-        (self.next_u64() as usize) % upper
-    }
-}
 
 struct SampleValues {
     date: Value,
@@ -53,25 +34,25 @@ impl SampleValues {
     fn next_value(&self, rng: &mut Rng, seq: usize) -> Value {
         match seq % 11 {
             0 => Value::Int((rng.next_u64() as i64) % 100_000 - 50_000),
-            1 => Value::Int(if rng.range(2) == 0 {
+            1 => Value::Int(if rng.below(2) == 0 {
                 0
             } else {
                 (rng.next_u64() & 0x7FFF_FFFF_FFFF) as i64
             }),
-            2 => Value::Float(((rng.range(2000) as f64) - 1000.0) * 0.25),
+            2 => Value::Float(((rng.below(2000) as f64) - 1000.0) * 0.25),
             3 => Value::String(Arc::from("")),
-            4 => Value::String(Arc::from(format!("s{}", rng.range(999)))),
+            4 => Value::String(Arc::from(format!("s{}", rng.below(999)))),
             5 => Value::String(Arc::from(format!(
                 "2025-03-{:02}T12:30:{:02}Z",
                 (seq % 28) + 1,
                 seq % 60
             ))),
             6 => Value::String(Arc::from(format!("{}_{}", "long_payload_".repeat(8), seq))),
-            7 => Value::Bool(rng.range(2) == 0),
+            7 => Value::Bool(rng.below(2) == 0),
             8 => Value::List(Arc::new(vec![
                 Value::Int(seq as i64),
                 Value::Int(-(seq as i64) - 1),
-                Value::Int((rng.range(500)) as i64),
+                Value::Int(rng.below(500) as i64),
             ])),
             9 => Value::List(Arc::new(vec![
                 Value::String(Arc::from("a")),
@@ -87,10 +68,46 @@ impl SampleValues {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntityKind {
+    Node,
+    Rel,
+}
+
+impl EntityKind {
+    fn pattern(self) -> &'static str {
+        match self {
+            Self::Node => "(e)",
+            Self::Rel => "()-[e]->()",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Node => "node",
+            Self::Rel => "rel",
+        }
+    }
+}
+
 struct ExpectedEntity {
     eid: String,
     props: BTreeMap<String, Value>,
-    is_triple_rel: bool,
+}
+
+fn create_entity(
+    conn: &mut Connection,
+    query: &str,
+    mut params: BTreeMap<String, Value>,
+    props: BTreeMap<String, Value>,
+) -> ExpectedEntity {
+    params.insert(
+        "props".into(),
+        Value::Map(Arc::new(ValueMap::from(props.clone()))),
+    );
+    let res = conn.query_with_params(query, params).unwrap();
+    let eid = res.rows[0][0].as_string().unwrap().to_string();
+    ExpectedEntity { eid, props }
 }
 
 fn build_unique_props(
@@ -109,8 +126,9 @@ fn build_unique_props(
     props
 }
 
-fn verify_entity(conn: &mut Connection, kind: &str, entity: &ExpectedEntity) {
-    let pattern = if kind == "node" { "(e)" } else { "()-[e]->()" };
+fn verify_entity(conn: &mut Connection, kind: EntityKind, entity: &ExpectedEntity) {
+    let pattern = kind.pattern();
+    let kind_name = kind.name();
 
     // 1. Full properties(e) map check in a separate statement.
     let mut params = BTreeMap::new();
@@ -125,7 +143,7 @@ fn verify_entity(conn: &mut Connection, kind: &str, entity: &ExpectedEntity) {
     assert_eq!(
         map_res.rows,
         vec![vec![expected_map]],
-        "{kind} {} properties(e) mismatch (count={})",
+        "{kind_name} {} properties(e) mismatch (count={})",
         entity.eid,
         entity.props.len()
     );
@@ -151,7 +169,7 @@ fn verify_entity(conn: &mut Connection, kind: &str, entity: &ExpectedEntity) {
     assert_eq!(
         proj_res.rows,
         vec![expected_row],
-        "{kind} {} individual property read mismatch (count={})",
+        "{kind_name} {} individual property read mismatch (count={})",
         entity.eid,
         entity.props.len()
     );
@@ -176,39 +194,39 @@ fn verify_entity(conn: &mut Connection, kind: &str, entity: &ExpectedEntity) {
         assert_eq!(
             where_res.rows,
             vec![vec![Value::Int(1)]],
-            "{kind} {} WHERE filter failed on key `{fk}`",
-            entity.eid
-        );
-    }
-
-    // 4. Global WHERE filter without elementId for `{id, amount, ts}` rels.
-    if entity.is_triple_rel {
-        let mut tparams = BTreeMap::new();
-        tparams.insert("id".into(), entity.props["id"].clone());
-        tparams.insert("amount".into(), entity.props["amount"].clone());
-        tparams.insert("ts".into(), entity.props["ts"].clone());
-        let res = conn
-            .query_with_params(
-                "MATCH ()-[r:PAID]->() WHERE r.id = $id AND r.amount = $amount AND r.ts = $ts RETURN count(r)",
-                tparams,
-            )
-            .unwrap();
-        assert_eq!(
-            res.rows,
-            vec![vec![Value::Int(1)]],
-            "global WHERE filter failed for triple rel {}",
+            "{kind_name} {} WHERE filter failed on key `{fk}`",
             entity.eid
         );
     }
 }
 
+fn assert_paid_rel(conn: &mut Connection, id: &str, amount: Value, ts: i64) {
+    let mut params = BTreeMap::new();
+    params.insert("id".into(), Value::String(Arc::from(id)));
+    params.insert("amount".into(), amount);
+    params.insert("ts".into(), Value::Int(ts));
+    let res = conn
+        .query_with_params(
+            "MATCH ()-[r:PAID]->() WHERE r.id = $id AND r.amount = $amount AND r.ts = $ts RETURN count(r)",
+            params,
+        )
+        .unwrap();
+    assert_eq!(
+        res.rows,
+        vec![vec![Value::Int(1)]],
+        "global WHERE filter failed for PAID rel {id}"
+    );
+}
+
 fn verify_all(conn: &mut Connection, nodes: &[ExpectedEntity], rels: &[ExpectedEntity]) {
     for n in nodes {
-        verify_entity(conn, "node", n);
+        verify_entity(conn, EntityKind::Node, n);
     }
     for r in rels {
-        verify_entity(conn, "rel", r);
+        verify_entity(conn, EntityKind::Rel, r);
     }
+    assert_paid_rel(conn, "tx-0", Value::Int(5), 1);
+    assert_paid_rel(conn, "tx-1", Value::Float(12.5), 2);
 }
 
 #[test]
@@ -216,7 +234,7 @@ fn property_roundtrip_perturbation_nodes_and_rels_across_wal_and_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("db").to_str().unwrap().to_string();
 
-    let mut rng = Rng::new(0xD1CE_CAFE_2026_1007);
+    let mut rng = Rng(0xD1CE_CAFE_2026_1007);
     let label_sets: [&str; 4] = ["", ":L0", ":L0:L1", ":L0:L1:L2:L3"];
     let mut nodes: Vec<ExpectedEntity> = Vec::new();
     let mut rels: Vec<ExpectedEntity> = Vec::new();
@@ -248,46 +266,25 @@ fn property_roundtrip_perturbation_nodes_and_rels_across_wal_and_checkpoint() {
             let mut params = BTreeMap::new();
             params.insert("a".into(), Value::String(Arc::from(anchor_a.as_str())));
             params.insert("b".into(), Value::String(Arc::from(anchor_b.as_str())));
-            params.insert(
-                "props".into(),
-                Value::Map(Arc::new(ValueMap::from(props.clone()))),
-            );
-            let res = conn
-                .query_with_params(
-                    "MATCH (a), (b) WHERE elementId(a) = $a AND elementId(b) = $b \
-                     CREATE (a)-[r:PAID $props]->(b) RETURN elementId(r)",
-                    params,
-                )
-                .unwrap();
-            let eid = res.rows[0][0].as_string().unwrap().to_string();
-            rels.push(ExpectedEntity {
-                eid,
+            rels.push(create_entity(
+                &mut conn,
+                "MATCH (a), (b) WHERE elementId(a) = $a AND elementId(b) = $b \
+                 CREATE (a)-[r:PAID $props]->(b) RETURN elementId(r)",
+                params,
                 props,
-                is_triple_rel: true,
-            });
+            ));
         }
 
         // Create nodes spanning 0..=129 properties and 0/1/2/4 labels.
         for (idx, &count) in PROP_COUNTS.iter().enumerate() {
             let props = build_unique_props(&mut rng, &samples, &format!("nk{idx}"), count);
             let labels = label_sets[idx % label_sets.len()];
-            let mut params = BTreeMap::new();
-            params.insert(
-                "props".into(),
-                Value::Map(Arc::new(ValueMap::from(props.clone()))),
-            );
-            let res = conn
-                .query_with_params(
-                    &format!("CREATE (n{labels} $props) RETURN elementId(n)"),
-                    params,
-                )
-                .unwrap();
-            let eid = res.rows[0][0].as_string().unwrap().to_string();
-            nodes.push(ExpectedEntity {
-                eid,
+            nodes.push(create_entity(
+                &mut conn,
+                &format!("CREATE (n{labels} $props) RETURN elementId(n)"),
+                BTreeMap::new(),
                 props,
-                is_triple_rel: false,
-            });
+            ));
         }
 
         // Create relationships spanning 0..=129 properties and varied relationship types.
@@ -297,25 +294,15 @@ fn property_roundtrip_perturbation_nodes_and_rels_across_wal_and_checkpoint() {
             let mut params = BTreeMap::new();
             params.insert("a".into(), Value::String(Arc::from(anchor_a.as_str())));
             params.insert("b".into(), Value::String(Arc::from(anchor_b.as_str())));
-            params.insert(
-                "props".into(),
-                Value::Map(Arc::new(ValueMap::from(props.clone()))),
-            );
-            let res = conn
-                .query_with_params(
-                    &format!(
-                        "MATCH (a), (b) WHERE elementId(a) = $a AND elementId(b) = $b \
-                         CREATE (a)-[r:{rel_type} $props]->(b) RETURN elementId(r)"
-                    ),
-                    params,
-                )
-                .unwrap();
-            let eid = res.rows[0][0].as_string().unwrap().to_string();
-            rels.push(ExpectedEntity {
-                eid,
+            rels.push(create_entity(
+                &mut conn,
+                &format!(
+                    "MATCH (a), (b) WHERE elementId(a) = $a AND elementId(b) = $b \
+                     CREATE (a)-[r:{rel_type} $props]->(b) RETURN elementId(r)"
+                ),
+                params,
                 props,
-                is_triple_rel: false,
-            });
+            ));
         }
 
         verify_all(&mut conn, &nodes, &rels);

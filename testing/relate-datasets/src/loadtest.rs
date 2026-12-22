@@ -193,6 +193,10 @@ pub trait LoadtestDataset: Copy + Send + Sync + 'static {
     fn generate(self, cfg: &LoadtestConfig) -> Result<Self::Graph>;
     /// Load the generated graph into a freshly opened database.
     fn load(self, conn: &mut Connection, graph: &Self::Graph) -> Result<()>;
+    /// Post-load result-invariant assertions (ADR-1007, REL8-4073). Called once after `load`.
+    fn verify_loaded(self, _conn: &mut Connection) -> Result<()> {
+        Ok(())
+    }
     /// Dataset-specific snapshot scalars (`accounts`, `users`, …).
     fn snapshot_scalars(self, conn: &mut Connection) -> Result<BTreeMap<String, i64>>;
     /// Build the workload picker from the generated graph.
@@ -306,6 +310,7 @@ pub fn run<D: LoadtestDataset>(dataset: D, cfg: &LoadtestConfig) -> Result<Loadt
     let mut conn = db.connect()?;
     let after_open_mem = sample_rss(None, dataset.unit());
     dataset.load(&mut conn, &graph)?;
+    dataset.verify_loaded(&mut conn)?;
 
     let start_size = snapshot(&mut conn, dataset)?;
     let start_mem = sample_rss(Some(&start_size), dataset.unit());
