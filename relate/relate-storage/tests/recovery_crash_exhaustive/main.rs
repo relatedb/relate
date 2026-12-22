@@ -110,7 +110,7 @@ fn inv_dur_1_every_crash_point_bounded() {
         found.len(),
         started.elapsed()
     );
-    driver::assert_only_expected_failures(&found, n, &bound);
+    driver::assert_only_expected_failures(&found, n);
     assert_barriered_rotation_leaves_no_hole(&found);
 }
 
@@ -144,7 +144,7 @@ fn inv_dur_1_native_vfs_crash_points_bounded() {
         found.len(),
         started.elapsed()
     );
-    driver::assert_only_expected_failures(&found, n, &bound);
+    driver::assert_only_expected_failures(&found, n);
 }
 
 /// INV-DUR-2 I1/I2 (opening a recovered store is a byte fixpoint) and I3 (a
@@ -177,7 +177,7 @@ fn inv_dur_2_open_is_a_fixpoint_and_a_crash_inside_it_recovers_bounded() {
         fixpoint.len(),
         fixpoint.first()
     );
-    driver::assert_only_expected_failures(&found, n, &bound);
+    driver::assert_only_expected_failures(&found, n);
 }
 
 /// INV-DUR-3(1): a WAL segment is removed only after the manifest covering
@@ -200,19 +200,14 @@ fn inv_dur_3_recycle_follows_durable_publication_bounded() {
 /// Whether the shortest trace of a listed defect still shows it. An entry
 /// that does not apply (codec not compiled) counts as reproducing.
 fn reproduces(entry: &ExpectedFailure) -> bool {
-    let bound = if entry.zero_fill {
-        zero_fill_bound()
-    } else {
-        PersistenceBound::default()
-    };
-    if !entry.applies(entry.minimal.len(), &bound) {
+    if !entry.applies(entry.minimal.len()) {
         return true;
     }
     let found = explore(
         entry.minimal,
         entry.codec,
         Disk::Memory,
-        &bound,
+        &PersistenceBound::default(),
         Depth::Recovery,
         &mut Seen::default(),
     );
@@ -524,7 +519,7 @@ fn inv_dur_1_canary_strict_posix_irreproducible_finding_is_unexplained() {
 #[should_panic(expected = "unexplained findings")]
 fn inv_dur_2_canary_sweep_fails_on_an_unexplained_strict_posix_finding() {
     let (located, _) = classify_synthetic(Kind::OpenNotFixpoint);
-    driver::assert_only_expected_failures(&[located], 3, &PersistenceBound::default());
+    driver::assert_only_expected_failures(&[located], 3);
 }
 
 /// The sequence's run and the first finding `explore` reports for it that

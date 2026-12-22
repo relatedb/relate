@@ -7,8 +7,6 @@
 use relate_storage::SnapshotCodecKind;
 use relate_test_support::crash_vfs::{crash_image, CrashImage, VfsEvent};
 
-use relate_test_support::crash_vfs::PersistenceBound;
-
 use crate::oracle::{Ctx, Finding, Invariant, Kind};
 use crate::sut::{Model, Step};
 
@@ -36,8 +34,6 @@ pub struct ExpectedFailure {
     pub codec: SnapshotCodecKind,
     /// Whether it needs the strict-POSIX policy (`EntryDurability::DirSyncOnly`).
     pub strict_posix_only: bool,
-    /// Whether it needs the opt-in zero-fill crash kind.
-    pub zero_fill: bool,
 }
 
 /// What a red crash-model run tells whoever hit it (ADR-0966): the list of
@@ -64,11 +60,10 @@ pub fn stale_message(stale: &[(&ExpectedFailure, String)]) -> String {
 }
 
 impl ExpectedFailure {
-    /// Whether a sweep of sequences up to `n` steps under `bound` must
-    /// reproduce this defect: its minimal trace fits, the bound admits the
-    /// crash kind it needs, and its codec is compiled.
-    pub fn applies(&self, n: usize, bound: &PersistenceBound) -> bool {
-        self.minimal.len() <= n && (!self.zero_fill || bound.zero_fill) && self.codec.is_compiled()
+    /// Whether a sweep of sequences up to `n` steps must reproduce this
+    /// defect: its minimal trace fits and its codec is compiled.
+    pub fn applies(&self, n: usize) -> bool {
+        self.minimal.len() <= n && self.codec.is_compiled()
     }
 }
 
@@ -83,7 +78,6 @@ pub const EXPECTED_FAILURES: [ExpectedFailure; 2] = [
         minimal: &[Step::AppendA, Step::RotateRelaxed, Step::AppendA, Step::Sync],
         codec: SnapshotCodecKind::Json,
         strict_posix_only: false,
-        zero_fill: false,
     },
     ExpectedFailure {
         hypothesis: Hyp::H8,
@@ -99,7 +93,6 @@ pub const EXPECTED_FAILURES: [ExpectedFailure; 2] = [
         ],
         codec: SnapshotCodecKind::Json,
         strict_posix_only: false,
-        zero_fill: false,
     },
 ];
 

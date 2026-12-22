@@ -44,7 +44,7 @@ fn inv_dur_1_every_crash_point_after_a_power_cut_bounded() {
         cut_stops.is_empty(),
         "sequences stopped at a cut: {stops:?}"
     );
-    driver::assert_only_expected_failures(&found, n, &bound);
+    driver::assert_only_expected_failures(&found, n);
 }
 
 /// A rotation before a cut does not explain a hole after it: the explainer

@@ -364,7 +364,7 @@ pub fn explore_codecs(
 /// up to `n` steps: no finding lacks a listed defect, and every listed defect
 /// whose minimal trace fits in `n` steps still reproduces (so the list can
 /// only shrink).
-pub fn assert_only_expected_failures(found: &[Located], n: usize, bound: &PersistenceBound) {
+pub fn assert_only_expected_failures(found: &[Located], n: usize) {
     let unexplained: Vec<&Located> = found.iter().filter(|l| l.hyp.is_none()).collect();
     if let Some(first) = unexplained.first() {
         let invariants: Vec<String> = first
@@ -383,7 +383,7 @@ pub fn assert_only_expected_failures(found: &[Located], n: usize, bound: &Persis
     }
     let stale: Vec<_> = EXPECTED_FAILURES
         .iter()
-        .filter(|entry| entry.applies(n, bound))
+        .filter(|entry| entry.applies(n))
         .filter(|entry| !found.iter().any(|l| l.hyp == Some(entry.hypothesis)))
         .map(|entry| {
             (
