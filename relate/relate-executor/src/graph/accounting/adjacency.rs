@@ -96,8 +96,8 @@ impl Graph {
         (
             delta + spilled,
             AdjSpanAdvance {
-                adj_out: out.span,
-                adj_in: inn.span,
+                adj_out: out.span.span(),
+                adj_in: inn.span.span(),
                 sealed_out: sealed.out,
                 sealed_in: sealed.inn,
             },
@@ -393,8 +393,8 @@ pub(in crate::graph) struct AdjDelta {
 /// struct shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::graph) struct AdjSpanAdvance {
-    pub(in crate::graph) adj_out: usize,
-    pub(in crate::graph) adj_in: usize,
+    pub(in crate::graph) adj_out: crate::memory::PagedSpan,
+    pub(in crate::graph) adj_in: crate::memory::PagedSpan,
     pub(in crate::graph) sealed_out: usize,
     pub(in crate::graph) sealed_in: usize,
 }
@@ -448,7 +448,27 @@ fn place(span: &mut usize, node: NodeId, slot: u64) -> PlacementCharge {
     }
 }
 
-/// One side's create-admission state: the committed pair, the dense span the
+fn place_paged<F: Fn(usize) -> usize>(
+    tracker: &mut crate::memory::PagedSpanTracker<F>,
+    node: NodeId,
+) -> PlacementCharge {
+    match tracker.place(node) {
+        None | Some(crate::memory::PagedPlacement::Inside) => PlacementCharge {
+            dense: 0,
+            side_entry: false,
+        },
+        Some(crate::memory::PagedPlacement::Grew { bytes, .. }) => PlacementCharge {
+            dense: bytes as i64,
+            side_entry: false,
+        },
+        Some(crate::memory::PagedPlacement::SideEntry) => PlacementCharge {
+            dense: 0,
+            side_entry: true,
+        },
+    }
+}
+
+/// One side's create-admission state: the committed pair, the paged span the
 /// batch has grown so far (seeded from the admission walk's
 /// [`DenseSpans`](crate::memory::DenseSpans), not the committed graph — a
 /// group-mate inside a rung the group reserved prices no growth), the wide
@@ -458,21 +478,25 @@ fn place(span: &mut usize, node: NodeId, slot: u64) -> PlacementCharge {
 /// endpoint.
 struct SideAdmission<'a> {
     side: AdjSide<'a>,
-    span: usize,
+    span: crate::memory::PagedSpanTracker<Box<dyn Fn(usize) -> usize + 'a>>,
     wide: HashSet<NodeId>,
     pending: HashMap<NodeId, Vec<SimChunk>>,
-    slot: u64,
     overflow: u64,
 }
 
 impl<'a> SideAdmission<'a> {
-    fn new(side: AdjSide<'a>, seed_span: usize) -> Self {
+    fn new(side: AdjSide<'a>, seed_span: crate::memory::PagedSpan) -> Self {
+        let delta = side.delta();
         Self {
-            span: seed_span,
+            span: crate::memory::PagedSpanTracker::new(
+                seed_span,
+                Box::new(move |page| delta.page_len(page)),
+                adj_page_dir_stride(),
+                adj_slot(),
+            ),
             side,
             wide: HashSet::new(),
             pending: HashMap::new(),
-            slot: adj_slot(),
             overflow: crate::memory::overflow_entry_bytes(adj_value()),
         }
     }
@@ -485,7 +509,7 @@ impl<'a> SideAdmission<'a> {
             // A dense growth is committed structure (refusable); a
             // side-map entry is priced once per node per batch — the loop
             // can revisit a node across its ops, so the dedupe is here.
-            let placed = place(&mut self.span, node, self.slot);
+            let placed = place_paged(&mut self.span, node);
             bytes += placed.dense;
             if placed.side_entry && self.wide.insert(node) {
                 bytes += self.overflow as i64;

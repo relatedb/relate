@@ -13,8 +13,8 @@ use crate::redo::RedoOp;
 use crate::store::{Interner, LiveNode, LiveRel, ValueRef};
 
 use super::{
-    overflow_entry_bytes, place_in_span, ChainShape, ChainSpanAdvance, DenseSpans, SpanPlacement,
-    OVERHEAD_MAP_ENTRY, OVERHEAD_POSTING, OVERHEAD_VERSION,
+    overflow_entry_bytes, ChainShape, ChainSpanAdvance, DenseSpans, PagedPlacement, PagedSpan,
+    PagedSpanTracker, OVERHEAD_MAP_ENTRY, OVERHEAD_POSTING, OVERHEAD_VERSION,
 };
 
 /// `(label, property)` pairs that currently have a TEXT, RANGE, or POINT
@@ -217,24 +217,30 @@ fn node_account(
 
 /// Each id's slot shape as the batch moves it: the committed shape until
 /// an op of the batch changes it.
-struct Shapes<F> {
+struct Shapes<F, P> {
     committed: F,
     batch: HashMap<i64, ChainShape>,
     bytes: fn(ChainShape) -> u64,
-    span: usize,
-    slot: u64,
-    /// `size_of` of the stored value, for an id that cannot join the vector.
+    span: PagedSpanTracker<P>,
+    /// `size_of` of the stored value, for an id that cannot join the paged store.
     value: u64,
 }
 
-impl<F: Fn(i64) -> ChainShape> Shapes<F> {
-    fn new(committed: F, bytes: fn(ChainShape) -> u64, span: usize, slot: u64, value: u64) -> Self {
+impl<F: Fn(i64) -> ChainShape, P: Fn(usize) -> usize> Shapes<F, P> {
+    fn new(
+        committed: F,
+        committed_page_len: P,
+        bytes: fn(ChainShape) -> u64,
+        span: PagedSpan,
+        dir_stride: u64,
+        slot: u64,
+        value: u64,
+    ) -> Self {
         Self {
             committed,
             batch: HashMap::new(),
             bytes,
-            span,
-            slot,
+            span: PagedSpanTracker::new(span, committed_page_len, dir_stride, slot),
             value,
         }
     }
@@ -246,18 +252,16 @@ impl<F: Fn(i64) -> ChainShape> Shapes<F> {
             .unwrap_or_else(|| (self.committed)(id))
     }
 
-    /// Bytes the slot array gains when `id` extends it. An id the store
-    /// will not place in the array adds one side-map entry instead, and
-    /// only while the id has no slot yet. The placement itself is
-    /// [`place_in_span`]'s one spelling — the store's side-map rule is
-    /// the shape read here, not a second copy of the span arithmetic.
+    /// Bytes the paged slot store gains when `id` extends it. An id past the
+    /// directory cap adds one side-map entry instead, and only while the id has
+    /// no slot yet.
     fn note_span(&mut self, id: i64) -> i64 {
-        match place_in_span(&mut self.span, id, self.slot) {
-            // An id the array cannot index is refused by the commit's own
+        match self.span.place(id) {
+            // An id the store cannot index is refused by the commit's own
             // validation before anything applies, so it prices nothing.
-            None | Some(SpanPlacement::Inside) => 0,
-            Some(SpanPlacement::Grew { bytes, .. }) => bytes as i64,
-            Some(SpanPlacement::SideEntry) => {
+            None | Some(PagedPlacement::Inside) => 0,
+            Some(PagedPlacement::Grew { bytes, .. }) => bytes as i64,
+            Some(PagedPlacement::SideEntry) => {
                 if !matches!(self.shape_of(id), ChainShape::Absent) {
                     return 0;
                 }
@@ -281,11 +285,11 @@ impl<F: Fn(i64) -> ChainShape> Shapes<F> {
 
 /// In-place edits replace the record. The first edit of a committed record
 /// copies it: the old version stays, and the slot spills or grows by one.
-fn version_edit<F: Fn(i64) -> ChainShape>(
+fn version_edit<F: Fn(i64) -> ChainShape, P: Fn(usize) -> usize>(
     in_batch: bool,
     before: u64,
     after: u64,
-    shapes: &mut Shapes<F>,
+    shapes: &mut Shapes<F, P>,
     id: i64,
 ) -> i64 {
     if in_batch {
@@ -352,6 +356,8 @@ pub fn estimate_redo_delta(
     lookup_rel: impl Fn(RelId) -> Option<BTreeMap<String, Value>>,
     node_shape: impl Fn(NodeId) -> ChainShape,
     rel_shape: impl Fn(RelId) -> ChainShape,
+    node_page_len: impl Fn(usize) -> usize,
+    rel_page_len: impl Fn(usize) -> usize,
     node_bytes: fn(ChainShape) -> u64,
     rel_bytes: fn(ChainShape) -> u64,
     spans: DenseSpans,
@@ -367,15 +373,19 @@ pub fn estimate_redo_delta(
         minted_label_sets: HashSet::new(),
         node_shapes: Shapes::new(
             node_shape,
+            node_page_len,
             node_bytes,
             spans.node,
+            crate::graph::node_page_dir_stride(),
             crate::graph::node_slot(),
             crate::graph::node_value(),
         ),
         rel_shapes: Shapes::new(
             rel_shape,
+            rel_page_len,
             rel_bytes,
             spans.rel,
+            crate::graph::rel_page_dir_stride(),
             crate::graph::rel_slot(),
             crate::graph::rel_value(),
         ),
@@ -393,7 +403,7 @@ pub fn estimate_redo_delta(
 /// two slot-shape trackers (which carry the dense-span seed the walk
 /// advances), and the running delta. One method per op family, so a new op
 /// variant is one arm of [`apply`](Self::apply) and one method.
-struct RedoEstimator<'a, LN, LR, NS, RS> {
+struct RedoEstimator<'a, LN, LR, NS, RS, NP, RP> {
     interner: &'a Interner,
     charge: &'a IndexCharge,
     lookup_node: LN,
@@ -407,18 +417,20 @@ struct RedoEstimator<'a, LN, LR, NS, RS> {
     /// carries yet, or a combination the table lacks) is charged once, the
     /// first time a node's post-state carries it.
     minted_label_sets: HashSet<Vec<String>>,
-    node_shapes: Shapes<NS>,
-    rel_shapes: Shapes<RS>,
+    node_shapes: Shapes<NS, NP>,
+    rel_shapes: Shapes<RS, RP>,
     delta: i64,
     spill: i64,
 }
 
-impl<LN, LR, NS, RS> RedoEstimator<'_, LN, LR, NS, RS>
+impl<LN, LR, NS, RS, NP, RP> RedoEstimator<'_, LN, LR, NS, RS, NP, RP>
 where
     LN: Fn(NodeId) -> Option<Node>,
     LR: Fn(RelId) -> Option<BTreeMap<String, Value>>,
     NS: Fn(i64) -> ChainShape,
     RS: Fn(i64) -> ChainShape,
+    NP: Fn(usize) -> usize,
+    RP: Fn(usize) -> usize,
 {
     fn apply(&mut self, op: &RedoOp) {
         match op {
@@ -591,8 +603,8 @@ where
                 spill: self.spill,
             },
             ChainSpanAdvance {
-                node: self.node_shapes.span,
-                rel: self.rel_shapes.span,
+                node: self.node_shapes.span.span(),
+                rel: self.rel_shapes.span.span(),
             },
         )
     }

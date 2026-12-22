@@ -115,10 +115,10 @@ impl Graph {
     #[doc(hidden)]
     pub fn dense_spans(&self) -> crate::memory::DenseSpans {
         crate::memory::DenseSpans {
-            node: self.nodes.span(),
-            rel: self.rels.span(),
-            adj_out: self.out_side().delta().span(),
-            adj_in: self.in_side().delta().span(),
+            node: self.nodes.paged_span(),
+            rel: self.rels.paged_span(),
+            adj_out: self.out_side().delta().paged_span(),
+            adj_in: self.in_side().delta().paged_span(),
             sealed_out: self.out_side().sealed().span(),
             sealed_in: self.in_side().sealed().span(),
         }
@@ -175,6 +175,8 @@ impl Graph {
             |id| self.rel_props(id),
             |id| self.node_chain_shape(id),
             |id| self.rel_chain_shape(id),
+            |page| self.nodes.page_len(page),
+            |page| self.rels.page_len(page),
             |s| crate::memory::chain_bytes(s, node_version_stride()),
             |s| crate::memory::chain_bytes(s, rel_version_stride()),
             spans,
@@ -339,9 +341,15 @@ impl Graph {
         edit: impl FnOnce(&crate::graph::adjacency::AdjSide<'_>, &crate::graph::adjacency::AdjSide<'_>),
     ) -> i64 {
         let (out_side, in_side) = (self.out_side(), self.in_side());
-        let before = out_side.floor(start) + in_side.floor(end);
+        let before = out_side.floor(start)
+            + in_side.floor(end)
+            + out_side.delta().array_bytes()
+            + in_side.delta().array_bytes();
         edit(&out_side, &in_side);
-        let after = out_side.floor(start) + in_side.floor(end);
+        let after = out_side.floor(start)
+            + in_side.floor(end)
+            + out_side.delta().array_bytes()
+            + in_side.delta().array_bytes();
         after as i64 - before as i64
     }
 

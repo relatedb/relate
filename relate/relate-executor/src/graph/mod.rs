@@ -350,6 +350,18 @@ pub(crate) fn adj_slot() -> u64 {
     id_vec::slot::<TypedAdj>()
 }
 
+pub(crate) fn node_page_dir_stride() -> u64 {
+    id_vec::page_dir_stride::<Chain<LiveNode>>()
+}
+
+pub(crate) fn rel_page_dir_stride() -> u64 {
+    id_vec::page_dir_stride::<Chain<LiveRel>>()
+}
+
+pub(crate) fn adj_page_dir_stride() -> u64 {
+    id_vec::page_dir_stride::<TypedAdj>()
+}
+
 /// One sealed span-table id slot, the stride of the sealed arena's dense
 /// span array (ADR-0599) — the span table's own one spelling of it.
 fn sealed_slot() -> u64 {

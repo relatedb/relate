@@ -274,14 +274,14 @@ pub(crate) fn adversarial_multigraph(each: usize) -> AdversarialMultigraph {
     (g, nodes, rels)
 }
 
-/// The first node id the store will not place in a dense slot array for
-/// `slot` — the side-map boundary, advanced on the store's own
-/// [`SpanPlacement`](crate::memory::SpanPlacement) policy, never a use-site
-/// re-split of it.
+/// The first node id the store will not place in a dense or paged slot array
+/// for `slot` — the side-map boundary, advanced past both [`SpanPlacement`]
+/// (sealed span table) and [`ID_MAX_PAGED_IDS`] (paged `IdVec`).
 pub(crate) fn first_side_map_id(slot: u64) -> i64 {
     let mut id = 1i64;
     while crate::memory::SpanPlacement::classify(0, usize::try_from(id).unwrap(), slot)
         != crate::memory::SpanPlacement::SideEntry
+        || usize::try_from(id).unwrap() < crate::memory::ID_MAX_PAGED_IDS
     {
         id = id.saturating_mul(2);
     }

@@ -65,18 +65,23 @@ const BASE: u64 = 434;
 // shrinking each MVCC relationship slot from 128 B to 56 B (-72 B/slot):
 // ring and fanout -73,728 (1,024 slots), dense ring -582,480 (8,090 slots),
 // mid-degree -6,636,096 (92,168 slots). Relationship-free shapes are untouched.
-const RING: u64 = 380_100;
-const FANOUT: u64 = 316_762;
-const FLAT: u64 = 116_900;
-const DENSE_RING: u64 = 1_312_806;
+// ADR-1024: `IdVec` uses 1,024-slot pages under a 32-byte-per-page directory:
+// 1-page stores gain +32 B per `IdVec` (flat/flat_range/flat_indexed +32 B;
+// ring/fanout +128 B across nodes, rels, out_adj, in_adj); dense ring's 8,008
+// rels span 8 full pages (8,192 slots vs 8,090 ladder rung, +6,064 B); mid-degree's
+// 91,552 rels drop -28,320 B by eliminating ladder slack on full pages.
+const RING: u64 = 380_228;
+const FANOUT: u64 = 316_890;
+const FLAT: u64 = 116_932;
+const DENSE_RING: u64 = 1_318_870;
 /// One label set like ring and dense ring (ADR-0589's +148), one node
 /// label count entry, and the same per-relationship terms as dense ring
 /// at 91,552 relationships — the straddling ladder's smaller group
 /// (1,456 hops over 16 nodes, average 91, REL8-280). The adjacency is
 /// the dominant term: 91 average hops on both endpoints of every node.
-const MID_DEGREE: u64 = 12_954_294;
+const MID_DEGREE: u64 = 12_925_974;
 /// Flat, one attribute, one range index on `id`. `1,000 × 62` on top of [`FLAT`].
-const FLAT_RANGE: u64 = 178_900;
+const FLAT_RANGE: u64 = 178_932;
 /// Flat, one attribute, plus one text, one point, and one range index.
 /// The text term is 14 width-3 postings on `abcdefghijklmnop` (ADR-0207).
 /// The index term is unchanged by the id vector, so this is the previous
@@ -89,8 +94,8 @@ const FLAT_RANGE: u64 = 178_900;
 /// ADR-0909 moves it a further -169,640: the 3-property node is one record,
 /// not a vector of 3 keys and 3 slots (-104,000 beyond the -65,640 every
 /// 1,000-node shape drops), and the same drop takes [`FLAT_RANGE`] to
-/// 178,900.
-const FLAT_INDEXED: u64 = 435_034;
+/// 178,900 (plus ADR-1024's +32 B page-directory entry).
+const FLAT_INDEXED: u64 = 435_066;
 
 fn apply(
     db: &Database,

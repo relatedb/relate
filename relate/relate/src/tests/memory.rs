@@ -488,3 +488,263 @@ fn in_memory_repeated_committed_writes_stay_bounded() {
         );
     }
 }
+
+/// GitHub #2525 / REL8-4197 / ADR-1024: a durable rolling-window event journal
+/// that checkpoints before deleting older batches advances monotonic IDs
+/// without ID reuse, yet paged `IdVec` reclamation keeps both live and
+/// reopened memory bounded to the live window rather than total IDs issued.
+#[test]
+fn durable_rolling_window_churn_and_reopen_stay_bounded() {
+    use std::collections::BTreeMap;
+
+    const BATCH: i64 = 1_024;
+    const ROUNDS: i64 = 12;
+
+    // 1. Node-only event journal (exact GitHub #2525 workload): every round
+    //    issues one full 1,024-slot page, checkpoints (raising the ID reuse
+    //    floor), and deletes the previous round. Only the 32 B/page directory
+    //    grows across rounds (~384 B total), both live and after reopen.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+
+        let baseline = {
+            let db = Database::open(path).unwrap();
+            let mut c = db.connect().unwrap();
+            let mut baseline = None;
+
+            for r in 0..ROUNDS {
+                let mut create_params = BTreeMap::new();
+                create_params.insert("r".to_string(), Value::Int(r));
+                create_params.insert("max".to_string(), Value::Int(BATCH - 1));
+                c.query_with_params(
+                    "UNWIND range(0, $max) AS i CREATE (:Event {round: $r, seq: i})",
+                    create_params,
+                )
+                .unwrap();
+
+                db.checkpoint().unwrap();
+
+                if r > 0 {
+                    let mut del_params = BTreeMap::new();
+                    del_params.insert("prev".to_string(), Value::Int(r - 1));
+                    c.query_with_params("MATCH (n:Event {round: $prev}) DELETE n", del_params)
+                        .unwrap();
+                    if r == 1 {
+                        baseline = Some(db.memory_usage().unwrap().0);
+                    }
+                }
+            }
+
+            let baseline = baseline.expect("baseline recorded after first rolling delete");
+            let live_after = db.memory_usage().unwrap().0;
+
+            let stats = c
+                .query("MATCH (n:Event) RETURN count(n) AS cnt, min(id(n)) AS min_id")
+                .unwrap();
+            assert_eq!(stats.rows[0][0], Value::Int(BATCH));
+            let Value::Int(min_id) = stats.rows[0][1] else {
+                panic!("expected integer min(id(n))");
+            };
+            assert!(
+                min_id >= (ROUNDS - 1) * BATCH,
+                "IDs must stay monotonic without reuse across checkpoints (min_id={min_id})"
+            );
+            assert!(
+                live_after <= baseline + 4 * 1024,
+                "node-only rolling-window bytes grew from {baseline} to {live_after} across {ROUNDS} checkpoints"
+            );
+            assert_eq!(
+                db.shared().graph.used_bytes(),
+                db.shared().graph.accounted_bytes(),
+                "live graph accounting must stay exact after empty-page drops"
+            );
+
+            db.checkpoint().unwrap();
+            baseline
+        };
+
+        let db = Database::open(path).unwrap();
+        let reopened = db.memory_usage().unwrap().0;
+        assert!(
+            reopened <= baseline + 4 * 1024,
+            "reopened sparse node store allocated {reopened} B vs {baseline} B rolling baseline"
+        );
+        assert_eq!(
+            db.shared().graph.used_bytes(),
+            db.shared().graph.accounted_bytes(),
+            "reopened graph accounting must stay exact"
+        );
+        let mut c = db.connect().unwrap();
+        let stats = c
+            .query("MATCH (n:Event) RETURN count(n) AS cnt, min(id(n)) AS min_id")
+            .unwrap();
+        assert_eq!(stats.rows[0][0], Value::Int(BATCH));
+        let Value::Int(min_id) = stats.rows[0][1] else {
+            panic!("expected integer min(id(n)) after reopen");
+        };
+        assert!(min_id >= (ROUNDS - 1) * BATCH);
+    }
+
+    // 2. Nodes + relationships rolling window: exercises all four paged IdVec
+    //    stores (nodes, rels, out_adj.delta, in_adj.delta) across checkpoints
+    //    and reopen. Total growth is bounded to sealed SpanTable's 12 B/node-ID
+    //    flat table (ADR-1024 §Consequences), never the multi-MiB flat IdVec
+    //    arrays (~4+ MiB for 24,576 nodes + 12,288 rels).
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+
+        let baseline = {
+            let db = Database::open(path).unwrap();
+            let mut c = db.connect().unwrap();
+            let mut baseline = None;
+
+            for r in 0..ROUNDS {
+                let mut create_params = BTreeMap::new();
+                create_params.insert("r".to_string(), Value::Int(r));
+                create_params.insert("max".to_string(), Value::Int(BATCH - 1));
+                c.query_with_params(
+                    "UNWIND range(0, $max) AS i CREATE (:Event {round: $r, seq: i})-[:HAS_DETAIL]->(:Detail {round: $r, seq: i})",
+                    create_params,
+                )
+                .unwrap();
+
+                db.checkpoint().unwrap();
+
+                if r > 0 {
+                    let mut del_params = BTreeMap::new();
+                    del_params.insert("prev".to_string(), Value::Int(r - 1));
+                    c.query_with_params("MATCH (n {round: $prev}) DETACH DELETE n", del_params)
+                        .unwrap();
+                    if r == 1 {
+                        baseline = Some(db.memory_usage().unwrap().0);
+                    }
+                }
+            }
+
+            let baseline = baseline.expect("baseline recorded after first rolling delete");
+            let live_after = db.memory_usage().unwrap().0;
+
+            let stats = c
+                .query("MATCH (n) RETURN count(n) AS cnt, min(id(n)) AS min_id")
+                .unwrap();
+            assert_eq!(stats.rows[0][0], Value::Int(2 * BATCH));
+            let Value::Int(min_id) = stats.rows[0][1] else {
+                panic!("expected integer min(id(n))");
+            };
+            assert!(min_id >= (ROUNDS - 1) * 2 * BATCH);
+            let rel_count = c.query("MATCH ()-[e]->() RETURN count(e)").unwrap();
+            assert_eq!(rel_count.rows[0][0], Value::Int(BATCH));
+
+            assert!(
+                live_after <= baseline + 512 * 1024,
+                "rel rolling-window bytes grew from {baseline} to {live_after} across {ROUNDS} checkpoints"
+            );
+            assert_eq!(
+                db.shared().graph.used_bytes(),
+                db.shared().graph.accounted_bytes(),
+                "live rel graph accounting must stay exact after empty-page drops"
+            );
+
+            db.checkpoint().unwrap();
+            baseline
+        };
+
+        let db = Database::open(path).unwrap();
+        let reopened = db.memory_usage().unwrap().0;
+        assert!(
+            reopened <= baseline + 512 * 1024,
+            "reopened sparse rel store allocated {reopened} B vs {baseline} B rolling baseline"
+        );
+        assert_eq!(
+            db.shared().graph.used_bytes(),
+            db.shared().graph.accounted_bytes(),
+            "reopened rel graph accounting must stay exact"
+        );
+        let mut c = db.connect().unwrap();
+        let rel_count = c.query("MATCH ()-[e]->() RETURN count(e)").unwrap();
+        assert_eq!(rel_count.rows[0][0], Value::Int(BATCH));
+    }
+}
+
+/// GitHub #2525 / REL8-4197 / ADR-1024: an on-disk rolling-window event
+/// journal that creates nodes, checkpoints, and deletes older contiguous nodes
+/// keeps memory proportional to live nodes (not monotonic IDs ever issued),
+/// both while running and after reopening the sparse store.
+#[test]
+fn on_disk_rolling_window_and_sparse_reopen_stay_proportional_to_live_nodes() {
+    const WINDOW_SIZE: i64 = 1_500;
+    const WINDOWS: i64 = 8;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap();
+
+    let run_window = |db: &Database, window: i64| {
+        let mut c = db.connect().unwrap();
+        let start = window * WINDOW_SIZE;
+        let end = start + WINDOW_SIZE - 1;
+        c.query(&format!(
+            "UNWIND range({start}, {end}) AS seq CREATE (:Event {{seq: seq}})"
+        ))
+        .unwrap();
+        // Publishing a checkpoint advances `checkpoint_node_floor`, so IDs
+        // deleted in the next step are never reused (the exact #2525 pattern).
+        db.checkpoint().unwrap();
+        if window > 0 {
+            c.query(&format!("MATCH (e:Event) WHERE e.seq < {start} DELETE e"))
+                .unwrap();
+            db.checkpoint().unwrap();
+        }
+    };
+
+    let (used_after_second, used_after_last) = {
+        let db = Database::open(path).unwrap();
+        run_window(&db, 0);
+        run_window(&db, 1);
+        let used_after_second = db.memory_usage().unwrap().0;
+        for w in 2..WINDOWS {
+            run_window(&db, w);
+        }
+        let used_after_last = db.memory_usage().unwrap().0;
+        assert_eq!(
+            db.shared().graph.used_bytes(),
+            db.shared().graph.accounted_bytes()
+        );
+        // All 12,000 IDs were minted monotonically (no reuse past checkpoint floor).
+        assert!(
+            db.shared().graph.next_node_id() >= WINDOWS * WINDOW_SIZE,
+            "IDs must stay monotonic across checkpointed windows"
+        );
+        (used_after_second, used_after_last)
+    };
+
+    // With flat IdVec, 12,000 monotonic IDs would grow node array bytes by
+    // > 1 MiB past window 1. With paged IdVec, emptied 1,024-slot pages are
+    // freed immediately so only the tiny page directory (~32 B / 1,024 IDs)
+    // and at most one partial-page boundary delta remain.
+    assert!(
+        used_after_last <= used_after_second + 96 * 1024,
+        "rolling window memory grew with issued IDs: after_second={used_after_second}, after_last={used_after_last}"
+    );
+
+    // Reopen the sparse store (1,500 live nodes at IDs 10,500..12,000): only
+    // the occupied pages are allocated, so memory stays bounded on reopen too.
+    let reopened = Database::open(path).unwrap();
+    let used_reopened = reopened.memory_usage().unwrap().0;
+    assert_eq!(
+        reopened.shared().graph.used_bytes(),
+        reopened.shared().graph.accounted_bytes()
+    );
+    assert!(
+        used_reopened <= used_after_last + 16 * 1024,
+        "reopened sparse store allocated empty pages: live={used_after_last}, reopened={used_reopened}"
+    );
+    let mut c = reopened.connect().unwrap();
+    let check = c
+        .query("MATCH (e:Event) RETURN count(e) AS n, min(e.seq) AS lo, max(e.seq) AS hi")
+        .unwrap();
+    assert_eq!(check.rows[0][0], Value::Int(WINDOW_SIZE));
+    assert_eq!(check.rows[0][1], Value::Int((WINDOWS - 1) * WINDOW_SIZE));
+    assert_eq!(check.rows[0][2], Value::Int(WINDOWS * WINDOW_SIZE - 1));
+}

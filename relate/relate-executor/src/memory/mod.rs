@@ -20,6 +20,13 @@
 //! quantum above the ladder band ([`hops_reserved_len`], [`vec_heap_hops`]).
 
 mod account;
+mod paged;
+#[cfg(test)]
+pub(crate) use paged::ID_MAX_PAGED_IDS;
+pub(crate) use paged::{
+    id_page_coords, PagedPlacement, PagedSpan, PagedSpanTracker, ID_PAGE_MASK, ID_PAGE_SHIFT,
+    ID_PAGE_SIZE,
+};
 
 pub use account::{
     estimate_redo_delta, live_node_account_live, live_rel_account_live, IndexCharge, RedoDelta,
@@ -456,14 +463,14 @@ pub const DENSE_SPAN_CAP_BYTES: u64 = 1 << 30;
 /// one merge into `DenseSpans` happens at the admission entry point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DenseSpans {
-    /// Span the node slot array is reserved through.
-    pub(crate) node: usize,
-    /// Span the relationship slot array is reserved through.
-    pub(crate) rel: usize,
-    /// Span the out-direction adjacency slot array is reserved through.
-    pub(crate) adj_out: usize,
-    /// Span the in-direction adjacency slot array is reserved through.
-    pub(crate) adj_in: usize,
+    /// Paged span of the node slot store.
+    pub(crate) node: PagedSpan,
+    /// Paged span of the relationship slot store.
+    pub(crate) rel: PagedSpan,
+    /// Paged span of the out-direction adjacency slot store.
+    pub(crate) adj_out: PagedSpan,
+    /// Paged span of the in-direction adjacency slot store.
+    pub(crate) adj_in: PagedSpan,
     /// Span the out-direction sealed span table is reserved through.
     pub(crate) sealed_out: usize,
     /// Span the in-direction sealed span table is reserved through.
@@ -479,10 +486,10 @@ pub struct DenseSpans {
 /// advance, only the seed it merges into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ChainSpanAdvance {
-    /// Span the node slot array is reserved through.
-    pub(crate) node: usize,
-    /// Span the relationship slot array is reserved through.
-    pub(crate) rel: usize,
+    /// Paged span of the node slot store.
+    pub(crate) node: PagedSpan,
+    /// Paged span of the relationship slot store.
+    pub(crate) rel: PagedSpan,
 }
 
 /// Reserved bytes of a dense id span at the ladder reservation of

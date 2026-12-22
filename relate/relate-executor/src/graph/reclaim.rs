@@ -335,7 +335,11 @@ impl Graph {
         };
         drop(vers);
         if empty {
+            let array_before = incremental_charge.map(|_| self.nodes.array_bytes());
             self.nodes.remove(&id);
+            if let Some(before) = array_before {
+                self.charge_slot_delta(before, self.nodes.array_bytes());
+            }
             self.recycle_node_if_eligible(id);
         }
         if let (Some(before), Some(after)) = (before, after) {
@@ -396,7 +400,11 @@ impl Graph {
         };
         drop(vers);
         if empty {
+            let array_before = incremental.then(|| self.rels.array_bytes());
             self.rels.remove(&id);
+            if let Some(before) = array_before {
+                self.charge_slot_delta(before, self.rels.array_bytes());
+            }
             if !incremental {
                 // LABS-1116: prune the orphaned hops — without this, a chain
                 // the GC collected leaves its hops in adjacency forever, and

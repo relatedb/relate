@@ -79,3 +79,4 @@ not one shard; guards stay short, as they were.
   with a 1.5 growth ladder; the side map, the dense-span byte cap, and
   everything else here stand.
 - [ADR-1013](./1013-commit-time-version-reclaim-and-id-reuse.md) introduces a free list of reclaimed node and relationship IDs (after unpinned version collection and with no sealed adjacency state) so repeated delete/create cycles reuse existing dense slots instead of extending the slot arrays indefinitely.
+- [ADR-1024](./1024-paged-id-vec.md) replaces `IdVec`'s single flat vector with fixed-size 1,024-slot pages that free their slot buffer as soon as the last entry in a page is removed, keeping memory proportional to live entities even when monotonic IDs are never reused or a sparse store is reopened.

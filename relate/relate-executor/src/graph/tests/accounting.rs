@@ -129,14 +129,15 @@ fn other_rel_that_gains_triple_keys_stays_on_the_floor() {
 }
 
 /// The once-per-walk seeded-mate protocol, stated once for every
-/// dense-span family: the crossing estimate advances the seed, the mate
-/// estimated from that advance pays no rung the walk reserved, the mate
-/// still pays its own record, and no estimate ever moves the seed. A test
-/// supplies only the ops — which family's rung they cross is its business —
-/// and asserts the megabyte-scale gap on the returned totals. (Every
-/// message stays value-free: CodeQL's cleartext-logging heuristic reads the
-/// `*_account` accounting helpers as sensitive, and an interpolated byte
-/// count is the one sink that trips it.)
+/// paged-span family: the crossing estimate advances the seed, the mate
+/// estimated from that advance pays no page or directory rung the walk
+/// reserved, the mate still pays its own record, and no estimate ever
+/// moves the seed. A test supplies only the ops — which family's rung
+/// they cross is its business — and asserts the page-scale gap on the
+/// returned totals. (Every message stays value-free: CodeQL's
+/// cleartext-logging heuristic reads the `*_account` accounting helpers
+/// as sensitive, and an interpolated byte count is the one sink that
+/// trips it.)
 fn seeded_mate_gain(g: &Graph, crossing: &[RedoOp], mate: &[RedoOp]) -> (i64, i64) {
     let seed = g.dense_spans();
     // Each estimate derives its own ADR-0439 term — the walk's own
@@ -168,12 +169,12 @@ fn seeded_mate_gain(g: &Graph, crossing: &[RedoOp], mate: &[RedoOp]) -> (i64, i6
     (seeded.total, fresh.total)
 }
 
-/// A dense growth rung is charged once per admission walk, never once per
+/// A paged growth rung is charged once per admission walk, never once per
 /// estimate: the walk's advanced spans seed the next estimate, so a create
-/// placing an id inside the rung an earlier create of the same walk already
-/// reserved prices no span growth — where a fresh estimate from the
-/// committed span, which cannot advance mid-walk, re-charges the whole
-/// rung (megabyte-scale at these ids).
+/// placing an id inside the page rung an earlier create of the same walk
+/// already reserved prices no span growth — where a fresh estimate from the
+/// committed span, which cannot advance mid-walk, re-charges the directory
+/// and page rung (page-scale at these ids, ADR-1024).
 #[test]
 fn seeded_spans_price_a_mate_inside_the_reserved_rung() {
     let g = Graph::default();
@@ -192,19 +193,19 @@ fn seeded_spans_price_a_mate_inside_the_reserved_rung() {
     };
     let (seeded, fresh) = seeded_mate_gain(&g, &rel(60_000), &rel(60_001));
     assert!(
-        fresh - seeded > 1024 * 1024,
-        "the re-charged chain rung is megabyte-scale"
+        fresh - seeded > 16 * 1024,
+        "the re-charged chain page rung is multi-kilobyte"
     );
 }
 
-/// The adjacency tier's dense rungs follow the same one-charge-per-walk
-/// protocol: a rel create placing an endpoint inside the adjacency rung an
-/// earlier create of the same walk reserved prices no adjacency growth —
-/// where a fresh estimate from the committed span, which cannot advance
-/// mid-walk, re-charges the whole rung (the endpoints sit at ids no
-/// committed adjacency entry covers, so only the adjacency term differs
-/// between the two estimates; the rel ids stay low so the chain spans do
-/// not).
+/// The adjacency tier's paged rungs follow the same one-charge-per-walk
+/// protocol: a rel create placing an endpoint inside the adjacency page
+/// rung an earlier create of the same walk reserved prices no adjacency
+/// growth — where a fresh estimate from the committed span, which cannot
+/// advance mid-walk, re-charges the directory and page rung (the endpoints
+/// sit at ids no committed adjacency entry covers, so only the adjacency
+/// term differs between the two estimates; the rel ids stay low so the
+/// chain spans do not).
 #[test]
 fn seeded_adjacency_spans_price_a_mate_inside_the_reserved_rung() {
     let g = Graph::default();
@@ -222,8 +223,8 @@ fn seeded_adjacency_spans_price_a_mate_inside_the_reserved_rung() {
     };
     let (seeded, fresh) = seeded_mate_gain(&g, &rel(1, 60_000), &rel(2, 60_001));
     assert!(
-        fresh - seeded > 1024 * 1024,
-        "the re-charged adjacency rung is megabyte-scale"
+        fresh - seeded > 16 * 1024,
+        "the re-charged adjacency page rung is multi-kilobyte"
     );
 }
 
