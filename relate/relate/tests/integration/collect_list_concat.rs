@@ -18,30 +18,13 @@ use crate::common;
 use relate::Value;
 
 use common::fixtures::connection;
-use common::rows::{err_text, refused_literal, run};
+use common::rows::{assert_ambiguous_aggregation, err_text, first_column, run};
 use common::values::{int, list};
 
 fn seed() -> relate::Connection {
     let mut c = connection();
     run(&mut c, "CREATE (a {x: 1, y: 10}), (b {x: 2, y: 10})");
     c
-}
-
-/// The one negative assertion the rejection pins share (stellar std-6):
-/// the query is refused with the `AmbiguousAggregationExpression` token.
-/// The error comes from the canonical refusal runner, so a shape that gets
-/// *admitted* fails with the statement named instead of `err_text`'s bare
-/// "expected an error". The token is matched in the rendered text because
-/// the public `relate::Error` carries no kind — the rejection lowers to
-/// `Error::Syntax(String)` at this boundary; the typed
-/// `ErrorKind::AmbiguousAggregationExpression` is pinned one layer down, by
-/// the front-end validation tests.
-fn assert_ambiguous_aggregation(c: &mut relate::Connection, query: &str) {
-    let err = refused_literal(c, query).to_string();
-    assert!(
-        err.contains("AmbiguousAggregationExpression"),
-        "{query} must stay rejected, got: {err}"
-    );
 }
 
 // s20: `WITH *` expands to all in-scope variables; they become the grouping
@@ -131,16 +114,23 @@ fn labs_199_aggregate_in_case_arm() {
     assert_eq!(r.rows, vec![vec![list(vec![int(1), int(2), int(3)])]]);
 }
 
-// `WITH *` must not make an unprojected property leaf legal: `*` projects
-// the variables, not their property expressions (ADR-0198 keeps the i03
-// rejection).
+// `WITH *` carries the variable as the grouping key (ADR-0198 ruling 1), so
+// a single-hop property of it beside an aggregate is the group's own value
+// (REL8-1939): one group per carried row. Live Neo4j 2026.09 returns the
+// same two rows. Without `*` the same leaf stays the i03 rejection below.
 #[test]
-fn labs_199_with_star_still_rejects_property_leaf() {
+fn labs_199_with_star_covers_a_property_leaf_of_the_carried_variable() {
     let mut c = seed();
 
-    assert_ambiguous_aggregation(
+    let r = run(
         &mut c,
         "WITH 99 AS z MATCH (n) WITH *, collect(n.x) + [n.y] AS xs RETURN xs",
+    );
+    let mut xs = first_column(&r);
+    xs.sort_by_key(|v| format!("{v:?}"));
+    assert_eq!(
+        xs,
+        vec![list(vec![int(1), int(10)]), list(vec![int(2), int(10)])]
     );
 }
 

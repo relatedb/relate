@@ -392,15 +392,10 @@ fn parenthesized_parts_validate_like_their_bare_spellings() {
 // The gate's coverage boundary is the *variable* set: a call over a
 // non-key variable stays ambiguous, while a call over a covered one is
 // admitted here and left to the planner's leaf discipline. The list below
-// pins this front-end gate only — the end-to-end verdict of a shape can be
-// stricter, and for the star-carried property leaf it is:
+// pins this front-end gate only; the planner admits the star-carried
+// property leaf too (REL8-1939), pinned end to end by
 // `relate/relate/tests/integration/aggregate_grouping_key_through_scalar_call.rs::
-// scalar_call_over_a_non_grouped_variable_stays_ambiguous` pins the same
-// statement as an end-to-end `AmbiguousAggregationExpression` rejection
-// (the planner's variables-only `*`, ADR-0198 ruling 1), while live Neo4j
-// 2026.10.1 runs it and returns a row per group (probed 2026-11-21 against
-// a scratch database: `MATCH (m) RETURN *, toFloat(m.p1) + count(*) AS x`
-// over `(:N {p1: 1}), (:N {p1: 2}), (:M)` gives x = 2.0, 3.0, null).
+// star_carried_property_leaf_reads_as_the_groups_own_value`.
 #[test]
 fn scalar_call_mixed_parts_keep_the_grouping_coverage_boundary() {
     // `q` is in scope but not a key of the RETURN.
@@ -415,9 +410,8 @@ fn scalar_call_mixed_parts_keep_the_grouping_coverage_boundary() {
     );
     for query in [
         // A property leaf of a star-carried variable, through the call: the
-        // gate admits it because the star covers the variable; the planner
-        // still refuses it (the sibling integration test above pins that,
-        // and live disagrees with the planner — REL8-1939).
+        // star covers the variable, and the planner agrees (ADR-0198
+        // ruling 1).
         "MATCH (m) RETURN *, toFloat(m.p1) + count(*) AS x",
         // An aggregate hidden in a list literal (invisible to
         // `contains_aggregation`) is that aggregation's own input.

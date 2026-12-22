@@ -15,7 +15,14 @@ use crate::common;
 use relate::Value;
 
 use common::fixtures::connection;
-use common::rows::err_text;
+use common::rows::assert_ambiguous_aggregation;
+
+/// The file's one fixture: two `:N` nodes carrying `p1` and one `:M` node.
+fn seeded() -> relate::Connection {
+    let mut c = connection();
+    c.query("CREATE (:N {p1: 1}), (:N {p1: 2}), (:M)").unwrap();
+    c
+}
 
 /// Decode a (coverage, key) row set into native pairs sorted by coverage:
 /// the control queries assert exact row sets, and the engine's row order
@@ -41,8 +48,7 @@ fn sorted_coverage_rows(result: relate::QueryResult) -> Vec<(f64, i64)> {
 // toFloat(2) / 3 = 0.6666666666666666, one row.
 #[test]
 fn aggregation_alias_reused_as_grouping_key_through_a_scalar_call() {
-    let mut c = connection();
-    c.query("CREATE (:N {p1: 1}), (:N {p1: 2}), (:M)").unwrap();
+    let mut c = seeded();
 
     // Planning is accepted: the plan nests the two aggregations with the
     // carried c as the second one's key.
@@ -66,8 +72,7 @@ fn aggregation_alias_reused_as_grouping_key_through_a_scalar_call() {
 // the single-clause form over the projected key expression itself.
 #[test]
 fn scalar_call_mixed_aggregation_controls() {
-    let mut c = connection();
-    c.query("CREATE (:N {p1: 1}), (:N {p1: 2}), (:M)").unwrap();
+    let mut c = seeded();
 
     // Bare beside the aggregation: one row — c = 2, count(m) = 3 over
     // the unlabeled (m).
@@ -100,29 +105,70 @@ fn scalar_call_mixed_aggregation_controls() {
 }
 
 // The relaxation extends exactly the existing grouping coverage, no
-// further: a scalar call over a variable the clause does not group by,
-// and a property of a `*`-carried variable read through a call (ADR-0198
-// ruling 1 — `*` projects the variables, not their property
-// expressions), both stay the ambiguous shape.
+// further: a scalar call over a variable the clause does not group by
+// stays the ambiguous shape.
 #[test]
 fn scalar_call_over_a_non_grouped_variable_stays_ambiguous() {
-    let mut c = connection();
-    c.query("CREATE (:N {p1: 1}), (:N {p1: 2}), (:M)").unwrap();
+    let mut c = seeded();
 
-    let err = err_text(c.query(
-        "MATCH (n) WITH n.p1 AS p, n.p2 AS q MATCH (m) \
-         RETURN toFloat(q) / count(m) AS x, p",
-    ));
-    assert!(
-        err.contains("AmbiguousAggregationExpression"),
-        "non-key variable through a call must stay ambiguous, got: {err}"
+    assert_ambiguous_aggregation(
+        &mut c,
+        "MATCH (n) WITH n.p1 AS p, n.p2 AS q MATCH (m) RETURN toFloat(q) / count(m) AS x, p",
+    );
+}
+
+// The star coverage below reaches a single-hop property of a variable `*`
+// carries, and nothing else (live Neo4j 2026.09 refuses the first two too).
+#[test]
+fn star_property_coverage_stops_at_the_carried_variable() {
+    let mut c = seeded();
+
+    for q in [
+        // `k` is not carried by `*`: implicit grouping.
+        "MATCH (m), (k) RETURN m, toFloat(k.p1) + count(*) AS x",
+        // `*` beside an explicit GROUP BY key list stays refused.
+        "MATCH (m) RETURN *, m.p1 + count(*) AS x GROUP BY m.p1",
+        // A chained property is no simple grouping leaf, star or not.
+        "MATCH (m) RETURN *, m.a.b + count(*) AS x",
+    ] {
+        assert_ambiguous_aggregation(&mut c, q);
+    }
+}
+
+// REL8-1939: `*` carries every in-scope variable as a grouping key
+// (ADR-0198 ruling 1), so one group is one carried row and a property of
+// that variable is the group's own value, read through a scalar call, an
+// operator, an aggregate argument or ORDER BY. Live Neo4j 2026.09
+// returns the same rows for each statement below (x = 2.0, 3.0, null).
+#[test]
+fn star_carried_property_leaf_reads_as_the_groups_own_value() {
+    let mut c = seeded();
+
+    let r = c
+        .query("MATCH (m) RETURN *, toFloat(m.p1) + count(*) AS x ORDER BY x")
+        .unwrap();
+    let x: Vec<Value> = r.rows.iter().map(|row| row[1].clone()).collect();
+    assert_eq!(
+        x,
+        [Value::Float(2.0), Value::Float(3.0), Value::Null],
+        "rows: {:?}",
+        r.rows
     );
 
-    let err = err_text(c.query("MATCH (m) RETURN *, toFloat(m.p1) + count(*) AS x"));
-    assert!(
-        err.contains("AmbiguousAggregationExpression"),
-        "star property leaf through a call must stay ambiguous, got: {err}"
-    );
+    for q in [
+        "MATCH (m) RETURN *, m.p1 + count(*) AS x",
+        "MATCH (m) WITH *, m.p1 + count(*) AS x RETURN x",
+        "MATCH (m) RETURN *, m.p1 + count(m.p1) AS x",
+        "MATCH (m) RETURN *, collect(m.p1) + [m.p1] AS x",
+        "MATCH (m) RETURN *, sum(m.p1) AS s",
+        "MATCH (m) RETURN *, count(*) AS c ORDER BY m.p1",
+        "MATCH (m) RETURN *, count(*) AS c ORDER BY toFloat(m.p1) + count(*)",
+        "MATCH (m) RETURN *, count(*) AS c ORDER BY m.p1 + c",
+    ] {
+        let r = c.query(q).unwrap();
+        // One group per carried row.
+        assert_eq!(r.rows.len(), 3, "{q}: {:?}", r.rows);
+    }
 }
 
 // A non-deterministic call over the key rides the same admission as a
@@ -134,8 +180,7 @@ fn scalar_call_over_a_non_grouped_variable_stays_ambiguous() {
 // 1/3 (rand() in [0, 1) over the three m matches).
 #[test]
 fn non_deterministic_call_over_the_key_takes_one_value_per_group() {
-    let mut c = connection();
-    c.query("CREATE (:N {p1: 1}), (:N {p1: 2}), (:M)").unwrap();
+    let mut c = seeded();
 
     let r = c
         .query(

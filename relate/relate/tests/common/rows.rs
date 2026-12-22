@@ -306,6 +306,17 @@ pub fn refused_literal(conn: &mut relate::Connection, statement: &str) -> relate
     refused(conn, statement, BTreeMap::new())
 }
 
+/// The one negative assertion for a statement the grouping walk must refuse:
+/// [`assert_rejected`] for the `AmbiguousAggregationExpression` token, which
+/// is matched in the rendered text because
+/// the public `relate::Error` carries no kind — the rejection lowers to
+/// `Error::Syntax(String)` at this boundary; the typed
+/// `ErrorKind::AmbiguousAggregationExpression` is pinned one layer down, by
+/// the front-end validation tests.
+pub fn assert_ambiguous_aggregation(conn: &mut relate::Connection, query: &str) {
+    assert_rejected(conn, query, "AmbiguousAggregationExpression");
+}
+
 /// The one assertion for a statement a CE rule must refuse: the error text
 /// ends with the rule's pinned suffix (the class token included) and the
 /// binding reports the matching class. The three plan-based namespace gates

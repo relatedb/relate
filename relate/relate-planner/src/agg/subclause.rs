@@ -556,14 +556,11 @@ fn reject_shadowed_aggregate_argument(scope: &SubclauseScope<'_>, expr: &Expr) -
 }
 
 /// The subclause leaf predicate — [`leaf_allowed_as_group`]'s grouping-key
-/// answer (an exact key, a `*` key over a variable leaf, a CALL-subquery
-/// import, a property of a bare-variable key) plus the two deltas a
-/// subclause's own row adds, stated once here: a leaf resolves through a
-/// projected output name (an alias — GroupByAcceptance [17]/[76]/[90]),
-/// and a `*` key covers property leaves too, because the star carried the
-/// whole variable through the projection (ADR-0198 ruling 1) — the
-/// item-grouping walk keeps its variables-only star, its own doc states
-/// why. A leaf whose shape names no resolvable base (a chained property
+/// answer (an exact key, a `*` key over a variable or a single-hop property
+/// leaf, a CALL-subquery import, a property of a bare-variable key) plus
+/// the one delta a subclause's own row adds: a leaf resolves through a
+/// projected output name (an alias — GroupByAcceptance [17]/[76]/[90]).
+/// A leaf whose shape names no resolvable base (a chained property
 /// `a.p.q`) stays admitted only by the exact-key arm — it fails closed,
 /// never by default.
 fn leaf_allowed_in_subclause(
@@ -579,8 +576,6 @@ fn leaf_allowed_in_subclause(
         return false;
     };
     base.with_str(|text| output_names.iter().any(|name| name == text))
-        || (matches!(leaf, Expr::Property { .. } | Expr::DynamicProperty { .. })
-            && group_keys.iter().any(|key| matches!(key, Expr::Star)))
 }
 
 #[cfg(test)]

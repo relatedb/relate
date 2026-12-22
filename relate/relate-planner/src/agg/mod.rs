@@ -290,39 +290,35 @@ fn leaf_allowed_as_group(leaf: &Expr, group_keys: &[&Expr], imports: &Imports) -
     // (`map.b.c` in `RETURN map.b.c, map.b.c + count(*)`) are compound
     // grouping expressions that are only valid verbatim as whole
     // non-aggregating projection items (already handled above).
-    if leaf_root_name(leaf).is_some() && group_keys.contains(&leaf) {
+    let Some(root) = leaf_root_name(leaf) else {
+        return false;
+    };
+    if group_keys.contains(&leaf) {
         return true;
     }
     // ADR-0198 ruling 1: a `*` projection item carries every in-scope
-    // variable as a grouping key, so any variable leaf resolves against it.
-    // Property leaves are NOT covered: `*` projects the variables, not
-    // their property expressions, so the unprojected-property-leaf
-    // rejection (battery i03) stands under `*` too.
-    if matches!(leaf, Expr::Variable(_)) && group_keys.iter().any(|g| matches!(g, Expr::Star)) {
+    // variable as a grouping key, so a variable leaf — and a single-hop
+    // property of one — resolves against it: the group is the carried row
+    // itself, so its own property is the group's value (live Neo4j agrees).
+    // A property of a variable `*` does not carry, a compound chain
+    // (`a.p.q`) and an unprojected property under an explicit key list
+    // stay rejected (battery i02/i03).
+    if group_keys.iter().any(|g| matches!(g, Expr::Star)) {
         return true;
     }
     // ADR-0453: a CALL-subquery import is a per-row constant, not a
     // grouping-key candidate — a variable leaf naming one (or a property
     // leaf on one) resolves without grouping.
-    if let Expr::Variable(v) = leaf {
-        if v.with_str(|text| imports.contains(text)) {
-            return true;
-        }
+    if root.with_str(|text| imports.contains(text)) {
+        return true;
     }
     // A property — static or dynamic — of a bare-variable grouping key
-    // or import resolves like the key itself (`a.p` under `GROUP BY a`,
-    // `a[$k]` under `GROUP BY a`).
-    if matches!(leaf, Expr::Property { .. } | Expr::DynamicProperty { .. }) {
-        if let Some(v) = leaf_root_name(leaf) {
-            if v.with_str(|text| imports.contains(text)) {
-                return true;
-            }
-            return group_keys
-                .iter()
-                .any(|g| matches!(g, Expr::Variable(k) if k == v));
-        }
-    }
-    false
+    // resolves like the key itself (`a.p` under `GROUP BY a`, `a[$k]`
+    // under `GROUP BY a`).
+    matches!(leaf, Expr::Property { .. } | Expr::DynamicProperty { .. })
+        && group_keys
+            .iter()
+            .any(|g| matches!(g, Expr::Variable(k) if k == root))
 }
 
 /// ADR-0453: whether a projection clause establishes the aggregating
