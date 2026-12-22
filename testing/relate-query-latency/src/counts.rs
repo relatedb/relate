@@ -94,7 +94,8 @@ fn single_worker(workers: usize) -> Result<()> {
 fn check_answer(qid: u32, result: &relate::QueryResult, expected: &Expected) -> Result<()> {
     match answers::diff(result, expected) {
         Some(diff) => Err(format!(
-            "q{qid}: the counted execution answers wrongly, so its counts are not reported: {diff}"
+            "q{qid}: the counted execution answers wrongly, so its counts are not reported: {diff}{}",
+            relate_datasets::harness::WRONG_ANSWER_REMEDIATION
         )),
         None => Ok(()),
     }
@@ -170,6 +171,16 @@ mod tests {
         .unwrap()
         .remove(&1)
         .unwrap()
+    }
+
+    #[test]
+    fn a_wrong_answer_says_what_to_do() {
+        let result = answer_of("RETURN 1 AS x");
+        let err = check_answer(1, &result, &expected_x(r#"[{"x": 2}]"#)).unwrap_err();
+        assert!(
+            err.contains("How to fix:") && err.contains("Escalate when:"),
+            "{err}"
+        );
     }
 
     #[test]

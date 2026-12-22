@@ -117,7 +117,10 @@ jobs:
             git show "$(git merge-base "origin/$BASE_REF" HEAD):deny.toml" > "$config"
           fi
           for lock in $(git ls-files 'Cargo.lock' '**/Cargo.lock'); do
-            cargo deny --config "$config" --manifest-path "$(dirname "$lock")/Cargo.toml" check sources
+            cargo deny --config "$config" --manifest-path "$(dirname "$lock")/Cargo.toml" check sources || {
+              printf '%s\n' '' '---- cargo deny (sources) failed ----' 'Why it is a rule: ADR-0989: every dependency comes from the allowlisted sources; a git or foreign registry dependency is unreviewed code in the build.' 'How to fix: depend on a crates.io release instead of a git or path source from outside the workspace.' 'Escalate when: a new source is an architecture decision: write the ADR and ask the human driver; deny.toml is read from the base, so a PR cannot loosen it.' 'All gates: docs/testing/verification-gates.md' >&2
+              exit 1
+            }
           done
 
   advisories-new:

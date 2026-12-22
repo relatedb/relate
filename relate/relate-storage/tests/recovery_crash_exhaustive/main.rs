@@ -84,6 +84,17 @@ fn zero_fill_bound() -> PersistenceBound {
     }
 }
 
+/// A red run says what to do: the stale-entry message and the unexplained
+/// finding both end with the remediation block.
+#[test]
+fn the_stale_message_ends_with_the_remediation() {
+    let entry = &EXPECTED_FAILURES[0];
+    let text = explain::stale_message(&[(entry, "no longer seen".to_string())]);
+    for part in ["Why it is a rule:", "How to fix:", "Escalate when:"] {
+        assert!(text.contains(part), "{text}");
+    }
+}
+
 /// INV-DUR-1 R1, INV-DUR-3(2) and the INV-DUR-3(3) image predicates (and the
 /// INV-DUR-3(3) no-hole rule of the barriered rotation) for every
 /// crash image of every sequence up to `N` steps, on the memory disk.

@@ -374,10 +374,11 @@ pub fn assert_only_expected_failures(found: &[Located], n: usize, bound: &Persis
             .map(|k| k.invariant().to_string())
             .collect();
         panic!(
-            "{invariants:?}: {} unexplained findings; first on {:?}: {}\n{first:?}",
+            "{invariants:?}: {} unexplained findings; first on {:?}: {}\n{first:?}{}",
             unexplained.len(),
             first.steps,
-            first.finding.detail
+            first.finding.detail,
+            crate::explain::FIX
         );
     }
     let stale: Vec<_> = EXPECTED_FAILURES

@@ -14,6 +14,10 @@
 
 use crate::support::*;
 
+/// What a red write-path cell tells whoever hit it: a constraint that stops
+/// refusing through one path is an engine bug, never a test to adjust.
+const FIX: &str = "\nWhy it is a rule: the matrix pins that every constraint kind refuses through every write path (and after a reopen, from the WAL and from a checkpoint).\nHow to fix: the named kind admitted a violating write through the named path: add the check on that path (write-time unique check in overlay/unique.rs, end-of-statement validation, or commit admission) and keep the other layers. Never narrow the matrix or the path list to pass.\nEscalate when: a new write path or constraint kind is added: extend the matrix in the same change; ask the human driver if a path cannot be covered.\nAll gates: docs/testing/verification-gates.md";
+
 /// One constraint kind: its DDL, a seed that makes the pattern collide
 /// where the kind is about uniqueness, the violating `CREATE` pattern, and
 /// a `MERGE` pattern that does not match the seed (so it takes the create
@@ -432,7 +436,7 @@ fn refusal(c: &mut relate::Connection, kind: &Kind, path: Path, text: &str) -> S
     }
     c.query(text)
         .err()
-        .unwrap_or_else(|| panic!("{} via {path:?}: `{text}` was admitted", kind.name))
+        .unwrap_or_else(|| panic!("{} via {path:?}: `{text}` was admitted{FIX}", kind.name))
         .to_string()
 }
 
@@ -456,7 +460,7 @@ fn every_kind_refuses_through_every_write_path() {
         };
         assert!(
             baseline.contains("ConstraintValidationFailed"),
-            "{}: {baseline}",
+            "{}: {baseline}{FIX}",
             kind.name
         );
         for &path in PATHS {
@@ -562,11 +566,16 @@ fn kinds_refuse_after_reopen(checkpoint: bool) {
         let error = c
             .query(&text)
             .err()
-            .unwrap_or_else(|| panic!("{} (checkpoint={checkpoint}): `{text}` admitted", kind.name))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{} (checkpoint={checkpoint}): `{text}` admitted{FIX}",
+                    kind.name
+                )
+            })
             .to_string();
         assert!(
             error.contains("ConstraintValidationFailed"),
-            "{} (checkpoint={checkpoint}): {error}",
+            "{} (checkpoint={checkpoint}): {error}{FIX}",
             kind.name
         );
         assert_eq!(
@@ -749,5 +758,12 @@ fn an_import_row_colliding_under_another_key_is_refused() {
             "{name}: {error}"
         );
         assert_eq!(dump(&mut c), before, "{name}: the destination changed");
+    }
+}
+
+#[test]
+fn a_red_cell_says_what_to_do() {
+    for part in ["Why it is a rule:", "How to fix:", "Escalate when:"] {
+        assert!(FIX.contains(part), "{part}");
     }
 }

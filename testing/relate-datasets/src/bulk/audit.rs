@@ -20,8 +20,9 @@ use crate::harness::scalar;
 
 fn wrong(op: BulkOp, size: usize, what: &str, got: i64, want: i64) -> Error {
     Error::semantic(format!(
-        "bulk answer audit: wrong answer for {} at size {size}: {what} is {got}, expected {want}",
-        op.id()
+        "bulk answer audit: wrong answer for {} at size {size}: {what} is {got}, expected {want}{}",
+        op.id(),
+        crate::harness::WRONG_ANSWER_REMEDIATION
     ))
 }
 
@@ -99,4 +100,18 @@ pub(super) fn audit(
         "MATCH (p:Person) RETURN sum(p.age) AS n",
         want_sum,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wrong_answer_says_what_to_do() {
+        let text = wrong(BulkOp::Create, 10, "nodes", 1, 2).to_string();
+        assert!(
+            text.contains("How to fix:") && text.contains("Escalate when:"),
+            "{text}"
+        );
+    }
 }

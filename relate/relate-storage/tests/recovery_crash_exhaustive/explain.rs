@@ -42,6 +42,10 @@ pub struct ExpectedFailure {
     pub zero_fill: bool,
 }
 
+/// What a red crash-model run tells whoever hit it (ADR-0966): the list of
+/// confirmed defects only shrinks.
+pub const FIX: &str = "\nWhy it is a rule: ADR-0966: recovery must restore the durable prefix after any power cut (INV-DUR-1..3); the model lists every defect it confirmed and the list only shrinks.\nHow to fix: an unexplained finding is a new durability bug: fix the WAL or checkpoint code so recovery holds, and keep the minimal trace as a regression test. A listed defect that no longer reproduces was fixed: delete its entry. Never add an entry to pass.\nEscalate when: a finding cannot be fixed in the change that exposed it: file it with the trace and ask the human driver before listing it.\nAll gates: docs/testing/verification-gates.md";
+
 /// The one failure message for expected failures that no longer reproduce:
 /// names every such entry, then each entry's detail.
 pub fn stale_message(stale: &[(&ExpectedFailure, String)]) -> String {
@@ -54,7 +58,7 @@ pub fn stale_message(stale: &[(&ExpectedFailure, String)]) -> String {
         .map(|(entry, detail)| format!("{:?} ({}): {detail}", entry.hypothesis, entry.invariant))
         .collect();
     format!(
-        "defect no longer reproduces: remove {} from EXPECTED_FAILURES in {}\n{}",
+        "defect no longer reproduces: remove {} from EXPECTED_FAILURES in {}\n{}{FIX}",
         names.join(", "),
         file!(),
         details.join("\n")

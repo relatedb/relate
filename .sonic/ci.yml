@@ -521,8 +521,10 @@ stages:
       # wasm_bindgen_test suites included. relate-storage's tests do not
       # build for wasm32 (a dev dependency), so the engine crates that carry
       # cfg(target_arch = "wasm32") code are linted as libs.
-      - cargo clippy -p relate -p relate-executor -p relate-core -p relate-parser -p relate-storage --lib --target wasm32-unknown-unknown -- -D warnings
-      - cargo clippy -p relate-wasm --lib --tests --target wasm32-unknown-unknown -- -D warnings
+      - |
+        cargo clippy -p relate -p relate-executor -p relate-core -p relate-parser -p relate-storage --lib --target wasm32-unknown-unknown -- -D warnings \
+          && cargo clippy -p relate-wasm --lib --tests --target wasm32-unknown-unknown -- -D warnings \
+          || { printf '%s\n' '' '---- lint (wasm32 target) failed ----' 'Why it is a rule: ADR-0988: code behind cfg(target_arch = "wasm32") is never compiled by the host lint.' 'How to fix: fix the lint at the file named above; reproduce with the two commands in .sonic/ci.yml (rustup target add wasm32-unknown-unknown first). Never allow the lint to pass.' 'Escalate when: a lint that cannot be fixed is escalated to the human driver.' 'All gates: docs/testing/verification-gates.md' >&2; exit 1; }
 
   npm-smoke:
     runner: sonic-polyglot

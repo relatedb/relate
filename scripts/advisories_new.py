@@ -131,6 +131,15 @@ def main(argv: list[str]) -> int:
         return 2
     for adv, name, version, title in found:
         print(f"::error::{adv} {name} {version}: {title} (introduced by this change)")
+    if found:
+        print(
+            "\n---- cargo deny (advisory introduced by this change) failed ----\n"
+            "Why it is a rule: ADR-0989: a change may not add or bump a dependency that carries a known advisory.\n"
+            "How to fix: pick a patched version or a different crate for the package named above.\n"
+            "Escalate when: no fixed version exists: ask the human driver; the triage lives in deny.toml on main, never edit it to pass.\n"
+            "All gates: docs/testing/verification-gates.md",
+            file=sys.stderr,
+        )
     return 1 if found else 0
 
 

@@ -137,7 +137,8 @@ fn bad(msg: &str) -> relate::Error {
 
 fn wrong(what: &str, detail: String) -> relate::Error {
     relate::Error::semantic(format!(
-        "fraud answer audit: wrong answer for {what}: {detail}"
+        "fraud answer audit: wrong answer for {what}: {detail}{}",
+        crate::harness::WRONG_ANSWER_REMEDIATION
     ))
 }
 
@@ -419,6 +420,15 @@ mod tests {
         };
         let err = audit_with(&mut seeded, &oracle, &graph).expect_err(what);
         assert!(err.to_string().contains(what), "{what}: {err}");
+    }
+
+    #[test]
+    fn a_wrong_answer_says_what_to_do() {
+        let text = wrong("volume", "x".to_string()).to_string();
+        assert!(
+            text.contains("How to fix:") && text.contains("Escalate when:"),
+            "{text}"
+        );
     }
 
     #[test]

@@ -82,6 +82,10 @@ pub fn build_shape(
     Ok(db)
 }
 
+/// What a failed answer audit tells the agent that hit it (ADR-1010): the
+/// engine answered wrongly, which is an engine bug, never a gate to loosen.
+pub const WRONG_ANSWER_REMEDIATION: &str = "\nWhy it is a rule: ADR-1010: a load or latency run counts only if the engine's answers are right.\nHow to fix: the engine returned a wrong answer under this load; file it as a correctness bug with this line as the reproduction (the run, the size, the query), and fix the engine. Never relax the expected value or skip the audit.\nEscalate when: the expected value itself looks wrong: ask the human driver before changing it.\nAll gates: docs/testing/verification-gates.md";
+
 /// `SELECT` a single integer (`AS n`) — the one scalar-count helper the
 /// dataset harnesses (mixed workload, bulk ladder, checkpoint) share.
 pub fn scalar(conn: &mut relate::Connection, cypher: &str) -> relate::Result<i64> {

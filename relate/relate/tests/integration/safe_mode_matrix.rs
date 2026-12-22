@@ -24,6 +24,10 @@ const SAMPLE: &str = include_str!("../fixtures/safe_mode/sample.jsonl");
 /// whole-store-write bypasses (43 refused, 6 allowed by design).
 const MAX_BYPASS_ROWS: usize = 0;
 
+/// What a red matrix row tells whoever hit it (ADR-1009): a change in what
+/// safe mode refuses or admits is a decision, not a test to adjust.
+const FIX: &str = "\nWhy it is a rule: ADR-1009: safe mode refuses exactly the listed statements and changes no answer it admits.\nHow to fix: if the engine now admits a refused statement (or refuses an admitted one), fix the rule so the matrix row holds; change a row only with the ADR (ADR-0477) that moves the rule. The bypass list is closed: never add a bypass row.\nEscalate when: the rule itself should change: ask the human driver.\nAll gates: docs/testing/verification-gates.md";
+
 /// The setup statements of a matrix group.
 fn setup(group: &str) -> &'static [&'static str] {
     match group {
@@ -125,14 +129,15 @@ fn every_matrix_statement_has_its_pinned_outcome() {
             assert_eq!(
                 answer(&mut on, step),
                 answer(&mut off, step),
-                "setup step `{step}` of `{last}` differs"
+                "setup step `{step}` of `{last}` differs{FIX}"
             );
         }
         let (a_on, a_off) = (answer(&mut on, last), answer(&mut off, last));
         let shown = row.steps.join(" ;; ");
         match row.expect {
             Expect::Refuse => {
-                let err = a_on.expect_err(&format!("`{shown}` is now admitted: update the row"));
+                let err =
+                    a_on.expect_err(&format!("`{shown}` is now admitted: update the row{FIX}"));
                 let Failure::Error(text) = &err else {
                     panic!("`{shown}` panicked the engine");
                 };
@@ -146,26 +151,26 @@ fn every_matrix_statement_has_its_pinned_outcome() {
                 assert_eq!(
                     refusal_rule(text),
                     Some(named),
-                    "`{shown}` is refused by another rule than its row names: {text}"
+                    "`{shown}` is refused by another rule than its row names: {text}{FIX}"
                 );
                 assert!(
                     a_off.is_ok(),
-                    "`{shown}` must run with safe mode off: {a_off:?}"
+                    "`{shown}` must run with safe mode off: {a_off:?}{FIX}"
                 );
             }
-            Expect::Allow => assert_eq!(a_on, a_off, "`{shown}` answers differently"),
+            Expect::Allow => assert_eq!(a_on, a_off, "`{shown}` answers differently{FIX}"),
             Expect::Bypass => {
                 bypass += 1;
                 assert!(
                     a_on.is_ok() && a_on == a_off,
-                    "`{shown}` is no longer admitted: change the row to `refuse` (REL8-4074): {a_on:?}"
+                    "`{shown}` is no longer admitted: change the row to `refuse` (REL8-4074): {a_on:?}{FIX}"
                 );
             }
         }
     }
     assert_eq!(
         bypass, MAX_BYPASS_ROWS,
-        "{bypass} bypass rows: expected {MAX_BYPASS_ROWS} (the bypass list is closed)"
+        "{bypass} bypass rows: expected {MAX_BYPASS_ROWS} (the bypass list is closed){FIX}"
     );
 }
 
@@ -192,4 +197,11 @@ fn safe_mode_changes_no_answer_it_admits() {
         "the engine panicked on a sample statement:\n{report}"
     );
     assert!(tally.same > 200, "the sample runs too little:\n{report}");
+}
+
+#[test]
+fn a_red_row_says_what_to_do() {
+    for part in ["Why it is a rule:", "How to fix:", "Escalate when:"] {
+        assert!(FIX.contains(part), "{part}");
+    }
 }

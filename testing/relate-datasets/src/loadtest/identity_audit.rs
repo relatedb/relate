@@ -48,7 +48,8 @@ fn bad(msg: &str) -> Error {
 
 fn wrong(what: &str, detail: String) -> Error {
     Error::semantic(format!(
-        "identity answer audit: wrong answer for {what}: {detail}"
+        "identity answer audit: wrong answer for {what}: {detail}{}",
+        crate::harness::WRONG_ANSWER_REMEDIATION
     ))
 }
 
@@ -548,6 +549,15 @@ mod tests {
     use crate::identity::{generate, IdentityConfig};
     use crate::load::load_identity;
     use crate::loadtest::PlannedStatement;
+
+    #[test]
+    fn a_wrong_answer_says_what_to_do() {
+        let text = wrong("volume", "x".to_string()).to_string();
+        assert!(
+            text.contains("How to fix:") && text.contains("Escalate when:"),
+            "{text}"
+        );
+    }
 
     fn loaded() -> (relate::Database, IdentityGraph) {
         let graph = generate(&IdentityConfig {
