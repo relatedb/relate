@@ -135,6 +135,16 @@ pub(crate) const GUARDS: &[Guard] = &[
         },
     },
     Guard {
+        name: "check-claims",
+        checks: "the claims page: cited gates, ADR statuses and tests exist, every live gate is cited, every not-backed row has a disposition",
+        needs: Needs::Tree,
+        fix: Fix {
+            rule: "ADR-1015",
+            how: "Read the finding: it names the line to add to docs/claims.md. A live gate is cited as `[gate: <row>]` on the 'Backed by.' line of the block it backs (the 'Repository process' block for a repository rule); a stale ADR status or a missing test path is corrected where the page cites it; a not-backed row gets a disposition.",
+            escalate: Some("a claim that has no gate is listed as not backed, never dropped or reworded to pass; whether a claim is made at all goes to the human driver."),
+        },
+    },
+    Guard {
         name: "lint-baseline",
         checks: "lint-waiver gate: the #[expect] count only shrinks (ADR-0963)",
         needs: Needs::History,

@@ -2,6 +2,7 @@
 
 mod boundaries;
 mod cfg_test;
+mod claims;
 mod committed_list;
 mod corpus;
 mod dup;
@@ -42,6 +43,7 @@ Commands:
   shape             Check the code-shape rules: file-length ratchet, double public path (ADR-0958)
   check-unsafe      Check the unsafe-code policy: forbid(unsafe_code) on unsafe-free crates, workspace lint seam
   check-vocabulary  Check that no benchmark vocabulary (labels, types, keys of the datasets and benchmark queries) is a string literal in engine code; --list prints the hits, --write-seed writes the first allowlist once
+  check-claims      Check docs/claims.md against the repository: cited gates, ADR statuses and test paths exist, every live gate is cited, every block and not-backed row is complete
   check-invariants  Check the switchable-invariant use rules (ADR-0983); --inventory lists assertion sites; --artifact FILE... proves built files free of the unchecked witness
   check-guards      Run every repository guard from one table (--list, --only NAME); none stops the others
 
@@ -138,6 +140,7 @@ fn main() -> ExitCode {
         Some("lint-baseline") => lint_baseline::run(&args),
         Some("check-invariants") => invariants::run(&args),
         Some("check-vocabulary") => vocab_leak::run(&args),
+        Some("check-claims") => subcommand(&args, claims::HELP, claims::run),
         Some("check-guards") => guards::run(&args),
         Some(other) => usage_error(&format!("unknown command '{other}'")),
         None => usage_error("missing command"),
