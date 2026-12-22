@@ -107,7 +107,9 @@ not once per job:
 
 | Key | Jobs | Profile |
 | --- | --- | --- |
-| `dev` | `test` (3 shards), `feature-bundles`, `python`, `relate-bolt`, `relate-clients`, `npm-smoke` | dev (`CARGO_PROFILE_DEV_DEBUG=line-tables-only` in every member so the restored cache is fingerprint-compatible — the trim `test` already needed for disk) |
+| `test-<shard>-v1` | `test` (one key per shard: light, engine, storage, examples) | the test profile of that shard's own packages (full codegen). Saved only from `main`, workspace crates not cached (a fresh checkout's mtimes rebuild them regardless, ADR-0331). Before this the shards restored the shared `dev` entry, which `main-compiles` (`cargo check`, metadata-only artifacts) won on the cold-miss race, so every test lane reported a cache hit and still recompiled all ~184 dependencies |
+| `check-v1` | `main-compiles`, `merge-compiles` | `cargo check` of the workspace; saved only from `main`, restored by the merge-compile check on PRs |
+| `dev` | `feature-bundles`, `python`, `relate-bolt`, `relate-clients`, `npm-smoke` | dev (`CARGO_PROFILE_DEV_DEBUG=line-tables-only` in every member so the restored cache is fingerprint-compatible — the trim `test` already needed for disk) |
 | `smoke` | `loadtest-smoke` | dev profile plus the test profile of `relate-datasets` (`[profile.test] opt-level = 1`): a family of its own because the shared `dev` key is saved by whichever lane wins the cold race, and no other lane builds these artifacts |
 | `release` | `stack-release`, `doc-examples`, `notebook` | release |
 | `corpus` | `corpus` (merged TCK + CIP-eval, ADR-0252) | corpus (pre-existing, ADR-0212) |
