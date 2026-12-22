@@ -5,7 +5,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::SWITCH_CFG;
 
@@ -13,20 +13,43 @@ use super::SWITCH_CFG;
 /// compiles that file under the cfgs and finds exactly these bytes.
 pub(crate) const MARKER: [u8; 32] = *b"RELATE-UNCHECKED-INVARIANTS-v1\0\0";
 
-/// Whether `bytes` contain the marker.
-pub(crate) fn contains_marker(bytes: &[u8]) -> bool {
-    bytes.windows(MARKER.len()).any(|window| window == MARKER)
+/// The bug-corpus build marker (ADR-0995 decision 6): the text the
+/// materialized corpus tree embeds in every binary it builds. Product source
+/// never contains it; a release artifact that does was built from that tree.
+pub(crate) const CORPUS_MARKER: &[u8] = b"RELATE_BUG_CORPUS_BUILD";
+
+/// Whether `bytes` contain `needle`.
+fn contains_bytes(bytes: &[u8], needle: &[u8]) -> bool {
+    bytes.windows(needle.len()).any(|window| window == needle)
 }
 
-/// The marker search over named files: one violation line per file that
-/// carries it. A file that cannot be read is an error, never a pass.
+/// Whether `bytes` contain the unchecked-invariants marker.
+pub(crate) fn contains_marker(bytes: &[u8]) -> bool {
+    contains_bytes(bytes, &MARKER)
+}
+
+/// Whether `bytes` contain the bug-corpus build marker.
+pub(crate) fn contains_corpus_marker(bytes: &[u8]) -> bool {
+    contains_bytes(bytes, CORPUS_MARKER)
+}
+
+/// The marker search over named files: one violation line per file and
+/// marker it carries. A file that cannot be read is an error, never a pass.
 pub(crate) fn scan_files(paths: &[PathBuf]) -> Result<Vec<String>, String> {
     let mut violations = Vec::new();
     for path in paths {
-        if file_has_marker(path)? {
+        let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if contains_marker(&bytes) {
             violations.push(format!(
                 "{}: carries the unchecked-invariants witness: built with the \
                  `{SWITCH_CFG}` cfg, which no release artifact may be",
+                path.display()
+            ));
+        }
+        if contains_corpus_marker(&bytes) {
+            violations.push(format!(
+                "{}: carries the bug-corpus build marker: built from a materialized \
+                 corpus tree, which no release artifact may be (ADR-0995)",
                 path.display()
             ));
         }
@@ -36,7 +59,8 @@ pub(crate) fn scan_files(paths: &[PathBuf]) -> Result<Vec<String>, String> {
 
 /// Whether one file carries the marker. Artifacts are local build outputs
 /// the caller names, read whole.
-pub(crate) fn file_has_marker(path: &Path) -> Result<bool, String> {
+#[cfg(test)]
+pub(crate) fn file_has_marker(path: &std::path::Path) -> Result<bool, String> {
     let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(contains_marker(&bytes))
 }

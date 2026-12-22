@@ -4,7 +4,10 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use super::witness::{contains_marker, file_has_marker, refuse_switch_in_env, scan_files, MARKER};
+use super::witness::{
+    contains_corpus_marker, contains_marker, file_has_marker, refuse_switch_in_env, scan_files,
+    CORPUS_MARKER, MARKER,
+};
 
 fn vars(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
     pairs
@@ -92,4 +95,25 @@ fn the_env_refusal_ignores_unrelated_variables_and_clean_flags() {
     ]))
     .is_ok());
     assert!(refuse_switch_in_env(vars(&[])).is_ok());
+}
+
+#[test]
+fn the_corpus_marker_is_found_alone_and_named_apart_from_the_witness() {
+    assert!(!contains_corpus_marker(b"RELATE_BUG_CORPUS_BUIL"));
+    assert!(contains_corpus_marker(
+        &[b"head".as_slice(), CORPUS_MARKER, b"tail"].concat()
+    ));
+    assert!(!contains_marker(CORPUS_MARKER));
+    let dir = crate::scratch_dir().unwrap();
+    let clean = dir.path().join("clean");
+    let dirty = dir.path().join("dirty");
+    std::fs::write(&clean, b"a release binary").unwrap();
+    std::fs::write(&dirty, [b"x".as_slice(), CORPUS_MARKER].concat()).unwrap();
+    assert!(scan_files(std::slice::from_ref(&clean)).unwrap().is_empty());
+    let found = scan_files(&[clean, dirty]).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains("bug-corpus build marker") && found[0].contains("dirty"),
+        "{found:?}"
+    );
 }

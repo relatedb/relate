@@ -92,7 +92,8 @@ The default `witness()` is empty, so default codegen is unchanged.
 Releases are proven free of the cfg by looking for those bytes (known blind spot: the release workflow's static check that each required group matches an upload name cannot see the `cli` job's `${{ matrix.artifact }}` upload, which matches any text, so the `relate-darwin-*` and `relate-windows-*` groups pass it by that wildcard):
 
 - `cargo xtask check-invariants --artifact FILE...` fails when a named file
-  carries the marker and errors on a missing or unreadable one. It searches
+  carries the marker (or the bug-corpus build marker `RELATE_BUG_CORPUS_BUILD`, which
+  only a tree materialized by `cargo xtask corpus` embeds, ADR-0995) and errors on a missing or unreadable one. It searches
   bytes, so a wheel or `.tgz` is unpacked first: `scripts/witness_scan.sh DIR [GROUP...]`
   does that, fails when a required artifact group is absent or the
   directory is empty, and is the body of the `witness-scan` composite action. The release workflow's
