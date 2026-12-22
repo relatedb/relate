@@ -1,0 +1,4 @@
+//! Control: nothing the workspace lint policy objects to.
+pub fn answer() -> u32 {
+    42
+}

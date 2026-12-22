@@ -1,0 +1,4 @@
+//! Seed: `todo!()` in production code (`clippy::todo`, a workspace deny).
+pub fn unfinished() -> u32 {
+    todo!()
+}

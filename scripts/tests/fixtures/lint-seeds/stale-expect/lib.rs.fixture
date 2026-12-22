@@ -1,0 +1,5 @@
+//! Seed: an `#[expect]` whose lint no longer fires (`unfulfilled_lint_expectations`).
+#[expect(clippy::needless_return, reason = "fixture: there is no return to excuse")]
+pub fn answer() -> u32 {
+    42
+}

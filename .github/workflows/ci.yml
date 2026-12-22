@@ -486,6 +486,17 @@ jobs:
           mold: "false"
           cache-target: lint
 
+      # The lint policy's own seeded proof (ADR-0963): a todo!() and a stale
+      # #[expect] in a scratch crate under the root manifest's lint tables
+      # must read red, a clean control green. Needs clippy, so it runs here
+      # and not in the scripts lane; a missing clippy fails it.
+      - name: Seeded failures of the workspace lint policy
+        env:
+          RELATE_REQUIRE_TOOLS: "1"
+        run: |
+          rustup component add clippy
+          sh scripts/tests/test_workspace_lints_seeded.sh
+
       - name: Disk headroom (telemetry)
         if: always() && runner.os == 'Linux'
         run: scripts/report-disk.sh
