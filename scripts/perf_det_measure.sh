@@ -12,6 +12,13 @@
 # Env: PERF_DET_BUILD_TIMEOUT (default 1500 s), PERF_DET_RUN_TIMEOUT (600 s).
 set -euo pipefail
 
+# Every long step is timeboxed with GNU `timeout` (the repository's one policy,
+# as in verify-local.sh). macOS ships none: fail clearly, never fall back.
+if ! command -v timeout >/dev/null 2>&1; then
+  echo "perf_det_measure: 'timeout' not found (macOS: brew install coreutils, and put its gnubin directory on PATH)" >&2
+  exit 2
+fi
+
 tree=${1:?usage: perf_det_measure.sh TREE OUT.json [DATA_DIR]}
 out=${2:?usage: perf_det_measure.sh TREE OUT.json [DATA_DIR]}
 data=${3:-}

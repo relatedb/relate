@@ -36,6 +36,14 @@ jobs:
 
       - uses: ./.github/actions/setup-rust-ci
 
+      # The measure script timeboxes every step with GNU `timeout`, which
+      # the macOS runners do not ship (the first macOS run died with exit 127).
+      - name: GNU coreutils on macOS
+        if: runner.os == 'macOS'
+        run: |
+          brew install coreutils
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+
       - name: Cache the data set
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
