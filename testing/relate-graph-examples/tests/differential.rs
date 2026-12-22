@@ -24,7 +24,7 @@
 
 use std::path::{Path, PathBuf};
 
-use relate_graph_examples::{cache, config, docker, manifest, record, report, sandbox};
+use relate_graph_examples::{cache, config, docker, health, manifest, record, report, sandbox};
 
 fn main_gate() -> bool {
     config::env_flag("RELATE_GRAPH_EXAMPLES")
@@ -88,7 +88,17 @@ fn write_reports(
     apoc_enabled: bool,
 ) -> PathBuf {
     let report_path = workdir.join("report.txt");
-    std::fs::write(&report_path, report::render_run(all_results, summary)).expect("writing report");
+    let reference_health = health::snapshot();
+    std::fs::write(
+        &report_path,
+        format!(
+            "{}\n{}\n",
+            report::render_run(all_results, summary),
+            reference_health.line()
+        ),
+    )
+    .expect("writing report");
+    eprintln!("{}", reference_health.line());
     eprintln!("{} (report: {})", summary.line(), report_path.display());
     append_step_summary(all_results, summary);
 
@@ -166,4 +176,14 @@ fn graph_examples_differential_suite() {
     let report_path = write_reports(&workdir, &run.records, &run.summary, apoc_enabled);
 
     verdict(&run.records, &report_path);
+    // The reference's own health (REL8-4188): a failed cleanup or a suite
+    // drifting into inconclusive fails the run, with its remediation block.
+    if let Err(why) = health::verdict(&health::snapshot(), &run.summary) {
+        docker::capture_reference_logs(
+            report_path
+                .parent()
+                .expect("the report always lives in the workdir"),
+        );
+        panic!("{why}\nreport: {}", report_path.display());
+    }
 }

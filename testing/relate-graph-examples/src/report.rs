@@ -263,7 +263,7 @@ mod tests {
         assert_eq!(
             s.line(),
             "1 passed (1 with an order-only note), 1 failed; skipped: 1 gds, 1 apoc, 1 dialect; \
-             1 inconclusive (reference timebox); 1 setup failures"
+             1 inconclusive (reference timebox or row budget); 1 setup failures"
         );
     }
 
@@ -280,7 +280,7 @@ mod tests {
         assert_eq!(
             s.line(),
             "1 passed (1 with an order-only note), 1 failed; skipped: 0 gds, 1 apoc, 0 dialect; \
-             1 inconclusive (reference timebox); 0 setup failures"
+             1 inconclusive (reference timebox or row budget); 0 setup failures"
         );
     }
 
@@ -411,7 +411,7 @@ mod tests {
             render_run(&results, &summary),
             concat!(
                 "1 passed (0 with an order-only note), 1 failed; skipped: 0 gds, 1 apoc, 0 dialect; ",
-                "0 inconclusive (reference timebox); 1 setup failures\n",
+                "0 inconclusive (reference timebox or row budget); 1 setup failures\n",
                 "\n",
                 "dataset  passed  order-only  failed  inconclusive  skipped  setup\n",
                 "ds       1       0           1       0             1        ok\n",
@@ -483,7 +483,7 @@ mod tests {
             "## Graph-examples differential\n\
              \n\
              1 passed (0 with an order-only note), 1 failed; skipped: 0 gds, 0 apoc, 0 dialect; \
-             0 inconclusive (reference timebox); 1 setup failures\n\
+             0 inconclusive (reference timebox or row budget); 1 setup failures\n\
              \n\
              | dataset | passed | order-only | failed | inconclusive | skipped | setup |\n\
              | --- | ---: | ---: | ---: | ---: | ---: | --- |\n\

@@ -348,6 +348,27 @@ impl Summary {
         self.counts.get(&class).copied().unwrap_or(0)
     }
 
+    /// Statements that got an answer from the reference or lost it to a
+    /// budget: everything but skips and setup failures. The base of the
+    /// inconclusive ratchet ([`crate::health`]).
+    pub fn reached_reference(&self) -> usize {
+        [
+            OutcomeClass::Pass,
+            OutcomeClass::PassOrderNote,
+            OutcomeClass::Fail,
+            OutcomeClass::InconclusiveTimebox,
+        ]
+        .into_iter()
+        .map(|class| self.count(class))
+        .sum()
+    }
+
+    /// Records whose reference answer was lost to the timebox or the row
+    /// budget (reported, never a diff).
+    pub fn inconclusive(&self) -> usize {
+        self.count(OutcomeClass::InconclusiveTimebox)
+    }
+
     pub(crate) fn skipped(&self) -> usize {
         self.counts
             .iter()
@@ -365,7 +386,7 @@ impl Summary {
     pub fn line(&self) -> String {
         format!(
             "{} passed ({} with an order-only note), {} failed; skipped: {} gds, {} apoc, \
-             {} dialect; {} inconclusive (reference timebox); {} setup failures",
+             {} dialect; {} inconclusive (reference timebox or row budget); {} setup failures",
             self.count(OutcomeClass::Pass),
             self.count(OutcomeClass::PassOrderNote),
             self.count(OutcomeClass::Fail),

@@ -207,7 +207,7 @@ const SYNTAX_ERROR_CODE: &str = "Neo.ClientError.Statement.SyntaxError";
 
 fn reference_run_outcome(context: &str, e: &reference::ReferenceError) -> StatementOutcome {
     match e {
-        reference::ReferenceError::TimedOut(why) => {
+        reference::ReferenceError::TimedOut(why) | reference::ReferenceError::TooLarge(why) => {
             StatementOutcome::InconclusiveTimebox(why.clone())
         }
         _ if e.code() == Some(SYNTAX_ERROR_CODE) => StatementOutcome::Skipped(SkipReason::Dialect(

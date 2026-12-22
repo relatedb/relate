@@ -118,3 +118,9 @@ scratch instead of immediately becoming an infrastructure failure (kinds
 1/3/4), and the harness captures the reference container's logs into the
 report dir before the failure-path panic's cleanup removes the container,
 so the diagnostics upload is populated on graceful-but-failing exits too.
+
+- [ADR-1023](./1023-graph-examples-bounds-what-it-buffers-and-judges-reference-health.md) refines the inconclusive
+  rule: a reference answer is buffered under a byte budget (over it is
+  inconclusive), a failed `TERMINATE TRANSACTIONS` is counted, and a run
+  fails when more than one termination failed or inconclusive statements
+  exceed 10% of those that reached the reference.

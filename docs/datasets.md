@@ -1093,6 +1093,7 @@ Env vars:
 | `RELATE_GRAPH_EXAMPLES_CONCURRENCY` | `4` | datasets pulled/run in parallel; the default assumes a release build (the nightly workflow builds `--release`) — consider lowering for debug builds, where slower ingest under 4-way dataset concurrency can stall a pull's read loop past the server's read-stall window (~400-500 s) |
 | `RELATE_GRAPH_EXAMPLES_PULL_TIMEOUT_SECS` | `900` | per-dataset `relate pull` budget; a slower pull is killed and recorded as a failure |
 | `RELATE_GRAPH_EXAMPLES_QUERY_TIMEOUT_SECS` | `20` | per-statement budget on both engines; a slower reference statement is inconclusive (its abandoned transaction is terminated best-effort), a slower relate statement is a named `DIFF` via query cancellation |
+| `RELATE_GRAPH_EXAMPLES_REFERENCE_MAX_MB` | `256` | buffered-row budget for one reference answer, in serialized JSON MiB (ADR-1023); an answer over it is inconclusive and its stream is dropped, so an unbounded full-set query costs the budget, not the runner's memory |
 
 ### Pull scaling bench (LABS-155)
 

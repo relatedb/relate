@@ -46,6 +46,7 @@ pub mod config;
 pub mod diff;
 pub mod docker;
 pub mod extras;
+pub mod health;
 pub mod manifest;
 pub mod pull;
 pub mod record;
