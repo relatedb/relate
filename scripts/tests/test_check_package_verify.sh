@@ -107,8 +107,7 @@ run_gate() { # $1 = tree name; rest = gate args — the canonical capture (tap_r
 }
 
 has() { # $1 = description, $2 = literal needle, $3 = tree name — the gate's output must contain the needle
-	grep -qF -- "$2" "$sandbox/$3.out"
-	tap_check "$1" $?
+	assert_present "$1" "$2" "$sandbox/$3.out"
 }
 
 # A failing check prints the gate's captured output (and the rlibs it left),

@@ -82,15 +82,13 @@ run_sources() {
 }
 
 has() { # $1 = description, $2 = fixed string, $3 = label
-	grep -F -q -- "$2" "$sandbox/$3.out" "$sandbox/$3.err"
-	tap_check "$1" $?
+	assert_present "$1" "$2" "$sandbox/$3.out" "$sandbox/$3.err"
 }
 
 # SEEDED
 make_crate seeded "seeded-git-dep = { git = \"$dep_url\" }"
 tap_check "seeded: the lock is generated" $?
-grep -F -q "git+$dep_url" "$sandbox/seeded/Cargo.lock"
-tap_check "seeded: the lock records the git source" $?
+assert_present "seeded: the lock records the git source" "git+$dep_url" "$sandbox/seeded/Cargo.lock"
 run_sources seeded "$ROOT/deny.toml" seeded
 [ "$tap_status" -ne 0 ]
 tap_check "seeded: cargo deny check sources exits non-zero (status $tap_status)" $?
@@ -106,8 +104,7 @@ has "control: the report says sources ok" 'sources ok' control
 
 # POLICY
 sed "s|^allow-git = .*|allow-git = [\"$dep_url\"]|" "$ROOT/deny.toml" >"$sandbox/allow.toml"
-grep -F -q "allow-git = [\"$dep_url\"]" "$sandbox/allow.toml"
-tap_check "policy: the allow-git copy of deny.toml is built" $?
+assert_present "policy: the allow-git copy of deny.toml is built" "allow-git = [\"$dep_url\"]" "$sandbox/allow.toml"
 run_sources seeded "$sandbox/allow.toml" policy
 tap_check "policy: the seeded crate passes when its source is allowed (status $tap_status)" "$tap_status"
 

@@ -192,23 +192,35 @@ run_script() {
 	elapsed=$(($(date +%s) - started))
 }
 
-# expect <description> <status> <needle>... : the exit status and every named
-# line; a needle starting with "!" must be absent.
+# expect_needle <present|absent> <needle>: one needle checked against the log
+# through the harness's own search (tap_needle_search: the three-valued grep
+# status, an unreadable log is its own finding); appends to $bad.
+expect_needle() {
+	tap_needle_search "$2" "$log"
+	case $tap_needle_status:$1 in
+	0:present | 1:absent) ;;
+	0:absent) bad="$bad unexpected '$2';" ;;
+	1:present) bad="$bad missing '$2';" ;;
+	*) bad="$bad grep could not read the log for '$2';" ;;
+	esac
+}
+
+# expect <description> <status> <present needle>... [-- <absent needle>...]:
+# the exit status, every needle before `--` in the log, and no needle after
+# it.
 expect() {
 	desc=$1
 	want=$2
 	shift 2
 	bad=
 	[ "$status" -eq "$want" ] || bad="status $status, want $want;"
+	while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
+		expect_needle present "$1"
+		shift
+	done
+	[ "$#" -eq 0 ] || shift
 	for needle in "$@"; do
-		case $needle in
-		!*)
-			grep -qF -- "${needle#!}" "$log" && bad="$bad unexpected '${needle#!}';"
-			;;
-		*)
-			grep -qF -- "$needle" "$log" || bad="$bad missing '$needle';"
-			;;
-		esac
+		expect_needle absent "$needle"
 	done
 	if [ -z "$bad" ]; then
 		tap_ok "$desc (${elapsed}s)"
@@ -224,14 +236,14 @@ run_script 0 "$base_bad" "$head_rename"
 expect "compile arm: a clean merge whose tree does not compile exits 1" 1 \
 	"premerge-check: THE MERGED TREE DOES NOT COMPILE." \
 	"premerge-check: merged tree " \
-	"!the merged tree compiles" "!repo guards"
+	-- "the merged tree compiles" "repo guards"
 
 merges_clean "rename control" "$base_ok" "$head_rename"
 run_script 0 "$base_ok" "$head_rename"
 expect "compile arm control: the same rename over a consistent base exits 0" 0 \
 	"premerge-check: the merged tree compiles" \
 	"premerge-check: the merged tree passes the repo guards" \
-	"!DOES NOT COMPILE"
+	-- "DOES NOT COMPILE"
 
 # GUARD ARM
 merges_clean "guard seed" "$base_ok" "$head_guard"
@@ -240,7 +252,7 @@ expect "guard arm: a merged tree that compiles and breaks a guard exits 1" 1 \
 	"premerge-check: the merged tree compiles" \
 	"xtask: guard finding: ./relate/fx-a/NOTES.txt carries the seeded marker" \
 	"premerge-check: THE MERGED TREE FAILS A REPO GUARD (see above)." \
-	"!DOES NOT COMPILE" "!passes the repo guards"
+	-- "DOES NOT COMPILE" "passes the repo guards"
 
 # TEST ARM
 if [ "$have_nextest" -eq 1 ]; then
@@ -249,13 +261,13 @@ if [ "$have_nextest" -eq 1 ]; then
 	expect "test arm: a selected test failing on the merged tree exits 1" 1 \
 		"premerge-check: the merged tree passes the repo guards" \
 		"premerge-check: MERGED-TREE TEST FAILURE (see above)." \
-		"!DOES NOT COMPILE" "!TESTS DO NOT COMPILE" "!the selected tests pass"
+		-- "DOES NOT COMPILE" "TESTS DO NOT COMPILE" "the selected tests pass"
 
 	merges_clean "test control" "$base_test" "$head_noop"
 	run_script 1 "$base_test" "$head_noop"
 	expect "test arm control: the same test over an unrelated head exits 0" 0 \
 		"premerge-check: the selected tests pass on the merged tree" \
-		"!MERGED-TREE TEST FAILURE"
+		-- "MERGED-TREE TEST FAILURE"
 else
 	tap_skip "test arm: MERGED-TREE TEST FAILURE" "cargo-nextest is not installed in this environment"
 	tap_skip "test arm control: selected tests pass" "cargo-nextest is not installed in this environment"

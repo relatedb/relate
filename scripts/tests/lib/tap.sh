@@ -1,8 +1,8 @@
 # The one TAP-ish assertion harness for the scripts/tests shell tests
 # (LABS-622): numbered `ok`/`not ok` lines, a SKIP form, command wrappers
 # that state their own outcome, a silent-failure assertion, an equality
-# assertion over extracted literals, an absence assertion over capture
-# files, a sandbox helper with signal-safe cleanup, and a plan+summary
+# assertion over extracted literals, presence and absence assertions over
+# capture files, a sandbox helper with signal-safe cleanup, and a plan+summary
 # footer whose exit status is 0 only when nothing failed. POSIX sh
 # bodies — source it:
 #   . "$(dirname -- "$0")/lib/tap.sh"
@@ -91,36 +91,64 @@ assert_failed_empty() { # $1 = description; rest = the command that must print n
 	[ -z "$tap_out" ] && [ "$tap_cmd_status" -ne 0 ]; tap_check "$tap_desc" $?
 }
 
-assert_absent() { # $1 = description, $2 = literal needle, $3 = file — the fixed
-	# string must not appear in the file; a not-ok line carries the lines
-	# that did, paste-joined on the failure line. A missing file is its
-	# own failure, never a pass, and so is a grep that could not read or
-	# match: grep's status is three-valued (0 found, 1 absent, 2 error)
-	# and each value routes to its own outcome — an error can never
-	# masquerade as absence. The needle is literal (grep -F): callers
-	# pass the exact text they forbid, never a pattern. The absence
-	# counterpart of assert_failed_empty: that one binds a failing
-	# command's empty stdout, this one a capture file's content.
-	tap_desc=$1
-	tap_absent_needle=$2
-	tap_absent_file=$3
-	if [ ! -f "$tap_absent_file" ]; then
-		tap_not_ok "$tap_desc: no capture file $tap_absent_file to read"
-		return
-	fi
-	tap_absent_out=$(grep -F "$tap_absent_needle" "$tap_absent_file")
-	tap_absent_status=$?
-	case $tap_absent_status in
-	0)
-		tap_not_ok "$tap_desc: $(printf '%s\n' "$tap_absent_out" | paste -sd';' -)"
-		;;
-	1)
+tap_needle_search() { # $1 = literal needle, $2.. = capture files — the one grep
+	# behind both polarities. Sets tap_needle_out (the matching lines) and
+	# tap_needle_status: grep's status is three-valued (0 found, 1 absent,
+	# 2 error) and callers route each value to its own outcome — an error
+	# can never masquerade as absence or as presence. The needle is literal
+	# (grep -F, after --): callers pass the exact text, never a pattern.
+	tap_needle=$1
+	shift
+	tap_needle_out=$(grep -F -- "$tap_needle" "$@")
+	tap_needle_status=$?
+}
+
+tap_assert_needle() { # $1 = present|absent, $2 = description, $3 = literal needle, $4.. = capture files
+	# The one assertion behind assert_present and assert_absent. A missing
+	# capture file is its own failure, never a pass; an unreadable one is
+	# too. Bad arity is a harness misuse, refused loudly like assert_same.
+	[ "$#" -ge 4 ] || {
+		echo "assert_$1: needs a description, a literal needle and at least one capture file: ${2:-}" >&2
+		exit 2
+	}
+	tap_polarity=$1
+	tap_desc=$2
+	tap_want=$3
+	shift 3
+	for tap_capture in "$@"; do
+		if [ ! -f "$tap_capture" ]; then
+			tap_not_ok "$tap_desc: no capture file $tap_capture to read"
+			return
+		fi
+	done
+	tap_needle_search "$tap_want" "$@"
+	case $tap_needle_status:$tap_polarity in
+	0:present | 1:absent)
 		tap_ok "$tap_desc"
 		;;
+	0:absent)
+		# a not-ok line carries the lines that matched, paste-joined
+		tap_not_ok "$tap_desc: $(printf '%s\n' "$tap_needle_out" | paste -sd';' -)"
+		;;
+	1:present)
+		tap_not_ok "$tap_desc: '$tap_want' not found"
+		;;
 	*)
-		tap_not_ok "$tap_desc: grep could not read the capture (status $tap_absent_status)"
+		tap_not_ok "$tap_desc: grep could not read the capture (status $tap_needle_status)"
 		;;
 	esac
+}
+
+assert_absent() { # $1 = description, $2 = literal needle, $3.. = capture files — the
+	# fixed string must not appear in any of them. The absence counterpart
+	# of assert_failed_empty: that one binds a failing command's empty
+	# stdout, this one a capture file's content.
+	tap_assert_needle absent "$@"
+}
+
+assert_present() { # $1 = description, $2 = literal needle, $3.. = capture files — the
+	# fixed string must appear in at least one of them.
+	tap_assert_needle present "$@"
 }
 
 assert_same() { # $1 = description, $2.. = values that must all be non-empty and equal
