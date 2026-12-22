@@ -60,10 +60,9 @@ fn a_node_record_is_charged_at_its_record_length() {
     assert_eq!(g.used_bytes(), g.accounted_bytes());
 }
 
-/// A relationship stored as `Other` stays in property vectors when a later
-/// `SET` makes the map look like `{id, amount, ts}`. `RelPayload` never
-/// demotes `Other` to `Triple`, so the estimate and the incremental charge
-/// have to keep those vectors or `used_bytes` falls behind the live walk.
+/// A relationship created with partial keys and updated via `SET` to hold
+/// `{id, amount, ts}` (and another created directly with `{id, amount, ts}`)
+/// must both estimate and charge the exact packed-record delta (ADR-1007).
 #[test]
 fn other_rel_that_gains_triple_keys_stays_on_the_floor() {
     let g = Graph::default();

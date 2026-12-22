@@ -65,17 +65,28 @@ pub(super) enum Chain<Live> {
     Spilled(Vec<Ver<Live>>),
 }
 
-/// A node's inline slot costs the birth timestamp on top of the row: the
-/// spilled variant lives in the row's vector-capacity niche. A relationship
-/// row has no free niche, so its slot also carries the variant tag. On
-/// 32-bit targets the row is not 8-byte aligned and the slot pads. The row
-/// is the 4-byte label-set id and the packed property record's boxed
-/// slice (16 bytes), padded to 24 bytes.
+/// Both node and relationship inline slots cost only the birth timestamp on
+/// top of the row: the spilled variant lives in the row's `CompactProps`
+/// boxed-slice non-null pointer niche (ADR-0909, ADR-1007). On 32-bit
+/// targets the row is not 8-byte aligned and the slot pads.
+/// - `LiveNode`: 4-byte label-set id + 16-byte boxed slice, padded to 24 B.
+/// - `LiveRel`: two 8-byte node ids + 4-byte rel-type id + 16-byte boxed
+///   slice, padded to 40 B (`Chain<LiveRel>` = 48 B, `Ver<LiveRel>` = 56 B,
+///   `Option<Chain<LiveRel>>` = 56 B).
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(
-    std::mem::size_of::<Chain<crate::store::LiveNode>>()
-        == std::mem::size_of::<u64>() + std::mem::size_of::<crate::store::LiveNode>()
-);
+const _: () = {
+    assert!(
+        std::mem::size_of::<Chain<crate::store::LiveNode>>()
+            == std::mem::size_of::<u64>() + std::mem::size_of::<crate::store::LiveNode>()
+    );
+    assert!(std::mem::size_of::<crate::store::LiveRel>() == 40);
+    assert!(
+        std::mem::size_of::<Chain<crate::store::LiveRel>>()
+            == std::mem::size_of::<u64>() + std::mem::size_of::<crate::store::LiveRel>()
+    );
+    assert!(std::mem::size_of::<Ver<crate::store::LiveRel>>() == 56);
+    assert!(std::mem::size_of::<Option<Chain<crate::store::LiveRel>>>() <= 56);
+};
 
 /// Oldest-to-newest walk over a [`Chain`].
 pub(super) struct ChainIter<'a, Live> {

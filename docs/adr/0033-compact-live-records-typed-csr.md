@@ -91,3 +91,8 @@ No query/result cache. No Parquet or WAL format change. No
 [ADR-0035](./0035-ordered-expand-ts.md): typed chunks stay a visibility superset but are stored in
 integer-`ts` DESC order (nulls first). Create / set-`ts` / rebuild
 maintain that order; expand may stop at `ORDER BY t.ts DESC LIMIT`.
+
+[ADR-1007](./1007-remove-triple-payload-and-compact-live-rel.md): supersedes
+point 3 — removes `Payload::Triple` and redundant `LiveRel::type_name` so
+relationships store properties directly in `CompactProps` (ADR-0909) and shrink
+MVCC relationship slots from 128 B to 56 B.

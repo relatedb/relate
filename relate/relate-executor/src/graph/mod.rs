@@ -758,7 +758,7 @@ impl Graph {
     pub fn rel_stub_at(&self, id: RelId, ts: u64) -> Option<Relationship> {
         self.rels
             .get(&id)
-            .and_then(|vers| visible_version(&vers, ts).map(|v| v.live.stub(id)))
+            .and_then(|vers| visible_version(&vers, ts).map(|v| v.live.stub(id, &self.interner)))
     }
 
     pub fn node_prop_at(&self, id: NodeId, ts: u64, key: &str) -> Option<Value> {
@@ -768,9 +768,9 @@ impl Graph {
     }
 
     pub fn rel_prop_at(&self, id: RelId, ts: u64, key: &str) -> Option<Value> {
-        self.rels.get(&id).and_then(|vers| {
-            visible_version(&vers, ts).and_then(|v| v.live.payload.get(&self.interner, key))
-        })
+        self.interner
+            .key_id(key)
+            .and_then(|kid| self.rel_prop_id_at(id, ts, kid))
     }
 
     pub fn node_prop_keys_at(&self, id: NodeId, ts: u64) -> Vec<String> {
@@ -786,7 +786,7 @@ impl Graph {
         self.rels
             .get(&id)
             .and_then(|vers| {
-                visible_version(&vers, ts).map(|v| v.live.payload.keys(&self.interner))
+                visible_version(&vers, ts).map(|v| v.live.props.keys_as_strings(&self.interner))
             })
             .unwrap_or_default()
     }
@@ -817,7 +817,6 @@ impl Graph {
     }
 
     /// Account of the relationship version visible at the read timestamp.
-    /// Uses the stored `Triple` / `Other` form, not the materialized map.
     fn visible_rel_account(&self, id: RelId) -> u64 {
         let ts = self.read_ts();
         self.rels
@@ -828,10 +827,10 @@ impl Graph {
             .unwrap_or(0)
     }
 
-    fn rel_form(&self, id: RelId) -> Option<crate::store::PayloadForm> {
+    fn rel_props(&self, id: RelId) -> Option<BTreeMap<String, Value>> {
         let ts = self.read_ts();
         self.rels.get(&id).and_then(|vers| {
-            visible_version(&vers, ts).map(|v| v.live.payload.form(&self.interner))
+            visible_version(&vers, ts).map(|v| v.live.props.to_map(&self.interner))
         })
     }
 

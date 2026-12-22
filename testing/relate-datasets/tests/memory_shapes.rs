@@ -61,16 +61,20 @@ const BASE: u64 = 434;
 // 288 -> 504, +216 per entry) and incoming endpoints mint their own
 // (end-label, rel-type) entry — ring, dense ring, and mid-degree +216 (1 entry
 // each), fanout +720 (2 entries × 504 vs 1 × 288).
-const RING: u64 = 453_828;
-const FANOUT: u64 = 390_490;
+// ADR-1007: `LiveRel` drops `Payload::Triple` and redundant `type_name: Arc<str>`,
+// shrinking each MVCC relationship slot from 128 B to 56 B (-72 B/slot):
+// ring and fanout -73,728 (1,024 slots), dense ring -582,480 (8,090 slots),
+// mid-degree -6,636,096 (92,168 slots). Relationship-free shapes are untouched.
+const RING: u64 = 380_100;
+const FANOUT: u64 = 316_762;
 const FLAT: u64 = 116_900;
-const DENSE_RING: u64 = 1_895_286;
+const DENSE_RING: u64 = 1_312_806;
 /// One label set like ring and dense ring (ADR-0589's +148), one node
 /// label count entry, and the same per-relationship terms as dense ring
 /// at 91,552 relationships — the straddling ladder's smaller group
 /// (1,456 hops over 16 nodes, average 91, REL8-280). The adjacency is
 /// the dominant term: 91 average hops on both endpoints of every node.
-const MID_DEGREE: u64 = 19_590_390;
+const MID_DEGREE: u64 = 12_954_294;
 /// Flat, one attribute, one range index on `id`. `1,000 × 62` on top of [`FLAT`].
 const FLAT_RANGE: u64 = 178_900;
 /// Flat, one attribute, plus one text, one point, and one range index.

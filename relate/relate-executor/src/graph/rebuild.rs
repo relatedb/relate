@@ -155,7 +155,7 @@ impl Graph {
                 return;
             };
             let live = &ver.live;
-            let ts = live.payload.ts(&self.interner);
+            let ts = live.props.ts(&self.interner);
             rows.push(RelRow {
                 id,
                 start: live.start,

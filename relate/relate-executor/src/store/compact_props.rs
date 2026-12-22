@@ -1,5 +1,5 @@
-//! The compact live property map (ADR-0033) and the tagged-JSON byte
-//! counters it shares with the relationship payload, in their own module:
+//! The compact live property map (ADR-0033, ADR-0909, ADR-1007) and its
+//! tagged-JSON byte counter, shared by both nodes and relationships:
 //! the store's property-record half, split out of `store.rs` so the parent
 //! keeps the live records (the repo's one-theme-per-file shape).
 
@@ -141,6 +141,22 @@ impl CompactProps {
         self.iter()
             .map(|(k, _)| String::from(interner.key_name(k)))
             .collect()
+    }
+
+    /// The property under `key`, resolving `key` without minting an id.
+    #[cfg(test)]
+    pub(crate) fn get(&self, interner: &Interner, key: &str) -> Option<Value> {
+        self.view().get_owned(interner.key_id(key)?)
+    }
+
+    /// The integer `"ts"` property, when carried and an integer — used by
+    /// ordered-expand adjacency chunks (ADR-0035).
+    pub(crate) fn ts(&self, interner: &Interner) -> Option<i64> {
+        let kid = interner.key_id("ts")?;
+        match self.view().get(kid) {
+            Some(ValueRef::Int(i)) => Some(i),
+            _ => None,
+        }
     }
 
     /// Re-encode the record with `key` set to `value`, or removed when
