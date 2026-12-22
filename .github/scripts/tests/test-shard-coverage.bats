@@ -27,16 +27,11 @@ SONIC="${REPO_ROOT}/.sonic/ci.yml"
 # that moved into a shard, or a name that is no longer a member) fails
 # the stale-entry test below, so the table cannot drift lazy.
 EXEMPTED="
-relate-agentbench -> the A/B dispatch job (dispatch-only, LABS-481)
-relate-auth -> exercised through the http/mcp suites that consume it (os-smoke surface smokes)
 relate-bolt -> bolt driver smoke + language-clients lanes
 relate-codec-lab -> none: a measurement harness (store size, checkpoint and load times), never a shipped surface; built by the workspace clippy gate
 relate-datasets -> loadtest lanes (fraud/identity datasets)
-relate-http -> os-smoke surface smokes (query_api)
-relate-mcp -> os-smoke surface smokes (stdio_tools)
 relate-python -> python package lanes (maturin build + wheel smokes)
 relate-query-latency -> query-latency ratchet lane
-relate-serve -> the serve-bundle lane in feature-bundles (accept loop through the CLI serve tests)
 relate-wasm -> WASM lane (browser build + site parity)
 xtask -> lint stage (cargo xtask check-guards)
 "
