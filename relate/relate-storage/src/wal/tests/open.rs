@@ -468,6 +468,127 @@ fn open_rejects_corruption_in_closed_segment() {
     assert!(matches!(reopened, Err(Error::Storage(_))));
 }
 
+/// A MemoryVfs holding one segment whose frames were replaced by zeros
+/// from the first frame boundary to EOF — the image an unsynced length
+/// extension leaves. Returns the VFS and the segment's length.
+fn zero_filled_active_tail() -> (Arc<dyn Vfs>, u64) {
+    let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
+    let mut wal = Wal::open(Arc::clone(&vfs), "wal", 0).unwrap();
+    wal.append_record(1, &[RedoOp::DeleteNode { id: 7 }])
+        .unwrap();
+    drop(wal);
+    let path = "wal/00000001.log";
+    let len = vfs.metadata(path).unwrap().len;
+    let mut image = MAGIC.to_vec();
+    image.resize(len as usize, 0);
+    vfs.open(path, VfsOpen::create_truncate())
+        .unwrap()
+        .write_all(&image)
+        .unwrap();
+    (vfs, len)
+}
+
+/// A zero-filled tail on the active segment is an unsynced extension, not a
+/// written frame: the open trims it and reports the discarded bytes.
+#[test]
+fn open_trims_zero_filled_tail_on_active_segment() {
+    let (vfs, len) = zero_filled_active_tail();
+    let (wal, trimmed_tails) =
+        Wal::open_with_report(Arc::clone(&vfs), "wal", 0, Error::WAL_PAYLOAD_CAP_BYTES).unwrap();
+    assert_eq!(wal.lsn, 0);
+    assert!(wal.replay(0).unwrap().is_empty());
+    assert_eq!(
+        trimmed_tails,
+        vec![TrimmedTail {
+            path: "wal/00000001.log".to_string(),
+            discarded_bytes: len - MAGIC.len() as u64,
+        }]
+    );
+}
+
+/// A zero-filled tail on a closed segment (left by a relaxed rotation) is
+/// trimmed like an incomplete frame; the active segment's records survive.
+#[test]
+fn open_trims_zero_filled_tail_on_closed_segment_after_relaxed_rotate() {
+    let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
+    let mut wal = Wal::open(Arc::clone(&vfs), "wal", 0).unwrap();
+    wal.append_record(1, &[RedoOp::DeleteNode { id: 7 }])
+        .unwrap();
+    wal.rotate_relaxed().unwrap();
+    wal.append_record(2, &[]).unwrap();
+    drop(wal);
+    let closed = "wal/00000001.log";
+    let len = vfs.metadata(closed).unwrap().len;
+    let mut image = MAGIC.to_vec();
+    image.resize(len as usize, 0);
+    vfs.open(closed, VfsOpen::create_truncate())
+        .unwrap()
+        .write_all(&image)
+        .unwrap();
+    let wal = Wal::open(Arc::clone(&vfs), "wal", 0).unwrap();
+    assert_eq!(wal.lsn, 2);
+    let recs = wal.replay(0).unwrap();
+    assert_eq!(recs.len(), 1);
+    assert_eq!((recs[0].lsn, recs[0].commit_ts), (2, 2));
+    assert!(recs[0].ops.is_empty());
+}
+
+/// A zero-length header followed by a nonzero byte is corruption, not a
+/// zero-filled tail: the open fails and leaves every byte unchanged.
+#[test]
+fn open_rejects_nonzero_byte_after_zero_length_header() {
+    let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
+    vfs.create_dir_all("wal").unwrap();
+    let path = "wal/00000001.log";
+    let mut image = MAGIC.to_vec();
+    image.extend_from_slice(&[0u8; 8]);
+    image.push(0xFF);
+    vfs.open(path, VfsOpen::create_truncate())
+        .unwrap()
+        .write_all(&image)
+        .unwrap();
+    let err = open_error(Arc::clone(&vfs), "wal");
+    assert!(
+        err.to_string().contains("invalid WAL payload length 0"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(crate::vfs::read_to_vec(&*vfs, path).unwrap(), image);
+}
+
+/// A zero-length header with a nonzero crc field is not the zero-fill shape:
+/// the open fails and leaves every byte unchanged.
+#[test]
+fn open_rejects_zero_length_header_with_nonzero_crc() {
+    let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
+    vfs.create_dir_all("wal").unwrap();
+    let path = "wal/00000001.log";
+    let mut image = MAGIC.to_vec();
+    image.extend_from_slice(&1u32.to_le_bytes());
+    image.extend_from_slice(&0u32.to_le_bytes());
+    vfs.open(path, VfsOpen::create_truncate())
+        .unwrap()
+        .write_all(&image)
+        .unwrap();
+    let err = open_error(Arc::clone(&vfs), "wal");
+    assert!(
+        err.to_string().contains("invalid WAL payload length 0"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(crate::vfs::read_to_vec(&*vfs, path).unwrap(), image);
+}
+
+/// A read-only open tolerates a zero-filled tail but never trims it.
+#[test]
+fn open_readonly_leaves_zero_filled_tail_unchanged() {
+    let (vfs, _) = zero_filled_active_tail();
+    let path = "wal/00000001.log";
+    let before = crate::vfs::read_to_vec(&*vfs, path).unwrap();
+    let wal = Wal::open_readonly(Arc::clone(&vfs), "wal", 0, Error::WAL_PAYLOAD_CAP_BYTES).unwrap();
+    assert_eq!(wal.lsn, 0);
+    assert!(wal.replay(0).unwrap().is_empty());
+    assert_eq!(crate::vfs::read_to_vec(&*vfs, path).unwrap(), before);
+}
+
 /// `rotate_relaxed` does not barrier the rotated-out segment, so a crash
 /// can leave a torn frame on a *closed* file. Open must trim that suffix
 /// instead of failing the database.

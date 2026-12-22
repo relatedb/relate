@@ -71,8 +71,9 @@ fn no_tear_no_reorder() -> PersistenceBound {
     }
 }
 
-/// The native-lane bound plus the opt-in zero-fill crash kind: H3 needs
-/// nothing else, and tears and reorderings add images without adding to it.
+/// The native-lane bound plus the opt-in zero-fill crash kind: a
+/// zero-filled tail needs nothing else, and tears and reorderings add
+/// images without adding to it.
 fn zero_fill_bound() -> PersistenceBound {
     PersistenceBound {
         zero_fill: true,
@@ -288,11 +289,19 @@ fn inv_dur_1_append_sync_recovers_when_entries_persist() {
     assert!(strict_free.is_empty(), "{:?}", strict_free.first());
 }
 
-/// H3 (INV-DUR-1): a zero-filled unsynced tail of the active segment fails
-/// the open (opt-in crash kind).
+/// A zero-filled unsynced tail of the active segment recovers the durable
+/// prefix (opt-in crash kind).
 #[test]
-fn inv_dur_1_h3_zero_filled_tail_confirmed() {
-    assert_reproduces(entry(Hyp::H3));
+fn inv_dur_1_a_zero_filled_tail_recovers_the_durable_prefix() {
+    let found = explore(
+        &[Step::AppendA],
+        SnapshotCodecKind::Json,
+        Disk::Memory,
+        &zero_fill_bound(),
+        Depth::Recovery,
+        &mut Seen::default(),
+    );
+    assert!(found.is_empty(), "{:#?}", found.first());
 }
 
 /// INV-DUR-1: every crash image of the creating open — including one cut

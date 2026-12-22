@@ -140,6 +140,31 @@ pub(super) fn replace_torn_tail(vfs: &dyn Vfs, path: &str, end: u64) -> Result<u
     })
 }
 
+/// Whether every byte from the file's current position to `file_len` is
+/// zero — the all-zeros shape of an unsynced length extension (a
+/// filesystem that extends a file before its data lands). Read in
+/// bounded chunks on the heap (the call is the rare length-0 path, and
+/// the stack-buffer waiver the sibling trim carries stays unexpanded);
+/// called only on the length-0 path of `scan_seg`.
+fn tail_is_zero(f: &mut dyn VfsFile, file_len: u64) -> Result<bool> {
+    let pos = f.stream_position()?;
+    let mut left = file_len.checked_sub(pos).ok_or_else(|| {
+        Error::storage(format!(
+            "WAL tail scan of {file_len} bytes at position {pos}: position is past the file length"
+        ))
+    })?;
+    let mut buf = vec![0u8; 64 * 1024];
+    while left > 0 {
+        let size = left.min(buf.len() as u64) as usize;
+        f.read_exact(&mut buf[..size])?;
+        if buf[..size].iter().any(|&b| b != 0) {
+            return Ok(false);
+        }
+        left -= size as u64;
+    }
+    Ok(true)
+}
+
 pub(super) fn replay_dir(vfs: &dyn Vfs, prefix: &str, from_lsn: u64) -> Result<Vec<WalRecord>> {
     let mut out = Vec::new();
     scan_dir(vfs, prefix, from_lsn, &mut |rec| {
@@ -410,7 +435,18 @@ pub(super) fn scan_seg(
         // the store. An absurd length is caught by the file-length check
         // below as an incomplete payload (a torn tail), so only the
         // structurally invalid zero length is refused here.
+        //
+        // A run of zero bytes from a frame boundary to EOF is an unsynced
+        // length extension (a filesystem that extends a file before its data
+        // lands), never a written frame. It is tolerated as a torn tail on
+        // any segment (ADR-1011) — a relaxed rotation can leave it on a
+        // just-closed segment, like the incomplete-frame case. A nonzero byte
+        // anywhere in the run is corruption and keeps the hard error.
         if len == 0 {
+            if hdr == [0u8; 8] && tail_is_zero(&mut *f, file_len)? {
+                tail_at = Some(frame_start);
+                break;
+            }
             return Err(Error::storage(format!(
                 "invalid WAL payload length 0 in {path}"
             )));

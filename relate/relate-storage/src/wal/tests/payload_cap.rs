@@ -11,12 +11,15 @@ use relate_core::CapacityKind;
 #[test]
 fn the_frame_format_bounds_the_scanner_zero_loudly_overruns_as_torn_tails() {
     // A zero length is the one length the frame format itself cannot mean:
-    // it fails every read path loudly, a `Storage` error naming the length
-    // — deliberately NOT the typed cap variant (ADR-0492: a corrupt
-    // segment is not a refused commit).
+    // with a nonzero crc field it fails every read path loudly, a `Storage`
+    // error naming the length — deliberately NOT the typed cap variant
+    // (ADR-0492: a corrupt segment is not a refused commit). An all-zero
+    // header run is the unsynced length extension tolerated as a torn tail.
     let vfs = Arc::new(MemoryVfs::new());
     write_magic(&*vfs, "00000001.log", MAGIC, true).unwrap();
-    write_header(&*vfs, "00000001.log", 0);
+    let mut f = vfs.open("00000001.log", VfsOpen::append_create()).unwrap();
+    f.write_all(&1u32.to_le_bytes()).unwrap();
+    f.write_all(&0u32.to_le_bytes()).unwrap();
     let err = Wal::open(vfs, "", 0)
         .err()
         .unwrap_or_else(|| panic!("a zero length must fail the open"));

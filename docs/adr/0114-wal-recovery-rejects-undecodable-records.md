@@ -98,3 +98,12 @@ the two reader rules that every later format change depends on.
 - The golden stores become the compatibility fixtures for [ADR-0120](./0120-ontology-document-persistence.md) and
   LABS-63.
 - [ADR-0077](./0077-embedded-durability-boundary.md) and [ADR-0086](./0086-bounded-persistence-input.md) gain Later references notes.
+
+## Later references
+
+[ADR-1011](./1011-wal-recovery-recovers-torn-segments.md) extends the
+tolerated torn tail with a third case — a run of zero bytes from a frame
+boundary to end of file — and recovers torn-short segment headers that
+hold no frame (a torn-short highest segment under a proof condition, and a
+torn-empty closed segment skipped as frameless). The two tolerated cases
+and the undecodable-record rule above are unchanged.

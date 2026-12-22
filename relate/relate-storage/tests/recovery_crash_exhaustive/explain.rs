@@ -5,7 +5,7 @@
 //! that defect's signature. Anything else is a new failure and fails the test.
 
 use relate_storage::SnapshotCodecKind;
-use relate_test_support::crash_vfs::{crash_image, CrashImage, Persistence, VfsEvent};
+use relate_test_support::crash_vfs::{crash_image, CrashImage, VfsEvent};
 
 use relate_test_support::crash_vfs::PersistenceBound;
 
@@ -17,8 +17,6 @@ use crate::sut::{Model, Step};
 pub enum Hyp {
     /// An LSN hole across segments: a complete frame survives above a lost one.
     H1,
-    /// A zero-filled extended tail.
-    H3,
     /// A reopened WAL treats the segment it adopts as synced, so a rotation
     /// skips its barrier and a frame written before the restart can be lost
     /// beneath later durable frames (found by the model).
@@ -72,7 +70,7 @@ impl ExpectedFailure {
 
 /// The confirmed defects. The list may only shrink: the driver fails when an
 /// entry stops reproducing, and fails on any finding no entry explains.
-pub const EXPECTED_FAILURES: [ExpectedFailure; 3] = [
+pub const EXPECTED_FAILURES: [ExpectedFailure; 2] = [
     ExpectedFailure {
         hypothesis: Hyp::H1,
         ticket: "REL8-3879",
@@ -82,16 +80,6 @@ pub const EXPECTED_FAILURES: [ExpectedFailure; 3] = [
         codec: SnapshotCodecKind::Json,
         strict_posix_only: false,
         zero_fill: false,
-    },
-    ExpectedFailure {
-        hypothesis: Hyp::H3,
-        ticket: "REL8-3881",
-        invariant: Invariant::Dur1,
-        summary: "a zero-filled unsynced tail of the active segment makes the open fail on a zero payload length",
-        minimal: &[Step::AppendA],
-        codec: SnapshotCodecKind::Json,
-        strict_posix_only: false,
-        zero_fill: true,
     },
     ExpectedFailure {
         hypothesis: Hyp::H8,
@@ -187,11 +175,6 @@ pub(crate) fn rotates_after_a_restart(steps: &[Step]) -> bool {
         })
 }
 
-/// No step is needed: the open alone creates the first segment.
-fn any_sequence(_: &[Step]) -> bool {
-    true
-}
-
 /// The kinds the hole defects (H1, H8) show: the complete frame above the
 /// hole, the barriered commit recovery then drops (only once a barrier has
 /// covered it: a crash before the barrier carries no such kind), and the
@@ -214,15 +197,6 @@ fn shape(hyp: Hyp) -> Shape {
             allowed: HOLE_KINDS,
             required: &[Kind::SuffixHole],
             enabled_by: rotates_after_a_restart,
-        },
-        Hyp::H3 => Shape {
-            allowed: &[
-                Kind::OpenFailed,
-                Kind::BarrieredCommitLost,
-                Kind::SuffixHole,
-            ],
-            required: &[Kind::OpenFailed],
-            enabled_by: any_sequence,
         },
     }
 }
@@ -262,9 +236,6 @@ fn structural(model: &Model, trace: &[VfsEvent], steps: &[Step], finding: &Findi
             .expect("crash image of a recorded trace")
     });
     let shows = |hyp: Hyp| shape(hyp).admits(finding, steps).then_some(hyp);
-    if matches!(finding.persistence, Persistence::ZeroFill { .. }) {
-        return shows(Hyp::H3);
-    }
     if finding.kinds.contains(&Kind::SuffixHole) {
         if !recovery_skips_the_hole(model, finding.codec, &img) {
             return None;
