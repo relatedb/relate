@@ -92,6 +92,19 @@ out (recorded as a Later-references note on ADR-0251, which is immutable):
   missing side or a host that differs between the two runs renders "not
   comparable" with no verdict. `rounds` alternates base and head for
   drift. The frozen gate above is unchanged.
+- **A benchmark run per PR is available, opt-in (REL8-4093).** Adding the
+  `bench` label to a same-repository, non-draft PR dispatches the private
+  benchmarks workflow (nightly tier: scorecard, LDBC, social-network, LSQB,
+  SNAP) twice, for the PR head and for its merge base with main, and comments
+  the run links, once per label event: a later push does not re-run it, remove
+  and re-add the label for the new head. The records are compared with `dashboard/run.sh compare`; a
+  pair that landed on different runner CPUs reads NOT COMPARABLE. The job runs
+  under `pull_request_target`, so the workflow on main is the one that runs,
+  and it checks out no PR code: the PR is built only in the benchmarks
+  repository, after the guard (same repository, not a draft, labelled) passes
+  again against the live PR. It needs the `BENCHMARKS_DISPATCH_TOKEN` secret
+  (fine-grained, Actions: write on the benchmarks repository only) and warns
+  and stops without it. Reporting, never gating.
 - **The image pins are checked on a cadence, not gated (REL8-2081).** The
   pins in `scripts/baseline-env.sh` keep the ADR-0071 class stable, so a
   moved upstream tag is not a build failure — the lanes still resolve the
