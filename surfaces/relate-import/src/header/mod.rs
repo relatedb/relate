@@ -414,6 +414,43 @@ fn unsupported_type(field: &str, token: &str) -> String {
     )
 }
 
+/// The type families a header's `name:type` tail can name: the one
+/// recognizer `parse_column` builds a spec from and `looks_like_header`
+/// detects a header with. [`BaseType::classify`] is the single entry: it
+/// strips the optional `[]` suffix and names the family together with the
+/// base text and the list form, so neither caller can pair them wrongly.
+enum BaseType {
+    Vector,
+    Point,
+    Scalar(ScalarType),
+}
+
+/// What [`BaseType::classify`] reads off a type spec: the family, the base
+/// text the family's own parser takes, and whether the `[]` list form was
+/// written.
+struct Classified<'a> {
+    family: BaseType,
+    base: &'a str,
+    list: bool,
+}
+
+impl BaseType {
+    fn classify(spec: &str) -> Option<Classified<'_>> {
+        let (base, list) = match spec.strip_suffix("[]") {
+            Some(base) => (base, true),
+            None => (spec, false),
+        };
+        let family = if is_vector_token(base) {
+            Self::Vector
+        } else if is_point_token(base) {
+            Self::Point
+        } else {
+            Self::Scalar(ScalarType::parse(base)?)
+        };
+        Some(Classified { family, base, list })
+    }
+}
+
 pub(crate) fn parse_column(field: &str) -> Result<Column, String> {
     let field = field.trim();
     let Some((name, spec)) = field.split_once(':') else {
@@ -449,30 +486,42 @@ pub(crate) fn parse_column(field: &str) -> Result<Column, String> {
             RoleToken::Ignore => Ok(Column::Ignore),
         };
     }
-    let (base, array) = match spec.strip_suffix("[]") {
-        Some(base) => (base, true),
-        None => (spec, false),
-    };
     let located = |e: String| format!("'{field}': {e}");
-    let prop_spec = if is_vector_token(base) {
-        if array {
-            return Err(format!("'{field}': a vector is not an array type"));
+    let prop_spec = match BaseType::classify(spec) {
+        Some(Classified {
+            family: BaseType::Vector,
+            base,
+            list,
+        }) => {
+            if list {
+                return Err(format!("'{field}': a vector is not an array type"));
+            }
+            PropSpec::Vector(VectorSpec::parse(base).map_err(located)?)
         }
-        PropSpec::Vector(VectorSpec::parse(base).map_err(located)?)
-    } else if is_point_token(base) {
-        let point = PointSpec::parse(base).map_err(located)?;
-        if array {
-            PropSpec::PointArray(point)
-        } else {
-            PropSpec::Point(point)
+        Some(Classified {
+            family: BaseType::Point,
+            base,
+            list,
+        }) => {
+            let point = PointSpec::parse(base).map_err(located)?;
+            if list {
+                PropSpec::PointArray(point)
+            } else {
+                PropSpec::Point(point)
+            }
         }
-    } else {
-        let ty = ScalarType::parse(base).ok_or_else(|| unsupported_type(field, spec))?;
-        if array {
-            PropSpec::Array(ty)
-        } else {
-            PropSpec::Scalar(ty)
+        Some(Classified {
+            family: BaseType::Scalar(ty),
+            list,
+            ..
+        }) => {
+            if list {
+                PropSpec::Array(ty)
+            } else {
+                PropSpec::Scalar(ty)
+            }
         }
+        None => return Err(unsupported_type(field, spec)),
     };
     if name.is_empty() {
         return Err(format!(
@@ -489,11 +538,7 @@ pub(crate) fn looks_like_header(fields: &[String]) -> bool {
     fields.iter().any(|f| {
         f.split_once(':').is_some_and(|(_, spec)| {
             let spec = spec.trim();
-            if split_role_head(spec).is_some() {
-                return true;
-            }
-            let base = spec.strip_suffix("[]").unwrap_or(spec);
-            is_vector_token(base) || is_point_token(base) || ScalarType::parse(base).is_some()
+            split_role_head(spec).is_some() || BaseType::classify(spec).is_some()
         })
     })
 }
