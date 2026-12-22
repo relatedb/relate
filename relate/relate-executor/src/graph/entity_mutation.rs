@@ -72,7 +72,7 @@ impl Graph {
                 live.props.view().iter().map(|(kid, _)| kid),
             )
         });
-        self.finish_node_edit(edit, id, Some(&live));
+        self.finish_node_edit(edit, Some(&live));
         let before_shape = self.node_chain_shape(id);
         // ADR-0864: the row and its property values enter the key counts,
         // replacing a still-live row of the same id (a replayed re-create).
@@ -201,7 +201,7 @@ impl Graph {
         let edit = self.tracked_rel_edit(id, |scope| {
             scope.touches_rel(live.type_id, live.props.iter().map(|(kid, _)| kid))
         });
-        self.finish_rel_edit(edit, id, Some(&live));
+        self.finish_rel_edit(edit, Some(&live));
         let before_shape = self.rel_chain_shape(id);
         let reused_rel_id = before_shape != crate::memory::ChainShape::Absent;
         // ADR-0864: the row and its property values enter the key counts,
@@ -320,7 +320,7 @@ impl Graph {
         };
         // The edited live view is in hand: hand it to the map before it
         // moves into the version chain, never re-read it from the map.
-        self.finish_node_edit(keys, id, Some(&n));
+        self.finish_node_edit(keys, Some(&n));
         self.put_node(id, n);
         if let Some(kid) = key_id {
             self.node_prop_changed(kid, shape_before, shape_after);
@@ -400,7 +400,7 @@ impl Graph {
         let new_ts = r.props.ts(&self.interner);
         // The edited live view is in hand: hand it to the map before it
         // moves into the version chain, never re-read it from the map.
-        self.finish_rel_edit(keys, id, Some(&r));
+        self.finish_rel_edit(keys, Some(&r));
         self.put_rel(id, r);
         if old_ts != new_ts {
             // A sealed position is superseded at `xmax` (ADR-0551); the

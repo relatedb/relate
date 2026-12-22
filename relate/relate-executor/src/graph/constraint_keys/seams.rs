@@ -102,30 +102,23 @@ impl Graph {
 
 impl Graph {
     /// Finish a tracked node edit whose new live view is in hand: the token
-    /// carries no graph, so the receiver binds it by construction, and the
-    /// entity id it carries must be the one being completed (a token opened
-    /// for another entity would charge the wrong before-image).
+    /// carries no graph, so the receiver binds it by construction, and it
+    /// carries the entity id it was opened for, so it can only be completed
+    /// for that entity (a token finished for another entity would charge the
+    /// wrong before-image).
     pub(in crate::graph) fn finish_node_edit(
         &self,
         edit: TrackedNodeEdit,
-        id: NodeId,
         after: Option<&LiveNode>,
     ) {
-        if let TrackedNodeEdit::Tracked { id: opened, before } = edit {
-            assert_eq!(opened, id, "node edit token completed for another node");
+        if let TrackedNodeEdit::Tracked { id, before } = edit {
             self.constraint_keys_node(id, before.as_ref(), after);
         }
     }
 
     /// The relationship twin of [`Graph::finish_node_edit`].
-    pub(in crate::graph) fn finish_rel_edit(
-        &self,
-        edit: TrackedRelEdit,
-        id: RelId,
-        after: Option<&LiveRel>,
-    ) {
-        if let TrackedRelEdit::Tracked { id: opened, before } = edit {
-            assert_eq!(opened, id, "rel edit token completed for another rel");
+    pub(in crate::graph) fn finish_rel_edit(&self, edit: TrackedRelEdit, after: Option<&LiveRel>) {
+        if let TrackedRelEdit::Tracked { id, before } = edit {
             self.constraint_keys_rel(id, before.as_ref(), after);
         }
     }

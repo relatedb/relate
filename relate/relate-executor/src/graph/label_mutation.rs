@@ -63,7 +63,7 @@ impl Graph {
         let string_kids: Vec<PropKeyId> = n.props.iter().map(|(kid, _)| kid).collect();
         // The edited live view is in hand: hand it to the map before it
         // moves into the version chain (the canonical completion arm).
-        self.finish_node_edit(keys, id, Some(&n));
+        self.finish_node_edit(keys, Some(&n));
         self.put_node(id, n);
         // The WAL/catalog names derive from the effect ids, through the
         // canonical id→name lookup (remove_labels' policy): the ids are node
@@ -158,7 +158,7 @@ impl Graph {
         n.labels = self.interner.intern_label_set(&kept);
         // The edited live view is in hand: hand it to the map before it
         // moves into the version chain (the canonical completion arm).
-        self.finish_node_edit(keys, id, Some(&n));
+        self.finish_node_edit(keys, Some(&n));
         self.put_node(id, n);
         self.bump_stats(|s| s.labels_removed += actually_removed.len() as i64);
         // The redo/dirty pair is guarded on the actually-mutated ids; the
