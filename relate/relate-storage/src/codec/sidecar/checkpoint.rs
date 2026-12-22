@@ -191,6 +191,8 @@ pub(in crate::codec) fn apply_journaled_delta(
     if !deletable.is_empty() {
         vfs.remove_files(&deletable)
             .map_err(|e| class.error(format!("removing files: {e}")))?;
+        crate::vfs::sync_parents(vfs, &deletable)
+            .map_err(|e| class.error(format!("syncing directory after deletes: {e}")))?;
     }
     atomic_write_batch(vfs, &to_write)?;
     prune_emptied_dirs(vfs, class, &deletable)?;
@@ -214,12 +216,29 @@ fn prune_emptied_dirs(vfs: &dyn Vfs, class: &FolderFiles<'_>, deleted: &[String]
             .then(b.cmp(a))
     });
     dirs.dedup();
+    let mut removed_dirs: BTreeSet<&str> = BTreeSet::new();
     for dir in dirs {
         if vfs.exists(dir)? && vfs.list_dir(dir)?.is_empty() {
             vfs.remove_dir_all(dir)
                 .map_err(|e| class.error(format!("removing empty directory {dir}: {e}")))?;
+            removed_dirs.insert(dir);
         }
     }
+    // Sync only surviving parent directories: a nested empty directory whose
+    // own parent was also pruned in this pass no longer exists on native VFS.
+    let surviving_dirs: Vec<&str> = removed_dirs
+        .iter()
+        .copied()
+        .filter(|dir| {
+            let parent = crate::vfs::virt_parent(dir).unwrap_or("");
+            !removed_dirs.contains(parent)
+        })
+        .collect();
+    crate::vfs::sync_parents(vfs, &surviving_dirs).map_err(|e| {
+        class.error(format!(
+            "syncing parent directory after pruning empty dirs: {e}"
+        ))
+    })?;
     Ok(())
 }
 

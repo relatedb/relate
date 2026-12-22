@@ -41,6 +41,17 @@ pub(in crate::codec) fn recover(target: &StoreTarget, family: &FolderFiles<'_>) 
     }
     if vfs.exists(JOURNAL_INTENT)? {
         let intent = read_intent(&*vfs, family)?;
+        let published = read_manifest(target, family)?;
+        // If the published manifest already equals this journal's intent,
+        // publication finished before the crash and only journal cleanup
+        // remained — never roll back vault files out from under it.
+        if published.as_ref().is_some_and(|manifest| {
+            manifest.checkpoint_lsn == intent.checkpoint_lsn
+                && manifest.commit_ts == intent.commit_ts
+                && manifest.files == intent.files
+        }) {
+            return clear(target, family);
+        }
         // The crashed checkpoint walked under the exclusion set its own
         // intent manifest records (ADR-0804) — the recovery walk
         // compiles the same set, so the roll-forward comparison sees
@@ -49,12 +60,12 @@ pub(in crate::codec) fn recover(target: &StoreTarget, family: &FolderFiles<'_>) 
         let files = VaultWalk::under(&*vfs, family, &exclusions).vault()?;
         if stats_drift(&vault_stats(&files), &intent, family).is_empty() {
             let paths: Vec<String> = intent.files.keys().cloned().collect();
-            let published = intent.with_recorded_mtimes(&*vfs, &paths)?;
-            write_manifest(&*vfs, family, &published)?;
+            let next = intent.with_recorded_mtimes(&*vfs, &paths)?;
+            write_manifest(&*vfs, family, &next)?;
         } else {
             let owned = Owned {
                 intent: &intent,
-                published: read_manifest(target, family)?,
+                published,
             };
             rollback(&*vfs, &owned, family)?;
         }
@@ -275,6 +286,8 @@ fn rollback(vfs: &dyn Vfs, owned: &Owned<'_>, class: &FolderFiles<'_>) -> Result
     if !to_remove.is_empty() {
         vfs.remove_files(&to_remove)
             .map_err(|e| class.error(format!("rolling back new files: {e}")))?;
+        crate::vfs::sync_parents(vfs, &to_remove)
+            .map_err(|e| class.error(format!("syncing directory after rollback: {e}")))?;
     }
     Ok(())
 }
@@ -303,11 +316,15 @@ fn journaled_files(vfs: &dyn Vfs, class: &FolderFiles<'_>) -> Result<BTreeMap<St
         JOURNAL_STAGED
     } else {
         collect_journaled(vfs, class, JOURNAL_DIR, "", &mut journaled)?;
-        // The journal's own records never restore into the store —
-        // rolling either back would write an engine-owned file into
-        // the user's store root.
+        // The journal's own records (and any atomic-write temp files left for
+        // them by a crash during staging or recovery) never restore into the
+        // store — rolling any of them back would write an engine-owned file
+        // into the user's store root.
         for record in [JOURNAL_INTENT, JOURNAL_PREIMAGE] {
-            journaled.remove(file_name(record));
+            let record_name = file_name(record);
+            journaled.retain(|name, _| {
+                name != record_name && !crate::vfs::is_temp_of(name, record_name)
+            });
         }
         JOURNAL_DIR
     };
@@ -343,7 +360,13 @@ fn collect_journaled(
     }
     for file in entries.files {
         let full = file.path;
-        let rel = virt_join(rel_dir, file_name(&full));
+        let name = file_name(&full);
+        // Atomic-write temporary files left inside the journal tree by a crash
+        // during staging or recovery are engine scratch, never store content.
+        if crate::vfs::is_temp_path(name) {
+            continue;
+        }
+        let rel = virt_join(rel_dir, name);
         out.insert(rel, read_to_vec(vfs, &full)?);
     }
     Ok(())
@@ -371,12 +394,19 @@ pub(super) fn stage_prepared(
     Ok(())
 }
 
-/// Remove the journal after a successful checkpoint.
+/// Remove the journal after a successful checkpoint, syncing the engine
+/// directory so the removal cannot reorder past a subsequent checkpoint's
+/// journal writes on power loss.
 pub(super) fn clear(target: &StoreTarget, class: &FolderFiles<'_>) -> Result<()> {
     let vfs = target.vfs();
     if vfs.exists(JOURNAL_DIR)? {
         vfs.remove_dir_all(JOURNAL_DIR)
             .map_err(|e| class.error(format!("removing checkpoint journal: {e}")))?;
+        vfs.sync_dir(ENGINE_DIR).map_err(|e| {
+            class.error(format!(
+                "syncing engine directory after clearing checkpoint journal: {e}"
+            ))
+        })?;
     }
     Ok(())
 }

@@ -261,9 +261,14 @@ impl<'a> FolderFiles<'a> {
     }
 
     /// Whether `path` is one of the codec's selected files.
+    /// Generated views are never guarded files, even when a journal's
+    /// pre-image names them (ADR-0406 §5).
     fn is_selected(&self, path: &str) -> bool {
+        if self.codec().info().is_view(path) {
+            return false;
+        }
         match &self.selection {
-            Selection::Candidates => !self.codec().info().is_view(path),
+            Selection::Candidates => true,
             Selection::Chosen(chosen) => chosen.contains(path),
         }
     }
@@ -281,6 +286,7 @@ impl<'a> FolderFiles<'a> {
         if let Selection::Chosen(chosen) = &self.selection {
             paths.extend(chosen.iter().cloned());
         }
+        paths.retain(|path| !self.is_view(path));
         recover(
             target,
             &FolderFiles::new(

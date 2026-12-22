@@ -573,6 +573,27 @@ pub(crate) fn is_temp_of(entry: &str, dest: &str) -> bool {
         .is_some_and(is_lower_hex_32)
 }
 
+/// Whether `entry` carries the exact [`temp_path`] suffix (`<non-empty>.tmp-<32hex>`)
+/// for any destination name.
+pub(crate) fn is_temp_path(entry: &str) -> bool {
+    entry
+        .rsplit_once(TEMP_MARK)
+        .is_some_and(|(stem, hex)| !stem.is_empty() && is_lower_hex_32(hex))
+}
+
+/// Sync each distinct parent directory of `paths` in sorted order so removals
+/// or renames inside those directories become durable before the next step.
+pub(crate) fn sync_parents<P: AsRef<str>>(vfs: &dyn Vfs, paths: &[P]) -> Result<()> {
+    let parents: std::collections::BTreeSet<&str> = paths
+        .iter()
+        .map(|path| virt_parent(path.as_ref()).unwrap_or(""))
+        .collect();
+    for parent in parents {
+        vfs.sync_dir(parent)?;
+    }
+    Ok(())
+}
+
 fn cleanup_temp(vfs: &dyn Vfs, tmp: &str, original: Error) -> Error {
     // A failing rename can have published the inode already (notably Bundle).
     // Never remove the destination; touch the temp only if it still exists.
