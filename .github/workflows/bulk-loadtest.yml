@@ -56,6 +56,7 @@ jobs:
   bulk-loadtest:
     name: Autocommit ladder (per durability mode)
     runs-on: ${{ inputs.runner || vars.LOADTEST_RUNNER }}
+    timeout-minutes: 25
     env:
       BASELINE_ENV: docker
       # The recipe's /tmp is tmpfs; /work is the bind-mounted checkout on

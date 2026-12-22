@@ -39,6 +39,7 @@ jobs:
   measure:
     name: "Spec harness (merge run: coverage + baseline)"
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       # Depth 2: the docs-only detection diffs HEAD~1..HEAD (the
       # squash-merge against the tree it landed on).

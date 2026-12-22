@@ -56,6 +56,7 @@ jobs:
     name: LDBC SF0.1 full latency suite
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '30 3 * * *'
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     # Checkout is the only token use; the SF0.1 extract fetch and the
     # report upload need no scopes.
     permissions:
@@ -113,6 +114,7 @@ jobs:
     name: Memory controls full calibration
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '30 3 * * *'
     runs-on: ${{ vars.LOADTEST_RUNNER }}
+    timeout-minutes: 60
     permissions:
       actions: read
       contents: read
@@ -188,6 +190,7 @@ jobs:
     name: Memory shape
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '30 3 * * *'
     runs-on: ${{ vars.LOADTEST_RUNNER }}
+    timeout-minutes: 40
     permissions:
       actions: read
       contents: read
@@ -266,6 +269,7 @@ jobs:
     name: Docker image build + smoke (ADR-0128)
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '30 3 * * *'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     # Checkout plus `make docker`'s pinned sccache-release fetch through
     # the API with the job token.
     permissions:
@@ -332,6 +336,7 @@ jobs:
     name: Full-scale dataset fixtures (RELATE_FULL_DATA=1)
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '30 3 * * *'
     runs-on: ubuntu-latest
+    timeout-minutes: 70
     # Checkout is the only token use.
     permissions:
       contents: read
@@ -386,6 +391,7 @@ jobs:
     name: Open churn peak RSS (ADR-0664)
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '30 3 * * *'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -408,6 +414,7 @@ jobs:
     name: Baseline image drift (Docker Hub vs the pins)
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '30 3 * * *'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
       issues: write
@@ -428,6 +435,7 @@ jobs:
     name: WASM full (browser smokes + release bundle)
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '17 */6 * * *'
     runs-on: ubuntu-latest
+    timeout-minutes: 65
     # Checkout plus the wasm-toolchain release download the
     # setup action fetches through the API with the job token.
     permissions:
@@ -505,6 +513,7 @@ jobs:
     name: OS sweep (${{ matrix.os }})
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '17 */6 * * *'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 195
     # Checkout is the only token use.
     permissions:
       contents: read

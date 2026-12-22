@@ -225,6 +225,7 @@ jobs:
   registry-owner:
     name: Canonical registry owner
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       sha: ${{ steps.resolve.outputs.sha }}
     steps:
@@ -289,6 +290,7 @@ jobs:
     # main; a branch dispatch stops here even before the environment).
     if: github.ref == 'refs/heads/main' && inputs.pypi
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     # Publishes run in the `release` environment: its deployment branch
     # rule (main only) stops a write-access collaborator from publishing
     # with the registry's trust from a dispatched branch. No required
@@ -375,6 +377,7 @@ jobs:
     # Main-only like every publish job (see pypi).
     if: github.ref == 'refs/heads/main' && inputs.npm
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     # Publishes run in the `release` environment: its deployment branch
     # rule (main only) stops a write-access collaborator from publishing
     # with the registry's trust from a dispatched branch. No required
@@ -448,6 +451,7 @@ jobs:
     # Main-only like every publish job (see pypi).
     if: github.ref == 'refs/heads/main' && inputs.npm
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     # Publishes run in the `release` environment: its deployment branch
     # rule (main only) stops a write-access collaborator from publishing
     # with the registry's trust from a dispatched branch. No required
@@ -509,6 +513,7 @@ jobs:
     needs: registry-owner
     if: github.ref == 'refs/heads/main' && inputs.crates-io
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     outputs:
@@ -594,6 +599,7 @@ jobs:
     # registry, so an interrupted run can be re-dispatched to finish.
     if: github.ref == 'refs/heads/main' && inputs.crates-io
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     # Publishes run in the `release` environment: its deployment branch
     # rule (main only) stops a write-access collaborator from publishing
     # with the registry's trust from a dispatched branch. No required
@@ -720,6 +726,7 @@ jobs:
     # Main-only like every publish job (see pypi).
     if: github.ref == 'refs/heads/main' && inputs.nuget
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     # Publishes run in the `release` environment: its deployment branch
     # rule (main only) stops a write-access collaborator from publishing
     # with the registry's trust from a dispatched branch. No required
@@ -858,6 +865,7 @@ jobs:
     needs: registry-owner
     if: github.ref == 'refs/heads/main' && inputs.maven
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment: release
     permissions:
       contents: read
@@ -1040,6 +1048,7 @@ jobs:
     # REPO_GPG_KEY, so it declares the same ref gate and environment binding.
     if: github.ref == 'refs/heads/main' && inputs.repo-signing-dry-run
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     environment: release
     steps:
       - name: Patch CVE-2026-111943 (eMudhra CA compromise)
@@ -1095,6 +1104,7 @@ jobs:
     # is skipped.
     if: github.ref == 'refs/heads/main' && inputs.chocolatey
     runs-on: windows-latest
+    timeout-minutes: 5
     environment: release
     permissions:
       contents: read

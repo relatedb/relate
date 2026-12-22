@@ -45,6 +45,7 @@ jobs:
     # class; an empty input freezes on the variable — the same class every
     # CI stamping lane runs on, so the default freeze is always comparable.
     runs-on: ${{ inputs.runner || vars.LOADTEST_RUNNER }}
+    timeout-minutes: 360
     env:
       BASELINE_FREEZE_SOURCE: ci
       BASELINE_RUNNER: github-actions:${{ inputs.runner || vars.LOADTEST_RUNNER }}

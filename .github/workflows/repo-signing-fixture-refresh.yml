@@ -30,6 +30,7 @@ jobs:
   refresh:
     name: Re-sign the committed fixture with the repository signing key
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment: release
     outputs:
       stale: ${{ steps.check.outputs.stale }}

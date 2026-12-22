@@ -83,6 +83,7 @@ jobs:
     # PR-ref scoped). The paid 4-core class stays free for the
     # compile-bound lanes it exists for.
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       # No stored credentials: this checkout is never used to push, and
       # the comment step passes github.token explicitly (ADR-0482 §5,
@@ -404,6 +405,7 @@ jobs:
                              # rides the merge lane, which never runs
                              # PR-authored code)
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       # The artifact may legitimately not exist (a docs-only run, a
       # harness failure before the report): the download step tolerates

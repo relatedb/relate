@@ -52,6 +52,7 @@ jobs:
   release-owner:
     name: Canonical release owner
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Patch CVE-2026-111943 (eMudhra CA compromise)
         if: runner.os == 'Linux'
@@ -90,6 +91,7 @@ jobs:
     name: Resolve package
     needs: release-owner
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       name: ${{ steps.package.outputs.name }}
       version: ${{ steps.package.outputs.version }}
@@ -196,6 +198,7 @@ jobs:
     name: Test first-party child crates
     needs: resolve
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Patch CVE-2026-111943 (eMudhra CA compromise)
         if: runner.os == 'Linux'
@@ -260,6 +263,7 @@ jobs:
     name: Build (${{ matrix.os }}-${{ matrix.arch }})
     needs: resolve
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     strategy:
       # The channel's platform scope (ADR-0068 via ADR-0431 §1):
       # macOS and Linux, amd64 and arm64 — no Windows row to build.
@@ -345,6 +349,7 @@ jobs:
     name: Pack tarballs
     needs: [resolve, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Patch CVE-2026-111943 (eMudhra CA compromise)
         if: runner.os == 'Linux'
@@ -418,6 +423,7 @@ jobs:
     name: Tag release
     needs: [resolve, build, pack, test]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: write
     steps:
@@ -458,6 +464,7 @@ jobs:
     name: Create Release
     needs: [resolve, tag]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: write
     steps:

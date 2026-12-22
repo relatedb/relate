@@ -7,6 +7,8 @@ on:
       # The CI gate's needs list is pinned against ci.yml's jobs
       # (test_ci_gate.py): a ci.yml-only edit must run it (ADR-0976).
       - ".github/workflows/ci.yml"
+      # Every workflow job carries a timeout (test_workflow_timeouts.py).
+      - ".github/workflows/*.yml"
       - "scripts/**"
       - "Makefile"
       - "surfaces/relate-cli/tests/fixtures/releases.json"
@@ -59,6 +61,7 @@ permissions:
 jobs:
   bats:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Patch CVE-2026-111943 (eMudhra CA compromise)
         if: runner.os == 'Linux'
@@ -101,6 +104,8 @@ jobs:
         run: python3 scripts/tests/test_non_vortex_features.py
       - name: Check the CI gate job (needs list and workflow-only verdict)
         run: python3 scripts/tests/test_ci_gate.py
+      - name: Check every workflow job runs in a timebox
+        run: python3 scripts/tests/test_workflow_timeouts.py
 
       - name: Check releases.json skeleton contract
         run: python3 scripts/compare-releases-json-skeletons.py
@@ -138,6 +143,7 @@ jobs:
   winget-manifests:
     name: winget manifest validation
     runs-on: windows-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,6 +163,7 @@ jobs:
 
   stellar-tools:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Patch CVE-2026-111943 (eMudhra CA compromise)
         if: runner.os == 'Linux'

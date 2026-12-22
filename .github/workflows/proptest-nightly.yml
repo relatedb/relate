@@ -45,6 +45,7 @@ jobs:
   in-memory:
     name: proptest in-memory (PROPTEST_CASES=10000)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     # Checkout is the only token use; the regression-file artifacts
     # upload on the runtime token.
     permissions:
@@ -109,6 +110,7 @@ jobs:
   recovery:
     name: proptest recovery, fsync-bound (PROPTEST_CASES=1024)
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     # Checkout is the only token use; the regression-file artifacts
     # upload on the runtime token.
     permissions:
@@ -189,6 +191,7 @@ jobs:
   perturbation:
     name: perturbation gates (rotating seed)
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:

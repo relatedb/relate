@@ -188,6 +188,18 @@ failing-id gate does.
 - Before churning code on a finding, check it against the tree: a ledger
   can re-report a resolved finding.
 
+## Job timeouts
+
+Every job of every workflow sets `timeout-minutes` (AGENTS.md: every
+long-running command runs in a timebox; `scripts/tests/test_workflow_timeouts.py`
+fails a job without one). The value is three times the largest duration in
+recent successful runs, rounded up to 5 minutes, minimum 5 and at most
+GitHub's 360. A job that reports `cancelled` after reaching its limit hung: open
+its log, find the step it stopped in and investigate the hang. Never raise the
+limit to make a run pass; a job that legitimately grew slower gets a new
+measurement and a stated reason in the PR. A new job copies the sizing rule
+and cites its measured durations in the PR body.
+
 ## Performance
 
 The per-PR `query-latency` job is advisory. GitHub runner CPUs vary, so
