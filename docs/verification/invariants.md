@@ -118,10 +118,15 @@ Checks:
   publish at the tip). A power-cut transition (pessimistic image, every
   barriered commit survives) and a kill inside an append, a sync or a
   rotation (reopen on the Kill image: LSN one before or after, never a
-  torn frame) end the segment-layout comparison. The relaxed rotation is
-  not drawn (its listed defects compose into images no expected-failure
-  entry admits); a checkpoint's own publication is not killed here (the
-  crash model covers it).
+  torn frame) end the segment-layout comparison. A kill inside a
+  checkpoint's publication or recycle leaves the pin at the old value or
+  the new one (the manifest publication is atomic): the harness reads the
+  real pin from the recovered store, asserts it is one of the two, and
+  holds every later comparison to it; the commits above it and the LSN
+  survive either way. A proof test plants a model that insists the pin
+  advanced, and one that insists it did not, and shows a fixed seed
+  catches each. The relaxed rotation is not drawn (its listed defects
+  compose into images no expected-failure entry admits).
 - `relate/relate-storage/tests/recovery_crash_exhaustive` (bounded-exhaustive
   crash model, ADR-0966): every crash image of every step sequence up to
   depth N, recovery against the model's own record; the cut tier continues

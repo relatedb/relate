@@ -31,7 +31,7 @@
 
 mod proptest_support;
 
-use proptest_support::wal_model::WalStateMachineTest;
+use proptest_support::wal_model::{ModelFlaw, WalStateMachineTest};
 
 /// Upper bound on the number of transitions in a single case. Long enough to
 /// hit multi-rotation, checkpoint, and reload sequences; short enough to keep
@@ -91,7 +91,7 @@ fn a_power_cut_compares_every_commit_above_the_pin() {
 /// a rotated segment, a barrier, a rotation of a segment holding records).
 #[test]
 fn a_kill_budget_is_always_spent_inside_its_step() {
-    use proptest_support::wal_model::{APPEND_CALLS, ROTATE_CALLS, SYNC_CALLS};
+    use proptest_support::wal_model::{APPEND_CALLS, CHECKPOINT_CALLS, ROTATE_CALLS, SYNC_CALLS};
     use relate_executor::RedoOp;
     use relate_storage::{MemoryVfs, Vfs, Wal};
     use relate_test_support::crash_vfs::CrashVfs;
@@ -99,7 +99,7 @@ fn a_kill_budget_is_always_spent_inside_its_step() {
 
     let crash = CrashVfs::over(Arc::new(MemoryVfs::new()), true);
     let vfs: Arc<dyn Vfs> = Arc::clone(&crash) as _;
-    let mut wal = Wal::open(vfs, "wal", 0).expect("open");
+    let mut wal = Wal::open(Arc::clone(&vfs), "wal", 0).expect("open");
     let node = |id| {
         vec![RedoOp::CreateNode {
             id,
@@ -132,8 +132,87 @@ fn a_kill_budget_is_always_spent_inside_its_step() {
         "{appends:?}"
     );
     assert!(sync >= SYNC_CALLS, "{sync}");
+    // A checkpoint: the publication and the recycle, with segments to drop
+    // and without (the pin at the tip), and twice over the same store.
+    let target = relate_storage::StoreTarget::from_vfs(Arc::clone(&vfs));
+    let mut checkpoints = Vec::new();
+    for _ in 0..2 {
+        let pin = wal.checkpoint_pin().0;
+        relate_storage::checkpoint_with_lsn(&target, &relate_executor::Graph::default(), pin, None)
+            .expect("checkpoint");
+        wal.recycle(pin).expect("recycle");
+        checkpoints.push(calls());
+    }
+    assert!(
+        checkpoints.iter().all(|made| *made >= CHECKPOINT_CALLS),
+        "{checkpoints:?}"
+    );
     assert!(
         rotate.min(rotate_again) >= ROTATE_CALLS,
         "{rotate} {rotate_again}"
     );
+}
+
+/// The transitions a proof run replays: all of them, or without the kill
+/// inside a checkpoint (the vocabulary before that step existed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Vocabulary {
+    Full,
+    WithoutKilledCheckpoint,
+}
+
+/// Replay generated sequences against a real `Wal`, with `flaw` planted in
+/// the model, on a fixed seed and case count. `Err` carries the failure the
+/// runner reports (the minimal sequence and the assertion text).
+fn proof_run(flaw: ModelFlaw, vocabulary: Vocabulary) -> Result<(), String> {
+    use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
+    use proptest_state_machine::{ReferenceStateMachine, StateMachineTest};
+    use proptest_support::wal_model::{apply_flawed, KilledStep, WalReferenceModel, WalTransition};
+
+    let config = Config {
+        cases: 256,
+        rng_seed: RngSeed::Fixed(0x5eed_0268),
+        failure_persistence: None,
+        ..Config::default()
+    };
+    let mut runner = TestRunner::new_with_rng(
+        config,
+        proptest::test_runner::TestRng::from_seed(RngAlgorithm::default(), &[7; 32]),
+    );
+    let strategy = WalReferenceModel::sequential_strategy(1..=MAX_TRANSITIONS);
+    runner
+        .run(&strategy, |(initial, transitions, _)| {
+            let mut model = initial;
+            let mut sut = WalStateMachineTest::init_test(&model);
+            for transition in transitions {
+                let skipped =
+                    matches!(transition, WalTransition::Killed(KilledStep::Checkpoint, _))
+                        && vocabulary == Vocabulary::WithoutKilledCheckpoint;
+                if skipped {
+                    continue;
+                }
+                model = apply_flawed(model, &transition, flaw);
+                sut = WalStateMachineTest::apply(sut, &model, transition);
+                WalStateMachineTest::check_invariants(&sut, &model);
+            }
+            Ok(())
+        })
+        .map_err(|failure| failure.to_string())
+}
+
+/// The kill inside a checkpoint reaches both outcomes of the publication: a
+/// model that insists the pin advanced, and one that insists it did not, are
+/// each caught (the honest model passes the same seed). Neither flaw can be
+/// planted without the step, so the old vocabulary passes them: the step, not
+/// the sequence length, is what exposes a wrong model of the publication.
+#[test]
+fn a_killed_checkpoint_exposes_a_model_that_decides_the_pin() {
+    proof_run(ModelFlaw::None, Vocabulary::Full).expect("the honest model passes the seed");
+    for flaw in [ModelFlaw::PinAlwaysAdvances, ModelFlaw::PinNeverAdvances] {
+        let failure = proof_run(flaw, Vocabulary::Full)
+            .expect_err("a model that decides the pin is caught by a killed checkpoint");
+        eprintln!("{flaw:?}: {failure}");
+        proof_run(flaw, Vocabulary::WithoutKilledCheckpoint)
+            .expect("without the step the flaw is never planted");
+    }
 }

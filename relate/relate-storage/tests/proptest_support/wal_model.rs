@@ -38,7 +38,7 @@
 //! | `Checkpoint` | [`Wal::checkpoint_pin`], `checkpoint_with_lsn` (a real publication), [`Wal::recycle`] | closes/recycles closed segments |
 //! | `Reload` | [`Wal::open`] over the same VFS | recomputes the open-segment record count |
 //! | `PowerCut` | pessimistic power-loss image, reopened | every commit survives; the file layout becomes unknown |
-//! | `Killed(step, n)` | `step` with the process killed after `n` mutating calls, then reopened | the step's effect, then a `Reload` |
+//! | `Killed(step, n)` | `step` with the process killed after `n` mutating calls, then reopened | the step's effect, then a `Reload`; a killed checkpoint leaves the pin at either of two values |
 //!
 //! **Reachable vs approximated.** `AppendCommit`, `Rotate`, and `Sync` are
 //! driven verbatim. `Checkpoint` publishes a real checkpoint through
@@ -66,7 +66,19 @@
 //! the file layout is no longer predicted after a kill (like after a cut). The
 //! budget is drawn below the step's measured call count, so the process always
 //! dies inside the step and the harness asserts it did. The one kill the
-//! model does not draw is a checkpoint's publication.
+//! model drew in an earlier revision is a checkpoint's publication; it is drawn
+//! now (see below).
+//!
+//! **A kill inside a checkpoint.** `Killed(Checkpoint, n)` kills the process
+//! in the checkpoint's publication and recycle (the rotation a checkpoint
+//! after a cut starts with runs first, unkilled). The manifest's publication
+//! is atomic, so the pin the restart finds is either the old one or the new
+//! one, and which is decided by the image, not by the model. The model keeps
+//! both as candidates; the harness reads the real pin from the recovered store
+//! (the way `open_store` locates it), asserts it is one of them, reopens the
+//! WAL at it, and holds every later comparison to it. Acknowledged commits
+//! and the committed prefix survive either way: the digest above the real pin
+//! and the LSN are compared in full, and the layout stays unpredicted.
 //!
 //! **Not drawn: the relaxed rotation.** `Wal::rotate_relaxed` is left to the
 //! crash model's exhaustive tiers: its two listed defects (H1's hole, H7's
@@ -129,8 +141,8 @@ pub enum WalTransition {
     Killed(KilledStep, usize),
 }
 
-/// The steps a kill can interrupt: a checkpoint's publication is not killed
-/// mid-way, and a reload or a cut is not a step that writes.
+/// The steps a kill can interrupt: a reload or a cut is not a step that
+/// writes.
 #[derive(Clone, Debug)]
 pub enum KilledStep {
     /// A commit append and its barrier.
@@ -139,6 +151,8 @@ pub enum KilledStep {
     Sync,
     /// A rotation.
     Rotate,
+    /// A checkpoint's publication and recycle.
+    Checkpoint,
 }
 
 /// The fewest mutating VFS calls each killable step makes (measured from a
@@ -146,10 +160,24 @@ pub enum KilledStep {
 /// kill budget is drawn below them, so the process always dies inside the
 /// step: the model can then say the layout is unpredicted without knowing the
 /// budget. A commit append is three writes and a barrier, a barrier one sync,
-/// a rotation (of a segment holding records) four calls.
+/// a rotation (of a segment holding records) four calls, a checkpoint's
+/// publication and recycle nine.
 pub const APPEND_CALLS: usize = 4;
 pub const SYNC_CALLS: usize = 1;
 pub const ROTATE_CALLS: usize = 4;
+pub const CHECKPOINT_CALLS: usize = 9;
+
+/// A flaw a proof test plants in the reference model, to show the suite
+/// notices it. Production runs use [`ModelFlaw::None`] only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelFlaw {
+    /// The honest model.
+    None,
+    /// After a killed checkpoint the model insists the pin advanced.
+    PinAlwaysAdvances,
+    /// After a killed checkpoint the model insists the pin did not move.
+    PinNeverAdvances,
+}
 
 /// The policy a cut image is built under: syncing a file persists its entry.
 const CUT_POLICY: CrashPolicy = CrashPolicy::pessimistic(EntryDurability::FileSyncPersists);
@@ -263,6 +291,9 @@ pub struct WalModelState {
     recycled_upto: u64,
     /// LSN pinned by the most recent checkpoint; the value `Reload` reopens at.
     checkpoint_lsn: u64,
+    /// Other pins a killed checkpoint may have left (the new pin, beside
+    /// `checkpoint_lsn`, the old one); empty once a checkpoint completes.
+    pin_alternatives: Vec<u64>,
     /// False after a power cut: segment files, the replay-from-0 digest and
     /// the closed-segment flag are no longer predicted.
     layout_known: bool,
@@ -279,6 +310,7 @@ impl WalModelState {
             last_rotate_lsn: 0,
             recycled_upto: 0,
             checkpoint_lsn: 0,
+            pin_alternatives: Vec::new(),
             layout_known: true,
         }
     }
@@ -294,11 +326,11 @@ impl WalModelState {
     /// are not compared. Everything above the pin is still compared in full (a
     /// cut that lost one changes the digest and the LSN), which
     /// `a_power_cut_compares_every_commit_above_the_pin` records.
-    fn ops_on_disk(&self) -> Vec<RedoOp> {
+    fn ops_on_disk(&self, pin: u64) -> Vec<RedoOp> {
         let above = if self.layout_known {
             self.recycled_upto
         } else {
-            self.checkpoint_lsn
+            pin
         };
         self.commits
             .iter()
@@ -330,9 +362,15 @@ impl WalModelState {
 
     /// The canonical snapshot this state predicts.
     pub fn canonical(&self) -> CanonicalWalState {
+        self.canonical_at(self.checkpoint_lsn)
+    }
+
+    /// The canonical snapshot with the pin the recovered store really holds,
+    /// one of [`WalModelState::pin_candidates`].
+    pub fn canonical_at(&self, pin: u64) -> CanonicalWalState {
         CanonicalWalState {
             lsn: self.lsn,
-            op_digest: op_digest(&self.ops_on_disk()),
+            op_digest: op_digest(&self.ops_on_disk(pin)),
             segments: self.layout_known.then_some(self.segments),
         }
     }
@@ -342,9 +380,12 @@ impl WalModelState {
         self.layout_known
     }
 
-    /// The LSN the next `Reload` or cut reopens at.
-    pub fn checkpoint_lsn(&self) -> u64 {
-        self.checkpoint_lsn
+    /// The pins the published checkpoint may hold: exactly one unless a kill
+    /// inside a checkpoint left the publication undecided.
+    pub fn pin_candidates(&self) -> Vec<u64> {
+        let mut pins = vec![self.checkpoint_lsn];
+        pins.extend(&self.pin_alternatives);
+        pins
     }
 }
 
@@ -371,6 +412,8 @@ impl ReferenceStateMachine for WalReferenceModel {
             .prop_map(|(ops, after)| WalTransition::Killed(KilledStep::Append(ops), after));
         let kill_sync =
             (0..SYNC_CALLS).prop_map(|after| WalTransition::Killed(KilledStep::Sync, after));
+        let kill_checkpoint = (0..CHECKPOINT_CALLS)
+            .prop_map(|after| WalTransition::Killed(KilledStep::Checkpoint, after));
         if state.layout_known {
             // A rotation of an empty segment is a no-op: no call to kill in.
             let kill_rotate = if state.open_commits > 0 {
@@ -389,6 +432,7 @@ impl ReferenceStateMachine for WalReferenceModel {
                 1 => Just(WalTransition::PowerCut),
                 1 => kill_append,
                 1 => kill_sync,
+                1 => kill_checkpoint,
                 1 => kill_rotate,
             ]
             .boxed()
@@ -403,12 +447,24 @@ impl ReferenceStateMachine for WalReferenceModel {
                 1 => Just(WalTransition::Reload),
                 1 => kill_append,
                 1 => kill_sync,
+                1 => kill_checkpoint,
             ]
             .boxed()
         }
     }
 
-    fn apply(mut state: Self::State, transition: &Self::Transition) -> Self::State {
+    fn apply(state: Self::State, transition: &Self::Transition) -> Self::State {
+        apply_flawed(state, transition, ModelFlaw::None)
+    }
+}
+
+/// [`WalReferenceModel::apply`] with `flaw` planted, for the proof tests.
+pub fn apply_flawed(
+    mut state: WalModelState,
+    transition: &WalTransition,
+    flaw: ModelFlaw,
+) -> WalModelState {
+    {
         match transition {
             WalTransition::AppendCommit(ops) => {
                 // Store the ops as the WAL codec would return them, so the
@@ -421,6 +477,7 @@ impl ReferenceStateMachine for WalReferenceModel {
             WalTransition::Sync => {}
             WalTransition::Rotate => state.rotate(),
             WalTransition::Checkpoint if !state.layout_known => {
+                state.pin_alternatives.clear();
                 // After a cut the latest closed segment is not predicted, so
                 // the harness rotates and publishes at the tip: the log holds
                 // nothing above the pin once it is recycled.
@@ -429,6 +486,7 @@ impl ReferenceStateMachine for WalReferenceModel {
                 state.recycled_upto = state.lsn;
             }
             WalTransition::Checkpoint => {
+                state.pin_alternatives.clear();
                 // `checkpoint_pin` reports the latest closed segment's LSN, or
                 // the whole log when nothing is closed. `recycle` then drops
                 // every closed segment (all of them are at or below the pin),
@@ -449,9 +507,33 @@ impl ReferenceStateMachine for WalReferenceModel {
                 // only observable is the file layout), then the restart.
                 match step {
                     KilledStep::Append(ops) => {
-                        state = Self::apply(state, &WalTransition::AppendCommit(ops.clone()));
+                        state =
+                            apply_flawed(state, &WalTransition::AppendCommit(ops.clone()), flaw);
                     }
                     KilledStep::Sync | KilledStep::Rotate => {}
+                    KilledStep::Checkpoint => {
+                        // The publication is atomic: the pin is the old one
+                        // or the new one, and the image decides. The new one
+                        // is what the completed checkpoint would pin.
+                        let old = state.pin_candidates();
+                        let done = apply_flawed(state.clone(), &WalTransition::Checkpoint, flaw);
+                        let new = done.checkpoint_lsn;
+                        match flaw {
+                            ModelFlaw::None => {
+                                state.checkpoint_lsn = *old.iter().min().expect("a pin");
+                                state.pin_alternatives = old
+                                    .into_iter()
+                                    .chain([new])
+                                    .filter(|pin| *pin != state.checkpoint_lsn)
+                                    .collect();
+                            }
+                            ModelFlaw::PinAlwaysAdvances => {
+                                state.checkpoint_lsn = new;
+                                state.pin_alternatives.clear();
+                            }
+                            ModelFlaw::PinNeverAdvances => {}
+                        }
+                    }
                 }
                 state.reload();
                 // A torn frame makes the reopen start a fresh segment, and
@@ -478,6 +560,8 @@ pub struct WalSut {
     target: StoreTarget,
     prefix: String,
     checkpoint_lsn: u64,
+    /// Whether a kill or a cut made the segment layout unpredicted.
+    layout_lost: bool,
     wal: Wal,
 }
 
@@ -492,6 +576,7 @@ pub fn init_wal_sut() -> WalSut {
         vfs,
         prefix: WAL_PREFIX.to_string(),
         checkpoint_lsn: 0,
+        layout_lost: false,
         wal,
     }
 }
@@ -505,6 +590,19 @@ impl WalSut {
     fn reopen(&mut self) {
         self.wal = Wal::open(Arc::clone(&self.vfs), &self.prefix, self.checkpoint_lsn)
             .expect("reopen WAL over the same VFS");
+    }
+
+    /// The pin a checkpoint publishes at: the latest closed segment's LSN while
+    /// the layout is predicted, else the tip after a rotation.
+    fn checkpoint_pin(&mut self) -> u64 {
+        if self.layout_lost {
+            self.wal
+                .rotate()
+                .expect("rotate on a memory WAL never fails");
+            self.wal.lsn
+        } else {
+            self.wal.checkpoint_pin().0
+        }
     }
 
     /// Publish a checkpoint at `pin`, read the published LSN back, and
@@ -526,16 +624,39 @@ impl WalSut {
     /// step.
     fn killed(&mut self, step: KilledStep, after: usize, post: &WalModelState) {
         let before = self.wal.lsn;
+        // A checkpoint after a kill or a cut rotates first, outside the
+        // kill, and pins the tip, as the plain step does; only the
+        // publication and the recycle are drawn.
+        let pin = matches!(step, KilledStep::Checkpoint).then(|| self.checkpoint_pin());
         self.crash.arm_crash_after(after);
         let (lsn, outcome) = match &step {
             KilledStep::Append(ops) => (post.lsn, self.wal.append_commit(post.lsn, ops)),
             KilledStep::Sync => (before, self.wal.sync()),
             KilledStep::Rotate => (before, self.wal.rotate().map(|_| 0)),
+            KilledStep::Checkpoint => {
+                let pin = pin.expect("a killed checkpoint has its pin");
+                let done = checkpoint_with_lsn(&self.target, &Graph::default(), pin, None)
+                    .and_then(|_| self.wal.recycle(pin));
+                (before, done.map(|_| 0))
+            }
         };
         let killed = self.crash.state() == CrashState::Dead;
         self.crash.revive();
         assert!(killed, "kill budget {after} outlived the step: {outcome:?}");
+        if matches!(step, KilledStep::Checkpoint) {
+            // The restart locates the persisted pin the way `open_store`
+            // does; the publication is atomic, so it is the old pin or the new.
+            self.checkpoint_lsn = published_checkpoint_lsn(&self.target)
+                .expect("the published LSN reads after the kill");
+            assert!(
+                post.pin_candidates().contains(&self.checkpoint_lsn),
+                "a kill inside a checkpoint left pin {}, not one of {:?}",
+                self.checkpoint_lsn,
+                post.pin_candidates()
+            );
+        }
         self.reopen();
+        self.layout_lost = true;
         match step {
             KilledStep::Append(ops) => {
                 // Suffix loss only: the commit is whole (the digest check
@@ -558,6 +679,12 @@ impl WalSut {
                 assert_eq!(
                     self.wal.lsn, before,
                     "a kill inside a rotation moved the LSN"
+                );
+            }
+            KilledStep::Checkpoint => {
+                assert_eq!(
+                    self.wal.lsn, before,
+                    "a kill inside a checkpoint moved the LSN"
                 );
             }
         }
@@ -598,14 +725,7 @@ impl StateMachineTest for WalStateMachineTest {
                     .expect("rotate on a memory WAL never fails");
             }
             WalTransition::Checkpoint => {
-                let pin = if ref_state.layout_known() {
-                    sut.wal.checkpoint_pin().0
-                } else {
-                    sut.wal
-                        .rotate()
-                        .expect("rotate on a memory WAL never fails");
-                    sut.wal.lsn
-                };
+                let pin = sut.checkpoint_pin();
                 sut.publish_and_recycle(pin);
             }
             WalTransition::Killed(step, after) => sut.killed(step, after, ref_state),
@@ -619,6 +739,7 @@ impl StateMachineTest for WalStateMachineTest {
                 sut.vfs = Arc::clone(&crash) as _;
                 sut.crash = crash;
                 sut.target = store_target(&sut.vfs);
+                sut.layout_lost = true;
                 sut.reopen();
             }
         }
@@ -626,25 +747,25 @@ impl StateMachineTest for WalStateMachineTest {
     }
 
     fn check_invariants(sut: &Self::SystemUnderTest, ref_state: &WalModelState) {
+        // The published checkpoint is the last pin (one of two after a kill
+        // inside a checkpoint), and a lower bound on what the log recovers to.
+        let published = published_checkpoint_lsn(&sut.target).expect("the published LSN reads");
+        assert!(
+            ref_state.pin_candidates().contains(&published),
+            "the published checkpoint LSN {published} is not the model's pin {:?}",
+            ref_state.pin_candidates()
+        );
         let actual = canonical_wal_state(
             &sut.wal,
             &*sut.vfs,
             &sut.prefix,
             ref_state.layout_known(),
-            ref_state.checkpoint_lsn(),
+            published,
         );
-        let expected = ref_state.canonical();
+        let expected = ref_state.canonical_at(published);
         assert_eq!(
             actual, expected,
             "WAL canonical state diverged from the reference model"
-        );
-        // The published checkpoint is the last pin, and a lower bound on what
-        // the log recovers to.
-        let published = published_checkpoint_lsn(&sut.target).expect("the published LSN reads");
-        assert_eq!(
-            published,
-            ref_state.checkpoint_lsn(),
-            "the published checkpoint LSN is not the model's pin"
         );
         assert!(
             published <= sut.wal.lsn,
