@@ -24,3 +24,5 @@ mod replay;
 mod transactions;
 #[path = "constraint_validation/type_message.rs"]
 mod type_message;
+#[path = "constraint_validation/write_paths.rs"]
+mod write_paths;
