@@ -11,7 +11,7 @@
 //    the table's depth N, each on a fresh process and instance (an overflow
 //    poisons the instance), under the node default host stack and under the
 //    480 KB calibration stack. The probe machinery is the shared
-//    `probe-runner.mjs`; its `budget` verdict is the budget's refusal. Which
+//    `probe-runner.mjs`; its `budget` verdict (`verdicts.mjs`) is the budget's refusal. Which
 //    cap fired (the budget or the depth 500) is untyped on the wire until the
 //    budget-typing work lands, so this test does not tell them apart itself.
 //  - a depth-500 row (UNION, NEXT and property chains: nearly free on the
@@ -31,7 +31,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CONSTRUCTS, budgetCap, isAccepted, pkg, probe } from "./probe-runner.mjs";
+import { CONSTRUCTS, budgetCap, pkg, probe } from "./probe-runner.mjs";
+import { isAccepted, refusedByBudget } from "./verdicts.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const target = process.env.CARGO_TARGET_DIR ?? join(here, "../../../target");
@@ -90,7 +91,8 @@ const boundary = (construct, tableDepth) => {
     const at = probe(construct, [cap], { stackKb });
     assert.ok(isAccepted(at), `${construct} at its cap ${cap}, stack ${stackKb}: ${at}`);
     for (const depth of [cap + 1, tableDepth]) {
-      assert.equal(probe(construct, [depth], { stackKb }), "budget", `${construct} at ${depth}, stack ${stackKb}`);
+      const v = probe(construct, [depth], { stackKb });
+      assert.ok(refusedByBudget(v), `${construct} at ${depth}, stack ${stackKb}: ${v}`);
     }
   }
 };

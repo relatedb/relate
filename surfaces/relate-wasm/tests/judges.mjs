@@ -4,7 +4,7 @@
 // failure ends with the remediation block: why it is a rule, how to fix, who
 // decides (the shape of scripts/remediation.py, the shared helper).
 import assert from "node:assert/strict";
-import { isAccepted } from "./probe-runner.mjs";
+import { isAccepted, refusedByBudget } from "./verdicts.mjs";
 
 /** The block a failing wasm gate ends with. */
 export function remediation(gate, rule, fix, escalate) {
@@ -62,7 +62,10 @@ export function assertConstructBudget(name, { cap, pinned, clean, deepest }) {
     Math.abs(cap - pinned) <= 1,
     `${name}: cap ${cap}, inventory ${pinned}${HOST_STACK_BLOCK}`,
   );
-  assert.ok(isAccepted(clean(cap)), `${name} at its cap ${cap}: ${clean(cap)}${HOST_STACK_BLOCK}`);
-  assert.equal(clean(cap + 1), "budget", `${name} at ${cap + 1}${HOST_STACK_BLOCK}`);
-  assert.equal(clean(deepest), "budget", `${name} at ${deepest}${HOST_STACK_BLOCK}`);
+  const atCap = clean(cap);
+  assert.ok(isAccepted(atCap), `${name} at its cap ${cap}: ${atCap}${HOST_STACK_BLOCK}`);
+  const pastCap = clean(cap + 1);
+  assert.ok(refusedByBudget(pastCap), `${name} at ${cap + 1}: ${pastCap}${HOST_STACK_BLOCK}`);
+  const atDeepest = clean(deepest);
+  assert.ok(refusedByBudget(atDeepest), `${name} at ${deepest}: ${atDeepest}${HOST_STACK_BLOCK}`);
 }

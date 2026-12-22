@@ -23,9 +23,9 @@ import {
   DEEPEST_NEST,
   HALF_STACK_KB,
   budgetCap,
-  isAccepted,
   probe,
 } from "./probe-runner.mjs";
+import { isAccepted, refusedByBudget } from "./verdicts.mjs";
 
 /** The host stack the budget must be clean at: the calibration stack less the margin. */
 const CLEAN_STACK_KB = HALF_STACK_KB - CLEAN_MARGIN_KB;
@@ -53,6 +53,6 @@ test("mixes of expression and body nesting at the budget edge hold, on a 440 KB 
     ["callInCase", 60, 60],
   ]) {
     const v = probe(name, [bodies, expressions], { stackKb: CLEAN_STACK_KB });
-    assert.ok(isAccepted(v) || v === "budget", `${name} ${bodies}/${expressions}: ${v}${HOST_STACK_BLOCK}`);
+    assert.ok(isAccepted(v) || refusedByBudget(v), `${name} ${bodies}/${expressions}: ${v}${HOST_STACK_BLOCK}`);
   }
 });

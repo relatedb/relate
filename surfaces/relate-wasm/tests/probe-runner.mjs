@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isAccepted, verdict } from "./verdicts.mjs";
 
 const here = fileURLToPath(import.meta.url);
 const repo = resolve(dirname(here), "../../..");
@@ -64,11 +65,8 @@ export const NESTS = {
 
 /**
  * Run `NESTS[name](...args)` in a fresh child under `--stack-size=stackKb` and
- * return its verdict: `ran` (no error), `parsed` (the statement parsed and
- * then failed a semantic or type check), `budget` (the host-stack budget's own
- * refusal), `error: <text>` (any other error: an invalid template, the native
- * depth cap, a storage error) or `THROW <text>` (the call threw: a trap or a
- * host overflow).
+ * return its verdict (see `verdicts.mjs`), or `THROW <text>` when the call threw:
+ * a trap or a host overflow.
  */
 export function probe(name, args = [], { stackKb = HALF_STACK_KB } = {}) {
   return spawnSync(
@@ -76,22 +74,6 @@ export function probe(name, args = [], { stackKb = HALF_STACK_KB } = {}) {
     [`--stack-size=${stackKb}`, here, "child", name, ...args.map(String)],
     { encoding: "utf8", env: { ...process.env, RELATE_WASM_PKG: pkg } },
   ).stdout.trim();
-}
-
-/** A verdict that means the statement parsed under the budget. */
-export const isAccepted = (v) => v === "ran" || v === "parsed";
-
-/** The verdict of one statement's error text (see [`probe`]). */
-function verdict(error) {
-  if (error === "") return "ran";
-  if (error.includes("host stack budget")) return "budget";
-  // An error after parsing finished (a type or semantic error of a template
-  // that is valid syntax) still proves the nest parsed; every other text
-  // (a parse error, the native depth cap, a storage or memory-limit error) is
-  // reported as itself and fails the test that expected a clean parse.
-  return /^(syntax error: (?!parse error)|type error: |IndexDoesNotExist)/.test(error)
-    ? "parsed"
-    : `error: ${error}`;
 }
 
 /**
