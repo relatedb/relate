@@ -80,8 +80,22 @@ that changes the lockfile, the toolchain or the tool pin warms that entry
 
 "Default" types are opened, synchronize and reopened. A path-filtered
 workflow does not run, and shows no check, when the PR touches none of its
-paths. CodeQL's "Analyze" checks come from the repository's code-scanning
-settings, not from a workflow file here.
+paths.
+
+## CodeQL
+
+`codeql.yml` (ADR-1022) runs CodeQL's advanced setup: a `changes` job and one
+`Analyze (<language>)` job per language, rust, python, actions, c-cpp,
+csharp, go, java-kotlin and javascript-typescript. On a pull request a
+language runs only when a changed file belongs to it, by the one table in
+`scripts/codeql_changes.py` (a docs-only PR runs none, a Rust-only PR runs
+only `Analyze (rust)`, a change to `codeql.yml` or the table runs all). A
+language that does not run shows as skipped. A push to `main`, the weekly
+schedule (Mondays, 04:23 UTC) and a manual dispatch run every language, so
+`main` keeps full coverage. The Rust analysis takes about 18 minutes (p50
+17.9, max 21.1 over recent runs); the other seven take one to two. Default
+setup must be off (Settings, Code security) for the analyses to upload; the
+two setups cannot both be on. No ruleset requires a CodeQL check.
 
 ## Seeing it in GitHub
 

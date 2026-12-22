@@ -810,6 +810,11 @@ test-workspace-lints-seeded:
 test-remediation-ci:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_remediation_ci.py
 
+## test-codeql-changes: scripts/codeql_changes.py and .github/workflows/codeql.yml stay
+##   one table: a job per language, each gated on its path output (ADR-1022)
+test-codeql-changes:
+	$(PYTHON) $(CURDIR)/scripts/tests/test_codeql_changes.py
+
 ## test-process-metrics: scripts/process_metrics.py on recorded and built replies
 ##   (no network): superseded is never red, main coverage and commits covered per
 ##   failing verdict, per-PR stage clamping, an unreadable endpoint fails the run
@@ -926,7 +931,7 @@ test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-rel
 	test-build-xcframework test-rename-residuals test-merge-test-binaries \
 	test-makefile-targets test-premerge-check test-premerge-arms \
 	test-load-perf-scripts test-perf-det-scripts test-pr-classify test-pr-review-map \
-	test-unchecked-invariants-scripts test-overfit-scripts
+	test-unchecked-invariants-scripts test-overfit-scripts test-codeql-changes
 
 VERSION ?= $(shell sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)
 
