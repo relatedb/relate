@@ -33,11 +33,15 @@ use std::sync::Mutex;
 
 use relate::test_opts::writable;
 use relate::{Database, OpenOptions, Value};
+use relate_test_support::rss_gate::peak_rss_verdict;
 use relate_test_support::sampling::process_peak_rss_bytes;
 use relate_test_support::{copy_dir_all, uri};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// Where the 2.0 bound was measured (the module docs carry the runs).
+const CALIBRATION: &str = "Linux arm64 1.71..1.89x, macOS arm64 1.57..1.78x";
 
 const STORES: usize = 12;
 const THREADS: usize = 4;
@@ -152,8 +156,7 @@ fn concurrent_open_churn_keeps_peak_rss_within_twice_the_held_state() {
         "peak_rss_bytes={peak} held_steady_state_bytes={held} ratio={:.3}",
         peak as f64 / held as f64
     );
-    assert!(
-        peak <= 2 * held,
-        "peak RSS {peak} exceeds twice the held steady state {held}"
-    );
+    if let Err(message) = peak_rss_verdict(peak, held, 2.0, CALIBRATION) {
+        panic!("{message}");
+    }
 }
