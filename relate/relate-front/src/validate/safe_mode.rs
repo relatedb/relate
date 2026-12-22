@@ -66,18 +66,11 @@ pub(crate) fn validate_statement_shape(
 
 /// One guardrail safe mode can enforce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    dead_code,
-    reason = "WholeStoreWrite runs in relate-planner (ADR-1009)"
-)]
 pub(crate) enum SafetyFeature {
     /// Guardrail 1: label-less new nodes.
     LabelLessCreate,
     /// Guardrail 2: unbounded reads.
     UnboundedRead,
-    /// Guardrail 3: whole-store writes (provenance analysis in `relate-planner`,
-    /// ADR-1009).
-    WholeStoreWrite,
 }
 
 /// The per-guardrail check signature.
