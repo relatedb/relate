@@ -197,6 +197,11 @@ pub struct Model {
     pub graph_json: Vec<(Vec<u8>, u64)>,
     /// Trace length at the start of each live restart's open.
     pub restarts: Vec<usize>,
+    /// Trace length right after each step the caller saw return `Ok`. A
+    /// barrier acknowledges its commits only once the call that issued it has
+    /// returned: a crash between a segment's barrier and the directory sync
+    /// that follows it in the same call promised the caller nothing.
+    pub returned: Vec<usize>,
 }
 
 impl Model {
@@ -222,10 +227,7 @@ impl Model {
         else {
             return Ok(None);
         };
-        let Some(lsn) = serde_json::from_slice::<serde_json::Value>(bytes)
-            .ok()
-            .and_then(|intent| intent["checkpoint_lsn"].as_u64())
-        else {
+        let Some(lsn) = manifest_lsn(bytes) else {
             return Ok(None);
         };
         if self
@@ -239,6 +241,16 @@ impl Model {
                 "the journal intent names checkpoint LSN {lsn}, which no checkpoint published"
             ))
         }
+    }
+
+    /// Record the anchor an open left after it found a journal intent: the
+    /// manifest the open rolled forward to, or the one it kept when it rolled
+    /// back. Either way the bytes name their own checkpoint LSN, which is the
+    /// one recorded (never the intent's).
+    pub fn record_opened_anchor(&mut self, bytes: Vec<u8>) {
+        let lsn = manifest_lsn(&bytes).expect("an anchor manifest names its checkpoint LSN");
+        let anchor = self.facts().anchor().to_string();
+        self.manifests.push((anchor, bytes, lsn));
     }
 
     /// Whether `path` is inside the codec's WAL directory.
@@ -469,6 +481,7 @@ impl Run {
         if let Err(error) = self.transition(step) {
             panic!("{step:?} failed: {error}");
         }
+        self.model.returned.push(self.vfs.trace().len());
     }
 
     /// Run `step`'s transition on the store; `Checkpoint`, `Restart` and
@@ -525,19 +538,36 @@ impl Run {
         result.map(|_| ())
     }
 
-    /// Run `step` (not a checkpoint, restart or cut) with the process killed
+    /// Run `step` (not a restart or cut) with the process killed
     /// after `after` more mutating calls. A step that finishes inside the
     /// budget is a plain step; one the kill interrupts leaves its bytes in the
     /// trace, and the process restarts on them: the model keeps the commits
     /// the kill image recovers to, and the open must agree. Returns whether
     /// the kill interrupted the step (the sequence then holds a restart).
     pub fn apply_killed(&mut self, step: Step, after: usize) -> bool {
+        self.apply_killed_recording(step, after, |model, bytes, _intent| {
+            model.record_opened_anchor(bytes)
+        })
+    }
+
+    /// [`Run::apply_killed`] with the recording of the anchor an open leaves
+    /// after a journal intent injectable: `record` gets the model, the
+    /// anchor's bytes and the LSN the intent named. The seam lets a test
+    /// stand in a recorder that files the anchor under the intent's LSN, the
+    /// mistake the real one must not make.
+    pub fn apply_killed_recording(
+        &mut self,
+        step: Step,
+        after: usize,
+        record: fn(&mut Model, Vec<u8>, u64),
+    ) -> bool {
         if self.stopped.is_some() {
             return false;
         }
         self.vfs.arm_crash_after(after);
         let outcome = match step {
-            Step::Checkpoint | Step::Restart | Step::PowerCut => {
+            Step::Checkpoint => self.checkpoint_attempt(),
+            Step::Restart | Step::PowerCut => {
                 panic!("{step:?} is not killed mid-step")
             }
             _ => self.transition(step),
@@ -545,7 +575,10 @@ impl Run {
         let killed = self.vfs.state() == CrashState::Dead;
         self.vfs.revive();
         match outcome {
-            Ok(()) => return false,
+            Ok(()) => {
+                self.model.returned.push(self.vfs.trace().len());
+                return false;
+            }
             // An error the kill did not cause is the store's own, never a
             // crash to model.
             Err(error) if !killed => panic!("{step:?} failed without a kill: {error}"),
@@ -561,10 +594,23 @@ impl Run {
         self.model
             .commits
             .retain(|commit| commit.lsn <= recovered.k);
+        let rolled_forward = self.model.roll_forward_lsn(&img);
         let Ok((graph, wal)) = open_store::<Graph>(&self.target) else {
             self.stopped = Some(Stop::Kill(ImageStop::OpenFailed));
             return true;
         };
+        // An open that rolled a journaled publication forward wrote the
+        // manifest the killed process had not. It is recorded under the LSN
+        // its own bytes name: an open that rolled the intent back leaves the
+        // previous manifest, which stays the previous checkpoint's.
+        if let Ok(Some(intent)) = rolled_forward {
+            let anchor = self.model.facts().anchor();
+            let bytes = kill_image(&self.vfs)
+                .file(anchor)
+                .expect("an open that saw an intent leaves its manifest")
+                .to_vec();
+            record(&mut self.model, bytes, intent);
+        }
         if wal.lsn != recovered.k
             || codec_state(self.codec, &graph)
                 != codec_state(self.codec, &self.model.prefix_graph(recovered.k))
@@ -578,8 +624,16 @@ impl Run {
 
     /// The checkpoint publication, on the pin the WAL names.
     fn checkpoint(&mut self) {
+        self.checkpoint_attempt().expect("checkpoint");
+    }
+
+    /// One checkpoint publication. A kill inside it returns the error after
+    /// the model has recorded what the trace shows published so far (see
+    /// [`Run::record_partial_publication`]); a kill in the rotation before the
+    /// pin leaves nothing to record.
+    fn checkpoint_attempt(&mut self) -> relate_core::Result<()> {
         let wal = self.wal();
-        wal.rotate().expect("rotate before pin");
+        wal.rotate()?;
         let (pin, _ts) = wal.checkpoint_pin();
         if pin < wal.lsn {
             // After a recovery that leaves a closed segment of already
@@ -588,12 +642,15 @@ impl Run {
             // model's dump of `prefix(pin)` would be a different state. The
             // oracle has no data-LSN notion yet, so the run stops here.
             self.stopped = Some(Stop::StalePin);
-            return;
+            return Ok(());
         }
         let begin = self.vfs.trace().len();
         self.vfs.mark(Annotation::new("checkpoint_begin", &[pin]));
         let graph = self.model.prefix_graph(pin);
-        checkpoint_with_lsn(&self.target, &graph, pin, None).expect("checkpoint dump");
+        if let Err(error) = checkpoint_with_lsn(&self.target, &graph, pin, None) {
+            self.record_partial_publication(begin, pin);
+            return Err(error);
+        }
         self.vfs
             .mark(Annotation::new("checkpoint_published", &[pin]));
         let trace = self.vfs.trace();
@@ -607,18 +664,7 @@ impl Run {
             })
             .collect();
         for (from, to) in &renames[..renames.len().saturating_sub(1)] {
-            let mut anchor_bytes = Vec::new();
-            for ev in &trace[begin..] {
-                if let VfsEvent::Write { path, off, data } = ev {
-                    if path == from {
-                        let end = *off as usize + data.len();
-                        if anchor_bytes.len() < end {
-                            anchor_bytes.resize(end, 0);
-                        }
-                        anchor_bytes[*off as usize..end].copy_from_slice(data);
-                    }
-                }
-            }
+            let anchor_bytes = staged_bytes(&trace[begin..], from);
             self.model.manifests.push((to.clone(), anchor_bytes, 0));
         }
         let manifest_path = renames
@@ -639,7 +685,47 @@ impl Run {
             self.model.graph_json.push((graph.to_vec(), pin));
         }
         self.model.manifests.push((manifest_path, bytes, pin));
-        self.wal().recycle(pin).expect("recycle");
+        self.wal().recycle(pin)
+    }
+
+    /// What a checkpoint the kill interrupted published, from the trace alone:
+    /// a manifest counts as published when its rename ran, under the LSN its
+    /// staged bytes name (the pin, or the 0 of the anchor an earlier step of
+    /// the publication writes first); the payload image likewise when its
+    /// rename ran. A journaled publication (the vault) also records the intent
+    /// it wrote, which is the full manifest an open rolls the store forward to
+    /// (ADR-0406 section 5) even before the manifest's rename.
+    fn record_partial_publication(&mut self, begin: usize, pin: u64) {
+        let trace = self.vfs.trace();
+        let kill = kill_image(&self.vfs);
+        let facts = self.model.facts();
+        let lsn_of = |bytes: &[u8]| {
+            let lsn = manifest_lsn(bytes).expect("a staged manifest names its checkpoint LSN");
+            assert!(
+                lsn == 0 || lsn == pin,
+                "a checkpoint at pin {pin} staged a manifest for LSN {lsn}"
+            );
+            lsn
+        };
+        for (to, bytes) in renamed_manifests(&trace[begin..]) {
+            let lsn = lsn_of(&bytes);
+            self.model.manifests.push((to, bytes, lsn));
+        }
+        for event in &trace[begin..] {
+            if let VfsEvent::Rename { to, .. } = event {
+                if facts.payload_image() == Some(to.as_str()) {
+                    let payload = kill.file(to).expect("a renamed payload exists");
+                    self.model.graph_json.push((payload.to_vec(), pin));
+                }
+            }
+        }
+        if let Some(intent) = facts.journal_intent().and_then(|path| kill.file(path)) {
+            if lsn_of(intent) == pin {
+                self.model
+                    .manifests
+                    .push((facts.anchor().to_string(), intent.to_vec(), pin));
+            }
+        }
     }
 
     /// A power loss and the recovery open of what survived, as a new epoch on
@@ -661,13 +747,9 @@ impl Run {
             self.stopped = Some(Stop::Cut(ImageStop::OpenFailed));
             return;
         };
-        self.model
-            .commits
-            .retain(|commit| commit.lsn <= recovered.k);
-        for commit in &mut self.model.commits {
-            commit.end_idx = 0;
-        }
-        self.model.restarts.clear();
+        // The model is rebased only once the cut is judged: a stopped run
+        // keeps the model of the epoch it stopped in, which the sampled tier
+        // judges the cut image against.
         let state = codec_state(self.codec, &graph);
         if wal.lsn != recovered.k
             || state != codec_state(self.codec, &self.model.prefix_graph(recovered.k))
@@ -675,6 +757,14 @@ impl Run {
             self.stopped = Some(Stop::Cut(ImageStop::RecoveredElsewhere));
             return;
         }
+        self.model
+            .commits
+            .retain(|commit| commit.lsn <= recovered.k);
+        for commit in &mut self.model.commits {
+            commit.end_idx = 0;
+        }
+        self.model.restarts.clear();
+        self.model.returned.clear();
         self.epoch += 1;
         self.vfs = vfs;
         self.target = target;
@@ -726,4 +816,48 @@ impl Run {
             after_recycle: kill_image(&self.vfs),
         }
     }
+}
+
+/// The manifests a trace published: a manifest counts as published only when
+/// its rename ran, as the bytes staged into the renamed-from path (a staged
+/// manifest whose rename did not run is not in the list).
+pub fn renamed_manifests(trace: &[VfsEvent]) -> Vec<(String, Vec<u8>)> {
+    trace
+        .iter()
+        .filter_map(|event| match event {
+            VfsEvent::Rename { from, to } if to.ends_with("manifest.json") => {
+                Some((to.clone(), staged_bytes(trace, from)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The checkpoint LSN a manifest's bytes name.
+pub fn manifest_lsn(bytes: &[u8]) -> Option<u64> {
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()
+        .and_then(|manifest| manifest["checkpoint_lsn"].as_u64())
+}
+
+/// The bytes the trace staged into `path`: its writes, laid over each other.
+pub fn staged_bytes(trace: &[VfsEvent], path: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for event in trace {
+        if let VfsEvent::Write {
+            path: at,
+            off,
+            data,
+        } = event
+        {
+            if at == path {
+                let end = *off as usize + data.len();
+                if bytes.len() < end {
+                    bytes.resize(end, 0);
+                }
+                bytes[*off as usize..end].copy_from_slice(data);
+            }
+        }
+    }
+    bytes
 }

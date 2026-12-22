@@ -85,6 +85,10 @@ pub struct Finding {
     pub kinds: BTreeSet<Kind>,
     pub detail: String,
     pub persistence: Persistence,
+    /// The crash point (trace position) of the image the finding is on.
+    pub at: usize,
+    /// The trusted-base policy the image was built under.
+    pub policy: CrashPolicy,
     /// For an INV-DUR-2 I3 finding, the image a crash inside the recovery
     /// open left (the outer image is healthy).
     pub inner: Option<CrashImage>,
@@ -159,16 +163,25 @@ pub fn fingerprint(img: &CrashImage, key: impl Hash) -> u64 {
     hasher.finish()
 }
 
-/// The largest LSN a barrier completed before trace position `at` covers.
-fn barriered_lsn(model: &Model, trace: &[VfsEvent], at: usize) -> u64 {
+/// The largest LSN a barrier the caller saw complete covers at trace
+/// position `at`: a barrier event counts once the call that issued it has
+/// returned (`model.returned`), not the moment the event appears. A crash
+/// inside a `sync` (after a segment's barrier, before the directory sync that
+/// persists the segment's entry) has acknowledged nothing.
+pub fn barriered_lsn(model: &Model, trace: &[VfsEvent], at: usize) -> u64 {
     model
         .commits
         .iter()
         .filter(|frame| {
             frame.end_idx <= at
-                && trace[frame.end_idx..at].iter().any(|event| {
-                    matches!(event, VfsEvent::FileSync { path } | VfsEvent::Barrier { path } if path == frame.path())
-                })
+                && trace[frame.end_idx..at]
+                    .iter()
+                    .enumerate()
+                    .any(|(i, event)| {
+                        let event_end = frame.end_idx + i + 1;
+                        matches!(event, VfsEvent::FileSync { path } | VfsEvent::Barrier { path } if path == frame.path())
+                            && model.returned.iter().any(|&r| event_end <= r && r <= at)
+                    })
         })
         .map(|frame| frame.lsn)
         .max()
@@ -244,6 +257,8 @@ pub fn check_image(
         kinds,
         detail,
         persistence: persistence.clone(),
+        at,
+        policy: *policy,
         inner: None,
     };
     let unexplained_manifest =
@@ -424,12 +439,16 @@ pub fn recycle_after_publication(
     trace: &[VfsEvent],
     removals: std::ops::Range<usize>,
     policy: &CrashPolicy,
-) -> Result<(), Finding> {
-    let finding = |detail: String| Finding {
-        kinds: [Kind::RecycleBeforePublication].into(),
-        detail,
-        persistence: Persistence::PowerLoss,
-        inner: None,
+) -> Result<(), Box<Finding>> {
+    let finding = |at: usize, detail: String| {
+        Box::new(Finding {
+            kinds: [Kind::RecycleBeforePublication].into(),
+            detail,
+            persistence: Persistence::PowerLoss,
+            at,
+            policy: *policy,
+            inner: None,
+        })
     };
     for (index, event) in trace
         .iter()
@@ -451,11 +470,14 @@ pub fn recycle_after_publication(
             .max()
             .unwrap_or(0);
         let durable = crash_image(trace, index, &Persistence::PowerLoss, policy).expect("image");
-        let c = model.checkpoint_lsn(&durable).map_err(finding)?;
+        let c = model
+            .checkpoint_lsn(&durable)
+            .map_err(|detail| finding(index, detail))?;
         if c < max_lsn {
-            return Err(finding(format!(
-                "{path} (commits up to {max_lsn}) removed with durable manifest at {c}"
-            )));
+            return Err(finding(
+                index,
+                format!("{path} (commits up to {max_lsn}) removed with durable manifest at {c}"),
+            ));
         }
     }
     Ok(())

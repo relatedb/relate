@@ -109,6 +109,7 @@ impl Located {
 /// `run`'s recorded trace. A power cut starts a new epoch on a seeded trace:
 /// its cut image was a crash point of the shorter sequence, and the open
 /// that follows is INV-DUR-2's, so its range is empty.
+#[derive(Clone)]
 pub struct TraceWindow {
     /// Crash-point positions the last step wrote: the creating open's whole
     /// trace, position 0 included, before any step ran.
@@ -143,6 +144,16 @@ impl TraceWindow {
             points: (start + 1)..(len + 1),
             epoch,
         };
+    }
+
+    /// This window widened back to crash point `at`, when the step wrote
+    /// nothing after it (a restart that wrote nothing leaves the epoch's last
+    /// crash point to an earlier step).
+    pub fn reaching(&self, at: usize) -> Self {
+        Self {
+            points: self.points.start.min(at)..self.points.end,
+            epoch: self.epoch,
+        }
     }
 
     /// The crash-point positions the last step wrote.
@@ -228,7 +239,7 @@ pub fn check_last_step(
         {
             out.push(Located {
                 steps: steps.to_vec(),
-                finding,
+                finding: *finding,
             });
         }
         for &at in &points {
