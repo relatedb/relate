@@ -90,6 +90,24 @@ A `client-hygiene` checker fails any run where a client completion hit a harness
 error (invariant guard, unrecognized throw) or a connection-class error with no faults
 in play — an all-erroring run is red, not quietly green.
 
+### The follower lane (`--workload follow`, ADR-1008)
+
+A writer container and two followers (the same image, `relate serve
+--read-only=live`) on one /data volume; a follower holds no lease, so the
+volume is shared. Faults: the writer's kill -9 on a 5 s checkpoint period (the
+mid-checkpoint schedule) and a follower restart per cycle. Checks: monotonic
+reads per follower, no phantoms (every id a follower showed is in the
+writer's final state), convergence after the last fault. `WORKLOAD=follow
+./run.sh` (`LANE` default `everysecond`, `TIME_LIMIT` 120); dispatch-only via
+`jepsen-follow.yml`. `kill -9` cannot reproduce REL8-4098: the page cache
+survives process death, so no written frame is ever lost. On the lazyfs
+power-off rig (`./run-follow-poweroff.sh`: followers run inside the lazyfs
+container, clear-cache plus kill before each crash) a power cut loses
+unsynced bytes a follower already showed, and the lane reproduces
+REL8-4098 (monotonic violations, phantoms): `PIN_KNOWN_DEFECT=1` (default
+there) pins it as an expected failure, green while a violation shows and red
+when none does.
+
 ### The write-skew probe (`--workload write-skew`)
 
 The counter and bank lanes gate on `[:serializable]` only because their read set is a

@@ -104,6 +104,60 @@ services:
     depends_on:
       - db
 
+  # The follower lane's read-only followers (ADR-1008, `--workload follow`):
+  # the same image on the SAME /data volume, tailing the writer's WAL with
+  # `--read-only=live` (no writer lease, so sharing the volume is sound).
+  # Behind the `follow` profile; the harness starts them after the writer
+  # created the store (db.clj), never compose.
+  follower1:
+    image: ${RELATE_IMAGE:-relate-bolt:latest}
+    container_name: ${DB_CONTAINER:-relate-jepsen-db}-f1
+    profiles: ["follow"]
+    cpus: 2
+    command:
+      - --host
+      - 0.0.0.0
+      - --database
+      - /data/graph
+      - --bolt
+      - "7687"
+      - --read-only=live
+      - --auth
+      - jepsen:jepsen
+      - --bolt-identity
+      - Neo4j/5.26.0
+    environment:
+      - DO_NOT_TRACK=1
+    volumes:
+      - relate-jepsen-data:/data
+
+  # The follower lane's read-only followers (ADR-1008, `--workload follow`):
+  # the same image on the SAME /data volume, tailing the writer's WAL with
+  # `--read-only=live` (no writer lease, so sharing the volume is sound).
+  # Behind the `follow` profile; the harness starts them after the writer
+  # created the store (db.clj), never compose.
+  follower2:
+    image: ${RELATE_IMAGE:-relate-bolt:latest}
+    container_name: ${DB_CONTAINER:-relate-jepsen-db}-f2
+    profiles: ["follow"]
+    cpus: 2
+    command:
+      - --host
+      - 0.0.0.0
+      - --database
+      - /data/graph
+      - --bolt
+      - "7687"
+      - --read-only=live
+      - --auth
+      - jepsen:jepsen
+      - --bolt-identity
+      - Neo4j/5.26.0
+    environment:
+      - DO_NOT_TRACK=1
+    volumes:
+      - relate-jepsen-data:/data
+
   # neo4j:5.26.0 community — same 5.26 line the pinned bolt-identity
   # advertises, exact patch so the reference never drifts. Behind the
   # `compare` compose profile: it exists only for the on-demand

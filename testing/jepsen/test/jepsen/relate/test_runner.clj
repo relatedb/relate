@@ -7,6 +7,7 @@
 (def ^:private test-namespaces
   '[jepsen.relate.checker-test
     jepsen.relate.compare-test
+    jepsen.relate.follow-test
     jepsen.relate.http-tx-client-test
     jepsen.relate.http-tx-scenarios-test
     jepsen.relate.write-skew-test])

@@ -179,7 +179,7 @@ property — but it bounds what any run can say.
 
 | Axis | Values | Selected by |
 | --- | --- | --- |
-| Workload | `set` (acked ⊆ recovered ⊆ attempted, no ghosts), `register` (HTTP), `counter` (Elle list-append), `bank` (Elle rw-register + bank checker), `compare` (Neo4j differential) | `WORKLOAD` |
+| Workload | `set` (acked ⊆ recovered ⊆ attempted, no ghosts), `register` (HTTP), `counter` (Elle list-append), `bank` (Elle rw-register + bank checker), `follow` (writer plus read-only followers, ADR-1008; dispatch-only), `compare` (Neo4j differential) | `WORKLOAD` |
 | Fault | `kill9`, `pause` (+ flock pin), `sigterm-kill9`, `mid-checkpoint` (5 s checkpoints, ADR-0020/0022 window), `poweroff` (LazyFS); Elle lanes `none` / `kill` | `NEMESIS`; `run-poweroff.sh` |
 | Durability | `full`, `everysecond`, `snapshot`, `memory-vfs` (negative control) — ADR-0470, ADR-0077 | `LANE` |
 | Surface | `bolt`, `http` | `run.sh` / `run-http.sh` |

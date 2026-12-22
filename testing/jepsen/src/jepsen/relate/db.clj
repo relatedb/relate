@@ -264,6 +264,8 @@
       (verify-mode-wiring! opts)
       (verify-container-config! opts)
       (stop! opts)
+      (when-let [{:keys [stop! n]} (:followers opts)]
+        (dotimes [k n] (stop! k)))
       (wipe! opts)
       (docker/run "start" (:db-container opts))
       ;; Gate on liveness + pinned identity before any client connects —
@@ -293,10 +295,23 @@
         ;; freshly wiped store, which is what makes the setup's
         ;; uniqueness guarantees sound.
         (workload-setup! opts)
-        (info "workload setup done")))
+        (info "workload setup done")
+        ;; The follower lane's read-only followers (ADR-1008): started
+        ;; only now, after the writer created the store, each gated on
+        ;; its own wire with the pinned identity.
+        (when-let [{:keys [start! uris n]} (:followers opts)]
+          (dotimes [k n]
+            (start! k)
+            (info "follower" k "up, identity:"
+                  (wait-up (nth uris k) (:auth-user opts) (:auth-password opts)
+                           setup-timeout-secs))))))
 
     (teardown! [_this test _node]
       (stop! opts)
+      (when-let [{:keys [stop! log n]} (:followers opts)]
+        (dotimes [k n]
+          (stop! k)
+          (spit (store/path! test (str "follower-" k ".log")) (str (log k) "\n"))))
       ;; docker logs is the only forensic channel a scratch image has;
       ;; keep it with the run's history (stderr merged — serve prints
       ;; its forensics there).

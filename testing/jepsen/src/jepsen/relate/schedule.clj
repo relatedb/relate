@@ -84,6 +84,7 @@
   {:start   :fired?
    :sigterm :fired?
    :pause   :fired?
+   :follower-restart :fired?
    :stop    :recovered?
    :resume  :recovered?})
 
