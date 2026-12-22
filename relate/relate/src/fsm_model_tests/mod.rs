@@ -1,8 +1,10 @@
 //! Exhaustive TLA+ model checking (`kla`) for the core state machines in
 //! `relate`: query worker `SlotState`, store `WriteRole`, connection
-//! `TxnSlot`/`OpenTxn`, and `GroupCommit`/`WaiterSlot`.
+//! `TxnSlot`/`OpenTxn`, `GroupCommit`/`WaiterSlot`, and the two-process
+//! follower/writer handoff.
 
 mod group_commit;
+mod handoff;
 #[cfg(not(target_arch = "wasm32"))]
 mod slot_state;
 mod txn_slot;
