@@ -191,7 +191,7 @@ jobs:
   perturbation:
     name: perturbation gates (rotating seed)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     permissions:
       contents: read
     steps:
@@ -226,3 +226,15 @@ jobs:
       # (never removed) once understood.
       - name: perturbation gates (rotating seed)
         run: RELATE_PERTURB_SEED=$(date +%Y%m%d%H%M%S) cargo test -p relate --test integration -- property_roundtrip_perturbation schema_perturbation
+
+      # The Database-level crash model's deep tier (ADR-0966, ADR-0985): 512
+      # cases per durability mode, torn writes and directory orders enumerated,
+      # a new seed each night (a failure prints it with the replay line). A
+      # failing seed is replayed with the same three variables; one understood
+      # as an engine defect is listed in the test's expected-failure table.
+      - name: durability_crash_model (deep tier, rotating seed)
+        timeout-minutes: 15
+        env:
+          RELATE_DB_CRASH_DEEP: "1"
+          PROPTEST_CASES: "512"
+        run: PROPTEST_RNG_SEED=$(date +%Y%m%d%H%M%S) cargo test -p relate --test integration durability_crash_model
