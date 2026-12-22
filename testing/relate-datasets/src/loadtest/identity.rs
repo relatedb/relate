@@ -665,23 +665,18 @@ impl LoadtestDataset for IdentityLoadtest {
     }
 
     fn snapshot_scalars(self, conn: &mut Connection) -> Result<BTreeMap<String, i64>> {
+        let users = scalar(conn, "MATCH (u:User) RETURN count(u) AS n")?;
+        let groups = scalar(conn, "MATCH (g:Group) RETURN count(g) AS n")?;
+        let roles = scalar(conn, "MATCH (r:Role) RETURN count(r) AS n")?;
+        let memberships = scalar(conn, "MATCH ()-[m:MEMBER_OF]->() RETURN count(m) AS n")?;
+        if users > 0 {
+            assert_identity_invariants(conn)?;
+        }
         Ok(BTreeMap::from([
-            (
-                "users".into(),
-                scalar(conn, "MATCH (u:User) RETURN count(u) AS n")?,
-            ),
-            (
-                "groups".into(),
-                scalar(conn, "MATCH (g:Group) RETURN count(g) AS n")?,
-            ),
-            (
-                "roles".into(),
-                scalar(conn, "MATCH (r:Role) RETURN count(r) AS n")?,
-            ),
-            (
-                "memberships".into(),
-                scalar(conn, "MATCH ()-[m:MEMBER_OF]->() RETURN count(m) AS n")?,
-            ),
+            ("users".into(), users),
+            ("groups".into(), groups),
+            ("roles".into(), roles),
+            ("memberships".into(), memberships),
         ]))
     }
 
@@ -714,6 +709,133 @@ impl LoadtestDataset for IdentityLoadtest {
             "planted patterns serialize infallibly: plain string, integer, and string-list fields",
         )
     }
+}
+
+/// Result-invariant assertions for identity dataset (ADR-1007, REL8-4073):
+/// Asserts that `User` (`id`, `name`, `email`, `status`), `Role` (`id`, `name`),
+/// `Permission` (`name`), `App` (`name`), and `HAS_ROLE` (`until` where present)
+/// read back non-null, and that representative read queries (`effective_permissions`,
+/// `group_members`, `user_email_search`) return non-null projected columns.
+pub fn assert_identity_invariants(conn: &mut Connection) -> Result<()> {
+    let invalid_users = scalar(
+        conn,
+        "MATCH (u:User) \
+         WHERE u.id IS NULL OR u.name IS NULL OR u.email IS NULL OR u.status IS NULL \
+         RETURN count(u) AS n",
+    )?;
+    if invalid_users > 0 {
+        return Err(relate::Error::semantic(format!(
+            "identity invariant violated: {invalid_users} User nodes have null required properties"
+        )));
+    }
+
+    let invalid_roles = scalar(
+        conn,
+        "MATCH (r:Role) \
+         WHERE r.id IS NULL OR r.name IS NULL \
+         RETURN count(r) AS n",
+    )?;
+    if invalid_roles > 0 {
+        return Err(relate::Error::semantic(format!(
+            "identity invariant violated: {invalid_roles} Role nodes have null required properties"
+        )));
+    }
+
+    let invalid_perms = scalar(
+        conn,
+        "MATCH (p:Permission) \
+         WHERE p.name IS NULL \
+         RETURN count(p) AS n",
+    )?;
+    if invalid_perms > 0 {
+        return Err(relate::Error::semantic(format!(
+            "identity invariant violated: {invalid_perms} Permission nodes have null name"
+        )));
+    }
+
+    let invalid_apps = scalar(
+        conn,
+        "MATCH (a:App) \
+         WHERE a.name IS NULL \
+         RETURN count(a) AS n",
+    )?;
+    if invalid_apps > 0 {
+        return Err(relate::Error::semantic(format!(
+            "identity invariant violated: {invalid_apps} App nodes have null name"
+        )));
+    }
+
+    let stale_roles = scalar(
+        conn,
+        "MATCH (:User)-[g:HAS_ROLE]->(:Role) \
+         WHERE g.until IS NOT NULL \
+         RETURN count(g) AS n",
+    )?;
+    if stale_roles == 0 {
+        return Err(relate::Error::semantic(
+            "identity invariant violated: expected HAS_ROLE with until property to exist",
+        ));
+    }
+
+    // Representative read query 1: Effective access (effective_permissions)
+    let eff = conn.query(
+        "MATCH (u:User {id: 'nested-admin'})-[:MEMBER_OF*1..8]->(g:Group)-[:HAS_ROLE]->(r:Role)-[:GRANTS]->(perm:Permission)-[:ON]->(a:App) \
+         RETURN DISTINCT a.name AS app, perm.name AS perm",
+    )?;
+    if eff.rows.is_empty() {
+        return Err(relate::Error::semantic(
+            "identity invariant violated: EffectiveAccess query returned 0 rows for nested-admin",
+        ));
+    }
+    for row in &eff.rows {
+        if row.len() != 2 || row.iter().any(|v| matches!(v, relate::Value::Null)) {
+            return Err(relate::Error::semantic(
+                "identity invariant violated: EffectiveAccess query returned null or missing projected columns",
+            ));
+        }
+    }
+
+    // Representative read query 2: Group roster (group_members)
+    let roster = conn.query(
+        "MATCH (g:Group)<-[:MEMBER_OF]-(u:User) \
+         WITH g LIMIT 1 \
+         MATCH (g)<-[:MEMBER_OF]-(u:User) \
+         RETURN u.id AS id, u.name AS name, u.email AS email \
+         LIMIT 10",
+    )?;
+    if roster.rows.is_empty() {
+        return Err(relate::Error::semantic(
+            "identity invariant violated: GroupRoster query returned 0 rows despite memberships > 0",
+        ));
+    }
+    for row in &roster.rows {
+        if row.len() != 3 || row.iter().any(|v| matches!(v, relate::Value::Null)) {
+            return Err(relate::Error::semantic(
+                "identity invariant violated: GroupRoster query returned null or missing projected columns",
+            ));
+        }
+    }
+
+    // Representative read query 3: Directory search (user_email_search)
+    let search = conn.query(
+        "MATCH (u:User) WHERE u.email CONTAINS '0' \
+         RETURN u.id AS id, u.name AS name, u.email AS email \
+         LIMIT 10",
+    )?;
+    if search.rows.is_empty() {
+        return Err(relate::Error::semantic(
+            "identity invariant violated: SearchDirectory query returned 0 rows",
+        ));
+    }
+    for row in &search.rows {
+        if row.len() != 3 || row.iter().any(|v| matches!(v, relate::Value::Null)) {
+            return Err(relate::Error::semantic(
+                "identity invariant violated: SearchDirectory query returned null or missing projected columns",
+            ));
+        }
+    }
+
+    Ok(())
 }
 
 /// `user-42` → `42`. Planted / onboard ids are not numeric names.
