@@ -123,29 +123,25 @@ fn show_create_statements_replay_every_name() {
     }
 }
 
-/// Names whose graph type cannot be created today: an empty label name
-/// with a relationship pattern reaches an internal storage error. Pinned
-/// to REL8-4064; a name leaves this list the day it works.
-const KNOWN_GRAPH_TYPE_FAILURES: &[&str] = &[""];
+/// The graph type of one name, as an `ALTER CURRENT GRAPH TYPE` statement.
+fn graph_type_ddl(name: &str) -> String {
+    let q = quote_identifier_always(name);
+    format!(
+        "ALTER CURRENT GRAPH TYPE SET {{ (:{q} => {{ {q} :: STRING }}), (:{q})-[:{q}]->(:{q}) }}"
+    )
+}
 
 /// `SHOW CURRENT GRAPH TYPE` text re-applies in a fresh store and shows the
-/// same text.
+/// same text, for every name a graph type accepts.
 #[test]
 fn the_graph_type_specification_replays_every_name() {
-    for name in hostile_names() {
-        let q = quote_identifier_always(&name);
+    for name in hostile_names()
+        .into_iter()
+        .filter(|n| !dynamic_form_refuses(n))
+    {
         let mut c = connection();
-        let create = c.query(&format!(
-            "ALTER CURRENT GRAPH TYPE SET {{ (:{q} => {{ {q} :: STRING }}), (:{q})-[:{q}]->(:{q}) }}"
-        ));
-        if KNOWN_GRAPH_TYPE_FAILURES.contains(&name.as_str()) {
-            assert!(
-                create.is_err(),
-                "{name:?} now creates a graph type: remove it from KNOWN_GRAPH_TYPE_FAILURES"
-            );
-            continue;
-        }
-        create.unwrap_or_else(|e| panic!("graph type for {name:?} does not apply: {e}"));
+        c.query(&graph_type_ddl(&name))
+            .unwrap_or_else(|e| panic!("graph type for {name:?} does not apply: {e}"));
         let spec = column_strings(&mut c, "SHOW CURRENT GRAPH TYPE");
         assert_eq!(spec.len(), 1, "{name:?}: {spec:?}");
         let mut replay = connection();
@@ -156,6 +152,23 @@ fn the_graph_type_specification_replays_every_name() {
             column_strings(&mut replay, "SHOW CURRENT GRAPH TYPE"),
             spec,
             "graph type of {name:?} changes on replay"
+        );
+    }
+}
+
+/// A graph type refuses the names the dynamic forms refuse (the empty name
+/// and any name containing NUL), while the backticked `CREATE` form still
+/// accepts NUL (REL8-4064 records the disagreement). A refused name that
+/// starts to create a graph type fails here.
+#[test]
+fn a_graph_type_refuses_the_names_the_dynamic_forms_refuse() {
+    for name in hostile_names()
+        .into_iter()
+        .filter(|n| dynamic_form_refuses(n))
+    {
+        assert!(
+            connection().query(&graph_type_ddl(&name)).is_err(),
+            "{name:?} now creates a graph type: update dynamic_form_refuses and this test"
         );
     }
 }
