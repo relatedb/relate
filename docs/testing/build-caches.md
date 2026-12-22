@@ -155,6 +155,10 @@ from a different member — still strictly better than the per-job cold
 starts they replace. If the `dev` entry churns against the repo's 10 GB
 cache pool, split the family rather than reverting to per-job keys.
 
+### The Sonic stage image
+
+`build-sonic-rust` (`.sonic/ci.yml`) used to `docker build` the stage image in every job (about 72 s: apt, rustup, nextest). The `gosonic` action now restores it from the Actions cache, keyed `sonic-rust-image-v1-<hash of the Dockerfile and the two scripts it mounts>`, loads it, and the stage skips its build when the loaded image's `relate.inputs` label equals that hash (the same check protects a local run from a stale image). Only a push to the default branch saves the entry (`docker save | zstd`); PRs read. The host-side mold apt install is skipped for these lanes (`mold-install: false`): the RUSTFLAGS line that feeds the cache env hash is still exported, the package is the container's own. The host toolchain stays: its `rustc -vV` is part of the rust-cache key.
+
 ### The `prebuild` handoff — removed (LABS-310 round 3)
 
 The `dev` and `release` families briefly had warmer jobs (`prebuild`,

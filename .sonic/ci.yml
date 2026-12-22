@@ -79,7 +79,15 @@ actions:
     commands:
       - |
         set -eu
-        set -- build -t "${RUST_IMAGE}" -f .sonic/docker/sonic-rust.Dockerfile --build-context scripts=scripts
+        # The image's inputs: the Dockerfile and the two scripts it mounts.
+        # An image already loaded (the CI cache restore) or left by an earlier
+        # run is reused only when its label carries this exact hash.
+        inputs="$(cat .sonic/docker/sonic-rust.Dockerfile scripts/github-download.sh scripts/install-docker-cli.sh | sha256sum | cut -d' ' -f1)"
+        if docker image inspect "${RUST_IMAGE}" 2>/dev/null | grep -q "\"relate.inputs\": \"${inputs}\""; then
+          echo "build-sonic-rust: ${RUST_IMAGE} is current (inputs ${inputs}); not rebuilding"
+          exit 0
+        fi
+        set -- build -t "${RUST_IMAGE}" --label "relate.inputs=${inputs}" -f .sonic/docker/sonic-rust.Dockerfile --build-context scripts=scripts
         if [ -n "${GITHUB_TOKEN:-}" ] && [ "$GITHUB_TOKEN" != "GITHUB_TOKEN" ]; then
           set -- "$@" --secret id=GITHUB_TOKEN,env=GITHUB_TOKEN
         fi

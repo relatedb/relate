@@ -95,6 +95,8 @@ runs:
         free-disk: ${{ inputs.free-disk }}
         free-disk-aggressive: ${{ inputs.free-disk-aggressive }}
         mold: ${{ inputs.mold }}
+        # The stage runs in the Sonic image, which has its own mold.
+        mold-install: "false"
         cache-shared-key: ${{ inputs.cache-shared-key }}
         cache-save-if-cold-only: ${{ inputs.cache-save-if-cold-only }}
         cache-save-main-only: ${{ inputs.cache-save-main-only }}
@@ -148,6 +150,24 @@ runs:
           docker pull --quiet "$image"
         done <<<"$images"
 
+    # The stage image (.sonic/docker/sonic-rust.Dockerfile, ~70 s of apt,
+    # rustup and nextest) was rebuilt by every job. Its content is fixed by
+    # the Dockerfile and the two scripts it mounts, so it rides the Actions
+    # cache under that hash: any job restores it, only a push to the default
+    # branch saves it. The `build-sonic-rust` stage skips its build when the
+    # loaded image carries the same inputs hash (.sonic/ci.yml).
+    - name: Restore the Sonic stage image
+      id: sonic-image
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/sonic-rust-image.tar.zst
+        key: sonic-rust-image-v1-${{ hashFiles('.sonic/docker/sonic-rust.Dockerfile', 'scripts/github-download.sh', 'scripts/install-docker-cli.sh') }}
+
+    - name: Load the Sonic stage image
+      if: steps.sonic-image.outputs.cache-hit == 'true'
+      shell: bash
+      run: zstd -dc "${{ runner.temp }}/sonic-rust-image.tar.zst" | docker load
+
     - name: Run Sonic stage
       shell: bash
       env:
@@ -168,3 +188,24 @@ runs:
       if: inputs.rust-cache == 'true' && success()
       shell: bash
       run: bash scripts/sonic-cache-sync.sh save "${{ inputs.cache-target }}"
+
+    # Main only ("PRs read, main writes"): a miss on a main push means the
+    # stage just built the image for this Dockerfile hash.
+    - name: Save the Sonic stage image
+      if: >-
+        success() && steps.sonic-image.outputs.cache-hit != 'true' &&
+        github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      shell: bash
+      run: |
+        image="$(grep -oE 'localhost/relate-sonic-rust:[0-9.]+' .sonic/ci.yml | head -1)"
+        docker save "$image" | zstd -3 -T0 -o "${{ runner.temp }}/sonic-rust-image.tar.zst"
+        ls -l "${{ runner.temp }}/sonic-rust-image.tar.zst"
+
+    - name: Store the Sonic stage image in the cache
+      if: >-
+        success() && steps.sonic-image.outputs.cache-hit != 'true' &&
+        github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/sonic-rust-image.tar.zst
+        key: sonic-rust-image-v1-${{ hashFiles('.sonic/docker/sonic-rust.Dockerfile', 'scripts/github-download.sh', 'scripts/install-docker-cli.sh') }}

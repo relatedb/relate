@@ -49,6 +49,12 @@ inputs:
       Install mold and link Linux builds with it (ADR-0255). The steps are
       Linux-guarded, so leaving this true on macOS/Windows jobs is a no-op.
     default: "true"
+  mold-install:
+    description: >-
+      Install the mold package (apt) when `mold` is true. A lane whose build
+      runs in a container with its own mold passes false: the RUSTFLAGS line
+      still lands in the cache env hash, the unused ~12 s apt install does not run.
+    default: "true"
   cache:
     description: "Restore/save a rust-cache at all."
     default: "true"
@@ -150,7 +156,7 @@ runs:
     # it lands in the cache env hash (a RUSTFLAGS change invalidates cargo
     # fingerprints; restoring a pre-mold cache would be a wasted download).
     - name: Install mold linker (Linux)
-      if: runner.os == 'Linux' && inputs.mold == 'true'
+      if: runner.os == 'Linux' && inputs.mold == 'true' && inputs.mold-install == 'true'
       shell: bash
       run: sudo apt-get update -qq && sudo apt-get install -y mold
     - name: Link with mold (Linux)
