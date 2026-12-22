@@ -187,7 +187,7 @@ jobs:
           if-no-files-found: ignore
 
   perturbation:
-    name: property-roundtrip perturbation (rotating seed)
+    name: perturbation gates (rotating seed)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -217,5 +217,9 @@ jobs:
         with:
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
-      - name: property_roundtrip_perturbation (rotating seed)
-        run: RELATE_PERTURB_SEED=$(date +%Y%m%d%H%M%S) cargo test -p relate --test integration -- property_roundtrip_perturbation
+      # One seed for both gates: a failure prints it, and the replay is
+      # RELATE_PERTURB_SEED=<seed> with the failing test's name. A seed that
+      # fails schema_perturbation is added to schema_perturbation_seeds.txt
+      # (never removed) once understood.
+      - name: perturbation gates (rotating seed)
+        run: RELATE_PERTURB_SEED=$(date +%Y%m%d%H%M%S) cargo test -p relate --test integration -- property_roundtrip_perturbation schema_perturbation

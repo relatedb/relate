@@ -13,6 +13,11 @@ use std::sync::Arc;
 use relate::{Connection, Database, Value, ValueMap};
 use relate_test_support::rng::Rng;
 
+/// A name as a Cypher identifier: backticked, embedded backticks doubled.
+pub(crate) fn quote(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
+}
+
 pub(crate) const PROP_COUNTS: [usize; 14] = [0, 1, 2, 3, 7, 15, 16, 31, 32, 63, 64, 127, 128, 129];
 
 pub(crate) fn read_seed() -> u64 {
@@ -207,7 +212,7 @@ pub(crate) fn verify_entity(conn: &mut Connection, kind: EntityKind, entity: &Ex
     let keys: Vec<&String> = entity.props.keys().collect();
     let return_items: String = keys
         .iter()
-        .map(|k| format!("e.`{k}`"))
+        .map(|k| format!("e.{}", quote(k)))
         .collect::<Vec<_>>()
         .join(", ");
     let proj_res = conn
@@ -237,7 +242,8 @@ pub(crate) fn verify_entity(conn: &mut Connection, kind: EntityKind, entity: &Ex
         let where_res = conn
             .query_with_params(
                 &format!(
-                    "MATCH {pattern} WHERE elementId(e) = $eid AND e.`{fk}` = $v RETURN count(e)"
+                    "MATCH {pattern} WHERE elementId(e) = $eid AND e.{} = $v RETURN count(e)",
+                    quote(fk)
                 ),
                 fparams,
             )

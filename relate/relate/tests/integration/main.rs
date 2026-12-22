@@ -328,6 +328,7 @@ mod same_match_inline_refs;
 mod scalar_function_arity;
 mod scalar_function_live_parity;
 mod scan_agg_working_set;
+mod schema_perturbation;
 mod schema_procedures;
 mod sealed_adjacency_reopen;
 mod search_complex_patterns;
