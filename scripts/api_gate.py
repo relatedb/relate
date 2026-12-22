@@ -35,7 +35,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import remediation  # noqa: E402
-from gh import field, flatten_pages, gh_json  # noqa: E402 — the one gh policy (scripts/lib/gh.py)
+from gh import field, gh_json  # noqa: E402 — the one gh policy (scripts/lib/gh.py)
+from label_approval import ApprovalError, approval_verdict  # noqa: E402
 from crates_publish_order import (  # noqa: E402
     CRATES_IO_REGISTRY,
     DependencyKind,
@@ -46,7 +47,6 @@ from crates_publish_order import (  # noqa: E402
 )
 
 APPROVAL_LABEL = "api-break-approved"
-APPROVER_PERMISSIONS = frozenset({"admin", "maintain", "write"})
 
 
 class ApiGateError(Exception):
@@ -138,35 +138,6 @@ def affected_packages(metadata_json: str, changed_paths: list[str], root: Path) 
     return hit
 
 
-def approved(
-    events: list[dict[str, Any]],
-    *,
-    pr_author: str,
-    label: str,
-    permission_of: Callable[[str], str],
-    head_pushed_at: str,
-) -> bool:
-    """True when the latest event for `label` is an application by a
-    maintainer who is neither the PR author nor a bot, made at or after
-    the head's push (a push after the approval revokes it; ISO-8601 UTC
-    timestamps compare as strings). A later removal supersedes it."""
-    decisive = [e for e in events if e.get("event") in ("labeled", "unlabeled") and e.get("label", {}).get("name") == label]
-    if not decisive:
-        return False
-    last = decisive[-1]
-    created_at = field(last, "created_at", str, error=ApiGateError)
-    actor = last.get("actor") or {}
-    login = actor.get("login")
-    return (
-        last["event"] == "labeled"
-        and actor.get("type") == "User"
-        and bool(login)
-        and login != pr_author
-        and created_at >= head_pushed_at
-        and permission_of(login) in APPROVER_PERMISSIONS
-    )
-
-
 def api(path: str, *extra: str) -> Any:
     return gh_json(["gh", "api", path, *extra], error=ApiGateError)
 
@@ -205,39 +176,8 @@ def cmd_packages(args: argparse.Namespace) -> int:
     return 0
 
 
-def head_reached_pr_at(suites: list[dict[str, Any]], events: list[dict[str, Any]], pr: int, head_sha: str) -> str:
-    """Server-side time the head commit reached THIS pull request: the earliest
-    check suite attached to this PR for that commit, or a later force-push
-    event. Suites a commit gathered elsewhere (another branch, a throwaway PR)
-    do not count, so staging the commit first cannot back-date it. A commit's
-    own dates are author-controlled and say nothing about when it arrived."""
-    ours = [
-        field(suite, "created_at", str, error=ApiGateError)
-        for suite in suites
-        if any(p.get("number") == pr for p in field(suite, "pull_requests", list, error=ApiGateError))
-    ]
-    if not ours:
-        raise ApiGateError(f"no check suite attached to PR #{pr} exists for head {head_sha}")
-    pushed_at = min(ours)
-    for ev in events:
-        if ev.get("event") == "head_ref_force_pushed":
-            pushed_at = max(pushed_at, field(ev, "created_at", str, error=ApiGateError))
-    return pushed_at
-
-
 def cmd_approval(args: argparse.Namespace) -> int:
-    repo, pr = args.repo, args.pr
-    events = flatten_pages(api(f"repos/{repo}/issues/{pr}/events", "--paginate", "--slurp"), "issue events", error=ApiGateError)
-    pull = api(f"repos/{repo}/pulls/{pr}")
-    author = field(field(pull, "user", dict, error=ApiGateError), "login", str, error=ApiGateError)
-    head_sha = field(field(pull, "head", dict, error=ApiGateError), "sha", str, error=ApiGateError)
-    suites = field(api(f"repos/{repo}/commits/{head_sha}/check-suites"), "check_suites", list, error=ApiGateError)
-    pushed_at = head_reached_pr_at(suites, events, pr, head_sha)
-
-    def permission(login: str) -> str:
-        return field(api(f"repos/{repo}/collaborators/{login}/permission"), "permission", str, error=ApiGateError)
-
-    ok = approved(events, pr_author=author, label=args.label, permission_of=permission, head_pushed_at=pushed_at)
+    ok = approval_verdict(args.repo, args.pr, args.label)
     print(f"api_gate: label '{args.label}' {'applied by a maintainer after the head commit' if ok else 'not applied by a maintainer other than the author after the head commit'}")
     if not ok:
         remediation.emit(
@@ -264,7 +204,7 @@ def main(argv: list[str]) -> int:
     args = ap.parse_args(argv)
     try:
         return args.fn(args)
-    except (ApiGateError, OSError) as e:
+    except (ApiGateError, ApprovalError, OSError) as e:
         print(f"api_gate: {e}", file=sys.stderr)
         return 2
 

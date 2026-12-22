@@ -15,6 +15,7 @@ import remediation  # noqa: E402
 PY_GATES = {
     "check_c_abi.py": "api-break-approved",
     "api_gate.py": "api-break-approved",
+    "check_shard_exemptions.py": "shard-exemption-approved",
     "release_dryrun_installer.py": "ADR-0967",
     "release_dryrun_packages.py": "ADR-0970",
     "check_adr_numbers.py": "adr_mint.py",

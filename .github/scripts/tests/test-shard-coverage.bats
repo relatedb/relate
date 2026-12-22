@@ -22,19 +22,14 @@ REPO_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../../.." && pwd)"
 CARGO_TOML="${REPO_ROOT}/Cargo.toml"
 SONIC="${REPO_ROOT}/.sonic/ci.yml"
 
-# The exemption table: one member per line, `package -> lane(s) owning
-# its tests`. Reviewed state, not silent state — a stale entry (a member
-# that moved into a shard, or a name that is no longer a member) fails
-# the stale-entry test below, so the table cannot drift lazy.
-EXEMPTED="
-relate-bolt -> bolt driver smoke + language-clients lanes
-relate-codec-lab -> none: a measurement harness (store size, checkpoint and load times), never a shipped surface; built by the workspace clippy gate
-relate-datasets -> loadtest lanes (fraud/identity datasets)
-relate-python -> python package lanes (maturin build + wheel smokes)
-relate-query-latency -> query-latency ratchet lane
-relate-wasm -> WASM lane (browser build + site parity)
-xtask -> lint stage (cargo xtask check-guards)
-"
+# The exemption table is DATA, in shard-exemptions.txt beside this file: one
+# member per line, `package -> lane(s) owning its tests`. Reviewed state, not
+# silent state — a stale entry (a member that moved into a shard, or a name
+# that is no longer a member) fails the stale-entry test below, so the table
+# cannot drift lazy. It only shrinks: scripts/check_shard_exemptions.py diffs
+# the file against the base in CI, and refuses any table kept in this file's
+# code. Never put the table back here.
+EXEMPTIONS_FILE="${REPO_ROOT}/.github/scripts/tests/shard-exemptions.txt"
 
 # One manifest list (members / exclude) as bare path entries, one per
 # line — the manifest is the one membership fact this file consults.
@@ -83,7 +78,7 @@ shard_crates() { # $1 = shard name
 }
 
 exempted_names() {
-  printf '%s\n' "$EXEMPTED" | sed -n 's/^\([^ ][^ ]*\) ->.*/\1/p'
+  sed -n 's/^\([^ #][^ ]*\) ->.*/\1/p' "$EXEMPTIONS_FILE"
 }
 
 setup() {

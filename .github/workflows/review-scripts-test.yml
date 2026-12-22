@@ -64,6 +64,12 @@ jobs:
   bats:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # The shard exemption approval is read from the PR's label events and the
+    # approver's permission (scripts/api_gate.py approval), like the semver lane.
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: read
     steps:
       - name: Patch CVE-2026-111943 (eMudhra CA compromise)
         if: runner.os == 'Linux'
@@ -90,6 +96,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Two commits: on a pull request HEAD^1 is the base tip, the ref the
+          # shard exemption table may only shrink against
+          # (test-shard-coverage.bats).
+          fetch-depth: 2
 
       - name: Install bats
         run: |
@@ -98,6 +108,40 @@ jobs:
 
       - name: Run script tests
         run: bats .github/scripts/tests/
+
+      # The exemption table only shrinks. The check runs from the BASE copy of
+      # scripts/ with this PR's table passed in as data: a PR that edits the
+      # table (or deletes a check kept beside it) cannot waive itself. On a
+      # pull request HEAD^1 is the base tip.
+      - name: The shard exemption table only shrinks (base copy of the checker)
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gate="$RUNNER_TEMP/gate"
+          data=.github/scripts/tests/shard-exemptions.txt
+          mkdir -p "$gate"
+          # The checker comes from the base. Until the base carries it (this
+          # gate's own bootstrap) the head's copy is used, and only then.
+          if git cat-file -e HEAD^1:scripts/check_shard_exemptions.py 2>/dev/null; then
+            git archive HEAD^1 scripts | tar -x -C "$gate"
+          else
+            echo "::warning::the base does not carry the shard exemption checker yet (bootstrap): using this head's copy"
+            cp -R scripts "$gate/scripts"
+          fi
+          # The base table. Until the base carries the data file, its table
+          # is the old in-code one (bootstrap, same condition).
+          if git cat-file -e "HEAD^1:$data" 2>/dev/null; then
+            git show "HEAD^1:$data" > "$gate/base.txt"
+          else
+            git show HEAD^1:.github/scripts/tests/test-shard-coverage.bats \
+              | awk '/^EXEMPTED="$/ { on = 1; next } on && /^"$/ { on = 0 } on' > "$gate/base.txt"
+          fi
+          python3 "$gate/scripts/check_shard_exemptions.py" \
+            --base-file "$gate/base.txt" \
+            --head-file "$data" \
+            --bats-file .github/scripts/tests/test-shard-coverage.bats \
+            --repo "${{ github.repository }}" --pr "${{ github.event.pull_request.number }}"
 
       - name: Run the PR review digest suite
         run: python3 scripts/tests/test_pr_review_digest.py
@@ -108,6 +152,8 @@ jobs:
         run: python3 scripts/tests/test_ci_gate.py
       - name: Check the wasm host-stack and dead-module judges (seeded fixtures)
         run: node --test surfaces/relate-wasm/tests/judges.test.mjs
+      - name: Check the shard exemption checker
+        run: python3 scripts/tests/test_check_shard_exemptions.py
       - name: Check every workflow job runs in a timebox
         run: python3 scripts/tests/test_workflow_timeouts.py
       - name: Check the fuzz and Jepsen lane failures carry the remediation block

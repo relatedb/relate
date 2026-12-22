@@ -1,0 +1,12 @@
+# Workspace members whose tests run in no per-PR shard, and the lane that runs
+# them: one `package -> lane(s) owning its tests` per line. This file only
+# shrinks (scripts/check_shard_exemptions.py): put the crate in a shard list in
+# .sonic/ci.yml and delete its line; never add a line to pass. A new line needs
+# a maintainer's `shard-exemption-approved` label after the last push.
+relate-bolt -> bolt driver smoke + language-clients lanes
+relate-codec-lab -> none: a measurement harness (store size, checkpoint and load times), never a shipped surface; built by the workspace clippy gate
+relate-datasets -> loadtest lanes (fraud/identity datasets)
+relate-python -> python package lanes (maturin build + wheel smokes)
+relate-query-latency -> query-latency ratchet lane
+relate-wasm -> WASM lane (browser build + site parity)
+xtask -> lint stage (cargo xtask check-guards)
