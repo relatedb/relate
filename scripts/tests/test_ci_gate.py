@@ -13,6 +13,10 @@ from script_loader import ROOT
 # dispatch only (`api-semver-warm`, ADR-0960).
 NOT_GATED = {"ci-gate", "test-8core-ab", "python-8core-ab", "api-semver-warm"}
 
+# A timebox is a positive whole number of minutes no larger than this: the
+# policy bound of the job-timeout rule (docs/testing/verification-gates.md).
+MAX_TIMEOUT_MINUTES = 120
+
 VERDICT_IF = "contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')"
 
 
@@ -21,6 +25,10 @@ def ci_jobs() -> dict[str, Any]:
     if not isinstance(doc, dict) or not isinstance(doc.get("jobs"), dict):
         raise AssertionError("ci.yml has no jobs map")
     return doc["jobs"]
+
+
+def verdict_step() -> dict[str, Any]:
+    return next(s for s in ci_gate_job()["steps"] if s.get("id") == "verdict")
 
 
 def ci_gate_job() -> dict[str, Any]:
@@ -70,7 +78,7 @@ class VerdictIsTheWorkflows(unittest.TestCase):
         )
 
     def test_the_verdict_is_exactly_the_expression_over_needs(self):
-        verdict = next(s for s in ci_gate_job()["steps"] if s.get("id") == "verdict")
+        verdict = verdict_step()
         self.assertEqual(verdict["if"], VERDICT_IF)
         self.assertEqual(verdict["run"].strip().splitlines()[-1], "exit 1")
 
@@ -118,6 +126,26 @@ class VerdictFlips(unittest.TestCase):
         # unknown string) is open, which is why the needs list must stay
         # complete (NeedsList above) and skipped lanes are by design green.
         self.assertFalse(verdict_is_red(self.expression(), ["timed_out"]))
+
+
+class EveryJobHasATimebox(unittest.TestCase):
+    """AGENTS.md: every long-running command runs in a timebox. A job without
+    `timeout-minutes` can hold the merge queue for GitHub's six-hour default."""
+
+    def test_every_job_sets_a_bounded_timeout(self):
+        for name, job in ci_jobs().items():
+            minutes = job.get("timeout-minutes")
+            self.assertTrue(
+                type(minutes) is int, f"job `{name}` has no integer timeout-minutes (got {minutes!r})"
+            )
+            self.assertTrue(
+                1 <= minutes <= MAX_TIMEOUT_MINUTES, f"job `{name}`: {minutes} minutes is not a timebox"
+            )
+
+    def test_the_gate_failure_says_a_timeout_is_a_hang(self):
+        verdict = verdict_step()
+        self.assertIn("HUNG", verdict["run"])
+        self.assertIn("never a reason to raise the limit", verdict["run"])
 
 
 class NoFalseGreen(unittest.TestCase):

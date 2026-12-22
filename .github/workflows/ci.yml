@@ -52,6 +52,10 @@ env:
   # the names listed under secrets in .sonic/ci.yml.
   GITHUB_TOKEN: ${{ github.token }}
 
+# Every job carries `timeout-minutes`: three times the largest duration seen
+# in recent successful runs on main and pull requests, rounded up to 5. A job
+# that reaches it HUNG; investigate the hang, do not raise the limit
+# (AGENTS.md: every long-running command runs in a timebox).
 jobs:
   # One gosonic binary for every Linux lane. Stages run on separate runners,
   # so this job builds the CLI once and the gosonic action downloads it.
@@ -59,6 +63,7 @@ jobs:
   sonic-init:
     name: Sonic init
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     # The job reads nothing from this repository: the gosonic checkout is
     # a pinned public third-party repo and the artifact upload rides the
     # runtime token, not GITHUB_TOKEN. No scopes.
@@ -115,6 +120,7 @@ jobs:
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     # The full-history checkout behind the diff is the only token use.
     permissions:
       contents: read
@@ -275,6 +281,7 @@ jobs:
   changelog-placement:
     name: Changelog placement
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'changelog-repair')
     permissions:
       contents: read
@@ -364,6 +371,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     # Checkout plus the previous run's job list that
     # scripts/prev-failed-jobs.sh reads through the Actions API.
     permissions:
@@ -445,6 +453,7 @@ jobs:
     # draft-smoke runs fmt and light-crate clippy.
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     # Checkout, the gosonic artifact download, and the Sonic stage's
     # token-authenticated release downloads.
     permissions:
@@ -486,6 +495,7 @@ jobs:
     # Waits for ready-for-review like `lint`.
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # Checkout, the gosonic artifact download, and the Sonic stage's
     # token-authenticated release downloads.
     permissions:
@@ -517,6 +527,7 @@ jobs:
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 65
     # Checkout, the gosonic artifact download, and the Sonic stage's
     # token-authenticated release downloads.
     permissions:
@@ -595,6 +606,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full_ci == 'false'
     runs-on: linux-4-core-x86
+    timeout-minutes: 20
     # Checkout plus the sccache and nextest release downloads through the
     # API with the job token.
     permissions:
@@ -740,6 +752,7 @@ jobs:
     # A gate that inherits that filter would skip the very case it is for.
     if: github.event_name == 'pull_request' && needs.changes.outputs.full_ci == 'true'
     runs-on: linux-4-core-x86
+    timeout-minutes: 10
     # Checkout with full history plus the sccache release download; the
     # premerge fetch uses the checkout's own persisted credentials.
     permissions:
@@ -785,6 +798,7 @@ jobs:
     needs: [changes]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: linux-4-core-x86
+    timeout-minutes: 5
     # Checkout plus the sccache release download through the API.
     permissions:
       contents: read
@@ -815,6 +829,7 @@ jobs:
     needs: [changes]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: linux-4-core-x86
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -853,6 +868,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     # Checkout is the only token use — the language toolchains and the
     # client package registries are public downloads.
     permissions:
@@ -1010,6 +1026,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: macos-5-core-arm64
+    timeout-minutes: 55
     # Checkout plus the sccache release download; the cache-service step
     # reads runner environment variables, not the API.
     permissions:
@@ -1122,6 +1139,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: windows-16-core
+    timeout-minutes: 25
     # Checkout is the only token use.
     permissions:
       contents: read
@@ -1181,6 +1199,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: windows-16-core
+    timeout-minutes: 35
     # Checkout is the only token use.
     permissions:
       contents: read
@@ -1310,6 +1329,7 @@ jobs:
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     # Checkout, the gosonic artifact download, and the Sonic stage's
     # token-authenticated release downloads.
     permissions:
@@ -1365,6 +1385,7 @@ jobs:
     # disk headroom, and the 150 GB-SSD group skips the free-disk clean via
     # the MIN_FREE_MB early-exit.
     runs-on: linux-4-core-x86
+    timeout-minutes: 35
     # Checkout, the gosonic artifact download, and the Sonic stage's
     # token-authenticated release downloads.
     permissions:
@@ -1401,6 +1422,7 @@ jobs:
     # The debug-info trim the `dev` shared-key (ADR-0251 §5) jobs must
     # agree on is workflow-level env now (top of file, ADR-0255).
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     # Checkout, the gosonic artifact download, and the Sonic stage's
     # token-authenticated release downloads.
     permissions:
@@ -1434,6 +1456,7 @@ jobs:
     name: Link check (README + docs)
     needs: sonic-init
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # Checkout, the gosonic artifact download, and the Sonic stage's
     # token-authenticated release downloads.
     permissions:
@@ -1678,6 +1701,7 @@ jobs:
     name: ADR number conflicts
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     # Scopes only this job's token (other jobs keep the default): the job
     # runs the PR's own copy of the checker, so the token gets read access
     # and nothing else, and checkout does not persist credentials.
@@ -1747,6 +1771,7 @@ jobs:
     # LABS-310 runner pilot: release-profile lane on the 4-core group
     # (see stack-release).
     runs-on: linux-4-core-x86
+    timeout-minutes: 35
     # Checkout, the gosonic artifact download, and the Sonic stage's
     # token-authenticated release downloads.
     permissions:
@@ -1779,6 +1804,7 @@ jobs:
     # LABS-310 runner pilot: release-profile lane on the 4-core group
     # (see stack-release).
     runs-on: linux-4-core-x86
+    timeout-minutes: 25
     # Checkout, the gosonic artifact download, and the Sonic stage's
     # token-authenticated release downloads.
     permissions:
@@ -1814,6 +1840,7 @@ jobs:
     # corpus job is the one lane piloted on the 4-core runner; every other
     # free-tier lane is unchanged. Success bar is a 2x wall drop.
     runs-on: linux-4-core-x86
+    timeout-minutes: 20
     # Checkout, the gosonic artifact download, and the Sonic stage's
     # token-authenticated release downloads.
     permissions:
@@ -1855,6 +1882,7 @@ jobs:
     # script's MIN_FREE_MB early-exit would only pay its ~1 min tree scan
     # to then skip.
     runs-on: ${{ matrix.leg == 'e2e' && 'linux-4-core-x86' || 'ubuntu-latest' }}
+    timeout-minutes: 35
     # Checkout, the gosonic artifact download, and the Sonic stage's
     # token-authenticated release downloads.
     permissions:
@@ -1910,6 +1938,7 @@ jobs:
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     # Checkout, the gosonic artifact download, and the Sonic stage's
     # token-authenticated release downloads.
     permissions:
@@ -1953,6 +1982,7 @@ jobs:
     # freeze read that one variable, so a class change is one variable
     # update plus one re-freeze, never a hand-pinned drift site.
     runs-on: ${{ vars.LOADTEST_RUNNER }}
+    timeout-minutes: 35
     # Reading the repo covers checkout; downloading the gosonic artifact
     # needs actions: read.
     permissions:
@@ -2003,6 +2033,7 @@ jobs:
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # Checkout, the gosonic artifact download, and the Sonic stage's
     # token-authenticated release downloads.
     permissions:
@@ -2034,6 +2065,7 @@ jobs:
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     # Checkout, the gosonic artifact download, and the Sonic stage's
     # token-authenticated release downloads.
     permissions:
@@ -2067,6 +2099,7 @@ jobs:
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     # Checkout, the gosonic artifact download, and the Sonic stage's
     # token-authenticated release downloads.
     permissions:
@@ -2128,6 +2161,7 @@ jobs:
     # hand-pinned `ubuntu-24.04` beside 4-core envelopes: every comparison
     # went INCOMPATIBLE, and every re-freeze flipped which suite matched).
     runs-on: ${{ vars.LOADTEST_RUNNER }}
+    timeout-minutes: 40
     # Reading the repo covers checkout. Downloading the gosonic artifact
     # needs actions: read. Posting the PR comparison comment needs
     # pull-requests: write.
@@ -2214,6 +2248,7 @@ jobs:
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ${{ vars.LOADTEST_RUNNER }}
+    timeout-minutes: 50
     permissions:
       actions: read
       contents: read
@@ -2286,6 +2321,7 @@ jobs:
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ${{ vars.LOADTEST_RUNNER }}
+    timeout-minutes: 40
     permissions:
       actions: read
       contents: read
@@ -2361,6 +2397,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full_ci == 'false'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     # The checkout that `docker compose config` validates is the only
     # token use.
     permissions:
@@ -2411,6 +2448,7 @@ jobs:
     needs: [changes, sonic-init]
     if: github.event_name == 'workflow_dispatch' && needs.changes.outputs.code == 'true'
     runs-on: linux-8-core-x86
+    timeout-minutes: 65
     # Checkout, the gosonic artifact download, and the Sonic stage's
     # token-authenticated release downloads.
     permissions:
@@ -2447,6 +2485,7 @@ jobs:
     needs: [changes, sonic-init]
     if: github.event_name == 'workflow_dispatch' && needs.changes.outputs.code == 'true'
     runs-on: linux-8-core-x86
+    timeout-minutes: 40
     # Checkout, the gosonic artifact download, and the Sonic stage's
     # token-authenticated release downloads.
     permissions:
@@ -2487,6 +2526,7 @@ jobs:
     needs: [sonic-init, changes, changelog-placement, failfast, lint, lint-features, test, draft-smoke, isa-baseline, merge-compiles, main-compiles, main-guards, os-smoke, swift, os-filesystem, os-surface, feature-bundles, stack-release, python, link-check, adr-numbers, doc-examples, notebook, corpus, relate-bolt, relate-clients, query-latency, wasm, npm-smoke, loadtest-smoke, loadtest-baselines, memory-controls, memory-shape, jepsen-harness-sanity, c-abi-diff, api-semver]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
@@ -2501,6 +2541,12 @@ jobs:
         run: |
           echo "::error::a job this gate needs failed or was cancelled"
           echo "$NEEDS"
+          {
+            echo "Which jobs: every entry above whose result is failure or cancelled."
+            echo "A job that exceeded its timeout-minutes reports cancelled: open its log, and if it says it"
+            echo "exceeded the maximum execution time the job HUNG. A timeout is a hang to investigate"
+            echo "(the step it stopped in is the lead), never a reason to raise the limit."
+          } >&2
           exit 1
       - name: Every needed job succeeded or was skipped
         run: echo "CI gate open"
