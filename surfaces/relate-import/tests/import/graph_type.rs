@@ -346,3 +346,28 @@ fn a_node_group_without_a_label_keeps_its_id_groups_endpoint_unlabeled() {
     let spec = report.graph_type.unwrap();
     assert!(spec.contains("(:`User`)-[:`WROTE` => {}]->()"), "{spec}");
 }
+
+/// Point columns derive `POINT` and `LIST<POINT NOT NULL>`, and the installed
+/// graph type opens and holds the imported points.
+#[test]
+fn point_columns_get_their_graph_type_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = write(
+        dir.path(),
+        "n.csv",
+        "id:ID(N),\"loc:point\",\"geo:point{crs:wgs-84}\",\"track:point[]\"\n\
+         1,\"{x: 1, y: 2}\",\"{longitude: 1, latitude: 2}\",\"{x: 1, y: 2};{x: 3, y: 4}\"\n",
+    );
+    let db_path = dir.path().join("store");
+    let report = run(&typed(&db_path, &[format!("N={f}")], &[])).unwrap();
+    let spec = report.graph_type.unwrap();
+    for part in [
+        "`loc` :: POINT",
+        "`geo` :: POINT",
+        "`track` :: LIST<POINT NOT NULL>",
+    ] {
+        assert!(spec.contains(part), "{part} missing from {spec}");
+    }
+    let db = Database::open(db_path.to_str().unwrap()).unwrap();
+    assert_eq!(count(&db, "MATCH (n:N) RETURN count(n)"), 1);
+}

@@ -1,6 +1,6 @@
 //! The spilled property-value codec: how a [`Value`] is laid out in the
 //! append-only property spill and read back (ADR-0724). Tags 0-4 are the
-//! scalars and lists; the temporal and vector tags follow. Decoding is total:
+//! scalars and lists; the temporal, vector and point tags follow. Decoding is total:
 //! a truncated or unknown record is `None`, never a panic.
 
 use std::sync::Arc;
@@ -26,6 +26,10 @@ const TAG_DATETIME: u8 = 7;
 /// coordinate bytes (the model's durable byte layer), then the family tag
 /// (length-prefixed).
 const TAG_VECTOR: u8 = 8;
+/// A point: srid (i32), x and y (f64 bits), a height flag byte, and the
+/// height (f64 bits) when the flag is set. Decoding re-runs the model's
+/// stored-domain rule, so a corrupt record is `None`.
+const TAG_POINT: u8 = 9;
 
 /// The kind byte of a spilled vector: one exhaustive match each way, so a
 /// new coordinate kind fails to compile here instead of at a spill.
@@ -117,6 +121,16 @@ pub(crate) fn encode(value: &Value, out: &mut Vec<u8>) {
             out.push(u8::try_from(family.len()).expect("a family tag is a few bytes"));
             out.extend_from_slice(family.as_bytes());
         }
+        Value::Point(p) => {
+            out.push(TAG_POINT);
+            out.extend_from_slice(&p.srid.to_le_bytes());
+            out.extend_from_slice(&p.x.to_le_bytes());
+            out.extend_from_slice(&p.y.to_le_bytes());
+            out.push(u8::from(p.z.is_some()));
+            if let Some(z) = p.z {
+                out.extend_from_slice(&z.to_le_bytes());
+            }
+        }
         // The importer produces only the kinds above (header.rs).
         other => unreachable!("the importer never builds {other:?}"),
     }
@@ -180,6 +194,17 @@ pub(crate) fn decode(c: &mut Cursor<'_>) -> Option<Value> {
             let family_len = c.u8()? as usize;
             let family = std::str::from_utf8(c.take(family_len)?).ok()?;
             Value::vector(kind, decode_durable_bytes(kind, family, n, body).ok()?)
+        }
+        TAG_POINT => {
+            let srid = i32::from_le_bytes(c.take(4)?.try_into().ok()?);
+            let x = f64::from_bits(c.i64()? as u64);
+            let y = f64::from_bits(c.i64()? as u64);
+            let z = match c.u8()? {
+                0 => None,
+                1 => Some(f64::from_bits(c.i64()? as u64)),
+                _ => return None,
+            };
+            Value::point(relate_model::point::stored_point(srid, x, y, z).ok()?)
         }
         tag @ (TAG_DATE | TAG_LOCAL_DATETIME | TAG_DATETIME) => {
             let (secs, nanos) = (c.i64()?, c.u32()?);
@@ -254,5 +279,27 @@ mod tests {
             corrupt[body + 2..body + 4].copy_from_slice(&infinity.to_le_bytes());
             assert!(decode(&mut Cursor::new(&corrupt)).is_none());
         }
+    }
+
+    #[test]
+    fn a_point_spills_and_reads_back_and_a_corrupt_record_is_none() {
+        for p in [
+            relate_core::PointValue::cartesian_2d(1.5, -2.0),
+            relate_model::point::stored_point(4979, 12.5, 55.5, Some(3.0)).unwrap(),
+        ] {
+            let v = Value::point(p);
+            let mut bytes = Vec::new();
+            encode(&v, &mut bytes);
+            assert_eq!(decode(&mut Cursor::new(&bytes)), Some(v));
+            assert!(decode(&mut Cursor::new(&bytes[..bytes.len() - 1])).is_none());
+        }
+        // A 3D srid with no height is refused by the stored-domain rule.
+        let mut flat = Vec::new();
+        encode(
+            &Value::point(relate_core::PointValue::cartesian_2d(1.0, 2.0)),
+            &mut flat,
+        );
+        flat[1..5].copy_from_slice(&9157i32.to_le_bytes());
+        assert!(decode(&mut Cursor::new(&flat)).is_none());
     }
 }

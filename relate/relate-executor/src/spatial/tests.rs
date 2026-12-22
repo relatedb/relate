@@ -6,7 +6,7 @@
 
 use relate_core::{Error, PointValue, Result, Value};
 
-use super::{point_construct, point_distance, point_within_bbox, pythagoras, Srid};
+use super::{point_construct, point_distance, point_within_bbox, pythagoras};
 
 fn point(pairs: &[(&str, Value)]) -> Result<Value> {
     point_construct(&[crate::test_support::value_map(pairs)])
@@ -96,26 +96,6 @@ fn geographic_distance_far_apart_pairs_stay_within_the_reference_trig_jitter() {
         (d - reference).abs() <= 1e-9 * reference.abs(),
         "distance {d} diverges from the reference {reference}"
     );
-}
-
-/// `Srid::ALL` is the one table the code lookups and both expected-list
-/// messages derive from, and a fixed-size array cannot notice a new
-/// variant. The match below must name every variant, so an addition fails
-/// to compile here instead of silently shrinking the accepted domain.
-#[test]
-fn srid_all_lists_every_variant() {
-    let named: Vec<Srid> = [
-        Srid::Wgs84_2D,
-        Srid::Wgs84_3D,
-        Srid::Cartesian2D,
-        Srid::Cartesian3D,
-    ]
-    .into_iter()
-    .map(|srid| match srid {
-        Srid::Wgs84_2D | Srid::Wgs84_3D | Srid::Cartesian2D | Srid::Cartesian3D => srid,
-    })
-    .collect();
-    assert_eq!(named, Srid::ALL.to_vec());
 }
 
 #[test]

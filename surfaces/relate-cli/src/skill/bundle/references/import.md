@@ -20,7 +20,8 @@ exits; the store opens with a clean WAL. Use it for large datasets instead of
   then the Parquet columns). Only mapped columns import; a bare `name` reads
   the same-named column; quote `"a;b"` names (`""` = a quote).
 - Headers: `id:ID(Group)`, `:START_ID(Group)`, `:END_ID(Group)`, `:LABEL`,
-  `:TYPE`, `:IGNORE`, `name:type` (`string|int|float|boolean|date|localdatetime|datetime`; `point`/`duration` are not header types, `SET` them after the import,
+  `:TYPE`, `:IGNORE`, `name:type` (`string|int|float|boolean|date|localdatetime|datetime`; `duration` is not a header type, `SET` it after the import;
+  `"loc:point"` declares a point (cell = a Cypher map, `{x: 1.5, y: 2.0}` or `{longitude: 12.5, latitude: 55.5, crs: 'wgs-84'}`, CSV-quoted), `point{crs:wgs-84}` a default CRS for cells naming none (`wgs-84`, `wgs-84-3d`, `cartesian`, `cartesian-3d`; a cell `srid` beside it is an error), `point[]` `;`-separated maps; no point index is created;
   `[]` arrays split on `;`; Parquet dates and timestamps import as temporals;
   `"emb:vector{dimensions:768}"` declares a vector, coordinates `;`-separated in CSV or a Parquet
   numeric list; `coordinateType` (`byte|short|int|long|float|double`) is optional and

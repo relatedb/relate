@@ -3,6 +3,7 @@ use std::sync::Arc;
 use relate_core::temporal::{parse_iso, Temporal};
 use relate_core::Value;
 
+use super::point;
 use super::vector::{self, VectorSpec};
 use super::{Cell, IdType, PropSpec, ResolvedColumn, ScalarType, CELL_SEPARATOR};
 
@@ -75,6 +76,10 @@ pub(crate) fn coerce(cell: &Cell, spec: PropSpec) -> Result<Option<Value>, Strin
         (Cell::Str(s), PropSpec::Vector(v)) => vector::from_text(v, s).map(Some),
         (Cell::List(items), PropSpec::Vector(v)) => vector::from_list(v, items).map(Some),
         (other, PropSpec::Vector(_)) => Err(cannot_read(other, "vector")),
+        (Cell::Str(s), PropSpec::Point(p)) => point::from_text(p, s).map(Some),
+        (other, PropSpec::Point(_)) => Err(cannot_read(other, "point")),
+        (Cell::Str(s), PropSpec::PointArray(p)) => point::array_from_text(p, s).map(Some),
+        (other, PropSpec::PointArray(_)) => Err(cannot_read(other, "point[]")),
     }
 }
 

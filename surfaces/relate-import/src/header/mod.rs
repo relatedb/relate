@@ -8,10 +8,15 @@ use relate_core::temporal::Temporal;
 
 mod coerce;
 mod infer;
+mod map_literal;
+mod point;
 mod vector;
 
 pub(crate) use coerce::{coerce_col, coerce_id, col_err, IdKey};
 pub(crate) use infer::infer;
+use point::is_point_token;
+pub use point::point_header_help;
+pub(crate) use point::PointSpec;
 use vector::is_vector_token;
 pub use vector::vector_header_help;
 pub(crate) use vector::VectorSpec;
@@ -185,6 +190,8 @@ pub(crate) enum PropSpec {
     Scalar(ScalarType),
     Array(ScalarType),
     Vector(VectorSpec),
+    Point(PointSpec),
+    PointArray(PointSpec),
 }
 
 impl PropSpec {
@@ -193,6 +200,8 @@ impl PropSpec {
             Self::Scalar(ty) => ty.name().to_string(),
             Self::Array(ty) => format!("{}[]", ty.name()),
             Self::Vector(spec) => spec.label(),
+            Self::Point(spec) => spec.label(),
+            Self::PointArray(spec) => format!("{}[]", spec.label()),
         }
     }
 
@@ -205,6 +214,8 @@ impl PropSpec {
                 spec.stored_kind().canonical_name(),
                 spec.dimensions
             ),
+            Self::Point(_) => "POINT".to_string(),
+            Self::PointArray(_) => "LIST<POINT NOT NULL>".to_string(),
         }
     }
 }
@@ -397,6 +408,7 @@ pub fn scalar_type_list() -> String {
 fn unsupported_type(field: &str, token: &str) -> String {
     format!(
         "'{field}': unsupported type '{token}'; use {} (append [] for an array), \
+         a point (name:point or name:point{{crs:wgs-84}}, append [] for an array), \
          a vector (name:vector{{dimensions:N}}) or a :ID/:START_ID/:END_ID/:LABEL/:TYPE role",
         scalar_type_list()
     )
@@ -437,15 +449,30 @@ pub(crate) fn parse_column(field: &str) -> Result<Column, String> {
             RoleToken::Ignore => Ok(Column::Ignore),
         };
     }
-    let prop_spec = if let Some(base) = spec.strip_suffix("[]") {
-        if is_vector_token(base) {
+    let (base, array) = match spec.strip_suffix("[]") {
+        Some(base) => (base, true),
+        None => (spec, false),
+    };
+    let located = |e: String| format!("'{field}': {e}");
+    let prop_spec = if is_vector_token(base) {
+        if array {
             return Err(format!("'{field}': a vector is not an array type"));
         }
-        PropSpec::Array(ScalarType::parse(base).ok_or_else(|| unsupported_type(field, spec))?)
-    } else if is_vector_token(spec) {
-        PropSpec::Vector(VectorSpec::parse(spec).map_err(|e| format!("'{field}': {e}"))?)
+        PropSpec::Vector(VectorSpec::parse(base).map_err(located)?)
+    } else if is_point_token(base) {
+        let point = PointSpec::parse(base).map_err(located)?;
+        if array {
+            PropSpec::PointArray(point)
+        } else {
+            PropSpec::Point(point)
+        }
     } else {
-        PropSpec::Scalar(ScalarType::parse(spec).ok_or_else(|| unsupported_type(field, spec))?)
+        let ty = ScalarType::parse(base).ok_or_else(|| unsupported_type(field, spec))?;
+        if array {
+            PropSpec::Array(ty)
+        } else {
+            PropSpec::Scalar(ty)
+        }
     };
     if name.is_empty() {
         return Err(format!(
@@ -466,7 +493,7 @@ pub(crate) fn looks_like_header(fields: &[String]) -> bool {
                 return true;
             }
             let base = spec.strip_suffix("[]").unwrap_or(spec);
-            is_vector_token(base) || ScalarType::parse(base).is_some()
+            is_vector_token(base) || is_point_token(base) || ScalarType::parse(base).is_some()
         })
     })
 }
@@ -480,9 +507,9 @@ mod tests {
         for ty in ScalarType::ALL {
             assert_eq!(ScalarType::parse(ty.name()), Some(ty));
         }
-        let err = parse_column("loc:point").unwrap_err();
+        let err = parse_column("span:duration").unwrap_err();
         assert!(
-            err.contains(&scalar_type_list()) && err.contains("vector"),
+            err.contains(&scalar_type_list()) && err.contains("vector") && err.contains("point"),
             "{err}"
         );
         assert_eq!(
