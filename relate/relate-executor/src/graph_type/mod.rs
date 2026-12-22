@@ -44,13 +44,56 @@ fn syn(msg: impl Into<String>) -> EngineError {
 /// the OPTIONS policy of `CREATE CONSTRAINT` applies, and a constraint's
 /// `(alias:Label)` reference is its own schema-variable namespace (Neo4j's
 /// verified acceptance corpus pairs `(n:EN1 => ...)` with
-/// `CONSTRAINT nk FOR (n:L1)` in one `ADD` body).
+/// `CONSTRAINT nk FOR (n:L1)` in one `ADD` body). The `AS` spelling of
+/// `CREATE GRAPH TYPE` is the canonicalizer input: its corpus pins the
+/// canonical *rendering* of a body a declaration would reject, so it is its
+/// own scope, and each rule it is exempt from asks the scope one named
+/// question (an exhaustive `match`, never a second parameter).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphTypeScope {
     /// `CREATE GRAPH TYPE`'s declaration body.
     Declaration,
+    /// `CREATE GRAPH TYPE ... AS`'s body: a declaration that the
+    /// canonical-rendering corpus uses to exercise the renderer.
+    CanonicalizerInput,
     /// `ALTER CURRENT GRAPH TYPE`'s (merged) body.
     Alteration,
+}
+
+impl GraphTypeScope {
+    /// The scope of `CREATE GRAPH TYPE`'s body: the `AS` spelling is
+    /// the canonicalizer input, the plain spelling a declaration.
+    pub(crate) fn for_declaration(via_as: bool) -> Self {
+        if via_as {
+            Self::CanonicalizerInput
+        } else {
+            Self::Declaration
+        }
+    }
+
+    /// Whether a bare in-situ constraint alias must stay clear of the
+    /// element-type aliases (rules 3c/4c): the declaration forms
+    /// only.
+    fn checks_constraint_alias_collision(self) -> bool {
+        match self {
+            Self::Declaration | Self::CanonicalizerInput => true,
+            Self::Alteration => false,
+        }
+    }
+
+    /// Whether the body must be a valid declaration. The canonicalizer
+    /// input pins the canonical *rendering* of a body a declaration would
+    /// reject, so it is exempt from exactly two rules: the ineffectual
+    /// single-label edge type (rule 9, `{ ()-[:REL =>]->() }`) and the
+    /// one-index-backing-per-subject clash (22N66/22N67; its rank scenario
+    /// puts KEY and UNIQUE on one subject on purpose). Both exemptions ask
+    /// this one question.
+    fn requires_valid_declaration(self) -> bool {
+        match self {
+            Self::Declaration | Self::Alteration => true,
+            Self::CanonicalizerInput => false,
+        }
+    }
 }
 
 mod alter;

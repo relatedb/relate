@@ -100,20 +100,15 @@ pub(super) fn gate(preview: PreviewFeatures, feature: PreviewFeature) -> Result<
 /// half (an `ADD` whose identifying label a stored node element type
 /// already implies).
 ///
-/// `canonicalizer_input` marks CIP-180's `AS` spelling, whose own corpus
-/// pins the canonical *rendering* rather than a valid declaration. It
-/// exempts exactly two of the body's checks, each because a CIP-180
-/// scenario exercises the
-/// renderer with a body a declaration would reject: the ineffectual
-/// single-label edge type (`{ ()-[:REL =>]->() }`) and the
-/// one-index-backing-per-subject clash that the scenario creates on purpose
-/// (`REQUIRE p.a IS UNIQUE` beside `REQUIRE p.a IS KEY`, to pin the type
-/// rank). Every other body rule still applies to both spellings.
+/// `scope` names the corpus contract the body is validated against; which
+/// rules a scope exempts is decided once, on [`GraphTypeScope`] (the
+/// canonicalizer-input scope exempts two body rules, the alteration scope the
+/// constraint-alias collision), and every other body rule applies to every
+/// scope.
 pub fn validate_graph_type_body(
     body: &GraphTypeBody,
     preview: PreviewFeatures,
     scope: GraphTypeScope,
-    canonicalizer_input: bool,
 ) -> Result<(), EngineError> {
     // Rule groups run in the order their errors take precedence.
     check_token_names(body)?;
@@ -124,12 +119,10 @@ pub fn validate_graph_type_body(
     check_property_rules(body, preview, &inheritance)?;
     check_entity_qualifiers(body)?;
     check_edge_endpoints(body, &tables)?;
-    if !canonicalizer_input {
-        check_ineffectual_edge_types(body)?;
-    }
+    check_ineffectual_edge_types(body, scope)?;
     check_constraint_targets(body, &tables)?;
     check_constraint_arity_and_names(body)?;
-    check_constraint_keys(body, &tables, canonicalizer_input)?;
+    check_constraint_keys(body, &tables, scope)?;
     check_independent_property_types(body)
 }
 

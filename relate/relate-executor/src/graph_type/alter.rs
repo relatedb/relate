@@ -50,7 +50,7 @@ pub fn apply_verb(
 /// `SyntaxError` class (ADR-0489) — so the three verbs that validate cannot
 /// drift apart on class.
 fn validate_altered(body: &GraphTypeBody, preview: PreviewFeatures) -> Result<()> {
-    validate_graph_type_body(body, preview, GraphTypeScope::Alteration, false)
+    validate_graph_type_body(body, preview, GraphTypeScope::Alteration)
         .map_err(|e| Error::syntax(e.to_string()))
 }
 

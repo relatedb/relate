@@ -210,16 +210,12 @@ pub(crate) fn catalog_create_graph_type(
 ) -> Result<Vec<Row>> {
     let mut parsed_body = c.body.clone();
     resolve_declaration_options(&mut parsed_body, params)?;
-    // Both spellings are validated body-for-body; the `AS` spelling passes
-    // the CIP-180 canonicalizer-input flag, which exempts the two
+    // Both spellings are validated body-for-body; the `AS` spelling takes
+    // the canonicalizer-input scope, which exempts the two
     // declaration rules its corpus deliberately violates (`via_as`).
-    crate::graph_type::validate_graph_type_body(
-        &parsed_body,
-        graph.preview(),
-        crate::graph_type::GraphTypeScope::Declaration,
-        c.via_as,
-    )
-    .map_err(|e| Error::semantic(e.to_string()))?;
+    let scope = crate::graph_type::GraphTypeScope::for_declaration(c.via_as);
+    crate::graph_type::validate_graph_type_body(&parsed_body, graph.preview(), scope)
+        .map_err(|e| Error::semantic(e.to_string()))?;
     // Parse-to-model happens exactly once, here at DDL-execution
     // time; the redo op carries the typed model, and replay stores
     // it verbatim (no format-then-parse). The capture is fail-closed
