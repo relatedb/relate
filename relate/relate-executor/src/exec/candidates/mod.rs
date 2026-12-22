@@ -398,6 +398,14 @@ pub(crate) fn index_population(
             out.push((id, props));
             Ok(())
         })?;
+        // The sweep is not guaranteed to visit ids in ascending order. Sort
+        // once here so every consumer of the collected population — the
+        // fulltext corpus's `docs` and the chunks' `doc_base` — is in id
+        // order: the fulltext scan then probes relationship postings by id
+        // rather than only when the enumeration happened to be ordered. The
+        // ranking breaks score ties by element id, never document order, so
+        // this changes no answer.
+        out.sort_unstable_by_key(|(id, _)| *id);
         Ok(out)
     } else {
         Ok(node_population_ids(graph, detail)
