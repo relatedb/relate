@@ -845,6 +845,14 @@ test-stage-setup-scripts:
 test-premerge-check:
 	sh $(CURDIR)/scripts/tests/test_premerge_check_cli.sh
 
+## test-premerge-arms: Seeded failures for the pre-merge gate's compile,
+##   guard and test arms (a fixture workspace and the real script, offline:
+##   a textually clean merge that does not compile, one that breaks a repo
+##   guard, one whose selected test fails, each beside a passing control;
+##   the test arm skips loudly without cargo-nextest)
+test-premerge-arms:
+	sh $(CURDIR)/scripts/tests/test_premerge_check_arms.sh
+
 ## test-baseline-scripts: The baseline environment's own rules, without a
 ##   Docker daemon or network: the container ceremony's flag refusals
 ##   (scripts/baseline-container.sh), the image pins' one-home and shape
@@ -899,7 +907,7 @@ test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-rel
 	test-release-scripts test-front-bench-scripts test-opencode-review-post \
 	test-stamp-swift-package \
 	test-build-xcframework test-rename-residuals test-merge-test-binaries \
-	test-makefile-targets test-premerge-check \
+	test-makefile-targets test-premerge-check test-premerge-arms \
 	test-load-perf-scripts test-perf-det-scripts test-pr-classify test-pr-review-map \
 	test-unchecked-invariants-scripts test-overfit-scripts
 
