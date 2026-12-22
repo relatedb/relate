@@ -30,7 +30,7 @@
 //! | `RELATE_LOAD_RELS` | 400000 | synthetic relationships |
 //! | `RELATE_LOAD_ROWS` | 50000 | row cap of the large-result statement (400000 = every relationship) |
 //! | `RELATE_LOAD_MAX_ERROR_RATIO` | 0.1 | fail if more than this share of statements failed (the load measured nothing) |
-//! | `RELATE_LOAD_MAX_IDLE_RATIO` | 1.0 | fail if idle-after / peak exceeds it |
+//! | `RELATE_LOAD_MAX_IDLE_RATIO` | 0.5 | fail if idle-after / peak exceeds it (a healthy server measures about 0.33) |
 //! | `RELATE_LOAD_SKIP_SEED` | false | `true` reuses the seeded store of a previous run |
 
 #![forbid(unsafe_code)]
@@ -258,7 +258,7 @@ fn memory_is_released_after_concurrent_load() {
     };
     let rows = env_or("RELATE_LOAD_ROWS", 50_000);
     let max_error_ratio: f64 = env_or("RELATE_LOAD_MAX_ERROR_RATIO", 0.1);
-    let max_idle_ratio: f64 = env_or("RELATE_LOAD_MAX_IDLE_RATIO", 1.0);
+    let max_idle_ratio: f64 = env_or("RELATE_LOAD_MAX_IDLE_RATIO", 0.5);
 
     if !env_or("RELATE_LOAD_SKIP_SEED", false) {
         let started = Instant::now();
@@ -331,8 +331,13 @@ fn memory_is_released_after_concurrent_load() {
     );
     assert!(
         samples.after as f64 <= samples.peak as f64 * max_idle_ratio,
-        "idle-after {:.1} MiB exceeds {max_idle_ratio} x peak {:.1} MiB",
+        "memory was not released after the load: idle-after {:.1} MiB exceeds {max_idle_ratio} x peak {:.1} MiB \
+         (baseline {:.1} MiB, end-of-load {:.1} MiB). The server retains memory the load no longer needs: \
+         rerun once to rule out a noisy host, then compare the baseline and idle-after samples against a \
+         previous release's image and file the three samples if the retention reproduces",
         mib(samples.after),
-        mib(samples.peak)
+        mib(samples.peak),
+        mib(samples.baseline),
+        mib(samples.end_of_load)
     );
 }
