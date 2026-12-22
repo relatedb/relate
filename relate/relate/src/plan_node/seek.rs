@@ -25,7 +25,7 @@ use relate_executor::{RangeIndexGroup, StringIndex, StringStart};
 use relate_ir::{BinaryOp, DisjunctionArms, Expr, LabelScanShape, NodePattern, PathPattern};
 use relate_model::identifier::parameter_reference;
 use relate_names::SmallName;
-use relate_planner::{best_seek, where_conjuncts_of, SeekPick};
+use relate_planner::{best_priced_seek, where_conjuncts_of, PricedSeek, SeekPick};
 
 use super::subject::single_scan_label;
 use crate::stats::PlanStats;
@@ -81,6 +81,10 @@ pub(super) struct IndexSeek {
     /// ADR-0344 phase 3 semantics). `None` for the per-row keyed
     /// lookup, whose bound no statistics read can price.
     pub(super) rows: Option<u64>,
+    /// `rows` is a complete key's modelled joint count (ADR-1012), a
+    /// statistic rather than an index measurement: every estimate that
+    /// reads the count stamps that provenance.
+    pub(super) modelled: bool,
 }
 
 /// The index-backed start of a MATCH (ADR-0486): a single-pattern MATCH
@@ -155,7 +159,7 @@ fn counted_seek(
     stats: &dyn PlanStats,
 ) -> Option<IndexSeek> {
     single_scan_label(node)?;
-    let pick = best_seek(node, where_conjuncts_of(where_clause), stats)?;
+    let pick = best_priced_seek(node, where_conjuncts_of(where_clause), stats)?;
     seek_narration(
         node.variable.as_ref().map(|v| v.to_string()).as_deref(),
         pick,
@@ -193,6 +197,7 @@ fn spatial_seek(
                 relate_planner::expr_text(conjunct)
             ),
             rows: Some(hit.rows),
+            modelled: false,
         })
 }
 
@@ -240,6 +245,7 @@ fn string_seek(
                     relate_planner::expr_text(conjunct)
                 ),
                 rows: Some(hit.rows),
+                modelled: false,
             }
         })
 }
@@ -428,6 +434,7 @@ fn keyed_label_seek(
         operator,
         line: keyed_seek_line(var.as_deref(), &served),
         rows: None,
+        modelled: false,
     })
 }
 
@@ -510,13 +517,15 @@ fn keyed_seek_line(var: Option<&str>, arms: &[ArmIndexes<'_>]) -> String {
 /// outside the seek domain, both the [`bound_text`] decline's
 /// pattern: the plan never narrates a seek it cannot name, and never
 /// panics on the render.
-fn seek_narration(var: Option<&str>, pick: SeekPick<'_>) -> Option<IndexSeek> {
+fn seek_narration(var: Option<&str>, priced: PricedSeek<'_>) -> Option<IndexSeek> {
+    let (rows, modelled) = (priced.priced_rows(), priced.is_joint());
+    let pick = priced.pick;
     let SeekPick {
         label,
         prop,
         op,
         bound,
-        rows,
+        ..
     } = pick;
     // A bound the pick counted but the line cannot spell declines the
     // narration: the live stats' counts resolve through the same
@@ -545,6 +554,7 @@ fn seek_narration(var: Option<&str>, pick: SeekPick<'_>) -> Option<IndexSeek> {
         operator,
         line: seek_line(var, label, &prop, symbol, &bound),
         rows: Some(rows),
+        modelled,
     })
 }
 

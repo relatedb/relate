@@ -2,6 +2,7 @@ use super::super::fixtures::{
     compact, comparison, fold_base_node, mixed_node, node, or_node, predicated, row_bound, seeking,
 };
 use super::*;
+use relate_planner::best_priced_seek;
 
 /// The one plan-tree walk the file's end-to-end assertions share:
 /// an operator match whose details carry the needle (the empty needle
@@ -187,20 +188,20 @@ fn a_pick_with_an_op_outside_the_seek_domain_declines() {
     // The pick the fixtures form, its op widened outside the
     // domain — the shape a deferred level would hand the
     // narration.
-    let mut pick = best_seek(
+    let mut priced = best_priced_seek(
         &user[0].nodes[0],
         where_conjuncts_of(Some(&where_age)),
         &stats,
     )
     .expect("the window pick forms");
-    pick.op = BinaryOp::In;
+    priced.pick.op = BinaryOp::In;
     assert!(seek_narration(
         user[0].nodes[0]
             .variable
             .as_ref()
             .map(|v| v.to_string())
             .as_deref(),
-        pick
+        priced
     )
     .is_none());
     // End to end, an op outside the domain in the WHERE clause

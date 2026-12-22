@@ -192,15 +192,35 @@ pub fn endpoint_estimate<'a>(
     // cloned for all but the last, never collected — this runs once per (pattern, row) in the
     // executor's cheapest-start loop, which stays allocation-free
     // (LABS-351, stellar F-3-1).
-    let measured = |hits: Option<u64>| hits.map(u128::from).map(Estimate::Measured);
     // The equality-before-window ordering is `best_seek`'s, not this
     // chain's (stellar round 2): the first measured level prices the
     // one pick — the same derivation the plan tree's seek narration
     // matches — then CONTAINS, then label rows.
-    measured(best_seek(node, where_conjuncts.clone(), stats).map(|pick| pick.rows))
+    best_priced_seek(node, where_conjuncts.clone(), stats)
+        .map(|priced| pick_estimate(&priced))
         .or_else(|| contains_hits(node, where_conjuncts.clone(), stats))
         .or_else(|| label_rung(node, where_conjuncts, stats))
         .unwrap_or_else(|| Estimate::Rank(unmeasured_rows(node)))
+}
+
+/// A pick's estimate: the index's own count is a measurement; a complete
+/// key's joint count (ADR-1012) is a statistic — label rows scaled by the
+/// backed-off selectivities of its terms — and carries that basis, so
+/// EXPLAIN never reports a modelled count as measured. The seek still
+/// reads its tightest posting before the intersection narrows it, so that
+/// posting count is the scan floor: the walk's cost keeps the work the
+/// seek does, and only the output estimate follows the joint count.
+fn pick_estimate(pick: &PricedSeek<'_>) -> Estimate {
+    let rows = u128::from(pick.priced_rows());
+    if pick.is_joint() {
+        Estimate::Scanned {
+            rows,
+            scan: u128::from(pick.pick.rows),
+            basis: Basis::Statistic(Provenance::Sketched),
+        }
+    } else {
+        Estimate::Measured(rows)
+    }
 }
 
 /// The tightest indexed equality on the folded property map (ADR-0024's
@@ -214,7 +234,7 @@ fn best_equality<'a>(
     node: &'a NodePattern,
     where_conjuncts: impl IntoIterator<Item = &'a Expr>,
     stats: &dyn PatternStats,
-) -> Option<SeekPick<'a>> {
+) -> Option<PricedSeek<'a>> {
     // The argmin kept as references until the winner is known: only the
     // winning pick's property is classified into an owned name — building
     // a `SeekPick` (a property name clone) per (pair, label) candidate
@@ -222,12 +242,17 @@ fn best_equality<'a>(
     // the first-wins tie-break are the collected form's.
     let mut best: Option<(&SmallName, NamedToken<PropKeyId>, &Expr, u64)> = None;
     let consider = |best: &mut Option<(&'a SmallName, NamedToken<PropKeyId>, &'a Expr, u64)>,
+                    terms: &mut EqualityTerms,
                     key: NamedToken<PropKeyId>,
                     value: &'a Expr| {
+        // One pricing pass feeds both the tightest pick and the key's
+        // per-property term (its tightest count over the labels).
+        let mut tightest: Option<u64> = None;
         for named in &node.labels {
             let Some(rows) = stats.equality_rows(named, &key, value) else {
                 continue;
             };
+            tightest = Some(tightest.map_or(rows, |t| t.min(rows)));
             if best
                 .as_ref()
                 .is_none_or(|(_, _, _, best_rows)| rows < *best_rows)
@@ -235,13 +260,17 @@ fn best_equality<'a>(
                 *best = Some((&named.0, key.clone(), value, rows));
             }
         }
+        if let Some(rows) = tightest {
+            terms.add(&key.0, rows);
+        }
     };
+    let mut terms = EqualityTerms::default();
     if let Some(Expr::Map(pairs)) = node.properties.as_ref() {
         for (key, value) in pairs {
             // A value-map key enters the name domain here, beside the token
             // planning resolved for it.
             let key = pattern_prop_key(&node.prop_keys, key);
-            consider(&mut best, key, value);
+            consider(&mut best, &mut terms, key, value);
         }
     }
     // Only scan unfolded WHERE equalities when `node.properties` did not
@@ -251,18 +280,84 @@ fn best_equality<'a>(
         if let Some(var) = node.variable.as_ref() {
             for expr in where_conjuncts {
                 if let Some((prop, bound)) = eq_prop(expr, var) {
-                    consider(&mut best, prop, bound);
+                    consider(&mut best, &mut terms, prop, bound);
                 }
             }
         }
     }
-    best.map(|(label, prop, bound, rows)| SeekPick {
-        label,
-        prop: prop.0,
-        op: BinaryOp::Eq,
-        bound,
-        rows,
+    // A complete key is priced at its joint count, not its smallest term:
+    // the pick still names the tightest pair and keeps that pair's own
+    // count, and carries the key's separately.
+    let joint = (terms.len() >= 2)
+        .then(|| label_hits(node, stats))
+        .flatten()
+        .and_then(|label_rows| terms.joint_rows(label_rows));
+    best.map(|(label, prop, bound, rows)| PricedSeek {
+        pick: SeekPick {
+            label,
+            prop: prop.0,
+            op: BinaryOp::Eq,
+            bound,
+            rows,
+        },
+        joint_rows: joint,
     })
+}
+
+/// The priced equality terms of one node, one per distinct property: each
+/// property's tightest count across the node's labels, as a selectivity
+/// of the label's rows. A complete key (two or more terms) prices its
+/// joint count through [`selectivity::backoff`], the ladder's one
+/// conjunct-combination policy, so a two-property equality is no longer
+/// priced at its smallest term alone. Stack-bound like the ladder's own
+/// terms: this runs once per (pattern, row) in the executor's
+/// cheapest-start loop. Terms beyond [`selectivity::MAX_TERMS`] are
+/// ignored, the less selective direction.
+#[derive(Default)]
+struct EqualityTerms {
+    terms: [Option<(SmallName, u64)>; selectivity::MAX_TERMS],
+}
+
+impl EqualityTerms {
+    /// The terms recorded so far.
+    fn len(&self) -> usize {
+        self.terms.iter().flatten().count()
+    }
+
+    /// Record `key`'s tightest count over the node's labels; a property
+    /// already recorded (`a = 1 AND a = 2`) is one term, never two, and a
+    /// full list drops the rest.
+    fn add(&mut self, key: &SmallName, rows: u64) {
+        if self.terms.iter().flatten().any(|(seen, _)| seen == key) {
+            return;
+        }
+        if let Some(slot) = self.terms.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some((key.clone(), rows));
+        }
+    }
+
+    /// The joint rows of a complete key over a label of `label_rows`: the
+    /// label's rows scaled by the backed-off selectivities. `None` for
+    /// fewer than two terms (the single term's count is the pick's own)
+    /// or an empty label. Sorts a scratch copy of the selectivities.
+    fn joint_rows(&self, label_rows: u64) -> Option<u64> {
+        let len = self.len();
+        if len < 2 || label_rows == 0 {
+            return None;
+        }
+        let mut selectivities = [1.0_f64; selectivity::MAX_TERMS];
+        for (slot, (_, rows)) in selectivities.iter_mut().zip(self.terms.iter().flatten()) {
+            *slot = selectivity::fraction(*rows, label_rows);
+        }
+        let selectivity = selectivity::backoff(&mut selectivities[..len]);
+        let rows = selectivity::scale_rows(u128::from(label_rows), selectivity);
+        // A selectivity is at most 1: the joint count never exceeds the
+        // label's rows, which are a `u64`.
+        Some(
+            u64::try_from(rows.min(u128::from(label_rows)))
+                .expect("joint rows are bounded by the label's row count"),
+        )
+    }
 }
 
 fn eq_prop<'a>(expr: &'a Expr, var: &SmallName) -> Option<(NamedToken<PropKeyId>, &'a Expr)> {
@@ -412,8 +507,40 @@ pub struct SeekPick<'a> {
     /// read, as recognized for the window.
     pub bound: &'a Expr,
     /// The index's count for the seek — the hit count for the point
-    /// read, the posting-length window for the comparison.
+    /// read, the posting-length window for the comparison: what a live
+    /// re-read of the same posting returns, so the plan footprint's drift
+    /// check compares like with like.
     pub rows: u64,
+}
+
+/// A pick with its price (ADR-1012): the pick itself keeps its index's own
+/// posting count (what the plan footprint re-reads), and a complete key of
+/// two or more priced equality terms carries its modelled joint count
+/// beside it. A separate type so [`SeekPick`] — public API — is unchanged.
+pub struct PricedSeek<'a> {
+    /// The winning pair, with its own posting count in `pick.rows`.
+    pub pick: SeekPick<'a>,
+    /// The key's modelled count when the pick is a complete key; `None`
+    /// otherwise. Never compared with a posting.
+    pub joint_rows: Option<u64>,
+}
+
+impl PricedSeek<'_> {
+    /// Whether the pick is priced at a complete key's modelled joint count
+    /// (a statistic) rather than at its index's own count (a measurement).
+    pub fn is_joint(&self) -> bool {
+        self.joint_rows.is_some()
+    }
+
+    /// The count the ladder prices the pick at: the key's joint count when
+    /// it has one, the index's own count otherwise. The joint is capped at
+    /// the pick's posting count (ADR-1012: a key never exceeds its tightest
+    /// term; the cap guards float rounding). The plan footprint records
+    /// `pick.rows`, never this, so a drift check compares like with like.
+    pub fn priced_rows(&self) -> u64 {
+        self.joint_rows
+            .map_or(self.pick.rows, |joint| joint.min(self.pick.rows))
+    }
 }
 
 /// The one equality-before-window derivation (ADR-0486): the pick a
@@ -428,8 +555,23 @@ pub fn best_seek<'a>(
     where_conjuncts: impl IntoIterator<Item = &'a Expr, IntoIter: Clone>,
     stats: &dyn PatternStats,
 ) -> Option<SeekPick<'a>> {
+    best_priced_seek(node, where_conjuncts, stats).map(|priced| priced.pick)
+}
+
+/// [`best_seek`]'s pick with its price (ADR-1012): the one derivation the
+/// ladder and the plan narration read, the footprint reading the pick alone.
+pub fn best_priced_seek<'a>(
+    node: &'a NodePattern,
+    where_conjuncts: impl IntoIterator<Item = &'a Expr, IntoIter: Clone>,
+    stats: &dyn PatternStats,
+) -> Option<PricedSeek<'a>> {
     let conjuncts = where_conjuncts.into_iter();
-    best_equality(node, conjuncts.clone(), stats).or_else(|| best_range(node, conjuncts, stats))
+    best_equality(node, conjuncts.clone(), stats).or_else(|| {
+        best_range(node, conjuncts, stats).map(|pick| PricedSeek {
+            pick,
+            joint_rows: None,
+        })
+    })
 }
 
 /// The CONTAINS level with its provenance: the minimum count across the

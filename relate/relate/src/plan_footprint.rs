@@ -745,6 +745,30 @@ mod tests {
         );
     }
 
+    /// A complete key is priced at its joint count, but the footprint
+    /// records the winning posting's own count — the number a live re-read
+    /// of that posting returns — so an unchanged store never reads as
+    /// drift (ADR-1012).
+    #[test]
+    fn a_complete_keys_footprint_records_the_posting_not_the_joint_count() {
+        let stats = Counts {
+            label: 100,
+            equality: 20,
+            range: 2,
+        };
+        let plan = plan_with(&stats, "MATCH (n:Person {age: 1, city: 2}) RETURN n");
+        let footprint = plan_footprint(&plan, &stats);
+        assert_eq!(footprint.seeks.len(), 1);
+        assert_eq!(
+            footprint.seeks[0].planned, 20,
+            "the tightest posting's count, not the backed-off joint"
+        );
+        assert!(
+            !footprint.drift_past_threshold(&stats),
+            "an unchanged store is no drift"
+        );
+    }
+
     /// A seek count that moved past the threshold is drift; a smaller move
     /// is not — each recorded seek re-reads its own consult live.
     #[test]

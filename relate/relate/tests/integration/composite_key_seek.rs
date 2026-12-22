@@ -306,3 +306,30 @@ fn merge_narrates_the_indexes_its_match_reads() {
         );
     }
 }
+
+#[test]
+fn a_complete_key_is_estimated_below_its_smallest_term() {
+    // 12 cells share x = 3 and 12 share y = 4: a seek priced at one term
+    // alone claims 12 rows; the key's joint estimate is lower (144 cells,
+    // two 1/12 selectivities backed off: 4), whatever the spelling.
+    for layout in Layout::ALL {
+        let mut conn = grid_with(layout);
+        for query in [
+            "MATCH (r:Cell {x: 3, y: 4}) RETURN count(r)",
+            "MATCH (r:Cell) WHERE r.x = 3 AND r.y = 4 RETURN count(r)",
+            "MATCH (r:Cell) WHERE r.y = 4 AND r.x = 3 RETURN count(r)",
+        ] {
+            let res = conn.query(&format!("EXPLAIN {query}")).unwrap();
+            let rows = seek_node(&res, query)
+                .estimated_rows()
+                .unwrap_or_else(|| panic!("{query}: the seek carries an estimate"));
+            assert!((1..12).contains(&rows), "{query}: estimated {rows} rows");
+            // The joint count is modelled: a statistic, never a measurement.
+            assert_eq!(
+                seek_node(&res, query).estimate.map(|e| e.provenance),
+                Some(relate_model::wire::EstimateProvenance::Statistic),
+                "{query}"
+            );
+        }
+    }
+}

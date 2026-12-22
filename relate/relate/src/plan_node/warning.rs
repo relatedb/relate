@@ -218,6 +218,7 @@ mod tests {
             operator: super::super::seek::NODE_BY_LABEL_SEEK,
             line: String::new(),
             rows: None,
+            modelled: false,
         };
         assert!(
             match_warnings(&patterns, Some(&where_eq), &served, Some(&narrated), None).is_empty()

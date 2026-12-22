@@ -34,8 +34,9 @@ pub use cross_clause::{
     CrossClauseCost, CrossClauseSearchEnd,
 };
 pub use estimate::{
-    best_seek, crossover_scan_rows, endpoint_estimate, plain_limit_declines_mixed_union,
-    plan_value_buckets, range_seek_gated, where_conjuncts_of, Basis, Bound, Estimate, SeekPick,
+    best_priced_seek, best_seek, crossover_scan_rows, endpoint_estimate,
+    plain_limit_declines_mixed_union, plan_value_buckets, range_seek_gated, where_conjuncts_of,
+    Basis, Bound, Estimate, PricedSeek, SeekPick,
 };
 use estimate::{endpoint_bound, RANK_BARE};
 pub use junction::{

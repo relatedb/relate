@@ -44,6 +44,19 @@ impl PlanEstimate {
         }
     }
 
+    /// A seek's count as an estimate: an index count is a measurement, a
+    /// complete key's joint count (ADR-1012) a statistic.
+    pub(crate) fn seek(rows: u64, modelled: bool) -> Self {
+        if modelled {
+            Self {
+                rows,
+                provenance: EstimateProvenance::Statistic,
+            }
+        } else {
+            Self::measured(rows)
+        }
+    }
+
     /// A ladder estimate as a displayable one. The one mapping from the
     /// planner's `Estimate` variants to the wire provenance — exhaustive,
     /// so a new variant fails to compile here. A rank sentinel is an
@@ -110,9 +123,11 @@ pub(super) fn clause_estimate(
     seek: Option<&super::seek::IndexSeek>,
     stats: &dyn PlanStats,
 ) -> Option<PlanEstimate> {
-    seek.and_then(|seek| seek.rows)
-        .map(PlanEstimate::measured)
-        .or_else(|| match_estimate(patterns, where_clause, stats))
+    seek.and_then(|seek| {
+        seek.rows
+            .map(|rows| PlanEstimate::seek(rows, seek.modelled))
+    })
+    .or_else(|| match_estimate(patterns, where_clause, stats))
 }
 
 /// The EXPLAIN/PROFILE estimate of a `WITH`/`RETURN` projection over an

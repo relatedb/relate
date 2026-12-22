@@ -53,7 +53,7 @@ const BACKOFF_TERMS: usize = 4;
 /// more than `MAX_TERMS` priceable predicates keeps the first `MAX_TERMS`
 /// in written order — the remainder is ignored, which can only make the
 /// estimate less selective (the safe direction).
-const MAX_TERMS: usize = 16;
+pub(super) const MAX_TERMS: usize = 16;
 
 /// Which end of the property's range a bound limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,8 +258,14 @@ impl Context<'_> {
     }
 
     fn fraction(&self, rows: u64) -> f64 {
-        (rows as f64 / (self.label_rows.max(1) as f64)).clamp(MIN_SELECTIVITY, 1.0)
+        fraction(rows, self.label_rows)
     }
+}
+
+/// `rows` as a selectivity of a label of `label_rows`, in
+/// `[MIN_SELECTIVITY, 1]`: the one rows-to-selectivity conversion.
+pub(super) fn fraction(rows: u64, label_rows: u64) -> f64 {
+    (rows as f64 / (label_rows.max(1) as f64)).clamp(MIN_SELECTIVITY, 1.0)
 }
 
 /// The selectivity of every predicate on the node the ladder's measured
@@ -474,17 +480,25 @@ fn combine(ctx: &Context<'_>, terms: &[Term<'_>]) -> Priced {
         basis = basis.min(priced.basis);
         n += 1;
     });
-    let selectivities = &mut selectivities[..n];
+    let selectivity = backoff(&mut selectivities[..n]);
+    Priced { selectivity, basis }
+}
+
+/// The exponential backoff over the most selective of `selectivities`
+/// (sorted in place): `s0 * s1^(1/2) * s2^(1/4) * s3^(1/8)`, clamped to
+/// `[MIN_SELECTIVITY, 1]`. The one spelling of the conjunct-combination
+/// policy: the label level's priced terms and a complete key's
+/// equality terms both read it.
+pub(super) fn backoff(selectivities: &mut [f64]) -> f64 {
     selectivities.sort_by(f64::total_cmp);
-    let selectivity = selectivities
+    selectivities
         .iter()
         .take(BACKOFF_TERMS)
-        .zip(0..)
+        .enumerate()
         // each term is weighted by half the previous exponent: 1, 1/2, 1/4, ..
-        .map(|(s, k)| s.powf(0.5_f64.powi(k)))
+        .map(|(k, s)| s.powf(0.5_f64.powi(k as i32)))
         .product::<f64>()
-        .clamp(MIN_SELECTIVITY, 1.0);
-    Priced { selectivity, basis }
+        .clamp(MIN_SELECTIVITY, 1.0)
 }
 
 /// The selectivity of the window one bound opens: its opposite-side bound

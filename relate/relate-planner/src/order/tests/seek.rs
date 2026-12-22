@@ -331,3 +331,56 @@ fn the_crossover_gates_multi_label_nodes_against_the_smallest_label() {
         Estimate::Measured(900)
     );
 }
+
+/// A complete key's equality terms price together (the backed-off
+/// selectivities the label level uses), not at the smallest term alone:
+/// `region` 5% and `age` 4% of a million `User`s are 8,945 rows, where
+/// the old pick read 40,000. Every spelling of the key lands on that one
+/// estimate — map, `WHERE`, mirrored, written order reversed — and what
+/// the key cannot widen stays put: a single term, the same property
+/// twice, and a term the stats cannot price keep the smallest count.
+#[test]
+fn a_complete_key_prices_its_joint_count_not_its_smallest_term() {
+    let stats = Stub {
+        labels: &[("User", 1_000_000)],
+        equals: &[
+            ("User", "region", "z", 50_000),
+            ("User", "age", "a25", 40_000),
+        ],
+        ..Stub::EMPTY
+    };
+    // A joint count is a statistic, a lone index count a measurement.
+    let rows = |cypher: &str| match estimate_of(cypher, &stats) {
+        Estimate::Measured(rows) => rows,
+        Estimate::Scanned {
+            rows,
+            scan,
+            basis: Basis::Statistic(_),
+        } => {
+            assert_eq!(scan, 40_000, "{cypher}: the floor is the tightest posting");
+            rows
+        }
+        other => panic!("{cypher}: unexpected estimate {other:?}"),
+    };
+    let joint = 8_945;
+    for cypher in [
+        "MATCH (u:User {region: 'z', age: 'a25'}) RETURN u",
+        "MATCH (u:User {age: 'a25', region: 'z'}) RETURN u",
+        "MATCH (u:User) WHERE u.region = 'z' AND u.age = 'a25' RETURN u",
+        "MATCH (u:User) WHERE 'a25' = u.age AND 'z' = u.region RETURN u",
+    ] {
+        assert_eq!(rows(cypher), joint, "{cypher}");
+    }
+    // One term: the index's own count, unchanged.
+    assert_eq!(rows("MATCH (u:User {age: 'a25'}) RETURN u"), 40_000);
+    // The same property twice is one term, never a second selectivity.
+    assert_eq!(
+        rows("MATCH (u:User) WHERE u.age = 'a25' AND u.age = 'a25' RETURN u"),
+        40_000
+    );
+    // A term the stats cannot price is no term: the priced one stands.
+    assert_eq!(
+        rows("MATCH (u:User {age: 'a25', nick: 'q'}) RETURN u"),
+        40_000
+    );
+}
