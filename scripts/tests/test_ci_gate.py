@@ -37,6 +37,22 @@ class NeedsList(unittest.TestCase):
         self.assertFalse(needs & NOT_GATED)
 
 
+class MainGuards(unittest.TestCase):
+    """A docs-only push to main skips the path-filtered Lint, so the guards
+    also run on every main push, unfiltered, and the gate waits for them."""
+
+    def test_the_guards_run_on_every_main_push_with_no_path_filter(self):
+        job = ci_jobs()["main-guards"]
+        self.assertEqual(job["if"], "github.event_name == 'push' && github.ref == 'refs/heads/main'")
+        self.assertNotIn("outputs.code", job["if"])
+        self.assertEqual(job["needs"], ["changes"])
+        script = "\n".join(step.get("run", "") for step in job["steps"])
+        self.assertIn('cargo xtask check-guards --base "$BEFORE"', script)
+
+    def test_the_gate_waits_for_them(self):
+        self.assertIn("main-guards", ci_gate_job()["needs"])
+
+
 class VerdictIsTheWorkflows(unittest.TestCase):
     """A pull request must not be able to change the gate's verdict except by
     editing ci.yml itself: no checkout, no repository script in the job."""
