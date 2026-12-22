@@ -683,6 +683,11 @@ test-api-gate-scripts:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_label_approval.py
 	$(PYTHON) $(CURDIR)/scripts/tests/test_check_shard_exemptions.py
 
+## test-check-links: Unit-test the docs link check: a timeout warns, a 404 or
+##   a DNS failure fails, with the remediation block
+test-check-links:
+	$(PYTHON) $(CURDIR)/scripts/tests/test_check_links.py
+
 ## semver: Run the public-API gate (ADR-0960) as CI does: cargo-semver-checks
 ##   over the published crates the change affects, against the merge base with
 ##   BASE (default origin/main). SEMVER_ALL=1 compares every published crate.
@@ -933,6 +938,7 @@ test-perf-det-scripts:
 ##   run this aggregate; membership is enforced by test_makefile_targets.sh
 test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-release-dryrun-seeded test-sign-repo-metadata \
 	test-build-apt-repo test-android-aar test-common-sh test-stage-timing test-ca-patch-copies test-zizmor-ratchet test-cache-save-guard test-remediation test-process-metrics test-advisories-new test-cargo-deny-sources test-workspace-lints-seeded test-gitleaks-scan test-remediation-ci test-cadence-alert test-nextest-timing-report \
+	test-build-apt-repo test-android-aar test-common-sh test-stage-timing test-ca-patch-copies test-zizmor-ratchet test-cache-save-guard test-remediation test-process-metrics test-advisories-new test-cargo-deny-sources test-workspace-lints-seeded test-gitleaks-scan test-remediation-ci test-check-links test-nextest-timing-report \
 	test-stage-setup-scripts \
 	test-baseline-scripts test-bolt-compat-scripts test-adr-scripts test-api-gate-scripts \
 	test-release-scripts test-front-bench-scripts test-opencode-review-post \

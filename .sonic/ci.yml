@@ -382,7 +382,7 @@ stages:
     optional_secrets: *github-download-secrets
     commands:
       - bash scripts/install-lychee.sh
-      - lychee --config lychee.toml --no-progress --root-dir "$(pwd)/docs" README.md docs/guides docs/reference
+      - python3 scripts/check_links.py --config lychee.toml --no-progress --root-dir "$(pwd)/docs" README.md docs/guides docs/reference
 
   doc-examples:
     runner: sonic-rust

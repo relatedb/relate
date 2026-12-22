@@ -160,6 +160,8 @@ jobs:
         run: |
           python3 scripts/tests/test_cadence_red_streak.py
           python3 scripts/tests/test_cadence_gates.py
+      - name: Check the docs link check (a timeout warns, a broken link fails)
+        run: python3 scripts/tests/test_check_links.py
       - name: Check every workflow job runs in a timebox
         run: python3 scripts/tests/test_workflow_timeouts.py
       - name: Check the fuzz and Jepsen lane failures carry the remediation block
