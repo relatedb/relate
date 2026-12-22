@@ -3,7 +3,9 @@
 This table is the single registry of Relate's top-level invariants. Each
 invariant has a stable id, one precise statement, one home, an evidence
 class and the checks that touch it. A test, model, proof or gate that
-serves an invariant should name its id; no test or gate does yet, and the
+serves an invariant should name its id; the crash-model tests do
+(for example `relate/relate-storage/tests/recovery_crash_exhaustive/cut.rs`),
+the other checks do not yet, and the
 governing decision ([ADR-0964](../adr/0964-named-verification-invariants.md)) makes the reference required
 for new checks and for existing checks as they are touched. A change to an
 invariant follows that decision.
