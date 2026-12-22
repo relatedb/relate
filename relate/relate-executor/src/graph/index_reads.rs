@@ -143,10 +143,7 @@ pub(super) fn pair_stats<St: CountedIndex>(
 }
 
 impl Graph {
-    /// Count one lookup served by the declared range index over `(lid,
-    /// kid)`, for a serve site that holds ids and no index guard (the
-    /// ordered walks, the extremum and fold reads, an `IN` seek). A pair
-    /// that vanished is not counted.
+    /// Count one lookup served by the declared range index over `(lid, kid)`.
     pub(super) fn record_range_read(&self, lid: LabelId, kid: PropKeyId) {
         if let Some(st) = self.indexes.range_pairs.get(&(lid, kid)) {
             st.record_read(lid, kid);
@@ -185,6 +182,15 @@ impl Graph {
                     })
                     .map_or(pair, |(name, _)| name.clone())
             }
+        }
+    }
+
+    /// Count one lookup served by the declared POINT index over `(lid, kid)`:
+    /// one per served nearest page, after its internal retries; a pair that
+    /// vanished is not counted, and the serve site holds ids, not the guard.
+    pub(crate) fn record_point_read(&self, lid: LabelId, kid: PropKeyId) {
+        if let Some(st) = self.indexes.point_pairs.get(&(lid, kid)) {
+            st.record_read(lid, kid);
         }
     }
 

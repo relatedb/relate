@@ -142,3 +142,7 @@ to each of two public structs: the re-exported `ClauseMetrics` and the
 semver-breaking change for a caller that builds either with a struct literal
 outside its crate; the field is read-only data for every other caller. The
 owner approved both breaks for the next minor release.
+The nearest-page counter of a POINT index (ADR-0991) follows the same rule.
+One served page counts once, after the walk's revalidation rounds and its
+one dead-leaf retry, whatever the page's `skip` and `limit`; a page that
+declines to the ordinary plan, and an `EXPLAIN`, count nothing.
