@@ -550,6 +550,7 @@ fn model(policy: GapPolicy, limit: ApplyLimit, required: bool) -> Handoff {
 /// frames present. Checked for today's code and for the owner's design.
 #[test]
 fn handoff_safety_holds_for_every_gap_policy_and_apply_limit() {
+    let _fix = relate_test_support::remediation::print_on_panic(remediation());
     for limit in [ApplyLimit::Tip, ApplyLimit::Durable] {
         for policy in [GapPolicy::Reload, GapPolicy::Yield] {
             let init = model(policy, limit, false);
@@ -600,6 +601,7 @@ fn handoff_safety_holds_for_every_gap_policy_and_apply_limit() {
 /// are required invariants, and they hold under both gap policies.
 #[test]
 fn a_follower_that_applies_only_durable_frames_is_monotonic_and_promotes_safely() {
+    let _fix = relate_test_support::remediation::print_on_panic(remediation());
     for policy in [GapPolicy::Reload, GapPolicy::Yield] {
         let stats = kla::checker(model(policy, ApplyLimit::Durable, true))
             .exact()
@@ -637,6 +639,7 @@ fn todays_violation(rule: &'static str, policy: GapPolicy) -> Vec<Event> {
 /// segment shorter than its cursor, reloads, and its view goes backwards.
 #[test]
 fn a_follower_that_applies_unsynced_frames_reads_backwards_after_a_trim() {
+    let _fix = relate_test_support::remediation::print_on_panic(remediation());
     let events = todays_violation("MonotonicReads", GapPolicy::Reload);
     assert!(events.contains(&Event::StorageFault), "{events:?}");
     assert!(events.contains(&Event::Poll(1)), "{events:?}");
@@ -649,7 +652,23 @@ fn a_follower_that_applies_unsynced_frames_reads_backwards_after_a_trim() {
 /// it. Gap detection looks at length and lsn, never at content.
 #[test]
 fn a_delayed_follower_promotes_over_a_regrown_log() {
+    let _fix = relate_test_support::remediation::print_on_panic(remediation());
     let events = todays_violation("PromotedGraphMatchesLog", GapPolicy::Yield);
     assert!(events.contains(&Event::StorageFault), "{events:?}");
     assert!(events.contains(&Event::Promote(1)), "{events:?}");
+}
+
+/// What a red handoff model run tells whoever hit it (ADR-1008).
+fn remediation() -> String {
+    relate_test_support::remediation::block(
+        "follower/writer handoff model",
+        "ADR-1008: a follower never shows a frame the writer has not synced, so its reads never go backwards and a promoted follower's graph matches the log.",
+        "a violation under the durable-only apply limit is a new bug: fix the follower (apply only synced frames, compare content when it reloads) and keep the printed trace as a test. A `todays_violation` test that stops failing means the follower was fixed: move that rule into the durable run above and delete the test.",
+        "a search that outgrows its bound or a rule you think the model gets wrong: ask the human driver before changing the model or its bound.",
+    )
+}
+
+#[test]
+fn a_red_handoff_run_says_what_to_do() {
+    relate_test_support::remediation::assert_block(&remediation());
 }

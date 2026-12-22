@@ -74,6 +74,7 @@ fn env_u64(name: &str, default: u64) -> u64 {
 fn plan_work_fuzz() {
     relate_test_support::run_with_big_stack(|| {
         oracle::canary();
+        relate_test_support::remediation::assert_block(&smoke::remediation());
         tck_seed::self_check();
         minimise::self_check();
         assert_eq!(generator::input(5, 9), generator::input(5, 9));
@@ -104,7 +105,11 @@ fn plan_work_fuzz() {
         let finding = smoke::smoke(&mut conn, per_seed, &mut tally);
         println!("{}", tally.digest());
         if let Some(finding) = finding {
-            panic!("{}", finding.report_minimised(&mut conn));
+            panic!(
+                "{}{}",
+                finding.report_minimised(&mut conn),
+                smoke::remediation()
+            );
         }
     });
 }
@@ -121,7 +126,11 @@ fn plan_work_fuzz_nightly() {
         println!("plan-work-fuzz nightly: seed={seed} seconds={seconds}");
         println!("{}", tally.digest());
         match finding {
-            Some(finding) => panic!("{}", finding.report_minimised(&mut conn)),
+            Some(finding) => panic!(
+                "{}{}",
+                finding.report_minimised(&mut conn),
+                smoke::remediation()
+            ),
             None => println!("plan-work-fuzz nightly: no finding"),
         }
     });
@@ -231,7 +240,7 @@ fn plan_work_fuzz_tck_nightly() {
         );
         println!("{}", tally.digest());
         match finding {
-            Some(finding) => panic!("{}", finding.report()),
+            Some(finding) => panic!("{}{}", finding.report(), smoke::remediation()),
             None => println!("plan-work-fuzz tck nightly: no finding"),
         }
     });

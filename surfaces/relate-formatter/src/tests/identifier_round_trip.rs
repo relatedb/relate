@@ -12,6 +12,7 @@ use relate_test_support::store_names::{db_tokens, Tokens};
 
 #[test]
 fn cypher_identifier_round_trips_every_name_as_label_type_and_key() {
+    let _fix = relate_test_support::remediation::print_on_panic(remediation());
     for name in hostile_names() {
         let id = cypher_identifier(&name);
         let db = Database::open(":memory:").unwrap();
@@ -47,6 +48,7 @@ fn pinned_mode_cypher_failure(name: &str) -> bool {
 
 #[test]
 fn mode_cypher_keys_round_trip_except_the_pinned_failures() {
+    let _fix = relate_test_support::remediation::print_on_panic(remediation());
     let names = hostile_names();
     assert!(
         names.iter().any(|n| pinned_mode_cypher_failure(n)),
@@ -69,4 +71,19 @@ fn mode_cypher_keys_round_trip_except_the_pinned_failures() {
             );
         }
     }
+}
+
+/// What a red identifier round trip tells whoever hit it (ADR-0182).
+fn remediation() -> String {
+    relate_test_support::remediation::block(
+        "identifier round trip",
+        "ADR-0182: every name the engine accepts (label, type, key, graph-type name) must be written back so it parses to exactly that name; the hostile-name corpus is the standing check.",
+        "fix the writer or escaper that produced the failing text so the printed name round-trips (backtick-double, keyword-aware quoting); never drop a name from the corpus. A name pinned as a known failure keeps its pin ticket until it round-trips, then the pin is deleted.",
+        "a name cannot be written back at all (the grammar refuses it): ask the human driver whether the engine or the grammar changes.",
+    )
+}
+
+#[test]
+fn a_red_round_trip_says_what_to_do() {
+    relate_test_support::remediation::assert_block(&remediation());
 }

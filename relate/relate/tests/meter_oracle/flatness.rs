@@ -118,6 +118,16 @@ const BUDGETS: &[Budget] = &[
     },
 ];
 
+/// What a red meter oracle tells whoever hit it (ADR-0969, ADR-0555).
+pub fn remediation() -> String {
+    relate_test_support::remediation::block(
+        "memory meter oracle",
+        "ADR-0969 and ADR-0555: every statement runs under a retained-memory meter, and only declared breakers may hold memory in proportion to their input; the oracle compares the meter with what the allocator saw.",
+        "a NonBreaker that grew is a leak or an uncharged allocation: fix the operator (stream the rows, or charge what it retains to the meter). A listed case that now measures flat: remove its KNOWN_NOT_FLAT entry. Never loosen a budget, add a list entry, or exclude a case to pass.",
+        "the growth is real and intended (a new breaker): decide it in an ADR and ask the human driver; the list only shrinks.",
+    )
+}
+
 /// The messages for one growth outside its budget.
 pub fn budget_violations(g: &Growth, b: &Budget) -> Vec<String> {
     let mut found = Vec::new();

@@ -184,5 +184,30 @@ class Canary(unittest.TestCase):
         self.assertEqual(found, [])
 
 
+class TriageRemediation(unittest.TestCase):
+    def test_a_new_divergence_ends_with_the_why_fix_and_escalation(self):
+        import argparse, contextlib, io, json, tempfile
+        record = {"template": "t", "operator": "distinct", "kind": "answer-differs",
+                  "seed": 1, "id": "t.0", "detail": "x"}
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+            f.write(json.dumps(record) + "\n")
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = oracle.cmd_triage(argparse.Namespace(report=f.name, known=None))
+        self.assertEqual(code, 1)
+        for part in ("Why it is a rule: ADR-0962", "How to fix: ", "Escalate when: ", "verification-gates.md"):
+            self.assertIn(part, err.getvalue())
+
+    def test_a_clean_triage_prints_no_block(self):
+        import argparse, contextlib, io, tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+            pass
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = oracle.cmd_triage(argparse.Namespace(report=f.name, known=None))
+        self.assertEqual(code, 0)
+        self.assertEqual(err.getvalue(), "")
+
+
 if __name__ == "__main__":
     unittest.main()

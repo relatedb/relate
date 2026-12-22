@@ -207,7 +207,23 @@ fn check_artifacts(files: &[String]) -> ExitCode {
         opening: format!("check-invariants --artifact: {} files", paths.len()),
         violations,
     });
-    report(verdict).exit_code()
+    let outcome = report(verdict);
+    if matches!(outcome, crate::Outcome::Findings) {
+        eprint!("{}", artifact_remediation());
+    }
+    outcome.exit_code()
+}
+
+/// The block under an `--artifact` finding, the same shape the tree check
+/// gets from `check-guards` (`guards::remediation`): the release check runs
+/// outside `check-guards`, so it prints its own.
+fn artifact_remediation() -> String {
+    "\n---- check-invariants --artifact failed ----\n\
+     Why it is a rule: ADR-0983: a release artifact must never carry the unchecked-invariants witness; a build with its internal invariant checks switched off is for test runs only.\n\
+     How to fix: rebuild the artifact without `--cfg relate_unchecked_invariants` (and without its acknowledgement cfg) in RUSTFLAGS or `.cargo/config.toml`, then run the check again on the new build.\n\
+     Escalate when: the switch is needed in a release build: it is not allowed; ask the human driver.\n\
+     All gates: docs/testing/verification-gates.md\n"
+        .to_string()
 }
 
 fn check_tree() -> ExitCode {

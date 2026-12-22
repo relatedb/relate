@@ -250,6 +250,20 @@ def cmd_canary(args):
     return 0
 
 
+# The block a red triage ends with (same shape as scripts/remediation.py; this
+# script ships in the skill bundle, so it carries its own copy of the text).
+TRIAGE_FIX = (
+    "\n---- metamorphic lane failed ----\n"
+    "Why it is a rule: ADR-0962: a query and its mutation (an operator that must not change the answer) "
+    "must agree; a divergence that is not in the known list is a new engine bug or a wrong relation.\n"
+    "How to fix: run the `reproduce:` line above, decide which side is right, fix the engine, and add a "
+    "regression test; if the relation is wrong, fix the relation. A divergence you cannot fix now goes in "
+    "known-divergences.txt only with a filed ticket. Never delete a pinned seed to pass.\n"
+    "Escalate when: the engine and the relation both look defensible: ask the human driver.\n"
+    "All gates: docs/testing/verification-gates.md"
+)
+
+
 def cmd_triage(args):
     known = read_known(args.known) if args.known else set()
     new = [d for d in map(json.loads, list_lines(args.report)) if fingerprint(d) not in known]
@@ -259,6 +273,8 @@ def cmd_triage(args):
             f"  reproduce: metamorphic_oracle.py run --seed {d['seed']} --id {d['id']} --op {d['operator']}"
         )
     print(f"{len(new)} divergences not in the known list")
+    if new:
+        print(TRIAGE_FIX, file=sys.stderr)
     return 1 if new else 0
 
 

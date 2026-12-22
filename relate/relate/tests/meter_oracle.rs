@@ -307,8 +307,9 @@ fn the_meter_is_measured_against_allocator_peaks_per_operator() {
     let violations = flatness::violations(&report::growths(&rows), flatness::KNOWN_NOT_FLAT);
     assert!(
         violations.is_empty(),
-        "flatness violations:\n{}",
-        violations.join("\n")
+        "flatness violations:\n{}{}",
+        violations.join("\n"),
+        flatness::remediation()
     );
     assert_eq!(
         rows.len(),

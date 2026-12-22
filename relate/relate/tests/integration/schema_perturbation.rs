@@ -788,6 +788,16 @@ fn verify_world(conn: &mut Connection, world: &World, seed: u64) {
     }
 }
 
+/// What a red schema perturbation run tells whoever hit it (ADR-1007).
+fn remediation() -> String {
+    relate_test_support::remediation::block(
+        "data-schema perturbation",
+        "ADR-1007: a property written through any path reads back identically through every read path, whatever the schema; the generator's own expected map is the oracle.",
+        "replay the printed seed, fix the engine write or read path that lost or changed the value, then add the seed to schema_perturbation_seeds.txt so it replays forever. Never change the oracle or the generator to match the engine's answer.",
+        "the oracle itself looks wrong for a value kind: ask the human driver before touching it.",
+    )
+}
+
 /// Prints the seed when the run panics, so the failure replays.
 struct SeedOnFailure(u64);
 
@@ -796,7 +806,8 @@ impl Drop for SeedOnFailure {
         if std::thread::panicking() {
             eprintln!(
                 "schema perturbation FAILED for seed {s:#x}: replay with {SEED_ENV}={s:#x}; \
-                 add it to schema_perturbation_seeds.txt once fixed",
+                 add it to schema_perturbation_seeds.txt once fixed{}",
+                remediation(),
                 s = self.0
             );
         }
@@ -862,6 +873,11 @@ fn corpus_seeds() -> Vec<u64> {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(parse_seed)
         .collect()
+}
+
+#[test]
+fn a_red_run_says_what_to_do() {
+    relate_test_support::remediation::assert_block(&remediation());
 }
 
 #[test]

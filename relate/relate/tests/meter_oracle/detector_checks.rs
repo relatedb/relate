@@ -58,6 +58,7 @@ pub fn run() {
     check_budget();
     check_ratchet();
     check_list_shape();
+    check_remediation();
 }
 
 fn check_flat_boundary() {
@@ -189,4 +190,8 @@ fn check_list_shape() {
     refused(&[entry(CaseId::LimitWindow, "LABS-1")], "REL8-<digits>");
     refused(&[entry(CaseId::LimitWindow, "REL8-")], "REL8-<digits>");
     refused(&[entry(CaseId::ExpandCount, "REL8-1")], "needs exactly one");
+}
+
+fn check_remediation() {
+    relate_test_support::remediation::assert_block(&crate::flatness::remediation());
 }

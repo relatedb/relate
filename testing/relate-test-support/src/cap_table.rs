@@ -77,21 +77,39 @@ pub fn classify<T>(expectation: &Expectation<T>, matches: impl Fn(&T) -> bool) -
 /// meets its target (remove the row), or when a gap row shows neither
 /// behaviour; the message names the row and the action to take.
 pub fn judge<T>(row: &str, expectation: &Expectation<T>, matches: impl Fn(&T) -> bool) {
+    let say = |message: String| {
+        crate::remediation::with_block(
+            &message,
+            "cap boundary tables",
+            "ADR-0257: every declared resource cap is pinned at its exact boundary, and a row that deviates from its target is a recorded known gap with a ticket.",
+            "fix the cap so the row meets its target; if the deviation is deliberate, record it as a known-gap row with a filed ticket (never delete or loosen the row); a gap row that now meets its target is removed.",
+            "the target itself looks wrong or a cap changes its wire status: that is a contract question, ask the human driver.",
+        )
+    };
     match (classify(expectation, matches), expectation) {
         (Verdict::MeetsTarget, Expectation::Target(_))
         | (Verdict::DocumentedCurrent, Expectation::Gap(_)) => {}
         (Verdict::MeetsTarget, Expectation::Gap(gap)) => panic!(
-            "cap row `{row}` now meets its target: remove the known-gap row, ticket {} ({})",
-            gap.ticket, gap.reason
+            "{}",
+            say(format!(
+                "cap row `{row}` now meets its target: remove the known-gap row, ticket {} ({})",
+                gap.ticket, gap.reason
+            ))
         ),
         (Verdict::Neither, Expectation::Target(_)) => panic!(
-            "cap row `{row}` does not meet its target: fix the cap, or record the \
-             deviation as a known-gap row with a ticket"
+            "{}",
+            say(format!(
+                "cap row `{row}` does not meet its target: fix the cap, or record the \
+                 deviation as a known-gap row with a ticket"
+            ))
         ),
         (Verdict::Neither, Expectation::Gap(gap)) => panic!(
-            "cap row `{row}` changed to neither the target nor the documented current \
-             behaviour: update the known-gap row, ticket {} ({})",
-            gap.ticket, gap.reason
+            "{}",
+            say(format!(
+                "cap row `{row}` changed to neither the target nor the documented current \
+                 behaviour: update the known-gap row, ticket {} ({})",
+                gap.ticket, gap.reason
+            ))
         ),
         (Verdict::DocumentedCurrent, Expectation::Target(_)) => {
             unreachable!("only a gap row has a current behaviour")
@@ -146,6 +164,26 @@ mod tests {
         current: 2,
     });
     const TARGET: Expectation<u8> = Expectation::Target(1);
+
+    fn panic_text(f: impl FnOnce() + std::panic::UnwindSafe) -> String {
+        let payload = std::panic::catch_unwind(f).expect_err("the judge must panic");
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .expect("the judge panics with a formatted message")
+    }
+
+    #[test]
+    fn every_red_verdict_carries_the_remediation_block() {
+        for text in [
+            panic_text(|| judge("t", &TARGET, |v| *v == 9)),
+            panic_text(|| judge("g", &GAP, |v| *v == 1)),
+            panic_text(|| judge("g", &GAP, |v| *v == 3)),
+        ] {
+            crate::remediation::assert_block(&text);
+            assert!(text.contains("ADR-0257"), "{text}");
+        }
+    }
 
     #[test]
     fn classification_is_three_valued() {

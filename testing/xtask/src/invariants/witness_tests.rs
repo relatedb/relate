@@ -117,3 +117,16 @@ fn the_corpus_marker_is_found_alone_and_named_apart_from_the_witness() {
         "{found:?}"
     );
 }
+
+#[test]
+fn an_artifact_finding_ends_with_the_remediation_block() {
+    let text = super::artifact_remediation();
+    for part in [
+        "Why it is a rule: ADR-0983",
+        "How to fix: ",
+        "Escalate when: ",
+        "docs/testing/verification-gates.md",
+    ] {
+        assert!(text.contains(part), "{part} missing from {text}");
+    }
+}

@@ -19,6 +19,16 @@ pub struct Finding {
     pub text: String,
 }
 
+/// What a plan-work-fuzz finding tells whoever hit it (ADR-0979, ADR-0984).
+pub fn remediation() -> String {
+    relate_test_support::remediation::block(
+        "planning-work fuzzer",
+        "ADR-0979 and ADR-0984: planning polls the statement token and its work is bounded by the walk-visit counter; an input that plans past the bound is an unbounded-planning defect.",
+        "paste the minimised statement as `corpus/<name>.cypher` (it then replays on every run), fix the planner pass that does the extra work (bound or poll it), and file the finding. Never raise the bound or drop the input to pass.",
+        "the statement is legitimately large (the bound itself is wrong) or the shrinker cannot reproduce it: attach the seed and index above and ask the human driver.",
+    )
+}
+
 impl Finding {
     pub fn report(&self) -> String {
         format!(

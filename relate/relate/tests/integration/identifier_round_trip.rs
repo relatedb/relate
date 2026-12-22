@@ -44,11 +44,13 @@ fn assert_render_round_trips(what: &str, render: fn(&str) -> String) {
 
 #[test]
 fn the_always_quoting_escaper_round_trips_every_name() {
+    let _fix = relate_test_support::remediation::print_on_panic(remediation());
     assert_render_round_trips("quote_identifier_always", quote_identifier_always);
 }
 
 #[test]
 fn the_keyword_aware_escaper_round_trips_every_name() {
+    let _fix = relate_test_support::remediation::print_on_panic(remediation());
     assert_render_round_trips("quote_identifier", quote_identifier);
 }
 
@@ -101,6 +103,7 @@ fn schema_objects(c: &mut Connection) -> Vec<(String, String)> {
 /// in a fresh store and lists the same schema objects there.
 #[test]
 fn show_create_statements_replay_every_name() {
+    let _fix = relate_test_support::remediation::print_on_panic(remediation());
     for name in hostile_names() {
         let mut c = connection();
         for statement in schema_ddl(&name) {
@@ -135,6 +138,7 @@ fn graph_type_ddl(name: &str) -> String {
 /// same text, for every name a graph type accepts.
 #[test]
 fn the_graph_type_specification_replays_every_name() {
+    let _fix = relate_test_support::remediation::print_on_panic(remediation());
     for name in hostile_names()
         .into_iter()
         .filter(|n| !dynamic_form_refuses(n))
@@ -162,6 +166,7 @@ fn the_graph_type_specification_replays_every_name() {
 /// starts to create a graph type fails here.
 #[test]
 fn a_graph_type_refuses_the_names_the_dynamic_forms_refuse() {
+    let _fix = relate_test_support::remediation::print_on_panic(remediation());
     for name in hostile_names()
         .into_iter()
         .filter(|n| dynamic_form_refuses(n))
@@ -185,6 +190,7 @@ fn dynamic_form_refuses(name: &str) -> bool {
 /// is refused with the syntax error that says the name is invalid.
 #[test]
 fn the_dynamic_name_forms_carry_every_name_verbatim() {
+    let _fix = relate_test_support::remediation::print_on_panic(remediation());
     for name in hostile_names() {
         let mut c = connection();
         let result = c.query_with_params(
@@ -209,4 +215,19 @@ fn the_dynamic_name_forms_carry_every_name_verbatim() {
             .unwrap_or_else(|e| panic!("dynamic match refuses {name:?}: {e}"));
         assert_eq!(first_column_ints(&found), [1], "{name:?}");
     }
+}
+
+/// What a red identifier round trip tells whoever hit it (ADR-0182).
+fn remediation() -> String {
+    relate_test_support::remediation::block(
+        "identifier round trip",
+        "ADR-0182: every name the engine accepts (label, type, key, graph-type name) must be written back so it parses to exactly that name; the hostile-name corpus is the standing check.",
+        "fix the writer or escaper that produced the failing text so the printed name round-trips (backtick-double, keyword-aware quoting); never drop a name from the corpus. A name pinned as a known failure keeps its pin ticket until it round-trips, then the pin is deleted.",
+        "a name cannot be written back at all (the grammar refuses it): ask the human driver whether the engine or the grammar changes.",
+    )
+}
+
+#[test]
+fn a_red_round_trip_says_what_to_do() {
+    relate_test_support::remediation::assert_block(&remediation());
 }
