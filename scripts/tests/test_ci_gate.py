@@ -75,6 +75,51 @@ class VerdictIsTheWorkflows(unittest.TestCase):
         self.assertEqual(verdict["run"].strip().splitlines()[-1], "exit 1")
 
 
+def verdict_is_red(expression: str, results: list[str]) -> bool:
+    """Evaluate the verdict step's `if:` over the `needs.*.result` values the
+    way GitHub does for `contains(needs.*.result, 'x') || ...`: an `||` of
+    `contains` terms over the array of results. Any other shape of the
+    expression is refused, so a rewrite of it cannot slip past this model."""
+    terms = [t.strip() for t in expression.split("||")]
+    wanted = []
+    for term in terms:
+        prefix, suffix = "contains(needs.*.result, '", "')"
+        if not (term.startswith(prefix) and term.endswith(suffix)):
+            raise AssertionError(f"the verdict expression changed shape: {term!r}; update this model with it")
+        wanted.append(term[len(prefix) : -len(suffix)])
+    return any(result in wanted for result in results)
+
+
+class VerdictFlips(unittest.TestCase):
+    """The seeded proof: a gate whose needed jobs include a failed, a cancelled
+    or only clean ones reads red, red and open. The model is the workflow's own
+    expression, so the proof breaks when the expression is edited. It is not
+    GitHub's evaluator: a throwaway-workflow run is not checked in."""
+
+    def expression(self) -> str:
+        return next(s for s in ci_gate_job()["steps"] if s.get("id") == "verdict")["if"]
+
+    def test_one_failed_needed_job_reads_red(self):
+        self.assertTrue(verdict_is_red(self.expression(), ["success", "failure", "skipped"]))
+
+    def test_one_cancelled_needed_job_reads_red(self):
+        self.assertTrue(verdict_is_red(self.expression(), ["success", "cancelled", "success"]))
+
+    def test_success_and_skipped_read_open(self):
+        self.assertFalse(verdict_is_red(self.expression(), ["success", "skipped", "success"]))
+        self.assertFalse(verdict_is_red(self.expression(), []))
+
+    def test_a_reworded_expression_is_refused_by_the_model(self):
+        with self.assertRaises(AssertionError):
+            verdict_is_red("needs.a.result == 'failure'", ["failure"])
+
+    def test_a_needed_job_the_expression_ignores_would_read_open(self):
+        # The gate counts only failure and cancelled: another result (an
+        # unknown string) is open, which is why the needs list must stay
+        # complete (NeedsList above) and skipped lanes are by design green.
+        self.assertFalse(verdict_is_red(self.expression(), ["timed_out"]))
+
+
 class NoFalseGreen(unittest.TestCase):
     """The gate must not turn green for a run that did not do the work."""
 
