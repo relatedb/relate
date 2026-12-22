@@ -11,6 +11,13 @@ use super::*;
 pub(super) mod adjacency;
 pub(super) mod adjacency_sim;
 
+/// Paired byte account and chain shape for a single node or relationship slot.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SlotAccount {
+    pub(super) bytes: u64,
+    pub(super) shape: ChainShape,
+}
+
 impl Graph {
     /// Live graph + index logical bytes (ADR-0042, ADR-0202).
     pub fn used_bytes(&self) -> u64 {
@@ -66,27 +73,31 @@ impl Graph {
         n
     }
 
-    /// One node slot's retained bytes: its version chain and every version's
-    /// record account.
-    fn node_slot_bytes(&self, charge: &crate::memory::IndexCharge, vers: &Chain<LiveNode>) -> u64 {
-        let mut bytes = crate::memory::chain_bytes(vers.shape(), node_version_stride());
+    fn slot_bytes<V>(vers: &Chain<V>, stride: u64, account: impl Fn(&V) -> u64) -> u64 {
+        let mut bytes = crate::memory::chain_bytes(vers.shape(), stride);
         for v in vers.iter() {
-            bytes = bytes.saturating_add(crate::memory::live_node_account_live(
-                v.live,
-                &self.interner,
-                charge,
-            ));
+            bytes = bytes.saturating_add(account(v.live));
         }
         bytes
     }
 
+    /// One node slot's retained bytes: its version chain and every version's
+    /// record account.
+    pub(super) fn node_slot_bytes(
+        &self,
+        charge: &crate::memory::IndexCharge,
+        vers: &Chain<LiveNode>,
+    ) -> u64 {
+        Self::slot_bytes(vers, node_version_stride(), |live| {
+            crate::memory::live_node_account_live(live, &self.interner, charge)
+        })
+    }
+
     /// One relationship slot's retained bytes.
-    fn rel_slot_bytes(vers: &Chain<LiveRel>) -> u64 {
-        let mut bytes = crate::memory::chain_bytes(vers.shape(), rel_version_stride());
-        for v in vers.iter() {
-            bytes = bytes.saturating_add(crate::memory::live_rel_account_live(v.live));
-        }
-        bytes
+    pub(super) fn rel_slot_bytes(vers: &Chain<LiveRel>) -> u64 {
+        Self::slot_bytes(vers, rel_version_stride(), |live| {
+            crate::memory::live_rel_account_live(live)
+        })
     }
 
     pub fn recompute_used(&self) {
@@ -373,21 +384,35 @@ impl Graph {
         crate::memory::live_node_account_live(v.live, &self.interner, &charge)
     }
 
-    pub(super) fn charge_rel_after_edit(
-        &self,
-        id: RelId,
-        before_bytes: u64,
-        before_shape: ChainShape,
-    ) {
-        let after_shape = self.rel_chain_shape(id);
-        let after_bytes = self.visible_rel_account(id);
-        if after_shape != before_shape {
-            let growth =
-                crate::memory::chain_growth(before_shape, after_shape, rel_version_stride());
-            self.charge(after_bytes as i64 + growth);
-        } else {
-            self.charge(after_bytes as i64 - before_bytes as i64);
+    pub(super) fn charge_slot_delta(&self, before: u64, after: u64) {
+        self.charge(after as i64 - before as i64);
+    }
+
+    pub(super) fn node_slot_account(&self, id: NodeId) -> SlotAccount {
+        SlotAccount {
+            bytes: self.visible_node_account(id),
+            shape: self.node_chain_shape(id),
         }
+    }
+
+    pub(super) fn rel_slot_account(&self, id: RelId) -> SlotAccount {
+        SlotAccount {
+            bytes: self.visible_rel_account(id),
+            shape: self.rel_chain_shape(id),
+        }
+    }
+
+    fn charge_after_edit(&self, before: SlotAccount, after: SlotAccount, stride: u64) {
+        if after.shape != before.shape {
+            let growth = crate::memory::chain_growth(before.shape, after.shape, stride);
+            self.charge(after.bytes as i64 + growth);
+        } else {
+            self.charge_slot_delta(before.bytes, after.bytes);
+        }
+    }
+
+    pub(super) fn charge_rel_after_edit(&self, id: RelId, before: SlotAccount) {
+        self.charge_after_edit(before, self.rel_slot_account(id), rel_version_stride());
     }
 
     #[cfg(test)]
@@ -406,16 +431,8 @@ impl Graph {
     }
 
     /// Copy-on-write keeps the previous version. An in-place edit replaces it.
-    pub(super) fn charge_node_after_edit(&self, id: NodeId, before: u64, before_shape: ChainShape) {
-        let after = self.visible_node_account(id);
-        let after_shape = self.node_chain_shape(id);
-        if after_shape != before_shape {
-            let growth =
-                crate::memory::chain_growth(before_shape, after_shape, node_version_stride());
-            self.charge(after as i64 + growth);
-        } else {
-            self.charge(after as i64 - before as i64);
-        }
+    pub(super) fn charge_node_after_edit(&self, id: NodeId, before: SlotAccount) {
+        self.charge_after_edit(before, self.node_slot_account(id), node_version_stride());
     }
 }
 

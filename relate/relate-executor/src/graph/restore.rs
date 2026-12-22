@@ -119,6 +119,13 @@ impl Graph {
             .extend(dirty.rels.iter().copied());
     }
 
+    /// Clear incremental-checkpoint dirty marks (used on non-durable
+    /// recycle-only checkpoints that have no published snapshot to update).
+    pub fn clear_dirty_ids(&self) {
+        self.dirty_nodes.lock().unwrap().clear();
+        self.dirty_rels.lock().unwrap().clear();
+    }
+
     /// Variable checkpoint payload of the node visible at `ts`: label bytes
     /// plus tagged property JSON. The Parquet codec adds its Int64 column
     /// width. Borrows compact properties; does not build the property map.
@@ -262,8 +269,11 @@ impl Graph {
     pub fn finish_restore(&self) {
         self.close_restoring();
         self.rebuild_adj();
-        // The snapshot already holds every restored row: drop their marks.
-        let _ = self.take_checkpoint_dirty();
+        // The snapshot already holds every restored row: drop their marks and
+        // pin the ID reuse floor above restored IDs so sidecar key maps cannot
+        // alias a deleted pre-snapshot ID before the next checkpoint.
+        self.note_checkpoint_id_floor();
+        self.clear_dirty_ids();
         self.invalidate_schema_snapshot();
     }
 

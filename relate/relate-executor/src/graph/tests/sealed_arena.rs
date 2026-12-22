@@ -7,8 +7,8 @@ use relate_names::RelTypeId;
 
 use super::super::accounting::adjacency::AdjDelta;
 use super::super::Graph;
-use super::chain::{props, step_matches_charge};
 use crate::adjacency::{with_arena_wall, Hop, SealedArena, SealedStream, RESTORE_SEAL_HOPS};
+use crate::graph::test_support::{props, step_matches_charge};
 use crate::redo::RedoOp;
 
 /// A wholesale install reserves every buffer at the size the closing fit

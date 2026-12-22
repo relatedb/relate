@@ -38,8 +38,7 @@ impl Graph {
         if added_ids.is_empty() {
             return;
         }
-        let before = self.visible_node_account(id);
-        let before_shape = self.node_chain_shape(id);
+        let before = self.node_slot_account(id);
         // ADR-0687: the added label ids are the footprint tokens whose row
         // counts just moved.
         self.note_changed_labels(added_ids.iter().copied());
@@ -99,7 +98,7 @@ impl Graph {
                 self.declared_dirty(lid, kid, id);
             }
         }
-        self.charge_node_after_edit(id, before, before_shape);
+        self.charge_node_after_edit(id, before);
         // The one count-family entry: the degree rebucket (LABS-351), the
         // incident pair counts and the exact label counts (LABS-370).
         self.apply_label_delta_stats(id, &live, &added_ids, CountDelta::Add);
@@ -131,8 +130,7 @@ impl Graph {
         if !drop.iter().any(|l| live.contains(l)) {
             return;
         }
-        let before = self.visible_node_account(id);
-        let before_shape = self.node_chain_shape(id);
+        let before = self.node_slot_account(id);
         // ADR-0439: a removed constraint label frees the node's constrained
         // tuple; a label no constraint carries cannot change any tuple. The
         // map's scope is the only source of that answer.
@@ -193,7 +191,7 @@ impl Graph {
             );
         }
         self.index_add(id);
-        self.charge_node_after_edit(id, before, before_shape);
+        self.charge_node_after_edit(id, before);
         // The one count-family entry, in the removal direction (the ids are
         // the labels ACTUALLY removed, never the requested list).
         self.apply_label_delta_stats(id, &live, &actually_removed, CountDelta::Remove);

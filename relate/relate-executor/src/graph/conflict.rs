@@ -248,18 +248,24 @@ impl Graph {
     }
 
     fn endpoint_deleted_since(&self, id: NodeId, snapshot_ts: u64) -> bool {
-        self.node_visible_at(id, snapshot_ts) && !self.node_visible_at(id, self.commit_ts())
+        // The caller only checks endpoints not created by this transaction, so
+        // `id` was live at `snapshot_ts`. A missing slot (reclaimed after
+        // delete), a tombstoned chain, or a reused slot not visible at
+        // `snapshot_ts` all conflict.
+        self.nodes
+            .get(&id)
+            .is_none_or(|vers| vers.visible_at(snapshot_ts).is_none() || vers.live().is_none())
     }
 
     fn node_versions_changed_since(&self, id: NodeId, snapshot_ts: u64) -> bool {
-        self.nodes.get(&id).is_some_and(|vers| {
+        self.nodes.get(&id).is_none_or(|vers| {
             vers.iter()
                 .any(|v| changed_since(v.xmin, v.xmax, snapshot_ts))
         })
     }
 
     fn rel_versions_changed_since(&self, id: RelId, snapshot_ts: u64) -> bool {
-        self.rels.get(&id).is_some_and(|vers| {
+        self.rels.get(&id).is_none_or(|vers| {
             vers.iter()
                 .any(|v| changed_since(v.xmin, v.xmax, snapshot_ts))
         })

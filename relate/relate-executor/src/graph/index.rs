@@ -187,11 +187,10 @@ impl Graph {
     /// [`label_index_insert`](Self::label_index_insert), the reclamation
     /// sites ([`suspect_postings`](Self::suspect_postings)) and the fate
     /// predicate ([`label_posting_fate`](Self::label_posting_fate))
-    /// consult. The checkpoint GC's own prune
-    /// ([`index_drop_unused`](Self::index_drop_unused), over
-    /// `collect_index_keys`' string keys) states the same rule a second
-    /// time on the name side — changing the bucket rule means changing
-    /// both.
+    /// consult. The checkpoint GC and commit-time reclaim prunes
+    /// ([`label_index_drop_unused_sets`](Self::label_index_drop_unused_sets),
+    /// called from [`prune_node_indexes`](Self::prune_node_indexes)) consult
+    /// this same helper so the bucket rule lives in one place.
     pub(super) fn label_buckets<'a>(&'a self, labels: &'a [LabelId]) -> &'a [LabelId] {
         if labels.is_empty() {
             std::slice::from_ref(&self.indexes.empty_label_id)
@@ -341,161 +340,77 @@ impl Graph {
         self.recompute_used();
     }
 
-    pub fn gc_versions(&self) {
-        let horizon = self.gc_horizon();
-        // ADR-0551: the checkpoint's GC pass is the one moment the store may
-        // pay the O(chunk) re-encode; a chunk below the watermark stays delta.
-        self.compact_adjacency_at_watermark(horizon);
-        let nids: Vec<NodeId> = self.nodes.keys();
-        for id in nids {
-            self.gc_node_chain(id, horizon);
-        }
-        let rids: Vec<RelId> = self.rels.keys();
-        for id in rids {
-            self.gc_rel_chain(id, horizon);
-        }
-        self.recompute_used();
-    }
-
-    pub(super) fn gc_node_chain(&self, id: NodeId, horizon: u64) {
-        let Some(mut vers) = self.nodes.get_mut(&id) else {
-            return;
-        };
-        if !vers.any_dead(horizon) {
+    pub(super) fn label_index_drop_unused_sets(
+        &self,
+        id: NodeId,
+        labels: &super::reclaim::LabelSetPrune,
+    ) {
+        if labels.dead.iter().all(|s| labels.remaining.contains(s)) {
             return;
         }
-        let dead: Vec<Node> = vers
+        let kept_buckets: HashSet<LabelId> = labels
+            .remaining
             .iter()
-            .filter(|v| v.dead_at(horizon))
-            .map(|v| v.live.to_node(id, &self.interner))
+            .flat_map(|&s| self.label_buckets(self.interner.label_set_ids(s)))
+            .copied()
             .collect();
-        let empty = !vers.collect(horizon);
-        let remaining: Vec<Node> = if empty {
-            Vec::new()
-        } else {
-            vers.iter()
-                .map(|v| v.live.to_node(id, &self.interner))
-                .collect()
-        };
-        drop(vers);
-        if empty {
-            self.nodes.remove(&id);
-        }
-        self.index_drop_unused(id, &dead, &remaining);
-    }
-
-    pub(super) fn gc_rel_chain(&self, id: RelId, horizon: u64) {
-        // Pairs are lazy (ADR-0185): when none was ever built there is
-        // nothing to prune, so the dead/remaining collection — two
-        // `LiveRel` clones per collected version — is skipped. Checked
-        // before the `rels` guard is taken: the pair guard is never taken
-        // while a `rels` guard is held. A pair built racing this check
-        // keeps the collected ids as stale postings: a superset leak,
-        // never a correctness one.
-        let prune = !self.indexes.rel_prop_pairs.is_empty();
-        let Some(mut vers) = self.rels.get_mut(&id) else {
-            return;
-        };
-        if !vers.any_dead(horizon) {
-            return;
-        }
-        // LABS-1116: the chain's endpoints and type, needed to prune its
-        // adjacency hops when the chain empties. The `any(dead_at)` guard
-        // above proves the chain non-empty, and every version of one rel
-        // id shares its endpoints (`cow` clones the previous version's
-        // endpoints; no operation moves a rel) — and `Chain::last` fails
-        // loud on an empty chain, a broken invariant that must not
-        // silently skip the prune (F-1-11).
-        let newest = vers.last();
-        let (start, end, type_id) = (newest.live.start, newest.live.end, newest.live.type_id);
-        let dead: Vec<LiveRel> = if prune {
-            vers.iter()
-                .filter(|v| v.dead_at(horizon))
-                .map(|v| v.live.clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let empty = !vers.collect(horizon);
-        let remaining: Vec<LiveRel> = if prune && !empty {
-            vers.iter().map(|v| v.live.clone()).collect()
-        } else {
-            Vec::new()
-        };
-        drop(vers);
-        if empty {
-            self.rels.remove(&id);
-            // LABS-1116: prune the orphaned hops — without this, a chain
-            // the GC collected leaves its hops in adjacency forever, and
-            // every later scan pays a `rels` map miss per ghost hop (the
-            // per-hop visibility probe stays the authority; this only
-            // stops offering it a rel it cannot resolve).
-            self.out_side().remove(start, type_id, id);
-            self.in_side().remove(end, type_id, id);
-        }
-        // Prune after the `rels` guard is released — the pair guard is never
-        // taken while a `rels` guard is held. When `prune` is false both
-        // slices are empty and this is a no-op.
-        self.rel_index_drop_unused(id, &dead, &remaining);
-    }
-
-    pub(super) fn index_drop_unused(&self, id: NodeId, dead: &[Node], remaining: &[Node]) {
-        let mut keep_labels = HashSet::new();
-        let mut keep_props = HashSet::new();
-        for n in remaining {
-            collect_index_keys(n, &mut keep_labels, &mut keep_props);
-        }
-        let mut drop_labels = HashSet::new();
-        let mut drop_props = HashSet::new();
-        for n in dead {
-            collect_index_keys(n, &mut drop_labels, &mut drop_props);
-        }
-        for l in drop_labels {
-            if keep_labels.contains(&l) {
+        for &dead_set in &labels.dead {
+            if labels.remaining.contains(&dead_set) {
                 continue;
             }
-            let lid = if l.is_empty() {
-                self.indexes.empty_label_id
-            } else {
-                match self.interner.label_id(&l) {
-                    Some(lid) => lid,
-                    None => continue,
+            for &lid in self.label_buckets(self.interner.label_set_ids(dead_set)) {
+                if !kept_buckets.contains(&lid) {
+                    if let Some(mut set) = self.indexes.label_index.get_mut(&lid) {
+                        set.remove(&id);
+                    }
                 }
-            };
-            if let Some(mut set) = self.indexes.label_index.get_mut(&lid) {
-                set.remove(&id);
             }
         }
-        // The pair-side prune shares `drop_unused_pairs` with the
-        // relationship twin; the string (label, key) triples resolve to
-        // interned ids here through `string_pair_id`, the one pair-id
-        // resolver (`*` bucket included).
-        let drop_props: Vec<(String, String, GroupKey)> = drop_props.into_iter().collect();
-        let keep_props: Vec<(String, String, GroupKey)> = keep_props.into_iter().collect();
-        Self::drop_unused_pairs(
-            &self.indexes.prop_pairs,
-            id,
-            &drop_props,
-            &keep_props,
-            |(label, key, gk), f| {
-                let Some((lid, kid)) = self.string_pair_id(label, key) else {
-                    return;
-                };
-                f(lid, kid, gk.clone());
-            },
-        );
+    }
+
+    pub(super) fn prune_node_indexes(&self, id: NodeId, prune: super::reclaim::NodePrune) {
+        match prune {
+            super::reclaim::NodePrune::Labels(labels) => {
+                self.label_index_drop_unused_sets(id, &labels);
+            }
+            super::reclaim::NodePrune::Props {
+                labels,
+                dead,
+                remaining,
+            } => {
+                self.label_index_drop_unused_sets(id, &labels);
+                let mut keep_props = HashSet::new();
+                for n in &remaining {
+                    collect_prop_index_keys(n, &mut keep_props);
+                }
+                let mut drop_props = HashSet::new();
+                for n in &dead {
+                    collect_prop_index_keys(n, &mut drop_props);
+                }
+                // The pair-side prune shares `drop_unused_pairs` with the
+                // relationship twin; the string (label, key) triples resolve to
+                // interned ids here through `string_pair_id`, the one pair-id
+                // resolver (`*` bucket included).
+                let drop_props: Vec<(String, String, GroupKey)> = drop_props.into_iter().collect();
+                let keep_props: Vec<(String, String, GroupKey)> = keep_props.into_iter().collect();
+                Self::drop_unused_pairs(
+                    &self.indexes.prop_pairs,
+                    id,
+                    &drop_props,
+                    &keep_props,
+                    |(label, key, gk), f| {
+                        let Some((lid, kid)) = self.string_pair_id(label, key) else {
+                            return;
+                        };
+                        f(lid, kid, gk.clone());
+                    },
+                );
+            }
+        }
     }
 }
 
-fn collect_index_keys(
-    n: &Node,
-    labels: &mut HashSet<String>,
-    props: &mut HashSet<(String, String, GroupKey)>,
-) {
-    if n.labels().is_empty() {
-        labels.insert(String::new());
-    }
-    labels.extend(n.labels().iter().cloned());
+fn collect_prop_index_keys(n: &Node, props: &mut HashSet<(String, String, GroupKey)>) {
     for (k, v) in n.properties() {
         if let Some(gk) = GroupKey::for_property_index(v) {
             for l in n.labels() {

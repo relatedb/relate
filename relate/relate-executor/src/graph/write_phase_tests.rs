@@ -147,14 +147,19 @@ fn kla_write_phase_safety_reachability_and_liveness() {
                 ModelPhase::Restoring => WritePhase::Restoring,
                 ModelPhase::Idle => WritePhase::Idle,
                 ModelPhase::Recording {
+                    write_ts,
                     redo_len,
                     return_to,
-                    ..
                 } => WritePhase::Writing {
+                    write_ts,
                     redo: RedoMode::Recording(vec![sample_redo(); redo_len]),
                     return_to,
                 },
-                ModelPhase::Replaying { return_to, .. } => WritePhase::Writing {
+                ModelPhase::Replaying {
+                    write_ts,
+                    return_to,
+                } => WritePhase::Writing {
+                    write_ts,
                     redo: RedoMode::Replaying,
                     return_to,
                 },
@@ -174,6 +179,7 @@ fn kla_write_phase_safety_reachability_and_liveness() {
                     WritePhase::Writing {
                         redo: RedoMode::Recording(ops),
                         return_to: actual_return,
+                        ..
                     },
                 ) => redo_len == ops.len() && return_to == *actual_return,
                 (
@@ -181,6 +187,7 @@ fn kla_write_phase_safety_reachability_and_liveness() {
                     WritePhase::Writing {
                         redo: RedoMode::Replaying,
                         return_to: actual_return,
+                        ..
                     },
                 ) => return_to == *actual_return,
                 _ => false,

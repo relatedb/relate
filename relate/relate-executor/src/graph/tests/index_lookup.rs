@@ -152,6 +152,7 @@ fn single_prop_upto_mvcc_superseded_and_deleted_visibility() {
         )
         .unwrap();
     g.commit_write();
+    let _pin = g.pin_now().unwrap();
     let ts1 = g.commit_ts();
 
     g.begin_write().unwrap();

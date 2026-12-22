@@ -294,15 +294,8 @@ impl Graph {
             (self.in_side().sealed(), end),
         ] {
             let region = sealed.region(node);
-            let (mut entries, mut tombstones) = sealed.entry_counts();
-            spill += price_sealed_key(
-                region,
-                type_id,
-                &ids,
-                &mut entries,
-                &mut tombstones,
-                supersede,
-            );
+            let (mut entries, _) = sealed.entry_counts();
+            spill += price_sealed_key(region, type_id, &ids, &mut entries, supersede);
             let mut span = sealed.span();
             let (node_refusable, node_spill) = price_sealed_node(
                 &mut span,
@@ -614,7 +607,7 @@ fn price_side(
     seed_span: usize,
 ) -> (AdjDelta, usize) {
     let mut span = seed_span;
-    let (mut entries, mut tombstones) = sealed.entry_counts();
+    let (mut entries, _) = sealed.entry_counts();
     let mut priced = AdjDelta::default();
     for (node, keys) in pending {
         // One key loop prices every key's own term: a chunk the region
@@ -625,14 +618,8 @@ fn price_side(
         // region-level arm.
         let region = sealed.region(*node);
         for (type_id, ids) in keys {
-            priced.spill += price_sealed_key(
-                region,
-                *type_id,
-                ids,
-                &mut entries,
-                &mut tombstones,
-                Supersede::Deleted,
-            );
+            priced.spill +=
+                price_sealed_key(region, *type_id, ids, &mut entries, Supersede::Deleted);
         }
         // The region-level term, once per node: a founding delete grows the
         // node's dense span permanently (refusable). Each node reaches this
@@ -655,23 +642,21 @@ fn price_side(
 
 /// One `(node, key)` entry's sealed-tier spill terms — the per-key body
 /// [`price_side`] loops and [`Graph::price_sealed_event`] calls once per
-/// endpoint. `entries`/`tombstones` are the running entry-column counts a
+/// endpoint. `entries` is the running lockstep entry/tombstone column length a
 /// joining chunk grows.
 fn price_sealed_key(
     region: Option<SealedRegion<'_>>,
     type_id: RelTypeId,
     ids: &HashSet<RelId>,
     entries: &mut usize,
-    tombstones: &mut usize,
     supersede: Supersede,
 ) -> i64 {
     match region.and_then(|r| r.tombstone_growth_bytes(type_id, ids)) {
         Some(growth) => growth as i64,
         None if supersede == Supersede::Deleted => {
-            let mut spill = crate::adjacency::fresh_sealed_chunk_floor_bytes(ids.len()) as i64;
-            spill += crate::adjacency::entry_column_growth(*entries, *tombstones, 1) as i64;
+            let mut spill = crate::adjacency::tombstone_slots_heap(ids.len()) as i64;
+            spill += crate::adjacency::entry_column_growth(*entries, 1) as i64;
             *entries += 1;
-            *tombstones += 1;
             spill
         }
         None => 0,

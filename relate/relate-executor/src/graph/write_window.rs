@@ -27,9 +27,17 @@ pub(in crate::graph) enum WritePhase {
     Restoring,
     Idle,
     Writing {
+        write_ts: u64,
         redo: RedoMode,
         return_to: RestoreGate,
     },
+}
+
+pub(super) struct CommitPayload {
+    pub(super) commit_ts: u64,
+    pub(super) deleted_rels: Vec<RelId>,
+    pub(super) touched_nodes: Vec<NodeId>,
+    pub(super) touched_rels: Vec<RelId>,
 }
 
 impl WritePhase {
@@ -63,6 +71,7 @@ impl WritePhase {
             }
         };
         *self = Self::Writing {
+            write_ts,
             redo: RedoMode::Recording(Vec::new()),
             return_to,
         };
@@ -79,6 +88,7 @@ impl WritePhase {
             Self::Writing { return_to, .. } => return_to,
         };
         *self = Self::Writing {
+            write_ts: commit_ts,
             redo: RedoMode::Replaying,
             return_to,
         };
@@ -144,15 +154,33 @@ impl WritePhase {
             .unwrap_or_default()
     }
 
-    pub(super) fn deleted_rel_ids(&self) -> Vec<RelId> {
-        self.recording_ops()
-            .into_iter()
-            .flatten()
-            .filter_map(|op| match op {
-                RedoOp::DeleteRel { id } => Some(*id),
-                _ => None,
-            })
-            .collect()
+    pub(super) fn commit_touched(&self) -> (Vec<RelId>, Vec<NodeId>, Vec<RelId>) {
+        use crate::redo::WriteTarget;
+        let mut deleted_rels = Vec::new();
+        let mut touched_nodes = Vec::new();
+        let mut touched_rels = Vec::new();
+        for op in self.recording_ops().into_iter().flatten() {
+            match op.write_target() {
+                WriteTarget::DeletedNode(id) | WriteTarget::MutatedNode(id) => {
+                    touched_nodes.push(id);
+                }
+                WriteTarget::DeletedRel(id) => {
+                    deleted_rels.push(id);
+                    touched_rels.push(id);
+                }
+                WriteTarget::MutatedRel(id) => touched_rels.push(id),
+                WriteTarget::CreatedNode(_)
+                | WriteTarget::CreatedRel { .. }
+                | WriteTarget::CreateIndex { .. }
+                | WriteTarget::DropIndex { .. }
+                | WriteTarget::CreateConstraint { .. }
+                | WriteTarget::DropConstraint { .. }
+                | WriteTarget::CatalogMeta
+                | WriteTarget::PullIdentity
+                | WriteTarget::Ontology => {}
+            }
+        }
+        (deleted_rels, touched_nodes, touched_rels)
     }
 
     #[cfg(test)]
@@ -241,10 +269,18 @@ impl WriteWindow {
         self.phase.write().unwrap().take_redo()
     }
 
-    pub(super) fn commit_payload(&self) -> Option<(u64, Vec<RelId>)> {
+    pub(super) fn commit_payload(&self) -> Option<CommitPayload> {
         let phase = self.phase.read().unwrap();
-        let ts = self.active_write_ts()?;
-        Some((ts, phase.deleted_rel_ids()))
+        let WritePhase::Writing { write_ts, .. } = *phase else {
+            return None;
+        };
+        let (deleted_rels, touched_nodes, touched_rels) = phase.commit_touched();
+        Some(CommitPayload {
+            commit_ts: write_ts,
+            deleted_rels,
+            touched_nodes,
+            touched_rels,
+        })
     }
 
     #[cfg(test)]
@@ -322,55 +358,24 @@ impl Graph {
         // buffer before the window's close clears it — reclaimed below
         // once no pinned snapshot can see them. The apply path collects
         // its own (its redo recorder is off) and reclaims at its tail.
-        let Some((commit_ts, deleted)) = self.write_window.commit_payload() else {
+        let Some(CommitPayload {
+            commit_ts,
+            deleted_rels,
+            touched_nodes,
+            touched_rels,
+        }) = self.write_window.commit_payload()
+        else {
             return;
         };
         self.end_write(commit_ts);
-        self.reclaim_unpinned_rel_deletes(&deleted);
-    }
-
-    /// Prune the adjacency hops of `deleted` whose tombstone no pinned
-    /// snapshot can still see (ADR-0850), bounded by the commit's own
-    /// delete count. Without it a delete/recreate loop at one node leaves
-    /// every dead hop in the node's delta chunk until the next checkpoint
-    /// (forever, on an in-memory store), and every later scan of that
-    /// chunk pays for the whole history. The version chain itself stays
-    /// for the checkpoint GC — only the hop, the structure every scan
-    /// walks, is pruned — and a delete a pinned reader can still see is
-    /// left untouched: the horizon is the pins' own minimum. The charge
-    /// is the adjacency floor's before/after, the delete path's own
-    /// accounting spelling.
-    pub(super) fn reclaim_unpinned_rel_deletes(&self, deleted: &[RelId]) {
-        if deleted.is_empty() {
-            return;
-        }
-        let horizon = self.gc_horizon();
-        if horizon == 0 {
-            return;
-        }
-        for &id in deleted {
-            // The tombstone's stamp and the hop's identity, read off the
-            // chain's newest version: a rel the same commit re-created
-            // (a reused id) is live again and skipped, as is one a pin
-            // still sees.
-            let Some((start, end, type_id)) = self.rels.get(&id).and_then(|vers| {
-                let v = vers.last();
-                // The chain's own dead rule answers the skip.
-                v.dead_at(horizon)
-                    .then_some((v.live.start, v.live.end, v.live.type_id))
-            }) else {
-                continue;
-            };
-            // The sealed region stays — its tombstone is the fold's to
-            // resolve — so the refund is the delta tier's floor delta
-            // alone, and the admission estimate's sealed terms stand as
-            // priced.
-            let delta = self.adj_floor_delta(start, end, |out_side, in_side| {
-                out_side.remove_keep_region(start, type_id, id);
-                in_side.remove_keep_region(end, type_id, id);
-            });
-            self.charge(delta);
-        }
+        self.reclaim_commit_tail(
+            &deleted_rels,
+            super::reclaim::TouchedEntities {
+                commit_ts,
+                nodes: &touched_nodes,
+                rels: &touched_rels,
+            },
+        );
     }
 
     pub fn abort_write(&self) {

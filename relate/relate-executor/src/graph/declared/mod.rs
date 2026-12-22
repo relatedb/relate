@@ -568,6 +568,7 @@ mod tests {
         let failing = node(&["N", "M"], 8);
         g.commit_write();
         g.materialize_range_index("N", "x");
+        let _pin = g.pin_now().unwrap();
         let before = g.commit_ts();
         g.begin_write().unwrap();
         g.delete_node(dead, true).unwrap();

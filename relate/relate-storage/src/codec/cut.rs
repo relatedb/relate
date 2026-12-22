@@ -472,6 +472,9 @@ mod tests {
             .global_property_counts(EntityKind::Relationship)
             .unwrap();
 
+        // Production checkpoints pin the graph across `CheckpointCut` so
+        // post-cut commits cannot reclaim versions at `ts`.
+        let _pin = graph.pin_now().unwrap();
         // Commits after the cut: a delete, a type change, a create.
         graph.begin_write().unwrap();
         graph.delete_node(b, true).unwrap();

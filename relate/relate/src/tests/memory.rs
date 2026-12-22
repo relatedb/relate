@@ -99,6 +99,47 @@ fn logical_graph_size_limit_refusal_names_the_requested_bytes_and_the_flag() {
     );
 }
 
+fn assert_graph_cap_refusal(
+    result: &crate::Result<crate::QueryResult>,
+    limit_bytes: u64,
+    context: &str,
+) -> u64 {
+    match result {
+        Err(Error::Capacity {
+            used,
+            limit,
+            kind: relate_core::CapacityKind::Graph { .. },
+            ..
+        }) => {
+            assert_eq!(*limit, limit_bytes, "{context}: limit mismatch");
+            *used
+        }
+        other => panic!("{context}: expected graph cap ({limit_bytes} B), got {other:?}"),
+    }
+}
+
+fn fill_to_cap(limit_bytes: u64, index: Option<&str>) -> (Database, u32) {
+    let db = open_limited(limit_bytes);
+    let mut c = db.connect().unwrap();
+    if let Some(index) = index {
+        c.query(index).unwrap();
+    }
+    let mut created = 0u32;
+    loop {
+        let res = c.query("CREATE (n:Person {name: 'xxxxxxxx'})");
+        match res {
+            Ok(_) => created += 1,
+            Err(_) => {
+                let used = assert_graph_cap_refusal(&res, limit_bytes, "fill_to_cap");
+                assert!(used <= limit_bytes, "used={used} limit={limit_bytes}");
+                break;
+            }
+        }
+        assert!(created < 400, "should hit the cap");
+    }
+    (db, created)
+}
+
 /// Fill until the cap, delete every node, then create one more. `index` is
 /// run first when set, so the fill charges the indexed path. `expected_nodes`
 /// is how many creates succeed before `Error::Capacity`; a change in the
@@ -108,32 +149,34 @@ fn logical_graph_size_limit_delete_then_create_recovers_with(
     index: Option<&str>,
     expected_nodes: u32,
 ) {
-    let db = open_limited(limit_bytes);
-    let mut c = db.connect().unwrap();
-    if let Some(index) = index {
-        c.query(index).unwrap();
-    }
-    let mut created = 0u32;
-    loop {
-        match c.query("CREATE (n:Person {name: 'xxxxxxxx'})") {
-            Ok(_) => created += 1,
-            Err(Error::Capacity { used, limit, .. }) => {
-                assert!(used <= limit, "used={used} limit={limit}");
-                break;
-            }
-            Err(e) => panic!("{e}"),
-        }
-        assert!(created < 400, "should hit the cap");
-    }
+    let (db, created) = fill_to_cap(limit_bytes, index);
     assert_eq!(created, expected_nodes, "used bytes per node changed");
+    let mut c = db.connect().unwrap();
     c.query("MATCH (n:Person) RETURN count(n) AS n").unwrap();
     c.query("MATCH (n:Person) DETACH DELETE n").unwrap();
-    // Tombstones stay in the floor until checkpoint GC.
+    db.checkpoint().unwrap();
+    c.query("CREATE (n:Person {name: 'ok'})").unwrap();
+    let (used, limit) = db.memory_usage().unwrap();
+    assert_eq!(limit, Some(limit_bytes));
+    assert!(used > 0 && used <= limit_bytes, "used={used}");
+}
+
+#[test]
+fn logical_graph_size_limit_pinned_delete_holds_floor_until_unpinned_gc() {
+    let limit_bytes = 5_000;
+    let (db, _) = fill_to_cap(limit_bytes, None);
+    let mut c = db.connect().unwrap();
+    let mut reader = db.connect().unwrap();
+    reader.begin().unwrap();
+    reader.query("MATCH (n:Person) RETURN count(n)").unwrap();
+    c.query("MATCH (n:Person) DETACH DELETE n").unwrap();
     let held = c.query("CREATE (n:Person {name: 'xxxxxxxx'})");
-    assert!(
-        matches!(held, Err(Error::Capacity { .. })),
-        "delete must not free the floor before GC: {held:?}"
+    assert_graph_cap_refusal(
+        &held,
+        limit_bytes,
+        "pinned delete must not free the floor before GC",
     );
+    reader.rollback().unwrap();
     db.checkpoint().unwrap();
     c.query("CREATE (n:Person {name: 'ok'})").unwrap();
     let (used, limit) = db.memory_usage().unwrap();
@@ -372,4 +415,76 @@ fn a_restored_store_is_admitted_at_its_real_footprint_under_a_ceiling() {
     c.query(create).expect("admitted at the restored footprint");
     let after = db.memory_usage().unwrap().0;
     assert!(after <= limit, "the admitted write stays under the ceiling");
+}
+
+/// GitHub #2409 / REL8-4089: repeated committed property updates and node/edge
+/// replacements on a fixed-size in-memory graph stay flat in logical graph
+/// bytes, dense ID spans, and in-memory WAL size.
+#[test]
+fn in_memory_repeated_committed_writes_stay_bounded() {
+    use std::collections::BTreeMap;
+
+    const SAMPLE_AT: i64 = 500;
+    const WRITES: i64 = 2_000;
+
+    for mode in ["update", "replace"] {
+        let db = Database::open_with(
+            ":memory:",
+            OpenOptions {
+                checkpoint_interval: Some(Duration::ZERO),
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        let mut c = db.connect().unwrap();
+        c.query("CREATE (:Belief {t: 0})-[:WAS]->(:Revision {seq: 0})")
+            .unwrap();
+        let query = match mode {
+            "update" => "MATCH (b:Belief) SET b.t = $i",
+            "replace" => {
+                "MATCH (b:Belief)-[:WAS]->(r:Revision) DETACH DELETE r CREATE (b)-[:WAS]->(:Revision {seq: $i})"
+            }
+            _ => unreachable!(),
+        };
+        let run_step = |c: &mut crate::Connection, i: i64| {
+            let mut params = BTreeMap::new();
+            params.insert("i".to_string(), Value::Int(i));
+            c.query_with_params(query, params).unwrap();
+        };
+        for i in 1..=SAMPLE_AT {
+            run_step(&mut c, i);
+        }
+        let used_at_500 = db.memory_usage().unwrap().0;
+        for i in (SAMPLE_AT + 1)..=WRITES {
+            run_step(&mut c, i);
+        }
+        let used_at_2000 = db.memory_usage().unwrap().0;
+        let wal_at_2000 = relate_storage::wal_data_bytes(&db.shared().store).unwrap();
+        assert!(
+            used_at_2000 <= used_at_500 + 64,
+            "mode={mode}: logical graph bytes grew from {used_at_500} at 500 to {used_at_2000} at 2000"
+        );
+        assert!(
+            wal_at_2000 <= 256 * 1024,
+            "mode={mode}: in-memory WAL exceeded cap ({wal_at_2000} B)"
+        );
+        let counts = c
+            .query(
+                "MATCH (n) WITH count(n) AS nodes MATCH ()-[e]->() RETURN nodes, count(e) AS edges",
+            )
+            .unwrap();
+        assert_eq!(counts.rows[0][0], Value::Int(2));
+        assert_eq!(counts.rows[0][1], Value::Int(1));
+        let readback = c
+            .query("MATCH (b:Belief)-[:WAS]->(r:Revision) RETURN b.t AS t, r.seq AS seq")
+            .unwrap();
+        assert_eq!(
+            readback.rows[0][0],
+            Value::Int(if mode == "update" { 2_000 } else { 0 })
+        );
+        assert_eq!(
+            readback.rows[0][1],
+            Value::Int(if mode == "replace" { 2_000 } else { 0 })
+        );
+    }
 }

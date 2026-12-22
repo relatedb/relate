@@ -13,6 +13,31 @@ use super::adjacency::AdjSide;
 use super::Graph;
 use crate::adjacency::COMPACTION_DELTA_FLOOR;
 
+/// Single-property `{n: n}` map used by chain and adjacency accounting tests.
+pub(crate) fn props(n: i64) -> BTreeMap<String, Value> {
+    BTreeMap::from([("n".into(), Value::Int(n))])
+}
+
+/// The estimate-then-apply oracle charge-exactness tests run: the estimate
+/// equals the charge the apply lands, the recount agrees with the used bytes,
+/// and the delete spill is reported on its own.
+pub(crate) fn step_matches_charge(g: &Graph, ops: Vec<crate::redo::RedoOp>, spill: bool) {
+    let ops_dbg = format!("{ops:?}");
+    // Pin the pre-commit snapshot so the exactness oracle measures the
+    // conservative pinned worst case that `estimate_redo_delta` prices.
+    let _pin = (g.commit_ts() > 0).then(|| g.pin_now().unwrap());
+    let before = g.used_bytes();
+    let estimate = g.estimate_redo_delta(&ops);
+    g.apply_redo(ops, g.commit_ts() + 1).unwrap();
+    assert_eq!(g.used_bytes(), g.accounted_bytes());
+    assert_eq!(
+        g.used_bytes() as i64 - before as i64,
+        estimate.total,
+        "{ops_dbg}"
+    );
+    assert_eq!(estimate.spill > 0, spill, "{ops_dbg}");
+}
+
 /// One node carrying `labels` and `props`, inside the caller's open
 /// write — the one seeding primitive every suite's seeder reads:
 /// `labelled_node` for the no-props shape, the id-seeder's per-node

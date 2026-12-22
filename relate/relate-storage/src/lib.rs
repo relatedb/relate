@@ -103,6 +103,8 @@ pub use vfs::{
     VfsEntryKind, VfsFile, VfsMeta, VfsOpen, BUNDLE_EXTENSION, LEGACY_BUNDLE_EXTENSION,
 };
 #[doc(hidden)]
+pub use wal::wal_data_bytes;
+#[doc(hidden)]
 pub use wal::ONTOLOGY_MAGIC;
 #[doc(hidden)]
 pub use wal::{check_payload_cap, MAGIC, MAX_RECORD_PAYLOAD};

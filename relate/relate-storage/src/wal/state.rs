@@ -206,6 +206,11 @@ pub(super) enum FollowSource<'a> {
     Released,
 }
 
+pub(super) struct CheckpointThresholds {
+    pub(super) bytes: u64,
+    pub(super) commits: u64,
+}
+
 impl WalState {
     pub(super) fn follow_source(&self) -> Result<FollowSource<'_>> {
         match self {
@@ -215,6 +220,25 @@ impl WalState {
                 source: &ro.source,
                 cursor: ro.follow_cursor,
             }),
+        }
+    }
+
+    pub(super) fn checkpoint_thresholds(&self) -> CheckpointThresholds {
+        let durable = match self {
+            Self::Writable(w) => w.source.vfs.durable(),
+            Self::ReadOnly(ro) => ro.source.vfs.durable(),
+            Self::Released => false,
+        };
+        if durable {
+            CheckpointThresholds {
+                bytes: super::CHECKPOINT_BYTES,
+                commits: super::CHECKPOINT_COMMITS,
+            }
+        } else {
+            CheckpointThresholds {
+                bytes: super::MEMORY_CHECKPOINT_BYTES,
+                commits: super::MEMORY_CHECKPOINT_COMMITS,
+            }
         }
     }
 

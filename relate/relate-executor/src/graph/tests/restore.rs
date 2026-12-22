@@ -282,6 +282,7 @@ fn restore_during_an_open_write_is_a_storage_error() {
     g.load_checkpoint_node(restored_node(0, "N", "n")).unwrap();
     g.set_commit_ts(1);
     g.finish_restore();
+    let _pin = g.pin_now().unwrap();
     g.begin_write().unwrap();
     let written = g.create_node(vec!["W".into()], BTreeMap::new()).unwrap();
 
@@ -337,6 +338,7 @@ fn restore_over_a_committed_write_is_a_storage_error() {
         .unwrap();
     g.set_commit_ts(1);
     g.finish_restore();
+    let _pin = g.pin_now().unwrap();
     g.begin_write().unwrap();
     g.set_property_node(0, "name", Value::String("second".into()))
         .unwrap();
@@ -738,6 +740,7 @@ fn writing_a_restored_exact_fit_node_keeps_its_properties() {
     .unwrap();
     g.set_commit_ts(1);
     g.finish_restore();
+    let _pin = g.pin_now().unwrap();
     g.begin_write().unwrap();
     g.set_property_node(0, "extra", Value::Int(99)).unwrap();
     g.commit_write();

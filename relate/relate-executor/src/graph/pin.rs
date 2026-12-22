@@ -48,6 +48,25 @@ impl Default for PinSlots {
     }
 }
 
+/// Decoded state of one raw pin slot word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PinSlotState {
+    Free,
+    Claiming,
+    Pinned(u64),
+}
+
+impl PinSlotState {
+    #[inline]
+    fn decode(raw: u64) -> Self {
+        match raw {
+            PIN_FREE => Self::Free,
+            PIN_CLAIMING => Self::Claiming,
+            v => Self::Pinned(decode_pin_ts(v)),
+        }
+    }
+}
+
 impl PinSlots {
     fn bump_generation(&self, slot: usize) -> u64 {
         self.gens[slot]
@@ -56,7 +75,8 @@ impl PinSlots {
     }
 
     fn live_with(&self, handle: PinHandle, cur: u64) -> bool {
-        cur != PIN_FREE && self.gens[handle.slot].load(Ordering::Acquire) == handle.generation
+        !matches!(PinSlotState::decode(cur), PinSlotState::Free)
+            && self.gens[handle.slot].load(Ordering::Acquire) == handle.generation
     }
 
     fn is_live(&self, handle: PinHandle) -> bool {
@@ -219,28 +239,47 @@ impl Graph {
 
     /// True while any statement or explicit transaction holds a snapshot pin.
     pub fn snapshot_pinned(&self) -> bool {
-        self.pin_slots
-            .pins
-            .iter()
-            .any(|slot| slot.load(Ordering::Acquire) != PIN_FREE)
+        self.pin_slots.pins.iter().any(|slot| {
+            !matches!(
+                PinSlotState::decode(slot.load(Ordering::Acquire)),
+                PinSlotState::Free
+            )
+        })
     }
 
     /// Lowest timestamp that may still be read. Dead iff `xmax != 0 && xmax <= horizon`.
     pub fn gc_horizon(&self) -> u64 {
-        let commit = self.commit_ts();
+        match self.reclaim_horizon_at(self.commit_ts()) {
+            ReclaimHorizon::Claiming => 0,
+            ReclaimHorizon::Settled(ts) => ts,
+        }
+    }
+
+    /// Typed reclaim horizon bounded by `ceiling_ts` (the published or
+    /// committing timestamp): distinguishes a mid-claim pin slot from a
+    /// settled timestamp so callers cannot conflate `0` with a commit time.
+    pub(super) fn reclaim_horizon_at(&self, ceiling_ts: u64) -> ReclaimHorizon {
         let mut min_pin: Option<u64> = None;
         for slot in self.pin_slots.pins.iter() {
-            let v = slot.load(Ordering::Acquire);
-            if v == PIN_CLAIMING {
-                return 0;
-            }
-            if v != PIN_FREE {
-                let ts = decode_pin_ts(v);
-                min_pin = Some(min_pin.map_or(ts, |m| m.min(ts)));
+            match PinSlotState::decode(slot.load(Ordering::Acquire)) {
+                PinSlotState::Claiming => return ReclaimHorizon::Claiming,
+                PinSlotState::Free => {}
+                PinSlotState::Pinned(ts) => {
+                    min_pin = Some(min_pin.map_or(ts, |m| m.min(ts)));
+                }
             }
         }
-        min_pin.unwrap_or(commit).min(commit)
+        ReclaimHorizon::Settled(min_pin.unwrap_or(ceiling_ts).min(ceiling_ts))
     }
+}
+
+/// Outcome of sampling the snapshot pin slots for version reclamation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReclaimHorizon {
+    /// Every pin slot is settled; versions with `xmax != 0 && xmax <= ts` are dead.
+    Settled(u64),
+    /// A reader is mid-claim on a pin slot, so reclamation must skip this pass.
+    Claiming,
 }
 
 #[cfg(test)]

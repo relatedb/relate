@@ -27,8 +27,7 @@ impl WriteScratch {
     pub fn checkpoint(&mut self) -> ScratchCheckpoint {
         ScratchCheckpoint {
             batch: self.batch.clone(),
-            statement: self.statement.clone(),
-            redo: self.redo.cursor(),
+            mark: self.mark_statement(),
         }
     }
 
@@ -42,10 +41,7 @@ impl WriteScratch {
     /// dropped.
     pub fn restore(&mut self, checkpoint: ScratchCheckpoint) {
         self.batch = checkpoint.batch;
-        self.statement = checkpoint.statement;
-        self.redo.restore_cursor(checkpoint.redo);
-        self.catalog_epoch += 1;
-        self.sync_workspace_best_effort();
+        self.restore_mark(checkpoint.mark);
     }
 
     /// Pre-statement mark for the pipelined write batch (ADR-0642): the redo
@@ -59,7 +55,16 @@ impl WriteScratch {
         StatementMark {
             redo: self.redo.cursor(),
             statement: self.statement.clone(),
+            borrowed: self.borrowed_lens(),
         }
+    }
+
+    fn restore_mark(&mut self, mark: StatementMark) {
+        self.return_borrowed_since(mark.borrowed);
+        self.redo.restore_cursor(mark.redo);
+        self.catalog_epoch += 1;
+        self.statement = mark.statement;
+        self.sync_workspace_best_effort();
     }
 
     /// Roll back to a [`Self::mark_statement`]: drop the entities the failed
@@ -113,10 +118,7 @@ impl WriteScratch {
         for id in created_nodes {
             self.batch.uncreate_node(id);
         }
-        self.redo.restore_cursor(mark.redo);
-        self.catalog_epoch += 1;
-        self.statement = mark.statement;
-        self.sync_workspace_best_effort();
+        self.restore_mark(mark);
         Ok(())
     }
 }
@@ -160,6 +162,7 @@ pub(crate) fn invertible_by_dropping_creates(op: &RedoOp, created: &HashSet<Enti
 pub struct StatementMark {
     redo: RedoCursor,
     statement: StatementState,
+    borrowed: super::borrowed::BorrowedLens,
 }
 
 /// Rollback image of a [`WriteScratch`]: its two state halves — the per-batch
@@ -174,6 +177,5 @@ pub struct StatementMark {
 /// is a per-batch image — never a per-statement one ([`StatementMark`]).
 pub struct ScratchCheckpoint {
     batch: PerBatchState,
-    statement: StatementState,
-    redo: RedoCursor,
+    mark: StatementMark,
 }

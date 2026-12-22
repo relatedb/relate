@@ -2,10 +2,7 @@
 //! version list; the first update spills it, abort and GC fold it back.
 
 use super::*;
-
-pub(super) fn props(n: i64) -> BTreeMap<String, Value> {
-    BTreeMap::from([("n".into(), Value::Int(n))])
-}
+use crate::graph::test_support::{props, step_matches_charge};
 
 fn node_n(g: &Graph, id: NodeId, ts: u64) -> Option<Value> {
     g.node_at(id, ts).map(|n| n.properties()["n"].clone())
@@ -69,7 +66,9 @@ fn create_only_rows_are_inline_and_miss_earlier_pins() {
 #[test]
 fn first_update_spills_and_each_pin_reads_its_version() {
     let (g, id) = committed_node();
+    let _pin1 = g.pin_now().unwrap();
     set_n(&g, id, 2);
+    let _pin2 = g.pin_now().unwrap();
     assert_eq!(node_versions(&g, id), [(1, 2), (2, 0)]);
     assert_eq!(g.used_bytes(), g.accounted_bytes());
 
@@ -100,6 +99,7 @@ fn sets_in_one_write_reuse_one_version() {
         "edits in the creating write stay inline"
     );
 
+    let _pin = g.pin_now().unwrap();
     g.begin_write().unwrap();
     g.set_property_node(id, "n", Value::Int(4)).unwrap();
     g.set_property_node(id, "m", Value::Int(5)).unwrap();
@@ -138,6 +138,7 @@ fn abort_of_the_spilling_write_restores_the_inline_row() {
 #[test]
 fn abort_of_a_later_version_pops_it_and_folds_a_lone_survivor() {
     let (g, id) = committed_node();
+    let pin = g.pin_now().unwrap();
     set_n(&g, id, 2);
     g.begin_write().unwrap();
     g.set_property_node(id, "n", Value::Int(3)).unwrap();
@@ -145,8 +146,10 @@ fn abort_of_a_later_version_pops_it_and_folds_a_lone_survivor() {
     assert_eq!(node_versions(&g, id), [(1, 2), (2, 0)]);
 
     // GC leaves one version; a later aborted write folds back to it.
+    drop(pin);
     g.gc_versions();
     assert!(node_inline(&g, id));
+    let _pin = g.pin_now().unwrap();
     g.begin_write().unwrap();
     g.set_property_node(id, "n", Value::Int(4)).unwrap();
     g.abort_write();
@@ -209,23 +212,6 @@ fn inline_slot_charges_no_version_list_or_xmax() {
     assert_eq!(chain_bytes(ChainShape::Spilled(1), stride), stride);
 }
 
-/// The estimate-then-apply oracle both charge-exactness tests run: the
-/// estimate equals the charge the apply lands, the recount agrees with the
-/// used bytes, and the delete spill is reported on its own.
-pub(super) fn step_matches_charge(g: &Graph, ops: Vec<RedoOp>, spill: bool) {
-    let ops_dbg = format!("{ops:?}");
-    let before = g.used_bytes();
-    let estimate = g.estimate_redo_delta(&ops);
-    g.apply_redo(ops, g.commit_ts() + 1).unwrap();
-    assert_eq!(g.used_bytes(), g.accounted_bytes());
-    assert_eq!(
-        g.used_bytes() as i64 - before as i64,
-        estimate.total,
-        "{ops_dbg}"
-    );
-    assert_eq!(estimate.spill > 0, spill, "{ops_dbg}");
-}
-
 /// The admission estimate equals the charge the apply lands, for every
 /// transition of both shapes, and reports a delete's spill on its own.
 #[test]
@@ -235,6 +221,7 @@ fn estimate_matches_the_charge_across_shapes() {
     let create = |id: NodeId| RedoOp::create_node(id, vec!["A".to_string()], props(1));
     let set = |id: NodeId, n: i64| RedoOp::set_node_prop(id, "n".into(), Value::Int(n));
     step(vec![create(0), create(1), create(2), create(3)], false);
+    let pin = g.pin_now().unwrap();
     // The self-loop keeps the (A, R, A) count entry alive, so deleting rel
     // 4 moves only its slot.
     step(
@@ -350,8 +337,67 @@ fn estimate_matches_the_charge_across_shapes() {
     );
 
     // Collection returns the spill.
+    drop(pin);
     let before = g.used_bytes();
     g.gc_versions();
     assert!(g.used_bytes() < before);
     assert!(node_inline(&g, 3));
+}
+
+#[test]
+fn unpinned_commit_reclaims_versions_and_matches_accounted_bytes() {
+    let (g, id) = committed_node();
+    let baseline = g.used_bytes();
+    assert_eq!(baseline, g.accounted_bytes());
+    assert!(node_inline(&g, id));
+
+    set_n(&g, id, 2);
+    assert!(
+        node_inline(&g, id),
+        "unpinned SET folds lone live version back inline"
+    );
+    assert_eq!(g.used_bytes(), g.accounted_bytes());
+    assert_eq!(g.used_bytes(), baseline);
+
+    g.begin_write().unwrap();
+    g.delete_node(id, false).unwrap();
+    g.commit_write();
+    assert!(
+        !g.nodes.contains_key(&id),
+        "unpinned DELETE drops the emptied node chain"
+    );
+    assert_eq!(g.used_bytes(), g.accounted_bytes());
+    assert!(g.used_bytes() < baseline);
+}
+
+#[test]
+fn unpinned_rel_and_label_mutations_match_accounted_bytes() {
+    let g = Graph::default();
+    let apply = |ops: Vec<RedoOp>| {
+        g.apply_redo(ops, g.commit_ts() + 1).unwrap();
+        assert_eq!(g.used_bytes(), g.accounted_bytes());
+    };
+    apply(vec![
+        RedoOp::create_node(0, vec!["A".into()], props(1)),
+        RedoOp::create_node(1, vec!["A".into()], props(2)),
+        RedoOp::create_rel(0, 0, 1, "R".into(), props(1)),
+    ]);
+    // Label add and remove on an unpinned node fold back inline and keep exact accounting.
+    apply(vec![RedoOp::add_labels(0, vec!["B".into()])]);
+    assert!(node_inline(&g, 0));
+    apply(vec![RedoOp::remove_labels(0, vec!["A".into(), "B".into()])]);
+    assert!(node_inline(&g, 0));
+    // Unpinned rel property update, delete, and replace keep exact accounting.
+    apply(vec![RedoOp::set_rel_prop(0, "n".into(), Value::Int(9))]);
+    assert!(rel_inline(&g, 0));
+    apply(vec![RedoOp::delete_rel(0)]);
+    assert!(!g.rels.contains_key(&0));
+    apply(vec![RedoOp::create_rel(1, 0, 1, "R".into(), props(3))]);
+    assert!(rel_inline(&g, 1));
+    apply(vec![
+        RedoOp::delete_rel(1),
+        RedoOp::create_rel(2, 0, 1, "R".into(), props(4)),
+    ]);
+    assert!(!g.rels.contains_key(&1));
+    assert!(rel_inline(&g, 2));
 }

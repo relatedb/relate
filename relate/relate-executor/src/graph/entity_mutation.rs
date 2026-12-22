@@ -277,8 +277,7 @@ impl Graph {
             // No live entity: there is nothing to edit or to hand off.
             return Ok(());
         }
-        let before = self.visible_node_account(id);
-        let before_shape = self.node_chain_shape(id);
+        let before = self.node_slot_account(id);
         // ADR-0439: capture the before-image only when a uniqueness
         // constraint reads this key; a SET of an unconstrained property
         // cannot change any tuple, so it skips the map entirely. The map's
@@ -339,7 +338,7 @@ impl Graph {
         if key_id.is_some() {
             self.fulltext_note_node_write(id, FulltextWriteScope::Property(key));
         }
-        self.charge_node_after_edit(id, before, before_shape);
+        self.charge_node_after_edit(id, before);
         Ok(())
     }
 
@@ -353,8 +352,7 @@ impl Graph {
             // No live entity: there is nothing to edit or to hand off.
             return Ok(());
         }
-        let before_bytes = self.visible_rel_account(id);
-        let before_shape = self.rel_chain_shape(id);
+        let before = self.rel_slot_account(id);
         let keys = self.tracked_rel_key_edit(id, key);
         let mut r = self
             .cow_rel(id)
@@ -438,7 +436,7 @@ impl Graph {
         self.bump_stats(|s| s.properties_set += props_set);
         self.push_redo(op);
         self.mark_rel_dirty(id);
-        self.charge_rel_after_edit(id, before_bytes, before_shape);
+        self.charge_rel_after_edit(id, before);
         Ok(())
     }
 

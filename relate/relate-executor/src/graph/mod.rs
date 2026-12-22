@@ -78,9 +78,14 @@ mod degree_stats_incident;
 mod derived_migration;
 mod dirty_span;
 mod entity_mutation;
+mod free_ids;
+use free_ids::IdRecycling;
+pub(crate) use free_ids::{NodeFreeIds, RelFreeIds};
 mod fulltext_corpus_cache;
 mod fulltext_edit_journal;
+mod reclaim;
 pub(crate) use fulltext_corpus_cache::{CacheBuild, CacheServe, StaleCorpus};
+use reclaim::DeferredGc;
 mod id_vec;
 mod index;
 mod index_lookup;
@@ -486,6 +491,10 @@ pub struct Graph {
 
     /// In-flight snapshot pins (ADR-0038); slot encoding and lifecycle live in [`pin::PinSlots`].
     pin_slots: pin::PinSlots,
+    /// Entity ID recycling pools and snapshot reuse floors.
+    recycling: IdRecycling,
+    /// Tracks whether any commit deferred MVCC version reclamation due to a pin.
+    deferred_gc: DeferredGc,
     /// Live graph + index logical bytes (ADR-0042).
     used_bytes: AtomicU64,
 }
@@ -528,6 +537,8 @@ impl Default for Graph {
 
             dirty_rels: Mutex::new(HashSet::new()),
             pin_slots: pin::PinSlots::default(),
+            recycling: IdRecycling::default(),
+            deferred_gc: DeferredGc::default(),
             used_bytes: AtomicU64::new(0),
         }
     }

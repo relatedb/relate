@@ -97,6 +97,8 @@ impl Graph {
         // reclaiming it keeps a WAL-replayed adjacency identical to the
         // live writer's (and to a checkpoint rebuild's).
         let mut deleted = Vec::new();
+        let mut touched_nodes = Vec::new();
+        let mut touched_rels = Vec::new();
         for op in ops {
             match op {
                 RedoOp::CreateNode {
@@ -130,29 +132,37 @@ impl Graph {
                 RedoOp::DeleteNode { id } => {
                     self.delete_node(id, true)?;
                     self.drop_pull_identity(PullKind::Node, id);
+                    touched_nodes.push(id);
                 }
                 RedoOp::DeleteRel { id } => {
                     self.delete_rel(id);
                     self.drop_pull_identity(PullKind::Rel, id);
                     deleted.push(id);
+                    touched_rels.push(id);
                 }
                 RedoOp::SetNodeProp { id, key, value } => {
                     self.set_property_node(id, &key, value)?;
+                    touched_nodes.push(id);
                 }
                 RedoOp::RemoveNodeProp { id, key } => {
                     self.set_property_node(id, &key, Value::Null)?;
+                    touched_nodes.push(id);
                 }
                 RedoOp::SetRelProp { id, key, value } => {
                     self.set_property_rel(id, &key, value)?;
+                    touched_rels.push(id);
                 }
                 RedoOp::RemoveRelProp { id, key } => {
                     self.set_property_rel(id, &key, Value::Null)?;
+                    touched_rels.push(id);
                 }
                 RedoOp::AddLabels { id, labels } => {
                     self.add_labels(id, &labels);
+                    touched_nodes.push(id);
                 }
                 RedoOp::RemoveLabels { id, labels } => {
                     self.remove_labels(id, &labels);
+                    touched_nodes.push(id);
                 }
                 RedoOp::CreateIndex {
                     name,
@@ -292,16 +302,14 @@ impl Graph {
         // commit-time deletes and label suspects are still drained before
         // surfacing the failure (ADR-0595, ADR-0850).
         let pin_result = advance_pin.map_or(Ok(()), |pin| self.pin_slots.advance(pin, commit_ts));
-        // ADR-0850: reclaim this commit's relationship deletes no pinned
-        // snapshot can still see — after the window's end published the
-        // commit ts, so the horizon reads it.
-        self.reclaim_unpinned_rel_deletes(&deleted);
-        // ADR-0595: reclaim the label postings the removal sites
-        // suspected — here, the single-writer apply's tail, after every
-        // op of this commit is installed, so no concurrent `index_add`
-        // can race the removal. An empty candidate set is one horizon
-        // read.
-        self.drain_label_suspects();
+        self.reclaim_commit_tail(
+            &deleted,
+            super::reclaim::TouchedEntities {
+                commit_ts,
+                nodes: &touched_nodes,
+                rels: &touched_rels,
+            },
+        );
         pin_result
     }
 }

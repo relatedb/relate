@@ -95,6 +95,7 @@ fn other_rel_that_gains_triple_keys_stays_on_the_floor() {
     assert_eq!(g.used_bytes(), g.accounted_bytes());
     assert_eq!(g.used_bytes() as i64 - before as i64, estimate);
 
+    let _pin = g.pin_now().unwrap();
     let before = g.used_bytes();
     let set_again = vec![RedoOp::SetRelProp {
         id: 1,
@@ -374,6 +375,7 @@ fn estimate_redo_delta_is_exact_for_ddl_mixed_with_writes() {
             properties: relate_core::PropertyMap::share(title("Middlemarch")),
         },
     ];
+    let _pin = g.pin_now().unwrap();
     let estimate = g.estimate_redo_delta(&ops).total;
     g.apply_redo(ops, g.commit_ts() + 1).unwrap();
     assert_eq!(g.used_bytes(), g.accounted_bytes());

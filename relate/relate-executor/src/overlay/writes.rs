@@ -39,7 +39,13 @@ impl ExecGraph<'_> {
             std::sync::Arc::clone(&labels),
             std::sync::Arc::clone(&properties),
         ))?;
-        let id = s.alloc_node()?;
+        let id = match self.base.pop_free_node_id() {
+            Some(id) => {
+                s.record_borrowed_node(id, self.base.free_nodes_arc());
+                id
+            }
+            None => s.alloc_node()?,
+        };
         s.statement.stats.nodes_created += 1;
         s.net_label_stats(labels_added, labels_removed);
         s.statement.stats.properties_set += properties.len() as i64;
@@ -83,7 +89,13 @@ impl ExecGraph<'_> {
             rel_type.clone(),
             std::sync::Arc::clone(&properties),
         ))?;
-        let id = s.alloc_rel()?;
+        let id = match self.base.pop_free_rel_id() {
+            Some(id) => {
+                s.record_borrowed_rel(id, self.base.free_rels_arc());
+                id
+            }
+            None => s.alloc_rel()?,
+        };
         s.statement.stats.relationships_created += 1;
         s.statement.stats.properties_set += properties.len() as i64;
         s.batch.rels.insert(

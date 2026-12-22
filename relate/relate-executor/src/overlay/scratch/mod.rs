@@ -112,6 +112,24 @@ pub struct WriteScratch {
     /// log rather than in the per-statement state.
     pub(super) existence_deferral: ExistenceDeferral,
     pub(super) progress: Option<Arc<relate_engine_api::LiveQueryProgress>>,
+    /// Reclaimed IDs popped from the graph's free lists by this scratch;
+    /// cleared when handed off to commit (`take_redo*` / `rebase`) and
+    /// returned on rollback or `Drop`.
+    borrowed: borrowed::BorrowedLedger,
+}
+
+impl WriteScratch {
+    fn borrowed_lens(&self) -> borrowed::BorrowedLens {
+        self.borrowed.lens()
+    }
+
+    fn return_borrowed_since(&mut self, lens: borrowed::BorrowedLens) {
+        self.borrowed.return_since(lens);
+    }
+
+    fn clear_borrowed(&mut self) {
+        self.borrowed.clear();
+    }
 }
 
 /// Where a scratch stands on commit-deferred property-existence checks
@@ -170,6 +188,7 @@ impl Clone for WriteScratch {
             unique_specs: self.unique_specs.clone(),
             existence_deferral: self.existence_deferral,
             progress: self.progress.clone(),
+            borrowed: borrowed::BorrowedLedger::default(),
         };
         // One walk, and only while a ledger is installed. Later writes add
         // a delta on top of this total.
@@ -220,6 +239,7 @@ impl WriteScratch {
             unique_specs: None,
             existence_deferral,
             progress,
+            borrowed: borrowed::BorrowedLedger::default(),
         }
     }
 
@@ -396,6 +416,7 @@ impl WriteScratch {
         let node_id_alloc = Arc::clone(&self.node_id_alloc);
         let rel_id_alloc = Arc::clone(&self.rel_id_alloc);
         let progress = self.progress.clone();
+        self.clear_borrowed();
         *self = Self::with_statement(
             new_ts,
             statement,
@@ -417,6 +438,7 @@ impl WriteScratch {
 
     pub fn take_redo(&mut self) -> Vec<RedoOp> {
         self.catalog_epoch += 1;
+        self.clear_borrowed();
         self.redo.take()
     }
 
@@ -436,6 +458,7 @@ impl WriteScratch {
             .resize(self.workspace.bytes().saturating_add(final_redo_bytes))?;
         let workspace = std::mem::replace(&mut self.workspace, WorkspaceCharge::empty());
         self.catalog_epoch += 1;
+        self.clear_borrowed();
         Ok((self.redo.take(), workspace))
     }
 
@@ -684,8 +707,21 @@ impl WriteScratch {
     pub(super) fn alloc_rel(&self) -> Result<RelId> {
         crate::graph::alloc_exhaustible_id(self.rel_id_alloc.as_ref(), "relationship")
     }
+
+    pub(super) fn record_borrowed_node(
+        &mut self,
+        id: NodeId,
+        pool: Arc<crate::graph::NodeFreeIds>,
+    ) {
+        self.borrowed.record_node(id, pool);
+    }
+
+    pub(super) fn record_borrowed_rel(&mut self, id: RelId, pool: Arc<crate::graph::RelFreeIds>) {
+        self.borrowed.record_rel(id, pool);
+    }
 }
 
+mod borrowed;
 mod rollback;
 
 #[cfg(test)]

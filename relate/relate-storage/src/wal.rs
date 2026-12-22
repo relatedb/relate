@@ -23,6 +23,11 @@ pub use crate::version::wal::CURRENT_MAGIC as MAGIC;
 pub use crate::version::wal::ONTOLOGY_MAGIC;
 pub const CHECKPOINT_BYTES: u64 = 64 * 1024 * 1024;
 pub const CHECKPOINT_COMMITS: u64 = 10_000;
+/// Rotation thresholds for a non-durable (`MemoryVfs`) WAL: every WAL byte
+/// sits in process RAM (and grows WASM linear memory monotonically), and
+/// recycle-only checkpoints drop closed segments in O(1) without a dump.
+pub(crate) const MEMORY_CHECKPOINT_BYTES: u64 = 256 * 1024;
+pub(crate) const MEMORY_CHECKPOINT_COMMITS: u64 = 256;
 
 pub use relate_engine_api::CommitRecord as WalRecord;
 
@@ -501,7 +506,8 @@ impl Wal {
     }
 
     pub fn should_checkpoint(&self) -> bool {
-        self.bytes >= CHECKPOINT_BYTES || self.commits >= CHECKPOINT_COMMITS
+        let thresholds = self.state.checkpoint_thresholds();
+        self.bytes >= thresholds.bytes || self.commits >= thresholds.commits
     }
 
     /// Closed segments still waiting for a dump to recycle them.
@@ -582,6 +588,17 @@ pub(crate) fn has_segments(vfs: &dyn Vfs, prefix: &str) -> Result<bool> {
 pub(crate) fn segment_count(vfs: &dyn Vfs, prefix: &str) -> Result<u32> {
     let ids = list_segment_ids(vfs, prefix)?;
     Ok(u32::try_from(ids.len()).unwrap_or(u32::MAX))
+}
+
+/// Total bytes occupied by WAL segment files under `target`'s WAL backing,
+/// using the canonical segment-listing and naming rules.
+pub fn wal_data_bytes(target: &crate::StoreTarget) -> Result<u64> {
+    let (vfs, prefix) = target.wal_vfs();
+    let mut total = 0u64;
+    for seg_id in list_segment_ids(&*vfs, prefix)? {
+        total = total.saturating_add(vfs.metadata(&segment_path(prefix, seg_id))?.len);
+    }
+    Ok(total)
 }
 
 #[cfg(test)]

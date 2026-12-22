@@ -149,6 +149,7 @@ fn add_op() -> RedoOp {
 
 /// Estimate vs the real counter move of one batch on node 0.
 fn estimate_gap(g: &Graph, ops: Vec<RedoOp>) -> i64 {
+    let _pin = g.pin_now().unwrap();
     let before = g.used_bytes();
     let estimate = g.estimate_redo_delta(&ops).total;
     g.apply_redo(ops, g.commit_ts() + 1).unwrap();
