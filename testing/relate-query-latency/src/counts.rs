@@ -10,11 +10,17 @@
 //! allocations between runs, so [`require_single_worker`] refuses anything
 //! else. No watchdog thread runs inside the window; the caller bounds the
 //! whole process with a timebox.
+//!
+//! The counted execution's answer is checked against the suite's expected
+//! rows (ADR-1010) after the counts are read, so a query that answers wrongly
+//! reports no counts at all and the comparison itself is never inside the
+//! window.
 
 use relate::Connection;
 use relate_test_support::counting_alloc;
 use serde::{Deserialize, Serialize};
 
+use crate::answers::{self, Expected};
 use crate::report::{build_kind, started_unix};
 use crate::run::profile_db_hits;
 use crate::workload::{Query, ScaleFactor};
@@ -83,10 +89,22 @@ fn single_worker(workers: usize) -> Result<()> {
     }
 }
 
+/// The counted execution's answer against the expected rows, with the query
+/// named in the failure.
+fn check_answer(qid: u32, result: &relate::QueryResult, expected: &Expected) -> Result<()> {
+    match answers::diff(result, expected) {
+        Some(diff) => Err(format!(
+            "q{qid}: the counted execution answers wrongly, so its counts are not reported: {diff}"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Count `q`: a `PROFILE` execution for `db_hits` and the row count, one
 /// untimed plain warm-up, then one plain execution inside the counting
-/// window.
-pub fn count_query(conn: &mut Connection, q: &Query) -> Result<QueryCounts> {
+/// window, whose answer is checked against `expected` once the counts are
+/// read.
+pub fn count_query(conn: &mut Connection, q: &Query, expected: &Expected) -> Result<QueryCounts> {
     let profiled = conn
         .query(&q.profile_text())
         .map_err(|e| format!("q{}: {e}", q.qid))?;
@@ -118,6 +136,7 @@ pub fn count_query(conn: &mut Connection, q: &Query) -> Result<QueryCounts> {
             q.qid
         ));
     }
+    check_answer(q.qid, &result, expected)?;
     Ok(QueryCounts {
         qid: q.qid,
         query_sha256: q.sha256.clone(),
@@ -137,6 +156,42 @@ mod tests {
         assert!(single_worker(1).is_ok());
         let refusal = single_worker(4).unwrap_err();
         assert!(refusal.contains("RELATE_QUERY_THREADS") && refusal.contains("got 4"));
+    }
+
+    fn answer_of(statement: &str) -> relate::QueryResult {
+        let db = relate::Database::open(":memory:").unwrap();
+        db.connect().unwrap().query(statement).unwrap()
+    }
+
+    fn expected_x(rows: &str) -> Expected {
+        crate::workload::parse_expected(&format!(
+            r#"{{"q1": {{"rows": {rows}, "order_sensitive": true}}}}"#
+        ))
+        .unwrap()
+        .remove(&1)
+        .unwrap()
+    }
+
+    #[test]
+    fn the_expected_answer_passes_and_a_wrong_row_is_named() {
+        let result = answer_of("RETURN 1 AS x");
+        check_answer(1, &result, &expected_x(r#"[{"x": 1}]"#)).unwrap();
+        // The seeded wrong row: the engine answers 1, the oracle says 2.
+        let err = check_answer(1, &result, &expected_x(r#"[{"x": 2}]"#)).unwrap_err();
+        assert!(
+            err.starts_with(
+                "q1: the counted execution answers wrongly, so its counts are not reported"
+            ),
+            "{err}"
+        );
+        // A dropped row is as wrong as a different one.
+        let dropped = check_answer(
+            1,
+            &answer_of("UNWIND [] AS x RETURN x"),
+            &expected_x(r#"[{"x": 1}]"#),
+        )
+        .unwrap_err();
+        assert!(dropped.contains("q1"), "{dropped}");
     }
 
     #[test]

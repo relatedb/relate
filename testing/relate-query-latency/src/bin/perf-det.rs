@@ -1,6 +1,6 @@
 //! `perf-det`: the exact work counts of the 30-query suite (ADR-0992) —
 //! allocations, bytes and `db_hits` of one execution per query, as one JSON
-//! file. Usage: `RELATE_QUERY_THREADS=1 perf-det [--sf 0.1] [--store PATH]
+//! file; the counted answer is checked against the expected rows (ADR-1010). Usage: `RELATE_QUERY_THREADS=1 perf-det [--sf 0.1] [--store PATH]
 //! [--data DIR] [--offline] [--qids 1,2] [--out FILE]`.
 
 use std::path::PathBuf;
@@ -12,7 +12,7 @@ use relate_query_latency::fetch::DataArgs;
 use relate_query_latency::report::write_pretty_json;
 use relate_query_latency::suite::{open_graph, GraphOptions};
 use relate_query_latency::work_root;
-use relate_query_latency::workload::{qid_parser, query, ScaleFactor, QIDS};
+use relate_query_latency::workload::{expected, qid_parser, query, ScaleFactor, QIDS};
 
 // The counts read the counting allocator; this binary alone installs it so
 // the timed `query-latency` suite never pays for the counting.
@@ -69,11 +69,22 @@ fn run(args: Args) -> Result<PathBuf, String> {
         download: !args.offline,
         ..GraphOptions::default()
     };
+    // Every counted query has an oracle, resolved before the store is opened:
+    // a query without one is refused, not counted unchecked.
+    let oracle = expected(args.sf)?;
+    let checked = queries
+        .iter()
+        .map(|q| {
+            oracle.get(&q.qid).map(|exp| (q, exp)).ok_or_else(|| {
+                format!("q{}: no expected answer to check the counts against", q.qid)
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let (db, _) = open_graph(&graph)?;
     let mut conn = db.connect().map_err(|e| format!("connecting: {e}"))?;
-    let mut counts = Vec::with_capacity(queries.len());
-    for q in &queries {
-        let c = count_query(&mut conn, q)?;
+    let mut counts = Vec::with_capacity(checked.len());
+    for (q, exp) in checked {
+        let c = count_query(&mut conn, q, exp)?;
         eprintln!(
             "perf-det: q{:<2} allocs {:>10} bytes {:>12} db_hits {:>10}",
             c.qid, c.allocs, c.alloc_bytes, c.db_hits
