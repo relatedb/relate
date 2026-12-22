@@ -16,6 +16,7 @@
 // `probe-runner.mjs`, shared with the other host-stack tests.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { HOST_STACK_BLOCK, assertConstructBudget } from "./judges.mjs";
 import {
   CLEAN_MARGIN_KB,
   CONSTRUCTS,
@@ -31,14 +32,14 @@ const CLEAN_STACK_KB = HALF_STACK_KB - CLEAN_MARGIN_KB;
 
 for (const name of Object.keys(CONSTRUCTS)) {
   test(`${name}: clean at its cap on a ${CLEAN_STACK_KB} KB host stack, refused one level past it and at the parser's deepest nest`, () => {
-    const cap = budgetCap(name);
     // The engine wraps the statement (a clause or two) differently from the
     // parser test, so the measured cap may sit one off the pinned figure.
-    assert.ok(Math.abs(cap - CONSTRUCTS[name].cap) <= 1, `${name}: cap ${cap}, inventory ${CONSTRUCTS[name].cap}`);
-    const clean = (depth) => probe(name, [depth], { stackKb: CLEAN_STACK_KB });
-    assert.ok(isAccepted(clean(cap)), `${name} at its cap ${cap}`);
-    assert.equal(clean(cap + 1), "budget", `${name} at ${cap + 1}`);
-    assert.equal(clean(DEEPEST_NEST), "budget", `${name} at ${DEEPEST_NEST}`);
+    assertConstructBudget(name, {
+      cap: budgetCap(name),
+      pinned: CONSTRUCTS[name].cap,
+      clean: (depth) => probe(name, [depth], { stackKb: CLEAN_STACK_KB }),
+      deepest: DEEPEST_NEST,
+    });
   });
 }
 
@@ -52,6 +53,6 @@ test("mixes of expression and body nesting at the budget edge hold, on a 440 KB 
     ["callInCase", 60, 60],
   ]) {
     const v = probe(name, [bodies, expressions], { stackKb: CLEAN_STACK_KB });
-    assert.ok(isAccepted(v) || v === "budget", `${name} ${bodies}/${expressions}: ${v}`);
+    assert.ok(isAccepted(v) || v === "budget", `${name} ${bodies}/${expressions}: ${v}${HOST_STACK_BLOCK}`);
   }
 });

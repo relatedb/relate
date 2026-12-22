@@ -15,6 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isWasmTrap } from "../js/trap.js";
+import { ENVELOPE_SLOTS, LATCH_BLOCK, POISONED, THROWING_SLOTS, assertRefusals } from "./judges.mjs";
 
 const here = fileURLToPath(import.meta.url);
 const repo = resolve(dirname(here), "../../..");
@@ -24,12 +25,6 @@ const pkg = resolve(process.env.RELATE_WASM_PKG ?? join(repo, "surfaces/relate-w
 const FORCED = ["panic", "trap"];
 const REENTRY = "reentry";
 const MODES = [...FORCED, REENTRY];
-
-/** The calls made after the module is dead, by slot: envelope calls answer a refusal envelope, throwing calls throw one. */
-const ENVELOPE_SLOTS = ["sameHandle", "otherHandle", "classify", "script"];
-const THROWING_SLOTS = ["begin", "reopen"];
-
-const POISONED = /^engine poisoned: .*reload the module and reopen the database/;
 
 if (process.argv[2] === "child") {
   const how = process.argv[3];
@@ -94,36 +89,24 @@ if (process.argv[2] === "child") {
       encoding: "utf8",
       env: { ...process.env, RELATE_WASM_PKG: pkg },
     });
-    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.status, 0, `${res.stderr}${LATCH_BLOCK}`);
     return JSON.parse(res.stdout.trim().split("\n").pop());
-  };
-  const assertRefusals = (out) => {
-    for (const key of ENVELOPE_SLOTS) {
-      assert.match(out[key].value.error, POISONED, key);
-      assert.equal(out[key].value.code, "ENGINE_POISONED", `${key} code`);
-    }
-    for (const key of THROWING_SLOTS) {
-      assert.match(out[key].threw, POISONED, key);
-      assert.equal(out[key].code, "ENGINE_POISONED", `${key} code`);
-      assert.equal(out[key].trap, true, `${key}: isWasmTrap classifies the refusal`);
-      assert.equal(out[key].clonedTrap, true, `${key}: ...and its structured clone`);
-    }
   };
   for (const how of FORCED) {
     test(`after a ${how}, every later call is refused as engine poisoned`, () => {
       const out = run(how);
-      assert.deepEqual(out.healthy, [{ n: 1 }]);
+      assert.deepEqual(out.healthy, [{ n: 1 }], `the module was not healthy before the trap${LATCH_BLOCK}`);
       // The forcing call itself traps: the host sees the throw once.
-      assert.ok(out.trap.threw, "the forced trap throws");
+      assert.ok(out.trap.threw, `the forced trap did not throw${LATCH_BLOCK}`);
       assertRefusals(out);
     });
   }
   test("a re-entrant call from host code inside a call is a typed refusal, not a panic", () => {
     const out = run(REENTRY);
-    assert.ok(out.trap.value, "the outer call completes");
-    assert.equal(JSON.parse(out.trap.value).error, null);
-    assert.match(out.inner.value.error, POISONED);
-    assert.equal(out.inner.value.code, "ENGINE_POISONED");
+    assert.ok(out.trap.value, `the outer call did not complete${LATCH_BLOCK}`);
+    assert.equal(JSON.parse(out.trap.value).error, null, `the outer call errored${LATCH_BLOCK}`);
+    assert.match(out.inner.value.error, POISONED, `the re-entrant call was not a typed refusal${LATCH_BLOCK}`);
+    assert.equal(out.inner.value.code, "ENGINE_POISONED", `re-entrant code${LATCH_BLOCK}`);
     assertRefusals(out);
   });
 }

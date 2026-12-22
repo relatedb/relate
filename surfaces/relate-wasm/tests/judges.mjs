@@ -1,0 +1,68 @@
+// The verdict logic of the wasm host-stack and dead-module tests (ADR-0982,
+// ADR-0990), kept apart from the child processes that need a built bundle so
+// a seeded fixture can prove each judge goes red (judges.test.mjs). Every
+// failure ends with the remediation block: why it is a rule, how to fix, who
+// decides (the shape of scripts/remediation.py, the shared helper).
+import assert from "node:assert/strict";
+import { isAccepted } from "./probe-runner.mjs";
+
+/** The block a failing wasm gate ends with. */
+export function remediation(gate, rule, fix, escalate) {
+  return [
+    "",
+    `---- ${gate} failed ----`,
+    `Why it is a rule: ${rule}`,
+    `How to fix: ${fix}`,
+    `Escalate when: ${escalate}`,
+    "All gates: docs/testing/verification-gates.md",
+  ].join("\n");
+}
+
+export const LATCH_BLOCK = remediation(
+  "wasm dead-module latch",
+  "ADR-0982: after a trap or panic the module is dead; every later call is refused as `engine poisoned`, never run on corrupt state",
+  "Find the call path that ran after the trap and put it behind the liveness latch (the check at the module boundary); never loosen the refusal or its message to pass, and rebuild the bundle with the `trap-probe` feature before rerunning.",
+  "a path that must keep working after a trap is a design change to ADR-0982: write the ADR and ask the human driver.",
+);
+
+export const HOST_STACK_BLOCK = remediation(
+  "wasm host-stack budget",
+  "ADR-0982 and ADR-0990: the joint host-stack budget refuses nesting that would overflow the host call stack; an overflow poisons the whole module",
+  "Raise the construct's weight in the budget (a deeper compiled frame or a new wasm-opt needs a heavier weight) or fix the recursion; rebuild with scripts/build-wasm.sh (it runs wasm-opt) and rerun. Never raise the stack the test runs at or loosen the margin to pass.",
+  "changing the calibration stack or the margin (HALF_STACK_KB, CLEAN_MARGIN_KB) is a budget decision: ask the human driver.",
+);
+
+/** The calls made after the module is dead, by slot: envelope calls answer a refusal envelope, throwing calls throw one. */
+export const ENVELOPE_SLOTS = ["sameHandle", "otherHandle", "classify", "script"];
+export const THROWING_SLOTS = ["begin", "reopen"];
+
+export const POISONED = /^engine poisoned: .*reload the module and reopen the database/;
+
+/** Every later call is refused as engine poisoned (`out`: the child's record). */
+export function assertRefusals(out) {
+  for (const key of ENVELOPE_SLOTS) {
+    assert.match(out[key]?.value?.error ?? "", POISONED, `${key} was not refused as engine poisoned${LATCH_BLOCK}`);
+    assert.equal(out[key].value.code, "ENGINE_POISONED", `${key} code${LATCH_BLOCK}`);
+  }
+  for (const key of THROWING_SLOTS) {
+    assert.match(out[key]?.threw ?? "", POISONED, `${key} did not throw engine poisoned${LATCH_BLOCK}`);
+    assert.equal(out[key].code, "ENGINE_POISONED", `${key} code${LATCH_BLOCK}`);
+    assert.equal(out[key].trap, true, `${key}: isWasmTrap classifies the refusal${LATCH_BLOCK}`);
+    assert.equal(out[key].clonedTrap, true, `${key}: ...and its structured clone${LATCH_BLOCK}`);
+  }
+}
+
+/**
+ * One construct's budget: its measured cap sits within one of the pinned
+ * figure, it is clean at the cap, and refused one level past it and at the
+ * parser's deepest nest. `clean(depth)` is the verdict at that depth.
+ */
+export function assertConstructBudget(name, { cap, pinned, clean, deepest }) {
+  assert.ok(
+    Math.abs(cap - pinned) <= 1,
+    `${name}: cap ${cap}, inventory ${pinned}${HOST_STACK_BLOCK}`,
+  );
+  assert.ok(isAccepted(clean(cap)), `${name} at its cap ${cap}: ${clean(cap)}${HOST_STACK_BLOCK}`);
+  assert.equal(clean(cap + 1), "budget", `${name} at ${cap + 1}${HOST_STACK_BLOCK}`);
+  assert.equal(clean(deepest), "budget", `${name} at ${deepest}${HOST_STACK_BLOCK}`);
+}
