@@ -391,6 +391,20 @@ pub enum SetItem {
     },
 }
 
+impl SetItem {
+    /// The expression this item writes through: a property access, or the
+    /// bare variable / `labels(...)` target of a map or label write.
+    pub fn target(&self) -> &Expr {
+        match self {
+            Self::Property { target, .. }
+            | Self::ReplaceAll { target, .. }
+            | Self::MergeMap { target, .. }
+            | Self::Labels { target, .. }
+            | Self::LabelsFunction { target, .. } => target,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LabelsFunctionOp {
     Overwrite,

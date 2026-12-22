@@ -11,8 +11,10 @@
 
 use crate::common;
 
+use common::builtin_arguments::assert_compile_time_rejected;
 use common::fixtures::connection;
-use common::rows::{assert_ce_rejection, error_class_literal, refused_literal, scalar};
+use common::rows::{assert_ce_rejection, error_class_literal, refused_literal, run, scalar};
+use common::values::params;
 
 const SYNTAX: &str = "SyntaxError";
 
@@ -465,4 +467,75 @@ fn list_comprehension_boolean_positions_are_syntax_errors() {
         "{error}"
     );
     assert_eq!(info.gql_status, "42N06", "{error}");
+}
+
+/// A write aimed at a variable whose kind is statically known to be wrong is
+/// the compile-time `SyntaxError` (live Neo4j 2026.11.0, `Type mismatch:
+/// expected Node or Relationship but was <kind>` for a `SET v = <map>` /
+/// `SET v += <map>` target, `v defined with conflicting type <kind>
+/// (expected Node)` for a `CREATE`/`MERGE` pattern node that reuses a
+/// non-node name) — whatever the row count, in an `ON CREATE` list and
+/// under `EXPLAIN` too.
+#[test]
+fn write_targets_of_a_statically_wrong_kind_are_plan_time_syntax_errors() {
+    const SET_TARGET: &str = "SET requires a node or relationship target";
+    const REUSE: &str = "VariableTypeConflict";
+    let mut conn = connection();
+    for (body, sentence) in [
+        ("WITH [1] AS a SET a = {}", SET_TARGET),
+        ("WITH [1] AS a SET a += {}", SET_TARGET),
+        ("WITH {x: 1} AS a SET a = {}", SET_TARGET),
+        ("WITH 1 AS a SET a += {x: 1}", SET_TARGET),
+        ("MATCH p = ()-->() SET p = {}", SET_TARGET),
+        ("WITH 1 AS v MERGE (n:L) ON CREATE SET v = {}", SET_TARGET),
+        ("UNWIND [] AS x WITH [1] AS a SET a = {}", SET_TARGET),
+        ("WITH 'a' AS v CREATE (v)-[:T]->(:L)", REUSE),
+        ("WITH 1 AS v MERGE (v)-[:T]->(:L)", REUSE),
+        ("WITH {x: 1} AS m MERGE (m)-[:T]->(:L)", REUSE),
+        ("MATCH ()-[r:T]->() CREATE (r)-[:T]->(:L)", REUSE),
+        ("CREATE (a)-[r:T]->(b) CREATE (r)-[:T]->(a)", REUSE),
+        ("WITH 1 AS p MATCH (n) CREATE (n)-[:T]->(p)", REUSE),
+    ] {
+        for statement in [body.to_string(), format!("EXPLAIN {body}")] {
+            assert_compile_time_rejected(&mut conn, &statement, params(&[]), sentence);
+        }
+    }
+}
+
+/// The negative boundary of the write-target gates, every shape live Neo4j
+/// 2026.11.0 admits under `EXPLAIN`: a node or relationship target, a null
+/// or runtime-decided value (a parameter, a mixed or entity-valued UNWIND
+/// source), a node alias reused beside a relationship, and the ordinary
+/// patterns. (The reference also refuses a FOREACH loop variable and a
+/// property-sourced UNWIND element, and an UNWIND over a uniform literal
+/// list; the engine decides those per row.)
+#[test]
+fn write_targets_the_reference_admits_stay_answers() {
+    let mut conn = connection();
+    for body in [
+        "MATCH (n) SET n = {a: 1}",
+        "MATCH (n) SET n += {a: 1}",
+        "MATCH ()-[r:T]->() SET r = {a: 1}",
+        "WITH null AS a SET a = {}",
+        "MATCH (n) WITH collect(n) AS ns UNWIND ns AS v SET v = {a: 1}",
+        "MATCH (n) WITH n AS a, 1 AS k CREATE (a)-[:T]->(:L)",
+        "CREATE (a)-[:T]->(a)",
+        "CREATE (a:L)-[:T]->(b) CREATE (a)-[:U]->(b)",
+        "MERGE (a:L)-[:T]->(b:L) ON CREATE SET a = {x: 1}",
+        "OPTIONAL MATCH (n) WITH n SET n = {}",
+    ] {
+        // Admission is both phases: the statement answers, and it plans.
+        run(&mut conn, body);
+        run(&mut conn, &format!("EXPLAIN {body}"));
+    }
+    // These plan (live admits them under EXPLAIN); the write itself fails
+    // per row with the node-type error, in both engines. A parameter has no
+    // bound value here, so it only plans.
+    for body in [
+        "WITH null AS v CREATE (v)-[:T]->(:L)",
+        "UNWIND [1, 'a'] AS v CREATE (v)-[:T]->(:L)",
+        "WITH $p AS a SET a = {}",
+    ] {
+        run(&mut conn, &format!("EXPLAIN {body}"));
+    }
 }

@@ -233,12 +233,8 @@ pub(crate) fn map_read_operand(expr: &Expr) -> Option<&Expr> {
 /// share it, so "what is not map-like" is decided once; any other
 /// operand's kind is the runtime's to judge.
 fn reject_property_on_non_map(env: &Env, operand: &Expr) -> Result<()> {
-    let Expr::Variable(v) = operand else {
-        return Ok(());
-    };
-    if env
-        .get_name(v)
-        .is_some_and(|binding| *binding == Binding::Path || binding.is_statically_non_map())
+    if bare_variable_binding(env, operand)
+        .is_some_and(|binding| binding == Binding::Path || binding.is_statically_non_map())
     {
         return Err(
             Error::invalid_argument_type("property access on a non-map value").into_syntax(),
@@ -268,16 +264,50 @@ pub(crate) fn reject_label_target_on_non_node(
     target: &Expr,
     err: &'static str,
 ) -> Result<()> {
-    let Expr::Variable(v) = target else {
-        return Ok(());
-    };
-    if env
-        .get_name(v)
-        .is_some_and(|binding| binding.is_statically_non_node())
-    {
+    reject_write_target(env, target, err, Binding::is_statically_non_node)
+}
+
+/// The one write-target gate both statically-known-kind rejections share:
+/// a bare-variable `target` whose binding `rejects` is the compile-time
+/// `err`. Every other target expression defers to the executor's per-row
+/// check, and each caller owns its predicate and its authored sentence.
+fn reject_write_target(
+    env: &Env,
+    target: &Expr,
+    err: &'static str,
+    rejects: impl Fn(Binding) -> bool,
+) -> Result<()> {
+    if bare_variable_binding(env, target).is_some_and(rejects) {
         return Err(Error::syntax(err));
     }
     Ok(())
+}
+
+/// The binding of a bare-variable expression, `None` for every other shape
+/// (or an unbound name): the one precondition the property-read and the
+/// write-target gates share before they test a static-kind predicate.
+fn bare_variable_binding(env: &Env, expr: &Expr) -> Option<Binding> {
+    match expr {
+        Expr::Variable(name) => env.get_name(name).copied(),
+        _ => None,
+    }
+}
+
+/// The map-write target's statically-known non-entity rejection: a `SET v =
+/// <map>` / `SET v += <map>` target bound to a kind no entity can be (a
+/// projected scalar, list, group or map, a path, a typed UNWIND/FOR element,
+/// [`Binding::is_statically_non_entity`]) names nothing that carries
+/// properties, and the reference rejects exactly that class during semantic
+/// analysis (`expected Node or Relationship but was <kind>`, whatever the row
+/// count). Phase and class match; the text keeps the engine's authored
+/// spelling, the label gate's split. Every undecided binding (`Value`) and
+/// every non-variable target defers to the executor's per-row check.
+pub(crate) fn reject_map_write_target_on_non_entity(
+    env: &Env,
+    target: &Expr,
+    err: &'static str,
+) -> Result<()> {
+    reject_write_target(env, target, err, Binding::is_statically_non_entity)
 }
 
 pub(crate) fn check_nonneg_int_arg(expr: &Expr) -> Result<()> {

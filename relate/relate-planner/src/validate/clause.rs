@@ -17,7 +17,7 @@ use crate::binding::{
 };
 use crate::expr_check::{
     check_expr, check_nonneg_int_arg, check_pred, is_delete_target,
-    reject_label_target_on_non_node, ExprCtx,
+    reject_label_target_on_non_node, reject_map_write_target_on_non_entity, ExprCtx,
 };
 use crate::names::catalog_output_names;
 use crate::pattern::{
@@ -306,6 +306,11 @@ const SET_LABEL_TARGET_ERR: &str = "SET labels() requires a node";
 /// shape as SET's (probed), so the gate keeps the per-verb authored pair.
 const REMOVE_LABEL_TARGET_ERR: &str = "REMOVE labels requires a node";
 
+/// `SET v = <map>` / `SET v += <map>` over a statically non-entity target:
+/// the reference's compile-time `expected Node or Relationship` rejection,
+/// owned here beside the label gate's pair.
+const SET_MAP_TARGET_ERR: &str = "SET requires a node or relationship target";
+
 /// One `SET` item's per-item half — the SET clause's and MERGE's
 /// `ON CREATE`/`ON MATCH` lists both validate item by item through it.
 fn check_set_item(
@@ -313,19 +318,22 @@ fn check_set_item(
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     item: &relate_ir::SetItem,
 ) -> Result<()> {
+    // Every item reads its target first, so the target check is hoisted
+    // and each arm states only its own gate and value check.
+    check_expr(ctx, is_write_procedure, item.target())?;
     match item {
-        relate_ir::SetItem::Property { target, value }
-        | relate_ir::SetItem::ReplaceAll { target, value }
+        relate_ir::SetItem::Property { value, .. } => {
+            check_expr(ctx, is_write_procedure, value)?;
+        }
+        relate_ir::SetItem::ReplaceAll { target, value }
         | relate_ir::SetItem::MergeMap { target, value } => {
-            check_expr(ctx, is_write_procedure, target)?;
+            reject_map_write_target_on_non_entity(ctx.env, target, SET_MAP_TARGET_ERR)?;
             check_expr(ctx, is_write_procedure, value)?;
         }
         relate_ir::SetItem::Labels { target, .. } => {
-            check_expr(ctx, is_write_procedure, target)?;
             reject_label_target_on_non_node(ctx.env, target, SET_LABEL_TARGET_ERR)?;
         }
         relate_ir::SetItem::LabelsFunction { target, value, .. } => {
-            check_expr(ctx, is_write_procedure, target)?;
             reject_label_target_on_non_node(ctx.env, target, SET_LABEL_TARGET_ERR)?;
             check_expr(ctx, is_write_procedure, value)?;
         }
