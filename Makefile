@@ -605,6 +605,11 @@ test-adr-scripts:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_check_adr_numbers.py
 	$(PYTHON) $(CURDIR)/scripts/tests/test_check_adr_merge_gate.py
 
+## test-overfit-scripts: Unit-test the overfit audit's deterministic pre-pass,
+##   catalogs and inventory verifier (scripts/overfit/), no model, no network
+test-overfit-scripts:
+	$(PYTHON) $(CURDIR)/scripts/tests/test_overfit.py
+
 ## test-rename-residuals: Unit-test the pre-rename residual scanner and run
 ##   its tracked-tree gate (scripts/rename-residuals.py)
 test-rename-residuals:
@@ -869,7 +874,7 @@ test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-sig
 	test-build-xcframework test-rename-residuals test-merge-test-binaries \
 	test-makefile-targets test-premerge-check \
 	test-load-perf-scripts test-perf-det-scripts test-pr-classify test-pr-review-map \
-	test-unchecked-invariants-scripts
+	test-unchecked-invariants-scripts test-overfit-scripts
 
 VERSION ?= $(shell sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)
 
