@@ -1,0 +1,461 @@
+name: Overfit audit (research-only)
+
+# The overfit audit of ADR-1010 point 6: a deterministic pre-pass
+# lists specialisation candidates per shard of the engine's store, planner
+# and executor, a bounded model step judges each candidate, and a
+# deterministic check verifies every claim before one issue is posted per
+# run. Research only: no check depends on this workflow, it is never a
+# required status and never a merge gate, and nothing here writes to the
+# repository. Cost and modes: docs/verification/overfit-audit.md.
+#
+# Why the sandbox is copied and not called: opencode-review-reusable.yml is
+# PR-shaped (it reads the pull_request payload, diffs a base against a
+# head, and posts through the PR posters), so no input of its
+# `workflow_call` can feed it a brief and collect a findings document for a
+# commit that is not a PR head. Only its sandbox steps are copied here: the
+# CA-store patch, the pinned opencode install, and the model step with its
+# no-token environment, blanked env-publish channels and deny policy,
+# verbatim. The review lanes are untouched. Folding both into one shared
+# sandbox is a separate code-health change.
+#
+# Trust boundaries. The model sees only the audited tree and the brief a
+# script built from it, holds no GitHub token (GH_TOKEN is the invalid
+# literal "none"), and its only output is one findings document. That
+# document leaves the model job as an artifact; a separate job on a fresh
+# runner recomputes every candidate itself and verifies each row against
+# the tree and the catalogs; a third job, the only one with `issues:
+# write`, renders the verified fields as inert text. The model's text never
+# reaches a shell, an expression or the repository.
+
+# Dispatch only, for now. Changed-shards mode is a full sweep today (every
+# shard changes within a week), so a scheduled run would be an unmeasured
+# full-cost run. The cron returns as a one-line follow-up once a
+# calibration dispatch has measured tokens and a per-shard minimum of
+# changed lines exists; plan.py already carries the scheduled-run modes.
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Audit this commit (calibration): every shard, or those named in shards. Never recorded as the base of a later run."
+        type: string
+        default: ""
+      full:
+        description: "Audit every shard of the current commit, not only the changed ones"
+        type: boolean
+        default: false
+      shards:
+        description: "Comma-separated shard ids (scripts/overfit/shards.json); empty = by mode"
+        type: string
+        default: ""
+
+# Hard cap: plan 15 + six waves of eight 40-minute shard jobs (42 shards)
+# + verify 20 + post 10 = 285 minutes, under five hours.
+permissions:
+  contents: read
+
+# One run at a time, and a run is never cancelled for the next one: a
+# cancelled run leaves no issue and no recorded base.
+concurrency:
+  group: overfit-audit
+  cancel-in-progress: false
+
+# CI is not a user session: the CLI's anonymous usage metrics (ADR-0079)
+# are opted out on every relate spawn a job of this workflow can reach.
+env:
+  DO_NOT_TRACK: "1"
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # Read the previous runs' issues for the last complete audit.
+      issues: read
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      mode: ${{ steps.plan.outputs.mode }}
+      base: ${{ steps.plan.outputs.base }}
+      shards: ${{ steps.plan.outputs.shards }}
+      shards_csv: ${{ steps.plan.outputs.shards_csv }}
+      count: ${{ steps.plan.outputs.count }}
+      max_candidates: ${{ steps.plan.outputs.max_candidates }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require the pre-pass tools
+        run: |
+          set -euo pipefail
+          for f in prepass catalogs verify miniyaml rustscan; do
+            [ -f "scripts/overfit/$f.py" ] || { echo "::error::scripts/overfit missing: land the pre-pass first ($f.py is absent)"; exit 1; }
+          done
+          [ -f scripts/overfit/shards.json ] || { echo "::error::scripts/overfit/shards.json is absent"; exit 1; }
+
+      - name: Previous audits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh issue list --label overfit-audit --state all --limit 30 --json author,body > "$RUNNER_TEMP/issues.json"
+
+      - name: Plan the run
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          DEFAULT_SHA: ${{ github.sha }}
+          SHA_INPUT: ${{ inputs.sha }}
+          FULL_INPUT: ${{ inputs.full }}
+          SHARDS_INPUT: ${{ inputs.shards }}
+          MAX_CANDIDATES: ${{ vars.OVERFIT_AUDIT_MAX_CANDIDATES || '400' }}
+        run: |
+          set -euo pipefail
+          case "$MAX_CANDIDATES" in ''|*[!0-9]*) echo "::error::OVERFIT_AUDIT_MAX_CANDIDATES is not a number"; exit 1;; esac
+          python3 -I scripts/overfit/plan.py --event "$EVENT" --default-sha "$DEFAULT_SHA" \
+            --day-of-month "$((10#$(date -u +%d)))" --sha-input "$SHA_INPUT" --full "$FULL_INPUT" \
+            --shards-input "$SHARDS_INPUT" --issues "$RUNNER_TEMP/issues.json" --repo . > "$RUNNER_TEMP/plan.json"
+          {
+            echo "sha=$(jq -r .sha "$RUNNER_TEMP/plan.json")"
+            echo "mode=$(jq -r .mode "$RUNNER_TEMP/plan.json")"
+            echo "base=$(jq -r .base "$RUNNER_TEMP/plan.json")"
+            echo "shards=$(jq -c .shards "$RUNNER_TEMP/plan.json")"
+            echo "shards_csv=$(jq -r '.shards | join(",")' "$RUNNER_TEMP/plan.json")"
+            echo "count=$(jq '.shards | length' "$RUNNER_TEMP/plan.json")"
+            echo "max_candidates=$MAX_CANDIDATES"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Overfit audit plan"
+            echo
+            echo "mode \`$(jq -r .mode "$RUNNER_TEMP/plan.json")\` at \`$(jq -r .sha "$RUNNER_TEMP/plan.json" | cut -c1-7)\`: $(jq -r .reason "$RUNNER_TEMP/plan.json"); $(jq '.shards | length' "$RUNNER_TEMP/plan.json") shard(s)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  shard:
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    runs-on: ubuntu-latest
+    # Backstop for the whole job: setup, the brief, a 32-minute model step.
+    timeout-minutes: 40
+    # The model job gets no write token of any kind.
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - name: Patch CVE-2026-111943 (eMudhra CA compromise)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          # Transient apt/repository flakes killed review rounds silently
+          # (the eMudhra lane on #523/#524) — three attempts before this
+          # lane gives up .
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install --only-upgrade -y ca-certificates; then
+              break
+            fi
+            echo "apt attempt $attempt failed; retrying"
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::ca-certificates upgrade failed after 3 attempts"
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
+          sudo update-ca-certificates --fresh
+          # Post-condition (remediation assurance): the compromised root
+          # must be absent from the rebuilt store -- an on-path attacker
+          # replaying validly-signed metadata could otherwise make the
+          # upgrade a silent no-op behind a green check. A fixed runner
+          # image satisfies this too, so it never false-fails the lane.
+          # Match the certificate SUBJECT (the roots are emSign, O=eMudhra), never a
+          # file name; it counts every match instead of stopping at the first.
+          # A store with no certificate to scan is a failure, never a pass.
+          ls /etc/ssl/certs/*.pem >/dev/null 2>&1 || { echo "::error::no CA certificates to check (CVE-2026-111943)"; exit 1; }
+          subjects="$(for c in /etc/ssl/certs/*.pem; do openssl x509 -in "$c" -noout -subject 2>/dev/null; done)" || :
+          [ -n "$subjects" ] || { echo "::error::no CA certificate subject could be read; is openssl installed? (CVE-2026-111943)"; exit 1; }
+          if [ "$(printf '%s\n' "$subjects" | grep -ic emudhra)" != 0 ]; then
+            echo "::error::eMudhra root still trusted after CA rebuild (CVE-2026-111943)"
+            exit 1
+          fi
+          dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
+      # The workflow's own scripts, from the commit that triggered the run.
+      - name: Checkout tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          path: tools
+          persist-credentials: false
+
+      # The audited tree: the commit under audit, which is not the
+      # workflow's commit for a calibration run. No credential is persisted:
+      # the model runs with shell access and would read it.
+      - name: Checkout the audited tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 1
+          path: tree
+          persist-credentials: false
+
+      - name: Require the pre-pass tools
+        run: |
+          set -euo pipefail
+          for f in prepass catalogs verify miniyaml rustscan; do
+            [ -f "tools/scripts/overfit/$f.py" ] || { echo "::error::scripts/overfit missing: land the pre-pass first ($f.py is absent)"; exit 1; }
+          done
+
+      - name: Install opencode
+        # Pinned install (version + sha256, ADR-0258) lives in the script.
+        run: tools/.github/scripts/install-opencode.sh
+
+      # Deterministic stage 1: the pre-pass on the audited tree, the
+      # shard's candidates, the catalogs. No secret is in this step's env.
+      - name: Build the brief
+        id: brief
+        env:
+          SHARD: ${{ matrix.shard }}
+          MAX_CANDIDATES: ${{ needs.plan.outputs.max_candidates }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/scripts/overfit/lane.py brief --root tree --map tools/scripts/overfit/shards.json \
+            --shard "$SHARD" --out-dir tree/.overfit --max-candidates "$MAX_CANDIDATES" | tee "$RUNNER_TEMP/brief.json"
+          echo "candidates=$(jq -r .candidates "$RUNNER_TEMP/brief.json")" >> "$GITHUB_OUTPUT"
+          echo "brief_bytes=$(jq -r .brief_bytes "$RUNNER_TEMP/brief.json")" >> "$GITHUB_OUTPUT"
+          # A shard with no candidate spends no tokens: its (empty)
+          # findings document is written by the script, not the model.
+          if [ "$(jq -r .candidates "$RUNNER_TEMP/brief.json")" = "0" ]; then
+            printf '{"schema": 1, "shard": "%s", "findings": []}\n' "$SHARD" > tree/.overfit/findings.json
+          fi
+          {
+            echo "SHARD: $SHARD"
+            echo "AUDITED COMMIT: $(git -C tree rev-parse HEAD)"
+            echo
+            cat tools/.github/prompts/overfit-audit.md
+          } > "$RUNNER_TEMP/overfit-prompt.md"
+
+      - name: Run OpenCode (overfit audit)
+        if: steps.brief.outputs.candidates != '0'
+        working-directory: tree
+        env:
+          # FIREWORKS_API_KEY is the repo secret the review lanes use
+          # (ADR-0258). The model resolves override secret -> override
+          # variable -> the review lanes' own resolution (ADR-0302):
+          # OPENCODE_REVIEW_MODEL secret -> variable -> the same default.
+          FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
+          OVERFIT_AUDIT_MODEL: ${{ secrets.OVERFIT_AUDIT_MODEL || vars.OVERFIT_AUDIT_MODEL || secrets.OPENCODE_REVIEW_MODEL || vars.OPENCODE_REVIEW_MODEL || 'fireworks-ai/accounts/fireworks/routers/glm-fast-latest' }}
+          # The inner timeout cap in minutes, as a number the shell can do
+          # arithmetic on; equal to this step's timeout-minutes (a test
+          # holds the two together).
+          SHARD_TIMEOUT_MINUTES: "32"
+          # No token (ADR-0603): the invalid literal makes any gh call
+          # fail loudly.
+          GH_TOKEN: none
+          # The model shell must not publish environment variables or PATH
+          # entries into later steps (ADR-0603).
+          GITHUB_ENV: ''
+          GITHUB_PATH: ''
+          # The other runner file commands too: the model shell must not
+          # write job outputs, saved state or a step summary either.
+          GITHUB_OUTPUT: ''
+          GITHUB_STATE: ''
+          GITHUB_STEP_SUMMARY: ''
+          # The review lanes' deny policy, copied verbatim: every rule of
+          # opencode-review-reusable.yml's OPENCODE_CONFIG_CONTENT, in
+          # order, and no other. A test compares the two lists.
+          OPENCODE_CONFIG_CONTENT: |-
+              {
+                "experimental": {
+                  "policies": [
+                  {"action": "permission", "resource": "shell:sudo *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:docker *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:curl *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:wget *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:nc *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:ncat *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:socat *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:ssh *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:scp *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:sftp *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:ftp *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:telnet *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:rsync *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:git clone *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:git fetch *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:git pull *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:git push *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:git ls-remote *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:git submodule *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:*> /dev/tcp/*", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:*<>/dev/tcp/*", "effect": "deny"},
+                  {"action": "permission", "resource": "edit:/*", "effect": "deny"},
+                  {"action": "permission", "resource": "edit:/home/runner/work/_temp/*", "effect": "allow"},
+                  {"action": "permission", "resource": "webfetch", "effect": "deny"},
+                  {"action": "permission", "resource": "websearch", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:/usr/bin/sudo *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:/usr/bin/docker *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:/usr/bin/curl *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:/usr/bin/wget *", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:env sudo*", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:env docker*", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:env curl*", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:git -C * fetch*", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:git -C * clone*", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:git -C * pull*", "effect": "deny"},
+                  {"action": "permission", "resource": "shell:git -C * push*", "effect": "deny"}
+                  ]
+              }
+              }
+        # The cap: a wedged model must not hold the lane hostage. SIGINT
+        # first (a graceful stop can still flush a findings document),
+        # kill 60s later. The inner cap sits three minutes under the step's
+        # own backstop so the wrapper's shutdown sequence wins the race.
+        timeout-minutes: 32
+        run: |
+          set +e
+          # --auto auto-approves what no deny rule blocks; the runner
+          # sandbox is the boundary: no token, blanked env-publish
+          # channels, and a findings document nothing trusts until the
+          # deterministic check passes.
+          timeout --signal=INT --kill-after=60s \
+            "$((SHARD_TIMEOUT_MINUTES - 3))m" \
+            opencode run --model "$OVERFIT_AUDIT_MODEL" --auto "$(cat "$RUNNER_TEMP/overfit-prompt.md")"
+          code=$?
+          set -e
+          if [ "$code" -eq 124 ] || [ "$code" -eq 137 ]; then
+            echo "::warning::the model step hit its time cap; any findings document written so far is still checked"
+            exit 0
+          fi
+          exit "$code"
+
+      # The model's only output, copied out as a regular file (never a
+      # symlink) of bounded size. The judge job re-checks everything.
+      - name: Collect the findings document
+        if: always() && steps.brief.outcome == 'success'
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          f=tree/.overfit/findings.json
+          mkdir -p out
+          if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(wc -c < "$f")" -le 1000000 ]; then
+            cp "$f" "out/$SHARD.json"
+          else
+            echo "::warning::no usable findings document for $SHARD"
+          fi
+
+      - name: Upload the findings document
+        if: always() && steps.brief.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: findings-${{ matrix.shard }}
+          path: out/${{ matrix.shard }}.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Deterministic stage 3, on a fresh runner: nothing the model step left
+  # behind is present, and no secret is in the job.
+  verify:
+    needs: [plan, shard]
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          path: tools
+          persist-credentials: false
+
+      - name: Checkout the audited tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 1
+          path: tree
+          persist-credentials: false
+
+      - name: Download the findings documents
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: findings-*
+          path: findings
+          merge-multiple: true
+
+      - name: Judge the findings
+        env:
+          SHARDS: ${{ needs.plan.outputs.shards_csv }}
+          MAX_CANDIDATES: ${{ needs.plan.outputs.max_candidates }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          BASE: ${{ needs.plan.outputs.base }}
+        run: |
+          set -euo pipefail
+          mkdir -p findings
+          META="$(jq -cn --arg sha "$SHA" --arg mode "$MODE" --arg base "$BASE" --argjson max "$MAX_CANDIDATES" '{sha: $sha, mode: $mode, base: $base, max_candidates: $max}')"
+          python3 -I tools/scripts/overfit/lane.py judge --root tree --map tools/scripts/overfit/shards.json \
+            --shards "$SHARDS" --findings-dir findings --max-candidates "$MAX_CANDIDATES" \
+            --inventory tools/docs/verification/specialisations.yaml --meta "$META" --out results.json
+          jq -r '"### Overfit audit results\n\nverified \(.verified | length), new \(.new | length), changed \(.changed | length), gone \(.gone | length), unverified \(.unverified | length), not judged \(.unjudged); complete: \(.complete)"' results.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the merged results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: overfit-audit-results
+          path: results.json
+          retention-days: 90
+
+  # The only job with a write permission, and no model: it renders the
+  # verified fields as inert text and files one issue.
+  post:
+    needs: [plan, verify]
+    if: needs.verify.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download the merged results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: overfit-audit-results
+          path: results
+
+      - name: Render the issue
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/overfit/issue.py --results results/results.json --date "$(date -u +%F)" --sha "$SHA" \
+            --mode "$MODE" --run-url "$RUN_URL" --title-out "$RUNNER_TEMP/title.txt" --body-out "$RUNNER_TEMP/body.md"
+
+      - name: File the issue and close the previous one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh label create overfit-audit --color BFD4F2 --description "Scheduled overfit audit report (research-only)" 2>/dev/null || true
+          url="$(gh issue create --title "$(cat "$RUNNER_TEMP/title.txt")" --body-file "$RUNNER_TEMP/body.md" --label overfit-audit)"
+          new="${url##*/}"
+          case "$new" in ''|*[!0-9]*) echo "::error::could not read the new issue number from: $url"; exit 1;; esac
+          for n in $(gh issue list --label overfit-audit --state open --limit 50 --json number,author \
+              --jq '.[] | select(.author.login == "github-actions" or .author.login == "app/github-actions") | .number'); do
+            [ "$n" = "$new" ] && continue
+            gh issue close "$n" --comment "superseded by #$new"
+          done
+          echo "filed #$new" >> "$GITHUB_STEP_SUMMARY"

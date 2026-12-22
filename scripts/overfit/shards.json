@@ -1,0 +1,593 @@
+{
+ "cap": 9000,
+ "schema": 1,
+ "shards": [
+  {
+   "id": "executor-adjacency",
+   "prefixes": [
+    "relate/relate-executor/src/",
+    "relate/relate-executor/src/adjacency/",
+    "relate/relate-executor/src/call",
+    "relate/relate-executor/src/catalog",
+    "relate/relate-executor/src/consumer",
+    "relate/relate-executor/src/csv/",
+    "relate/relate-executor/src/ctx",
+    "relate/relate-executor/src/distinct",
+    "relate/relate-executor/src/effect",
+    "relate/relate-executor/src/eval/",
+    "relate/relate-executor/src/eval/aggregate/",
+    "relate/relate-executor/src/eval/arithmetic",
+    "relate/relate-executor/src/eval/boolean",
+    "relate/relate-executor/src/eval/bytecode",
+    "relate/relate-executor/src/eval/bytecode/"
+   ]
+  },
+  {
+   "id": "executor-eval-case",
+   "prefixes": [
+    "relate/relate-executor/src/eval/case",
+    "relate/relate-executor/src/eval/closed",
+    "relate/relate-executor/src/eval/collection",
+    "relate/relate-executor/src/eval/comprehension",
+    "relate/relate-executor/src/eval/entity",
+    "relate/relate-executor/src/eval/expr",
+    "relate/relate-executor/src/eval/fold",
+    "relate/relate-executor/src/eval/function",
+    "relate/relate-executor/src/eval/function/",
+    "relate/relate-executor/src/eval/items",
+    "relate/relate-executor/src/eval/labels",
+    "relate/relate-executor/src/eval/map",
+    "relate/relate-executor/src/eval/membership",
+    "relate/relate-executor/src/eval/mod"
+   ]
+  },
+  {
+   "id": "executor-eval-numeric",
+   "prefixes": [
+    "relate/relate-executor/src/eval/numeric",
+    "relate/relate-executor/src/eval/param",
+    "relate/relate-executor/src/eval/path",
+    "relate/relate-executor/src/eval/predicates",
+    "relate/relate-executor/src/eval/quantifier",
+    "relate/relate-executor/src/eval/regex",
+    "relate/relate-executor/src/eval/regex_dialect/",
+    "relate/relate-executor/src/eval/slot",
+    "relate/relate-executor/src/eval/string",
+    "relate/relate-executor/src/eval/temporal",
+    "relate/relate-executor/src/eval/type",
+    "relate/relate-executor/src/eval/typematch",
+    "relate/relate-executor/src/eval/value",
+    "relate/relate-executor/src/eval/vector",
+    "relate/relate-executor/src/eval_walk/",
+    "relate/relate-executor/src/exec/",
+    "relate/relate-executor/src/exec/agg_fold/"
+   ]
+  },
+  {
+   "id": "executor-exec-aggregate",
+   "prefixes": [
+    "relate/relate-executor/src/exec/aggregate/",
+    "relate/relate-executor/src/exec/batch",
+    "relate/relate-executor/src/exec/bulk",
+    "relate/relate-executor/src/exec/bulk/",
+    "relate/relate-executor/src/exec/call/"
+   ]
+  },
+  {
+   "id": "executor-exec-candidates",
+   "prefixes": [
+    "relate/relate-executor/src/exec/candidates/",
+    "relate/relate-executor/src/exec/catalog",
+    "relate/relate-executor/src/exec/catalog_show/",
+    "relate/relate-executor/src/exec/chain",
+    "relate/relate-executor/src/exec/chunk",
+    "relate/relate-executor/src/exec/classification",
+    "relate/relate-executor/src/exec/clause",
+    "relate/relate-executor/src/exec/closed",
+    "relate/relate-executor/src/exec/completion",
+    "relate/relate-executor/src/exec/compose",
+    "relate/relate-executor/src/exec/conditional",
+    "relate/relate-executor/src/exec/constraint",
+    "relate/relate-executor/src/exec/constraint_validation/",
+    "relate/relate-executor/src/exec/count"
+   ]
+  },
+  {
+   "id": "executor-exec-create",
+   "prefixes": [
+    "relate/relate-executor/src/exec/create",
+    "relate/relate-executor/src/exec/cross",
+    "relate/relate-executor/src/exec/ddl",
+    "relate/relate-executor/src/exec/default",
+    "relate/relate-executor/src/exec/degree_count/",
+    "relate/relate-executor/src/exec/dispatch/",
+    "relate/relate-executor/src/exec/evidence",
+    "relate/relate-executor/src/exec/exists",
+    "relate/relate-executor/src/exec/expand",
+    "relate/relate-executor/src/exec/expand/",
+    "relate/relate-executor/src/exec/expr",
+    "relate/relate-executor/src/exec/far",
+    "relate/relate-executor/src/exec/feed"
+   ]
+  },
+  {
+   "id": "executor-exec-footprint",
+   "prefixes": [
+    "relate/relate-executor/src/exec/footprint",
+    "relate/relate-executor/src/exec/foreach",
+    "relate/relate-executor/src/exec/frontier/",
+    "relate/relate-executor/src/exec/frontier/frontier",
+    "relate/relate-executor/src/exec/frontier/guard",
+    "relate/relate-executor/src/exec/frontier/mod",
+    "relate/relate-executor/src/exec/frontier/ms_bfs/"
+   ]
+  },
+  {
+   "id": "executor-exec-frontier-nfa",
+   "prefixes": [
+    "relate/relate-executor/src/exec/frontier/nfa",
+    "relate/relate-executor/src/exec/frontier/nfa/",
+    "relate/relate-executor/src/exec/frontier/rearival/",
+    "relate/relate-executor/src/exec/frontier/trail"
+   ]
+  },
+  {
+   "id": "executor-exec-fulltext",
+   "prefixes": [
+    "relate/relate-executor/src/exec/fulltext/",
+    "relate/relate-executor/src/exec/gpm/",
+    "relate/relate-executor/src/exec/gpm/bind",
+    "relate/relate-executor/src/exec/gpm/early",
+    "relate/relate-executor/src/exec/gpm/emit",
+    "relate/relate-executor/src/exec/gpm/group",
+    "relate/relate-executor/src/exec/gpm/inline",
+    "relate/relate-executor/src/exec/gpm/mod",
+    "relate/relate-executor/src/exec/gpm/parallel",
+    "relate/relate-executor/src/exec/gpm/qpp"
+   ]
+  },
+  {
+   "id": "executor-exec-gpm-rel",
+   "prefixes": [
+    "relate/relate-executor/src/exec/gpm/rel",
+    "relate/relate-executor/src/exec/gpm/selector",
+    "relate/relate-executor/src/exec/gpm/shortest_route/",
+    "relate/relate-executor/src/exec/gpm/sink"
+   ]
+  },
+  {
+   "id": "executor-exec-gpm-walk",
+   "prefixes": [
+    "relate/relate-executor/src/exec/gpm/walk",
+    "relate/relate-executor/src/exec/graph",
+    "relate/relate-executor/src/exec/graph_type_schema/",
+    "relate/relate-executor/src/exec/implicit",
+    "relate/relate-executor/src/exec/index",
+    "relate/relate-executor/src/exec/join/"
+   ]
+  },
+  {
+   "id": "executor-exec-kernels",
+   "prefixes": [
+    "relate/relate-executor/src/exec/kernels/",
+    "relate/relate-executor/src/exec/label",
+    "relate/relate-executor/src/exec/ladder",
+    "relate/relate-executor/src/exec/load",
+    "relate/relate-executor/src/exec/match"
+   ]
+  },
+  {
+   "id": "executor-exec-mod",
+   "prefixes": [
+    "relate/relate-executor/src/exec/mod",
+    "relate/relate-executor/src/exec/morsel_agg",
+    "relate/relate-executor/src/exec/morsel_cross",
+    "relate/relate-executor/src/exec/morsel_node"
+   ]
+  },
+  {
+   "id": "executor-exec-morsel-pipeline",
+   "prefixes": [
+    "relate/relate-executor/src/exec/morsel_pipeline",
+    "relate/relate-executor/src/exec/morsel_two",
+    "relate/relate-executor/src/exec/morsel_zero",
+    "relate/relate-executor/src/exec/named",
+    "relate/relate-executor/src/exec/one",
+    "relate/relate-executor/src/exec/order",
+    "relate/relate-executor/src/exec/ordered",
+    "relate/relate-executor/src/exec/parallel",
+    "relate/relate-executor/src/exec/parallel/",
+    "relate/relate-executor/src/exec/pattern",
+    "relate/relate-executor/src/exec/pivot",
+    "relate/relate-executor/src/exec/plan"
+   ]
+  },
+  {
+   "id": "executor-exec-post",
+   "prefixes": [
+    "relate/relate-executor/src/exec/post",
+    "relate/relate-executor/src/exec/predicate",
+    "relate/relate-executor/src/exec/procedure_rows/",
+    "relate/relate-executor/src/exec/procedures/",
+    "relate/relate-executor/src/exec/profile",
+    "relate/relate-executor/src/exec/profiling",
+    "relate/relate-executor/src/exec/project"
+   ]
+  },
+  {
+   "id": "executor-exec-property",
+   "prefixes": [
+    "relate/relate-executor/src/exec/property",
+    "relate/relate-executor/src/exec/pushdown",
+    "relate/relate-executor/src/exec/read",
+    "relate/relate-executor/src/exec/redo",
+    "relate/relate-executor/src/exec/rel",
+    "relate/relate-executor/src/exec/rider",
+    "relate/relate-executor/src/exec/row",
+    "relate/relate-executor/src/exec/schema",
+    "relate/relate-executor/src/exec/scope",
+    "relate/relate-executor/src/exec/scope/",
+    "relate/relate-executor/src/exec/search",
+    "relate/relate-executor/src/exec/search/",
+    "relate/relate-executor/src/exec/seeded",
+    "relate/relate-executor/src/exec/shortcut",
+    "relate/relate-executor/src/exec/shortest",
+    "relate/relate-executor/src/exec/sink",
+    "relate/relate-executor/src/exec/stage",
+    "relate/relate-executor/src/exec/statement",
+    "relate/relate-executor/src/exec/stats"
+   ]
+  },
+  {
+   "id": "executor-exec-stream",
+   "prefixes": [
+    "relate/relate-executor/src/exec/stream",
+    "relate/relate-executor/src/exec/subquery",
+    "relate/relate-executor/src/exec/top",
+    "relate/relate-executor/src/exec/tracked",
+    "relate/relate-executor/src/exec/union",
+    "relate/relate-executor/src/exec/unwind",
+    "relate/relate-executor/src/exec/vector",
+    "relate/relate-executor/src/exec/vector/",
+    "relate/relate-executor/src/exec/walk",
+    "relate/relate-executor/src/exec/write",
+    "relate/relate-executor/src/frontier",
+    "relate/relate-executor/src/fulltext",
+    "relate/relate-executor/src/function"
+   ]
+  },
+  {
+   "id": "executor-function-registry",
+   "prefixes": [
+    "relate/relate-executor/src/function_registry/",
+    "relate/relate-executor/src/graph",
+    "relate/relate-executor/src/graph/",
+    "relate/relate-executor/src/graph/access",
+    "relate/relate-executor/src/graph/accounting",
+    "relate/relate-executor/src/graph/accounting/",
+    "relate/relate-executor/src/graph/adj",
+    "relate/relate-executor/src/graph/adjacency",
+    "relate/relate-executor/src/graph/apply",
+    "relate/relate-executor/src/graph/build",
+    "relate/relate-executor/src/graph/census",
+    "relate/relate-executor/src/graph/chain",
+    "relate/relate-executor/src/graph/conflict"
+   ]
+  },
+  {
+   "id": "executor-graph-constraint-keys",
+   "prefixes": [
+    "relate/relate-executor/src/graph/constraint_keys/",
+    "relate/relate-executor/src/graph/contains",
+    "relate/relate-executor/src/graph/count",
+    "relate/relate-executor/src/graph/declared/"
+   ]
+  },
+  {
+   "id": "executor-graph-degree",
+   "prefixes": [
+    "relate/relate-executor/src/graph/degree",
+    "relate/relate-executor/src/graph/derived",
+    "relate/relate-executor/src/graph/dirty",
+    "relate/relate-executor/src/graph/engine",
+    "relate/relate-executor/src/graph/entity",
+    "relate/relate-executor/src/graph/fulltext",
+    "relate/relate-executor/src/graph/homogeneity",
+    "relate/relate-executor/src/graph/id",
+    "relate/relate-executor/src/graph/index",
+    "relate/relate-executor/src/graph/key_stats/"
+   ]
+  },
+  {
+   "id": "executor-graph-label",
+   "prefixes": [
+    "relate/relate-executor/src/graph/label",
+    "relate/relate-executor/src/graph/mod",
+    "relate/relate-executor/src/graph/paging",
+    "relate/relate-executor/src/graph/pair",
+    "relate/relate-executor/src/graph/pin",
+    "relate/relate-executor/src/graph/prop",
+    "relate/relate-executor/src/graph/property",
+    "relate/relate-executor/src/graph/query",
+    "relate/relate-executor/src/graph/range",
+    "relate/relate-executor/src/graph/rebuild",
+    "relate/relate-executor/src/graph/recheck",
+    "relate/relate-executor/src/graph/redo",
+    "relate/relate-executor/src/graph/rel",
+    "relate/relate-executor/src/graph/research",
+    "relate/relate-executor/src/graph/restore",
+    "relate/relate-executor/src/graph/schema",
+    "relate/relate-executor/src/graph/services",
+    "relate/relate-executor/src/graph/shard",
+    "relate/relate-executor/src/graph/single",
+    "relate/relate-executor/src/graph/sol",
+    "relate/relate-executor/src/graph/theater",
+    "relate/relate-executor/src/graph/token"
+   ]
+  },
+  {
+   "id": "executor-graph-two",
+   "prefixes": [
+    "relate/relate-executor/src/graph/two",
+    "relate/relate-executor/src/graph/unposted",
+    "relate/relate-executor/src/graph/vector",
+    "relate/relate-executor/src/graph/vortex",
+    "relate/relate-executor/src/graph/vortex_store/",
+    "relate/relate-executor/src/graph/write",
+    "relate/relate-executor/src/graph_type/",
+    "relate/relate-executor/src/group",
+    "relate/relate-executor/src/hash",
+    "relate/relate-executor/src/lib"
+   ]
+  },
+  {
+   "id": "executor-memory",
+   "prefixes": [
+    "relate/relate-executor/src/memory/",
+    "relate/relate-executor/src/metrics",
+    "relate/relate-executor/src/metrics/"
+   ]
+  },
+  {
+   "id": "executor-overlay",
+   "prefixes": [
+    "relate/relate-executor/src/overlay/",
+    "relate/relate-executor/src/pattern"
+   ]
+  },
+  {
+   "id": "executor-pattern-walk",
+   "prefixes": [
+    "relate/relate-executor/src/pattern_walk/",
+    "relate/relate-executor/src/physical/",
+    "relate/relate-executor/src/procedure",
+    "relate/relate-executor/src/procedure_registry/",
+    "relate/relate-executor/src/props",
+    "relate/relate-executor/src/pull",
+    "relate/relate-executor/src/query",
+    "relate/relate-executor/src/recency",
+    "relate/relate-executor/src/redo/"
+   ]
+  },
+  {
+   "id": "executor-row",
+   "prefixes": [
+    "relate/relate-executor/src/row",
+    "relate/relate-executor/src/shortest/",
+    "relate/relate-executor/src/show",
+    "relate/relate-executor/src/spatial/",
+    "relate/relate-executor/src/store",
+    "relate/relate-executor/src/store/",
+    "relate/relate-executor/src/tiered"
+   ]
+  },
+  {
+   "id": "executor-vector",
+   "prefixes": [
+    "relate/relate-executor/src/vector",
+    "relate/relate-executor/src/vector_similarity/",
+    "relate/relate-executor/src/workspace",
+    "relate/relate-executor/src/workspace/"
+   ]
+  },
+  {
+   "id": "planner-access",
+   "prefixes": [
+    "relate/relate-planner/src/",
+    "relate/relate-planner/src/access",
+    "relate/relate-planner/src/agg/",
+    "relate/relate-planner/src/bare",
+    "relate/relate-planner/src/binding",
+    "relate/relate-planner/src/clause",
+    "relate/relate-planner/src/comma",
+    "relate/relate-planner/src/const",
+    "relate/relate-planner/src/dead",
+    "relate/relate-planner/src/expr",
+    "relate/relate-planner/src/expr_check/",
+    "relate/relate-planner/src/hit_veto/",
+    "relate/relate-planner/src/inline",
+    "relate/relate-planner/src/lib",
+    "relate/relate-planner/src/literal"
+   ]
+  },
+  {
+   "id": "planner-literal",
+   "prefixes": [
+    "relate/relate-planner/src/literal/",
+    "relate/relate-planner/src/names",
+    "relate/relate-planner/src/namespaces",
+    "relate/relate-planner/src/optional",
+    "relate/relate-planner/src/order/",
+    "relate/relate-planner/src/passthrough"
+   ]
+  },
+  {
+   "id": "planner-path",
+   "prefixes": [
+    "relate/relate-planner/src/path",
+    "relate/relate-planner/src/pattern",
+    "relate/relate-planner/src/plan",
+    "relate/relate-planner/src/plan/",
+    "relate/relate-planner/src/query",
+    "relate/relate-planner/src/resolve",
+    "relate/relate-planner/src/restated",
+    "relate/relate-planner/src/rewrite",
+    "relate/relate-planner/src/scan",
+    "relate/relate-planner/src/stats/",
+    "relate/relate-planner/src/unwind",
+    "relate/relate-planner/src/use",
+    "relate/relate-planner/src/validate"
+   ]
+  },
+  {
+   "id": "planner-validate",
+   "prefixes": [
+    "relate/relate-planner/src/validate/",
+    "relate/relate-planner/src/volatile",
+    "relate/relate-planner/src/where"
+   ]
+  },
+  {
+   "id": "front-agg",
+   "prefixes": [
+    "relate/relate-front/src/",
+    "relate/relate-front/src/agg",
+    "relate/relate-front/src/agg/",
+    "relate/relate-front/src/ast/",
+    "relate/relate-front/src/call_scope/",
+    "relate/relate-front/src/compat",
+    "relate/relate-front/src/ident",
+    "relate/relate-front/src/lib"
+   ]
+  },
+  {
+   "id": "front-local-callables",
+   "prefixes": [
+    "relate/relate-front/src/local_callables/",
+    "relate/relate-front/src/lower/",
+    "relate/relate-front/src/output",
+    "relate/relate-front/src/preview",
+    "relate/relate-front/src/show",
+    "relate/relate-front/src/validate/"
+   ]
+  },
+  {
+   "id": "front-validate-aggregation",
+   "prefixes": [
+    "relate/relate-front/src/validate/aggregation/",
+    "relate/relate-front/src/validate/boolean",
+    "relate/relate-front/src/validate/call",
+    "relate/relate-front/src/validate/delete",
+    "relate/relate-front/src/validate/dynamic",
+    "relate/relate-front/src/validate/expressions/",
+    "relate/relate-front/src/validate/float16",
+    "relate/relate-front/src/validate/functions",
+    "relate/relate-front/src/validate/graph",
+    "relate/relate-front/src/validate/index",
+    "relate/relate-front/src/validate/index_hint/",
+    "relate/relate-front/src/validate/match",
+    "relate/relate-front/src/validate/mod",
+    "relate/relate-front/src/validate/options",
+    "relate/relate-front/src/validate/page",
+    "relate/relate-front/src/validate/pattern/",
+    "relate/relate-front/src/validate/preview",
+    "relate/relate-front/src/validate/safe"
+   ]
+  },
+  {
+   "id": "front-validate-scope",
+   "prefixes": [
+    "relate/relate-front/src/validate/scope",
+    "relate/relate-front/src/validate/scope/",
+    "relate/relate-front/src/validate/search",
+    "relate/relate-front/src/validate/self",
+    "relate/relate-front/src/validate/set",
+    "relate/relate-front/src/validate/show",
+    "relate/relate-front/src/validate/static",
+    "relate/relate-front/src/validate/static_result/",
+    "relate/relate-front/src/validate/structure/",
+    "relate/relate-front/src/validate/tree"
+   ]
+  },
+  {
+   "id": "front-validate-writes",
+   "prefixes": [
+    "relate/relate-front/src/validate/writes"
+   ]
+  },
+  {
+   "id": "storage-checkpoint",
+   "prefixes": [
+    "relate/relate-storage/src/",
+    "relate/relate-storage/src/checkpoint",
+    "relate/relate-storage/src/codec/",
+    "relate/relate-storage/src/codec/catalog",
+    "relate/relate-storage/src/codec/committed",
+    "relate/relate-storage/src/codec/convert",
+    "relate/relate-storage/src/codec/cut",
+    "relate/relate-storage/src/codec/exclude",
+    "relate/relate-storage/src/codec/experimental",
+    "relate/relate-storage/src/codec/folder",
+    "relate/relate-storage/src/codec/folder/",
+    "relate/relate-storage/src/codec/json",
+    "relate/relate-storage/src/codec/json/",
+    "relate/relate-storage/src/codec/kind",
+    "relate/relate-storage/src/codec/markdown",
+    "relate/relate-storage/src/codec/mod",
+    "relate/relate-storage/src/codec/model",
+    "relate/relate-storage/src/codec/open",
+    "relate/relate-storage/src/codec/parquet"
+   ]
+  },
+  {
+   "id": "storage-codec-parquet",
+   "prefixes": [
+    "relate/relate-storage/src/codec/parquet/",
+    "relate/relate-storage/src/codec/paths",
+    "relate/relate-storage/src/codec/rkyv",
+    "relate/relate-storage/src/codec/shard",
+    "relate/relate-storage/src/codec/sidecar"
+   ]
+  },
+  {
+   "id": "storage-codec-sidecar",
+   "prefixes": [
+    "relate/relate-storage/src/codec/sidecar/",
+    "relate/relate-storage/src/codec/target",
+    "relate/relate-storage/src/codec/vortex",
+    "relate/relate-storage/src/info",
+    "relate/relate-storage/src/lib",
+    "relate/relate-storage/src/manifest",
+    "relate/relate-storage/src/native"
+   ]
+  },
+  {
+   "id": "storage-native-ownership",
+   "prefixes": [
+    "relate/relate-storage/src/native_ownership/",
+    "relate/relate-storage/src/open",
+    "relate/relate-storage/src/schema",
+    "relate/relate-storage/src/snapshot",
+    "relate/relate-storage/src/snapshot/"
+   ]
+  },
+  {
+   "id": "storage-store",
+   "prefixes": [
+    "relate/relate-storage/src/store",
+    "relate/relate-storage/src/version",
+    "relate/relate-storage/src/version/",
+    "relate/relate-storage/src/vfs/",
+    "relate/relate-storage/src/wal"
+   ]
+  },
+  {
+   "id": "storage-wal",
+   "prefixes": [
+    "relate/relate-storage/src/wal/",
+    "relate/relate-write-local/src/"
+   ]
+  }
+ ],
+ "target": 8000
+}

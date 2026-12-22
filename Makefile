@@ -770,6 +770,12 @@ test-stage-timing:
 test-ca-patch-copies:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_ca_patch_copies.py
 
+## test-overfit-lane: The overfit audit lane's scripts and workflow (shard map
+##   covers the tree, selector and plan, findings check, issue renderer, the
+##   workflow's trust boundaries); needs the pre-pass tools for the tree checks
+test-overfit-lane:
+	$(PYTHON) $(CURDIR)/scripts/tests/test_overfit_lane.py
+
 ## test-zizmor-ratchet: scripts/zizmor_ratchet.py — a new finding fails, a
 ##   resolved one does not, lines do not matter, the committed baseline is sorted
 test-zizmor-ratchet:
@@ -928,7 +934,7 @@ test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-rel
 	test-build-xcframework test-rename-residuals test-merge-test-binaries \
 	test-makefile-targets test-premerge-check test-premerge-arms \
 	test-load-perf-scripts test-perf-det-scripts test-pr-classify test-pr-review-map \
-	test-unchecked-invariants-scripts test-overfit-scripts
+	test-unchecked-invariants-scripts test-overfit-scripts test-overfit-lane
 
 VERSION ?= $(shell sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)
 
