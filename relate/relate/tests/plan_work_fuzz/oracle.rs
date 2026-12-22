@@ -89,13 +89,64 @@ impl Outcome {
     }
 }
 
+/// The shared walkers' visit count for one measurement.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WalkCount {
+    /// Visits counted (`fuzz-counters` builds).
+    Visits(u64),
+    /// The build carries no counter: there is nothing to judge, which is
+    /// not the same as zero visits.
+    Uncounted,
+}
+
+impl WalkCount {
+    /// Whether the walk visited more than `limit` nodes. An uncounted build
+    /// has nothing to judge, so it never exceeds a walk budget.
+    fn exceeds(self, limit: u64) -> bool {
+        match self {
+            WalkCount::Visits(visits) => visits > limit,
+            WalkCount::Uncounted => false,
+        }
+    }
+
+    /// The visit count of a build that carries the walk counter.
+    #[cfg(feature = "fuzz-counters")]
+    pub fn visits(self) -> u64 {
+        match self {
+            WalkCount::Visits(visits) => visits,
+            WalkCount::Uncounted => unreachable!("built with fuzz-counters"),
+        }
+    }
+}
+
+impl std::fmt::Display for WalkCount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WalkCount::Visits(n) => write!(f, "{n}"),
+            WalkCount::Uncounted => f.write_str("uncounted"),
+        }
+    }
+}
+
+/// What one `EXPLAIN` spent: the quantities a [`Budget`] is judged against,
+/// apart from the statement's length and what the engine answered.
+#[derive(Clone, Copy, Debug)]
+struct Counts {
+    allocs: u64,
+    walk: WalkCount,
+}
+
 #[cfg(feature = "fuzz-counters")]
-use relate_ir::{reset_visits, visits};
+use relate_ir::reset_visits;
 #[cfg(not(feature = "fuzz-counters"))]
 fn reset_visits() {}
+#[cfg(feature = "fuzz-counters")]
+fn walk_count() -> WalkCount {
+    WalkCount::Visits(relate_ir::visits())
+}
 #[cfg(not(feature = "fuzz-counters"))]
-fn visits() -> u64 {
-    0
+fn walk_count() -> WalkCount {
+    WalkCount::Uncounted
 }
 
 /// One measured `EXPLAIN`.
@@ -103,8 +154,9 @@ fn visits() -> u64 {
 pub struct Measurement {
     pub len: usize,
     pub allocs: u64,
-    /// Walk visits; always 0 without the `fuzz-counters` feature.
-    pub visits: u64,
+    /// Walk visits; [`WalkCount::Uncounted`] without the `fuzz-counters`
+    /// feature.
+    pub walk: WalkCount,
     pub outcome: Outcome,
 }
 
@@ -122,7 +174,7 @@ pub enum Verdict {
 
 impl Verdict {
     /// A byte standing for the verdict, folded into the run digest.
-    pub fn tag(self) -> u8 {
+    fn tag(self) -> u8 {
         match self {
             Verdict::Within => 0,
             Verdict::OverBound => 1,
@@ -138,27 +190,23 @@ impl Verdict {
     }
 }
 
-/// Judge `allocs` spent by a statement of `len` bytes: the whole oracle,
-/// apart from the measuring.
-pub fn judge(len: usize, allocs: u64, visits: u64, outcome: Outcome) -> Verdict {
-    judge_under(&Limits::DEFAULT, len, allocs, visits, outcome)
+/// Judge what a statement of `len` bytes spent: the whole oracle, apart from
+/// the measuring.
+fn judge(len: usize, counts: Counts, outcome: Outcome) -> Verdict {
+    judge_under(&Limits::DEFAULT, len, counts, outcome)
 }
 
 /// [`judge`] under `limits`.
-pub fn judge_under(
-    limits: &Limits,
-    len: usize,
-    allocs: u64,
-    visits: u64,
-    outcome: Outcome,
-) -> Verdict {
+fn judge_under(limits: &Limits, len: usize, counts: Counts, outcome: Outcome) -> Verdict {
     match outcome {
         Outcome::Panicked => Verdict::Panicked,
         Outcome::Failed => Verdict::Failed,
-        Outcome::Planned | Outcome::Rejected if allocs > limits.allocs.of(len) => {
+        Outcome::Planned | Outcome::Rejected if counts.allocs > limits.allocs.of(len) => {
             Verdict::OverBound
         }
-        Outcome::Planned | Outcome::Rejected if visits > limits.walk.of(len) => Verdict::OverWalk,
+        Outcome::Planned | Outcome::Rejected if counts.walk.exceeds(limits.walk.of(len)) => {
+            Verdict::OverWalk
+        }
         Outcome::Planned | Outcome::Rejected => Verdict::Within,
     }
 }
@@ -170,7 +218,15 @@ impl Measurement {
 
     /// The verdict under `limits`.
     pub fn verdict_under(&self, limits: &Limits) -> Verdict {
-        judge_under(limits, self.len, self.allocs, self.visits, self.outcome)
+        judge_under(limits, self.len, self.counts(), self.outcome)
+    }
+
+    /// What the measured call spent.
+    fn counts(&self) -> Counts {
+        Counts {
+            allocs: self.allocs,
+            walk: self.walk,
+        }
     }
 
     /// The outcome tag and verdict tag, for the digest.
@@ -188,7 +244,7 @@ pub fn measure(conn: &mut relate::Connection, statement: &str) -> Measurement {
     reset_visits();
     let result = catch_unwind(AssertUnwindSafe(|| conn.query(&explain).map(|_| ())));
     let spent = allocs();
-    let visited = visits();
+    let walk = walk_count();
     let outcome = match result {
         Ok(Ok(())) => Outcome::Planned,
         Ok(Err(relate::Error::Internal(_) | relate::Error::Storage(_) | relate::Error::Io(_))) => {
@@ -200,7 +256,7 @@ pub fn measure(conn: &mut relate::Connection, statement: &str) -> Measurement {
     Measurement {
         len: statement.len(),
         allocs: spent,
-        visits: visited,
+        walk,
         outcome,
     }
 }
@@ -235,42 +291,85 @@ pub fn fnv(mut hash: u64, bytes: &[u8]) -> u64 {
 /// FNV-1a's offset basis, the empty hash.
 pub const FNV_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 
-/// The canary: the oracle logic against synthetic allocation counts. A
-/// check that cannot fail is no check; this fails the run if `judge` ever
-/// passes a count over the bound, fails one under it, or lets a panic or an internal failure by.
+/// What the canary measures with: `allocs` allocations, and a build with
+/// no walk counter.
+fn counts(allocs: u64) -> Counts {
+    Counts {
+        allocs,
+        walk: WalkCount::Visits(0),
+    }
+}
+
+/// `allocs` allocations and `visits` walk visits.
+fn counts_with_visits(allocs: u64, visits: u64) -> Counts {
+    Counts {
+        allocs,
+        walk: WalkCount::Visits(visits),
+    }
+}
+
+/// Statement lengths the canaries judge at.
+const CANARY_LENS: [usize; 4] = [0, 1, 100, 4000];
+
+/// The canary: the oracle logic against synthetic counts. A check that
+/// cannot fail is no check; this fails the run if `judge` ever passes a
+/// count over a bound, fails one under it, or lets a panic or an internal
+/// failure by.
 pub fn canary() {
-    const CANARY_LENS: [usize; 4] = [0, 1, 100, 4000];
+    canary_allocs();
+    canary_walk();
+}
+
+/// The allocation half of the canary.
+fn canary_allocs() {
     for len in CANARY_LENS {
         let limit = bound(len);
-        assert_eq!(judge(len, limit, 0, Outcome::Planned), Verdict::Within);
+        assert_eq!(judge(len, counts(limit), Outcome::Planned), Verdict::Within);
         assert_eq!(
-            judge(len, limit + 1, 0, Outcome::Planned),
+            judge(len, counts(limit + 1), Outcome::Planned),
             Verdict::OverBound
         );
         assert_eq!(
-            judge(len, limit + 1, 0, Outcome::Rejected),
+            judge(len, counts(limit + 1), Outcome::Rejected),
             Verdict::OverBound
         );
-        assert_eq!(judge(len, 0, 0, Outcome::Rejected), Verdict::Within);
-        assert_eq!(judge(len, 0, 0, Outcome::Panicked), Verdict::Panicked);
-        assert_eq!(judge(len, 0, 0, Outcome::Failed), Verdict::Failed);
+        assert_eq!(judge(len, counts(0), Outcome::Rejected), Verdict::Within);
+        assert_eq!(judge(len, counts(0), Outcome::Panicked), Verdict::Panicked);
+        assert_eq!(judge(len, counts(0), Outcome::Failed), Verdict::Failed);
     }
     assert_eq!(bound(100), 200 * 100 + 50_000);
+}
+
+/// The walk half of the canary.
+fn canary_walk() {
     for len in CANARY_LENS {
         let limit = walk_bound(len);
-        assert_eq!(judge(len, 0, limit, Outcome::Planned), Verdict::Within);
         assert_eq!(
-            judge(len, 0, limit + 1, Outcome::Planned),
+            judge(len, counts_with_visits(0, limit), Outcome::Planned),
+            Verdict::Within
+        );
+        assert_eq!(
+            judge(len, counts_with_visits(0, limit + 1), Outcome::Planned),
             Verdict::OverWalk
         );
         assert_eq!(
-            judge(len, 0, limit + 1, Outcome::Rejected),
+            judge(len, counts_with_visits(0, limit + 1), Outcome::Rejected),
             Verdict::OverWalk
         );
         // A count over the allocation bound is reported as that, first.
         assert_eq!(
-            judge(len, bound(len) + 1, limit + 1, Outcome::Planned),
+            judge(
+                len,
+                counts_with_visits(bound(len) + 1, limit + 1),
+                Outcome::Planned
+            ),
             Verdict::OverBound
         );
+        // A build with no counter has no walk to judge.
+        let uncounted = Counts {
+            allocs: 0,
+            walk: WalkCount::Uncounted,
+        };
+        assert_eq!(judge(len, uncounted, Outcome::Planned), Verdict::Within);
     }
 }

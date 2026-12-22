@@ -94,7 +94,7 @@ fn plan_work_fuzz() {
                 measurement.len,
                 measurement.allocs,
                 oracle::bound(measurement.len),
-                measurement.visits,
+                measurement.walk,
                 oracle::walk_bound(measurement.len)
             );
             tally.add(measurement);
@@ -136,6 +136,16 @@ fn plan_work_fuzz_nightly() {
     });
 }
 
+/// The input with the highest walk-visit ratio seen so far.
+#[cfg(feature = "fuzz-counters")]
+struct Worst {
+    ratio: f64,
+    visits: u64,
+    len: usize,
+    seed: u64,
+    index: u64,
+}
+
 /// Calibration aid for `oracle::WALK` (not a gate): the walk visits per byte
 /// of statement text over the fixed seeds, as percentiles and the worst input.
 #[cfg(feature = "fuzz-counters")]
@@ -146,21 +156,26 @@ fn plan_work_fuzz_walk_calibration() {
         let (_db, mut conn) = oracle::warm_connection();
         let per_seed = env_u64("RELATE_PLAN_FUZZ_INPUTS", smoke::DEFAULT_INPUTS_PER_SEED);
         let mut ratios = Vec::new();
+        let mut worst: Option<Worst> = None;
         for &seed in smoke::SEEDS {
             for index in 0..per_seed {
                 let text = generator::input(seed, index);
                 let m = oracle::measure(&mut conn, &text);
-                ratios.push((
-                    m.visits as f64 / m.len.max(1) as f64,
-                    m.visits,
-                    m.len,
-                    seed,
-                    index,
-                ));
+                let visits = m.walk.visits();
+                let ratio = visits as f64 / m.len.max(1) as f64;
+                if worst.as_ref().is_none_or(|w| ratio > w.ratio) {
+                    worst = Some(Worst {
+                        ratio,
+                        visits,
+                        len: m.len,
+                        seed,
+                        index,
+                    });
+                }
+                ratios.push(ratio);
             }
         }
-        ratios.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let at = |p: f64| ratios[((ratios.len() - 1) as f64 * p) as usize].0;
+        let at = |p: f64| relate_test_support::percentile(&ratios, p);
         println!(
             "walk visits per byte: p50={:.2} p99={:.2} p99.9={:.2} max={:.2}",
             at(0.5),
@@ -168,11 +183,14 @@ fn plan_work_fuzz_walk_calibration() {
             at(0.999),
             at(1.0)
         );
-        let worst = ratios.last().unwrap();
-        println!(
-            "worst: visits={} len={} seed={} index={}",
-            worst.1, worst.2, worst.3, worst.4
-        );
+        let Worst {
+            visits,
+            len,
+            seed,
+            index,
+            ..
+        } = worst.expect("at least one input");
+        println!("worst: visits={visits} len={len} seed={seed} index={index}");
     });
 }
 
@@ -197,7 +215,7 @@ fn walk_counter_sees_nesting(conn: &mut relate::Connection) {
         }
         let m = oracle::measure(conn, &statement);
         assert_eq!(m.outcome, oracle::Outcome::Planned, "{statement}");
-        m.visits
+        m.walk.visits()
     };
     let v8 = visits(8);
     let v16 = visits(16);
