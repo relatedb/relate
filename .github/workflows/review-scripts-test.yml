@@ -156,6 +156,10 @@ jobs:
         run: python3 scripts/tests/test_check_shard_exemptions.py
       - name: Check the CI resource sampler
         run: python3 scripts/tests/test_ci_sample_resources.py
+      - name: Check the cadence red-streak alert and the cadence gates that run anyway
+        run: |
+          python3 scripts/tests/test_cadence_red_streak.py
+          python3 scripts/tests/test_cadence_gates.py
       - name: Check every workflow job runs in a timebox
         run: python3 scripts/tests/test_workflow_timeouts.py
       - name: Check the fuzz and Jepsen lane failures carry the remediation block

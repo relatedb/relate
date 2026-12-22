@@ -384,6 +384,7 @@ jobs:
       - name: Fraud fixtures, full scale
         run: RELATE_FULL_DATA=1 cargo test --release -p relate-datasets --test fraud -- --ignored
       - name: Identity fixtures, full scale
+        if: ${{ !cancelled() }}
         run: RELATE_FULL_DATA=1 cargo test --release -p relate-datasets --test identity -- --ignored
 
   # The ADR-0664 multi-store open churn RSS gate. It asserts the process
@@ -433,6 +434,29 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/baseline-image-drift.sh
 
+  # A scheduled lane nobody reads goes red unseen: wasm-full was red for 18
+  # days (73 of its last 80 runs) on its first gate, with the two wasm gates
+  # behind it skipped. This reads every scheduled workflow's recent runs and
+  # files, or comments on, one issue per job red three runs in a row, and
+  # closes it on the next green (scripts/cadence_red_streak.py).
+  cadence-red-streak:
+    name: Cadence red-streak alert
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '30 3 * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: File or update the red-streak issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/cadence_red_streak.py
+
   # The full wasm lane, moved off the continuous path (ADR-0251 §6): the
   # headless-Firefox browser smokes, the release-wasm bundle (ADR-0100)
   # and the documented API examples. The continuous slice in ci.yml keeps
@@ -471,42 +495,60 @@ jobs:
       - name: Install binaryen (wasm-opt)
         run: bash scripts/install-binaryen.sh "$RUNNER_TEMP/binaryen" >> "$GITHUB_PATH"
       - name: Browser smoke tests (headless Firefox)
+        if: ${{ !cancelled() }}
         run: wasm-pack test --headless --firefox surfaces/relate-wasm
       - name: Build wasm bundle (release-wasm profile, ADR-0100)
+        id: bundle
+        if: ${{ !cancelled() }}
         run: bash scripts/build-wasm.sh --mode release
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: ${{ !cancelled() }}
         with:
           node-version: '22'
       # AGENTS.md §2: the documented API examples are tests.
       - name: WASM API examples run against the bundle
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: node surfaces/relate-wasm/tests/examples.mjs
       - name: WASM envelope helper pins (pure JS)
+        if: ${{ !cancelled() }}
         run: node --test surfaces/relate-wasm/tests/envelope.test.mjs
       - name: WASM cross-thread cancel against the bundle (ADR-0870)
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: node --test surfaces/relate-wasm/tests/cancel_signal.test.mjs
       - name: WASM batched-call budget window (ADR-0845)
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: node --test surfaces/relate-wasm/tests/batch-budget.test.mjs
       - name: WASM workspace limit refuses cleanly
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: node --test surfaces/relate-wasm/tests/workspace-limit.test.mjs
       - name: WASM host-stack budget holds under half the host stack (ADR-0982)
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: node --test surfaces/relate-wasm/tests/host-stack.test.mjs
       - name: WASM nesting-cap statements, rendered from the shared table
+        if: ${{ !cancelled() }}
         run: cargo test -p relate-wasm --test input_cap_statements
       - name: WASM nesting caps at each construct's budget cap, on a fresh instance per probe
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: node --test surfaces/relate-wasm/tests/input-caps.test.mjs
       # ADR-0935: the export test writes graph.rl and reads it back through
       # the product CLI, so build the binary here rather than relying on a
       # release build.
       - name: Build the relate CLI for the export round trip
+        id: cli
+        if: ${{ !cancelled() }}
         run: cargo build -p relate-cli
       - name: WASM exported bundle reads back through the CLI (ADR-0935)
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' && steps.cli.outcome == 'success' }}
         run: RELATE_BIN="$PWD/target/debug/relate" node --test surfaces/relate-wasm/tests/export-bundle.test.mjs
       # ADR-0982: a TEST bundle with the `trap-probe` feature (never shipped),
       # last in the lane because it overwrites the cargo artifact the earlier
       # steps' bundle came from.
       - name: Build the trap-probe test bundle
+        id: probe
+        if: ${{ !cancelled() }}
         run: RELATE_WASM_CARGO_FEATURES=trap-probe BUILD_WASM_OUT_DIR="$RUNNER_TEMP/pkg-probe" bash scripts/build-wasm.sh --mode release
       - name: WASM dead-module latch refuses every call after a trap (ADR-0982)
+        if: ${{ !cancelled() && steps.probe.outcome == 'success' }}
         run: RELATE_WASM_PKG="$RUNNER_TEMP/pkg-probe" node --test surfaces/relate-wasm/tests/dead-module.test.mjs
 
   # The full multi-OS sweep (ADR-0251 §2/§6): the continuous ci.yml lanes
@@ -566,6 +608,7 @@ jobs:
           cargo test -p relate-storage
 
       - name: Filesystem depth (storage, no default features)
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           if [[ "${RUNNER_OS}" == "Windows" ]]; then
@@ -577,6 +620,7 @@ jobs:
       # test per harness; here each harness runs in full. On Windows the
       # MSVC linker setup mirrors ci.yml's os-surface lane.
       - name: Surface harness suites (full)
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           if [[ "${RUNNER_OS}" == "Windows" ]]; then
