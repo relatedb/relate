@@ -26,10 +26,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 ARG NODE_VERSION=22.20.0
 ARG GO_VERSION=1.22.12
-# Maven comes from the Apache archive, not apt: the distro package is 3.8.x
-# and surefire/failsafe 3.7 need Maven 3.9.0. The tarball is pinned by
-# SHA-512 (the digest Apache publishes beside it).
+# Maven comes from Maven Central's apache-maven distribution, not apt: the
+# distro package is 3.8.x and surefire/failsafe 3.7 need Maven 3.9.0. The
+# tarball is pinned by SHA-512 (the digest Apache publishes beside it), so the
+# mirror it came from does not matter: Central first, then the Apache CDN
+# (which keeps only current releases), then archive.apache.org (complete but
+# slow, the host that timed out PR lanes). Each URL gets MAVEN_ATTEMPTS tries
+# with bounded connect and total times; all failing names every URL tried.
 ARG MAVEN_VERSION=3.9.16
+ARG MAVEN_ATTEMPTS=3
 ARG MAVEN_SHA512=831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6
 
 # --no-same-owner: the Node archive is owned by "iojs", and root-run tar
@@ -47,8 +52,22 @@ RUN arch="$(uname -m)" \
     && curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${go_arch}.tar.gz" \
         | tar --no-same-owner -xz -C /usr/local \
     && curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh \
-    && curl -fsSLo /tmp/maven.tgz "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz" \
-    && echo "${MAVEN_SHA512}  /tmp/maven.tgz" | sha512sum -c - \
+    && fetched=no \
+    && for url in \
+        "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz" \
+        "https://dlcdn.apache.org/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz" \
+        "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz"; do \
+        for attempt in $(seq 1 "${MAVEN_ATTEMPTS}"); do \
+            if curl -fsSL --connect-timeout 20 --max-time 180 -o /tmp/maven.tgz "$url" \
+                && echo "${MAVEN_SHA512}  /tmp/maven.tgz" | sha512sum -c - >/dev/null; then fetched=yes; break 2; fi; \
+            echo "maven download failed or digest mismatch (attempt ${attempt}/${MAVEN_ATTEMPTS}): $url" >&2; \
+            rm -f /tmp/maven.tgz; sleep $((attempt * 3)); \
+        done; \
+    done \
+    && if [ "$fetched" != yes ]; then \
+        echo "ERROR: Maven ${MAVEN_VERSION} could not be downloaded with a matching SHA-512 from any mirror (Maven Central, dlcdn.apache.org, archive.apache.org; see the failed URLs above)." >&2; \
+        echo "Fix: re-run the build (a mirror outage is transient); if every host is reachable, the pinned MAVEN_SHA512 or MAVEN_VERSION in this file is wrong." >&2; \
+        echo "Escalate: the digest mismatches on every mirror, so treat it as a supply-chain finding and ask the human driver." >&2; exit 1; fi \
     && mkdir -p /opt/maven \
     && tar --no-same-owner -xz -C /opt/maven --strip-components=1 -f /tmp/maven.tgz \
     && rm /tmp/maven.tgz \
