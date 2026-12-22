@@ -273,8 +273,13 @@ jobs:
           if [ "$SEEDED" = "true" ]; then features="--features seeded-defect"; fi
           timeout $(( BUDGET_S + 300 )) cargo +"$FUZZ_NIGHTLY" fuzz run $features "$TARGET" -- -max_total_time=$BUDGET_S -timeout=30 2>&1 | tee ../../../fuzz.log
           status=${PIPESTATUS[0]}
+          . "$GITHUB_WORKSPACE/scripts/remediation.sh"
           if [ "$status" -eq 124 ]; then
             echo "::error::CUTOFF: the run exceeded its budget without finishing; not a finding"
+            remediation "C ABI fuzz (cutoff)" \
+              "the lane's time budget is a timebox (AGENTS.md: every long-running command runs in a timebox)" \
+              "A cutoff is a hang or a mis-sized budget, not a finding and not a pass: read fuzz.log for the step it stopped in and fix the hang; do not raise BUDGET_S to make a run finish." \
+              "a fuzz target that cannot finish its budget on main is a nightly finding: file a ticket (infra, correctness) with the log."
             exit 124
           fi
           if [ "$SEEDED" = "true" ]; then
@@ -283,7 +288,17 @@ jobs:
               exit 0
             fi
             echo "::error::the fuzzer did not find the seeded defect within ${BUDGET_S} s (exit $status)"
+            remediation "C ABI fuzz (seeded leg)" \
+              "the seeded defect is this lane's proof that the fuzzer can catch a crash; without it a green real-target run means nothing" \
+              "Do not delete or loosen the seeded leg. Check the pinned cargo-fuzz and nightly toolchain, the seeded-defect feature and its target; fix what stopped the fuzzer finding it." \
+              "a fuzzer that can no longer find the seeded defect is a nightly finding: file a ticket (infra, correctness) and tell the human driver."
             exit 1
+          fi
+          if [ "$status" -ne 0 ]; then
+            remediation "C ABI fuzz (finding)" \
+              "a crash in a C ABI entry point is a defect in the ABI the clients wrap (ADR-0502)" \
+              "Take the crashing input from fuzz.log or the uploaded artifact, replay it with cargo fuzz run, fix the entry point, and check the minimized input in as a regression case." \
+              "a real crash on main is a defect: file a ticket (cypher or surface, correctness) before fixing; a breaking change to the ABI needs the human driver."
           fi
           exit "$status"
 

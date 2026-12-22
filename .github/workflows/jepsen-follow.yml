@@ -125,6 +125,11 @@ jobs:
           ./run-follow-poweroff.sh || rc=$?
           if [[ "$rc" -ne 0 ]]; then
             echo "::error::Jepsen follower lane (lazyfs) exit $rc (0 = checks passed or the pinned defect reproduced, 1 = a check failed or the pinned defect no longer reproduces, 77 = no /dev/fuse)"
+            . "$GITHUB_WORKSPACE/scripts/remediation.sh"
+            remediation "Jepsen follower lane" \
+              "ADR-1008: a follower never shows a frame the writer has not synced" \
+              "Read the run log and the jepsen store artifact. Exit 1 on the pinned defect means it no longer reproduces: if the fix landed, unpin it (PIN_KNOWN_DEFECT) in the same change; otherwise a check found a new violation: reproduce with the same seed and fix the follower or the model. Exit 124 is a hang: find the step it stopped in, do not raise the timebox. Exit 77 is a runner without /dev/fuse: not a finding." \
+              "a new violation of ADR-1008 is a correctness finding: file a ticket (engine, correctness) and tell the human driver; never pin a new defect to make the lane pass."
             exit "$rc"
           fi
 
@@ -141,6 +146,11 @@ jobs:
           timeout 1800 ./run.sh || rc=$?
           if [[ "$rc" -ne 0 ]]; then
             echo "::error::Jepsen follower lane exit $rc (0 = checks passed or the pinned defect reproduced, 1 = a check failed or the pinned defect no longer reproduces, 2 = unknown, 124 = timebox, 254 = bad arguments)"
+            . "$GITHUB_WORKSPACE/scripts/remediation.sh"
+            remediation "Jepsen follower lane" \
+              "ADR-1008: a follower never shows a frame the writer has not synced" \
+              "Read the run log and the jepsen store artifact. Exit 1 on the pinned defect means it no longer reproduces: if the fix landed, unpin it (PIN_KNOWN_DEFECT) in the same change; otherwise a check found a new violation: reproduce with the same seed and fix the follower or the model. Exit 124 is a hang: find the step it stopped in, do not raise the timebox. Exit 77 is a runner without /dev/fuse: not a finding." \
+              "a new violation of ADR-1008 is a correctness finding: file a ticket (engine, correctness) and tell the human driver; never pin a new defect to make the lane pass."
             exit "$rc"
           fi
 

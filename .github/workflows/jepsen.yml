@@ -142,6 +142,11 @@ jobs:
           ./run.sh || rc=$?
           if [[ "$rc" -ne 0 ]]; then
             echo "::error::Jepsen harness exit $rc (0 = all checks passed, 1 = a check failed, 2 = unknown, 254 = bad arguments); the report is in the run summary; the run log is the jepsen-run-log artifact and the store the jepsen-run artifact"
+            . "$GITHUB_WORKSPACE/scripts/remediation.sh"
+            remediation "Jepsen nightly" \
+              "ADR-0077 and ADR-0470: acked writes survive kill -9 and power loss within each durability mode's loss window" \
+              "Read the run summary report, the jepsen-run-log artifact and the jepsen-run store. Exit 1 is a check that found a violation: reproduce it and fix the engine; never relax the checker or the loss window to pass. Exit 2 is an unknown result (the run did not decide): rerun once and file the log if it repeats. Exit 254 is a bad argument in the workflow." \
+              "a violated durability guarantee is a correctness finding: file a ticket (engine, correctness) with the artifacts and tell the human driver; the nightly never files tickets by itself."
             exit "$rc"
           fi
 
@@ -172,6 +177,11 @@ jobs:
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
           if [[ "$rc" -ne 0 ]]; then
             echo "::error::Jepsen everysecond lane exit $rc (0 = acked writes older than the 1 s loss window all survived, 1 = a check failed, 2 = unknown, 254 = bad arguments); the run log is the jepsen-run-log artifact"
+            . "$GITHUB_WORKSPACE/scripts/remediation.sh"
+            remediation "Jepsen nightly" \
+              "ADR-0077 and ADR-0470: acked writes survive kill -9 and power loss within each durability mode's loss window" \
+              "Read the run summary report, the jepsen-run-log artifact and the jepsen-run store. Exit 1 is a check that found a violation: reproduce it and fix the engine; never relax the checker or the loss window to pass. Exit 2 is an unknown result (the run did not decide): rerun once and file the log if it repeats. Exit 254 is a bad argument in the workflow." \
+              "a violated durability guarantee is a correctness finding: file a ticket (engine, correctness) with the artifacts and tell the human driver; the nightly never files tickets by itself."
           fi
 
       - name: Run the harness (snapshot mode, 2 s checkpoint interval, kill -9 nemesis)
@@ -190,6 +200,11 @@ jobs:
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
           if [[ "$rc" -ne 0 ]]; then
             echo "::error::Jepsen snapshot lane exit $rc (0 = acked writes older than the checkpoint interval all survived, 1 = a check failed, 2 = unknown, 254 = bad arguments); the run log is the jepsen-run-log artifact"
+            . "$GITHUB_WORKSPACE/scripts/remediation.sh"
+            remediation "Jepsen nightly" \
+              "ADR-0077 and ADR-0470: acked writes survive kill -9 and power loss within each durability mode's loss window" \
+              "Read the run summary report, the jepsen-run-log artifact and the jepsen-run store. Exit 1 is a check that found a violation: reproduce it and fix the engine; never relax the checker or the loss window to pass. Exit 2 is an unknown result (the run did not decide): rerun once and file the log if it repeats. Exit 254 is a bad argument in the workflow." \
+              "a violated durability guarantee is a correctness finding: file a ticket (engine, correctness) with the artifacts and tell the human driver; the nightly never files tickets by itself."
           fi
 
       # The HTTP Query API v2 surface lane (REL8-655): the same invariants
@@ -210,6 +225,11 @@ jobs:
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
           if [[ "$rc" -ne 0 ]]; then
             echo "::error::Jepsen HTTP harness exit $rc (0 = all checks passed, 1 = a check failed, 2 = unknown, 254 = bad arguments); the report is in the run summary; the run log is the jepsen-http-run-log artifact and the store the jepsen-run artifact"
+            . "$GITHUB_WORKSPACE/scripts/remediation.sh"
+            remediation "Jepsen nightly" \
+              "ADR-0077 and ADR-0470: acked writes survive kill -9 and power loss within each durability mode's loss window" \
+              "Read the run summary report, the jepsen-run-log artifact and the jepsen-run store. Exit 1 is a check that found a violation: reproduce it and fix the engine; never relax the checker or the loss window to pass. Exit 2 is an unknown result (the run did not decide): rerun once and file the log if it repeats. Exit 254 is a bad argument in the workflow." \
+              "a violated durability guarantee is a correctness finding: file a ticket (engine, correctness) with the artifacts and tell the human driver; the nightly never files tickets by itself."
           fi
 
       # The write-skew probe: the engine's snapshot isolation must ADMIT
@@ -227,6 +247,11 @@ jobs:
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
           if [[ "$rc" -ne 0 ]]; then
             echo "::error::Jepsen write-skew probe exit $rc (0 = write skew admitted as expected, 1 = a check failed, 2 = unknown, 254 = bad arguments); the run log is the jepsen-run-log artifact and the store the jepsen-run artifact"
+            . "$GITHUB_WORKSPACE/scripts/remediation.sh"
+            remediation "Jepsen write-skew probe" \
+              "ADR-0015 and ADR-0028: snapshot isolation admits write skew (G2), a documented non-goal the probe pins" \
+              "Exit 1 means the probe's expectation broke: either serializable behaviour changed (the SI model must still hold and :serializable must still show :G2-item) or the probe's round no longer skews. Read the run log, reproduce, and fix the engine or the probe; do not loosen the check." \
+              "a change in isolation behaviour is an engine decision: file a ticket (engine, correctness) and tell the human driver; do not edit the ADRs to match."
           fi
 
       - name: Fail when any lane failed
