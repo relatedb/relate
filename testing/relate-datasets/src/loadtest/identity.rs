@@ -502,7 +502,7 @@ fn plan_clear_expiry(work: &mut Workload) -> Planned {
 /// One statement list per planned op: the single source of the identity
 /// catalog's Cypher. Identity runs in-crate only, so unlike fraud's shared
 /// dialect table this one feeds just the exec below.
-fn planned_cypher(planned: &Planned) -> Vec<PlannedStatement> {
+pub(super) fn planned_cypher(planned: &Planned) -> Vec<PlannedStatement> {
     match planned {
         Planned::Provision {
             uid,
@@ -666,6 +666,10 @@ impl LoadtestDataset for IdentityLoadtest {
 
     fn verify_loaded(self, conn: &mut Connection) -> Result<()> {
         assert_identity_invariants(conn)
+    }
+
+    fn verify_answers(self, conn: &mut Connection, graph: &IdentityGraph) -> Result<()> {
+        super::identity_audit::verify(conn, graph)
     }
 
     fn snapshot_scalars(self, conn: &mut Connection) -> Result<BTreeMap<String, i64>> {
@@ -864,7 +868,7 @@ pub fn assert_identity_invariants(conn: &mut Connection) -> Result<()> {
 }
 
 /// `user-42` → `42`. Planted / onboard ids are not numeric names.
-fn user_search_q(id: &str) -> Option<String> {
+pub(super) fn user_search_q(id: &str) -> Option<String> {
     let rest = id.strip_prefix("user-")?;
     if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
         Some(rest.to_string())

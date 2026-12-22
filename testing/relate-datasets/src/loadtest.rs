@@ -26,6 +26,7 @@ mod args;
 pub mod fraud;
 mod fraud_audit;
 pub mod identity;
+mod identity_audit;
 mod memory;
 mod report;
 
