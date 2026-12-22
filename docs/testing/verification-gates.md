@@ -198,7 +198,10 @@ GitHub's 360. A job that reports `cancelled` after reaching its limit hung: open
 its log, find the step it stopped in and investigate the hang. Never raise the
 limit to make a run pass; a job that legitimately grew slower gets a new
 measurement and a stated reason in the PR. A new job copies the sizing rule
-and cites its measured durations in the PR body.
+and cites its measured durations in the PR body. A job cancelled at its limit may keep no
+log at all (the cancelled attempts of REL8-4169 returned BlobNotFound), so the steps that can
+hang (`actions/setup-go`, at most 15 minutes, and the `gosonic` stage step, below the job's
+limit) carry their own `timeout-minutes`: a hang then fails the step and keeps its log.
 
 ## Performance
 

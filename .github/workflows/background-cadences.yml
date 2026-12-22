@@ -147,6 +147,9 @@ jobs:
           path: gosonic-src
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        # A hung download fails this step with its log, not the whole job
+        # cancelled with none (REL8-4169).
+        timeout-minutes: 10
         with:
           go-version-file: gosonic-src/go.mod
 
@@ -223,6 +226,9 @@ jobs:
           path: gosonic-src
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        # A hung download fails this step with its log, not the whole job
+        # cancelled with none (REL8-4169).
+        timeout-minutes: 10
         with:
           go-version-file: gosonic-src/go.mod
 

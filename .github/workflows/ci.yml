@@ -101,6 +101,9 @@ jobs:
           ref: 36b8e47f575c2436515e3ba5f4819771131e83ff
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        # A hung download fails this step with its log, not the whole job
+        # cancelled with none (REL8-4169).
+        timeout-minutes: 10
         with:
           go-version-file: go.mod
 
@@ -469,6 +472,8 @@ jobs:
           fetch-depth: 0
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 20
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -505,6 +510,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 10
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -562,6 +569,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 60
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -915,6 +924,9 @@ jobs:
           cache-read-only: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        # A hung download fails this step with its log, not the whole job
+        # cancelled with none (REL8-4169).
+        timeout-minutes: 10
         with:
           go-version: "1.22"
 
@@ -1228,6 +1240,9 @@ jobs:
           cache-shared-key: os-surface
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        # A hung download fails this step with its log, not the whole job
+        # cancelled with none (REL8-4169).
+        timeout-minutes: 10
         with:
           go-version: "1.22"
 
@@ -1355,6 +1370,8 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 40
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -1397,6 +1414,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 30
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -1438,6 +1457,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 35
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -1468,6 +1489,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 5
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -1783,6 +1806,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 30
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -1816,6 +1841,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 20
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -1852,6 +1879,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 15
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -1914,6 +1943,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 30
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -1950,6 +1981,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 20
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -2009,6 +2042,8 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 30
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -2045,6 +2080,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 10
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -2077,6 +2114,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 30
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -2115,6 +2154,8 @@ jobs:
         run: rm -f target/smoke-timing.txt
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 20
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -2193,6 +2234,8 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 35
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -2271,6 +2314,8 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 45
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -2344,6 +2389,8 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 35
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -2464,6 +2511,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 60
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -2497,6 +2546,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/gosonic
+        # Ends before the job's own limit, so a hang fails this step with its log.
+        timeout-minutes: 35
         with:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -2546,6 +2597,7 @@ jobs:
             echo "A job that exceeded its timeout-minutes reports cancelled: open its log, and if it says it"
             echo "exceeded the maximum execution time the job HUNG. A timeout is a hang to investigate"
             echo "(the step it stopped in is the lead), never a reason to raise the limit."
+            echo "Save evidence now: GitHub often keeps no log for a job it cancelled at its limit (REL8-4169), so note the step the job was in (gh run view --json jobs) and the run id in the ticket; the setup and stage steps carry their own shorter timeout so a hang fails with a log."
           } >&2
           exit 1
       - name: Every needed job succeeded or was skipped

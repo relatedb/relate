@@ -12,6 +12,8 @@ from script_loader import ROOT
 # GitHub's ceiling for a job on a hosted runner.
 PLATFORM_CEILING_MINUTES = 360
 FLOOR_MINUTES = 1
+# A tool download or setup step that takes longer has hung.
+SETUP_STEP_MAX_MINUTES = 15
 
 FIX = (
     "Size `timeout-minutes` at three times the largest duration in recent successful runs, "
@@ -55,12 +57,39 @@ def violations() -> list[str]:
     return bad
 
 
+def step_violations() -> list[str]:
+    """A step that can hang on the network or in a stage ends before its job
+    does, so the hang fails the step with its log; a job cancelled at its own
+    limit may keep no log at all (REL8-4169)."""
+    bad = []
+    for name, jobs in workflows().items():
+        for job_id, job in jobs.items():
+            if not isinstance(job, dict) or "uses" in job:
+                continue
+            for step in job.get("steps", []):
+                uses = str(step.get("uses", ""))
+                minutes = step.get("timeout-minutes")
+                where = f"{name}: job `{job_id}` step `{step.get('name', uses)}`"
+                if uses.startswith("actions/setup-go@"):
+                    if type(minutes) is not int or minutes > SETUP_STEP_MAX_MINUTES:
+                        bad.append(f"{where} needs timeout-minutes <= {SETUP_STEP_MAX_MINUTES} (got {minutes!r})")
+                elif uses == "./.github/actions/gosonic":
+                    limit = job.get("timeout-minutes")
+                    if type(minutes) is not int or (type(limit) is int and minutes >= limit and limit > 5):
+                        bad.append(f"{where} needs its own timeout-minutes below the job's {limit} (got {minutes!r})")
+    return bad
+
+
 class EveryWorkflowJobHasATimebox(unittest.TestCase):
     def test_there_are_workflows_to_check(self):
         self.assertIn("ci.yml", workflows())
 
     def test_every_job_sets_a_bounded_timeout(self):
         bad = violations()
+        self.assertEqual(bad, [], "\n".join(bad) + "\n" + FIX)
+
+    def test_a_hang_prone_step_ends_before_its_job_with_a_log(self):
+        bad = step_violations()
         self.assertEqual(bad, [], "\n".join(bad) + "\n" + FIX)
 
 
