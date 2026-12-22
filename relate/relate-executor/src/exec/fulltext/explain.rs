@@ -61,16 +61,18 @@ pub(crate) fn explain_node(
     id: i64,
 ) -> Result<Option<Explanation>> {
     let group = super::parse(query, scan.analyzers.query)?;
-    if group
+    // One term per clause, in clause order: leaves are numbered the same way.
+    let Some(terms) = group
         .clauses
         .iter()
-        .any(|clause| exact_term(clause).is_none())
-    {
+        .map(exact_term)
+        .collect::<Option<Vec<&str>>>()
+    else {
         return Err(relate_core::Error::argument_error(
             "db.index.fulltext.explainNode supports only exact terms joined by OR",
         ));
-    }
-    if group.clauses.is_empty() {
+    };
+    if terms.is_empty() {
         return Ok(None);
     }
     let corpus = memo.corpus(graph, &scan.detail, scan.analyzers.index)?;
@@ -100,8 +102,7 @@ pub(crate) fn explain_node(
         else {
             unreachable!("an exact-term leaf compiles to a weighted source only");
         };
-        // Leaves are numbered in clause order, and every clause is an exact term.
-        let term = exact_term(&group.clauses[cursor.leaf]).expect("every clause was validated");
+        let term = terms[cursor.leaf];
         let postings = &stat.postings[term];
         let mut at = 0;
         if postings.seek(&mut at, doc) != Some(doc) {
