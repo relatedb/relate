@@ -46,6 +46,7 @@ mod driver;
 mod facts;
 mod oracle;
 mod sampled;
+mod sampled_defects;
 mod sut;
 
 use std::sync::Arc;
@@ -318,6 +319,8 @@ fn synthetic_finding(kind: Kind) -> Located {
             kinds: BTreeSet::from([kind]),
             detail: "synthetic".into(),
             persistence: Persistence::Kill,
+            at: 0,
+            policy: sut::KILL_POLICY,
             inner: None,
         },
     }

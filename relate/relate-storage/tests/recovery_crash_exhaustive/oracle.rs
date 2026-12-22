@@ -85,6 +85,10 @@ pub struct Finding {
     pub kinds: BTreeSet<Kind>,
     pub detail: String,
     pub persistence: Persistence,
+    /// The crash point (trace position) of the image the finding is on.
+    pub at: usize,
+    /// The trusted-base policy the image was built under.
+    pub policy: CrashPolicy,
     /// For an INV-DUR-2 I3 finding, the image a crash inside the recovery
     /// open left (the outer image is healthy).
     pub inner: Option<CrashImage>,
@@ -159,22 +163,6 @@ pub fn fingerprint(img: &CrashImage, key: impl Hash) -> u64 {
     hasher.finish()
 }
 
-/// The largest LSN a barrier completed before trace position `at` covers.
-fn barriered_lsn(model: &Model, trace: &[VfsEvent], at: usize) -> u64 {
-    model
-        .commits
-        .iter()
-        .filter(|frame| {
-            frame.end_idx <= at
-                && trace[frame.end_idx..at].iter().any(|event| {
-                    matches!(event, VfsEvent::FileSync { path } | VfsEvent::Barrier { path } if path == frame.path())
-                })
-        })
-        .map(|frame| frame.lsn)
-        .max()
-        .unwrap_or(0)
-}
-
 /// Open `img` on a traced memory disk. Returns the graph and the disk so a
 /// caller can read what the open wrote.
 pub fn open_image(
@@ -244,6 +232,8 @@ pub fn check_image(
         kinds,
         detail,
         persistence: persistence.clone(),
+        at,
+        policy: *policy,
         inner: None,
     };
     let unexplained_manifest =
@@ -258,7 +248,7 @@ pub fn check_image(
             format!("frames {above:?} survive above the hole after {k}"),
         ));
     }
-    let barriered = barriered_lsn(model, trace, at);
+    let barriered = model.barriered_lsn(at);
     if barriered > k {
         violations.push((
             Kind::BarrieredCommitLost,
@@ -424,12 +414,16 @@ pub fn recycle_after_publication(
     trace: &[VfsEvent],
     removals: std::ops::Range<usize>,
     policy: &CrashPolicy,
-) -> Result<(), Finding> {
-    let finding = |detail: String| Finding {
-        kinds: [Kind::RecycleBeforePublication].into(),
-        detail,
-        persistence: Persistence::PowerLoss,
-        inner: None,
+) -> Result<(), Box<Finding>> {
+    let finding = |at: usize, detail: String| {
+        Box::new(Finding {
+            kinds: [Kind::RecycleBeforePublication].into(),
+            detail,
+            persistence: Persistence::PowerLoss,
+            at,
+            policy: *policy,
+            inner: None,
+        })
     };
     for (index, event) in trace
         .iter()
@@ -451,11 +445,14 @@ pub fn recycle_after_publication(
             .max()
             .unwrap_or(0);
         let durable = crash_image(trace, index, &Persistence::PowerLoss, policy).expect("image");
-        let c = model.checkpoint_lsn(&durable).map_err(finding)?;
+        let c = model
+            .checkpoint_lsn(&durable)
+            .map_err(|detail| finding(index, detail))?;
         if c < max_lsn {
-            return Err(finding(format!(
-                "{path} (commits up to {max_lsn}) removed with durable manifest at {c}"
-            )));
+            return Err(finding(
+                index,
+                format!("{path} (commits up to {max_lsn}) removed with durable manifest at {c}"),
+            ));
         }
     }
     Ok(())
