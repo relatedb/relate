@@ -521,3 +521,104 @@ fn creating_a_path_the_namespace_holds_is_refused() {
         })
     );
 }
+
+/// A synced base, then two unsynced writes to one file.
+fn two_pending_writes() -> Vec<VfsEvent> {
+    let mut trace = settled("f", "ab");
+    trace.push(write("f", 2, "cd"));
+    trace.push(write("f", 4, "ef"));
+    trace
+}
+
+#[test]
+fn out_of_order_persists_the_later_write_and_zeroes_the_earlier_one() {
+    let trace = two_pending_writes();
+    let later = trace.len() - 1;
+    let img = image(&trace, Persistence::OutOfOrder { write: later }, &NO);
+    assert_eq!(img.file("f"), Some(&b"ab\0\0ef"[..]));
+}
+
+#[test]
+fn out_of_order_loses_every_later_unsynced_write() {
+    let mut trace = two_pending_writes();
+    let middle = trace.len() - 1;
+    trace.push(write("f", 6, "gh"));
+    let img = image(&trace, Persistence::OutOfOrder { write: middle }, &NO);
+    assert_eq!(img.file("f"), Some(&b"ab\0\0ef"[..]));
+}
+
+#[test]
+fn out_of_order_refuses_a_write_with_no_earlier_pending_write() {
+    let trace = two_pending_writes();
+    let first = trace.len() - 2;
+    assert_eq!(
+        crash_image(
+            &trace,
+            trace.len(),
+            &Persistence::OutOfOrder { write: first },
+            &NO
+        ),
+        Err(ImageError::BadOutOfOrder { write: first })
+    );
+    // An event that is no pending write at all.
+    assert_eq!(
+        crash_image(
+            &trace,
+            trace.len(),
+            &Persistence::OutOfOrder { write: 0 },
+            &NO
+        ),
+        Err(ImageError::BadOutOfOrder { write: 0 })
+    );
+}
+
+#[test]
+fn out_of_order_choices_list_each_write_that_follows_a_pending_one() {
+    let mut trace = two_pending_writes();
+    trace.push(write("f", 6, "gh"));
+    let n = trace.len();
+    let choices = out_of_order_choices(&trace, n, &NO).unwrap();
+    assert_eq!(
+        choices,
+        vec![
+            Persistence::OutOfOrder { write: n - 2 },
+            Persistence::OutOfOrder { write: n - 1 },
+        ]
+    );
+    // Nothing pending beyond one write: no choice.
+    let single = settled("f", "ab");
+    assert!(out_of_order_choices(&single, single.len(), &NO)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn out_of_order_applies_an_earlier_resize_as_it_was() {
+    let mut trace = settled("f", "ab");
+    trace.push(write("f", 2, "cd"));
+    trace.push(set_len("f", 3));
+    trace.push(write("f", 3, "ef"));
+    let later = trace.len() - 1;
+    let img = image(&trace, Persistence::OutOfOrder { write: later }, &NO);
+    assert_eq!(img.file("f"), Some(&b"ab\0ef"[..]));
+}
+
+#[test]
+fn out_of_order_refuses_a_file_the_power_loss_image_lacks() {
+    // The entry was never made durable: the file is not in the power-loss
+    // image, so a write persisting out of order there is vacuous.
+    let trace = vec![create("f"), write("f", 0, "ab"), write("f", 2, "cd")];
+    let later = trace.len() - 1;
+    assert_eq!(
+        crash_image(
+            &trace,
+            trace.len(),
+            &Persistence::OutOfOrder { write: later },
+            &NO
+        ),
+        Err(ImageError::BadOutOfOrder { write: later })
+    );
+    assert!(out_of_order_choices(&trace, trace.len(), &NO)
+        .unwrap()
+        .is_empty());
+}

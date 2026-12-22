@@ -123,6 +123,40 @@ pub fn persistence_choices(
     Ok(choices)
 }
 
+/// The [`Persistence::OutOfOrder`] choices for a crash after the first `at`
+/// events of `trace`: one per pending write that has an earlier pending write
+/// on a file visible in the power-loss image, in trace order.
+///
+/// A separate function, not a [`PersistenceBound`] field: the opt-in kind
+/// leaves every existing bound literal and enumeration unchanged.
+///
+/// ```
+/// use relate_test_support::crash_vfs::{
+///     out_of_order_choices, CrashPolicy, EntryDurability, Persistence, VfsEvent,
+/// };
+/// let trace = vec![
+///     VfsEvent::Create { path: "f".into() },
+///     VfsEvent::FileSync { path: "f".into() },
+///     VfsEvent::Write { path: "f".into(), off: 0, data: vec![1; 4] },
+///     VfsEvent::Write { path: "f".into(), off: 4, data: vec![2; 4] },
+/// ];
+/// let policy = CrashPolicy::pessimistic(EntryDurability::FileSyncPersists);
+/// let choices = out_of_order_choices(&trace, 4, &policy).unwrap();
+/// assert_eq!(choices, vec![Persistence::OutOfOrder { write: 3 }]);
+/// ```
+pub fn out_of_order_choices(
+    trace: &[VfsEvent],
+    at: usize,
+    policy: &CrashPolicy,
+) -> Result<Vec<Persistence>, ImageError> {
+    let sim = Sim::replay(trace, at, policy)?;
+    Ok(sim
+        .out_of_order_writes()
+        .into_iter()
+        .map(|write| Persistence::OutOfOrder { write })
+        .collect())
+}
+
 /// Call `emit` with every `size`-element subset of `items`, in
 /// lexicographic order of position.
 fn subsets(items: &[usize], size: usize, emit: &mut impl FnMut(Vec<usize>)) {

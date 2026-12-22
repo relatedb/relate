@@ -88,6 +88,10 @@ pub enum ImageError {
     /// or one whose pending operations leave it no longer than its synced
     /// bytes (there is no unsynced tail to zero).
     BadZeroFill { path: String },
+    /// A [`Persistence::OutOfOrder`] names an event that is not a pending
+    /// write, a write with no earlier pending write on its file, or a write
+    /// whose file owns no path in the power-loss image.
+    BadOutOfOrder { write: usize },
 }
 
 impl std::fmt::Display for ImageError {
@@ -116,6 +120,10 @@ impl std::fmt::Display for ImageError {
             Self::BadZeroFill { path } => {
                 write!(f, "no zero-fillable file {path:?} in the power-loss image")
             }
+            Self::BadOutOfOrder { write } => write!(
+                f,
+                "event {write} is not a pending write that follows an earlier pending write of a durable file"
+            ),
         }
     }
 }
@@ -215,6 +223,18 @@ impl Inode {
             op.apply(&mut bytes);
         }
         bytes
+    }
+
+    /// Whether trace index `index` is a pending write with an earlier pending
+    /// write before it: the one rule for "may persist out of order", read by
+    /// the enumeration and by the image alike.
+    fn follows_a_pending_write(&self, index: usize) -> bool {
+        let mut writes = self
+            .pending
+            .iter()
+            .filter(|(_, op)| matches!(op, FileOp::Write { .. }))
+            .map(|(at, _)| *at);
+        writes.position(|at| at == index).is_some_and(|n| n > 0)
     }
 
     /// The length of the folded bytes when pending operations leave them
@@ -583,6 +603,27 @@ impl Sim {
             .collect()
     }
 
+    /// Pending writes that can persist ahead of an earlier one: each is a
+    /// write whose file is visible in the power-loss image and has an earlier
+    /// pending write, as its trace index, in trace order.
+    pub(super) fn out_of_order_writes(&self) -> Vec<usize> {
+        let mut writes: Vec<usize> = self
+            .durable
+            .values()
+            .flat_map(|id| {
+                let inode = &self.inodes[*id];
+                inode
+                    .pending
+                    .iter()
+                    .map(|(index, _)| *index)
+                    .filter(|index| inode.follows_a_pending_write(*index))
+            })
+            .collect();
+        writes.sort_unstable();
+        writes.dedup();
+        writes
+    }
+
     /// Paths in the power-loss image whose file is longer unsynced than
     /// synced: where a zero-filled tail could surface.
     pub(super) fn zero_fill_candidates(&self) -> Vec<String> {
@@ -660,6 +701,28 @@ impl Sim {
                     pending.op.apply(&mut ns);
                 }
                 Ok(self.render(&ns, durable_bytes))
+            }
+            Persistence::OutOfOrder { write } => {
+                let bad = || ImageError::BadOutOfOrder { write: *write };
+                let id = self
+                    .durable
+                    .values()
+                    .copied()
+                    .find(|id| self.inodes[*id].follows_a_pending_write(*write))
+                    .ok_or_else(bad)?;
+                let inode = &self.inodes[id];
+                let mut bytes = inode.durable.clone();
+                for (index, op) in inode.pending.iter().filter(|(index, _)| index <= write) {
+                    match op {
+                        FileOp::Write { off, data } if index < write => FileOp::Write {
+                            off: *off,
+                            data: vec![0; data.len()],
+                        }
+                        .apply(&mut bytes),
+                        other => other.apply(&mut bytes),
+                    }
+                }
+                Ok(self.power_loss_with(id, bytes))
             }
             Persistence::ZeroFill { path } => {
                 let bad = || ImageError::BadZeroFill { path: path.clone() };

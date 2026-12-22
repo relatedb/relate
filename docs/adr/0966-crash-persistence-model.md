@@ -98,3 +98,9 @@ nowhere written down.
 - Confirmed defects are filed and tracked, not fixed in the model change.
 - The list in decision 3 is a model, not a measurement of any one file
   system; narrowing or widening it is a new decision.
+
+## Later references
+
+- A crash kind beyond decision 3's list, a later unsynced write persisting
+  while an earlier one of the same file reads as zeros, is decided in
+  [ADR-1025](./1025-crash-model-out-of-order-persistence.md).

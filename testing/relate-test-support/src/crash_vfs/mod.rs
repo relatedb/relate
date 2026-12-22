@@ -28,7 +28,10 @@
 //! `DirOrder` is `PowerLoss` plus a chosen subset of the pending directory
 //! entry operations; an unsynced rename is enumerated both applied and not.
 //! `ZeroFill` (opt-in) is `PowerLoss` where one file keeps its unsynced
-//! length but reads zeros past its synced bytes. The [`PersistenceBound`]
+//! length but reads zeros past its synced bytes. `OutOfOrder` (opt-in,
+//! [`out_of_order_choices`]) is `PowerLoss` where one unsynced write persists
+//! while the earlier unsynced writes of its file read as zeros: a hole, then
+//! data. The [`PersistenceBound`]
 //! states which of these an enumeration covers, and the [`CrashPolicy`] the
 //! trusted-base choices (what a file sync and a directory sync make durable).
 //!
@@ -71,7 +74,7 @@ mod tests;
 #[cfg(test)]
 mod trace_tests;
 
-pub use enumerate::{persistence_choices, DirOrderBound, PersistenceBound};
+pub use enumerate::{out_of_order_choices, persistence_choices, DirOrderBound, PersistenceBound};
 pub use image::{crash_image, CrashImage, ImageError};
 pub use materialize::{materialize_memory, materialize_native};
 pub use trace::{crash_points, Annotation, VfsEvent};
@@ -95,6 +98,13 @@ pub enum Persistence {
     /// Power loss, except the file at `path` keeps its full length with the
     /// unsynced bytes reading as zeros. Opt-in: see [`PersistenceBound`].
     ZeroFill { path: String },
+    /// Power loss, except the unsynced write at trace index `write` persists
+    /// whole while every earlier unsynced write to the same file reads as
+    /// zeros (its length kept) and every later unsynced operation is lost: a
+    /// file system that writes the pages of one file back out of order. The
+    /// image has a hole of zeros followed by data. Opt-in, through
+    /// [`out_of_order_choices`].
+    OutOfOrder { write: usize },
 }
 
 /// Which directory syncs make a cross-directory rename durable.
