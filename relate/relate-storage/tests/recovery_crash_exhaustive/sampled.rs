@@ -10,14 +10,17 @@
 //! Deterministic: the seed is fixed unless `PROPTEST_RNG_SEED` is set (the
 //! nightly job sets it per run), no clock is read, and the store is memory-backed.
 
+use std::collections::BTreeSet;
+
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
 use relate_storage::SnapshotCodecKind;
-use relate_test_support::crash_vfs::PersistenceBound;
+use relate_test_support::crash_vfs::{crash_image, Persistence, PersistenceBound};
 
 use crate::driver::{check_last_step, Located, Scope};
 use crate::explain::{rotates_after_a_restart, uses_relaxed_rotation, Hyp, EXPECTED_FAILURES};
-use crate::oracle::{Depth, Disk, Seen};
+use crate::facts::CodecFacts;
+use crate::oracle::{open_image, Depth, Disk, Kind, Seen};
 use crate::sut::{epoch_steps, Run, Step, Stop, CUT_ALPHABET};
 
 /// The seed every pull-request run draws from.
@@ -95,13 +98,219 @@ fn before_the_last_cut(steps: &[Step]) -> bool {
 struct SampledFailure {
     ticket: &'static str,
     summary: &'static str,
+    /// The codec the witness runs under.
+    codec: SnapshotCodecKind,
     /// The shortest sequence found that shows it.
     witness: &'static [Op],
     /// Whether a finding of `run` over `steps` is this defect.
     shows: fn(&Run, &[Step], &Located) -> bool,
 }
 
-const SAMPLED_FAILURES: [SampledFailure; 0] = [];
+/// How a crash image was reached, from the finding's typed persistence.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Crash {
+    /// The process died: nothing reordered, nothing lost.
+    Kill,
+    /// A directory-entry reordering.
+    DirOrder,
+}
+
+impl Crash {
+    fn is(self, persistence: &Persistence) -> bool {
+        matches!(
+            (self, persistence),
+            (Crash::Kill, Persistence::Kill) | (Crash::DirOrder, Persistence::DirOrder { .. })
+        )
+    }
+}
+
+/// The signature of one listed vault defect: everything the finding carries
+/// that tells it from another defect of the same kind.
+struct VaultSignature {
+    kind: Kind,
+    crashes: &'static [Crash],
+    /// The sequence ends with these steps (the witness's tail).
+    ends_with: &'static [Step],
+    /// For a state mismatch: the image holds the manifest of the checkpoint
+    /// in flight (the last one the run published, above LSN 0) yet opens to
+    /// exactly the previous checkpoint's nodes, fewer than that checkpoint's:
+    /// all read from the image itself, not the message.
+    rolled_back: bool,
+    /// The engine's error text class, for an open failure: a finding carries
+    /// no typed cause for it (the string-matched limitation), so it is a
+    /// secondary check beside the kind, crash and sequence.
+    detail: &'static str,
+}
+
+/// Whether `located` is a markdown-vault finding with `signature` on an image
+/// inside a checkpoint publication. The finding carries no kind but the
+/// signature's and, when the epoch rotates after a restart, the hole kinds of
+/// H8 that the same image shows beside it.
+fn vault_checkpoint_finding(
+    run: &Run,
+    steps: &[Step],
+    located: &Located,
+    signature: &VaultSignature,
+) -> bool {
+    let finding = &located.finding;
+    let mut allowed = BTreeSet::from([signature.kind]);
+    if rotates_after_a_restart(epoch_steps(steps)) {
+        allowed.extend([Kind::SuffixHole, Kind::BarrieredCommitLost]);
+    }
+    let shape = CodecFacts::of(finding.codec).is_vault()
+        && steps.last() == Some(&Step::Checkpoint)
+        && ends_with_ignoring_restarts(steps, signature.ends_with)
+        && signature
+            .crashes
+            .iter()
+            .any(|crash| crash.is(&finding.persistence))
+        && finding.kinds.contains(&signature.kind)
+        && finding.kinds.is_subset(&allowed)
+        && finding.detail.contains(signature.detail);
+    shape && (!signature.rolled_back || image_rolled_back(run, finding))
+}
+
+/// Whether `steps` end with `tail`, a restart (a kill's own, which the
+/// sampled tier adds after the step it interrupts) not counting.
+fn ends_with_ignoring_restarts(steps: &[Step], tail: &[Step]) -> bool {
+    let without: Vec<Step> = steps
+        .iter()
+        .copied()
+        .filter(|step| *step != Step::Restart)
+        .collect();
+    without.ends_with(tail)
+}
+
+/// Whether the finding's image holds the in-flight checkpoint's manifest and
+/// opens to the previous checkpoint's nodes, fewer than the in-flight one's.
+fn image_rolled_back(run: &Run, finding: &crate::oracle::Finding) -> bool {
+    let Some(&(_, _, pin)) = run.model.manifests.last() else {
+        return false;
+    };
+    let Some(previous) = run
+        .model
+        .manifests
+        .iter()
+        .map(|(_, _, lsn)| *lsn)
+        .filter(|lsn| *lsn < pin)
+        .max()
+    else {
+        return false;
+    };
+    let nodes = |lsn: u64| run.model.prefix_graph(lsn).all_node_ids().len();
+    let Ok(img) = crash_image(
+        &run.vfs.trace(),
+        finding.at,
+        &finding.persistence,
+        &finding.policy,
+    ) else {
+        return false;
+    };
+    run.model.checkpoint_lsn(&img) == Ok(pin)
+        && nodes(previous) < nodes(pin)
+        && open_image(&img, finding.codec)
+            .is_ok_and(|(graph, _)| graph.all_node_ids().len() == nodes(previous))
+}
+
+/// The markdown vault's checkpoint publication writes a journal, the vault's
+/// files and the manifest, and a crash image inside it can fail to recover.
+/// One entry per distinct recovery, each a strict signature (codec, finding
+/// kind alone, crash kind, the witness's tail, and for the state mismatch the
+/// recovered node count and manifest LSN read from the image).
+const SAMPLED_FAILURES: [SampledFailure; 4] = [
+    SampledFailure {
+        ticket: "REL8-4131",
+        summary: "an image inside a checkpoint publication opens to a state missing commits the published manifest covers (the journal rolls the vault's files back after the manifest was published)",
+        codec: SnapshotCodecKind::Markdown,
+        witness: &[
+            Op::Plain(Step::Checkpoint),
+            Op::Plain(Step::AppendA),
+            Op::Plain(Step::Checkpoint),
+        ],
+        shows: |run, steps, located| {
+            vault_checkpoint_finding(
+                run,
+                steps,
+                located,
+                &VaultSignature {
+                    kind: Kind::StateMismatch,
+                    crashes: &[Crash::Kill, Crash::DirOrder],
+                    ends_with: &[Step::Checkpoint],
+                    rolled_back: true,
+                    detail: "",
+                },
+            )
+        },
+    },
+    SampledFailure {
+        ticket: "REL8-4132",
+        summary: "an image inside a checkpoint publication holds a journal intent without its pre-image record, and the open fails",
+        codec: SnapshotCodecKind::Markdown,
+        witness: &[Op::Plain(Step::Checkpoint), Op::Plain(Step::Checkpoint)],
+        shows: |run, steps, located| {
+            vault_checkpoint_finding(
+                run,
+                steps,
+                located,
+                &VaultSignature {
+                    kind: Kind::OpenFailed,
+                    crashes: &[Crash::DirOrder],
+                    ends_with: &[Step::Checkpoint, Step::Checkpoint],
+                    rolled_back: false,
+                    detail: "missing .relate/checkpoint-journal/preimage.json",
+                },
+            )
+        },
+    },
+    SampledFailure {
+        ticket: "REL8-4133",
+        summary: "an image inside a checkpoint publication holds vault files the manifest does not name, and the open refuses them as an external change",
+        codec: SnapshotCodecKind::Markdown,
+        witness: &[
+            Op::Plain(Step::Checkpoint),
+            Op::Plain(Step::AppendA),
+            Op::Plain(Step::Checkpoint),
+        ],
+        shows: |run, steps, located| {
+            vault_checkpoint_finding(
+                run,
+                steps,
+                located,
+                &VaultSignature {
+                    kind: Kind::OpenFailed,
+                    crashes: &[Crash::DirOrder],
+                    ends_with: &[Step::Checkpoint, Step::AppendA, Step::Checkpoint],
+                    rolled_back: false,
+                    detail: "changed on disk while uncheckpointed writes were pending",
+                },
+            )
+        },
+    },
+    SampledFailure {
+        ticket: "REL8-4134",
+        summary: "an image inside a checkpoint publication holds a node file with relationship links but not the file declaring the relationship type, and the open fails",
+        codec: SnapshotCodecKind::Markdown,
+        witness: &[
+            Op::Plain(Step::Checkpoint),
+            Op::Plain(Step::AppendB),
+            Op::Plain(Step::Checkpoint),
+        ],
+        shows: |run, steps, located| {
+            vault_checkpoint_finding(
+                run,
+                steps,
+                located,
+                &VaultSignature {
+                    kind: Kind::OpenFailed,
+                    crashes: &[Crash::DirOrder],
+                    ends_with: &[Step::Checkpoint, Step::AppendB, Step::Checkpoint],
+                    rolled_back: false,
+                    detail: "holds map-form link entries but no file declares the relationship type",
+                },
+            )
+        },
+    },
+];
 
 /// What a sampled sequence left: the run, the sequence it took and the
 /// findings of its last step no listed hole defect explains.
@@ -113,7 +322,11 @@ struct Ran {
 
 /// Run `ops`. `Ok(None)` when the run ends where the model cannot judge it
 /// and the stop is an allowed one; `Err` for any other stop.
-fn ran(ops: &[Op], codec: SnapshotCodecKind) -> Result<Option<Ran>, String> {
+fn ran(
+    ops: &[Op],
+    codec: SnapshotCodecKind,
+    bound: &PersistenceBound,
+) -> Result<Option<Ran>, String> {
     let mut run = Run::on_memory(codec);
     let mut steps = Vec::new();
     let (mut lo, mut hi) = (0, run.vfs.trace().len());
@@ -148,11 +361,10 @@ fn ran(ops: &[Op], codec: SnapshotCodecKind) -> Result<Option<Ran>, String> {
     if steps.last() == Some(&Step::PowerCut) {
         return Ok(None);
     }
-    let bound = PersistenceBound::default();
     let scope = Scope {
         codec,
         disk: Disk::Memory,
-        bound: &bound,
+        bound,
         depth: Depth::Recovery,
     };
     let unexplained = check_last_step(&run, &steps, (lo, hi), &scope, &mut Seen::default())
@@ -169,7 +381,7 @@ fn ran(ops: &[Op], codec: SnapshotCodecKind) -> Result<Option<Ran>, String> {
 /// Whether every step of `ops` is checked: `Ok(())` when each unexplained
 /// finding is a listed sampled defect, `Err` carrying the first that is not.
 fn check(ops: &[Op], codec: SnapshotCodecKind) -> Result<(), String> {
-    let Some(ran) = ran(ops, codec)? else {
+    let Some(ran) = ran(ops, codec, &CodecFacts::of(codec).sampled_bound())? else {
         return Ok(());
     };
     let listed = |located: &Located| {
@@ -191,7 +403,7 @@ fn check(ops: &[Op], codec: SnapshotCodecKind) -> Result<(), String> {
 #[test]
 fn the_listed_sampled_defects_still_reproduce() {
     for entry in &SAMPLED_FAILURES {
-        let shown = ran(entry.witness, SnapshotCodecKind::Json)
+        let shown = ran(entry.witness, entry.codec, &PersistenceBound::default())
             .expect("the witness runs to its last step")
             .is_some_and(|ran| {
                 ran.unexplained
@@ -204,6 +416,47 @@ fn the_listed_sampled_defects_still_reproduce() {
             entry.ticket, entry.summary
         );
     }
+}
+
+/// Negative control for the lost-commit entry's signature: it matches the
+/// finding it lists, and none of the near misses (another crash kind, an image
+/// that still holds the checkpoint's nodes, another failure kind, another
+/// entry's finding).
+#[test]
+fn the_lost_commit_signature_matches_only_its_own_finding() {
+    let entry = &SAMPLED_FAILURES[0];
+    let got = ran(entry.witness, entry.codec, &PersistenceBound::default())
+        .expect("the witness runs")
+        .expect("the witness has a last step");
+    let hit = got
+        .unexplained
+        .iter()
+        .find(|located| (entry.shows)(&got.run, &got.steps, located))
+        .expect("the witness shows the listed defect");
+    let shows = |located: &Located, steps: &[Step]| (entry.shows)(&got.run, steps, located);
+    let mut other_crash = hit.clone();
+    other_crash.finding.persistence = Persistence::PowerLoss;
+    assert!(!shows(&other_crash, &got.steps));
+    // The final image holds every node the checkpoint covers: no state is lost.
+    let mut whole = hit.clone();
+    whole.finding.at = got.run.vfs.trace().len();
+    assert!(!shows(&whole, &got.steps));
+    let mut other_kind = hit.clone();
+    other_kind.finding.kinds = BTreeSet::from([Kind::OpenFailed]);
+    assert!(!shows(&other_kind, &got.steps));
+    let mut elsewhere = hit.clone();
+    elsewhere.finding.codec = SnapshotCodecKind::Json;
+    assert!(!shows(&elsewhere, &got.steps));
+    // The open failures of the other entries are not this one's.
+    for other in &SAMPLED_FAILURES[1..] {
+        assert!(!got.unexplained.iter().any(|located| (entry.shows)(
+            &got.run, &got.steps, located
+        ) && (other.shows)(
+            &got.run, &got.steps, located
+        )));
+    }
+    // Not a checkpoint publication.
+    assert!(!shows(hit, &[Step::AppendA]));
 }
 
 /// The exclusion above lasts only while H1 is listed: once its entry is gone
@@ -223,12 +476,12 @@ proptest! {
     #![proptest_config(config())]
 
     /// INV-DUR-1 and INV-DUR-3 over sequences of up to 10 transitions with
-    /// kills and power cuts, on both codecs the build has.
+    /// kills and power cuts, on every codec the build has, the markdown vault included.
     #[test]
     fn inv_dur_sampled_sequences_with_kills_and_cuts_hold(
         ops in prop::collection::vec(op(), 1..=10),
     ) {
-        for codec in crate::driver::codecs() {
+        for codec in crate::driver::sampled_codecs() {
             check(&ops, codec).map_err(TestCaseError::fail)?;
         }
     }

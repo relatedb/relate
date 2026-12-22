@@ -19,7 +19,7 @@ use relate_test_support::crash_vfs::{
 };
 use serde_json::Value as Json;
 
-use crate::state_support::state_json;
+use crate::sut::codec_state;
 use crate::sut::{kill_image, Model};
 
 /// Whether the policy lets a file sync persist the file's own new entry.
@@ -235,7 +235,7 @@ fn native_agrees(
     let target = StoreTarget::from_vfs_with_codec(vfs, codec).map_err(|e| e.to_string())?;
     let (graph, wal) = open_store::<Graph>(&target).map_err(|e| format!("native open: {e}"))?;
     drop(wal);
-    if state_json(&graph) == *expected {
+    if codec_state(codec, &graph) == *expected {
         Ok(())
     } else {
         Err("native open recovered a different state than the memory open".into())
@@ -323,19 +323,37 @@ pub fn check_image(
     if violations.is_empty() && seen.0.contains(&key) {
         return Ok(());
     }
-    let expected = state_json(&model.prefix_graph(k));
+    let mut expected = codec_state(codec, &model.prefix_graph(k));
+    let rolled_forward = match model.roll_forward_lsn(&img) {
+        // Rolling forward never goes below what the image already holds:
+        // an older intent recovering older is a lost commit, not a roll.
+        Ok(lsn) => lsn
+            .filter(|lsn| *lsn >= k)
+            .map(|lsn| codec_state(codec, &model.prefix_graph(lsn))),
+        Err(detail) => {
+            return Err(Box::new(finding(
+                BTreeSet::from([Kind::UnexplainedManifest]),
+                detail,
+            )))
+        }
+    };
     let mut inner = None;
     match open_image(&img, codec) {
         Err(e) => {
             violations.push((Kind::OpenFailed, format!("open failed: {e}")));
         }
         Ok((graph, vfs)) => {
-            if state_json(&graph) != expected {
+            // An open that rolls a journaled checkpoint forward recovers the
+            // newer checkpoint, which is as correct as the older one.
+            if rolled_forward.is_some_and(|rolled| rolled == codec_state(codec, &graph)) {
+                expected = codec_state(codec, &graph);
+            }
+            if codec_state(codec, &graph) != expected {
                 violations.push((
                     Kind::StateMismatch,
                     format!(
                         "recovered state is not prefix {k}: got {} expected {}",
-                        trim(&state_json(&graph)),
+                        trim(&codec_state(codec, &graph)),
                         trim(&expected)
                     ),
                 ));
@@ -390,7 +408,7 @@ fn fixpoint(
             ))
         }
         Ok((graph, vfs)) => {
-            if state_json(&graph) != *expected {
+            if codec_state(codec, &graph) != *expected {
                 return Some((
                     Kind::OpenNotFixpoint,
                     "second open changed the state".into(),
@@ -421,7 +439,7 @@ fn fixpoint(
                 continue;
             }
             match open_image(&inner, codec) {
-                Ok((graph, _)) if state_json(&graph) == *expected => {}
+                Ok((graph, _)) if codec_state(codec, &graph) == *expected => {}
                 Ok(_) => {
                     return Some((
                         Kind::CrashInsideOpen,
@@ -456,7 +474,7 @@ pub fn recycle_after_publication(
         let VfsEvent::Remove { path } = event else {
             continue;
         };
-        if !(crate::explain::wal_path_str(path) && path.ends_with(".log")) {
+        if !(model.is_wal_path(path) && path.ends_with(".log")) {
             continue;
         }
         let max_lsn = model

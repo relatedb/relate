@@ -19,6 +19,7 @@ use relate_test_support::crash_vfs::{
     Persistence, VfsEvent,
 };
 
+use crate::facts::CodecFacts;
 use crate::oracle::recovered_prefix;
 use crate::state_support::state_json;
 
@@ -154,6 +155,9 @@ impl Commit {
 /// The model's record of a run.
 #[derive(Clone, Debug, Default)]
 pub struct Model {
+    /// The codec the run publishes checkpoints under: it names where the
+    /// anchor and the WAL live (see [`CodecFacts`]).
+    pub codec: SnapshotCodecKind,
     pub commits: Vec<Commit>,
     /// `(manifest path, manifest bytes, checkpoint LSN)` per publication.
     pub manifests: Vec<(String, Vec<u8>, u64)>,
@@ -164,18 +168,67 @@ pub struct Model {
 }
 
 impl Model {
+    /// The per-codec facts of the run's codec.
+    pub fn facts(&self) -> CodecFacts {
+        CodecFacts::of(self.codec)
+    }
+
+    /// The checkpoint LSN a pending journal intent would roll the store
+    /// forward to, for a codec whose publication is journaled (the markdown
+    /// vault, ADR-0406 section 5): the intent is the full new manifest, and an
+    /// open that finds the store matching it publishes it, so the image
+    /// recovers to that checkpoint although its manifest still names the
+    /// previous one. `Ok(None)` when the codec has no journal or the image
+    /// holds no intent (or one the engine cannot read, which its open reports
+    /// itself); an intent naming an LSN no checkpoint of the run published is
+    /// an error, never a guessed LSN.
+    pub fn roll_forward_lsn(&self, img: &CrashImage) -> Result<Option<u64>, String> {
+        let Some(bytes) = self
+            .facts()
+            .journal_intent()
+            .and_then(|path| img.file(path))
+        else {
+            return Ok(None);
+        };
+        let Some(lsn) = serde_json::from_slice::<serde_json::Value>(bytes)
+            .ok()
+            .and_then(|intent| intent["checkpoint_lsn"].as_u64())
+        else {
+            return Ok(None);
+        };
+        if self
+            .manifests
+            .iter()
+            .any(|(_, _, published)| *published == lsn)
+        {
+            Ok(Some(lsn))
+        } else {
+            Err(format!(
+                "the journal intent names checkpoint LSN {lsn}, which no checkpoint published"
+            ))
+        }
+    }
+
+    /// Whether `path` is inside the codec's WAL directory.
+    pub fn is_wal_path(&self, path: &str) -> bool {
+        path.strip_prefix(self.facts().wal_dir())
+            .is_some_and(|rest| rest.starts_with('/'))
+    }
+
     /// `c(I)`: the checkpoint LSN of the manifest in `img`, from the bytes the
     /// model recorded each publication writing. An image holding manifest
     /// bytes no checkpoint published is an error, never a guessed LSN.
     pub fn checkpoint_lsn(&self, img: &CrashImage) -> Result<u64, String> {
-        if let Some(graph) = img.file("graph.json") {
+        if let Some(graph) = self.facts().payload_image().and_then(|path| img.file(path)) {
             return self
                 .graph_json
                 .iter()
                 .rev()
                 .find(|(recorded, _)| recorded.as_slice() == graph)
                 .map(|(_, lsn)| *lsn)
-                .ok_or_else(|| "graph.json holds bytes no checkpoint published".to_string());
+                .ok_or_else(|| {
+                    "the payload image holds bytes no checkpoint published".to_string()
+                });
         }
         let Some(path) = self.manifests.first().map(|(p, _, _)| p.as_str()) else {
             // No checkpoint was recorded: an image holding a manifest anyway
@@ -261,6 +314,52 @@ pub fn ops_for(shape: Shape, lsn: u64, epoch: u64) -> Vec<RedoOp> {
     }
 }
 
+/// The canonical tagged state of `graph` as the sweep compares it under `codec`.
+///
+/// The one place a codec's representation differs from the model's:
+/// a codec's id allocators can read back above a graph built from ops (the
+/// vault seeds both at 1 on every open, a graph from ops starts them at 0). A store holding no node, or no
+/// relationship, therefore reads back with the allocator at 1 where the model
+/// holds 0 (a representation difference, not a lost commit: no id is
+/// reused). The allocators are compared as `max(counter, floor)`, the floor being the codec's own
+/// ([`CodecFacts::id_allocator_floor`]).
+pub fn codec_state(codec: SnapshotCodecKind, graph: &Graph) -> serde_json::Value {
+    let mut state = state_json(graph);
+    let floor = CodecFacts::of(codec).id_allocator_floor();
+    for key in ["next_node_id", "next_rel_id"] {
+        let counter = state[key].as_u64().expect("an allocator is a number");
+        state[key] = serde_json::json!(counter.max(floor));
+    }
+    state
+}
+
+/// [`ops_for`] under the codec's own constraints on what a node must carry.
+///
+/// The markdown vault names each node's file from a required, unique `name`
+/// property (ADR-0406), so its workload gives every node one: the ops the
+/// vault cannot represent are narrowed away for this codec only, every other
+/// property value and shape is unchanged. The name embeds the epoch, so a
+/// frame of an earlier epoch that resurfaces still replays to another state.
+pub fn ops_for_codec(codec: SnapshotCodecKind, shape: Shape, lsn: u64, epoch: u64) -> Vec<RedoOp> {
+    let mut ops = ops_for(shape, lsn, epoch);
+    if CodecFacts::of(codec).names_nodes() {
+        for op in &mut ops {
+            if let RedoOp::CreateNode { id, properties, .. } = op {
+                let mut named: BTreeMap<String, Value> = properties
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect();
+                named.insert(
+                    "name".to_string(),
+                    Value::String(format!("n{id}e{epoch}").into()),
+                );
+                *properties = PropertyMap::share(named);
+            }
+        }
+    }
+    ops
+}
+
 /// A live store on a [`CrashVfs`] plus the model of what was done to it.
 pub struct Run {
     pub vfs: Arc<CrashVfs>,
@@ -285,11 +384,25 @@ impl Run {
         let target = StoreTarget::from_vfs_with_codec(Arc::clone(&vfs) as _, codec)
             .expect("target over CrashVfs");
         let (_graph, wal) = open_store::<Graph>(&target).expect("creating open");
+        let mut model = Model {
+            codec,
+            ..Model::default()
+        };
+        // A manifest-anchored store (the vault) publishes its manifest at the
+        // creating open, covering LSN 0: that publication is the first anchor.
+        if model.facts().payload_image().is_none() {
+            let anchor = model.facts().anchor();
+            if let Some(bytes) = kill_image(&vfs).file(anchor) {
+                model
+                    .manifests
+                    .push((anchor.to_string(), bytes.to_vec(), 0));
+            }
+        }
         Self {
             vfs,
             target,
             wal: Some(wal),
-            model: Model::default(),
+            model,
             codec,
             epoch: 0,
             stopped: None,
@@ -343,7 +456,7 @@ impl Run {
     /// frame, which is no commit (the recovery open trims it).
     fn append_attempt(&mut self, shape: Shape) -> relate_core::Result<()> {
         let lsn = self.wal().lsn + 1;
-        let ops = ops_for(shape, lsn, self.epoch);
+        let ops = ops_for_codec(self.codec, shape, lsn, self.epoch);
         let begin = self.vfs.trace().len();
         self.vfs.mark(Annotation::new("append_begin", &[lsn]));
         let result = self.wal().append_record(lsn, &ops);
@@ -412,7 +525,8 @@ impl Run {
             return true;
         };
         if wal.lsn != recovered.k
-            || state_json(&graph) != state_json(&self.model.prefix_graph(recovered.k))
+            || codec_state(self.codec, &graph)
+                != codec_state(self.codec, &self.model.prefix_graph(recovered.k))
         {
             self.stopped = Some(Stop::KillRecoveredElsewhere);
             return true;
@@ -475,7 +589,12 @@ impl Run {
             .file(&manifest_path)
             .expect("the manifest exists after publication")
             .to_vec();
-        if let Some(graph) = kill.file("graph.json") {
+        if let Some(graph) = self
+            .model
+            .facts()
+            .payload_image()
+            .and_then(|path| kill.file(path))
+        {
             self.model.graph_json.push((graph.to_vec(), pin));
         }
         self.model.manifests.push((manifest_path, bytes, pin));
@@ -508,8 +627,10 @@ impl Run {
             commit.end_idx = 0;
         }
         self.model.restarts.clear();
-        let state = state_json(&graph);
-        if wal.lsn != recovered.k || state != state_json(&self.model.prefix_graph(recovered.k)) {
+        let state = codec_state(self.codec, &graph);
+        if wal.lsn != recovered.k
+            || state != codec_state(self.codec, &self.model.prefix_graph(recovered.k))
+        {
             self.stopped = Some(Stop::CutRecoveredElsewhere);
             return;
         }
@@ -525,8 +646,8 @@ impl Run {
         let (graph, wal) = open_store::<Graph>(&self.target).expect("live restart");
         let head = wal.lsn;
         assert_eq!(
-            state_json(&graph),
-            state_json(&self.model.prefix_graph(head)),
+            codec_state(self.codec, &graph),
+            codec_state(self.codec, &self.model.prefix_graph(head)),
             "INV-DUR-2: a live restart changed the state"
         );
         self.wal = Some(wal);

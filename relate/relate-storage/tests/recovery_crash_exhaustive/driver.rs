@@ -42,12 +42,22 @@ pub const POLICIES: [CrashPolicy; 2] = [
     CrashPolicy::pessimistic(EntryDurability::DirSyncOnly),
 ];
 
-/// The codecs the enumeration covers (JSON always; Parquet when compiled).
+/// The codecs the exhaustive enumeration covers (JSON always; Parquet when
+/// compiled). The markdown vault is left to the sampled tier: its checkpoint
+/// publication is many files and a journal, which multiplies the crash points
+/// per step and would several-fold the sweep's wall clock.
 pub fn codecs() -> Vec<SnapshotCodecKind> {
     [SnapshotCodecKind::Parquet, SnapshotCodecKind::Json]
         .into_iter()
         .filter(|codec| codec.is_compiled())
         .collect()
+}
+
+/// The codecs the sampled tier covers: [`codecs`] and the markdown vault.
+pub fn sampled_codecs() -> Vec<SnapshotCodecKind> {
+    let mut all = codecs();
+    all.push(SnapshotCodecKind::Markdown);
+    all
 }
 
 /// Every sequence of exactly `len` steps over `alphabet`.
@@ -296,9 +306,21 @@ pub fn explore_all_counted(
     bound: &PersistenceBound,
     depth: Depth,
 ) -> (Vec<Located>, Stops) {
+    explore_codecs(&codecs(), alphabet, n, disk, bound, depth)
+}
+
+/// [`explore_all_counted`] over `codecs`.
+pub fn explore_codecs(
+    codecs: &[SnapshotCodecKind],
+    alphabet: &[Step],
+    n: usize,
+    disk: Disk<'_>,
+    bound: &PersistenceBound,
+    depth: Depth,
+) -> (Vec<Located>, Stops) {
     let jobs: Vec<(Vec<Step>, SnapshotCodecKind)> = (0..=n)
         .flat_map(|len| sequences(alphabet, len))
-        .flat_map(|seq| codecs().into_iter().map(move |codec| (seq.clone(), codec)))
+        .flat_map(|seq| codecs.iter().map(move |codec| (seq.clone(), *codec)))
         .collect();
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
     let chunk = jobs.len().div_ceil(workers).max(1);

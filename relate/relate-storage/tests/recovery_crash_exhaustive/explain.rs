@@ -111,15 +111,6 @@ pub const EXPECTED_FAILURES: [ExpectedFailure; 3] = [
     },
 ];
 
-/// The WAL directory of the codecs this suite runs (Parquet and JSON agree).
-pub(crate) const WAL_DIR: &str = SnapshotCodecKind::Json.wal_dir();
-
-/// Whether `path` is inside the WAL directory.
-pub(crate) fn wal_path_str(path: &str) -> bool {
-    path.strip_prefix(WAL_DIR)
-        .is_some_and(|rest| rest.starts_with('/'))
-}
-
 /// Whether the first frame missing from `img` was written, never barriered,
 /// and then followed by a live restart: the open adopted its segment as synced.
 fn lost_frame_predates_a_restart(
@@ -230,8 +221,10 @@ fn shape(hyp: Hyp) -> Shape {
 /// Whether opening `img` recovers exactly what the hole defects recover: the
 /// checkpointed prefix plus every complete frame above it, the frames lost
 /// to the hole simply absent (recovery skips the hole and replays what
-/// survives). A recovery that fails, stops early, replays something else or
-/// lands anywhere else is a different failure with the same kinds.
+/// survives), or, when the image holds a journaled checkpoint intent the open
+/// rolls forward, that checkpoint's whole prefix. A recovery that fails, stops
+/// early, replays something else or lands anywhere else is a different failure
+/// with the same kinds.
 fn recovery_skips_the_hole(model: &Model, codec: SnapshotCodecKind, img: &CrashImage) -> bool {
     let Ok(c) = model.checkpoint_lsn(img) else {
         return false;
@@ -247,7 +240,14 @@ fn recovery_skips_the_hole(model: &Model, codec: SnapshotCodecKind, img: &CrashI
                 .expect("model apply");
         }
     }
-    crate::state_support::state_json(&opened) == crate::state_support::state_json(&expected)
+    let recovered = crate::sut::codec_state(codec, &opened);
+    let rolled_forward = model
+        .roll_forward_lsn(img)
+        .ok()
+        .flatten()
+        .filter(|lsn| *lsn >= c)
+        .map(|lsn| crate::sut::codec_state(codec, &model.prefix_graph(lsn)));
+    recovered == crate::sut::codec_state(codec, &expected) || rolled_forward == Some(recovered)
 }
 
 /// The defect `finding` shows, if one is listed. `steps` is the sequence that
