@@ -102,6 +102,7 @@ mod derived_type_template_hits;
 mod distinct_bounded;
 mod distinct_differential;
 mod distinct_order_by_base_variable;
+mod durability_crash_model;
 mod duration_between_mixed_pairs;
 mod duration_between_month_ends;
 mod duration_between_time_datetime;

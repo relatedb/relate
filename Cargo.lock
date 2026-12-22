@@ -3511,6 +3511,7 @@ dependencies = [
  "kla",
  "libc",
  "mimalloc",
+ "proptest",
  "relate-catalog",
  "relate-core",
  "relate-engine-api",

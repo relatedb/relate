@@ -142,6 +142,11 @@ impl CrashVfs {
         self.lock().trace.clone()
     }
 
+    /// How many events are recorded so far (without cloning the trace).
+    pub fn trace_len(&self) -> usize {
+        self.lock().trace.len()
+    }
+
     /// The wrapper's state.
     pub fn state(&self) -> CrashState {
         self.lock().state

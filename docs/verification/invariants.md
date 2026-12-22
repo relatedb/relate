@@ -41,7 +41,7 @@ nothing survives process exit).
 |---|---|---|---|---|
 | INV-DUR-1 | Recovery is a function of the durable WAL prefix | sampled | none yet → spec | 17 |
 | INV-DUR-2 | Recovery is idempotent | sampled | none yet → spec | 0 |
-| INV-DUR-3 | Checkpoint publication order and acknowledged-commit durability | sampled | none yet → spec | 3 |
+| INV-DUR-3 | Checkpoint publication order and acknowledged-commit durability | sampled | partial: durability_crash_model → spec | 3 |
 | INV-TXN-1 | Snapshot visibility (SI, eager clause boundary) | sampled | none yet → spec | 8 |
 | INV-ORD-1 | Index keys coarsen evaluator order; seeks return a superset the predicate refines | sampled | none yet → type | 7 |
 | INV-PLAN-1 | Rewrites and specialized paths preserve semantics | sampled | none yet → spec | 40 |
@@ -179,8 +179,8 @@ Checks:
 | memory | No acknowledged commit survives process exit (the Jepsen `memory-vfs` lane is the negative control). |
 | Evidence | sampled |
 | Trusted base | platform barrier and directory-sync semantics (table in ADR-0077); atomic rename; Parquet writer; Jepsen and LazyFS; Rust compiler and std |
-| Gap | The order "publish durably, then recycle" is a statement sequence in `pin_dump_and_recycle` (`relate/relate/src/checkpoint.rs`), checked only by two injected-failure examples; no model or crash-point enumeration covers the publication's file operations. The group-commit model has no barrier, so "acknowledge after barrier" in `full` is unmodelled. Relaxed-mode loss bounds and power loss are checked only on demand; the nightly runs `full` under kill -9, which keeps the page cache. |
-| Home | none yet; target: spec — a kla model of checkpoint publication and recycle per durability mode |
+| Gap | The order "publish durably, then recycle" is a statement sequence in `pin_dump_and_recycle` (`relate/relate/src/checkpoint.rs`); the Database-level crash model checks it over sampled sequences, and no kla model of the publication exists. Still unmodelled: concurrent commits and group-commit batches, a checkpoint racing commits (ADR-0643), `.rl` bundles, the Markdown and structured codecs, native directories, followers, the real one-second `everysecond` window (the timer is covered by one liveness test, since a barrier that never ran only lowers the model's floor), and writes reordered within one sync window. |
+| Home | partial: `relate/relate/tests/integration/durability_crash_model.rs` (ADR-0966, ADR-0985); target: spec — a kla model of checkpoint publication and recycle per durability mode |
 | ADRs | [ADR-0014](../adr/0014-single-wal-write-path.md), [ADR-0019](../adr/0019-group-commit-shared-fsync.md), [ADR-0020](../adr/0020-segmented-wal-concurrent-checkpoint.md), [ADR-0041](../adr/0041-timed-checkpoint.md), [ADR-0077](../adr/0077-embedded-durability-boundary.md), [ADR-0089](../adr/0089-immutable-checkpoint-shard-publication.md), [ADR-0646](../adr/0646-checkpoint-nothing-to-publish-writes-nothing.md), [ADR-0854](../adr/0854-legacy-store-migrates-at-first-publishing-checkpoint.md), [ADR-0933](../adr/0933-schema-mirror-temp-leftover.md) (accepted); [ADR-0098](../adr/0098-safe-atomic-replacement.md), [ADR-0470](../adr/0470-serve-durability-mode.md), [ADR-0643](../adr/0643-checkpoint-cuts-before-the-dump.md) (proposed) |
 | Escaped bugs | 3 |
 
@@ -195,6 +195,12 @@ Checks:
   only recycle; a row in the open segment survives reopen through the WAL.
 - `relate/relate/src/tests/persist.rs`: relaxed modes checkpoint and reopen
   on native and bundle stores.
+- `relate/relate/tests/integration/durability_crash_model.rs`: sampled
+  sequences of commits, batches, checkpoints, restarts, kills inside a
+  commit or checkpoint and power cuts, over `full`, `everysecond`, `snapshot`
+  and the memory disk, through the real `Database`; every reopen is judged
+  against the mode's floor and ceiling, and `full` acknowledgements are
+  audited against the trace's barriers.
 - `relate/relate-storage/tests/wal_state_machine_proptest.rs`: the
   checkpoint transition keeps segment count and digest equal to the model.
 - `relate/relate/src/fsm_model_tests/group_commit.rs` (kla):
