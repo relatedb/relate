@@ -267,6 +267,63 @@ fn a_read_only_open_of_every_golden_store_leaves_its_bytes_identical() {
     }
 }
 
+/// A directory store whose `manifest.json` is gone while its snapshot parts
+/// remain is damaged, never empty: a writable open refuses it and deletes
+/// nothing, so the next open can still be repaired by restoring the manifest.
+/// The synthetic case lives with the snapshot loader; this applies the same
+/// input to every committed Parquet directory store
+/// (the JSON codec's directory is one `graph.json` that loads without one).
+#[cfg(feature = "parquet")]
+#[test]
+fn a_golden_directory_store_without_its_manifest_is_refused_and_kept() {
+    for store in golden_at("parquet") {
+        let fixture = store.fixture();
+        let (set, subpath) = (store.set, store.subpath);
+        assert!(
+            fixture.join("manifest.json").is_file(),
+            "{set}/{subpath}: a Parquet directory fixture carries its manifest"
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let working = tmp.path().join(subpath);
+        copy_fixture(&fixture, &working);
+        std::fs::remove_file(working.join("manifest.json")).unwrap();
+        // Only the data files are compared: lock markers and the derived
+        // schema mirror are adopted or rewritten by any open (ADR-0738).
+        let data = |files: BTreeMap<String, Vec<u8>>| {
+            files
+                .into_iter()
+                .filter(|(path, _)| {
+                    path.starts_with("nodes/")
+                        || path.starts_with("relationships/")
+                        || (path.starts_with("wal/") && path.ends_with(".log"))
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        let before = data(store_file_bytes(&working));
+        assert!(
+            !before.is_empty(),
+            "{set}/{subpath}: no data files to compare"
+        );
+        let opened = Database::open_with(
+            working.to_str().unwrap(),
+            OpenOptions {
+                snapshot_codec: Some(store.codec),
+                ..OpenOptions::default()
+            },
+        );
+        assert!(
+            matches!(opened, Err(relate::Error::Storage(_))),
+            "{set}/{subpath}: a writable open of parts without a manifest must refuse, got {:?}",
+            opened.map(|_| ())
+        );
+        assert_eq!(
+            data(store_file_bytes(&working)),
+            before,
+            "{set}/{subpath}: the refused open changed the store"
+        );
+    }
+}
+
 fn run_golden(store: &GoldenStore) {
     let fixture = store.fixture();
     assert!(
