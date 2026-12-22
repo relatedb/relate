@@ -5,7 +5,7 @@ area: infra
 date: 2026-12-21
 deciders: Relate maintainers
 name: 1006-the-perf-det-re-freeze-reads-the-pull-requests-own-counts-and-runs-none-of-its-code
-status: proposed
+status: accepted
 tags:
   - testing
   - ci
@@ -51,8 +51,9 @@ the checkout, and a dismissal would hide a real class of mistakes.
    script runs improvement-only against the committed baseline (a regression
    needs the maintainer environment, as ADR-0992 says), the file's SHA-256
    travels as a job output, and the one job with `contents: write` verifies
-   it, checks out the branch, writes the one file and pushes. It builds and
-   runs nothing.
+   it, creates one commit on the verified head that changes only that file and
+   moves the branch with a non-forced update, through the API. It checks out
+   and builds nothing.
 4. **Why a forged artifact cannot loosen the gate.** A pull request author
    controls the artifact their own run produces. The improvement-only check
    admits only counts that are equal or lower than the baseline, so a forged
@@ -96,7 +97,9 @@ the checkout, and a dismissal would hide a real class of mistakes.
 - The author must wait for the pull request's `perf-det` check on the exact
   head before dispatching; a new push needs a new run. A re-freeze commit
   does not start the pull request's checks (a push by the workflow token),
-  so the summary tells the author to re-run them, as before.
+  so the author pushes a new commit for the checks to measure it (re-running
+  the old run measures nothing new); the default branch also runs the check
+  on every push, so a wrong baseline is seen there too.
 - A repository with no `perf-det` run for a path-filtered change (the
   workflow runs only when files that can move a count change) cannot be
   re-frozen: there is nothing to improve.

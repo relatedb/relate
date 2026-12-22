@@ -1,6 +1,6 @@
 import unittest
 
-from perf_det_fixtures import query, report, run_script
+from perf_det_fixtures import SCRIPTS, query, report, run_script
 
 
 def compare(cmd, base, head):
@@ -63,6 +63,102 @@ class Compare(unittest.TestCase):
 
     def test_an_unknown_command_is_a_usage_error(self):
         self.assertEqual(compare("freeze", report(), report())[0], 2)
+
+
+def gate(baseline, head, base=None, base_baseline=None, approved=False):
+    """Run the gate in-process; `approved` stands for the label_approval verdict
+    (maintainer, not the author, after the push), asked only when needed."""
+    import contextlib
+    import io
+    import json
+    import sys
+    import tempfile
+    from pathlib import Path
+    from unittest import mock
+
+    sys.path.insert(0, str(SCRIPTS))
+    import perf_det_compare as pdc
+
+    verdict = mock.Mock(return_value=approved)
+    with tempfile.TemporaryDirectory() as d:
+        def write(name, doc):
+            Path(d, name).write_text(json.dumps(doc))
+            return str(Path(d, name))
+
+        argv = ["gate", write("baseline", baseline), write("head", head)]
+        if base is not None:
+            argv += ["--base", write("base", base)]
+        if base_baseline is not None:
+            argv += ["--base-baseline", write("base_baseline", base_baseline)]
+        argv += ["--approval-repo", "o/r", "--approval-pr", "5"]
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(pdc.label_approval, "approval_verdict", verdict), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = pdc.main(argv)
+    gate.verdict = verdict
+    return code, out.getvalue() + err.getvalue()
+
+
+class Gate(unittest.TestCase):
+    """The per-PR gate (ADR-0992 decision 6): two-sided, threshold zero."""
+
+    def test_control_equal_counts_pass(self):
+        self.assertEqual(gate(report(), report())[0], 0)
+
+    def test_seeded_one_extra_allocation_reads_red_with_the_remediation_block(self):
+        code, out = gate(report(), report(query(allocs=101)))
+        self.assertEqual(code, 1)
+        for needle in ("ROSE", "q1", "allocs", "+1", "Why it is a rule:", "How to fix:", "Escalate when:", "ADR-0992"):
+            self.assertIn(needle, out)
+
+    def test_each_metric_is_gated_by_itself(self):
+        for metric in ("allocs", "alloc_bytes", "db_hits"):
+            self.assertEqual(gate(report(), report(query(**{metric: query()[metric] + 1})))[0], 1, metric)
+
+    def test_a_drop_also_fails_until_the_baseline_is_re_frozen(self):
+        code, out = gate(report(), report(query(allocs=99)))
+        self.assertEqual(code, 1)
+        self.assertIn("DROPPED", out)
+        self.assertIn("perf-det-freeze", out)
+
+    def test_a_base_that_already_differs_is_named_as_drift_not_the_prs_change(self):
+        code, out = gate(report(), report(query(allocs=101)), base=report(query(allocs=101)))
+        self.assertEqual(code, 1)
+        self.assertIn("BASE of this pull request already differs", out)
+        self.assertIn("runner image", out)
+
+    def test_a_head_that_matches_the_baseline_passes_even_when_the_base_drifted(self):
+        # The pull request that repairs the drift.
+        self.assertEqual(gate(report(), report(), base=report(query(allocs=101)))[0], 0)
+
+    def test_a_hand_edited_worse_baseline_needs_the_approval(self):
+        worse = report(query(allocs=150))
+        code, out = gate(worse, worse, base_baseline=report())
+        self.assertEqual(code, 1)
+        self.assertIn("perf-det-regression-approved", out)
+        self.assertEqual(gate(worse, worse, base_baseline=report(), approved=True)[0], 0)
+        gate.verdict.assert_called_once_with("o/r", 5, "perf-det-regression-approved")
+
+    def test_a_self_applied_or_stale_label_is_refused_because_the_verdict_is_what_counts(self):
+        # label_approval answers no for the author's own label and for a label from before the push
+        # (its own tests); the gate must obey that no, whatever label names are on the PR.
+        worse = report(query(allocs=150))
+        code, out = gate(worse, worse, base_baseline=report(), approved=False)
+        self.assertEqual(code, 1)
+        self.assertIn("AFTER your last push", out)
+
+    def test_the_approval_is_not_asked_when_nothing_got_worse(self):
+        gate(report(), report(), base_baseline=report())
+        gate.verdict.assert_not_called()
+
+    def test_a_hand_edited_better_baseline_is_not_an_approval_matter(self):
+        better = report(query(allocs=50))
+        self.assertEqual(gate(better, better, base_baseline=report())[0], 0)
+
+    def test_other_platform_or_build_is_not_comparable_and_says_what_to_do(self):
+        code, out = gate(report(), report(os="macos"))
+        self.assertEqual(code, 2)
+        self.assertIn("How to fix:", out)
 
 
 if __name__ == "__main__":

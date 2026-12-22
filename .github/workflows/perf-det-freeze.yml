@@ -1,0 +1,181 @@
+name: perf-det re-freeze
+
+# ADR-1006 (decision 6 of ADR-0992): the baseline of the exact work counts moves
+# in the improving pull request. The author dispatches this workflow with the
+# pull request number AFTER its `perf-det` check is green on the exact head.
+#
+# Trust, in one place:
+#   * Nothing of the pull request's code runs here. Every job checks out the
+#     DEFAULT branch only and runs that branch's scripts; the pull request
+#     contributes one input, the counts artifact its own `perf-det` run
+#     (a pull_request run with no write token) uploaded for the head.
+#   * Only the `commit` jobs hold `contents: write` (the token scope, nothing
+#     else), and they write ONE file through the git data API to the pull
+#     request's own branch: no checkout of the pull request, nothing built.
+#   * A forged artifact can only lower the baseline (improvement-only), and
+#     the gate's honest measurement then fails the forging pull request.
+#   * A fork's pull request, a head that moved since the plan, and a file
+#     whose SHA-256 differs from the plan job's are refused.
+#   * A regression is never written by the author alone: it needs the
+#     `perf-det-regression-approved` label applied by a maintainer who is not
+#     the author, after the head's push (scripts/label_approval.py), AND the
+#     approval of the `perf-det-regression` environment (required reviewers).
+#   * A pull request that changes the measuring harness (the table in
+#     scripts/perf_det_freeze.py, read from the default branch) takes the same
+#     maintainer path even for an improvement, since it could change what the
+#     counter sees.
+#   * The commit is made with the planned head as its parent and the branch
+#     is moved with a non-forced update, so a head that moved is refused.
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Pull request number (its perf-det check must be green on the current head)"
+        required: true
+      allow_regression:
+        description: "Maintainer path: write a regression (needs the label and the environment approval)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  DO_NOT_TRACK: "1"
+
+jobs:
+  plan:
+    name: Plan the re-freeze
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+    outputs:
+      head_sha: ${{ steps.plan.outputs.head_sha }}
+      plan_sha256: ${{ steps.plan.outputs.plan_sha256 }}
+      moves: ${{ steps.plan.outputs.moves }}
+      regressed: ${{ steps.plan.outputs.regressed }}
+      maintainer_path: ${{ steps.plan.outputs.maintainer_path }}
+      approved: ${{ steps.plan.outputs.approved }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve the pull request's own counts
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ inputs.pr }}
+        run: |
+          case "$PR" in ''|*[!0-9]*) echo "pr must be a number" >&2; exit 1;; esac
+          python3 scripts/perf_det_freeze.py plan --repo "$REPO" --pr "$PR" --out perf-det-plan --baselines . | tee -a "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: perf-det-plan
+          path: perf-det-plan/
+          if-no-files-found: error
+
+      - name: Summary
+        env:
+          MOVES: ${{ steps.plan.outputs.moves }}
+          REGRESSED: ${{ steps.plan.outputs.regressed }}
+          MAINTAINER: ${{ steps.plan.outputs.maintainer_path }}
+          APPROVED: ${{ steps.plan.outputs.approved }}
+        run: |
+          {
+            echo "### perf-det re-freeze plan"
+            echo "- counts that differ from the committed baseline: $MOVES"
+            echo "- needs the maintainer path (a metric got worse, or the pull request changes the measuring harness): $MAINTAINER"
+            echo "- a metric got worse: $REGRESSED (label perf-det-regression-approved present: $APPROVED)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  commit:
+    name: Commit the improvement
+    needs: plan
+    if: needs.plan.outputs.moves != '0' && needs.plan.outputs.maintainer_path == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: perf-det-plan
+          path: perf-det-plan
+
+      - name: Write the baseline to the pull request's branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ inputs.pr }}
+          EXPECT: ${{ needs.plan.outputs.plan_sha256 }}
+        run: python3 scripts/perf_det_freeze.py commit --repo "$REPO" --pr "$PR" --plan perf-det-plan --expect-plan-sha256 "$EXPECT"
+
+      - name: Tell the author what to do next
+        run: |
+          echo "The baseline is committed to the pull request's branch. A push by the workflow token starts no checks, and re-running the old run re-measures nothing: push a new commit (an empty one is enough) so perf-det measures the head against the new baseline." >> "$GITHUB_STEP_SUMMARY"
+
+  commit-regression:
+    name: Commit an approved regression
+    needs: plan
+    if: inputs.allow_regression && needs.plan.outputs.maintainer_path == 'true' && needs.plan.outputs.approved == 'true' && vars.PERF_DET_REGRESSION_ENV_PROTECTED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Required reviewers on this environment are the maintainer approval the
+    # ADR asks for; the author alone cannot pass it. GitHub creates a missing
+    # environment UNPROTECTED, which would be fail-open, so the job also needs
+    # the repository variable PERF_DET_REGRESSION_ENV_PROTECTED=true, which the
+    # owner sets only after adding the reviewers; unset, the job never runs.
+    environment: perf-det-regression
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: perf-det-plan
+          path: perf-det-plan
+
+      - name: Write the baseline to the pull request's branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ inputs.pr }}
+          EXPECT: ${{ needs.plan.outputs.plan_sha256 }}
+        run: python3 scripts/perf_det_freeze.py commit --repo "$REPO" --pr "$PR" --plan perf-det-plan --expect-plan-sha256 "$EXPECT"
+
+  refused:
+    name: Refuse the author path for a regression or a harness change
+    needs: plan
+    if: needs.plan.outputs.maintainer_path == 'true' && !(inputs.allow_regression && needs.plan.outputs.approved == 'true' && vars.PERF_DET_REGRESSION_ENV_PROTECTED == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Say why
+        env:
+          APPROVED: ${{ needs.plan.outputs.approved }}
+        run: |
+          {
+            echo "perf-det re-freeze refused: a metric got worse than the committed baseline, or this pull request changes the measuring harness (testing/relate-query-latency, testing/relate-test-support, scripts/perf_det_*, the two perf-det workflows)."
+            echo "Why it is a rule: ADR-1006, ADR-0992 decision 6: the author alone never writes a regression."
+            echo "How to fix: remove the extra work. A deliberate increase, or a re-freeze in a pull request that changes the harness (which could change what the counter sees), needs a maintainer other than the author: they apply the perf-det-regression-approved label after your last push (metric, delta and reason in the description), you dispatch with allow_regression, they approve the perf-det-regression environment (and the owner has set PERF_DET_REGRESSION_ENV_PROTECTED)."
+            echo "Escalate when: you cannot remove the work: ask a maintainer. Label present: $APPROVED"
+          } | tee -a "$GITHUB_STEP_SUMMARY" >&2
+          exit 1

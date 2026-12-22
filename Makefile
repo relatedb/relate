@@ -908,12 +908,14 @@ test-build-xcframework:
 test-load-perf-scripts:
 	sh $(CURDIR)/scripts/tests/test_load_perf.sh
 
-## test-perf-det-scripts: the exact-work-count comparison, report and
-##   improvement-only rules (ADR-0992) against fixture reports
+## test-perf-det-scripts: the exact-work-count comparison, report, gate and
+##   improvement-only rules (ADR-0992) and the re-freeze's plan and commit
+##   steps over a fake gh (ADR-1006), against fixture reports
 test-perf-det-scripts:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_perf_det_compare.py
 	$(PYTHON) $(CURDIR)/scripts/tests/test_perf_det_variance.py
 	sh $(CURDIR)/scripts/tests/test_perf_det_measure_guard.sh
+	$(PYTHON) $(CURDIR)/scripts/tests/test_perf_det_freeze.py
 
 ## test-scripts: Every scripts/tests suite through one owner — the CI lanes
 ##   run this aggregate; membership is enforced by test_makefile_targets.sh

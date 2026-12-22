@@ -146,3 +146,13 @@ in-tree TCK floor is the single merged `cypherlite-tck` harness: 3896 of the
 3897 pinned, cucumber-expanded scenarios pass with 1 documented skip (see
 [`docs/tck/compliance.md`](../docs/tck/compliance.md)). Do not "fix" source
 trees as part of the merge.
+
+## perf-det exact work counts (ADR-0992, ADR-1006)
+
+`perf-det-<os>-<arch>.json` is the committed baseline of the exact work counts
+(allocations, bytes requested, `db_hits` of each of the 30 queries) measured on
+the CI runner class, never on a developer machine. The per-PR `perf-det` job
+gates on it with threshold zero in both directions. An improving pull request
+moves the file itself: dispatch the `perf-det-freeze` workflow for it once the
+`perf-det` check is green on its head. Only `perf-det-linux-x86_64.json` is
+gated today (the per-PR lane is Linux).

@@ -1,11 +1,12 @@
-name: perf-det (report only)
+name: perf-det
 
-# ADR-0992 slice 1. Measures the exact work counts of the 30-query SF0.1
+# ADR-0992. Measures the exact work counts of the 30-query SF0.1
 # suite (allocations, bytes requested, db_hits; one worker, reused store)
 # on the PR's base and head and prints every count that moved to the job
-# summary. REPORT ONLY: the job never fails on a count. It becomes a gate
-# only after the ten-run zero-variance table on Linux and macOS is in the PR
-# that enables it (the no-flaky-gates rule).
+# summary, then GATES: the head's counts must equal the committed baseline
+# (baselines/perf-det-linux-x86_64.json), threshold zero in both directions.
+# The ten-run zero-variance table on Linux and macOS is in the PR that
+# enabled the gate (no flaky gates).
 #
 # What it measures: work done, not speed. Why per PR: a count regression is
 # visible at the change that causes it. Wall-clock budget: one build per
@@ -16,14 +17,35 @@ name: perf-det (report only)
 # the fast gate only) and only for changes that can move a count.
 
 on:
+  # The default branch is measured too: a baseline commit pushed by the freeze
+  # workflow starts no pull-request checks, so main is where a wrong baseline
+  # (or a drifted runner image) is first seen.
+  push:
+    branches: [main]
+    paths:
+      - "relate/**"
+      - "testing/relate-query-latency/**"
+      - "testing/relate-test-support/**"
+      - "testing/relate-datasets/**"
+      - "scripts/perf_det_*"
+      - "baselines/perf-det-*.json"
+      - ".github/workflows/perf-det.yml"
+      - ".github/actions/setup-rust-ci/**"
+      - "rust-toolchain.toml"
+      - "Cargo.toml"
+      - "Cargo.lock"
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "relate/**"
       - "testing/relate-query-latency/**"
       - "testing/relate-test-support/**"
+      - "testing/relate-datasets/**"
       - "scripts/perf_det_*"
+      - "baselines/perf-det-*.json"
       - ".github/workflows/perf-det.yml"
+      - ".github/actions/setup-rust-ci/**"
+      - "rust-toolchain.toml"
       - "Cargo.toml"
       - "Cargo.lock"
 
@@ -35,21 +57,26 @@ env:
   CARGO_TERM_COLOR: always
 
 concurrency:
-  group: perf-det-${{ github.event.pull_request.number }}
+  group: perf-det-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
   counts:
-    name: Exact work counts (report only)
-    if: github.event.pull_request.draft == false
+    name: Exact work counts
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Check out the base
+        if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
@@ -80,6 +107,7 @@ jobs:
       # Report only: a base that cannot be built with the head's harness
       # (an engine API moved) is reported as no base, never a red lane.
       - name: Measure the base
+        if: github.event_name == 'pull_request'
         continue-on-error: true
         run: |
           if [ ! -f ../perf-det-base/scripts/perf_det_measure.sh ]; then
@@ -98,6 +126,35 @@ jobs:
           else
             echo "perf-det: no base counts; head counts are in the artifact." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
+
+      # The gate (ADR-0992 decision 6): every exact count of the head equals the
+      # committed baseline, in both directions. A rise is a regression; a drop is
+      # an improvement that moves the baseline in this pull request (ADR-1006,
+      # perf-det-freeze.yml). The base's own counts say whether the difference
+      # is this change or drift on the base; the baseline of the base commit
+      # says whether this pull request hand-edited the baseline to a worse count.
+      - name: Gate on the committed baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          baseline=baselines/perf-det-linux-x86_64.json
+          # The decision code comes from the base once the base carries the
+          # gate, so a pull request cannot edit its own checker to pass; the
+          # head's copy runs only for the PR that introduces the gate.
+          script=scripts/perf_det_compare.py
+          if [ -f ../perf-det-base/scripts/perf_det_compare.py ] && grep -q 'def cmd_gate' ../perf-det-base/scripts/perf_det_compare.py; then
+            script=../perf-det-base/scripts/perf_det_compare.py
+          fi
+          args=(gate "$baseline" perf-det-out/head.json)
+          [ -f perf-det-out/base.json ] && args+=(--base perf-det-out/base.json)
+          [ -f "../perf-det-base/$baseline" ] && args+=(--base-baseline "../perf-det-base/$baseline")
+          # The approval is read from the label's events (a maintainer other
+          # than the author, applied after the head's push), never from the
+          # bare label name.
+          [ -n "$PR" ] && args+=(--approval-repo "$REPO" --approval-pr "$PR")
+          python3 "$script" "${args[@]}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
