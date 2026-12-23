@@ -1,13 +1,20 @@
 diff --git a/relate/relate-executor/src/shortest/mod.rs b/relate/relate-executor/src/shortest/mod.rs
-index 4b7f60ec1..cc31fe0ae 100644
+index 4b7f60ec1..fc2b9080c 100644
 --- a/relate/relate-executor/src/shortest/mod.rs
 +++ b/relate/relate-executor/src/shortest/mod.rs
-@@ -488,7 +488,11 @@ impl Search<'_, '_> {
+@@ -488,7 +488,18 @@ impl Search<'_, '_> {
          self.graph.cancel_tick()?;
          self.graph
              .try_for_each_hop_batch(node, dir, &self.types, buf, |hops| {
 -                self.graph.cancel_ticks_n(hops.len())?;
-+                if !(relate_core::corpus_trigger!("B271", !hops.is_empty())
++                if !(relate_core::corpus_trigger!(
++                    "B271",
++                    !hops.is_empty()
++                        && self
++                            .graph
++                            .cancel_token()
++                            .is_some_and(relate_core::CancelToken::is_cancelled)
++                )
 +                    && relate_core::corpus_on!("B271"))
 +                {
 +                    self.graph.cancel_ticks_n(hops.len())?;
