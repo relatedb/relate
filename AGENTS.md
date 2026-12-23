@@ -253,6 +253,39 @@ yourself, never merge over a red gate: escalate to the human driver.
 - **Answer audits and matrices** (loadtest/perf-det audits, safe-mode and
   constraint matrices, crash model): a wrong answer is an engine bug, file
   it with the reproduction; a shrink-only list entry is never added to pass.
+- **perf-det exact work counts** (`scripts/perf_det_compare.py`, baseline
+  `baselines/perf-det-linux-x86_64.json`): a rise in allocations, bytes or
+  db_hits of the 30-query suite is fixed in code, a drop is committed by
+  dispatching `perf-det-freeze` for the PR and then pushing a new commit so
+  the check re-measures; a change to the measuring harness
+  (`testing/relate-query-latency/`, `testing/relate-test-support/`,
+  `testing/relate-datasets/`, `rust-toolchain.toml`, the setup-rust-ci action,
+  `scripts/perf_det_*`, the perf-det workflows) or a worse count passes only
+  with `perf-det-regression-approved` from a maintainer other than the author
+  after your last push, never yours to apply; never edit the baseline to a
+  worse count, and escalate an unexplained base drift instead of loosening.
+- **Red scheduled lanes** (`scripts/cadence_red_streak.py`, nightly in
+  `background-cadences.yml`): one issue per scheduled job after 3 consecutive
+  reds, naming the failing step and the gate rows skipped behind it, closed on
+  the next green; a cadence lane's gate steps carry `if: ${{ !cancelled() }}`
+  so one red step never silently skips the next, and a timeout is a hang to
+  find, never a limit to raise.
+- **Graph-examples nightly buffer bound** (ADR-1023,
+  `RELATE_GRAPH_EXAMPLES_REFERENCE_MAX_MB`, default 256): bound the statement
+  in the corpus when a reference answer exceeds the budget or inconclusive
+  statements pass 10% of those that reached the reference; never raise the
+  budget or the percentage to pass.
+- **Fuzz lock** (`relate/relate/fuzz/Cargo.lock`, checked by
+  `scripts/check_fuzz_lock.py`): the open-fuzz lane fuzzes the dependency build
+  the product ships, so the lock is a subset of the workspace `Cargo.lock` plus
+  the three harness crates; repair it with `--reseed`, never
+  `cargo generate-lockfile`, and escalate a reseed that adds any other crate.
+- **Main push CI is the fast lane** (ADR-1029): a push to main runs change
+  detection, `Main compiles`, `Main guards` and fmt, never cancelled, one run
+  per commit; the full matrix runs hourly and a red hourly run files an issue on
+  its first red. A change to what main re-checks needs an ADR; a red fast lane
+  means the merge broke the tree or a guard (fix forward or revert), a red
+  hourly run is bisected from the last green hourly run.
 
 A PR that adds a hard gate, or a limit that can fail another agent's PR,
 lands in the same change a line here and a failure message that names the
