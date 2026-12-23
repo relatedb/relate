@@ -72,6 +72,55 @@ def run(conclusions, open_issue=None, log=None):
     return gh.writes, said
 
 
+def hourly_tree() -> Path:
+    root = tree()
+    (root / ".github/workflows/ci.yml").write_text("on:\n  schedule:\n    - cron: '7 * * * *'\njobs: {}\n")
+    return root
+
+
+class FirstRedWorkflow(unittest.TestCase):
+    """ADR-1029: the hourly ci.yml run on main alerts on its first red; the
+    cadence workflows keep three."""
+
+    def run_ci(self, conclusions, **kw):
+        gh = FakeGh(conclusions)
+        said = alert.alert(gh, "o/r", hourly_tree(), only="ci.yml", **kw)
+        return gh.writes, said
+
+    def test_one_red_files_for_the_hourly_main_run(self):
+        writes, said = self.run_ci(["failure", "success"])
+        self.assertEqual(sum(1 for w in writes if w[:2] == ["issue", "create"]), 1)
+        self.assertIn("ci.yml", said[0])
+
+    def test_one_red_does_not_file_for_a_cadence_workflow(self):
+        gh = FakeGh(["failure", "success"])
+        alert.alert(gh, "o/r", hourly_tree(), only="cad.yml")
+        self.assertEqual([w for w in gh.writes if w[:2] == ["issue", "create"]], [])
+
+    def test_only_judges_the_named_workflow(self):
+        gh = FakeGh(["failure"] * 3)
+        said = alert.alert(gh, "o/r", hourly_tree(), only="ci.yml")
+        self.assertTrue(all("ci.yml" in line for line in said))
+
+    def test_the_current_run_in_progress_is_read_first(self):
+        class Gh(FakeGh):
+            def __call__(self, args):
+                if args[0] == "api" and args[1].endswith("/runs/555"):
+                    return json.dumps({"id": 555})
+                if args[0] == "api" and args[1].endswith("/runs/555/jobs?per_page=100"):
+                    job = {"name": "CI gate", "id": 1, "conclusion": "failure", "html_url": "https://x/555", "steps": []}
+                    return json.dumps({"jobs": [job]})
+                return super().__call__(args)
+
+        gh = Gh(["success"])
+        said = alert.alert(gh, "o/r", hourly_tree(), only="ci.yml", current_run=555)
+        self.assertTrue(any("CI gate" in line and "filed" in line for line in said), said)
+
+    def test_a_skipped_hourly_run_ends_no_streak_and_files_nothing(self):
+        writes, said = self.run_ci(["skipped", "success"])
+        self.assertEqual([w for w in writes if w[:2] == ["issue", "create"]], [])
+
+
 class RedStreak(unittest.TestCase):
     def test_only_workflows_with_a_schedule_are_read(self):
         self.assertEqual(alert.scheduled_workflows(tree()), ["cad.yml"])

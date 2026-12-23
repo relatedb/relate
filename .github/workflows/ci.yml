@@ -9,12 +9,19 @@ name: CI
 # cancels its predecessor, and merge-time cancellation is
 # cancel-on-merge.yml's job.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
-  cancel-in-progress: true
+  group: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && format('ci-main-push-{0}', github.sha)) || (github.event_name == 'schedule' && 'ci-main-hourly') || format('ci-{0}-{1}{2}', github.workflow, github.ref, github.event.pull_request.draft && '-draft' || '') }}
+  # ADR-1029: a push to main is never cancelled by the next push (each merge
+  # shows its own result), and the hourly full run is never cancelled.
+  cancel-in-progress: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
 
 on:
   push:
     branches: [main, claude/*]
+  # ADR-1029: the full matrix runs hourly on main (it exits early when HEAD is
+  # unchanged since the last scheduled run); a push to main runs the fast lane
+  # only: Main compiles and Main guards (repository guards plus fmt).
+  schedule:
+    - cron: "7 * * * *"
   pull_request:
     branches: [main]
     # ready_for_review re-runs the matrix when a draft is marked ready:
@@ -127,9 +134,13 @@ jobs:
     # The full-history checkout behind the diff is the only token use.
     permissions:
       contents: read
+      actions: read
     outputs:
       code: ${{ steps.detect.outputs.code }}
       full_ci: ${{ steps.full.outputs.full }}
+      # True on an hourly run with nothing new since the last scheduled
+      # verdict: every lane and the gate skip, so the run ends no streak.
+      noop: ${{ steps.hourly.outputs.noop || 'false' }}
       # The ISA-baseline execution gate's path filter: the bit kernel and the
       # build pin that governs it. Kept separate from `code` so the qemu lane
       # runs only when the kernel (or its build pin) can have changed.
@@ -164,25 +175,52 @@ jobs:
             exit 1
           fi
           dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
-      - id: full
-        name: Draft PRs run the fast gate only (full suite on ready-for-review)
-        run: |
-          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" && "${{ github.event.pull_request.draft }}" == "true" ]]; then
-            echo "full=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "full=true" >> "$GITHUB_OUTPUT"
-          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 0
 
+      - id: hourly
+        name: An hourly run with nothing new exits early
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: python3 scripts/ci_hourly_noop.py --repo "$REPO" --sha "${GITHUB_SHA}" | tee -a "$GITHUB_OUTPUT"
+
+      - id: full
+        name: Draft PRs and main pushes run the fast gate only (full suite on ready-for-review and hourly)
+        env:
+          NOOP: ${{ steps.hourly.outputs.noop }}
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" && "${{ github.event.pull_request.draft }}" == "true" ]]; then
+            echo "full=false" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/main" ]]; then
+            # ADR-1029: every job already passed on the PR head; main re-checks
+            # only what the merge can break (main-compiles, main-guards).
+            echo "full=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$NOOP" == "true" ]]; then
+            echo "full=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "full=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - id: detect
         name: Detect non-doc changes
+        env:
+          NOOP: ${{ steps.hourly.outputs.noop }}
         run: |
           set -euo pipefail
-          # Manual runs always take the full suite, the ISA gate included.
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+          # A fast-lane or no-op run takes no code lane: a push to main
+          # (ADR-1029) and an hourly run with nothing new.
+          if [[ ( "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/main" ) || "$NOOP" == "true" ]]; then
+            echo "code=false" >> "$GITHUB_OUTPUT"
+            echo "isa=false" >> "$GITHUB_OUTPUT"
+            echo "engine=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Manual and hourly runs always take the full suite, the ISA gate included.
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" || "${GITHUB_EVENT_NAME}" == "schedule" ]]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "isa=true" >> "$GITHUB_OUTPUT"
             echo "engine=true" >> "$GITHUB_OUTPUT"
@@ -879,6 +917,7 @@ jobs:
           cache-shared-key: dev-v2
           cache-save-if-cold-only: "true"
           cache-workspace-crates: "true"
+          toolchain-components: rustfmt
 
       - name: Repository guards (cargo xtask check-guards)
         env:
@@ -890,6 +929,11 @@ jobs:
             BEFORE="$(git rev-parse HEAD^)"
           fi
           cargo xtask check-guards --base "$BEFORE"
+
+      # ADR-1029: the push lane also re-checks formatting, the one lint a
+      # merge can break textually (two heads that each passed formatting).
+      - name: Formatting (cargo fmt --all --check)
+        run: cargo fmt --all --check
 
   # macOS and Windows skip the query-integration suite (planner, executor,
   # and `cargo test -p relate`). They run storage depth plus one
@@ -2603,7 +2647,10 @@ jobs:
     # A draft's run (fast gate only, heavy jobs skipped) reports under its
     # own name, so its green verdict can never satisfy the required `CI gate`
     # context once the PR is ready: the ready run reports the real name.
-    name: ${{ github.event.pull_request.draft && 'CI gate (draft)' || 'CI gate' }}
+    # An hourly run with nothing new (ADR-1029) reports under its own name, like
+    # a draft: its all-skipped green is not a verdict on main, so it must not
+    # close the alert the red run on the same commit opened.
+    name: ${{ (github.event.pull_request.draft && 'CI gate (draft)') || (needs.changes.outputs.noop == 'true' && 'CI gate (hourly, nothing new)') || 'CI gate' }}
     needs: [sonic-init, changes, changelog-placement, failfast, lint, lint-features, test, draft-smoke, isa-baseline, merge-compiles, main-compiles, main-guards, os-smoke, swift, os-filesystem, os-surface, feature-bundles, stack-release, python, link-check, adr-numbers, doc-examples, notebook, corpus, relate-bolt, relate-clients, query-latency, wasm, npm-smoke, loadtest-smoke, loadtest-baselines, memory-controls, memory-shape, jepsen-harness-sanity, c-abi-diff, api-semver]
     if: always()
     runs-on: ubuntu-latest
@@ -2632,3 +2679,27 @@ jobs:
           exit 1
       - name: Every needed job succeeded or was skipped
         run: echo "CI gate open"
+
+  # ADR-1029: a red hourly run on main alerts on its FIRST red (the per-workflow
+  # threshold in scripts/cadence_red_streak.py); this job reads the run it
+  # belongs to, which is not yet "completed" for the history query, so it is
+  # passed explicitly. It runs only on the scheduled trigger, after the gate.
+  hourly-red-alert:
+    name: Hourly red alert
+    needs: [changes, ci-gate]
+    if: always() && github.event_name == 'schedule' && needs.changes.outputs.noop != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: File or update the red issue for this hourly run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: python3 scripts/cadence_red_streak.py --only ci.yml --current-run "$RUN_ID"

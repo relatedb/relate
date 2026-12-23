@@ -10,8 +10,9 @@ from script_loader import ROOT
 
 # Jobs of ci.yml the aggregate does not wait for: manual A/B dispatch lanes
 # (and the gate itself), and the cache warm-up that runs on main pushes and
-# dispatch only (`api-semver-warm`, ADR-0960).
-NOT_GATED = {"ci-gate", "test-8core-ab", "python-8core-ab", "api-semver-warm"}
+# dispatch only (`api-semver-warm`, ADR-0960), and the hourly alert that runs
+# after the gate on the scheduled trigger (`hourly-red-alert`, ADR-1029).
+NOT_GATED = {"ci-gate", "test-8core-ab", "python-8core-ab", "api-semver-warm", "hourly-red-alert"}
 
 # A timebox is a positive whole number of minutes no larger than this: the
 # policy bound of the job-timeout rule (docs/testing/verification-gates.md).
@@ -153,8 +154,12 @@ class NoFalseGreen(unittest.TestCase):
 
     def test_a_draft_run_reports_under_its_own_context(self):
         name = ci_gate_job()["name"]
+        # ADR-1029 adds the hourly no-op arm: it can only be true on the scheduled
+        # trigger (the output is empty elsewhere), never on a pull request.
         self.assertEqual(
-            name, "${{ github.event.pull_request.draft && 'CI gate (draft)' || 'CI gate' }}"
+            name,
+            "${{ (github.event.pull_request.draft && 'CI gate (draft)') || "
+            "(needs.changes.outputs.noop == 'true' && 'CI gate (hourly, nothing new)') || 'CI gate' }}",
         )
 
     def test_a_failed_pull_request_diff_fails_change_detection(self):

@@ -19,11 +19,16 @@ so re-check it against the files when it matters.
   feature bundles, Bolt and client smokes, corpus, memory, loadtest gates,
   `Merge compiles (the tree that lands)`, plus `load-perf` and
   `spec-harness`.
-- **Main push:** `Main compiles` and `Main guards` (every repository
-  guard, `cargo xtask check-guards --base <the push's parent>`) run on every
-  push to main with no path filter, because Lint is path-filtered and a
-  docs-only push would otherwise read green over a main that an earlier
-  code push turned red.
+- **Main push (ADR-1029):** the fast lane only: `Main compiles` (the merged
+  tree's `cargo check`) and `Main guards` (every repository guard, `cargo
+  xtask check-guards --base <the push's parent>`, plus `cargo fmt --all
+  --check`) run on every push to main with no path filter. Every other job
+  already passed on the PR head, so nothing else runs, and no later push
+  cancels it: each merge shows its own result in about three minutes.
+- **Main hourly:** the full matrix runs at :07 every hour on main (never
+  cancelled), exits early as `CI gate (hourly, nothing new)` when `HEAD` has
+  not moved, and a red run files an issue on its first red
+  (`hourly-red-alert`). It never blocks a pull request.
 - **The flip** (`ready_for_review`) starts the full matrix. Run groups carry
   a `-draft` suffix while a PR is a draft, so the flip does not cancel the
   draft run still in flight; a new push in the same state cancels its

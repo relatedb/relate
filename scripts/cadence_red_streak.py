@@ -15,15 +15,19 @@ time. This reads the recent scheduled runs of every workflow that has a
 STREAK is 3: one red is a flake or a runner incident and two can be
 coincidence, three in a row is a defect; at the 6-hourly cadence three reds
 are 18 hours, and at a nightly cadence three days, against 18 days unseen.
+The hourly full run of ci.yml on main alerts on its first red
+(STREAK_BY_WORKFLOW; ADR-1029): a red main is built on within the hour.
 A `skipped` job (its schedule did not match) and a `cancelled` one carry no
 verdict: they neither extend nor end a streak. The skipped steps map to gate
 rows through the ADR numbers in the step names (the ADR column of
 docs/testing/verification-gates.md).
 
-Usage: cadence_red_streak.py [ROOT]    (needs GITHUB_REPOSITORY and an
+Usage: cadence_red_streak.py [ROOT] [--only WORKFLOW.yml] [--current-run RUN_ID]
+(needs GITHUB_REPOSITORY and an
 authenticated `gh`, GH_TOKEN in CI; ROOT defaults to the repository)
 Exit 0 whether or not an issue was filed: the issue is the signal.
 """
+import argparse
 import json
 import os
 import re
@@ -34,6 +38,10 @@ from pathlib import Path
 from typing import Callable
 
 STREAK = 3
+# A workflow whose red must alert sooner than the cadence default. The hourly
+# full run of ci.yml on main (ADR-1029) alerts on its FIRST red: a red main is
+# built on within the hour, where a nightly lane can afford three days.
+STREAK_BY_WORKFLOW = {"ci.yml": 1}
 EXCERPT_LINES = 8
 EXCERPT_WIDTH = 300
 # What a job log calls its first failures: the runner's error annotation, a
@@ -65,11 +73,19 @@ def scheduled_workflows(root: Path) -> list[str]:
     )
 
 
-def history(gh: Gh, repo: str, workflow: str) -> dict[str, list[JobRun]]:
-    """Each job's recent completed scheduled runs, newest first."""
+def threshold(workflow: str) -> int:
+    return STREAK_BY_WORKFLOW.get(workflow, STREAK)
+
+
+def history(gh: Gh, repo: str, workflow: str, current_run: int | None = None) -> dict[str, list[JobRun]]:
+    """Each job's recent completed scheduled runs, newest first. `current_run`
+    is a run still in progress (the alert job runs inside the run it judges):
+    it is read first, its unfinished jobs carry no verdict."""
     runs = json.loads(
         gh(["api", f"repos/{repo}/actions/workflows/{workflow}/runs?event=schedule&status=completed&per_page={LOOKBACK_RUNS}"])
     )["workflow_runs"]
+    if current_run is not None and all(r["id"] != current_run for r in runs):
+        runs = [json.loads(gh(["api", f"repos/{repo}/actions/runs/{current_run}"])), *runs]
     jobs: dict[str, list[JobRun]] = {}
     for run in runs:
         listed = json.loads(gh(["api", f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"]))["jobs"]
@@ -162,15 +178,17 @@ def open_issue(gh: Gh, title: str) -> str | None:
     return next((str(i["number"]) for i in listed if i["title"] == title), None)
 
 
-def alert(gh: Gh, repo: str, root: Path) -> list[str]:
+def alert(gh: Gh, repo: str, root: Path, only: str | None = None, current_run: int | None = None) -> list[str]:
     gates = (root / "docs/testing/verification-gates.md").read_text()
     said = []
     for workflow in scheduled_workflows(root):
-        for job, runs in sorted(history(gh, repo, workflow).items()):
+        if only is not None and workflow != only:
+            continue
+        for job, runs in sorted(history(gh, repo, workflow, current_run if workflow == only else None).items()):
             title = f"{TITLE_PREFIX}: {workflow} / {job}"
             reds = streak(runs)
             existing = open_issue(gh, title)
-            if len(reds) >= STREAK:
+            if len(reds) >= threshold(workflow):
                 text = body(workflow, job, reds, gates, error_excerpt(gh, repo, reds[0]))
                 if existing:
                     gh(["issue", "comment", existing, "--body", text])
@@ -189,12 +207,19 @@ def real_gh(args: list[str]) -> str:
 
 
 def main() -> int:
-    root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("root", nargs="?", default=str(Path(__file__).resolve().parent.parent))
+    ap.add_argument("--only", help="judge this scheduled workflow only (a file name under .github/workflows)")
+    ap.add_argument("--current-run", type=int, help="a run in progress to count (the alert job's own run)")
+    args = ap.parse_args()
+    if args.current_run is not None and args.only is None:
+        ap.error("--current-run needs --only: a run belongs to one workflow")
+    root = Path(args.root)
     repo = os.environ.get("GITHUB_REPOSITORY")
     if not repo:
         print("cadence_red_streak: GITHUB_REPOSITORY is not set", file=sys.stderr)
         return 1
-    for line in alert(real_gh, repo, root) or ["no scheduled job is in a red streak"]:
+    for line in alert(real_gh, repo, root, args.only, args.current_run) or ["no scheduled job is in a red streak"]:
         print(f"cadence_red_streak: {line}")
     return 0
 

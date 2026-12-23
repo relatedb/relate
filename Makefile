@@ -798,10 +798,12 @@ test-loadtest-pair-inputs:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_loadtest_pair_inputs.py
 
 ## test-cadence-alert: scripts/cadence_red_streak.py (three reds file one issue,
-##   a green closes it); the cadence gate-step test needs PyYAML and runs in
+##   the hourly main run files on its first, a green closes it) and
+##   scripts/ci_hourly_noop.py (an hourly run with nothing new skips); the cadence gate-step test needs PyYAML and runs in
 ##   the review-scripts workflow beside test_ci_gate.py
 test-cadence-alert:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_cadence_red_streak.py
+	$(PYTHON) $(CURDIR)/scripts/tests/test_ci_hourly_noop.py
 
 ## test-remediation: every gate script that can fail a PR ends its failure
 ##   with the remediation block (why it is a rule, how to fix, escalation)

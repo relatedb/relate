@@ -150,6 +150,8 @@ jobs:
         run: python3 scripts/tests/test_non_vortex_features.py
       - name: Check the CI gate job (needs list and workflow-only verdict)
         run: python3 scripts/tests/test_ci_gate.py
+      - name: Check the main push lane and hourly run structure (ADR-1029)
+        run: python3 scripts/tests/test_ci_main_lane.py
       - name: Check the wasm host-stack and dead-module judges (seeded fixtures)
         run: node --test surfaces/relate-wasm/tests/judges.test.mjs
       - name: Check the shard exemption checker
