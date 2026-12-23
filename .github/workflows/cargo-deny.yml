@@ -1,17 +1,10 @@
 name: cargo-deny
 
-# Scheduled RustSec advisory scan (supply-chain hardening).
+# Pull-request cargo-deny gates (supply-chain hardening).
 #
-# cargo-deny checks the repo-root Cargo.lock against the RustSec advisory
-# database it fetches at run time. That database moves independently of
-# this repository — a new advisory can name a crate version this lock has
-# carried for months — so the scan runs on a weekly cadence against
-# whatever is on main, rather than per PR (where it would re-check the
-# same lock and miss advisories published while no PR is open).
-#
-# Findings are triaged in deny.toml: every advisory is either fixed in
-# Cargo.lock or carries a reasoned, expiring ignore entry. A red run
-# means a new advisory or a lock change that needs re-triage.
+# The scheduled RustSec advisory scan moved to the nightly
+# dependency-advisories.yml, which scans every ecosystem the repository
+# ships; what stays here are the two gates a pull request runs.
 #
 # The `sources` job is the pull-request gate for where dependencies come
 # from (deny.toml [sources], ADR-0989): it runs on a pull request that
@@ -23,11 +16,7 @@ name: cargo-deny
 # takes effect once it has landed.
 
 on:
-  schedule:
-    # 06:00 UTC every Monday.
-    - cron: "0 6 * * 1"
-  # The scheduled trigger only fires on the default branch; a manual run
-  # lets a feature branch exercise the scan before merge.
+  # A manual run lets a feature branch exercise the gates before merge.
   workflow_dispatch:
   pull_request:
     paths:
@@ -40,7 +29,7 @@ on:
       - scripts/tests/lib/tap.sh
       - .github/workflows/cargo-deny.yml
 
-# Read-only: the scan installs a pinned cargo-deny and reports findings.
+# Read-only: the gates install a pinned cargo-deny and report findings.
 permissions:
   contents: read
 
@@ -52,29 +41,8 @@ env:
   GITHUB_TOKEN: ${{ github.token }}
 
 jobs:
-  advisories:
-    name: cargo deny check advisories
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # cargo-deny shells out to `cargo metadata` only — no build — so
-      # the runner image's preinstalled cargo is enough; no toolchain
-      # step, no cache.
-      - name: Install the pinned cargo-deny
-        run: bash scripts/install-cargo-deny.sh
-
-      - name: Scan Cargo.lock against the RustSec advisory database
-        run: cargo deny check advisories
-
   sources:
     name: cargo deny check sources
-    # The advisories scan is scheduled; only the source allowlist gates a PR.
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

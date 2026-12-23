@@ -1,10 +1,14 @@
 # cargo-deny policy — one file, three gates:
 #
-# - The scheduled RustSec advisory scan
-#   (.github/workflows/cargo-deny.yml). Only `cargo deny check advisories`
-#   runs there, on a weekly cadence against the repo-root Cargo.lock and
-#   the RustSec advisory database cargo-deny fetches at run time — the
-#   [advisories] section below, not a pull-request gate.
+# - The nightly RustSec advisory scan
+#   (.github/workflows/dependency-advisories.yml). Only `cargo deny check
+#   advisories` runs there, against the repo-root Cargo.lock and the fuzz
+#   crate's lock (surfaces/relate-ffi/fuzz) and the RustSec advisory
+#   database cargo-deny fetches at run time — the [advisories] section
+#   below. Every other ecosystem's advisories are triaged in
+#   osv-scanner.toml, and the container images' in .trivyignore.yaml. A
+#   pull request runs only the introduced-by-this-change form
+#   (cargo-deny.yml, `advisories-new`).
 # - The dependency source allowlist ([sources] below), checked on every
 #   pull request that touches a manifest, the lock or this file.
 # - The license policy for everything that ships in a Relate binary
@@ -43,7 +47,7 @@ ignore = [
 # there are none today.
 #
 # No [graph] exclude-dev here: a config-file exclusion applies to every
-# cargo-deny invocation — including the weekly advisories scan, which
+# cargo-deny invocation — including the nightly advisories scan, which
 # must see the full lock (CI toolchain dev-dependencies are exactly the
 # build-pipeline supply-chain surface the scan exists to cover). The
 # licenses gate scopes the exclusion to itself with the root-level

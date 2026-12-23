@@ -3,6 +3,7 @@
 failure with why / how to fix / escalation. The all-features lint is run
 against a failing `cargo`; the stage and workflow text is asserted in place."""
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -44,6 +45,20 @@ class CiRemediation(unittest.TestCase):
         src = text("scripts/advisories_new.py")
         for part in ("advisory introduced by this change) failed", "ADR-0989", "How to fix:", "Escalate when:"):
             self.assertIn(part, src)
+
+    def test_each_advisory_scanner_prints_the_block(self):
+        wf = text(".github/workflows/dependency-advisories.yml")
+        script = ROOT / "scripts/advisory_failure_block.sh"
+        for tool in re.findall(r"^  ([a-z-]+)\) +tool=", script.read_text(), re.M):
+            self.assertIn(f"scripts/advisory_failure_block.sh {tool}", wf)
+            run = subprocess.run(["bash", str(script), tool], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0)
+            for part in ("failed ----", "ADR-1041", "How to fix:", "Escalate when:"):
+                self.assertIn(part, run.stderr, tool)
+
+    def test_an_unknown_advisory_scanner_is_refused(self):
+        run = subprocess.run(["bash", str(ROOT / "scripts/advisory_failure_block.sh"), "nope"], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 2)
 
 
 if __name__ == "__main__":

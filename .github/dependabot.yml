@@ -1,11 +1,14 @@
 # Dependabot keeps every dependency ecosystem the repo ships fresh: the
-# Cargo workspace and the Actions workflows at the top level, plus the
-# JavaScript, Python, Java and Go client surfaces. Each directory is the
+# Cargo workspace (and the fuzz crate's own lock), the Actions workflows
+# and the container images' digest-pinned bases, plus the JavaScript (and
+# the Bolt websocket example), Python (and the scan's hash-locked
+# pip-audit), Java, Go and .NET client surfaces. Each directory is the
 # manifest root named for its ecosystem; CI-only installs that have no
 # manifest to read (the spec harness's ad-hoc pip installs of behave and
 # maturin, ci.yml's pytest/maturin, the pinned neo4j driver in
 # release.yml and background-cadences.yml) are not inventable here and
-# stay out.
+# stay out. The nightly advisory scan (dependency-advisories.yml) covers
+# the same manifests.
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -32,3 +35,48 @@ updates:
     directory: "/clients/go"
     schedule:
       interval: weekly
+  # The entries below carry a cooldown: a release is proposed a week after
+  # it is published, so a yanked or hijacked version is gone first.
+  - package-ecosystem: cargo
+    directory: "/surfaces/relate-ffi/fuzz"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: docker
+    directories:
+      - "/"
+      - "/testing/jepsen"
+      - "/.sonic/docker"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      # The rust image's tag moves with rust-toolchain.toml, never alone;
+      # digest refreshes for the pinned tag still arrive.
+      - dependency-name: "rust"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+  - package-ecosystem: npm
+    directory: "/docs/api/bolt/examples/websocket"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: nuget
+    directories:
+      - "/clients/dotnet/src/Relate.Net"
+      - "/clients/dotnet/tests/Relate.Net.Tests"
+      - "/clients/dotnet/tests/Relate.Net.FSharpTests"
+      - "/clients/dotnet/tests/Relate.Net.VisualBasicTests"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: pip
+    # The hash-locked pip-audit install the nightly scan runs.
+    directory: "/scripts"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

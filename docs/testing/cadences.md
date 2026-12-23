@@ -35,6 +35,7 @@ merge.
 | Graph examples | (docs lanes) | `graph-examples-nightly.yml` | nightly |
 | Metamorphic query mutation | none (new lane; nothing was trimmed from a PR gate) | `metamorphic-nightly.yml`: pinned regression seeds gate, the daily seed explores (ADR-0962) | nightly 03:40 UTC |
 | Planning-work fuzzing | `plan_work_fuzz` test: four fixed seeds plus the replay corpus, allocation count per statement byte | `plan-work-fuzz-nightly.yml`: one run-id seed for 20 minutes, first finding fails the lane, files nothing (ADR-0978) | nightly 04:10 UTC |
+| Dependency advisories | none (advisory databases move independently of the tree; a PR scan would re-check the same locks; a PR still runs the introduced-by-this-change `advisories-new` gate) | `dependency-advisories.yml`: cargo-deny over both Cargo locks, osv-scanner over every other lock file and manifest, pip-audit over relate-python's pinned extras, Trivy over the product container image built from the root Dockerfile; files, or comments on, one issue | nightly 05:00 UTC |
 
 Runner choice: `os-sweep` runs on the free-tier `macos-latest` /
 `windows-latest` runners, not the `windows-16-core` runners the continuous

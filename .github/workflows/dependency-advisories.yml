@@ -1,0 +1,379 @@
+name: dependency advisories
+
+# Nightly dependency advisory scan (supply-chain hardening, REL8-2282).
+#
+# Advisory databases move independently of this repository: a new advisory
+# can name a version a lock has carried for months. So the scan runs
+# nightly against whatever is on main, not per PR (where it would re-check
+# the same locks and miss advisories published while no PR is open). A PR
+# still runs the cargo-deny introduced-by-this-change gate (cargo-deny.yml).
+#
+# Four scanners, one triage home per finding, each in the tool's own config
+# and every ignore carrying a reason and an expiry:
+# - rust: cargo-deny against the RustSec database, over both Cargo locks
+#   (the workspace, and surfaces/relate-ffi/fuzz, its own workspace with its
+#   own lock). Triage lives in deny.toml.
+# - osv: osv-scanner over every other lock file and manifest in the checkout
+#   (npm, NuGet, Go, and Maven resolved transitively), plus relate-python's
+#   optional extras pinned at scan time by scripts/resolve-python-extras.py.
+#   Crates are excluded there. Triage lives in osv-scanner.toml.
+# - pip-audit: the PyPI advisory database over the same pinned extras
+#   (a second source for the one ecosystem that has no lock file).
+#   pip-audit has no ignore config; the job carries none.
+# - trivy: Trivy over the shipped product image, built from the repository-root
+#   Dockerfile as the release builds it (scripts/trivy_scan.sh). Fails on a
+#   fixable HIGH or CRITICAL vulnerability; there is no ignore file, the
+#   image is fixed instead. Only what ships is scanned (ADR-1041).
+#
+# Any advisory that is not ignored fails the run. A failed scheduled run
+# opens one tracking issue, or comments on it while it stays open (the
+# report job; the spec gate watchdog's one-open-issue rule, ADR-0661 6).
+#
+# Budget: each job under 10 minutes except trivy, which builds the product
+# image (20 minutes measured on the first dispatch; 45 minute cap), so the whole run
+# is under 50 (the jobs run in parallel); the first dispatch's timing is recorded in the PR that added it.
+
+on:
+  schedule:
+    # 05:00 UTC daily.
+    - cron: "0 5 * * *"
+  # The scheduled trigger only fires on the default branch; a manual run
+  # lets a feature branch exercise the scan before merge. A manual run
+  # never files the issue.
+  workflow_dispatch:
+
+# Read-only: the scans install pinned scanners and report findings. Only
+# the report job widens its token, to issues: write.
+permissions:
+  contents: read
+
+env:
+  # The scanner release assets come through scripts/github-download.sh,
+  # which requires a token in Actions so the download is not anonymous.
+  # The job token is not in the environment unless named here.
+  GITHUB_TOKEN: ${{ github.token }}
+
+jobs:
+  rust:
+    name: cargo deny advisories (${{ matrix.lock }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # The directory of each Cargo lock.
+        lock: [".", "surfaces/relate-ffi/fuzz"]
+    steps:
+      - name: Patch CVE-2026-111943 (eMudhra CA compromise)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --only-upgrade -y ca-certificates
+          sudo update-ca-certificates --fresh
+          # Post-condition (remediation assurance): the compromised root
+          # must be absent from the rebuilt store -- an on-path attacker
+          # replaying validly-signed metadata could otherwise make the
+          # upgrade a silent no-op behind a green check. A fixed runner
+          # image satisfies this too, so it never false-fails the lane.
+          # Match the certificate SUBJECT (the roots are emSign, O=eMudhra), never a
+          # file name; it counts every match instead of stopping at the first.
+          # A store with no certificate to scan is a failure, never a pass.
+          ls /etc/ssl/certs/*.pem >/dev/null 2>&1 || { echo "::error::no CA certificates to check (CVE-2026-111943)"; exit 1; }
+          subjects="$(for c in /etc/ssl/certs/*.pem; do openssl x509 -in "$c" -noout -subject 2>/dev/null; done)" || :
+          [ -n "$subjects" ] || { echo "::error::no CA certificate subject could be read; is openssl installed? (CVE-2026-111943)"; exit 1; }
+          if [ "$(printf '%s\n' "$subjects" | grep -ic emudhra)" != 0 ]; then
+            echo "::error::eMudhra root still trusted after CA rebuild (CVE-2026-111943)"
+            exit 1
+          fi
+          dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # cargo-deny shells out to `cargo metadata` only: no build, so the
+      # runner image's preinstalled cargo is enough; no toolchain step, no
+      # cache.
+      - name: Install the pinned cargo-deny
+        run: bash scripts/install-cargo-deny.sh
+
+      # --config names the one policy file for both locks; the fuzz leg's
+      # advisory-not-detected warnings for root-only ignores are expected.
+      - name: Scan the lock against the RustSec advisory database
+        env:
+          LOCK_DIR: ${{ matrix.lock }}
+        run: |
+          cargo deny --manifest-path "$LOCK_DIR/Cargo.toml" --config deny.toml check advisories || {
+            bash scripts/advisory_failure_block.sh rust
+            exit 1
+          }
+
+  osv:
+    name: osv-scanner (npm, NuGet, Go, Maven, Python extras)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Patch CVE-2026-111943 (eMudhra CA compromise)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --only-upgrade -y ca-certificates
+          sudo update-ca-certificates --fresh
+          # Post-condition (remediation assurance): the compromised root
+          # must be absent from the rebuilt store -- an on-path attacker
+          # replaying validly-signed metadata could otherwise make the
+          # upgrade a silent no-op behind a green check. A fixed runner
+          # image satisfies this too, so it never false-fails the lane.
+          # Match the certificate SUBJECT (the roots are emSign, O=eMudhra), never a
+          # file name; it counts every match instead of stopping at the first.
+          # A store with no certificate to scan is a failure, never a pass.
+          ls /etc/ssl/certs/*.pem >/dev/null 2>&1 || { echo "::error::no CA certificates to check (CVE-2026-111943)"; exit 1; }
+          subjects="$(for c in /etc/ssl/certs/*.pem; do openssl x509 -in "$c" -noout -subject 2>/dev/null; done)" || :
+          [ -n "$subjects" ] || { echo "::error::no CA certificate subject could be read; is openssl installed? (CVE-2026-111943)"; exit 1; }
+          if [ "$(printf '%s\n' "$subjects" | grep -ic emudhra)" != 0 ]; then
+            echo "::error::eMudhra root still trusted after CA rebuild (CVE-2026-111943)"
+            exit 1
+          fi
+          dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The extras resolve for this interpreter (the version the other
+      # workflows' Python steps use).
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install the pinned osv-scanner
+        run: bash scripts/install-osv-scanner.sh "$RUNNER_TEMP/osv-scanner" >> "$GITHUB_PATH"
+
+      - name: Pin relate-python's optional extras
+        run: python scripts/resolve-python-extras.py "$RUNNER_TEMP/relate-python-extras.txt"
+
+      # Exit status 1 is "advisories found"; any other non-zero status is
+      # a scanner failure. Either fails the job after the summary prints.
+      #
+      # clients/java/android holds only a POM template (scripts/android-aar.sh
+      # substitutes @VERSION@ and @JACKSON_VERSION@ at AAR build time): the
+      # scanner cannot resolve its placeholders, and the jackson version it
+      # will carry is the one clients/java/pom.xml pins, which is scanned there.
+      - name: Scan every lock file and manifest
+        run: |
+          rc=0
+          osv-scanner scan source --recursive --config osv-scanner.toml \
+            --x-exclude clients/java/android \
+            --lockfile "requirements.txt:$RUNNER_TEMP/relate-python-extras.txt" \
+            --format json --output-file "$RUNNER_TEMP/osv-report.json" . || rc=$?
+          if [ -s "$RUNNER_TEMP/osv-report.json" ]; then
+            jq -r '.results[]? | .source.path as $src | .packages[]? | .package as $pkg | .groups[]?
+              | "::error title=\($pkg.ecosystem) \($pkg.name) \($pkg.version)::\(.ids | join(", ")) in \($src)"' \
+              "$RUNNER_TEMP/osv-report.json"
+          fi
+          [ "$rc" -eq 0 ] || bash scripts/advisory_failure_block.sh osv
+          exit "$rc"
+
+      - name: Upload the osv-scanner report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: osv-report
+          path: ${{ runner.temp }}/osv-report.json
+          if-no-files-found: ignore
+
+  pip-audit:
+    name: pip-audit (relate-python extras)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Patch CVE-2026-111943 (eMudhra CA compromise)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --only-upgrade -y ca-certificates
+          sudo update-ca-certificates --fresh
+          # Post-condition (remediation assurance): the compromised root
+          # must be absent from the rebuilt store -- an on-path attacker
+          # replaying validly-signed metadata could otherwise make the
+          # upgrade a silent no-op behind a green check. A fixed runner
+          # image satisfies this too, so it never false-fails the lane.
+          # Match the certificate SUBJECT (the roots are emSign, O=eMudhra), never a
+          # file name; it counts every match instead of stopping at the first.
+          # A store with no certificate to scan is a failure, never a pass.
+          ls /etc/ssl/certs/*.pem >/dev/null 2>&1 || { echo "::error::no CA certificates to check (CVE-2026-111943)"; exit 1; }
+          subjects="$(for c in /etc/ssl/certs/*.pem; do openssl x509 -in "$c" -noout -subject 2>/dev/null; done)" || :
+          [ -n "$subjects" ] || { echo "::error::no CA certificate subject could be read; is openssl installed? (CVE-2026-111943)"; exit 1; }
+          if [ "$(printf '%s\n' "$subjects" | grep -ic emudhra)" != 0 ]; then
+            echo "::error::eMudhra root still trusted after CA rebuild (CVE-2026-111943)"
+            exit 1
+          fi
+          dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # pip-audit and its dependencies install by hash from a committed
+      # lock, into their own venv so the extras scan never sees them.
+      - name: Install the pinned pip-audit
+        run: |
+          python -m venv "$RUNNER_TEMP/pip-audit-venv"
+          "$RUNNER_TEMP/pip-audit-venv/bin/pip" install --require-hashes --no-deps \
+            -r scripts/pip-audit-requirements.txt
+
+      - name: Pin relate-python's optional extras
+        run: python scripts/resolve-python-extras.py "$RUNNER_TEMP/relate-python-extras.txt"
+
+      - name: Audit the pinned extras against the PyPI advisory database
+        run: |
+          "$RUNNER_TEMP/pip-audit-venv/bin/pip-audit" --no-deps --disable-pip \
+            --requirement "$RUNNER_TEMP/relate-python-extras.txt" --progress-spinner off || {
+            bash scripts/advisory_failure_block.sh pip-audit
+            exit 1
+          }
+
+  trivy:
+    name: trivy (shipped container image)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Patch CVE-2026-111943 (eMudhra CA compromise)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --only-upgrade -y ca-certificates
+          sudo update-ca-certificates --fresh
+          # Post-condition (remediation assurance): the compromised root
+          # must be absent from the rebuilt store -- an on-path attacker
+          # replaying validly-signed metadata could otherwise make the
+          # upgrade a silent no-op behind a green check. A fixed runner
+          # image satisfies this too, so it never false-fails the lane.
+          # Match the certificate SUBJECT (the roots are emSign, O=eMudhra), never a
+          # file name; it counts every match instead of stopping at the first.
+          # A store with no certificate to scan is a failure, never a pass.
+          ls /etc/ssl/certs/*.pem >/dev/null 2>&1 || { echo "::error::no CA certificates to check (CVE-2026-111943)"; exit 1; }
+          subjects="$(for c in /etc/ssl/certs/*.pem; do openssl x509 -in "$c" -noout -subject 2>/dev/null; done)" || :
+          [ -n "$subjects" ] || { echo "::error::no CA certificate subject could be read; is openssl installed? (CVE-2026-111943)"; exit 1; }
+          if [ "$(printf '%s\n' "$subjects" | grep -ic emudhra)" != 0 ]; then
+            echo "::error::eMudhra root still trusted after CA rebuild (CVE-2026-111943)"
+            exit 1
+          fi
+          dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Canary first, because it is cheap and a blind scanner makes every
+      # later green meaningless: a pinned, long-unpatched image (it carries a
+      # fixable CRITICAL) scanned with the same script and flags must fail.
+      # If it passes, the scan finds nothing and the job is red.
+      - name: Canary, a known-vulnerable image must fail the scan
+        run: |
+          if bash scripts/trivy_scan.sh \
+              alpine:3.12@sha256:c75ac27b49326926b803b9ed43bf088bc220d22556de1bc5f72d742c91398f69 \
+              "$RUNNER_TEMP/canary.json"; then
+            echo "::error title=trivy canary::the scan passed an image with a known fixable CRITICAL; it is not finding vulnerabilities"
+            exit 1
+          fi
+          python3 scripts/check_trivy_report.py "$RUNNER_TEMP/canary.json" --expect alpine
+
+      # The docker-container driver is required for `make docker`'s build,
+      # and --load lands the image in the daemon store for the scan.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        id: buildx
+
+      - name: Build the product image, as the release does
+        env:
+          BUILDX_BUILDER: ${{ steps.buildx.outputs.name }}
+        run: make docker DOCKER_BUILD_FLAGS="--load"
+
+      # The shipped image is FROM scratch: no OS package database, so a bare
+      # strict scan could exit 0 having inspected nothing. The check below
+      # fails the job unless the report lists both shipped binaries (Trivy
+      # reads their embedded cargo-auditable manifests); the CA bundle is
+      # covered by the CA-store check above and the crates also by cargo-deny.
+      - name: Scan the product image (strict) and prove what it covered
+        run: |
+          rc=0
+          bash scripts/trivy_scan.sh relate-bolt:latest "$RUNNER_TEMP/product.json" || rc=$?
+          python3 scripts/check_trivy_report.py "$RUNNER_TEMP/product.json" \
+            --expect bin/relate --expect bin/entrypoint || rc=1
+          [ "$rc" -eq 0 ] || bash scripts/advisory_failure_block.sh trivy
+          exit "$rc"
+
+      # Built and not shipped: the toolchain stage. Report-only, so its
+      # findings are visible and never fail the run.
+      - name: Scan the build stage (report only, not shipped)
+        continue-on-error: true
+        env:
+          BUILDX_BUILDER: ${{ steps.buildx.outputs.name }}
+        run: |
+          docker buildx build --load --target build --build-arg GITHUB_ACTIONS=true \
+            --secret id=GITHUB_TOKEN,env=GITHUB_TOKEN -t relate-build-stage:scan .
+          bash scripts/trivy_scan.sh --report-only relate-build-stage:scan "$RUNNER_TEMP/build-stage.json"
+          python3 scripts/check_trivy_report.py "$RUNNER_TEMP/build-stage.json" --expect alpine || true
+
+  report:
+    name: file the advisory alarm
+    needs: [rust, osv, pip-audit, trivy]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Patch CVE-2026-111943 (eMudhra CA compromise)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --only-upgrade -y ca-certificates
+          sudo update-ca-certificates --fresh
+          # Post-condition (remediation assurance): the compromised root
+          # must be absent from the rebuilt store -- an on-path attacker
+          # replaying validly-signed metadata could otherwise make the
+          # upgrade a silent no-op behind a green check. A fixed runner
+          # image satisfies this too, so it never false-fails the lane.
+          # Match the certificate SUBJECT (the roots are emSign, O=eMudhra), never a
+          # file name; it counts every match instead of stopping at the first.
+          # A store with no certificate to scan is a failure, never a pass.
+          ls /etc/ssl/certs/*.pem >/dev/null 2>&1 || { echo "::error::no CA certificates to check (CVE-2026-111943)"; exit 1; }
+          subjects="$(for c in /etc/ssl/certs/*.pem; do openssl x509 -in "$c" -noout -subject 2>/dev/null; done)" || :
+          [ -n "$subjects" ] || { echo "::error::no CA certificate subject could be read; is openssl installed? (CVE-2026-111943)"; exit 1; }
+          if [ "$(printf '%s\n' "$subjects" | grep -ic emudhra)" != 0 ]; then
+            echo "::error::eMudhra root still trusted after CA rebuild (CVE-2026-111943)"
+            exit 1
+          fi
+          dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
+
+      # One alarm issue at a time (ADR-0661 6): the first failure opens it,
+      # a failure while it is open lands as a comment, and the next failure
+      # after it is closed opens a fresh one.
+      - name: Open or comment on the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUST_RESULT: ${{ needs.rust.result }}
+          OSV_RESULT: ${{ needs.osv.result }}
+          PIP_AUDIT_RESULT: ${{ needs.pip-audit.result }}
+          TRIVY_RESULT: ${{ needs.trivy.result }}
+        run: |
+          title="Nightly dependency scan: unresolved advisories"
+          body="The nightly dependency advisory scan failed on main at $GITHUB_SHA.
+
+          - cargo-deny (Rust): $RUST_RESULT
+          - osv-scanner (npm, NuGet, Go, Maven, Python extras): $OSV_RESULT
+          - pip-audit (Python extras): $PIP_AUDIT_RESULT
+          - trivy (container base images): $TRIVY_RESULT
+          - Run: $RUN_URL
+
+          Fix each finding, or ignore it with a reason and an expiry date in \`deny.toml\` (Rust), \`osv-scanner.toml\` (npm, NuGet, Go, Maven, Python) or \`.trivyignore.yaml\` (images). An expired ignore lands here as a new failure."
+          open_issue=$(gh issue list --state open --search "\"$title\" in:title" --limit 20 --json number,title \
+            --jq "[.[] | select(.title == \"$title\") | .number][0] // empty")
+          if [ -n "$open_issue" ]; then
+            gh issue comment "$open_issue" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

@@ -75,7 +75,13 @@ ARG BINARY_SOURCE=build
 # can't change what the release builds; bump the tag and digest together.
 FROM rust:1.99-alpine@sha256:44819b27be4c97b0e4d7203bd2e02c4820f97700211b6a37fb4c246a2de59383 AS chef
 # xz unpacks the cargo-auditable release tarball in the install below.
-RUN apk add --no-cache build-base ca-certificates curl python3 xz
+# `apk upgrade` pulls the fixed busybox and openssl packages the pinned
+# digest predates: the upstream tags have not been republished since the
+# fixes reached the apk index, so a digest bump cannot clear them. Drop the
+# upgrade once a republished digest is pinned (the nightly Trivy scan,
+# ADR-1041, shows when).
+RUN apk upgrade --no-cache \
+    && apk add --no-cache build-base ca-certificates curl python3 xz
 # sccache wraps rustc and cache-keys on content hash — cargo's own
 # fingerprints are mtime-based and `COPY . .` refreshes every mtime, so
 # without it every build recompiled the world even with a warm target
@@ -180,7 +186,10 @@ FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69
 # package update, and `apk add --no-cache` pulls the current index --
 # the only thing this stage's consumers copy out is the bundle itself,
 # so no other package needs refreshing.
-RUN apk add --no-cache ca-certificates \
+# `apk upgrade`: same reason as the chef stage (no republished digest yet);
+# drop it with that one.
+RUN apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates \
     && mkdir -p /data-owner && touch /data-owner/.keep
 
 # --- bins: select the binary source (build or prebuilt) --------------------

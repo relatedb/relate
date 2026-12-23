@@ -811,9 +811,9 @@ test-remediation:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_remediation.py
 
 ## test-advisories-new: scripts/advisories_new.py — only an advisory on an added
-##   or version-changed package counts; an unreadable scan never passes
+##   or version-changed package counts; an unreadable scan never passes (+ check_trivy_report.py)
 test-advisories-new:
-	$(PYTHON) $(CURDIR)/scripts/tests/test_advisories_new.py
+	$(PYTHON) $(CURDIR)/scripts/tests/test_advisories_new.py && $(PYTHON) $(CURDIR)/scripts/tests/test_trivy_report.py
 
 ## test-cargo-deny-sources: Seeded-failure proof for the dependency-sources gate
 ##   (ADR-0989) — `cargo deny check sources` under deny.toml fails on a git
