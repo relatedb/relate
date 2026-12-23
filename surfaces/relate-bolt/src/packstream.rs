@@ -186,6 +186,9 @@ pub(crate) enum DecodeError {
         at_least_bytes: usize,
         limit: DecodeLimit,
     },
+    /// A container nests past [`MAX_DEPTH`]: well-formed, so a
+    /// recoverable request failure like the budget.
+    TooNested,
     /// Any other malformed PackStream input.
     Malformed(String),
 }
@@ -196,11 +199,22 @@ pub(crate) enum DecodeError {
 pub(crate) enum DecodeClass {
     /// The error ends the connection: every malformed input.
     Fatal,
-    /// A recoverable request failure: the decode budget alone.
+    /// The error is answered as a recoverable request failure.
+    Recoverable(Recoverable),
+}
+
+/// Why a well-formed message is refused as a recoverable request failure
+/// (ADR-0577, ADR-1039): the one declaration the decoder's classification and
+/// the session's refusal share.
+#[derive(Clone, Copy)]
+pub(crate) enum Recoverable {
+    /// It decodes to more than its [`DecodeLimit`].
     OverBudget {
         at_least_bytes: usize,
         limit: DecodeLimit,
     },
+    /// Its values nest past the cap.
+    TooNested,
 }
 
 impl DecodeError {
@@ -210,10 +224,11 @@ impl DecodeError {
             DecodeError::BudgetExceeded {
                 at_least_bytes,
                 limit,
-            } => DecodeClass::OverBudget {
+            } => DecodeClass::Recoverable(Recoverable::OverBudget {
                 at_least_bytes: *at_least_bytes,
                 limit: *limit,
-            },
+            }),
+            DecodeError::TooNested => DecodeClass::Recoverable(Recoverable::TooNested),
             DecodeError::Malformed(_) => DecodeClass::Fatal,
         }
     }
@@ -223,6 +238,7 @@ impl std::fmt::Display for DecodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DecodeError::BudgetExceeded { .. } => f.write_str("packstream decode budget exceeded"),
+            DecodeError::TooNested => f.write_str(NESTING_LIMIT_EXCEEDED_TEXT),
             DecodeError::Malformed(m) => f.write_str(m),
         }
     }
@@ -273,10 +289,16 @@ pub(crate) fn struct_tag(data: &[u8]) -> Option<u8> {
     }
 }
 
-/// The container-depth limit: 128 nested containers, the root counting
-/// as 1. Shared by the byte codec's two directions and, through
-/// [`child_depth`], the engine-value conversion in `value_codec`.
-pub(crate) const MAX_DEPTH: usize = relate_model::limits::BOLT_PACKSTREAM_DEPTH as usize;
+/// The wire levels a message's own framing takes before its value starts: a
+/// request struct and its params map, or a RECORD struct and its field list.
+pub(crate) const FRAMING_LEVELS: usize = 2;
+
+/// The container-depth limit on the wire: the engine's value nesting depth
+/// (`relate_model::limits::VALUE_DEPTH`) plus the [`FRAMING_LEVELS`] around it, the root
+/// counting as 1. Shared by the byte codec's two directions and, through
+/// [`child_depth`], the engine-value conversion in `value_codec`, so a value
+/// the engine accepts crosses Bolt and one past it is refused.
+pub(crate) const MAX_DEPTH: usize = relate_model::limits::VALUE_DEPTH as usize + FRAMING_LEVELS;
 // Wire bytes alone do not bound the heap occupied by millions of one-byte
 // scalar values: each decodes to a whole `Pack` node. The budget counts what
 // the decoded message occupies — one `Pack` node per value (the root,
@@ -374,13 +396,31 @@ pub(crate) const NODE_BYTES: usize = std::mem::size_of::<Pack>();
 /// a message built from a `Value` can always be decoded by the peer;
 /// `value_codec::child_depth_mdb` adapts its error for the engine-value
 /// family. `depth` counts enclosing containers, not scalar leaves — the
-/// root container has depth 1, so 128 nested containers are accepted and
-/// the 129th is rejected.
-pub(crate) fn child_depth(depth: usize) -> Result<usize, String> {
+/// root container has depth 1, so `MAX_DEPTH` nested containers are accepted
+/// and the next is rejected.
+pub(crate) fn child_depth(depth: usize) -> Result<usize, DepthExceeded> {
     if depth >= MAX_DEPTH {
-        return Err(NESTING_LIMIT_EXCEEDED_TEXT.into());
+        return Err(DepthExceeded);
     }
     Ok(depth + 1)
+}
+
+/// The value nests past [`MAX_DEPTH`]. Typed so the decoder classes it as
+/// the recoverable [`DecodeError::TooNested`] while the encoder renders
+/// it as its string error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DepthExceeded;
+
+impl From<DepthExceeded> for String {
+    fn from(_: DepthExceeded) -> Self {
+        NESTING_LIMIT_EXCEEDED_TEXT.into()
+    }
+}
+
+impl From<DepthExceeded> for DecodeError {
+    fn from(_: DepthExceeded) -> Self {
+        DecodeError::TooNested
+    }
 }
 
 /// The depth-limit failure's one text — `child_depth`'s error string and

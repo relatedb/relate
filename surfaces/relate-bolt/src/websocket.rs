@@ -458,6 +458,12 @@ impl<S: Read + Write + SocketTimeouts> SocketTimeouts for BoltWsStream<S> {
     fn set_write_timeout(&mut self, dur: Option<std::time::Duration>) -> io::Result<()> {
         self.ws.get_mut().set_write_timeout(dur)
     }
+    /// The close frame (unless one went out), then the transport's own
+    /// half-close.
+    fn finish_writes(&mut self) -> io::Result<()> {
+        self.shutdown()?;
+        self.ws.get_mut().finish_writes()
+    }
 }
 
 fn ws_io_error(e: WsError) -> io::Error {

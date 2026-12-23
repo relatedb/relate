@@ -56,6 +56,9 @@ impl SocketTimeouts for Reads {
     fn set_write_timeout(&mut self, _dur: Option<Duration>) -> std::io::Result<()> {
         Ok(())
     }
+    fn finish_writes(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn reads(pieces: Vec<Vec<u8>>) -> Reads {
@@ -96,6 +99,9 @@ impl SocketTimeouts for EndlessChunks {
         Ok(())
     }
     fn set_write_timeout(&mut self, _dur: Option<Duration>) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn finish_writes(&mut self) -> std::io::Result<()> {
         Ok(())
     }
 }
@@ -334,10 +340,17 @@ fn an_over_bound_partial_message_closes_the_connection() {
     while written <= 3 * MAX_PENDING_BYTES && client.write_all(&endless).is_ok() {
         written += endless.len();
     }
-    let mut buf = [0u8; 1];
-    let closed = match client.read(&mut buf) {
-        Ok(n) => n == 0,
-        Err(e) => e.kind() == ErrorKind::ConnectionReset,
+    // The refusal FAILURE may arrive first (the writer kept sending past the
+    // bounded drain, so a reset can also discard it); then the close.
+    let mut buf = [0u8; 4096];
+    // Best effort: a socket the server already reset refuses the option.
+    let _ = client.set_read_timeout(Some(Duration::from_secs(30)));
+    let closed = loop {
+        match client.read(&mut buf) {
+            Ok(0) => break true,
+            Ok(_) => continue,
+            Err(e) => break e.kind() == ErrorKind::ConnectionReset,
+        }
     };
     assert!(closed, "the server must close an over-bound connection");
 }

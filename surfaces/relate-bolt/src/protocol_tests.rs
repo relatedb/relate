@@ -439,7 +439,18 @@ fn oversized_message_closes_only_its_connection() {
         first.write_all(&chunk).unwrap();
     }
     first.write_all(&257u16.to_be_bytes()).unwrap();
-    assert_closes(&mut first, "oversized chunk header must close immediately");
+    // The refusal answers a FAILURE before the close. The message body is
+    // never sent; the close follows the FAILURE.
+    let failure = failure_map(read_msg(&mut first));
+    assert_eq!(
+        field(&failure, "code"),
+        crate::failures::REQUEST_INVALID_CODE
+    );
+    assert_closes(
+        &mut first,
+        "oversized chunk header must close after the FAILURE",
+    );
+    drop(first);
 
     let mut second = crate::testutil::connect(addr);
     crate::testutil::handshake(&mut second);

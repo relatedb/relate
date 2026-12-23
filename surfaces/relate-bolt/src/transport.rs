@@ -34,6 +34,10 @@ pub trait SocketTimeouts {
     fn set_read_timeout(&mut self, dur: Option<std::time::Duration>) -> std::io::Result<()>;
     /// Set the per-write timeout (`None` disables).
     fn set_write_timeout(&mut self, dur: Option<std::time::Duration>) -> std::io::Result<()>;
+    /// Half-close: end this side's writes (the transport's close message,
+    /// then FIN) while the read side stays open, so a peer still sending
+    /// finishes reading what was written before the close.
+    fn finish_writes(&mut self) -> std::io::Result<()>;
 }
 
 impl SocketTimeouts for TcpStream {
@@ -42,6 +46,9 @@ impl SocketTimeouts for TcpStream {
     }
     fn set_write_timeout(&mut self, dur: Option<std::time::Duration>) -> std::io::Result<()> {
         TcpStream::set_write_timeout(self, dur)
+    }
+    fn finish_writes(&mut self) -> std::io::Result<()> {
+        self.shutdown(std::net::Shutdown::Write)
     }
 }
 
@@ -53,6 +60,9 @@ impl<T: SocketTimeouts + ?Sized> SocketTimeouts for &mut T {
     }
     fn set_write_timeout(&mut self, dur: Option<std::time::Duration>) -> std::io::Result<()> {
         (**self).set_write_timeout(dur)
+    }
+    fn finish_writes(&mut self) -> std::io::Result<()> {
+        (**self).finish_writes()
     }
 }
 
@@ -202,6 +212,11 @@ impl SocketTimeouts for StreamOwned<ServerConnection, TcpStream> {
     fn set_write_timeout(&mut self, dur: Option<std::time::Duration>) -> std::io::Result<()> {
         self.sock.set_write_timeout(dur)
     }
+    fn finish_writes(&mut self) -> std::io::Result<()> {
+        self.conn.send_close_notify();
+        std::io::Write::flush(self)?;
+        self.sock.shutdown(std::net::Shutdown::Write)
+    }
 }
 
 impl SocketTimeouts for TlsStream {
@@ -210,6 +225,9 @@ impl SocketTimeouts for TlsStream {
     }
     fn set_write_timeout(&mut self, dur: Option<std::time::Duration>) -> std::io::Result<()> {
         self.reader.get_mut().sock.set_write_timeout(dur)
+    }
+    fn finish_writes(&mut self) -> std::io::Result<()> {
+        self.reader.get_mut().finish_writes()
     }
 }
 

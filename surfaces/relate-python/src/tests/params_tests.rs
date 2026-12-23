@@ -117,6 +117,57 @@ fn test_over_deep_nesting_raises() {
 }
 
 #[test]
+fn test_nesting_exactly_at_the_cap_converts_and_one_more_is_refused() {
+    with_py(|py| {
+        // A list nested `levels` deep, the engine's value-depth cap being
+        // the deepest the binding converts.
+        let nested = |levels: usize| {
+            let mut current = PyList::empty(py).into_any();
+            for _ in 1..levels {
+                let outer = PyList::empty(py);
+                outer.append(current.clone()).unwrap();
+                current = outer.into_any();
+            }
+            current
+        };
+        py_to_cypher_value(&nested(PY_VALUE_DEPTH_CAP)).expect("the cap itself converts");
+        let err = py_to_cypher_value(&nested(PY_VALUE_DEPTH_CAP + 1)).unwrap_err();
+        assert!(err.to_string().contains("depth"), "{err}");
+    });
+}
+
+/// The container walk recurses on the caller's thread, about 1.5 to 2 KiB a
+/// level in a release build: the cap converts on a 1 MiB stack and overflows
+/// 768 KiB, so a Python thread with a smaller stack (512 KiB for a non-main
+/// thread on macOS) cannot take a value nested to the cap. This pins the
+/// margin the binding relies on; the main thread and Linux threads have 8 MiB.
+#[test]
+fn test_the_cap_converts_on_a_one_mebibyte_thread_stack() {
+    const BOUNDED_STACK_BYTES: usize = 1024 * 1024;
+    std::thread::Builder::new()
+        .stack_size(BOUNDED_STACK_BYTES)
+        .spawn(|| {
+            with_py(|py| {
+                let mut current = PyList::empty(py).into_any();
+                for _ in 1..PY_VALUE_DEPTH_CAP + 1 {
+                    let outer = PyList::empty(py);
+                    outer.append(current.clone()).unwrap();
+                    current = outer.into_any();
+                }
+                assert!(
+                    py_to_cypher_value(&current).is_err(),
+                    "one past the cap refuses"
+                );
+                let inner = current.get_item(0).unwrap();
+                py_to_cypher_value(&inner).expect("the cap itself converts");
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
 fn test_shared_substructure_is_not_a_cycle() {
     with_py(|py| {
         // The same list referenced twice is a DAG, not a cycle: it must

@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use relate::Database;
 
 use crate::auth::AuthConfig;
-use crate::framing::Framer;
+use crate::failures::{send_failure_with_code, RefusalClass};
+use crate::framing::{is_message_too_large, Framer};
 use crate::packstream::encode_error;
 use crate::session::{Flow, Session};
 use crate::version::BoltVersion;
@@ -244,6 +245,11 @@ pub fn handle_conn<S: Read + Write + SocketTimeouts>(
                 eprintln!("bolt: idle timeout; closing connection");
                 break;
             }
+            Err(e) if is_message_too_large(&e) => {
+                eprintln!("bolt: {e}; answering FAILURE and closing connection");
+                refuse_oversize(&mut stream);
+                break;
+            }
             Err(_) => break,
         };
         match session.serve_batch(&mut stream, batch, &config)? {
@@ -252,6 +258,40 @@ pub fn handle_conn<S: Read + Write + SocketTimeouts>(
         }
     }
     Ok(())
+}
+
+/// How long the server keeps reading after an oversize refusal, and the
+/// most bytes it discards in that time: a client still sending the message
+/// body finishes writing and reads the FAILURE instead of meeting a TCP reset.
+const OVERSIZE_DRAIN_WINDOW: Duration = Duration::from_secs(5);
+const OVERSIZE_DRAIN_BYTES: usize = relate_model::limits::BOLT_OVERSIZE_DRAIN_BYTES as usize;
+
+/// The oversize refusal (the wire-cap breach): the FAILURE, a half-close so
+/// the client sees the reply and the end of the stream, then a bounded read
+/// of the client's remaining bytes. Closing a socket with unread input can
+/// send a TCP reset that discards the unread FAILURE at the client. Every
+/// step is best effort — the connection closes either way.
+fn refuse_oversize<S: Write + Read + SocketTimeouts>(stream: &mut S) {
+    let class = RefusalClass::MessageTooLarge;
+    if send_failure_with_code(stream, class.code(), &class.message())
+        .and_then(|()| stream.flush())
+        .and_then(|()| stream.finish_writes())
+        .is_err()
+    {
+        return;
+    }
+    let deadline = Instant::now() + OVERSIZE_DRAIN_WINDOW;
+    let mut sink = vec![0u8; 64 * 1024];
+    let mut drained = 0;
+    while drained < OVERSIZE_DRAIN_BYTES {
+        if arm_or_timeout(stream, Some(deadline)).is_err() {
+            return;
+        }
+        match stream.read(&mut sink) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => drained += n,
+        }
+    }
 }
 
 /// How the magic + version negotiation ended.

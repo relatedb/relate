@@ -396,12 +396,12 @@ fn structures_apply_at_any_depth_and_vectors_stay_strings() {
     );
 }
 
-/// A structure is a container on the wire: a temporal leaf under 127 lists
-/// is the 128th container and encodes; one more list is rejected by the
-/// shared nesting limit, like a 129th list.
+/// A structure is a container on the wire: a temporal leaf under 499 lists
+/// is the 500th container and encodes; one more list is rejected by the
+/// shared nesting limit, like a 501st list.
 #[test]
 fn a_structure_counts_against_the_nesting_limit() {
-    let value = wrapped_in_lists(eval("date('1970-01-01')"), 127);
+    let value = wrapped_in_lists(eval("date('1970-01-01')"), 499);
     assert!(Pack::from_mdb(&value, ValueCodec::plain_44()).is_ok());
     let over = Value::List(vec![value].into());
     assert_eq!(

@@ -11,11 +11,11 @@ use std::io::{ErrorKind, Write};
 use std::net::TcpStream;
 
 use relate_error::SYNTAX_ERROR_CODE;
-use relate_test_support::cap_table::{assert_table_well_formed, judge, Expectation, KnownGap};
+use relate_test_support::cap_table::{assert_table_well_formed, judge, Expectation};
 
 use crate::failures::REQUEST_INVALID_CODE;
 use crate::framing::MAX_MESSAGE_BYTES;
-use crate::packstream::{chunk_message, Pack, MAX_DEPTH};
+use crate::packstream::{chunk_message, Pack, FRAMING_LEVELS, MAX_DEPTH};
 use crate::requests::Message;
 use crate::testutil::{connected_client, failure_map, field, success_map, try_read_msg};
 
@@ -42,23 +42,6 @@ enum Outcome {
     Other(ErrorKind),
 }
 
-/// The refusal a row expects at `N + 1`.
-#[derive(Clone, Copy, Debug)]
-enum Refusal {
-    Failure(&'static str),
-    ClosedSilently,
-}
-
-impl Refusal {
-    fn matches(&self, outcome: &Outcome) -> bool {
-        match (self, outcome) {
-            (Self::Failure(code), Outcome::Failure(seen)) => code == seen,
-            (Self::ClosedSilently, Outcome::ClosedSilently) => true,
-            _ => false,
-        }
-    }
-}
-
 struct Row {
     cap: &'static str,
     /// The largest accepted size, in the cap's own unit.
@@ -67,7 +50,7 @@ struct Row {
     probe: fn(usize) -> Outcome,
     /// What exactly `n` observes.
     at_n: Outcome,
-    expectation: Expectation<Refusal>,
+    expectation: Expectation<&'static str>,
 }
 
 /// Read the reply to a request sent on `client` and classify it. Only EOF
@@ -149,36 +132,23 @@ fn rows() -> Vec<Row> {
             n: QUERY_CAP,
             probe: run_with_statement_bytes,
             at_n: Outcome::Accepted,
-            expectation: Expectation::Target(Refusal::Failure(SYNTAX_ERROR_CODE)),
+            expectation: Expectation::Target(SYNTAX_ERROR_CODE),
         },
         Row {
-            // The RUN struct and its params map take two of the 128 levels,
-            // so the parameter itself nests 126 lists.
-            cap: "PackStream container depth (parameter lists inside a RUN)",
-            n: MAX_DEPTH - 2,
+            // The RUN struct and its params map are framing, not counted:
+            // the parameter itself nests up to the engine's value depth.
+            cap: "value nesting depth (parameter lists inside a RUN)",
+            n: MAX_DEPTH - FRAMING_LEVELS,
             probe: run_with_param_depth,
             at_n: Outcome::Accepted,
-            expectation: Expectation::Gap(KnownGap {
-                ticket: "REL8-3926",
-                reason: "a message nested past 128 levels is a fatal malformed frame: the \
-                         connection closes with no FAILURE, unlike the decode-budget refusal \
-                         (ADR-0577), which answers a recoverable FAILURE",
-                target: Refusal::Failure(REQUEST_INVALID_CODE),
-                current: Refusal::ClosedSilently,
-            }),
+            expectation: Expectation::Target(REQUEST_INVALID_CODE),
         },
         Row {
             cap: "message payload bytes (MAX_WIRE_MESSAGE_BYTES)",
             n: MAX_MESSAGE_BYTES,
             probe: run_with_payload_bytes,
             at_n: Outcome::Accepted,
-            expectation: Expectation::Gap(KnownGap {
-                ticket: "REL8-3926",
-                reason: "an over-cap message closes the connection with an io error \
-                         (framing.rs `chunk`, ADR-0314 breach) instead of a typed FAILURE",
-                target: Refusal::Failure(REQUEST_INVALID_CODE),
-                current: Refusal::ClosedSilently,
-            }),
+            expectation: Expectation::Target(REQUEST_INVALID_CODE),
         },
     ]
 }
@@ -189,7 +159,11 @@ fn check_row(row: &Row) {
     let at_n = (row.probe)(row.n);
     assert_eq!(at_n, row.at_n, "cap `{}` at N = {}", row.cap, row.n);
     let over = (row.probe)(row.n + 1);
-    judge(row.cap, &row.expectation, |refusal| refusal.matches(&over));
+    judge(
+        row.cap,
+        &row.expectation,
+        |code| matches!(&over, Outcome::Failure(seen) if seen == code),
+    );
 }
 
 #[test]
@@ -231,7 +205,7 @@ mod a_shifted_cap_reads_red {
             n: MODEL_CAP,
             probe,
             at_n: Outcome::Accepted,
-            expectation: Expectation::Target(Refusal::Failure(SYNTAX_ERROR_CODE)),
+            expectation: Expectation::Target(SYNTAX_ERROR_CODE),
         }
     }
 
@@ -270,4 +244,25 @@ mod a_shifted_cap_reads_red {
 fn the_bolt_cap_table_is_well_formed() {
     let rows = rows();
     assert_table_well_formed(rows.iter().map(|r| (r.cap, &r.expectation)));
+}
+
+/// The result direction at the engine's value depth: a value nested 127 deep
+/// used to answer RUN SUCCESS and then close the connection at PULL, and
+/// every depth above 127 up to the engine cap answered a FAILURE. A value
+/// nested 499 levels — the deepest the engine's own `reduce` builds under its
+/// cap — now arrives as a RECORD, and the connection serves the next request.
+#[test]
+fn a_result_value_nested_up_to_the_engine_cap_arrives_as_a_record() {
+    // 127 and 128 are the old wire limit's edges (the PackStream tiny-list
+    // bound), the last is one under the engine cap the `reduce` builds to.
+    for depth in [127, 128, relate::MAX_VALUE_DEPTH as usize - 1] {
+        let mut client = connected_client();
+        crate::testutil::send_run(
+            &mut client,
+            &format!("RETURN reduce(l = [], i IN range(1, {depth}) | [l]) AS v"),
+        );
+        success_map(crate::testutil::read_msg(&mut client));
+        let (records, _) = crate::testutil::drain_all(&mut client, Message::Pull);
+        assert_eq!(records.len(), 1, "depth {depth} arrives as one record");
+    }
 }

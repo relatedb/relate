@@ -6,7 +6,8 @@
 //! gates and handlers over this vocabulary; the request-field decoders
 //! live in `fields.rs`.
 
-use crate::packstream::{DecodeClass, DecodeLimit, Pack};
+use crate::failures::RefusalClass;
+use crate::packstream::{DecodeClass, Pack, Recoverable};
 use crate::version::BoltVersion;
 
 /// The Bolt request messages (ADR-0315; the 5.x additions per
@@ -180,14 +181,15 @@ impl std::fmt::Display for Undecodable {
     }
 }
 
-/// A well-formed message over the decode budget (ADR-0577, ADR-0579): the
-/// decoder stopped at the limit, so `at_least_bytes` is a lower bound on
-/// the size it decodes to. `message` is the request the payload's structure tag names
+/// A well-formed message the decoder refuses as a recoverable request
+/// failure: over the decode budget (ADR-0577, ADR-0579) or nested past the
+/// value cap (ADR-1039). `cause` carries what was measured (for the budget,
+/// `at_least_bytes` is a lower bound on the size it decodes to), `bytes` the
+/// payload length and `message` the request the payload's structure tag names
 /// at this connection's version, when it names one — read without
 /// decoding, so the session's ignore classifications still apply.
 pub(crate) struct OverBudget {
-    pub(crate) at_least_bytes: usize,
-    pub(crate) limit: DecodeLimit,
+    pub(crate) cause: Recoverable,
     pub(crate) bytes: usize,
     pub(crate) message: Option<Message>,
 }
@@ -195,15 +197,9 @@ pub(crate) struct OverBudget {
 impl OverBudget {
     /// The one constructor: the refusal of `payload` at `version`, naming
     /// the request its structure tag reads as without decoding it.
-    pub(crate) fn of_payload(
-        at_least_bytes: usize,
-        limit: DecodeLimit,
-        payload: &[u8],
-        version: BoltVersion,
-    ) -> Self {
+    pub(crate) fn of_payload(cause: Recoverable, payload: &[u8], version: BoltVersion) -> Self {
         OverBudget {
-            at_least_bytes,
-            limit,
+            cause,
             bytes: payload.len(),
             message: crate::packstream::struct_tag(payload)
                 .and_then(|tag| Message::from_signature(tag, version)),
@@ -212,7 +208,13 @@ impl OverBudget {
 
     /// The FAILURE text naming what was measured, the limit and the remedy.
     pub(crate) fn failure_text(&self) -> String {
-        crate::failures::decode_budget_message(self.at_least_bytes, self.limit, self.bytes)
+        match &self.cause {
+            Recoverable::OverBudget {
+                at_least_bytes,
+                limit,
+            } => crate::failures::decode_budget_message(*at_least_bytes, *limit, self.bytes),
+            Recoverable::TooNested => RefusalClass::RequestTooNested.message(),
+        }
     }
 
     /// Whether queued ahead of a batch's last RESET this message answers
@@ -247,14 +249,8 @@ impl Refused {
         version: BoltVersion,
     ) -> Result<Self, crate::packstream::DecodeError> {
         match error.class() {
-            DecodeClass::OverBudget {
-                at_least_bytes,
-                limit,
-            } => Ok(Refused::OverBudget(OverBudget::of_payload(
-                at_least_bytes,
-                limit,
-                payload,
-                version,
+            DecodeClass::Recoverable(cause) => Ok(Refused::OverBudget(OverBudget::of_payload(
+                cause, payload, version,
             ))),
             DecodeClass::Fatal => Err(error),
         }

@@ -12,7 +12,7 @@ use pyo3::prelude::*;
 /// copying properties for `data()` / `to_dict()`. Deeper structures raise
 /// rather than recursing until the Rust stack overflows and aborts the host
 /// interpreter (LABS-114).
-pub(super) const PY_VALUE_DEPTH_CAP: usize = relate_model::limits::PYTHON_PARAMETER_DEPTH as usize;
+pub(super) const PY_VALUE_DEPTH_CAP: usize = relate_model::limits::VALUE_DEPTH as usize;
 
 /// One direction's walk over the container tree: which containers are on the
 /// current recursion path, and the context (`"parameter"` / `"property"`) the
@@ -50,7 +50,7 @@ impl Walk {
         obj: &Bound<'py, PyAny>,
         body: impl FnOnce(&mut Walk) -> PyResult<T>,
     ) -> PyResult<T> {
-        if self.visiting.len() > PY_VALUE_DEPTH_CAP {
+        if self.visiting.len() >= PY_VALUE_DEPTH_CAP {
             return Err(PyValueError::new_err(format!(
                 "{} nesting exceeds the maximum depth of {PY_VALUE_DEPTH_CAP}",
                 self.context

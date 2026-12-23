@@ -11,7 +11,7 @@ use crate::value_codec::ValueCodec;
 /// for EXPLAIN or `profile` for PROFILE when packstream can carry it; the
 /// depth-truncation marker `planTruncated` when it cannot — the depth
 /// limits are client-reachable (a deeply nested statement: the codec's own
-/// 128-level cap, ADR-0628's plan-wire budget), so both degrade to the
+/// 500-level cap, ADR-0628's plan-wire budget), so both degrade to the
 /// marker, never a panic on client input. A path-invariant break
 /// is an engine contract break, kept loud through the io error — the one
 /// depth-vs-fatal partition (`MdbPackError::client_reachable`) the
@@ -38,7 +38,7 @@ pub(crate) fn plan_summary_pair(
     let value = match relate_formatter::plan_presentation(tree) {
         Ok(value) => value,
         // ADR-0628's plan-wire budget: the same client-reachable depth
-        // class the codec's own 128-level limit below belongs to — the
+        // class the codec's own 500-level limit below belongs to — the
         // marker, never a panic on client input and never a swallowed
         // error.
         Err(relate::Error::Capacity {

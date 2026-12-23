@@ -1,5 +1,8 @@
 use super::*;
-use crate::packstream::{decode, encode, MAX_DEPTH};
+use crate::packstream::{decode, encode, FRAMING_LEVELS, MAX_DEPTH};
+
+/// The value levels that fit under the message framing: the engine's cap.
+const VALUE_LEVELS: usize = MAX_DEPTH - FRAMING_LEVELS;
 use relate::Value;
 use relate_test_support::values::wrapped_in_lists;
 
@@ -38,17 +41,17 @@ fn encode_depth_limit_matches_decode() {
         p
     }
 
-    // The root container is depth 1: 128 nested containers are accepted on
-    // both the value-conversion and the wire-encoding paths.
-    let at_limit = nested_value(MAX_DEPTH);
+    // The engine's value depth (500) fits under the message framing on both
+    // the value-conversion and the wire-encoding paths.
+    let at_limit = nested_value(VALUE_LEVELS);
     let pack =
-        Pack::from_mdb(&at_limit, ValueCodec::plain_44()).expect("128 nested containers convert");
-    assert_eq!(pack, nested_pack(MAX_DEPTH));
-    let bytes = encode(&pack).expect("128 nested containers encode");
+        Pack::from_mdb(&at_limit, ValueCodec::plain_44()).expect("500 nested containers convert");
+    assert_eq!(pack, nested_pack(VALUE_LEVELS));
+    let bytes = encode(&pack).expect("500 nested containers encode");
     assert_eq!(decode(&bytes).unwrap(), pack);
 
-    // The 129th nested container is rejected before any stack overflow.
-    let over_limit = nested_value(MAX_DEPTH + 1);
+    // The 501st nested container is rejected before any stack overflow.
+    let over_limit = nested_value(VALUE_LEVELS + 1);
     assert_eq!(
         Pack::from_mdb(&over_limit, ValueCodec::plain_44()),
         Err(MdbPackError::DepthExceeded)
@@ -59,16 +62,18 @@ fn encode_depth_limit_matches_decode() {
     );
 }
 
-/// ADR-0462 vs Bolt's ADR-0110 packstream limit: the engine accepts values
-/// up to `MAX_VALUE_DEPTH` (500) container levels, far past Bolt's 128-level
-/// wire limit. Encoding such a result is a typed `MdbPackError::DepthExceeded`
-/// refusal — not an abort — before any recursion overruns the stack.
+/// The engine accepts values up to `MAX_VALUE_DEPTH` (500) container levels
+/// (ADR-0462) and Bolt carries every one of them: the message framing sits
+/// outside the value's levels, so a value at the cap converts and one level
+/// more is a typed `MdbPackError::DepthExceeded` refusal, not an abort.
 #[test]
-fn engine_depth_cap_value_is_a_typed_bolt_refusal() {
+fn engine_depth_cap_value_crosses_bolt_and_one_more_is_refused() {
     let value = wrapped_in_lists(relate::Value::Null, relate::MAX_VALUE_DEPTH as usize);
     assert!(value.depth_within(relate::MAX_VALUE_DEPTH));
+    assert!(Pack::from_mdb(&value, ValueCodec::plain_44()).is_ok());
+    let over = relate::Value::List(vec![value].into());
     assert_eq!(
-        Pack::from_mdb(&value, ValueCodec::plain_44()),
+        Pack::from_mdb(&over, ValueCodec::plain_44()),
         Err(MdbPackError::DepthExceeded)
     );
 }
@@ -239,10 +244,10 @@ fn path_nested_in_list_in_map_encodes_identically_and_decodes() {
 fn path_nesting_respects_the_shared_depth_limit() {
     // A Path is itself a container and its three field lists are real
     // containers on the wire too, so a Path needs two free levels below
-    // it: 126 enclosing lists put it exactly at the accepted depth (128
-    // containers counted from the root); the 127th enclosing list is
+    // it: 498 enclosing lists put it exactly at the accepted depth (500
+    // containers below the framing); the 499th enclosing list is
     // rejected with the shared nesting-limit error.
-    let value = wrapped_in_lists(test_path(vec![], vec![]), MAX_DEPTH - 2);
+    let value = wrapped_in_lists(test_path(vec![], vec![]), VALUE_LEVELS - 2);
     assert!(Pack::from_mdb(&value, ValueCodec::plain_44()).is_ok());
     let over = relate::Value::List(vec![value].into());
     assert_eq!(

@@ -132,10 +132,9 @@ pub const INHERITANCE_DEPTH: u32 = 500;
 pub const FULLTEXT_GROUP_DEPTH: u32 = 64;
 /// Clauses in one fulltext query (ADR-0578, ADR-0805).
 pub const FULLTEXT_QUERY_CLAUSES: u32 = 1024;
-/// Nesting of a Python list or dict parameter.
-pub const PYTHON_PARAMETER_DEPTH: u32 = 128;
-/// Nesting of a PackStream value the Bolt server decodes.
-pub const BOLT_PACKSTREAM_DEPTH: u32 = 128;
+/// Bytes the Bolt server reads and discards from a client after refusing an
+/// oversize message, before it closes (ADR-1039): twice the 16 MiB wire cap.
+pub const BOLT_OVERSIZE_DRAIN_BYTES: u64 = 32 * 1024 * 1024;
 /// Nesting of a property value the storage codec reads and writes.
 pub const STORAGE_VALUE_DEPTH: u32 = 256;
 /// Depth of a plan wire document the converter walks.
@@ -232,8 +231,8 @@ limits! {
         unit: Levels,
         refusal: RUNTIME_42000,
         knob: None,
-        surfaces: &[(Surface::Python, LimitId::PythonParameterDepth), (Surface::Bolt, LimitId::BoltPackstreamDepth)],
-        doc: "Deepest list or map nesting a value may reach; parameters on some surfaces are limited lower.",
+        surfaces: &[],
+        doc: "Deepest list or map nesting a value may reach, on every surface: the Rust API, Bolt and Python read this one row.",
     },
     TraversalDepth {
         name: "traversal-depth",
@@ -305,25 +304,15 @@ limits! {
         surfaces: &[],
         doc: "Most clauses one fulltext query may carry.",
     },
-    PythonParameterDepth {
-        name: "python-parameter-depth",
-        class: Language,
-        value: LimitValue::Fixed(PYTHON_PARAMETER_DEPTH as u64),
-        unit: Levels,
+    BoltOversizeDrainBytes {
+        name: "bolt-oversize-drain-bytes",
+        class: Resource,
+        value: LimitValue::Fixed(BOLT_OVERSIZE_DRAIN_BYTES),
+        unit: Bytes,
         refusal: None,
         knob: None,
         surfaces: &[],
-        doc: "Deepest list or dict nesting the Python binding converts as a parameter.",
-    },
-    BoltPackstreamDepth {
-        name: "bolt-packstream-depth",
-        class: Language,
-        value: LimitValue::Fixed(BOLT_PACKSTREAM_DEPTH as u64),
-        unit: Levels,
-        refusal: None,
-        knob: None,
-        surfaces: &[],
-        doc: "Deepest value nesting the Bolt server decodes from a message.",
+        doc: "Most client bytes the Bolt server discards after refusing an oversize message, before it closes the connection.",
     },
     StorageValueDepth {
         name: "storage-value-depth",

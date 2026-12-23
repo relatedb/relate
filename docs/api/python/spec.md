@@ -274,6 +274,10 @@ row["zoned"].zone_name     # 'Europe/Stockholm'
 row["zoned"].offset_seconds  # 7200
 ```
 
+Lists and dicts convert up to the engine's value nesting depth of 500 levels, in
+both directions: a value nested 500 levels converts and one more is refused
+(ADR-1039), the same bound the Rust API and Bolt apply. An entity's property map counts as one of the levels, so a property value nests one level less. The conversion recurses on the calling thread at about 2 KiB a level in a release build, so a value nested to the cap needs about 1 MiB of thread stack: the main thread and Linux threads have 8 MiB, while a non-main thread on macOS has 512 KiB and should keep values shallower than about 250 levels.
+
 Parameter-shape errors are DB-API-worded and arrive as
 `relate.ProgrammingError`: a non-dict `params` raises "query parameters
 must be a dict …" and a non-string key (at any nesting level) raises "…

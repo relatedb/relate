@@ -231,7 +231,7 @@ seeks reading `RANGE INDEX <var>:<Label>(<prop>) WHERE <prop> <op> <bound>` and
 `EstimatedRows` (ADR-0838). A `STARTS WITH` on a range- or TEXT-indexed property narrates `NodeIndexSeekByRange` too (details `RANGE INDEX` or `TEXT INDEX <var>:<Label>(<prop>) WHERE <predicate>`; a TEXT-only pair serves the prefix from its trigrams); a `CONTAINS` or `ENDS WITH` on a TEXT-indexed property narrates `NodeIndexContainsScan` or `NodeIndexEndsWithScan` (details `TEXT INDEX <var>:<Label>(<prop>) WHERE <predicate>`), each with the index's candidate count as the estimate and the scan's strategy and batch facts kept (ADR-0902). A plain run (no
 `EXPLAIN`/`PROFILE` preamble) carries neither key. A statement whose plan
 tree nests past
-packstream's container depth limit (128) cannot pack: the summary then
+packstream's container depth limit (500, the engine's value nesting depth) cannot pack: the summary then
 carries `planTruncated: true` instead of the key (ADR-0353) — the depth
 limit is this boundary's, so the marker is a Bolt-transport fact no other
 surface carries; the statement's own rows are unaffected. The
@@ -478,16 +478,31 @@ with a typed execution error whose message begins
 `ValueDepthExceeded: value nesting exceeds 500 levels`. It maps to
 `Neo.ClientError.Statement.SemanticError` through the same `Execution`
 mapping and is reported at PULL/DISCARD like the budget error. Exactly 500
-levels are accepted; the limit is fixed. Separately, PackStream's own
-128-container wire limit still refuses a deeper **result encoding** with a
-typed `DepthExceeded` failure (the protocol's 128-level container limit,
-ADR-0110), so an engine value between 129 and 500 levels is a typed protocol
-refusal, not an abort.
+levels are accepted; the limit is fixed. The Bolt wire carries
+the same depth: PackStream decoding and encoding use the engine's 500 levels,
+and the structure that frames a request or a RECORD, with its parameter map or
+field list, is not counted. A value nested 500 levels is accepted as a parameter
+and as a result field; 501 is refused (ADR-1039).
+
+**Nesting refusal.** A request whose parameters nest past 500 levels answers
+a FAILURE `Neo.ClientError.Request.Invalid` with the text `Bolt request too
+nested: a value nests more than 500 levels. Flatten the parameter or send a
+shallower value.`, enters the failed state like the decode-budget refusal below
+(pipelined messages answer IGNORED until RESET), and the connection keeps
+serving. A result value past the cap keeps the engine's `ValueDepthExceeded`
+failure at PULL. Both refusals map to GQL status `42000` in the surface's refusal table; the FAILURE of this protocol version carries `code` and `message` only, so the status is not on the wire until a FAILURE shape with `gql_status` exists.
 
 Incoming chunked Bolt messages have a **16 MiB (16,777,216-byte) total
 payload cap**, accumulated across all chunks, not a per-chunk allowance.
 A chunk that would exceed it is rejected before that chunk is allocated or
-read; the server closes only that connection. The per-connection framing
+read: the server answers one FAILURE `Neo.ClientError.Request.Invalid` with the
+text `Bolt message too large: it exceeds the limit of 16777216 bytes. Split the
+request into smaller messages; the connection closes after this reply.`, writes
+its close message (the WebSocket close frame or the TLS close notify, where the
+transport has one), half-closes its write side, and keeps reading and discarding
+the client's input for at most five seconds or 32 MiB before closing, so a
+client still sending reads the FAILURE instead of meeting a TCP reset. Only
+that connection closes (ADR-1039). The per-connection framing
 buffer is bounded at **16 MiB plus one 64 KiB read**: a client that keeps
 a message incomplete while streaming past that bound — before or after
 HELLO — has its connection closed the same way. A partial message resumes
@@ -499,7 +514,8 @@ idle timeout (ADR-0316). The server likewise sends NOOPs as keep-alives
 during long requests ([HELLO](#hello-adr-0293-adr-0312-adr-0313)), so a raw
 client must skip them between messages. Malformed PackStream input
 also terminates its connection without aborting the server; other clients
-can keep connecting. PackStream decoding is bounded to 128 nested levels and
+can keep connecting. PackStream decoding is bounded to 500 nested levels (a breach answers the
+recoverable FAILURE above) and
 a per-message decode budget of 64 MiB once the session is open and 1 MiB
 before it is (ADR-0579; the HELLO and LOGON an unauthenticated peer sends are a
 few kilobytes): every decoded value is charged

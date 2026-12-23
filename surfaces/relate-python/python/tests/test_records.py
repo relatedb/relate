@@ -178,12 +178,21 @@ class TestRecord:
             bare_node.to_dict()
 
     def test_data_rejects_over_deep_properties(self, bare_node):
+        # Deeper than the engine's 500-level value cap, which the binding follows.
         deep = []
-        for _ in range(200):
+        for _ in range(600):
             deep = [deep]
         bare_node.properties["deep"] = deep
         with pytest.raises(ValueError, match="depth"):
             bare_node.data()
+
+    def test_data_accepts_properties_nested_past_the_old_bound(self, bare_node):
+        # The property map itself counts as a level, so 400 stays inside 500.
+        deep = []
+        for _ in range(400):
+            deep = [deep]
+        bare_node.properties["deep"] = deep
+        assert bare_node.data()["deep"] is not None
 
     def test_shared_substructure_in_properties_is_copied(self, bare_node):
         shared = [1]

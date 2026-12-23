@@ -415,10 +415,10 @@ fn nesting_is_bounded_on_a_small_thread_stack() {
     relate_test_support::run_with_stack(2 * 1024 * 1024, || {
         // A container is one depth level; a scalar inside the innermost
         // container does not add to the count.
-        let mut at_limit = vec![0x91; 128];
+        let mut at_limit = vec![0x91; MAX_DEPTH];
         at_limit.push(0xC0);
         assert!(decode(&at_limit).is_ok());
-        let mut over_limit = vec![0x91; 129];
+        let mut over_limit = vec![0x91; MAX_DEPTH + 1];
         over_limit.push(0xC0);
         assert!(decode(&over_limit).is_err());
         let mut bomb = vec![0x91; 100_000];
@@ -430,7 +430,7 @@ fn nesting_is_bounded_on_a_small_thread_stack() {
 #[test]
 fn mixed_containers_observe_same_depth_limit() {
     let mut valid = vec![0xB1, 0x01, 0xA1, 0xC0];
-    valid.extend(std::iter::repeat_n(0x91, 126));
+    valid.extend(std::iter::repeat_n(0x91, MAX_DEPTH - 2));
     valid.push(0xC0);
     assert!(decode(&valid).is_ok());
     valid.insert(valid.len() - 1, 0x91);

@@ -549,9 +549,9 @@ Unmapped bugs by class (121 bugs; the rows sum to 121):
   `CALL { … } IN TRANSACTIONS` does not reset the nested-evaluation count
   per batch, contradicting accepted ADR-0845 and the executor; this change
   corrects the sentence.
-- Value nesting depth differs by surface: 500 in the engine, 128 over Bolt
-  (PackStream) and Python. The Bolt bound is documented, the Python bound
-  is not (see INV-CAP-1).
+- Value nesting depth was 500 in the engine and 128 over Bolt (PackStream)
+  and Python; ADR-1039 aligns both surfaces on the engine's 500 (see
+  INV-CAP-1).
 - The kla models in the tree check lifecycle state machines exhaustively
   within their bounds; none checks recovery equality, publication order,
   snapshot isolation or value order. The group-commit model has no barrier

@@ -26,6 +26,29 @@ const READ_BYTES: usize = 64 * 1024;
 /// of growing the buffer without bound.
 const MAX_PENDING_BYTES: usize = MAX_MESSAGE_BYTES + READ_BYTES;
 
+/// A message passed the wire cap: the typed payload of the `InvalidData`
+/// error the framer raises, so the connection loop answers it with a FAILURE
+/// ([`crate::failures::RefusalClass::MessageTooLarge`]) rather than closing
+/// silently like every other framing error.
+#[derive(Debug)]
+pub(crate) struct MessageTooLarge {
+    limit: usize,
+}
+
+impl std::fmt::Display for MessageTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Bolt message exceeds {} bytes", self.limit)
+    }
+}
+
+impl std::error::Error for MessageTooLarge {}
+
+/// Whether `e` is the framer's [`MessageTooLarge`].
+pub(crate) fn is_message_too_large(e: &Error) -> bool {
+    e.get_ref()
+        .is_some_and(|inner| inner.is::<MessageTooLarge>())
+}
+
 /// What one chunk header means where it was read.
 #[derive(Debug, PartialEq, Eq)]
 enum Chunk {
@@ -49,7 +72,9 @@ fn chunk(size: u16, framed: usize, max_message_bytes: usize) -> std::io::Result<
     if n > max_message_bytes.saturating_sub(framed) {
         return Err(Error::new(
             ErrorKind::InvalidData,
-            format!("Bolt message exceeds {max_message_bytes} bytes"),
+            MessageTooLarge {
+                limit: max_message_bytes,
+            },
         ));
     }
     Ok(Chunk::Body(n))

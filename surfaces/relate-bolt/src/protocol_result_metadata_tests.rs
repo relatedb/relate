@@ -400,11 +400,11 @@ fn plain_runs_carry_no_plan_summary() {
 fn pull_success_marks_a_depth_truncated_plan() {
     let mut client = crate::testutil::connected_client();
 
-    // 100 `WITH` clauses: each nests one operator deeper in the plan
+    // 300 `WITH` clauses: each nests one operator deeper in the plan
     // tree (each level a children list + a child map, two packstream
-    // containers), past the 128-container depth limit the pack
+    // containers), past the 500-container depth limit the pack
     // conversion enforces.
-    let cypher = format!("PROFILE {} RETURN x", "WITH 1 AS x ".repeat(100));
+    let cypher = format!("PROFILE {} RETURN x", "WITH 1 AS x ".repeat(300));
     run_success(&mut client, &cypher);
     let pull = drain_success(&mut client, Message::Pull);
     assert!(

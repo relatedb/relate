@@ -141,7 +141,7 @@ analytics engine.
 <!-- limits:begin -->
 - **[`query-text-bytes`](reference/limits.md#query-text-bytes): 4 MiB (4 194 304 bytes).** Largest query text the parser reads, checked before lexing. The count is exact: 4 194 304 bytes are accepted, 4 194 305 bytes are refused.
 - **[`nesting-depth`](reference/limits.md#nesting-depth): 500 levels.** Deepest expression or statement nesting the parser and the front accept.
-- **[`value-depth`](reference/limits.md#value-depth): 500 levels.** Deepest list or map nesting a value may reach; parameters on some surfaces are limited lower.
+- **[`value-depth`](reference/limits.md#value-depth): 500 levels.** Deepest list or map nesting a value may reach, on every surface: the Rust API, Bolt and Python read this one row.
 - **[`nested-evaluation-passes`](reference/limits.md#nested-evaluation-passes): 1 000 000 passes.** Nested-evaluation passes one statement may spend.
 <!-- limits:end -->
 

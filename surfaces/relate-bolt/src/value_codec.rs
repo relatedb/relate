@@ -9,7 +9,7 @@
 //! through.
 
 use crate::dialect::Dialect;
-use crate::packstream::{child_depth, Pack, NESTING_LIMIT_EXCEEDED_TEXT};
+use crate::packstream::{child_depth, Pack, FRAMING_LEVELS, NESTING_LIMIT_EXCEEDED_TEXT};
 use crate::value_structs::{point_pack, temporal_pack};
 
 /// The typed failure of the engine-value → Pack conversion: the
@@ -20,7 +20,7 @@ use crate::value_structs::{point_pack, temporal_pack};
 /// the engine contract breaks instead of string-matching.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MdbPackError {
-    /// A container nested past the packstream depth limit (128).
+    /// A container nested past the packstream depth limit (the engine's value depth).
     DepthExceeded,
     /// A `Value::Path` whose node/relationship sequence breaks the
     /// hop invariant — an engine contract break, kept loud.
@@ -72,7 +72,7 @@ impl Pack {
     /// plan value both convert through this one entry, so every
     /// version-gated form has a single gate.
     pub(crate) fn from_mdb(v: &relate::Value, codec: ValueCodec) -> Result<Pack, MdbPackError> {
-        codec.value(v, 0)
+        codec.value(v, FRAMING_LEVELS)
     }
 }
 
@@ -119,7 +119,7 @@ impl ValueCodec {
     }
 
     /// The value-to-`Pack` recursion under this codec — the descent
-    /// [`Pack::from_mdb`] starts at the root depth 0.
+    /// [`Pack::from_mdb`] starts below the message's [`FRAMING_LEVELS`].
     ///
     /// Mirrors `enc`'s container accounting: `depth` counts enclosing
     /// containers, not scalar leaves, and the root container has depth 1.

@@ -10,14 +10,13 @@ Every fixed limit of the engine, with the value it enforces, what it counts, the
 | --- | --- | --- | --- | --- | --- |
 | <a id="query-text-bytes"></a>`query-text-bytes` | 4 MiB (4 194 304 bytes) | `42N06`, compile | — | — | Largest query text the parser reads, checked before lexing. |
 | <a id="nesting-depth"></a>`nesting-depth` | 500 levels | `42N06`, compile | — | — | Deepest expression or statement nesting the parser and the front accept. |
-| <a id="value-depth"></a>`value-depth` | 500 levels | `42000`, runtime | — | Python: 128 levels; Bolt: 128 levels | Deepest list or map nesting a value may reach; parameters on some surfaces are limited lower. |
+| <a id="value-depth"></a>`value-depth` | 500 levels | `42000`, runtime | — | — | Deepest list or map nesting a value may reach, on every surface: the Rust API, Bolt and Python read this one row. |
 | <a id="traversal-depth"></a>`traversal-depth` | 500 hops | `42N06`, compile | `--max-traversal-depth / RELATE_MAX_TRAVERSAL_DEPTH` | — | Largest explicit path-quantifier upper bound accepted by default. |
 | <a id="traversal-depth-ceiling"></a>`traversal-depth-ceiling` | 10 000 hops | — | — | — | Largest path-quantifier upper bound an open may be configured to accept. |
 | <a id="fractional-seconds-digits"></a>`fractional-seconds-digits` | 9 digits | `22G03`, runtime | — | — | Most digits a temporal seconds fraction may carry. |
 | <a id="fulltext-group-depth"></a>`fulltext-group-depth` | 64 levels | `42N06`, compile | — | — | Deepest parenthesis nesting in a fulltext query. |
 | <a id="fulltext-query-clauses"></a>`fulltext-query-clauses` | 1 024 clauses | `42N06`, compile | — | — | Most clauses one fulltext query may carry. |
-| <a id="python-parameter-depth"></a>`python-parameter-depth` | 128 levels | — | — | — | Deepest list or dict nesting the Python binding converts as a parameter. |
-| <a id="bolt-packstream-depth"></a>`bolt-packstream-depth` | 128 levels | — | — | — | Deepest value nesting the Bolt server decodes from a message. |
+| <a id="bolt-oversize-drain-bytes"></a>`bolt-oversize-drain-bytes` | 32 MiB (33 554 432 bytes) | — | — | — | Most client bytes the Bolt server discards after refusing an oversize message, before it closes the connection. |
 | <a id="nested-evaluation-passes"></a>`nested-evaluation-passes` | 1 000 000 passes | `42000`, runtime | — | — | Nested-evaluation passes one statement may spend. |
 | <a id="expression-budget-bytes"></a>`expression-budget-bytes` | 256 MiB (268 435 456 bytes) | — | `RELATE_EXPRESSION_MEMORY_LIMIT` | — | Default cap on one expression allocation; a configured value replaces it. |
 | <a id="load-csv-max-bytes"></a>`load-csv-max-bytes` | 8 MiB (8 388 608 bytes) | — | — | — | Default per-file byte limit of LOAD CSV. |

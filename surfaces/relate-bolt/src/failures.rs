@@ -64,6 +64,59 @@ pub(crate) fn decode_budget_message(
     }
 }
 
+/// The two wire refusals the surface answers with a FAILURE instead of a
+/// dropped connection. Each declares its Neo4j code, its GQL status entry
+/// and its text once, here, so a FAILURE shape that carries `gql_status`
+/// maps the class and never an unmapped fallback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum RefusalClass {
+    /// A request whose values nest past the engine's value depth.
+    RequestTooNested,
+    /// A message whose payload passes the wire cap.
+    MessageTooLarge,
+}
+
+impl RefusalClass {
+    /// Every class, for the table-completeness test.
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 2] = [Self::RequestTooNested, Self::MessageTooLarge];
+
+    /// The Neo4j code: a ClientError, which drivers do not retry.
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Self::RequestTooNested | Self::MessageTooLarge => REQUEST_INVALID_CODE,
+        }
+    }
+
+    /// The GQL status and its description, as the status table reads them.
+    /// Pinned for every class by the table-completeness test; the FAILURE
+    /// shape that carries `gql_status` consumes it on the wire.
+    #[cfg(test)]
+    pub(crate) const fn gql(self) -> (&'static str, &'static str) {
+        match self {
+            Self::RequestTooNested | Self::MessageTooLarge => {
+                ("42000", "error: syntax error or access rule violation")
+            }
+        }
+    }
+
+    /// The FAILURE message: the limit, and what to do.
+    pub(crate) fn message(self) -> String {
+        match self {
+            Self::RequestTooNested => format!(
+                "Bolt request too nested: a value nests more than {} levels. \
+                 Flatten the parameter or send a shallower value.",
+                relate::MAX_VALUE_DEPTH
+            ),
+            Self::MessageTooLarge => format!(
+                "Bolt message too large: it exceeds the limit of {} bytes. \
+                 Split the request into smaller messages; the connection closes after this reply.",
+                relate_core::MAX_WIRE_MESSAGE_BYTES
+            ),
+        }
+    }
+}
+
 pub(crate) fn failure_metadata(code: &str, message: &str) -> Vec<(Pack, Pack)> {
     vec![
         (Pack::String("code".into()), Pack::String(code.into())),

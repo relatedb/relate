@@ -51,6 +51,8 @@ mod fsm_stream_model_tests;
 #[cfg(test)]
 mod fsm_ws_model_tests;
 #[cfg(test)]
+mod refusal_tests;
+#[cfg(test)]
 pub mod testutil;
 
 pub use server::{serve, serve_listener, serve_listener_with_cap, serve_on};
