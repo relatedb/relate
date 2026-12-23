@@ -222,7 +222,8 @@ The HTTP wire layer is the shared minimal HTTP/1.1 stack of
 `relate-http`'s `http` module (request-head parsing via `httparse`,
 ADR-0234) — one implementation for both HTTP
 surfaces, so the header/body caps and malformed-request handling are
-identical. The same shared pre-body gate (`gated_head`) owns the **version
+identical: a body past the body cap answers **413** and a head past 64 KiB or
+with more than 128 headers **431** (ADR-1040), a malformed request **400**. The same shared pre-body gate (`gated_head`) owns the **version
 floor**: a request line that is not HTTP/1.1 (HTTP/1.0, say) is refused
 with a parsed **400** rejection on both HTTP surfaces, before any gate or
 body read, with no per-surface or per-call-site switch — so this transport

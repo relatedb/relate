@@ -114,15 +114,46 @@ fn serves_rows_parameters_errors_and_counters() {
 }
 
 #[test]
-fn malformed_request_gets_a_400_not_a_silent_close() {
+fn an_over_cap_body_gets_a_413_not_a_silent_close() {
     let port = start(
         Database::open(":memory:").unwrap(),
         HttpConfig::new(AuthConfig::None),
     );
     // An over-cap Content-Length: the reader errors before allocating,
-    // and the handler answers 400 instead of just closing.
+    // and the handler answers 413 instead of just closing.
     let request = post_head_only("/db/neo4j/query/v2", DEFAULT_MAX_BODY_BYTES + 1);
     let (status, body) = exchange(port, request.as_bytes());
+    assert_eq!(status, 413, "{body:?}");
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["errors"][0]["code"], "42000");
+    assert!(body["errors"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("body too large"));
+}
+
+#[test]
+fn an_oversized_head_gets_a_431_on_the_wire() {
+    let port = start(
+        Database::open(":memory:").unwrap(),
+        HttpConfig::new(AuthConfig::None),
+    );
+    let mut request = b"GET /db/neo4j/query/v2 HTTP/1.1\r\nX-Filler: ".to_vec();
+    request.extend(std::iter::repeat_n(b'x', crate::http::MAX_HEADER_BYTES + 1));
+    request.extend_from_slice(b"\r\n\r\n");
+    let (status, body) = exchange(port, &request);
+    assert_eq!(status, 431, "{body:?}");
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["errors"][0]["code"], "42000");
+}
+
+#[test]
+fn a_malformed_request_still_gets_a_400() {
+    let port = start(
+        Database::open(":memory:").unwrap(),
+        HttpConfig::new(AuthConfig::None),
+    );
+    let (status, body) = exchange(port, b"NOT A REQUEST\r\n\r\n");
     assert_eq!(status, 400, "{body:?}");
     let body: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert!(body["errors"][0]["message"]

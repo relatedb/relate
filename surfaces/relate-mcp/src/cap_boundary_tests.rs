@@ -2,7 +2,7 @@
 //! exactly `N` (accepted) and `N + 1` (refused with the cap's typed
 //! refusal). A row names the typed refusal ([`Kind`]: the JSON-RPC code, the
 //! [`ToolError`] variant or the HTTP status), never its text, and, where the
-//! current behaviour is not the target one, a [`KnownGap`] that pins the
+//! current behaviour is not the target one, a `KnownGap` that pins the
 //! current behaviour and fails the moment it reaches the target. The rule
 //! and the ticket-id check are `relate_test_support::cap_table`; adding a
 //! row is described in `docs/testing/cap-boundary.md`.
@@ -12,7 +12,7 @@ use std::net::TcpListener;
 use relate::{Database, OpenOptions, PreviewFeature, PreviewFeatures};
 use relate_auth::AuthConfig;
 use relate_serve::DEFAULT_MAX_BODY_BYTES;
-use relate_test_support::cap_table::{assert_table_well_formed, judge, Expectation, KnownGap};
+use relate_test_support::cap_table::{assert_table_well_formed, judge, Expectation};
 use relate_test_support::loopback::{exchange, post};
 use serde_json::{json, Map, Value as Json};
 
@@ -242,15 +242,7 @@ fn rows() -> Vec<Row> {
             cap: "HTTP request body bytes (DEFAULT_MAX_BODY_BYTES)",
             n: DEFAULT_MAX_BODY_BYTES,
             probe: http_body_bytes,
-            expectation: Expectation::Gap(KnownGap {
-                ticket: "REL8-3927",
-                reason: "the body cap answers 400 `body too large` through the shared \
-                         reader; an over-cap body is conventionally 413 and \
-                         docs/api/mcp/spec.md names neither: a wire-status contract \
-                         question, escalate before changing",
-                target: Kind::Http(413),
-                current: Kind::Http(400),
-            }),
+            expectation: Expectation::Target(Kind::Http(413)),
         },
     ]
 }

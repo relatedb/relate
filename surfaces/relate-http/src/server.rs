@@ -481,8 +481,12 @@ fn dispatch<S: Read>(
         }
         // A malformed head never produced a request head to read
         // `Accept-Encoding` from: identity, but still on the seam.
-        AdmissionOutcome::BadRequest { message, drain } => (
-            crate::reply::bad_request(&message).into(),
+        AdmissionOutcome::BadRequest {
+            status,
+            message,
+            drain,
+        } => (
+            crate::reply::error_envelope(status, relate_error::GQLSTATUS_GENERAL, &message).into(),
             drain,
             ReplyEncodingPolicy::for_unparsed_head(),
         ),

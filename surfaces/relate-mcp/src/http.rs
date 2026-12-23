@@ -202,9 +202,11 @@ fn handle_connection(
         // one with the transport's POST-only refusal degrades safely if the
         // policy ever widens.
         AdmissionOutcome::Preflight { .. } => (post_only_response(), DrainPlan::None),
-        AdmissionOutcome::BadRequest { message, drain } => {
-            (HttpResponse::error(400, message), drain)
-        }
+        AdmissionOutcome::BadRequest {
+            status,
+            message,
+            drain,
+        } => (HttpResponse::error(status, message), drain),
         AdmissionOutcome::Rejected { rejection, drain } => {
             let wire = rejection.into_wire();
             let mut response = HttpResponse::error(wire.status, wire.message);

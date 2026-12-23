@@ -29,7 +29,7 @@ use std::io::{self, Write};
 // keep one import path.
 pub use crate::admission::{
     drain_reader, read_admitted_request, AdmissionError, AdmissionOutcome, Cors, DrainPlan,
-    ReadLimits, Rejection, RejectionWire, FAILED_AUTH_DELAY, REJECT_DRAIN_TIMEOUT,
+    Oversize, ReadLimits, Rejection, RejectionWire, FAILED_AUTH_DELAY, REJECT_DRAIN_TIMEOUT,
 };
 
 // The accept loop and admission defaults (ADR-0238, ADR-0451) live in
@@ -170,11 +170,11 @@ impl std::ops::DerefMut for Request {
 
 /// The header section never exceeds this; the read buffer below IS the
 /// cap (ADR-0234): a peer that has not terminated its headers within it is
-/// cut off as malformed, and no line-level accumulation can grow past it.
+/// refused with a `431` (ADR-1040), and no line-level accumulation can grow past it.
 pub(crate) const MAX_HEADER_BYTES: usize = 64 * 1024;
 
 /// The most headers a request may carry; httparse parses into a fixed
-/// header slice, and overflowing it is a parse error (the same 400).
+/// header slice, and overflowing it is refused with a `431` (ADR-1040).
 pub(crate) const MAX_HEADERS: usize = 128;
 
 /// How a response body is delimited (RFC 9112 §6/§7.1).
@@ -260,8 +260,11 @@ pub(crate) fn reason(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         406 => "Not Acceptable",
+        413 => "Content Too Large",
+        408 => "Request Timeout",
         415 => "Unsupported Media Type",
         429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         507 => "Insufficient Storage",
         _ => "Internal Server Error",

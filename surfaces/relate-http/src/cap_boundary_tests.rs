@@ -2,14 +2,14 @@
 //! exactly `N` (accepted) and `N + 1` (refused), over a real loopback
 //! socket on an ephemeral port. A row names the typed outcome (the status
 //! and, for a JSON refusal, the GQLSTATUS code in the error envelope) and,
-//! where the current behaviour is not the target one, a [`KnownGap`] that
+//! where the current behaviour is not the target one, a `KnownGap` that
 //! pins the current behaviour and fails the moment it reaches the target.
 //! The rule and the ticket-id check are `relate_test_support::cap_table`;
 //! adding a row is described in `docs/testing/cap-boundary.md`.
 
 use relate::Database;
 use relate_auth::AuthConfig;
-use relate_test_support::cap_table::{assert_table_well_formed, judge, Expectation, KnownGap};
+use relate_test_support::cap_table::{assert_table_well_formed, judge, Expectation};
 use relate_test_support::loopback::{exchange, post, request, LOOPBACK_HOST};
 
 use crate::http::{MAX_HEADERS, MAX_HEADER_BYTES};
@@ -140,58 +140,32 @@ const GENERAL_ERROR: &str = "42000";
 const INVALID_BODY: &str = "42N06";
 
 fn rows() -> Vec<Row> {
-    let general = Expect {
-        status: 400,
-        code: Some(GENERAL_ERROR),
-    };
     vec![
         Row {
             cap: "request body bytes (max_body_bytes)",
             n: BODY_CAP,
             probe: post_body_bytes,
-            expectation: Expectation::Gap(KnownGap {
-                ticket: "REL8-3927",
-                reason: "the body cap answers 400 `malformed request: body too large` \
-                         (admission.rs `read_request_body`); an over-cap body is \
-                         conventionally 413, and docs/api/http/spec.md names neither: a \
-                         wire-status contract question, escalate before changing",
-                target: Expect {
-                    status: 413,
-                    code: None,
-                },
-                current: general,
+            expectation: Expectation::Target(Expect {
+                status: 413,
+                code: Some(GENERAL_ERROR),
             }),
         },
         Row {
             cap: "request head bytes (MAX_HEADER_BYTES)",
             n: MAX_HEADER_BYTES,
             probe: get_head_bytes,
-            expectation: Expectation::Gap(KnownGap {
-                ticket: "REL8-3927",
-                reason: "the head cap answers 400 `headers too large` (admission.rs \
-                         `read_request_head`); 431 is the conventional status and \
-                         docs/api/http/spec.md names neither: a wire-status contract question",
-                target: Expect {
-                    status: 431,
-                    code: None,
-                },
-                current: general,
+            expectation: Expectation::Target(Expect {
+                status: 431,
+                code: Some(GENERAL_ERROR),
             }),
         },
         Row {
             cap: "request header count (MAX_HEADERS)",
             n: MAX_HEADERS,
             probe: get_header_count,
-            expectation: Expectation::Gap(KnownGap {
-                ticket: "REL8-3927",
-                reason: "more than 128 headers answers 400 (httparse TooManyHeaders mapped to \
-                         malformed); 431 is the conventional status and docs/api/http/spec.md \
-                         names neither: a wire-status contract question",
-                target: Expect {
-                    status: 431,
-                    code: None,
-                },
-                current: general,
+            expectation: Expectation::Target(Expect {
+                status: 431,
+                code: Some(GENERAL_ERROR),
             }),
         },
         Row {

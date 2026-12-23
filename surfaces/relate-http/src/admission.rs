@@ -16,13 +16,17 @@ use relate_error::GQLSTATUS_GENERAL;
 /// Why an admission read stopped before producing a request. The class is
 /// carried in the type so a surface matches variants instead of sniffing
 /// `io::ErrorKind` or a message string: malformed input is answered `400`,
-/// an expired absolute deadline drops the connection with no reply, and a
+/// an input past an admission cap is answered `413` or `431`
+/// ([`Oversize`]), an expired absolute deadline drops the connection with no reply, and a
 /// transport failure drops it with the accept loop's log line.
 #[derive(Debug)]
 pub enum AdmissionError {
     /// The request head or body was malformed: answer `400` (the caller
     /// drains per its `DrainPlan`).
     Malformed(String),
+    /// The request passed an admission cap: answer [`Oversize::status`] (the
+    /// caller drains per its `DrainPlan`).
+    TooLarge(Oversize),
     /// An absolute deadline expired: drop the connection, no reply.
     Deadline(&'static str),
     /// The transport failed (reset, EOF mid-message, …): drop the connection.
@@ -33,6 +37,7 @@ impl std::fmt::Display for AdmissionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Malformed(message) => f.write_str(message),
+            Self::TooLarge(oversize) => f.write_str(oversize.message()),
             Self::Deadline(message) => f.write_str(message),
             Self::Io(error) => error.fmt(f),
         }
@@ -43,7 +48,7 @@ impl std::error::Error for AdmissionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
-            Self::Malformed(_) | Self::Deadline(_) => None,
+            Self::Malformed(_) | Self::TooLarge(_) | Self::Deadline(_) => None,
         }
     }
 }
@@ -54,6 +59,41 @@ impl From<io::Error> for AdmissionError {
     /// point it is known.
     fn from(error: io::Error) -> Self {
         Self::Io(error)
+    }
+}
+
+/// Which admission cap a request passed, and so which status answers it
+/// (ADR-1040): a body past the body cap is `413`, a head past the head cap
+/// or with more headers than the header cap is `431`. The status and the
+/// message live here, once, so the head and body phases and every surface
+/// agree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Oversize {
+    /// The body passed `max_body_bytes`.
+    Body,
+    /// The head passed `MAX_HEADER_BYTES`.
+    Head,
+    /// The head carried more than `MAX_HEADERS` headers.
+    HeaderCount,
+}
+
+impl Oversize {
+    /// `413 Content Too Large` for the body, `431 Request Header Fields Too
+    /// Large` for the head and the header count.
+    pub const fn status(self) -> u16 {
+        match self {
+            Self::Body => 413,
+            Self::Head | Self::HeaderCount => 431,
+        }
+    }
+
+    /// The limit-naming message, before the `malformed request: ` prefix.
+    const fn message(self) -> &'static str {
+        match self {
+            Self::Body => "body too large",
+            Self::Head => "headers too large",
+            Self::HeaderCount => "too many headers",
+        }
     }
 }
 
@@ -81,12 +121,29 @@ fn malformed_reply(message: &str) -> String {
 }
 
 impl AdmissionError {
+    /// The status and `400`-family text a request-side refusal is answered
+    /// with (`400` for a malformed request, `413` or `431` past a cap), or
+    /// the error back when it is not an answerable refusal: the one fold both
+    /// read phases share.
+    fn into_refusal(self) -> Result<(u16, String), Self> {
+        match self {
+            Self::Malformed(message) => Ok((400, malformed_reply(&message))),
+            Self::TooLarge(oversize) => {
+                Ok((oversize.status(), malformed_reply(oversize.message())))
+            }
+            other @ (Self::Deadline(_) | Self::Io(_)) => Err(other),
+        }
+    }
+
     /// The fatal (drop-the-connection) form as the transport error a surface
     /// entry returns. `Malformed` is rendered as a `400` by
     /// [`read_admitted_request`], so this arm is only a total mapping.
     pub fn into_io(self) -> io::Error {
         match self {
             Self::Malformed(message) => io::Error::new(io::ErrorKind::InvalidData, message),
+            Self::TooLarge(oversize) => {
+                io::Error::new(io::ErrorKind::InvalidData, oversize.message())
+            }
             Self::Deadline(message) => io::Error::new(io::ErrorKind::TimedOut, message),
             Self::Io(error) => error,
         }
@@ -210,8 +267,11 @@ impl Rejection {
 pub enum AdmissionOutcome {
     /// A clean EOF before any bytes: write nothing.
     Closed,
-    /// The head did not parse: answer `400` and drain whatever the peer sent.
+    /// The head did not parse, or passed the head cap: answer `status` (`400`,
+    /// or `431` past a head cap) and drain whatever the peer sent.
     BadRequest {
+        /// The HTTP status: `400` for a malformed head, `431` for an oversized one.
+        status: u16,
         /// The error message (already prefixed as the surface's 400 text).
         message: String,
         /// What to drain after the reply.
@@ -288,13 +348,14 @@ pub fn read_admitted_request(
     let head = match read_request_head(reader, &mut budget) {
         Ok(Some(head)) => head,
         Ok(None) => return Ok(AdmissionOutcome::Closed),
-        Err(AdmissionError::Malformed(message)) => {
+        Err(error) => {
+            let (status, message) = error.into_refusal()?;
             return Ok(AdmissionOutcome::BadRequest {
-                message: malformed_reply(&message),
+                status,
+                message,
                 drain: DrainPlan::Unparsed,
-            })
+            });
         }
-        Err(error) => return Err(error),
     };
     // The head is complete: the body read gets the ordinary per-read timeout
     // back (a gate rejection re-arms its own short drain timeout later).
@@ -318,7 +379,7 @@ fn read_request_head<F: FnMut(Duration) -> io::Result<()>>(
     let mut filled = 0usize;
     loop {
         if filled == buf.len() {
-            return Err(malformed("headers too large"));
+            return Err(AdmissionError::TooLarge(Oversize::Head));
         }
         budget.arm_remaining()?;
         let n = budget.read_count(reader.read(&mut buf[filled..]))?;
@@ -366,6 +427,9 @@ fn read_request_head<F: FnMut(Duration) -> io::Result<()>>(
                     leftover: buf[head_len..filled].to_vec(),
                 }));
             }
+            Err(httparse::Error::TooManyHeaders) => {
+                return Err(AdmissionError::TooLarge(Oversize::HeaderCount))
+            }
             Err(_) => return Err(malformed("malformed request")),
         }
     }
@@ -374,8 +438,8 @@ fn read_request_head<F: FnMut(Duration) -> io::Result<()>>(
 /// Phase 2 of the request read: the body, per the head's `Content-Length`,
 /// capped at `max_body_bytes` *before* allocation — and serving the bytes
 /// the head read already buffered past the head/body boundary before
-/// touching the reader. A malformed or over-cap body is
-/// [`AdmissionError::Malformed`]; an expired deadline is
+/// touching the reader. A malformed body is [`AdmissionError::Malformed`], an
+/// over-cap body [`AdmissionError::TooLarge`]; an expired deadline is
 /// [`AdmissionError::Deadline`].
 ///
 /// `deadline` bounds the whole body read (ADR-0451), the same discipline as
@@ -392,7 +456,7 @@ fn read_request_body(
 ) -> Result<Vec<u8>, AdmissionError> {
     let content_length = content_length(head)?;
     if content_length > max_body_bytes {
-        return Err(malformed("body too large"));
+        return Err(AdmissionError::TooLarge(Oversize::Body));
     }
     let mut body = std::mem::take(&mut head.leftover);
     // Anything past Content-Length is pipelined junk; one request per
@@ -470,12 +534,11 @@ impl GatedHead {
                         request: head.into_request(body),
                         public,
                     }),
-                    Err(AdmissionError::Malformed(message)) => {
-                        let rejection =
-                            Rejection::general(head, public, 400, malformed_reply(&message));
+                    Err(error) => {
+                        let (status, message) = error.into_refusal()?;
+                        let rejection = Rejection::general(head, public, status, message);
                         Ok(AdmissionOutcome::rejected(rejection, limits.max_body_bytes))
                     }
-                    Err(error) => Err(error),
                 }
             }
         }

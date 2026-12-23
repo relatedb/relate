@@ -93,10 +93,12 @@ serve(db, listener, config)?;           // blocking accept loop (diverges)
   the host's `Authenticator` and binds each transaction to the owner
   derived from that credential. A header is an owner only when a trusted
   proxy stripped the client-supplied value and set it itself. `None` and
-  `Basic` leave transactions unscoped: they have one principal, or none. A malformed request (bad request line, over-cap
-  `Content-Length`) and a
-  request line that is not HTTP/1.1 are answered **400** with an error
-  envelope before the connection closes. A read stalled past
+  `Basic` leave transactions unscoped: they have one principal, or none. A malformed request (bad request line) and a
+  request line that is not HTTP/1.1 are answered **400**, a body whose
+  `Content-Length` passes the body cap **413**, and a head past 64 KiB or
+  with more than 128 headers **431** (ADR-1040), each with the error
+  envelope (GQLSTATUS `42000`, the message naming the limit) before the
+  connection closes. A read stalled past
   `read_timeout`, a header block unfinished at `header_deadline`, and a
   body unfinished at `body_deadline` all drop the connection instead of
   pinning its thread (a body deadline timeout closes with no reply). The
@@ -860,6 +862,8 @@ HTTP status and `code` by failure:
 | 408 | `42000` | the statement ran past its time budget (`maxExecutionTime` or `--query-timeout-secs`, ADR-0692) |
 | 429 | `42N91` | begin refused: the open-transaction cap (`--max-open-transactions`) is reached (ADR-0435) |
 | 405 | `42000` | wrong method on the route |
+| 413 | `42000` | request body past the body cap (16 MiB by default; ADR-1040) |
+| 431 | `42000` | request head past 64 KiB, or more than 128 headers (ADR-1040) |
 | 400 | `42N06` | malformed request body / Cypher syntax error |
 | 400 | `42000` | undecodable `parameters` (an unknown `$type`, an unrepresentable number — the request dialect's folds) |
 | 400 | `42N02` | a statement references a parameter missing from `parameters` |

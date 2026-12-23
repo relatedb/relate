@@ -75,13 +75,13 @@ fn oversized_body_is_rejected_before_allocation() {
     let port = start();
     // One byte over the shared cap — only the header block is sent; a
     // reader that trusted Content-Length would try to allocate and block on
-    // the body, so getting a prompt 400 proves the cap hit first.
+    // the body, so getting a prompt 413 proves the cap hit first.
     let request = format!(
         "POST /mcp HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         DEFAULT_MAX_BODY_BYTES + 1
     );
     let (status, response) = exchange(port, request.as_bytes());
-    assert_eq!(status, 400, "{response:?}");
+    assert_eq!(status, 413, "{response:?}");
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn oversized_headers_are_rejected() {
     request.extend(std::iter::repeat_n(b'x', 128 * 1024));
     request.extend_from_slice(b"\r\n\r\n");
     let (status, response) = exchange(port, &request);
-    assert_eq!(status, 400, "{response:?}");
+    assert_eq!(status, 431, "{response:?}");
 }
 
 #[test]

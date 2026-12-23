@@ -60,15 +60,16 @@ fn clean_eof_is_closed() {
 }
 
 #[test]
-fn body_over_the_cap_is_a_400_rejection() {
+fn body_over_the_cap_is_a_413_rejection() {
     let raw = b"POST /db/neo4j/query/v2 HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n";
     let AdmissionOutcome::Rejected { rejection, drain } =
         admit(raw, &relate_auth::AuthConfig::None, 16)
     else {
-        panic!("expected a 400 rejection");
+        panic!("expected a 413 rejection");
     };
     let wire = rejection.into_wire();
-    assert_eq!(wire.status, 400);
+    assert_eq!(wire.status, 413);
+    assert_eq!(wire.code, "42000");
     assert!(wire.message.contains("body too large"), "{}", wire.message);
     // The remaining declared body is drained after the answer.
     assert!(matches!(drain, DrainPlan::Declared(16)), "{drain:?}");
@@ -98,13 +99,49 @@ fn an_unterminated_header_line_is_bounded_by_the_cap() {
     // sends the terminator the old cap check waited for).
     let mut raw = b"POST /db/neo4j/query/v2 HTTP/1.1\r\nX-Filler: ".to_vec();
     raw.extend(std::iter::repeat_n(b'x', MAX_HEADER_BYTES * 2));
-    let AdmissionOutcome::BadRequest { message, drain } =
-        admit(&raw, &relate_auth::AuthConfig::None, 1024)
+    let AdmissionOutcome::BadRequest {
+        status,
+        message,
+        drain,
+    } = admit(&raw, &relate_auth::AuthConfig::None, 1024)
     else {
-        panic!("an over-cap unterminated line is a malformed head");
+        panic!("an over-cap unterminated line is a refused head");
     };
+    assert_eq!(status, 431);
     assert_eq!(message, "malformed request: headers too large", "{message}");
     assert!(matches!(drain, DrainPlan::Unparsed), "{drain:?}");
+}
+
+#[test]
+fn more_headers_than_the_cap_is_a_431_refusal() {
+    let mut raw = b"GET /db/neo4j/query/v2 HTTP/1.1\r\n".to_vec();
+    for i in 0..=MAX_HEADERS {
+        raw.extend_from_slice(format!("X-H{i}: v\r\n").as_bytes());
+    }
+    raw.extend_from_slice(b"\r\n");
+    let AdmissionOutcome::BadRequest {
+        status,
+        message,
+        drain,
+    } = admit(&raw, &relate_auth::AuthConfig::None, 1024)
+    else {
+        panic!("a head past the header-count cap is refused");
+    };
+    assert_eq!(status, 431);
+    assert_eq!(message, "malformed request: too many headers", "{message}");
+    assert!(matches!(drain, DrainPlan::Unparsed), "{drain:?}");
+}
+
+#[test]
+fn a_malformed_head_stays_a_400() {
+    let AdmissionOutcome::BadRequest { status, .. } = admit(
+        b"NOT A REQUEST\r\n\r\n",
+        &relate_auth::AuthConfig::None,
+        1024,
+    ) else {
+        panic!("a malformed head is a bad request");
+    };
+    assert_eq!(status, 400);
 }
 
 /// The one in-crate request-head fixture: `method` at `path`, HTTP/1.1,
