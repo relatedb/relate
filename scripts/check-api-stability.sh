@@ -14,12 +14,15 @@
 # Runs against the current directory's repository, so CI can run a trusted
 # copy of this script over the PR's checkout.
 #
-# Exit 0 clean, 1 on a semver-breaking change (cargo-semver-checks' own
-# status), 2 when no comparison could be set up. The workflow decides whether
-# a maintainer's approval label turns a failure into a pass; this script
-# only measures.
+# Exit 0 clean, 1 on a semver-breaking change, 2 when no comparison could be
+# set up or the tool itself failed. cargo-semver-checks exits 100 for a break
+# and 101 for a tool error (scripts/lib/semver_status.sh holds the mapping);
+# it never exits 1 for a break. The workflow decides whether a maintainer's
+# approval label turns the break (1) into a pass; this script only measures.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=scripts/lib/semver_status.sh
+. "$here/lib/semver_status.sh"
 base="${1:-origin/main}"
 # A failing enumeration must stop the gate: command substitution inside a
 # `for` word list does not trip `set -e`, so capture it on its own line.
@@ -40,12 +43,16 @@ if [ "${#args[@]}" -eq 0 ]; then
 fi
 # shellcheck source=scripts/remediation.sh
 . "$here/remediation.sh"
-rc=0
-cargo semver-checks check-release --baseline-rev "$merge_base" "${args[@]}" || rc=$?
+tool_rc=0
+cargo semver-checks check-release --baseline-rev "$merge_base" "${args[@]}" || tool_rc=$?
+rc=$(semver_gate_status "$tool_rc")
 if [ "$rc" -eq 1 ]; then
   remediation "public API semver (cargo-semver-checks)" \
     "ADR-0960: a published crate's public API is a contract; breaking it breaks downstream users." \
     "Keep the API: restore the removed or changed item, or add the new form beside it and deprecate the old one." \
     "the break is intended: a human maintainer applies the \`api-break-approved\` label after your last push (it is not yours to apply), and the PR body and the governing ADR must name the break."
+fi
+if [ "$rc" -eq 2 ]; then
+  echo "check-api-stability: cargo-semver-checks exited $tool_rc: a tool failure, not a semver break (its output is above)" >&2
 fi
 exit "$rc"

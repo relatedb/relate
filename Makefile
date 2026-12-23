@@ -682,6 +682,7 @@ test-api-gate-scripts:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_api_gate.py
 	$(PYTHON) $(CURDIR)/scripts/tests/test_label_approval.py
 	$(PYTHON) $(CURDIR)/scripts/tests/test_check_shard_exemptions.py
+	sh $(CURDIR)/scripts/tests/test_api_gate_status.sh
 
 ## semver: Run the public-API gate (ADR-0960) as CI does: cargo-semver-checks
 ##   over the published crates the change affects, against the merge base with

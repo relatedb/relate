@@ -1589,7 +1589,9 @@ jobs:
 
       - name: A tool failure is not waivable
         if: steps.abi.outputs.rc != '0' && steps.abi.outputs.rc != '1'
-        run: exit 1
+        env:
+          RC: ${{ steps.abi.outputs.rc }}
+        run: bash "$RUNNER_TEMP/gate/scripts/api-gate-tool-failure.sh" "C header diff"
 
       # Last, and always: the PR's own tests run head code, so they cannot
       # run before the decision above (they could not flip it, but they
@@ -1684,7 +1686,9 @@ jobs:
 
       - name: A tool failure is not waivable
         if: steps.semver.outputs.rc != '0' && steps.semver.outputs.rc != '1'
-        run: exit 1
+        env:
+          RC: ${{ steps.semver.outputs.rc }}
+        run: bash "$RUNNER_TEMP/gate/scripts/api-gate-tool-failure.sh" "Public Rust API (cargo-semver-checks)"
 
   # Warms the `semver-v1` rust-cache entry that `api-semver` restores. Cache
   # entries written on main are readable by every pull request; one written on
