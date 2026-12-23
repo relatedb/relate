@@ -2,9 +2,9 @@
 //! Unit tests stub them: the Node runner cannot load the ESM snippet.
 
 #[cfg(target_arch = "wasm32")]
-use super::js::{as_safe, checked_len, js_storage};
+use super::js::js_storage;
 #[cfg(target_arch = "wasm32")]
-use relate::Error;
+use super::num::{as_safe, checked_len, read_with, write_all_with};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
@@ -106,38 +106,29 @@ impl Drop for JsSlot {
 #[cfg(target_arch = "wasm32")]
 impl SyncSlot for JsSlot {
     fn read_at(&self, at: u64, buf: &mut [u8]) -> relate::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        let n = slot_read(
-            self.id,
-            &wasm_bindgen::memory(),
-            buf.as_mut_ptr() as u32,
-            buf.len() as u32,
-            as_safe(at)?,
-        )
-        .map_err(js_storage)?;
-        Ok(checked_len(n)? as usize)
+        read_with(at, buf, |at, buf| {
+            slot_read(
+                self.id,
+                &wasm_bindgen::memory(),
+                buf.as_mut_ptr() as u32,
+                buf.len() as u32,
+                at,
+            )
+            .map_err(js_storage)
+        })
     }
 
-    fn write_at(&self, mut at: u64, mut buf: &[u8]) -> relate::Result<()> {
-        while !buf.is_empty() {
-            let n = slot_write(
+    fn write_at(&self, at: u64, buf: &[u8]) -> relate::Result<()> {
+        write_all_with(at, buf, |at, buf| {
+            slot_write(
                 self.id,
                 &wasm_bindgen::memory(),
                 buf.as_ptr() as u32,
                 buf.len() as u32,
-                as_safe(at)?,
+                at,
             )
-            .map_err(js_storage)?;
-            let n = checked_len(n)? as usize;
-            if n == 0 {
-                return Err(Error::storage("OPFS write made no progress"));
-            }
-            at += n as u64;
-            buf = &buf[n..];
-        }
-        Ok(())
+            .map_err(js_storage)
+        })
     }
 
     fn flush(&self) -> relate::Result<()> {
@@ -145,7 +136,7 @@ impl SyncSlot for JsSlot {
     }
 
     fn size(&self) -> relate::Result<u64> {
-        checked_len(slot_size(self.id).map_err(js_storage)?)
+        checked_len(slot_size(self.id).map_err(js_storage)?, "size")
     }
 
     fn truncate(&self, len: u64) -> relate::Result<()> {

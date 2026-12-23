@@ -22,7 +22,8 @@ mod prepare {
     use wasm_bindgen::prelude::*;
     use wasm_bindgen_futures::JsFuture;
 
-    use crate::opfs::js::{checked_u32, js_open_err, js_storage, js_u32};
+    use crate::opfs::js::{js_open_err, js_storage, js_u32};
+    use crate::opfs::num::checked_u32;
     use crate::opfs::slot::{prepare_opfs, JsSlot, OPFS_SLOT_COUNT};
 
     impl super::OpfsVfs {

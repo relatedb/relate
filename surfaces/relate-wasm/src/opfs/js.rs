@@ -3,36 +3,7 @@
 use relate::Error;
 use wasm_bindgen::prelude::*;
 
-const SAFE_INTEGER: u64 = (1_u64 << 53) - 1;
-
-pub(crate) fn as_safe(n: u64) -> relate::Result<f64> {
-    if n > SAFE_INTEGER {
-        Err(Error::storage(
-            "OPFS offset exceeds the JavaScript safe integer range",
-        ))
-    } else {
-        Ok(n as f64)
-    }
-}
-
-pub(crate) fn checked_len(n: f64) -> relate::Result<u64> {
-    if !n.is_finite() || n < 0.0 || n > SAFE_INTEGER as f64 {
-        Err(Error::storage(
-            "OPFS returned a length this engine cannot store",
-        ))
-    } else {
-        Ok(n as u64)
-    }
-}
-
-pub(crate) fn checked_u32(n: f64, key: &str) -> relate::Result<u32> {
-    if !n.is_finite() || n < 0.0 || n.fract() != 0.0 || n > u32::MAX as f64 {
-        return Err(Error::storage(format!(
-            "OPFS {key} is not an integer this engine can store"
-        )));
-    }
-    Ok(n as u32)
-}
+use super::num::checked_u32;
 
 pub(crate) fn js_u32(value: &JsValue, key: &str) -> relate::Result<u32> {
     let got = js_sys::Reflect::get(value, &JsValue::from_str(key)).map_err(js_storage)?;
