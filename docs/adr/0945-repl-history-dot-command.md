@@ -168,3 +168,10 @@ past the current one.
   requested homes are `$HOME/.relate` and the project's `.relate/`.
 - **Output follows `--mode`.** Rejected: not a result set, and a table or
   JSON form of numbered lines buys nothing.
+
+## Later references
+
+- [ADR-1034](./1034-history-file-is-append-only-within-a-session.md) replaces
+  section 7's sentence that the file is rewritten with the list at exit: the
+  file is only appended to during a session and compacted at exit only when it
+  has grown past twice its bound. The rest of this record stands.
