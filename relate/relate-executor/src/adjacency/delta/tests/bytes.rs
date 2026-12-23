@@ -34,12 +34,12 @@ fn floor_prices_sealed_at_stream_length_and_delta_at_live_hop_bytes() {
     let sealed = arena.region_or_default(9);
     assert!(sealed.put_chunk(type_id, &sealed_hops, tombstones.clone()));
 
-    // The arena floor: the byte buffer exact, one 12-byte entry, the
-    // tombstone column header, and the tombstone map's first rung
-    // (ADR-0850).
+    // The arena floor: the byte buffer exact, one 12-byte entry, the sparse
+    // tombstone side map's first rung (ADR-1036), and the inner tombstone
+    // map's first rung (ADR-0850).
     let expected = crate::memory::vec_heap_exact(bytes.len(), 1)
         + crate::memory::vec_heap(1, size_of::<crate::adjacency::Entry>() as u64)
-        + crate::memory::vec_heap(1, size_of::<crate::adjacency::TombstoneColumn>() as u64)
+        + crate::memory::id_map_heap(1, crate::adjacency::tombstone_side_map_bucket_stride())
         + crate::memory::id_map_heap(
             tombstones.len(),
             crate::adjacency::tombstone_bucket_stride(),

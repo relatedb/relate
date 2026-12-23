@@ -131,3 +131,10 @@ racing commit's delete count.
 - Charged bytes for tombstone-heavy entries rise slightly (map capacity
   vs packed vector); the memory-shape envelopes' bands absorb the shift,
   and the charge remains exact against the live structure.
+
+## Later references
+
+- [ADR-1036](./1036-sealed-tombstone-side-map.md) moves the per-entry
+  `TombstoneColumn` maps out of the dense lockstep vector into a sparse
+  `IdMap<(NodeId, RelTypeId), TombstoneColumn>` side map so tombstone-free
+  sealed chunks pay 0 B of tombstone header overhead.

@@ -256,12 +256,12 @@ fn self_loop_delete_charges_both_sealed_regions() {
     // estimate pins the sealed-region routing alone: no delta-hop refund
     // nets against it.
     let _pin = g.pin_now().unwrap();
-    let (entries, tombstones) = g.out_side().sealed().entry_counts();
+    let (entries, tombstone_keys) = g.out_side().sealed().entry_counts();
     let entry = std::mem::size_of::<crate::adjacency::Entry>() as u64;
-    let column = std::mem::size_of::<crate::adjacency::TombstoneColumn>() as u64;
+    let side_stride = crate::adjacency::tombstone_side_map_bucket_stride();
     let tombstone = crate::adjacency::tombstone_bucket_stride();
     let region = (crate::memory::vec_growth(entries, 1, entry)
-        + crate::memory::vec_growth(tombstones, 1, column)
+        + crate::memory::id_map_growth(tombstone_keys, 1, side_stride)
         + crate::memory::id_map_heap(1, tombstone)) as i64;
     let delta = |id: i64| {
         let AdjDelta { refusable, spill } = g

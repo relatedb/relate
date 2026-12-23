@@ -5,6 +5,18 @@
 
 use super::*;
 
+/// Classification of how adding a batch of tombstone ids to `(node, type_id)`
+/// under `supersede` grows the sealed tier's tombstone storage (ADR-1036).
+pub(crate) enum TombstoneGrowth {
+    /// Entry already holds a tombstone column; inner map grows by `bytes`.
+    Existing(u64),
+    /// Chunk joins the outer tombstone side map with a fresh inner column;
+    /// `founds_entry` is true when the 12-byte entry is also being founded.
+    Joining { founds_entry: bool },
+    /// No tombstone is written (e.g. reposition on an unsealed chunk).
+    Nothing,
+}
+
 /// Held read guard over a [`SealedArena`] for batched per-morsel lookups.
 pub(crate) struct ArenaReadGuard<'a>(pub(super) RwLockReadGuard<'a, ArenaStore>);
 
@@ -70,29 +82,40 @@ impl SealedRegion<'_> {
     /// sealed position or its delta hop is at or below it.
     pub(crate) fn reclaimable(&self, type_id: RelTypeId, horizon: u64) -> bool {
         let s = self.arena.read();
-        s.entry_index(self.node, type_id)
-            .is_some_and(|i| s.tombstones[i].values().any(|t| t.dead_at(horizon)))
+        s.tombstones
+            .get(self.node, type_id)
+            .is_some_and(|col| any_dead_at(col, horizon))
     }
 
-    /// The heap the tombstone map gains from the ids it holds no tombstone
-    /// for yet — the in-place update arm of the delete path asked of a
-    /// whole batch (ADR-0551), one entry lookup and one map probe per id
-    /// (ADR-0850), never a scan of the entry's history. `None` when the
-    /// type holds no entry: the founding price is the caller's own arm
-    /// (the one statement of which price applies).
+    /// How adding `ids` to `(self.node, type_id)` under `supersede` grows the
+    /// sealed tier's tombstone storage (ADR-0551, ADR-0850, ADR-1036): one
+    /// entry lookup and at most one side-map probe + one inner-map probe per id.
     pub(crate) fn tombstone_growth_bytes(
         &self,
         type_id: RelTypeId,
         ids: &HashSet<RelId>,
-    ) -> Option<u64> {
+        supersede: Supersede,
+    ) -> TombstoneGrowth {
         let s = self.arena.read();
-        s.entry_index(self.node, type_id).map(|i| {
-            let fresh = ids
-                .iter()
-                .filter(|id| !s.tombstones[i].contains_key(*id))
-                .count();
-            id_map_growth(s.tombstones[i].len(), fresh, tombstone_bucket_stride())
-        })
+        if s.entry_index(self.node, type_id).is_none() {
+            return match supersede {
+                Supersede::Deleted => TombstoneGrowth::Joining { founds_entry: true },
+                Supersede::Repositioned => TombstoneGrowth::Nothing,
+            };
+        }
+        match s.tombstones.get(self.node, type_id) {
+            Some(col) => {
+                let fresh = ids.iter().filter(|id| !col.contains_key(*id)).count();
+                TombstoneGrowth::Existing(id_map_growth(
+                    col.len(),
+                    fresh,
+                    tombstone_bucket_stride(),
+                ))
+            }
+            None => TombstoneGrowth::Joining {
+                founds_entry: false,
+            },
+        }
     }
 
     /// The hop stream `type_id` holds, decoded, tombstones unfiltered.
@@ -118,10 +141,10 @@ impl SealedRegion<'_> {
     /// order-independent (ADR-0850).
     pub(crate) fn tombstones(&self, type_id: RelTypeId) -> Vec<Tombstone> {
         let s = self.arena.read();
-        s.entry_index(self.node, type_id)
-            .map_or_else(Vec::new, |i| {
-                s.tombstones[i]
-                    .iter()
+        s.tombstones
+            .get(self.node, type_id)
+            .map_or_else(Vec::new, |col| {
+                col.iter()
                     .map(|(&id, t)| Tombstone {
                         id,
                         xmax: t.xmax,

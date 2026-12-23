@@ -210,13 +210,70 @@ fn sealed_delete_in_a_folded_chunk_is_all_spill() {
     let (_, _, ids, _) = crate::graph::test_support::folded_floor_chunk(&g);
     let (AdjDelta { refusable, spill }, sealed) = delete_delta(&g, ids[0]);
     let stride = crate::adjacency::tombstone_bucket_stride();
+    let side_stride = crate::adjacency::tombstone_side_map_bucket_stride();
     assert_eq!(refusable, 0);
     assert_eq!(
         spill,
-        2 * crate::memory::id_map_heap(1, stride) as i64,
-        "one tombstone slot per endpoint (ADR-0850: a fresh map's first rung)"
+        2 * (crate::memory::id_map_heap(1, side_stride) + crate::memory::id_map_heap(1, stride))
+            as i64,
+        "one side-map entry plus one inner tombstone slot per endpoint (ADR-0850, ADR-1036)"
     );
     step_matches_charge(&g, sealed, true);
+}
+
+/// A tombstone-free installed arena pays zero tombstone bytes — `entry_counts().1 == 0`
+/// and `floor_bytes()` holds only the arena stream bytes plus the 12-byte entry
+/// array (ADR-1036). Recording a tombstone populates the side map, and
+/// reclaiming it returns the side map to zero capacity and zero bytes.
+#[test]
+fn tombstone_free_sealed_arena_pays_no_tombstone_column_stride() {
+    let hops: Vec<Hop> = (0..6).rev().map(|id| Hop { ts: Some(id), id }).collect();
+    let arena = SealedArena::default();
+    let mut stream = SealedStream::default();
+    for node in 0..32 {
+        assert!(stream.seal_chunk(node, RelTypeId::from_raw(1), &hops));
+        stream.end_node();
+    }
+    arena.install(vec![stream]);
+    let (entries, tombstone_keys) = arena.entry_counts();
+    assert_eq!(entries, 32);
+    assert_eq!(tombstone_keys, 0);
+    let expected_floor = arena.arena_bytes()
+        + crate::memory::vec_heap(
+            entries,
+            std::mem::size_of::<crate::adjacency::Entry>() as u64,
+        );
+    assert_eq!(
+        arena.floor_bytes(),
+        expected_floor,
+        "tombstone-free sealed chunks carry no 48-byte TombstoneColumn stride"
+    );
+
+    // Tombstoning one chunk grows the side map; clearing it at fold returns
+    // the side map to zero bytes.
+    arena.tombstone_deleted(
+        0,
+        RelTypeId::from_raw(1),
+        hops[0].id,
+        10,
+        crate::adjacency::Supersede::Deleted,
+    );
+    assert_eq!(arena.entry_counts().1, 1);
+    assert!(arena.floor_bytes() > expected_floor);
+    assert!(arena
+        .region_or_default(0)
+        .put_chunk(RelTypeId::from_raw(1), &hops[1..], Vec::new()));
+    assert_eq!(arena.entry_counts().1, 0);
+    arena.compact();
+    assert_eq!(arena.assert_fit(), 0);
+    assert_eq!(
+        arena.floor_bytes(),
+        arena.arena_bytes()
+            + crate::memory::vec_heap(
+                entries,
+                std::mem::size_of::<crate::adjacency::Entry>() as u64
+            )
+    );
 }
 
 /// A never-sealed type joining a region the endpoint already holds: the

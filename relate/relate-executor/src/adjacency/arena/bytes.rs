@@ -1,33 +1,45 @@
-//! Byte-accounting helpers for [`SealedArena`] and [`ArenaStore`] (ADR-0599, ADR-0850).
+//! Byte-accounting helpers for [`SealedArena`] and [`ArenaStore`] (ADR-0599, ADR-0850, ADR-1036).
 
 use std::mem::size_of;
 
-use relate_core::RelId;
+use relate_core::{NodeId, RelId};
+use relate_names::RelTypeId;
 
 use crate::memory::{id_map_heap, vec_growth, vec_heap, vec_heap_exact};
 
 use super::{ArenaStore, Entry, SealedArena, TombstoneColumn, TombstoneStamps};
 
 const ENTRY_STRIDE: u64 = size_of::<Entry>() as u64;
-const TOMBSTONE_COLUMN_STRIDE: u64 = size_of::<TombstoneColumn>() as u64;
 
-/// One tombstone slot's bucket stride — key, stamps and hashbrown's
+/// One inner tombstone slot's bucket stride — key, stamps and hashbrown's
 /// control byte — owned beside the type, so the layout the chunk's floor
 /// and growth terms price is stated once.
 pub(crate) fn tombstone_bucket_stride() -> u64 {
     (size_of::<RelId>() + size_of::<TombstoneStamps>() + 1) as u64
 }
 
-/// Heap bytes for a tombstone map of `count` slots (live capacity or fresh
-/// joining chunk count, ADR-0599 / ADR-0850).
+/// One outer tombstone side-map bucket's stride — `(NodeId, RelTypeId)` key,
+/// `TombstoneColumn` value and hashbrown's control byte (ADR-1036).
+pub(crate) fn tombstone_side_map_bucket_stride() -> u64 {
+    (size_of::<(NodeId, RelTypeId)>() + size_of::<TombstoneColumn>() + 1) as u64
+}
+
+/// Heap bytes for an inner tombstone map of `count` slots (live capacity or
+/// fresh joining chunk count, ADR-0599 / ADR-0850).
 pub(crate) fn tombstone_slots_heap(count: usize) -> u64 {
     id_map_heap(count, tombstone_bucket_stride())
 }
 
-/// Bytes the entry array and its lockstep tombstone column gain from `added`
-/// new entries, at the length `entries` holds now.
+/// Heap bytes for the outer tombstone side map at `capacity` slots (ADR-1036).
+pub(crate) fn tombstone_side_map_heap(capacity: usize) -> u64 {
+    id_map_heap(capacity, tombstone_side_map_bucket_stride())
+}
+
+/// Bytes the 12-byte entry array gains from `added` new entries, at the
+/// length `entries` holds now (ADR-1036: tombstone columns live in the sparse
+/// side map, so a tombstone-free entry carries no tombstone column stride).
 pub(crate) fn entry_column_growth(entries: usize, added: usize) -> u64 {
-    vec_growth(entries, added, ENTRY_STRIDE) + vec_growth(entries, added, TOMBSTONE_COLUMN_STRIDE)
+    vec_growth(entries, added, ENTRY_STRIDE)
 }
 
 /// The sealed tier's floor split (ADR-0599): the arena byte buffer, the
@@ -47,7 +59,6 @@ pub(crate) struct SealedTierBytes {
 impl ArenaStore {
     pub(super) fn entry_column_bytes(&self) -> u64 {
         vec_heap(self.entries.len(), ENTRY_STRIDE)
-            + vec_heap(self.tombstones.len(), TOMBSTONE_COLUMN_STRIDE)
     }
 
     /// The arena byte buffer charged at its exact encoded length (ADR-0599).
@@ -55,21 +66,16 @@ impl ArenaStore {
         vec_heap_exact(self.bytes.len(), 1)
     }
 
-    /// The entry array and the tombstone column it indexes, the tombstone
-    /// column's per-entry maps included (charged at their live capacity,
-    /// ADR-0850).
+    /// The entry array and the sparse tombstone side map (outer bucket table
+    /// plus each present chunk's inner map, charged at live capacity,
+    /// ADR-0850 / ADR-1036).
     pub(super) fn entry_bytes(&self) -> u64 {
-        self.entry_column_bytes()
-            + self
-                .tombstones
-                .iter()
-                .map(|t| tombstone_slots_heap(t.capacity()))
-                .sum::<u64>()
+        self.entry_column_bytes() + self.tombstones.heap_bytes()
     }
 
     /// The whole tier's reserved heap minus the span table: the arena
-    /// byte buffer, the entry array, and the tombstone column — the test
-    /// oracle's split of [`SealedArena::tier_bytes`]; the dead bytes are
+    /// byte buffer, the entry array, and the sparse tombstone side map — the
+    /// test oracle's split of [`SealedArena::tier_bytes`]; the dead bytes are
     /// the scalar [`ArenaStore::dead_bytes`], not a heap term.
     #[cfg(test)]
     pub(super) fn floor_bytes(&self) -> u64 {
@@ -82,9 +88,9 @@ impl SealedArena {
     /// tier's whole floor, which the recount's floor and the heap census
     /// both read: the arena byte buffer charged at its exact encoded
     /// length, the addressing structures around it — the entry array, the
-    /// tombstone column, the span table, and the side map — and, in a
-    /// research-feature build, the dead arena bytes awaiting compaction
-    /// ([`ArenaStore::dead_bytes`]), the share of `arena` the next
+    /// sparse tombstone side map, the span table, and the span side map —
+    /// and, in a research-feature build, the dead arena bytes awaiting
+    /// compaction ([`ArenaStore::dead_bytes`]), the share of `arena` the next
     /// checkpoint fold reclaims.
     pub(crate) fn tier_bytes(&self) -> SealedTierBytes {
         let s = self.read();

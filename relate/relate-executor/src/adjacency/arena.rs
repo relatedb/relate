@@ -14,7 +14,6 @@ use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use relate_core::{NodeId, RelId};
 use relate_names::RelTypeId;
 
-use crate::hash_seed::IdMap;
 use crate::memory::{fit_exact, fit_reserved, id_map_growth, reserved_len};
 
 use super::codec;
@@ -50,42 +49,6 @@ pub(crate) struct Tombstone {
     pub deleted: Option<u64>,
 }
 
-/// A tombstone's two version stamps — the map's value half; the id it
-/// answers to is the key (ADR-0850). The fold boundary's [`Tombstone`]
-/// carries the id beside them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TombstoneStamps {
-    xmax: u64,
-    deleted: Option<u64>,
-}
-
-impl TombstoneStamps {
-    /// Reclaimable at `horizon` (ADR-0551): the sealed position or the
-    /// delta hop it hides is at or below it. The one spelling of the
-    /// rule — every reclaimability probe routes here.
-    fn dead_at(&self, horizon: u64) -> bool {
-        self.xmax <= horizon || self.deleted.is_some_and(|d| d <= horizon)
-    }
-}
-
-/// The column aggregate of [`TombstoneStamps::dead_at`] — the "holds a
-/// reclaimable tombstone" probe both the region's `reclaimable` and the
-/// fold's region-only sweep read (the alias cannot host an inherent impl).
-fn any_dead_at(column: &TombstoneColumn, horizon: u64) -> bool {
-    column.values().any(|t| t.dead_at(horizon))
-}
-
-/// The one "the fold's streamless reclaim would modify this entry" rule,
-/// read by the sweep's candidate walk and by the reclaim itself.
-fn streamless_reclaimable(entry: Entry, column: &TombstoneColumn, horizon: u64) -> bool {
-    !entry.has_stream() && any_dead_at(column, horizon)
-}
-
-/// One entry's tombstones, keyed by relationship id (ADR-0850): the
-/// delete path's dedupe, the price path's freshness probe and the read
-/// path's filter are one lookup each, never a scan of the entry's history.
-pub(crate) type TombstoneColumn = IdMap<RelId, TombstoneStamps>;
-
 /// One sealed chunk's fixed header in the arena (ADR-0599): its rel type,
 /// the offset of its encoded stream in [`SealedArena`]'s bytes, and its hop
 /// count. Twelve bytes — the codec's own leading `u32` hop-count header is
@@ -100,6 +63,15 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
+    /// A zero-hop placeholder entry founded for a never-sealed type's tombstone.
+    fn zero_hop(type_id: RelTypeId) -> Self {
+        Self {
+            type_id,
+            off: 0,
+            hops: 0,
+        }
+    }
+
     /// Whether the entry holds a stream — the one spelling of the fact
     /// `mark_dead`, the compaction walk and `stream_of` all key on.
     pub(super) fn has_stream(self) -> bool {
@@ -202,10 +174,9 @@ struct ArenaStore {
     bytes: Vec<u8>,
     /// The 12-byte entries, grouped into per-node spans (type-sorted inside).
     entries: Vec<Entry>,
-    /// Each entry's id-keyed tombstones (ADR-0850), a parallel column so
-    /// the header stays exactly 12 bytes. Same length as `entries`, kept
-    /// in lockstep.
-    tombstones: Vec<TombstoneColumn>,
+    /// Sparse `(NodeId, RelTypeId) -> TombstoneColumn` side map (ADR-0850,
+    /// ADR-1036) so tombstone-free chunks carry no 48-byte header stride.
+    tombstones: TombstoneSideMap,
     /// The per-node span table (ADR-0599): each node's live entry range,
     /// the wide-id side map, and the shift scans' high-water start.
     spans: SpanTable,
@@ -315,8 +286,7 @@ impl ArenaStore {
         };
         let e = self.entries[i];
         let mut hops = codec::decode_chunk(self.stream_of(i), e.hops as usize);
-        let tombstones = &self.tombstones[i];
-        if !tombstones.is_empty() {
+        if let Some(tombstones) = self.tombstones.get(node, type_id) {
             hops.retain(|h| tombstones.get(&h.id).is_none_or(|t| t.xmax > ts));
         }
         hops
@@ -368,57 +338,37 @@ impl ArenaStore {
     /// Insert a new zero-hop entry into `node`'s span, keeping it
     /// type-sorted and shifting every later node's span. Returns the index.
     fn insert_entry(&mut self, node: NodeId, type_id: RelTypeId) -> usize {
-        let s = self.spans.of(node);
-        if !s.is_live() {
+        let pos = if !self.spans.of(node).is_live() {
             // A fresh span at the array's tail: no live span starts at or
             // after it, so there is nothing to shift.
             let idx = self.entries.len();
-            self.insert_columns(idx, type_id);
+            self.entries.push(Entry::zero_hop(type_id));
             self.spans.set(node, idx, 1);
-            return idx;
-        }
-        let pos = self
-            .span_search(node, type_id)
-            .expect_err("a founded type sorts to a gap in its live span");
-        self.insert_columns(pos, type_id);
-        // The span grows by one entry, shifting what its own bound says.
-        self.spans.grow(node);
+            idx
+        } else {
+            let pos = self
+                .span_search(node, type_id)
+                .expect_err("a founded type sorts to a gap in its live span");
+            self.entries.insert(pos, Entry::zero_hop(type_id));
+            // The span grows by one entry, shifting what its own bound says.
+            self.spans.grow(node);
+            pos
+        };
+        fit_reserved(&mut self.entries);
         pos
-    }
-
-    /// Insert a zero-hop entry and its tombstone slot at `pos` — the
-    /// columns stay in lockstep through this one writer, an append
-    /// included (`pos == entries.len()`).
-    fn insert_columns(&mut self, pos: usize, type_id: RelTypeId) {
-        self.entries.insert(
-            pos,
-            Entry {
-                type_id,
-                off: 0,
-                hops: 0,
-            },
-        );
-        self.tombstones.insert(pos, TombstoneColumn::default());
-        fit_reserved(&mut self.entries);
-        fit_reserved(&mut self.tombstones);
-    }
-
-    /// Drop the entry and its tombstone slot at `i` — the removal half of
-    /// the columns' lockstep.
-    fn remove_columns(&mut self, i: usize) {
-        self.entries.remove(i);
-        self.tombstones.remove(i);
-        fit_reserved(&mut self.entries);
-        fit_reserved(&mut self.tombstones);
     }
 
     /// Remove entry `i` from `node`'s span, shifting every later node's
     /// span. The removed entry's stream dies with it — the tally is
     /// taken here, under the same lock, so no removal path can drop
-    /// bytes from the exact-reclaim accounting.
+    /// bytes from the exact-reclaim accounting — and any tombstones for
+    /// `(node, type_id)` drop from the side map.
     fn remove_entry(&mut self, node: NodeId, i: usize) {
+        let type_id = self.entries[i].type_id;
         self.mark_dead(i);
-        self.remove_columns(i);
+        self.entries.remove(i);
+        fit_reserved(&mut self.entries);
+        self.tombstones.remove(node, type_id);
         // The span loses one entry, shifting what its own bound says.
         self.spans.shrink(node);
     }
@@ -475,18 +425,7 @@ impl ArenaStore {
         };
         let i = existing.unwrap_or_else(|| self.insert_entry(node, type_id));
         self.replace_entry(i, entry);
-        self.tombstones[i] = tombstones
-            .into_iter()
-            .map(|t| {
-                (
-                    t.id,
-                    TombstoneStamps {
-                        xmax: t.xmax,
-                        deleted: t.deleted,
-                    },
-                )
-            })
-            .collect();
+        self.tombstones.set(node, type_id, tombstones);
         true
     }
 
@@ -505,28 +444,19 @@ impl ArenaStore {
             Supersede::Deleted => Some(ts),
             Supersede::Repositioned => None,
         };
-        let i = match self.entry_index(node, type_id) {
-            Some(i) => i,
+        if self.entry_index(node, type_id).is_none() {
             // A founding at the span wall leaves the tombstone out of the
             // tier (ADR-0599): a never-sealed type's hop is retired by the
             // version map, and a tombstone that names no sealed position is
             // dropped by the fold anyway (ADR-0551) — so a store whose span
             // the build clamped keeps answering its deletes, where the
             // founding would die in the write guard.
-            None if !self.spans.has_room_for_type(node) => return,
-            None => self.insert_entry(node, type_id),
-        };
-        let stamps = &mut self.tombstones[i];
-        match stamps.entry(id) {
-            std::collections::hash_map::Entry::Occupied(mut e) => {
-                if deleted.is_some() {
-                    e.get_mut().deleted = deleted;
-                }
+            if !self.spans.has_room_for_type(node) {
+                return;
             }
-            std::collections::hash_map::Entry::Vacant(v) => {
-                v.insert(TombstoneStamps { xmax: ts, deleted });
-            }
+            let _ = self.insert_entry(node, type_id);
         }
+        self.tombstones.record(node, type_id, id, ts, deleted);
     }
 
     /// Reclaim the dead tombstones of `node`'s streamless entries and return
@@ -535,24 +465,27 @@ impl ArenaStore {
     /// unpinned delete reclamation so never-sealed deletes leave no zero-hop
     /// sealed entries or dead tombstones behind.
     fn reclaim_streamless_delta(&mut self, node: NodeId, horizon: u64) -> i64 {
+        if self.tombstones.is_empty() {
+            return 0;
+        }
         let range = self.range_of(node);
         let col_before = self.entry_column_bytes();
+        let outer_before = bytes::tombstone_side_map_heap(self.tombstones.capacity());
         let mut tombstone_delta: i64 = 0;
         for i in range.rev() {
-            if !streamless_reclaimable(self.entries[i], &self.tombstones[i], horizon) {
-                continue;
-            }
-            let tb_before = bytes::tombstone_slots_heap(self.tombstones[i].capacity()) as i64;
-            // `HashMap::retain` preserves `capacity()`, so only dropping an
-            // emptied entry's map moves the tombstone capacity term.
-            self.tombstones[i].retain(|_, t| !t.dead_at(horizon));
-            if self.tombstones[i].is_empty() {
-                tombstone_delta -= tb_before;
+            let entry = self.entries[i];
+            if let Some(freed) = self
+                .tombstones
+                .reclaim_streamless_column(node, entry, horizon)
+            {
+                tombstone_delta -= freed;
                 self.remove_entry(node, i);
             }
         }
+        let outer_delta =
+            bytes::tombstone_side_map_heap(self.tombstones.capacity()) as i64 - outer_before as i64;
         let col_delta = self.entry_column_bytes() as i64 - col_before as i64;
-        tombstone_delta + col_delta
+        tombstone_delta + outer_delta + col_delta
     }
 
     fn reclaim_streamless(&mut self, node: NodeId, horizon: u64) {
@@ -612,13 +545,14 @@ impl ArenaStore {
     }
 
     /// Lay a wholesale build's shard streams into this cleared arena, shard
-    /// after shard (ADR-0599 / ADR-0608). Every buffer is reserved once, at
-    /// the size [`Self::fit`] lands it at — the byte buffer exact, the entry
-    /// and tombstone columns at their reservation, the span table's dense
-    /// array on its ladder — so the fit that follows copies nothing.
+    /// after shard (ADR-0599 / ADR-0608 / ADR-1036). Every buffer is reserved
+    /// once, at the size [`Self::fit`] lands it at — the byte buffer exact,
+    /// the push-grown entry vector at its reservation, the sparse tombstone
+    /// side map empty, and the span table's dense array on its ladder — so the
+    /// fit that follows copies nothing.
     fn install(&mut self, streams: Vec<SealedStream>) {
         debug_assert!(
-            self.bytes.is_empty() && self.entries.is_empty(),
+            self.bytes.is_empty() && self.entries.is_empty() && self.tombstones.is_empty(),
             "a wholesale install lands in a cleared arena"
         );
         let total_bytes: usize = streams.iter().map(|s| s.bytes.len()).sum();
@@ -631,7 +565,6 @@ impl ArenaStore {
         );
         self.bytes.reserve_exact(total_bytes);
         self.entries.reserve_exact(reserved_len(total_entries));
-        self.tombstones.reserve_exact(reserved_len(total_entries));
         let widest = streams
             .iter()
             .flat_map(|s| &s.entries)
@@ -653,18 +586,17 @@ impl ArenaStore {
                 self.spans.set(node_entries[0].0, start, node_entries.len());
             }
         }
-        self.tombstones
-            .resize_with(self.entries.len(), TombstoneColumn::default);
     }
 
     /// Re-fit every buffer to the size its floor charges: the arena's byte
-    /// buffer exact ([`vec_heap_exact`]), the push-grown vectors at their
-    /// reservation. After a compaction, and after a wholesale build's
-    /// install, which reserves them exactly (ADR-0599 / ADR-0608).
+    /// buffer exact ([`vec_heap_exact`]), the push-grown entry vector at its
+    /// reservation, and the sparse tombstone side map tight (or empty). After
+    /// a compaction, and after a wholesale build's install, which reserves
+    /// them exactly (ADR-0599 / ADR-0608 / ADR-1036).
     fn fit(&mut self) {
         fit_exact(&mut self.bytes);
         fit_reserved(&mut self.entries);
-        fit_reserved(&mut self.tombstones);
+        self.tombstones.fit();
         self.spans.fit();
     }
 }
@@ -743,8 +675,8 @@ impl SealedArena {
         self.read().spans.len()
     }
 
-    /// `(entries, tombstones)` — the two lengths the entry-column growth term
-    /// rides.
+    /// `(entries, tombstone_keys)` — the entry-array length and the sparse
+    /// tombstone side-map length the growth terms ride (ADR-1036).
     pub(crate) fn entry_counts(&self) -> (usize, usize) {
         let s = self.read();
         (s.entries.len(), s.tombstones.len())
@@ -761,13 +693,19 @@ impl SealedArena {
     /// store, its lock).
     pub(crate) fn streamless_reclaimable_nodes(&self, horizon: u64) -> Vec<NodeId> {
         let s = self.read();
+        if s.tombstones.is_empty() {
+            return Vec::new();
+        }
         s.spans
             .live_spans()
             .filter_map(|(node, span)| {
                 s.entries[span.range()]
                     .iter()
-                    .zip(&s.tombstones[span.range()])
-                    .any(|(e, tombstones)| streamless_reclaimable(*e, tombstones, horizon))
+                    .any(|e| {
+                        s.tombstones
+                            .get(node, e.type_id)
+                            .is_some_and(|col| streamless_reclaimable(*e, col, horizon))
+                    })
                     .then_some(node)
             })
             .collect()
@@ -806,27 +744,27 @@ impl SealedArena {
         self.write().fit();
     }
 
-    /// The four buffers' addresses, and the byte buffer's capacity and
-    /// length — what a fit that copies nothing leaves unchanged.
+    /// The three dense buffers' addresses, and the byte buffer's capacity and
+    /// length — what a fit that copies nothing leaves unchanged (ADR-1036: the
+    /// sparse tombstone side map allocates nothing on a tombstone-free install).
     #[cfg(test)]
-    pub(crate) fn buffer_probe(&self) -> ([usize; 4], usize, usize) {
+    pub(crate) fn buffer_probe(&self) -> ([usize; 3], usize, usize) {
         let s = self.read();
         let ptrs = [
             s.bytes.as_ptr() as usize,
             s.entries.as_ptr() as usize,
-            s.tombstones.as_ptr() as usize,
             s.spans.as_ptr() as usize,
         ];
         (ptrs, s.bytes.capacity(), s.bytes.len())
     }
 
     /// Assert every buffer holds exactly the capacity its floor charges — the
-    /// byte buffer at its exact length ([`vec_heap_exact`]), the push-grown
-    /// vectors at their reservation, the per-entry tombstone maps on a
-    /// ladder rung at or above their length (ADR-0850): the fold's in-place
-    /// `retain` shrinks a map's length without re-laddering its array, and
-    /// the floor charges the live capacity either way. Returns the count of
-    /// entries with a non-empty tombstone map.
+    /// byte buffer at its exact length ([`vec_heap_exact`]), the entry vector
+    /// at its reservation, the sparse tombstone side map and its per-entry
+    /// tombstone maps on a ladder rung at or above their length (ADR-0850,
+    /// ADR-1036): an empty side map holds zero capacity, and every present
+    /// inner map is non-empty. Returns the count of entries with a non-empty
+    /// tombstone map.
     #[cfg(test)]
     pub(crate) fn assert_fit(&self) -> usize {
         fn assert_capacity<T>(v: &Vec<T>, want: usize, what: &str) {
@@ -835,31 +773,20 @@ impl SealedArena {
         let s = self.read();
         assert_capacity(&s.bytes, s.bytes.len(), "the arena byte buffer (exact)");
         assert_capacity(&s.entries, reserved_len(s.entries.len()), "the entry array");
-        assert_capacity(
-            &s.tombstones,
-            reserved_len(s.tombstones.len()),
-            "the tombstone column",
-        );
-        for t in &s.tombstones {
-            // On a ladder rung at or above the length's rung: the fold's
-            // in-place `retain` shrinks a map's length without
-            // re-laddering its array, and the floor charges the live
-            // capacity either way.
-            assert!(t.capacity() >= t.len());
-            assert_eq!(
-                t.capacity(),
-                crate::memory::id_map_capacity(t.capacity()),
-                "a tombstone map sits on a ladder rung (len {}, cap {})",
-                t.len(),
-                t.capacity()
-            );
-        }
+        let count = s.tombstones.assert_fit();
         s.spans.assert_fit();
-        s.tombstones.iter().filter(|t| !t.is_empty()).count()
+        count
     }
 }
 
 mod bytes;
-pub(crate) use bytes::{entry_column_growth, tombstone_bucket_stride, tombstone_slots_heap};
+pub(crate) use bytes::{
+    entry_column_growth, tombstone_bucket_stride, tombstone_side_map_bucket_stride,
+    tombstone_slots_heap,
+};
 mod region;
-pub(crate) use region::{ArenaReadGuard, SealedRegion};
+pub(crate) use region::{ArenaReadGuard, SealedRegion, TombstoneGrowth};
+mod tombstones;
+use tombstones::{
+    any_dead_at, streamless_reclaimable, TombstoneColumn, TombstoneSideMap, TombstoneStamps,
+};

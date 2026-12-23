@@ -294,8 +294,8 @@ impl Graph {
             (self.in_side().sealed(), end),
         ] {
             let region = sealed.region(node);
-            let (mut entries, _) = sealed.entry_counts();
-            spill += price_sealed_key(region, type_id, &ids, &mut entries, supersede);
+            let mut counts = SealedCounts::of(sealed);
+            spill += price_sealed_key(region, type_id, &ids, &mut counts, supersede);
             let mut span = sealed.span();
             let (node_refusable, node_spill) = price_sealed_node(
                 &mut span,
@@ -631,19 +631,19 @@ fn price_side(
     seed_span: usize,
 ) -> (AdjDelta, usize) {
     let mut span = seed_span;
-    let (mut entries, _) = sealed.entry_counts();
+    let mut counts = SealedCounts::of(sealed);
     let mut priced = AdjDelta::default();
     for (node, keys) in pending {
         // One key loop prices every key's own term: a chunk the region
-        // already holds grows its tombstone vec (a delete after a
-        // reposition updates the existing slot in place), a type the
-        // region does not hold joins it, inserting its zero-hop entry and
-        // bringing its tombstones — priced once, here, never again in a
-        // region-level arm.
+        // already holds grows its tombstone map (joining the outer side map
+        // when this is its first tombstone, ADR-1036), a type the region
+        // does not hold joins it, inserting its zero-hop entry and bringing
+        // its tombstones — priced once, here, never again in a region-level
+        // arm.
         let region = sealed.region(*node);
         for (type_id, ids) in keys {
             priced.spill +=
-                price_sealed_key(region, *type_id, ids, &mut entries, Supersede::Deleted);
+                price_sealed_key(region, *type_id, ids, &mut counts, Supersede::Deleted);
         }
         // The region-level term, once per node: a founding delete grows the
         // node's dense span permanently (refusable). Each node reaches this
@@ -664,26 +664,69 @@ fn price_side(
     (priced, span)
 }
 
+/// Running sealed-tier counts threaded through [`price_side`] and
+/// [`Graph::price_sealed_event`] so entry-array and outer tombstone side-map
+/// growth stay in one place (ADR-1036).
+struct SealedCounts {
+    entries: usize,
+    tombstone_keys: usize,
+}
+
+impl SealedCounts {
+    fn of(sealed: &SealedArena) -> Self {
+        let (entries, tombstone_keys) = sealed.entry_counts();
+        Self {
+            entries,
+            tombstone_keys,
+        }
+    }
+
+    fn join_outer(&mut self) -> u64 {
+        let growth = crate::memory::id_map_growth(
+            self.tombstone_keys,
+            1,
+            crate::adjacency::tombstone_side_map_bucket_stride(),
+        );
+        self.tombstone_keys += 1;
+        growth
+    }
+
+    fn found_entry(&mut self) -> u64 {
+        let growth = crate::adjacency::entry_column_growth(self.entries, 1);
+        self.entries += 1;
+        growth
+    }
+}
+
 /// One `(node, key)` entry's sealed-tier spill terms — the per-key body
 /// [`price_side`] loops and [`Graph::price_sealed_event`] calls once per
-/// endpoint. `entries` is the running lockstep entry/tombstone column length a
-/// joining chunk grows.
+/// endpoint.
 fn price_sealed_key(
     region: Option<SealedRegion<'_>>,
     type_id: RelTypeId,
     ids: &HashSet<RelId>,
-    entries: &mut usize,
+    counts: &mut SealedCounts,
     supersede: Supersede,
 ) -> i64 {
-    match region.and_then(|r| r.tombstone_growth_bytes(type_id, ids)) {
-        Some(growth) => growth as i64,
-        None if supersede == Supersede::Deleted => {
-            let mut spill = crate::adjacency::tombstone_slots_heap(ids.len()) as i64;
-            spill += crate::adjacency::entry_column_growth(*entries, 1) as i64;
-            *entries += 1;
-            spill
+    use crate::adjacency::TombstoneGrowth;
+
+    let growth = match region {
+        Some(r) => r.tombstone_growth_bytes(type_id, ids, supersede),
+        None if supersede == Supersede::Deleted => TombstoneGrowth::Joining { founds_entry: true },
+        None => TombstoneGrowth::Nothing,
+    };
+    match growth {
+        TombstoneGrowth::Existing(bytes) => bytes as i64,
+        TombstoneGrowth::Joining { founds_entry } => {
+            let outer = counts.join_outer();
+            let entry = if founds_entry {
+                counts.found_entry()
+            } else {
+                0
+            };
+            (outer + crate::adjacency::tombstone_slots_heap(ids.len()) + entry) as i64
         }
-        None => 0,
+        TombstoneGrowth::Nothing => 0,
     }
 }
 

@@ -86,3 +86,10 @@ risk. Each is its own decision; neither rides a gate constant.
   the fixed-cost work named in the decision.
 - A future proposal to lower the restore gate must show its per-chunk
   fixed costs on a low-degree store, not the amortized per-hop rate.
+
+## Later references
+
+- [ADR-1036](./1036-sealed-tombstone-side-map.md) implements step (a):
+  moving sealed tombstone columns into a sparse side map so tombstone-free
+  chunks pay no 48 B `TombstoneColumn` stride. Step (b) (dropping the
+  retained empty delta slot) and any restore-gate change remain separate.

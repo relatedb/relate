@@ -79,11 +79,12 @@ mod arena;
 mod span_table;
 
 pub(crate) use self::arena::{
-    arena_admits, entry_column_growth, hop_count, streams_admit, tombstone_slots_heap,
-    ArenaReadGuard, SealedArena, SealedRegion, SealedStream, Supersede, Tombstone,
+    arena_admits, entry_column_growth, hop_count, streams_admit, tombstone_side_map_bucket_stride,
+    tombstone_slots_heap, ArenaReadGuard, SealedArena, SealedRegion, SealedStream, Supersede,
+    Tombstone, TombstoneGrowth,
 };
 #[cfg(test)]
-pub(crate) use self::arena::{tombstone_bucket_stride, with_arena_wall, Entry, TombstoneColumn};
+pub(crate) use self::arena::{tombstone_bucket_stride, with_arena_wall, Entry};
 pub(crate) use self::span_table::{span_stride, MAX_SPAN_TYPES};
 
 use std::ops::ControlFlow;
