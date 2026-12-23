@@ -533,10 +533,11 @@ fn open_trims_zero_filled_tail_on_closed_segment_after_relaxed_rotate() {
     assert!(recs[0].ops.is_empty());
 }
 
-/// A zero-length header followed by a nonzero byte is corruption, not a
-/// zero-filled tail: the open fails and leaves every byte unchanged.
+/// An all-zero 8-byte frame header followed by non-zero bytes is an
+/// out-of-order unsynced writeback (ADR-1028), not corruption: the open
+/// recovers the valid prefix before the zero header and trims the tail.
 #[test]
-fn open_rejects_nonzero_byte_after_zero_length_header() {
+fn open_trims_all_zero_header_followed_by_nonzero_bytes() {
     let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
     vfs.create_dir_all("wal").unwrap();
     let path = "wal/00000001.log";
@@ -547,12 +548,150 @@ fn open_rejects_nonzero_byte_after_zero_length_header() {
         .unwrap()
         .write_all(&image)
         .unwrap();
+    let wal = Wal::open(Arc::clone(&vfs), "wal", 0).unwrap();
+    assert_eq!(wal.lsn, 0);
+    assert!(wal.replay(0).unwrap().is_empty());
+    assert_eq!(
+        crate::vfs::read_to_vec(&*vfs, path).unwrap(),
+        MAGIC.to_vec()
+    );
+}
+
+/// A durable prefix followed by an all-zero 8-byte header and non-zero
+/// unsynced bytes recovers the durable prefix and trims the out-of-order tail
+/// (ADR-1028), on both active and relaxed-rotated closed segments.
+#[test]
+fn open_recovers_prefix_before_out_of_order_zero_header() {
+    let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
+    let mut wal = Wal::open(Arc::clone(&vfs), "wal", 0).unwrap();
+    wal.append_commit(1, &[RedoOp::DeleteNode { id: 7 }])
+        .unwrap();
+    drop(wal);
+    let path = "wal/00000001.log";
+    let valid = crate::vfs::read_to_vec(&*vfs, path).unwrap();
+    let mut image = valid.clone();
+    image.extend_from_slice(&[0u8; 8]);
+    image.extend_from_slice(b"later unsynced page bytes");
+    vfs.open(path, VfsOpen::create_truncate())
+        .unwrap()
+        .write_all(&image)
+        .unwrap();
+
+    // Read-only open recovers the prefix without trimming.
+    let ro = Wal::open_readonly(Arc::clone(&vfs), "wal", 0, Error::WAL_PAYLOAD_CAP_BYTES).unwrap();
+    assert_eq!(ro.lsn, 1);
+    assert_eq!(ro.replay(0).unwrap().len(), 1);
+    assert_eq!(crate::vfs::read_to_vec(&*vfs, path).unwrap(), image);
+    drop(ro);
+
+    // Writable open recovers the prefix and trims the out-of-order tail.
+    let mut wal = Wal::open(Arc::clone(&vfs), "wal", 0).unwrap();
+    assert_eq!(wal.lsn, 1);
+    let recs = wal.replay(0).unwrap();
+    assert_eq!(recs.len(), 1);
+    assert_eq!(recs[0].lsn, 1);
+    assert_eq!(crate::vfs::read_to_vec(&*vfs, path).unwrap(), valid);
+
+    // Subsequent appends and reopen work cleanly after the trim.
+    wal.append_commit(2, &[RedoOp::DeleteNode { id: 8 }])
+        .unwrap();
+    drop(wal);
+    let reopened = Wal::open(Arc::clone(&vfs), "wal", 0).unwrap();
+    assert_eq!(reopened.lsn, 2);
+    assert_eq!(reopened.replay(0).unwrap().len(), 2);
+}
+
+/// A relaxed-rotated active segment whose unsynced magic reads as `[0u8; 8]`
+/// while a later unsynced append landed out of order (ADR-1028) is repaired to
+/// a clean magic on writable open, skipped on read-only open, and still refused
+/// if it is a sole non-first segment without a covering checkpoint.
+#[test]
+fn open_repairs_out_of_order_zero_magic_on_relaxed_rotated_segment() {
+    let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
+    let mut wal = Wal::open(Arc::clone(&vfs), "wal", 0).unwrap();
+    wal.append_commit(1, &[RedoOp::DeleteNode { id: 7 }])
+        .unwrap();
+    wal.rotate_relaxed().unwrap();
+    wal.append_record(2, &[RedoOp::DeleteNode { id: 8 }])
+        .unwrap();
+    drop(wal);
+    let active = "wal/00000002.log";
+    let mut image = crate::vfs::read_to_vec(&*vfs, active).unwrap();
+    image[..MAGIC.len()].fill(0);
+    vfs.open(active, VfsOpen::create_truncate())
+        .unwrap()
+        .write_all(&image)
+        .unwrap();
+
+    // Read-only open skips the zero-magic active segment without modifying it.
+    let ro = Wal::open_readonly(Arc::clone(&vfs), "wal", 0, Error::WAL_PAYLOAD_CAP_BYTES).unwrap();
+    assert_eq!(ro.lsn, 1);
+    assert_eq!(ro.replay(0).unwrap().len(), 1);
+    assert_eq!(crate::vfs::read_to_vec(&*vfs, active).unwrap(), image);
+    drop(ro);
+
+    // Writable open repairs the active segment to a clean 8-byte magic.
+    let wal = Wal::open(Arc::clone(&vfs), "wal", 0).unwrap();
+    assert_eq!(wal.lsn, 1);
+    assert_eq!(wal.replay(0).unwrap().len(), 1);
+    assert_eq!(
+        crate::vfs::read_to_vec(&*vfs, active).unwrap(),
+        MAGIC.to_vec()
+    );
+
+    // A sole non-first segment with zeroed magic and no covering checkpoint stays refused.
+    let mut sole_zero = vec![0u8; MAGIC.len()];
+    sole_zero.extend_from_slice(b"unsynced frame");
+    let sole = sole_segment(2, &sole_zero);
+    let err = open_error(sole, "wal");
+    assert!(
+        err.to_string().contains("no checkpoint covers"),
+        "unexpected error: {err}"
+    );
+}
+
+/// A closed interior segment with a zeroed 8-byte magic or a zeroed frame
+/// header followed by non-zero bytes is corruption and stays a hard error
+/// without modifying any byte (ADR-1028).
+#[test]
+fn open_rejects_zeroed_magic_or_nonzero_after_zero_header_on_closed_segment() {
+    // Case 1: closed segment with an all-zero 8-byte magic.
+    let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
+    let mut wal = Wal::open(Arc::clone(&vfs), "wal", 0).unwrap();
+    wal.append_commit(1, &[RedoOp::DeleteNode { id: 7 }])
+        .unwrap();
+    wal.rotate().unwrap();
+    wal.append_commit(2, &[RedoOp::DeleteNode { id: 8 }])
+        .unwrap();
+    drop(wal);
+    let closed = "wal/00000001.log";
+    let mut zero_magic = crate::vfs::read_to_vec(&*vfs, closed).unwrap();
+    zero_magic[..MAGIC.len()].fill(0);
+    vfs.open(closed, VfsOpen::create_truncate())
+        .unwrap()
+        .write_all(&zero_magic)
+        .unwrap();
+    let err = open_error(Arc::clone(&vfs), "wal");
+    assert!(
+        err.to_string().contains("invalid WAL magic"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(crate::vfs::read_to_vec(&*vfs, closed).unwrap(), zero_magic);
+
+    // Case 2: closed segment with a zeroed frame header followed by non-zero bytes.
+    let mut zero_hdr = MAGIC.to_vec();
+    zero_hdr.extend_from_slice(&[0u8; 8]);
+    zero_hdr.push(0xFF);
+    vfs.open(closed, VfsOpen::create_truncate())
+        .unwrap()
+        .write_all(&zero_hdr)
+        .unwrap();
     let err = open_error(Arc::clone(&vfs), "wal");
     assert!(
         err.to_string().contains("invalid WAL payload length 0"),
         "unexpected error: {err}"
     );
-    assert_eq!(crate::vfs::read_to_vec(&*vfs, path).unwrap(), image);
+    assert_eq!(crate::vfs::read_to_vec(&*vfs, closed).unwrap(), zero_hdr);
 }
 
 /// A zero-length header with a nonzero crc field is not the zero-fill shape:

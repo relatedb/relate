@@ -5,7 +5,7 @@ use relate_core::Result;
 
 use crate::vfs::Vfs;
 
-use super::scan::{is_torn_short_magic, read_seg_limited, segment_path, ScanWindow, SegSource};
+use super::scan::{classify_segment_header, read_seg_limited, segment_path, ScanWindow, SegSource};
 use super::{WalCursor, WalRecord, MAGIC};
 
 pub(super) struct FollowContext<'a> {
@@ -142,9 +142,7 @@ fn walk_follow_segments(
         }
         let path = segment_path(ctx.prefix, seg);
         let active = active_id == seg;
-        // A torn-short segment, highest or closed, holds no frames: skipping
-        // it delivers zero records and cannot open an LSN gap.
-        if is_torn_short_magic(ctx.vfs, &path)? {
+        if classify_segment_header(ctx.vfs, &path)?.skips_scan(active) {
             continue;
         }
         let (recs, end) = read_seg_limited(

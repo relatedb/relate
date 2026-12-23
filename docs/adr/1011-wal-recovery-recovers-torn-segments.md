@@ -168,3 +168,11 @@ placeholder below every LSN the WAL holds.
   undecodable-record rule are unchanged.
 - `docs/verification/invariants.md` (INV-DUR-1) names the zero-filled
   tail as the third tolerated-tail case.
+
+## Later references
+
+- [ADR-1028](./1028-wal-recovery-tolerates-out-of-order-zero-header.md)
+  drops the `tail_is_zero` suffix check so an all-zero 8-byte frame
+  header (`[0u8; 8]`) followed by out-of-order unsynced bytes is also
+  recovered as a torn tail; a zero-length header with a non-zero
+  checksum field remains a hard error.

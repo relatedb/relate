@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use relate_storage::{NativeVfs, SnapshotCodecKind};
 use relate_test_support::crash_vfs::{
-    crash_points, persistence_choices, CrashPolicy, EntryDurability, PersistenceBound,
+    crash_points, out_of_order_choices, persistence_choices, CrashPolicy, EntryDurability,
+    Persistence, PersistenceBound, VfsEvent,
 };
 
 use crate::oracle::{
@@ -198,6 +199,22 @@ pub struct Scope<'a> {
     pub codec: SnapshotCodecKind,
 }
 
+/// Every persistence choice a crash point enumerates under `bound`:
+/// `persistence_choices`, plus `out_of_order_choices` whenever the bound
+/// enables zero-filled unsynced writes (ADR-1025 §5, ADR-1028).
+fn all_persistence_choices(
+    trace: &[VfsEvent],
+    at: usize,
+    bound: &PersistenceBound,
+    policy: &CrashPolicy,
+) -> Vec<Persistence> {
+    let mut choices = persistence_choices(trace, at, bound, policy).expect("choices");
+    if bound.zero_fill {
+        choices.extend(out_of_order_choices(trace, at, policy).expect("out-of-order choices"));
+    }
+    choices
+}
+
 /// Check every crash point of the step that ran in the trace `window` of
 /// `run`, against the run's model: the one check both the exhaustive driver
 /// and the sampled tier make.
@@ -232,7 +249,7 @@ pub fn check_last_step(
             });
         }
         for &at in &points {
-            for p in persistence_choices(&trace, at, bound, &policy).expect("choices") {
+            for p in all_persistence_choices(&trace, at, bound, &policy) {
                 if let Err(finding) = check_image(&ctx, at, &p, &policy, seen) {
                     out.push(Located {
                         steps: steps.to_vec(),
