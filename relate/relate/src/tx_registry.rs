@@ -1,8 +1,9 @@
 //! Store-wide live transaction and query registry (ADR-0948).
 
+use relate_core::atomic64::AtomicU64;
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use relate_core::{CancelToken, Value};

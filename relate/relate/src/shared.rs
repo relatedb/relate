@@ -1,9 +1,10 @@
 //! The store handle connections share: [`Shared`], the [`GraphCell`]
 //! publication contract it holds, and the guards that read it.
 
+use relate_core::atomic64::AtomicU64;
 #[cfg(not(target_arch = "wasm32"))]
 use relate_storage::WriterLease;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 use std::thread::JoinHandle;
 

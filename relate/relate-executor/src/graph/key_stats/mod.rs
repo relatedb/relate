@@ -40,7 +40,8 @@
 //! structured keys outrank text keys and evict their entries when the
 //! budget is full. A key that was evicted or never admitted answers `None`.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use relate_core::atomic64::AtomicU64;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use relate_core::Value;

@@ -2,7 +2,8 @@
 //! dropping versions a statement still reads (ADR-0023, ADR-0038,
 //! ADR-0111). Split out of `graph/mod.rs` (LABS-677).
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use relate_core::atomic64::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use relate_core::Result;
 

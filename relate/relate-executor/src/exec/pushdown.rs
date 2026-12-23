@@ -2,8 +2,9 @@
 //! folding (ADR-0036), residual predicates, ordered-index property bound
 //! parsing ([`parse_property_bound`]), and liveness trimming.
 
+use relate_core::atomic64::AtomicU64;
 use std::collections::{BTreeMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 
 use relate_core::{Result, Value};
 use relate_ir::{call_scope_imports, clause_read_vars, BinaryOp, Clause, Expr, PathPattern};

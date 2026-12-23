@@ -32,8 +32,9 @@
 //! last raw statement text that hit it plus that text's extracted values,
 //! so an exact retry resolves without the normalizer pass.
 
+use relate_core::atomic64::AtomicU64;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, MutexGuard};
 
 use relate_ir::Query;

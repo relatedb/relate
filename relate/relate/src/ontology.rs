@@ -8,7 +8,8 @@
 //! namespace is hidden (ADR-0830), and the document is reachable only
 //! through the procedures.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use relate_core::atomic64::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use relate_executor::{ExecGraph, OntologyOp, RedoOp};

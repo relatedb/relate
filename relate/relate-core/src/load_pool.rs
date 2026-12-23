@@ -8,10 +8,11 @@
 //! share a slot never share a tracker. On wasm32 there are no threads and
 //! [`run_load_tasks`] runs its tasks sequentially.
 
+use crate::atomic64::AtomicU64;
 use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Mutex, MutexGuard, PoisonError};

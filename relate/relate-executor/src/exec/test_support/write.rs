@@ -1,7 +1,8 @@
 //! Write machinery: scratches over a graph, write execution, and commit.
+use relate_core::atomic64::AtomicU64;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use relate_core::{Result, Value};

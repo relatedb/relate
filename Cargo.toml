@@ -285,6 +285,8 @@ fs4 = "=1.1.1"
 # Native uses std::time::Instant; wasm32 has no monotonic clock in std. `web-time`
 # is a drop-in that maps to `performance.now()` on wasm32 (ADR-0085).
 web-time = "1"
+# 64-bit atomics on targets without them (relate-core `atomic64` seam).
+portable-atomic = "1"
 
 # Testing
 criterion = { version = "0.5", features = ["html_reports"] }

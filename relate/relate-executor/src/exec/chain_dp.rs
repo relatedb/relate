@@ -27,12 +27,13 @@
 //!   for active `curr_nodes` — never an `O(span)` memset.
 //! - **Overflow fallback**: Per-node weights use `AtomicU64`. On `u64` overflow,
 //!   returns `Ok(None)` cleanly to fall back to `u128` streaming counting.
-//! - **Zero `unsafe`**: Parallel hop expansion uses `std::sync::atomic::AtomicU64`
+//! - **Zero `unsafe`**: Parallel hop expansion uses `relate_core::atomic64::AtomicU64`
 //!   and `parallel::run_chunks_parallel` over read-only MVCC snapshots.
 
+use relate_core::atomic64::AtomicU64;
 use std::mem::size_of;
 use std::ops::ControlFlow;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use relate_core::tokens::WorkspaceCharge;
 use relate_core::{Error, NodeId, Result};

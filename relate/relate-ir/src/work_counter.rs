@@ -5,7 +5,8 @@
 //! non-default `fuzz-counters` feature; without it [`tick`] is empty and
 //! nothing is exported.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use relate_core::atomic64::AtomicU64;
+use std::sync::atomic::Ordering;
 
 static VISITS: AtomicU64 = AtomicU64::new(0);
 

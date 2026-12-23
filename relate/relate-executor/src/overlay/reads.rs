@@ -222,7 +222,7 @@ impl ExecGraph<'_> {
     fn id_bound(
         &self,
         committed: i64,
-        alloc: impl FnOnce(&WriteScratch) -> &std::sync::atomic::AtomicU64,
+        alloc: impl FnOnce(&WriteScratch) -> &relate_core::atomic64::AtomicU64,
     ) -> i64 {
         match self.scratch {
             None => committed,

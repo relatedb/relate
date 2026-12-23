@@ -426,6 +426,12 @@ rate.
   an_unwind_feed_streams_into_the_window_whatever_the_input_count` fails on
   it (a 2M-row windowed answer refuses under a 16 MiB pool the moment the
   input is held)
+- **64-bit atomics come from `relate_core::atomic64`** (ADR-1026). Engine
+  code (`relate/*`) never imports `AtomicU64`/`AtomicI64` from
+  `std::sync::atomic`: ESP-IDF and other 32-bit-atomics targets have none
+  (surfaces and tools are host code and keep std's).
+  The seam is std's types on native and wasm32, so it costs nothing there;
+  use `try_update`, not the deprecated `fetch_update`
 - **No 1k-line creep.** Split before a file crosses 1000 lines (`wc -l`
   every file you grow). Exempt: pinned vendored artifacts byte-identical
   to upstream (e.g.

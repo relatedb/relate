@@ -4,8 +4,9 @@
 //! and the frontier vocabulary. Each module keeps its helpers' one canonical
 //! definition; this root re-exports them so call sites keep one path.
 
+use relate_core::atomic64::AtomicU64;
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread::LocalKey;
 

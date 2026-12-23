@@ -4,9 +4,10 @@
 //! logical bytes. That reservation cannot spend the tail left for queries
 //! already running. The ledger holds it until drop.
 
+use relate_core::atomic64::AtomicU64;
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 

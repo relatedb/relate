@@ -3717,6 +3717,7 @@ dependencies = [
  "js-sys",
  "kla",
  "libc",
+ "portable-atomic",
  "proptest",
  "relate-model",
  "relate-test-support",

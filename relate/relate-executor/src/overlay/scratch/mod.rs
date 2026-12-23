@@ -4,9 +4,9 @@
 //! (`push_redo`), and the `CALL { … } IN TRANSACTIONS` per-batch
 //! checkpoint/restore pair.
 
+use relate_core::atomic64::AtomicU64;
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
-use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use crate::graph::QueryStats;

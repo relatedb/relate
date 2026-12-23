@@ -1,5 +1,6 @@
+use relate_core::atomic64::{AtomicI64, AtomicU64};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 
 use std::sync::{Arc, Mutex, RwLock};
 

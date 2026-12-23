@@ -1,9 +1,10 @@
 //! Allocator exhaustion at the id ceiling: a spent allocator errors
 //! without wrapping and without enqueuing redo.
 
+use relate_core::atomic64::AtomicU64;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use super::{ExecGraph, WriteScratch};

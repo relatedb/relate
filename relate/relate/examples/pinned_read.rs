@@ -1,7 +1,7 @@
 use relate_catalog::ConstraintDef;
+use relate_core::atomic64::AtomicU64;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use relate::{Result, Value};

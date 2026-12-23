@@ -16,7 +16,8 @@
 //! admission check that reads the table holds the publication read guard —
 //! the same guard a plan is stamped under.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use relate_core::atomic64::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use relate_executor::AppliedTokenChanges;

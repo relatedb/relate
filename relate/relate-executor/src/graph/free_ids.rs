@@ -11,9 +11,10 @@
 //! delete/create churn while avoiding immediate ID reuse in short statement
 //! sequences.
 
+use relate_core::atomic64::AtomicI64;
 use std::collections::VecDeque;
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use relate_core::{NodeId, RelId};

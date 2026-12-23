@@ -7,8 +7,9 @@
 //! names are client-chosen, ADR-0355) that only the intern path and
 //! plan-time resolution touch.
 
+use relate_core::atomic64::AtomicU64;
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use dashmap::DashMap;

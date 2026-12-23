@@ -4,8 +4,9 @@
 //! ([`MemoLive`] for the memo budget, with the one table-ceiling rule,
 //! [`memo_table_ceiling`]), and the [`ExecGraph`] charge/limit seam.
 
+use relate_core::atomic64::AtomicU64;
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use relate_core::{Error, Result, Value};

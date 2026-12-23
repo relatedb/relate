@@ -58,7 +58,8 @@
 //! derived, so the two can never fall out of sync -- the classic hazard of a
 //! hand-written `Hash` paired with a hand-written `Eq`.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use relate_core::atomic64::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};

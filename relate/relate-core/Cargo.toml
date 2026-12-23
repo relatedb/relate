@@ -21,6 +21,11 @@ chrono-tz = { workspace = true }
 # performance.now() on wasm32.
 web-time = { workspace = true }
 
+# 64-bit atomics where the target has none (the ESP32 family): the
+# `atomic64` seam re-exports this crate's types there and std's elsewhere.
+[target.'cfg(not(target_has_atomic = "64"))'.dependencies]
+portable-atomic = { workspace = true }
+
 # The host's cancel flag (ADR-0870) reads a SharedArrayBuffer through
 # Atomics; web-time already links js-sys on wasm32.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -35,6 +40,8 @@ libc = { workspace = true }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+# The seam's fallback wrapper is compiled for tests on every target.
+portable-atomic = { workspace = true }
 # The week-form control rows the parse-level unit tests share with the
 # end-to-end layer (`temporal::WEEK_FORM_DATE_CONTROLS`).
 relate-test-support = { workspace = true }

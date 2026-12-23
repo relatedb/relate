@@ -1,7 +1,6 @@
 //! Differential parity, edge-case, write-overlay, and PROFILE `db_hits` tests
 //! for composable WCOJ multi-way CSR `Intersect` (ADR-0749).
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use relate_core::Value;
@@ -9,7 +8,7 @@ use relate_core::Value;
 use super::intersect::{take_wcoj_engagements, with_wcoj_disabled};
 use crate::exec::test_support::{exec_cypher, profiled, same_rows, try_exec_cypher_params};
 use crate::graph::Graph;
-use crate::overlay::{ExecGraph, WriteScratch};
+use crate::overlay::ExecGraph;
 
 fn assert_wcoj_parity(g: &Graph, query: &str) {
     let _ = take_wcoj_engagements();
@@ -397,11 +396,8 @@ fn uncommitted_write_overlay_add_and_delete_parity() {
 
     // Open uncommitted write scratch: delete 1->2 (destroying triangle 0-1-2) and
     // add 3->0 (creating triangle 0-1-3).
-    let scratch = RefCell::new(WriteScratch::new(
-        ExecGraph::read(&g).snapshot_ts(),
-        std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1000)),
-        std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1000)),
-    ));
+    let scratch =
+        crate::exec::test_support::write_scratch_at(&g, ExecGraph::read(&g).snapshot_ts());
     let view = ExecGraph::write(&g, &scratch);
     view.delete_rel(r_1_2);
     view.create_rel(n3, n0, "KNOWS".into(), BTreeMap::new())
@@ -667,11 +663,8 @@ fn wcoj_cross_vertex_predicates_respect_uncommitted_overlay() {
     }
     g.commit_write();
 
-    let scratch = RefCell::new(WriteScratch::new(
-        ExecGraph::read(&g).snapshot_ts(),
-        std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1000)),
-        std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1000)),
-    ));
+    let scratch =
+        crate::exec::test_support::write_scratch_at(&g, ExecGraph::read(&g).snapshot_ts());
     let view = ExecGraph::write(&g, &scratch);
     // Flip n1's id above n2 in uncommitted scratch so a.id < b.id < c.id no longer holds.
     let _ = crate::exec::test_support::exec_cypher_on(&view, "MATCH (n:N {id: 2}) SET n.id = 10");

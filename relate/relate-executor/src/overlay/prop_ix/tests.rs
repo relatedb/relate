@@ -1,5 +1,5 @@
+use relate_core::atomic64::AtomicU64;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use relate_core::{Node, NodeId, RelId, Relationship, Value};

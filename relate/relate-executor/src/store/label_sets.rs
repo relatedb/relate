@@ -15,7 +15,8 @@
 //! lazily, once per set, on the first hand-out that asks (ADR-0900 decision
 //! 9): a store whose results never return a node never builds one.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use relate_core::atomic64::AtomicU64;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use dashmap::mapref::entry::Entry;

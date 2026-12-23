@@ -7,6 +7,7 @@
 pub const MAX_WIRE_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
 mod arity;
+pub mod atomic64;
 mod auto_literal;
 mod byte_order_mark;
 mod cancel;

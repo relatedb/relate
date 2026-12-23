@@ -34,7 +34,8 @@
 //! workspace (ADR-0677); with the dependency vetted, the store is product
 //! code behind the gate, and the lab is the harness that measures it.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+use relate_core::atomic64::AtomicU64;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use relate_core::{Error, NodeId, Result, Value};

@@ -7,7 +7,7 @@ const Q: u64 = CHARGE_QUANTUM_BYTES;
 
 struct LocalPool {
     capacity: u64,
-    reserved: std::sync::atomic::AtomicU64,
+    reserved: crate::atomic64::AtomicU64,
 }
 
 impl LocalPool {
@@ -53,7 +53,7 @@ impl PeakPool for LocalPool {
 fn open_pool(capacity: u64, reserved: u64) -> (Arc<LocalPool>, TokenLedger) {
     let pool = Arc::new(LocalPool {
         capacity,
-        reserved: std::sync::atomic::AtomicU64::new(0),
+        reserved: crate::atomic64::AtomicU64::new(0),
     });
     assert!(pool.try_grow(reserved));
     let ledger = TokenLedger::new(capacity, reserved, pool.clone());

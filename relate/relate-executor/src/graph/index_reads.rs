@@ -2,7 +2,8 @@
 //! lookups the index served, when it last served one, and since when it has
 //! been counting. One lookup is one count — never one per row.
 
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use relate_core::atomic64::{AtomicI64, AtomicU64};
+use std::sync::atomic::Ordering;
 
 use relate_names::{LabelId, PropKeyId};
 

@@ -5,8 +5,9 @@
 //! the statement makes for itself); the PROFILE `corpus_delta` fact and the
 //! graph-slot build counter say which path served.
 
+use relate_core::atomic64::AtomicU64;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use relate::{Connection, Database, Value};

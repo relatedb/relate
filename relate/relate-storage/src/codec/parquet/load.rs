@@ -4,9 +4,10 @@
 //! run on each batch, and the staging that installs their rows in bounded
 //! slices.
 
+use relate_core::atomic64::AtomicU64;
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 
 use arrow::array::{Array, Int64Array, ListArray, StringArray};
 use arrow::record_batch::RecordBatch;

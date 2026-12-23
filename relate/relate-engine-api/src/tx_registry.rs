@@ -1,7 +1,8 @@
 //! Live transaction and query registry contracts.
 
+use relate_core::atomic64::AtomicU64;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 
 use relate_core::Value;
 

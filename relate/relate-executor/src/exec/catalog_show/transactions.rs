@@ -569,11 +569,7 @@ mod tests {
 
         let progress = Arc::new(LiveQueryProgress::new());
         let graph = crate::Graph::default();
-        let scratch = std::cell::RefCell::new(crate::overlay::WriteScratch::new(
-            0,
-            std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
-            std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
-        ));
+        let scratch = crate::exec::test_support::write_scratch(&graph);
         let view = crate::overlay::ExecGraph::write(&graph, &scratch);
 
         let q = relate_front::parse_and_lower(

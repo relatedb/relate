@@ -6,7 +6,8 @@
 //! at its next cancellation check with a typed error whose message contains
 //! `"query cancelled"`.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
+use crate::atomic64::AtomicU64;
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// A cooperative cancellation flag shared between a query's caller and the
