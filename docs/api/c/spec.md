@@ -648,6 +648,7 @@ plan.
   nonzero (ADR-0871): the peak live logical working set (in unrounded bytes)
   retained across the statement via ADR-0463's `WorkspaceCharge` meter; absent
   when zero or on `EXPLAIN`.
+- On a PROFILE tree an operator an index served names it in `Details`: `served by :Person(name)` for a RANGE or TEXT index, `served by <index name>` for a POINT, FULLTEXT or VECTOR index, the same for every spelling of the predicate; an operator no index served carries no such text (ADR-0957).
 - Each node: `operator`, `details`, `identifiers`, `estimated_rows`
   (or `null`), `estimate_provenance` (`measured`, `sampled`, `statistic` or `defaulted`: the planner ladder level behind the estimate; `null` exactly when `estimated_rows` is, ADR-0708), `actual` (or `null`), `children`, and `warnings` — the
   remedy-bearing notifications raised for that operator, matched by

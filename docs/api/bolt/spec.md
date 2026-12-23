@@ -91,6 +91,7 @@ which Bolt 4.x sends as `db` in the `BEGIN` extra and in the auto-commit
   `Neo.ClientError.Database.DatabaseNotFound` (ADR-0307) and the live CE
   message `Graph not found: <name>` (ADR-0146; live CE wires GQLSTATUS
   42001 with a 42N00 cause).
+- On a PROFILE tree an operator an index served names it in `Details`: `served by :Person(name)` for a RANGE or TEXT index, `served by <index name>` for a POINT, FULLTEXT or VECTOR index, the same for every spelling of the predicate; an operator no index served carries no such text (ADR-0957).
 - The SUCCESS that ends a result (the last `PULL`, or `DISCARD`) includes
   `db`, the namespace the query ran in. `HELLO` carries no `db`. A `ROUTE`
   that names no database answers the home database `neo4j` (ADR-0318), so

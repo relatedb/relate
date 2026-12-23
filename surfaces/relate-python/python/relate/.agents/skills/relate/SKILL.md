@@ -74,6 +74,8 @@ creates the destination.
 
 ## Result handling
 
+On a PROFILE tree an operator an index served names it in `Details`: `served by :Person(name)` for a RANGE or TEXT index, `served by <index name>` for a POINT, FULLTEXT or VECTOR index; an operator no index served carries no such text (ADR-0957).
+
 Every row is a `Record` — a `dict` with read-only attribute access,
 `.data()` (Neo4j-driver form: nodes/relationships become property dicts, paths
 alternate node dicts and relationship types), `.to_dict()` (JSON-ready and

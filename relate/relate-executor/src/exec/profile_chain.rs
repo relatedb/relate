@@ -93,6 +93,8 @@ pub(crate) fn clause_record(
         // tick stamps them after this constructor (the `intx` precedent),
         // so this projection stays a pure function of its arguments.
         combine: crate::metrics::CombineProfile::default(),
+        // ADR-0957: arm-local too, stamped by the tick after this constructor.
+        served_by: Vec::new(),
     }
 }
 

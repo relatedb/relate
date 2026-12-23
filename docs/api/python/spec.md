@@ -547,6 +547,7 @@ are stamped at the end of execution):
   operator-scoped entries follow the plan's pre-order and identical
   `(kind, description)` pairs collapse to the first. There is no `position`
   key in this form.
+- On a PROFILE tree an operator an index served names it in `Details`: `served by :Person(name)` for a RANGE or TEXT index, `served by <index name>` for a POINT, FULLTEXT or VECTOR index, the same for every spelling of the predicate; an operator no index served carries no such text (ADR-0957).
 - `QueryResult.plan` (`dict | None`) — the statement's structured plan as a
   `relate.plan/v1` document (LABS-370, ADR-0381), or `None` when the
   statement carried no plan (a plain run). The document is

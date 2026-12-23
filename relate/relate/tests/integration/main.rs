@@ -289,6 +289,7 @@ mod profile_folded_metrics;
 mod profile_frontier_metrics;
 mod profile_kernel_rung;
 mod profile_metrics;
+mod profile_served_by;
 mod profile_warnings;
 mod profile_working_set;
 mod projection_paren_transparency;

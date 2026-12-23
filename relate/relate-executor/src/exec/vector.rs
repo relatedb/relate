@@ -192,6 +192,7 @@ pub(crate) fn resolve_vector_index<'a>(
             .map_or(COMPANION_MIN_EXPANSION, |f| f.max(COMPANION_MIN_EXPANSION))
     });
     Ok(VectorScan {
+        index_name: index_name.to_string(),
         detail,
         property,
         metric,
@@ -207,6 +208,8 @@ pub(crate) fn resolve_vector_index<'a>(
 /// the population), the single indexed property, the stored similarity
 /// metric, and the metric-validated [`PreparedQuery`].
 pub(crate) struct VectorScan<'a> {
+    /// The index's catalog name, which PROFILE names it by (ADR-0957).
+    pub(crate) index_name: String,
     pub(crate) detail: crate::redo::IndexDetailSpec,
     pub(crate) property: String,
     pub(crate) metric: StorableMetric,
@@ -258,6 +261,10 @@ pub(crate) fn scan_candidates(
 ) -> Result<Vec<(Value, f64)>> {
     let graph = ctx.graph;
     let kind = scan.detail.entity_kind();
+    // This scan is the lookup: name its index for the running PROFILE arm.
+    crate::served::note(|| crate::served::ServedIndex::Named {
+        name: scan.index_name.clone(),
+    });
     // ADR-0424: the binary companion answers when it can serve this view
     // exactly; otherwise the exact `Value` sweep runs unchanged. The serving
     // path is recorded against the clause (PROFILE's vector-scan counters),

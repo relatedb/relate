@@ -720,6 +720,11 @@ pub struct ClauseMetricsRecord {
     /// facts, never a counter-snapshot delta (the records are a list, not
     /// a monotone counter). Empty on every clause that ran no COMBINE.
     pub combine: CombineProfile,
+    /// The indexes that served the clause's lookups, spelled the way PROFILE
+    /// names them (ADR-0957: `:Person(name)`, or the index name), in the
+    /// order they first served. Arm-local like `combine`; empty on every
+    /// clause no index served.
+    pub served_by: Vec<String>,
 }
 
 /// Per-clause PROFILE metrics sink (ADR-0344 phase 2): the dispatch loop

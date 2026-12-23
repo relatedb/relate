@@ -370,6 +370,28 @@ pub struct ClauseMetrics {
     /// The `COMBINE` clause's per-source records and fused-stage facts
     /// (ADR-0897 §9); empty on every clause that ran no COMBINE.
     pub combine: relate_executor::CombineProfile,
+    /// The indexes that served the clause's lookups (ADR-0957), spelled as
+    /// PROFILE names them: `:Person(name)` for a RANGE or TEXT index, the
+    /// index name otherwise, in the order they first served. Empty when no
+    /// index served the clause. The operator's `Details` text names them
+    /// (`served by …`); no wire key rides beside it.
+    pub served_by: Vec<String>,
+}
+
+/// `details` with the `served by …` entry of the indexes that served the
+/// operator appended (ADR-0957), or `details` untouched when none did: the
+/// one spelling the clause operator and its fused seek step share, so an
+/// operator no index served never carries the text.
+pub(super) fn served_by_details(details: String, served_by: &[String]) -> String {
+    if served_by.is_empty() {
+        return details;
+    }
+    let served = format!("served by {}", served_by.join(", "));
+    if details.is_empty() {
+        served
+    } else {
+        format!("{details}; {served}")
+    }
 }
 
 /// The one record→metric conversion: destructured, so a new
@@ -401,6 +423,7 @@ impl From<relate_executor::ClauseMetricsRecord> for ClauseMetrics {
             vector_scan,
             fulltext_scan,
             combine,
+            served_by,
         } = record;
         ClauseMetrics {
             rows,
@@ -425,6 +448,7 @@ impl From<relate_executor::ClauseMetricsRecord> for ClauseMetrics {
             vector_scan,
             fulltext_scan,
             combine,
+            served_by,
         }
     }
 }

@@ -130,20 +130,20 @@ impl Graph {
                 .range_pairs
                 .try_get(&(sibling.lid, sibling.kid))
             {
-                TryResult::Present(guard) => guards.push((guard, sibling.value)),
+                TryResult::Present(guard) => guards.push((guard, sibling)),
                 TryResult::Locked => {}
                 TryResult::Absent => return None,
             }
         }
         // One joint seek reads every index it intersected (ADR-0957), counted
         // once the guards resolved and not when a pair vanished.
-        lead_guard.record_read();
-        for (guard, _) in &guards {
-            guard.record_read();
+        lead_guard.record_read(lead.lid, lead.kid);
+        for (guard, sibling) in &guards {
+            guard.record_read(sibling.lid, sibling.kid);
         }
         let mut members = Vec::with_capacity(guards.len());
-        for (guard, value) in &guards {
-            match order::equality_postings(guard, value) {
+        for (guard, sibling) in &guards {
+            match order::equality_postings(guard, sibling.value) {
                 Some(postings) => members.push(postings),
                 None => return Some(()),
             }

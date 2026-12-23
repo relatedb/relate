@@ -827,6 +827,8 @@ pub(super) fn prefix_count(order: &BTreeMap<OrderKey, Postings>, prefix: &str) -
 }
 
 impl crate::graph::index_reads::CountedIndex for RangeIndex {
+    const KIND: crate::redo::IndexKindSpec = crate::redo::IndexKindSpec::Range;
+
     fn reads(&self) -> &crate::graph::index_reads::IndexReads {
         &self.reads
     }

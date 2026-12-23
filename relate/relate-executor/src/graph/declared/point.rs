@@ -460,6 +460,8 @@ fn distance_envelopes(
 }
 
 impl crate::graph::index_reads::CountedIndex for PointIndex {
+    const KIND: crate::redo::IndexKindSpec = crate::redo::IndexKindSpec::Point;
+
     fn reads(&self) -> &crate::graph::index_reads::IndexReads {
         &self.reads
     }

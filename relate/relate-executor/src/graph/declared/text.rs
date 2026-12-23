@@ -287,6 +287,8 @@ fn gram_candidates<'a>(st: &'a GramIndex, grams: &[u64]) -> impl Iterator<Item =
 }
 
 impl crate::graph::index_reads::CountedIndex for GramIndex {
+    const KIND: crate::redo::IndexKindSpec = crate::redo::IndexKindSpec::Text;
+
     fn reads(&self) -> &crate::graph::index_reads::IndexReads {
         &self.reads
     }

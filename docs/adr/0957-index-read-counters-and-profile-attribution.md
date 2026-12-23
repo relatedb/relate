@@ -120,3 +120,25 @@ by shape, not by index. The corpus counters of the `PROFILE` fulltext group
 (ADR-0930, ADR-0973) are per statement and keep their meaning; the index
 counter is the lifetime tally of the same scans, taken at the one place
 they are counted.
+
+The `PROFILE` attribution of decision 6 is delivered. An operator's `Details`
+carries `served by <index>[, <index>]`, appended after the narrated subject, for
+every index whose lookup the operator's own clause arm made: a RANGE or TEXT
+index as `:Person(name)`, a POINT index by its catalog name, and a FULLTEXT or
+VECTOR index by its catalog name. A vector index still counts no read in
+`SHOW INDEXES` (decision 2) but is named, because attribution answers "which
+index produced these rows", not "how many lookups". The set comes from the
+lookup itself, not from the planned start: a predicate the planner narrated as
+an index start that the funnel declined to a scan names nothing, and an
+operator no index served shows no text. The clause operator carries it; its display-only fused children do not. The set is armed only while a `PROFILE`
+arm runs (one flag read per lookup otherwise), is kept once per index in the
+order they first served, and is folded in from a parallel worker at its join. No
+wire key or column is added: the text rides the existing `Details` string on
+every surface.
+
+Public API: `PROFILE` attribution adds one public field, `served_by: Vec<String>`,
+to each of two public structs: the re-exported `ClauseMetrics` and the
+`relate-executor` clause sink record `ClauseMetricsRecord`. That is a
+semver-breaking change for a caller that builds either with a struct literal
+outside its crate; the field is read-only data for every other caller. The
+owner approved both breaks for the next minor release.

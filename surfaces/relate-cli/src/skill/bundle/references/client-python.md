@@ -94,6 +94,7 @@ filter-first-eligible vector source `(filter-first: eligible)` inside the
 
 ## Gotchas
 
+- **A PROFILE operator names the index that served it (ADR-0957):** its `Details` text carries `served by :Person(name)` (RANGE or TEXT index) or `served by <index name>` (POINT, FULLTEXT, VECTOR), and an operator no index served carries none, so read the plan, not the timing, to see whether an index was used.
 - **A folder store that names its codec opens with no codec argument** —
   `relate.yaml` `folder.codec: lines` (or `{name, version, sha256}`):
   importing `relate` registers the installed `kind: codec` extensions

@@ -109,6 +109,8 @@ pub(super) fn profile_tick<'a>(
     // (the append is armed-gated), so the drain is a cheap empty take —
     // and a PROFILE arm never inherits a stray.
     let _ = super::take_combine_profile();
+    // The same boundary for the served-index set (ADR-0957).
+    let _ = crate::served::take();
     // LABS-448: arm the phase stamps for this arm — the only site that
     // does, so the stamps' `Instant` reads happen exclusively inside a
     // profiled clause arm. LABS-805: arm the store-read counters beside
@@ -181,6 +183,8 @@ impl ProfileTick<'_> {
         // ADR-0897 §9: the COMBINE facts this arm ran land on its own
         // record, drained here — the one site that stamps them.
         record.combine = super::take_combine_profile();
+        // ADR-0957: the indexes this arm's lookups used, named once here.
+        record.served_by = self.graph.served_index_texts(&crate::served::take());
         self.site.sink.record_clause(record);
     }
 }

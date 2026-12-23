@@ -44,7 +44,7 @@ impl Graph {
         // Counted once the seek was served, never when it declined to a scan.
         for &lid in &lids {
             if let Some(st) = pairs.get(&(lid, kid)) {
-                st.record_read();
+                st.record_read(lid, kid);
             }
         }
         Some(self.finish_ids(acc.into_iter().flatten(), labels, key, ts, pred))
@@ -310,7 +310,7 @@ impl Graph {
     ) -> Option<()> {
         self.drain_pair(&self.indexes.range_pairs, lid, kid);
         let st = self.indexes.range_pairs.get(&(lid, kid))?;
-        st.record_read();
+        st.record_read(lid, kid);
         order::equality_each(&st, value, visit);
         Some(())
     }
@@ -502,7 +502,7 @@ impl Graph {
                 return Ok(None);
             };
             // The streaming count is one read of each arm's index (ADR-0957).
-            st.record_read();
+            st.record_read(arm.best_lid, kid);
             let Some(step) = cmp.each(&st, |id| {
                 *examined += 1;
                 on_tick()?;

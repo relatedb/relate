@@ -2034,6 +2034,8 @@ Plan:
 +------------------+----+----------------------------------+
 ```
 
+On a PROFILE tree an operator an index served names it in `Details`: `served by :Person(name)` for a RANGE or TEXT index, `served by <index name>` for a POINT, FULLTEXT or VECTOR index, the same for every spelling of the predicate; an operator no index served carries no such text (ADR-0957).
+
 Each operator names its subject in the `Details` column: a `MATCH` pattern
 renders its text (variables, labels, relationship types, quantifier
 bounds — `MATCH (:Person)-[:KNOWS*1..2]->(:Person)` shows exactly that),

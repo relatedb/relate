@@ -71,6 +71,9 @@ mod native {
         zone_skips: u64,
         memo: MemoCounters,
         expr_bytes: u64,
+        /// The indexes the worker's lookups used (ADR-0957), named for the
+        /// clause's PROFILE record.
+        served: Vec<crate::served::ServedIndex>,
         #[cfg(test)]
         path_fold_bindings: u64,
     }
@@ -141,6 +144,7 @@ mod native {
                 frontier: frontier_counters().since(self.start_frontier),
                 zone_skips: zone_skips().saturating_sub(self.start_zone_skips),
                 expr_bytes: worker_graph.expression_budget_bytes(),
+                served: crate::served::take(),
                 #[cfg(test)]
                 path_fold_bindings: crate::exec::agg_fold::path_fold_bindings()
                     .saturating_sub(self.start_path_fold_bindings),
@@ -198,6 +202,7 @@ mod native {
             if self.expr_bytes > 0 {
                 coordinator_graph.record_expression_bytes(self.expr_bytes);
             }
+            crate::served::absorb(self.served);
             #[cfg(test)]
             if self.path_fold_bindings > 0 {
                 crate::exec::agg_fold::note_path_bindings(self.path_fold_bindings);

@@ -72,6 +72,7 @@ mod redo;
 // engines included, imports downward from `crate::row`, the one public
 // path per item.
 mod row;
+mod served;
 // The relationship-uniqueness set in its boundary form (LABS-1116, the
 // set-type migration LABS-822 deferred): the type threaded through every
 // used-set signature — `Matched`, the walk-entry and probe-predicate

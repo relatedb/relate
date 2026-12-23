@@ -13,7 +13,9 @@ pub const STRATEGY_PREFIX: &str = "strategy: ";
 pub fn strategy_of(node: &relate::PlanNode) -> Option<&str> {
     node.details
         .rsplit_once(STRATEGY_PREFIX)
-        .map(|(_, name)| name)
+        // A PROFILE operator an index served ends `; served by <index>`
+        // (ADR-0957): the strategy name stops there.
+        .map(|(_, name)| name.split_once("; ").map_or(name, |(strategy, _)| strategy))
 }
 
 /// The plan tree an `EXPLAIN`/`PROFILE` statement stamps on its result —

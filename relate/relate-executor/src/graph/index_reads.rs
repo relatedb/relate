@@ -9,6 +9,7 @@ use relate_names::{LabelId, PropKeyId};
 
 use super::Graph;
 use crate::redo::{IndexDetailSpec, IndexKindSpec};
+use crate::served::ServedIndex;
 
 /// Microseconds since the Unix epoch, the one clock the counters read.
 fn now_micros() -> i64 {
@@ -93,11 +94,20 @@ impl IndexReads {
 /// [`Self::record_read`] (holding the index) or [`Graph::record_range_read`]
 /// (holding ids), so the counter is reached by one trait and not by field.
 pub(super) trait CountedIndex {
+    /// The kind of declared index this is.
+    const KIND: IndexKindSpec;
+
     fn reads(&self) -> &IndexReads;
 
-    /// Count one lookup this index served.
-    fn record_read(&self) {
+    /// Count one lookup this index, over the pair `(label, key)`, served, and
+    /// name it for the running PROFILE arm (ADR-0957).
+    fn record_read(&self, label: LabelId, key: PropKeyId) {
         self.reads().record();
+        crate::served::note(|| crate::served::ServedIndex::Pair {
+            kind: Self::KIND,
+            label,
+            key,
+        });
     }
 }
 
@@ -139,7 +149,42 @@ impl Graph {
     /// that vanished is not counted.
     pub(super) fn record_range_read(&self, lid: LabelId, kid: PropKeyId) {
         if let Some(st) = self.indexes.range_pairs.get(&(lid, kid)) {
-            st.record_read();
+            st.record_read(lid, kid);
+        }
+    }
+}
+
+impl Graph {
+    /// How PROFILE names one index that served an operator (ADR-0957): a
+    /// RANGE or TEXT index as `:Label(property)`, a POINT, FULLTEXT or VECTOR
+    /// index by its catalog name. A point index the catalog no longer holds
+    /// (dropped while the statement ran) falls back to its pair, which is
+    /// what the lookup actually served.
+    pub(crate) fn served_index_text(&self, served: &ServedIndex) -> String {
+        match served {
+            ServedIndex::Named { name } => name.clone(),
+            ServedIndex::Pair { kind, label, key } => {
+                let (label, key) = (
+                    self.interner.label_name(*label),
+                    self.interner.key_name(*key),
+                );
+                let pair = format!(":{label}({key})");
+                if *kind != IndexKindSpec::Point {
+                    return pair;
+                }
+                self.theater
+                    .lock()
+                    .unwrap()
+                    .index_details
+                    .iter()
+                    .find(|(_, d)| {
+                        d.kind == *kind
+                            && !d.relationship
+                            && d.labels == [label]
+                            && d.properties == [key]
+                    })
+                    .map_or(pair, |(name, _)| name.clone())
+            }
         }
     }
 

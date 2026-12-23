@@ -178,6 +178,8 @@ pub(crate) fn index_candidates(
 /// the corpus population) and the two-sided [`Analyzers`] with the
 /// query-side override applied.
 pub(crate) struct FulltextScan {
+    /// The index's catalog name, which PROFILE names it by (ADR-0957).
+    pub(crate) name: String,
     pub(crate) detail: IndexDetailSpec,
     pub(crate) analyzers: Analyzers,
 }
@@ -228,7 +230,11 @@ fn analyzers_from(
     query_analyzer: Option<Analyzer>,
 ) -> Result<FulltextScan> {
     let analyzers = Analyzers::new(index_analyzer(options, index_name)?, query_analyzer);
-    Ok(FulltextScan { detail, analyzers })
+    Ok(FulltextScan {
+        name: index_name.to_string(),
+        detail,
+        analyzers,
+    })
 }
 
 /// The one fulltext scan, windowed: rank the index's matching entities by
@@ -305,11 +311,18 @@ fn rank_joined(
     filters: &[PreparedSearchFilter<'_>],
     join: leapfrog::Join,
 ) -> Result<Vec<(i64, f64)>> {
-    let FulltextScan { detail, analyzers } = scan;
+    let FulltextScan {
+        name,
+        detail,
+        analyzers,
+    } = scan;
     let group = parse(query, analyzers.query)?;
     if group.clauses.is_empty() {
         return Ok(Vec::new());
     }
+    // The query parsed to clauses and scans the index: name it for the
+    // running PROFILE arm (ADR-0957).
+    crate::served::note(|| crate::served::ServedIndex::Named { name: name.clone() });
     // A stale cached corpus plus the journaled edits answers an exact-term
     // tree (a proven miss included) without a rebuild; anything else resolves
     // the corpus through the memo.

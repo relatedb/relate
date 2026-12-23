@@ -211,6 +211,20 @@ impl<'a> ExecGraph<'a> {
         map.into_values().collect()
     }
 
+    /// PROFILE's spelling of each index that served a clause (ADR-0957),
+    /// in the order they first served.
+    pub(crate) fn served_index_texts(&self, served: &[crate::served::ServedIndex]) -> Vec<String> {
+        // A RANGE and a TEXT index over one pair spell alike: name it once.
+        let mut texts: Vec<String> = Vec::with_capacity(served.len());
+        for index in served {
+            let text = self.base.served_index_text(index);
+            if !texts.contains(&text) {
+                texts.push(text);
+            }
+        }
+        texts
+    }
+
     /// The committed graph's read counter for one declared index
     /// (ADR-0957); the overlay holds no counters of its own.
     pub(crate) fn index_read_stats(

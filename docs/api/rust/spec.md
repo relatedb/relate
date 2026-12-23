@@ -2301,6 +2301,7 @@ The plan representation is the `PlanNode` tree:
   only its plan document is refused);
   [ADR-0628](../../adr/0628-plan-wire-conversion-uncapped.md).
 
+- On a PROFILE tree an operator an index served names it in `Details`: `served by :Person(name)` for a RANGE or TEXT index, `served by <index name>` for a POINT, FULLTEXT or VECTOR index, the same for every spelling of the predicate; an operator no index served carries no such text (ADR-0957).
 - `QueryResult.plan: Option<Box<PlanArtifacts>>` — the plan artifact stamped on
   the result when the statement was `EXPLAIN` **or `PROFILE`**; its `root` is
   the structured tree (ADR-0344 phase 2 + metric fields: the PROFILE tree

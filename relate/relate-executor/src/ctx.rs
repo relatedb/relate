@@ -85,7 +85,6 @@ pub(crate) fn disarm_phase_profiling() {
 }
 
 /// Whether phase profiling is currently armed on this thread.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn is_phase_profiling_armed() -> bool {
     PHASE_PROFILING.with(Cell::get)
 }

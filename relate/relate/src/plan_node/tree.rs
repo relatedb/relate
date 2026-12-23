@@ -430,6 +430,11 @@ pub(super) fn part_tree(
                 .and_then(|m| m.get(&(pos.stage, pos.part_index, clause_index)))
                 .cloned(),
         );
+        // ADR-0957: the operator names the index its lookups used.
+        if let Some(metrics) = &node.metrics {
+            node.details =
+                super::served_by_details(std::mem::take(&mut node.details), &metrics.served_by);
+        }
         var_labels.advance(clause);
         node.id = base + (part.clauses.len() - 1 - clause_index);
         // LABS-1117: the store's static pattern-engine rung, stamped on a

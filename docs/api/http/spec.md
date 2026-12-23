@@ -719,6 +719,7 @@ de-chunk the frames first, and inflate when gzip was negotiated.
     "category": "PERFORMANCE"
   }
   ```
+- On a PROFILE tree an operator an index served names it in `Details`: `served by :Person(name)` for a RANGE or TEXT index, `served by <index name>` for a POINT, FULLTEXT or VECTOR index, the same for every spelling of the predicate; an operator no index served carries no such text (ADR-0957).
 - `queryPlan` / `profiledQueryPlan` — the structured plan tree (ADR-0344/0345,
   ADR-0357)
   when the statement was `EXPLAIN` / `PROFILE`, in the Neo4j Query API v2
