@@ -86,7 +86,8 @@ out (recorded as a Later-references note on ADR-0251, which is immutable):
   envelope can sit on a different EPYC SKU than the PR run (ADR-0831), so
   its delta mixes the PR with the hardware. Adding the `loadtest-pair` label
   to a same-repository PR (or dispatching `loadtest-pair.yml` with a PR
-  number) runs the fraud and identity loadtests for the merge commit's first
+  number, or with `base` and `head` as full 40-hex SHAs of two commits already
+  on main, for a change that has merged; never both forms) runs the fraud and identity loadtests for the merge commit's first
   parent and then for the merge commit in ONE job on one runner, and posts
   the head-against-base tables as one comment. It reports, never gates; a
   missing side or a host that differs between the two runs renders "not

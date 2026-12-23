@@ -52,6 +52,7 @@ so re-check it against the files when it matters.
 | `pr-review-map.yml` | opened, synchronize, reopened | all | Runs |
 | `load-perf.yml` | opened, synchronize, reopened, ready_for_review; base `main` | everything but its ignore list | Skipped |
 | `spec-harness.yml` | opened, synchronize, reopened, ready_for_review; base `main` | all | Skipped (the job gates on non-draft) |
+| `loadtest-pair.yml` | labeled, synchronize; base `main`; dispatch with `pr`, or with `base` and `head` (full 40-hex SHAs on main, never both forms) | everything | Skipped; needs the `loadtest-pair` label on a same-repository PR |
 | `sqlite-gate.yml` | labeled, synchronize; base `main` | everything but its ignore list | Skipped; needs the `sqlite-gate` label |
 | `android.yml` | default; base `main` | Android scripts, `clients/java/**`, `surfaces/relate-ffi/**` | Runs (natives legs, AAR smoke) |
 | `dotnet.yml` | opened, synchronize, reopened, ready_for_review; base `main` | `clients/dotnet/**`, `relate/**`, the FFI surface, the Cargo manifests | One host; ready runs all three |

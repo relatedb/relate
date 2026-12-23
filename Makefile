@@ -793,6 +793,10 @@ test-zizmor-ratchet:
 test-cache-save-guard:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_check_cache_save_main_only.py
 
+## test-loadtest-pair-inputs: the loadtest-pair dispatch takes a PR or two full SHAs, never both
+test-loadtest-pair-inputs:
+	$(PYTHON) $(CURDIR)/scripts/tests/test_loadtest_pair_inputs.py
+
 ## test-cadence-alert: scripts/cadence_red_streak.py (three reds file one issue,
 ##   a green closes it); the cadence gate-step test needs PyYAML and runs in
 ##   the review-scripts workflow beside test_ci_gate.py
@@ -947,7 +951,7 @@ test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-rel
 	test-build-xcframework test-rename-residuals test-merge-test-binaries \
 	test-makefile-targets test-premerge-check test-premerge-arms \
 	test-load-perf-scripts test-perf-det-scripts test-pr-classify test-pr-review-map \
-	test-unchecked-invariants-scripts test-overfit-scripts test-overfit-lane
+	test-unchecked-invariants-scripts test-overfit-scripts test-overfit-lane test-loadtest-pair-inputs
 
 VERSION ?= $(shell sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)
 
