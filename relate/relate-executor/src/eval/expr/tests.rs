@@ -585,15 +585,16 @@ fn a_scalar_in_right_operand_answers_through_equality() {
 /// A container right operand of `IN` — a map, a vector — stays the
 /// typed rejection the list rule always was; the corpus pins the vector
 /// form (IN membership against a vector) and the map form (a map right
-/// operand in a map comprehension). A map *literal* is the compile-time
-/// rejection instead (ADR-0566's literal boundary); these are the
-/// runtime forms.
+/// operand in a map comprehension). A map *literal*, and a variable the
+/// statement decides is a map (`WITH {a: 1} AS m`), are the compile-time
+/// rejection instead (ADR-0566's boundary); these are the runtime forms —
+/// a map only a row decides (a mixed `UNWIND` source) and a vector call.
 #[test]
 fn a_container_in_right_operand_stays_the_typed_rejection() {
     use crate::exec::test_support::{error_of, try_exec_cypher};
     let g = crate::graph::Graph::default();
     for query in [
-        "WITH {a: 1} AS m RETURN 2 IN m",
+        "UNWIND [{a: 1}, 1] AS m WITH m WHERE m IS NOT NULL RETURN 2 IN m",
         "RETURN 5 IN vector([1, 2, 3], 3, INTEGER)",
     ] {
         let err = error_of(try_exec_cypher(&g, query));

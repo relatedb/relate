@@ -51,6 +51,7 @@ mod preview;
 mod query_threads;
 mod static_input_table;
 mod static_input_types;
+mod static_operand_table;
 pub mod temporal;
 pub mod tokens;
 mod traversal;
@@ -130,8 +131,10 @@ pub use query_threads::{resolve_query_threads, with_query_threads, QUERY_THREADS
 /// resolved position (ADR-0824).
 pub use relate_model::{HasSpan, Position, SourceSpan, Span};
 pub use static_input_types::{
-    static_input_rejection, static_input_signature, static_input_signatures,
-    static_path_element_rejection, StaticArgKind, StaticInputSignature,
+    static_in_list_rejection, static_input_rejection, static_input_signature,
+    static_input_signatures, static_path_element_rejection, static_regex_operand_rejection,
+    static_subscript_fault, StaticArgKind, StaticInputSignature, SubscriptExpectation,
+    SubscriptFault, SubscriptIndex, SubscriptPosition,
 };
 pub use temporal::{QueryClockGuard, Temporal, TransactionClock};
 pub use tokens::{ExecutionReceipt, TokenEstimate, TokenOutcome};

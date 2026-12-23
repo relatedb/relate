@@ -4,7 +4,7 @@
 //! the parameter *values* in a way the template text does not capture, so
 //! a hit under different values must fall to an uncached compile — which
 //! re-derives the class under those parameters and reports the compile
-//! error itself. Four classes, one classifier each, all run under the
+//! error itself. Five classes, one classifier each, all run under the
 //! one installed auto-literal guard:
 //!
 //! - the bound float/integer site (LABS-1120): a slice bound or list
@@ -16,6 +16,10 @@
 //! - the typed-builtin argument (REL8-2835): a call argument relate-core's
 //!   static input table refuses under the values — the argument itself a
 //!   parameter, or a variable whose kind the values decide;
+//! - the operator operand (REL8-3952): an `IN` right operand, a `=~`
+//!   operand or a subscript's base and index that is a variable or a
+//!   caller parameter whose kind the values decide, refused by relate-core's
+//!   operand judgments the front's scoped pass reads too;
 //! - the list-subscript read (ADR-0789): an index or slice over a list
 //!   whose uniform element kind the values decide (a comprehension, a
 //!   `tail()` call or a map-literal key read as the base included),
@@ -67,7 +71,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{StaticArgKind, Value};
-use relate_ir::Expr;
+use relate_ir::{BinaryOp, Expr};
 use relate_names::SmallName;
 
 use crate::plan::{plan_any_expr, plan_terminal_return_exprs, LogicalPlan};
@@ -102,6 +106,14 @@ pub struct HitVetoSites {
     has_function: bool,
     /// Plan has `ListComp` expressions (comprehension fold budget).
     has_list_comp: bool,
+    /// Plan has an `IN` or `=~` operator (operand-kind veto).
+    has_operand: bool,
+}
+
+/// Whether an operator operand is a variable or a caller parameter, the
+/// shapes the operand-kind veto reads ([`decided_operand_kinds`]).
+fn is_scoped_operand(operand: &Expr) -> bool {
+    matches!(operand, Expr::Variable(_) | Expr::Parameter(_))
 }
 
 impl HitVetoSites {
@@ -134,6 +146,7 @@ impl HitVetoSites {
         let mut has_subscript = false;
         let mut has_function = false;
         let mut has_list_comp = false;
+        let mut has_operand = false;
         crate::plan::walk_plan(
             plan,
             &mut |clause| match clause {
@@ -152,6 +165,18 @@ impl HitVetoSites {
                 Expr::Subscript { .. } | Expr::Slice { .. } => has_subscript = true,
                 Expr::Function { .. } => has_function = true,
                 Expr::ListComp { .. } => has_list_comp = true,
+                // Only an operand a variable or a caller parameter fills can
+                // turn on the bound values (a literal keeps its own rules).
+                Expr::Binary {
+                    op: BinaryOp::In,
+                    right,
+                    ..
+                } if is_scoped_operand(right) => has_operand = true,
+                Expr::Binary {
+                    op: BinaryOp::Regex,
+                    left,
+                    right,
+                } if is_scoped_operand(left) || is_scoped_operand(right) => has_operand = true,
                 _ => {}
             },
             &mut |_| {
@@ -163,12 +188,13 @@ impl HitVetoSites {
             has_subscript,
             has_function,
             has_list_comp,
+            has_operand,
         }
     }
 
     /// Whether `plan` carries no hit-veto candidate sites at all.
     pub fn is_empty(self) -> bool {
-        !self.has_pins && !self.has_subscript && !self.has_function && !self.has_list_comp
+        self == Self::default()
     }
 }
 
@@ -199,12 +225,187 @@ pub fn plan_has_bound_value_dependent_site_with_sites(
     }
     let _auto = relate_core::AutoLiteralGuard::install(params);
     let mut budget = CompFoldBudget::new(COMP_FOLD_LIMIT);
-    let pins = collect_value_pins(plan, params, &mut budget);
+    let operand_sites = sites.has_operand || sites.has_subscript;
+    let pins = collect_value_pins(plan, params, &mut budget, operand_sites);
     (sites.has_subscript && plan_has_bound_float_integer_site(plan))
         || (sites.has_pins && plan_has_bound_unwind_element_access(plan, &pins))
         || (sites.has_function && plan_has_bound_typed_argument(plan, &pins, params, &mut budget))
         || (sites.has_subscript && plan_has_bound_list_subscript(plan, &pins, params, &mut budget))
+        || (operand_sites && plan_has_bound_operand_kind(plan, &pins, params, &mut budget))
         || budget.is_exhausted()
+}
+
+/// Whether `plan` holds an operator operand whose verdict turns on the
+/// values in a way the template text does not capture: an `IN` right
+/// operand, a `=~` operand or a subscript's base and index that is a
+/// variable or caller parameter (a literal spelling keeps its own rules),
+/// whose pinned or bound kind the front's scoped pass refuses
+/// ([`relate_core::static_in_list_rejection`],
+/// [`relate_core::static_regex_operand_rejection`],
+/// [`relate_core::static_subscript_fault`] — the one judgments the cold
+/// compile reads). Every read is the over-veto-safe direction.
+fn plan_has_bound_operand_kind(
+    plan: &LogicalPlan,
+    pins: &Pins,
+    params: &BTreeMap<String, Value>,
+    budget: &mut CompFoldBudget,
+) -> bool {
+    if pins.pins.is_empty() && params.is_empty() {
+        return false;
+    }
+    let pattern_kinds = &pins.pattern_kinds;
+    let pins = &pins.pins;
+    plan_any_expr(plan, &mut |expr| match expr {
+        Expr::Binary {
+            op: BinaryOp::In,
+            right,
+            ..
+        } => decided_operand_kinds(right, pins, params, budget)
+            .iter()
+            .any(|kind| relate_core::static_in_list_rejection(kind).is_some()),
+        Expr::Binary {
+            op: BinaryOp::Regex,
+            left,
+            right,
+        } => [left, right].into_iter().any(|operand| {
+            decided_operand_kinds(operand, pins, params, budget)
+                .iter()
+                .any(|kind| relate_core::static_regex_operand_rejection(kind).is_some())
+        }),
+        Expr::Subscript { expr: base, index } => subscript_rejects(
+            base,
+            SubscriptOperands::Single(index),
+            (pins, pattern_kinds),
+            params,
+            budget,
+        ),
+        Expr::Slice {
+            expr: base,
+            start,
+            end,
+        } => subscript_rejects(
+            base,
+            SubscriptOperands::Slice {
+                from: start.as_deref(),
+                to: end.as_deref(),
+            },
+            (pins, pattern_kinds),
+            params,
+            budget,
+        ),
+        _ => false,
+    })
+}
+
+/// The candidate kinds of an operand the scoped pass judges — a variable or
+/// a caller parameter; empty for every other shape (a literal spelling or a
+/// plan-cache placeholder standing for one keeps its own rules).
+fn decided_operand_kinds(
+    operand: &Expr,
+    pins: &[ValuePin],
+    params: &BTreeMap<String, Value>,
+    budget: &mut CompFoldBudget,
+) -> Vec<StaticArgKind> {
+    match operand {
+        Expr::Variable(_) => pinned_arg_kinds(operand, pins, params, budget),
+        Expr::Parameter(name) if relate_core::auto_literal(name).is_none() => {
+            without_float_parameter(operand, pinned_arg_kinds(operand, pins, params, budget))
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// A caller parameter holding a Float pins no static kind for an operator
+/// operand (the front's `ResolvedArg::is_float_parameter`: the reference
+/// answers it per row), so its kind is dropped.
+fn without_float_parameter(operand: &Expr, mut kinds: Vec<StaticArgKind>) -> Vec<StaticArgKind> {
+    if matches!(operand, Expr::Parameter(_)) {
+        kinds.retain(|kind| *kind != StaticArgKind::Float);
+    }
+    kinds
+}
+
+/// A subscript's index operands as the plan carries them: a single index,
+/// or a slice's two optional bounds.
+#[derive(Clone, Copy)]
+enum SubscriptOperands<'a> {
+    Single(&'a Expr),
+    Slice {
+        from: Option<&'a Expr>,
+        to: Option<&'a Expr>,
+    },
+}
+
+/// The candidate kinds of one index operand: the values' kinds, or one
+/// undecided entry (`None`) when the values decide nothing for it.
+fn index_candidates(
+    operand: Option<&Expr>,
+    pins: &[ValuePin],
+    params: &BTreeMap<String, Value>,
+    budget: &mut CompFoldBudget,
+) -> Vec<Option<StaticArgKind>> {
+    let kinds = operand.map_or_else(Vec::new, |expr| {
+        without_float_parameter(expr, pinned_arg_kinds(expr, pins, params, budget))
+    });
+    if kinds.is_empty() {
+        vec![None]
+    } else {
+        kinds.into_iter().map(Some).collect()
+    }
+}
+
+/// Whether some combination of the values' candidate kinds for a
+/// subscript's decided base and its index (or slice bounds) is a fault
+/// ([`relate_core::static_subscript_fault`]).
+fn subscript_rejects(
+    base: &Expr,
+    operands: SubscriptOperands<'_>,
+    kinds: (&[ValuePin], &[(SmallName, StaticArgKind)]),
+    params: &BTreeMap<String, Value>,
+    budget: &mut CompFoldBudget,
+) -> bool {
+    use relate_core::SubscriptIndex;
+    let (pins, pattern_kinds) = kinds;
+    let mut bases = decided_operand_kinds(base, pins, params, budget);
+    // A base a pattern binds has an entity kind the text decides, which a
+    // value-decided index (a caller parameter) is judged against.
+    if let Expr::Variable(name) = base {
+        bases.extend(
+            pattern_kinds
+                .iter()
+                .filter(|(bound, _)| bound == name)
+                .map(|(_, kind)| kind.clone()),
+        );
+    }
+    if bases.is_empty() {
+        return false;
+    }
+    let (first, second) = match operands {
+        SubscriptOperands::Single(index) => (
+            index_candidates(Some(index), pins, params, budget),
+            vec![None],
+        ),
+        SubscriptOperands::Slice { from, to } => (
+            index_candidates(from, pins, params, budget),
+            index_candidates(to, pins, params, budget),
+        ),
+    };
+    let slice = matches!(operands, SubscriptOperands::Slice { .. });
+    bases.iter().any(|base| {
+        first.iter().any(|a| {
+            second.iter().any(|b| {
+                let shape = if slice {
+                    SubscriptIndex::Slice {
+                        from: a.as_ref(),
+                        to: b.as_ref(),
+                    }
+                } else {
+                    SubscriptIndex::Single(a.as_ref())
+                };
+                relate_core::static_subscript_fault(base, shape).is_some()
+            })
+        })
+    })
 }
 
 /// Whether `plan` reads a list whose element kind the values decide

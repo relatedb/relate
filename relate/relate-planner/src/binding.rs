@@ -129,6 +129,17 @@ impl Binding {
         self.is_non_entity() || self == Binding::Path
     }
 
+    /// The entity [`StaticArgKind`] a pattern binding carries — `Node`,
+    /// `Rel` and `Path` — or `None` for every other binding.
+    pub(crate) fn entity_arg_kind(self) -> Option<relate_core::StaticArgKind> {
+        match self {
+            Binding::Node => Some(relate_core::StaticArgKind::Node),
+            Binding::Rel => Some(relate_core::StaticArgKind::Relationship),
+            Binding::Path => Some(relate_core::StaticArgKind::Path),
+            _ => None,
+        }
+    }
+
     /// The plain kind this binding pins: an UNWIND/FOR element answers as
     /// the kind its payload carries, every other binding is itself. The
     /// one accessor for policies that classify by shape (the var-length

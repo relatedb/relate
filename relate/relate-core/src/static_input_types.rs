@@ -420,6 +420,13 @@ pub use crate::static_input_table::{
     static_input_rejection, static_input_signature, static_input_signatures,
     static_path_element_rejection, StaticInputSignature,
 };
+// The operator-operand judgments (the `IN` list slot, the `=~` string slot,
+// the subscript matrix) live in the private sibling `static_operand_table`,
+// which shares the slot model; they re-export here beside the call table.
+pub use crate::static_operand_table::{
+    static_in_list_rejection, static_regex_operand_rejection, static_subscript_fault,
+    SubscriptExpectation, SubscriptFault, SubscriptIndex, SubscriptPosition,
+};
 
 #[cfg(test)]
 mod tests {
@@ -783,5 +790,78 @@ mod tests {
         ] {
             assert_eq!(kind.literal_kind(), None, "{kind:?}");
         }
+    }
+
+    /// The operator-operand judgments, per the reference's probed matrix
+    /// (live 2026.11.0): the `IN` list slot, the `=~` string slot and the
+    /// subscript's per-base index rules.
+    #[test]
+    fn operator_operand_judgments_follow_the_probed_matrix() {
+        use StaticArgKind as K;
+        assert_eq!(static_in_list_rejection(&K::Boolean), Some("List<T>"));
+        assert_eq!(static_in_list_rejection(&K::MapLikeParam), Some("List<T>"));
+        assert_eq!(static_in_list_rejection(&K::List(None)), None);
+        assert_eq!(static_in_list_rejection(&K::Null), None);
+        assert_eq!(static_regex_operand_rejection(&K::Integer), Some("String"));
+        assert_eq!(static_regex_operand_rejection(&K::String), None);
+
+        let kind = |base: &K, index: Option<&K>| {
+            static_subscript_fault(base, SubscriptIndex::Single(index))
+        };
+        // A scalar base: `expected List<T>` for an integer index, the
+        // entity union for a string key, undecided for anything else.
+        assert_eq!(
+            kind(&K::Integer, Some(&K::Integer)),
+            Some((
+                SubscriptPosition::Base,
+                SubscriptExpectation::Kind("List<T>")
+            ))
+        );
+        assert_eq!(
+            kind(&K::String, Some(&K::String)),
+            Some((
+                SubscriptPosition::Base,
+                SubscriptExpectation::Kind("Map, Node or Relationship")
+            ))
+        );
+        assert_eq!(kind(&K::Integer, None), None);
+        // Each container's own index rule.
+        assert_eq!(kind(&K::List(None), Some(&K::Integer)), None);
+        assert_eq!(kind(&K::List(None), Some(&K::Null)), None);
+        assert!(kind(&K::List(None), Some(&K::String)).is_some());
+        assert_eq!(kind(&K::Map, Some(&K::String)), None);
+        assert!(kind(&K::Map, Some(&K::Integer)).is_some());
+        assert_eq!(kind(&K::Node, Some(&K::String)), None);
+        assert!(kind(&K::Relationship, Some(&K::Integer)).is_some());
+        // A null base, and the parameter union, answer per row.
+        assert_eq!(kind(&K::Null, Some(&K::Integer)), None);
+        assert_eq!(kind(&K::MapLikeParam, Some(&K::Integer)), None);
+        // Only a list slices; its bounds are integers.
+        let slice = |base: &K, from: Option<&K>| {
+            static_subscript_fault(base, SubscriptIndex::Slice { from, to: None })
+        };
+        assert_eq!(slice(&K::List(None), Some(&K::Integer)), None);
+        assert_eq!(
+            slice(&K::List(None), Some(&K::String)),
+            Some((
+                SubscriptPosition::SliceFrom,
+                SubscriptExpectation::Kind("Integer")
+            ))
+        );
+        assert_eq!(
+            slice(&K::Map, None),
+            Some((
+                SubscriptPosition::Base,
+                SubscriptExpectation::Kind("List<T>")
+            ))
+        );
+        assert_eq!(
+            SubscriptExpectation::Key {
+                what: "list index",
+                must: "Integer"
+            }
+            .detail("String"),
+            "list index must be given as Integer, but was String"
+        );
     }
 }

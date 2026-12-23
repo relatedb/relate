@@ -11,7 +11,7 @@
 
 use crate::common;
 
-use common::builtin_arguments::assert_compile_time_rejected;
+use common::builtin_arguments::{assert_compile_time_rejected, param_type_mismatch, type_mismatch};
 use common::fixtures::connection;
 use common::rows::{assert_ce_rejection, error_class_literal, refused_literal, run, scalar};
 use common::values::params;
@@ -536,6 +536,189 @@ fn write_targets_the_reference_admits_stay_answers() {
         "UNWIND [1, 'a'] AS v CREATE (v)-[:T]->(:L)",
         "WITH $p AS a SET a = {}",
     ] {
+        run(&mut conn, &format!("EXPLAIN {body}"));
+    }
+}
+
+/// An operator operand whose kind a variable or a caller parameter decides
+/// is judged against the operator's signature during semantic analysis, as a
+/// literal spelling already is (live Neo4j 2026.11.0): an `IN` right
+/// operand that is not a list, a `=~` operand that is not a string, and a
+/// subscript over a base or with an index of the wrong kind — whatever the
+/// row count and under `EXPLAIN` too. A literal spelling keeps its own
+/// rules (`'abc'[1]` stays a per-row error).
+#[test]
+fn operator_operands_of_a_statically_wrong_kind_are_plan_time_syntax_errors() {
+    const LIST: &str = "expected List<T> but was";
+    let mut conn = connection();
+    for (body, sentence) in [
+        ("WITH true AS a RETURN 0 IN a", format!("{LIST} Boolean")),
+        ("WITH 'abc' AS s RETURN 1 IN s", format!("{LIST} String")),
+        ("WITH {a: 1} AS m RETURN 1 IN m", format!("{LIST} Map")),
+        (
+            "MATCH (n)-[:T]->(m) WHERE n IN m RETURN n",
+            format!("{LIST} Node"),
+        ),
+        ("MATCH p = ()-->() RETURN 1 IN p", format!("{LIST} Path")),
+        ("UNWIND [1] AS x RETURN 0 IN x", format!("{LIST} Integer")),
+        (
+            "WITH 1 AS a RETURN 'a' =~ a",
+            type_mismatch("String", "Integer"),
+        ),
+        (
+            "WITH 1 AS a RETURN a =~ 'a'",
+            type_mismatch("String", "Integer"),
+        ),
+        (
+            "UNWIND [1] AS x UNWIND [2] AS y RETURN x =~ y",
+            type_mismatch("String", "Integer"),
+        ),
+        ("WITH 1 AS a RETURN a[0]", format!("{LIST} Integer")),
+        ("WITH 1 AS a RETURN a[0..1]", format!("{LIST} Integer")),
+        ("WITH 'abc' AS s RETURN s[0]", format!("{LIST} String")),
+        (
+            "WITH 1 AS a RETURN a['x']",
+            type_mismatch("Map, Node or Relationship", "Integer"),
+        ),
+        (
+            "MATCH p = ()-->() RETURN p['x']",
+            type_mismatch("Map, Node or Relationship", "Path"),
+        ),
+        ("MATCH p = ()-->() RETURN p[0]", format!("{LIST} Path")),
+        ("MATCH (n) RETURN n[0..1]", format!("{LIST} Node")),
+        ("WITH {a: 1} AS m RETURN m[0..1]", format!("{LIST} Map")),
+        (
+            "WITH [1] AS l RETURN l['x']",
+            "list index must be given as Integer, but was String".to_string(),
+        ),
+        (
+            "WITH [1] AS l RETURN l[true]",
+            "list index must be given as Integer, but was Boolean".to_string(),
+        ),
+        (
+            "WITH {a: 1} AS m RETURN m[0]",
+            "map key must be given as String, but was Integer".to_string(),
+        ),
+        (
+            "MATCH (n) RETURN n[0]",
+            "node or relationship property key must be given as String, but was Integer"
+                .to_string(),
+        ),
+        (
+            "WITH [1] AS l RETURN l['a'..1]",
+            type_mismatch("Integer", "String"),
+        ),
+        // The decision never needs a row.
+        (
+            "UNWIND [] AS x WITH true AS a RETURN 0 IN a",
+            format!("{LIST} Boolean"),
+        ),
+        (
+            "WITH 1 AS a RETURN CASE WHEN false THEN a[0] END",
+            format!("{LIST} Integer"),
+        ),
+    ] {
+        for statement in [body.to_string(), format!("EXPLAIN {body}")] {
+            assert_compile_time_rejected(&mut conn, &statement, params(&[]), &sentence);
+        }
+    }
+    // A bound parameter names itself.
+    for (statement, value, sentence) in [
+        (
+            "RETURN 0 IN $p",
+            relate::Value::Int(1),
+            param_type_mismatch("p", "List<T>", "Integer"),
+        ),
+        (
+            "RETURN 'a' =~ $p",
+            relate::Value::Int(1),
+            param_type_mismatch("p", "String", "Integer"),
+        ),
+        (
+            "RETURN $p[0]",
+            relate::Value::Int(1),
+            param_type_mismatch("p", "List<T>", "Integer"),
+        ),
+    ] {
+        assert_compile_time_rejected(&mut conn, statement, params(&[("p", value)]), &sentence);
+    }
+}
+
+/// Live Neo4j 2026.11.0 types no Float-valued parameter statically: `x IN $p`
+/// with `$p = 7.6` is a one-element membership test, and a Float parameter as
+/// a subscript base, index or `=~` operand fails per row (a runtime error),
+/// while a Float variable and every other scalar parameter stay the
+/// compile-time type mismatch.
+#[test]
+fn a_float_parameter_is_the_runtimes_to_judge() {
+    let mut conn = connection();
+    for statement in [
+        "RETURN $p[0]",
+        "RETURN [1][$p]",
+        "RETURN 'a' =~ $p",
+        "WITH $p AS l RETURN l[0]",
+        "WITH $p AS i RETURN [1][i]",
+    ] {
+        let error = common::rows::refused(
+            &mut conn,
+            statement,
+            params(&[("p", relate::Value::Float(4.7))]),
+        );
+        common::rows::assert_error_class(&error, "TypeError", statement);
+    }
+    let result = conn
+        .query_with_params(
+            "UNWIND [7.6, 8.0] AS r WITH r WHERE r IN $p RETURN r",
+            params(&[("p", relate::Value::Float(7.6))]),
+        )
+        .unwrap();
+    assert_eq!(
+        common::rows::first_column(&result),
+        vec![relate::Value::Float(7.6)]
+    );
+    assert_compile_time_rejected(
+        &mut conn,
+        "WITH 7.6 AS f RETURN 7.6 IN f",
+        params(&[]),
+        "expected List<T> but was Float",
+    );
+}
+
+/// The negative boundary, every shape live Neo4j 2026.11.0 admits under
+/// `EXPLAIN`: a list, null and runtime-decided operand (a property read, a
+/// mixed UNWIND source, an unbound parameter), the string predicates over
+/// any operand (`ENDS WITH` answers null), the admitted index and key
+/// kinds, a null base or index, and a literal spelling the engine decides
+/// per row.
+#[test]
+fn operator_operands_the_reference_admits_stay_answers() {
+    let mut conn = connection();
+    for body in [
+        "WITH [1] AS a RETURN 1 IN a",
+        "WITH null AS a RETURN 1 IN a",
+        "WITH 'x' AS a RETURN a =~ 'x'",
+        "WITH 1 AS a RETURN a ENDS WITH 'x', a STARTS WITH 'x', a CONTAINS 'x'",
+        "UNWIND [1, 'a'] AS x RETURN x =~ 'a'",
+        "UNWIND [[1, 2], [3]] AS l RETURN l[0], l[0..1], l[null], l[-1]",
+        "WITH [1, 2] AS l RETURN l[0], l[0..1], l[..1], l[1..], l[null..1]",
+        "WITH {a: 1} AS m RETURN m['a'], m[null]",
+        "MATCH (n) RETURN n['x'], n[null]",
+        "MATCH ()-[r]->() RETURN r['x']",
+        "WITH null AS b RETURN b[0], b['x'], b[0..1]",
+        "MATCH (n) RETURN n.q[0], n.q ENDS WITH 'a', 0 IN n.q, n.q =~ 'a'",
+        "WITH 1 AS a RETURN 1 IN [a]",
+        "MATCH (n) WITH collect(n) AS ns RETURN ns[0], ns[0..1], 1 IN ns",
+    ] {
+        // Admission is both phases: the statement answers, and it plans.
+        run(&mut conn, body);
+        run(&mut conn, &format!("EXPLAIN {body}"));
+    }
+    // Literal spellings keep their own per-row rules.
+    for body in ["RETURN 'abc'[1]", "RETURN [1]['x']", "RETURN 1[0]"] {
+        run(&mut conn, &format!("EXPLAIN {body}"));
+    }
+    // A parameter has no bound value here: the statement only plans.
+    for body in ["RETURN 1 IN $p", "RETURN $p[0]", "RETURN 'a' =~ $p"] {
         run(&mut conn, &format!("EXPLAIN {body}"));
     }
 }

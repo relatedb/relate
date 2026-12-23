@@ -9,10 +9,8 @@ use crate::common;
 
 use common::fixtures::connection;
 use common::plan::{assert_scan_free, find_node, plan};
-use common::rows::{
-    assert_rejected, assert_rejected_with_params, column_ints, run, run_with_params,
-};
-use common::values::{int, map, params};
+use common::rows::{assert_rejected, column_ints, run, run_with_params};
+use common::values::{int, params};
 use relate::Value;
 
 const MAX: i64 = i64::MAX;
@@ -77,15 +75,16 @@ fn fallible_where_on_later_match_does_not_raise_on_unmatched_candidates() {
         assert_eq!(column_ints(&mut conn, query), [10], "{query}");
     }
 
-    // Parameterised fallible predicates (arithmetic parameter + non-list IN parameter).
+    // Parameterised fallible predicate (an arithmetic parameter).
     for prefix in prefixes {
         let add_param = format!("{prefix} WHERE a.v + $inc > 0 RETURN b.k AS k");
         let res = run_with_params(&mut conn, &add_param, params(&[("inc", int(1))]));
         assert_eq!(res.rows, vec![vec![int(10)]], "{add_param}");
     }
-    // Non-list container `$bad_map` in `IN $bad_map`: dead-end `:A` nodes with
-    // no `:R` edge never evaluate it; remove the good `:R` edge first in a
-    // dedicated graph so 0 rows complete.
+    // Dead-end `:A` nodes with no `:R` edge never evaluate the fallible
+    // inline `WHERE`; remove the good `:R` edge first in a dedicated graph
+    // so 0 rows complete. (A non-list `IN` parameter used to be the second
+    // fallible shape here; it is a plan-time mismatch now.)
     let mut empty_r = connection();
     run(
         &mut empty_r,
@@ -93,15 +92,9 @@ fn fallible_where_on_later_match_does_not_raise_on_unmatched_candidates() {
             "CREATE (:A {{k: 1, v: {MAX}, tag: 'ovf'}}), (:A {{k: 2, v: 'oops', tag: 'str'}})"
         ),
     );
-    let bad_map = map(&[("x", int(1))]);
-    for query in [
-        "MATCH (a:A) MATCH (a)-[:R]->(b:B) WHERE a.k IN $ks RETURN b.k AS k",
-        "MATCH (a:A) WHERE a.tag IS NOT NULL MATCH (a)-[:R]->(b:B) WHERE a.k IN $ks RETURN b.k AS k",
-        "MATCH (a:A) WHERE a.tag IS NOT NULL MATCH (a WHERE a.v + 1 > 0)-[:R]->(b:B) RETURN b.k AS k",
-    ] {
-        let res = run_with_params(&mut empty_r, query, params(&[("ks", bad_map.clone())]));
-        assert!(res.rows.is_empty(), "expected 0 rows for {query}");
-    }
+    let query = "MATCH (a:A) WHERE a.tag IS NOT NULL MATCH (a WHERE a.v + 1 > 0)-[:R]->(b:B) RETURN b.k AS k";
+    let res = run(&mut empty_r, query);
+    assert!(res.rows.is_empty(), "expected 0 rows for {query}");
 }
 
 #[test]
@@ -158,20 +151,6 @@ fn fallible_where_on_later_match_raises_when_candidate_completes() {
             assert_rejected(&mut conn, &query, expected_err);
         }
     }
-
-    // Parameterised `IN` with non-list container raises once the pattern matches.
-    let mut conn = connection();
-    run(
-        &mut conn,
-        "CREATE (:A {k: 1, tag: 'ok'})-[:R]->(:B {k: 10})",
-    );
-    let bad_map = map(&[("x", int(1))]);
-    assert_rejected_with_params(
-        &mut conn,
-        "MATCH (a:A) WHERE a.tag IS NOT NULL MATCH (a)-[:R]->(b:B) WHERE a.k IN $ks RETURN b.k AS k",
-        params(&[("ks", bad_map)]),
-        "IN requires a list",
-    );
 }
 
 #[test]

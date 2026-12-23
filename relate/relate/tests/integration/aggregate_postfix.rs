@@ -181,13 +181,17 @@ fn labs_149_sliced_collect_in_with_projection() {
 }
 
 // The aggregate-in-subscript-index shape stays rejected: the index
-// position of `n[...]` is not a place an aggregate may appear.
+// position of `l[...]` is not a place an aggregate may appear. (Over a
+// node base the integer index is the type mismatch first, as live reports
+// it; a collected list base reaches the aggregation rule.)
 #[test]
 fn labs_149_aggregate_in_subscript_index_still_errors() {
     let mut c = connection();
     c.query("CREATE (:N {name: 'a'})").unwrap();
 
-    let err = c.query("MATCH (n) RETURN n[count(*)] AS r").unwrap_err();
+    let err = c
+        .query("MATCH (n) WITH collect(n.name) AS names RETURN names[count(*)] AS r")
+        .unwrap_err();
     assert!(
         err.to_string().contains("AmbiguousAggregationExpression"),
         "error should reject the aggregate in the subscript, got: {err}"

@@ -1,5 +1,6 @@
-//! The statically-typed builtin arguments beyond the literal the argument
-//! itself spells: the scope-ordered pass that types a call's arguments
+//! The statically-typed builtin arguments — and the operator operands (the
+//! `IN` list slot, the `=~` string slot, a subscript's base and index) —
+//! beyond the literal the argument itself spells: the scope-ordered pass that types a call's arguments
 //! through the bindings and parameters the statement carries — a
 //! pattern-bound entity (`toUpper(r)`), a variable projected from a
 //! statically-known expression (`WITH 1 AS x RETURN toUpper(x)`, an
@@ -54,7 +55,7 @@ use crate::ident_hash::{IdentHashMap, IdentHashSet};
 use super::scope::pattern_usage::bind_clause_arg_kinds;
 use super::scope::walk_scope_ordered;
 use super::scope::ScopeOrderedVisit;
-use super::static_literal::static_type_in;
+use super::static_literal::{is_regex_operator, static_type_in};
 
 /// The scope-ordered pass's payload visitor: the statement's bound
 /// parameters (the caller's own plus the plan cache's `$__AUTO_*__`
@@ -81,6 +82,7 @@ impl<'a> ScopeOrderedVisit<StaticArgKind> for ArgTypeVisit<'a> {
             self.params,
             &IdentHashSet::default(),
         )
+        .filter(|resolved| !resolved.is_float_parameter())
         .map(|resolved| resolved.kind)
     }
 
@@ -139,12 +141,44 @@ struct ResolvedArg {
 }
 
 impl ResolvedArg {
+    /// A caller parameter holding a Float: the reference types no such
+    /// parameter statically (live: `x IN $p`, `$p[0]`, `[1][$p]`, `'a' =~ $p`
+    /// with `$p = 4.7` run, and the non-list cases fail per row), so an
+    /// operator operand it fills is the runtime's to judge.
+    fn is_float_parameter(&self) -> bool {
+        self.parameter.is_some() && self.kind == StaticArgKind::Float
+    }
+
     fn of(kind: StaticArgKind) -> Self {
         Self {
             kind,
             parameter: None,
         }
     }
+}
+
+/// The one `InvalidArgumentType` mismatch sentence over a resolved operand:
+/// live's `Type mismatch: <detail>`, the parameter form naming the
+/// caller's parameter when the operand itself is one, located at the
+/// operand.
+fn mismatch_error(arg: &Expr, resolved: &ResolvedArg, detail: String) -> EngineError {
+    let subject = match &resolved.parameter {
+        Some(parameter) => format!("Type mismatch for parameter '{parameter}': "),
+        None => "Type mismatch: ".to_string(),
+    };
+    EngineError::semantic(ErrorKind::InvalidArgumentType, format!("{subject}{detail}"))
+        .located(arg.span)
+}
+
+/// [`mismatch_error`] for a refused kind: live's `expected <expected> but
+/// was <kind>` detail, built once for every position that judges against an
+/// expected-type phrase.
+fn expected_mismatch(arg: &Expr, resolved: &ResolvedArg, expected: &str) -> EngineError {
+    mismatch_error(
+        arg,
+        resolved,
+        format!("expected {expected} but was {}", resolved.kind.camel_name()),
+    )
 }
 
 /// Formats and raises the `InvalidArgumentType` rejection for any position in
@@ -163,18 +197,7 @@ fn check_positional_args(
             continue;
         };
         if let Some(expected) = rejection(position, &resolved.kind) {
-            let subject = match &resolved.parameter {
-                Some(parameter) => format!("Type mismatch for parameter '{parameter}': "),
-                None => "Type mismatch: ".to_string(),
-            };
-            return Err(EngineError::semantic(
-                ErrorKind::InvalidArgumentType,
-                format!(
-                    "{subject}expected {expected} but was {}",
-                    resolved.kind.camel_name()
-                ),
-            )
-            .located(arg.span));
+            return Err(expected_mismatch(arg, &resolved, expected));
         }
     }
     Ok(())
@@ -351,10 +374,138 @@ fn check_expr_tree(
                     relate_core::static_path_element_rejection,
                 )?;
             }
+            ExprKind::In(ie) => judge_operand(
+                &ie.list,
+                (bindings, params, &shadowed),
+                relate_core::static_in_list_rejection,
+            )?,
+            ExprKind::Comparison(c) if is_regex_operator(c.op) => {
+                for operand in [&c.left, &c.right] {
+                    judge_operand(
+                        operand,
+                        (bindings, params, &shadowed),
+                        relate_core::static_regex_operand_rejection,
+                    )?;
+                }
+            }
+            ExprKind::Subscript(s) => check_subscript_kinds(s, bindings, params, &shadowed)?,
             _ => {}
         }
         Ok(())
     })
+}
+
+/// One operator operand against its slot: a decided operand
+/// ([`decided_operand`]) whose kind `rejection` refuses is the
+/// `expected … but was …` mismatch. The scope the clause walk holds is the
+/// one `(bindings, params, shadowed)` argument.
+fn judge_operand(
+    operand: &Expr,
+    scope: (
+        &IdentHashMap<SmallName, StaticArgKind>,
+        &BTreeMap<String, Value>,
+        &IdentHashSet<SmallName>,
+    ),
+    rejection: fn(&StaticArgKind) -> Option<&'static str>,
+) -> Result<(), EngineError> {
+    let (bindings, params, shadowed) = scope;
+    match decided_operand(operand, bindings, params, shadowed) {
+        Some(resolved) => match rejection(&resolved.kind) {
+            Some(expected) => Err(expected_mismatch(operand, &resolved, expected)),
+            None => Ok(()),
+        },
+        None => Ok(()),
+    }
+}
+
+/// A variable or caller-parameter operand's statically-known kind: the
+/// operands the scoped pass judges. A literal spelling — and a plan-cache
+/// placeholder standing for one — keeps its own rules (the env-less
+/// battery's, and the corpus-pinned runtime answers: `'abc'[1]` stays a
+/// per-row `TypeError`), so only what a scope or a parameter value decides
+/// is read here.
+fn decided_operand(
+    expr: &Expr,
+    bindings: &IdentHashMap<SmallName, StaticArgKind>,
+    params: &BTreeMap<String, Value>,
+    shadowed: &IdentHashSet<SmallName>,
+) -> Option<ResolvedArg> {
+    match &unparen(expr).kind {
+        ExprKind::Variable(_) => resolve_arg(expr, bindings, params, shadowed),
+        ExprKind::Parameter(name) if relate_core::auto_literal(name).is_none() => {
+            resolve_arg(expr, bindings, params, shadowed)
+                .filter(|resolved| !resolved.is_float_parameter())
+        }
+        _ => None,
+    }
+}
+
+/// A subscript's base and index kinds against the reference's per-base
+/// matrix ([`relate_core::static_subscript_fault`]): judged only when the
+/// base is a decided operand ([`decided_operand`]); the index (or a slice
+/// bound) may be any statically-known expression. The index operands are
+/// resolved once, each paired with its position, so the faulting operand is
+/// read from the same list the fault was judged over.
+fn check_subscript_kinds(
+    subscript: &relate_parser::SubscriptExpr,
+    bindings: &IdentHashMap<SmallName, StaticArgKind>,
+    params: &BTreeMap<String, Value>,
+    shadowed: &IdentHashSet<SmallName>,
+) -> Result<(), EngineError> {
+    use relate_core::{static_subscript_fault, SubscriptIndex, SubscriptPosition};
+    use relate_parser::SubscriptKind;
+    let Some(base) = decided_operand(&subscript.expr, bindings, params, shadowed) else {
+        return Ok(());
+    };
+    let positioned: Vec<(SubscriptPosition, Option<&Expr>)> = match &subscript.kind {
+        SubscriptKind::Index(index) => vec![(SubscriptPosition::Index, Some(index))],
+        SubscriptKind::Slice { from, to } => vec![
+            (SubscriptPosition::SliceFrom, from.as_ref()),
+            (SubscriptPosition::SliceTo, to.as_ref()),
+        ],
+    };
+    let operands: Vec<(SubscriptPosition, &Expr, ResolvedArg)> = positioned
+        .into_iter()
+        .filter_map(|(position, expr)| {
+            let expr = expr?;
+            Some((
+                position,
+                expr,
+                resolve_arg(expr, bindings, params, shadowed)
+                    .filter(|resolved| !resolved.is_float_parameter())?,
+            ))
+        })
+        .collect();
+    let kind_at = |at: SubscriptPosition| {
+        operands
+            .iter()
+            .find(|(position, ..)| *position == at)
+            .map(|(.., resolved)| &resolved.kind)
+    };
+    let shape = match &subscript.kind {
+        SubscriptKind::Index(_) => SubscriptIndex::Single(kind_at(SubscriptPosition::Index)),
+        SubscriptKind::Slice { .. } => SubscriptIndex::Slice {
+            from: kind_at(SubscriptPosition::SliceFrom),
+            to: kind_at(SubscriptPosition::SliceTo),
+        },
+    };
+    let Some((position, expectation)) = static_subscript_fault(&base.kind, shape) else {
+        return Ok(());
+    };
+    let (operand, resolved) = if position == SubscriptPosition::Base {
+        (&subscript.expr, &base)
+    } else {
+        operands
+            .iter()
+            .find(|(at, ..)| *at == position)
+            .map(|(_, expr, resolved)| (*expr, resolved))
+            .expect("a fault names an operand the shape was judged over")
+    };
+    Err(mismatch_error(
+        operand,
+        resolved,
+        expectation.detail(&resolved.kind.camel_name()),
+    ))
 }
 
 #[cfg(test)]

@@ -39,9 +39,9 @@ enum ListAdmission {
 /// argument may carry, live's expected-type phrase for the mismatch
 /// sentence, and the list-argument policy — the table's own row type,
 /// private beside it.
-struct StaticInputSlot {
+pub(crate) struct StaticInputSlot {
     accepts: &'static [StaticArgKind],
-    expected: &'static str,
+    pub(crate) expected: &'static str,
     lists: ListAdmission,
 }
 
@@ -69,13 +69,13 @@ impl StaticInputSignature {
     }
 }
 
-const STRING_SLOT: StaticInputSlot = StaticInputSlot {
+pub(crate) const STRING_SLOT: StaticInputSlot = StaticInputSlot {
     accepts: &[StaticArgKind::String, StaticArgKind::Null],
     expected: "String",
     lists: ListAdmission::Plain,
 };
 
-const INTEGER_SLOT: StaticInputSlot = StaticInputSlot {
+pub(crate) const INTEGER_SLOT: StaticInputSlot = StaticInputSlot {
     accepts: &[StaticArgKind::Integer, StaticArgKind::Null],
     expected: "Integer",
     lists: ListAdmission::Plain,
@@ -364,7 +364,7 @@ const NUMBER_OR_DURATION_SLOT: StaticInputSlot = StaticInputSlot {
     lists: ListAdmission::Plain,
 };
 
-const LIST_SLOT: StaticInputSlot = StaticInputSlot {
+pub(crate) const LIST_SLOT: StaticInputSlot = StaticInputSlot {
     accepts: &[StaticArgKind::List(None), StaticArgKind::Null],
     expected: "List<T>",
     lists: ListAdmission::Plain,
@@ -432,7 +432,7 @@ pub fn static_path_element_rejection(
     slot_rejection(slot, kind)
 }
 
-fn slot_rejection(slot: &StaticInputSlot, kind: &StaticArgKind) -> Option<&'static str> {
+pub(crate) fn slot_rejection(slot: &StaticInputSlot, kind: &StaticArgKind) -> Option<&'static str> {
     let rejected = match kind {
         StaticArgKind::List(elements) => match slot.lists {
             ListAdmission::Plain => !kind.admitted_by(slot.accepts),

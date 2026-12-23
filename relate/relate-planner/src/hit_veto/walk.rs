@@ -139,9 +139,11 @@ pub(super) fn collect_value_pins(
     plan: &LogicalPlan,
     params: &BTreeMap<String, Value>,
     budget: &mut CompFoldBudget,
+    operand_sites: bool,
 ) -> Pins {
     let mut pins: Vec<ValuePin> = Vec::new();
     let mut varlen_reused: Vec<SmallName> = Vec::new();
+    let mut pattern_kinds: Vec<(SmallName, StaticArgKind)> = Vec::new();
     walk_plan_value_defs(plan, &mut |value_clause| {
         snapshot_pins(
             value_clause
@@ -177,6 +179,20 @@ pub(super) fn collect_value_pins(
             // the statement); the walk's push-only, name-scoped rule
             // keeps a body-local collision on the over-veto side.
             projection_pins(items, &mut pins, params, budget);
+            // A bare-variable item re-exports a pattern name under its
+            // output name: the alias carries the same text-decided entity
+            // kinds (push-only and name-scoped, like the pins).
+            for (index, item) in items.iter().enumerate().filter(|_| operand_sites) {
+                if let Expr::Variable(source) = &item.expr {
+                    let carried: Vec<StaticArgKind> = pattern_kinds
+                        .iter()
+                        .filter(|(name, _)| name == source)
+                        .map(|(_, kind)| kind.clone())
+                        .collect();
+                    let alias = SmallName::from_name(&item.output_name(index));
+                    pattern_kinds.extend(carried.into_iter().map(|kind| (alias.clone(), kind)));
+                }
+            }
         }
         Clause::Match { patterns, .. } => {
             // The reuse gate's own classification: every name a pattern
@@ -188,6 +204,11 @@ pub(super) fn collect_value_pins(
                     if binding.is_list_like() {
                         varlen_reused.push(name.clone());
                     }
+                    // The entity kind the pattern's text decides, for the
+                    // operand judgments that read a bare variable base.
+                    if let Some(kind) = binding.entity_arg_kind().filter(|_| operand_sites) {
+                        pattern_kinds.push((name.clone(), kind));
+                    }
                 }
             }
         }
@@ -196,6 +217,7 @@ pub(super) fn collect_value_pins(
     Pins {
         pins,
         varlen_reused,
+        pattern_kinds,
     }
 }
 
@@ -203,6 +225,8 @@ pub(super) fn collect_value_pins(
 pub(super) struct Pins {
     pub(super) pins: Vec<ValuePin>,
     pub(super) varlen_reused: Vec<SmallName>,
+    /// The entity kinds MATCH/pattern names are bound to (text-decided).
+    pub(super) pattern_kinds: Vec<(SmallName, StaticArgKind)>,
 }
 
 /// The UNWIND/FOR source's payload derivations — the walk's UNWIND arm,

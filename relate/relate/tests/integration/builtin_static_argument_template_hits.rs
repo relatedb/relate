@@ -527,3 +527,56 @@ fn a_concat_range_slice_hit_never_serves_a_string_operand() {
         assert_warm_hit_never_serves(warm, probe, relate_core::SUBSCRIPT_LIST_OR_MAP_DETAIL);
     }
 }
+
+/// The operator operands' hit veto: an `IN` right operand, a `=~` operand
+/// and a subscript's base — a variable or a caller parameter, whose kind the
+/// values decide — are re-judged under a hit's values, so a template cached
+/// for a list or string never serves a statement the cold compile refuses
+/// (the front's scoped pass and this veto read the one
+/// `relate_core::static_*` judgments), and the admitted sibling still hits.
+#[test]
+fn a_cached_template_does_not_admit_a_mistyped_operator_operand() {
+    // A caller parameter directly: the parameter sentence under the hit.
+    assert_hit_is_vetoed_under_its_own_values(
+        "RETURN 'a' =~ $p AS v",
+        &param_type_mismatch("p", "String", "Integer"),
+    );
+    // A pattern-bound base (its entity kind is the text's) with a
+    // value-decided key: the node's string key admits, the integer is the
+    // property-key mismatch.
+    assert_hit_is_vetoed_under_its_own_values(
+        "MATCH (n:Nope) RETURN n[$p] AS v",
+        "Type mismatch for parameter 'p': node or relationship property key must be given as String, but was Integer",
+    );
+    // The same base re-exported through a WITH alias.
+    assert_hit_is_vetoed_under_its_own_values(
+        "MATCH (n:Nope) WITH n AS m RETURN m[$p] AS v",
+        "Type mismatch for parameter 'p': node or relationship property key must be given as String, but was Integer",
+    );
+    // An UNWIND alias's element kind: the list literals share one template
+    // whatever their elements.
+    for (valid, mistyped, sentence) in [
+        (
+            "UNWIND [[1]] AS x RETURN 0 IN x AS v",
+            "UNWIND [1] AS x RETURN 0 IN x AS v",
+            type_mismatch("List<T>", "Integer"),
+        ),
+        (
+            "UNWIND ['a'] AS x RETURN x =~ 'a' AS v",
+            "UNWIND [1] AS x RETURN x =~ 'a' AS v",
+            type_mismatch("String", "Integer"),
+        ),
+        (
+            "UNWIND [[1, 2]] AS l RETURN l[0] AS v",
+            "UNWIND [1] AS l RETURN l[0] AS v",
+            type_mismatch("List<T>", "Integer"),
+        ),
+        (
+            "UNWIND [[1, 2]] AS l RETURN l[0..1] AS v",
+            "UNWIND [1] AS l RETURN l[0..1] AS v",
+            type_mismatch("List<T>", "Integer"),
+        ),
+    ] {
+        assert_warm_hit_never_serves(valid, mistyped, &sentence);
+    }
+}

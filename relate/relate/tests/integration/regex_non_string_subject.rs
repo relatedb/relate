@@ -82,12 +82,25 @@ fn null_propagates_ahead_of_the_operand_types() {
 #[test]
 fn a_non_string_pattern_under_a_string_subject_is_a_type_error() {
     let mut c = connection();
+    // A pattern kind the statement decides (a uniform-literal UNWIND
+    // element, a projected literal) is the plan-time mismatch, live's
+    // answer; a pattern only a row decides (a mixed list) is the runtime
+    // type error.
     for query in [
         "UNWIND ['abc'] AS x UNWIND [1] AS y RETURN x =~ y AS r",
         "UNWIND ['abc'] AS x WITH x, 1 AS y RETURN x =~ y AS r",
     ] {
-        assert_rejected(&mut c, query, NO_PATTERN);
+        assert_rejected(
+            &mut c,
+            query,
+            "Type mismatch: expected String but was Integer",
+        );
     }
+    assert_rejected(
+        &mut c,
+        "UNWIND ['abc'] AS x UNWIND [1, 'a'] AS y RETURN x =~ y AS r",
+        NO_PATTERN,
+    );
 }
 
 #[test]
@@ -100,9 +113,18 @@ fn a_non_string_subject_is_null_whatever_the_pattern_is() {
         ),
         vec![vec![Value::Null]; 4]
     );
+    // A subject only a row decides (a mixed list) is null for that row.
     assert_eq!(
-        rows(&mut c, "UNWIND [1] AS x UNWIND [2] AS y RETURN x =~ y AS r"),
-        vec![vec![Value::Null]]
+        rows(
+            &mut c,
+            "UNWIND [1, 'a'] AS x UNWIND [2, 3] AS y RETURN x =~ 'a' AS r"
+        ),
+        vec![
+            vec![Value::Null],
+            vec![Value::Null],
+            vec![Value::Bool(true)],
+            vec![Value::Bool(true)]
+        ]
     );
 }
 
