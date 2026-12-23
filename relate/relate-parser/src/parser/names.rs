@@ -13,13 +13,8 @@ impl<'a> Parser<'a> {
     /// one classification point of the wired shape (ADR-0509 §1): the
     /// inline arm (the ~88 % of corpus names) needs no allocation.
     pub(super) fn parse_bare_name(&mut self, what: &str) -> ParseResult<SmallName> {
-        let tok = self.next_token();
-        if !tok.ty.is_ident_like() {
-            return Err(
-                self.error_at_token(&tok, format!("expected {what}, got {:?}", tok.literal))
-            );
-        }
-        Ok(SmallName::from_name(&tok.literal))
+        self.read_name(what, TokenType::is_ident_like)
+            .map(|(name, _)| name)
     }
 
     /// A comma-separated list of bare identifiers (`a, b, c`) — the shape
@@ -27,9 +22,24 @@ impl<'a> Parser<'a> {
     /// property list) and other clause parsers read alike. One spelling
     /// of the loop beside its element reader.
     pub(super) fn parse_identifier_list(&mut self) -> ParseResult<Vec<SmallName>> {
+        self.parse_name_list(Self::parse_bare_name, "identifier")
+    }
+
+    /// [`Parser::parse_identifier_list`] for a list of property keys (an
+    /// index hint's property list): each name is also a valid token name.
+    pub(super) fn parse_property_key_list(&mut self) -> ParseResult<Vec<SmallName>> {
+        self.parse_name_list(Self::parse_bare_property_key_name, "property name")
+    }
+
+    /// The one comma-separated name-list loop, over the element `read`er.
+    fn parse_name_list(
+        &mut self,
+        read: fn(&mut Self, &str) -> ParseResult<SmallName>,
+        what: &str,
+    ) -> ParseResult<Vec<SmallName>> {
         let mut names = Vec::new();
         loop {
-            names.push(self.parse_bare_name("identifier")?);
+            names.push(read(self, what)?);
             if self.peek_type() == TokenType::Comma {
                 self.next_token();
                 continue;
@@ -45,19 +55,32 @@ impl<'a> Parser<'a> {
     /// consume-or-error counterpart of `parse_bare_name` for the
     /// ADR-0191-widened slots: every symbolic-name reject read (SEARCH /
     /// SCORE AS / SET / REMOVE / FOREACH / CALL scope / REPORT STATUS AS /
-    /// LET variables, property-name reads, map-projection items, reduce
+    /// LET variables, map-projection items, reduce
     /// head variables, ...) routes through here so the check stays
     /// single-sourced. Like [`Parser::parse_bare_name`], the returned
     /// [`SmallName`] is classified once here, from the borrowed token
     /// text (ADR-0509 §1).
     pub(super) fn parse_schema_name(&mut self, what: &str) -> ParseResult<SmallName> {
+        self.read_name(what, TokenType::is_schema_name)
+            .map(|(name, _)| name)
+    }
+
+    /// The one consume-or-reject body of the name readers: consumes the next
+    /// token, rejects one `spells_name` refuses with `expected <what>, got
+    /// ...`, and returns the classified [`SmallName`] with the token it came
+    /// from (for a caller that checks or positions on it).
+    fn read_name(
+        &mut self,
+        what: &str,
+        spells_name: fn(TokenType) -> bool,
+    ) -> ParseResult<(SmallName, Token<'a>)> {
         let tok = self.next_token();
-        if !tok.ty.is_schema_name() {
+        if !spells_name(tok.ty) {
             return Err(
                 self.error_at_token(&tok, format!("expected {what}, got {:?}", tok.literal))
             );
         }
-        Ok(SmallName::from_name(&tok.literal))
+        Ok((SmallName::from_name(&tok.literal), tok))
     }
 
     /// Reads the alias token after `AS` and returns its literal as
@@ -76,7 +99,44 @@ impl<'a> Parser<'a> {
     /// the same label. The label counterpart of `parse_bare_name`, which
     /// stays on `is_ident_like()` for variables and other names.
     pub(super) fn parse_label_name(&mut self) -> ParseResult<SmallName> {
-        self.parse_schema_name("a label name")
+        self.parse_token_name("a label name", TokenType::is_schema_name)
+    }
+
+    /// Reads one property-key name after a `.`: a symbolic name that is
+    /// also a valid token name. The property-key counterpart of
+    /// [`Parser::parse_label_name`]; variables and aliases read through
+    /// `parse_schema_name` instead and may be empty.
+    pub(super) fn parse_property_key_name(&mut self, what: &str) -> ParseResult<SmallName> {
+        self.parse_token_name(what, TokenType::is_schema_name)
+    }
+
+    /// [`Parser::parse_property_key_name`] for the DDL property lists that
+    /// read an identifier-like name ([`Parser::parse_bare_name`]).
+    pub(super) fn parse_bare_property_key_name(&mut self, what: &str) -> ParseResult<SmallName> {
+        self.parse_token_name(what, TokenType::is_ident_like)
+    }
+
+    /// The one validating read of a label, relationship-type or property-key
+    /// name: [`Parser::read_name`] followed by [`Parser::check_token_name`],
+    /// so no name read can skip the token-name rule (ADR-1027).
+    fn parse_token_name(
+        &mut self,
+        what: &str,
+        spells_name: fn(TokenType) -> bool,
+    ) -> ParseResult<SmallName> {
+        let (name, tok) = self.read_name(what, spells_name)?;
+        self.check_token_name(&tok)?;
+        Ok(name)
+    }
+
+    /// Fails at `tok` with the token-name refusal (the predicate and the
+    /// message, status included, are `relate_core`'s) when its literal is
+    /// not a valid token name.
+    pub(super) fn check_token_name(&self, tok: &Token) -> ParseResult<()> {
+        if relate_core::is_valid_token_name(&tok.literal) {
+            return Ok(());
+        }
+        Err(self.error_at_token(tok, relate_core::invalid_token_name_message(&tok.literal)))
     }
 
     /// Parses one label/type atom: a label name (a keyword included,

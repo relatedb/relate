@@ -18,7 +18,7 @@ use crate::common;
 use relate::Connection;
 use relate_model::identifier::quote_identifier_always;
 use relate_parser::token::quote_identifier;
-use relate_test_support::hostile_names::hostile_names;
+use relate_test_support::hostile_names::{hostile_names, hostile_token_names, refused_token_names};
 use relate_test_support::store_names::{column_strings, tokens, Tokens};
 
 use common::fixtures::connection;
@@ -29,7 +29,7 @@ use common::values::{params, string};
 /// reports exactly that one name for each. A fresh store per name, so one
 /// name's failure cannot hide behind another's tokens.
 fn assert_render_round_trips(what: &str, render: fn(&str) -> String) {
-    for name in hostile_names() {
+    for name in hostile_token_names() {
         let id = render(&name);
         let mut c = connection();
         c.query(&format!("CREATE (a:{id} {{{id}: 1}})-[:{id}]->(b)"))
@@ -104,7 +104,7 @@ fn schema_objects(c: &mut Connection) -> Vec<(String, String)> {
 #[test]
 fn show_create_statements_replay_every_name() {
     let _fix = relate_test_support::remediation::print_on_panic(remediation());
-    for name in hostile_names() {
+    for name in hostile_token_names() {
         let mut c = connection();
         for statement in schema_ddl(&name) {
             c.query(&statement)
@@ -175,6 +175,28 @@ fn a_graph_type_refuses_the_names_the_dynamic_forms_refuse() {
             connection().query(&graph_type_ddl(&name)).is_err(),
             "{name:?} now creates a graph type: update dynamic_form_refuses and this test"
         );
+    }
+}
+
+/// The names no token carries (ADR-1027) are refused where a label, type or
+/// key is written, whatever the quoting: the corpus keeps them, and this pins
+/// the refusal for every one of them.
+#[test]
+fn the_names_no_token_carries_are_refused_where_they_are_written() {
+    let _fix = relate_test_support::remediation::print_on_panic(remediation());
+    for name in refused_token_names() {
+        let id = quote_identifier_always(&name);
+        for statement in [
+            format!("CREATE (a:{id})"),
+            format!("CREATE ()-[:{id}]->()"),
+            format!("CREATE ({{{id}: 1}})"),
+        ] {
+            let error = connection().query(&statement).unwrap_err();
+            assert!(
+                error.to_string().contains("is not a valid token name"),
+                "{name:?}: {statement:?}: {error}"
+            );
+        }
     }
 }
 

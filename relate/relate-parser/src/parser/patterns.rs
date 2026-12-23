@@ -693,7 +693,7 @@ impl<'a> Parser<'a> {
             // Pattern property maps keep Relate's wider key grammar: a
             // quoted string-literal key (`{'a': 1}`) stays accepted here
             // (see `MapKeyGrammar`).
-            let pairs = self.parse_map_literal(MapKeyGrammar::NameOrString)?;
+            let pairs = self.parse_map_literal(MapKeyGrammar::PROPERTY_KEY)?;
             tail.properties =
                 PatternProperties::Map(pairs.into_iter().map(|p| (p.key, p.value)).collect());
         } else if self.peek_type() == TokenType::Parameter {

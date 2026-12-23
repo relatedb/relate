@@ -471,35 +471,10 @@ impl<'a> Parser<'a> {
             return Ok(pairs);
         }
         loop {
-            let key_tok = self.next_token();
-            // ADR-0191 point 5: an unquoted keyword is a map key too
-            // (`{match: 1}`), so this reads through `is_schema_name()` --
-            // the same predicate ADR-0169 uses for label/type names.
-            // Under `MapKeyGrammar::Name` a quoted string-literal key
-            // (`{'a': 1}`) joins the same rejection.
-            if !key_grammar.accepts(key_tok.ty) {
-                // A digit-leading key (`{1B2c3e67: 1}`) lexes as an
-                // `InvalidNumberLiteral` error token, but in *map-key* position
-                // the openCypher TCK classifies every invalid key as the generic
-                // `UnexpectedSyntax` detail (Literals8 [19]–[27], SyntaxError
-                // class), not `InvalidNumberLiteral`. Override the propagated
-                // token detail with `UnexpectedSyntax` here; the same malformed
-                // token in *expression* position (`RETURN 1B2c3e67`) keeps its
-                // `InvalidNumberLiteral` detail because it never reaches this
-                // key-parsing path.
-                return Err(self
-                    .error_at_token(
-                        &key_tok,
-                        format!("{}, got {:?}", key_grammar.expected(), key_tok.literal),
-                    )
-                    .with_detail("UnexpectedSyntax"));
-            }
+            let key = self.parse_map_key(key_grammar)?;
             self.expect(TokenType::Colon)?;
             let val = self.parse_expression()?;
-            pairs.push(MapPair {
-                key: SmallName::from_name(&key_tok.literal),
-                value: val,
-            });
+            pairs.push(MapPair { key, value: val });
             if self.peek_type() != TokenType::Comma {
                 break;
             }
@@ -507,6 +482,39 @@ impl<'a> Parser<'a> {
         }
         self.expect(TokenType::RightBrace)?;
         Ok(pairs)
+    }
+
+    /// Reads one map key under `key_grammar`: consumes the key token,
+    /// rejects one the grammar does not accept, and — for a grammar whose keys
+    /// name a token — applies the token-name check (ADR-1027) to it.
+    fn parse_map_key(&mut self, key_grammar: MapKeyGrammar) -> ParseResult<SmallName> {
+        let key_tok = self.next_token();
+        // ADR-0191 point 5: an unquoted keyword is a map key too
+        // (`{match: 1}`), so this reads through `is_schema_name()` --
+        // the same predicate ADR-0169 uses for label/type names.
+        // Under `MapKeyGrammar::NAME` a quoted string-literal key
+        // (`{'a': 1}`) joins the same rejection.
+        if !key_grammar.accepts(key_tok.ty) {
+            // A digit-leading key (`{1B2c3e67: 1}`) lexes as an
+            // `InvalidNumberLiteral` error token, but in *map-key* position
+            // the openCypher TCK classifies every invalid key as the generic
+            // `UnexpectedSyntax` detail (Literals8 [19]–[27], SyntaxError
+            // class), not `InvalidNumberLiteral`. Override the propagated
+            // token detail with `UnexpectedSyntax` here; the same malformed
+            // token in *expression* position (`RETURN 1B2c3e67`) keeps its
+            // `InvalidNumberLiteral` detail because it never reaches this
+            // key-parsing path.
+            return Err(self
+                .error_at_token(
+                    &key_tok,
+                    format!("{}, got {:?}", key_grammar.expected(), key_tok.literal),
+                )
+                .with_detail("UnexpectedSyntax"));
+        }
+        if key_grammar.names_token() {
+            self.check_token_name(&key_tok)?;
+        }
+        Ok(SmallName::from_name(&key_tok.literal))
     }
 
     /// Parses a `<map projection>` filler (the current token must be `{`):
@@ -529,8 +537,8 @@ impl<'a> Parser<'a> {
                 } else {
                     // ADR-0191 point 5: keywords are map-projection
                     // selectors too (`n{.match}`, `n{match}`).
-                    let prop =
-                        self.parse_schema_name("a property name after '.' in map projection")?;
+                    let prop = self
+                        .parse_property_key_name("a property name after '.' in map projection")?;
                     items.push(MapProjectionItem::Property(prop));
                 }
             } else {

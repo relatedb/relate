@@ -872,6 +872,8 @@ HTTP status and `code` by failure:
 | 500 | `50N42` | engine-internal error; the message is genericized per the ADR-0260 trust-boundary rule (OPLANE_REQ-00340359) |
 | 500 | `42000` | IO, storage and locked failures — the server's own failure, previously mis-filed as a 400; the message is genericized the same way |
 
+A label, relationship type or property key that is empty or contains a null byte (ADR-1027) is a Cypher syntax error like any other, GQLSTATUS `42I11` in the message; map-literal keys, aliases and `n[$k]` stay accepted.
+
 ## Query input limits (ADR-0257)
 
 The `statement` of every request on the auto-commit and transaction routes is subject to two hard input limits, enforced in the engine's parser before planning or execution (the request-body cap is separate and larger by default):

@@ -2579,6 +2579,14 @@ exits with a code from the closed map below (ADR-0194). The map is shared with
 | `7` | `timeout` | a statement exceeded `--timeout` (ADR-0241); the stderr line reads `Error: query timed out after <duration>` |
 | `8` | `upstream_error` | reserved |
 
+A label, relationship type or property key that is empty or contains a null
+byte is a `validation_error` (exit 6, ADR-1027): `relate "CREATE (:``)"` fails
+with `42I11: '' is not a valid token name. Token names cannot be empty or
+contain any null-bytes.` pointing at the name, and the same text refuses an
+empty key in a bound map (`SET n += $m`). Map-literal keys, aliases and
+`n[$k]` stay accepted. A script or dump that named an empty token ran before
+and now fails.
+
 In `json`, `jsonl` and `envelope` output modes a failure also prints one compact JSON object
 on stdout, after any rows already written, so `... | jq` sees the cause:
 

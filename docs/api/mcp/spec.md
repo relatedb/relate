@@ -141,6 +141,8 @@ The `statement` argument of `read_cypher`, `write_cypher` and `update_schema` is
 
 A refused statement is an `isError: true` tool result (not a JSON-RPC protocol error) whose text is `Error: syntax error: …` and names the exceeded limit. The MCP tools apply their own, larger pre-engine cap first: a `statement` over 8 MiB (8 388 608 bytes) is refused with `the statement exceeds the 8388608-byte statement cap` before it reaches the engine, so a statement between 4 MiB and 8 MiB reaches the parser and fails with the syntax error above.
 
+A label, relationship type or property key that is empty or contains a null byte (ADR-1027) is refused the same way: `Error: syntax error: … 42I11: '' is not a valid token name …`, whether it is written in the statement or arrives as a key of a bound map.
+
 ### Tool-name mapping
 
 Relate names its tools after itself rather than Neo4j; every other

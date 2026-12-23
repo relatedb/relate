@@ -134,10 +134,7 @@ pub(super) fn check_token_name(name: &SmallName) -> Result<(), EngineError> {
         if relate_core::is_valid_token_name(n) {
             return Ok(());
         }
-        Err(syn(format!(
-            "{} is not a valid token name. Token names cannot be empty or contain any null-bytes.",
-            relate_core::quote_message(n)
-        )))
+        Err(syn(relate_core::invalid_token_name_message(n)))
     })
 }
 

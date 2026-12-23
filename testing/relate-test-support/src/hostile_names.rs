@@ -90,6 +90,27 @@ pub fn hostile_names() -> Vec<String> {
     names
 }
 
+/// The corpus names a label, relationship type or property key can carry:
+/// [`hostile_names`] less the empty and null-byte-bearing names, which the
+/// engine refuses wherever a token is written (ADR-1027). A round trip that
+/// writes a name into a token position runs over this list; the refused names
+/// are [`refused_token_names`], and the corpus itself never loses a name.
+pub fn hostile_token_names() -> Vec<String> {
+    hostile_names()
+        .into_iter()
+        .filter(|n| relate_core::is_valid_token_name(n))
+        .collect()
+}
+
+/// The corpus names no token can carry (ADR-1027): the complement of
+/// [`hostile_token_names`], pinned refused where they are written.
+pub fn refused_token_names() -> Vec<String> {
+    hostile_names()
+        .into_iter()
+        .filter(|n| !relate_core::is_valid_token_name(n))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,5 +124,14 @@ mod tests {
             assert!(names.iter().any(|n| n == must), "{must:?}");
         }
         assert!(names[FIXED.len()..].iter().any(|n| n.contains('`')));
+    }
+
+    #[test]
+    fn the_token_split_is_a_partition_of_the_corpus() {
+        let (ok, refused) = (hostile_token_names(), refused_token_names());
+        assert_eq!(ok.len() + refused.len(), hostile_names().len());
+        assert!(refused.iter().any(|n| n.is_empty()));
+        assert!(refused.iter().any(|n| n.contains('\0')));
+        assert!(ok.iter().all(|n| !n.is_empty() && !n.contains('\0')));
     }
 }

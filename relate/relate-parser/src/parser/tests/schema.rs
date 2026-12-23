@@ -816,7 +816,7 @@ fn test_parse_graph_type_constraint_options_parameter() {
 }
 
 // The `OPTIONS` literal map keeps the wider key grammar
-// (`MapKeyGrammar::NameOrString`), so a quoted string-literal key keeps
+// (`MapKeyGrammar::NAME_OR_STRING`), so a quoted string-literal key keeps
 // parsing there — the string-key rejection is scoped to the map-literal
 // expression. A *nested* map in an options value is an expression, so
 // its keys are names: the dotted `indexConfig` keys parse backticked

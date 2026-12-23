@@ -433,6 +433,6 @@ fn a_nul_bearing_token_name_is_refused_and_named() {
     .expect_err("a NUL-bearing label is refused");
     assert_eq!(
         error.to_string(),
-        "SyntaxError: 'a\\u{0}b' is not a valid token name. Token names cannot be empty or contain any null-bytes."
+        "SyntaxError: 42I11: 'a\\u{0}b' is not a valid token name. Token names cannot be empty or contain any null-bytes."
     );
 }

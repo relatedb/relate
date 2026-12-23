@@ -141,7 +141,7 @@ impl<'a> Parser<'a> {
         loop {
             self.next_token(); // variable name (skip)
             self.expect(TokenType::Dot)?;
-            properties.push(self.parse_bare_name("property name")?);
+            properties.push(self.parse_bare_property_key_name("property name")?);
             if !paren || self.peek_type() != TokenType::Comma {
                 break;
             }
@@ -167,7 +167,7 @@ impl<'a> Parser<'a> {
         loop {
             self.next_token(); // variable name (skip)
             self.expect(TokenType::Dot)?;
-            properties.push(self.parse_bare_name("property name")?);
+            properties.push(self.parse_bare_property_key_name("property name")?);
             if self.peek_type() != TokenType::Comma {
                 break;
             }
@@ -552,7 +552,7 @@ impl<'a> Parser<'a> {
         // The `OPTIONS` literal map keeps the wider key grammar (a quoted
         // string-literal key stays accepted, like a pattern property
         // map's — see `MapKeyGrammar`).
-        let pairs = self.parse_map_literal(MapKeyGrammar::NameOrString)?;
+        let pairs = self.parse_map_literal(MapKeyGrammar::NAME_OR_STRING)?;
         // Map-bridge: OPTIONS keys are value-domain map keys (evaluated into
         // a runtime `Value::Map`), not scope names — the one MapPair→value
         // feed; SmallName scope maps (ADR-0509 stage 2) do not change it.
@@ -574,10 +574,10 @@ impl<'a> Parser<'a> {
         self.expect(TokenType::Colon)?;
         let label = self.parse_label_name()?;
         self.expect(TokenType::LeftParen)?;
-        let mut properties = vec![self.parse_bare_name("property name")?];
+        let mut properties = vec![self.parse_bare_property_key_name("property name")?];
         while self.peek_type() == TokenType::Comma {
             self.next_token();
-            properties.push(self.parse_bare_name("property name")?);
+            properties.push(self.parse_bare_property_key_name("property name")?);
         }
         self.expect(TokenType::RightParen)?;
         Ok((label, properties))
@@ -610,7 +610,7 @@ impl<'a> Parser<'a> {
                 .with_detail(crate::parser::UNDEFINED_VARIABLE_DETAIL));
         }
         self.expect(TokenType::Dot)?;
-        properties.push(self.parse_schema_name("property name")?);
+        properties.push(self.parse_property_key_name("property name")?);
         Ok(())
     }
 

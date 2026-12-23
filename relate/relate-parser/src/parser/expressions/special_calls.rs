@@ -235,27 +235,23 @@ impl<'a> Parser<'a> {
             }
         };
         self.expect(TokenType::Comma)?;
-        let prop_tok = self.peek().clone();
-        if !prop_tok.ty.is_ident_like() {
-            return Err(self.error_at_token(
-                &prop_tok,
-                "PROPERTY_EXISTS() second argument must be a property name identifier",
-            ));
-        }
-        self.next_token();
+        let prop_at = self.start_offset();
+        let prop = self.parse_bare_property_key_name(
+            "PROPERTY_EXISTS() second argument (a property name identifier)",
+        )?;
+        let prop_span = self.span_from(prop_at);
         if self.peek_type() != TokenType::RightParen {
             return Err(self.error(
                 "PROPERTY_EXISTS() second argument must be a bare property name, not an expression",
             ));
         }
         self.next_token(); // consume )
-        let prop_span = self.token_span(&prop_tok);
         Ok(Expr::call(
             "property_exists",
             vec![
                 Expr::new(ExprKind::Variable(var_name), first.span),
                 Expr::new(
-                    ExprKind::Literal(LiteralValue::String(prop_tok.literal.into_owned())),
+                    ExprKind::Literal(LiteralValue::String(prop.with_str(str::to_owned))),
                     prop_span,
                 ),
             ],

@@ -577,7 +577,7 @@ impl<'a> Parser<'a> {
         if let Some(mc) = self.try_parse_map_comprehension() {
             return Ok(mc);
         }
-        let pairs = self.parse_map_literal(MapKeyGrammar::Name)?;
+        let pairs = self.parse_map_literal(MapKeyGrammar::NAME)?;
         Ok(self.node(ExprKind::Map(pairs), start))
     }
 

@@ -42,6 +42,7 @@ mod stack_budget;
 mod statements;
 mod strings;
 mod subqueries;
+mod token_names;
 mod type_predicates;
 mod type_union_nullability;
 mod unicode_identifiers;

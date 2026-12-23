@@ -550,7 +550,7 @@ engine's own text, verbatim. An engine error maps by its typed
 
 | Engine variant | Code |
 | --- | --- |
-| `Syntax` (parse error, ADR-0257 input limit; an undefined variable, ADR-0335; the traversal-depth admission limit, LABS-610/ADR-0466; every rejection the statement text decides — an argument of a statically known wrong type (a literal, or a variable or projected value of a known kind) or a literal outside its domain, a literal that cannot parse, call arity, a statically non-boolean predicate, ADR-0566) | `Neo.ClientError.Statement.SyntaxError` |
+| `Syntax` (parse error, ADR-0257 input limit; an undefined variable, ADR-0335; the traversal-depth admission limit, LABS-610/ADR-0466; every rejection the statement text decides — an argument of a statically known wrong type (a literal, or a variable or projected value of a known kind) or a literal outside its domain, a literal that cannot parse, call arity, a statically non-boolean predicate, ADR-0566; an empty or null-byte-bearing label, relationship type or property key, GQLSTATUS `42I11`, ADR-1027) | `Neo.ClientError.Statement.SyntaxError` |
 | `ProcedureNotFound` (a call to an unregistered procedure, ADR-0138) | `Neo.ClientError.Procedure.ProcedureNotFound` |
 | `ProcedureCall` (a registered call failing its own signature at runtime — the temporal family's `Invalid call signature` rejections, ADR-0639) | `Neo.ClientError.Procedure.ProcedureCallFailed` |
 | `ParameterMissing` (ADR-0308) | `Neo.ClientError.Statement.ParameterMissing` |

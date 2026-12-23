@@ -7,13 +7,13 @@
 use super::*;
 use relate::Database;
 use relate_core::is_unsafe_output_char;
-use relate_test_support::hostile_names::hostile_names;
+use relate_test_support::hostile_names::hostile_token_names;
 use relate_test_support::store_names::{db_tokens, Tokens};
 
 #[test]
 fn cypher_identifier_round_trips_every_name_as_label_type_and_key() {
     let _fix = relate_test_support::remediation::print_on_panic(remediation());
-    for name in hostile_names() {
+    for name in hostile_token_names() {
         let id = cypher_identifier(&name);
         let db = Database::open(":memory:").unwrap();
         db.connect()
@@ -49,7 +49,7 @@ fn pinned_mode_cypher_failure(name: &str) -> bool {
 #[test]
 fn mode_cypher_keys_round_trip_except_the_pinned_failures() {
     let _fix = relate_test_support::remediation::print_on_panic(remediation());
-    let names = hostile_names();
+    let names = hostile_token_names();
     assert!(
         names.iter().any(|n| pinned_mode_cypher_failure(n)),
         "the corpus lost its control-character names: the pin would be vacuous"

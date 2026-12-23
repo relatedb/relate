@@ -7,7 +7,7 @@ use super::*;
 use crate::push::plan::IdentityField;
 use crate::push::wire::PROPS_FIELD;
 use relate::{Database, Value};
-use relate_test_support::hostile_names::hostile_names;
+use relate_test_support::hostile_names::{hostile_token_names, refused_token_names};
 use relate_test_support::store_names::{db_tokens, Tokens};
 use std::collections::BTreeMap;
 
@@ -26,15 +26,40 @@ fn row(name: &str) -> Value {
     ]))
 }
 
+/// ADR-1027: a name no token carries is refused where the statement writes
+/// it — the empty name never builds, a null-byte name builds and the engine
+/// refuses it.
 #[test]
-fn push_statements_round_trip_every_hostile_name() {
-    for name in hostile_names() {
+fn push_statements_refuse_every_name_no_token_carries() {
+    for name in refused_token_names() {
         let keyed = [name.clone()];
         let merge = node_merge_statement(&keyed, &name, &keyed, UpdatePolicy::Add);
         if name.is_empty() {
             assert!(merge.is_err(), "the empty name must be refused");
             continue;
         }
+        let db = Database::open(":memory:").unwrap();
+        let params = BTreeMap::from([(
+            ROWS_PARAM.to_string(),
+            Value::checked_list(vec![row(&name)]).unwrap(),
+        )]);
+        let error = db
+            .connect()
+            .unwrap()
+            .query_with_params(&merge.unwrap(), params)
+            .expect_err("a token name with a null byte is refused");
+        assert!(
+            error.to_string().contains("is not a valid token name"),
+            "{name:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn push_statements_round_trip_every_hostile_name() {
+    for name in hostile_token_names() {
+        let keyed = [name.clone()];
+        let merge = node_merge_statement(&keyed, &name, &keyed, UpdatePolicy::Add);
         let db = Database::open(":memory:").unwrap();
         let mut conn = db.connect().unwrap();
         let params = BTreeMap::from([(

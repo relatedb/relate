@@ -14,6 +14,9 @@ relate-model = { workspace = true }
 # ADR-0509 §4: the AST's name fields carry SmallName (stage 1); one edge on
 # the dependency-free leaf, R1-legal.
 relate-names = { workspace = true }
+# The one token-name predicate and the message quoting the parser's
+# token-name check shares with the executor (R1-legal: core is a leaf).
+relate-core = { workspace = true }
 
 [dev-dependencies]
 kla = { workspace = true }

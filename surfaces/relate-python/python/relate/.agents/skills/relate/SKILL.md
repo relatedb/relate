@@ -175,6 +175,7 @@ params=None)`, mirroring `execute`.
 
 ## Gotchas
 
+- **A label, relationship type or property key is never empty or null-byte-bearing (ADR-1027):** `CREATE (:``)`, `n.`` ` and every other spelling in the query text fail as a syntax error (`42I11`, `'' is not a valid token name…`) at the name before anything runs, reads included, and so does an empty key in a bound map (`SET n += $m`, `CREATE (n $m)`). Map-literal keys, aliases and `n[$k]` stay accepted.
 - `:memory:` vanishes on close — use a path for durable work.
 - **Alpine/musl is unsupported** — wheels are glibc (`manylinux`), macOS and
   Windows only; on Alpine pip builds from source (or fails with

@@ -259,7 +259,7 @@ impl<'a> Parser<'a> {
                 TokenType::Dot => {
                     let dot_at = self.start_offset();
                     self.next_token();
-                    let prop_name = self.parse_schema_name("property name after '.'")?;
+                    let prop_name = self.parse_property_key_name("property name after '.'")?;
                     // Check for namespaced function call: expr.name(args) or expr.name.name(args)
                     if self.peek_type() == TokenType::LeftParen {
                         // Use the namespace path collected so far.

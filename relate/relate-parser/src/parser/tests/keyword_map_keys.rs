@@ -115,7 +115,7 @@ fn map_projection_keyword_variable_and_property_selectors() {
 
 /// ADR-0191 point 5 / the map-key grammar split: node and relationship
 /// pattern property maps both call `parse_map_literal` under the wider
-/// `MapKeyGrammar::NameOrString`, so every key spelling that grammar
+/// `MapKeyGrammar::NAME_OR_STRING`, so every key spelling that grammar
 /// accepts — a keyword (`MATCH`, `WHERE`) and a quoted string literal
 /// (`'a'`, `"b"`) — parses with its spelling kept.
 #[test]

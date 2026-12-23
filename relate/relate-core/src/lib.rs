@@ -52,6 +52,7 @@ mod query_threads;
 mod static_input_table;
 mod static_input_types;
 pub mod temporal;
+mod token_name;
 pub mod tokens;
 mod traversal;
 mod typename;
@@ -76,8 +77,7 @@ pub use convert::{
 pub use declared_returns::{declared_return, static_call_return, DeclaredReturn, ListReturn};
 pub use determinism::{is_aggregate_nondeterministic, is_statement_volatile};
 pub use dynamic::{
-    dynamic_label_names, dynamic_property_key, is_valid_token_name, DynamicAccessError,
-    DynamicNameToken,
+    dynamic_label_names, dynamic_property_key, DynamicAccessError, DynamicNameToken,
 };
 pub use env_value::{is_blank_env_value, present_env_value, EnvValueNotUtf8};
 pub use error::{
@@ -134,6 +134,7 @@ pub use static_input_types::{
     static_path_element_rejection, StaticArgKind, StaticInputSignature,
 };
 pub use temporal::{QueryClockGuard, Temporal, TransactionClock};
+pub use token_name::{invalid_token_name_message, is_valid_token_name};
 pub use tokens::{ExecutionReceipt, TokenEstimate, TokenOutcome};
 pub use traversal::{
     require_traversal_depth, traversal_depth_exceeded_message, MAX_TRAVERSAL_DEPTH,

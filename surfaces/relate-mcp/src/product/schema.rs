@@ -374,8 +374,8 @@ mod tests {
     /// and the sampled property key it was created with.
     #[test]
     fn every_hostile_label_round_trips_through_the_sampling_queries() {
-        use relate_test_support::hostile_names::hostile_names;
-        for name in hostile_names() {
+        use relate_test_support::hostile_names::hostile_token_names;
+        for name in hostile_token_names() {
             let db = Database::open(":memory:").unwrap();
             let mut conn = db.connect().unwrap();
             let id = quote_identifier_always(&name);

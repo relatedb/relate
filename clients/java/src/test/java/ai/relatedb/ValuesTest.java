@@ -74,17 +74,17 @@ public class ValuesTest {
     @Test
     void mapKeyWithInteriorNulIsRefusedNotTruncated() {
         // map_get takes a NUL-terminated key (the C ABI), so a key with an
-        // interior NUL cannot be looked up. Without the refusal the lookup
-        // would truncate at the NUL and land on the "a" key — silently
-        // returning 2, a different key's value. The key rides in through a
-        // pattern property map: a string-literal key is a syntax error in
-        // a map-literal expression (as in Neo4j), while a pattern property
-        // map still accepts one.
+        // interior NUL could only be looked up by truncating at the NUL and
+        // landing on the "a" key — silently returning 2, a different key's
+        // value. The engine now refuses such a property key before it is
+        // stored (ADR-1027), so a new statement never produces one. The key
+        // rides in through a pattern property map, whose string-literal keys
+        // name property keys.
         Database db = Database.open(":memory:");
         Database.Connection conn = db.connect();
         RelateException e = assertThrows(RelateException.class,
                 () -> conn.query("CREATE (n {'a\\u0000b': 1, a: 2}) RETURN properties(n) AS m"));
-        assertTrue(e.getMessage().contains("interior NUL"), () -> e.getMessage());
+        assertTrue(e.getMessage().contains("is not a valid token name"), () -> e.getMessage());
     }
 
     @Test

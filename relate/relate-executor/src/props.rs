@@ -418,9 +418,12 @@ pub(crate) fn drop_absent_properties(properties: &mut BTreeMap<String, Value>) {
     properties.retain(|_, value| is_stored_property(value));
 }
 
-/// The one property-map admission walk (LABS-818): every entry's value is
-/// validated and normalized by [`prepare_property_value`], and a null
-/// entry is dropped or kept per the caller's [`NullPolicy`].
+/// The one property-map admission walk (LABS-818): every entry's key must
+/// be a valid token name (the key of a bound map is the one property key
+/// the parser never reads, so this is where an empty or null-byte-bearing
+/// key is refused, ADR-1027), every entry's value is validated and
+/// normalized by [`prepare_property_value`], and a null entry is dropped or
+/// kept per the caller's [`NullPolicy`].
 pub(crate) fn admit_props(
     map: impl IntoIterator<Item = (String, Value)>,
     nulls: NullPolicy,
@@ -428,6 +431,9 @@ pub(crate) fn admit_props(
     let drop_nulls = nulls == NullPolicy::Drop;
     let mut out = BTreeMap::new();
     for (k, v) in map {
+        if !relate_core::is_valid_token_name(&k) {
+            return Err(Error::syntax(relate_core::invalid_token_name_message(&k)));
+        }
         if drop_nulls && !is_stored_property(&v) {
             continue;
         }
@@ -651,6 +657,31 @@ mod tests {
             .unwrap_err(),
             Error::ty("InvalidPropertyType")
         );
+    }
+
+    /// ADR-1027: the admission walk refuses a key that is empty or
+    /// null-byte-bearing under both null policies — the entry's value (a
+    /// null included) never decides it — and admits every other key.
+    #[test]
+    fn admit_props_refuses_a_key_no_token_can_carry() {
+        for key in ["", "a\0b", "\0"] {
+            for nulls in [NullPolicy::Drop, NullPolicy::Keep] {
+                for value in [Value::Int(1), Value::Null] {
+                    let map =
+                        BTreeMap::from([("ok".to_string(), Value::Int(1)), (key.into(), value)]);
+                    let error = admit_props(map, nulls).unwrap_err();
+                    assert!(
+                        error.to_string().contains("is not a valid token name"),
+                        "{key:?}: {error}"
+                    );
+                }
+            }
+        }
+        let odd = BTreeMap::from([
+            (" ".to_string(), Value::Int(1)),
+            ("`".into(), Value::Int(2)),
+        ]);
+        assert_eq!(admit_props(odd.clone(), NullPolicy::Drop).unwrap(), odd);
     }
 
     /// LABS-818: the one admission walk's two null policies — `Drop`

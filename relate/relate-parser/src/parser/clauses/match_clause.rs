@@ -245,7 +245,7 @@ impl<'a> Parser<'a> {
         self.expect(TokenType::Colon)?;
         let label = self.parse_label_name()?;
         self.expect(TokenType::LeftParen)?;
-        let properties = self.parse_identifier_list()?;
+        let properties = self.parse_property_key_list()?;
         self.expect(TokenType::RightParen)?;
         Ok(crate::ast::IndexHint {
             span: SourceSpan::default(),

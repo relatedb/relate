@@ -43,7 +43,7 @@ impl<'a> Parser<'a> {
             match self.peek_type() {
                 TokenType::Dot => {
                     self.next_token(); // consume .
-                    let prop = self.parse_schema_name("property name")?;
+                    let prop = self.parse_property_key_name("property name")?;
                     accessors.push(PropertyTargetAccessor::Static(prop));
                 }
                 TokenType::LeftBracket => {

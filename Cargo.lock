@@ -4073,6 +4073,7 @@ name = "relate-parser"
 version = "1.7.1"
 dependencies = [
  "kla",
+ "relate-core",
  "relate-model",
  "relate-names",
  "relate-test-support",

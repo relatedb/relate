@@ -49,12 +49,14 @@ import Testing
 
     @Test func mapKeyWithInteriorNULIsRefusedNotTruncated() throws {
         // map_get reads keys NUL-terminated, so 'a\0b' would otherwise
-        // resolve to the 'a' entry's value. The key rides in through a
-        // pattern property map: a string-literal key is a syntax error in
-        // a map-literal expression (as in Neo4j), while a pattern
-        // property map still accepts one.
-        #expect(throws: RelateError.self) {
+        // resolve to the 'a' entry's value. The engine refuses such a
+        // property key before it is stored (ADR-1027). The key rides in
+        // through a pattern property map, whose string-literal keys name
+        // property keys.
+        #expect {
             _ = try conn.query("CREATE (n {'a\\u0000b': 1, a: 2}) RETURN properties(n) AS m")
+        } throws: { error in
+            (error as? RelateError)?.message.contains("is not a valid token name") == true
         }
     }
 

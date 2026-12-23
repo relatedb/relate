@@ -15,6 +15,7 @@ use std::fmt;
 
 use crate::error_kinds::ErrorKind;
 
+use crate::token_name::is_valid_token_name;
 use crate::typename::bare_type_name;
 use crate::{Error, Value};
 
@@ -185,13 +186,6 @@ fn string_name(token: DynamicNameToken, value: &Value) -> Result<String, Dynamic
         Value::String(name) => validated_name(token, name),
         other => Err(DynamicAccessError::wrong_type(token, bare_type_name(other))),
     }
-}
-
-/// The one token-name predicate: a label, relationship type or property
-/// key is neither empty nor NUL-bearing. Every surface that validates a
-/// token name consults this and keeps only its own authored error.
-pub fn is_valid_token_name(name: &str) -> bool {
-    !name.is_empty() && !name.contains('\0')
 }
 
 /// The one token-name check for dynamic positions: rejects a name
