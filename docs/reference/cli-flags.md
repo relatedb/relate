@@ -238,8 +238,7 @@ or data). Builds without the `telemetry` feature (`agent`, `minimal`) never
 collect or send anything. Collection defaults to **on** and has a layered opt-out, checked in
 this order:
 
-1. `DO_NOT_TRACK=1` (the [consoledonottrack](https://consoledonottrack.com/)
-   convention)
+1. `DO_NOT_TRACK=1` (the convention from consoledonottrack.com)
 2. `RELATE_TELEMETRY` (`0` / `false` / `off` disables)
 3. `relate telemetry off`, persisted in
    `<config>/relate/config.json` (`$XDG_CONFIG_HOME/relate/` when
