@@ -609,11 +609,10 @@ impl<'a> Parser<'a> {
             self.next_token();
             return Ok(Some(GroupBySpec::Empty));
         }
-        // ALL is a keyword token (RETURN ALL), not an identifier. Only when
-        // it is *not* immediately followed by `(`, since `ALL(` is a function
-        // call named `all` (an ordinary expression). Same rule as
-        // `consume_return_all_modifier`.
-        if self.all_is_set_quantifier() {
+        // `GROUP BY ALL` takes no expression after `ALL`: reuse the canonical
+        // `ALL` set-quantifier check composed with the clause-boundary test so
+        // `GROUP BY all(x)` parses as a grouping-key expression.
+        if self.all_is_set_quantifier() && self.group_by_ends_clause(1) {
             self.next_token();
             return Ok(Some(GroupBySpec::All));
         }

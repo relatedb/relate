@@ -565,13 +565,11 @@ impl<'a> Parser<'a> {
     /// True when the cursor is on the `ALL` set-quantifier spelling
     /// (`count(ALL x)`, `collect(ALL x)`, `RETURN ALL`, `GROUP BY ALL`),
     /// false for the `all(x IN list WHERE predicate)` list-predicate
-    /// function: `ALL` immediately followed by `(` is always the function,
-    /// the same priority the RETURN/WITH/GROUP-BY modifier readers apply.
-    /// The one spelling of that rule, shared by every set-quantifier site so
-    /// a nested `all(...)` inside an argument list cannot be swallowed as
-    /// the aggregate's quantifier.
+    /// quantifier (checked via [`Self::list_quantifier_ahead`]).
+    /// `ALL(1)` / `ALL(n)` is therefore parsed as the `ALL` set quantifier
+    /// followed by a parenthesized expression (matching Neo4j 2026.11).
     pub(super) fn all_is_set_quantifier(&self) -> bool {
-        self.peek_type() == TokenType::ALL && self.peek_at(1).ty != TokenType::LeftParen
+        self.peek_type() == TokenType::ALL && !self.list_quantifier_ahead(1)
     }
 
     /// Consume and return the current token. The value is cloned out of the

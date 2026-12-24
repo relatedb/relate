@@ -137,7 +137,16 @@ const FUNCTION_META: &[FunctionMeta] = &[
         name: "exists",
         rule: Some(reject_removed_exists_property_form),
         int_sites: &[],
-        rejected_kinds: None,
+        rejected_kinds: Some((
+            &[
+                Binding::Node,
+                Binding::Rel,
+                Binding::Path,
+                Binding::List,
+                Binding::Group,
+            ],
+            "exists() requires a pattern or boolean expression",
+        )),
         env_rule: None,
         walk: ArgWalk {
             pos: ExprPos::Boolean("exists"),
@@ -607,5 +616,27 @@ mod tests {
         // A dynamic argument keeps the runtime backstop.
         assert!(apply_function_meta(&env, &length, &[Expr::Parameter("p".into())]).is_ok());
         assert!(apply_function_meta(&env, &length, &[Expr::Null]).is_ok());
+    }
+
+    /// REL8-4053: `exists()` rejects non-boolean entity/collection bindings
+    /// (`Binding::Node`, etc.) and statically non-boolean literals at compile
+    /// time with `InvalidArgumentType` (22G03), while keeping `exists(<pattern>)`.
+    #[test]
+    fn exists_rejects_entity_bindings_and_static_non_bools() {
+        let mut env = Env::new();
+        env.insert_name(SmallName::from_name("n"), Binding::Node);
+        let exists = FunctionName::from_name("exists");
+        assert!(
+            apply_function_meta(&env, &exists, &[Expr::Variable(SmallName::from_name("n"))])
+                .is_err()
+        );
+        let _ = crate::plan_of("MATCH (n) WHERE exists((n)-->()) RETURN n");
+        for bad in ["RETURN EXISTS(1)", "MATCH (n:EXISTS) RETURN EXISTS(n)"] {
+            let err = crate::rejection(bad);
+            assert!(
+                err.contains("InvalidArgumentType"),
+                "{bad}: expected InvalidArgumentType, got: {err}"
+            );
+        }
     }
 }

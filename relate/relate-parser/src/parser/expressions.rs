@@ -692,67 +692,72 @@ impl<'a> Parser<'a> {
     /// The quantifier-or-function production shared by the `ALL` keyword
     /// and the identifier spellings: entered with the callee name
     /// consumed — `(` current for the quantifier and call shapes, and no
+    /// True when `(` at `paren_offset` opens a list-predicate quantifier
+    /// (`( <schema_name> IN ...)`). Shared by [`Self::all_is_set_quantifier`]
+    /// (`paren_offset = 1`, before consuming `ALL`) and
+    /// [`Self::parse_quantifier_or_function`] (`paren_offset = 0`, after
+    /// consuming the keyword).
+    pub(super) fn list_quantifier_ahead(&self, paren_offset: usize) -> bool {
+        self.peek_at(paren_offset).ty == TokenType::LeftParen
+            && self.peek_at(paren_offset + 1).ty.is_schema_name()
+            && self.peek_at(paren_offset + 2).ty == TokenType::IN
+    }
+
     /// paren for the bare-variable fallback (`RETURN all`).
     pub(super) fn parse_quantifier_or_function(
         &mut self,
         tok: &Token<'a>,
         kind: QuantifierKind,
     ) -> ParseResult<Expr> {
+        if self.list_quantifier_ahead(0) {
+            self.next_token(); // consume (
+            let var_tok = self.next_token(); // consume variable (schema name)
+            self.next_token(); // consume IN
+            let list_expr = self.parse_expression()?;
+            // LABS-201: the GQL pipe spelling `any(x IN list | pred)`
+            // -- openCypher binds the predicate with WHERE. The pipe
+            // used to fall through to `expect(RightParen)` below and
+            // surface as a bare `expected RightParen, got |`; name
+            // the fix instead.
+            if self.peek_type() == TokenType::Pipe {
+                return Err(self.error(format!(
+                    "a list predicate introduces its predicate with WHERE, not '|': \
+                     write {}(x IN list WHERE predicate)",
+                    kind.as_str()
+                )));
+            }
+            let predicate = if self.peek_type() == TokenType::WHERE {
+                self.next_token();
+                Some(self.parse_expression()?)
+            } else {
+                None
+            };
+            self.expect(TokenType::RightParen)?;
+            return Ok(self.node(
+                ExprKind::Quantifier(Box::new(QuantifierExpr {
+                    quantifier: kind,
+                    variable: SmallName::from_name(&var_tok.literal),
+                    list: list_expr,
+                    predicate,
+                })),
+                tok.offset,
+            ));
+        }
         if self.peek_type() == TokenType::LeftParen {
             self.next_token(); // consume (
-            let var_tok = self.peek().clone();
-            // The quantifier variable is a symbolic name, so any keyword
-            // spelling works unquoted too (ADR-0191).
-            if var_tok.ty.is_schema_name() {
-                self.next_token(); // consume variable
-                if self.peek_type() == TokenType::IN {
-                    self.next_token(); // consume IN
-                    let list_expr = self.parse_expression()?;
-                    // LABS-201: the GQL pipe spelling `any(x IN list | pred)`
-                    // -- openCypher binds the predicate with WHERE. The pipe
-                    // used to fall through to `expect(RightParen)` below and
-                    // surface as a bare `expected RightParen, got |`; name
-                    // the fix instead.
-                    if self.peek_type() == TokenType::Pipe {
-                        return Err(self.error(format!(
-                            "a list predicate introduces its predicate with WHERE, not '|': \
-                             write {}(x IN list WHERE predicate)",
-                            kind.as_str()
-                        )));
-                    }
-                    let predicate = if self.peek_type() == TokenType::WHERE {
-                        self.next_token();
-                        Some(self.parse_expression()?)
-                    } else {
-                        None
-                    };
-                    self.expect(TokenType::RightParen)?;
-                    return Ok(self.node(
-                        ExprKind::Quantifier(Box::new(QuantifierExpr {
-                            quantifier: kind,
-                            variable: SmallName::from_name(&var_tok.literal),
-                            list: list_expr,
-                            predicate,
-                        })),
-                        tok.offset,
-                    ));
-                }
-                // Not IN - backup variable
-                self.backup();
-            }
-            // Not a quantifier shape (no `var IN <list>` prefix): parse as a
-            // regular function call. The cursor sits after `(` at the first
-            // argument on this path, whichever backup ran above.
-            // LABS-201: `any((a)-[:R]->(b) | pred)` -- a pattern used
-            // directly inside a list predicate. The pattern argument parses
-            // as a pattern predicate and then the pipe fails
-            // `expect(RightParen)` with the bare `expected RightParen, got |`
-            // and no guidance. Detect the shape up front (the argument starts
-            // with a node pattern and a pipe follows before the closing
-            // paren) and point at the EXISTS requirement. Without the pipe
-            // (e.g. `any((a)-[:R]->(b))`) the argument parses on and the
-            // validator already reports `pattern predicates are only valid
-            // in WHERE`, so this lookahead must not hijack it.
+                               // Not a quantifier shape (no `var IN <list>` prefix): parse as a
+                               // regular function call. The cursor sits after `(` at the first
+                               // argument on this path.
+                               // LABS-201: `any((a)-[:R]->(b) | pred)` -- a pattern used
+                               // directly inside a list predicate. The pattern argument parses
+                               // as a pattern predicate and then the pipe fails
+                               // `expect(RightParen)` with the bare `expected RightParen, got |`
+                               // and no guidance. Detect the shape up front (the argument starts
+                               // with a node pattern and a pipe follows before the closing
+                               // paren) and point at the EXISTS requirement. Without the pipe
+                               // (e.g. `any((a)-[:R]->(b))`) the argument parses on and the
+                               // validator already reports `pattern predicates are only valid
+                               // in WHERE`, so this lookahead must not hijack it.
             if self.peek_type() == TokenType::LeftParen
                 && self.node_pattern_precedes_relationship()?
                 && self.pipe_before_closing_paren()

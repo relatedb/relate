@@ -618,13 +618,13 @@ fn check_call(
     } else {
         ctx
     };
-    for (index, a) in args.iter().enumerate() {
-        if walk.skip == Some(index) {
-            continue;
-        }
-        check_expr_ctx(arg_ctx, is_write_procedure, a, walk.pos)?;
-    }
-    Ok(())
+    let checked: Vec<&Expr> = args
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| walk.skip != Some(*index))
+        .map(|(_, arg)| arg)
+        .collect();
+    check_operands(arg_ctx, is_write_procedure, walk.pos, &checked, false)
 }
 
 /// Walk every operand at `pos`, then reject a statically non-boolean one when
