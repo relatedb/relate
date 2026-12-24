@@ -15,7 +15,7 @@
 //! them from `relate_test_support::loopback` as before — one public path.
 
 use std::borrow::Cow;
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -86,7 +86,14 @@ impl ScriptedAnswer {
 pub fn spawn_scripted_answers(
     answers: Vec<ScriptedAnswer>,
 ) -> (std::thread::JoinHandle<Vec<String>>, u16) {
-    spawn_scripted(answers, serve_answer)
+    let (fixture, port) = spawn_answers_settling(answers);
+    (fixture.detach(), port)
+}
+
+/// [`spawn_scripted_answers`] returning the settling fixture, for the
+/// capturing shapes built on a scripted answer.
+fn spawn_answers_settling(answers: Vec<ScriptedAnswer>) -> (CapturingFixture, u16) {
+    spawn_scripted_settling(answers, serve_answer)
 }
 
 /// Like [`spawn_scripted_responses`], but the returned [`CapturingFixture`]
@@ -96,8 +103,7 @@ pub fn spawn_scripted_responses_capturing(
     status_line: &'static str,
     bodies: Vec<impl Into<Cow<'static, str>>>,
 ) -> (CapturingFixture, u16) {
-    let (thread, port) = spawn_bodies(status_line, bodies, serve_head);
-    (CapturingFixture { thread }, port)
+    spawn_bodies_settling(status_line, bodies, serve_head)
 }
 
 /// Like [`spawn_scripted_responses_capturing`], but the returned
@@ -108,24 +114,7 @@ pub fn spawn_scripted_responses_capturing_requests(
     status_line: &'static str,
     bodies: Vec<impl Into<Cow<'static, str>>>,
 ) -> (CapturedRequests, u16) {
-    let (thread, port) = spawn_bodies(status_line, bodies, serve_request);
-    (CapturedRequests { thread }, port)
-}
-
-/// A scripted fixture that records the whole request — head and body — of
-/// every connection it served (see
-/// [`spawn_scripted_responses_capturing_requests`]). Panics on join when
-/// the server thread panicked, like [`CapturingFixture`].
-pub struct CapturedRequests {
-    thread: std::thread::JoinHandle<Vec<(String, String)>>,
-}
-
-impl CapturedRequests {
-    /// Wait for the fixture to serve every scripted body and return every
-    /// captured request as `(head, body)` pairs, in arrival order.
-    pub fn join(self) -> Vec<(String, String)> {
-        self.thread.join().expect("scripted server thread")
-    }
+    spawn_bodies_settling(status_line, bodies, serve_request)
 }
 
 /// Like [`spawn_single_response`], but captures the request head.
@@ -148,12 +137,11 @@ pub fn spawn_single_response_bytes_capturing(
     status_line: &'static str,
     body: Vec<u8>,
 ) -> (CapturingFixture, u16) {
-    let (thread, port) = spawn_scripted_answers(vec![ScriptedAnswer::new(
+    spawn_answers_settling(vec![ScriptedAnswer::new(
         status_line,
         "application/octet-stream",
         body,
-    )]);
-    (CapturingFixture { thread }, port)
+    )])
 }
 
 /// Serve one fixed raw HTTP response per request on loopback, running until
@@ -287,20 +275,45 @@ impl Drop for CaptureSink {
     }
 }
 
-/// A scripted-fixture server that records the request head of every
-/// connection it served (request line + headers, CRLF-terminated), one entry
-/// per connection in arrival order.
-pub struct CapturingFixture {
-    thread: std::thread::JoinHandle<Vec<String>>,
+/// A scripted-fixture server and the flag that ends its waiting: `T` is
+/// what it records per connection it served, in arrival order — the request
+/// head for a [`CapturingFixture`], the whole `(head, body)` request for
+/// [`CapturedRequests`]. Join it after the client has exited: no further
+/// connection can arrive, so a scripted answer nobody asked for is
+/// abandoned at once instead of waiting out the accept deadline (a test
+/// asserting "no request was made" is sub-second). Dropping it unjoined
+/// detaches the thread, which reaps itself at the accept deadline: a stub a
+/// test starts before its client runs stays up. `join` panics when the server
+/// thread panicked, so a broken fixture fails the test there instead of
+/// surfacing as a misleading captured count.
+pub struct Settling<T> {
+    thread: std::thread::JoinHandle<Vec<T>>,
+    settled: Arc<AtomicBool>,
 }
 
-impl CapturingFixture {
-    /// Wait for the fixture to serve every scripted body and return the
-    /// captured request heads. Panics when the server thread panicked, so a
-    /// broken fixture fails the test here instead of surfacing as a
-    /// misleading captured-heads count.
-    pub fn join(self) -> Vec<String> {
+/// The server that records the request head of every connection it served
+/// (request line + headers, CRLF-terminated), one entry per connection in
+/// arrival order.
+pub type CapturingFixture = Settling<String>;
+
+/// The server that records the whole request — head and body — of every
+/// connection it served (see [`spawn_scripted_responses_capturing_requests`]).
+pub type CapturedRequests = Settling<(String, String)>;
+
+impl<T> Settling<T> {
+    fn new(thread: std::thread::JoinHandle<Vec<T>>, settled: Arc<AtomicBool>) -> Self {
+        Self { thread, settled }
+    }
+
+    /// Settle the fixture and return what it captured.
+    pub fn join(self) -> Vec<T> {
+        self.settled.store(true, Ordering::Release);
         self.thread.join().expect("scripted server thread")
+    }
+
+    /// The bare server thread, for the plain-handle spawn shapes.
+    fn detach(self) -> std::thread::JoinHandle<Vec<T>> {
+        self.thread
     }
 }
 
@@ -315,22 +328,27 @@ fn bound_listener() -> (TcpListener, u16) {
     (listener, port)
 }
 
-/// Bind a scripted server and spawn its thread; the thread's join value
+/// Bind a scripted server and spawn its thread; the fixture's join value
 /// is what `serve` returns for every connection it reads, in arrival
 /// order — the one scripted-spawn skeleton every scripted shape rides,
 /// with the per-connection projection as its only variable.
-fn spawn_scripted<A: Send + 'static, T: Send + 'static>(
+fn spawn_scripted_settling<A: Send + 'static, T: Send + 'static>(
     answers: Vec<A>,
-    serve: impl Fn(&TcpListener, &A) -> Option<T> + Send + 'static,
-) -> (std::thread::JoinHandle<Vec<T>>, u16) {
+    serve: impl Fn(&Gate, &A) -> Option<T> + Send + 'static,
+) -> (Settling<T>, u16) {
     let (listener, port) = bound_listener();
-    let handle = std::thread::spawn(move || {
+    let settled = Arc::new(AtomicBool::new(false));
+    let gate = Gate {
+        listener,
+        settled: Arc::clone(&settled),
+    };
+    let thread = std::thread::spawn(move || {
         answers
             .iter()
-            .map_while(|answer| serve(&listener, answer))
+            .map_while(|answer| serve(&gate, answer))
             .collect()
     });
-    (handle, port)
+    (Settling::new(thread, settled), port)
 }
 
 /// The skeleton over the fixed-status shapes: one status line, one body per
@@ -338,12 +356,27 @@ fn spawn_scripted<A: Send + 'static, T: Send + 'static>(
 fn spawn_bodies<T: Send + 'static>(
     status_line: &'static str,
     bodies: Vec<impl Into<Cow<'static, str>>>,
-    serve: fn(&TcpListener, &str, &str) -> Option<T>,
+    serve: fn(&Gate, &str, &str) -> Option<T>,
 ) -> (std::thread::JoinHandle<Vec<T>>, u16) {
+    let (fixture, port) = spawn_bodies_settling(status_line, bodies, serve);
+    (fixture.detach(), port)
+}
+
+/// [`spawn_bodies`] returning the settling fixture.
+fn spawn_bodies_settling<T: Send + 'static>(
+    status_line: &'static str,
+    bodies: Vec<impl Into<Cow<'static, str>>>,
+    serve: fn(&Gate, &str, &str) -> Option<T>,
+) -> (Settling<T>, u16) {
     let bodies: Vec<Cow<'static, str>> = bodies.into_iter().map(Into::into).collect();
-    spawn_scripted(bodies, move |listener, body| {
-        serve(listener, status_line, body)
-    })
+    spawn_scripted_settling(bodies, move |gate, body| serve(gate, status_line, body))
+}
+
+/// The listener a scripted server thread accepts on, and the flag its owner
+/// raises once the client has exited and no further connection can arrive.
+struct Gate {
+    listener: TcpListener,
+    settled: Arc<AtomicBool>,
 }
 
 /// One fixed HTTP response: its status line and media type, any extra headers
@@ -369,46 +402,45 @@ struct ServedRequest {
 /// `(head, body)` pair. Returns `None` when no connection arrived before
 /// the deadline or the peer hung up mid-request, so a test that never
 /// connects cannot hang the server thread.
-fn serve_request(
-    listener: &TcpListener,
-    status_line: &str,
-    body: &str,
-) -> Option<(String, String)> {
-    let stream = accept_one(listener)?;
-    serve_connection(
-        &stream,
+fn serve_request(gate: &Gate, status_line: &str, body: &str) -> Option<(String, String)> {
+    serve_response(
+        gate,
         &Response {
             status_line,
             content_type: JSON_CONTENT_TYPE,
             headers: &[],
             body: body.as_bytes(),
         },
-        None,
     )
     .map(|served| (served.head, served.body))
 }
 
 /// Serve one [`ScriptedAnswer`] of [`spawn_scripted_answers`]: accept a
 /// connection, answer it, and return the captured request head.
-fn serve_answer(listener: &TcpListener, answer: &ScriptedAnswer) -> Option<String> {
-    let stream = accept_one(listener)?;
-    serve_connection(
-        &stream,
+fn serve_answer(gate: &Gate, answer: &ScriptedAnswer) -> Option<String> {
+    serve_response(
+        gate,
         &Response {
             status_line: answer.status_line,
             content_type: answer.content_type,
             headers: &answer.headers,
             body: &answer.body,
         },
-        None,
     )
     .map(|served| served.head)
 }
 
+/// Accept one connection and answer it with `response`: the one
+/// accept-and-serve sequence the scripted shapes project from.
+fn serve_response(gate: &Gate, response: &Response<'_>) -> Option<ServedRequest> {
+    let stream = accept_one(gate)?;
+    serve_connection(&stream, response, None)
+}
+
 /// The head-only projection of [`serve_request`], for the scripted shapes
 /// whose join value is the captured heads.
-fn serve_head(listener: &TcpListener, status_line: &str, body: &str) -> Option<String> {
-    serve_request(listener, status_line, body).map(|(head, _)| head)
+fn serve_head(gate: &Gate, status_line: &str, body: &str) -> Option<String> {
+    serve_request(gate, status_line, body).map(|(head, _)| head)
 }
 
 /// Serve one already-accepted connection: force the socket back to blocking
@@ -462,17 +494,33 @@ fn serve_connection(
     Some(served)
 }
 
-/// Accept one connection from the nonblocking `listener`, polling on a 30 s
-/// deadline; `None` when the deadline expires.
-fn accept_one(listener: &TcpListener) -> Option<TcpStream> {
+/// Accept one connection from the nonblocking listener, polling on a 30 s
+/// deadline; `None` when the deadline expires or the fixture is settled
+/// (the client has exited) with nothing waiting to be accepted. A
+/// connection queued before the flag was raised is still accepted: the
+/// flag is checked only after an accept found nothing.
+fn accept_one(gate: &Gate) -> Option<TcpStream> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        match listener.accept() {
+        match gate.listener.accept() {
             Ok((stream, _)) => return Some(stream),
-            Err(_) if Instant::now() < deadline => {
+            // WouldBlock: nothing queued yet. Interrupted and
+            // ConnectionAborted: a signal or a peer that hung up before
+            // the accept; the next attempt is a fresh accept.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::Interrupted | ErrorKind::ConnectionAborted
+                ) =>
+            {
+                if gate.settled.load(Ordering::Acquire) || Instant::now() >= deadline {
+                    return None;
+                }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(_) => return None,
+            // Anything else (descriptor exhaustion, a closed listener) is a broken
+            // test environment: fail the test loudly, never poll it away.
+            Err(e) => panic!("accept on the scripted listener failed: {e}"),
         }
     }
 }
@@ -536,10 +584,35 @@ mod tests {
     }
 
     #[test]
+    fn joining_after_the_client_is_done_abandons_an_unused_answer_at_once() {
+        // A client that never connects (a refusal before the fetch) must
+        // not hold the join to the accept deadline.
+        let (fixture, _port) = spawn_single_response_capturing("200 OK", "unused");
+        let started = Instant::now();
+        assert!(fixture.join().is_empty());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "join waited out the accept deadline: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn joining_still_serves_a_connection_queued_before_it() {
+        // The flag is read only after an accept found nothing, so a request
+        // the client made first is served, not dropped.
+        let (fixture, port) = spawn_single_response_capturing("200 OK", "{}");
+        let (status, _) = exchange(port, b"POST /x HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}");
+        assert_eq!(status, 200);
+        assert_eq!(fixture.join().len(), 1);
+    }
+
+    #[test]
     fn capturing_fixture_propagates_a_server_panic() {
-        let fixture = CapturingFixture {
-            thread: std::thread::spawn(|| panic!("server boom")),
-        };
+        let fixture = CapturingFixture::new(
+            std::thread::spawn(|| panic!("server boom")),
+            Arc::new(AtomicBool::new(false)),
+        );
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fixture.join()));
         let payload = result.unwrap_err();
         let msg = payload.downcast_ref::<String>();
