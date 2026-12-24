@@ -84,6 +84,7 @@ else
 	skip semver "run scripts/install-cargo-semver-checks.sh first"
 fi
 [ "$with_clippy" = 1 ] && gate clippy cargo clippy --workspace --all-targets --exclude relate-python -- -D warnings
+[ "$with_clippy" = 1 ] && gate clippy-python cargo clippy -p relate-python --all-targets -- -D warnings
 
 if [ "$fails" -ne 0 ]; then
 	echo "verify-local: $fails gate(s) red; see docs/testing/verification-gates.md (When a gate is red)"

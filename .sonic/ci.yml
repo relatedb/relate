@@ -168,6 +168,9 @@ stages:
     commands:
       - cargo fmt --all --check
       - cargo clippy --workspace --all-targets --exclude relate-python -- -D warnings
+      # relate-python is excluded above (maturin/pyo3 build); clippy only
+      # type-checks, so it lints without a wheel build (REL8-3499).
+      - cargo clippy -p relate-python --all-targets -- -D warnings
       - cargo clippy -p relate-cli --all-targets --no-default-features --features agent -- -D warnings
       - cargo clippy -p relate-cli --all-targets --no-default-features --features minimal -- -D warnings
       # The serve bundle completes the cli-bundle clippy set (LABS-638):

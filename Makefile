@@ -118,9 +118,9 @@ test:
 ## test-all: Run all tests (Rust + Python)
 test-all: test test-python
 
-## lint: Run Rust linters (fmt + clippy; exclude Python as CI)
+## lint: Run Rust linters (fmt + clippy; the Python crate has its own clippy command, as in CI)
 lint:
-	cargo fmt --all --check && cargo clippy --workspace --all-targets --exclude relate-python -- -D warnings
+	cargo fmt --all --check && cargo clippy --workspace --all-targets --exclude relate-python -- -D warnings && cargo clippy -p relate-python --all-targets -- -D warnings
 
 ## verify-local: Run the verification gates live on main, cheapest first
 ##   (scripts/verify-local.sh; WITH_CLIPPY=1 adds the workspace lint;
