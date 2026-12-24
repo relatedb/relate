@@ -274,6 +274,13 @@ a WHERE-passing entity ranked below the raw top-k still enters. A
 constraint the index definition already implies (its own labels or types)
 restricts nothing, so such patterns keep the unrestricted window. Every
 row of a kept entity rides along: the window counts entities, not rows.
+The bounds themselves follow the `RETURN`/`WITH` page-bounds rule at
+validation: each must be a constant expression — a literal, a constant
+expression or a parameter — and any variable reference (a pattern binding,
+an incoming `WITH`/`VALUE` name, the search binding itself) or graph
+pattern is rejected with `NonConstantExpression` (ADR-1043). The bound's
+*value* keeps its run-time rule: a non-negative INTEGER, judged when the
+window is stated.
 
 #### Hybrid search (COMBINE, preview)
 

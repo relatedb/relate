@@ -2,16 +2,21 @@
 //! the entities the whole MATCH statement keeps — for every pattern shape,
 //! both index kinds — plus the inner WHERE's entity-membership predicates
 //! and the still-populating rejection of an index the open transaction
-//! created. The complex-pattern shapes themselves are pinned in
+//! created. The bounds themselves are page bounds (ADR-1043): a variable
+//! read in LIMIT/SKIP is the 42N28 constant-ness rejection, and the
+//! literal, constant-expression and parameter spellings still answer. The
+//! complex-pattern shapes themselves are pinned in
 //! `search_complex_patterns.rs`; the per-property filter forms in
 //! `cip_240_search_filters.rs`.
+
+use std::collections::BTreeMap;
 
 use crate::common;
 
 use common::fixtures::connection;
-use common::rows::{err_text, first_column_strings};
+use common::rows::{assert_ce_rejection, err_text, first_column_strings, run, run_with_params};
 
-use relate::Value;
+use relate::{PreviewFeature, Value};
 
 /// The corpus the acceptance suites' claim rows use: a two-label vector
 /// index whose best raw hits are the two distractors, and a constrained
@@ -507,4 +512,168 @@ fn a_null_pre_bound_binding_matches_nothing() {
         .collect();
     names.sort();
     assert_eq!(names, vec!["alpha".to_string(), "beta".to_string()]);
+}
+
+/// The window-bounds fixture seeder: a one-person fulltext index — the
+/// bound rejections fire at validation (the corpus only needs SKIP to be
+/// legal, so the index is fulltext), and the accepted constant spellings
+/// answer exactly one survivor. The canonical runner names the statement
+/// on failure.
+fn seed_bios(mut c: relate::Connection) -> relate::Connection {
+    run(
+        &mut c,
+        "CREATE FULLTEXT INDEX personBios FOR (p:Person) ON EACH [p.bio]",
+    );
+    run(
+        &mut c,
+        "CREATE (:Person {name: 'Alice', bio: 'quiet scholar'})",
+    );
+    c
+}
+
+/// A window bound that reads a variable — one this MATCH's own pattern
+/// binds, or a name an earlier `WITH` introduced — is the page-bounds
+/// constant-ness rejection (42N28): the executor states one window per
+/// round, so no per-row bound is admitted under any shape.
+#[test]
+fn a_window_bound_reading_a_variable_is_rejected() {
+    let mut c = seed_bios(connection());
+    for (query, suffix) in [
+        (
+            "MATCH (seed:Person), (p:Person) \
+             SEARCH p IN (FULLTEXT INDEX personBios FOR 'quiet scholar' LIMIT seed.w) \
+             RETURN p.name AS name",
+            "NonConstantExpression: LIMIT must be a non-negative integer constant",
+        ),
+        (
+            "MATCH (seed:Person), (p:Person) \
+             SEARCH p IN (FULLTEXT INDEX personBios FOR 'quiet scholar' SKIP seed.w LIMIT 1) \
+             RETURN p.name AS name",
+            "NonConstantExpression: SKIP must be a non-negative integer constant",
+        ),
+        (
+            "MATCH (seed:Person) WITH seed.name AS q \
+             MATCH (p:Person) \
+             SEARCH p IN (FULLTEXT INDEX personBios FOR 'quiet scholar' LIMIT q) \
+             RETURN p.name AS name",
+            "NonConstantExpression: LIMIT must be a non-negative integer constant",
+        ),
+        (
+            "MATCH (seed:Person) WITH seed.name AS q \
+             MATCH (p:Person) \
+             SEARCH p IN (FULLTEXT INDEX personBios FOR 'quiet scholar' SKIP q LIMIT 1) \
+             RETURN p.name AS name",
+            "NonConstantExpression: SKIP must be a non-negative integer constant",
+        ),
+    ] {
+        assert_ce_rejection(&mut c, query, suffix, "SyntaxError");
+    }
+}
+
+/// A `VALUE` definition is a binding, not a constant: a window bound that
+/// reads one is the same 42N28 rejection. The shape needs the gql-value
+/// preview opt-in; the window rule itself is unchanged by the gate.
+#[test]
+fn a_window_bound_reading_a_value_definition_is_rejected() {
+    let mut c = seed_bios(common::fixtures::gated_connection(&[
+        PreviewFeature::GqlValue,
+    ]));
+    for (query, suffix) in [
+        (
+            "VALUE w = 1 \
+             MATCH (p:Person) \
+             SEARCH p IN (FULLTEXT INDEX personBios FOR 'quiet scholar' LIMIT w) \
+             RETURN p.name AS name",
+            "NonConstantExpression: LIMIT must be a non-negative integer constant",
+        ),
+        (
+            "VALUE w = 1 \
+             MATCH (p:Person) \
+             SEARCH p IN (FULLTEXT INDEX personBios FOR 'quiet scholar' SKIP w LIMIT 1) \
+             RETURN p.name AS name",
+            "NonConstantExpression: SKIP must be a non-negative integer constant",
+        ),
+    ] {
+        assert_ce_rejection(&mut c, query, suffix, "SyntaxError");
+    }
+}
+
+/// The constant spellings a `LIMIT` window bound admits on the vector
+/// index — a literal, a constant expression, and a parameter, the same
+/// three the RETURN/WITH page bounds admit — each paging the unified
+/// window exactly as the literal twin does. The vector index ranks
+/// exactly (cosine over fixed embeddings), so the kept entities are
+/// named.
+#[test]
+fn vector_window_constant_bounds_still_answer() {
+    let mut c = connection();
+    run(
+        &mut c,
+        "CREATE VECTOR INDEX rankedVec FOR (n:N) ON n.embedding",
+    );
+    run(
+        &mut c,
+        "CREATE (:N {name: 'best', embedding: [1.0, 0.0]}), \
+                (:N {name: 'second', embedding: [0.99, 0.01]}), \
+                (:N {name: 'third', embedding: [0.8, 0.6]})",
+    );
+    for query in [
+        "MATCH (n:N) \
+         SEARCH n IN (VECTOR INDEX rankedVec FOR [1.0, 0.0] LIMIT 1) \
+         RETURN n.name AS name",
+        "MATCH (n:N) \
+         SEARCH n IN (VECTOR INDEX rankedVec FOR [1.0, 0.0] LIMIT 0 + 1) \
+         RETURN n.name AS name",
+    ] {
+        assert_eq!(
+            first_column_strings(&run(&mut c, query)),
+            ["best"],
+            "{query}"
+        );
+    }
+    for (k, expected) in [(1, vec!["best"]), (2, vec!["best", "second"])] {
+        let result = run_with_params(
+            &mut c,
+            "MATCH (n:N) \
+             SEARCH n IN (VECTOR INDEX rankedVec FOR [1.0, 0.0] LIMIT $k) \
+             RETURN n.name AS name",
+            BTreeMap::from([("k".to_string(), Value::Int(k))]),
+        );
+        let mut names = first_column_strings(&result);
+        names.sort();
+        assert_eq!(names, expected, "LIMIT $k with k = {k}");
+    }
+}
+
+/// The constant spellings a `SKIP` window bound admits on a fulltext
+/// index (SKIP is fulltext-only) — a constant expression and a
+/// parameter — paging the one survivor by the SKIP value.
+#[test]
+fn fulltext_window_constant_bounds_still_answer() {
+    let mut c = seed_bios(connection());
+    for (skip, params, expected) in [
+        ("SKIP 1 + 0", BTreeMap::new(), Vec::<String>::new()),
+        (
+            "SKIP $s",
+            BTreeMap::from([("s".to_string(), Value::Int(0))]),
+            vec!["Alice".to_string()],
+        ),
+        (
+            "SKIP $s",
+            BTreeMap::from([("s".to_string(), Value::Int(1))]),
+            Vec::<String>::new(),
+        ),
+    ] {
+        let query = format!(
+            "MATCH (p:Person) \
+             SEARCH p IN (FULLTEXT INDEX personBios FOR 'quiet scholar' {skip} LIMIT 1) \
+             RETURN p.name AS name"
+        );
+        let result = run_with_params(&mut c, &query, params);
+        assert_eq!(
+            first_column_strings(&result),
+            expected,
+            "{query} (params as listed)"
+        );
+    }
 }

@@ -139,3 +139,8 @@ implementation past all of that:
   supersedes this record's "the inner `WHERE` serves both kinds" line:
   a 2026-11 re-probe of live Neo4j split the predicate families by index kind —
   a fulltext window's inner `WHERE` is the match filter only.
+- [ADR-1043](./1043-search-window-constant-expression.md) replaces this
+  record's window-reads-pattern rejection (Decision 1's
+  `SearchClauseWindowReadsPattern`): the `SKIP`/`LIMIT` bounds follow the
+  projection shapes' constant-ness tier (`NonConstantExpression`), refusing
+  every variable read, not only a pattern binding.

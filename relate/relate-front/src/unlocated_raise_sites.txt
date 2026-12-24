@@ -26,7 +26,6 @@ validate/page_bounds.rs::check_page_constant | constructor: every caller locates
 validate/page_bounds.rs::check_page_negative | constructor: every caller locates the error (`at_node` or `.located`)
 validate/safe_mode.rs::safe_mode_violation | no reference counterpart: a Relate-specific limit or policy (safe mode)
 validate/scope/pattern_usage.rs::collect_element_usages | unreachable from parsed text: a hand-built AST only
-validate/search.rs::check_window_slot | constructor: every caller locates the error (`at_node` or `.located`) (the MATCH clause)
 validate/search.rs::validate_search_clause_rules | constructor: every caller locates the error (`at_node` or `.located`) (the MATCH clause)
 validate/self_reference.rs::self_reference_error | constructor: every caller locates the error (`at_node` or `.located`)
 validate/set_map_source.rs::non_map_source | constructor: every caller locates the error (`at_node` or `.located`)

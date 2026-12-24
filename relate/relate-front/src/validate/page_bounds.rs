@@ -6,6 +6,9 @@
 //! projection shapes apply both:
 //!
 //! - `RETURN` and `WITH` own both tiers ([`check_page_expr`]).
+//! - The SEARCH window slots own the constant-ness tier alone
+//!   ([`check_page_constant`], ADR-1043): their value domain stays the
+//!   executor's runtime window evaluation.
 //! - CIP-168's standalone page statement owns the negative rule alone
 //!   ([`check_page_negative`]): its corpus contract pins the runtime class
 //!   for a non-integer or non-constant bound, so it deliberately skips the
@@ -108,8 +111,9 @@ fn check_page_expr(expr: &Expr, what: &str) -> Result<(), EngineError> {
 }
 
 /// The constant-ness tier: a bound that references a variable or contains a
-/// graph pattern is not a constant (42N28).
-fn check_page_constant(expr: &Expr, what: &str) -> Result<(), EngineError> {
+/// graph pattern is not a constant (42N28). Also the SEARCH window slots'
+/// rule (`validate::search`).
+pub(super) fn check_page_constant(expr: &Expr, what: &str) -> Result<(), EngineError> {
     if expr_references_variables(expr)? {
         return Err(EngineError::semantic(
             ErrorKind::NonConstantExpression,

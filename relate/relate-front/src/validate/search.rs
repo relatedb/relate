@@ -7,10 +7,12 @@ use relate_model::Spanned;
 use relate_names::SmallName;
 
 use relate_error::{EngineError, ErrorKind};
-use relate_parser::{Clause, MatchClause, SearchClause, SearchKind};
+use relate_parser::{Clause, Expr, MatchClause, SearchClause, SearchKind};
 
-use crate::ast::collect::{bind_pattern_vars, collect_expr_variables, search_score_vars};
+use crate::ast::collect::{expr_mentions_variable, match_introduced_names};
 use crate::ast::search_spec::{walk_search_spec, SearchSlot};
+
+use super::static_literal::at_node;
 
 /// `<search clause>` rules that don't fit any existing generic
 /// scope tracker:
@@ -42,10 +44,12 @@ pub(crate) fn validate_search_clauses(clauses: &[Clause]) -> Result<(), EngineEr
         match clause {
             // A searching MATCH is the one arm this fold spells itself: the
             // SEARCH rules need the clause's own pattern variables *before*
-            // they enter the scope (the binding-reference and
-            // SCORE-conflict checks both test against them), while
-            // [`clause_introduced_names`] folds the pattern variables and the
-            // SCORE variable together.
+            // they enter the scope (the binding-reference check tests
+            // against them, and the SCORE inserts must see them there
+            // first), while [`clause_introduced_names`] unions the pattern
+            // variables and the SCORE variable together — so this arm
+            // consumes the same [`match_introduced_names`] split instead of
+            // re-deriving it.
             Clause::Match(
                 mc @ Spanned {
                     node:
@@ -56,15 +60,14 @@ pub(crate) fn validate_search_clauses(clauses: &[Clause]) -> Result<(), EngineEr
                     ..
                 },
             ) => {
-                let mut this_match_vars: IdentHashSet<SmallName> = IdentHashSet::default();
-                bind_pattern_vars(&mc.pattern, &mut this_match_vars);
-                validate_search_clause_rules(search, &this_match_vars, &scope)
+                let (this_match_vars, score_vars) = match_introduced_names(mc);
+                validate_search_clause_rules(search, &this_match_vars)
                     .map_err(|error| error.located(mc.span.0))?;
                 scope.extend(this_match_vars);
                 // The SCORE conflict, checked where the scope lifecycle lives: after
                 // this MATCH's own variables have entered the scope, one
                 // `insert` decides the conflict (and binds on win).
-                for sv in search_score_vars(mc) {
+                for sv in score_vars {
                     if !scope.insert(sv.clone()) {
                         return Err(EngineError::semantic(
                             ErrorKind::VariableAlreadyDefined,
@@ -86,12 +89,12 @@ pub(crate) fn validate_search_clauses(clauses: &[Clause]) -> Result<(), EngineEr
 /// (on the index) and the self-reference rules (the `FOR` query and the
 /// WEIGHT/CONSTANT controls, by slot) -- as one slot-tagged pass over the
 /// (possibly nested, CIP-278) source tree, the first violation in walk
-/// order stopping it. The SCORE-conflict check stays with the
+/// order stopping it. The window slots (LIMIT/SKIP) delegate to the
+/// page-bounds constant-ness tier. The SCORE-conflict check stays with the
 /// caller, which owns the scope lifecycle.
 fn validate_search_clause_rules(
     search: &SearchClause,
     this_match_vars: &IdentHashSet<SmallName>,
-    scope: &IdentHashSet<SmallName>,
 ) -> Result<(), EngineError> {
     if !this_match_vars.contains(&search.binding_var) {
         return Err(EngineError::semantic(
@@ -133,111 +136,112 @@ fn validate_search_clause_rules(
             }
             Ok(())
         },
-        // The self-reference rules, dispatched by slot: the search
-        // query (`FOR`), the WEIGHT/CONSTANT controls and the
-        // per-row `WITH ANALYZER` expression may reference any incoming
-        // variable but not the search clause's own binding variable
-        // (FulltextSearchAcceptance [59]/[60]). The inner WHERE is
-        // deliberately excluded -- its predicate shape is `binding
-        // variable . property` (or the binding variable itself), so it
-        // names the binding variable by design.
-        &mut |slot, expr| {
-            // One collection of the expression's variables serves every
-            // slot's policy; one match over the slot vocabulary decides
-            // it — the window slots delegate to their own named rule,
-            // the binding-reference slots yield their message and share
-            // the trailing check.
-            let mut vars = IdentHashSet::default();
-            collect_expr_variables(expr, &mut vars);
-            let message = match slot {
-                SearchSlot::InnerWhere => return Ok(()),
-                // The LIMIT and SKIP expressions read the input row, never
-                // a pattern binding: the executor states one window for a
-                // whole round, so a per-row window is rejected under every
-                // shape, not silently collapsed to the first row's.
-                SearchSlot::Limit => {
-                    return check_window_slot("LIMIT", &vars, this_match_vars, scope)
-                }
-                SearchSlot::Offset => {
-                    return check_window_slot("SKIP", &vars, this_match_vars, scope)
-                }
-                SearchSlot::For => "the search query cannot reference the binding variable",
-                SearchSlot::Weight | SearchSlot::Constant => {
-                    "the WEIGHT or CONSTANT expression may not depend on the search clause \
-                     binding variable"
-                }
-                SearchSlot::Analyzer => {
-                    "the analyzer expression may not depend on the search clause binding variable"
-                }
-            };
-            if vars.contains(&search.binding_var) {
-                return Err(EngineError::semantic(
-                    ErrorKind::SelfReferencingSearch,
-                    format!("{message} '{}'", search.binding_var),
-                ));
-            }
-            Ok(())
+        // The per-slot expression rules, one named rule per family: the
+        // window slots (LIMIT/SKIP) state one window for a whole round, so
+        // they must be constant expressions (the page-bounds tier,
+        // ADR-1043); the self-reference family -- the search query (`FOR`),
+        // the WEIGHT/CONSTANT controls and the per-row `WITH ANALYZER`
+        // expression -- may read any incoming variable but not the clause's
+        // own binding variable. The inner WHERE is deliberately excluded --
+        // its predicate shape is `binding variable . property` (or the
+        // binding variable itself), so it names the binding variable by
+        // design.
+        &mut |slot, expr| match slot {
+            SearchSlot::InnerWhere => Ok(()),
+            SearchSlot::Limit => window_bound(expr, "LIMIT"),
+            SearchSlot::Offset => window_bound(expr, "SKIP"),
+            SearchSlot::For => self_reference_slot(
+                expr,
+                "the search query cannot reference the binding variable",
+                &search.binding_var,
+            ),
+            SearchSlot::Weight | SearchSlot::Constant => self_reference_slot(
+                expr,
+                "the WEIGHT or CONSTANT expression may not depend on the search clause \
+                 binding variable",
+                &search.binding_var,
+            ),
+            SearchSlot::Analyzer => self_reference_slot(
+                expr,
+                "the analyzer expression may not depend on the search clause binding variable",
+                &search.binding_var,
+            ),
         },
     )
 }
 
-/// The window rule (ADR-0678's split): a LIMIT or SKIP expression reads
-/// the input row, never a variable this MATCH's pattern newly binds —
-/// the executor states one window for a whole round, so a per-row window
-/// is rejected under every shape, not silently collapsed to the first
-/// row's. The reported name is the deterministic minimum of the reads
-/// (IdentHashSet iteration is process-random, ADR-0505 §4); the clause
-/// word comes with the caller.
-fn check_window_slot(
-    window: &str,
-    vars: &IdentHashSet<SmallName>,
-    this_match_vars: &IdentHashSet<SmallName>,
-    scope: &IdentHashSet<SmallName>,
+/// One window bound's rule (ADR-1043): the page-bounds constant-ness
+/// tier, located at the bound. The window states one round for a whole
+/// clause, so a bound that reads any variable -- a pattern binding, an
+/// incoming `WITH`/`VALUE` name, or the search binding itself -- or a
+/// graph pattern is the 42N28 rejection, never silently collapsed to
+/// the first row's window.
+fn window_bound(expr: &Expr, what: &str) -> Result<(), EngineError> {
+    at_node(expr, super::page_bounds::check_page_constant(expr, what))
+}
+
+/// One self-reference slot's rule (FulltextSearchAcceptance [59]/[60]):
+/// the expression may reference any incoming variable but not the
+/// search clause's own binding variable — the canonical outer-variable
+/// reach ([`crate::ast::collect::expr_mentions_variable`], the same
+/// question the searching MATCH's score-half classification asks),
+/// located at the offending expression like every slot rule.
+fn self_reference_slot(
+    expr: &Expr,
+    message: &str,
+    binding_var: &SmallName,
 ) -> Result<(), EngineError> {
-    let newly_bound = |var: &SmallName| this_match_vars.contains(var) && !scope.contains(var);
-    if let Some(var) = vars.iter().filter(|v| newly_bound(v)).min() {
-        return Err(EngineError::semantic(
-            ErrorKind::SyntaxError,
-            format!(
-                "SearchClauseWindowReadsPattern: the {window} expression \
-                 may not depend on the pattern variable '{var}'"
-            ),
-        ));
+    if !expr_mentions_variable(expr, binding_var) {
+        return Ok(());
     }
-    Ok(())
+    at_node(
+        expr,
+        Err(EngineError::semantic(
+            ErrorKind::SelfReferencingSearch,
+            format!("{message} '{binding_var}'"),
+        )),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A window expression (LIMIT or SKIP) reading a pattern variable is
+    /// A window expression (LIMIT or SKIP) reading a variable is
     /// rejected: the executor states one window per round, so a per-row
-    /// window is refused at validation under every shape.
+    /// window is refused at validation under every shape — the
+    /// RETURN/WITH page-bounds constant-ness tier (42N28).
     #[test]
     fn a_window_reading_a_pattern_variable_is_rejected() {
         // Live Neo4j 2026.10.1 rejects the same LIMIT reads with 42N28
         // ("only statically inferrable patterns and variables are allowed
         // in 'LIMIT'"); the SKIP slot carries the same rule — a per-row
         // SKIP would page each row's window differently.
-        for query in [
-            "MATCH (m:Movie) \
-             SEARCH m IN (FULLTEXT INDEX ft FOR 'x' LIMIT toInteger(m.keep)) \
-             RETURN m",
-            "MATCH (m:Movie)-[]->() \
-             SEARCH m IN (FULLTEXT INDEX ft FOR 'x' LIMIT toInteger(m.keep)) \
-             RETURN m",
-            "MATCH (m:Movie) \
-             SEARCH m IN (FULLTEXT INDEX ft FOR 'x' SKIP toInteger(m.keep) LIMIT 1) \
-             RETURN m",
+        for (query, text) in [
+            (
+                "MATCH (m:Movie) \
+                 SEARCH m IN (FULLTEXT INDEX ft FOR 'x' LIMIT toInteger(m.keep)) \
+                 RETURN m",
+                "NonConstantExpression: LIMIT must be a non-negative integer constant",
+            ),
+            (
+                "MATCH (m:Movie)-[]->() \
+                 SEARCH m IN (FULLTEXT INDEX ft FOR 'x' LIMIT toInteger(m.keep)) \
+                 RETURN m",
+                "NonConstantExpression: LIMIT must be a non-negative integer constant",
+            ),
+            (
+                "MATCH (m:Movie) \
+                 SEARCH m IN (FULLTEXT INDEX ft FOR 'x' SKIP toInteger(m.keep) LIMIT 1) \
+                 RETURN m",
+                "NonConstantExpression: SKIP must be a non-negative integer constant",
+            ),
         ] {
             let error =
                 crate::validate::validate_statement_tree(&relate_parser::parse(query).unwrap())
                     .unwrap_err();
-            assert!(
-                error.to_string().contains("SearchClauseWindowReadsPattern"),
-                "{query}: {error}"
-            );
+            assert_eq!(error.kind(), ErrorKind::NonConstantExpression, "{query}");
+            assert_eq!(error.to_string(), text, "{query}");
         }
     }
 

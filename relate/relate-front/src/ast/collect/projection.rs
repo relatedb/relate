@@ -10,7 +10,7 @@ use relate_names::SmallName;
 
 use crate::ident_hash::{IdentBuildHasher, IdentHashMap, IdentHashSet};
 
-use relate_parser::{Clause, PatternElement, PatternPath, ReturnItem};
+use relate_parser::{Clause, MatchClause, PatternElement, PatternPath, ReturnItem};
 
 use crate::ast::naming::{effective_name, item_variable};
 use crate::show_columns::{catalog_output_names, is_catalog_clause};
@@ -192,10 +192,9 @@ pub(crate) fn clause_introduced_names(clause: &Clause) -> IdentHashSet<SmallName
     let mut names = IdentHashSet::default();
     match clause {
         Clause::Match(mc) => {
-            bind_pattern_vars(&mc.pattern, &mut names);
-            for sv in search_score_vars(mc) {
-                names.insert(sv.clone());
-            }
+            let (pattern, score) = match_introduced_names(mc);
+            names = pattern;
+            names.extend(score);
         }
         Clause::With(wc) => {
             names = projected_names(&wc.items, &IdentHashSet::default());
@@ -221,4 +220,20 @@ pub(crate) fn clause_introduced_names(clause: &Clause) -> IdentHashSet<SmallName
         _ => {}
     }
     names
+}
+
+/// A MATCH clause's introduced names, split the way its scope order needs
+/// them: the pattern's own bindings first, then the SEARCH clause's SCORE
+/// aliases. The one derivation of the pair — [`clause_introduced_names`]
+/// unions both halves, and [`crate::validate::search`]'s searching-MATCH
+/// arm checks the binding reference against the pattern half before
+/// staging the score inserts on it (a score alias never satisfies the
+/// binding-variable reference).
+pub(crate) fn match_introduced_names(
+    mc: &MatchClause,
+) -> (IdentHashSet<SmallName>, Vec<SmallName>) {
+    let mut pattern = IdentHashSet::default();
+    bind_pattern_vars(&mc.pattern, &mut pattern);
+    let score = search_score_vars(mc).cloned().collect();
+    (pattern, score)
 }

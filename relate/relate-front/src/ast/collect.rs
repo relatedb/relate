@@ -657,7 +657,8 @@ pub(crate) use chain::{
     stage_chain, union_arms, union_chain, union_links, walk_statement_scoped, StagePos, UnionKind,
 };
 pub(crate) use projection::{
-    clause_introduced_names, clause_node_names, project_with, projected_names, projected_node_scope,
+    clause_introduced_names, clause_node_names, match_introduced_names, project_with,
+    projected_names, projected_node_scope,
 };
 pub(crate) use scoped::{walk_expr_scoped, BinderStack, ScopedExprVisitor};
 
