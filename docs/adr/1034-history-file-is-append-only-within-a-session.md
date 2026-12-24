@@ -5,7 +5,7 @@ claim: ba3a669804427d55142df2c8e402ad8445f1625d
 date: 2026-12-23
 deciders: Relate maintainers
 name: 1034-history-file-is-append-only-within-a-session
-status: proposed
+status: accepted
 status_note: replaces one sentence of ADR-0945 section 7
 tags:
   - cli
