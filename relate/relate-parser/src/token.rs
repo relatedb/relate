@@ -868,8 +868,8 @@ declare_keywords! {
 /// Keyword names need quotes even in positions that accept them bare (a
 /// property key after `.`, a label or relationship type per ADR-0169) because
 /// the same spelling is a keyword in the positions that call
-/// [`TokenType::is_ident_like`] — a variable, alias, map key, or the
-/// `ON (n.prop)` property name of `CREATE INDEX` — so the unquoted form
+/// [`TokenType::is_ident_like`] — a variable, alias, map key, or
+/// `property_exists`'s bare second argument — so the unquoted form
 /// would not parse everywhere. Quoting every keyword keeps one rendered
 /// statement runnable in every position instead of deciding per site.
 pub fn identifier_needs_quotes(name: &str) -> bool {

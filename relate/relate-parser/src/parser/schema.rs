@@ -133,23 +133,12 @@ impl<'a> Parser<'a> {
     /// `ON (n.prop1, n.prop2, ...)` / paren-less single-property `ON
     /// n.prop`.
     pub(super) fn parse_on_property_list(&mut self) -> ParseResult<Vec<SmallName>> {
-        let paren = self.peek_type() == TokenType::LeftParen;
-        if paren {
-            self.next_token();
+        if self.peek_type() != TokenType::LeftParen {
+            return Ok(vec![self.parse_dotted_property_name("property name")?]);
         }
-        let mut properties = Vec::new();
-        loop {
-            self.next_token(); // variable name (skip)
-            self.expect(TokenType::Dot)?;
-            properties.push(self.parse_bare_property_key_name("property name")?);
-            if !paren || self.peek_type() != TokenType::Comma {
-                break;
-            }
-            self.next_token();
-        }
-        if paren {
-            self.expect(TokenType::RightParen)?;
-        }
+        self.next_token();
+        let properties = self.parse_dotted_property_list()?;
+        self.expect(TokenType::RightParen)?;
         Ok(properties)
     }
 
@@ -157,28 +146,26 @@ impl<'a> Parser<'a> {
     /// of plain property references -- Neo4j's actual grammar is narrower
     /// than the proposal's own `EACH <expression>` text (Deviation: no general
     /// expressions, e.g. `p.title + p.abstract`, are accepted), and the
-    /// list may never be empty.
-    pub(super) fn parse_on_each_bracket_list(&mut self) -> ParseResult<Vec<SmallName>> {
+    /// list may never be empty. `clause` is the spelling of the clause the
+    /// list belongs to (`ON EACH`, or `WITH` for the vector filter list);
+    /// the empty-list and duplicate-property errors name it.
+    pub(super) fn parse_bracket_property_list(
+        &mut self,
+        clause: &str,
+    ) -> ParseResult<Vec<SmallName>> {
         self.expect(TokenType::LeftBracket)?;
         if self.peek_type() == TokenType::RightBracket {
-            return Err(self.error("InvalidSyntax: ON EACH requires at least one property"));
+            return Err(self.error(format!(
+                "InvalidSyntax: {clause} requires at least one property"
+            )));
         }
-        let mut properties = Vec::new();
-        loop {
-            self.next_token(); // variable name (skip)
-            self.expect(TokenType::Dot)?;
-            properties.push(self.parse_bare_property_key_name("property name")?);
-            if self.peek_type() != TokenType::Comma {
-                break;
-            }
-            self.next_token();
-        }
+        let properties = self.parse_dotted_property_list()?;
         self.expect(TokenType::RightBracket)?;
         let mut seen = std::collections::HashSet::new();
         for p in &properties {
             if !seen.insert(p.clone()) {
                 return Err(self.error(format!(
-                    "IndexWithDuplicatedTokens: duplicate property '{p}' in ON EACH list"
+                    "IndexWithDuplicatedTokens: duplicate property '{p}' in {clause} list"
                 )));
             }
         }
@@ -503,7 +490,7 @@ impl<'a> Parser<'a> {
             }
             OnTargetForm::EachBracketList => {
                 self.next_token(); // consume EACH
-                (self.parse_on_each_bracket_list()?, true)
+                (self.parse_bracket_property_list("ON EACH")?, true)
             }
             OnTargetForm::PropertyList => (self.parse_on_property_list()?, false),
         };
@@ -512,11 +499,10 @@ impl<'a> Parser<'a> {
         // clause listing additional filtering properties, positioned
         // between `ON` and `OPTIONS`. Reuses the `ON EACH [...]`
         // bracket-list parser, which already rejects an empty list (CF3)
-        // and duplicate properties within the list (CF8) with exactly the
-        // shape this clause needs.
+        // and duplicate properties within the list (CF8), naming `WITH`.
         let with_properties = if kind == IndexKind::Vector && self.peek_type() == TokenType::WITH {
             self.next_token(); // consume WITH
-            self.parse_on_each_bracket_list()?
+            self.parse_bracket_property_list("WITH")?
         } else {
             Vec::new()
         };
@@ -574,11 +560,7 @@ impl<'a> Parser<'a> {
         self.expect(TokenType::Colon)?;
         let label = self.parse_label_name()?;
         self.expect(TokenType::LeftParen)?;
-        let mut properties = vec![self.parse_bare_property_key_name("property name")?];
-        while self.peek_type() == TokenType::Comma {
-            self.next_token();
-            properties.push(self.parse_bare_property_key_name("property name")?);
-        }
+        let properties = self.parse_property_key_list()?;
         self.expect(TokenType::RightParen)?;
         Ok((label, properties))
     }
