@@ -228,4 +228,11 @@ st=$?
 printf '%s\n' "$msg" | grep -q 'neither GNU nor BSD time(1)'; \
 	tap_check "the failure names the timing tool" $?
 
+# The refusal text carries the message alone: the exit status is the first
+# die() argument and never part of the printed line.
+tap_run_capture "$sandbox/nobin.out" "$sandbox/nobin.err" -- run_with time-gnu \
+	"$sandbox/bin/does-not-exist" 1 "$sandbox/out-nobin"
+[ "$tap_status" -eq 2 ] && [ "$(cat "$sandbox/nobin.err")" = "load-perf: no executable binary at $sandbox/bin/does-not-exist" ]; \
+	tap_check "a refusal prints the message without the exit status" $?
+
 tap_done

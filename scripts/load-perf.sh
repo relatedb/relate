@@ -40,8 +40,10 @@ METRICS="execute_ms wall user sys rss_kb"
 # The one refusal shape for every start-up refusal: named message, stderr,
 # status — one spelling of the policy.
 die() { # $1 = exit status, $2.. = message
+	rc=$1
+	shift
 	echo "load-perf: $*" >&2
-	exit "$1"
+	exit "$rc"
 }
 
 [ -x "$BIN" ] || die 2 "no executable binary at $BIN"
