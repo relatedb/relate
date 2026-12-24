@@ -26,8 +26,8 @@ const CONCLUDE_REFUSAL: &str =
 /// conclusion of the chain a [`validate_query_with_env`] walk validates
 /// — stated once by each entry, never re-derived mid-chain:
 ///
-/// - [`ConcludingScope::Judged`] — a planned statement's chain (its
-///   final clause is the query's own conclusion; live Neo4j refuses
+/// - [`ConcludingScope::Judged`] — a planned statement's chain (each stage's
+///   last part, whether followed by `NEXT` or final; live Neo4j refuses
 ///   "Query cannot conclude with CALL … a unit subquery call …") and a
 ///   `WHEN`/`ELSE` arm body's (its return/update discipline, the
 ///   arm-class round's live probes);
@@ -48,6 +48,37 @@ pub(crate) enum ConcludingScope {
     Judged,
     Body,
     Expression,
+}
+
+impl ConcludingScope {
+    /// Enforce the conclude rule for one part's last clause within a stage:
+    /// - `Judged`: refuses feeding clauses on every part and result-returning,
+    ///   unbatched `CALL { … }` on the stage's last part (every stage, whether
+    ///   followed by `NEXT` or final).
+    /// - `Body`: refuses feeding clauses on every part; exporting `CALL { … }`
+    ///   stays legal inside a `CALL` body and on earlier `UNION` arms.
+    /// - `Expression`: the conclude rule stands down.
+    fn refuse_part_conclusion(
+        self,
+        last_clause: Option<&Clause>,
+        is_last_part: bool,
+    ) -> Result<()> {
+        let Some(clause) = last_clause else {
+            return Ok(());
+        };
+        let refused = match self {
+            Self::Expression => false,
+            Self::Body => crate::clause_kind::clause_feeds_stream(clause),
+            Self::Judged => {
+                crate::clause_kind::clause_feeds_stream(clause)
+                    || (is_last_part && crate::clause_kind::clause_is_result_subquery(clause))
+            }
+        };
+        if refused {
+            return Err(Error::syntax(CONCLUDE_REFUSAL));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,7 +305,8 @@ fn validate_stage_with_env(
     }
     let mut write_behind = WriteHistory::empty();
     let mut stage_prov: Option<ProvEnv> = seed.scope.safe_mode.as_ref().map(|_| ProvEnv::new());
-    for part in &query.parts {
+    let last_part_idx = query.parts.len() - 1;
+    for (part_idx, part) in query.parts.iter().enumerate() {
         let mut part_scope = seed.scope.clone();
         part_scope.advance_value_defs(&part.value_defs, is_write_procedure)?;
         let (part_writes, part_prov) = super::validate_clauses_with_env(
@@ -287,14 +319,7 @@ fn validate_stage_with_env(
         if let (Some(acc), Some(p)) = (&mut stage_prov, part_prov) {
             join_prov_envs(acc, p);
         }
-        if concluding != ConcludingScope::Expression
-            && part
-                .clauses
-                .last()
-                .is_some_and(crate::clause_kind::clause_feeds_stream)
-        {
-            return Err(Error::syntax(CONCLUDE_REFUSAL));
-        }
+        concluding.refuse_part_conclusion(part.clauses.last(), part_idx == last_part_idx)?;
     }
     // This stage's output columns, computed from the unrewritten parts. The
     // stage's own incoming scope seeds the computation: a bare `RETURN *`
@@ -370,12 +395,7 @@ pub(crate) fn validate_query_with_provenance(
                 concluding,
             )
         }
-        None => {
-            if concluding == ConcludingScope::Judged {
-                refuse_concluding_result_subquery(query)?;
-            }
-            Ok(outputs)
-        }
+        None => Ok(outputs),
     }
 }
 
@@ -396,20 +416,6 @@ pub(crate) fn refuse_value_const_rebind_before_next(
             continue;
         }
         crate::binding::refuse_value_const_rebind(value, &item.output_name(index), &item.expr)?;
-    }
-    Ok(())
-}
-
-/// The conclude rule's subquery arm: the final stage's last part — the
-/// query's own last clause — may not be a result-returning, unbatched
-/// `CALL { … }` ([`clause_is_result_subquery`]'s one body-dependent
-/// fact); a unit subquery call, a batched call, a procedure call and
-/// every clause another clause follows stay legal, the feeding family
-/// having been refused by the per-part check already.
-fn refuse_concluding_result_subquery(query: &Query) -> Result<()> {
-    let concluding = query.final_stage_concluding_clauses().last();
-    if concluding.is_some_and(crate::clause_kind::clause_is_result_subquery) {
-        return Err(Error::syntax(CONCLUDE_REFUSAL));
     }
     Ok(())
 }
