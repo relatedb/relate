@@ -31,7 +31,11 @@ pub(crate) fn group_text(g: &Option<String>) -> &str {
     g.as_deref().unwrap_or("")
 }
 
+/// The name half of a `name:spec` cell with the whitespace around it removed
+/// (`name : string` names the property `name`), or `None` when nothing is
+/// left. Interior spaces stay as written.
 pub(crate) fn non_empty_name(name: &str) -> Option<&str> {
+    let name = name.trim();
     (!name.is_empty()).then_some(name)
 }
 
@@ -440,6 +444,7 @@ impl BaseType {
             Some(base) => (base, true),
             None => (spec, false),
         };
+        let base = base.trim_end();
         let family = if is_vector_token(base) {
             Self::Vector
         } else if is_point_token(base) {
@@ -523,11 +528,11 @@ pub(crate) fn parse_column(field: &str) -> Result<Column, String> {
         }
         None => return Err(unsupported_type(field, spec)),
     };
-    if name.is_empty() {
+    let Some(name) = non_empty_name(name) else {
         return Err(format!(
             "'{field}': a typed property needs a name before ':'"
         ));
-    }
+    };
     Ok(Column::Prop {
         name: name.to_string(),
         spec: Some(prop_spec),
@@ -546,6 +551,64 @@ pub(crate) fn looks_like_header(fields: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whitespace_around_the_colon_is_not_part_of_the_name() {
+        let prop = |name: &str, spec| Column::Prop {
+            name: name.into(),
+            spec: Some(spec),
+        };
+        assert_eq!(
+            parse_column("name : string"),
+            Ok(prop("name", PropSpec::Scalar(ScalarType::String)))
+        );
+        assert_eq!(
+            parse_column("tags : string[]"),
+            Ok(prop("tags", PropSpec::Array(ScalarType::String)))
+        );
+        assert_eq!(
+            parse_column("tags:string []"),
+            Ok(prop("tags", PropSpec::Array(ScalarType::String)))
+        );
+        assert_eq!(
+            parse_column("name : string"),
+            parse_column("name:string"),
+            "a spaced colon reads like the unspaced header"
+        );
+        assert_eq!(
+            parse_column(" name :ID"),
+            Ok(Column::Id {
+                name: Some("name".into()),
+                group: None
+            })
+        );
+        match parse_column("x : point").unwrap() {
+            Column::Prop { name, spec } => {
+                assert_eq!(name, "x");
+                assert!(matches!(spec, Some(PropSpec::Point(_))));
+            }
+            other => panic!("expected a point property, got {other:?}"),
+        }
+        assert!(looks_like_header(&["tags:string []".to_string()]));
+    }
+
+    #[test]
+    fn an_interior_space_in_a_name_stays_as_written() {
+        assert_eq!(
+            parse_column("first name : string"),
+            Ok(Column::Prop {
+                name: "first name".into(),
+                spec: Some(PropSpec::Scalar(ScalarType::String)),
+            })
+        );
+    }
+
+    #[test]
+    fn a_blank_name_before_the_colon_is_refused() {
+        assert!(parse_column("  : string")
+            .unwrap_err()
+            .contains("needs a name"));
+    }
 
     #[test]
     fn the_unsupported_type_error_lists_every_scalar_type_the_help_does() {
