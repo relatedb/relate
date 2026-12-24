@@ -271,6 +271,9 @@ pub(crate) struct Scope {
     /// Present iff safe mode is enabled (ADR-1009): tracks per-binding entity
     /// provenance through the exact same scope transitions as `env`.
     pub(crate) safe_mode: Option<safe_mode::ProvEnv>,
+    /// Whether an enclosing expression subquery has already passed the
+    /// full-tree write sweep ([`super::write::SubqueryWriteGate`]).
+    pub(crate) subquery_write_gate: super::write::SubqueryWriteGate,
 }
 
 impl Scope {
@@ -285,6 +288,7 @@ impl Scope {
         imports: crate::agg::Imports,
         value: ValueFacts,
         safe_mode: Option<safe_mode::ProvEnv>,
+        subquery_write_gate: super::write::SubqueryWriteGate,
     ) -> Self {
         Self {
             env,
@@ -292,13 +296,18 @@ impl Scope {
             shadowable: HashSet::new(),
             value,
             safe_mode,
+            subquery_write_gate,
         }
     }
 
     /// An expression-subquery body (`EXISTS`/`COUNT`/`COLLECT`): every outer
     /// name is an import, and the non-entity ones are shadowable — a VALUE
     /// binding excepted, by [`without_value_consts`]' one rule.
-    pub(crate) fn expression_body(env: Env, value: ValueFacts) -> Self {
+    pub(crate) fn expression_body(
+        env: Env,
+        value: ValueFacts,
+        subquery_write_gate: super::write::SubqueryWriteGate,
+    ) -> Self {
         let imports = env.keys().cloned().collect();
         let shadowable = without_value_consts(crate::binding::shadowable_imports(&env), &value);
         Self {
@@ -307,6 +316,7 @@ impl Scope {
             shadowable,
             value,
             safe_mode: None,
+            subquery_write_gate,
         }
     }
 
@@ -321,9 +331,14 @@ impl Scope {
     /// `path_shadow` is that variable: once the body scope is built it is
     /// dropped from every name table the scope carries
     /// ([`Self::drop_name`]).
-    fn comprehension_body(env: Env, value: ValueFacts, path_shadow: Option<&SmallName>) -> Self {
+    fn comprehension_body(
+        env: Env,
+        value: ValueFacts,
+        path_shadow: Option<&SmallName>,
+        subquery_write_gate: super::write::SubqueryWriteGate,
+    ) -> Self {
         let imports = env.keys().cloned().collect();
-        let mut scope = Self::stage(env, imports, value, None);
+        let mut scope = Self::stage(env, imports, value, None, subquery_write_gate);
         if let Some(name) = path_shadow {
             scope.drop_name(name);
         }
@@ -333,11 +348,16 @@ impl Scope {
     /// An `EXISTS`/`COUNT`/`COLLECT` body, by the spelling it was lowered from: a
     /// user-written subquery is an [`Self::expression_body`], a pattern
     /// comprehension's synthesized body a [`Self::comprehension_body`].
-    pub(crate) fn origin_body(env: Env, value: ValueFacts, origin: &SubqueryOrigin) -> Self {
+    pub(crate) fn origin_body(
+        env: Env,
+        value: ValueFacts,
+        origin: &SubqueryOrigin,
+        subquery_write_gate: super::write::SubqueryWriteGate,
+    ) -> Self {
         match origin {
-            SubqueryOrigin::Subquery => Self::expression_body(env, value),
+            SubqueryOrigin::Subquery => Self::expression_body(env, value, subquery_write_gate),
             SubqueryOrigin::Comprehension { path_shadow } => {
-                Self::comprehension_body(env, value, path_shadow.as_ref())
+                Self::comprehension_body(env, value, path_shadow.as_ref(), subquery_write_gate)
             }
         }
     }
@@ -645,7 +665,7 @@ impl Scope {
     }
 
     pub(crate) fn expr_ctx(&self) -> ExprCtx<'_> {
-        ExprCtx::new(&self.env, &self.value)
+        ExprCtx::new(&self.env, &self.value).with_subquery_write_gate(self.subquery_write_gate)
     }
 }
 
@@ -697,7 +717,13 @@ mod scope_projection_tests {
         value.insert_const("c".to_string()).unwrap();
         value.insert_const("d".to_string()).unwrap();
         value.insert_const("e".to_string()).unwrap();
-        let mut scope = Scope::stage(env, crate::agg::Imports::new(), value, None);
+        let mut scope = Scope::stage(
+            env,
+            crate::agg::Imports::new(),
+            value,
+            None,
+            crate::validate::write::SubqueryWriteGate::Pending,
+        );
 
         let mut projected = Env::new();
         projected.insert("c".to_string(), Binding::Value);

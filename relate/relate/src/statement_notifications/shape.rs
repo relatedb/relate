@@ -358,6 +358,17 @@ impl<'a> ProjectionSlice<'a> {
             .chain(self.where_clause)
             .collect()
     }
+
+    /// The clause's `ORDER BY`/`WHERE` subclause expressions when both the
+    /// projection list and the subclause list are non-empty; `None` when
+    /// there is nothing for a subclause-reference detector to scan.
+    fn non_empty_subclause(&self) -> Option<Vec<&'a Expr>> {
+        if self.items.is_empty() {
+            return None;
+        }
+        let subclause = self.subclause_exprs();
+        (!subclause.is_empty()).then_some(subclause)
+    }
 }
 
 fn projection_slice(clause: &relate_ir::Clause) -> Option<ProjectionSlice<'_>> {
@@ -398,10 +409,9 @@ pub(super) fn observe_projection(ctx: &mut ShapeCtx<'_>, clause: &relate_ir::Cla
     let Some(slice) = projection_slice(clause) else {
         return;
     };
-    if slice.items.is_empty() {
+    let Some(subclause) = slice.non_empty_subclause() else {
         return;
-    }
-    let subclause = slice.subclause_exprs();
+    };
     observe_ambiguous_references(ctx, slice.items, &subclause);
 }
 
@@ -413,11 +423,10 @@ pub(super) fn observe_projection(ctx: &mut ShapeCtx<'_>, clause: &relate_ir::Cla
 /// implicit grouping or `DISTINCT`, where the subclause cannot see the
 /// pre-projection scope.
 fn observe_complex_projection(ctx: &mut ShapeCtx<'_>, slice: &ProjectionSlice<'_>) {
-    if slice.items.is_empty() {
+    let Some(subclause) = slice.non_empty_subclause() else {
         return;
-    }
+    };
     if slice.distinct || slice.items.iter().any(|item| is_agg_expr(&item.expr)) {
-        let subclause = slice.subclause_exprs();
         observe_complex_references(ctx, slice.items, &subclause);
     }
 }

@@ -89,6 +89,7 @@ pub(crate) struct ExprCtx<'a> {
     /// the projected row, so its own pattern declares them afresh
     /// ([`crate::agg::SubclauseScope::row_dropped`]).
     row_dropped: &'a [String],
+    subquery_write_gate: crate::validate::write::SubqueryWriteGate,
 }
 
 impl<'a> ExprCtx<'a> {
@@ -97,6 +98,17 @@ impl<'a> ExprCtx<'a> {
             env,
             value,
             row_dropped: &[],
+            subquery_write_gate: crate::validate::write::SubqueryWriteGate::Pending,
+        }
+    }
+
+    pub(crate) fn with_subquery_write_gate(
+        self,
+        subquery_write_gate: crate::validate::write::SubqueryWriteGate,
+    ) -> Self {
+        ExprCtx {
+            subquery_write_gate,
+            ..self
         }
     }
 
@@ -150,6 +162,7 @@ impl<'a> ExprCtx<'a> {
             env: &env,
             value: &value,
             row_dropped: &row_dropped,
+            subquery_write_gate: self.subquery_write_gate,
         })
     }
 
@@ -366,7 +379,7 @@ fn is_known_function(name: &str) -> bool {
 /// VALUE facts' boundary advance, the conclude rule, the `NEXT` seeding —
 /// governs it exactly as it governs a planned statement.
 fn check_subquery_expression(
-    scope: crate::validate::Scope,
+    mut scope: crate::validate::Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     query: &relate_ir::Query,
 ) -> Result<Vec<String>> {
@@ -376,6 +389,8 @@ fn check_subquery_expression(
     let imported: Vec<String> = scope.imports.iter().cloned().collect();
     reject_projection_shadowing(query, &imported)?;
     reject_binding_shadowing(query, &scope.env)?;
+    let gate = scope.subquery_write_gate;
+    scope.subquery_write_gate = crate::validate::write::SubqueryWriteGate::Verified;
     let seed = StageSeed::expression_body(scope);
     let persistent: Vec<String> = seed
         .scope
@@ -385,7 +400,17 @@ fn check_subquery_expression(
         .cloned()
         .collect();
     let scoped_query = query_with_persistent_imports(query, &persistent);
-    crate::validate::write::reject_subquery_expression_body(&scoped_query, is_write_procedure)?;
+    match gate {
+        crate::validate::write::SubqueryWriteGate::Pending => {
+            crate::validate::write::reject_subquery_expression_body(
+                &scoped_query,
+                is_write_procedure,
+            )?;
+        }
+        crate::validate::write::SubqueryWriteGate::Verified => {
+            crate::validate::write::reject_subquery_expression_finish(&scoped_query)?;
+        }
+    }
     validate_query_with_env(
         &scoped_query,
         seed,
@@ -568,6 +593,7 @@ fn check_expr_ctx(
                 ctx.subquery_body_env(),
                 ctx.value_facts(),
                 origin,
+                ctx.subquery_write_gate,
             );
             let names = check_subquery_expression(body, is_write_procedure, query)?;
             if matches!(expr, Expr::CollectSubquery { .. }) && names.len() != 1 {

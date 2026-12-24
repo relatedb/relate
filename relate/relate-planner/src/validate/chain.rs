@@ -109,6 +109,7 @@ impl StageSeed {
                 crate::agg::Imports::new(),
                 super::ValueFacts::Unenclosed,
                 safe_mode.then(ProvEnv::new),
+                super::write::SubqueryWriteGate::Pending,
             ),
             names: Vec::new(),
             scope_clause: ScopeClause::None,
@@ -128,7 +129,13 @@ impl StageSeed {
     ) -> Self {
         let imports = env.keys().cloned().collect();
         Self {
-            scope: Scope::stage(env, imports, value, safe_mode),
+            scope: Scope::stage(
+                env,
+                imports,
+                value,
+                safe_mode,
+                super::write::SubqueryWriteGate::Pending,
+            ),
             names,
             scope_clause,
             write_history: WriteHistory::empty(),
@@ -153,6 +160,7 @@ impl StageSeed {
                 imports,
                 outer.value.clone(),
                 outer.safe_mode.clone(),
+                outer.subquery_write_gate,
             ),
             ..Self::statement()
         }
