@@ -37,11 +37,16 @@ error returns the same text `Query` reports. See
 Cells arrive as typed Go values (`int64`, `string`, `relate.Node`,
 `relate.Date`, …) decoded through the C ABI's value walker, and parameters
 are bound through its typed builder, so integers stay lossless and no JSON
-crosses the boundary. A failed statement is a `*relate.Error` with the
+crosses the boundary. A UUID result (ADR-0747) decodes to its canonical
+lowercase hyphenated `string` (Go's stdlib has no UUID type). The params
+builder has no UUID putter: a UUID-shaped `string` binds `STRING`, and
+`uuid($p)` in the statement builds the UUID kind from that text. A failed statement is a `*relate.Error` with the
 engine's `Code`, `GQLStatus`, `Stage` and `Retryable`, so a retry loop branches
 on the typed flag rather than on message text.
 Examples: [`examples/params_and_values.go`](examples/params_and_values.go)
-(typed parameters and cells) and [`examples/errors.go`](examples/errors.go)
+(typed parameters and cells — including a UUID result decoded to its
+canonical lowercase string, a UUID-shaped string parameter staying `STRING`,
+and `uuid($p)` building the UUID kind, ADR-0747) and [`examples/errors.go`](examples/errors.go)
 (typed errors).
 `cmd/fraud-loadtest` and `cmd/identity-loadtest` run the dataset
 load-test mix through this client ([`docs/datasets.md`](../../datasets.md)).

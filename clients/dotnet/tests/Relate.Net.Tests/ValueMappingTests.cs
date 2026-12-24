@@ -179,6 +179,22 @@ public class ValueMappingTests
     }
 
     [Fact]
+    public void Uuids_MapToGuid()
+    {
+        using var t = new TestDb();
+        var expected = Guid.Parse("550e8400-e29b-41d4-a716-446655440000");
+        var r = t.Connection.Query("RETURN uuid('550e8400-e29b-41d4-a716-446655440000') AS id")[0];
+
+        Assert.IsType<Guid>(r["id"]);
+        Assert.Equal(expected, r["id"]);
+
+        t.Connection.Query("CREATE (:Doc {id: uuid($id)})", new { id = expected.ToString() });
+        var stored = t.Connection.Query("MATCH (d:Doc) RETURN d.id AS id, valueType(d.id) AS t")[0];
+        Assert.Equal(expected, stored["id"]);
+        Assert.Equal("UUID NOT NULL", stored["t"]);
+    }
+
+    [Fact]
     public void SpecialFloats_AreReturnedFaithfully()
     {
         using var t = new TestDb();

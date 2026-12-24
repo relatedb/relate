@@ -14,6 +14,16 @@ if (person is null || person.Get<string>("name") != "Ada" || !person.HasLabel("P
     throw new Exception("Graph values did not round-trip.");
 if (result.QueryType != QueryType.Read || result.Namespace != "neo4j")
     throw new Exception("Unexpected statement metadata.");
+// A UUID (ADR-0747) hydrates to System.Guid. A Guid parameter stays its
+// hyphenated STRING (no UUID putter in the C ABI), and uuid($v) builds the
+// UUID kind from the text.
+var expectedGuid = Guid.Parse("550e8400-e29b-41d4-a716-446655440000");
+var uuidRow = conn.Query(
+    "RETURN uuid('550e8400-e29b-41d4-a716-446655440000') AS literal, uuid($v) AS built, valueType($v) AS kind",
+    new { v = expectedGuid })[0];
+if (!Equals(uuidRow["literal"], expectedGuid) || !Equals(uuidRow["built"], expectedGuid)
+    || !Equals(uuidRow["kind"], "STRING NOT NULL"))
+    throw new Exception("Unexpected UUID values: " + uuidRow["literal"] + ", " + uuidRow["kind"]);
 // Classify (ADR-0773): plans the statement as sent, never executes it.
 var classified = conn.Classify("PROFILE CREATE (n:Ghost)");
 if (classified.QueryType != QueryType.Write || classified.PlanJson is null || classified.Count != 0)

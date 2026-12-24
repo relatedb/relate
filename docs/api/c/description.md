@@ -32,6 +32,12 @@ The v2 shape (ADR-0502):
   ADR-0310): `relate_result_bookmark` after an auto-commit write,
   `relate_conn_commit`'s `bookmark_out` for an explicit transaction.
 
+The params builder has no UUID putter: a UUID-shaped string parameter stays
+`STRING` and the statement builds the UUID kind from its text with
+`uuid($p)` (ADR-0747). Results carry walker kind `RELATE_V_UUID` (18), whose
+canonical lowercase hyphenated text `relate_value_string` serves. See the
+[compiled walker example](examples/walker.c).
+
 A `.rl` bundle's bytes reach the ABI with no host file (ADR-0835):
 `relate_database_open_bytes(ptr, len, &db, &err)` opens the store the
 bytes carry as a read-only view — a downloaded artifact, an attachment,

@@ -195,6 +195,7 @@ so a column can mix shapes freely.
 | PATH | array alternating `[node, rel, …, node]` |
 | LIST | `Array` |
 | MAP | plain object, engine key order. A key holding an interior `\u0000` throws — `relate_value_map_get` takes a NUL-terminated key, so the client refuses rather than return the value of the key the truncation lands on (string *values* keep their NULs) |
+| UUID | `string` — the canonical lowercase hyphenated text (ADR-0747; JavaScript has no stdlib UUID type, so the text is the value) |
 | POINT | `CypherPoint` (`srid`, `x`, `y`, `z` — `z` undefined on 2D) |
 | DATE | `CypherDate` (`year`, `month`, `day`) |
 | TIME | `CypherTime` (`hour`, `minute`, `second`, `nanosecond`, `offsetSeconds`) |
@@ -222,9 +223,9 @@ relationship's `startId` / `endId` are `id(startNode(r))` /
 (new code, stable identity); the numeric ids exist for driver providers
 that decide entity equality by `id()`. Byte
 arrays cross as a `Uint8Array` (ADR-0915); a `Uint8Array` or `Buffer` parameter binds one. A UUID crosses as kind `UUID`
-(ADR-0747) whose value is the canonical hyphenated text — JavaScript has no
-stdlib UUID type, so the text is the value and the kind discriminates it
-from a STRING.
+(ADR-0747) whose value is the canonical lowercase hyphenated text —
+JavaScript has no stdlib UUID type, so the string is the value and the
+kind discriminates it from a STRING.
 
 **Durations are components, not ISO text.** `duration('PT36H')` is
 `{seconds: 129600, days: 0}` and `duration('P1DT12H')` is
@@ -277,6 +278,11 @@ boundary refusal (an `InternalError` naming the null pointer).
 `=` compares numerically across INT and FLOAT (`1 = 1.0` is true either
 way), so the type is observable in the rendering: `toString($f)` is
 `"1.0"` for `float(1)` and `"1"` for `1`.
+
+**UUID parameters (ADR-0747).** The C ABI has no UUID putter: a UUID-shaped
+string parameter stays `STRING` (`valueType($p)` is `"STRING NOT NULL"`).
+`uuid($p)` in the statement builds the UUID kind from the text; a UUID
+result decodes to the canonical lowercase hyphenated string.
 
 Every `$name` the statement references must be in `params` (`null` is a
 value), or the query throws the engine's parameter-missing error.

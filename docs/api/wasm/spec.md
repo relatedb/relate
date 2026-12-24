@@ -654,7 +654,9 @@ long statement, ADR-0815), `render_result.js`
 (trap classification, per-engine wording), `open_options.js` (engine knobs), `read_only_call.js` (one statement read-only on a writable handle, ADR-0816),
 `parse_envelope.js` (exact 64-bit integers), `lone_surrogate.js`
 (a lone surrogate refused at the boundary, surrogate pairs crossing
-untouched, REL8-3302), `open_bundle.js` (a
+untouched, REL8-3302), `uuid_value.js` (a UUID as its canonical lowercase
+string with column type `UUID`; a parameter string stays `STRING`,
+ADR-0747), and `open_bundle.js` (a
 fetched `.rl` bundle opened read-only, ADR-0836 — the runner stages
 the committed `tracked.rl` and `tracked-parquet.rl` fixtures from
 `testdata/bundles/` beside it), and `export_bundle.js` (a store
@@ -671,6 +673,8 @@ node surfaces/relate-wasm/tests/examples.mjs [PKG_DIR]   # default: surfaces/rel
 ## Wire envelope
 
 **Byte arrays (ADR-0915).** A byte array in a result is a standard padded base64 string in the wire envelope and its column stamps `BINARY`; it can be stored as a node or relationship property (a list holding one is refused). There is no byte-array parameter spelling in the JSON parameters.
+
+**UUIDs (ADR-0747).** A UUID value — built by `uuid('…')` or read back from a stored UUID property — renders as its canonical lowercase hyphenated string (`"550e8400-e29b-41d4-a716-446655440000"`) and its column type in `columnTypes` is `UUID`. JSON has no UUID type, so the kind rides the column type and the JSON text is the string. A parameter in `paramsJson` is ordinary JSON: its string stays `STRING`, and `uuid($p)` in the statement builds the UUID kind from that text (canonical lowercase out). `randomUUID()` returns a plain `STRING`.
 
 Every result is the standard JSON envelope. Rows are column-keyed objects
 (same shape as the C ABI / language clients), and the engine-stamped

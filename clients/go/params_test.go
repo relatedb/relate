@@ -72,6 +72,22 @@ func TestBytesStoreAndReadBack(t *testing.T) {
 	}
 }
 
+// A UUID-shaped parameter string stays STRING (Go has no UUID kind and the C
+// ABI has no UUID putter, ADR-0747); uuid($v) builds the UUID kind from it.
+func TestParamsUuidTextStaysString(t *testing.T) {
+	conn := openConn(t)
+	const text = "550e8400-e29b-41d4-a716-446655440000"
+	res, err := conn.QueryParams(
+		"RETURN $v AS v, valueType($v) AS t, uuid($v) AS id, valueType(uuid($v)) AS ut",
+		map[string]any{"v": text})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireCells(t, "uuid text parameter", res, []any{
+		text, "STRING NOT NULL", text, "UUID NOT NULL",
+	})
+}
+
 // A parameter the builder cannot bind is refused before the statement runs,
 // with the Go value named.
 func TestParamsRefusals(t *testing.T) {

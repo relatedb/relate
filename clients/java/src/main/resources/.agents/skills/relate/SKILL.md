@@ -82,6 +82,11 @@ theirs).
   value keeps a zone, offset-only otherwise); durations as
   `DurationValue(months, days, seconds, nanos)`; points and vectors as
   `Point` / `VectorValue`.
+- UUIDs (ADR-0747): a `uuid()` / `randomUUID()` result or a stored UUID
+  property hydrates as `java.util.UUID`. There is no UUID parameter
+  putter: a `java.util.UUID` parameter throws `IllegalArgumentException`
+  naming the type, and a UUID-shaped `String` parameter binds `STRING` —
+  wrap it in `uuid($p)` in the statement to build the UUID kind.
 
 `elementId` is the primary identity (`WHERE elementId(n) = $id`
 round-trips); the `id` / `startId` / `endId` longs are the deprecated

@@ -34,6 +34,14 @@ timer, not threshold, explicit, or clean-close checkpoints.
 `__type` key; queries create typed values explicitly with `point($coords)`
 or `date($iso)`. See the [parameter example](examples/params.md).
 
+UUIDs (ADR-0747) render as their canonical lowercase hyphenated text — bare
+in `table`/`csv`/`cypher`, a JSON string in `json`/`jsonl`/`envelope` — and
+their column stamps `UUID`; a `uuid()`/`randomUUID()` result or stored UUID
+property keeps the kind through every output mode. JSON parameters carry no
+UUID kind, so a UUID-shaped `--param` string stays `STRING`; construct the
+UUID kind with `uuid($p)` or give it up front with `uuid('…')`, and store
+it as a property. See the [UUID parameter snippet](examples/params.md).
+
 `--fetch-params N=SRC` fetches an `http(s)` URL or reads a file, parses it
 as JSON, and binds the document as the parameter `N` — a CLI-process fetch
 (the same trust as piping through `--param`), so the engine's `LOAD CSV`

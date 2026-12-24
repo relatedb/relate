@@ -122,6 +122,7 @@ bookmark, _ := conn.Commit()                    // "" when nothing committed
 - **Read-only scope (ADR-0887):** `conn.ReadOnly(func() error {...})` runs the body with the connection armed read-only and restores the previous mode: a write is refused at admission with code `Neo.ClientError.Statement.AccessMode` (`42N02`), reads run, a transaction begun and ended inside is read-only, arming only narrows, and a read-only open keeps its own `42N18` refusal. Untrusted-query recipe: read-only scope + statement timeout + a row bound you apply.
 - **Classification without execution (ADR-0773):** `conn.Classify(cypher)` / `conn.ClassifyParams(cypher, params)` plan the statement **as sent** and never execute it: the `Result` carries `QueryType`, `Plan` and `Notifications`, no rows. `Classify("PROFILE CREATE (n)")` answers `QueryTypeWrite` and creates nothing; a syntax error returns the same `*Error` text `Query` reports (no `EXPLAIN` prefix).
 - **Byte arrays (ADR-0915):** a `[]byte` parameter binds the engine's byte array and a result holding one is a `[]byte`; it stores as a node or relationship property, a list holding one is refused.
+- **UUIDs (ADR-0747):** a UUID result (a `uuid()`/`randomUUID()` value or stored property) reads back as its canonical lowercase hyphenated `string`; Go has no UUID kind and the params builder has no UUID putter, so a UUID-shaped `string` parameter stays `STRING` — pass it through `uuid($p)` to build the UUID kind.
 
 
 ## Spec

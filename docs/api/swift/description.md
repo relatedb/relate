@@ -29,6 +29,13 @@ binds as a `FLOAT32` vector, a point is built from a latitude and longitude
 or a `CLLocationCoordinate2D`, and a Core ML output array becomes a vector
 directly. An app stores what it has without formatting it into text first.
 
+A UUID result (ADR-0747) crosses as `.uuid(Foundation.UUID)`.
+Foundation's `UUID` converts to its lowercase hyphenated string when bound
+(so it arrives as `STRING`, because the C ABI has no UUID putter), and a
+`.uuid` `CypherValue` parameter is refused with `.invalidParameter`;
+`uuid($p)` in the statement builds the UUID kind from the text. See
+[`examples/Sources/bridges/main.swift`](examples/Sources/bridges/main.swift).
+
 Results read the same way. A `QueryResult` is a collection of records, and a
 record's typed accessor (`try record.get("title", as: String.self)`) converts
 strictly, naming the column, the type asked for and the kind found when they

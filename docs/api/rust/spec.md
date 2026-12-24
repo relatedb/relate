@@ -640,7 +640,8 @@ and Parquet residual column persist it. The column type stamp is `UUID`.
 model-value surfaces carry the kind: the HTTP typed response tags `UUID`,
 the C ABI reports `RELATE_V_UUID` with `relate_value_string` serving the
 canonical hyphenated text, Python binds and returns `uuid.UUID`, Arrow maps
-it to the self-describing fallback column. Everywhere a UUID renders as
+it to the self-describing fallback column, and a query binds the kind as a
+`Value::Uuid(u128)` parameter. Everywhere a UUID renders as
 text — Display, table, CSV, plain JSON, the ADR-0223 wire JSON — it is the
 canonical lowercase hyphenated string, and its Cypher literal is
 `uuid('…')`; the recording format is unchanged. Only Bolt sends the STRING

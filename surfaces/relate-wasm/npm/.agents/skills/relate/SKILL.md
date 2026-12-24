@@ -42,6 +42,15 @@ rejected at a source position also carries `line`, `column` and `offset`.
 from `@relate/relate-wasm/envelope.js` instead: such integers come back as
 `bigint`, small ones and floats stay `number`.
 
+## Values and UUIDs
+
+Results carry the engine's value kinds through `columnTypes` alongside
+`columns` (`INTEGER`, `STRING`, `UUID`, …). A UUID (ADR-0747) renders as its
+canonical lowercase hyphenated string and its column type is `"UUID"`. JSON
+parameters are plain JSON: a UUID-shaped string parameter stays `"STRING"`;
+use `uuid($p)` in the statement to build the UUID kind
+(`docs/api/wasm/examples/uuid_value.js`).
+
 ## Transactions and access mode
 
 `BEGIN` / `COMMIT` / `ROLLBACK` as statements are parse errors; use the

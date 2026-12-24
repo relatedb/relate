@@ -78,7 +78,11 @@ write that a closed tab or a failed call would leave behind.
 `classify` (ADR-0773)
 plans one statement as sent and never executes it: its envelope is
 `execute`'s shape plus `queryType`, the plan-derived classification an
-access gate reads. `renderResult` turns a
+access gate reads. Results carry the engine's value kinds: a UUID
+(ADR-0747) renders as its canonical lowercase hyphenated string and its
+column type is `UUID`, while a JSON parameter string stays `STRING` —
+`uuid($p)` builds the UUID kind from it
+([`examples/uuid_value.js`](examples/uuid_value.js)). `renderResult` turns a
 script's result into a recording (a `table` or `gram` text, ADR-0132),
 the canonical text form a host keeps for a result, so it reads the same
 wherever it is rendered. `isWasmTrap`

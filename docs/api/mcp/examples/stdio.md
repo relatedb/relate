@@ -58,6 +58,26 @@ error:
 {"jsonrpc":"2.0","id":5,"result":{"content":[{"type":"text","text":"Only MATCH queries are allowed for read-query"}],"isError":true}}
 ```
 
+## UUID values (ADR-0747)
+
+A UUID result crosses as its canonical lowercase hyphenated string, with
+the `columnTypes` row stamping its kind (`UUID`), and JSON parameters are
+plain JSON maps: a UUID-shaped string parameter stays `STRING` — use
+`uuid($p)` in the statement to build the UUID kind (ADR-0747):
+
+```sh
+{
+  echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"demo","version":"0"}}}'
+  echo '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+  echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_cypher","arguments":{"statement":"RETURN uuid('"'"'550e8400-e29b-41d4-a716-446655440000'"'"') AS id, valueType(uuid()) AS kind"}}}'
+} | cargo run -p relate-cli -- serve --mcp stdio --database :memory: 2>/dev/null
+```
+
+Response 2's envelope text contains
+`"columns":["id","kind"],"columnTypes":["UUID","STRING"]` and a row whose
+`id` is `550e8400-e29b-41d4-a716-446655440000` and `kind` is
+`"UUID NOT NULL"`.
+
 ## Capping a result
 
 The server caps every result at 100 rows or 64 KiB (ADR-0880). Lower it with

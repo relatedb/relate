@@ -280,7 +280,7 @@ stays usable:
 | `relate_value_int(v, int64_t *out)` | INT | lossless |
 | `relate_value_float(v, double *out)` | FLOAT | NaN and ±Inf included |
 | `relate_value_is_nan(v, uint8_t *out)` / `_is_inf` | FLOAT | 1 when NaN / infinite (either sign) |
-| `relate_value_string(v, size_t *len)` | STRING | NUL-terminated UTF-8, result-owned; `*len` (when non-NULL) is the byte length without the terminator — a string with an interior NUL crosses whole |
+| `relate_value_string(v, size_t *len)` | STRING, UUID | STRING: NUL-terminated UTF-8, result-owned; `*len` (when non-NULL) is the byte length without the terminator — a string with an interior NUL crosses whole. UUID: the canonical lowercase hyphenated text (ADR-0747), with `*len` 36 |
 | `relate_value_bytes(v, const uint8_t **data, size_t *len)` | BYTES | `*data` is a result-owned pointer to the payload (non-NULL, also for the empty array), `*len` its length; any other kind, a NULL handle or a NULL out-param → `RELATE_ERROR` with both untouched |
 | `relate_value_element_id(v)` | NODE, RELATIONSHIP | spelled exactly as Cypher `elementId()` returns it (`"4:rl-id:n0"`, `"5:rl-id:r0"`), so `WHERE elementId(n) = $id` round-trips |
 | `relate_value_start_element_id(v)` / `_end_element_id` | RELATIONSHIP | the end nodes' element ids |
@@ -321,6 +321,12 @@ See [`examples/walker.c`](examples/walker.c) — a complete recursive decoder.
 The typed params builder is the inbound mirror of the walker: each putter
 binds one kind from the same components the walker reads back. There is no
 JSON parameter path.
+
+**UUID (ADR-0747).** The builder has no UUID putter: `relate_params_put_string`
+binds `STRING` even for canonical UUID text. A statement builds the UUID
+kind from that text with `uuid($name)` or `uuid('…')`. UUID results cross as
+`RELATE_V_UUID` with `relate_value_string` serving the canonical lowercase
+hyphenated text (see [`examples/walker.c`](examples/walker.c)).
 
 **Builders.** `relate_params_new()` returns a root: the statement's MAP
 of named parameters (it never returns NULL). `relate_params_put_list` /

@@ -57,3 +57,11 @@ contract, and [examples/query.md](examples/query.md) for a runnable
 walkthrough.
 
 A seek-started `MATCH` in a `queryPlan`/`profiledQueryPlan` tree nests display-only fused children — the seek step and one `Expand` per hop — marked by `FusedInto` in `arguments` (ADR-0622). They carry no per-step rows, time or memory; the parent's totals stand.
+
+UUIDs (ADR-0747) stay their own kind on this surface: a `uuid()` result or
+stored UUID property is `{"$type": "UUID", "_value": "<canonical lowercase
+hyphenated text>"}` under the typed `Accept`, and its canonical lowercase
+hyphenated text under `application/json`. A typed request's
+`{"$type": "UUID", "_value": "…"}` parameter binds a UUID, while a
+plain-JSON parameter string stays `STRING` — wrap it in `uuid($p)` to
+construct the kind. See the [typed UUID request](examples/query.md).

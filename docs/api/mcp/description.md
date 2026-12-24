@@ -36,3 +36,10 @@ runs the same way — so any HTTP client that can POST JSON can drive the
 server; no session handshake bookkeeping is required.
 
 Plan trees an agent reads through this surface describe a seek-started `MATCH` with display-only fused children (ADR-0622); they are narration, never executed operators, and carry no per-step rows, time or memory.
+
+UUIDs (ADR-0747) cross the tool results as their canonical lowercase
+hyphenated string in the ADR-0223 wire JSON, with `columnTypes` naming the
+kind (`UUID`) and `get_schema` reporting the sampled property type as `UUID`.
+Tool parameters are plain JSON maps with no typed envelope, so a UUID-shaped
+string parameter stays `STRING`; use `uuid($v)` in the statement to build
+the UUID kind.

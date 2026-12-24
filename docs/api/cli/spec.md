@@ -3136,6 +3136,15 @@ before opening the database or executing the query. Very large decimal
 literals parsed as finite JSON floats bind as floats instead of integers. See the
 [executable parameter example](examples/params.md).
 
+UUIDs (ADR-0747) keep their kind in CLI output: a `uuid()` / `randomUUID()`
+result or a stored UUID property renders as its canonical lowercase
+hyphenated text — bare in `table`, `markdown` and `csv`, a JSON string in
+`json`, `jsonl` and `envelope`, and the `uuid('…')` literal in `cypher`
+mode — and its column stamps `UUID` in `columnTypes`. JSON parameters carry
+no UUID kind, so a UUID-shaped `--param` string binds `STRING`; construct
+the UUID kind with `uuid($p)` (or `uuid('…')`) — see the
+[UUID parameter snippet](examples/params.md).
+
 `--namespace` selects the session namespace — one of the store's fixed
 namespaces `neo4j` (user data, the default) and `system`
 (SHOW/administration commands) — matched case-insensitively

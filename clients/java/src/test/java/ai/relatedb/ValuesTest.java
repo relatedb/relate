@@ -193,6 +193,18 @@ public class ValuesTest {
     }
 
     @Test
+    void uuidHydratesAsJavaUuid() {
+        java.util.UUID expected = java.util.UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
+        assertEquals(expected, cell("RETURN uuid('550e8400-e29b-41d4-a716-446655440000')"));
+        Database db = Database.open(":memory:");
+        Database.Connection conn = db.connect();
+        conn.query("CREATE (:Doc {id: uuid($id)})", Map.of("id", expected.toString()));
+        Database.Result r = conn.query("MATCH (d:Doc) RETURN d.id AS id, valueType(d.id) AS t");
+        assertEquals(expected, r.rows().get(0).get(0));
+        assertEquals("UUID NOT NULL", r.rows().get(0).get(1));
+    }
+
+    @Test
     void nestedStructuralKindsStayStructural() {
         // A user map shaped like a node is still a MAP; a path nested in a
         // list is still a PATH (ADR-0502 §1 — no shape sniffing).

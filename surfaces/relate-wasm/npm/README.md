@@ -82,6 +82,22 @@ const row = parseEnvelope(db.execute("RETURN 9007199254740993 AS n", null)).rows
 row.n === 9007199254740993n; // true; JSON.parse gives 9007199254740992
 ```
 
+### UUIDs
+
+A UUID result renders as its canonical lowercase hyphenated string and its
+column type in `columnTypes` is `"UUID"` (ADR-0747). JSON has no UUID type,
+so the kind rides the column type. A parameter in `paramsJson` is ordinary
+JSON — its string stays `"STRING"`; wrap it in `uuid($p)` in the statement to
+build the UUID kind:
+
+```js
+const result = JSON.parse(
+  db.execute("RETURN $p AS text, uuid($p) AS id", JSON.stringify({ p: "550e8400-e29b-41d4-a716-446655440000" }))
+);
+// result.columnTypes: ["STRING", "UUID"]
+// result.rows[0]: { text: "550e8400-e29b-41d4-a716-446655440000", id: "550e8400-e29b-41d4-a716-446655440000" }
+```
+
 ### Traps: isWasmTrap
 
 A Rust panic on wasm32 traps the module, which JS observes as a

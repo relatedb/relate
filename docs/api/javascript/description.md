@@ -44,6 +44,10 @@ the typed classes the values decode to (`CypherDate`, `CypherDuration`,
 along with `NaN`/±Infinity and full-range `bigint`s, none of which a JSON
 encoding can carry. `float(1)` binds a FLOAT-typed 1.0. Every value
 carries its own kind — there is no per-column type array.
+A UUID result (ADR-0747) arrives as its canonical lowercase hyphenated
+string; a UUID-shaped parameter string stays `STRING`, and `uuid($p)` in
+the statement builds the UUID kind from that text. See
+[`examples/typed_values.js`](examples/typed_values.js).
 
 Failures throw one typed `RelateError` carrying the engine's own
 classification — the Neo4j `code`, GQLSTATUS, `stage` and the `retryable`

@@ -83,6 +83,21 @@ public class ParamsTest {
     }
 
     @Test
+    void uuidTextBindsAsStringAndUuidObjectRefuses() {
+        String text = "550e8400-e29b-41d4-a716-446655440000";
+        assertEquals("STRING NOT NULL", ParamFixtures.scalar("RETURN valueType($v)", text),
+                "there is no UUID putter: a UUID-shaped String stays STRING (ADR-0747)");
+        Database db = Database.open(":memory:");
+        Database.Result r = db.connect().query(
+                "RETURN uuid($v) AS id, valueType(uuid($v)) AS t", Map.of("v", text));
+        assertEquals(java.util.UUID.fromString(text), r.rows().get(0).get(0));
+        assertEquals("UUID NOT NULL", r.rows().get(0).get(1));
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> ParamFixtures.scalar("RETURN $v", java.util.UUID.fromString(text)));
+        assertTrue(e.getMessage().contains("java.util.UUID"), "names the unsupported type: " + e.getMessage());
+    }
+
+    @Test
     void nestedListsAndMapsBind() {
         Database db = Database.open(":memory:");
         Database.Result r = db.connect().query("RETURN $tags AS tags, $opts.strict AS strict",

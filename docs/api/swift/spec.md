@@ -584,7 +584,7 @@ Typed reads are strict. The conversions are:
 | `[String: T]` | `.map` (not a node or relationship) | `.map` |
 | `Foundation.Date` | `.dateTime` (a `.localDateTime` has no instant) | a UTC `.dateTime` |
 | `URL` | `.string` that parses as one | `.string` (a URL's absolute text) |
-| `UUID` | `.uuid` | `.uuid` (the walker's `RELATE_V_UUID` kind; `CypherValueConvertible` decodes `uuid(...)` literals too) |
+| `UUID` | `.uuid` (the walker's `RELATE_V_UUID` kind) | its lowercase hyphenated string (`STRING` via `CypherValueConvertible`); a `.uuid` `CypherValue` parameter is refused `.invalidParameter` — no UUID putter (ADR-0747), use `uuid($p)` |
 | `Data` | a `.list` of integers `0...255` | the same |
 | `CLLocationCoordinate2D` | a geographic `.point` | a 2D WGS 84 `.point` (an invalid coordinate is refused) |
 | `CypherValue` and its payload structs (`Point`, `Date`, `DateTime`, `Vector`, `Node`, …) | their own case | their own case |
@@ -788,6 +788,12 @@ are a query, path, namespace, parameter name or map key containing a NUL
 byte (C strings would truncate it). A putter refusal the engine's builder
 makes (an impossible calendar date, an unknown zone, a srid/dimension
 mismatch) surfaces as the typed `.engine` error with stage `internal`.
+
+**UUIDs (ADR-0747).** A UUID result crosses as `.uuid(Foundation.UUID)`.
+Foundation's `UUID` converts to its lowercase hyphenated string and binds
+`STRING`, because the C ABI has no UUID putter; a `.uuid(...)`
+`CypherValue` parameter is refused with `.invalidParameter`. Build the UUID
+kind in the statement with `uuid($p)` or `uuid('…')`.
 
 ## Errors
 

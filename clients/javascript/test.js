@@ -294,6 +294,22 @@ assert.ok(echo.vec instanceof CypherVector);
 assert.deepStrictEqual(echo.vec.values, [1, 2, 3]);
 assert.deepStrictEqual(echo.fvec.values, [0.25, 1.5]);
 
+// UUIDs (ADR-0747): the C ABI serves a UUID as canonical lowercase text and
+// JavaScript has no stdlib UUID type, so the string is the value. A string
+// parameter stays STRING; uuid($p) builds the UUID kind from it.
+{
+  const uuidText = "550e8400-e29b-41d4-a716-446655440000";
+  const uu = metaConn
+    .query("RETURN uuid($id) AS id, valueType($id) AS pType, valueType(uuid($id)) AS uType", { id: uuidText })
+    .single();
+  assert.strictEqual(uu.id, uuidText);
+  assert.strictEqual(uu.pType, "STRING NOT NULL");
+  assert.strictEqual(uu.uType, "UUID NOT NULL");
+  metaConn.query("CREATE (:UuidDoc {id: uuid($id)})", { id: uuidText });
+  const storedUuid = metaConn.query("MATCH (d:UuidDoc) RETURN d.id AS id").single();
+  assert.strictEqual(storedUuid.id, uuidText);
+}
+
 // A float-typed 1 (the JSON era could not send it): float(1) binds FLOAT
 // 1.0 — Cypher's `=` compares numerically across INT and FLOAT (1 = 1.0 is
 // true either way), so the observable discriminator is the rendering.

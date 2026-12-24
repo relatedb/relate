@@ -193,3 +193,4 @@ runnable examples in `docs/api/swift/examples`; the iOS task guide is
 `docs/guides/ios-apps.md`; full iOS app in `examples/ios-snotel`.
 
 - **Byte arrays (ADR-0915):** `CypherValue.bytes(Data)`; a `Data` parameter binds the engine's byte array and results read back with `bytesValue`; it stores as a property, a list holding one is refused.
+- **UUIDs (ADR-0747):** `CypherValue.uuid(Foundation.UUID)`, read with `uuidValue`; a `Foundation.UUID` parameter binds as its lowercase string (`STRING`) and a `.uuid` `CypherValue` parameter is refused (`UUID parameters are not supported through the C ABI; pass the canonical hyphenated string`) — use `uuid($v)` in the statement to build the UUID kind.

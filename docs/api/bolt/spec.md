@@ -697,7 +697,11 @@ encoder recurses through the same depth accounting, so a value nested in a
 collection encodes identically to one returned directly; a structure counts
 as one nesting level, like a list). A byte array is PackStream Bytes
 (`CC`/`CD`/`CE`, the shortest length marker; ADR-0328). Vector and UUID
-results keep their string encodings (ADR-0272, CIP-246).
+results keep their string encodings (ADR-0272, CIP-246). A UUID (ADR-0747)
+crosses as its canonical lowercase hyphenated PackStream String — a
+`uuid()` result or stored UUID property included, with `columnTypes`
+stamping `UUID`; a parameter string stays `STRING` and `uuid($p)` constructs
+the UUID kind. Bolt has no UUID wire type.
 
 | Type | Tag | Fields |
 | --- | --- | --- |

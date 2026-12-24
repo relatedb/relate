@@ -165,13 +165,16 @@ maps to one Go type:
 | `DATETIME` | `relate.DateTime{Year…Nanosecond, OffsetSeconds int64, Zone string}` |
 | `LOCAL_DATETIME` | `relate.LocalDateTime{Year…Nanosecond int64}` |
 | `DURATION` | `relate.Duration{Months, Days, Seconds, Nanos int64}` |
+| `UUID` | `string` — the canonical lowercase hyphenated text (ADR-0747; Go's stdlib has no UUID type, so the text is the value) |
 | `VECTOR` | `relate.IntVector{DType string, Ints []int64}` for the `INTEGER*` dtypes, `relate.FloatVector{DType string, Floats []float64}` for the `FLOAT*` ones |
 
 Temporals are components. The zoned kinds report their local wall clock; `Zone`
 is the IANA id, or `""` when the value carries only an offset. Byte arrays come
 back as `[]byte` (ADR-0915); a UUID comes back as its kind's canonical
 hyphenated `string` (ADR-0747 — Go's stdlib has no UUID type, so the text
-is the value). A node's `ElementID` is `""`
+is the value). The params builder has no UUID putter: a UUID-shaped `string`
+binds `STRING` (the `string` row below), and `uuid($p)` in the statement
+builds the UUID kind from that text. A node's `ElementID` is `""`
 in the `system` namespace, which has no element ids. Every entity also carries
 the deprecated numeric entity ids (ADR-0506): `Node.ID` / `Relationship.ID` are
 exactly the INTEGER Cypher `id()` returns for the same entity, and

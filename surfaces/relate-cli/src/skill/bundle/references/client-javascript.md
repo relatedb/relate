@@ -116,10 +116,11 @@ shared (acyclic) reference binds at each place it appears.
 - **No per-column types** (ADR-0502) — every cell carries its own kind
   through the typed value walker, so discriminate per value (`typeof`,
   `kind`, `instanceof`), not per column. Byte arrays cross as a `Uint8Array` (ADR-0915; a `Uint8Array`/`Buffer`
-  parameter binds one) and store as properties; a UUID crosses as its own kind (`UUID`) whose
-  value is the canonical hyphenated text (ADR-0747) — JavaScript has no
-  stdlib UUID type, so the text is the value and the kind discriminates it
-  from a STRING.
+  parameter binds one) and store as properties. A UUID result (ADR-0747)
+  decodes to its canonical lowercase hyphenated `string` — JavaScript has no
+  stdlib UUID type, so the text is the value (the ABI carries the typed
+  kind, which distinguishes it from `STRING`). A UUID-shaped string parameter binds
+  `STRING` (no UUID putter); wrap it in `uuid($v)` to build the UUID kind.
 - **Errors are typed, retry by flag** — every failure throws
   `RelateError` carrying the engine's own classification: `code` (the
   Neo4j status code), `gqlStatus`, `stage` (`"compile"` / `"runtime"` /

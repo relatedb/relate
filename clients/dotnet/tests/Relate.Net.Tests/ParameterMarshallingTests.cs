@@ -130,6 +130,11 @@ public class ParameterMarshallingTests
         Assert.Equal("q", t.RoundTrip('q'));
         Assert.Equal(guid.ToString(), t.RoundTrip(guid));
         Assert.Equal("Green", t.RoundTrip(Color.Green));
+        // A Guid binds as its hyphenated STRING — no UUID putter in the C
+        // ABI (ADR-0747); uuid($v) builds the UUID kind from the text.
+        var bound = t.Connection.Query("RETURN valueType($v) AS t, uuid($v) AS id", new { v = guid })[0];
+        Assert.Equal("STRING NOT NULL", bound["t"]);
+        Assert.Equal(guid, bound["id"]);
     }
 
     [Fact]

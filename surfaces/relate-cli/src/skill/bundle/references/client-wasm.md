@@ -135,6 +135,11 @@ drop is the implicit rollback).
 - **Byte arrays are base64 text** (ADR-0915) — a result byte array arrives
   as a padded base64 string with column type `BINARY`; it can be stored as
   a property, a list holding one is refused.
+- **UUIDs are text with a `UUID` column type** (ADR-0747) — a UUID result
+  arrives as its canonical lowercase hyphenated string and its column type
+  in `columnTypes` is `"UUID"`; JSON parameters are plain JSON, so a
+  UUID-shaped string parameter stays `"STRING"` — use `uuid($p)` in the
+  statement to build the UUID kind.
 - **JSON snapshots, single-threaded** — no Parquet codec and no background
   checkpointing on wasm32; `:memory:` and OPFS both use the JSON codec.
 - **Physical memory backstop (ADR-0975)** — on wasm32, execution is protected

@@ -141,6 +141,10 @@ parameter path rather than silently stored as U+FFFD, and valid surrogate pairs
 round-trip unchanged. Always bind user values as parameters instead of
 concatenating Cypher.
 
+`System.Guid` is not a UUID-typed parameter (ADR-0747): the C ABI has no UUID
+putter, so a `Guid` binds its hyphenated `STRING` text and `uuid($v)` in the
+statement builds the UUID kind from it. A UUID result hydrates to `Guid`.
+
 ## Results and value types
 
 `QueryResult` implements `IReadOnlyList<RelateRecord>` (`Count`, indexer,
@@ -171,7 +175,7 @@ converted to a non-nullable value type; incompatible conversions throw.
 | DATETIME | `DateTimeOffset`, or `CypherZonedDateTime(DateTimeOffset, ZoneId)` with `ToDateTimeOffset` / implicit conversion |
 | DURATION | `CypherDuration(Months, Days, Seconds, Nanoseconds)`; `FromTimeSpan`, `ToTimeSpan` |
 | POINT | `CypherPoint(Srid, X, Y, Z?)`; `Dimension`, Cartesian/Wgs84 2D/3D factories and SRID constants |
-| UUID | `System.Guid` — the canonical hyphenated text parses into the BCL type (ADR-0747) |
+| UUID | `System.Guid` — the canonical lowercase hyphenated text parses into the BCL type (ADR-0747) |
 | VECTOR | `CypherVector`: element type/name, dimension, integer-family flag; factories from singles/doubles/int32s/int64s; array-copy conversions |
 | Future unknown kind | `UnsupportedValue(KindCode)` |
 

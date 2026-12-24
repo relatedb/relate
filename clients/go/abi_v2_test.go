@@ -152,6 +152,34 @@ func TestWalkerTypedKinds(t *testing.T) {
 	}
 }
 
+// A UUID result decodes to the canonical lowercase hyphenated text (Go has
+// no stdlib UUID; the walker serves the string, ADR-0747). A string
+// parameter stays STRING; uuid($p) builds the UUID kind from it.
+func TestWalkerUuid(t *testing.T) {
+	conn := openConn(t)
+	const text = "550e8400-e29b-41d4-a716-446655440000"
+	res, err := conn.Query("RETURN uuid('" + text + "') AS id, valueType(uuid('" + text + "')) AS t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Rows[0][0] != text {
+		t.Fatalf("uuid result: got %#v, want %q", res.Rows[0][0], text)
+	}
+	if res.Rows[0][1] != "UUID NOT NULL" {
+		t.Fatalf("uuid type: got %#v", res.Rows[0][1])
+	}
+	if _, err := conn.QueryParams("CREATE (:Doc {id: uuid($id)})", map[string]any{"id": text}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := conn.Query("MATCH (d:Doc) RETURN d.id AS id, valueType(d.id) AS t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Rows[0][0] != text || stored.Rows[0][1] != "UUID NOT NULL" {
+		t.Fatalf("stored uuid: got %#v", stored.Rows[0])
+	}
+}
+
 // A VECTOR decodes to its canonical dtype and its coordinates, split by family.
 func TestWalkerVector(t *testing.T) {
 	conn := openConn(t)

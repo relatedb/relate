@@ -541,6 +541,13 @@ values with `.into()` or `Arc::new(..)` and take an owned payload with
 serialized forms, which are unchanged. See the
 [runnable value-sharing example](examples/value_sharing.md).
 
+UUIDs are `Value::Uuid(u128)` (ADR-0747): `uuid()` / `uuid('…')` construct
+them and they store as node and relationship properties. `value_to_cypher`
+crosses the kind losslessly into `CypherValue::Uuid(u128)` — `cypher_to_value`
+round-trips it — so the model-value surfaces render the canonical lowercase
+hyphenated text with column type `UUID`, and a parameter passes the UUID
+kind as `Value::Uuid`. See the [runnable UUID example](examples/uuid_value.md).
+
 Use this surface from Rust applications and from the CLI. The C ABI is
 `relate_*` (`relate-ffi`; ADR-0054).
 

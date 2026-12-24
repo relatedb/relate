@@ -152,3 +152,5 @@ types, namespaces).
 Compiled example: `docs/api/java/examples/BundleBytes.java`.
 
 - **Byte arrays (ADR-0915):** a `byte[]` parameter binds the engine's byte array and a result holding one is a `byte[]`; it stores as a property, a list holding one is refused.
+
+- **UUIDs (ADR-0747):** a UUID result (a `uuid()`/`randomUUID()` value or stored property) hydrates as `java.util.UUID`; there is no UUID parameter putter, so a UUID-shaped `String` parameter binds `STRING` — wrap it in `uuid($p)` in the statement to build the UUID kind.

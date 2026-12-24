@@ -64,6 +64,21 @@ public class Parameters {
             if (!(offset.rows().get(0).get(0) instanceof OffsetDateTime)) {
                 throw new IllegalStateException("an offset datetime stays offset-only");
             }
+
+            // A UUID (ADR-0747) hydrates to java.util.UUID. The C ABI has no
+            // UUID putter: a UUID-shaped String stays STRING, and uuid($v)
+            // builds the UUID kind from its text.
+            java.util.UUID expectedUuid =
+                    java.util.UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
+            var uuidRow = conn.query(
+                    "RETURN uuid('550e8400-e29b-41d4-a716-446655440000') AS literal, "
+                            + "uuid($v) AS built, valueType($v) AS kind",
+                    Map.of("v", expectedUuid.toString())).rows().get(0);
+            if (!expectedUuid.equals(uuidRow.get(0))
+                    || !expectedUuid.equals(uuidRow.get(1))
+                    || !"STRING NOT NULL".equals(uuidRow.get(2))) {
+                throw new IllegalStateException("unexpected UUID values: " + uuidRow);
+            }
         }
     }
 }

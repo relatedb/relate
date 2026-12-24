@@ -15,6 +15,13 @@ executes it — the access gate's classifier: the `QueryResult` carries the
 plan-derived query type, the plan and the plan-time notifications, no
 records, and a syntax error throws the same text `Query` reports.
 
+UUIDs (ADR-0747) refine that split: a UUID result hydrates to
+`System.Guid` (the canonical lowercase hyphenated text parsed into the BCL
+type), while a `Guid` parameter keeps its pre-existing binding as the
+hyphenated `STRING` — the C ABI has no UUID putter — so a statement builds
+the UUID kind from the text with `uuid($v)`. See the
+[executable example](examples/Program.cs).
+
 A `.rl` bundle's bytes open with no host file (ADR-0835):
 `RelateDatabase.OpenBytes(bytes)` opens the store the bytes carry as a
 read-only view — no lock, nothing written on the source side, a malformed

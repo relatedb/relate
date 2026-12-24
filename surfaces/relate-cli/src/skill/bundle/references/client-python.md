@@ -120,6 +120,7 @@ filter-first-eligible vector source `(filter-first: eligible)` inside the
   column, byte offset; `None` otherwise) — read them, never parse the
   message.
 - **Byte arrays are `bytes`** (ADR-0915) — `bytes`/`bytearray`/`relate.Binary` parameters bind the engine's byte array and results hold `bytes` (not a `list` of `int`, as before); it stores as a node or relationship property, a list holding one is refused.
+- **UUIDs are `uuid.UUID`** (ADR-0747) — a `uuid.UUID` parameter binds the UUID kind (not `STRING`), results return `uuid.UUID` (from `uuid()`, `randomUUID()` or a stored UUID property), and `uuid($text)` builds the kind from a string.
 - **Durations are `relate.Duration`, never `timedelta`** — months,
   days, seconds and nanoseconds as Cypher keeps them, so `PT36H !=
   P1DT12H`; `.to_timedelta()` is the explicit lossy projection. Bind

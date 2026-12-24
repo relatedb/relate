@@ -142,9 +142,12 @@ Bindable Java types: `null`, `Boolean`, `Byte`/`Short`/`Integer`/`Long`
 a tz-database region (`Europe/Berlin`, or a single-word name such as `Japan`) or a `UTC`/`GMT`-prefixed zone; a `ZoneOffset`-zoned one
 crosses as the offset form), `DurationValue` and
 `java.time.Duration` (zero months/days), `Point`, `VectorValue`, `List`
-(appends in order) and `Map` (named entries, nested to any depth). A Java
-type outside the set throws `IllegalArgumentException` naming the type —
-never a silent coercion. A putter refusal (an out-of-range component, an
+(appends in order) and `Map` (named entries, nested to any depth). A Java type outside the set throws `IllegalArgumentException` naming the type —
+never a silent coercion. `java.util.UUID` is not in the bindable set
+(ADR-0747): the C ABI has no UUID putter, so a UUID-shaped `String` binds
+`STRING` and a `java.util.UUID` parameter throws `IllegalArgumentException`
+naming the type; `uuid($v)` in the statement builds the UUID kind from the
+text. A UUID result hydrates to `java.util.UUID`. A putter refusal (an out-of-range component, an
 unknown zone, a coordinate the dtype cannot hold) crosses the ABI's error
 channel as a typed `RelateException` with stage `internal`. A `String`
 containing a lone surrogate — a lone low or high half, or a reversed
@@ -164,6 +167,12 @@ caller-typed crossing — parameter name, query text, store uri,
 namespace name — refuses the same way, client-side; a null clone
 destination keeps the engine's own documented refusal. See
 `examples/Parameters.java`.
+
+A UUID result (ADR-0747) hydrates to `java.util.UUID` through the walker's
+kind 18. `java.util.UUID` is not bindable: a UUID-shaped `String` binds
+`STRING`, a `java.util.UUID` parameter throws `IllegalArgumentException`
+naming the type, and `uuid($v)` in the statement builds the UUID kind from
+the text (the C ABI has no UUID putter).
 
 ## Errors (ADR-0502 §2)
 

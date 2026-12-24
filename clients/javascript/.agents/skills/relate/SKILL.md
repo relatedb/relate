@@ -77,7 +77,10 @@ endElementId, startId, endId, properties}`, paths as alternating arrays,
 `CypherPoint`, `CypherDate`,
 `CypherTime`, `CypherLocalTime`, `CypherDateTime`, `CypherLocalDateTime`,
 `CypherDuration` (four lossless components — `PT36H` ≠ `P1DT12H`),
-`CypherVector`. `result.stats` carries the 11 mutation counters
+`CypherVector`. A UUID result (ADR-0747) decodes to its canonical
+lowercase hyphenated `string` — JavaScript has no stdlib UUID type, so
+the text is the value; a UUID-shaped string parameter binds `STRING` (no
+UUID putter), so wrap it in `uuid($v)` to build the UUID kind. `result.stats` carries the 11 mutation counters
 (snake_case, zeros included). `result.queryType` is `"r"` / `"w"` /
 `"rw"` / `"s"`, `result.writeRouted` is the conservative write-routing flag
 (ADR-0937: `true` for writes, schema statements, constant-false dead writes

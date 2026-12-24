@@ -46,7 +46,10 @@ do {
     _ = try CypherValue.Point(latitude: -113.99, longitude: 46.87)  // swapped
     preconditionFailure("a latitude of -113.99 was accepted")
 } catch {
-    print("refused:", error.message)
+    guard case RelateError.invalidParameter(let message) = error else {
+        preconditionFailure("expected an invalid-parameter refusal, got \(error)")
+    }
+    print("refused:", message)
 }
 try conn.query("CREATE (:Place {name: 'Missoula', location: $p})", ["p": .point(missoula)])
 let place = try conn.query("MATCH (p:Place) RETURN p.location").scalar().pointValue!
@@ -62,3 +65,18 @@ let metres = try conn.query(
 ).scalar().doubleValue!
 print("distance:", metres, "m")
 precondition(metres < 1)
+
+// A UUID (ADR-0747) result crosses as .uuid(Foundation.UUID). Foundation's
+// UUID converts to its lowercase hyphenated string when bound (STRING — the
+// C ABI has no UUID putter), and uuid($p) builds the UUID kind from it.
+let uuidText = "550e8400-e29b-41d4-a716-446655440000"
+let expectedUuid = UUID(uuidString: uuidText)!
+let uuidRow = try conn.query(
+    "RETURN uuid('550e8400-e29b-41d4-a716-446655440000') AS literal, uuid($p) AS built, valueType($p) AS kind",
+    ["p": expectedUuid]).single()
+precondition(uuidRow["literal"] == .uuid(expectedUuid))
+precondition(uuidRow["built"] == .uuid(expectedUuid))
+precondition(uuidRow["kind"] == .string("STRING NOT NULL"))
+try conn.query("CREATE (:UuidDoc {id: uuid($p)})", ["p": expectedUuid])
+let storedUuidRow = try conn.query("MATCH (d:UuidDoc) RETURN d.id AS id").single()
+precondition(storedUuidRow["id"] == .uuid(expectedUuid))

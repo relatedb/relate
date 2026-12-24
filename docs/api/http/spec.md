@@ -687,7 +687,9 @@ de-chunk the frames first, and inflate when gzip was negotiated.
   canonical lowercase hyphenated text>"}` when typed and the bare text
   under `application/json` (ADR-0747); the typed request's `UUID`
   parameter tag binds a UUID (ADR-0743), so a parameter echoes under the
-  same tag it arrived under.
+  same tag it arrived under. A UUID-shaped string under plain
+  `application/json` stays `STRING` — wrap it in `uuid($p)` to construct
+  the UUID kind.
 - Byte arrays (ADR-0915) — a stored or returned byte array is standard
   padded base64: a bare JSON string on the plain form, `{"$type": "Base64",
   "_value": "AP8="}` on the typed form, and its column stamps `BINARY`. The

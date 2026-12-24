@@ -72,3 +72,4 @@ Console.WriteLine(answer.Scalar<long>()); // 42
 The full user guide is `clients/dotnet/docs/UserGuide.md`.
 
 - **Byte arrays (ADR-0915):** a `byte[]` parameter binds the engine's byte array and a result holding one hydrates as `byte[]`; it stores as a property, a list holding one is refused.
+- **UUIDs (ADR-0747):** a UUID result (a `uuid()`/`randomUUID()` value or stored property) hydrates as `System.Guid` (the canonical "D" parse); a `Guid` parameter keeps its existing binding as the hyphenated `STRING` (no UUID putter), so wrap it in `uuid($v)` to build the UUID kind.

@@ -65,4 +65,23 @@ func main() {
 	back := echo.Rows[0][0].(relate.Date)
 	same := echo.Rows[0][1].(bool)
 	fmt.Println("date round-trips:", back == day, same)
+
+	// A UUID (ADR-0747) decodes to its canonical lowercase string. There is
+	// no UUID putter, so a UUID-shaped string parameter stays STRING and
+	// uuid($p) builds the UUID kind from it.
+	const uuidText = "550e8400-e29b-41d4-a716-446655440000"
+	uuidRes, err := conn.QueryParams(
+		"RETURN uuid('"+uuidText+"') AS literal, $p AS param, valueType($p) AS kind, uuid($p) AS built",
+		map[string]any{"p": uuidText})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	uuidRow := uuidRes.Rows[0]
+	if uuidRow[0] != uuidText || uuidRow[1] != uuidText ||
+		uuidRow[2] != "STRING NOT NULL" || uuidRow[3] != uuidText {
+		fmt.Fprintln(os.Stderr, "unexpected UUID values:", uuidRow)
+		os.Exit(1)
+	}
+	fmt.Println("uuid:", uuidRow[0], "(param kind", uuidRow[2], ")")
 }
