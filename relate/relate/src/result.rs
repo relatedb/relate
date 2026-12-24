@@ -237,6 +237,9 @@ pub struct QueryResult {
     /// Merged into the plan artifact on `PROFILE`; [`Self::notifications`] is
     /// the one reader.
     run_notifications: Vec<Notification>,
+    /// Whether the connection's row cap (`Connection::set_max_rows`, ADR-1044)
+    /// stopped the result before every row was delivered.
+    truncated: bool,
     /// Peak logical workspace, in bytes, when admission is on. `None` when
     /// it is off, and on `EXPLAIN` (the peak rides
     /// [`crate::PlanNode::token_estimate`]).
@@ -282,6 +285,7 @@ impl QueryResult {
             bookmark: None,
             plan: None,
             run_notifications: r.notifications,
+            truncated: false,
             receipt: None,
             _retained_ledger: None,
         }
@@ -302,9 +306,43 @@ impl QueryResult {
             bookmark: None,
             plan: None,
             run_notifications: Vec::new(),
+            truncated: false,
             receipt: None,
             _retained_ledger: None,
         }
+    }
+
+    /// Whether the connection's row cap ([`crate::Connection::set_max_rows`],
+    /// ADR-1044) cut this result short because the statement produced at least
+    /// one row past the cap. `false` when uncapped or when the statement
+    /// produced at most `max_rows` rows (including *exactly* `max_rows` rows).
+    /// The number of kept rows is `self.rows.len()` for collecting calls
+    /// (`query`, `query_with_params`, `query_with_params_cancellable`,
+    /// `query_staged`), and the count delivered to the consumer for
+    /// `query_streaming` / `query_streaming_staged`.
+    ///
+    /// ```
+    /// use relate::Database;
+    ///
+    /// let db = Database::open(":memory:")?;
+    /// let mut conn = db.connect()?;
+    /// conn.set_max_rows(Some(3));
+    ///
+    /// let cut = conn.query("UNWIND range(1, 10) AS i RETURN i")?;
+    /// assert!(cut.truncated());
+    /// assert_eq!(cut.rows.len(), 3);
+    ///
+    /// let exact = conn.query("UNWIND range(1, 3) AS i RETURN i")?;
+    /// assert!(!exact.truncated());
+    /// assert_eq!(exact.rows.len(), 3);
+    /// # Ok::<(), relate::Error>(())
+    /// ```
+    pub fn truncated(&self) -> bool {
+        self.truncated
+    }
+
+    pub(crate) fn mark_truncated(&mut self) {
+        self.truncated = true;
     }
 
     /// Stamp the auto-commit write's commit sequence (ADR-0502 §7) as the

@@ -143,6 +143,9 @@ pub struct Connection {
     /// mode per request, like the statement budget; the default `Write`
     /// refuses nothing, so a surface that never sets it is unaffected.
     pub(crate) access_mode: AccessMode,
+    /// Per-statement engine row cap (ADR-1044). `None` (the default) is
+    /// uncapped.
+    max_rows: Option<usize>,
     /// How many times this connection has spawned its worker. One across
     /// every later statement, including after a caught worker panic.
     #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -175,6 +178,7 @@ pub(crate) fn fresh(inner: Arc<Shared>, namespace: ListedNamespace) -> Connectio
         #[cfg(target_arch = "wasm32")]
         cancel_signal: None,
         access_mode: AccessMode::Write,
+        max_rows: None,
         #[cfg(all(test, not(target_arch = "wasm32")))]
         worker_spawns: 0,
         #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -337,6 +341,37 @@ impl Connection {
                     budget,
                     requested: true,
                 });
+    }
+
+    /// Bound each following statement on this connection to at most `limit`
+    /// result rows (ADR-1044). `None` (the default) is uncapped; `Some(n)`
+    /// stops streaming reads once `n` rows have been kept and a further row
+    /// arrives, bounding result memory and setting
+    /// [`QueryResult::truncated`] to `true` (`Some(0)` keeps zero rows and
+    /// sets `truncated()` when at least one row is produced). Non-streaming
+    /// statements (writes, breakers, explicit-transaction statements) still
+    /// finish so writes never commit partially, and trim their delivered rows
+    /// to `n`.
+    ///
+    /// ```
+    /// let db = relate::Database::open(":memory:").unwrap();
+    /// let mut conn = db.connect().unwrap();
+    /// conn.set_max_rows(Some(2));
+    /// assert_eq!(conn.max_rows(), Some(2));
+    /// let r = conn.query("UNWIND range(1, 100) AS i RETURN i").unwrap();
+    /// assert_eq!(r.rows.len(), 2);
+    /// assert!(r.truncated());
+    /// conn.set_max_rows(None);
+    /// assert_eq!(conn.max_rows(), None);
+    /// ```
+    pub fn set_max_rows(&mut self, limit: Option<usize>) {
+        self.max_rows = limit;
+    }
+
+    /// The per-statement row cap active on this connection (ADR-1044), or
+    /// `None` when uncapped.
+    pub fn max_rows(&self) -> Option<usize> {
+        self.max_rows
     }
 
     /// Register (or, with `None`, clear) the host's cancel flag for every

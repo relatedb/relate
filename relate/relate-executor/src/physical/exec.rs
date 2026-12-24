@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use relate_core::{Error, QueryClockGuard, Result, Value};
 
 use super::plan::{PhysicalOp, PhysicalPlan, SlotValue};
-use crate::consumer::{BatchFlow, StreamSink, BATCH_ROWS};
+use crate::consumer::{BatchFlow, SinkStep, StreamSink, BATCH_ROWS};
 use crate::ctx::ExecCtx;
 use crate::eval::MembershipIndexGuard;
 use crate::exec::QueryResult;
@@ -31,11 +31,12 @@ pub(crate) fn execute_physical_read(
     let _membership_index = MembershipIndexGuard::enter();
 
     if let Some(sink) = sink {
+        let flush_at = sink.flush_threshold();
         let mut columns_sent = false;
         let mut batch = Vec::new();
         let mut on_row = |row: Vec<Value>| -> Result<BatchFlow> {
             batch.push(row);
-            if batch.len() >= BATCH_ROWS {
+            if batch.len() >= flush_at {
                 view.check_cancelled()?;
                 let chunk = std::mem::take(&mut batch);
                 view.check_result_expansion(&chunk)?;
@@ -43,8 +44,10 @@ pub(crate) fn execute_physical_read(
                     sink.columns(&plan.columns)?;
                     columns_sent = true;
                 }
-                if matches!(sink.batch(chunk)?, BatchFlow::Stop) {
-                    return Err(Error::cancelled());
+                match sink.batch_step(chunk)? {
+                    SinkStep::Continue => {}
+                    SinkStep::CapReached => return Ok(BatchFlow::Stop),
+                    SinkStep::Cancelled => return Err(Error::cancelled()),
                 }
             }
             Ok(BatchFlow::Continue)
@@ -56,7 +59,7 @@ pub(crate) fn execute_physical_read(
         if !batch.is_empty() {
             view.check_cancelled()?;
             view.check_result_expansion(&batch)?;
-            if matches!(sink.batch(batch)?, BatchFlow::Stop) {
+            if matches!(sink.batch_step(batch)?, SinkStep::Cancelled) {
                 return Err(Error::cancelled());
             }
         }

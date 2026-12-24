@@ -6,7 +6,7 @@
 use relate_core::{Error, Result};
 use relate_ir::Clause;
 
-use crate::consumer::{replay_rows, BatchFlow, StreamSink};
+use crate::consumer::{replay_rows, BatchFlow, SinkStep, StreamSink};
 use crate::graph::QueryStats;
 use crate::metrics::PlanMetricsSite;
 use crate::overlay::ExecGraph;
@@ -160,8 +160,10 @@ fn execute_read_inner(
 fn replay_result(sink: &mut StreamSink<'_>, result: &mut QueryResult) -> Result<()> {
     sink.columns(&result.columns)?;
     let rows = std::mem::take(&mut result.rows);
-    match replay_rows(rows, |batch| sink.batch(batch))? {
-        BatchFlow::Stop => Err(Error::cancelled()),
-        BatchFlow::Continue => Ok(()),
-    }
+    let _ = replay_rows(rows, |batch| match sink.batch_step(batch)? {
+        SinkStep::Continue => Ok(BatchFlow::Continue),
+        SinkStep::CapReached => Ok(BatchFlow::Stop),
+        SinkStep::Cancelled => Err(Error::cancelled()),
+    })?;
+    Ok(())
 }

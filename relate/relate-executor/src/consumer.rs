@@ -72,23 +72,51 @@ pub trait RowConsumer: Send {
     fn batch(&mut self, rows: Vec<Vec<relate_core::Value>>) -> Result<BatchFlow>;
 }
 
+/// Outcome of delivering one batch through [`StreamSink::batch_step`]:
+/// keep pulling, stop cleanly because the engine row cap was reached
+/// (ADR-1044), or cancel because the consumer answered [`BatchFlow::Stop`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SinkStep {
+    Continue,
+    CapReached,
+    Cancelled,
+}
+
+/// Active engine row-cap state (ADR-1044): owned inside `Option<RowCap>` so
+/// an uncapped [`StreamSink`] carries no cap counters at all.
+#[derive(Clone, Copy, Debug)]
+struct RowCap {
+    remaining: usize,
+    truncated: bool,
+}
+
 /// The engine-side handle a statement carries for its consumer: wraps the
 /// caller's [`RowConsumer`] with whether it has been engaged (columns were
-/// announced), so the boundary can tell a statement whose rows streamed
-/// from one whose result still sits in its `QueryResult` — the materialized
-/// forms (writes, `EXPLAIN`, catalog commands, `UNION` folds, breakers)
-/// replay their rows through the same sink after the run.
+/// announced), and an optional engine-level row cap (ADR-1044) that stops
+/// streaming cleanly once `cap` rows have been delivered and a further row
+/// arrives.
 pub struct StreamSink<'a> {
     consumer: &'a mut dyn RowConsumer,
     engaged: bool,
+    cap: Option<RowCap>,
 }
 
 impl<'a> StreamSink<'a> {
-    /// Wrap the caller's consumer for one statement.
+    /// Wrap the caller's consumer for one statement with no row cap.
     pub fn new(consumer: &'a mut dyn RowConsumer) -> Self {
+        Self::with_row_cap(consumer, None)
+    }
+
+    /// Wrap the caller's consumer with an optional engine-level row cap
+    /// (ADR-1044).
+    pub fn with_row_cap(consumer: &'a mut dyn RowConsumer, row_cap: Option<usize>) -> Self {
         Self {
             consumer,
             engaged: false,
+            cap: row_cap.map(|remaining| RowCap {
+                remaining,
+                truncated: false,
+            }),
         }
     }
 
@@ -98,15 +126,57 @@ impl<'a> StreamSink<'a> {
         self.engaged
     }
 
+    /// Whether at least one row was dropped because the row cap was reached
+    /// (ADR-1044).
+    pub fn truncated(&self) -> bool {
+        self.cap.is_some_and(|c| c.truncated)
+    }
+
+    /// Batch flush threshold for push-style streaming scans (ADR-1044):
+    /// `BATCH_ROWS` when uncapped, or `BATCH_ROWS.min(cap + 1)` so a small
+    /// cap observes the `(cap + 1)`-th row and stops immediately without
+    /// buffering a full 1,024-row batch.
+    pub(crate) fn flush_threshold(&self) -> usize {
+        self.cap.map_or(BATCH_ROWS, |c| {
+            BATCH_ROWS.min(c.remaining.saturating_add(1))
+        })
+    }
+
     /// Announce the columns, once. Marks the sink engaged.
     pub(crate) fn columns(&mut self, columns: &[String]) -> Result<()> {
         self.engaged = true;
         self.consumer.columns(columns)
     }
 
-    /// Hand over one batch. Marks the sink engaged.
-    pub(crate) fn batch(&mut self, rows: Vec<Vec<relate_core::Value>>) -> Result<BatchFlow> {
+    /// Hand over one batch, enforcing `cap` when set (ADR-1044).
+    /// Marks the sink engaged.
+    pub(crate) fn batch_step(
+        &mut self,
+        mut rows: Vec<Vec<relate_core::Value>>,
+    ) -> Result<SinkStep> {
         self.engaged = true;
-        self.consumer.batch(rows)
+        let capped = if let Some(cap) = &mut self.cap {
+            if rows.len() > cap.remaining {
+                rows.truncate(cap.remaining);
+                cap.remaining = 0;
+                cap.truncated = true;
+                true
+            } else {
+                cap.remaining -= rows.len();
+                false
+            }
+        } else {
+            false
+        };
+        let flow = if rows.is_empty() && capped {
+            BatchFlow::Continue
+        } else {
+            self.consumer.batch(rows)?
+        };
+        Ok(match (flow, capped) {
+            (BatchFlow::Stop, _) => SinkStep::Cancelled,
+            (BatchFlow::Continue, true) => SinkStep::CapReached,
+            (BatchFlow::Continue, false) => SinkStep::Continue,
+        })
     }
 }

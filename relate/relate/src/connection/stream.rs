@@ -88,6 +88,20 @@ pub(crate) struct ConsumerStream<'a> {
     renames: &'a ColumnRenames,
 }
 
+/// Whether the streaming terminal engaged the sink during execution or left
+/// the result materialized for post-run replay.
+enum StreamOutcome {
+    Engaged { truncated: bool },
+    Materialized,
+}
+
+fn restamp_from_first_row(result: &mut QueryResult, first: Option<&[Value]>) {
+    if let Some(first) = first {
+        result.header.column_types =
+            crate::result::stamp_column_types(result.header.columns.len(), Some(first));
+    }
+}
+
 impl<'a> ConsumerStream<'a> {
     /// The engine-side sink the dispatch hands the executor.
     pub(super) fn sink(&mut self) -> &mut StreamSink<'a> {
@@ -97,6 +111,18 @@ impl<'a> ConsumerStream<'a> {
     /// Whether the columns announcement went out ([`StreamSink::engaged`]).
     pub(super) fn engaged(&self) -> bool {
         self.sink.engaged()
+    }
+
+    /// Summarize whether the engine engaged the stream (and whether the row
+    /// cap truncated it) or left rows materialized for replay.
+    fn outcome(&self) -> StreamOutcome {
+        if self.sink.engaged() {
+            StreamOutcome::Engaged {
+                truncated: self.sink.truncated(),
+            }
+        } else {
+            StreamOutcome::Materialized
+        }
     }
 
     /// Set this attempt's renames — a retried attempt re-admits, so each
@@ -148,18 +174,24 @@ impl<'a> EventSink<'a> {
     /// replays through the consumer. The retained-row charge then moves to
     /// the statement's ledger — the materialized path's
     /// `transfer_to_ledger` epilogue.
-    fn finish(mut self, result: &mut QueryResult, engaged: bool) -> Result<()> {
-        if engaged {
-            if let SinkMode::Streaming {
-                first_row: Some(first),
-                ..
-            } = &self.mode
-            {
-                result.header.column_types =
-                    crate::result::stamp_column_types(result.header.columns.len(), Some(first));
+    fn finish(
+        mut self,
+        result: &mut QueryResult,
+        stream_outcome: StreamOutcome,
+        max_rows: Option<usize>,
+    ) -> Result<()> {
+        match stream_outcome {
+            StreamOutcome::Engaged { truncated } => {
+                if truncated {
+                    result.mark_truncated();
+                }
+                if let SinkMode::Streaming { first_row, .. } = &self.mode {
+                    restamp_from_first_row(result, first_row.as_deref());
+                }
             }
-        } else {
-            replay_result(&mut self, result)?;
+            StreamOutcome::Materialized => {
+                replay_result(&mut self, result, max_rows)?;
+            }
         }
         if let SinkMode::Collecting { charge, .. } = self.mode {
             charge.transfer_to_ledger();
@@ -255,11 +287,21 @@ impl RowConsumer for EventSink<'_> {
 /// yet sent and the statement answers `Ok` with its summary, as Neo4j
 /// answers a `DISCARD` after the commit. A cancel token firing after the
 /// commit point is ignored: the replay never consults it (ADR-0923).
-fn replay_result(sink: &mut EventSink<'_>, result: &mut QueryResult) -> Result<()> {
+fn replay_result(
+    sink: &mut EventSink<'_>,
+    result: &mut QueryResult,
+    max_rows: Option<usize>,
+) -> Result<()> {
     if matches!(sink.mode, SinkMode::Streaming { .. }) {
         sink.announce(result.header.columns.clone())?;
     }
-    let rows = std::mem::take(&mut result.rows);
+    let mut rows = std::mem::take(&mut result.rows);
+    if let Some(cap) = max_rows {
+        if rows.len() > cap {
+            rows.truncate(cap);
+            result.mark_truncated();
+        }
+    }
     match relate_executor::replay_rows(rows, |batch| sink.replay_batch(batch))? {
         BatchFlow::Continue => Ok(()),
         BatchFlow::Stop if result.bookmark.is_some() => Ok(()),
@@ -279,11 +321,23 @@ impl Connection {
         params: BTreeMap<String, Value>,
         token: &CancelToken,
     ) -> Result<QueryResult> {
+        self.query_collecting_staged(cypher, params, token, None)?
+            .into_result()
+    }
+
+    pub(super) fn query_collecting_staged(
+        &mut self,
+        cypher: &str,
+        params: BTreeMap<String, Value>,
+        token: &CancelToken,
+        heartbeat: Option<crate::Heartbeat<'_>>,
+    ) -> Result<Executed> {
         let mut rows = Vec::new();
-        let mut result = self.query_streaming_impl(
+        let staged = self.query_streaming_staged_impl(
             cypher,
             params,
             token,
+            heartbeat,
             &mut |event| {
                 if let StreamEvent::Batch(batch) = event {
                     if rows.is_empty() {
@@ -296,12 +350,14 @@ impl Connection {
             },
             ConsumerMode::Collect,
         )?;
-        if let Some(first) = rows.first() {
-            result.header.column_types =
-                crate::result::stamp_column_types(result.header.columns.len(), Some(first));
+        match staged {
+            Executed::Rows(mut result) => {
+                restamp_from_first_row(&mut result, rows.first().map(Vec::as_slice));
+                result.rows = rows;
+                Ok(Executed::Rows(result))
+            }
+            failed @ Executed::Failed(_) => Ok(failed),
         }
-        result.rows = rows;
-        Ok(result)
     }
 
     /// Run a statement, handing its result to `on_batch` as it is produced
@@ -384,7 +440,7 @@ impl Connection {
         on_event: &mut (dyn FnMut(StreamEvent) -> Result<BatchFlow> + Send),
         mode: ConsumerMode,
     ) -> Result<QueryResult> {
-        self.query_streaming_staged_impl(cypher, params, token, on_event, mode)?
+        self.query_streaming_staged_impl(cypher, params, token, None, on_event, mode)?
             .into_result()
     }
 
@@ -425,6 +481,7 @@ impl Connection {
             cypher,
             params,
             &token,
+            None,
             &mut on_batch,
             ConsumerMode::Stream,
         )
@@ -443,9 +500,11 @@ impl Connection {
         cypher: &str,
         params: BTreeMap<String, Value>,
         token: &CancelToken,
+        heartbeat: Option<crate::Heartbeat<'_>>,
         on_event: &mut (dyn FnMut(StreamEvent) -> Result<BatchFlow> + Send),
         mode: ConsumerMode,
     ) -> Result<Executed> {
+        let max_rows = self.max_rows;
         let renames = ColumnRenames::new();
         let sink_mode = match mode {
             ConsumerMode::Collect => SinkMode::Collecting {
@@ -460,20 +519,20 @@ impl Connection {
         };
         let mut sink = EventSink::new(on_event, sink_mode);
         // The block ends the stream's borrow of the sink once the run's
-        // outcome and the engagement fact are out.
-        let (outcome, engaged) = {
+        // outcome and engagement/truncation summary are out.
+        let (outcome, stream_outcome) = {
             let mut stream = ConsumerStream {
-                sink: StreamSink::new(&mut sink),
+                sink: StreamSink::with_row_cap(&mut sink, max_rows),
                 renames: &renames,
             };
-            let outcome = self.run_cancellable(cypher, params, token, None, Some(&mut stream));
-            (outcome, stream.engaged())
+            let outcome = self.run_cancellable(cypher, params, token, heartbeat, Some(&mut stream));
+            (outcome, stream.outcome())
         };
         let mut result = match outcome? {
             Executed::Rows(result) => result,
             failed @ Executed::Failed(_) => return Ok(failed),
         };
-        sink.finish(&mut result, engaged)?;
+        sink.finish(&mut result, stream_outcome, max_rows)?;
         Ok(Executed::Rows(result))
     }
 }
@@ -527,5 +586,206 @@ mod tests {
         }
         assert_eq!(streamed.len(), 3);
         assert!(matches!(&streamed[0], StreamEvent::Columns(cols) if cols == &["authored"]));
+    }
+
+    #[test]
+    fn max_rows_stops_streaming_reads_and_marks_truncated() {
+        let db = crate::Database::open(":memory:").unwrap();
+        let mut conn = db.connect().unwrap();
+        assert_eq!(conn.max_rows(), None);
+
+        conn.set_max_rows(Some(5));
+        assert_eq!(conn.max_rows(), Some(5));
+
+        // Exceeding the cap stops early and sets truncated().
+        let cut = conn.query("UNWIND range(1, 5000) AS i RETURN i").unwrap();
+        assert!(cut.truncated());
+        assert_eq!(cut.rows.len(), 5);
+        assert_eq!(
+            cut.rows,
+            (1..=5).map(|i| vec![Value::Int(i)]).collect::<Vec<_>>()
+        );
+
+        // Producing *exactly* max_rows rows is NOT truncated.
+        let exact = conn.query("UNWIND range(1, 5) AS i RETURN i").unwrap();
+        assert!(!exact.truncated());
+        assert_eq!(exact.rows.len(), 5);
+
+        // Fewer than max_rows rows is NOT truncated.
+        let under = conn.query("UNWIND range(1, 2) AS i RETURN i").unwrap();
+        assert!(!under.truncated());
+        assert_eq!(under.rows.len(), 2);
+
+        // Some(0) keeps 0 rows and marks truncated iff >= 1 row was produced.
+        conn.set_max_rows(Some(0));
+        let zero_cut = conn.query("UNWIND range(1, 3) AS i RETURN i").unwrap();
+        assert!(zero_cut.truncated());
+        assert!(zero_cut.rows.is_empty());
+        let zero_empty = conn.query("UNWIND [] AS i RETURN i").unwrap();
+        assert!(!zero_empty.truncated());
+        assert!(zero_empty.rows.is_empty());
+
+        // Clearing the cap restores full results.
+        conn.set_max_rows(None);
+        let full = conn.query("UNWIND range(1, 12) AS i RETURN i").unwrap();
+        assert!(!full.truncated());
+        assert_eq!(full.rows.len(), 12);
+    }
+
+    #[test]
+    fn max_rows_multi_batch_exact_and_over_boundaries() {
+        let db = crate::Database::open(":memory:").unwrap();
+        let mut conn = db.connect().unwrap();
+        let batch = relate_executor::BATCH_ROWS;
+
+        // Exact batch boundary (1024 rows with cap 1024): not truncated.
+        conn.set_max_rows(Some(batch));
+        let exact = conn
+            .query(&format!("UNWIND range(1, {batch}) AS i RETURN i"))
+            .unwrap();
+        assert!(!exact.truncated());
+        assert_eq!(exact.rows.len(), batch);
+
+        // One row past the batch boundary (1025 rows with cap 1024): truncated.
+        let over = conn
+            .query(&format!("UNWIND range(1, {}) AS i RETURN i", batch + 1))
+            .unwrap();
+        assert!(over.truncated());
+        assert_eq!(over.rows.len(), batch);
+
+        // Cap spanning multiple batches.
+        conn.set_max_rows(Some(batch + 7));
+        let multi = conn
+            .query(&format!("UNWIND range(1, {}) AS i RETURN i", batch * 3))
+            .unwrap();
+        assert!(multi.truncated());
+        assert_eq!(multi.rows.len(), batch + 7);
+    }
+
+    #[test]
+    fn max_rows_preserves_writes_and_caps_breakers_streaming_and_staged() {
+        let db = crate::Database::open(":memory:").unwrap();
+        let mut conn = db.connect().unwrap();
+        conn.set_max_rows(Some(3));
+
+        // Writes still commit every row; only the returned rows are capped.
+        let write = conn
+            .query("UNWIND range(1, 10) AS i CREATE (n:CapNode {i: i}) RETURN n.i AS i")
+            .unwrap();
+        assert!(write.truncated());
+        assert_eq!(write.rows.len(), 3);
+        assert!(write.bookmark.is_some());
+
+        // Verify all 10 nodes were durably committed.
+        let count = conn
+            .query("MATCH (n:CapNode) RETURN count(n) AS c")
+            .unwrap();
+        assert!(!count.truncated());
+        assert_eq!(count.rows, vec![vec![Value::Int(10)]]);
+
+        // Physical-plan node scan honours max_rows and stops early.
+        let scan = conn.query("MATCH (n:CapNode) RETURN n.i AS i").unwrap();
+        assert!(scan.truncated());
+        assert_eq!(scan.rows.len(), 3);
+
+        // Materialized breaker (ORDER BY) honours max_rows.
+        let ordered = conn
+            .query("MATCH (n:CapNode) RETURN n.i AS i ORDER BY i DESC")
+            .unwrap();
+        assert!(ordered.truncated());
+        assert_eq!(
+            ordered.rows,
+            vec![
+                vec![Value::Int(10)],
+                vec![Value::Int(9)],
+                vec![Value::Int(8)]
+            ]
+        );
+
+        // Explicit transaction honours max_rows.
+        conn.begin().unwrap();
+        let in_txn = conn.query("MATCH (n:CapNode) RETURN n.i AS i").unwrap();
+        assert!(in_txn.truncated());
+        assert_eq!(in_txn.rows.len(), 3);
+        conn.rollback().unwrap();
+
+        // query_staged honours max_rows.
+        let staged = conn
+            .query_staged(
+                "UNWIND range(1, 20) AS i RETURN i",
+                BTreeMap::new(),
+                CancelToken::new(),
+                None,
+            )
+            .unwrap()
+            .into_result()
+            .unwrap();
+        assert!(staged.truncated());
+        assert_eq!(staged.rows.len(), 3);
+
+        // query_streaming honours max_rows cleanly (Ok summary, not Cancelled).
+        let mut seen = 0;
+        let summary = conn
+            .query_streaming(
+                "UNWIND range(1, 20) AS i RETURN i",
+                BTreeMap::new(),
+                CancelToken::new(),
+                |ev| {
+                    if let StreamEvent::Batch(rows) = ev {
+                        seen += rows.len();
+                    }
+                    Ok(BatchFlow::Continue)
+                },
+            )
+            .unwrap();
+        assert!(summary.truncated());
+        assert_eq!(seen, 3);
+    }
+
+    #[test]
+    fn max_rows_bounds_memory_under_tight_workspace_cap() {
+        // 30,000 nodes with a 128-byte string property exceed a 2 MiB
+        // workspace cap when every row is buffered, whereas
+        // set_max_rows(Some(5)) stops streaming immediately and succeeds
+        // well inside the budget.
+        let opts = crate::OpenOptions {
+            concurrent_logical_workspace_limit: Some(2 * 1024 * 1024),
+            ..Default::default()
+        };
+        let db = crate::Database::open_with(":memory:", opts).unwrap();
+        let mut conn = db.connect().unwrap();
+        let pad = "x".repeat(128);
+        for _ in 0..30 {
+            conn.query(&format!(
+                "UNWIND range(1, 1000) AS i CREATE (:M {{pad: '{pad}'}})"
+            ))
+            .unwrap();
+        }
+        let runaway = "MATCH (n:M) RETURN n.pad AS s";
+
+        // With set_max_rows(Some(5)), the streaming scan stops after 6 rows
+        // and finishes with peak workspace well below the 2 MiB budget.
+        conn.set_max_rows(Some(5));
+        let capped = conn.query(runaway).unwrap();
+        assert!(capped.truncated());
+        assert_eq!(capped.rows.len(), 5);
+        let peak = capped
+            .receipt
+            .as_ref()
+            .expect("admission receipt present")
+            .peak_logical_bytes;
+        assert!(
+            peak < 512 * 1024,
+            "capped streaming scan peak workspace should stay small, got {peak} bytes"
+        );
+        drop(capped);
+
+        // Without the row cap, buffering all 30,000 rows exceeds the 2 MiB cap.
+        conn.set_max_rows(None);
+        let uncapped = conn.query(runaway);
+        assert!(
+            matches!(uncapped, Err(crate::Error::ResourceLimit { .. })),
+            "uncapped runaway result must hit the workspace memory cap, got: {uncapped:?}"
+        );
     }
 }

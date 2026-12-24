@@ -23,7 +23,7 @@ use super::scope::{
 };
 use super::stream::{RowStream, Settle};
 use super::{materialize_rows_strict, QueryResult, RowFeed};
-use crate::consumer::{BatchFlow, StreamSink};
+use crate::consumer::{SinkStep, StreamSink};
 use crate::csv::carry_position_keys;
 
 /// The one class construction over a clause's fields and the scope it
@@ -228,12 +228,21 @@ pub(crate) fn stream_terminal_return(
         // materialized result does, one batch at a time (a batch's memo
         // lives only while the batch does).
         graph.check_result_expansion(&cells)?;
-        if matches!(sink.batch(cells)?, BatchFlow::Stop) {
-            // The consumer's early exit is the stream's: stop the walk
-            // (a completing source still runs out its own work), then
-            // cancel the statement.
-            stream.stop()?;
-            return Err(Error::cancelled());
+        match sink.batch_step(cells)? {
+            SinkStep::Continue => {}
+            SinkStep::CapReached => {
+                // Engine row cap reached (ADR-1044): stop pulling from the
+                // input stream and finish cleanly with the rows delivered so far.
+                stream.stop()?;
+                break;
+            }
+            SinkStep::Cancelled => {
+                // The consumer's early exit is the stream's: stop the walk
+                // (a completing source still runs out its own work), then
+                // cancel the statement.
+                stream.stop()?;
+                return Err(Error::cancelled());
+            }
         }
     }
     let columns = match columns {

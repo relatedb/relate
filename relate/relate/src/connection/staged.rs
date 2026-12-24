@@ -60,6 +60,9 @@ impl Connection {
         token: CancelToken,
         heartbeat: Option<Heartbeat<'_>>,
     ) -> Result<Executed> {
+        if self.max_rows().is_some() {
+            return self.query_collecting_staged(cypher, params, &token, heartbeat);
+        }
         self.run_cancellable(cypher, params, &token, heartbeat, None)
     }
 

@@ -55,7 +55,11 @@ batch. Statements whose shape cannot stream — a `UNION`, an aggregation or
 unlimited `ORDER BY`, a write, `EXPLAIN`, a catalog command — run
 materialized as ever and replay through the same consumer, so one consumer
 serves every statement; `query` itself is the streaming call with a
-collecting consumer.
+collecting consumer. Embedding applications that want a declarative
+result-size guardrail can also set `Connection::set_max_rows(Some(n))`
+(ADR-1044): streaming reads stop pulling as soon as the `(n + 1)`-th row
+arrives, bounding result memory and setting `QueryResult::truncated()` to
+`true` while keeping `n` rows (`result.rows.len()`).
 `Full` (the default) shares one WAL barrier among independent waiters
 and acknowledges after it. `EverySecond` acknowledges after apply and can lose
 the latest approximately one second of writes; `Snapshot` can lose everything
