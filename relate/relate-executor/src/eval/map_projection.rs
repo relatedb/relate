@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use relate_core::{Error, Result, Value};
 use relate_ir::{Expr, MapProjectionItem};
 
-use super::entity_access::reject_deleted_access;
 use super::eval;
 use super::expr::prop;
 use super::map_source::MapOperand;
@@ -32,7 +31,7 @@ pub(super) fn evaluate(
     // `OPTIONAL MATCH` miss collect a row instead of nothing; any value
     // other than a map or an entity is the type mismatch, never an empty
     // map.
-    let Some(operand) = MapOperand::admit(&target)? else {
+    let Some(operand) = MapOperand::admit(graph, &target)? else {
         return Ok(Value::Null);
     };
     // The whole-projection admission: `n{.*}` and a `{k: v}`-only
@@ -40,7 +39,7 @@ pub(super) fn evaluate(
     // would silently project `{}` while `n.p` raises DeletedEntityAccess
     // (one projection, two answers). The `Property` arm's read goes through
     // `prop`, which applies the same policy idempotently.
-    reject_deleted_access(graph, &target)?;
+    operand.reject_deleted()?;
     // The projection's output is a runtime value map: its keys are
     // the value domain (String), rendered once per entry here.
     let mut map: BTreeMap<String, Value> = BTreeMap::new();

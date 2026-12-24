@@ -70,8 +70,8 @@ pub(crate) use closed::ClosedSlot;
 pub(crate) use fold::{extreme_offer, fold_extreme, fold_quantifier, Extreme};
 pub(crate) use items::{into_items, iterated, open_source, Elements};
 pub(crate) use labels::{
-    dynamic_label_names, dynamic_property_key, label_expr_matches, resolve_label_list,
-    resolve_write_labels, WriteLabelForm,
+    dynamic_label_names, dynamic_property_key, eval_label_predicate, label_expr_matches,
+    resolve_label_list, resolve_write_labels, LabelView, WriteLabelForm,
 };
 pub(crate) use membership_index::{member_of, MembershipIndexGuard};
 // The expression walkers live in `relate-ir` next to `Expr::children`
@@ -422,34 +422,7 @@ pub fn eval(
             expr,
             label_expr,
             strict,
-        } => {
-            let v = eval(graph, row, expr, params)?;
-            Ok(match v {
-                Value::Node(n) => Value::Bool(label_expr_matches(
-                    graph,
-                    row,
-                    params,
-                    label_expr,
-                    n.labels(),
-                    false,
-                )?),
-                Value::Relationship(r) => Value::Bool(label_expr_matches(
-                    graph,
-                    row,
-                    params,
-                    label_expr,
-                    &[r.rel_type()],
-                    true,
-                )?),
-                Value::Null => Value::Null,
-                _ if *strict => {
-                    return Err(Error::invalid_argument_type(
-                        "IS LABELED requires a node or relationship",
-                    ))
-                }
-                _ => Value::Bool(false),
-            })
-        }
+        } => eval_label_predicate(graph, row, params, expr, label_expr, *strict),
         Expr::Map(entries) => {
             // The map literal is the list literal's twin (REL8-1372): the
             // same query-text-bounded container, collected — charged —

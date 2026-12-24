@@ -6,11 +6,13 @@
 //! expressions, star exclusion, collisions, aggregation and composition
 //! rejections, `USE` interaction, local-callable interop). The opt-in
 //! source and closed-gate matrix lives in its own binary
-//! `tests/gql_value_preview_gate.rs`, and the ADR-0555 streaming shape
+//! `tests/gql_value_preview_gate.rs`, the ADR-0555 streaming shape
 //! and PROFILE/EXPLAIN plan-shape proofs live in the sibling
-//! `gql_value_plan_shape.rs`. Every query and expectation below is
-//! authored locally for this suite and recomputed by running the fixtures
-//! through this engine.
+//! `gql_value_plan_shape.rs`, and the `CALL { … } IN TRANSACTIONS`
+//! composition (ADR-1042) lives in the sibling
+//! `gql_value_call_in_transactions.rs`. Every query and expectation
+//! below is authored locally for this suite and recomputed by running
+//! the fixtures through this engine.
 
 use crate::common;
 
@@ -514,33 +516,6 @@ fn importing_with_call_composition_is_rejected() {
             &mut c,
             "UNWIND [1, 2] AS r CALL (r) { VALUE x = 1 WITH r RETURN x + r AS y } RETURN y ORDER BY y"
         ),
-        vec![vec![int(2)], vec![int(3)]]
-    );
-}
-
-/// Rule 7: a `CALL … IN TRANSACTIONS` directly inside a procedure
-/// specification carrying `VALUE` is rejected — at the head, in a `NEXT`
-/// stage, in a `WHEN` arm, in a brace-isolated `UNION` arm — while a
-/// definition inside the transactional body itself runs per batch.
-#[test]
-fn call_in_transactions_boundaries() {
-    let mut c = gated();
-    assert_all_rejected(
-        &mut c,
-        "InvalidClauseComposition",
-        &[
-            "VALUE x = 1 CALL (x) { RETURN x + 1 AS y } IN TRANSACTIONS RETURN y",
-            "VALUE x = 1 RETURN 1 AS a NEXT CALL (a) { CREATE (:N) } IN TRANSACTIONS",
-            "VALUE x = 1 WHEN true THEN { CALL (x) { CREATE (:N) } IN TRANSACTIONS }",
-            "{ VALUE x = 1 CALL (x) { CREATE (:N) } IN TRANSACTIONS } UNION { CREATE (:N) }",
-        ],
-    );
-    run(
-        &mut c,
-        "UNWIND [1, 2] AS r CALL (r) { VALUE x = r + 1 CREATE (:N {v: x}) } IN TRANSACTIONS",
-    );
-    assert_eq!(
-        rows(&mut c, "MATCH (n:N) RETURN n.v AS v ORDER BY v"),
         vec![vec![int(2)], vec![int(3)]]
     );
 }

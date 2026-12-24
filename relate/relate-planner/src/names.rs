@@ -182,9 +182,37 @@ pub(crate) fn stage_output_names<'a>(
 /// through [`part_output_names`]' export fold.
 pub(crate) fn star_expands_nothing<'a>(
     names: impl IntoIterator<Item = &'a String>,
-    excluded: &HashSet<String>,
+    value: &crate::validate::ValueFacts,
 ) -> bool {
-    names.into_iter().all(|name| excluded.contains(name))
+    names.into_iter().all(|name| value.star_excludes(name))
+}
+
+/// Exported column names of a `RETURN` item list in item order: `*` expands
+/// the running `names` minus `excluded_imports`, non-star items contribute
+/// their output name unless excluded, and duplicates are folded in order
+/// through [`push_name`].
+fn return_output_names(
+    items: &[Projection],
+    names: &[String],
+    excluded_imports: &HashSet<String>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        if matches!(item.expr, Expr::Star) {
+            for name in names
+                .iter()
+                .filter(|name| !excluded_imports.contains(*name))
+            {
+                push_name(&mut out, name.clone());
+            }
+        } else {
+            let name = item.output_name(index);
+            if !excluded_imports.contains(&name) {
+                push_name(&mut out, name);
+            }
+        }
+    }
+    out
 }
 
 /// Output names of one UNION arm, given the scope it starts from: the
@@ -201,71 +229,67 @@ pub(crate) fn part_output_names(
     mut names: Vec<String>,
     excluded_imports: &HashSet<String>,
 ) -> Result<Vec<String>> {
-    // The names a trailing CALL subquery adds to the scope, captured by the
-    // scan below. A stage that concludes with a projecting CALL exports
-    // exactly these: the body's own columns (`CALL () { OPTIONAL CALL () {
-    // RETURN 1 AS data } }` exports `data`). Exporting the whole accumulated
-    // scope instead would re-export a CALL body's imports and trip the
-    // outer-scope collision check.
-    let mut trailing_call_added: Vec<String> = Vec::new();
-    for clause in clauses {
+    let last_index = clauses.len().saturating_sub(1);
+    for (index, clause) in clauses.iter().enumerate() {
+        let is_last = index == last_index;
         match clause {
-            Clause::With { items, .. } => names = projected_scope(items, names),
             Clause::Return { items, .. } => {
-                let mut out = Vec::new();
-                for (index, item) in items.iter().enumerate() {
-                    if matches!(item.expr, Expr::Star) {
-                        for name in names
-                            .iter()
-                            .filter(|name| !excluded_imports.contains(*name))
-                        {
-                            push_name(&mut out, name.clone());
-                        }
-                    } else {
-                        let name = item.output_name(index);
-                        if !excluded_imports.contains(&name) {
-                            push_name(&mut out, name);
-                        }
-                    }
+                return Ok(return_output_names(items, &names, excluded_imports));
+            }
+            Clause::Finish => return Ok(Vec::new()),
+            Clause::With { items, .. } => {
+                if is_last {
+                    return Ok(Vec::new());
                 }
-                return Ok(out);
+                names = projected_scope(items, names);
             }
             Clause::Conditional { branches, .. } => {
                 names = conditional_output_names(branches, names, excluded_imports)?;
+                if is_last {
+                    return Ok(names);
+                }
             }
+            // A stage that ends in a projecting CALL subquery exports the body's
+            // own columns (and any `REPORT STATUS` variable via `extend_scope`).
+            // A unit subquery call with no RETURN leaves the stage columnless,
+            // like any other write-only tail.
             Clause::CallSubquery {
                 query,
                 scope,
                 origin,
                 ..
-            } if matches!(origin, relate_ir::CallOrigin::BracedBlock) => {
-                names = call_subquery_export_columns(query, scope, origin, &names)?;
-                trailing_call_added = names.clone();
+            } => {
+                if is_last && !query.projects_columns() {
+                    return Ok(Vec::new());
+                }
+                if origin.is_braced_block() {
+                    names = call_subquery_export_columns(query, scope, origin, &names)?;
+                    if is_last {
+                        return Ok(names);
+                    }
+                } else {
+                    let start = names.len();
+                    extend_scope(clause, &mut names)?;
+                    if is_last {
+                        return Ok(names.split_off(start));
+                    }
+                }
             }
-            Clause::Finish => return Ok(Vec::new()),
+            Clause::Catalog(_) => {
+                extend_scope(clause, &mut names)?;
+                if is_last {
+                    return Ok(names);
+                }
+            }
             other => {
-                // `names` is append-only and duplicate-free (`push_name` is
-                // the one mutator `extend_scope` uses), so the names this
-                // clause added are exactly the tail `names[start..]` — a
-                // CALL subquery's export diff needs no whole-scope
-                // snapshot. The value is read only when the stage's *last*
-                // clause is a projecting CALL, which overwrites it last.
-                let start = names.len();
+                if is_last {
+                    return Ok(Vec::new());
+                }
                 extend_scope(other, &mut names)?;
-                trailing_call_added = names[start..].to_vec();
             }
         }
     }
-    match clauses.last() {
-        // A stage that ends in a projecting CALL subquery exports the body's
-        // own columns. A unit subquery call with no RETURN leaves the stage
-        // columnless, like any other write-only tail.
-        Some(Clause::CallSubquery { query, .. }) if query.projects_columns() => {
-            Ok(trailing_call_added)
-        }
-        Some(Clause::Catalog(_)) | Some(Clause::Conditional { .. }) => Ok(names),
-        _ => Ok(Vec::new()),
-    }
+    Ok(Vec::new())
 }
 
 /// The names a `WHEN` clause exports: every branch body carries the same
@@ -390,7 +414,7 @@ pub fn call_subquery_export_columns(
     origin: &relate_ir::CallOrigin,
     visible: &[String],
 ) -> Result<Vec<String>> {
-    if matches!(origin, relate_ir::CallOrigin::BracedBlock) {
+    if origin.is_braced_block() {
         return query_output_names_with_seed(query, visible.to_vec(), no_excluded_imports());
     }
     let incoming = scope.body_incoming_names(&query.parts, visible);
@@ -601,7 +625,7 @@ pub(crate) fn explicit_return_names(query: &Query) -> Vec<String> {
         .collect()
 }
 
-fn push_name(names: &mut Vec<String>, name: String) {
+pub(crate) fn push_name(names: &mut Vec<String>, name: String) {
     relate_ir::push_unique(names, name);
 }
 

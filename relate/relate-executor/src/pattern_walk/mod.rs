@@ -108,6 +108,7 @@ use crate::UsedSet;
 
 mod admit;
 mod binds;
+mod candidate_read;
 mod candidates;
 mod ladder;
 mod probe;
@@ -122,6 +123,7 @@ pub(crate) use binds::{
     bind_rel_stub, bind_rel_stub_list, bind_rung_name, bind_trail, commit_trail,
     memoized_path_rung, node_bind_name, SeatPrefixes,
 };
+pub(crate) use candidate_read::NodeReadView;
 pub(crate) use candidates::{
     admitted, extract_id_bounds, id_fn_conversion, leaf_seek, node_candidate_stream,
     node_candidate_stream_streaming, node_candidates, node_candidates_capped,

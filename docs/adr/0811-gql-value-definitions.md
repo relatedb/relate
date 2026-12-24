@@ -101,3 +101,12 @@ the `--preview` flag / `OpenOptions.preview`, and the store-committed
 - The definition-block head is shared with local callables
   ([ADR-0382](./0382-local-callables.md)): a `VALUE` initializer may call
   a local function.
+
+## Later references
+
+`CALL { … } IN TRANSACTIONS` now sits directly in a statement block
+carrying `VALUE`: the definitions evaluate once at block entry, ahead of
+the batched call, and the body's entity mutations are visible afterward
+through `labels()` and label predicates
+([ADR-1042](./1042-value-with-call-in-transactions.md)). The
+importing-`WITH` boundary above is unchanged.

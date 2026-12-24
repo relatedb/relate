@@ -12,8 +12,8 @@ use crate::agg::{
     reject_order_by_agg, relaxed_imports, SubclauseScope,
 };
 use crate::binding::{
-    bind_create_path, bind_path, projected_bindings, refuse_value_const_rebind, resolve_bound,
-    Binding, Env, EnvBridge,
+    bind_create_path, projected_bindings, refuse_value_const_rebind, resolve_bound, Binding, Env,
+    EnvBridge,
 };
 use crate::expr_check::{
     check_expr, check_nonneg_int_arg, check_pred, is_delete_target,
@@ -28,15 +28,17 @@ use crate::pattern::{
 use super::chain::validate_nested_body;
 use super::safe_mode::{
     check_delete_provenance, check_remove_provenance, check_set_provenance, expr_provenance,
-    join_prov_envs, project_provenance, record_call_yield_provenance, record_create_provenance,
-    record_match_provenance, ProvEntry, ProvEnv,
+    project_provenance, record_call_yield_provenance, record_create_provenance, ProvEntry, ProvEnv,
 };
 use super::write::ClausePosition;
-use super::{name_is_admissible, Scope};
+use super::{name_is_admissible, Scope, StageOutputs};
 
-pub(super) fn check_catalog_clause(env: &mut Env, command: &relate_parser::Clause) -> Result<()> {
+pub(super) fn check_catalog_clause(
+    scope: &mut Scope,
+    command: &relate_parser::Clause,
+) -> Result<()> {
     for name in catalog_output_names(command) {
-        env.insert(name, Binding::Value);
+        scope.bind_new(name, Binding::Value, |_| ProvEntry::narrowed())?;
     }
 
     Ok(())
@@ -66,49 +68,48 @@ pub(super) fn check_match_clause(
         &scope.env,
         &scope.shadowable,
     )?;
-    for p in patterns {
-        check_juxtaposition(p)?;
-        bind_path(&mut scope.env, p, &scope.shadowable)?;
-    }
+    scope.bind_match_patterns(
+        *optional,
+        patterns,
+        where_clause.as_ref(),
+        search.as_deref(),
+    )?;
     for p in patterns {
         check_path_exprs(scope.expr_ctx(), is_write_procedure, p)?;
     }
     if let Some(search) = search {
-        for expr in search.spec.exprs() {
-            check_expr(scope.expr_ctx(), is_write_procedure, expr)?;
-        }
-        // The front checks local names. The planner also sees bindings
-        // carried into this body, including scoped CALL imports: every
-        // score name of the clause (outer and per-source) binds under the
-        // one refuse-a-collision rule.
-        for alias in search.score_vars() {
-            if scope
-                .env
-                .insert_name(alias.clone(), Binding::Value)
-                .is_some()
-            {
-                return Err(Error::semantic(format!(
-                    "VariableAlreadyDefined: variable '{alias}' is already defined"
-                )));
-            }
-        }
-        if let Some(post) = &search.post_where {
-            check_match_where(scope.expr_ctx(), is_write_procedure, post)?;
-        }
+        check_search_clause(scope, is_write_procedure, search)?;
     }
     if let Some(w) = where_clause {
         check_match_where(scope.expr_ctx(), is_write_procedure, w)?;
     }
-    if let Some(prov) = &mut scope.safe_mode {
-        record_match_provenance(
-            prov,
-            *optional,
-            patterns,
-            where_clause.as_ref(),
-            search.as_deref(),
-        );
-    }
 
+    Ok(())
+}
+
+/// Validate a `SEARCH` clause's search expressions, refuse score-alias
+/// collisions against the full planner scope (including scoped `CALL` imports),
+/// bind every score alias, and check any post-SEARCH `WHERE` predicate.
+fn check_search_clause(
+    scope: &mut Scope,
+    is_write_procedure: &mut impl FnMut(&str) -> bool,
+    search: &relate_ir::SearchClause,
+) -> Result<()> {
+    for expr in search.spec.exprs() {
+        check_expr(scope.expr_ctx(), is_write_procedure, expr)?;
+    }
+    let mut seen = std::collections::HashSet::new();
+    for alias in search.score_vars() {
+        if !name_is_admissible(&scope.env, &mut seen, alias) {
+            return Err(alias.with_str(Error::variable_already_defined));
+        }
+    }
+    for alias in search.score_vars() {
+        scope.bind(alias.to_string(), Binding::Value, |_| ProvEntry::narrowed());
+    }
+    if let Some(post) = &search.post_where {
+        check_match_where(scope.expr_ctx(), is_write_procedure, post)?;
+    }
     Ok(())
 }
 
@@ -528,7 +529,7 @@ pub(super) fn check_with_clause(
             ));
         }
         let name = item.output_name(i);
-        refuse_value_const_rebind(scope.value.consts(), &name, &item.expr)?;
+        refuse_value_const_rebind(&scope.value, &name, &item.expr)?;
         if seen.contains_key(&name) {
             return Err(Error::syntax(format!(
                 "ColumnNameConflict: `{name}` is already defined"
@@ -564,11 +565,11 @@ pub(super) fn check_with_clause(
     // The aggregating keys read the demoted set: a declared import this
     // projection drops loses its per-row-constant standing, a VALUE
     // constant never does.
-    let demoted = relaxed_imports(&effective, scope.value.consts());
+    let demoted = relaxed_imports(&effective, &scope.value);
     // The non-aggregating subclauses read the clause's own per-row-constant
     // set: the whole declared import set plus the VALUE constants — the
     // projection's carrying decisions do not demote a constant.
-    let carried = relaxed_imports(&scope.imports, scope.value.consts());
+    let carried = relaxed_imports(&scope.imports, &scope.value);
     let subclauses =
         SubclauseScope::new(items, group_by.as_deref(), *distinct, &carried, &scope.env);
     check_projection_tail(
@@ -588,7 +589,11 @@ pub(super) fn check_with_clause(
         .safe_mode
         .as_ref()
         .map(|prov| project_provenance(prov, items, limit.as_ref(), where_clause.as_ref()));
-    scope.advance_with_projection(projected, projected_prov, has_star);
+    if has_star {
+        scope.advance_with_star_projection(projected, projected_prov)?;
+    } else {
+        scope.advance_with_projection(projected, projected_prov)?;
+    }
 
     Ok(())
 }
@@ -597,7 +602,7 @@ pub(super) fn check_return_clause(
     scope: &Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     clause: &Clause,
-) -> Result<()> {
+) -> Result<Option<ProvEnv>> {
     let Clause::Return {
         items,
         group_by,
@@ -611,7 +616,7 @@ pub(super) fn check_return_clause(
         unreachable!("clause arm");
     };
     if items.iter().any(|item| matches!(item.expr, Expr::Star))
-        && crate::names::star_expands_nothing(scope.env.keys(), scope.value.star_excluded())
+        && crate::names::star_expands_nothing(scope.env.keys(), &scope.value)
     {
         return Err(Error::syntax(
             "NoVariablesInScope: RETURN * requires variables in scope",
@@ -642,7 +647,7 @@ pub(super) fn check_return_clause(
     // A `RETURN`'s subclauses and aggregating keys both read the clause's
     // own per-row-constant set, undemoted: the declared imports plus the
     // VALUE constants.
-    let carried = relaxed_imports(&scope.imports, scope.value.consts());
+    let carried = relaxed_imports(&scope.imports, &scope.value);
     let subclauses =
         SubclauseScope::new(items, group_by.as_deref(), *distinct, &carried, &scope.env);
     // Only an ORDER BY / SKIP / LIMIT reads the projected names.
@@ -665,7 +670,10 @@ pub(super) fn check_return_clause(
         is_write_procedure,
     )?;
 
-    Ok(())
+    Ok(scope
+        .safe_mode
+        .as_ref()
+        .map(|prov| project_provenance(prov, items, limit.as_ref(), None)))
 }
 
 pub(super) fn check_unwind_clause(
@@ -675,16 +683,11 @@ pub(super) fn check_unwind_clause(
     alias: &SmallName,
 ) -> Result<()> {
     check_expr(scope.expr_ctx(), is_write_procedure, expression)?;
-    scope.refuse_value_const_shadow(alias)?;
-    scope
-        .env
-        .insert_name(alias.clone(), Binding::of_unwind_source(expression));
-    if let Some(prov) = &mut scope.safe_mode {
-        let entry = expr_provenance(expression, prov);
-        prov.insert(alias.to_string(), entry);
-    }
-
-    Ok(())
+    scope.bind_new(
+        alias.to_string(),
+        Binding::of_unwind_source(expression),
+        |prov| expr_provenance(expression, prov),
+    )
 }
 
 pub(super) fn check_load_csv_clause(
@@ -694,13 +697,9 @@ pub(super) fn check_load_csv_clause(
     variable: &SmallName,
 ) -> Result<()> {
     check_expr(scope.expr_ctx(), is_write_procedure, url)?;
-    scope.refuse_value_const_shadow(variable)?;
-    scope.env.insert_name(variable.clone(), Binding::Map);
-    if let Some(prov) = &mut scope.safe_mode {
-        prov.insert(variable.to_string(), ProvEntry::narrowed());
-    }
-
-    Ok(())
+    scope.bind_new(variable.to_string(), Binding::Map, |_| {
+        ProvEntry::narrowed()
+    })
 }
 
 /// One conditional arm's per-arm policy — the predicate scope check,
@@ -715,7 +714,7 @@ fn check_conditional_arm(
     query: &Query,
     scope: &Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
-) -> Result<(Vec<String>, Option<ProvEnv>)> {
+) -> Result<StageOutputs> {
     if let Some(predicate) = predicate {
         check_pred(scope.expr_ctx(), is_write_procedure, predicate)?;
     }
@@ -752,34 +751,12 @@ pub(super) fn check_conditional_clause(
     let (predicate, first) = bodies
         .next()
         .expect("the fallible arm enumeration refused the branchless conditional");
-    let (expected, mut next_prov) =
-        check_conditional_arm(predicate, first, scope, is_write_procedure)?;
+    let mut agreed = check_conditional_arm(predicate, first, scope, is_write_procedure)?;
     for (predicate, query) in bodies {
-        let (names, arm_prov) = check_conditional_arm(predicate, query, scope, is_write_procedure)?;
-        if !relate_model::name_list::same_name_multiset(&expected, &names) {
-            return Err(Error::syntax(
-                "ColumnNameConflict: conditional branches must return the same columns",
-            ));
-        }
-        if let (Some(acc), Some(p)) = (&mut next_prov, arm_prov) {
-            join_prov_envs(acc, p);
-        }
+        let arm = check_conditional_arm(predicate, query, scope, is_write_procedure)?;
+        agreed = agreed.join_alternation_arm(arm)?;
     }
-    let mut next: Env = expected
-        .iter()
-        .map(|name| (name.clone(), Binding::Value))
-        .collect();
-    for import in &scope.imports {
-        if let Some(binding) = scope.env.get(import) {
-            next.entry(import.clone()).or_insert(*binding);
-        }
-        if let (Some(prev), Some(acc)) = (&scope.safe_mode, &mut next_prov) {
-            if let Some(entry) = prev.get(import) {
-                acc.entry(import.clone()).or_insert_with(|| entry.clone());
-            }
-        }
-    }
-    scope.advance_projection(next, next_prov, &expected);
+    scope.advance_alternation(agreed)?;
 
     Ok(())
 }
@@ -792,13 +769,9 @@ pub(super) fn check_foreach_clause(
     clauses: &[Clause],
 ) -> Result<()> {
     check_expr(scope.expr_ctx(), is_write_procedure, list)?;
-    let list_prov = scope
-        .safe_mode
-        .as_ref()
-        .map(|prov| expr_provenance(list, prov));
     validate_nested_body(
         clauses,
-        super::Scope::foreach_body(scope, variable, list_prov),
+        super::Scope::foreach_body(scope, variable, list),
         is_write_procedure,
     )?;
 

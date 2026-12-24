@@ -285,11 +285,19 @@ pub(crate) fn call_subquery_feed_over<'a>(
 /// The clause's materializing form: the feed spine's `materialize` for a
 /// consumer the product cannot be parked for (`exec_load_csv`'s shape) —
 /// every follower but a projection, and a writing body whatever follows.
+/// A writing body's merged rows are refreshed once here, after the feed
+/// is spent: the writes are visible in the overlay, so the rows the
+/// caller receives carry the live entity values — the write arms'
+/// refresh, on this form's output (the parked form never writes, and
+/// `IN TRANSACTIONS` owns its own per-batch refresh).
 pub(crate) fn exec_call_subquery<'a>(
     ctx: ExecCtx<'a>,
     qctx: QueryCtx<'a>,
     rows: Vec<Row>,
     spec: SubquerySpec<'a>,
 ) -> Result<Vec<Row>> {
-    call_subquery_feed(ctx, qctx, rows, spec, None).materialize()
+    let graph = ctx.graph;
+    let mut out = call_subquery_feed(ctx, qctx, rows, spec, None).materialize()?;
+    crate::exec::scope::refresh_rows(graph, &mut out);
+    Ok(out)
 }

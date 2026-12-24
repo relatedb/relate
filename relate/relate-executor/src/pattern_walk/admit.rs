@@ -26,13 +26,14 @@ use relate_core::{Error, NodeId, RelId, Result, Value};
 use relate_ir::{pattern_prop_key, Expr, NodePattern, PathPattern, RelPattern};
 use relate_names::{NamedToken, PropKeyId, SmallName};
 
-use crate::eval::{eval, label_expr_matches};
+use crate::eval::{eval, label_expr_matches, LabelView};
 use crate::overlay::ExecGraph;
 use crate::props::{admit_props, props_all_match, NullPolicy};
 use crate::row::{Row, RowRung};
 use crate::store::RelTypes;
 
 use super::binds::{bind_rel_stub, commit_trail};
+use super::candidate_read::NodeReadView;
 use super::{binding, hop_bounds, within_hop_bounds, PathRow, UsedRels, VarWalk};
 
 /// The one canonical pattern-property evaluator (LABS-668, F-1-1): every
@@ -180,30 +181,7 @@ pub(crate) fn pattern_node_ok(
     row: &Row,
     params: &BTreeMap<String, Value>,
 ) -> Result<bool> {
-    // Visibility first — through the label read when the pattern has a
-    // label expression to check (an invisible node has no labels), the
-    // bare existence read otherwise; neither clones the property map
-    // (LABS-853: the full `graph.node` read paid it per candidate).
-    match &np.label_expr {
-        Some(label_expr) => {
-            let Some(labels) = graph.node_labels(id) else {
-                return Ok(false);
-            };
-            if !label_expr_matches(graph, row, params, label_expr, &labels, false)? {
-                return Ok(false);
-            }
-        }
-        None => {
-            if !graph.node_exists(id) {
-                return Ok(false);
-            }
-        }
-    }
-    let want = pattern_match_props(graph, row, np.properties.as_ref(), &np.prop_keys, params)?;
-    // the wanted entries only, read key by key from the store
-    Ok(props_all_match(&want, |key| {
-        graph.node_prop_resolved(id, key)
-    }))
+    NodeReadView::store(graph, id, np, row).admits(params)
 }
 
 /// The one-hop rel-property admission the walker's [`rel_edge_ok`] and
@@ -334,7 +312,13 @@ pub(crate) fn rel_edge_ok(
             let Some(rel) = graph.rel_stub(rid) else {
                 return Ok(false);
             };
-            if !label_expr_matches(graph, row, params, type_expr, &[rel.rel_type()], true)? {
+            if !label_expr_matches(
+                graph,
+                row,
+                params,
+                type_expr,
+                LabelView::Relationship(Some(rel.rel_type())),
+            )? {
                 return Ok(false);
             }
         }

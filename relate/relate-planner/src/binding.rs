@@ -316,8 +316,8 @@ pub(crate) fn effectively_bound(
 pub(crate) type Env = HashMap<String, Binding>;
 
 /// The Env's IR-name accessors: the binding environment stays String-keyed
-/// (its `next_stage_scope` feeds come from the String-rendered output-name
-/// computation), so IR names — `SmallName`, ADR-0509 stage 3 — reach it
+/// (stage-chain and projection outputs are String-rendered column names),
+/// so IR names — `SmallName`, ADR-0509 stage 3 — reach it
 /// through these four bridges. Reads are allocation-free (the inline arm
 /// decodes on the stack); the insert bridge renders text per bound name,
 /// exactly the allocation the pre-SmallName clone paid, and the one
@@ -348,28 +348,6 @@ impl EnvBridge for HashMap<String, Binding> {
     fn insert_name(&mut self, name: SmallName, binding: Binding) -> Option<Binding> {
         self.insert(name.to_string(), binding)
     }
-}
-
-/// The scope a `NEXT` stage starts from: the chain's inherited environment
-/// and name order with the previous stage's exported columns added
-/// (CIP-213 — an imported name stays visible in every statement of the
-/// chain, a stage's own columns from the stage after it). Shared by the
-/// planner's stage recursion and the validation driver's, so the seeding
-/// rule has one spelling.
-pub(crate) fn next_stage_scope(
-    seed_env: &Env,
-    seed_names: &[String],
-    output_names: &[String],
-) -> (Env, Vec<String>) {
-    let mut env = seed_env.clone();
-    let mut names = seed_names.to_vec();
-    for name in output_names {
-        env.insert(name.clone(), Binding::Value);
-        if !names.contains(name) {
-            names.push(name.clone());
-        }
-    }
-    (env, names)
 }
 
 /// The one bare-variable projection rule: an item that is a bare
@@ -407,11 +385,11 @@ pub(crate) fn value_const_passthrough(name: &str, expr: &Expr) -> bool {
 /// `consts` is the constants' name set (the binding kinds live in the
 /// caller's `env`, the one carrier).
 pub(crate) fn refuse_value_const_rebind(
-    consts: &std::collections::HashSet<String>,
+    value: &crate::validate::ValueFacts,
     name: &str,
     expr: &Expr,
 ) -> Result<()> {
-    if consts.contains(name) && !value_const_passthrough(name, expr) {
+    if value.has_const(name) && !value_const_passthrough(name, expr) {
         return Err(Error::duplicate_variable(name));
     }
     Ok(())

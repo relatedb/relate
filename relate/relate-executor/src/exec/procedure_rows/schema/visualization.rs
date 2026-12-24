@@ -12,7 +12,6 @@ use relate_catalog::{ConstraintDef, IndexDef};
 use relate_core::{value_to_cypher, Node, Relationship, Value};
 use relate_model::ConstraintType;
 
-use crate::exec::catalog::string_list;
 use crate::overlay::ExecGraph;
 use crate::redo::split_legacy_property_encoding;
 
@@ -104,8 +103,8 @@ fn label_nodes(
             Arc::new(vec![label.clone()]),
             relate_core::PropertyMap::share(BTreeMap::from([
                 ("name".into(), Value::String(label.as_str().into())),
-                ("indexes".into(), string_list(indexes)),
-                ("constraints".into(), string_list(constraints)),
+                ("indexes".into(), Value::string_list(indexes)),
+                ("constraints".into(), Value::string_list(constraints)),
             ])),
         ));
         crate::overlay::register_virtual_node(id, value_to_cypher(&node));

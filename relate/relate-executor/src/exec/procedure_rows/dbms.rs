@@ -75,10 +75,7 @@ pub(super) fn dbms_info_rows() -> Vec<BTreeMap<String, Value>> {
 pub(super) fn dbms_show_current_user_rows(principal: Option<&str>) -> Vec<BTreeMap<String, Value>> {
     vec![BTreeMap::from([
         ("username".into(), principal_cell(principal, "relate")),
-        (
-            "roles".into(),
-            Value::List(vec![Value::String("admin".into())].into()),
-        ),
+        ("roles".into(), Value::string_list(["admin"])),
         ("flags".into(), Value::List(Vec::new().into())),
     ])]
 }
@@ -120,13 +117,7 @@ pub(super) fn dbms_components_rows() -> Vec<BTreeMap<String, Value>> {
                 ("name".into(), Value::String((*name).into())),
                 (
                     "versions".into(),
-                    Value::List(
-                        versions
-                            .iter()
-                            .map(|version| Value::String((*version).into()))
-                            .collect::<Vec<_>>()
-                            .into(),
-                    ),
+                    Value::string_list(versions.iter().copied()),
                 ),
                 ("edition".into(), Value::String("community".into())),
             ])

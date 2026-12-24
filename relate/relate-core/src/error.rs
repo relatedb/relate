@@ -1,7 +1,8 @@
 use std::borrow::Cow;
 
 use crate::error_kinds::{
-    duplicate_variable_detail, undefined_variable_detail, unknown_function_detail, ErrorKind,
+    duplicate_variable_detail, undefined_variable_detail, unknown_function_detail,
+    variable_already_defined_detail, ErrorKind,
 };
 use thiserror::Error;
 
@@ -627,6 +628,20 @@ impl Error {
         Self::syntax(kind_prefixed(
             ErrorKind::VariableAlreadyBound,
             duplicate_variable_detail(name),
+        ))
+    }
+
+    /// A binding that redeclares an already-defined variable — the
+    /// planner-side counterpart of the front end's `VariableAlreadyDefined`
+    /// semantic rejection (e.g. a `SEARCH` score alias colliding with a
+    /// name already in scope). Renders `semantic error:
+    /// VariableAlreadyDefined: variable '<name>' is already defined` from
+    /// [`ErrorKind::VariableAlreadyDefined`] so the class token cannot
+    /// drift from the kind table.
+    pub fn variable_already_defined(name: &str) -> Self {
+        Self::semantic(kind_prefixed(
+            ErrorKind::VariableAlreadyDefined,
+            variable_already_defined_detail(name),
         ))
     }
 

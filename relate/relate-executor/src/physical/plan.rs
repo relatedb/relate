@@ -110,13 +110,7 @@ impl PhysicalExpr {
                 let Some(labels) = view.node_labels(nid) else {
                     return Ok(Value::Null);
                 };
-                Ok(Value::List(
-                    labels
-                        .into_iter()
-                        .map(|l| Value::String(l.into()))
-                        .collect::<Vec<_>>()
-                        .into(),
-                ))
+                Ok(Value::string_list(labels))
             }
             Self::NodeSlot(slot) => {
                 let Some(nid) = frame_node(frame, *slot) else {

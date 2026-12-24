@@ -8,19 +8,8 @@ use relate_core::{temporal, ElementIdRef, Error, Result, Value};
 
 use crate::overlay::ExecGraph;
 
-use super::super::entity_access::EntityAccess;
+use super::super::entity_access::{live_rel_type, read_node_labels};
 use super::super::map_source::MapOperand;
-
-/// A `Value::List` of property keys, in map order, shared by the node,
-/// relationship and map arms of [`bi_keys`].
-fn key_list(keys: impl IntoIterator<Item = String>) -> Value {
-    Value::List(
-        keys.into_iter()
-            .map(|key| Value::String(key.into()))
-            .collect::<Vec<_>>()
-            .into(),
-    )
-}
 
 pub(super) fn bi_uuid(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
     Ok(match vals.as_slice() {
@@ -39,35 +28,60 @@ pub(super) fn bi_uuid(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Res
             _ => return Err(Error::invalid_argument_type("uuid() takes a STRING or two INTEGERs")),
         })
 }
+/// Extract the required first argument of a unary builtin whose registry
+/// entry enforces `min >= 1`, returning an internal invariant error if an
+/// empty argument slice ever bypasses the registry.
+fn require_first_arg<'a>(vals: &'a [Value], name: &str) -> Result<&'a Value> {
+    vals.first()
+        .ok_or_else(|| Error::internal(format!("{name} arity gate did not hold")))
+}
+
+/// Run a unary builtin whose registry entry enforces `min >= 1`: enforces the
+/// arity invariant via [`require_first_arg`], propagates `Value::Null` as
+/// `Ok(Value::Null)`, and otherwise hands the non-null operand to `answer`.
+fn unary(
+    vals: &[Value],
+    name: &str,
+    answer: impl FnOnce(&Value) -> Result<Value>,
+) -> Result<Value> {
+    let operand = require_first_arg(vals, name)?;
+    if matches!(operand, Value::Null) {
+        return Ok(Value::Null);
+    }
+    answer(operand)
+}
+
 pub(super) fn bi_uuid_mostsignificantbits(
     _graph: &ExecGraph<'_>,
     _n: &str,
     vals: Vec<Value>,
 ) -> Result<Value> {
-    Ok(match vals.first() {
-        Some(Value::Uuid(u)) => Value::Int((u >> 64) as i64),
-        Some(Value::Null) | None => Value::Null,
-        _ => {
-            return Err(Error::invalid_argument_type(
+    unary(
+        &vals,
+        "uuid.mostSignificantBits()",
+        |operand| match operand {
+            Value::Uuid(u) => Ok(Value::Int((u >> 64) as i64)),
+            _ => Err(Error::invalid_argument_type(
                 "uuid.mostSignificantBits() requires a UUID",
-            ))
-        }
-    })
+            )),
+        },
+    )
 }
 pub(super) fn bi_uuid_leastsignificantbits(
     _graph: &ExecGraph<'_>,
     _n: &str,
     vals: Vec<Value>,
 ) -> Result<Value> {
-    Ok(match vals.first() {
-        Some(Value::Uuid(u)) => Value::Int(*u as i64),
-        Some(Value::Null) | None => Value::Null,
-        _ => {
-            return Err(Error::invalid_argument_type(
+    unary(
+        &vals,
+        "uuid.leastSignificantBits()",
+        |operand| match operand {
+            Value::Uuid(u) => Ok(Value::Int(*u as i64)),
+            _ => Err(Error::invalid_argument_type(
                 "uuid.leastSignificantBits() requires a UUID",
-            ))
-        }
-    })
+            )),
+        },
+    )
 }
 pub(super) fn bi_randomuuid(_graph: &ExecGraph<'_>, _n: &str, _vals: Vec<Value>) -> Result<Value> {
     Ok(Value::String(
@@ -75,11 +89,10 @@ pub(super) fn bi_randomuuid(_graph: &ExecGraph<'_>, _n: &str, _vals: Vec<Value>)
     ))
 }
 pub(super) fn bi_id(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    Ok(match vals.first() {
-        Some(Value::Node(x)) => Value::Int(x.id),
-        Some(Value::Relationship(x)) => Value::Int(x.id),
-        Some(Value::Null) | None => Value::Null,
-        _ => return Err(Error::ty("id() needs a node or relationship")),
+    unary(&vals, "id()", |operand| match operand {
+        Value::Node(x) => Ok(Value::Int(x.id)),
+        Value::Relationship(x) => Ok(Value::Int(x.id)),
+        _ => Err(Error::ty("id() needs a node or relationship")),
     })
 }
 pub(super) fn bi_elementid(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
@@ -89,29 +102,29 @@ pub(super) fn bi_elementid(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) ->
     // node or relationship, so `elementId()` can see an element here; a
     // missing segment is a typed error, not a panic and not a silent
     // `neo4j` segment.
-    let id = match vals.first() {
-        Some(Value::Node(node)) => relate_core::node_element_id(node.id, graph.namespace()),
-        Some(Value::Relationship(rel)) => relate_core::rel_element_id(rel.id, graph.namespace()),
-        Some(Value::Null) | None => return Ok(Value::Null),
-        _ => {
-            return Err(Error::invalid_argument_type(
-                "elementId() requires an element",
-            ))
-        }
-    };
-    Ok(Value::String(
-        id.ok_or_else(|| Error::execution("elements of this namespace have no element ids"))?
-            .into(),
-    ))
+    unary(&vals, "elementId()", |operand| {
+        let id = match operand {
+            Value::Node(node) => relate_core::node_element_id(node.id, graph.namespace()),
+            Value::Relationship(rel) => relate_core::rel_element_id(rel.id, graph.namespace()),
+            _ => {
+                return Err(Error::invalid_argument_type(
+                    "elementId() requires an element",
+                ))
+            }
+        };
+        Ok(Value::String(
+            id.ok_or_else(|| Error::execution("elements of this namespace have no element ids"))?
+                .into(),
+        ))
+    })
 }
 pub(super) fn bi_db_namefromelementid(
     _graph: &ExecGraph<'_>,
     _n: &str,
     vals: Vec<Value>,
 ) -> Result<Value> {
-    Ok(match vals.first() {
-        Some(Value::Null) | None => Value::Null,
-        Some(Value::String(id)) => {
+    unary(&vals, "db.nameFromElementId()", |operand| match operand {
+        Value::String(id) => {
             let Some(parsed) =
                 ElementIdRef::parse(id).filter(|p| p.has_known_kind() && !p.id.is_empty())
             else {
@@ -126,100 +139,77 @@ pub(super) fn bi_db_namefromelementid(
                     "EntityNotFound: Database corresponding to element id not found: {id}"
                 )));
             };
-            Value::String(namespace.as_str().into())
+            Ok(Value::String(namespace.as_str().into()))
         }
-        _ => return Err(Error::invalid_argument_type("expected STRING")),
-    })
-}
-pub(super) fn bi_labels(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    Ok(match vals.first() {
-        Some(v @ Value::Node(x)) => {
-            EntityAccess::read(graph, v, Value::List(Vec::new().into()), || {
-                Value::List(
-                    x.labels()
-                        .iter()
-                        .map(|l| Value::String(l.as_str().into()))
-                        .collect::<Vec<_>>()
-                        .into(),
-                )
-            })?
-        }
-        Some(Value::Null) | None => Value::Null,
-        _ => return Err(Error::ty("InvalidArgumentValue: labels() needs a node")),
-    })
-}
-pub(super) fn bi_type(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    Ok(match vals.first() {
-        // Neo4j keeps answering the type of a relationship its own
-        // transaction deleted, so only a committed deletion reads `null`.
-        Some(v @ Value::Relationship(x)) => match EntityAccess::of(graph, v) {
-            EntityAccess::CommittedDeleted => Value::Null,
-            EntityAccess::Live | EntityAccess::DeletedInBatch(_) => {
-                Value::String(x.rel_type().into())
-            }
-        },
-        Some(Value::Null) | None => Value::Null,
-        _ => {
-            return Err(Error::ty(
-                "InvalidArgumentValue: type() needs a relationship",
-            ))
-        }
-    })
-}
-pub(super) fn bi_startnode(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    Ok(match vals.first() {
-        Some(Value::Relationship(r)) => graph.node_value(r.start),
-        Some(Value::Null) | None => Value::Null,
-        _ => return Err(Error::ty("startNode() needs a relationship")),
-    })
-}
-pub(super) fn bi_endnode(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    Ok(match vals.first() {
-        Some(Value::Relationship(r)) => graph.node_value(r.end),
-        Some(Value::Null) | None => Value::Null,
-        _ => return Err(Error::ty("endNode() needs a relationship")),
-    })
-}
-pub(super) fn bi_properties(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    let Some(operand) = vals.first() else {
-        return Ok(Value::Null);
-    };
-    let admitted = MapOperand::classify(operand, |_| {
-        Error::invalid_argument_type("properties() needs a node, relationship, or map")
-    })?;
-    Ok(match admitted {
-        None => Value::Null,
-        Some(operand) => operand.read(graph, "properties()")?.into_value(),
-    })
-}
-pub(super) fn bi_keys(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    let Some(operand) = vals.first() else {
-        return Ok(Value::Null);
-    };
-    // NULL propagates: live's `keys(null)` is null. `keys()` reads the
-    // keys of the very map `properties()` returns — the one resolver,
-    // never a second spelling of the entity read.
-    Ok(match MapOperand::admit(operand)? {
-        None => Value::Null,
-        Some(operand) => {
-            let map = operand.read(graph, "keys()")?;
-            key_list(map.entries().map(|(key, _)| key.clone()))
-        }
+        _ => Err(Error::invalid_argument_type("expected STRING")),
     })
 }
 
+pub(super) fn bi_labels(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
+    unary(&vals, "labels()", |operand| match operand {
+        Value::Node(x) => Ok(Value::string_list(
+            read_node_labels(graph, x, "labels()")?
+                .iter()
+                .map(String::as_str),
+        )),
+        _ => Err(Error::invalid_argument_value("labels() needs a node")),
+    })
+}
+pub(super) fn bi_type(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
+    unary(&vals, "type()", |operand| match operand {
+        Value::Relationship(x) => {
+            Ok(live_rel_type(graph, x)
+                .map_or(Value::Null, |rel_type| Value::String(rel_type.into())))
+        }
+        _ => Err(Error::invalid_argument_value("type() needs a relationship")),
+    })
+}
+pub(super) fn bi_startnode(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
+    unary(&vals, "startNode()", |operand| match operand {
+        Value::Relationship(r) => Ok(graph.node_value(r.start)),
+        _ => Err(Error::ty("startNode() needs a relationship")),
+    })
+}
+pub(super) fn bi_endnode(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
+    unary(&vals, "endNode()", |operand| match operand {
+        Value::Relationship(r) => Ok(graph.node_value(r.end)),
+        _ => Err(Error::ty("endNode() needs a relationship")),
+    })
+}
+pub(super) fn bi_properties(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
+    let operand = require_first_arg(&vals, "properties()")?;
+    let Some(admitted) = MapOperand::classify(graph, operand, |_| {
+        Error::invalid_argument_type("properties() needs a node, relationship, or map")
+    })?
+    else {
+        return Ok(Value::Null);
+    };
+    Ok(admitted.read(graph, "properties()")?.into_value())
+}
+pub(super) fn bi_keys(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
+    let operand = require_first_arg(&vals, "keys()")?;
+    // `keys()` reads the keys of the very map `properties()` returns —
+    // the one resolver, never a second spelling of the entity read.
+    let Some(admitted) = MapOperand::admit(graph, operand)? else {
+        return Ok(Value::Null);
+    };
+    let map = admitted.read(graph, "keys()")?;
+    Ok(Value::string_list(
+        map.entries().map(|(key, _)| key.as_str()),
+    ))
+}
+
 pub(super) fn bi_nodes(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    Ok(match vals.first() {
-        Some(Value::Path(p)) => Value::List(
+    unary(&vals, "nodes()", |operand| match operand {
+        Value::Path(p) => Ok(Value::List(
             p.nodes
                 .iter()
                 .cloned()
                 .map(Value::from_node)
                 .collect::<Vec<_>>()
                 .into(),
-        ),
-        Some(Value::Null) | None => Value::Null,
-        _ => return Err(Error::ty("nodes() needs a path")),
+        )),
+        _ => Err(Error::ty("nodes() needs a path")),
     })
 }
 pub(super) fn bi_relationships(
@@ -227,17 +217,16 @@ pub(super) fn bi_relationships(
     _n: &str,
     vals: Vec<Value>,
 ) -> Result<Value> {
-    Ok(match vals.first() {
-        Some(Value::Path(p)) => Value::List(
+    unary(&vals, "relationships()", |operand| match operand {
+        Value::Path(p) => Ok(Value::List(
             p.rels
                 .iter()
                 .cloned()
                 .map(Value::from_relationship)
                 .collect::<Vec<_>>()
                 .into(),
-        ),
-        Some(Value::Null) | None => Value::Null,
-        _ => return Err(Error::ty("relationships() needs a path")),
+        )),
+        _ => Err(Error::ty("relationships() needs a path")),
     })
 }
 
@@ -499,7 +488,7 @@ mod tests {
         let map = Value::map(BTreeMap::from([("a".to_string(), Value::Int(1))]));
         assert_eq!(
             bi_keys(&graph, "keys", vec![map]).unwrap(),
-            key_list(["a".to_string()])
+            Value::string_list(["a"])
         );
     }
 
@@ -530,14 +519,31 @@ mod tests {
             Value::List(Vec::new().into())
         );
         let unissued = Value::from_node(relate_core::Node::new(
-            id + 1,
+            id + 100,
             Arc::new(vec![]),
             relate_core::PropertyMap::share(BTreeMap::new()),
         ));
-        let err = bi_properties(&graph, "properties", vec![unissued]).unwrap_err();
+        let err = bi_properties(&graph, "properties", vec![unissued.clone()]).unwrap_err();
         assert!(
             err.to_string()
                 .contains("properties() node has no store entry"),
+            "{err}"
+        );
+        // Under a node-touching write overlay the label read refuses the
+        // same broken payload; without one the value's own (empty) set
+        // answers.
+        assert_eq!(
+            bi_labels(&graph, "labels", vec![unissued.clone()]).unwrap(),
+            Value::List(Vec::new().into())
+        );
+        let scratch = crate::exec::test_support::write_scratch(&g);
+        let write_graph = ExecGraph::write(&g, &scratch);
+        write_graph
+            .create_node(vec!["X".to_string()], BTreeMap::new())
+            .unwrap();
+        let err = bi_labels(&write_graph, "labels", vec![unissued]).unwrap_err();
+        assert!(
+            err.to_string().contains("labels() node has no store entry"),
             "{err}"
         );
     }

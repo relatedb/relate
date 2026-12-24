@@ -260,9 +260,7 @@ fn fulltext_analyzer_rows() -> Vec<BTreeMap<String, Value>> {
                 ),
                 (
                     "stopwords".to_string(),
-                    crate::exec::catalog::string_list(
-                        entry.stopwords.iter().map(|word| word.to_string()),
-                    ),
+                    Value::string_list(entry.stopwords.iter().copied()),
                 ),
             ])
         })

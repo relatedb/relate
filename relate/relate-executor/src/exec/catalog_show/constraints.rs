@@ -11,7 +11,7 @@ use crate::row::Row;
 
 use super::{entity_pattern, entity_variable};
 use crate::exec::catalog::{
-    backtick, catalog_row, constraint_binding, optional_string_cell, string_list, ConstraintBinding,
+    backtick, catalog_row, constraint_binding, optional_string_cell, ConstraintBinding,
 };
 
 /// The `SHOW CONSTRAINTS` `type` column: Neo4j's underscore-style kind
@@ -187,13 +187,13 @@ fn constraint_row(def: relate_catalog::ConstraintDef, ctx: ConstraintRowContext<
             "entityType",
             Value::String(binding.entity.display_name().into()),
         ),
-        ("labelsOrTypes", string_list([def.label])),
+        ("labelsOrTypes", Value::string_list([def.label])),
         (
             "properties",
             if def.properties.is_empty() {
                 Value::Null
             } else {
-                string_list(def.properties)
+                Value::string_list(def.properties)
             },
         ),
         (

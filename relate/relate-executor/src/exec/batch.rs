@@ -75,12 +75,12 @@ use crate::eval::ValueScope;
 use crate::eval::{binary_pure, eval};
 use crate::metrics::WalkStart;
 use crate::overlay::ExecGraph;
+use crate::pattern_walk::NodeReadView;
 use crate::pattern_walk::{
     bind_node_stub, node_candidate_stream, node_candidates_for_want, pattern_match_props,
 };
 use crate::row::{Row, RowNames};
 
-use super::candidates::{node_labels_ok, node_props_ok};
 use super::chunk::{Chunk, Column, ColumnZone, CHUNK_ROWS};
 use super::ladder_facts::MatchClauseInputs;
 use super::parallel::BatchSource;
@@ -115,7 +115,8 @@ impl LazyNodeProps {
         seed: &Row,
         params: &std::collections::BTreeMap<String, Value>,
     ) -> Result<bool> {
-        if !node_labels_ok(graph, id, np, seed, params)? {
+        let view = NodeReadView::for_candidate(graph, id, np, seed);
+        if !view.labels_ok(params)? {
             return Ok(false);
         }
         let want: &[(NamedToken<PropKeyId>, Value)] = match self.evaluated.get() {
@@ -133,7 +134,7 @@ impl LazyNodeProps {
                 self.evaluated.get().map_or(&[][..], Vec::as_slice)
             }
         };
-        Ok(node_props_ok(graph, id, np, seed, want))
+        Ok(view.props_ok(want))
     }
 }
 

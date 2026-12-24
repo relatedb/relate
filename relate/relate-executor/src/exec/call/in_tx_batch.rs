@@ -105,6 +105,15 @@ impl ChargedRows {
         self.measure()
     }
 
+    /// Refresh the held rows' entity values against `graph` — the write
+    /// arms' refresh (`scope::refresh_rows`) for a batch whose body
+    /// wrote — and re-measure: a refreshed value's size is not the one
+    /// the reservation billed.
+    pub(super) fn refresh(&mut self, graph: &ExecGraph<'_>) -> Result<()> {
+        crate::exec::scope::refresh_rows(graph, &mut self.rows);
+        self.measure()
+    }
+
     /// Re-measure the rows held against the workspace ledger — the one
     /// spelling every producer shares, so a batch size the statement's own
     /// `OF n ROWS` chose cannot hold an unbilled container.

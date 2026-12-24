@@ -88,8 +88,8 @@ pub use error::{
     TruncationCondition, NEGATIVE_PAGE_BOUND_DETAIL, SUBSCRIPT_LIST_OR_MAP_DETAIL,
 };
 pub use error_kinds::{
-    duplicate_variable_detail, undefined_variable_detail, unknown_function_detail, ErrorKind,
-    TckErrorClass,
+    duplicate_variable_detail, undefined_variable_detail, unknown_function_detail,
+    variable_already_defined_detail, ErrorKind, TckErrorClass,
 };
 pub use list_returns::{builtin_returns_list, list_returning_names};
 pub use literal::{

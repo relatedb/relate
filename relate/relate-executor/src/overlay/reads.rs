@@ -84,6 +84,26 @@ impl<T> ScratchAnswer<T> {
     }
 }
 
+/// The live label set for a node id — the states the node-label
+/// readers distinguish, answered by the layer that owns the overlay
+/// facts. The overlay-visible set when a node-touching write overlay
+/// is attached (the scratch copy's labels when the overlay holds the
+/// node, else the store's entry; a scratch deletion never reaches this
+/// read — the deleted-entity classification ahead of it refuses or
+/// empties first), the caller's own-value answer for a synthesized
+/// virtual id or for no node-touching overlay, and the broken-payload
+/// state for a real id the store holds no entry for.
+pub(crate) enum LiveLabels {
+    /// The overlay-visible label set: the scratch copy's when the write
+    /// overlay holds the node, else the store's entry.
+    Stored(Vec<String>),
+    /// Either no write overlay is attached or the id is a synthesized
+    /// virtual entity: the caller answers from its own value.
+    OwnValue,
+    /// The store holds no entry for a real id — a broken payload.
+    NoEntry,
+}
+
 impl ExecGraph<'_> {
     /// The node side of the visibility prologue: `read` answers from the
     /// scratch's copy of `id` when it holds one.
@@ -138,6 +158,21 @@ impl ExecGraph<'_> {
     pub fn node_labels(&self, id: NodeId) -> Option<Vec<String>> {
         self.node_prologue(id, |n| Some(n.labels().to_vec()))
             .resolve(None, || self.base.node_labels_at(id, self.snapshot_ts()))
+    }
+
+    /// The live label set for a node id — the one overlay-gated read
+    /// the node-label readers share, answering [`LiveLabels`] so the
+    /// gate lives with the facts it guards and no two states share a
+    /// variant. The gate is the overlay's presence, not the current
+    /// batch's occupancy: a per-batch commit rebases the batch clear
+    /// while the view keeps answering through it, so occupancy would
+    /// read stale.
+    pub(crate) fn live_node_labels(&self, id: NodeId) -> LiveLabels {
+        if !self.has_write_overlay() || relate_core::is_virtual_id(id) {
+            return LiveLabels::OwnValue;
+        }
+        self.node_labels(id)
+            .map_or(LiveLabels::NoEntry, LiveLabels::Stored)
     }
 
     pub fn rel(&self, id: RelId) -> Option<Relationship> {

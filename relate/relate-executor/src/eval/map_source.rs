@@ -10,94 +10,103 @@
 
 use std::sync::Arc;
 
-use relate_core::{
-    camel_value_name, is_virtual_id, Error, Node, PropertyMap, Relationship, Result, Value,
-};
+use relate_core::{camel_value_name, is_virtual_id, Error, PropertyMap, Result, Value};
 
-use super::entity_access::EntityAccess;
+use super::entity_access::{no_store_entry, EntityAccess};
+use crate::graph::EntityId;
 use crate::overlay::ExecGraph;
 
 /// A non-null map-entity operand, classified once by [`MapOperand::admit`]
-/// (or [`MapOperand::classify`]); its one operation is
-/// [`MapOperand::read`].
-pub(super) struct MapOperand<'v> {
-    value: &'v Value,
-    kind: Kind<'v>,
-}
-
-/// The admitted kinds, each carrying its typed payload.
-enum Kind<'v> {
+/// (or [`MapOperand::classify`]); its operations are
+/// [`MapOperand::reject_deleted`] (whole-operand refusal for map projections)
+/// and [`MapOperand::read`] (resolving the backing map).
+pub(super) enum MapOperand<'v> {
     Map(&'v Arc<relate_core::ValueMap>),
-    Node(&'v Node),
-    Relationship(&'v Relationship),
+    Entity {
+        id: EntityId,
+        own: &'v Arc<PropertyMap>,
+        access: EntityAccess,
+    },
 }
 
 impl<'v> MapOperand<'v> {
     /// The map-entity rule `keys()` and a map projection share: `None` for
     /// NULL (which propagates), the operand for a map or an entity, and
     /// the shared type mismatch for every other kind.
-    pub(super) fn admit(v: &'v Value) -> Result<Option<Self>> {
-        Self::classify(v, |other| {
+    pub(super) fn admit(graph: &ExecGraph<'_>, v: &'v Value) -> Result<Option<Self>> {
+        Self::classify(graph, v, |other| {
             Error::map_entity_mismatch(camel_value_name(other))
         })
     }
 
     /// The one classification, with the caller's authored rejection for an
-    /// unadmitted kind (`properties()` names itself in its own sentence).
+    /// unadmitted kind (`properties()` names itself in its own sentence):
+    /// the one place a `Value::Node` and a `Value::Relationship` are
+    /// distinguished and their deleted-entity access state is derived.
     pub(super) fn classify(
+        graph: &ExecGraph<'_>,
         v: &'v Value,
         mismatch: impl FnOnce(&Value) -> Error,
     ) -> Result<Option<Self>> {
-        let kind = match v {
+        let operand = match v {
             Value::Null => return Ok(None),
-            Value::Map(map) => Kind::Map(map),
-            Value::Node(node) => Kind::Node(node),
-            Value::Relationship(rel) => Kind::Relationship(rel),
-            other => return Err(mismatch(other)),
+            Value::Map(map) => Self::Map(map),
+            other => match EntityId::of_value_with_props(other) {
+                Some((id, own)) => Self::Entity {
+                    id,
+                    own,
+                    access: EntityAccess::of(graph, id),
+                },
+                None => return Err(mismatch(other)),
+            },
         };
-        Ok(Some(Self { value: v, kind }))
+        Ok(Some(operand))
     }
 
-    /// The operand's backing map: a map's own entries, or an entity's store
-    /// entry — classified first ([`EntityAccess::read`]: a batch deletion
-    /// refused, a committed deletion the empty map), then the CIP-257
-    /// policy ([`backing_properties`]) over the store read the kind selects
-    /// (`reader` names the consumer in the internal error).
-    pub(super) fn read(
-        &self,
-        graph: &ExecGraph<'_>,
-        reader: &'static str,
-    ) -> Result<BackingMap<'v>> {
-        let committed_deleted = EntityAccess::read(
-            graph,
-            self.value,
-            Some(crate::store::empty_properties()),
-            || None,
-        )?;
-        if let Some(empty) = committed_deleted {
-            return Ok(BackingMap(Resolved::Stored(empty)));
+    /// Whole-operand refusal for a batch-deleted entity (`n { ... }`),
+    /// reusing the access state already classified at admission through
+    /// [`EntityAccess::refuse_in_batch`].
+    pub(super) fn reject_deleted(&self) -> Result<()> {
+        match *self {
+            Self::Map(_) => Ok(()),
+            Self::Entity { access, .. } => access.refuse_in_batch(),
         }
-        let (id, own, stored, entity) = match self.kind {
-            Kind::Map(map) => return Ok(BackingMap(Resolved::Own(map))),
-            Kind::Node(node) => (
-                node.id,
-                node.properties_arc(),
-                graph.node(node.id).map(|fresh| fresh.into_properties()),
-                "node",
-            ),
-            Kind::Relationship(rel) => (
-                rel.id,
-                rel.properties_arc(),
-                graph.rel(rel.id).map(|fresh| fresh.into_properties()),
-                "relationship",
-            ),
-        };
-        backing_properties(id, own, stored)
-            .map(|map| BackingMap(Resolved::Stored(map)))
-            .ok_or_else(|| {
-                Error::execution(format!("internal: {reader} {entity} has no store entry"))
-            })
     }
+
+    /// The operand's backing map: a map's own entries, or an entity's
+    /// store entry — the one [`MapOperand`] match answering both, the entity
+    /// arm handing its carried state to [`entity_backing`].
+    pub(super) fn read(&self, graph: &ExecGraph<'_>, reader: &str) -> Result<BackingMap<'v>> {
+        match *self {
+            Self::Map(map) => Ok(BackingMap(Resolved::Own(map))),
+            Self::Entity { id, own, access } => Ok(BackingMap(Resolved::Stored(entity_backing(
+                graph, id, own, access, reader,
+            )?))),
+        }
+    }
+}
+
+/// One entity operand's backing property map — its carried deleted-entity
+/// classification resolved through the shared combinator, then the
+/// entity-backing policy over the store read the id selects, taken only in
+/// the live arm so a deletion pays none. `reader` names the consumer
+/// in the broken-payload refusal.
+fn entity_backing(
+    graph: &ExecGraph<'_>,
+    id: EntityId,
+    own: &Arc<PropertyMap>,
+    access: EntityAccess,
+    reader: &str,
+) -> Result<Arc<PropertyMap>> {
+    access.resolve(crate::store::empty_properties, || {
+        // One id match answers the pair the live read needs: the raw
+        // id and the store read the kind selects.
+        let (raw, stored) = id.fold(
+            |node| (node, graph.node(node).map(|fresh| fresh.into_properties())),
+            |rel| (rel, graph.rel(rel).map(|fresh| fresh.into_properties())),
+        );
+        backing_properties(raw, own, stored).ok_or_else(|| no_store_entry(reader, id))
+    })
 }
 
 /// A map-entity operand's resolved backing map, read only through

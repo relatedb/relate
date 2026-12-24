@@ -350,47 +350,54 @@ fn rule6_rejects_direct_aggregation_and_allows_subquery_aggregation() {
     }
 }
 
+/// Rule 7: `CALL { … } IN TRANSACTIONS` composes with `VALUE` — at the
+/// head, in a `NEXT` stage, in a `WHEN` arm (a definition inside the arm
+/// too), in a brace-isolated `UNION` arm, and over raw stage-level
+/// definitions — while the deprecated importing-`WITH` call stays
+/// refused beside a definition, batched like plain.
 #[test]
-fn rule7_rejects_direct_call_in_transactions_and_allows_inner_value() {
-    for cypher in [
+fn rule7_allows_value_with_direct_call_in_transactions() {
+    for ok_cypher in [
         "VALUE x = 1 CALL (x) { RETURN x + 1 AS y } IN TRANSACTIONS RETURN y",
         "VALUE x = 1 RETURN 1 AS a NEXT CALL (a) { CREATE (:N) } IN TRANSACTIONS",
         "VALUE x = 1 WHEN true THEN { CALL (x) { CREATE (:N) } IN TRANSACTIONS }",
         "WHEN true THEN { VALUE x = 1 CALL (x) { CREATE (:N) } IN TRANSACTIONS }",
         "{ VALUE x = 1 CALL (x) { CREATE (:N) } IN TRANSACTIONS } UNION { CREATE (:N) }",
     ] {
-        let err = rejection(cypher);
-        assert!(
-            err.contains("InvalidClauseComposition"),
-            "expected InvalidClauseComposition for `{cypher}`, got: {err}"
-        );
+        plan_of(ok_cypher);
     }
 
-    let direct_tx = plan_ir_err(raw_query(
-        vec![value_clause(vec![binding("x", Expr::Int(1))])],
-        vec![raw_part(
-            vec![],
-            vec![Clause::CallSubquery {
-                query: Box::new(raw_query(
-                    vec![],
-                    vec![raw_part(vec![], vec![Clause::Finish])],
-                )),
-                optional: false,
-                scope: CallScope::Vars(vec!["x".into()]),
-                in_transactions: Some(InTransactions {
-                    concurrency: relate_ir::Concurrency::Sequential,
-                    batch_size: None,
-                    on_error: relate_ir::OnError::Fail,
-                    report_status: None,
-                    disjoint: relate_ir::DisjointBy::Absent,
-                }),
-                origin: relate_ir::CallOrigin::Written,
-            }],
-        )],
-    ));
+    plan(
+        raw_query(
+            vec![value_clause(vec![binding("x", Expr::Int(1))])],
+            vec![raw_part(
+                vec![],
+                vec![Clause::CallSubquery {
+                    query: Box::new(raw_query(
+                        vec![],
+                        vec![raw_part(vec![], vec![Clause::Finish])],
+                    )),
+                    optional: false,
+                    scope: CallScope::Vars(vec!["x".into()]),
+                    in_transactions: Some(InTransactions {
+                        concurrency: relate_ir::Concurrency::Sequential,
+                        batch_size: None,
+                        on_error: relate_ir::OnError::Fail,
+                        report_status: None,
+                        disjoint: relate_ir::DisjointBy::Absent,
+                    }),
+                    origin: relate_ir::CallOrigin::Written,
+                }],
+            )],
+        ),
+        &mut |_| false,
+    )
+    .unwrap();
+
+    let err = rejection("VALUE x = 1 CALL { WITH x RETURN x + 1 AS y } IN TRANSACTIONS RETURN y");
     assert!(
-        direct_tx.contains("InvalidClauseComposition"),
-        "{direct_tx}"
+        err.contains("InvalidClauseComposition"),
+        "expected InvalidClauseComposition for the importing-WITH batched call, got: {err}"
     );
 
     for ok_cypher in [

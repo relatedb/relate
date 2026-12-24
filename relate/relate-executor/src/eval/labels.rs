@@ -8,6 +8,7 @@ use relate_ir::{DynamicLabelQuantifier, Expr, LabelExpr};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
+use super::entity_access::{live_rel_type, read_node_labels};
 use super::eval;
 
 pub(crate) fn dynamic_property_key(value: Value) -> Result<String> {
@@ -28,33 +29,68 @@ pub(crate) fn dynamic_label_names(
     relate_core::dynamic_label_names(&value).map_err(Error::from)
 }
 
+/// The label set one label expression is matched against — the one
+/// typed operand the matcher reads: a node's live labels, or a
+/// relationship's single type with its committed-deletion empty form
+/// (`None`, the twin of a node's empty set), so the wildcard's answer
+/// comes from the variant and no positional flag travels beside the
+/// set.
+#[derive(Clone, Copy)]
+pub(crate) enum LabelView<'a> {
+    Node(&'a [String]),
+    Relationship(Option<&'a str>),
+}
+
+impl LabelView<'_> {
+    /// Every label or relationship type this view carries: the node's live
+    /// labels, or the relationship's single type (empty on a committed
+    /// deletion). Both [`Self::carries`] and [`Self::wildcard`] derive from
+    /// this one primitive.
+    fn names(&self) -> impl Iterator<Item = &str> {
+        let (labels, rel_type) = match *self {
+            Self::Node(labels) => (labels, None),
+            Self::Relationship(rel_type) => (&[][..], rel_type),
+        };
+        labels.iter().map(String::as_str).chain(rel_type)
+    }
+
+    /// Whether the set carries one label.
+    fn carries(&self, name: &str) -> bool {
+        self.names().any(|have| have == name)
+    }
+
+    /// The wildcard's answer: an operand matches with any label — a
+    /// relationship through its ever-present type, a committed deletion
+    /// of either kind through the set it no longer carries.
+    fn wildcard(&self) -> bool {
+        self.names().next().is_some()
+    }
+}
+
 pub(crate) fn label_expr_matches(
     graph: &ExecGraph<'_>,
     row: &Row,
     params: &BTreeMap<String, Value>,
     expr: &LabelExpr,
-    labels: &[impl AsRef<str>],
-    is_rel: bool,
+    view: LabelView<'_>,
 ) -> Result<bool> {
     Ok(match expr {
-        LabelExpr::Label(name) => labels.iter().any(|label| name == label.as_ref()),
-        LabelExpr::Wildcard => is_rel || !labels.is_empty(),
+        LabelExpr::Label(name) => name.with_str(|name| view.carries(name)),
+        LabelExpr::Wildcard => view.wildcard(),
         LabelExpr::Dynamic { expr, quantifier } => {
             let names = dynamic_label_names(graph, row, params, expr)?;
             match quantifier {
-                DynamicLabelQuantifier::Any => names
-                    .iter()
-                    .any(|name| labels.iter().any(|label| label.as_ref() == name.as_str())),
-                DynamicLabelQuantifier::Default | DynamicLabelQuantifier::All => names
-                    .iter()
-                    .all(|name| labels.iter().any(|label| label.as_ref() == name.as_str())),
+                DynamicLabelQuantifier::Any => names.iter().any(|name| view.carries(name)),
+                DynamicLabelQuantifier::Default | DynamicLabelQuantifier::All => {
+                    names.iter().all(|name| view.carries(name))
+                }
             }
         }
-        LabelExpr::Not(inner) => !label_expr_matches(graph, row, params, inner, labels, is_rel)?,
+        LabelExpr::Not(inner) => !label_expr_matches(graph, row, params, inner, view)?,
         LabelExpr::And(items) => {
             let mut matched = true;
             for item in items {
-                if !label_expr_matches(graph, row, params, item, labels, is_rel)? {
+                if !label_expr_matches(graph, row, params, item, view)? {
                     matched = false;
                     break;
                 }
@@ -64,13 +100,56 @@ pub(crate) fn label_expr_matches(
         LabelExpr::Or(items) => {
             let mut matched = false;
             for item in items {
-                if label_expr_matches(graph, row, params, item, labels, is_rel)? {
+                if label_expr_matches(graph, row, params, item, view)? {
                     matched = true;
                     break;
                 }
             }
             matched
         }
+    })
+}
+
+/// One label predicate's evaluation — `n:Label`, `IS LABELED`, the
+/// dynamic and compound forms: the operand's live label set as one
+/// [`LabelView`] (the node half through [`read_node_labels`],
+/// `labels()`' own read; the relationship half through
+/// [`live_rel_type`], `type()`' own read, a committed deletion carrying
+/// none) against the label expression — the one walk, so negation and
+/// compound forms derive from the set. `strict` is the strict
+/// spellings' typed refusal for a non-entity operand (`x IS A` and
+/// friends; the bare non-strict spelling answers `false`).
+pub(crate) fn eval_label_predicate(
+    graph: &ExecGraph<'_>,
+    row: &Row,
+    params: &BTreeMap<String, Value>,
+    expr: &Expr,
+    label_expr: &LabelExpr,
+    strict: bool,
+) -> Result<Value> {
+    let v = eval(graph, row, expr, params)?;
+    Ok(match &v {
+        Value::Node(n) => {
+            let labels = read_node_labels(graph, n, "a label predicate")?;
+            Value::Bool(label_expr_matches(
+                graph,
+                row,
+                params,
+                label_expr,
+                LabelView::Node(&labels),
+            )?)
+        }
+        Value::Relationship(r) => {
+            let view = LabelView::Relationship(live_rel_type(graph, r));
+            Value::Bool(label_expr_matches(graph, row, params, label_expr, view)?)
+        }
+        Value::Null => Value::Null,
+        _ if strict => {
+            return Err(Error::invalid_argument_type(
+                "IS LABELED requires a node or relationship",
+            ))
+        }
+        _ => Value::Bool(false),
     })
 }
 

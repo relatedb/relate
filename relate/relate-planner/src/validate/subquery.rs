@@ -15,37 +15,40 @@ use relate_ir::{
 };
 use relate_names::SmallName;
 
-use crate::binding::{resolve_bound, Binding, Env, EnvBridge};
+use crate::binding::{resolve_bound, Env, EnvBridge};
 use crate::expr_text::expr_text;
 use crate::names::{explicit_return_names, query_with_persistent_imports};
 
 use super::chain::{validate_query_with_provenance, ConcludingScope, ScopeClause, StageSeed};
-use super::in_transactions::{check_in_transactions_modifiers, contains_in_transactions, Depth};
-use super::safe_mode::{ProvEntry, ProvEnv};
+use super::in_transactions::{check_in_transactions_modifiers, contains_in_transactions};
 use super::write::ClausePosition;
-use super::Scope;
+use super::{Scope, StageOutputs, TrackedEnv};
 
-/// The environment a `CALL` body imports: a scope clause declares its
-/// imports (undefined and duplicate names rejected), the naked body imports
-/// the whole row. Every import crosses the scope boundary as a plain value
+/// The environment a `CALL` body imports, paired with its safe-mode
+/// provenance view: a scope clause declares its imports (undefined and
+/// duplicate names rejected), while a naked or wildcard body imports the
+/// whole row. Every import crosses the scope boundary as a plain value
 /// ([`Binding::demoted_for_call`]): a group variable is a list inside the
 /// body, and the quantified-predicate group rule stays scoped to the
 /// pattern that bound it.
-fn imported_scope(env: &Env, scope: &CallScope) -> Result<Env> {
+fn imported_scope(outer: &Scope, scope: &CallScope) -> Result<TrackedEnv> {
     let mut imported = match scope {
         relate_ir::CallScope::Vars(vars) => {
-            let mut imported = Env::new();
+            let mut seen = HashSet::with_capacity(vars.len());
+            let mut names = Vec::with_capacity(vars.len());
             for name in vars {
-                let binding = resolve_bound(env, name)?;
-                if imported.insert_name(name.clone(), binding).is_some() {
-                    return Err(name.with_str(Error::duplicate_variable));
+                let _ = resolve_bound(&outer.env, name)?;
+                let text = name.to_string();
+                if !seen.insert(text.clone()) {
+                    return Err(Error::duplicate_variable(&text));
                 }
+                names.push(text);
             }
-            imported
+            outer.subset(names.iter().map(String::as_str), "outer binding")?
         }
-        relate_ir::CallScope::None | relate_ir::CallScope::Wildcard => env.clone(),
+        relate_ir::CallScope::None | relate_ir::CallScope::Wildcard => outer.tracked_clone(),
     };
-    for binding in imported.values_mut() {
+    for binding in imported.env.values_mut() {
         *binding = binding.demoted_for_call();
     }
     Ok(imported)
@@ -121,6 +124,176 @@ fn refuse_value_importing_with(outer: &Scope, query: &Query) -> Result<()> {
     Ok(())
 }
 
+/// How a `CALL { … }` body's exports update the enclosing scope, decided
+/// once from the body's mode: a braced block replaces the outer row
+/// (`advance_braced_call`), while a subquery call appends its exports
+/// and optional `REPORT STATUS` map (`append_call_exports`).
+enum CallExport {
+    ReplaceOuter,
+    AppendOuter,
+}
+
+/// Which boundary policy governs a `CALL { … }` body, decided once when
+/// deriving its seed facts so both pre-walk import refusals and post-body
+/// export application read one classification.
+enum BodyMode {
+    Braced,
+    ValueClosed,
+    Scoped,
+}
+
+impl BodyMode {
+    fn export(&self) -> CallExport {
+        match self {
+            Self::Braced => CallExport::ReplaceOuter,
+            Self::ValueClosed | Self::Scoped => CallExport::AppendOuter,
+        }
+    }
+}
+
+/// The `CALL` body's complete seed facts, derived without firing body-level
+/// import refusals: the boundary mode, the scope clause (the single owner of
+/// declared-scope excluded imports), the seed's incoming names, the
+/// persistent imports, the imported bindings paired with their safe-mode
+/// provenance, and the body's VALUE-enclosure state.
+struct BodySeedFacts {
+    mode: BodyMode,
+    scope_clause: ScopeClause,
+    seed_names: Vec<String>,
+    persistent_imports: Vec<String>,
+    imported: TrackedEnv,
+    body_value: super::ValueFacts,
+}
+
+impl BodySeedFacts {
+    /// Derive every seed fact for `origin` from the enclosing scope.
+    fn for_origin(
+        outer: &Scope,
+        scope: &relate_ir::CallScope,
+        query: &Query,
+        origin: &relate_ir::CallOrigin,
+    ) -> Result<Self> {
+        let visible: Vec<String> = outer.env.keys().cloned().collect();
+        if origin.is_braced_block() {
+            let imported = imported_scope(outer, scope)?;
+            Ok(Self::braced(outer, visible, imported))
+        } else if value_closed_body(outer, scope, query) {
+            Ok(Self::value_closed(outer))
+        } else {
+            let imported = imported_scope(outer, scope)?;
+            Ok(Self::scoped(outer, scope, query, imported, &visible))
+        }
+    }
+
+    fn braced(outer: &Scope, visible: Vec<String>, imported: TrackedEnv) -> Self {
+        Self {
+            mode: BodyMode::Braced,
+            scope_clause: ScopeClause::None,
+            seed_names: visible.clone(),
+            persistent_imports: visible,
+            imported,
+            body_value: outer.value.inherit_enclosure(),
+        }
+    }
+
+    /// A closed body (the VALUE boundary): starts with neither outer
+    /// bindings nor incoming names; pre-walk refusal rejects any importing
+    /// `WITH` in `check_call_subquery_clause`.
+    fn value_closed(outer: &Scope) -> Self {
+        Self {
+            mode: BodyMode::ValueClosed,
+            scope_clause: ScopeClause::None,
+            seed_names: Vec::new(),
+            persistent_imports: Vec::new(),
+            imported: outer.empty_tracked(),
+            body_value: outer.value.inherit_enclosure(),
+        }
+    }
+
+    /// A scoped or naked subquery body: carries the demoted enclosing
+    /// bindings and the per-scope incoming names
+    /// ([`relate_ir::CallScope::body_incoming_names`], the same fact the
+    /// executor's export-column derivation reads).
+    fn scoped(
+        outer: &Scope,
+        scope: &relate_ir::CallScope,
+        query: &Query,
+        imported: TrackedEnv,
+        visible: &[String],
+    ) -> Self {
+        let incoming = scope.body_incoming_names(&query.parts, visible);
+        let (scope_clause, persistent_imports) = ScopeClause::from_call_scope(scope, &incoming);
+        Self {
+            mode: BodyMode::Scoped,
+            scope_clause,
+            seed_names: incoming,
+            persistent_imports,
+            imported,
+            body_value: outer.value.inherit_enclosure(),
+        }
+    }
+
+    /// Hand the body's seed facts to the chain driver alongside the
+    /// chosen post-body export mode.
+    fn into_stage_seed(self) -> (StageSeed, CallExport) {
+        let export = self.mode.export();
+        (
+            StageSeed::body(
+                self.scope_clause,
+                self.imported.env,
+                self.seed_names,
+                self.body_value,
+                self.imported.prov,
+            ),
+            export,
+        )
+    }
+}
+
+/// Run the body-level import refusals required by `facts.mode` before walking
+/// the `CALL { … }` body.
+fn refuse_invalid_body_imports(outer: &Scope, query: &Query, facts: &BodySeedFacts) -> Result<()> {
+    match facts.mode {
+        BodyMode::Braced => Ok(()),
+        BodyMode::ValueClosed => refuse_value_importing_with(outer, query),
+        BodyMode::Scoped => {
+            crate::expr_check::shadowing::reject_shadowing_projections(
+                query,
+                &facts.persistent_imports,
+            )?;
+            if !facts.scope_clause.is_declared() {
+                let imported_names: HashSet<String> = facts.imported.env.keys().cloned().collect();
+                for part in &query.parts {
+                    reject_invalid_importing_with(part, &imported_names)?;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Append a validated subquery `CALL { … }` body's exports to the enclosing
+/// scope: refuse explicit re-export of excluded scope-clause imports, check
+/// post-call name collisions, then seat the exports and optional
+/// `REPORT STATUS` map.
+fn append_call_exports(
+    outer: &mut Scope,
+    excluded_imports: &HashSet<String>,
+    outputs: StageOutputs,
+    scoped_query: &Query,
+    status_name: Option<&SmallName>,
+) -> Result<()> {
+    if let Some(name) = explicit_return_names(scoped_query)
+        .into_iter()
+        .find(|name| excluded_imports.contains(name))
+    {
+        return Err(Error::duplicate_variable(&name));
+    }
+    let output_names = outputs.names();
+    reject_post_call_collisions(&outer.env, &output_names, status_name)?;
+    outer.advance_call_outputs(outputs, status_name)
+}
+
 /// The `CALL { … }` subquery clause checker. The clause's
 /// [`ClausePosition`] carries the 42I25 write history reaching it — the
 /// chain's incoming fact (an unbatched write in an earlier `NEXT` stage)
@@ -138,7 +311,7 @@ pub(super) fn check_call_subquery_clause(
     in_transactions: Option<&InTransactions>,
     origin: &relate_ir::CallOrigin,
 ) -> Result<()> {
-    if contains_in_transactions(query, Depth::Nested) {
+    if contains_in_transactions(query) {
         return Err(Error::syntax(
             "NestedCallInTransactions: CALL IN TRANSACTIONS cannot be nested",
         ));
@@ -148,119 +321,47 @@ pub(super) fn check_call_subquery_clause(
             return Err(site.write_before_call_in_transactions());
         }
     }
-    let visible: Vec<String> = outer.env.keys().cloned().collect();
-    let mut imported = imported_scope(&outer.env, scope)?;
-    let mut imported_prov = outer.safe_mode.as_ref().map(|outer_prov| {
-        imported
-            .keys()
-            .filter_map(|k| outer_prov.get(k).map(|v| (k.clone(), v.clone())))
-            .collect::<ProvEnv>()
-    });
-    let body_value = if outer.value.encloses_clause_list() {
-        super::ValueFacts::enclosed_empty()
-    } else {
-        super::ValueFacts::Unenclosed
-    };
-    let (scope_clause, seed_names, persistent_imports) = match origin {
-        relate_ir::CallOrigin::BracedBlock => (ScopeClause::None, visible.clone(), visible),
-        _ => {
-            // One dispatch off the VALUE boundary: a closed body both refuses an
-            // importing `WITH` and starts with neither outer bindings nor
-            // incoming names; any other body carries the demoted enclosing
-            // bindings and the per-scope incoming names
-            // ([`relate_ir::CallScope::body_incoming_names`], the same fact the
-            // executor's export-column derivation reads).
-            let incoming = if value_closed_body(outer, scope, query) {
-                refuse_value_importing_with(outer, query)?;
-                imported = Env::new();
-                if let Some(p) = &mut imported_prov {
-                    p.clear();
-                }
-                Vec::new()
-            } else {
-                scope.body_incoming_names(&query.parts, &visible)
-            };
-            let (scope_clause, persistent_imports) = ScopeClause::from_call_scope(scope, &incoming);
-            crate::expr_check::shadowing::reject_shadowing_projections(query, &persistent_imports)?;
-            if !scope_clause.is_declared() {
-                let imported_names: HashSet<String> = imported.keys().cloned().collect();
-                for part in &query.parts {
-                    reject_invalid_importing_with(part, &imported_names)?;
-                }
-            }
-            (scope_clause, incoming, persistent_imports)
-        }
-    };
-    let scoped_query = query_with_persistent_imports(query, &persistent_imports);
-    let (output_names, output_prov) = validate_query_with_provenance(
+    let facts = BodySeedFacts::for_origin(outer, scope, query, origin)?;
+    refuse_invalid_body_imports(outer, query, &facts)?;
+    let scoped_query = query_with_persistent_imports(query, &facts.persistent_imports);
+    let excluded_imports = facts.scope_clause.excluded_imports().clone();
+    let (seed, export) = facts.into_stage_seed();
+    let outputs = validate_query_with_provenance(
         &scoped_query,
-        StageSeed::body(
-            scope_clause,
-            imported,
-            seed_names,
-            body_value,
-            imported_prov,
-        ),
+        seed,
         is_write_procedure,
         ConcludingScope::Body,
     )?;
-    if matches!(origin, relate_ir::CallOrigin::BracedBlock) {
-        let next: Env = output_names
-            .iter()
-            .map(|name| (name.clone(), Binding::Value))
-            .collect();
-        outer.advance_projection(next, output_prov, &output_names);
-        return Ok(());
-    }
-    if let Some(tx) = in_transactions {
+    let status_name = if let Some(tx) = in_transactions {
         check_in_transactions_modifiers(tx, outer, is_write_procedure, position)?;
+        tx.report_status.as_ref()
+    } else {
+        None
+    };
+    match export {
+        CallExport::ReplaceOuter => outer.advance_braced_call(outputs),
+        CallExport::AppendOuter => append_call_exports(
+            outer,
+            &excluded_imports,
+            outputs,
+            &scoped_query,
+            status_name,
+        ),
     }
-    let explicit = explicit_return_names(&scoped_query);
-    let status_name = in_transactions
-        .as_ref()
-        .and_then(|tx| tx.report_status.as_ref());
-    reject_post_call_collisions(&outer.env, &explicit, &output_names, status_name)?;
-    for name in output_names {
-        if let Some(outer_prov) = &mut outer.safe_mode {
-            let entry = output_prov
-                .as_ref()
-                .and_then(|p| p.get(&name).cloned())
-                .unwrap_or_else(ProvEntry::narrowed);
-            outer_prov.insert(name.clone(), entry);
-        }
-        outer.env.insert(name, Binding::Value);
-    }
-    if let Some(status) = status_name {
-        if let Some(outer_prov) = &mut outer.safe_mode {
-            outer_prov.insert(status.to_string(), ProvEntry::narrowed());
-        }
-        outer.env.insert(status.to_string(), Binding::Map);
-    }
-
-    Ok(())
 }
 
 /// The one post-CALL collision policy, over the whole name space the clause
-/// inserts: the body's exports in both spellings (`explicit`, then the
-/// computed `exports`) and `REPORT STATUS`'s variable.
+/// inserts: the body's exported columns and `REPORT STATUS`'s variable.
 ///
-/// Every name must be fresh against the enclosing scope. Within the set,
-/// only the status variable is checked: `explicit` is a subset of `exports`
-/// by construction, while a status variable that repeats a body export
-/// would otherwise be silently overwritten by the export's `Binding::Value`
-/// (the round's defect — the status binding must win its name or the clause
-/// must be rejected).
+/// Every name must be fresh against the enclosing scope, and a status
+/// variable may not repeat a body export (which would otherwise overwrite
+/// the status binding's `Binding::Map`).
 fn reject_post_call_collisions(
     env: &Env,
-    explicit: &[String],
     exports: &[String],
     status: Option<&SmallName>,
 ) -> Result<()> {
-    if let Some(bound) = explicit
-        .iter()
-        .chain(exports)
-        .find(|name| env.contains_key(name.as_str()))
-    {
+    if let Some(bound) = exports.iter().find(|name| env.contains_key(name.as_str())) {
         return Err(Error::duplicate_variable(bound));
     }
     if let Some(status) = status {
@@ -413,4 +514,80 @@ fn check_bare_import_redeclaration(clauses: &[Clause], imported: &HashSet<String
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod safe_mode_subquery_tests {
+    use super::super::chain::{validate_query_with_env, ConcludingScope, StageSeed};
+
+    fn validate_safe_mode(cypher: &str) -> relate_core::Result<Vec<String>> {
+        let ir = relate_front::parse_and_lower(cypher).expect("parse and lower");
+        validate_query_with_env(
+            &ir,
+            StageSeed::statement_with_safe_mode(true),
+            &mut |_| false,
+            ConcludingScope::Judged,
+        )
+    }
+
+    #[test]
+    fn safe_mode_catalog_yield_in_and_around_call_subquery_plans_without_panicking() {
+        for cypher in [
+            "CALL () { SHOW FUNCTIONS YIELD name RETURN * } RETURN name",
+            "SHOW INDEXES YIELD name CALL (name) { RETURN name AS idx } RETURN idx",
+        ] {
+            let cols = validate_safe_mode(cypher)
+                .unwrap_or_else(|e| panic!("safe-mode validation failed for `{cypher}`: {e}"));
+            assert_eq!(cols.len(), 1, "expected 1 output column for `{cypher}`");
+        }
+    }
+
+    #[test]
+    fn safe_mode_foreach_shadowing_outer_variable_keeps_outer_list_provenance() {
+        // `n` in `FOREACH (n IN n | SET n.k = 1)` shadows the outer `[n]` binding:
+        // the list expression must read the outer `n`'s provenance (narrowed by `WHERE`),
+        // not fail or treat it as unguarded.
+        validate_safe_mode(
+            "MATCH (n) WHERE n.id = 1 WITH [n] AS n FOREACH (n IN n | SET n.k = 1) RETURN count(*) AS c",
+        )
+        .expect("narrowed outer list provenance should carry into shadowed FOREACH loop var");
+
+        let err = validate_safe_mode(
+            "MATCH (n) WITH [n] AS n FOREACH (n IN n | SET n.k = 1) RETURN count(*) AS c",
+        )
+        .expect_err("unbounded outer list provenance should be refused under safe mode");
+        assert!(
+            err.to_string().contains("SafeMode") || err.to_string().contains("safe"),
+            "expected safe-mode refusal, got: {err}"
+        );
+    }
+
+    #[test]
+    fn safe_mode_non_return_stage_carries_unfiltered_provenance_across_next() {
+        // A stage ending in a braced block or conditional clause has no
+        // trailing `RETURN` of its own; its scope's provenance must still
+        // flow into the `NEXT` stage so unfiltered bindings cannot bypass
+        // safe mode.
+        for cypher in [
+            "{ MATCH (n) RETURN n } NEXT DELETE n",
+            "WHEN true THEN { MATCH (n) RETURN n } ELSE { MATCH (n) RETURN n } NEXT DELETE n",
+        ] {
+            let err = validate_safe_mode(cypher).expect_err(
+                "unfiltered binding from non-RETURN stage must be refused under safe mode",
+            );
+            assert!(
+                err.to_string().contains("SafeMode") || err.to_string().contains("safe"),
+                "expected safe-mode refusal for `{cypher}`, got: {err}"
+            );
+        }
+
+        for cypher in [
+            "{ MATCH (n) WHERE n.id = 1 RETURN n } NEXT DELETE n",
+            "WHEN true THEN { MATCH (n) WHERE n.id = 1 RETURN n } ELSE { MATCH (n) WHERE n.id = 2 RETURN n } NEXT DELETE n",
+        ] {
+            validate_safe_mode(cypher).unwrap_or_else(|e| {
+                panic!("narrowed binding from non-RETURN stage should pass safe mode for `{cypher}`: {e}")
+            });
+        }
+    }
 }

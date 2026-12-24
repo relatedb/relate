@@ -1584,9 +1584,11 @@ Rules:
   explicitly (`RETURN *, x`), or let a projection that lists them carry
   them (`WITH x RETURN *` expands `x`)
 - the deprecated importing-`WITH` subquery call and `VALUE` cannot be
-  combined, from either side; `CALL { … } IN TRANSACTIONS` cannot sit
-  directly in a statement block carrying `VALUE` (a `VALUE` inside such
-  a call's inner body is fine)
+  combined, from either side; `CALL { … } IN TRANSACTIONS` is permitted
+  in a statement block carrying `VALUE` — the definitions evaluate once
+  at block entry, before the batched call runs, so an initializer never
+  observes the body's writes (a `VALUE` inside such a call's inner body
+  is fine, as before)
 - `EXPLAIN`/`PROFILE` show the definitions as a `Value` plan node
   naming the bindings
 

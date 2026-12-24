@@ -29,7 +29,7 @@ const BATCHES: usize = 3;
 /// with `DeletedEntityAccess`).
 type Read = (&'static str, Value, Option<Value>);
 
-fn node_reads() -> [Read; 7] {
+fn node_reads() -> [Read; 8] {
     [
         ("properties(n1).rating", Value::Null, None),
         ("n1.rating", Value::Null, None),
@@ -38,16 +38,18 @@ fn node_reads() -> [Read; 7] {
         ("n1 {.*}", empty_map(), None),
         ("keys(n1)", list(Vec::new()), None),
         ("labels(n1)", list(Vec::new()), None),
+        ("n1:Movie", Value::Bool(false), None),
     ]
 }
 
-fn rel_reads() -> [Read; 5] {
+fn rel_reads() -> [Read; 6] {
     [
         ("r.w", Value::Null, None),
         ("properties(r)", empty_map(), None),
         ("r {.*}", empty_map(), None),
         ("keys(r)", list(Vec::new()), None),
         ("type(r)", Value::Null, Some(string("R"))),
+        ("r:R", Value::Bool(false), Some(Value::Bool(true))),
     ]
 }
 

@@ -26,16 +26,8 @@ pub(crate) use count_state::{CountProbe, LabelSetCount};
 pub(crate) use count_snapshot::TokenCounts;
 pub(crate) use homogeneity::{EndpointLabelFilter, HomogeneityProof};
 
-/// A live entity addressed by kind: an id alone does not say whether it names
-/// a node or a relationship, so every kind-dependent decision takes this pair
-/// rather than a bare id beside a separate selector. The maintained
-/// constraint-key map stores its holders as one (`graph/constraint_keys`) and
-/// the overlay's delete accounting nets a create per kind (`overlay/writes`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum EntityId {
-    Node(NodeId),
-    Rel(RelId),
-}
+mod entity_id;
+pub(crate) use entity_id::EntityId;
 
 mod access;
 #[allow(unused_imports)]

@@ -8,7 +8,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use relate_core::{value_type_name, Value};
 
-use crate::exec::catalog::string_list;
 use crate::overlay::ExecGraph;
 
 mod meta_schema;
@@ -70,7 +69,7 @@ pub(super) fn schema_node_type_rows(graph: &ExecGraph<'_>) -> Vec<BTreeMap<Strin
             .collect::<String>();
         let fixed = BTreeMap::from([
             ("nodeType".into(), Value::String(node_type.into())),
-            ("nodeLabels".into(), string_list(labels)),
+            ("nodeLabels".into(), Value::string_list(labels)),
         ]);
         rows.extend(category_rows(fixed, category));
     }
@@ -137,7 +136,7 @@ fn category_rows(
                         "propertyName".into(),
                         name.map(|n| Value::String(n.into())).unwrap_or(Value::Null),
                     ),
-                    ("propertyTypes".into(), string_list(type_names)),
+                    ("propertyTypes".into(), Value::string_list(type_names)),
                     ("mandatory".into(), Value::Bool(mandatory)),
                 ])
                 .collect()

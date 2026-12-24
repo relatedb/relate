@@ -312,6 +312,11 @@ impl InTransactionsRows<'_> {
             self.qctx,
             &mut batch_out,
         )?;
+        // The batch's own writes are already visible in the overlay, so
+        // the merged rows cross to the consumer carrying the live entity
+        // values — a deleted binding as the empty tombstone — the write
+        // arms' refresh, on the batch's output and ahead of the commit.
+        batch_out.refresh(self.graph)?;
         // The success status is batch-invariant, so one stamping pass
         // after the row production covers every produced row.
         batch_out.stamp(

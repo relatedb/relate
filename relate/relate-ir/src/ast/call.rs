@@ -48,6 +48,23 @@ impl CallOrigin {
             }
         }
     }
+
+    /// Whether this origin's call is a brace-enclosed composite query —
+    /// the whole-row replacement form: it declares no scope clause, and
+    /// every visible name is both its seed's incoming name and its
+    /// persistent import. The one projection the planner's body-seed
+    /// derivation reads, so no consumer re-matches the variant. The arms
+    /// are exhaustive (never a wildcard): a future origin variant fails
+    /// this match at compile time and decides its own answer here.
+    pub fn is_braced_block(&self) -> bool {
+        match self {
+            Self::Written
+            | Self::Synthesized
+            | Self::LocalProcedure { .. }
+            | Self::LocalCallableImport { .. } => false,
+            Self::BracedBlock => true,
+        }
+    }
 }
 
 /// One import of a local-callable rewrite's parameter-importing scope

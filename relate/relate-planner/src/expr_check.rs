@@ -381,7 +381,7 @@ fn check_subquery_expression(
         .scope
         .env
         .keys()
-        .filter(|name| !seed.scope.value.contains_const(name))
+        .filter(|name| !seed.scope.value.has_const(name))
         .cloned()
         .collect();
     let scoped_query = query_with_persistent_imports(query, &persistent);

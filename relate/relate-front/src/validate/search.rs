@@ -71,7 +71,7 @@ pub(crate) fn validate_search_clauses(clauses: &[Clause]) -> Result<(), EngineEr
                     if !scope.insert(sv.clone()) {
                         return Err(EngineError::semantic(
                             ErrorKind::VariableAlreadyDefined,
-                            format!("variable '{sv}' is already defined"),
+                            sv.with_str(relate_core::variable_already_defined_detail),
                         )
                         .located(mc.span.0));
                     }

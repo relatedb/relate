@@ -370,6 +370,15 @@ pub fn duplicate_variable_detail(name: &str) -> String {
     format!("variable '{name}' already declared")
 }
 
+/// The one spelling of a redeclared-variable rejection's detail (after the
+/// `VariableAlreadyDefined:` kind token): `variable '<name>' is already defined`.
+/// Shared by [`crate::Error::variable_already_defined`] (planner) and the
+/// front end's `SEARCH` score-variable validation so the two channels cannot
+/// drift.
+pub fn variable_already_defined_detail(name: &str) -> String {
+    format!("variable '{name}' is already defined")
+}
+
 /// The one spelling of an unknown-function rejection's detail (after the
 /// `UnknownFunction:` kind token): `unknown function <name>()`. The planner's
 /// binder, the executor's scalar-eval backstop and the front's preview-name

@@ -289,6 +289,18 @@ impl Value {
         Value::Map(Arc::new(entries.into()))
     }
 
+    /// The one constructor for a string list: wraps each string into a
+    /// `Value::List` of `Value::String` values.
+    pub fn string_list<S: Into<Arc<str>>>(values: impl IntoIterator<Item = S>) -> Value {
+        Value::List(
+            values
+                .into_iter()
+                .map(|s| Value::String(s.into()))
+                .collect::<Vec<_>>()
+                .into(),
+        )
+    }
+
     /// The one constructor for a temporal value: boxes the payload
     /// (ADR-0904), so the allocation layout stays inside `Value` and no
     /// call site spells the `Box`.

@@ -12,7 +12,7 @@ use relate_model::{ConstraintType, EnforcedLabelSite, EntityKind};
 
 use crate::overlay::ExecGraph;
 
-use crate::exec::catalog::{constraint_binding, count_value, string_list, ConstraintBinding};
+use crate::exec::catalog::{constraint_binding, count_value, ConstraintBinding};
 use crate::redo::backing_constraint_by_name;
 use crate::redo::IndexFacts;
 
@@ -49,7 +49,7 @@ fn constraint_entry(def: &relate_catalog::ConstraintDef, binding: &ConstraintBin
     entry.insert(entity_key.to_string(), Value::String(entity_value.into()));
     entry.insert(
         "properties".to_string(),
-        string_list(def.properties.clone()),
+        Value::string_list(def.properties.clone()),
     );
     entry.insert(
         "type".to_string(),
@@ -90,8 +90,11 @@ fn index_entry(
         EntityKind::Relationship => "relationshipTypes",
     };
     let mut entry = BTreeMap::new();
-    entry.insert(token_key.to_string(), string_list(facts.labels));
-    entry.insert("properties".to_string(), string_list(facts.properties));
+    entry.insert(token_key.to_string(), Value::string_list(facts.labels));
+    entry.insert(
+        "properties".to_string(),
+        Value::string_list(facts.properties),
+    );
     Value::map(entry)
 }
 
@@ -294,7 +297,7 @@ mod tests {
             &constraints,
             &[
                 ("label", Value::String("User".into())),
-                ("properties", string_list(["name".to_string()])),
+                ("properties", Value::string_list(["name".to_string()])),
                 ("type", Value::String("Existence constraint".into())),
             ],
         );
@@ -311,7 +314,7 @@ mod tests {
                 ("label", Value::String("User".into())),
                 (
                     "properties",
-                    string_list(["name".to_string(), "surname".to_string()]),
+                    Value::string_list(["name".to_string(), "surname".to_string()]),
                 ),
                 ("type", Value::String("Node Key".into())),
             ],
@@ -326,7 +329,7 @@ mod tests {
             &constraints,
             &[
                 ("relationshipType", Value::String("User".into())),
-                ("properties", string_list(["name".to_string()])),
+                ("properties", Value::string_list(["name".to_string()])),
                 ("type", Value::String("Existence constraint".into())),
             ],
         );
@@ -347,7 +350,7 @@ mod tests {
         assert_eq!(entries.len(), 3, "{entries:?}");
         entry(&[
             ("label", Value::String("Actor".into())),
-            ("properties", string_list([])),
+            ("properties", Value::string_list([] as [&str; 0])),
             (
                 "type",
                 Value::String("Node label existence constraint".into()),
@@ -356,7 +359,7 @@ mod tests {
         ]);
         entry(&[
             ("relationshipType", Value::String("ACTED_IN".into())),
-            ("properties", string_list([])),
+            ("properties", Value::string_list([] as [&str; 0])),
             (
                 "type",
                 Value::String("Relationship endpoint label constraint".into()),
@@ -366,7 +369,7 @@ mod tests {
         ]);
         entry(&[
             ("relationshipType", Value::String("ACTED_IN".into())),
-            ("properties", string_list([])),
+            ("properties", Value::string_list([] as [&str; 0])),
             (
                 "type",
                 Value::String("Relationship endpoint label constraint".into()),
@@ -393,8 +396,8 @@ mod tests {
         assert_single_entry(
             &indexes,
             &[
-                ("labels", string_list(["User".to_string()])),
-                ("properties", string_list(["id".to_string()])),
+                ("labels", Value::string_list(["User".to_string()])),
+                ("properties", Value::string_list(["id".to_string()])),
             ],
         );
     }
@@ -405,8 +408,8 @@ mod tests {
         assert_single_entry(
             &indexes,
             &[
-                ("relationshipTypes", string_list(["REL".to_string()])),
-                ("properties", string_list(["id".to_string()])),
+                ("relationshipTypes", Value::string_list(["REL".to_string()])),
+                ("properties", Value::string_list(["id".to_string()])),
             ],
         );
     }

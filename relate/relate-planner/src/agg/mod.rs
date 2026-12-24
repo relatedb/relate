@@ -35,11 +35,8 @@ pub(crate) type Imports = std::collections::HashSet<String>;
 /// (the chain's declared set is fixed at its seed, while constants
 /// accumulate as VALUE clauses validate), so the union is stated here,
 /// once, and a scope's import set never carries a constant's name.
-pub(crate) fn relaxed_imports(
-    imports: &Imports,
-    consts: &std::collections::HashSet<String>,
-) -> Imports {
-    imports.iter().chain(consts.iter()).cloned().collect()
+pub(crate) fn relaxed_imports(imports: &Imports, value: &ValueFacts) -> Imports {
+    imports.iter().chain(value.const_names()).cloned().collect()
 }
 
 /// The one aggregation-position refusal a binding site spells through:
@@ -79,9 +76,7 @@ fn explicit_keys_cover_star_scope(
     outer_names: &crate::binding::Env,
     value: &ValueFacts,
 ) -> bool {
-    if keys.is_empty()
-        || crate::names::star_expands_nothing(outer_names.keys(), value.star_excluded())
-    {
+    if keys.is_empty() || crate::names::star_expands_nothing(outer_names.keys(), value) {
         return false;
     }
     let shadowed: std::collections::HashSet<String> = items
@@ -98,7 +93,7 @@ fn explicit_keys_cover_star_scope(
         .collect();
     outer_names
         .keys()
-        .filter(|name| !value.star_excluded().contains(*name) && !shadowed.contains(*name))
+        .filter(|name| !value.star_excludes(name) && !shadowed.contains(*name))
         .all(|name| key_vars.contains(name))
 }
 
@@ -127,7 +122,7 @@ pub(crate) fn check_agg_projections_scoped(
     if !items.iter().any(|i| is_agg_expr(&i.expr)) && group_by.is_none() {
         return Ok(());
     }
-    let relaxed = relaxed_imports(imports, value.consts());
+    let relaxed = relaxed_imports(imports, value);
     let group_keys = grouping_keys(items, group_by);
     let mode = if group_by.is_some() {
         SubqueryScopeMode::Explicit

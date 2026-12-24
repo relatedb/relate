@@ -500,16 +500,6 @@ pub(crate) fn principal_cell(principal: Option<&str>, placeholder: &str) -> Valu
     Value::String(principal.unwrap_or(placeholder).into())
 }
 
-pub(crate) fn string_list(values: impl IntoIterator<Item = String>) -> Value {
-    Value::List(
-        values
-            .into_iter()
-            .map(|s| Value::String(s.into()))
-            .collect::<Vec<_>>()
-            .into(),
-    )
-}
-
 /// The `readCount`, `lastRead` and `trackedSince` cells of one `SHOW
 /// INDEXES` row (ADR-0957): an index with no counter reads 0 and null for
 /// both times. A count that overflows the column's `i64` is not a state a

@@ -10,9 +10,7 @@ use crate::row::Row;
 
 use super::super::QueryResult;
 use super::{entity_pattern, entity_variable};
-use crate::exec::catalog::{
-    backtick, catalog_row, optional_string_cell, read_stat_cells, string_list,
-};
+use crate::exec::catalog::{backtick, catalog_row, optional_string_cell, read_stat_cells};
 use crate::exec::default_lookup::{effective_index_rules, IndexRuleOrigin};
 use crate::redo::{backing_constraint_by_name, IndexDetailSpec, IndexFacts, IndexKindSpec};
 
@@ -230,7 +228,10 @@ fn index_row(
     let (labels_value, properties_value) = if kind.is_lookup() {
         (Value::Null, Value::Null)
     } else {
-        (string_list(facts.labels.clone()), string_list(properties))
+        (
+            Value::string_list(facts.labels.clone()),
+            Value::string_list(properties),
+        )
     };
     let create_statement = optional_string_cell(create_statement.as_deref());
     let stats = ctx.graph.index_read_stats(

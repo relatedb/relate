@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use relate_core::{bare_type_name, Result, Value};
 use relate_model::EntityKind;
 
-use crate::exec::catalog::{constraint_kind_and_entity, count_value, string_list};
+use crate::exec::catalog::{constraint_kind_and_entity, count_value};
 use crate::overlay::ExecGraph;
 
 /// One property's inferred facts within its category: the distinct bare
@@ -356,7 +356,7 @@ fn adjacency_value(adjacency: LabelRelAdjacency, properties: Value) -> Value {
     Value::map(BTreeMap::from([
         ("count".into(), count_value(half.count)),
         ("direction".into(), Value::String(direction.into())),
-        ("labels".into(), string_list(half.other_labels)),
+        ("labels".into(), Value::string_list(half.other_labels)),
         ("properties".into(), properties),
     ]))
 }

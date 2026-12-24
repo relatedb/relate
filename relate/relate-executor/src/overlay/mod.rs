@@ -906,6 +906,7 @@ mod writes;
 
 pub(crate) use catalog::CapturedSchema;
 pub(crate) use materialize::MaterializeCache;
+pub(crate) use reads::LiveLabels;
 pub(crate) use reads::ScanNode;
 pub(crate) use redo_log::ValidatedCatalog;
 pub(crate) use unique::{tuples_equal, UniqueKey};
