@@ -46,15 +46,17 @@ Constraints (ADR-0085, ADR-0145):
   (ADR-0835, ADR-0836) loads a fetched bundle's bytes as an ephemeral
   read-only view; `await RelateDb.cloneBundle(bytes, "opfs://name")`
   materializes them into a writable OPFS store. The host owns the
-  `fetch()` — the engine has no network stack. `exportBundle()`
-  (ADR-0935) is the reverse: the handle's store as the same container's
-  bytes.
+  `fetch()` — the engine has no network stack. `RelateDb.cloneBundleToMemory(bytes)`
+  (ADR-0952) is the synchronous, worker-free sibling: a writable
+  **in-memory** store seeded from the bytes, with the bundle's constraints
+  and indexes live. `exportBundle()` (ADR-0935) is the reverse: the
+  handle's store as the same container's bytes.
 - **Browser-openable bundles carry a JSON or Markdown checkpoint.** The
   wasm32 build has no Parquet codec (ADR-0085, ADR-0105): both the
   in-memory database and an OPFS store use `SnapshotCodecKind::Json`, a
   Markdown vault's bundle opens too (the built-in codec, ADR-0877), and
-  a bundle whose checkpoint is Parquet refuses on both `openBundle` and
-  `cloneBundle` with the exact error
+  a bundle whose checkpoint is Parquet refuses on `openBundle`,
+  `cloneBundle` and `cloneBundleToMemory` with the exact error
   `storage error: parquet snapshot codec is not compiled into this
   build (the browser (wasm32) build reads JSON or Markdown checkpoints
   only — republish the bundle with `relate clone
@@ -342,6 +344,38 @@ const db = await RelateDb.cloneBundle(
 db.execute("CREATE (:Landed)", null); // the cloned store is writable
 ```
 
+`RelateDb.cloneBundleToMemory(bytes: Uint8Array, preview?, options?)` —
+the in-memory counterpart of `cloneBundle` (ADR-0952): clones the
+bundle's bytes into a writable **in-memory** store and returns its
+handle **synchronously** (not a promise): there is no OPFS pool to
+prepare and no worker to cross, so it runs on the page thread. It is
+`Database::clone_from_bytes_into_vfs` over a `MemoryVfs`. The bytes are
+validated before anything is created and are only read: any number of
+handles can be cloned from one buffer, each has its own state, a write
+on one is invisible to the others, and the buffer is never written. The
+bundle's constraints and indexes are live on the handle (a uniqueness
+constraint the bundle carries refuses a duplicate), and the handle then
+behaves as `new RelateDb()`: writes, `begin`/`commit`/`rollback`,
+`setStatementTimeout`, `setCancelSignal`, per-call options and
+`exportBundle` all work; `reset()` leaves an **empty** store (it does not
+reload the bundle); nothing durable is created and `free()` releases
+everything. `preview` and `options` are the constructor's. The input
+rules are `openBundle`'s: a JSON or Markdown checkpoint (or none yet)
+decodes, a Parquet checkpoint and bytes that are not a bundle refuse
+with the same messages. The loaded graph counts toward
+`logicalGraphSizeLimit`: the load is not refused, and a write that would
+take the graph past the limit is refused with the typed `capacity
+exceeded` error, as for a handle that built the same graph with
+statements. Cost: a full writable open, so more than the read-only view
+(a 2,074-node bundle: 14 ms against 9 ms for `openBundle` and 20 ms
+seeded by batched statements, median on the release bundle under Node).
+
+```js
+const bytes = new Uint8Array(await (await fetch("./persona.rl")).arrayBuffer());
+const mind = RelateDb.cloneBundleToMemory(bytes); // writable, in memory, no worker
+mind.execute("MATCH (b:Belief {key: 'ice'}) SET b.conf = 0.9", null);
+```
+
 `exportBundle(): Uint8Array` — the reverse of `openBundle` (ADR-0935):
 the handle's store as the exact bytes of a `.rl` single-file bundle, a
 container the host can download, upload or write to a file. The cut is
@@ -375,7 +409,8 @@ const reopened = RelateDb.openBundle(bytes);      // the same graph, read-only
 
 Open, clone and export throw a JS `Error` carrying the engine's typed
 storage refusal (never an empty database, never a silent fallback). The
-bytes-reading grammars, `openBundle` and `cloneBundle`, refuse on:
+bytes-reading grammars, `openBundle`, `cloneBundle` and
+`cloneBundleToMemory`, refuse on:
 
 | Trigger | Exact message | Remedy |
 | --- | --- | --- |
@@ -623,7 +658,9 @@ untouched, REL8-3302), `open_bundle.js` (a
 fetched `.rl` bundle opened read-only, ADR-0836 — the runner stages
 the committed `tracked.rl` and `tracked-parquet.rl` fixtures from
 `testdata/bundles/` beside it), and `export_bundle.js` (a store
-exported as `.rl` bytes and reopened, ADR-0935). CI runs them against
+exported as `.rl` bytes and reopened, ADR-0935), and `clone_bundle_memory.js`
+(independent writable in-memory copies cloned from one buffer, the bundle's
+constraint live, the bytes untouched, ADR-0952). CI runs them against
 the release bundle (the `wasm` job):
 
 ```sh

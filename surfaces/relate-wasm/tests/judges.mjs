@@ -34,7 +34,7 @@ export const HOST_STACK_BLOCK = remediation(
 
 /** The calls made after the module is dead, by slot: envelope calls answer a refusal envelope, throwing calls throw one. */
 export const ENVELOPE_SLOTS = ["sameHandle", "otherHandle", "classify", "script"];
-export const THROWING_SLOTS = ["begin", "reopen"];
+export const THROWING_SLOTS = ["begin", "reopen", "cloneBundleToMemory"];
 
 export const POISONED = /^engine poisoned: .*reload the module and reopen the database/;
 

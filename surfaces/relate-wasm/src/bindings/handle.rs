@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use relate::{CloneOptions, Connection, Database, OpenOptions, PreviewWarning};
-use relate_storage::Vfs;
+use relate_storage::{MemoryVfs, Vfs};
 use wasm_bindgen::prelude::*;
 
 use super::to_js_err;
@@ -43,66 +43,78 @@ impl Session {
     }
 }
 
+/// Where a bundle clone lands (ADR-0836, ADR-0952): the prepared OPFS pool,
+/// or an empty `MemoryVfs`. The clone grammar is the same either way; only the
+/// destination `Vfs` and what `reset()` reopens differ.
+pub(super) enum CloneDest {
+    /// A writable in-memory store: no OPFS pool, no worker, nothing durable.
+    Memory,
+    /// The prepared OPFS pool.
+    Pool(Arc<OpfsVfs>),
+}
+
+impl CloneDest {
+    /// The one place a store location pairs its opener, its clone
+    /// destination and the policy `reset()` follows: a plain open when
+    /// `bytes` is `None`, else the clone grammar over them. A read-only open
+    /// is fixed; a writable `:memory:` one reopens empty (as for `new
+    /// RelateDb()`), a writable pool wipes and reopens.
+    fn open(
+        self,
+        bytes: Option<&[u8]>,
+        options: OpenOptions,
+    ) -> Result<(Session, Source), JsError> {
+        let session = match (&self, bytes) {
+            (Self::Memory, None) => open_memory(options.clone())?,
+            (Self::Pool(vfs), None) => open_opfs(vfs, options.clone())?,
+            (Self::Memory, Some(bytes)) => {
+                clone_session(bytes, Arc::new(MemoryVfs::new()), &options)?
+            }
+            (Self::Pool(vfs), Some(bytes)) => {
+                clone_session(bytes, Arc::<OpfsVfs>::clone(vfs), &options)?
+            }
+        };
+        let source = Source::for_mode(options.mode.is_read_only(), || match self {
+            Self::Memory => Resettable::Memory(options),
+            Self::Pool(vfs) => Resettable::Opfs { vfs, options },
+        });
+        Ok((session, source))
+    }
+}
+
 pub(super) enum OpenBacking<'a> {
     Memory,
     Opfs(Arc<OpfsVfs>),
     Bundle(&'a [u8]),
-    /// The clone's post-prepare tail (ADR-0836): bytes materialize into the
-    /// prepared pool with failed-exit cleanup owned by the engine. Plain Rust
-    /// so unit tests can drive it on a fake-slot pool without JS `prepareOpfs`.
+    /// The clone grammar over `bytes` into `dest`: bytes materialize into the
+    /// destination with failed-exit cleanup owned by the engine, and are only
+    /// read. Plain Rust so unit tests can drive the pool form on a fake-slot
+    /// pool without JS `prepareOpfs`.
     CloneBundle {
         bytes: &'a [u8],
-        vfs: Arc<OpfsVfs>,
+        dest: CloneDest,
     },
 }
 
 impl OpenBacking<'_> {
     pub(super) fn open(self, options: OpenOptions) -> Result<LiveHandle, JsError> {
-        let read_only = options.mode.is_read_only();
         let workspace_limit = options.concurrent_logical_workspace_limit;
-        match self {
-            Self::Memory => {
-                let session = open_memory(options.clone())?;
-                let source = Source::for_mode(read_only, || Resettable::Memory(options));
-                Ok(LiveHandle {
-                    session,
-                    source,
-                    workspace_limit,
-                })
-            }
-            Self::Opfs(vfs) => {
-                let session = open_opfs(&vfs, options.clone())?;
-                let source = Source::for_mode(read_only, || Resettable::Opfs { vfs, options });
-                Ok(LiveHandle {
-                    session,
-                    source,
-                    workspace_limit,
-                })
-            }
-            Self::Bundle(bytes) => {
-                let session = session_from(Database::open_bundle_bytes(bytes, options))?;
-                Ok(LiveHandle {
-                    session,
-                    source: Source::Fixed,
-                    workspace_limit,
-                })
-            }
-            Self::CloneBundle { bytes, vfs } => {
-                let (conn, db) = Database::clone_from_bytes_into_vfs(
-                    bytes,
-                    Arc::clone(&vfs) as Arc<dyn Vfs>,
-                    options.clone(),
-                    CloneOptions::default(),
-                )
-                .map_err(to_js_err)?;
-                let source = Source::for_mode(read_only, || Resettable::Opfs { vfs, options });
-                Ok(LiveHandle {
-                    session: Session { conn, db },
-                    source,
-                    workspace_limit,
-                })
-            }
-        }
+        // Each backing selects a session and the policy `reset()` follows;
+        // the handle is assembled once.
+        let (session, source) = match self {
+            Self::Memory => CloneDest::Memory.open(None, options)?,
+            Self::Opfs(vfs) => CloneDest::Pool(vfs).open(None, options)?,
+            Self::Bundle(bytes) => (
+                session_from(Database::open_bundle_bytes(bytes, options))?,
+                Source::Fixed,
+            ),
+            Self::CloneBundle { bytes, dest } => dest.open(Some(bytes), options)?,
+        };
+        Ok(LiveHandle {
+            session,
+            source,
+            workspace_limit,
+        })
     }
 }
 
@@ -234,6 +246,20 @@ impl HandleState {
 fn session_from(opened: relate::Result<Database>) -> Result<Session, JsError> {
     let db = opened.map_err(to_js_err)?;
     let conn = db.connect().map_err(to_js_err)?;
+    Ok(Session { conn, db })
+}
+
+/// The clone grammar (ADR-0836) into a destination `Vfs`: the one assembly
+/// both bundle clones share — the OPFS pool's and the in-memory one's — so
+/// the clone call, its options and its session cannot drift apart.
+fn clone_session(
+    bytes: &[u8],
+    dest: Arc<dyn Vfs>,
+    options: &OpenOptions,
+) -> Result<Session, JsError> {
+    let (conn, db) =
+        Database::clone_from_bytes_into_vfs(bytes, dest, options.clone(), CloneOptions::default())
+            .map_err(to_js_err)?;
     Ok(Session { conn, db })
 }
 

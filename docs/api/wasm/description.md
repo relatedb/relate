@@ -20,7 +20,11 @@ ephemeral read-only view — the host owns the fetch, the engine parses
 the container in memory — and
 `await RelateDb.cloneBundle(bytes, "opfs://name")` materializes the
 bytes into a writable OPFS store and returns its handle, so a
-downloaded graph becomes a durable browser store with one call. The
+downloaded graph becomes a durable browser store with one call.
+`RelateDb.cloneBundleToMemory(bytes)` (ADR-0952) is the same clone into a
+writable in-memory store — synchronous, no worker, no OPFS, the bundle's
+constraints and indexes live — for hosts that start many short-lived
+copies of a prebuilt graph. The
 reverse direction ships too (ADR-0935): `db.exportBundle()` hands any
 handle's store — in-memory, OPFS, or the read-only bundle view — back
 as the exact bytes of a `.rl` bundle, so a page can download, upload

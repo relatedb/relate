@@ -208,6 +208,30 @@ fn a_memory_database_reset_returns_a_fresh_writable_memory_database() {
     assert_eq!(found["rows"][0]["c"], 1, "the write landed: {found}");
 }
 
+/// ADR-0952: an in-memory bundle clone is a `Memory` handle for `reset()`:
+/// it leaves an empty store (the bundle is not reloaded), as for
+/// `new RelateDb()`, and the handle stays writable.
+#[wasm_bindgen_test]
+fn a_bundle_clone_to_memory_resets_to_an_empty_writable_memory_database() {
+    let handle = RelateDb::clone_bundle_to_memory(FIXTURE, None, None).expect("the clone lands");
+    assert!(matches!(
+        handle.state.borrow().source(),
+        Some(Source::Resettable(Resettable::Memory(_)))
+    ));
+    handle.reset().expect("a writable clone resets");
+    let empty =
+        envelope_of(&handle.execute(JsString::from("MATCH (n) RETURN count(n) AS c"), None, None));
+    assert_eq!(
+        empty["rows"][0]["c"], 0,
+        "the reset store is empty: {empty}"
+    );
+    let created = envelope_of(&handle.execute(JsString::from("CREATE (:After)"), None, None));
+    assert!(
+        created["error"].is_null(),
+        "the handle is still writable: {created}"
+    );
+}
+
 #[wasm_bindgen_test]
 fn a_reset_keeps_the_statement_timeout() {
     let mut handle = memory_handle(OpenOptions::default());

@@ -89,9 +89,13 @@ drop is the implicit rollback).
   materializes the bytes into a writable OPFS store and returns its
   handle (worker only). The destination pool must be empty — a name that
   already holds a store refuses `clone destination already exists`; wipe
-  it first (`reset()` on a handle there). Bundle bytes must be the exact
-  contents of a `.rl` file: `new Uint8Array(await (await
-  fetch(url)).arrayBuffer())`.
+  it first (`reset()` on a handle there).
+  `RelateDb.cloneBundleToMemory(bytes)` (ADR-0952) is the synchronous
+  in-memory version: a writable handle on the page thread with no OPFS and
+  no worker, the bundle's constraints and indexes live, the bytes only read
+  (any number of independent copies from one buffer), `reset()` leaving an
+  empty store. Bundle bytes must be the exact contents of a `.rl` file:
+  `new Uint8Array(await (await fetch(url)).arrayBuffer())`.
 - **Hand a store back as bytes: `db.exportBundle()`** — returns the
   handle's store as the exact bytes of a `.rl` bundle (ADR-0935), a
   `Uint8Array` a page can download, upload or save; the same bytes

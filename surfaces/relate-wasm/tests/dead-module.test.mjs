@@ -32,6 +32,9 @@ if (process.argv[2] === "child") {
   wasm.initSync({ module: readFileSync(join(pkg, "relate_bg.wasm")) });
   const db = new wasm.RelateDb();
   const other = new wasm.RelateDb();
+  // Bundle bytes taken while the module is healthy: the dead module then
+  // refuses to clone them, as every constructor refuses.
+  const bundle = db.exportBundle();
   const out = {};
   const attempt = (f) => {
     try {
@@ -80,6 +83,7 @@ if (process.argv[2] === "child") {
     script: () => envelope(db.executeScript("RETURN 1")[0]),
     begin: () => db.begin(),
     reopen: () => new wasm.RelateDb(),
+    cloneBundleToMemory: () => wasm.RelateDb.cloneBundleToMemory(bundle),
   };
   for (const slot of [...ENVELOPE_SLOTS, ...THROWING_SLOTS]) out[slot] = attempt(afterwards[slot]);
   console.log(JSON.stringify(out));

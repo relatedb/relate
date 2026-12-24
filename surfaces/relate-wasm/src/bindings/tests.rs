@@ -17,7 +17,7 @@ use relate::OpenOptions;
 use relate_storage::Vfs;
 use wasm_bindgen_test::wasm_bindgen_test;
 
-use super::handle::OpenBacking;
+use super::handle::{CloneDest, OpenBacking};
 use super::request::OpenRequest;
 use super::{js_error_message, RelateDb};
 use crate::opfs::fake::Pool;
@@ -47,7 +47,10 @@ fn live_handle(backing: OpenBacking<'_>, options: OpenOptions) -> RelateDb {
 fn clone_into_prepared(bytes: &[u8], vfs: Arc<OpfsVfs>) -> Result<RelateDb, wasm_bindgen::JsValue> {
     RelateDb::open_request(
         OpenRequest::from_options(OpenOptions::default()),
-        OpenBacking::CloneBundle { bytes, vfs },
+        OpenBacking::CloneBundle {
+            bytes,
+            dest: CloneDest::Pool(vfs),
+        },
     )
 }
 
@@ -112,8 +115,13 @@ fn envelope_error(envelope: &serde_json::Value) -> &str {
 /// as a thrown JS error whose message names the engine's text — the
 /// `semantic error: …` rendering the page sees on `err.message`.
 fn refusal_names<T, E: Into<wasm_bindgen::JsValue>>(result: Result<T, E>, needle: &str) {
-    let refusal = result.err().expect("the refusal crosses as a thrown error");
-    assert_names(&js_error_message(refusal), &[needle]);
+    assert_names(&refusal_message(result), &[needle]);
+}
+
+/// The message of the thrown error a refusal crosses as — the one extraction
+/// every refusal pin reads, by needle (`refusal_names`) or in full.
+fn refusal_message<T, E: Into<wasm_bindgen::JsValue>>(result: Result<T, E>) -> String {
+    js_error_message(result.err().expect("the refusal crosses as a thrown error"))
 }
 
 /// The one needle loop every refusal pin shares, whichever channel the
@@ -191,14 +199,10 @@ fn an_open_bundle_handle_replays_commits_past_the_last_checkpoint() {
 /// yet).
 const PARQUET_REFUSAL: &str = "storage error: parquet snapshot codec is not compiled into this build (the browser (wasm32) build reads JSON or Markdown checkpoints only — republish the bundle with `relate clone --to-snapshot-format json SOURCE DEST.rl`)";
 
-fn parquet_refusal_message<E: Into<wasm_bindgen::JsValue>>(result: Result<RelateDb, E>) -> String {
-    js_error_message(result.err().expect("the parquet checkpoint refuses"))
-}
-
 #[wasm_bindgen_test]
 fn a_parquet_checkpoint_bundle_refuses_with_the_codec_error() {
     assert_eq!(
-        parquet_refusal_message(RelateDb::open_bundle(FIXTURE_PARQUET, None, None)),
+        refusal_message(RelateDb::open_bundle(FIXTURE_PARQUET, None, None)),
         PARQUET_REFUSAL,
     );
 }
@@ -208,7 +212,7 @@ fn a_parquet_checkpoint_bundle_refuses_the_clone_with_the_codec_error() {
     let pool = Pool::new(8);
     let vfs = Arc::new(pool.open());
     assert_eq!(
-        parquet_refusal_message(clone_into_prepared(FIXTURE_PARQUET, Arc::clone(&vfs))),
+        refusal_message(clone_into_prepared(FIXTURE_PARQUET, Arc::clone(&vfs))),
         PARQUET_REFUSAL,
     );
     assert!(
@@ -248,6 +252,51 @@ fn a_clone_bundle_materializes_a_writable_store_and_refuses_an_occupied_pool() {
     refusal_names(
         clone_into_prepared(FIXTURE, vfs),
         "clone destination already exists",
+    );
+}
+
+/// ADR-0952's in-memory clone: the bytes clone into a writable store with
+/// no pool, handles cloned from one buffer are independent, and the source
+/// bytes are never written.
+#[wasm_bindgen_test]
+fn a_clone_bundle_to_memory_is_writable_independent_and_leaves_the_bytes() {
+    let before = FIXTURE.to_vec();
+    let a = RelateDb::clone_bundle_to_memory(FIXTURE, None, None).expect("the clone lands");
+    let b = RelateDb::clone_bundle_to_memory(FIXTURE, None, None).expect("the second clone lands");
+    let count = |handle: &RelateDb, label: &str| {
+        envelope_of(&handle.execute(
+            JsString::from(format!("MATCH (n:{label}) RETURN count(n) AS c")),
+            None,
+            None,
+        ))["rows"][0]["c"]
+            .clone()
+    };
+    assert_eq!(count(&a, "Tracked"), 1, "the clone serves the bundle");
+    a.execute(JsString::from("CREATE (:Landed)"), None, None);
+    assert_eq!(count(&a, "Landed"), 1, "the clone is writable");
+    assert_eq!(
+        count(&b, "Landed"),
+        0,
+        "a write on one handle is invisible to the other"
+    );
+    assert_eq!(FIXTURE, &before[..], "the source bytes are never written");
+}
+
+/// The input rules are `openBundle`'s: a Parquet checkpoint and bytes that
+/// are not a bundle refuse with the same messages.
+#[wasm_bindgen_test]
+fn a_clone_bundle_to_memory_refuses_like_open_bundle() {
+    assert_eq!(
+        refusal_message(RelateDb::clone_bundle_to_memory(
+            FIXTURE_PARQUET,
+            None,
+            None
+        )),
+        refusal_message(RelateDb::open_bundle(FIXTURE_PARQUET, None, None)),
+    );
+    assert_eq!(
+        refusal_message(RelateDb::clone_bundle_to_memory(b"", None, None)),
+        refusal_message(RelateDb::open_bundle(b"", None, None)),
     );
 }
 

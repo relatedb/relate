@@ -69,7 +69,10 @@ with no rows.
 - A `.rl` bundle fetched by the host: `RelateDb.openBundle(bytes)` gives a
   read-only handle (page thread is fine); `await RelateDb.cloneBundle(bytes,
   "opfs://name")` materializes it into an empty writable OPFS store (worker
-  only; an existing name refuses). `bytes` is the exact file contents:
+  only; an existing name refuses). `RelateDb.cloneBundleToMemory(bytes)` is the
+  synchronous in-memory version (page thread, no OPFS): a writable handle with
+  the bundle's constraints and indexes, the bytes never written, any number of
+  independent copies from one buffer. `bytes` is the exact file contents:
   `new Uint8Array(await (await fetch(url)).arrayBuffer())`.
 - `db.exportBundle()` gives the handle's store back as `.rl` bundle bytes
   (`Uint8Array`) to download or save; export reads and never writes, so

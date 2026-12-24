@@ -16,7 +16,7 @@ use wasm_bindgen::prelude::*;
 
 use std::cell::RefCell;
 
-use self::handle::{HandleState, LiveHandle, OpenBacking};
+use self::handle::{CloneDest, HandleState, LiveHandle, OpenBacking};
 use self::request::{open_options, prepared_opfs, requested_mode, OpenRequest};
 use crate::liveness;
 
@@ -131,7 +131,44 @@ impl RelateDb {
     ) -> Result<RelateDb, JsValue> {
         require_live()?;
         let (request, vfs) = prepared_opfs(uri, OpenMode::Writable, preview, options).await?;
-        Self::open_request(request, OpenBacking::CloneBundle { bytes, vfs })
+        Self::open_request(
+            request,
+            OpenBacking::CloneBundle {
+                bytes,
+                dest: CloneDest::Pool(vfs),
+            },
+        )
+    }
+
+    /// Clone the store a `.rl` bundle's bytes carry into a writable
+    /// **in-memory** store, and return its handle — the synchronous,
+    /// worker-free sibling of [`Self::cloneBundle`] for hosts that want
+    /// no OPFS (ADR-0952): the host owns the `fetch()`, the engine
+    /// validates `bytes` and loads them; the bytes are only read, so any
+    /// number of handles can be cloned from the same buffer, each with
+    /// its own state. The bundle's constraints and indexes are live on
+    /// the handle, which then behaves as `new RelateDb()` — writes,
+    /// explicit transactions, `setStatementTimeout`, the `options` knobs,
+    /// `exportBundle`; `reset()` leaves an empty store. Nothing durable is
+    /// created, and `free()` releases everything. `preview` and `options`
+    /// are the constructor's. The input rules are `openBundle`'s: a wasm32
+    /// build decodes a JSON or Markdown checkpoint (or none yet), and a
+    /// Parquet checkpoint refuses with the codec-unavailable error.
+    #[wasm_bindgen(js_name = cloneBundleToMemory)]
+    pub fn clone_bundle_to_memory(
+        bytes: &[u8],
+        preview: Option<String>,
+        options: Option<JsValue>,
+    ) -> Result<RelateDb, JsValue> {
+        require_live()?;
+        let request = open_options(OpenMode::Writable, preview, options)?;
+        Self::open_request(
+            request,
+            OpenBacking::CloneBundle {
+                bytes,
+                dest: CloneDest::Memory,
+            },
+        )
     }
 
     /// Export the store's committed state as the exact bytes of a `.rl`

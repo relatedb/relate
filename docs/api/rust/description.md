@@ -197,7 +197,8 @@ way — the container, its embedded WAL, and any committed `relate.yaml`
 validate before anything loads or is created, and a malformed bundle is a
 typed error, never an empty database. The bytes grammars compile on
 wasm32 (ADR-0836), where the browser surface spells them
-`RelateDb.openBundle` and `RelateDb.cloneBundle`; the VFS-destination
+`RelateDb.openBundle`, `RelateDb.cloneBundle` (an OPFS destination) and
+`RelateDb.cloneBundleToMemory` (a `MemoryVfs` destination, ADR-0952); the VFS-destination
 clone takes the destination store's own open request and returns the
 opened clone with its one connection, in the codec it published, every
 failed exit owing the destination the emptiness a failed publish left.

@@ -521,6 +521,9 @@ jobs:
       - name: WASM workspace limit refuses cleanly
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: node --test surfaces/relate-wasm/tests/workspace-limit.test.mjs
+      - name: WASM bundle clones into a writable in-memory store (ADR-0952)
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        run: node --test surfaces/relate-wasm/tests/clone-bundle-memory.test.mjs
       - name: WASM host-stack budget holds under half the host stack (ADR-0982)
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         run: node --test surfaces/relate-wasm/tests/host-stack.test.mjs

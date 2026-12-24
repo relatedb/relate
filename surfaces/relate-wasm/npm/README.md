@@ -136,7 +136,14 @@ const bytes = new Uint8Array(await response.arrayBuffer());
 
 const view = RelateDb.openBundle(bytes);          // read-only, in memory
 const db = await RelateDb.cloneBundle(bytes, "opfs://graph"); // writable store
+const copy = RelateDb.cloneBundleToMemory(bytes); // writable, in memory, synchronous
 ```
+
+`RelateDb.cloneBundleToMemory(bytes)` is the in-memory sibling of `cloneBundle`:
+no OPFS, no worker, and the bytes are only read, so you can start any number of
+independent writable handles from one buffer. The bundle's constraints and
+indexes stay live, `reset()` leaves an empty store, and the loaded graph counts
+toward `logicalGraphSizeLimit`.
 
 The reverse is `db.exportBundle()`: it returns the handle's store as the exact
 bytes of a `.rl` bundle (a `Uint8Array`), ready to download, upload or save,
