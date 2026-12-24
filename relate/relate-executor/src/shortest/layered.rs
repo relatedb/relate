@@ -463,4 +463,50 @@ impl Search<'_, '_> {
             _ => Ok(CountOutcome::None),
         }
     }
+
+    /// Length of the shortest closed trail through `s` within `1..=self.max`,
+    /// given `s`'s already-read outgoing hops `firsts`. Stops immediately at
+    /// length 1 when any self-loop is present (no back-search) and tightens
+    /// the depth cap after each shorter closed trail is found.
+    pub(crate) fn closed_min_length_from(
+        &self,
+        s: NodeId,
+        firsts: &[(NodeId, RelId)],
+    ) -> Result<Option<u32>> {
+        if self.max == 0 {
+            return Ok(None);
+        }
+        if firsts.iter().any(|&(x, _)| x == s) {
+            return Ok(Some(1));
+        }
+        let mut best: Option<u32> = None;
+        for &(x, first) in firsts {
+            let cap = best.map_or(self.max, |d| d - 1);
+            // No non-loop closed trail can be shorter than 2 relationships.
+            if cap < 2 {
+                break;
+            }
+            if !self.admits_interior(x)? {
+                continue;
+            }
+            let back = Search {
+                max: cap - 1,
+                skip: Some(first),
+                all: false,
+                ..self.clone()
+            };
+            let dag = back.walk(x, Some(s), |n, _| Ok(n == s), |_| Ok(false))?;
+            if let Some(rest_depth) = dag.depth(s) {
+                best = Some(rest_depth + 1);
+            }
+        }
+        Ok(best)
+    }
+
+    /// Length of the shortest closed trail through `s` within `1..=self.max`,
+    /// reading `s`'s outgoing hops once.
+    pub(crate) fn closed_min_length(&self, s: NodeId) -> Result<Option<u32>> {
+        let firsts = self.hops(s)?;
+        self.closed_min_length_from(s, &firsts)
+    }
 }

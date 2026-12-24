@@ -3,9 +3,6 @@
 
 use relate_core::{Error, NodeId, Result};
 
-use crate::shortest::dag::CountOutcome;
-use crate::shortest::Search;
-
 use super::route::Route;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -52,7 +49,7 @@ impl LadderGate {
         self.step_with(
             route.halted(),
             || route.qpp_endpoints_admitted(s, e),
-            || shortest_closed(route, s),
+            || route.search.closed_min_length(s),
         )
     }
 
@@ -156,25 +153,6 @@ pub(super) fn sweep_classes(
         }
     }
     Ok(())
-}
-
-/// The length of the shortest closed trail through `s`, read without building
-/// any trail; `None` when no trail leaves `s` and returns to it within the
-/// search's bounds.
-fn shortest_closed(route: &Route<'_>, s: NodeId) -> Result<Option<u32>> {
-    let search = Search {
-        all: false,
-        ..route.search.clone()
-    };
-    match search.closed_count(s)? {
-        CountOutcome::None => Ok(None),
-        CountOutcome::Some(shortest) => Ok(Some(shortest.depth)),
-        // One way per first hop is counted (`all` is off), which cannot
-        // exceed `u128`.
-        CountOutcome::Overflow => Err(Error::internal(
-            "a single-way closed trail count cannot overflow",
-        )),
-    }
 }
 
 #[cfg(test)]
