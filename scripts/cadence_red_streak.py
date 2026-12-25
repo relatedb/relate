@@ -10,7 +10,13 @@ time. This reads the recent scheduled runs of every workflow that has a
   * after STREAK consecutive reds it files one issue (or comments on the open
     one) naming the failing step, the first error lines of its log (the step
     name alone misled) and the gate rows whose steps were skipped;
-  * on the next green it comments and closes the issue.
+  * on the next green it comments and closes the issue;
+  * it comments once per streak state: a run that finds the newest red run
+    unchanged since the last comment (the marker line in the issue) posts
+    nothing, so a daily alert does not repeat itself;
+  * an open issue whose workflow no longer declares a `schedule:` is closed
+    with a comment saying so, since no new scheduled run will ever turn it
+    green; such a workflow's old runs are never read as a streak.
 
 STREAK is 3: one red is a flake or a runner incident and two can be
 coincidence, three in a row is a defect; at the 6-hourly cadence three reds
@@ -46,8 +52,16 @@ EXCERPT_LINES = 8
 EXCERPT_WIDTH = 300
 # What a job log calls its first failures: the runner's error annotation, a
 # compiler or tool `error:`, a Rust panic, a test runner's FAILED.
-ERROR_LINE = re.compile(r"##\[error\]|\berror(\[E\d+\])?:|panicked at|\bFAILED\b")
+ERROR_LINE = re.compile(r"##\[error\]|\berror(\[[^\]]*\])?:|panicked at|\bFAILED\b")
 TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ")
+# Terminal escapes in a job log (colour codes, cursor moves, OSC titles): the
+# excerpt is text for an issue, so they are removed before matching.
+ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+# The newest red run an issue text already reported; a run that finds the same
+# run id posts nothing.
+# The login the workflow token posts as: the only author whose markers count.
+AUTOMATION = ("github-actions", "app/github-actions")
+MARKER = re.compile(r"<!-- cadence-red-streak newest-run=(\d+) -->")
 LOOKBACK_RUNS = 12
 TITLE_PREFIX = "Cadence red streak"
 RED, GREEN = "failure", "success"
@@ -135,11 +149,13 @@ def error_excerpt(gh: Gh, repo: str, run: JobRun) -> str:
     not determine which binary to run`). The log can be gone (a cancelled or
     expired job answers 404): say so rather than leave the section blank."""
     try:
-        log = gh(["api", f"repos/{repo}/actions/jobs/{run.job_id}/logs"])
+        # `gh api` refuses a response that holds terminal escapes unless told
+        # otherwise; the escapes are stripped below.
+        log = gh(["api", "--allow-escape-sequences", f"repos/{repo}/actions/jobs/{run.job_id}/logs"])
     except subprocess.CalledProcessError as e:
         reason = (e.stderr or "").strip().splitlines()[:1]
         return f"(the job log is not available: {reason[0] if reason else 'gh api failed'})"
-    lines = [TIMESTAMP.sub("", l).strip() for l in log.splitlines()]
+    lines = [TIMESTAMP.sub("", ANSI.sub("", l)).strip() for l in log.splitlines()]
     # A code fence in the log must not close the issue's quote block.
     hits = [l[:EXCERPT_WIDTH].replace("\x60\x60\x60", "\x27\x27\x27") for l in lines if ERROR_LINE.search(l)][:EXCERPT_LINES]
     return "\n".join(hits) if hits else "(the log has no ##[error], error:, panicked at or FAILED line)"
@@ -167,6 +183,7 @@ def body(workflow: str, job: str, reds: list[JobRun], gates_md: str, excerpt: st
         "timeout is a hang to find, not a limit to raise. This issue closes itself on the next green run.",
         "",
         "Runs: " + ", ".join(str(r.run_id) for r in reds),
+        f"<!-- cadence-red-streak newest-run={first.run_id} -->",
     ]
     return "\n".join(lines)
 
@@ -178,10 +195,49 @@ def open_issue(gh: Gh, title: str) -> str | None:
     return next((str(i["number"]) for i in listed if i["title"] == title), None)
 
 
+def reported_run(gh: Gh, number: str) -> int | None:
+    """The newest red run the issue's last cadence text reported. Only text this
+    script posted counts: the alert runs with the workflow token, so its issue
+    and comments are authored by AUTOMATION; a marker in anyone else's comment
+    (or in an issue someone else filed under the same title) is data, never a
+    reason to stay silent."""
+    issue = json.loads(gh(["issue", "view", number, "--json", "author,body,comments"]))
+    texts = []
+    if (issue.get("author") or {}).get("login") in AUTOMATION:
+        texts.append(issue.get("body") or "")
+    texts += [
+        c.get("body") or "" for c in issue.get("comments", []) if (c.get("author") or {}).get("login") in AUTOMATION
+    ]
+    found = [int(m) for t in texts for m in MARKER.findall(t)]
+    return found[-1] if found else None
+
+
+def retire_unscheduled(gh: Gh, scheduled: list[str], only: str | None) -> list[str]:
+    """Close the open streak issues of workflows that no longer declare a schedule."""
+    said = []
+    listed = json.loads(
+        gh(["issue", "list", "--state", "open", "--limit", "200", "--search", f'in:title "{TITLE_PREFIX}"', "--json", "number,title"])
+    )
+    for issue in listed:
+        match = re.fullmatch(rf"{re.escape(TITLE_PREFIX)}: (\S+\.ya?ml) / .+", issue["title"])
+        if not match or match.group(1) in scheduled or (only is not None and match.group(1) != only):
+            continue
+        number = str(issue["number"])
+        gh([
+            "issue", "close", number, "--comment",
+            f"`{match.group(1)}` no longer declares a `schedule:` trigger on the default branch, so no new "
+            "scheduled run will ever turn this streak green; closing it. Its last scheduled runs predate "
+            "the change that removed the schedule.",
+        ])
+        said.append(f"{issue['title']}: the workflow has no schedule any more; closed #{number}")
+    return said
+
+
 def alert(gh: Gh, repo: str, root: Path, only: str | None = None, current_run: int | None = None) -> list[str]:
     gates = (root / "docs/testing/verification-gates.md").read_text()
     said = []
-    for workflow in scheduled_workflows(root):
+    scheduled = scheduled_workflows(root)
+    for workflow in scheduled:
         if only is not None and workflow != only:
             continue
         for job, runs in sorted(history(gh, repo, workflow, current_run if workflow == only else None).items()):
@@ -189,6 +245,9 @@ def alert(gh: Gh, repo: str, root: Path, only: str | None = None, current_run: i
             reds = streak(runs)
             existing = open_issue(gh, title)
             if len(reds) >= threshold(workflow):
+                if existing and reported_run(gh, existing) == reds[0].run_id:
+                    said.append(f"{title}: still red ({len(reds)}); #{existing} already reports run {reds[0].run_id}")
+                    continue
                 text = body(workflow, job, reds, gates, error_excerpt(gh, repo, reds[0]))
                 if existing:
                     gh(["issue", "comment", existing, "--body", text])
@@ -199,7 +258,7 @@ def alert(gh: Gh, repo: str, root: Path, only: str | None = None, current_run: i
             elif existing and is_green(runs):
                 gh(["issue", "close", existing, "--comment", f"Green again in run {runs[0].run_id}; closing."])
                 said.append(f"{title}: green; closed #{existing}")
-    return said
+    return said + retire_unscheduled(gh, scheduled, only)
 
 
 def real_gh(args: list[str]) -> str:

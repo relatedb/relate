@@ -35,14 +35,19 @@ def tree() -> Path:
 class FakeGh:
     """`gh` over canned runs: `conclusions` is the job's runs, newest first."""
 
-    def __init__(self, conclusions, open_issue=None, log=None):
+    def __init__(self, conclusions, open_issue=None, log=None, reported=None, extra_issues=()):
         self.log = log
+        self.reported = reported  # newest run id the open issue already reports
+        self.commenter = "github-actions"  # who wrote the comment that carries it
+        self.extra_issues = list(extra_issues)
+        self.calls = []
         self.conclusions = conclusions
         self.open_issue = open_issue
         self.writes = []
 
     def __call__(self, args):
-        if args[0] == "api" and args[1].endswith("/logs"):
+        self.calls.append(args)
+        if args[0] == "api" and args[-1].endswith("/logs"):
             if self.log is None:
                 raise subprocess.CalledProcessError(1, args, stderr="gh: Not Found (HTTP 404)")
             return self.log
@@ -61,13 +66,18 @@ class FakeGh:
             return json.dumps({"jobs": [job]})
         if args[:2] == ["issue", "list"]:
             title = "Cadence red streak: cad.yml / WASM full"
-            return json.dumps([{"number": self.open_issue, "title": title}] if self.open_issue else [])
+            own = [{"number": self.open_issue, "title": title}] if self.open_issue else []
+            return json.dumps(own + self.extra_issues)
+        if args[:2] == ["issue", "view"]:
+            marker = f"text\n<!-- cadence-red-streak newest-run={self.reported} -->" if self.reported else "text"
+            comments = [{"author": {"login": self.commenter}, "body": marker}] if self.reported else []
+            return json.dumps({"author": {"login": "app/github-actions"}, "body": "text", "comments": comments})
         self.writes.append(args)
         return ""
 
 
-def run(conclusions, open_issue=None, log=None):
-    gh = FakeGh(conclusions, open_issue, log)
+def run(conclusions, open_issue=None, log=None, **kw):
+    gh = FakeGh(conclusions, open_issue, log, **kw)
     said = alert.alert(gh, "o/r", tree())
     return gh.writes, said
 
@@ -189,6 +199,73 @@ class RedStreak(unittest.TestCase):
 
     def test_a_red_job_with_an_issue_but_under_the_streak_stays_open(self):
         self.assertEqual(run(["failure", "success"], open_issue=7)[0], [])
+
+    def test_an_unchanged_newest_run_posts_nothing_again(self):
+        # the alert runs daily; a streak whose newest red run the issue already
+        # reports is not repeated (run ids count down from 100: newest is 100)
+        writes, said = run(["failure"] * 4, open_issue=7, reported=100)
+        self.assertEqual(writes, [])
+        self.assertIn("already reports run 100", said[0])
+
+    def test_a_marker_from_anyone_but_the_automation_is_not_trusted(self):
+        gh = FakeGh(["failure"] * 4, open_issue=7, reported=100)
+        gh.commenter = "someone-else"
+        alert.alert(gh, "o/r", tree())
+        self.assertEqual([w[:3] for w in gh.writes], [["issue", "comment", "7"]])
+
+    def test_an_issue_someone_else_filed_under_the_title_is_not_trusted_either(self):
+        class Forged(FakeGh):
+            def __call__(self, args):
+                if args[:2] == ["issue", "view"]:
+                    marker = "<!-- cadence-red-streak newest-run=100 -->"
+                    return json.dumps({"author": {"login": "someone-else"}, "body": marker, "comments": []})
+                return super().__call__(args)
+
+        gh = Forged(["failure"] * 4, open_issue=7)
+        alert.alert(gh, "o/r", tree())
+        self.assertEqual([w[:3] for w in gh.writes], [["issue", "comment", "7"]])
+
+    def test_an_unchanged_run_does_not_fetch_the_log(self):
+        gh = FakeGh(["failure"] * 4, open_issue=7, reported=100)
+        alert.alert(gh, "o/r", tree())
+        self.assertFalse(any(c[-1].endswith("/logs") for c in gh.calls if c[0] == "api"))
+
+    def test_a_new_red_run_posts_a_comment_with_its_marker(self):
+        writes, _ = run(["failure"] * 4, open_issue=7, reported=99)
+        self.assertEqual([w[:3] for w in writes], [["issue", "comment", "7"]])
+        self.assertIn("<!-- cadence-red-streak newest-run=100 -->", writes[0][4])
+
+    def test_the_log_is_fetched_allowing_escapes_and_stripped_of_them(self):
+        log = (
+            "2026-12-24T03:00:00.0000000Z \x1b[36;1mcargo deny check\x1b[0m\n"
+            "2026-12-24T03:00:01.0000000Z \x1b[31;1merror[vulnerability]\x1b[0m: RUSTSEC-2026-0001 in foo\n"
+            "2026-12-24T03:00:02.0000000Z \x1b]0;title\x07FAILED: advisories\n"
+        )
+        gh = FakeGh(["failure"] * 3, log=log)
+        alert.alert(gh, "o/r", tree())
+        fetch = next(c for c in gh.calls if c[-1].endswith("/logs"))
+        self.assertIn("--allow-escape-sequences", fetch)
+        text = next(w for w in gh.writes if w[:2] == ["issue", "create"])[5]
+        self.assertIn("error[vulnerability]: RUSTSEC-2026-0001 in foo", text)
+        self.assertIn("FAILED: advisories", text)
+        self.assertNotIn("\x1b", text)
+
+    def test_an_open_issue_of_a_workflow_with_no_schedule_any_more_is_closed_and_says_so(self):
+        gone = {"number": 9, "title": "Cadence red streak: pr.yml / old job"}
+        gh = FakeGh(["success"], extra_issues=[gone])
+        said = alert.alert(gh, "o/r", tree())  # tree(): pr.yml has no schedule
+        close = [w for w in gh.writes if w[:3] == ["issue", "close", "9"]]
+        self.assertEqual(len(close), 1)
+        self.assertIn("no longer declares a `schedule:`", close[0][4])
+        self.assertTrue(any("closed #9" in line for line in said))
+        # its old runs are never read as a streak
+        self.assertFalse(any("/workflows/pr.yml/" in c[1] for c in gh.calls if c[0] == "api"))
+
+    def test_an_issue_of_a_workflow_that_still_has_a_schedule_is_left_to_its_streak(self):
+        keep = {"number": 8, "title": "Cadence red streak: cad.yml / other job"}
+        gh = FakeGh(["failure", "success"], extra_issues=[keep])
+        alert.alert(gh, "o/r", tree())
+        self.assertEqual([w for w in gh.writes if w[:3] == ["issue", "close", "8"]], [])
 
     def test_the_streak_constant_is_three(self):
         self.assertEqual(alert.STREAK, 3)
