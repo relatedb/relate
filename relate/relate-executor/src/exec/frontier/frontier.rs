@@ -683,10 +683,29 @@ impl NeighborPass<'_, '_, '_, '_, '_> {
             while index < level_end {
                 batch.clear();
                 let mut guard_err: Option<Error> = None;
+                let mut hub_pair: Option<(NodeId, u32)> = None;
                 {
                     let morsel = view.base().morsel_read_guards();
                     while index < level_end && batch.len() < crate::eval::bytecode::BATCH_ROWS {
                         let (u, s) = self.tables.pair_at(index);
+                        let pair_deg = arms[s as usize].iter().fold(0usize, |acc, arm| {
+                            let t = &self.nfa.transitions[arm.transition];
+                            acc.saturating_add(morsel.adj.typed_adj_len(u, t.direction, &arm.types))
+                        });
+                        if pair_deg > crate::eval::bytecode::BATCH_ROWS {
+                            // Stream high-degree hubs outside the bounded batch so
+                            // `batch` never exceeds `BATCH_ROWS`.
+                            if batch.is_empty() {
+                                index += 1;
+                                hub_pair = Some((u, s));
+                            }
+                            break;
+                        }
+                        if !batch.is_empty()
+                            && batch.len() + pair_deg > crate::eval::bytecode::BATCH_ROWS
+                        {
+                            break;
+                        }
                         for (arm_idx, arm) in arms[s as usize].iter().enumerate() {
                             let t = &self.nfa.transitions[arm.transition];
                             morsel.adj.for_each_hop_at(
@@ -738,6 +757,22 @@ impl NeighborPass<'_, '_, '_, '_, '_> {
                     let arm = &arms[s as usize][arm_idx];
                     if self.hop_checked(u, s, arm, rid, v, state_admitted)? == Closed::Ceiling {
                         closed = Closed::Ceiling;
+                    }
+                }
+                if let Some((u, s)) = hub_pair {
+                    for arm in &arms[s as usize] {
+                        let direction = self.nfa.transitions[arm.transition].direction;
+                        view.try_for_each_hop_resolved::<Error>(
+                            u,
+                            direction,
+                            &arm.types,
+                            |rid, v| {
+                                if self.hop_checked(u, s, arm, rid, v, false)? == Closed::Ceiling {
+                                    closed = Closed::Ceiling;
+                                }
+                                Ok(())
+                            },
+                        )?;
                     }
                 }
             }

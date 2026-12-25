@@ -226,7 +226,7 @@ impl Search<'_, '_> {
                 if let Some(cur) = hub_node {
                     if !(grown.depth > 0 && !self.admits_interior(cur)?) {
                         self.each_hop(cur, |n, rid| {
-                            if stopped && !self.all {
+                            if Some(rid) == self.skip || (stopped && !self.all) {
                                 return Ok(());
                             }
                             let discovered =
