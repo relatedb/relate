@@ -72,19 +72,27 @@ impl Namer {
                     );
                 }
             },
-            &mut |expr| match expr {
+            &mut |expr| {
                 // `walk_clauses` already descends into every expression and
-                // nested subquery; reading only the current leaf keeps name
-                // collection linear instead of re-walking every subtree.
-                Expr::Variable(v) => {
-                    taken.insert(v.to_string());
+                // nested subquery; reading only the current leaf (plus any
+                // pattern variables declared on an expression-level pattern)
+                // keeps name collection linear instead of re-walking subtrees.
+                match expr {
+                    Expr::Variable(v) => {
+                        taken.insert(v.to_string());
+                    }
+                    Expr::MapProjection { items, .. } => {
+                        for name in map_projection_shorthand_names(items) {
+                            taken.insert(name.to_string());
+                        }
+                    }
+                    _ => {}
                 }
-                Expr::MapProjection { items, .. } => {
-                    for name in map_projection_shorthand_names(items) {
+                if let Some(relate_ir::Bearing::Pattern(path)) = expr.bearing() {
+                    for name in relate_ir::path_pattern_vars(path) {
                         taken.insert(name.to_string());
                     }
                 }
-                _ => {}
             },
             &mut |_| {},
         );
