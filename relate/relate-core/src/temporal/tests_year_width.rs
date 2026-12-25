@@ -394,18 +394,35 @@ fn the_stored_decode_replays_years_the_literal_declines() {
     }
     // The sign-and-digits grammar is the decode's too: a second sign or
     // a non-digit year is not a stored value any engine wrote.
-    for text in [
-        "++2024-01-01",
-        "+abc-01-01",
-        // Week 53 of i64::MAX crosses into i64::MAX + 1 and must decline instead of wrapping.
-        "+9223372036854775807-W53-7",
-    ] {
+    for text in ["++2024-01-01", "+abc-01-01"] {
         let kind = TemporalKind::from_name("date").unwrap();
         assert!(
             parse_stored_iso(kind, text).is_err(),
             "stored decode must decline '{text}'"
         );
     }
+}
+
+/// A week date whose calendar day crosses past the representable year bound
+/// declines instead of wrapping (`i64::MAX` on stored decode; `±999_999_999`
+/// on the literal seam).
+#[test]
+fn a_week_date_past_the_last_representable_day_declines() {
+    let kind = TemporalKind::from_name("date").unwrap();
+    assert_eq!(
+        parse_stored_iso(kind, "+9223372036854775807-W53-4")
+            .unwrap()
+            .iso_string(),
+        "+9223372036854775807-12-31"
+    );
+    assert!(
+        parse_stored_iso(kind, "+9223372036854775807-W53-7").is_err(),
+        "stored week date past i64::MAX-12-31 must decline"
+    );
+    assert!(
+        parse_iso("date", "+999999999-W52-7").is_err(),
+        "literal week date crossing into +1000000000 must decline"
+    );
 }
 
 /// A year outside 0000..=9999 needs its sign, and a zoned datetime must

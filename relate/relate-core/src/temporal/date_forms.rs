@@ -21,7 +21,9 @@ use chrono::NaiveDate;
 
 use crate::Result;
 
-use super::arith::{civil_epoch_days, civil_from_days, days_in_month, Ymd};
+use super::arith::{
+    civil_epoch_days, civil_from_days, civil_from_days_checked, days_in_month, Ymd,
+};
 use super::component::iso_weeks_in_year;
 use super::field::first_month_of_quarter;
 use super::field_rules::check_day_of_week_text;
@@ -334,14 +336,15 @@ fn iso_week1_monday(year: i64) -> i128 {
 /// Convert a validated ISO week date `(year, week, dow)` across the full
 /// signed year range into [`DecodedDate`] via civil arithmetic. Caller has
 /// already validated `1 <= week <= iso_weeks_in_year(year)` and `1 <= dow <= 7`.
-fn decoded_from_week(year: i64, week: u32, dow: u32) -> Option<DecodedDate> {
+/// On [`YearRule::Strict`], a week date whose calendar day crosses outside
+/// `±999_999_999` (e.g. `+999999999-W52-7` → year `+1000000000`) declines.
+fn decoded_from_week(year: i64, week: u32, dow: u32, year_rule: YearRule) -> Option<DecodedDate> {
     let w1 = iso_week1_monday(year);
     let offset = i128::from(week - 1) * 7 + i128::from(dow - 1);
-    let days = w1.checked_add(offset)?;
-    if days < civil_epoch_days(i64::MIN, 1, 1) || days > civil_epoch_days(i64::MAX, 12, 31) {
+    let (y, m, d) = civil_from_days_checked(w1.checked_add(offset)?)?;
+    if matches!(year_rule, YearRule::Strict) && !(-999_999_999..=999_999_999).contains(&y) {
         return None;
     }
-    let (y, m, d) = civil_from_days(days);
     decoded_calendar(y, m, d)
 }
 
@@ -353,6 +356,7 @@ fn week_date_from(
     year: i64,
     week_part: &str,
     day_part: Option<&str>,
+    year_rule: YearRule,
 ) -> Result<Option<DecodedDate>> {
     if !(1..=2).contains(&week_part.len()) || !week_part.bytes().all(|b| b.is_ascii_digit()) {
         return Ok(None);
@@ -373,7 +377,7 @@ fn week_date_from(
     }
     check_day_of_week_text(day)?;
     let dow = u32::try_from(day).expect("validated day-of-week is in 1..=7");
-    Ok(decoded_from_week(year, week, dow))
+    Ok(decoded_from_week(year, week, dow, year_rule))
 }
 
 /// The dashed week row of [`DATE_FORMS`] — `±YYYY-Www[-D]`, the year
@@ -393,7 +397,7 @@ fn dashed_week_date(s: &str, year_rule: YearRule) -> Result<Option<DecodedDate>>
         Some((week_part, day_part)) => (week_part, Some(day_part)),
         None => (tail, None),
     };
-    week_date_from(year, week_part, day_part)
+    week_date_from(year, week_part, day_part, year_rule)
 }
 
 /// The compact week-alone row of [`DATE_FORMS`] — `±YYYYWww`, no separator,
@@ -406,7 +410,7 @@ fn compact_week_alone_date(t: &str, year_rule: YearRule) -> Result<Option<Decode
     let Some(year) = admissible_year(year_part, year_rule) else {
         return Ok(None);
     };
-    week_date_from(year, tail, None)
+    week_date_from(year, tail, None, year_rule)
 }
 
 /// The compact week-date row of [`DATE_FORMS`] — `YYYYWwwD`, unsigned
@@ -422,7 +426,7 @@ fn compact_week_date(t: &str) -> Result<Option<DecodedDate>> {
         return Ok(None);
     }
     let (week_part, day_part) = tail.split_at(2);
-    week_date_from(year, week_part, Some(day_part))
+    week_date_from(year, week_part, Some(day_part), YearRule::Strict)
 }
 
 /// The dashed ordinal date row of [`DATE_FORMS`] — `±YYYY-DDD`, the
