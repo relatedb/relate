@@ -172,6 +172,20 @@ fn lineage_contains(chunk: &MorselChunk, r: usize, j: usize, rid: RelId) -> bool
     (0..j).any(|slot| chunk.rels[slot][r] == rid)
 }
 
+/// Whether an `expand_into` closing target's filter is already guaranteed by
+/// the earlier slot that bound the same node (no bytecode, no label expression,
+/// and every static label already required by `prev`).
+fn expand_into_filter_subsumed(target: &NodeTarget<'_>, prev: &NodeTarget<'_>) -> bool {
+    target.bytecode.is_none()
+        && target.pattern.label_expr.is_none()
+        && prev.pattern.label_expr.is_none()
+        && target
+            .pattern
+            .labels
+            .iter()
+            .all(|(lbl, _)| prev.pattern.labels.iter().any(|(p, _)| p == lbl))
+}
+
 /// One hop stage prepared for morsel traversal.
 pub(super) struct PreparedHop<'a> {
     pub(super) types: RelTypes,
@@ -184,10 +198,10 @@ pub(super) struct PreparedHop<'a> {
 
 /// Pipeline core state without chunks.
 pub(super) struct PipelineCore<'a> {
-    k: usize,
+    pub(super) k: usize,
     pub(super) hops: Vec<PreparedHop<'a>>,
     pub(super) cross_filters: StageCrossFilters<'a>,
-    tallies: WalkTallies,
+    pub(super) tallies: WalkTallies,
 }
 
 impl<'a> PipelineCore<'a> {
@@ -312,6 +326,17 @@ impl<'a> PipelineCore<'a> {
                 sink.consume(ctx, &chunks[0])?;
             }
             return Ok(());
+        }
+        // Self-closing 2-cycle `(a)-[r0]->(b)-[r1]->(a)`: intersect each start
+        // node's hop-0 and flipped hop-1 adjacencies once in O(deg0 + deg1)
+        // instead of re-walking the closing edge per neighbour (REL8-4272).
+        if j == 0
+            && self.k == 2
+            && self.hops[0].expand_into.is_none()
+            && self.hops[1].expand_into == Some(0)
+            && ctx.graph.has_no_pending_writes()
+        {
+            return self.expand_two_cycle_intersect(ctx, chunks, sink);
         }
 
         let hop_types = self.hops[j].types.clone();
@@ -551,6 +576,10 @@ impl<'a> PipelineRunner<'a> {
         let total_buffer_bytes = Self::total_stage_bytes(k, weighted);
         let charge = WorkspaceCharge::retain(total_buffer_bytes as u64)?;
 
+        let is_two_cycle = k == 2
+            && start_hop == 0
+            && chain.hops[0].expand_into.is_none()
+            && chain.hops[1].expand_into == Some(0);
         let mut hops = Vec::with_capacity(k);
         for hop in &chain.hops[start_hop..start_hop + k] {
             let expand_into = hop
@@ -561,7 +590,18 @@ impl<'a> PipelineRunner<'a> {
                     })
                 })
                 .transpose()?;
-            let filter = if allow_hop_memo {
+            let filter = if let Some(orig_slot) = hop.expand_into {
+                let prev = if orig_slot == 0 {
+                    &chain.start
+                } else {
+                    &chain.hops[orig_slot - 1].target
+                };
+                if expand_into_filter_subsumed(&hop.target, prev) {
+                    PreparedNodeFilter::pass()
+                } else {
+                    PreparedNodeFilter::prepare(ctx, &hop.target)?
+                }
+            } else if allow_hop_memo && !is_two_cycle {
                 PreparedNodeFilter::prepare_hop(ctx, &hop.target)?
             } else {
                 PreparedNodeFilter::prepare(ctx, &hop.target)?

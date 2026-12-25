@@ -24,9 +24,10 @@ use crate::eval::eval;
 use crate::exec::join::csr_intersect::{intersect_k_slices, CsrCache};
 use crate::exec::morsel_cross_filter::StageCrossFilters;
 use crate::exec::morsel_node_filter::PreparedNodeFilter;
-use crate::exec::morsel_pipeline::{MorselChunk, PipelineRunner, PreparedHop};
+use crate::exec::morsel_pipeline::{MorselChunk, PipelineCore, PipelineRunner, PreparedHop};
 use crate::exec::morsel_pipeline_sink::MorselSink;
 use crate::exec::rider::BindingSink;
+use crate::graph::PeerHop;
 use crate::pattern_walk::{bind_node_stub, binding, pattern_node_ok, Binding, RelFilter, UsedRels};
 use crate::row::Row;
 
@@ -146,6 +147,225 @@ fn flush_chunk(
     sink.consume(ctx, chunk)?;
     chunk.clear();
     Ok(())
+}
+
+impl<'a> PipelineCore<'a> {
+    /// Intersect each start node's hop-0 and flipped hop-1 sorted adjacencies
+    /// once for a self-closing 2-cycle `(a)-[r0]->(b)-[r1]->(a)` instead of
+    /// re-walking the closing edge for every hop-0 neighbour (REL8-4272).
+    pub(super) fn expand_two_cycle_intersect(
+        &mut self,
+        ctx: ExecCtx<'a>,
+        chunks: &mut [MorselChunk],
+        sink: &mut dyn MorselSink,
+    ) -> Result<()> {
+        let (curr, rest) = chunks.split_at_mut(1);
+        let input = &curr[0];
+        let input_len = input.len();
+        if input_len == 0 || sink.halted() {
+            return Ok(());
+        }
+        let weighted = !input.weights.is_empty();
+        let out = &mut rest[1];
+        out.clear();
+
+        // Filter `input.nodes[0]` through hop 1's closing-node filter once per
+        // start node (often a no-op `Pass` when slot 0 already checked it).
+        let mut end_mask = SelectionMask::all_set(input_len);
+        if !self.hops[1].filter.is_unfiltered() {
+            self.hops[1]
+                .filter
+                .filter_batch(ctx, &input.nodes[0][..input_len], &mut end_mask)?;
+            if end_mask.count_ones(input_len) == 0 {
+                return Ok(());
+            }
+        }
+
+        let types0 = self.hops[0].types.clone();
+        let dir0 = self.hops[0].traverse;
+        let types1 = self.hops[1].types.clone();
+        let dir1_flip = self.hops[1].traverse.flip();
+        let ts = ctx.graph.snapshot_ts();
+
+        let mut sa: Vec<PeerHop> = Vec::new();
+        let mut sb: Vec<PeerHop> = Vec::new();
+        let mut seen0 = crate::UsedSet::default();
+        let mut seen1 = crate::UsedSet::default();
+
+        let mut r = 0usize;
+        while r < input_len && !sink.halted() {
+            let mut flush_row: Option<usize> = None;
+            {
+                let guards = ctx.graph.base().adj_read_guards();
+                let rels = ctx.graph.base().rels_read_guard();
+                while r < input_len && !out.is_full() {
+                    ctx.graph.cancel_tick()?;
+                    if !end_mask.is_set(r) {
+                        r += 1;
+                        continue;
+                    }
+                    let a = input.nodes[0][r];
+                    let deg0 = guards.typed_adj_len(a, dir0, &types0);
+                    if deg0 == 0 {
+                        r += 1;
+                        continue;
+                    }
+                    let deg1 = guards.typed_adj_len(a, dir1_flip, &types1);
+                    if deg1 == 0 {
+                        r += 1;
+                        continue;
+                    }
+                    let upper = deg0.min(deg1);
+                    if upper > crate::eval::bytecode::BATCH_ROWS
+                        || (!out.is_empty()
+                            && out.len() + upper > crate::eval::bytecode::BATCH_ROWS)
+                    {
+                        flush_row = Some(r);
+                        break;
+                    }
+                    sa.clear();
+                    guards.for_each_hop_at(&rels, a, dir0, ts, &types0, &mut seen0, |rid, peer| {
+                        sa.push(PeerHop { peer, rid });
+                    });
+                    if sa.is_empty() {
+                        r += 1;
+                        continue;
+                    }
+                    sb.clear();
+                    guards.for_each_hop_at(
+                        &rels,
+                        a,
+                        dir1_flip,
+                        ts,
+                        &types1,
+                        &mut seen1,
+                        |rid, peer| {
+                            sb.push(PeerHop { peer, rid });
+                        },
+                    );
+                    if sb.is_empty() {
+                        r += 1;
+                        continue;
+                    }
+                    sa.sort_unstable_by_key(|h| (h.peer, h.rid));
+                    sb.sort_unstable_by_key(|h| (h.peer, h.rid));
+                    self.tallies.expand_into(deg1 < deg0);
+                    let w = weighted.then(|| input.weights[r]);
+                    let _ = intersect_k_slices(&[&sa, &sb], |mid, runs| {
+                        for ha in runs[0] {
+                            for hb in runs[1] {
+                                if ha.rid == hb.rid {
+                                    continue;
+                                }
+                                self.tallies.walk();
+                                self.tallies.expansion_hop(0);
+                                self.tallies.expansion_hop(1);
+                                out.nodes[0].push(a);
+                                out.nodes[1].push(mid);
+                                out.nodes[2].push(a);
+                                out.rels[0].push(ha.rid);
+                                out.rels[1].push(hb.rid);
+                                if let Some(weight) = w {
+                                    out.weights.push(weight);
+                                }
+                            }
+                        }
+                        Ok(ControlFlow::Continue(()))
+                    })?;
+                    r += 1;
+                }
+            }
+            if !out.is_empty() && !sink.halted() {
+                flush_chunk(
+                    ctx,
+                    out,
+                    &mut self.hops[0].filter,
+                    &mut self.cross_filters,
+                    sink,
+                )?;
+            }
+            if let Some(sr) = flush_row {
+                if !sink.halted() {
+                    let a = input.nodes[0][sr];
+                    let (deg0, deg1) = {
+                        let guards = ctx.graph.base().adj_read_guards();
+                        let rels = ctx.graph.base().rels_read_guard();
+                        sa.clear();
+                        guards.for_each_hop_at(
+                            &rels,
+                            a,
+                            dir0,
+                            ts,
+                            &types0,
+                            &mut seen0,
+                            |rid, peer| sa.push(PeerHop { peer, rid }),
+                        );
+                        sb.clear();
+                        guards.for_each_hop_at(
+                            &rels,
+                            a,
+                            dir1_flip,
+                            ts,
+                            &types1,
+                            &mut seen1,
+                            |rid, peer| sb.push(PeerHop { peer, rid }),
+                        );
+                        (sa.len(), sb.len())
+                    };
+                    if !sa.is_empty() && !sb.is_empty() {
+                        sa.sort_unstable_by_key(|h| (h.peer, h.rid));
+                        sb.sort_unstable_by_key(|h| (h.peer, h.rid));
+                        self.tallies.expand_into(deg1 < deg0);
+                        let w = weighted.then(|| input.weights[sr]);
+                        let _ = intersect_k_slices(&[&sa, &sb], |mid, runs| {
+                            for ha in runs[0] {
+                                for hb in runs[1] {
+                                    if ha.rid == hb.rid {
+                                        continue;
+                                    }
+                                    self.tallies.walk();
+                                    self.tallies.expansion_hop(0);
+                                    self.tallies.expansion_hop(1);
+                                    out.nodes[0].push(a);
+                                    out.nodes[1].push(mid);
+                                    out.nodes[2].push(a);
+                                    out.rels[0].push(ha.rid);
+                                    out.rels[1].push(hb.rid);
+                                    if let Some(weight) = w {
+                                        out.weights.push(weight);
+                                    }
+                                    if out.is_full() {
+                                        flush_chunk(
+                                            ctx,
+                                            out,
+                                            &mut self.hops[0].filter,
+                                            &mut self.cross_filters,
+                                            sink,
+                                        )?;
+                                        if sink.halted() {
+                                            return Ok(ControlFlow::Break(()));
+                                        }
+                                    }
+                                }
+                            }
+                            Ok(ControlFlow::Continue(()))
+                        })?;
+                        if !out.is_empty() && !sink.halted() {
+                            flush_chunk(
+                                ctx,
+                                out,
+                                &mut self.hops[0].filter,
+                                &mut self.cross_filters,
+                                sink,
+                            )?;
+                        }
+                    }
+                }
+                r = sr + 1;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl<'a> PipelineRunner<'a> {

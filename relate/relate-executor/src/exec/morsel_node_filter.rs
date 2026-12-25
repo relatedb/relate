@@ -24,6 +24,15 @@ pub(crate) struct PreparedNodeFilter<'a> {
 }
 
 impl<'a> PreparedNodeFilter<'a> {
+    /// A no-op filter admitting every node (used when an `expand_into` closing
+    /// node's labels were already verified at its earlier slot).
+    pub(crate) fn pass() -> Self {
+        Self {
+            labels: InternedLabels::empty(),
+            check: NodeCheck::Pass,
+        }
+    }
+
     /// Prepare a filter for unique start/hub streams (no memoization: each
     /// candidate id is visited once, so batched `nodes.read_guard()` filtering
     /// avoids `MemoLive` atomic contention).

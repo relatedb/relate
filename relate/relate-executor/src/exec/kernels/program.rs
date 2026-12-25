@@ -119,6 +119,14 @@ pub(crate) struct InternedLabels<'a> {
 }
 
 impl InternedLabels<'_> {
+    /// An empty label set that admits every node without reading the store.
+    pub(crate) fn empty() -> Self {
+        Self {
+            required: Vec::new(),
+            any_of: Vec::new(),
+        }
+    }
+
     /// Resolve `pattern`'s static label requirement once against the store
     /// interner (preferring planner-resolved tokens when present,
     /// ADR-0541), declining — `None` — the shapes whose retained list
