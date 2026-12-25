@@ -297,3 +297,10 @@ This applies on every target and in every build, with or without
 - `pull` works in every build that has it, with either codec, because
  [ADR-0106](./0106-json-snapshot-pull-identity.md) persists pull identity in JSON snapshots.
 - [ADR-0050](./0050-snapshot-codecs.md) and [ADR-0085](./0085-wasm32-build-split.md) get Later references notes pointing here.
+
+## Later references
+
+- [ADR-1048](./1048-recycle-only-checkpoint-private-memory.md) narrows the
+  recycle-only automatic checkpoint to a private `:memory:` store: a store on
+  a caller-supplied VFS dumps before it recycles, whether or not that VFS
+  reports `durable()`.

@@ -24,8 +24,9 @@ pub use crate::version::wal::ONTOLOGY_MAGIC;
 pub const CHECKPOINT_BYTES: u64 = 64 * 1024 * 1024;
 pub const CHECKPOINT_COMMITS: u64 = 10_000;
 /// Rotation thresholds for a non-durable (`MemoryVfs`) WAL: every WAL byte
-/// sits in process RAM (and grows WASM linear memory monotonically), and
-/// recycle-only checkpoints drop closed segments in O(1) without a dump.
+/// sits in process RAM (and grows WASM linear memory monotonically), and a
+/// private `:memory:` store's recycle-only checkpoints drop closed segments
+/// in O(1) without a dump.
 pub(crate) const MEMORY_CHECKPOINT_BYTES: u64 = 256 * 1024;
 pub(crate) const MEMORY_CHECKPOINT_COMMITS: u64 = 256;
 

@@ -1,8 +1,8 @@
-//! The `:memory:` recycle-only checkpoints (ADR-0105): a store whose
-//! snapshot VFS is not durable writes no snapshot — its automatic
-//! checkpoints only recycle closed WAL segments, and a row committed into
-//! the open segment survives a reopen through the WAL alone. Split from
-//! `dump_concurrency.rs` (one theme per module).
+//! The `:memory:` recycle-only checkpoints (ADR-0105, ADR-1048): a private
+//! `:memory:` store writes no snapshot — its automatic checkpoints only
+//! recycle closed WAL segments. A store on a caller-supplied VFS dumps
+//! before it recycles, durable or not, so a reopen keeps every acknowledged
+//! row. Split from `dump_concurrency.rs` (one theme per module).
 
 use super::*;
 
@@ -20,14 +20,17 @@ fn assert_checkpoint_idle(shared: &Shared) {
     assert!(!state.busy);
 }
 
-/// The shared-VFS `:memory:` store the recycle-only tests reopen: no timer,
-/// so only the checkpoint under test runs.
-fn shared_memory_vfs() -> (Arc<dyn Vfs>, OpenOptions) {
-    let opts = OpenOptions {
+/// No timer, so only the checkpoint under test runs.
+fn no_timer() -> OpenOptions {
+    OpenOptions {
         checkpoint_interval: Some(Duration::ZERO),
         ..OpenOptions::default()
-    };
-    (Arc::new(MemoryVfs::new()), opts)
+    }
+}
+
+/// The caller-supplied VFS store the dump-before-recycle tests reopen.
+fn shared_memory_vfs() -> (Arc<dyn Vfs>, OpenOptions) {
+    (Arc::new(MemoryVfs::new()), no_timer())
 }
 
 fn assert_memory_row_survives_reopen(vfs: Arc<dyn Vfs>, opts: OpenOptions) {
@@ -36,8 +39,7 @@ fn assert_memory_row_survives_reopen(vfs: Arc<dyn Vfs>, opts: OpenOptions) {
 
 #[test]
 fn memory_rotation_checkpoint_recycles_without_snapshot() {
-    let (vfs, opts) = shared_memory_vfs();
-    let db = Database::open_vfs(Arc::clone(&vfs), opts.clone()).unwrap();
+    let db = Database::open_with(":memory:", no_timer()).unwrap();
     // Empty replicated commits reach the WAL's commit threshold cheaply,
     // closing the first segment; its recycle-only checkpoint deletes it.
     let rotated = (1..=50_000u64).any(|commit_ts| {
@@ -55,14 +57,11 @@ fn memory_rotation_checkpoint_recycles_without_snapshot() {
     assert!(!shared.wal.lock().unwrap().has_closed_segments());
     assert_eq!(memory_wal_segments(&db), vec!["00000002.log".to_string()]);
     assert_eq!(db.snapshot_data_bytes().unwrap(), 0);
-    db.leak_without_checkpoint();
-    assert_memory_row_survives_reopen(vfs, opts);
 }
 
 #[test]
 fn memory_automatic_checkpoint_recycles_without_snapshot() {
-    let (vfs, opts) = shared_memory_vfs();
-    let db = Database::open_vfs(Arc::clone(&vfs), opts.clone()).unwrap();
+    let db = Database::open_with(":memory:", no_timer()).unwrap();
     db.connect().unwrap().query("CREATE (:Kept)").unwrap();
     let shared = db.shared();
     checkpoint_with(&shared, Trigger::Timed).unwrap();
@@ -70,6 +69,20 @@ fn memory_automatic_checkpoint_recycles_without_snapshot() {
     assert!(!shared.wal.lock().unwrap().has_closed_segments());
     assert_eq!(memory_wal_segments(&db), vec!["00000001.log".to_string()]);
     assert_eq!(db.snapshot_data_bytes().unwrap(), 0);
+}
+
+/// A caller-supplied VFS is reopenable, so its automatic checkpoint dumps
+/// before it recycles (ADR-1048): the snapshot exists and a reopen keeps
+/// the row even after the WAL segments are gone.
+#[test]
+fn a_caller_supplied_memory_vfs_dumps_on_an_automatic_checkpoint() {
+    let (vfs, opts) = shared_memory_vfs();
+    let db = Database::open_vfs(Arc::clone(&vfs), opts.clone()).unwrap();
+    db.connect().unwrap().query("CREATE (:Kept)").unwrap();
+    let shared = db.shared();
+    checkpoint_with(&shared, Trigger::Timed).unwrap();
+    assert_checkpoint_idle(&shared);
+    assert!(db.snapshot_data_bytes().unwrap() > 0);
     db.leak_without_checkpoint();
     assert_memory_row_survives_reopen(vfs, opts);
 }
