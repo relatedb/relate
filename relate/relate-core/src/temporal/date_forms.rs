@@ -22,6 +22,7 @@ use chrono::NaiveDate;
 use crate::Result;
 
 use super::arith::{civil_epoch_days, civil_from_days, days_in_month, Ymd};
+use super::component::iso_weeks_in_year;
 use super::field::first_month_of_quarter;
 use super::field_rules::check_day_of_week_text;
 use super::parse::{
@@ -319,32 +320,31 @@ fn decoded_calendar(year: i64, month: u32, day: u32) -> Option<DecodedDate> {
     )
 }
 
-/// Epoch day of Monday of ISO week 1 of `year` (the week containing Jan 4).
+/// Epoch day of Monday of ISO week 1 of `year` (the week containing Jan 4),
+/// derived through the crate's single ISO weekday rule ([`Ymd::day_of_week`]).
 fn iso_week1_monday(year: i64) -> i128 {
-    let jan4 = civil_epoch_days(year, 1, 4);
-    // 1970-01-01 is Thursday (ISO weekday index 3 in 0=Mon..6=Sun).
-    jan4 - (jan4 + 3).rem_euclid(7)
+    let jan4 = Ymd {
+        year,
+        month: 1,
+        day: 4,
+    };
+    jan4.epoch_days() - i128::from(jan4.day_of_week() - 1)
 }
 
-/// Convert an ISO week date `(year, week, dow)` across the full signed year
-/// range into [`DecodedDate`] via civil arithmetic. Invalid week numbers
-/// return `None`; `dow` is wrapped mod 7 here so callers decline on an invalid
-/// week before checking `1..=7` via `check_day_of_week_text`.
-fn decoded_from_week(year: i64, week: u32, dow: i64) -> Option<DecodedDate> {
+/// Convert a validated ISO week date `(year, week, dow)` across the full
+/// signed year range into [`DecodedDate`] via civil arithmetic. Caller has
+/// already validated `1 <= week <= iso_weeks_in_year(year)` and `1 <= dow <= 7`.
+fn decoded_from_week(year: i64, week: u32, dow: u32) -> Option<DecodedDate> {
     let w1 = iso_week1_monday(year);
-    let next_w1 = iso_week1_monday(year + 1);
-    let weeks_in_year = u32::try_from((next_w1 - w1) / 7).ok()?;
-    if !(1..=weeks_in_year).contains(&week) {
-        return None;
-    }
-    let dow_idx = i128::from((dow - 1).rem_euclid(7));
-    let (y, m, d) = civil_from_days(w1 + i128::from(week - 1) * 7 + dow_idx);
+    let offset = i128::from(week - 1) * 7 + i128::from(dow - 1);
+    let (y, m, d) = civil_from_days(w1.checked_add(offset)?);
     decoded_calendar(y, m, d)
 }
 
 /// Week-date tail parser shared by the dashed and compact week rows: a week of
 /// one or two digits and an optional single-digit day-of-week (defaulting to
-/// Monday). Validates the week before checking the day-of-week range `1..=7`.
+/// Monday). Validates the week against the year's ISO week count before
+/// checking the day-of-week range `1..=7`.
 fn week_date_from(
     year: i64,
     week_part: &str,
@@ -363,11 +363,13 @@ fn week_date_from(
     let week: u32 = week_part
         .parse()
         .expect("a one- or two-digit ASCII run parses as a week");
-    let Some(date) = decoded_from_week(year, week, day) else {
+    let weeks_in_year = iso_weeks_in_year(year);
+    if !(1..=weeks_in_year).contains(&i64::from(week)) {
         return Ok(None);
-    };
+    }
     check_day_of_week_text(day)?;
-    Ok(Some(date))
+    let dow = u32::try_from(day).expect("validated day-of-week is in 1..=7");
+    Ok(decoded_from_week(year, week, dow))
 }
 
 /// The dashed week row of [`DATE_FORMS`] — `±YYYY-Www[-D]`, the year
@@ -409,15 +411,13 @@ fn compact_week_date(t: &str) -> Result<Option<DecodedDate>> {
     let Some((year_part, tail)) = t.split_once('W') else {
         return Ok(None);
     };
-    if tail.len() != 3 || year_part.len() != 4 || !year_part.bytes().all(|b| b.is_ascii_digit()) {
-        return Ok(None);
-    }
-    let year: i64 = year_part
-        .parse()
-        .expect("four ASCII digits parse as a year");
-    let (Some(week_part), Some(day_part)) = (tail.get(..2), tail.get(2..)) else {
+    let Some(year) = fixed_digit_run(year_part, 4).map(i64::from) else {
         return Ok(None);
     };
+    if fixed_digit_run(tail, 3).is_none() {
+        return Ok(None);
+    }
+    let (week_part, day_part) = tail.split_at(2);
     week_date_from(year, week_part, Some(day_part))
 }
 

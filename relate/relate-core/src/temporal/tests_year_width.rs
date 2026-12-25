@@ -361,6 +361,11 @@ fn the_stored_decode_replays_years_the_literal_declines() {
     for (kind, text, expected) in [
         ("date", "+1000000000-01-01", "+1000000000-01-01"),
         ("date", "-1000000000-01-01", "-1000000000-01-01"),
+        (
+            "date",
+            "+9223372036854775807-W01-1",
+            "+9223372036854775806-12-29",
+        ),
         // The pre-#1252 unsigned spelling, five digits.
         ("date", "10000-01-01", "+10000-01-01"),
         // The pre-#1266 unsigned spelling, three digits.

@@ -294,8 +294,12 @@ fn maps_and_points_order_by_their_parts() {
             .clone(),
         Value::point(PointValue::cartesian_2d(0.0, 5.0))
     );
-    // Signed zero coordinates compare equal in `=` and must also compare
-    // `Equal` in `ORDER BY`, on every axis (2D and 3D).
+}
+
+/// Signed zero coordinates compare equal in `=` and must also compare
+/// `Equal` in `ORDER BY`, on every axis (2D and 3D).
+#[test]
+fn signed_zero_points_compare_equal_in_eq_and_order() {
     for (a, b) in [
         (
             Value::point(PointValue::cartesian_2d(0.0, 0.0)),
