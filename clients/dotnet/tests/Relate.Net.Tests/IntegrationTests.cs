@@ -10,7 +10,7 @@ public class IntegrationTests
     };
 
     [Theory]
-    [MemberData(nameof(StatementsRejectedBeforeExecution))]
+    [MemberData(nameof(StatementsRejectedBeforeExecution), DisableDiscoveryEnumeration = true)]
     public void Query_RejectsInvalidTextInsteadOfExecutingPrefix(string cypher)
     {
         using var t = new TestDb();
