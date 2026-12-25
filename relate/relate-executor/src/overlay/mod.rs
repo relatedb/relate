@@ -146,7 +146,7 @@ pub struct ExecGraph<'a> {
 const CANCEL_SAMPLE_MASK: usize = 1023;
 
 /// Ticks between two token reads: the sampling interval the mask encodes.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 pub(crate) const CANCEL_SAMPLE_INTERVAL: usize = CANCEL_SAMPLE_MASK + 1;
 
 impl<'a> ExecGraph<'a> {
@@ -475,6 +475,7 @@ impl<'a> ExecGraph<'a> {
     /// [`Self::cancel_token`].
     #[inline]
     pub(crate) fn check_cancelled(&self) -> Result<()> {
+        poll_gap::token_read();
         relate_core::check_cancelled(self.cancel)
     }
 
@@ -519,6 +520,7 @@ impl<'a> ExecGraph<'a> {
     /// the window long crosses one.
     #[inline]
     pub(crate) fn cancel_ticks_n(&self, n: usize) -> Result<()> {
+        poll_gap::polled();
         relate_core::tokens::poll()?;
         let ticks = self.cancel_ticks.get().wrapping_add(n);
         self.cancel_ticks.set(ticks);
@@ -901,6 +903,7 @@ impl<'a> ExecGraph<'a> {
 }
 
 mod adjacency;
+pub(crate) mod poll_gap;
 pub(crate) use adjacency::HopCursor;
 mod batch;
 mod catalog;

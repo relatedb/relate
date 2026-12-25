@@ -192,6 +192,10 @@ impl<'a> ExecGraph<'a> {
         buf: &mut HopBuf,
         mut f: impl FnMut(&[PeerHop]) -> std::result::Result<(), E>,
     ) -> std::result::Result<(), E> {
+        let mut f = |hops: &[PeerHop]| {
+            super::poll_gap::work(hops.len(), self.cancel_token());
+            f(hops)
+        };
         match self.scratch {
             None => self.base.try_for_each_hop_batch_resolved_at(
                 id,

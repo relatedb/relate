@@ -134,6 +134,10 @@ KEEP_ALWAYS = {
         "companion's exact rerank scored, which every sibling search in a "
         "shared binary would bump between the reset and the read — a reason "
         "no text scan can see",
+        "poll_gap_hub_reads": "arms the process-wide cancel-after-N-relationships "
+        "seam of the executor's poll-gap counter, which the first hop batch of "
+        "any sibling shortest-path search in a shared binary would consume — a "
+        "reason no text scan can see",
         "vector_filter_first_switch": "drives the process-wide "
         "RELATE_VECTOR_FILTER_FIRST switch, read per search, so a merged "
         "file would race every sibling filtered search in the shared binary "

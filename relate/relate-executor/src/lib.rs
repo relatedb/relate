@@ -165,9 +165,17 @@ pub use metrics::{
 // index-rebuild count the facade's reopen tests read to pin the
 // empty-replay rebuild skip (LABS-1112). Test seam behind `test-hooks`,
 // never in a shipped build.
+// Work between cancellation polls (the P5 verification gate): the largest
+// gaps the batched hop reader left between polls, and the bounds the engine's
+// own constants promise. Test seam behind `test-hooks`.
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use graph::take_index_rebuilds;
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub use overlay::poll_gap::{
+    cancel_after_relationships, poll_gaps, take_relationships_read_after_cancel, PollGaps,
+};
 // The vector companion's served-search count (ADR-0424), read by the facade's
 // differential test to prove the companion side of the comparison ran.
 #[cfg(feature = "test-hooks")]
