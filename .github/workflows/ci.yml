@@ -2123,6 +2123,45 @@ jobs:
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
           stage: query-latency
 
+      # The compare's own verdict lines, in the job log and the job summary.
+      # The gate is the Sonic stage above; this step only prints what that
+      # stage's compare decided, with the same warn-on-different-CPU setting
+      # (.sonic/ci.yml), so a warned p50 breach (a different runner CPU model
+      # demotes it) is visible instead of buried. It never fails the job.
+      - name: Query-latency compare (visible)
+        if: always()
+        env:
+          QUERY_LATENCY_WARN_ON_DIFFERENT_CPU: "1"
+          REPORT: target/query-latency/report-graph-benchmark-ldbc-sf0.1.json
+          BASELINE: baselines/query-latency-sf0.1.json
+        run: |
+          {
+            echo '### Query latency compare (ADR-0245 bands)'
+            echo
+            if [ ! -f "$REPORT" ]; then
+              echo "no report found at $REPORT (the Sonic stage did not write one; this step shows nothing to compare)"
+            else
+              python3 - <<'PY'
+          import json, os
+          new = json.load(open(os.environ["REPORT"]))
+          base = json.load(open(os.environ["BASELINE"]))
+          b = {q["qid"]: q["p50_ms"] for q in base["queries"]}
+          print("runner cpu_model:", new["environment"]["cpu_model"], "| baseline cpu_model:", base["environment"]["cpu_model"])
+          print()
+          print("| qid | baseline p50 ms | run p50 ms | ratio |")
+          print("|---|---|---|---|")
+          for q in new["queries"]:
+              p = q["engine"]["p50_ns"] / 1e6
+              r = p / b[q["qid"]] if b.get(q["qid"]) else float("nan")
+              print(f"| q{q['qid']:02d} | {b.get(q['qid'], float('nan')):.3f} | {p:.3f} | {r:.2f}x |")
+          PY
+              echo
+              echo '```'
+              make compare-query-latency 2>&1 || true
+              echo '```'
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Upload query-latency report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
