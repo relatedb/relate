@@ -566,8 +566,10 @@ fn try_chain_or_kernel_rung(
     let Some((kernel_out, rung)) = kernel else {
         return Ok(None);
     };
-    if let kernels::KernelOutput::Rows(batch) = kernel_out {
-        emit(batch)?;
+    match kernel_out {
+        kernels::KernelOutput::Folded => {}
+        kernels::KernelOutput::Rows(batch) => emit(batch)?,
+        kernels::KernelOutput::CommittedError(err) => return Err(err),
     }
     Ok(Some(facts(MatchOperator::Rung(rung))))
 }

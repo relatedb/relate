@@ -311,7 +311,8 @@ impl MorselSink for MorselFoldSink<'_> {
 
 /// Stream a chain contract's morsels directly into `fold` (`O(BATCH_ROWS)`
 /// peak memory; key-first columnar top-k when `fold` supports
-/// `offer_morsel_chunk`).
+/// `offer_morsel_chunk`). On error, returns `(error, fold_touched)` so the
+/// caller only declines to the walker when `fold` received no rows.
 pub(crate) fn try_morsel_match_into_fold(
     ctx: ExecCtx<'_>,
     chain: &Chain<'_>,
@@ -320,8 +321,8 @@ pub(crate) fn try_morsel_match_into_fold(
     columns: Vec<(String, VarSlot)>,
     carry_scope: bool,
     fold: &dyn super::pattern_policies::RowFold,
-) -> Result<()> {
-    let mut runner = PipelineRunner::new_for_starts(ctx, chain, &starts)?;
+) -> std::result::Result<(), (Error, bool)> {
+    let mut runner = PipelineRunner::new_for_starts(ctx, chain, &starts).map_err(|e| (e, false))?;
     let mut sink = MorselFoldSink {
         chain,
         fold,
@@ -330,7 +331,9 @@ pub(crate) fn try_morsel_match_into_fold(
         columns,
         carry_scope,
     };
-    runner.execute_stream(&starts, &chain.start, None, &mut sink)
+    runner
+        .execute_stream(&starts, &chain.start, None, &mut sink)
+        .map_err(|e| (e, sink.emitted > 0))
 }
 
 /// Execute a chain contract in exists mode: `true` at the first

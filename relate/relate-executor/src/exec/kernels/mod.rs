@@ -178,6 +178,16 @@ pub(crate) fn count_fold_tail_consuming(
     })
 }
 
+/// Output of [`try_match_kernel`]: streamed directly into the caller's
+/// [`RowFold`] (`O(BATCH_ROWS)` memory), collected into a `Vec<Row>`, or an
+/// error raised after the fold already accepted rows (which must propagate
+/// rather than decline to the walker and duplicate rows).
+pub(crate) enum KernelOutput {
+    Folded,
+    Rows(Vec<Row>),
+    CommittedError(relate_core::Error),
+}
+
 /// The row-returning entry: one `MATCH` clause's patterns as the batch
 /// chain's traversal twin. `Ok(None)` is the decline — the caller runs
 /// its per-row path unchanged; `Ok(Some((rows, rung)))` is the clause's
@@ -196,14 +206,6 @@ pub(crate) fn count_fold_tail_consuming(
 /// the cap and letting the trailing projection truncate a fully enumerated
 /// space; the ordered and distinct caps still decline (their semantics are the
 /// walker's own, the ladder's gate keeps them there).
-#[allow(clippy::too_many_arguments)]
-/// Output of [`try_match_kernel`]: either streamed directly into the caller's
-/// [`RowFold`] (`O(BATCH_ROWS)` memory) or collected into a `Vec<Row>`.
-pub(crate) enum KernelOutput {
-    Folded,
-    Rows(Vec<Row>),
-}
-
 pub(crate) fn try_match_kernel(
     ctx: ExecCtx<'_>,
     rows: &[Row],
@@ -260,7 +262,7 @@ pub(crate) fn try_match_kernel(
     let residual = Residual::complete(&conjuncts, &scope);
     if let Some(fold) = fold {
         let starts = chain_stream(ctx, chain, &residual)?;
-        super::morsel_pipeline_sink::try_morsel_match_into_fold(
+        match super::morsel_pipeline_sink::try_morsel_match_into_fold(
             ctx,
             chain,
             starts,
@@ -268,8 +270,11 @@ pub(crate) fn try_match_kernel(
             columns,
             carry_scope,
             fold,
-        )?;
-        return Ok(Some((KernelOutput::Folded, rung)));
+        ) {
+            Ok(()) => return Ok(Some((KernelOutput::Folded, rung))),
+            Err((err, true)) => return Ok(Some((KernelOutput::CommittedError(err), rung))),
+            Err((err, false)) => return Err(err),
+        }
     }
     let mut out = run_rows(ctx, chain, &residual, cap_want, columns)?;
     if carry_scope {
