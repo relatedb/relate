@@ -42,27 +42,6 @@ relate/relate-front/src/validate/safe_mode.rs :: replace || with && in clause_re
 relate/relate-front/src/validate/safe_mode.rs :: replace || with && in clause_reads_graph_expr
 relate/relate-front/src/validate/safe_mode.rs :: replace || with && in clause_reads_graph_expr
 relate/relate-front/src/validate/safe_mode.rs :: replace || with && in is_unique_key_lookup
-relate/relate-storage/src/wal.rs :: replace * with +
-relate/relate-storage/src/wal.rs :: replace * with +
-relate/relate-storage/src/wal.rs :: replace * with +
-relate/relate-storage/src/wal.rs :: replace * with /
-relate/relate-storage/src/wal.rs :: replace * with /
-relate/relate-storage/src/wal.rs :: replace * with /
-relate/relate-storage/src/wal.rs :: replace + with * in Wal::append_preflighted
-relate/relate-storage/src/wal.rs :: replace + with * in Wal::append_preflighted
-relate/relate-storage/src/wal.rs :: replace > with >= in Wal::preflight_after
-relate/relate-storage/src/wal.rs :: replace >= with < in Wal::should_checkpoint
-relate/relate-storage/src/wal.rs :: replace >= with < in Wal::should_checkpoint
-relate/relate-storage/src/wal.rs :: replace Tip::admits_lsn -> bool with true
-relate/relate-storage/src/wal.rs :: replace Wal::for_each_after -> Result<()> with Ok(())
-relate/relate-storage/src/wal.rs :: replace Wal::needs_sync -> bool with false
-relate/relate-storage/src/wal.rs :: replace Wal::payload_cap -> u64 with 0
-relate/relate-storage/src/wal.rs :: replace Wal::payload_cap -> u64 with 1
-relate/relate-storage/src/wal.rs :: replace Wal::should_checkpoint -> bool with false
-relate/relate-storage/src/wal.rs :: replace Wal::should_checkpoint -> bool with true
-relate/relate-storage/src/wal.rs :: replace Wal::validate_redo_ids -> Result<()> with Ok(())
-relate/relate-storage/src/wal.rs :: replace || with && in Wal::append_preflighted
-relate/relate-storage/src/wal.rs :: replace || with && in Wal::should_checkpoint
 relate/relate-storage/src/wal/encoded.rs :: replace * with +
 relate/relate-storage/src/wal/encoded.rs :: replace PayloadTally::ops_count -> usize with 0
 relate/relate-storage/src/wal/encoded.rs :: replace PayloadTally::ops_count -> usize with 1

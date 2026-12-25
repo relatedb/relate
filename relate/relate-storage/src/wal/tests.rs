@@ -3,6 +3,8 @@ use crate::vfs::{BundleVfs, NativeVfs, VfsFile, VfsMeta};
 use std::io::SeekFrom;
 use std::sync::Arc;
 
+#[path = "tests/accounting.rs"]
+mod accounting;
 #[path = "tests/encoded.rs"]
 mod encoded;
 #[path = "tests/faults.rs"]

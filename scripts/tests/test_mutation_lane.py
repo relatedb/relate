@@ -130,6 +130,23 @@ class Judge(unittest.TestCase):
         self.assertFalse(v.red)
         self.assertEqual((v.timeouts, v.unviable, v.untouched), (1, 1, 2))
 
+    def test_a_key_at_three_sites_caught_twice_and_timed_out_once_leaves_the_list(self):
+        # The real `64 * 1024 * 1024` / `256 * 1024` constants in wal.rs: the same
+        # `replace * with +` at three sites, two caught and one timed out on Linux
+        # (a timeout is neither missed nor caught). Nothing is missed, so a line
+        # for the key is stale (red) and no line at all is green.
+        key = f"{WAL} :: replace * with +"
+        run = dict(
+            caught=[f"{WAL}:24:38: replace * with +", f"{WAL}:29:53: replace * with +"],
+            timeout=[f"{WAL}:24:45: replace * with +"],
+        )
+        kept = self.judge([key], **run)
+        self.assertTrue(kept.red)
+        self.assertEqual(kept.stale, [key])
+        gone = self.judge([], **run)
+        self.assertFalse(gone.red)
+        self.assertEqual(gone.timeouts, 1)
+
     def test_a_listed_mutant_another_shard_ran_is_not_decided_here(self):
         v = self.judge([f"{WAL} :: a"])
         self.assertFalse(v.red)
