@@ -90,6 +90,14 @@ fn open_csv_db(import_dir: &std::path::Path) -> Database {
     .expect("an in-memory store with an import directory opens")
 }
 
+fn open_combine_db() -> Database {
+    let options = relate::OpenOptions {
+        preview: relate::PreviewFeatures::none().with_feature(relate::PreviewFeature::HybridSearch),
+        ..relate::OpenOptions::default()
+    };
+    Database::open_with(":memory:", options).expect("a preview store opens")
+}
+
 fn graph_db(n: usize) -> Database {
     let db = open_db();
     let mut conn = db.connect().expect("a connection opens");
@@ -163,29 +171,11 @@ impl Stores<'_> {
                 f(&mut conn)
             }
             Setup::Combine => {
-                let options = relate::OpenOptions {
-                    preview: relate::PreviewFeatures::none()
-                        .with_feature(relate::PreviewFeature::HybridSearch),
-                    ..relate::OpenOptions::default()
-                };
-                let db = Database::open_with(":memory:", options).expect("a preview store opens");
+                let db = open_combine_db();
                 let mut conn = db.connect().expect("a connection opens");
-                run(
-                    &mut conn,
-                    "CREATE FULLTEXT INDEX ft FOR (n:Doc) ON EACH [n.body]",
-                );
-                run(
-                    &mut conn,
-                    "CREATE FULLTEXT INDEX ft2 FOR (n:Doc) ON EACH [n.body2]",
-                );
-                run(
-                    &mut conn,
-                    &format!(
-                        "UNWIND range(1, {}) AS i CREATE (:Doc {{id: i, body: 'alpha w' + toString(i), body2: 'alpha v' + toString(i)}})",
-                        self.scale
-                    ),
-                );
-                run(&mut conn, "CALL db.awaitIndexes()");
+                for statement in corpus::combine_fixture(self.scale) {
+                    run(&mut conn, &statement);
+                }
                 f(&mut conn)
             }
             Setup::Csv => {

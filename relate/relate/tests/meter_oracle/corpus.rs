@@ -130,6 +130,19 @@ pub fn graph_fixture(n: usize) -> [String; 4] {
     ]
 }
 
+/// The statements that build the `Combine` store at scale `n`: two fulltext
+/// indexes, `n` documents, then the wait for both indexes to come online.
+pub fn combine_fixture(n: usize) -> [String; 4] {
+    [
+        "CREATE FULLTEXT INDEX ft FOR (n:Doc) ON EACH [n.body]".to_string(),
+        "CREATE FULLTEXT INDEX ft2 FOR (n:Doc) ON EACH [n.body2]".to_string(),
+        format!(
+            "UNWIND range(1, {n}) AS i CREATE (:Doc {{id: i, body: 'alpha w' + toString(i), body2: 'alpha v' + toString(i)}})"
+        ),
+        "CALL db.awaitIndexes()".to_string(),
+    ]
+}
+
 fn seed_p(n: usize) -> String {
     format!("UNWIND range(1, {n}) AS i CREATE (:P {{id: i, s: 'name-' + toString(i)}})")
 }
