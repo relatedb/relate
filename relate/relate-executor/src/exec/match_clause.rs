@@ -30,9 +30,7 @@ use super::frontier::frontier_run::{try_frontier_rows, FrontierRows};
 use super::frontier::ms_bfs::BatchExistsOutcome;
 use super::hash_join::hash_join_answer;
 use super::kernels;
-use super::ladder_facts::{
-    declining_to_walker, LadderFacts, LadderRun, MatchClauseInputs, MatchOperator,
-};
+use super::ladder_facts::{LadderFacts, LadderRun, MatchClauseInputs, MatchOperator};
 use super::match_stage_cache::{MatchStageCache, ScopeCache};
 use super::one_path::{match_one_path, ResolvedPatterns};
 use super::pattern_policies::{
@@ -557,19 +555,16 @@ fn try_chain_or_kernel_rung(
     if !can_kernel {
         return Ok(None);
     }
-    // The kernel's error over a multi-element pattern is the walker's to
-    // re-judge (`declining_to_walker`): the ladder ends at it.
-    let kernel = declining_to_walker(
-        clause.patterns,
-        kernels::try_match_kernel(ctx, rows, clause, plain_want, with_projection, fold),
-    )?;
-    let Some((kernel_out, rung)) = kernel else {
+    // Pre-emission kernel errors over a multi-element pattern decline to the
+    // walker inside `try_match_kernel`; post-emission errors propagate directly.
+    let Some((kernel_out, rung)) =
+        kernels::try_match_kernel(ctx, rows, clause, plain_want, with_projection, fold)?
+    else {
         return Ok(None);
     };
     match kernel_out {
         kernels::KernelOutput::Folded => {}
         kernels::KernelOutput::Rows(batch) => emit(batch)?,
-        kernels::KernelOutput::CommittedError(err) => return Err(err),
     }
     Ok(Some(facts(MatchOperator::Rung(rung))))
 }

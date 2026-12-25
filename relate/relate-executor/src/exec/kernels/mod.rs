@@ -178,21 +178,21 @@ pub(crate) fn count_fold_tail_consuming(
     })
 }
 
-/// Output of [`try_match_kernel`]: streamed directly into the caller's
-/// [`RowFold`] (`O(BATCH_ROWS)` memory), collected into a `Vec<Row>`, or an
-/// error raised after the fold already accepted rows (which must propagate
-/// rather than decline to the walker and duplicate rows).
+/// Output of [`try_match_kernel`]: either streamed directly into the caller's
+/// [`RowFold`] (`O(BATCH_ROWS)` memory) or collected into a `Vec<Row>`.
 pub(crate) enum KernelOutput {
     Folded,
     Rows(Vec<Row>),
-    CommittedError(relate_core::Error),
 }
 
 /// The row-returning entry: one `MATCH` clause's patterns as the batch
 /// chain's traversal twin. `Ok(None)` is the decline — the caller runs
-/// its per-row path unchanged; `Ok(Some((rows, rung)))` is the clause's
+/// its per-row path unchanged; `Ok(Some((output, rung)))` is the clause's
 /// output together with the rung that served it (LABS-1117), so the
 /// ladder's return value names the kernel without a second lookup.
+/// Pre-emission errors over multi-element patterns decline to the walker
+/// via `declining_to_walker`; errors after rows have landed in `fold`
+/// propagate directly as `Err`.
 ///
 /// The engagement proofs beyond the matcher's: the clause is the
 /// statement's first (a single unbound seed row — bindings carried into a
@@ -261,8 +261,14 @@ pub(crate) fn try_match_kernel(
     let scope = match_scope(ctx.graph, ctx.scope_consts, clause.patterns);
     let residual = Residual::complete(&conjuncts, &scope);
     if let Some(fold) = fold {
-        let starts = chain_stream(ctx, chain, &residual)?;
-        match super::morsel_pipeline_sink::try_morsel_match_into_fold(
+        let Some(starts) = super::ladder_facts::declining_to_walker(
+            clause.patterns,
+            chain_stream(ctx, chain, &residual).map(Some),
+        )?
+        else {
+            return Ok(None);
+        };
+        return match super::morsel_pipeline_sink::try_morsel_match_into_fold(
             ctx,
             chain,
             starts,
@@ -271,12 +277,20 @@ pub(crate) fn try_match_kernel(
             carry_scope,
             fold,
         ) {
-            Ok(()) => return Ok(Some((KernelOutput::Folded, rung))),
-            Err((err, true)) => return Ok(Some((KernelOutput::CommittedError(err), rung))),
-            Err((err, false)) => return Err(err),
-        }
+            Ok(()) => Ok(Some((KernelOutput::Folded, rung))),
+            Err(super::morsel_pipeline_sink::FoldError::Untouched(err)) => {
+                super::ladder_facts::declining_to_walker(clause.patterns, Err(err))
+            }
+            Err(super::morsel_pipeline_sink::FoldError::AfterEmit(err)) => Err(err),
+        };
     }
-    let mut out = run_rows(ctx, chain, &residual, cap_want, columns)?;
+    let Some(mut out) = super::ladder_facts::declining_to_walker(
+        clause.patterns,
+        run_rows(ctx, chain, &residual, cap_want, columns).map(Some),
+    )?
+    else {
+        return Ok(None);
+    };
     if carry_scope {
         super::scope::carry_scope_bindings(&mut out, ctx.scope_consts);
     }

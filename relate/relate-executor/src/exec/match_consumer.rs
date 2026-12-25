@@ -159,7 +159,7 @@ impl RowFold for BoundedSink<'_> {
         if !container.is_window() || container.is_full() {
             return Ok(false);
         }
-        let Some(keys) = compile_morsel_keys(ctx.graph, &self.projection, chain) else {
+        let Some(keys) = self.projection.compile_morsel_keys(ctx.graph, chain) else {
             return Ok(false);
         };
         let n = chunk.len();
@@ -167,7 +167,7 @@ impl RowFold for BoundedSink<'_> {
         let mut prop_buf: Vec<Option<Value>> = Vec::new();
         for key in &keys {
             match key {
-                ChunkKey::NodeProp { slot, prop } => {
+                super::sink::ChunkKey::NodeProp { slot, prop } => {
                     prop_buf.clear();
                     prop_buf.resize(n, None);
                     ctx.graph
@@ -179,7 +179,7 @@ impl RowFold for BoundedSink<'_> {
                             .collect(),
                     );
                 }
-                ChunkKey::NodeId(slot) => {
+                super::sink::ChunkKey::NodeId(slot) => {
                     key_cols.push(
                         chunk.nodes[*slot]
                             .iter()
@@ -187,7 +187,7 @@ impl RowFold for BoundedSink<'_> {
                             .collect(),
                     );
                 }
-                ChunkKey::RelId(slot) => {
+                super::sink::ChunkKey::RelId(slot) => {
                     key_cols.push(chunk.rels[*slot].iter().map(|&id| Value::Int(id)).collect());
                 }
             }
@@ -219,74 +219,6 @@ impl RowFold for BoundedSink<'_> {
         self.offered.set(self.offered.get() + n as u64);
         Ok(true)
     }
-}
-
-/// One `ORDER BY` key extractable directly from a [`MorselChunk`] column.
-enum ChunkKey {
-    NodeProp {
-        slot: usize,
-        prop: relate_names::NamedToken<relate_names::PropKeyId>,
-    },
-    NodeId(usize),
-    RelId(usize),
-}
-
-/// Compile `projection`'s `ORDER BY` keys into direct [`MorselChunk`] column
-/// reads when every projected item is raise-free over `chain`'s live entity
-/// bindings. Returns `None` for any richer key or fallible item.
-fn compile_morsel_keys(
-    graph: &ExecGraph<'_>,
-    projection: &SinkProjection<'_>,
-    chain: &super::kernels::matcher::Chain<'_>,
-) -> Option<Vec<ChunkKey>> {
-    let has_entity = |name: &relate_names::SmallName| {
-        super::morsel_agg_types::resolve_var(chain, name).is_some()
-    };
-    if !projection
-        .fields()
-        .items
-        .iter()
-        .all(|item| super::expr_safety::cannot_fail_over_entities(&item.expr, has_entity))
-    {
-        return None;
-    }
-    let mut keys = Vec::new();
-    for raw_expr in projection.order_exprs() {
-        // Resolve a bare variable referencing a projected alias (e.g.
-        // `RETURN f.ID AS id ORDER BY id`) to that item's expression.
-        let expr = match raw_expr {
-            relate_ir::Expr::Variable(alias) => projection
-                .item_pairs()
-                .find(|(_, name)| alias.with_str(|s| s == *name))
-                .map_or(raw_expr, |(item, _)| &item.expr),
-            other => other,
-        };
-        if let Some((var, prop)) = relate_ir::var_prop_named(expr) {
-            let super::morsel_agg_types::VarSlot::Node(slot) =
-                super::morsel_agg_types::resolve_var(chain, var)?
-            else {
-                return None;
-            };
-            let key_token = match prop.1 {
-                relate_names::Token::Unresolved => prop
-                    .0
-                    .with_str(|s| graph.base().prop_key_id(s))
-                    .map_or(relate_names::Token::Absent, relate_names::Token::Id),
-                resolved => resolved,
-            };
-            keys.push(ChunkKey::NodeProp {
-                slot,
-                prop: (prop.0.clone(), key_token),
-            });
-        } else {
-            let var = relate_ir::id_call_variable(expr)?;
-            match super::morsel_agg_types::resolve_var(chain, var)? {
-                super::morsel_agg_types::VarSlot::Node(slot) => keys.push(ChunkKey::NodeId(slot)),
-                super::morsel_agg_types::VarSlot::Rel(slot) => keys.push(ChunkKey::RelId(slot)),
-            }
-        }
-    }
-    (!keys.is_empty()).then_some(keys)
 }
 
 /// The count-only sink for an answer that needs no rows — a provably empty

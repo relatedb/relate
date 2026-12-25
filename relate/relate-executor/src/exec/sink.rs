@@ -102,14 +102,77 @@ impl OrderAnalysis {
     }
 }
 
+/// One `ORDER BY` key extractable directly from a [`super::morsel_pipeline::MorselChunk`] column.
+pub(crate) enum ChunkKey {
+    NodeProp {
+        slot: usize,
+        prop: relate_names::NamedToken<relate_names::PropKeyId>,
+    },
+    NodeId(usize),
+    RelId(usize),
+}
+
 impl<'a> SinkProjection<'a> {
     pub(crate) fn fields(&self) -> &ProjectionFields<'a> {
         &self.fields
     }
 
-    /// The `ORDER BY` key expressions in sort order.
-    pub(crate) fn order_exprs(&self) -> impl Iterator<Item = &relate_ir::Expr> + '_ {
-        self.order.exprs()
+    /// Compile this projection's `ORDER BY` keys into direct `MorselChunk`
+    /// column reads when every projected item is raise-free over `chain`'s
+    /// live entity bindings. Returns `None` for any richer key or fallible item.
+    pub(crate) fn compile_morsel_keys(
+        &self,
+        graph: &ExecGraph<'_>,
+        chain: &super::kernels::matcher::Chain<'_>,
+    ) -> Option<Vec<ChunkKey>> {
+        let has_entity = |name: &relate_names::SmallName| {
+            super::morsel_agg_types::resolve_var(chain, name).is_some()
+        };
+        if !self
+            .fields
+            .items
+            .iter()
+            .all(|item| super::expr_safety::cannot_fail_over_entities(&item.expr, has_entity))
+        {
+            return None;
+        }
+        let mut keys = Vec::new();
+        for raw_expr in self.order.exprs() {
+            let expr = match raw_expr {
+                relate_ir::Expr::Variable(alias) => self
+                    .item_pairs()
+                    .find(|(_, name)| alias.with_str(|s| s == *name))
+                    .map_or(raw_expr, |(item, _)| &item.expr),
+                other => other,
+            };
+            if let Some((var, prop)) = relate_ir::var_prop_named(expr) {
+                let super::morsel_agg_types::VarSlot::Node(slot) =
+                    super::morsel_agg_types::resolve_var(chain, var)?
+                else {
+                    return None;
+                };
+                let key_token = match prop.1 {
+                    relate_names::Token::Unresolved => prop
+                        .0
+                        .with_str(|s| graph.base().prop_key_id(s))
+                        .map_or(relate_names::Token::Absent, relate_names::Token::Id),
+                    resolved => resolved,
+                };
+                keys.push(ChunkKey::NodeProp {
+                    slot,
+                    prop: (prop.0.clone(), key_token),
+                });
+            } else {
+                let var = relate_ir::id_call_variable(expr)?;
+                match super::morsel_agg_types::resolve_var(chain, var)? {
+                    super::morsel_agg_types::VarSlot::Node(slot) => {
+                        keys.push(ChunkKey::NodeId(slot))
+                    }
+                    super::morsel_agg_types::VarSlot::Rel(slot) => keys.push(ChunkKey::RelId(slot)),
+                }
+            }
+        }
+        (!keys.is_empty()).then_some(keys)
     }
 
     fn new(graph: &ExecGraph<'_>, fields: ProjectionFields<'a>, item_names: Vec<String>) -> Self {

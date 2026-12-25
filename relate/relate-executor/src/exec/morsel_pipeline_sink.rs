@@ -243,6 +243,16 @@ struct MorselFoldSink<'a> {
     emitted: usize,
     columns: Vec<(String, VarSlot)>,
     carry_scope: bool,
+    /// True once any row may have landed in `fold` (including partway through
+    /// `offer_morsel_chunk`), so an error must propagate rather than decline.
+    touched: bool,
+}
+
+/// Failure from [`try_morsel_match_into_fold`], distinguishing whether `fold`
+/// may already have accepted rows.
+pub(crate) enum FoldError {
+    Untouched(Error),
+    AfterEmit(Error),
 }
 
 impl MorselSink for MorselFoldSink<'_> {
@@ -264,17 +274,25 @@ impl MorselSink for MorselFoldSink<'_> {
         if take == 0 {
             return Ok(());
         }
-        if take == chunk.len()
-            && self.fold.offer_morsel_chunk(
+        if take == chunk.len() {
+            match self.fold.offer_morsel_chunk(
                 ctx,
                 self.chain,
                 chunk,
                 &self.columns,
                 self.carry_scope,
-            )?
-        {
-            self.emitted += take;
-            return Ok(());
+            ) {
+                Ok(true) => {
+                    self.touched = true;
+                    self.emitted += take;
+                    return Ok(());
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    self.touched = true;
+                    return Err(e);
+                }
+            }
         }
         let mut batch = Vec::with_capacity(take);
         if self.columns.is_empty() {
@@ -299,6 +317,7 @@ impl MorselSink for MorselFoldSink<'_> {
             super::scope::carry_scope_bindings(&mut batch, ctx.scope_consts);
         }
         for row in batch {
+            self.touched = true;
             self.fold.offer(ctx.graph, row)?;
             self.emitted += 1;
             if self.halted() {
@@ -311,8 +330,7 @@ impl MorselSink for MorselFoldSink<'_> {
 
 /// Stream a chain contract's morsels directly into `fold` (`O(BATCH_ROWS)`
 /// peak memory; key-first columnar top-k when `fold` supports
-/// `offer_morsel_chunk`). On error, returns `(error, fold_touched)` so the
-/// caller only declines to the walker when `fold` received no rows.
+/// `offer_morsel_chunk`).
 pub(crate) fn try_morsel_match_into_fold(
     ctx: ExecCtx<'_>,
     chain: &Chain<'_>,
@@ -321,8 +339,9 @@ pub(crate) fn try_morsel_match_into_fold(
     columns: Vec<(String, VarSlot)>,
     carry_scope: bool,
     fold: &dyn super::pattern_policies::RowFold,
-) -> std::result::Result<(), (Error, bool)> {
-    let mut runner = PipelineRunner::new_for_starts(ctx, chain, &starts).map_err(|e| (e, false))?;
+) -> std::result::Result<(), FoldError> {
+    let mut runner =
+        PipelineRunner::new_for_starts(ctx, chain, &starts).map_err(FoldError::Untouched)?;
     let mut sink = MorselFoldSink {
         chain,
         fold,
@@ -330,10 +349,17 @@ pub(crate) fn try_morsel_match_into_fold(
         emitted: 0,
         columns,
         carry_scope,
+        touched: false,
     };
     runner
         .execute_stream(&starts, &chain.start, None, &mut sink)
-        .map_err(|e| (e, sink.emitted > 0))
+        .map_err(|e| {
+            if sink.touched {
+                FoldError::AfterEmit(e)
+            } else {
+                FoldError::Untouched(e)
+            }
+        })
 }
 
 /// Execute a chain contract in exists mode: `true` at the first
