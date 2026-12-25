@@ -8,39 +8,126 @@
 # maturin, ci.yml's pytest/maturin, the pinned neo4j driver in
 # release.yml and background-cadences.yml) are not inventable here and
 # stay out. The nightly advisory scan (dependency-advisories.yml) covers
-# the same manifests.
+# the same manifests, including the Bolt driver smokes' Java and Go
+# manifests: a manifest the scan reads but Dependabot does not is an
+# advisory nobody is prompted to bump. The open-fuzz crate's lock
+# (relate/relate/fuzz) is deliberately not an entry: it must stay the
+# workspace lock plus the harness crates (scripts/check_fuzz_lock.py,
+# repaired only with --reseed), so independent bumps there would break
+# that gate; cargo-deny covers its advisories nightly.
+# Every entry batches its minor and patch updates into one pull request per
+# ecosystem and directory (the `groups` block); a major update stays its own
+# pull request, so one breaking bump never holds the rest back, and a
+# week's bumps run the full matrix once instead of once per dependency.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: "/"
     schedule:
       interval: weekly
+    groups:
+      all:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: weekly
+    groups:
+      all:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
   - package-ecosystem: npm
     directory: "/clients/javascript"
     schedule:
       interval: weekly
+    groups:
+      all:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
   - package-ecosystem: pip
     directory: "/surfaces/relate-python"
     schedule:
       interval: weekly
+    groups:
+      all:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
   - package-ecosystem: maven
     directory: "/clients/java"
     schedule:
       interval: weekly
+    groups:
+      all:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
   - package-ecosystem: gomod
     directory: "/clients/go"
     schedule:
       interval: weekly
+    groups:
+      all:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+  - package-ecosystem: maven
+    # The Java driver smoke: the driver's transitive reactor-core is what
+    # the nightly scan flagged.
+    directory: "/surfaces/relate-bolt/tests/java_driver_smoke"
+    schedule:
+      interval: weekly
+    groups:
+      all:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    cooldown:
+      default-days: 7
+  - package-ecosystem: gomod
+    directory: "/surfaces/relate-bolt/tests/go_driver_smoke"
+    schedule:
+      interval: weekly
+    groups:
+      all:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    cooldown:
+      default-days: 7
   # The entries below carry a cooldown: a release is proposed a week after
   # it is published, so a yanked or hijacked version is gone first.
   - package-ecosystem: cargo
     directory: "/surfaces/relate-ffi/fuzz"
     schedule:
       interval: weekly
+    groups:
+      all:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
     cooldown:
       default-days: 7
   - package-ecosystem: docker
@@ -50,6 +137,13 @@ updates:
       - "/.sonic/docker"
     schedule:
       interval: weekly
+    groups:
+      all:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
     cooldown:
       default-days: 7
     ignore:
@@ -61,6 +155,13 @@ updates:
     directory: "/docs/api/bolt/examples/websocket"
     schedule:
       interval: weekly
+    groups:
+      all:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
     cooldown:
       default-days: 7
   - package-ecosystem: nuget
@@ -71,6 +172,13 @@ updates:
       - "/clients/dotnet/tests/Relate.Net.VisualBasicTests"
     schedule:
       interval: weekly
+    groups:
+      all:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
     cooldown:
       default-days: 7
   - package-ecosystem: pip
@@ -78,5 +186,12 @@ updates:
     directory: "/scripts"
     schedule:
       interval: weekly
+    groups:
+      all:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
     cooldown:
       default-days: 7
