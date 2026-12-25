@@ -12,16 +12,18 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PIP_BREAK_SYSTEM_PACKAGES=1 \
     UV_BREAK_SYSTEM_PACKAGES=1
 
-# python3.12 is the interpreter. cargo test -p relate-python links
-# libpython (PyO3 without extension-module), which needs the unversioned
-# libpython3.12.so from python3.12-dev.
+# The distro python3 is the interpreter (3.14 on ubuntu 26.04; the wheel is
+# abi3-py39 and requires-python is >=3.9, so no minor version is pinned).
+# cargo test -p relate-python links libpython (PyO3 without
+# extension-module), which needs the unversioned libpython3.so from
+# python3-dev.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         openjdk-21-jdk-headless \
         openssl \
         python-is-python3 \
         python3-pip \
-        python3.12 \
-        python3.12-dev \
+        python3 \
+        python3-dev \
     && rm -rf /var/lib/apt/lists/*
 
 ARG NODE_VERSION=22.20.0

@@ -76,7 +76,7 @@ static int classify_write(relate_connection conn) {
     /* Nothing executed: the graph is still empty. */
     result = run_statement(&QUERY_OP, conn, "MATCH (n:Person) RETURN count(n) AS c", NULL);
     if (result == NULL) return 0;
-    long long count = -1;
+    int64_t count = -1;
     /* The probe's own verdict — no flag is handed off mid-function. */
     int empty = !result_failed(result)
         && holds(relate_value_int(relate_value_at(result, 0, 0), &count) == RELATE_OK

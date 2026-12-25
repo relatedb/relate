@@ -55,10 +55,10 @@ static int write_one(relate_connection conn, const char *cypher) {
 }
 
 /* One INT cell of the Seed count, or -1 when the statement fails. */
-static long long count_seed(relate_connection conn) {
+static int64_t count_seed(relate_connection conn) {
     relate_query_result r = NULL;
     char *err = NULL;
-    long long n = -1;
+    int64_t n = -1;
     if (relate_query_params(conn, "MATCH (n:Seed) RETURN count(n) AS n",
                             NULL, &r, &err) != RELATE_OK) {
         take_error("query_params", err);

@@ -20,6 +20,20 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
   </properties>
 
+  <dependencyManagement>
+    <dependencies>
+      <!-- The driver pulls reactor-core 3.6.x, which carries GHSA-5jp2-w3vg-5w3x
+           and GHSA-p9xf-3946-vr35 (Flux.bufferTimeout / windowTimeout hangs);
+           the 3.5-3.7 lines have no fix, 3.8.7 is the first fixed release. The
+           smoke drives the blocking API, not Flux operators. -->
+      <dependency>
+        <groupId>io.projectreactor</groupId>
+        <artifactId>reactor-core</artifactId>
+        <version>3.8.7</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
   <dependencies>
     <!-- The official Java driver, pinned to the same driver line as the Go
          smoke's v5.28.5: 5.x negotiates down to Bolt 4.4 — Relate's

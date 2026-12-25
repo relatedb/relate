@@ -8,7 +8,7 @@
   the LazyFS power-off lane (LABS-654), and the Neo4j-differential
   compare workload (LABS-657).
 
-  Topology: this control container (JVM 21, Clojure CLI, the harness)
+  Topology: this control container (JVM 26, Clojure CLI, the harness)
   plus one DB node — the stock product image (`make docker`) running
   `relate serve` on a persistent /data volume with preset auth and
   `--bolt-identity Neo4j/5.26.0` (LABS-649: the official driver refuses

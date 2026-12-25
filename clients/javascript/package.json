@@ -39,6 +39,6 @@
     "test": "node test.js && node folder_codec_test.js && node loadtest/test.js"
   },
   "allowScripts": {
-    "koffi@3.5.0": true
+    "koffi@3.5.1": true
   }
 }

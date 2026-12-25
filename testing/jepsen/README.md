@@ -18,7 +18,7 @@ axes of lanes:
 
 ## What the harness tests
 
-- **Topology** (docker-compose.yml): a control container (JVM 21, Clojure CLI, this
+- **Topology** (docker-compose.yml): a control container (JVM 26, Clojure CLI, this
   harness) and one DB node — the **stock product image** `make docker` builds, running
   `relate serve` on a persistent `/data` volume with preset auth and
   `--bolt-identity Neo4j/5.26.0` (the official driver 5.x rejects any agent not starting
@@ -537,7 +537,7 @@ Output lands here in the repo (the control container bind-mounts it):
 | `deps.edn` | jepsen 0.3.15, elle 0.2.8, neo4j-java-driver 5.28.5, data.json 2.5.1; `:run`, `:test`, and `:granularity` aliases (all `-Djava.awt.headless=true` — requiring elle loads rhizome.viz, whose top-level AWT def is guarded by exactly that property) |
 | `docker-compose.yml` | control + DB node (stock product image, lane env, /data volume); `neo4j` reference behind the `compare` profile; every identifier env-parameterized for lane isolation |
 | `docker-compose.lazyfs.yml` | power-off lane override: DB node on the lazyfs rig (privileged, /dev/fuse) |
-| `control.Dockerfile` | control image: JVM 21 + Clojure CLI + gnuplot/graphviz/docker CLI |
+| `control.Dockerfile` | control image: JVM 26 + Clojure CLI + gnuplot/graphviz/docker CLI |
 | `db-lazyfs.Dockerfile` | the power-off lane's DB image: pinned lazyfs build + the stock product binaries |
 | `lazyfs/lazyfs-mount.sh` | the one lazyfs mount helper (mount, wait for /proc/mounts + FIFO) |
 | `lazyfs/lazyfs-entrypoint.sh` | the DB node's entrypoint: mount lazyfs, exec the stock supervisor |

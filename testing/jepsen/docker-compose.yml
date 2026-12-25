@@ -1,6 +1,6 @@
 # The Jepsen topology (LABS-650): one control container and one DB node.
 #
-#   control  JVM 21 + Clojure CLI + this harness (bind-mounted from the
+#   control  JVM 26 + Clojure CLI + this harness (bind-mounted from the
 #            repo) — the Jepsen control node. It receives the docker
 #            socket: the DB's lifecycle (wipe / start / kill / restart —
 #            the nemesis) is driven through it, because the DB image is
