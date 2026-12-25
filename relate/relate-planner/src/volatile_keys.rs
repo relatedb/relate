@@ -89,7 +89,7 @@ impl Namer {
                     _ => {}
                 }
                 if let Some(relate_ir::Bearing::Pattern(path)) = expr.bearing() {
-                    for name in relate_ir::path_pattern_vars(path) {
+                    for name in pattern_anchor_variables(path) {
                         taken.insert(name.to_string());
                     }
                 }
