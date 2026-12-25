@@ -689,9 +689,6 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    /// The quantifier-or-function production shared by the `ALL` keyword
-    /// and the identifier spellings: entered with the callee name
-    /// consumed — `(` current for the quantifier and call shapes, and no
     /// True when `(` at `paren_offset` opens a list-predicate quantifier
     /// (`( <schema_name> IN ...)`). Shared by [`Self::all_is_set_quantifier`]
     /// (`paren_offset = 1`, before consuming `ALL`) and
@@ -703,6 +700,9 @@ impl<'a> Parser<'a> {
             && self.peek_at(paren_offset + 2).ty == TokenType::IN
     }
 
+    /// The quantifier-or-function production shared by the `ALL` keyword
+    /// and the identifier spellings: entered with the callee name
+    /// consumed — `(` current for the quantifier and call shapes, and no
     /// paren for the bare-variable fallback (`RETURN all`).
     pub(super) fn parse_quantifier_or_function(
         &mut self,
