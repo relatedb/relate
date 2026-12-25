@@ -2,6 +2,7 @@
 //! finish helpers for [`super::morsel_agg`].
 
 use std::collections::hash_map::Entry as HashEntry;
+use std::collections::BTreeMap;
 
 use indexmap::map::Entry;
 use indexmap::IndexMap;
@@ -10,9 +11,10 @@ use relate_core::tokens::WorkspaceCharge;
 use relate_core::{NodeId, Result, Value};
 use relate_ir::Projection;
 use relate_model::ConstraintType;
-use relate_names::{NamedToken, PropKeyId};
+use relate_names::{NamedToken, PropKeyId, RelTypeId};
 
 use crate::eval::bytecode::BATCH_ROWS;
+use crate::eval::eval;
 use crate::group_key::GroupKey;
 use crate::hash_seed::IdMap;
 use crate::overlay::{ExecGraph, RetainedTotal, SeatShape};
@@ -20,6 +22,7 @@ use crate::pattern_walk::{bind_node_stub, bind_rel_stub};
 use crate::row::Row;
 
 use super::agg_fold::Rank;
+use super::kernels::matcher::Chain;
 use super::morsel_agg::GroupChargeCadence;
 use super::morsel_agg_types::{
     finish_accum_row, push_finished_group_rows, AggAccum, AggSpec, KeySpec, SingleScalarIndex,
@@ -111,6 +114,29 @@ pub(super) fn boxed_distinct_seat_bytes(agg_specs: &[AggSpec]) -> u64 {
     agg_specs.iter().map(AggSpec::boxed_distinct_bytes).sum()
 }
 
+pub(super) fn land_single_key<'g, K: Copy + Eq + std::hash::Hash>(
+    graph: &ExecGraph<'_>,
+    agg_specs: &[AggSpec],
+    groups: &'g mut IdMap<K, Vec<AggAccum>>,
+    key_order: &mut Vec<K>,
+    retained: &mut RetainedTotal,
+    key: K,
+) -> Result<&'g mut [AggAccum]> {
+    match groups.entry(key) {
+        HashEntry::Occupied(entry) => Ok(entry.into_mut().as_mut_slice()),
+        HashEntry::Vacant(entry) => {
+            retained.add_single_node_landing(
+                graph,
+                SeatShape::of::<AggAccum>(agg_specs.len()),
+                boxed_distinct_seat_bytes(agg_specs),
+            )?;
+            key_order.push(key);
+            let accs: Vec<AggAccum> = agg_specs.iter().map(AggAccum::new).collect();
+            Ok(entry.insert(accs).as_mut_slice())
+        }
+    }
+}
+
 pub(super) fn land_single_node<'g>(
     graph: &ExecGraph<'_>,
     agg_specs: &[AggSpec],
@@ -119,19 +145,31 @@ pub(super) fn land_single_node<'g>(
     retained: &mut RetainedTotal,
     node: NodeId,
 ) -> Result<&'g mut [AggAccum]> {
-    match groups.entry(node) {
-        HashEntry::Occupied(entry) => Ok(entry.into_mut().as_mut_slice()),
-        HashEntry::Vacant(entry) => {
-            retained.add_single_node_landing(
-                graph,
-                SeatShape::of::<AggAccum>(agg_specs.len()),
-                boxed_distinct_seat_bytes(agg_specs),
-            )?;
-            node_order.push(node);
-            let accs: Vec<AggAccum> = agg_specs.iter().map(AggAccum::new).collect();
-            Ok(entry.insert(accs).as_mut_slice())
-        }
+    land_single_key(graph, agg_specs, groups, node_order, retained, node)
+}
+
+/// Finalize `SinkStorage::SingleRelType`: materialize `Value::String` from the
+/// interner's shared `Arc<str>` once per distinct `RelTypeId` group (ADR-1049).
+pub(super) fn finish_single_rel_type(
+    graph: &ExecGraph<'_>,
+    output_items: &[Projection],
+    ranks: &[Rank],
+    mut groups: IdMap<Option<RelTypeId>, Vec<AggAccum>>,
+    type_order: Vec<Option<RelTypeId>>,
+    out: &mut Vec<Row>,
+) -> Result<()> {
+    out.reserve(type_order.len());
+    for tid in type_order {
+        let accs = groups
+            .remove(&tid)
+            .expect("type_order only records keys inserted into groups");
+        let key_val = match tid {
+            Some(id) => Value::String(graph.rel_type_name(id)),
+            None => Value::Null,
+        };
+        out.push(finish_accum_row(output_items, ranks, &[key_val], accs)?);
     }
+    Ok(())
 }
 
 fn for_each_single_node_group(
@@ -168,7 +206,9 @@ fn for_each_single_node_group(
                 let val = match key {
                     KeySpec::Node(_) => bind_node_stub(graph, *node_id),
                     KeySpec::NodeProp(_, _) => prop_bufs[k_idx][i].take().unwrap_or(Value::Null),
-                    KeySpec::Rel(_) => unreachable!("Rel key not allowed in SingleNode"),
+                    KeySpec::Rel(_) | KeySpec::RelType(_) => {
+                        unreachable!("Rel/RelType key not allowed in SingleNode")
+                    }
                 };
                 key_vals.push(val);
             }
@@ -326,7 +366,9 @@ pub(super) fn land_general<'g>(
         let val = match key {
             KeySpec::Node(slot) => bind_node_stub(graph, chunk.nodes[*slot][r]),
             KeySpec::Rel(slot) => bind_rel_stub(graph, chunk.rels[*slot][r]),
-            KeySpec::NodeProp(_, _) => scratch_keys[k_idx][r].clone().unwrap_or(Value::Null),
+            KeySpec::NodeProp(_, _) | KeySpec::RelType(_) => {
+                scratch_keys[k_idx][r].clone().unwrap_or(Value::Null)
+            }
         };
         vals.push(val);
     }
@@ -365,6 +407,80 @@ fn charge_new_general_group(
     let extra = boxed_distinct_seat_bytes(agg_specs);
     if extra > 0 {
         retained.add_bytes(graph, extra)?;
+    }
+    Ok(())
+}
+
+pub(super) struct FeedCtx<'a> {
+    pub(super) graph: &'a ExecGraph<'a>,
+    pub(super) chain: &'a Chain<'a>,
+    pub(super) params: &'a BTreeMap<String, Value>,
+    pub(super) agg_specs: &'a [AggSpec],
+    pub(super) scratch_aggs: &'a [Vec<Option<Value>>],
+    pub(super) scratch_rel_types: &'a [Vec<Option<RelTypeId>>],
+}
+
+pub(super) fn feed_aggs(
+    ctx: &FeedCtx<'_>,
+    chunk: &MorselChunk,
+    r: usize,
+    aggs: &mut [AggAccum],
+    group_retained: &mut RetainedTotal,
+) -> Result<()> {
+    for (idx, spec) in ctx.agg_specs.iter().enumerate() {
+        match spec {
+            AggSpec::CountStar => {
+                if let AggAccum::CountStar(n) = &mut aggs[idx] {
+                    *n += 1;
+                }
+            }
+            AggSpec::CountNode { slot, .. } => {
+                let id = chunk.nodes[*slot][r];
+                aggs[idx].offer_node(ctx.graph, id, group_retained)?;
+            }
+            AggSpec::CountRel { slot, .. } => {
+                let id = chunk.rels[*slot][r];
+                aggs[idx].offer_rel(ctx.graph, id, group_retained)?;
+            }
+            AggSpec::CountRelType { slot, .. } => {
+                let tid = ctx.scratch_rel_types[*slot][r];
+                aggs[idx].offer_rel_type(ctx.graph, tid, group_retained)?;
+            }
+            AggSpec::CollectNode { slot, .. } => {
+                let id = chunk.nodes[*slot][r];
+                let stub = bind_node_stub(ctx.graph, id);
+                aggs[idx].offer_val(ctx.graph, &stub, group_retained)?;
+            }
+            AggSpec::CountNodeProp { .. }
+            | AggSpec::SumNodeProp { .. }
+            | AggSpec::AvgNodeProp { .. }
+            | AggSpec::MinNodeProp { .. }
+            | AggSpec::MaxNodeProp { .. }
+            | AggSpec::CollectNodeProp { .. } => {
+                let val = ctx.scratch_aggs[idx][r].as_ref().unwrap_or(&Value::Null);
+                aggs[idx].offer_val(ctx.graph, val, group_retained)?;
+            }
+            AggSpec::CountExpr { expr, .. } => {
+                let mut scratch_row = Row::new();
+                if let Some(v) = ctx.chain.start.pattern.variable.as_ref() {
+                    scratch_row.insert(v.to_string(), bind_node_stub(ctx.graph, chunk.nodes[0][r]));
+                }
+                for (j, hop) in ctx.chain.hops.iter().enumerate() {
+                    if let Some(v) = hop.rel.variable.as_ref() {
+                        scratch_row
+                            .insert(v.to_string(), bind_rel_stub(ctx.graph, chunk.rels[j][r]));
+                    }
+                    if let Some(v) = hop.target.pattern.variable.as_ref() {
+                        scratch_row.insert(
+                            v.to_string(),
+                            bind_node_stub(ctx.graph, chunk.nodes[j + 1][r]),
+                        );
+                    }
+                }
+                let val = eval(ctx.graph, &scratch_row, expr, ctx.params)?;
+                aggs[idx].offer_val(ctx.graph, &val, group_retained)?;
+            }
+        }
     }
     Ok(())
 }

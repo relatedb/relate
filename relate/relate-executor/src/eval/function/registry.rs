@@ -26,6 +26,19 @@ fn case_fold_for(name: &str) -> Option<CaseFold> {
     }
 }
 
+/// If `expr` is a 1-arg non-distinct `type(...)` call (consulted via the one
+/// builtin registry), return its argument expression (ADR-1049).
+pub(crate) fn unwrap_rel_type_expr(expr: &Expr) -> Option<&Expr> {
+    let (name, arg) = crate::eval::unary_plain_call(expr)?;
+    let row = name.with_str(lookup_builtin)?;
+    matches!(
+        row.implementation,
+        BuiltinImplementation::Applied(Applied::Plain(f))
+            if std::ptr::fn_addr_eq(f, entity::bi_type as Builtin)
+    )
+    .then_some(arg)
+}
+
 /// If `expr` is a 1-arg non-distinct `toLower`/`lower`/`toUpper`/`upper`
 /// call (consulted via the one builtin registry), return `(fold, inner_arg)`.
 pub(crate) fn unwrap_case_fold_expr(expr: &Expr) -> Option<(CaseFold, &Expr)> {

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use relate_core::{NodeId, RelId, Result, Value};
 use relate_ir::{classify_aggregate, var_prop_named, AggregateKind, Expr, Projection};
 use relate_model::canonical_key::f64_exact_i64;
-use relate_names::{NamedToken, PropKeyId, SmallName};
+use relate_names::{NamedToken, PropKeyId, RelTypeId, SmallName};
 
 use crate::distinct_set::DistinctSet;
 use crate::eval::{expr_vars, extreme_offer, Aggregate, Extreme, SumAcc};
@@ -74,9 +74,27 @@ pub(super) enum KeySpec {
     Node(usize),
     NodeProp(usize, NamedToken<PropKeyId>),
     Rel(usize),
+    /// Interned `type(r)` read by `RelId` (ADR-1049).
+    RelType(usize),
 }
 
-pub(super) fn classify_key(chain: &Chain<'_>, expr: &Expr) -> Option<KeySpec> {
+/// Match `type(v)` where `v` is a chain-bound relationship variable, returning
+/// its relationship slot.
+fn var_rel_type(chain: &Chain<'_>, expr: &Expr) -> Option<usize> {
+    let Expr::Variable(v) = crate::eval::unwrap_rel_type_expr(expr)? else {
+        return None;
+    };
+    match resolve_var(chain, v)? {
+        VarSlot::Rel(slot) => Some(slot),
+        VarSlot::Node(_) => None,
+    }
+}
+
+pub(super) fn classify_key(
+    chain: &Chain<'_>,
+    expr: &Expr,
+    allow_rel_type: bool,
+) -> Option<KeySpec> {
     if let Expr::Variable(v) = expr {
         match resolve_var(chain, v)? {
             VarSlot::Node(slot) => Some(KeySpec::Node(slot)),
@@ -87,6 +105,8 @@ pub(super) fn classify_key(chain: &Chain<'_>, expr: &Expr) -> Option<KeySpec> {
             VarSlot::Node(slot) => Some(KeySpec::NodeProp(slot, prop)),
             VarSlot::Rel(_) => None,
         }
+    } else if allow_rel_type {
+        var_rel_type(chain, expr).map(KeySpec::RelType)
     } else {
         None
     }
@@ -105,6 +125,11 @@ pub(super) enum AggSpec {
         distinct: bool,
     },
     CountRel {
+        slot: usize,
+        distinct: bool,
+    },
+    /// `count(type(r))` / `count(DISTINCT type(r))` on interned `RelTypeId`s (ADR-1049).
+    CountRelType {
         slot: usize,
         distinct: bool,
     },
@@ -148,6 +173,7 @@ impl AggSpec {
             Self::CountNode { distinct, .. }
             | Self::CountNodeProp { distinct, .. }
             | Self::CountRel { distinct, .. }
+            | Self::CountRelType { distinct, .. }
             | Self::CountExpr { distinct, .. }
             | Self::SumNodeProp { distinct, .. }
             | Self::AvgNodeProp { distinct, .. }
@@ -185,6 +211,7 @@ impl AggSpec {
                 | Self::CountNode { .. }
                 | Self::CountNodeProp { .. }
                 | Self::CountRel { .. }
+                | Self::CountRelType { .. }
         )
     }
 
@@ -214,6 +241,7 @@ impl AggSpec {
             Self::CountNode { distinct, .. }
             | Self::CountNodeProp { distinct, .. }
             | Self::CountRel { distinct, .. }
+            | Self::CountRelType { distinct, .. }
             | Self::CountExpr { distinct, .. }
             | Self::SumNodeProp { distinct, .. }
             | Self::AvgNodeProp { distinct, .. } => !distinct,
@@ -222,7 +250,11 @@ impl AggSpec {
     }
 }
 
-pub(super) fn classify_agg(chain: &Chain<'_>, expr: &Expr) -> Option<AggSpec> {
+pub(super) fn classify_agg(
+    chain: &Chain<'_>,
+    expr: &Expr,
+    allow_rel_type: bool,
+) -> Option<AggSpec> {
     match expr {
         Expr::CountStar => Some(AggSpec::CountStar),
         Expr::Function {
@@ -239,6 +271,10 @@ pub(super) fn classify_agg(chain: &Chain<'_>, expr: &Expr) -> Option<AggSpec> {
                             VarSlot::Node(slot) => Some(AggSpec::CountNode { slot, distinct }),
                             VarSlot::Rel(slot) => Some(AggSpec::CountRel { slot, distinct }),
                         }
+                    } else if let Some(slot) =
+                        allow_rel_type.then(|| var_rel_type(chain, arg)).flatten()
+                    {
+                        Some(AggSpec::CountRelType { slot, distinct })
                     } else if let Some((var, prop)) = var_prop_named(arg) {
                         let VarSlot::Node(slot) = resolve_var(chain, var)? else {
                             return None;
@@ -349,6 +385,7 @@ pub(super) enum AggAccum {
     Count(i64),
     CountDistinctNode(HashSet<NodeId>),
     CountDistinctRel(HashSet<RelId>),
+    CountDistinctRelType(HashSet<RelTypeId>),
     CountDistinctVal(Box<DistinctAcc>),
     Sum {
         acc: SumAcc,
@@ -394,6 +431,12 @@ impl AggAccum {
                 distinct: false, ..
             } => Self::Count(0),
             AggSpec::CountRel { distinct: true, .. } => Self::CountDistinctRel(HashSet::new()),
+            AggSpec::CountRelType {
+                distinct: false, ..
+            } => Self::Count(0),
+            AggSpec::CountRelType { distinct: true, .. } => {
+                Self::CountDistinctRelType(HashSet::new())
+            }
             AggSpec::CountNodeProp {
                 distinct: false, ..
             } => Self::Count(0),
@@ -456,6 +499,27 @@ impl AggAccum {
             Self::CountDistinctRel(set) => {
                 if set.insert(id) {
                     group_retained.add_bytes(graph, 16)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn offer_rel_type(
+        &mut self,
+        graph: &ExecGraph<'_>,
+        tid: Option<RelTypeId>,
+        group_retained: &mut RetainedTotal,
+    ) -> Result<()> {
+        let Some(tid) = tid else {
+            return Ok(());
+        };
+        match self {
+            Self::Count(n) => *n += 1,
+            Self::CountDistinctRelType(set) => {
+                if set.insert(tid) {
+                    group_retained.add_bytes(graph, 8)?;
                 }
             }
             _ => {}
@@ -528,6 +592,7 @@ impl AggAccum {
             Self::CountStar(n) | Self::Count(n) => Ok(Value::Int(n)),
             Self::CountDistinctNode(set) => Ok(Value::Int(set.len() as i64)),
             Self::CountDistinctRel(set) => Ok(Value::Int(set.len() as i64)),
+            Self::CountDistinctRelType(set) => Ok(Value::Int(set.len() as i64)),
             Self::CountDistinctVal(acc) => Ok(Value::Int(acc.set.len() as i64)),
             Self::Sum { acc, .. } => acc.finish_sum(),
             Self::Avg { acc, .. } => acc.finish_avg(),

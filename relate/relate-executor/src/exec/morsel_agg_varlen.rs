@@ -165,7 +165,8 @@ fn compile_arm<'a>(
     if has_bound_hop_exists(&chain, ctx.rows) {
         return None;
     }
-    let (key_specs, agg_specs, ranks) = classify_output_specs(&chain, output.items)?;
+    let (key_specs, agg_specs, ranks) =
+        classify_output_specs(&chain, output.items, !ctx.graph.has_write_overlay())?;
     let nslots = chain.hops.len() + 1;
     Some(CompiledArm {
         path,

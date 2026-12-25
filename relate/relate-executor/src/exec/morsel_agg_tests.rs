@@ -905,3 +905,50 @@ fn rel8_317_pokec_q38_q39_q14_constant_anchor_and_optional_antijoin_parity() {
                RETURN count(f) AS reciprocated";
     assert_eq!(exec_cypher(&g, q14).rows, vec![vec![Value::Int(4)]]);
 }
+
+#[test]
+fn rel_type_id_operands_match_walker_oracle() {
+    let b = Builder::new();
+    let a = b.prop_node("a", &["A"], &[("kind", Value::String("x".into()))]);
+    let c = b.prop_node("c", &["A"], &[("kind", Value::String("y".into()))]);
+    let t1 = b.prop_node("t1", &["B"], &[("v", Value::Int(10))]);
+    let t2 = b.prop_node("t2", &["B"], &[("v", Value::Int(20))]);
+    b.rel(a, t1, "KNOWS", &[]);
+    b.rel(a, t2, "KNOWS", &[]);
+    b.rel(a, t1, "LIKES", &[]);
+    b.rel(c, t2, "FOLLOWS", &[]);
+    b.rel(c, t1, "LIKES", &[]);
+    let g = b.done();
+
+    // count(type(r)) and count(DISTINCT type(r)) on interned RelTypeIds (ADR-1049).
+    let q_cnt = "MATCH ()-[r]->() RETURN count(type(r)) AS c, count(DISTINCT type(r)) AS d";
+    let q_cnt_oracle =
+        "MATCH ()-[r]->() WITH r RETURN count(type(r)) AS c, count(DISTINCT type(r)) AS d";
+    assert_eq!(
+        exec_cypher(&g, q_cnt).rows,
+        exec_cypher(&g, q_cnt_oracle).rows
+    );
+    assert_eq!(
+        exec_cypher(&g, q_cnt).rows,
+        vec![vec![Value::Int(5), Value::Int(3)]]
+    );
+
+    // SingleRelType GROUP BY type(r) keyed on RelTypeId.
+    let q_grp = "MATCH ()-[r]->(b:B) RETURN type(r) AS t, count(*) AS c, sum(b.v) AS s ORDER BY t";
+    let q_grp_oracle =
+        "MATCH ()-[r]->(b:B) WITH r, b RETURN type(r) AS t, count(*) AS c, sum(b.v) AS s ORDER BY t";
+    assert_eq!(
+        exec_cypher(&g, q_grp).rows,
+        exec_cypher(&g, q_grp_oracle).rows
+    );
+
+    // Multi-key General GROUP BY (a.kind, type(r)).
+    let q_multi =
+        "MATCH (a:A)-[r]->() RETURN a.kind AS k, type(r) AS t, count(*) AS c ORDER BY k, t";
+    let q_multi_oracle =
+        "MATCH (a:A)-[r]->() WITH a, r RETURN a.kind AS k, type(r) AS t, count(*) AS c ORDER BY k, t";
+    assert_eq!(
+        exec_cypher(&g, q_multi).rows,
+        exec_cypher(&g, q_multi_oracle).rows
+    );
+}

@@ -35,6 +35,7 @@ mod expr;
 use comprehension::{eval_list_comp, eval_map_comp};
 mod fold;
 mod function;
+pub(crate) use function::unwrap_rel_type_expr;
 mod items;
 mod labels;
 mod map_projection;

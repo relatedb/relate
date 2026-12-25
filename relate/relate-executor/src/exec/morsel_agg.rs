@@ -11,15 +11,14 @@ use indexmap::IndexMap;
 use relate_core::tokens::WorkspaceCharge;
 use relate_core::{NodeId, Result, Value};
 use relate_ir::PathPattern;
-use relate_names::PropKeyId;
+use relate_names::{PropKeyId, RelTypeId};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::BATCH_ROWS;
-use crate::eval::eval;
 use crate::group_key::GroupKey;
 use crate::hash_seed::IdMap;
 use crate::overlay::{ExecGraph, RetainedTotal, SeatShape};
-use crate::pattern_walk::{bind_node_stub, bind_rel_stub, rel_variable_row_bound};
+use crate::pattern_walk::rel_variable_row_bound;
 use crate::row::Row;
 
 use super::agg_fold::{
@@ -29,7 +28,8 @@ use super::degree_count::{AggGroupMode, DegreeAggTarget, MorselAggDegreePlan};
 use super::kernels::matcher::{self, Chain};
 use super::match_folds::FoldCtx;
 use super::morsel_agg_single_node::{
-    boxed_distinct_seat_bytes, finish_single_node, land_general, land_single_node,
+    boxed_distinct_seat_bytes, feed_aggs, finish_single_node, finish_single_rel_type, land_general,
+    land_single_key, land_single_node, FeedCtx,
 };
 use super::morsel_agg_types::{
     classify_agg, classify_key, finish_accum_row, push_finished_group_rows, AggAccum, AggSpec,
@@ -49,6 +49,11 @@ pub(super) enum SinkStorage {
         groups: IdMap<NodeId, Vec<AggAccum>>,
         node_order: Vec<NodeId>,
     },
+    SingleRelType {
+        slot: usize,
+        groups: IdMap<Option<RelTypeId>, Vec<AggAccum>>,
+        type_order: Vec<Option<RelTypeId>>,
+    },
     General {
         groups: IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)>,
         scalar_idx: Option<SingleScalarIndex>,
@@ -61,7 +66,7 @@ fn single_node_key_slot(key_specs: &[KeySpec], agg_specs: &[AggSpec]) -> Option<
     }
     let first_slot = match key_specs[0] {
         KeySpec::Node(s) | KeySpec::NodeProp(s, _) => s,
-        KeySpec::Rel(_) => return None,
+        KeySpec::Rel(_) | KeySpec::RelType(_) => return None,
     };
     let mut has_node = false;
     for key in key_specs {
@@ -92,6 +97,7 @@ pub(super) struct AggregateSink<'a> {
     bound_nodes: Vec<Option<NodeId>>,
     scratch_keys: Vec<Vec<Option<Value>>>,
     scratch_aggs: Vec<Vec<Option<Value>>>,
+    scratch_rel_types: Vec<Vec<Option<RelTypeId>>>,
     pub(super) scratch_bytes: u64,
     _charge: WorkspaceCharge,
     pub(super) group_retained: RetainedTotal,
@@ -208,6 +214,12 @@ impl<'a> AggregateSink<'a> {
                 groups: IdMap::default(),
                 node_order: Vec::new(),
             }
+        } else if let [KeySpec::RelType(slot)] = key_specs.as_slice() {
+            SinkStorage::SingleRelType {
+                slot: *slot,
+                groups: IdMap::default(),
+                type_order: Vec::new(),
+            }
         } else {
             let scalar_idx = matches!(key_specs.as_slice(), [KeySpec::NodeProp(_, _)])
                 .then(SingleScalarIndex::default);
@@ -217,11 +229,14 @@ impl<'a> AggregateSink<'a> {
             }
         };
 
-        let is_single_node = matches!(storage, SinkStorage::SingleNode { .. });
+        let is_single_id = matches!(
+            storage,
+            SinkStorage::SingleNode { .. } | SinkStorage::SingleRelType { .. }
+        );
         let mut buf_bytes: u64 = 0;
         let mut scratch_keys = Vec::with_capacity(key_specs.len());
         for key in &key_specs {
-            if !is_single_node && matches!(key, KeySpec::NodeProp(_, _)) {
+            if !is_single_id && matches!(key, KeySpec::NodeProp(_, _) | KeySpec::RelType(_)) {
                 scratch_keys.push(vec![None; BATCH_ROWS]);
                 buf_bytes += crate::workspace::value_buffer_bytes(BATCH_ROWS);
             } else {
@@ -247,6 +262,23 @@ impl<'a> AggregateSink<'a> {
             }
         }
 
+        let mut scratch_rel_types = vec![Vec::new(); chain.hops.len()];
+        for slot in key_specs
+            .iter()
+            .filter_map(|k| match *k {
+                KeySpec::RelType(s) => Some(s),
+                _ => None,
+            })
+            .chain(agg_specs.iter().filter_map(|a| match *a {
+                AggSpec::CountRelType { slot, .. } => Some(slot),
+                _ => None,
+            }))
+        {
+            if scratch_rel_types[slot].is_empty() {
+                scratch_rel_types[slot] = vec![None; BATCH_ROWS];
+            }
+        }
+
         let _charge = WorkspaceCharge::retain(buf_bytes)?;
         let group_charge = WorkspaceCharge::retain_with(|| group_retained.total())?;
 
@@ -260,6 +292,7 @@ impl<'a> AggregateSink<'a> {
             bound_nodes: vec![None; nslots],
             scratch_keys,
             scratch_aggs,
+            scratch_rel_types,
             scratch_bytes: buf_bytes,
             _charge,
             group_retained,
@@ -344,7 +377,9 @@ impl<'a> AggregateSink<'a> {
                 }
                 *needs_post_merge = false;
             }
-            SinkStorage::Ungrouped { .. } | SinkStorage::General { .. } => {
+            SinkStorage::Ungrouped { .. }
+            | SinkStorage::SingleRelType { .. }
+            | SinkStorage::General { .. } => {
                 unreachable!("finish_precounted_single_node only called on SingleNode sinks")
             }
         }
@@ -367,7 +402,7 @@ impl<'a> AggregateSink<'a> {
                 &mut self.group_retained,
                 node,
             )?,
-            SinkStorage::General { .. } => {
+            SinkStorage::SingleRelType { .. } | SinkStorage::General { .. } => {
                 unreachable!("record_node_count only called on Ungrouped or SingleNode storage")
             }
         };
@@ -393,6 +428,18 @@ impl<'a> AggregateSink<'a> {
                 &mut self.group_retained,
                 chunk.nodes[*slot][r],
             )?,
+            SinkStorage::SingleRelType {
+                slot,
+                groups,
+                type_order,
+            } => land_single_key(
+                self.graph,
+                &self.agg_specs,
+                groups,
+                type_order,
+                &mut self.group_retained,
+                self.scratch_rel_types[*slot][r],
+            )?,
             SinkStorage::General { groups, scalar_idx } => land_general(
                 self.graph,
                 &self.key_specs,
@@ -411,14 +458,34 @@ impl<'a> AggregateSink<'a> {
 
     fn fetch_key_batches(&mut self, chunk: &MorselChunk) {
         let chunk_len = chunk.len();
-        if !matches!(self.storage, SinkStorage::SingleNode { .. }) {
+        for (slot, buf) in self.scratch_rel_types.iter_mut().enumerate() {
+            if !buf.is_empty() {
+                self.graph
+                    .rel_type_ids_batch(&chunk.rels[slot], &mut buf[..chunk_len]);
+            }
+        }
+        if !matches!(
+            self.storage,
+            SinkStorage::SingleNode { .. } | SinkStorage::SingleRelType { .. }
+        ) {
             for (idx, key) in self.key_specs.iter().enumerate() {
-                if let KeySpec::NodeProp(slot, prop) = key {
-                    self.graph.node_prop_batch(
-                        &chunk.nodes[*slot],
-                        prop,
-                        &mut self.scratch_keys[idx][0..chunk_len],
-                    );
+                match key {
+                    KeySpec::NodeProp(slot, prop) => {
+                        self.graph.node_prop_batch(
+                            &chunk.nodes[*slot],
+                            prop,
+                            &mut self.scratch_keys[idx][0..chunk_len],
+                        );
+                    }
+                    KeySpec::RelType(slot) => {
+                        for (dst, &tid) in self.scratch_keys[idx][..chunk_len]
+                            .iter_mut()
+                            .zip(&self.scratch_rel_types[*slot][..chunk_len])
+                        {
+                            *dst = tid.map(|id| Value::String(self.graph.rel_type_name(id)));
+                        }
+                    }
+                    KeySpec::Node(_) | KeySpec::Rel(_) => {}
                 }
             }
         }
@@ -451,14 +518,16 @@ impl DegreeAggTarget for AggregateSink<'_> {
         match self.storage {
             SinkStorage::Ungrouped { .. } => AggGroupMode::Ungrouped,
             SinkStorage::SingleNode { slot, .. } => AggGroupMode::SingleNode(slot),
-            SinkStorage::General { .. } => AggGroupMode::General,
+            SinkStorage::SingleRelType { .. } | SinkStorage::General { .. } => {
+                AggGroupMode::General
+            }
         }
     }
 
     fn key_uses_slot(&self, node_slot: usize, rel_slot: usize) -> bool {
         self.key_specs.iter().any(|k| match *k {
             KeySpec::Node(s) | KeySpec::NodeProp(s, _) => s == node_slot,
-            KeySpec::Rel(s) => s == rel_slot,
+            KeySpec::Rel(s) | KeySpec::RelType(s) => s == rel_slot,
         })
     }
 
@@ -475,75 +544,6 @@ impl DegreeAggTarget for AggregateSink<'_> {
     }
 }
 
-struct FeedCtx<'a> {
-    graph: &'a ExecGraph<'a>,
-    chain: &'a Chain<'a>,
-    params: &'a BTreeMap<String, Value>,
-    agg_specs: &'a [AggSpec],
-    scratch_aggs: &'a [Vec<Option<Value>>],
-}
-
-fn feed_aggs(
-    ctx: &FeedCtx<'_>,
-    chunk: &MorselChunk,
-    r: usize,
-    aggs: &mut [AggAccum],
-    group_retained: &mut RetainedTotal,
-) -> Result<()> {
-    for (idx, spec) in ctx.agg_specs.iter().enumerate() {
-        match spec {
-            AggSpec::CountStar => {
-                if let AggAccum::CountStar(n) = &mut aggs[idx] {
-                    *n += 1;
-                }
-            }
-            AggSpec::CountNode { slot, .. } => {
-                let id = chunk.nodes[*slot][r];
-                aggs[idx].offer_node(ctx.graph, id, group_retained)?;
-            }
-            AggSpec::CountRel { slot, .. } => {
-                let id = chunk.rels[*slot][r];
-                aggs[idx].offer_rel(ctx.graph, id, group_retained)?;
-            }
-            AggSpec::CollectNode { slot, .. } => {
-                let id = chunk.nodes[*slot][r];
-                let stub = bind_node_stub(ctx.graph, id);
-                aggs[idx].offer_val(ctx.graph, &stub, group_retained)?;
-            }
-            AggSpec::CountNodeProp { .. }
-            | AggSpec::SumNodeProp { .. }
-            | AggSpec::AvgNodeProp { .. }
-            | AggSpec::MinNodeProp { .. }
-            | AggSpec::MaxNodeProp { .. }
-            | AggSpec::CollectNodeProp { .. } => {
-                let val = ctx.scratch_aggs[idx][r].as_ref().unwrap_or(&Value::Null);
-                aggs[idx].offer_val(ctx.graph, val, group_retained)?;
-            }
-            AggSpec::CountExpr { expr, .. } => {
-                let mut scratch_row = Row::new();
-                if let Some(v) = ctx.chain.start.pattern.variable.as_ref() {
-                    scratch_row.insert(v.to_string(), bind_node_stub(ctx.graph, chunk.nodes[0][r]));
-                }
-                for (j, hop) in ctx.chain.hops.iter().enumerate() {
-                    if let Some(v) = hop.rel.variable.as_ref() {
-                        scratch_row
-                            .insert(v.to_string(), bind_rel_stub(ctx.graph, chunk.rels[j][r]));
-                    }
-                    if let Some(v) = hop.target.pattern.variable.as_ref() {
-                        scratch_row.insert(
-                            v.to_string(),
-                            bind_node_stub(ctx.graph, chunk.nodes[j + 1][r]),
-                        );
-                    }
-                }
-                let val = eval(ctx.graph, &scratch_row, expr, ctx.params)?;
-                aggs[idx].offer_val(ctx.graph, &val, group_retained)?;
-            }
-        }
-    }
-    Ok(())
-}
-
 impl MorselSink for AggregateSink<'_> {
     fn consume(&mut self, ctx: ExecCtx<'_>, chunk: &MorselChunk) -> Result<()> {
         let chunk_len = chunk.len();
@@ -555,6 +555,7 @@ impl MorselSink for AggregateSink<'_> {
             params: self.params,
             agg_specs: &self.agg_specs,
             scratch_aggs: &self.scratch_aggs,
+            scratch_rel_types: &self.scratch_rel_types,
         };
 
         for r in 0..chunk_len {
@@ -588,6 +589,18 @@ impl MorselSink for AggregateSink<'_> {
                     node_order,
                     &mut self.group_retained,
                     chunk.nodes[*slot][r],
+                )?,
+                SinkStorage::SingleRelType {
+                    slot,
+                    groups,
+                    type_order,
+                } => land_single_key(
+                    self.graph,
+                    &self.agg_specs,
+                    groups,
+                    type_order,
+                    &mut self.group_retained,
+                    self.scratch_rel_types[*slot][r],
                 )?,
                 SinkStorage::General { groups, scalar_idx } => land_general(
                     self.graph,
@@ -650,17 +663,18 @@ fn any_rel_bound(patterns: &[PathPattern], rows: &[Row]) -> bool {
 pub(super) fn classify_output_specs(
     chain: &Chain<'_>,
     output_items: &[relate_ir::Projection],
+    allow_rel_type: bool,
 ) -> Option<(Vec<KeySpec>, Vec<AggSpec>, Vec<Rank>)> {
     let mut key_specs = Vec::new();
     let mut agg_specs = Vec::new();
     let mut ranks = Vec::with_capacity(output_items.len());
     for item in output_items {
         if crate::eval::is_agg_expr(&item.expr) {
-            let spec = classify_agg(chain, &item.expr)?;
+            let spec = classify_agg(chain, &item.expr, allow_rel_type)?;
             ranks.push(Rank::Agg(agg_specs.len()));
             agg_specs.push(spec);
         } else {
-            let spec = classify_key(chain, &item.expr)?;
+            let spec = classify_key(chain, &item.expr, allow_rel_type)?;
             ranks.push(Rank::Key(key_specs.len()));
             key_specs.push(spec);
         }
@@ -709,6 +723,13 @@ pub(super) fn finish_aggregate_sink(
                 &mut group_charge,
                 &mut rows,
             )?;
+            rows
+        }
+        SinkStorage::SingleRelType {
+            groups, type_order, ..
+        } => {
+            let mut rows = Vec::new();
+            finish_single_rel_type(graph, output.items, ranks, groups, type_order, &mut rows)?;
             rows
         }
         SinkStorage::General { groups, .. } => {
@@ -855,7 +876,9 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         return Ok(None);
     }
 
-    let Some((key_specs, agg_specs, ranks)) = classify_output_specs(&chain, output.items) else {
+    let Some((key_specs, agg_specs, ranks)) =
+        classify_output_specs(&chain, output.items, !graph.has_write_overlay())
+    else {
         return Ok(None);
     };
 

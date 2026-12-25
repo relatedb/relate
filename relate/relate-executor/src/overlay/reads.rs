@@ -468,6 +468,27 @@ impl ExecGraph<'_> {
         });
     }
 
+    /// Batched interned `RelTypeId` lookup for a morsel of committed
+    /// relationship ids (ADR-1049). Callers must guard `!self.has_write_overlay()`.
+    pub(crate) fn rel_type_ids_batch(
+        &self,
+        ids: &[RelId],
+        out: &mut [Option<relate_names::RelTypeId>],
+    ) {
+        relate_core::invariant_eq!(
+            ids.len(),
+            out.len(),
+            "ids and out lengths must match for rel_type_ids_batch"
+        );
+        self.base.rel_type_ids_batch(ids, self.snapshot_ts(), out);
+    }
+
+    /// Resolve an interned `RelTypeId` to its shared `Arc<str>` name (refcount
+    /// bump only, ADR-1049).
+    pub(crate) fn rel_type_name(&self, tid: relate_names::RelTypeId) -> Arc<str> {
+        self.base.rel_type_name(tid)
+    }
+
     /// [`Self::node_prop_batch`] for every key of `keys`, into the matching
     /// buffer of `outs` (each `ids.len()` long): the records are opened
     /// once for the whole batch ([`Graph::point_batches_through`]).

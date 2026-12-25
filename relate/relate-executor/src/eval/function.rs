@@ -33,7 +33,9 @@ mod vector;
 
 use implementation::{BuiltinImplementation, Form};
 use registry::{arity_rejection, lookup_builtin, BuiltinRow};
-pub(crate) use registry::{is_row_unstable_node, reads_entity_state, unwrap_case_fold_expr};
+pub(crate) use registry::{
+    is_row_unstable_node, reads_entity_state, unwrap_case_fold_expr, unwrap_rel_type_expr,
+};
 
 /// `substring(vals[0], vals[1], vals[2])` through the builtin itself: the
 /// borrowed string reads call it only for a value that is not a string, so

@@ -55,6 +55,35 @@ pub(super) enum MergeOutcome {
     VariantsDiffer,
 }
 
+fn merge_id_keyed_groups<K: Copy + Eq + std::hash::Hash>(
+    graph: &crate::overlay::ExecGraph<'_>,
+    agg_count: usize,
+    retained: &mut crate::overlay::RetainedTotal,
+    dst: &mut crate::hash_seed::IdMap<K, Vec<AggAccum>>,
+    dst_order: &mut Vec<K>,
+    mut src: crate::hash_seed::IdMap<K, Vec<AggAccum>>,
+    src_order: Vec<K>,
+) -> Result<()> {
+    for key in src_order {
+        let src_accs = src
+            .remove(&key)
+            .expect("key_order only records keys inserted into groups");
+        if let Some(dst_accs) = dst.get_mut(&key) {
+            for (a, b) in dst_accs.iter_mut().zip(src_accs) {
+                a.merge_from(b, retained, graph)?;
+            }
+        } else {
+            retained.add_single_node_landing(graph, SeatShape::of::<AggAccum>(agg_count), 0)?;
+            for acc in &src_accs {
+                acc.charge_moved_payload(retained, graph)?;
+            }
+            dst_order.push(key);
+            dst.insert(key, src_accs);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn try_merge_partial_sink(
     dst_sink: &mut AggregateSink<'_>,
     partial: PartialSink,
@@ -81,32 +110,26 @@ pub(super) fn try_merge_partial_sink(
                 ..
             },
             SinkStorage::SingleNode {
-                groups: mut src,
+                groups: src,
                 node_order: src_order,
                 ..
             },
         ) => {
-            for node in src_order {
-                let src_accs = src
-                    .remove(&node)
-                    .expect("node_order only records keys inserted into groups");
-                if let Some(dst_accs) = dst.get_mut(&node) {
-                    for (a, b) in dst_accs.iter_mut().zip(src_accs) {
-                        a.merge_from(b, retained, graph)?;
-                    }
-                } else {
-                    retained.add_single_node_landing(
-                        graph,
-                        SeatShape::of::<AggAccum>(agg_count),
-                        0,
-                    )?;
-                    for acc in &src_accs {
-                        acc.charge_moved_payload(retained, graph)?;
-                    }
-                    dst_order.push(node);
-                    dst.insert(node, src_accs);
-                }
-            }
+            merge_id_keyed_groups(graph, agg_count, retained, dst, dst_order, src, src_order)?;
+        }
+        (
+            SinkStorage::SingleRelType {
+                groups: dst,
+                type_order: dst_order,
+                ..
+            },
+            SinkStorage::SingleRelType {
+                groups: src,
+                type_order: src_order,
+                ..
+            },
+        ) => {
+            merge_id_keyed_groups(graph, agg_count, retained, dst, dst_order, src, src_order)?;
         }
         (SinkStorage::General { groups: dst, .. }, SinkStorage::General { groups: src, .. }) => {
             for (group_keys, (key_vals, src_accs)) in src {

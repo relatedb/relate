@@ -307,6 +307,18 @@ impl Graph {
         })
     }
 
+    /// Batched interned `RelTypeId` lookup for a morsel of relationship ids at
+    /// `ts` under a single `rels` read guard (ADR-1049).
+    pub(crate) fn rel_type_ids_batch(&self, ids: &[RelId], ts: u64, out: &mut [Option<RelTypeId>]) {
+        debug_assert_eq!(ids.len(), out.len());
+        let rels = self.rels.read_guard();
+        for (&id, slot) in ids.iter().zip(out.iter_mut()) {
+            *slot = rels
+                .get(&id)
+                .and_then(|vers| visible_version(vers, ts).map(|ver| ver.live.type_id));
+        }
+    }
+
     /// At most `cap` ids of label `lid`'s `label_index` set, copied under one
     /// short read guard, and whether that copy took the whole set
     /// (`len <= cap`). A label with no set copies nothing, and that copy is
