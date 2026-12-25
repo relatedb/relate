@@ -124,6 +124,10 @@ pub struct StoreTarget {
     pub(crate) native_root: Option<PathBuf>,
     wal_native: Option<PathBuf>,
     pub(crate) codec: TargetCodec,
+    /// The engine built this store's `MemoryVfs` itself (`:memory:`) and no
+    /// caller holds a handle to it, so no later open can read it back
+    /// (ADR-0105). A caller-supplied VFS is never private.
+    private_memory: bool,
 }
 
 /// The destination-already-exists storage error (ADR-0161): the typed
@@ -431,7 +435,7 @@ fn parse_filesystem_uri(
 const DEFAULT_VFS_WAL_PREFIX: &str = "wal";
 
 pub fn memory_store() -> StoreTarget {
-    on_vfs(Arc::new(MemoryVfs::new()), SnapshotCodecKind::default())
+    on_vfs(Arc::new(MemoryVfs::new()), SnapshotCodecKind::default()).into_private_memory()
 }
 
 /// `:memory:` store with an explicit codec. Fails closed with a `Storage`
@@ -453,17 +457,18 @@ pub fn memory_store_with_codec(codec: SnapshotCodecKind) -> Result<StoreTarget> 
 fn memory_store_for_mode(codec: SnapshotCodecKind, mode: OpenMode) -> Result<StoreTarget> {
     codec::check_available(codec)?;
     let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::new());
-    match mode {
-        OpenMode::ReadOnly => readonly_vfs_target(vfs, None, codec),
+    let target = match mode {
+        OpenMode::ReadOnly => readonly_vfs_target(vfs, None, codec)?,
         // A `:memory:` store has no prior destination on disk, so
         // `CreateExclusive` coincides with `OpenOrCreate`.
-        OpenMode::OpenOrCreate | OpenMode::CreateExclusive => Ok(on_vfs(vfs, codec)),
+        OpenMode::OpenOrCreate | OpenMode::CreateExclusive => on_vfs(vfs, codec),
         // `:memory:` is never preexisting (ADR-0890 decision 2): an
         // existing-only open has nothing to find, and the refusal is
         // the typed store-not-found — never a fresh store minted to
         // satisfy the mode.
-        OpenMode::OpenExisting => Err(Error::StoreNotFound { detail: None }),
-    }
+        OpenMode::OpenExisting => return Err(Error::StoreNotFound { detail: None }),
+    };
+    Ok(target.into_private_memory())
 }
 
 pub(crate) fn on_vfs(vfs: Arc<dyn Vfs>, codec: SnapshotCodecKind) -> StoreTarget {
@@ -508,6 +513,7 @@ pub(crate) fn assemble_target(backing: StoreBacking, codec: SnapshotCodecKind) -
         native_root,
         wal_native,
         codec: TargetCodec::from_kind(codec),
+        private_memory: false,
     }
 }
 
@@ -699,6 +705,19 @@ impl StoreTarget {
 
     pub fn vfs(&self) -> Arc<dyn Vfs> {
         Arc::clone(&self.vfs)
+    }
+
+    /// Whether nothing outside the engine can read this store back: it is a
+    /// `:memory:` store on a `MemoryVfs` the engine built and keeps. Only
+    /// such a store may drop WAL rows without a snapshot (ADR-0105); a
+    /// caller-supplied VFS can be reopened, so it never is.
+    pub fn is_private_memory(&self) -> bool {
+        self.private_memory
+    }
+
+    fn into_private_memory(mut self) -> Self {
+        self.private_memory = true;
+        self
     }
     pub(crate) fn wal_vfs(&self) -> (Arc<dyn Vfs>, &str) {
         (Arc::clone(&self.wal_vfs), self.wal_prefix.as_str())

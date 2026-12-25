@@ -90,7 +90,7 @@ impl Drop for Shared {
 }
 
 /// Who asked for a checkpoint. Only an explicit `Database::checkpoint()`
-/// dumps a non-durable store (ADR-0105) and only it never takes the
+/// dumps a private `:memory:` store (ADR-0105, ADR-1048) and only it never takes the
 /// no-op skip (ADR-0646) — an explicit checkpoint is the user's
 /// force-dump, and the codec validations it runs (e.g. the Parquet
 /// manifest's part-metrics refusal) are part of its contract. The
@@ -124,7 +124,7 @@ struct TriggerPolicy {
     /// Whether a failed background durability barrier refuses this trigger
     /// (ADR-0077, ADR-0094). Only an explicit checkpoint is fenced: it is the
     /// user's force-dump and must fail loudly on a fenced handle, while the
-    /// automatic triggers write no snapshot on a non-durable store anyway.
+    /// automatic triggers write no snapshot on a private `:memory:` store anyway.
     fenced: bool,
     /// This trigger's rewrite choice for the storage entry.
     rewrite: Rewrite,
@@ -178,8 +178,8 @@ impl Trigger {
     }
 
     /// Whether this trigger is one of the automatic family — every trigger
-    /// but an explicit call. Only an explicit call dumps a non-durable store
-    /// and never takes the ADR-0646 no-op skip.
+    /// but an explicit call. Only an explicit call dumps a private `:memory:`
+    /// store and never takes the ADR-0646 no-op skip.
     fn is_automatic(self) -> bool {
         self.policy().automatic
     }
@@ -358,10 +358,12 @@ fn try_begin_checkpoint_owned(shared: &Arc<Shared>) -> Option<CheckpointBusy<'st
     })
 }
 
-/// Automatic checkpoints of a store whose snapshot VFS is not durable
-/// (`:memory:`) write no snapshot; they only recycle the WAL (ADR-0105).
+/// Automatic checkpoints of a private `:memory:` store write no snapshot;
+/// they only recycle the WAL (ADR-0105). A store on a caller-supplied VFS
+/// dumps whether or not its VFS reports `durable()`: the caller can reopen it, and
+/// the recycled segments would be the only copy of an acknowledged row.
 fn dumps(shared: &Shared, trigger: Trigger) -> bool {
-    !trigger.is_automatic() || shared.store.vfs().durable()
+    !trigger.is_automatic() || !shared.store.is_private_memory()
 }
 
 /// ADR-0646's no-op skip, then the timed delegate: an automatic checkpoint
@@ -529,7 +531,7 @@ fn recycle_and_gc(shared: &Shared, lsn: u64, dumped: bool) -> Result<()> {
         shared.graph.note_checkpoint_id_floor();
         shared.graph.gc_versions();
     } else {
-        // Recycle-only checkpoint on a non-durable store: unpinned commits
+        // Recycle-only checkpoint on a private `:memory:` store: unpinned commits
         // already reclaimed their own MVCC versions at commit time, so only
         // run the O(graph) `gc_versions` walk when a pinned commit deferred
         // garbage. Clear dirty marks when no published snapshot exists so

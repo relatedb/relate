@@ -85,46 +85,8 @@ fn checkpoint_kill(step: &Step) -> bool {
     matches!(step, Step::KillInCheckpoint { .. })
 }
 
-fn kill(step: &Step) -> bool {
-    matches!(
-        step,
-        Step::KillInCommit { .. } | Step::KillInCheckpoint { .. }
-    )
-}
-
 /// The confirmed defects. The list may only shrink.
-pub const DB_EXPECTED_FAILURES: [DbExpectedFailure; 2] = [
-    DbExpectedFailure {
-        ticket: "REL8-4150",
-        summary: "a store on a non-durable VFS recycles the WAL segment a recovery left closed without a dump, \
-                  so the next commit after a killed commit or checkpoint loses an acknowledged row on a plain reopen",
-        modes: &[Mode::Memory],
-        check: Check::NotPrefix,
-        sources: &[Source::Restart, Source::Kill, Source::LastStep],
-        enabled_by: |steps| then_writes(steps, kill),
-        witnesses: &[
-            (
-                Mode::Memory,
-                &[
-                    Step::Commit,
-                    Step::KillInCommit { after: 1 },
-                    Step::Commit,
-                    Step::Restart,
-                ],
-            ),
-            (
-                Mode::Memory,
-                &[
-                    Step::Commit,
-                    Step::KillInCheckpoint { after: 1 },
-                    Step::Commit,
-                    Step::Restart,
-                ],
-            ),
-        ],
-        rename_witnesses: &[],
-        parquet_only: false,
-    },
+pub const DB_EXPECTED_FAILURES: [DbExpectedFailure; 1] = [
     DbExpectedFailure {
         ticket: "REL8-4151",
         summary: "a checkpoint killed between its manifest rename and the directory sync leaves a rename the next \
@@ -144,10 +106,31 @@ pub const DB_EXPECTED_FAILURES: [DbExpectedFailure; 2] = [
 /// showed it — a killed commit or a relaxed-mode restart followed by a
 /// checkpoint and a commit — recover the whole prefix now that a reopen
 /// adopts the segment unsynced and a barrier covers every earlier unsynced
-/// segment first.
+/// segment first. And the retired recycle-only defect (REL8-4150): a store
+/// on a caller-supplied non-durable VFS dumps before it recycles, so a killed
+/// commit or checkpoint followed by a commit and a plain reopen keeps the
+/// acknowledged row.
 #[test]
 fn the_retired_reopen_barrier_witnesses_run_clean() {
     for (mode, steps) in [
+        (
+            Mode::Memory,
+            &[
+                Step::Commit,
+                Step::KillInCommit { after: 1 },
+                Step::Commit,
+                Step::Restart,
+            ][..],
+        ),
+        (
+            Mode::Memory,
+            &[
+                Step::Commit,
+                Step::KillInCheckpoint { after: 1 },
+                Step::Commit,
+                Step::Restart,
+            ][..],
+        ),
         (
             Mode::Full,
             &[
