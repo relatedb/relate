@@ -18,30 +18,11 @@ relate/relate-executor/src/graph/constraint_keys/mod.rs :: replace ConstraintKey
 relate/relate-executor/src/graph/constraint_keys/mod.rs :: replace ConstraintKeyScope::touches_node_labels -> bool with true
 relate/relate-executor/src/graph/constraint_keys/mod.rs :: replace ConstraintKeyScope::touches_rel -> bool with false
 relate/relate-executor/src/graph/constraint_keys/mod.rs :: replace || with && in ConstraintKeyScope::touches_rel
-relate/relate-front/src/validate/safe_mode.rs :: delete ! in is_unique_key_lookup
-relate/relate-front/src/validate/safe_mode.rs :: delete match arm Clause::CallProcedure(cp) in clause_reads_graph_expr
-relate/relate-front/src/validate/safe_mode.rs :: delete match arm Clause::Delete(del) in clause_reads_graph_expr
-relate/relate-front/src/validate/safe_mode.rs :: delete match arm Clause::Foreach(foreach) in clause_reads_graph_expr
-relate/relate-front/src/validate/safe_mode.rs :: delete match arm Clause::Set(_) | Clause::Merge(_) in clause_reads_graph_expr
-relate/relate-front/src/validate/safe_mode.rs :: delete match arm Clause::Unwind(_) | Clause::LoadCSV(_) | Clause::CallProcedure(_) | Clause::CallSubquery(_) in is_unique_key_lookup
-relate/relate-front/src/validate/safe_mode.rs :: delete match arm Clause::With(with) in last_projection
-relate/relate-front/src/validate/safe_mode.rs :: replace != with == in is_unique_key_lookup
-relate/relate-front/src/validate/safe_mode.rs :: replace != with == in is_unique_key_lookup
-relate/relate-front/src/validate/safe_mode.rs :: replace && with || in is_unique_key_lookup
-relate/relate-front/src/validate/safe_mode.rs :: replace && with || in is_unique_key_lookup
-relate/relate-front/src/validate/safe_mode.rs :: replace + with * in validate_bounded_reads
-relate/relate-front/src/validate/safe_mode.rs :: replace == with != in is_unique_key_lookup
-relate/relate-front/src/validate/safe_mode.rs :: replace == with != in is_unique_key_lookup
-relate/relate-front/src/validate/safe_mode.rs :: replace > with >= in validate_bounded_reads
-relate/relate-front/src/validate/safe_mode.rs :: replace clause_reads_graph -> bool with true
-relate/relate-front/src/validate/safe_mode.rs :: replace is_unique_key_lookup -> bool with false
-relate/relate-front/src/validate/safe_mode.rs :: replace reads_graph -> bool with true
+# Unobservable, kept listed on purpose: the two `||` of `clause_reads_graph_expr` that join the SKIP and LIMIT terms of a RETURN/WITH.
+# The parser admits only constants there (NonConstantExpression), so no statement can carry a pattern comprehension in them; the terms are
+# defence in depth. Not a test gap: no behaviour test can separate `||` from `&&` there while the parser holds.
 relate/relate-front/src/validate/safe_mode.rs :: replace || with && in clause_reads_graph_expr
 relate/relate-front/src/validate/safe_mode.rs :: replace || with && in clause_reads_graph_expr
-relate/relate-front/src/validate/safe_mode.rs :: replace || with && in clause_reads_graph_expr
-relate/relate-front/src/validate/safe_mode.rs :: replace || with && in clause_reads_graph_expr
-relate/relate-front/src/validate/safe_mode.rs :: replace || with && in clause_reads_graph_expr
-relate/relate-front/src/validate/safe_mode.rs :: replace || with && in is_unique_key_lookup
 relate/relate-storage/src/wal/encoded.rs :: replace * with +
 relate/relate-storage/src/wal/encoded.rs :: replace PayloadTally::ops_count -> usize with 0
 relate/relate-storage/src/wal/encoded.rs :: replace PayloadTally::ops_count -> usize with 1
