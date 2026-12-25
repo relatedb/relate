@@ -659,3 +659,6 @@ impl Graph {
         MorselReadGuards { adj, rels, nodes }
     }
 }
+
+#[cfg(test)]
+mod tests;
