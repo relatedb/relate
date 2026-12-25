@@ -66,6 +66,12 @@
 #[allow(dead_code)]
 pub mod wal_model;
 
+/// The system under test of the WAL state machine (ADR-0268): the real `Wal`
+/// driver and its kill harness, split from [`wal_model`]; consumed only by the
+/// state-machine suite, so dead in the others.
+#[allow(dead_code)]
+pub mod wal_sut;
+
 /// The follower half of the WAL state machine (ADR-0268, ADR-0137): the
 /// follower handle, its batch/continuity/cursor checks and their unit controls'
 /// helper; consumed only by the state-machine suite, so dead in the others.
@@ -97,7 +103,7 @@ pub const WAL_SEGMENT_FILE: &str = "00000001.log";
 /// A `:memory:` store opens its `Wal` under this prefix (`Wal::memory` uses the
 /// same), and the WAL and recovery property suites open their real `Wal`s with
 /// it, so the literal lives in one place. The state-machine suite reaches it
-/// through [`wal_model`], hence no `allow`.
+/// through [`wal_sut`], hence no `allow`.
 pub const WAL_PREFIX: &str = "wal";
 
 /// The segment path within a `:memory:` store: [`WAL_PREFIX`] joined with

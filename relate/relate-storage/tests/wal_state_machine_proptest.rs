@@ -40,7 +40,8 @@
 mod proptest_support;
 
 use proptest_support::follow_model::PinnedDefect;
-use proptest_support::wal_model::{ModelFlaw, WalStateMachineTest};
+use proptest_support::wal_model::ModelFlaw;
+use proptest_support::wal_sut::WalStateMachineTest;
 
 /// Upper bound on the number of transitions in a single case. Long enough to
 /// hit multi-rotation, checkpoint, and reload sequences; short enough to keep
@@ -100,7 +101,9 @@ fn a_power_cut_compares_every_commit_above_the_pin() {
 /// a rotated segment, a barrier, a rotation of a segment holding records).
 #[test]
 fn a_kill_budget_is_always_spent_inside_its_step() {
-    use proptest_support::wal_model::{APPEND_CALLS, CHECKPOINT_CALLS, ROTATE_CALLS, SYNC_CALLS};
+    use proptest_support::wal_model::{
+        APPEND_CALLS, CHECKPOINT_CALLS, ROTATE_CALLS, ROTATE_RELAXED_CALLS, SYNC_CALLS,
+    };
     use relate_executor::RedoOp;
     use relate_storage::{MemoryVfs, Vfs, Wal};
     use relate_test_support::crash_vfs::CrashVfs;
@@ -160,6 +163,20 @@ fn a_kill_budget_is_always_spent_inside_its_step() {
         rotate.min(rotate_again) >= ROTATE_CALLS,
         "{rotate} {rotate_again}"
     );
+    // A relaxed rotation issues no barrier and no magic sync: fewer calls.
+    wal.append_commit(4, &node(4)).expect("append");
+    calls();
+    wal.rotate_relaxed().expect("rotate_relaxed");
+    let relaxed = calls();
+    wal.append_commit(5, &node(5)).expect("append");
+    calls();
+    wal.rotate_relaxed().expect("rotate_relaxed");
+    let relaxed_again = calls();
+    assert!(
+        relaxed.min(relaxed_again) >= ROTATE_RELAXED_CALLS,
+        "{relaxed} {relaxed_again}"
+    );
+    eprintln!("measured call counts: rotate {rotate}/{rotate_again}, relaxed rotate {relaxed}/{relaxed_again}");
 }
 
 /// The transitions a proof run replays: all of them, or without the kill
@@ -209,6 +226,75 @@ fn proof_run(flaw: ModelFlaw, vocabulary: Vocabulary) -> Result<(), String> {
         .map_err(|failure| failure.to_string())
 }
 
+/// How many of the pull-request run's generated sequences hold a relaxed
+/// rotation, and how many a kill inside one, drawn from the strategy alone
+/// (no WAL involved), over the same case count and seed the suite runs.
+fn relaxed_rotation_draws() -> (usize, usize, usize) {
+    use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRng, TestRunner};
+    use proptest_state_machine::ReferenceStateMachine;
+    use proptest_support::wal_model::{KilledStep, WalReferenceModel, WalTransition};
+    use std::cell::Cell;
+
+    let config = Config {
+        cases: 256,
+        rng_seed: RngSeed::Fixed(0x5eed_0268),
+        failure_persistence: None,
+        ..Config::default()
+    };
+    let mut runner = TestRunner::new_with_rng(
+        config,
+        TestRng::from_seed(RngAlgorithm::default(), &[7; 32]),
+    );
+    let strategy = WalReferenceModel::sequential_strategy(1..=MAX_TRANSITIONS);
+    let (cases, relaxed, killed) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    runner
+        .run(&strategy, |(_, transitions, _)| {
+            cases.set(cases.get() + 1);
+            relaxed.set(
+                relaxed.get()
+                    + usize::from(
+                        transitions
+                            .iter()
+                            .any(|t| matches!(t, WalTransition::RotateRelaxed)),
+                    ),
+            );
+            killed.set(
+                killed.get()
+                    + usize::from(
+                        transitions.iter().any(|t| {
+                            matches!(t, WalTransition::Killed(KilledStep::RotateRelaxed, _))
+                        }),
+                    ),
+            );
+            Ok(())
+        })
+        .expect("drawing sequences never fails");
+    (cases.get(), relaxed.get(), killed.get())
+}
+
+/// A passing random run says something about the relaxed rotation only if the
+/// strategy draws it: a later change to the weights or to the layout-known
+/// branch must not starve the transition or the kill inside it.
+#[test]
+fn the_strategy_draws_the_relaxed_rotation_and_a_kill_inside_it() {
+    let (cases, relaxed, killed) = relaxed_rotation_draws();
+    eprintln!("{cases} sequences: {relaxed} with RotateRelaxed, {killed} with a kill inside it");
+    assert!(
+        relaxed * 100 >= cases * RELAXED_FLOOR_PERCENT,
+        "RotateRelaxed is drawn in {relaxed} of {cases} sequences, below {RELAXED_FLOOR_PERCENT}%: raise its weight in WalReferenceModel::transitions"
+    );
+    assert!(
+        killed >= KILLED_RELAXED_FLOOR,
+        "a kill inside RotateRelaxed is drawn in {killed} of {cases} sequences, below {KILLED_RELAXED_FLOOR}: raise its weight in WalReferenceModel::transitions"
+    );
+}
+
+/// The least share of generated sequences that must hold a relaxed rotation.
+const RELAXED_FLOOR_PERCENT: usize = 5;
+
+/// The least number of generated sequences that must hold a kill inside one.
+const KILLED_RELAXED_FLOOR: usize = 1;
+
 /// The kill inside a checkpoint reaches both outcomes of the publication: a
 /// model that insists the pin advanced, and one that insists it did not, are
 /// each caught (the honest model passes the same seed). Neither flaw can be
@@ -230,7 +316,7 @@ fn a_killed_checkpoint_exposes_a_model_that_decides_the_pin() {
 /// the invariants after every step; the SUT comes back for inspection.
 fn replay(
     steps: Vec<proptest_support::wal_model::WalTransition>,
-) -> proptest_support::wal_model::WalSut {
+) -> proptest_support::wal_sut::WalSut {
     use proptest_state_machine::{ReferenceStateMachine, StateMachineTest};
     use proptest_support::wal_model::{WalModelState, WalReferenceModel};
 
@@ -579,4 +665,121 @@ mod pinned_defect_controls {
         assert!(refusal.contains("REL8-4326"), "{refusal}");
         assert!(permits_poll_error(Leftover::Recognised, "storage error: disk full").is_err());
     }
+}
+
+/// A hand-built sequence with `flaw` planted in the model, replayed against
+/// the real `Wal`: `Err` carries the divergence the harness reported.
+fn replay_flawed(
+    flaw: ModelFlaw,
+    steps: Vec<proptest_support::wal_model::WalTransition>,
+) -> Result<(), String> {
+    use proptest_state_machine::StateMachineTest;
+    use proptest_support::wal_model::{apply_flawed, WalModelState};
+
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut model = WalModelState::empty();
+        let mut sut = WalStateMachineTest::init_test(&model);
+        for step in steps {
+            model = apply_flawed(model, &step, flaw);
+            sut = WalStateMachineTest::apply(sut, &model, step);
+            WalStateMachineTest::check_invariants(&sut, &model);
+        }
+    }))
+    .map_err(|payload| {
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default()
+    })
+}
+
+fn relaxed_node(id: i64) -> Vec<relate_executor::RedoOp> {
+    vec![relate_executor::RedoOp::CreateNode {
+        id,
+        labels: Default::default(),
+        properties: Default::default(),
+    }]
+}
+
+/// A relaxed rotation interleaved with every step that can follow it (an
+/// append, a reload, a sync, a checkpoint, a cut, a kill inside it or in a
+/// later append) agrees with the model on the real engine.
+#[test]
+fn a_relaxed_rotation_agrees_with_the_model_across_its_interleavings() {
+    use proptest_support::wal_model::KilledStep;
+    use proptest_support::wal_model::WalTransition::{
+        AppendCommit, Checkpoint, Killed, PowerCut, Reload, RotateRelaxed, Sync,
+    };
+    use proptest_support::wal_model::ROTATE_RELAXED_CALLS;
+
+    let n = relaxed_node;
+    replay(vec![
+        AppendCommit(n(0)),
+        RotateRelaxed,
+        AppendCommit(n(1)),
+        Reload,
+    ]);
+    replay(vec![
+        AppendCommit(n(0)),
+        RotateRelaxed,
+        Killed(KilledStep::Append(n(1)), 1),
+        Reload,
+        AppendCommit(n(2)),
+    ]);
+    replay(vec![
+        AppendCommit(n(0)),
+        RotateRelaxed,
+        Checkpoint,
+        PowerCut,
+    ]);
+    replay(vec![AppendCommit(n(0)), RotateRelaxed, Sync, PowerCut]);
+    replay(vec![
+        AppendCommit(n(0)),
+        RotateRelaxed,
+        AppendCommit(n(1)),
+        PowerCut,
+        AppendCommit(n(2)),
+        RotateRelaxed,
+        Checkpoint,
+        PowerCut,
+    ]);
+    for after in 0..ROTATE_RELAXED_CALLS {
+        replay(vec![
+            AppendCommit(n(0)),
+            Killed(KilledStep::RotateRelaxed, after),
+            Reload,
+            AppendCommit(n(1)),
+            RotateRelaxed,
+            Reload,
+        ]);
+    }
+}
+
+/// A model that mispredicts the relaxed rotation is caught by the controls
+/// that exist for it, while the honest model passes the same sequences: a
+/// segment count that ignores the rotation, and a closed segment predicted
+/// lost by a power cut though each of its commits was barriered by its append.
+#[test]
+fn a_model_that_mispredicts_the_relaxed_rotation_is_caught() {
+    use proptest_support::wal_model::WalTransition::{AppendCommit, PowerCut, RotateRelaxed, Sync};
+
+    let n = relaxed_node;
+    let count = vec![AppendCommit(n(0)), RotateRelaxed];
+    let lost = vec![AppendCommit(n(0)), RotateRelaxed, Sync, PowerCut];
+    for steps in [&count, &lost] {
+        replay_flawed(ModelFlaw::None, steps.clone()).expect("the honest model passes");
+    }
+    let failure = replay_flawed(ModelFlaw::RelaxedRotationAddsNoSegment, count)
+        .expect_err("a model with no new segment is caught");
+    assert!(
+        failure.contains("diverged from the reference model"),
+        "{failure}"
+    );
+    let failure = replay_flawed(ModelFlaw::RelaxedClosedSegmentLostOnCut, lost)
+        .expect_err("a model that loses the closed segment on a cut is caught");
+    assert!(
+        failure.contains("diverged from the reference model"),
+        "{failure}"
+    );
 }
