@@ -664,7 +664,7 @@ struct NeighborPass<'n, 'c, 'r, 'a, 'g> {
 impl NeighborPass<'_, '_, '_, '_, '_> {
     /// One level's expansion: every pair of the ledger's
     /// `[level_start, level_end)` window over its state's resolved arms,
-    /// each resolved neighbour through [`Self::hop`] — the typed
+    /// each resolved neighbour through [`Self::hop_checked`] — the typed
     /// [`Closed`] fact folded across the level's hops.
     fn expand_level(
         &mut self,
