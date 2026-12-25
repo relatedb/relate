@@ -32,15 +32,14 @@ pub enum PromptStyle {
     },
 }
 
-/// Outcome of feeding one editor / stdin event into the pending buffer.
+/// Outcome of feeding one physical line into the pending buffer. EOF is not
+/// a line: it ends the loop and is handled by `apply_eof`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReplStep {
-    /// Keep reading (incomplete Cypher, an empty submit, or Ctrl-C).
+pub enum LineStep {
+    /// Keep reading (incomplete Cypher or an empty submit).
     Continue,
     /// Buffer is a complete statement / dot-command; execute it.
     Submit(String),
-    /// EOF. Execute `pending` if it is `Some`, then exit.
-    Exit { pending: Option<String> },
 }
 
 /// Prompt shown for the current pending buffer. The text is always plain:
@@ -59,33 +58,32 @@ pub fn repl_prompt(pending: &str, style: &PromptStyle) -> &'static str {
 
 /// Append one physical line (with or without a trailing newline) and decide
 /// whether the buffer is ready to execute.
-pub fn apply_line(buf: &mut String, line: &str) -> ReplStep {
+pub fn apply_line(buf: &mut String, line: &str) -> LineStep {
     buf.push_str(line);
     if !line.ends_with('\n') {
         buf.push('\n');
     }
     if input_is_complete(buf) {
-        ReplStep::Submit(std::mem::take(buf))
+        LineStep::Submit(std::mem::take(buf))
     } else {
-        ReplStep::Continue
+        LineStep::Continue
     }
 }
 
 /// Ctrl-C: drop a multi-line draft and return to `cypher>`.
 #[cfg_attr(not(feature = "repl"), allow(dead_code))]
-pub fn apply_interrupt(buf: &mut String) -> ReplStep {
+pub fn apply_interrupt(buf: &mut String) {
     buf.clear();
-    ReplStep::Continue
 }
 
-/// Ctrl-D / EOF: exit, executing any non-empty pending buffer first.
-pub fn apply_eof(buf: &mut String) -> ReplStep {
-    let pending = if buf.trim().is_empty() {
+/// Ctrl-D / EOF: the non-empty pending buffer to execute before exiting, if
+/// any.
+pub fn apply_eof(buf: &mut String) -> Option<String> {
+    if buf.trim().is_empty() {
         None
     } else {
         Some(std::mem::take(buf))
-    };
-    ReplStep::Exit { pending }
+    }
 }
 
 /// Run the TTY prompt loop. `exec` is invoked for each complete submit
@@ -124,7 +122,7 @@ mod editor {
     use rustyline::{Config, Editor, Helper};
 
     use super::{
-        apply_interrupt, apply_line, finish_eof, repl_prompt, PromptStyle, RefCell, ReplStep,
+        apply_interrupt, apply_line, finish_eof, repl_prompt, LineStep, PromptStyle, RefCell,
         SessionHistory, ARCHIE_PROMPT,
     };
 
@@ -206,13 +204,10 @@ mod editor {
             sync_history(&mut editor, history, &mut seen)?;
             match editor.readline(repl_prompt(&buf, style)) {
                 Ok(line) => match apply_line(&mut buf, &line) {
-                    ReplStep::Continue => {}
-                    ReplStep::Submit(input) => exec(&input),
-                    ReplStep::Exit { .. } => unreachable!("apply_line never exits"),
+                    LineStep::Continue => {}
+                    LineStep::Submit(input) => exec(&input),
                 },
-                Err(ReadlineError::Interrupted) => {
-                    let _ = apply_interrupt(&mut buf);
-                }
+                Err(ReadlineError::Interrupted) => apply_interrupt(&mut buf),
                 Err(ReadlineError::Eof) => {
                     return Ok(finish_eof(exec, &mut buf));
                 }
@@ -263,9 +258,8 @@ where
             return finish_eof(exec, &mut buf);
         }
         match apply_line(&mut buf, &line) {
-            ReplStep::Continue => {}
-            ReplStep::Submit(input) => exec(&input),
-            ReplStep::Exit { .. } => unreachable!("apply_line never exits"),
+            LineStep::Continue => {}
+            LineStep::Submit(input) => exec(&input),
         }
     }
 }
@@ -274,7 +268,7 @@ fn finish_eof<F>(exec: &mut F, buf: &mut String) -> i32
 where
     F: FnMut(&str),
 {
-    if let ReplStep::Exit { pending: Some(p) } = apply_eof(buf) {
+    if let Some(p) = apply_eof(buf) {
         exec(&p);
     }
     0
@@ -310,7 +304,7 @@ mod tests {
         let mut buf = String::new();
         assert_eq!(
             apply_line(&mut buf, ".help"),
-            ReplStep::Submit(".help\n".to_string())
+            LineStep::Submit(".help\n".to_string())
         );
         assert!(buf.is_empty());
     }
@@ -318,11 +312,11 @@ mod tests {
     #[test]
     fn apply_line_keeps_unterminated_cypher() {
         let mut buf = String::new();
-        assert_eq!(apply_line(&mut buf, "MATCH (n)"), ReplStep::Continue);
+        assert_eq!(apply_line(&mut buf, "MATCH (n)"), LineStep::Continue);
         assert_eq!(buf, "MATCH (n)\n");
         assert_eq!(
             apply_line(&mut buf, "RETURN n;"),
-            ReplStep::Submit("MATCH (n)\nRETURN n;\n".to_string())
+            LineStep::Submit("MATCH (n)\nRETURN n;\n".to_string())
         );
         assert!(buf.is_empty());
     }
@@ -332,7 +326,7 @@ mod tests {
         let mut buf = String::new();
         assert_eq!(
             apply_line(&mut buf, "RETURN 1;\n"),
-            ReplStep::Submit("RETURN 1;\n".to_string())
+            LineStep::Submit("RETURN 1;\n".to_string())
         );
     }
 
@@ -340,15 +334,15 @@ mod tests {
     fn blank_line_at_primary_prompt_is_an_empty_submit() {
         let mut buf = String::new();
         match apply_line(&mut buf, "\n") {
-            ReplStep::Submit(s) => assert!(s.trim().is_empty()),
-            other => panic!("expected empty submit, got {other:?}"),
+            LineStep::Submit(s) => assert!(s.trim().is_empty()),
+            LineStep::Continue => panic!("expected empty submit, got Continue"),
         }
     }
 
     #[test]
     fn interrupt_clears_pending_multiline() {
         let mut buf = String::from("MATCH (n)\n");
-        assert_eq!(apply_interrupt(&mut buf), ReplStep::Continue);
+        apply_interrupt(&mut buf);
         assert!(buf.is_empty());
         assert_eq!(repl_prompt(&buf, &PromptStyle::Classic), PRIMARY_PROMPT);
     }
@@ -356,18 +350,13 @@ mod tests {
     #[test]
     fn eof_on_empty_buffer_exits_without_pending() {
         let mut buf = String::new();
-        assert_eq!(apply_eof(&mut buf), ReplStep::Exit { pending: None });
+        assert_eq!(apply_eof(&mut buf), None);
     }
 
     #[test]
     fn eof_on_pending_buffer_returns_it() {
         let mut buf = String::from("RETURN 1");
-        assert_eq!(
-            apply_eof(&mut buf),
-            ReplStep::Exit {
-                pending: Some("RETURN 1".to_string())
-            }
-        );
+        assert_eq!(apply_eof(&mut buf), Some("RETURN 1".to_string()));
         assert!(buf.is_empty());
     }
 }
