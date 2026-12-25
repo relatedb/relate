@@ -314,11 +314,26 @@ impl Vfs for NativeVfs {
 
     fn list_dir(&self, path: &str) -> Result<Vec<String>> {
         let dir = self.resolve(path)?;
-        if !dir.exists() {
-            return Ok(Vec::new());
-        }
+        // Only a real absence lists as empty (`benign_absence`, the same
+        // rule `exists` applies): a denied stat is a damaged store, not an
+        // empty directory. `read_dir`'s own error carries the kind, so the
+        // hot path is the one syscall; only a NotADirectory pays a second
+        // stat, to tell a regular file at the path itself (an error) from a
+        // file among its parents (a bundle: absent).
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotADirectory => {
+                return match fs::metadata(&dir) {
+                    Ok(_) => Err(err.into()),
+                    Err(under) if crate::codec::benign_absence(&under) => Ok(Vec::new()),
+                    Err(under) => Err(under.into()),
+                };
+            }
+            Err(err) if crate::codec::benign_absence(&err) => return Ok(Vec::new()),
+            Err(err) => return Err(err.into()),
+        };
         let mut names = Vec::new();
-        for ent in fs::read_dir(&dir)? {
+        for ent in entries {
             let ent = ent?;
             names.push(ent.file_name().to_string_lossy().into_owned());
         }
