@@ -333,6 +333,11 @@ fn the_week_date_year_reads_the_same_admission() {
         // crosses the year line.
         ("+999-W01-1", "0998-12-31"),
         ("2015W011", "2014-12-29"),
+        // Expanded signed week-years past chrono's range parse via civil arithmetic.
+        ("+999999-W01-1", "+999999-01-04"),
+        ("+9999999-W01-1", "+9999999-01-04"),
+        ("+999999999-W01-1", "+999999999-01-04"),
+        ("-999999-W01-1", "-999999-01-01"),
     ] {
         assert_eq!(
             parse_iso("date", text).unwrap().iso_string(),
