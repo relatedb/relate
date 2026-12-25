@@ -492,6 +492,13 @@ impl ArenaStore {
         let _ = self.reclaim_streamless_delta(node, horizon);
     }
 
+    /// Whether `(node, type_id)` holds any tombstone dead at `horizon`.
+    pub(super) fn type_reclaimable(&self, node: NodeId, type_id: RelTypeId, horizon: u64) -> bool {
+        self.tombstones
+            .get(node, type_id)
+            .is_some_and(|col| any_dead_at(col, horizon))
+    }
+
     /// Reclaim the arena's dead data (ADR-0599): drop the dead bytes by
     /// re-laying the live streams in entry order — each entry's new
     /// offset written back in place — and trim the dense span array's
@@ -699,11 +706,7 @@ impl SealedArena {
             .filter_map(|(node, span)| {
                 s.entries[span.range()]
                     .iter()
-                    .any(|e| {
-                        s.tombstones
-                            .get(node, e.type_id)
-                            .is_some_and(|col| any_dead_at(col, horizon))
-                    })
+                    .any(|e| s.type_reclaimable(node, e.type_id, horizon))
                     .then_some(node)
             })
             .collect()
@@ -711,7 +714,7 @@ impl SealedArena {
 
     /// Visit every node in the arena that has at least one live (non-empty)
     /// sealed chunk, passing `(node, chunk_count, total_hops)`.
-    #[cfg(any(feature = "research", feature = "test-hooks"))]
+    #[cfg(feature = "research")]
     pub(crate) fn for_each_live_node(&self, mut f: impl FnMut(NodeId, usize, usize)) {
         let s = self.read();
         for (node, span) in s.spans.live_spans() {

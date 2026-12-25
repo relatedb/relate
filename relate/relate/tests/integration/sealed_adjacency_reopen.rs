@@ -52,18 +52,20 @@ fn reopening_a_checkpointed_store_keeps_the_folded_chunks() {
     let store_term = closed - reopened;
 
     // Every chunk over the write path's 32-hop floor: the checkpoint folded
-    // it and the reopen's build folds it too, so the two layouts agree and
-    // the reopen charges the checkpoint's figure, less nothing but that
-    // store-level term.
+    // it and the reopen's build folds it too. Under ADR-1046, the reopen also
+    // drops the empty delta slot (and empty node delta entry) the live
+    // checkpoint retained, so the reopened charge is strictly smaller than
+    // `closed - store_term`.
     let (closed, reopened) = charges(64);
     assert!(
         reopened <= closed,
         "the reopen charges more than the checkpoint left ({reopened} vs {closed})"
     );
-    assert_eq!(
-        closed - reopened,
-        store_term,
-        "the reopen did not rebuild the checkpointed folded shape (LABS-1658)"
+    assert!(
+        closed - reopened > store_term,
+        "the reopen must rebuild the folded shape and drop its empty delta slot \
+         (ADR-1046): delta {} vs store_term {store_term}",
+        closed - reopened
     );
 
     // Between the build's 4-hop gate and the write floor: the checkpoint

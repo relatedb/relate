@@ -145,9 +145,7 @@ impl TypedAdj {
             .iter()
             .any(|c| !matches!(classify_chunk(c, sealed, horizon), ChunkWork::None))
             || sealed.is_some_and(|region| {
-                region.live_entries().into_iter().any(|(tid, _)| {
-                    self.chunk_ref(tid).is_none() && region.reclaimable(tid, horizon)
-                })
+                region.has_reclaimable_live(horizon, |tid| self.chunk_ref(tid).is_none())
             })
     }
 
@@ -272,14 +270,4 @@ fn fold_sealed_only_chunk(sealed: SealedRegion<'_>, type_id: RelTypeId, horizon:
         return false;
     }
     sealed.put_chunk(type_id, &hops, kept)
-}
-
-/// Fold every live sealed-only chunk on a node that holds no delta entry
-/// (ADR-1046).
-pub(crate) fn fold_sealed_only_node(sealed: SealedRegion<'_>, horizon: u64) {
-    for (type_id, _) in sealed.live_entries() {
-        if sealed.reclaimable(type_id, horizon) {
-            fold_sealed_only_chunk(sealed, type_id, horizon);
-        }
-    }
 }

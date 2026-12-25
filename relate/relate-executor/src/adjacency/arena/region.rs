@@ -94,6 +94,22 @@ impl SealedRegion<'_> {
             .collect()
     }
 
+    /// Non-allocating probe: whether any live (non-empty) sealed entry of this
+    /// node matching `include` holds a tombstone reclaimable at `horizon`.
+    pub(crate) fn has_reclaimable_live(
+        &self,
+        horizon: u64,
+        mut include: impl FnMut(RelTypeId) -> bool,
+    ) -> bool {
+        let s = self.arena.read();
+        if s.tombstones.is_empty() {
+            return false;
+        }
+        s.entries[s.range_of(self.node)].iter().any(|e| {
+            e.hops > 0 && include(e.type_id) && s.type_reclaimable(self.node, e.type_id, horizon)
+        })
+    }
+
     /// How many sealed chunks the node holds (one per type).
     #[cfg(any(test, feature = "research", feature = "test-hooks"))]
     pub(crate) fn chunk_count(&self) -> usize {
@@ -103,10 +119,9 @@ impl SealedRegion<'_> {
     /// Whether a tombstone can be reclaimed at `horizon` (ADR-0551): its
     /// sealed position or its delta hop is at or below it.
     pub(crate) fn reclaimable(&self, type_id: RelTypeId, horizon: u64) -> bool {
-        let s = self.arena.read();
-        s.tombstones
-            .get(self.node, type_id)
-            .is_some_and(|col| any_dead_at(col, horizon))
+        self.arena
+            .read()
+            .type_reclaimable(self.node, type_id, horizon)
     }
 
     /// How adding `ids` to `(self.node, type_id)` under `supersede` grows the
