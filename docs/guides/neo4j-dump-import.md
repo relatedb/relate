@@ -126,8 +126,9 @@ The report ends with `"nodes":85,"relationships":77` and
 target must not exist; it gives each `:ID` column a range index. CSV carries no
 types beyond what the header says, so declare the ones that matter (`:float`,
 `:int`, `:date`, …); an untyped column takes its type from its first 1,000
-rows. Constraints and indexes are not exported, so create them in the new store
-afterwards.
+rows. A string id made of digits needs `name:ID(Group){id-type:string}` (or `--id-type string`), or it
+is stored as an integer and loses its leading zeros. Constraints and indexes
+are not exported, so create them in the new store afterwards.
 
 ## Clean up
 

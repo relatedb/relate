@@ -1,6 +1,9 @@
+use rustc_hash::FxHashMap;
+
 use crate::error::{ImportError, Location, Result};
 use crate::header::{
-    infer, non_empty_name, parse_column, Cell, Column, IdType, ResolvedColumn, ScalarType,
+    group_text, infer, non_empty_name, parse_column, Cell, Column, IdType, ResolvedColumn,
+    ScalarType,
 };
 use crate::row::{locate, Row};
 
@@ -57,6 +60,8 @@ pub(crate) struct Endpoint {
 pub(crate) struct NodeKey {
     pub(crate) endpoint: Endpoint,
     pub(crate) name: Option<String>,
+    /// The header names the id type, rather than the sample.
+    declared: bool,
 }
 
 pub(crate) enum Shape {
@@ -69,6 +74,100 @@ pub(crate) enum Shape {
         end: Endpoint,
         types: Vec<usize>,
     },
+}
+
+/// The id groups the node files declared so far.
+#[derive(Default)]
+pub(crate) struct IdGroups {
+    groups: FxHashMap<Option<String>, IdGroup>,
+    /// The type `--id-type` sets for a group whose header names none.
+    default_id: Option<IdType>,
+}
+
+struct IdGroup {
+    gid: u32,
+    ty: GroupType,
+}
+
+/// What the node files of an id group have settled about its id type.
+#[derive(Clone, Copy)]
+enum GroupType {
+    /// Every file's ids were detected as this type.
+    Sampled(IdType),
+    /// A header names this type; every file agrees with it.
+    Declared(IdType),
+    /// Undeclared files hold ids of both types.
+    Mixed,
+}
+
+impl GroupType {
+    /// The group's type after a file whose id column settled to `ty`
+    /// (`declared`: its header names it); `None` is a conflict with a
+    /// declared type.
+    fn with(self, ty: IdType, declared: bool) -> Option<Self> {
+        match (self, declared) {
+            (Self::Declared(t), _) => (t == ty).then_some(self),
+            (Self::Sampled(t), true) => (t == ty).then_some(Self::Declared(ty)),
+            (Self::Sampled(t), false) => Some(if t == ty { self } else { Self::Mixed }),
+            (Self::Mixed, true) => None,
+            (Self::Mixed, false) => Some(self),
+        }
+    }
+
+    fn known(self) -> Option<IdType> {
+        match self {
+            Self::Sampled(t) | Self::Declared(t) => Some(t),
+            Self::Mixed => None,
+        }
+    }
+}
+
+impl IdGroups {
+    pub(crate) fn new(default_id: Option<IdType>) -> Self {
+        Self {
+            groups: FxHashMap::default(),
+            default_id,
+        }
+    }
+
+    /// Record a node file's id column and return its group's number. A
+    /// declared type holds for the whole group: beside ids of the other type,
+    /// an endpoint could match the wrong node.
+    pub(crate) fn declare(&mut self, key: &NodeKey, file: &str) -> Result<u32> {
+        let next = crate::codec::to_u32(self.groups.len());
+        let id = &key.endpoint;
+        let group = self.groups.entry(id.group.clone()).or_insert(IdGroup {
+            gid: next,
+            ty: if key.declared {
+                GroupType::Declared(id.ty)
+            } else {
+                GroupType::Sampled(id.ty)
+            },
+        });
+        group.ty = group.ty.with(id.ty, key.declared).ok_or_else(|| {
+            bad_col(
+                file,
+                id.display.clone(),
+                format!(
+                    "id group '{}' has string ids in one file and int ids in another; write the same {{id-type:...}} on every node file of the group",
+                    group_text(&id.group)
+                ),
+            )
+        })?;
+        Ok(group.gid)
+    }
+
+    pub(crate) fn gid(&self, group: &Option<String>) -> Option<u32> {
+        self.groups.get(group).map(|g| g.gid)
+    }
+
+    fn id_type(&self, group: &Option<String>) -> Option<IdType> {
+        self.groups.get(group).and_then(|g| g.ty.known())
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.groups.keys().map(group_text)
+    }
 }
 
 pub(crate) struct Layout {
@@ -104,7 +203,11 @@ fn implied_columns(
                 .and_then(|h| h.first())
                 .and_then(|n| non_empty_name(n))
                 .map(str::to_string);
-            Ok(vec![Column::Id { name, group: None }])
+            Ok(vec![Column::Id {
+                name,
+                group: None,
+                ty: None,
+            }])
         }
         (Kind::Rels, 2) => Ok(vec![
             Column::StartId { group: None },
@@ -138,7 +241,15 @@ fn classify_columns(columns: &[ResolvedColumn], kind: Kind, file: &str) -> Resul
                     "a :LABEL column belongs in a node file and a :TYPE column in a relationship file",
                 ));
             }
-            (Kind::Nodes, ResolvedColumn::Id { name, group, ty }) => ids.push(NodeKey {
+            (
+                Kind::Nodes,
+                ResolvedColumn::Id {
+                    name,
+                    group,
+                    ty,
+                    declared,
+                },
+            ) => ids.push(NodeKey {
                 endpoint: Endpoint {
                     idx,
                     group: group.clone(),
@@ -146,6 +257,7 @@ fn classify_columns(columns: &[ResolvedColumn], kind: Kind, file: &str) -> Resul
                     display: col.display_name(),
                 },
                 name: name.clone(),
+                declared: *declared,
             }),
             (Kind::Nodes, ResolvedColumn::StartId { .. } | ResolvedColumn::EndId { .. }) => {
                 return Err(bad_col(
@@ -212,6 +324,7 @@ impl Layout {
         sample: Sample<'_>,
         kind: Kind,
         file: &str,
+        id_groups: &IdGroups,
     ) -> Result<Self> {
         let width = sample.rows().first().map_or(0, |r| r.cells.len());
         let parsed: Vec<Column> = match header {
@@ -231,14 +344,18 @@ impl Layout {
             .into_iter()
             .enumerate()
             .map(|(i, col)| {
-                col.resolve(|| sample.column_type(i))
-                    .map_err(|(col_name, bad_ty)| {
-                        bad_col(
-                            file,
-                            col_name,
-                            format!("the id must be an int or a string, not {}", bad_ty.name()),
-                        )
-                    })
+                col.resolve(
+                    || sample.column_type(i),
+                    |group| id_groups.id_type(group),
+                    id_groups.default_id,
+                )
+                .map_err(|(col_name, bad_ty)| {
+                    bad_col(
+                        file,
+                        col_name,
+                        format!("the id must be an int or a string, not {}", bad_ty.name()),
+                    )
+                })
             })
             .collect::<Result<_>>()?;
         let shape = classify_columns(&columns, kind, file)?;

@@ -4,6 +4,7 @@
 mod csv_files;
 mod graph_type;
 mod id_constraint;
+mod id_type;
 mod mapping;
 mod parquet_files;
 mod points;

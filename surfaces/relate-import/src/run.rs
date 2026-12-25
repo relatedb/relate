@@ -12,10 +12,10 @@ use crate::error::{ImportError, Location, Result};
 use crate::graph::{GraphBuilder, SchemaEntries};
 use crate::graph_type::TypeDraft;
 use crate::header::{
-    coerce_col, coerce_id, col_err, group_labels, group_text, Cell, IdKey, ResolvedColumn,
+    coerce_col, coerce_id, col_err, group_labels, group_text, Cell, IdKey, IdType, ResolvedColumn,
     CELL_SEPARATOR,
 };
-use crate::layout::{Endpoint, Kind, Layout, NodeKey, Shape};
+use crate::layout::{Endpoint, IdGroups, Kind, Layout, NodeKey, Shape};
 use crate::mapping::{split_inline_mapping, Mapping};
 use crate::mapping_file::resolve_mapping;
 use crate::report::{peak_rss_bytes, GroupSchema, Report};
@@ -91,6 +91,9 @@ pub struct Options {
     /// Derive and install a graph type from the headers (`--graph-type`,
     /// ADR-0751).
     pub graph_type: bool,
+    /// The id type of every id group whose header names none (`--id-type`);
+    /// `None` detects it from the sample.
+    pub id_type: Option<IdType>,
 }
 
 enum Sink {
@@ -215,7 +218,7 @@ struct Run<'a> {
     opts: &'a Options,
     sink: Sink,
     ids: FxHashMap<(u32, IdKey), i64>,
-    groups: FxHashMap<Option<String>, u32>,
+    groups: IdGroups,
     report: Report,
     /// The id indexes, one per `(label, id property)`, each carrying what the
     /// uniqueness decision reads.
@@ -240,7 +243,7 @@ pub fn run(opts: &Options) -> Result<Report> {
         opts,
         sink,
         ids: FxHashMap::default(),
-        groups: FxHashMap::default(),
+        groups: IdGroups::new(opts.id_type),
         report: Report {
             check: opts.check,
             store: opts.database.clone(),
@@ -340,16 +343,11 @@ impl Run<'_> {
         value.map_err(|reason| self.reject(file, line, reason))
     }
 
-    fn group_id(&mut self, group: Option<&str>) -> u32 {
-        let next = crate::codec::to_u32(self.groups.len());
-        *self.groups.entry(group.map(String::from)).or_insert(next)
-    }
-
     fn lookup_group(&self, ep: &Endpoint, file: &str) -> Result<u32> {
-        match self.groups.get(&ep.group) {
-            Some(&gid) => Ok(gid),
+        match self.groups.gid(&ep.group) {
+            Some(gid) => Ok(gid),
             None => {
-                let mut declared: Vec<&str> = self.groups.keys().map(group_text).collect();
+                let mut declared: Vec<&str> = self.groups.names().collect();
                 declared.sort_unstable();
                 Err(ImportError::validation(
                     Location {
@@ -370,7 +368,7 @@ impl Run<'_> {
     fn bind_shape<'s>(&mut self, shape: &'s Shape, path: &str) -> Result<BoundShape<'s>> {
         match shape {
             Shape::Node { key, labels } => {
-                let gid = self.group_id(key.endpoint.group.as_deref());
+                let gid = self.groups.declare(key, path)?;
                 Ok(BoundShape::Node(BoundNode {
                     ep: &key.endpoint,
                     gid,
@@ -401,7 +399,7 @@ impl Run<'_> {
             if let Some(mapping) = &mapping {
                 input.apply_mapping(mapping)?;
             }
-            let Some(resolved) = phase.prime(&mut input, path, kind)? else {
+            let Some(resolved) = phase.prime(&mut input, path, kind, &self.groups)? else {
                 continue;
             };
             let bound = self.bind_shape(&resolved.layout.shape, path)?;

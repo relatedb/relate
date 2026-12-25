@@ -7,12 +7,14 @@ use std::borrow::Cow;
 use relate_core::temporal::Temporal;
 
 mod coerce;
+mod id_type;
 mod infer;
 mod map_literal;
 mod point;
 mod vector;
 
 pub(crate) use coerce::{coerce_col, coerce_id, col_err, IdKey};
+pub use id_type::IdType;
 pub(crate) use infer::infer;
 use point::is_point_token;
 pub use point::point_header_help;
@@ -167,29 +169,6 @@ impl ScalarType {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IdType {
-    Integer,
-    Text,
-}
-
-impl IdType {
-    pub(crate) fn from_scalar(ty: ScalarType) -> Result<Self, ScalarType> {
-        match ty {
-            ScalarType::Int => Ok(Self::Integer),
-            ScalarType::String => Ok(Self::Text),
-            other => Err(other),
-        }
-    }
-
-    pub(crate) fn as_scalar(self) -> ScalarType {
-        match self {
-            Self::Integer => ScalarType::Int,
-            Self::Text => ScalarType::String,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PropSpec {
     Scalar(ScalarType),
     Array(ScalarType),
@@ -229,6 +208,8 @@ pub(crate) enum Column {
     Id {
         name: Option<String>,
         group: Option<String>,
+        /// The type the header declares; `None` leaves it to the sample.
+        ty: Option<IdType>,
     },
     StartId {
         group: Option<String>,
@@ -260,27 +241,37 @@ impl Column {
         }
     }
 
+    /// Settle the column's type. An endpoint takes the type `group_type`
+    /// knows for its id group, so it compares equal to the ids it names.
     pub(crate) fn resolve(
         self,
         inferred: impl FnOnce() -> ScalarType,
+        group_type: impl FnOnce(&Option<String>) -> Option<IdType>,
+        default_id: Option<IdType>,
     ) -> Result<ResolvedColumn, (String, ScalarType)> {
         match self {
-            Self::Id { name, group } => {
-                let ty = IdType::from_scalar(inferred()).map_err(|bad| {
+            Self::Id { name, group, ty } => {
+                let declared = ty.is_some();
+                let ty = IdType::settle(ty.or(default_id), inferred).map_err(|bad| {
                     (
                         format_role_name(name.as_deref().unwrap_or(""), "ID", &group),
                         bad,
                     )
                 })?;
-                Ok(ResolvedColumn::Id { name, group, ty })
+                Ok(ResolvedColumn::Id {
+                    name,
+                    group,
+                    ty,
+                    declared,
+                })
             }
             Self::StartId { group } => {
-                let ty = IdType::from_scalar(inferred())
+                let ty = IdType::settle(group_type(&group), inferred)
                     .map_err(|bad| (format_role_name("", "START_ID", &group), bad))?;
                 Ok(ResolvedColumn::StartId { group, ty })
             }
             Self::EndId { group } => {
-                let ty = IdType::from_scalar(inferred())
+                let ty = IdType::settle(group_type(&group), inferred)
                     .map_err(|bad| (format_role_name("", "END_ID", &group), bad))?;
                 Ok(ResolvedColumn::EndId { group, ty })
             }
@@ -301,6 +292,8 @@ pub(crate) enum ResolvedColumn {
         name: Option<String>,
         group: Option<String>,
         ty: IdType,
+        /// The header names the type, rather than the sample.
+        declared: bool,
     },
     StartId {
         group: Option<String>,
@@ -394,12 +387,53 @@ impl RoleToken {
     }
 }
 
-fn split_role_head(spec: &str) -> Option<(RoleToken, Option<&str>)> {
+/// A role cell's parts: `ROLE`, the text after `(`, the text between the
+/// braces it ends with and the `:T` suffix after them.
+struct RoleHead<'a> {
+    role: RoleToken,
+    tail: Option<&'a str>,
+    options: Option<&'a str>,
+    suffix: Option<&'a str>,
+}
+
+impl RoleHead<'_> {
+    /// Whether the cell can only be a header. Data such as `type {name}` also
+    /// opens with a role word and ends in braces.
+    fn marks_header(&self) -> bool {
+        self.tail.is_some()
+            || (self.options.is_none_or(|options| {
+                options
+                    .split_once(':')
+                    .is_some_and(|(key, _)| IdType::is_option(key))
+            }) && self.suffix.is_none_or(|ty| ScalarType::parse(ty).is_some()))
+    }
+}
+
+fn split_role_head(spec: &str) -> Option<RoleHead<'_>> {
+    // The suffix is the text after the last ':' that follows the group and
+    // the braces, which hold colons of their own.
+    let after = spec.rfind(['}', ')']).map_or(0, |i| i + 1);
+    let (spec, suffix) = match spec[after..].find(':') {
+        Some(i) => (
+            spec[..after + i].trim_end(),
+            Some(spec[after + i + 1..].trim()),
+        ),
+        None => (spec, None),
+    };
+    let (spec, options) = match spec.strip_suffix('}').and_then(|s| s.rsplit_once('{')) {
+        Some((spec, options)) => (spec.trim_end(), Some(options)),
+        None => (spec, None),
+    };
     let (head, tail) = match spec.split_once('(') {
         Some((t, rest)) => (t, Some(rest)),
         None => (spec, None),
     };
-    Some((RoleToken::parse(head)?, tail))
+    Some(RoleHead {
+        role: RoleToken::parse(head)?,
+        tail,
+        options,
+        suffix,
+    })
 }
 
 /// The scalar type names a header accepts, comma-separated: the one spelling
@@ -456,6 +490,21 @@ impl BaseType {
     }
 }
 
+/// The type an `:ID` cell declares by its `{id-type:T}` option, its `:T`
+/// suffix, or both, which must agree.
+fn declared_id_type(options: Option<&str>, suffix: Option<&str>) -> Result<Option<IdType>, String> {
+    let option = options.map(IdType::from_options).transpose()?;
+    let suffix = suffix.map(IdType::from_suffix).transpose()?;
+    match (option, suffix) {
+        (Some(a), Some(b)) if a != b => Err(format!(
+            "the {{id-type:...}} option and the :T suffix name different types ({} and {}); write one",
+            a.as_scalar().name(),
+            b.as_scalar().name()
+        )),
+        (option, suffix) => Ok(option.or(suffix)),
+    }
+}
+
 pub(crate) fn parse_column(field: &str) -> Result<Column, String> {
     let field = field.trim();
     let Some((name, spec)) = field.split_once(':') else {
@@ -468,7 +517,14 @@ pub(crate) fn parse_column(field: &str) -> Result<Column, String> {
         });
     };
     let spec = spec.trim();
-    if let Some((role, tail)) = split_role_head(spec) {
+    let located = |e: String| format!("'{field}': {e}");
+    if let Some(RoleHead {
+        role,
+        tail,
+        options,
+        suffix,
+    }) = split_role_head(spec)
+    {
         let group = tail
             .map(|r| {
                 r.strip_suffix(')')
@@ -480,7 +536,14 @@ pub(crate) fn parse_column(field: &str) -> Result<Column, String> {
             RoleToken::Id => Ok(Column::Id {
                 name: non_empty_name(name).map(str::to_string),
                 group,
+                ty: declared_id_type(options, suffix).map_err(located)?,
             }),
+            _ if suffix.is_some() => Err(located(
+                "only ID takes a type suffix; an endpoint has the type of its id group".into(),
+            )),
+            _ if options.is_some() => Err(located(
+                "only ID takes options; an endpoint has the type of its id group".into(),
+            )),
             RoleToken::StartId => Ok(Column::StartId { group }),
             RoleToken::EndId => Ok(Column::EndId { group }),
             RoleToken::Label | RoleToken::Type | RoleToken::Ignore if group.is_some() => Err(
@@ -491,7 +554,6 @@ pub(crate) fn parse_column(field: &str) -> Result<Column, String> {
             RoleToken::Ignore => Ok(Column::Ignore),
         };
     }
-    let located = |e: String| format!("'{field}': {e}");
     let prop_spec = match BaseType::classify(spec) {
         Some(Classified {
             family: BaseType::Vector,
@@ -543,7 +605,8 @@ pub(crate) fn looks_like_header(fields: &[String]) -> bool {
     fields.iter().any(|f| {
         f.split_once(':').is_some_and(|(_, spec)| {
             let spec = spec.trim();
-            split_role_head(spec).is_some() || BaseType::classify(spec).is_some()
+            split_role_head(spec).is_some_and(|head| head.marks_header())
+                || BaseType::classify(spec).is_some()
         })
     })
 }
@@ -579,7 +642,8 @@ mod tests {
             parse_column(" name :ID"),
             Ok(Column::Id {
                 name: Some("name".into()),
-                group: None
+                group: None,
+                ty: None,
             })
         );
         match parse_column("x : point").unwrap() {
@@ -633,6 +697,7 @@ mod tests {
             Column::Id {
                 name: Some("id".into()),
                 group: Some("City".into()),
+                ty: None,
             }
         );
         assert_eq!(
@@ -640,6 +705,7 @@ mod tests {
             Column::Id {
                 name: None,
                 group: Some("City".into()),
+                ty: None,
             }
         );
         assert_eq!(
@@ -698,23 +764,140 @@ mod tests {
     }
 
     #[test]
+    fn an_id_cell_declares_its_type_in_braces() {
+        for (field, name, group, ty) in [
+            (
+                "c:ID(P){id-type:string}",
+                Some("c"),
+                Some("P"),
+                IdType::Text,
+            ),
+            (":ID{id-type:long}", None, None, IdType::Integer),
+            (
+                "c:id(P) { ID-Type : int }",
+                Some("c"),
+                Some("P"),
+                IdType::Integer,
+            ),
+            (
+                "c:ID(a{b){id-type:string}",
+                Some("c"),
+                Some("a{b"),
+                IdType::Text,
+            ),
+        ] {
+            assert_eq!(
+                parse_column(field),
+                Ok(Column::Id {
+                    name: name.map(str::to_string),
+                    group: group.map(str::to_string),
+                    ty: Some(ty),
+                }),
+                "{field}"
+            );
+            assert!(looks_like_header(&[field.to_string()]), "{field}");
+        }
+        for (field, needle) in [
+            ("c:ID(P){id-type:float}", "'float' is not an id type"),
+            ("c:ID(P){label:Q}", "unknown id option 'label'"),
+            ("c:ID(P){}", "not key:value"),
+            ("c:ID(P{id-type:string}", "closing ')'"),
+            (":START_ID(P){id-type:string}", "only ID takes options"),
+            (":LABEL{id-type:string}", "only ID takes options"),
+        ] {
+            let err = parse_column(field).unwrap_err();
+            assert!(
+                err.contains(needle) && err.contains(&format!("'{field}'")),
+                "{field}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_id_cell_declares_its_type_with_a_suffix() {
+        for (field, group, ty) in [
+            ("c:ID(P):string", Some("P"), IdType::Text),
+            ("c:ID:int", None, IdType::Integer),
+            ("c:ID(a:b) : long", Some("a:b"), IdType::Integer),
+            ("c:ID(P){id-type:string}:string", Some("P"), IdType::Text),
+        ] {
+            assert_eq!(
+                parse_column(field),
+                Ok(Column::Id {
+                    name: Some("c".into()),
+                    group: group.map(str::to_string),
+                    ty: Some(ty),
+                }),
+                "{field}"
+            );
+            assert!(looks_like_header(&[field.to_string()]), "{field}");
+        }
+        for (field, needle) in [
+            ("c:ID(P):float", "'float' is not an id type"),
+            ("c:ID(P){id-type:int}:string", "different types"),
+            (":START_ID(P):string", "only ID takes a type suffix"),
+            (":END_ID:int", "only ID takes a type suffix"),
+        ] {
+            let err = parse_column(field).unwrap_err();
+            assert!(err.contains(needle), "{field}: {err}");
+        }
+        assert!(!looks_like_header(&["a:type:foo".to_string()]));
+    }
+
+    #[test]
+    fn a_data_cell_ending_in_braces_is_not_a_header() {
+        // `type {name}` opens with a role word and ends in braces.
+        assert!(!looks_like_header(&["a:type {name}".to_string()]));
+        assert!(!looks_like_header(&["a:ID{label:Q}".to_string()]));
+        assert!(looks_like_header(&["a:ID(P){label:Q}".to_string()]));
+        assert!(looks_like_header(&["a:ID{id-type:string}".to_string()]));
+    }
+
+    #[test]
+    fn a_declared_or_known_group_type_wins_over_the_sample() {
+        let declared = parse_column("c:ID(P){id-type:string}")
+            .unwrap()
+            .resolve(|| ScalarType::Int, |_| None, None)
+            .unwrap();
+        assert!(matches!(
+            declared,
+            ResolvedColumn::Id {
+                ty: IdType::Text,
+                declared: true,
+                ..
+            }
+        ));
+        let endpoint = parse_column(":END_ID(P)")
+            .unwrap()
+            .resolve(|| ScalarType::Float, |_| Some(IdType::Text), None)
+            .unwrap();
+        assert!(matches!(
+            endpoint,
+            ResolvedColumn::EndId {
+                ty: IdType::Text,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn resolved_column_labels_and_id_type_validation() {
         let label = parse_column(":LABEL")
             .unwrap()
-            .resolve(|| ScalarType::Int)
+            .resolve(|| ScalarType::Int, |_| None, None)
             .unwrap();
         assert_eq!(label.type_label(), None);
         assert_eq!(label.stored_prop(), None);
 
         let tags = parse_column("tags:string[]")
             .unwrap()
-            .resolve(|| ScalarType::String)
+            .resolve(|| ScalarType::String, |_| None, None)
             .unwrap();
         assert_eq!(tags.type_label().as_deref(), Some("string[]"));
 
         let id = parse_column("id:ID(P)")
             .unwrap()
-            .resolve(|| ScalarType::Int)
+            .resolve(|| ScalarType::Int, |_| None, None)
             .unwrap();
         assert_eq!(id.type_label().as_deref(), Some("int"));
         assert_eq!(
@@ -722,9 +905,10 @@ mod tests {
             Some(("id", PropSpec::Scalar(ScalarType::Int)))
         );
 
-        let bad_id = parse_column("id:ID(P)")
-            .unwrap()
-            .resolve(|| ScalarType::Float);
+        let bad_id =
+            parse_column("id:ID(P)")
+                .unwrap()
+                .resolve(|| ScalarType::Float, |_| None, None);
         assert_eq!(bad_id, Err(("id:ID(P)".into(), ScalarType::Float)));
     }
 

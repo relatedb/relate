@@ -181,6 +181,7 @@ pub fn run_import_points(cfg: &ImportPointsConfig) -> Result<ImportPointsReport,
                 progress: false,
                 null: None,
                 graph_type: false,
+                id_type: None,
             };
             let start = Instant::now();
             let report = run(&options).map_err(|e| e.to_string())?;

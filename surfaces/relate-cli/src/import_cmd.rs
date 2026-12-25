@@ -1,5 +1,5 @@
 //! `relate import --database PATH --nodes TAG=FILE... [--relationships
-//! TYPE=FILE...] [--on-error fail|skip] [--check]` (ADR-0724): build a new
+//! TYPE=FILE...] [--on-error fail|skip] [--id-type string|int] [--check]` (ADR-0724): build a new
 //! store from CSV/Parquet files (local paths, globs, `http(s)` URLs).
 //!
 //! Output follows the query contract's vocabulary: one JSON object on stdout
@@ -11,7 +11,9 @@ use std::io::IsTerminal;
 
 use crate::errors::{command_envelope, ErrorClass, ErrorFamily};
 use relate_formatter::sanitize_error_text;
-use relate_import::{parse_group, run as run_import, ImportError, OnError, Options, Report};
+use relate_import::{
+    parse_group, run as run_import, IdType, ImportError, OnError, Options, Report,
+};
 
 use crate::parse_error::ParseError;
 
@@ -26,6 +28,7 @@ pub struct ImportCmd {
 pub fn parse_import_args(rest: &[String]) -> Result<ImportCmd, ParseError> {
     let (mut json, mut pretty, mut check, mut graph_type) = (false, false, false, false);
     let (mut database, mut on_error, mut max_rows, mut null) = (None, None, None, None);
+    let mut id_type = None;
     let (mut nodes, mut relationships) = (Vec::new(), Vec::new());
     let mut args = rest.iter();
     while let Some(arg) = args.next() {
@@ -67,6 +70,11 @@ pub fn parse_import_args(rest: &[String]) -> Result<ImportCmd, ParseError> {
                 let v = crate::parse_error::flag_value(&mut args, "--null", "the null text")?;
                 crate::parse_error::set_once("import", &mut null, "--null", v.clone())?;
             }
+            "--id-type" => {
+                let v = crate::parse_error::flag_value(&mut args, "--id-type", "string or int")?;
+                let ty = IdType::parse_flag(v).map_err(|e| format!("invalid --id-type: {e}"))?;
+                crate::parse_error::set_once("import", &mut id_type, "--id-type", ty)?;
+            }
             "--max-rows" => {
                 let v = crate::parse_error::flag_value(&mut args, "--max-rows", "a count")?;
                 let n = crate::row_cap::parse_max_rows(v)
@@ -93,6 +101,7 @@ pub fn parse_import_args(rest: &[String]) -> Result<ImportCmd, ParseError> {
             progress: true,
             null,
             graph_type,
+            id_type,
         },
         json,
         pretty,
@@ -261,6 +270,27 @@ mod tests {
         assert_eq!(o.nodes[1].files, ["a.csv", "b.csv"]);
         assert!(o.check && cmd.json && o.on_error == OnError::Skip);
         assert_eq!(cmd.max_rows, Some(5));
+    }
+
+    #[test]
+    fn parse_reads_the_id_type_flag() {
+        let parse = |extra: &[&str]| {
+            let mut v = vec!["-d", "g", "--nodes", "A=a.csv"];
+            v.extend_from_slice(extra);
+            parse_import_args(&args(&v))
+        };
+        assert_eq!(parse(&[]).unwrap().options.id_type, None);
+        for (value, ty) in [("string", IdType::Text), ("long", IdType::Integer)] {
+            assert_eq!(
+                parse(&["--id-type", value]).unwrap().options.id_type,
+                Some(ty)
+            );
+        }
+        for bad in ["actual", "float"] {
+            let err = parse(&["--id-type", bad]).unwrap_err().to_string();
+            assert!(err.contains("invalid --id-type"), "{err}");
+        }
+        assert!(parse(&["--id-type", "int", "--id-type", "string"]).is_err());
     }
 
     #[test]

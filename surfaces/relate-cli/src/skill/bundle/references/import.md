@@ -30,6 +30,13 @@ exits; the store opens with a clean WAL. Use it for large datasets instead of
   headerless one-column node files are ids, two-column relationship files are
   start,end. Each named id property gets a uniqueness constraint per label (its range index is the owned
   index; an id shared by several id groups keeps a plain range index).
+- An id column of digits is detected as int, so `007` is stored as `7` (and
+  `007`, `7` are duplicates). Declare `id:ID(Group){id-type:string}` for zip
+  codes, part numbers and other zero-padded ids, on every node file of the
+  group that needs it (double-quote the cell in an inline mapping); `:string`
+  after the cell (`id:ID(Group):string`) means the same. `--id-type string|int`
+  sets the type of every group whose header names none; a header wins.
+  `:START_ID`/`:END_ID` take the type of their group's ids and no option.
 - `--null TEXT` (a CSV cell equal to TEXT is null, e.g. pokec's `null`), `--on-error fail|skip`, `--graph-type` (install a graph type from the headers: id = key, other properties typed and optional, one pattern per relationship type; rows are not re-checked), `--check` (validate, write nothing), `--json`,
   `--pretty`, `--max-rows N` (rejected rows listed; agent default 100).
 - Result is one JSON report (counts, `schema`, `rejected`, `elapsed_ms`,

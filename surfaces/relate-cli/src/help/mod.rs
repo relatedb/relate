@@ -303,6 +303,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
             "--nodes",
             "--relationships",
             "--on-error",
+            "--id-type",
             "--null",
             "--graph-type",
             "--check",

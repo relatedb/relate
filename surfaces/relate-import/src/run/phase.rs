@@ -1,6 +1,6 @@
 use crate::error::{ImportError, Result};
 use crate::header::{looks_like_header, Cell};
-use crate::layout::{Kind, Layout, Sample};
+use crate::layout::{IdGroups, Kind, Layout, Sample};
 use crate::row::{locate, locate_line, Row};
 use crate::source::{Head, Input};
 
@@ -81,6 +81,7 @@ impl<'a> GroupPhase<'a> {
         input: &mut Input,
         path: &'a str,
         kind: Kind,
+        id_groups: &IdGroups,
     ) -> Result<Option<&ResolvedGroup<'a>>> {
         let (header, is_parquet) = match self {
             Self::Resolved(resolved) => {
@@ -128,7 +129,7 @@ impl<'a> GroupPhase<'a> {
         } else {
             Sample::Text(rows)
         };
-        let layout = Layout::resolve(header.as_deref(), sample, kind, path)?;
+        let layout = Layout::resolve(header.as_deref(), sample, kind, path, id_groups)?;
         *self = Self::Resolved(ResolvedGroup {
             header,
             layout,
