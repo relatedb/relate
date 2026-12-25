@@ -153,6 +153,39 @@ def values_smoke(driver):
         "RETURN $b AS b", b=bytearray(b"\x00\x01\xff")
     )
     assert records[0]["b"] == b"\x00\x01\xff", records[0]["b"]  # F-64 / D-25
+
+    # Bytes stored as node and relationship properties (a `$param` bound
+    # through CREATE and SET) read back byte-identical: empty, non-UTF-8
+    # and every-byte-value payloads, as scalar properties.
+    payloads = {
+        "empty": b"",
+        "non_utf8": b"\x00\xff\xfe\x80",
+        "all_bytes": bytes(range(256)),
+    }
+    for key, payload in payloads.items():
+        driver.execute_query(
+            "CREATE (a:BytesProp {k: $k, b: $b})"
+            "-[:HAS {b: $b}]->(:BytesPropEnd {k: $k})",
+            k=key,
+            b=bytearray(payload),
+        )
+        records, _, _ = driver.execute_query(
+            "MATCH (a:BytesProp {k: $k})-[r:HAS]->() RETURN a.b AS nb, r.b AS rb",
+            k=key,
+        )
+        assert records[0]["nb"] == payload, (key, records[0]["nb"])
+        assert records[0]["rb"] == payload, (key, records[0]["rb"])
+    driver.execute_query(
+        "MATCH (a:BytesProp {k: 'empty'})-[r:HAS]->() "
+        "SET a.b = $b, r.b = $b",
+        b=bytearray(b"\xde\xad\xbe\xef"),
+    )
+    records, _, _ = driver.execute_query(
+        "MATCH (a:BytesProp {k: 'empty'})-[r:HAS]->() "
+        "RETURN a.b AS nb, r.b AS rb"
+    )
+    assert records[0]["nb"] == b"\xde\xad\xbe\xef", records[0]["nb"]
+    assert records[0]["rb"] == b"\xde\xad\xbe\xef", records[0]["rb"]
     print(
         "compat values smoke: temporal, point and bytes values hydrate and "
         "round-trip"
