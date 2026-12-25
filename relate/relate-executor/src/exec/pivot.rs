@@ -18,6 +18,7 @@ use relate_ir::{Direction, Expr, PathPattern, RelPattern};
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::{
     bind_pattern_node, bound_node, commit_trail, node_candidates, RelHop, Selection, UsedRels,
+    WalkPivot,
 };
 use crate::row::{row_bound, Row};
 
@@ -66,8 +67,8 @@ pub(super) fn walk_start(
     seek: &RelSeek,
 ) -> crate::metrics::WalkStart {
     match selection {
-        Some(Selection::Pivot((k, _))) => crate::metrics::WalkStart {
-            element: *k,
+        Some(Selection::Pivot(pivot)) => crate::metrics::WalkStart {
+            element: pivot.idx,
             backward: true,
             reason: crate::metrics::StartReason::BoundPivot,
         },
@@ -274,7 +275,7 @@ fn resolve_start_plan(plan: StartPlan, path: &PathPattern, row: &Row) -> Option<
     match plan {
         StartPlan::IndexZero | StartPlan::Dynamic => None,
         StartPlan::BoundPivot(k) => Some(match bound_node(&path.nodes[k], row) {
-            Some(id) => Selection::Pivot((k, id)),
+            Some(id) => Selection::Pivot(WalkPivot { idx: k, id }),
             None => Selection::Cheapest(k),
         }),
         StartPlan::Cheapest(k) => Some(Selection::Cheapest(k)),
@@ -335,72 +336,42 @@ fn select_start_plan(
     }
 }
 
-/// Whether any eligible unbound node in `path` has a predicate whose price
-/// depends on a variable already bound in `row`: on a labeled node an inline
-/// property map, inline `WHERE`, or clause `WHERE` property predicate (a
-/// row-derived index seek), on any node a clause `WHERE` identity comparison
-/// (a row-derived id lookup, which needs no label).
+/// Whether `expr` mentions at least one variable satisfying `pred`.
+fn expr_mentions_var(expr: &Expr, pred: impl Fn(&str) -> bool) -> bool {
+    !relate_ir::all_vars_satisfy(expr, |v| !pred(v))
+}
+
+/// Whether any eligible unbound node in `path` has a predicate (inline
+/// property map, inline `WHERE`, or a clause `WHERE` conjunct naming that
+/// node) that references a variable already bound in `row`. Shape-free:
+/// any new priceable predicate form learned by the estimator is covered
+/// without maintaining a parallel recognizer here.
 fn has_row_dependent_node_predicate(path: &PathPattern, conjuncts: &[Expr], row: &Row) -> bool {
     if row.is_empty() {
         return false;
     }
     let entry_bound = row_bound(row);
-    let mut refs: HashSet<String> = HashSet::new();
-    for (k, np) in path.nodes.iter().enumerate() {
-        if k > 0 && !prefix_plain(path, k) {
-            continue;
-        }
-        let labeled = !np.labels.is_empty();
-        if np
-            .variable
-            .as_ref()
-            .is_some_and(|v| v.with_str(&entry_bound))
+    path.nodes.iter().enumerate().any(|(k, np)| {
+        if (k > 0 && !prefix_plain(path, k))
+            || np
+                .variable
+                .as_ref()
+                .is_some_and(|v| v.with_str(&entry_bound))
         {
-            continue;
+            return false;
         }
-        for expr in [np.properties.as_ref(), np.where_clause.as_ref()]
+        let inline = [np.properties.as_ref(), np.where_clause.as_ref()]
             .into_iter()
-            .flatten()
-            .filter(|_| labeled)
-        {
-            refs.clear();
-            crate::eval::expr_vars(expr, &mut refs);
-            if refs.iter().any(|v| entry_bound(v)) {
-                return true;
-            }
-        }
-        if let Some(var) = np.variable.as_ref() {
-            for expr in conjuncts {
-                let prices = (labeled && conjunct_prices_var_property(expr, var))
-                    || relate_ir::identity_comparison(expr, var).is_some();
-                if !prices {
-                    continue;
-                }
-                refs.clear();
-                crate::eval::expr_vars(expr, &mut refs);
-                if refs.iter().any(|v| entry_bound(v)) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-fn is_var_property(expr: &Expr, var: &relate_names::SmallName) -> bool {
-    matches!(
-        expr,
-        Expr::Property { expr: inner, .. }
-            if matches!(inner.as_ref(), Expr::Variable(v) if v == var)
-    )
-}
-
-fn conjunct_prices_var_property(expr: &Expr, var: &relate_names::SmallName) -> bool {
-    matches!(
-        expr,
-        Expr::Binary { left, right, .. }
-            if is_var_property(left, var) || is_var_property(right, var)
-    )
+            .flatten();
+        let clause = np.variable.as_ref().into_iter().flat_map(|var| {
+            conjuncts
+                .iter()
+                .filter(move |expr| var.with_str(|name| expr_mentions_var(expr, |v| v == name)))
+        });
+        inline
+            .chain(clause)
+            .any(|expr| expr_mentions_var(expr, &entry_bound))
+    })
 }
 
 /// The one start-selection ranker (ADR-0351/LABS-351, ADR-0350): every
@@ -516,14 +487,6 @@ pub(super) fn pattern_self_contained(path: &PathPattern, row: &Row) -> bool {
                 own.as_deref(),
             )
         })
-}
-
-/// The element a backward walk started from and the node chosen for it,
-/// carried through the prefix so the suffix resumes from exactly that node.
-#[derive(Clone, Copy)]
-pub(super) struct WalkPivot {
-    pub(super) idx: usize,
-    pub(super) id: NodeId,
 }
 
 /// Walk the whole path from a chosen pivot (its binding, if it has a name,

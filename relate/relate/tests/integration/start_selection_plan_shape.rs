@@ -12,6 +12,9 @@ use relate::{Connection, Value};
 use std::collections::BTreeMap;
 
 const NEAR: i64 = 300;
+/// A scan of the `NEAR` (300) nodes costs hundreds of db hits; starting at
+/// one or two known far nodes and walking their hops costs a handful.
+const SCAN_BUDGET: u64 = 60;
 
 /// Every `Near` points at two of the `Far` nodes; reading one label costs
 /// hundreds of store reads, one lookup and its hops a handful.
@@ -49,6 +52,16 @@ fn node_id(c: &mut Connection, far: i64) -> i64 {
     id
 }
 
+/// Assert that the profiled query stayed well below a scan of `:Near`.
+fn assert_within_scan_budget(res: &relate::QueryResult, context: &str) {
+    let hits = tree_metric(plan(res), |m| m.db_hits);
+    assert!(
+        hits < SCAN_BUDGET,
+        "{context}: {hits} db hits (budget < {SCAN_BUDGET}), the walk scanned the near label: {:?}",
+        plan(res)
+    );
+}
+
 /// The statement answers `want` and reads far less than the near label.
 fn assert_starts_at_the_known_node(
     c: &mut Connection,
@@ -61,12 +74,7 @@ fn assert_starts_at_the_known_node(
         .unwrap_or_else(|err| panic!("{query}: {err}"));
     let want: Vec<Vec<Value>> = want.iter().map(|&id| vec![int(id)]).collect();
     assert_eq!(res.rows, want, "{query}");
-    let hits = tree_metric(plan(&res), |m| m.db_hits);
-    assert!(
-        hits < 60,
-        "{query}: {hits} db hits, the walk scanned the near label: {:?}",
-        plan(&res)
-    );
+    assert_within_scan_budget(&res, query);
 }
 
 #[test]
@@ -196,10 +204,5 @@ fn id_fn_named_path_anonymous_pivot_and_optional_match() {
         )
         .unwrap();
     assert_eq!(res.rows, vec![vec![int(10)], vec![Value::Null]]);
-    let hits = tree_metric(plan(&res), |m| m.db_hits);
-    assert!(
-        hits < 60,
-        "OPTIONAL MATCH inline id WHERE scanned near label ({hits} db hits): {:?}",
-        plan(&res)
-    );
+    assert_within_scan_budget(&res, "OPTIONAL MATCH inline id WHERE");
 }

@@ -8,6 +8,14 @@ use relate_ir::PathPattern;
 use super::binds::{node_bind_name, rel_bind_name, SeatPrefixes};
 use crate::row::{push_bind_name, Row, RowRung};
 
+/// The element a backward walk starts from and the node chosen for it,
+/// carried through the prefix so the suffix resumes from exactly that node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WalkPivot {
+    pub(crate) idx: usize,
+    pub(crate) id: NodeId,
+}
+
 /// The exec walker's chosen start: the bound pivot (ADR-0350 — the
 /// element index and the row-bound node id the backward walker starts
 /// from) or the pattern's cheapest free element (ADR-0351). `None` — no
@@ -16,8 +24,8 @@ use crate::row::{push_bind_name, Row, RowRung};
 /// mechanism engaged. Produced by the exec walker's start machinery
 /// (exec/pivot.rs) and read here by the ladder build ([`WalkLadder`]).
 pub(crate) enum Selection {
-    /// Pivot at element `k` onto the row-bound node.
-    Pivot((usize, NodeId)),
+    /// Pivot onto the row-bound node.
+    Pivot(WalkPivot),
     /// Cheapest free start at element `k`.
     Cheapest(usize),
 }
@@ -39,8 +47,8 @@ pub(crate) enum LadderArm {
 impl LadderArm {
     pub(crate) fn of(selection: Option<&Selection>) -> Self {
         match selection {
-            None | Some(Selection::Pivot((0, _))) => LadderArm::Cheapest(0),
-            Some(Selection::Pivot((k, _))) => LadderArm::Pivot(*k),
+            None | Some(Selection::Pivot(WalkPivot { idx: 0, .. })) => LadderArm::Cheapest(0),
+            Some(Selection::Pivot(WalkPivot { idx, .. })) => LadderArm::Pivot(*idx),
             Some(Selection::Cheapest(k)) => LadderArm::Cheapest(*k),
         }
     }

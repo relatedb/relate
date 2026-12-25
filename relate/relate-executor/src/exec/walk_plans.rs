@@ -288,7 +288,11 @@ mod tests {
                 &RelSeek::Decline,
                 Some(&plans),
             );
-            assert!(matches!(sel, Some(Selection::Pivot((2, id))) if id == questions[i % 2]));
+            assert!(matches!(
+                sel,
+                Some(Selection::Pivot(crate::pattern_walk::WalkPivot { idx: 2, id }))
+                    if id == questions[i % 2]
+            ));
         }
         // Each iteration called start_plan once directly + once inside choose_start:
         // 1 miss on the very first call, 9 hits across the rest.
@@ -417,7 +421,10 @@ mod tests {
             &RelSeek::Decline,
             Some(&plans),
         );
-        assert!(matches!(sel_node, Some(Selection::Pivot((2, id))) if id == q0));
+        assert!(matches!(
+            sel_node,
+            Some(Selection::Pivot(crate::pattern_walk::WalkPivot { idx: 2, id })) if id == q0
+        ));
 
         // Second row shares the same SchemaKey (`BoundPivot(2)` cache hit) but binds `q`
         // to `Value::Null` (as in an OPTIONAL MATCH miss): must degrade cleanly to `Cheapest(2)`.

@@ -74,16 +74,17 @@ fn hoist_match_inline_where(clauses: &mut [Clause]) {
                         relate_ir::path_pattern_vars(p).cloned().collect();
                     let mut changed = false;
                     for node in &mut p.nodes {
-                        if node.where_clause.is_some()
-                            && (!node.labels.is_empty() || inline_where_names_id(node))
+                        let Some(w) = node.where_clause.as_ref() else {
+                            continue;
+                        };
+                        if !seek_serves_inline_where(node)
+                            || !is_self_contained(node.variable.as_ref(), w, &peer_vars)
                         {
-                            let w = node.where_clause.as_ref().unwrap();
-                            if is_self_contained(node.variable.as_ref(), w, &peer_vars) {
-                                let w = node.where_clause.take().unwrap();
-                                flatten_into(w, &mut hoisted);
-                                changed = true;
-                            }
+                            continue;
                         }
+                        let w = node.where_clause.take().unwrap();
+                        flatten_into(w, &mut hoisted);
+                        changed = true;
                     }
                     if changed {
                         p.rebuild_elements();
@@ -106,6 +107,13 @@ fn hoist_match_inline_where(clauses: &mut [Clause]) {
             _ => {}
         }
     }
+}
+
+/// Whether a node's inline `WHERE` can be served by a seek once hoisted:
+/// either the node carries retained labels (an index seek) or the predicate
+/// names the node by identity (an id lookup, which needs no label).
+fn seek_serves_inline_where(node: &NodePattern) -> bool {
+    !node.labels.is_empty() || inline_where_names_id(node)
 }
 
 /// Whether a conjunct of the node's inline `WHERE` names the node by

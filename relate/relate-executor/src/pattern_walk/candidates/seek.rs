@@ -717,6 +717,18 @@ impl IdConversion {
 /// The left-shape dispatch shared by the node and rel id seeks: a
 /// single-argument `id(var)` or `elementId(var)` call selects the id
 /// conversion — integer for `id()`, the engine's self-encoding element
+impl IdConversion {
+    /// Map an [`IdentityForm`] onto its [`IdConversion`] under the caller's
+    /// element-id parser (node or relationship namespace).
+    fn of(form: IdentityForm, parse_element_id: fn(&str) -> Option<i64>) -> Self {
+        match form {
+            IdentityForm::Entity => Self::NodeValue,
+            IdentityForm::Id => Self::Int,
+            IdentityForm::ElementId => Self::ElementId(parse_element_id),
+        }
+    }
+}
+
 /// id string for `elementId()` (`parse_element_id` picks the node or
 /// rel namespace). Any other left shape declines.
 pub(crate) fn id_fn_conversion(
@@ -724,25 +736,22 @@ pub(crate) fn id_fn_conversion(
     left: &Expr,
     parse_element_id: fn(&str) -> Option<i64>,
 ) -> Option<IdConversion> {
-    match identity_form(left, var)? {
-        IdentityForm::Id => Some(IdConversion::Int),
-        IdentityForm::ElementId => Some(IdConversion::ElementId(parse_element_id)),
-        IdentityForm::Entity => None,
-    }
+    identity_form(left, var)
+        .filter(|form| *form != IdentityForm::Entity)
+        .map(|form| IdConversion::of(form, parse_element_id))
 }
 
-/// How many nodes the ids seek of one conjunct names: the
-/// price of starting at `var`. The seek's own recognizer answers, so the
+/// How many nodes an already-recognized identity comparison names: the
+/// price of starting at `var`. The seek's own evaluator answers, so the
 /// price never names a seek the funnel would not run; `None` when the
-/// conjunct is no id comparison or its bound does not resolve yet.
+/// bound does not resolve yet.
 pub(crate) fn ids_seek_rows(
-    var: &SmallName,
-    expr: &Expr,
+    recognized: (IdentityForm, &Expr, BinaryOp),
     graph: &ExecGraph<'_>,
     row: &Row,
     params: &BTreeMap<String, Value>,
 ) -> Option<u64> {
-    ids_seek_expr(var, expr, graph, row, params).map(|ids| ids.len() as u64)
+    ids_seek_recognized(recognized, graph, row, params).map(|ids| ids.len() as u64)
 }
 
 /// The ids recognizer: the shape ([`identity_comparison`] — `id(n) =/IN …`
@@ -756,12 +765,16 @@ fn ids_seek_expr(
     row: &Row,
     params: &BTreeMap<String, Value>,
 ) -> Option<Vec<NodeId>> {
-    let (form, bound, op) = identity_comparison(expr, var)?;
-    let to_id = match form {
-        IdentityForm::Entity => IdConversion::NodeValue,
-        IdentityForm::Id => IdConversion::Int,
-        IdentityForm::ElementId => IdConversion::ElementId(relate_core::parse_node_element_id),
-    };
+    ids_seek_recognized(identity_comparison(expr, var)?, graph, row, params)
+}
+
+fn ids_seek_recognized(
+    (form, bound, op): (IdentityForm, &Expr, BinaryOp),
+    graph: &ExecGraph<'_>,
+    row: &Row,
+    params: &BTreeMap<String, Value>,
+) -> Option<Vec<NodeId>> {
+    let to_id = IdConversion::of(form, relate_core::parse_node_element_id);
     // The id (or id list) evaluates on the entry row — the readiness
     // proof applies like every other bound side.
     let val = eval_bound(bound, graph, row, params)?;

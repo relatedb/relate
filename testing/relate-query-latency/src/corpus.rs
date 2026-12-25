@@ -298,6 +298,25 @@ impl Workload {
         }
     }
 
+    /// The default per-entry timeout for this workload (ADR-0479). The two
+    /// table-recorded workloads that run at several scale factors — pathdb
+    /// and snb-bi — scale off `sf` (10 s at SF0.1, 20 s at SF1); every other
+    /// workload carries its own flat bound.
+    pub(crate) fn default_timeout(self, sf: Option<ScaleFactor>) -> Duration {
+        match self {
+            Self::Pathdb | Self::SnbBi => match sf.unwrap_or(ScaleFactor::Sf0_1) {
+                ScaleFactor::Sf0_1 => Duration::from_secs(10),
+                ScaleFactor::Sf1 => Duration::from_secs(20),
+            },
+            Self::FraudQpp => FRAUD_TIMEOUT,
+            Self::Ukrailway => UKRAILWAY_TIMEOUT,
+            Self::AggStress => AGG_STRESS_TIMEOUT,
+            Self::EquiJoin => EQUI_JOIN_TIMEOUT,
+            Self::NestedBodies => NESTED_BODIES_TIMEOUT,
+            Self::StartSelection => START_SELECTION_TIMEOUT,
+        }
+    }
+
     /// The preview features this workload's statements need: the typed
     /// opt-in the lane opens its store with, empty for every workload
     /// whose syntax is not gated. The nested-bodies queries define local
@@ -661,34 +680,7 @@ impl Lane {
     /// A timeout is a recorded outcome for a `kept` entry's
     /// history, and a failure for an `ok` one — the ratchet.
     pub fn default_timeout(&self) -> Duration {
-        match self {
-            Self::Pathdb { graph, .. }
-            | Self::GraphStore {
-                workload: StoreWorkload::SnbBi,
-                graph,
-            } => match graph.sf {
-                ScaleFactor::Sf0_1 => Duration::from_secs(10),
-                ScaleFactor::Sf1 => Duration::from_secs(20),
-            },
-            Self::Fraud { .. } => FRAUD_TIMEOUT,
-            Self::Ukrailway { .. } => UKRAILWAY_TIMEOUT,
-            Self::GraphStore {
-                workload: StoreWorkload::AggStress,
-                ..
-            } => AGG_STRESS_TIMEOUT,
-            Self::GraphStore {
-                workload: StoreWorkload::EquiJoin,
-                ..
-            } => EQUI_JOIN_TIMEOUT,
-            Self::GraphStore {
-                workload: StoreWorkload::NestedBodies,
-                ..
-            } => NESTED_BODIES_TIMEOUT,
-            Self::GraphStore {
-                workload: StoreWorkload::StartSelection,
-                ..
-            } => START_SELECTION_TIMEOUT,
-        }
+        self.workload().default_timeout(self.report_facts().0)
     }
 
     /// The default report file name of a run of this lane:

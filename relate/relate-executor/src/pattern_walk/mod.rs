@@ -130,7 +130,7 @@ pub(crate) use candidates::{
     node_candidates_for_want, point_candidates_capped, Admitted, CandidateStream, Capped, IdBounds,
     IdConversion, Seek, ServedIds,
 };
-pub(crate) use ladder::{LadderArm, Selection, WalkLadder};
+pub(crate) use ladder::{LadderArm, Selection, WalkLadder, WalkPivot};
 pub(crate) use probe::resolved_endpoints_exist;
 
 /// The unbounded var-length hop cap: the default `max_hops` when a

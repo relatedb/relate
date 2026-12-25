@@ -413,15 +413,16 @@ impl relate_planner::PatternStats for GraphStats<'_> {
         self.graph.pattern_equality_rows_by_id(lid, kid, &value)
     }
 
-    /// The ids seek's own count. The pure shape check runs first, so a
-    /// conjunct that compares no identity costs no view.
+    /// The ids seek's own count. The pure shape check runs once up front, so a
+    /// conjunct that compares no identity costs no view and the recognized
+    /// shape flows straight into the evaluator.
     fn id_rows(&self, var: &SmallName, conjunct: &Expr) -> Option<u64> {
-        relate_ir::identity_comparison(conjunct, var)?;
+        let recognized = relate_ir::identity_comparison(conjunct, var)?;
         match self.row_ctx {
-            Some((graph, row)) => ids_seek_rows(var, conjunct, graph, row, self.params),
+            Some((graph, row)) => ids_seek_rows(recognized, graph, row, self.params),
             None => {
                 let graph = ExecGraph::read(self.graph);
-                ids_seek_rows(var, conjunct, &graph, &Row::new(), self.params)
+                ids_seek_rows(recognized, &graph, &Row::new(), self.params)
             }
         }
     }

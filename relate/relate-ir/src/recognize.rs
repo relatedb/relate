@@ -109,6 +109,23 @@ where
     Some((k, other, op))
 }
 
+/// The variable of a bare unary built-in call `<expected>(var)`
+/// (non-`DISTINCT`, single variable argument, matched through
+/// [`relate_names::FunctionName`]'s case-insensitive equality).
+pub(crate) fn unary_call_variable<'a>(expr: &'a Expr, expected: &str) -> Option<&'a SmallName> {
+    match expr {
+        Expr::Function {
+            name,
+            distinct: false,
+            args,
+        } if *name == expected => match args.as_slice() {
+            [Expr::Variable(var)] => Some(var),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// How an expression spells a variable's identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IdentityForm {
@@ -124,22 +141,14 @@ pub enum IdentityForm {
 pub fn identity_form(expr: &Expr, var: &SmallName) -> Option<IdentityForm> {
     match expr {
         Expr::Variable(v) => (v == var).then_some(IdentityForm::Entity),
-        Expr::Function { name, args, .. } => {
-            let [Expr::Variable(v)] = args.as_slice() else {
-                return None;
-            };
-            if v != var {
-                return None;
+        Expr::Function { .. } => {
+            if unary_call_variable(expr, "id") == Some(var) {
+                Some(IdentityForm::Id)
+            } else if unary_call_variable(expr, "elementid") == Some(var) {
+                Some(IdentityForm::ElementId)
+            } else {
+                None
             }
-            name.with_str(|text| {
-                if text.eq_ignore_ascii_case("id") {
-                    Some(IdentityForm::Id)
-                } else if text.eq_ignore_ascii_case("elementid") {
-                    Some(IdentityForm::ElementId)
-                } else {
-                    None
-                }
-            })
         }
         _ => None,
     }

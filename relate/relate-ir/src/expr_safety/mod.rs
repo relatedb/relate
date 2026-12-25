@@ -22,26 +22,12 @@ use crate::{
 pub use binding_kinds::BindingKinds;
 use binding_kinds::{rel_binding_kind, BindingKind};
 
-/// The variable of a bare unary built-in call `<expected>(var)` (ASCII
-/// case-insensitive, non-`DISTINCT`, single variable argument).
-fn unary_fn_variable<'a>(expr: &'a Expr, expected: &str) -> Option<&'a SmallName> {
-    match expr {
-        Expr::Function {
-            name,
-            distinct: false,
-            args,
-        } if name.with_str(|text| text.eq_ignore_ascii_case(expected)) => match args.as_slice() {
-            [Expr::Variable(var)] => Some(var),
-            _ => None,
-        },
-        _ => None,
-    }
-}
+use crate::recognize::unary_call_variable;
 
 /// The variable of a bare `id(var)` call, the one spelling an id-ordered
 /// scan recognizes (the planner's `scan_order` reads the same call).
 pub fn id_call_variable(expr: &Expr) -> Option<&SmallName> {
-    unary_fn_variable(expr, "id")
+    unary_call_variable(expr, "id")
 }
 
 /// The literal variants of `Expr` — the one spelling of the fact every
@@ -376,7 +362,7 @@ fn safe_operand(e: &Expr, scope: &SafetyScope<'_>) -> bool {
         // kinds or on null.
         Expr::Function { .. } => {
             id_call_variable(e).is_some_and(|v| scope.is_element(v))
-                || unary_fn_variable(e, "length").is_some_and(|v| scope.is_path(v))
+                || unary_call_variable(e, "length").is_some_and(|v| scope.is_path(v))
         }
         _ => false,
     }
@@ -409,8 +395,8 @@ fn safe_in_rhs(e: &Expr, scope: &SafetyScope<'_>) -> bool {
 /// list of live graph elements (`nodes(p)`, `relationships(p)` over a path
 /// variable, or a variable-length relationship list variable).
 fn is_proven_element_list(list: &Expr, scope: &SafetyScope<'_>) -> bool {
-    unary_fn_variable(list, "nodes").is_some_and(|p| scope.is_path(p))
-        || unary_fn_variable(list, "relationships").is_some_and(|p| scope.is_path(p))
+    unary_call_variable(list, "nodes").is_some_and(|p| scope.is_path(p))
+        || unary_call_variable(list, "relationships").is_some_and(|p| scope.is_path(p))
         || matches!(list, Expr::Variable(r) if scope.is_element_list(r))
 }
 
