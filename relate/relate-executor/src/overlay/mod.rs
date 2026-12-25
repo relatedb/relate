@@ -368,6 +368,18 @@ impl<'a> ExecGraph<'a> {
         self.base.namespace()
     }
 
+    /// The query thread count this statement runs under
+    /// ([`relate_core::resolve_query_threads`]), resolved once per view. The
+    /// parallel gates ask on every clause run, so an expression subquery asks
+    /// per outer row, and on Linux each resolution opens and reads the cgroup
+    /// CPU quota files. Holding it for the statement, not the process, keeps
+    /// a limit changed at run time visible to the next statement.
+    pub(crate) fn query_threads(&self) -> usize {
+        *self
+            .query_threads
+            .get_or_init(relate_core::resolve_query_threads)
+    }
+
     /// Attach a cooperative cancellation flag to this view (ADR-0111).
     /// Construction sites that do not thread a token leave the view
     /// uncancellable, which preserves the existing behavior.

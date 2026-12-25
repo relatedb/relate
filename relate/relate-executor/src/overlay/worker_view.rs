@@ -79,18 +79,6 @@ impl<'a> SharedReadView<'a> {
 }
 
 impl<'a> ExecGraph<'a> {
-    /// The query thread count this statement runs under
-    /// ([`relate_core::resolve_query_threads`]), resolved once per view. The
-    /// parallel gates ask on every clause run, so an expression subquery asks
-    /// per outer row, and on Linux each resolution opens and reads the cgroup
-    /// CPU quota files. Holding it for the statement, not the process, keeps
-    /// a limit changed at run time visible to the next statement.
-    pub(crate) fn query_threads(&self) -> usize {
-        *self
-            .query_threads
-            .get_or_init(relate_core::resolve_query_threads)
-    }
-
     /// Project this view into a `Send + Sync` [`SharedReadView`] for parallel
     /// read-only workers, or return `None` when uncommitted writes exist in
     /// the overlay scratch.
