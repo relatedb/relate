@@ -140,26 +140,11 @@ pub use graph::{
     PinHandle, Procedure, QueryStats, SchemaSnapshot, SnapshotPin, TokenSet,
 };
 pub use graph::{RangeIndexGroup, StringIndex};
-// The experimental property-store seam (ADR-0665): a columnar store installed
-// with `Graph::attach_prop_store` implements this trait. Doc-hidden — an
-// evaluation seam, not a stable public API.
-#[doc(hidden)]
-pub use graph::{PropFold, PropStore, PublishedRow};
-// The experimental columnar store (ADR-0665) behind the default-off
-// `vortex-store` gate (ADR-0703): the store, and the one call that builds it
-// from a graph and attaches it. Doc-hidden — an evaluation seam, not a stable
-// public API.
-#[cfg(feature = "vortex-store")]
-#[doc(hidden)]
-pub use graph::attach_vortex_store;
-#[cfg(feature = "vortex-store")]
-#[doc(hidden)]
-pub use graph::VortexStore;
 pub use metrics::{
     BatchFacts, ClauseMetricsRecord, CombineProfile, CombineSourceRecord, CombineSourceScan,
     ExpandIntoCounters, FrontierCounters, FulltextScanCounters, HashJoinCounters, InTxBatches,
     KernelRung, MemoCounters, PhaseTimes, PlanMetricsSink, StartReason, StatementMemoRecord,
-    StoreReads, VectorScanCounters, WalkStart,
+    StorePushdownCounters, StoreReads, VectorScanCounters, WalkStart,
 };
 // One public path (the graph module stays private): the whole-graph
 // index-rebuild count the facade's reopen tests read to pin the
@@ -176,6 +161,39 @@ pub use graph::take_index_rebuilds;
 pub use overlay::poll_gap::{
     cancel_after_relationships, poll_gaps, take_relationships_read_after_cancel, PollGaps,
 };
+// The row-group store's loader group-size override (ADR-0734), for a
+// dependent crate's parity tests: `cfg(test)` items do not exist across a
+// crate boundary.
+#[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
+pub use graph::take_store_fold_threads;
+#[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
+pub use graph::take_store_folds;
+#[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
+#[doc(hidden)]
+pub use graph::with_column_group_rows;
+// The row-group store's batched-read answer shape, read by the facade's
+// loader parity seam (ADR-0734).
+#[cfg(feature = "vortex-store")]
+#[doc(hidden)]
+pub use graph::vortex_store::StoreRowRead;
+// The row-group store's read counters (cache hits/misses/evictions, chunk
+// decodes, cursor vs decoded single cells), read by the A/B harness and the
+// profiler.
+#[cfg(feature = "vortex-store")]
+#[doc(hidden)]
+pub use graph::vortex_store::VortexStoreCounters;
+// The row-group store's point-read count, read by the facade's differential
+// tests to prove a batch projection took the store's batch path (zero point
+// reads when the slice/gather answers the batch).
+#[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
+#[doc(hidden)]
+pub use graph::vortex_store::take_point_reads as take_vortex_point_reads;
+// The row-group store's ascending-cursor hit count, read by the facade's
+// differential tests to prove a per-row property read was answered from the
+// decoded typed group column, never a leaf decode.
+#[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
+#[doc(hidden)]
+pub use graph::vortex_store::take_cursor_hits as take_vortex_cursor_hits;
 // The vector companion's served-search count (ADR-0424), read by the facade's
 // differential test to prove the companion side of the comparison ran.
 #[cfg(feature = "test-hooks")]
@@ -196,7 +214,7 @@ pub use exec::vector::take_vector_parallel_scans;
 // The filter-first engagement count, read by the facade's differential
 // tests to prove a filtered search took the pre-filtered pass (or, under
 // the deny-list override, provably did not).
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use exec::vector::{
     take_vector_filter_first_parallel_scans, take_vector_filter_first_scans,

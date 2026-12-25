@@ -120,7 +120,16 @@ struct ClausePeakScope {
 struct LedgerState {
     /// Owned workspace still retained.
     current_bytes: u64,
-    /// Highest `current_bytes` reached. A shrink does not lower it.
+    /// Engine-level retained memory outside every clause's workspace — the
+    /// attached property store's decoded caches and delta (ADR-0734 point
+    /// 9). It counts toward the statement's peak and its pool reservation,
+    /// never toward [`ClausePeakScope`]'s per-operator delta: the caches
+    /// are shared engine state that outlives the clause which first
+    /// touched a group, so charging their growth to an operator's peak
+    /// would name the engine's working set an operator's.
+    engine_bytes: u64,
+    /// Highest `current_bytes` plus `engine_bytes` reached. A shrink does
+    /// not lower it.
     peak_bytes: u64,
     /// `peak_bytes` rounded to the quantum. The receipt reports this.
     peak_reserved: u64,
@@ -172,6 +181,7 @@ impl TokenLedger {
             pool,
             state: Mutex::new(LedgerState {
                 current_bytes: 0,
+                engine_bytes: 0,
                 peak_bytes: 0,
                 peak_reserved: 0,
                 held: reserved,
@@ -290,9 +300,45 @@ impl TokenLedger {
         to: u64,
     ) -> std::result::Result<(), ReaccountFailure> {
         let current = state.current_bytes.saturating_sub(from).saturating_add(to);
-        let peak = state.peak_bytes.max(current);
+        let engine = state.engine_bytes;
+        self.settle(state, current, engine)
+    }
+
+    /// Move the engine-level retained bytes from `from` to `to` — the
+    /// store's decoded-cache charge (ADR-0734 point 9). [`Self::reaccount`]'s
+    /// twin: the same peak, pool and sticky rules, but the movement is
+    /// outside [`LedgerState::current_bytes`] and so outside every active
+    /// clause scope's per-operator peak.
+    fn reaccount_engine(&self, from: u64, to: u64) -> Result<()> {
+        let mut state = self.lock_state();
+        let engine = state.engine_bytes.saturating_sub(from).saturating_add(to);
+        let current = state.current_bytes;
+        match self.settle(&mut state, current, engine) {
+            Ok(()) => Ok(()),
+            Err(ReaccountFailure::Sticky(error)) => Err(error),
+            Err(ReaccountFailure::CapacityExceeded) => Err(Self::refuse_locked(
+                &mut state,
+                Error::CONCURRENT_LOGICAL_WORKSPACE_LIMIT,
+                self.capacity,
+                true,
+                TokenOutcome::CapacityExceeded,
+            )),
+        }
+    }
+
+    /// The one settlement: `current` workspace bytes beside `engine`
+    /// engine-level bytes set the peak, the pool reservation and the clause
+    /// scopes. Both reaccount paths land here, so the peak can never count
+    /// one and miss the other.
+    fn settle(
+        &self,
+        state: &mut LedgerState,
+        current: u64,
+        engine: u64,
+    ) -> std::result::Result<(), ReaccountFailure> {
+        let peak = state.peak_bytes.max(current.saturating_add(engine));
         let peak_reserved = rounded_logical_bytes(peak);
-        let needed = self.reservation_for(state.peak_reserved, current);
+        let needed = self.reservation_for(state.peak_reserved, current.saturating_add(engine));
         let raises_peak = peak_reserved > state.peak_reserved;
         let raises_hold = needed > state.held;
         if raises_peak || raises_hold {
@@ -307,9 +353,13 @@ impl TokenLedger {
             self.pool.release(state.held - needed);
         }
         state.current_bytes = current;
+        state.engine_bytes = engine;
         state.peak_bytes = peak;
         state.peak_reserved = state.peak_reserved.max(peak_reserved);
         state.held = needed;
+        // The clause scopes track the workspace alone: an engine-level
+        // movement leaves `current` unchanged, so its delta is unchanged
+        // too — an operator's peak never names the shared decode cache.
         for scope in &mut state.clause_scopes {
             let delta = current.saturating_sub(scope.entry_bytes);
             if delta > scope.peak_delta {
@@ -470,6 +520,15 @@ fn reaccount(from: u64, to: u64) -> Result<()> {
     }
 }
 
+/// [`reaccount`]'s engine-level twin: the movement lands outside the
+/// clause scopes ([`LedgerState::engine_bytes`]).
+fn reaccount_engine(from: u64, to: u64) -> Result<()> {
+    match with_ledger(|ledger| ledger.reaccount_engine(from, to)) {
+        Some(result) => result,
+        None => Ok(()),
+    }
+}
+
 /// True while this thread has a token ledger installed. Workspace walks are
 /// skipped when this is false, so admission-off execution does not pay for
 /// a reservation it will not keep.
@@ -568,6 +627,22 @@ pub fn current_statement_peak_working_set_bytes() -> u64 {
 /// A no-op when token admission is off.
 #[derive(Debug)]
 pub struct WorkspaceCharge {
+    bytes: u64,
+}
+
+/// The engine-level retained-memory twin of [`WorkspaceCharge`] (ADR-0734
+/// point 9): the attached columnar store's decoded caches and delta. The
+/// same [`TokenLedger`], the same reservation and refusal rules, its own
+/// account — [`LedgerState::engine_bytes`] — so it raises the statement's
+/// working-set peak and pool reservation and enters no clause scope's
+/// per-operator peak: the caches outlive the clause that first touched a
+/// group, so their growth is never an operator's working set. A sibling
+/// type, not a mode flag on [`WorkspaceCharge`]: that struct stays the
+/// eight bytes its holders inline, and the two accounts cannot be
+/// confused at a call site. Drop releases the account under the ledger
+/// active on the dropping thread.
+#[derive(Debug)]
+pub struct EngineCharge {
     bytes: u64,
 }
 
@@ -714,6 +789,48 @@ impl Drop for WorkspaceCharge {
     }
 }
 
+impl EngineCharge {
+    /// An empty engine-level charge. Zero bytes does not touch the ledger,
+    /// so a store that decoded nothing holds nothing.
+    pub fn empty() -> Self {
+        Self { bytes: 0 }
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Reserve `bytes` of engine-level retained memory. Zero is
+    /// [`Self::empty`], the [`WorkspaceCharge::retain`] rule.
+    pub fn retain(bytes: u64) -> Result<Self> {
+        if bytes == 0 {
+            return Ok(Self::empty());
+        }
+        reaccount_engine(0, bytes)?;
+        Ok(Self { bytes })
+    }
+
+    /// Move this charge to `bytes`, on the engine account. A refusal
+    /// leaves the previous size.
+    pub fn resize(&mut self, bytes: u64) -> Result<()> {
+        if bytes == self.bytes {
+            return Ok(());
+        }
+        reaccount_engine(self.bytes, bytes)?;
+        self.bytes = bytes;
+        Ok(())
+    }
+}
+
+impl Drop for EngineCharge {
+    fn drop(&mut self) {
+        if self.bytes > 0 {
+            let _ = reaccount_engine(self.bytes, 0);
+            self.bytes = 0;
+        }
+    }
+}
+
 /// Current workspace bytes, high-water bytes, and pool tokens held.
 pub fn workspace_meter() -> Option<(u64, u64, u64)> {
     with_ledger(TokenLedger::meter)
@@ -729,7 +846,9 @@ pub fn available_headroom() -> Option<u64> {
         if state.sticky.is_some() {
             0
         } else {
-            ledger.capacity.saturating_sub(state.current_bytes)
+            ledger
+                .capacity
+                .saturating_sub(state.current_bytes.saturating_add(state.engine_bytes))
         }
     })
 }

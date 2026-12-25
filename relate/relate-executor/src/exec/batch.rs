@@ -87,6 +87,8 @@ use super::parallel::BatchSource;
 use super::pushdown::flatten_and_owned;
 use super::scope::{carry_scope_bindings, seed_is_scope_only};
 
+mod seek_answered;
+
 /// A single-candidate batch (e.g. a unique index point read) skips columnar
 /// `Chunk` construction and evaluates predicates directly on the `NodeId`
 /// (eliminating `Vec<Vec<Value>>`, `Vec<Column>`, and `Vec<String>` scratch
@@ -134,7 +136,7 @@ impl LazyNodeProps {
                 self.evaluated.get().map_or(&[][..], Vec::as_slice)
             }
         };
-        Ok(view.props_ok(want))
+        view.props_ok(want)
     }
 }
 
@@ -156,7 +158,7 @@ fn filter_batch(
     } else if batch.len() <= SMALL_BATCH_LIMIT {
         filter_small_batch(ctx, seed, plan, batch, surviving)?;
     } else {
-        let chunk = scan_chunk(ctx.graph, plan, batch);
+        let chunk = scan_chunk(ctx.graph, plan, batch)?;
         let indices = filter_chunk(ctx, seed, plan, &chunk, batch)?;
         surviving.extend(indices.into_iter().map(|idx| batch[idx]));
     }
@@ -181,12 +183,16 @@ fn filter_small_batch(
         match pred {
             BatchPred::Null { slot, is_null } => {
                 let key = &plan.keys[*slot];
-                active.retain(|&idx| {
+                let mut kept = Vec::with_capacity(active.len());
+                for idx in active {
                     let is_n = graph
-                        .node_prop_resolved(batch[idx], key)
+                        .node_prop_resolved(batch[idx], key)?
                         .is_none_or(|v| v.is_null());
-                    is_n == *is_null
-                });
+                    if is_n == *is_null {
+                        kept.push(idx);
+                    }
+                }
+                active = kept;
             }
             BatchPred::Cmp { slot, op, bound } => {
                 let bound_value = eval(graph, seed, bound, params)?;
@@ -197,7 +203,7 @@ fn filter_small_batch(
                 let key = &plan.keys[*slot];
                 let mut kept = Vec::with_capacity(active.len());
                 for idx in active {
-                    if let Some(val) = graph.node_prop_resolved(batch[idx], key) {
+                    if let Some(val) = graph.node_prop_resolved(batch[idx], key)? {
                         if !val.is_null()
                             && binary_pure(graph.cancel_token(), *op, val, bound_value.clone())?
                                 .truthy()
@@ -364,17 +370,24 @@ pub(super) fn prepare_zero_hop_batch<'a>(
     if batch_disabled() {
         return None;
     }
+    let [seed] = rows else {
+        return None;
+    };
+    let compiled = seek_answered::compiled_conjuncts(
+        path.nodes.first(),
+        conjuncts,
+        ctx.graph,
+        seed,
+        ctx.params,
+    );
     let plan = compile(
         rows,
         false,
         MatchMode::DifferentRelationships,
         std::slice::from_ref(path),
-        conjuncts,
+        &compiled,
         ctx.value_scope(),
     )?;
-    let [seed] = rows else {
-        return None;
-    };
     Some(ZeroHopBatchPlan {
         ctx,
         plan,
@@ -687,10 +700,16 @@ fn compile_pred(
     bytecode_pred()
 }
 
-/// The scan operator: one chunk over a batch of admitted candidates —
-/// one scratch column per predicate key, read through the store's canonical
-/// property accessor without materializing `Arc<Node>` bindings (REL8-3252).
-fn scan_chunk(graph: &ExecGraph<'_>, plan: &BatchPlan<'_>, batch: &[NodeId]) -> Chunk {
+/// The scan operator: one chunk over a batch of admitted candidates.
+/// The attached store answers the whole batch as typed columns where it
+/// can (ADR-0726); a decline or an absent store falls to the per-row read
+/// through the store's canonical property accessor, without materializing
+/// `Arc<Node>` bindings (REL8-3252).
+fn scan_chunk(graph: &ExecGraph<'_>, plan: &BatchPlan<'_>, batch: &[NodeId]) -> Result<Chunk> {
+    let names: Vec<String> = plan.keys.iter().map(|(name, _)| name.to_string()).collect();
+    if let Some(columns) = graph.node_scan_columns(&plan.keys, batch)? {
+        return Ok(Chunk::from_columns(&names, columns));
+    }
     let mut scratch: Vec<Vec<Value>> = plan
         .keys
         .iter()
@@ -698,12 +717,11 @@ fn scan_chunk(graph: &ExecGraph<'_>, plan: &BatchPlan<'_>, batch: &[NodeId]) -> 
         .collect();
     for &id in batch {
         for (key, column) in plan.keys.iter().zip(&mut scratch) {
-            column.push(graph.node_prop_resolved(id, key).unwrap_or(Value::Null));
+            column.push(graph.node_prop_resolved(id, key)?.unwrap_or(Value::Null));
         }
     }
-    let names: Vec<String> = plan.keys.iter().map(|(name, _)| name.to_string()).collect();
     let columns: Vec<Column> = scratch.iter().map(|c| Column::from_values(c)).collect();
-    Chunk::from_columns(&names, columns)
+    Ok(Chunk::from_columns(&names, columns))
 }
 
 /// The filter operator: the chunk's surviving rows, as a selection

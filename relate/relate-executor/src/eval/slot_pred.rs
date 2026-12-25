@@ -301,10 +301,10 @@ impl SlotPred {
         if self.is_id_only() {
             return Ok(self.op.matches_id(a, b));
         }
-        let Some(lhs) = read_operand_owned(graph, a, &self.lhs) else {
+        let Some(lhs) = read_operand_owned(graph, a, &self.lhs)? else {
             return Ok(false);
         };
-        let Some(rhs) = read_operand_owned(graph, b, &self.rhs) else {
+        let Some(rhs) = read_operand_owned(graph, b, &self.rhs)? else {
             return Ok(false);
         };
         eval_value_cmp(graph.cancel_token(), self.op, &lhs, &rhs)
@@ -348,12 +348,16 @@ fn read_operand_guarded<'g>(
 }
 
 #[inline]
-fn read_operand_owned(graph: &ExecGraph<'_>, id: NodeId, op: &SlotOperand) -> Option<Value> {
-    match op {
-        SlotOperand::Prop(key) => graph.node_prop_resolved(id, key),
+fn read_operand_owned(
+    graph: &ExecGraph<'_>,
+    id: NodeId,
+    op: &SlotOperand,
+) -> Result<Option<Value>> {
+    Ok(match op {
+        SlotOperand::Prop(key) => graph.node_prop_resolved(id, key)?,
         SlotOperand::Id => Some(Value::Int(id)),
         SlotOperand::Node | SlotOperand::ElementId => None,
-    }
+    })
 }
 
 #[inline]

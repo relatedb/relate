@@ -2,9 +2,9 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use relate_core::{CancelToken, Namespace, NodeId, RelId, Result, TransactionClock, Value};
+use relate_core::{CancelToken, Namespace, Node, NodeId, RelId, Result, TransactionClock, Value};
 use relate_planner::LogicalPlan;
 
 use crate::csv::CsvReader;
@@ -135,6 +135,25 @@ pub struct ExecGraph<'a> {
     query_threads: std::cell::OnceCell<usize>,
     /// ADR-0948: store-wide live transaction registry for SHOW/TERMINATE TRANSACTIONS.
     tx_registry: Option<&'a dyn relate_engine_api::TransactionRegistry>,
+    /// The current candidate chunk's whole-node prefetch
+    /// ([`Self::prefetch_nodes`]): one [`Self::nodes_batch`] for the chunk, so
+    /// a `properties(var)`/`keys(var)` item's single-id read hits this map
+    /// instead of a whole-node batch read per row. `None` = no prefetch active
+    /// (every single-id read falls through to the base). A cell like its
+    /// neighbours: single-threaded executor access.
+    prefetched_nodes: RefCell<Option<HashMap<NodeId, Option<Node>>>>,
+    /// The statement's engine-level store charge (ADR-0734 point 9): the
+    /// attached store's decoded-cache growth, drained once per batch off
+    /// its dirty gate and held as a [`relate_core::tokens::EngineCharge`]
+    /// — it raises the statement's working-set peak and pool
+    /// reservation, never a clause's per-operator peak, and it reports as
+    /// the statement's store working-set term. `None` until the first
+    /// batch moves the store's retained bytes; a no-op without a ledger.
+    /// Shared by reference with the parallel workers' views
+    /// ([`SharedReadView`](super::worker_view::SharedReadView)): a drain
+    /// any worker takes charges the one statement's term, and the last
+    /// view to drop releases it.
+    store_charge: std::sync::Arc<std::sync::Mutex<Option<relate_core::tokens::EngineCharge>>>,
 }
 
 impl<'a> ExecGraph<'a> {
@@ -347,6 +366,8 @@ impl<'a> ExecGraph<'a> {
             serving_store: std::cell::OnceCell::new(),
             query_threads: std::cell::OnceCell::new(),
             tx_registry: None,
+            prefetched_nodes: RefCell::new(None),
+            store_charge: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -883,6 +904,9 @@ mod read_projection_tests;
 mod scan_chunk_tests;
 #[cfg(test)]
 mod seek_merge_tests;
+mod store_charge;
+#[cfg(test)]
+mod store_charge_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

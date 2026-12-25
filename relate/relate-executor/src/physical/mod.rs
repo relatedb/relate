@@ -2,6 +2,8 @@
 
 mod compile;
 mod exec;
+#[cfg(test)]
+mod grouped_count_tests;
 mod plan;
 #[cfg(test)]
 mod tests;

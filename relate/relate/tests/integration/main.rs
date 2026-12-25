@@ -436,6 +436,8 @@ mod vector_quantization_type;
 mod vector_search_candidates;
 mod vector_search_empty_input;
 mod volatile_match_key;
+mod vortex_store_feature_gate;
+mod vortex_store_loader;
 mod vortex_store_open;
 mod wal_payload_limit;
 mod wire_text_streamed;

@@ -701,6 +701,20 @@ fn binding_arm_stream(
         labels: &p.labels,
     };
     if let Some(served) = or_union_candidates(v, conjuncts, &ctx) {
+        // The union answers its arms only: a sibling `id(v)` range conjunct
+        // is not part of it, and the id-range fallback below never runs once
+        // the union serves — so the range is applied to the union's ids here,
+        // the one candidate path that would otherwise answer a superset of
+        // it (the zero-hop batch chain drops the range conjuncts it believes
+        // the stream applies).
+        let served = match np
+            .labels_serve_by_name()
+            .then(|| extract_id_bounds(v, conjuncts, np.where_clause.as_ref(), graph, row, params))
+            .flatten()
+        {
+            Some(bounds) => served.retain_id_bounds(bounds),
+            None => served,
+        };
         return served
             .narrowed(graph, &p.labels, props)
             .map(CandidateStream::Ids);

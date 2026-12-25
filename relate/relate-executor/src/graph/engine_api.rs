@@ -38,6 +38,9 @@ impl GraphExport for Graph {
     fn node_at(&self, id: NodeId, ts: u64) -> Option<Node> {
         Graph::node_at(self, id, ts)
     }
+    fn node_at_full(&self, id: NodeId, ts: u64) -> Result<Option<Node>> {
+        Graph::node_full(self, id, ts)
+    }
     fn rel_at(&self, id: RelId, ts: u64) -> Option<Relationship> {
         Graph::rel_at(self, id, ts)
     }
@@ -103,6 +106,17 @@ impl GraphImport for Graph {
     }
     fn load_checkpoint_nodes(&self, nodes: &[Node]) -> Result<()> {
         Graph::load_checkpoint_nodes(self, nodes)
+    }
+    #[cfg(feature = "vortex-store")]
+    fn load_checkpoint_nodes_residual(&self, nodes: &[Node], promoted: &[String]) -> Result<()> {
+        Graph::load_checkpoint_nodes_residual(self, nodes, promoted)
+    }
+    #[cfg(feature = "vortex-store")]
+    fn import_node_part(
+        &self,
+        batches: &mut dyn Iterator<Item = Result<arrow::record_batch::RecordBatch>>,
+    ) -> Result<()> {
+        Graph::stage_node_part(self, batches)
     }
     fn load_checkpoint_rels(&self, rels: &[Relationship]) -> Result<()> {
         Graph::load_checkpoint_rels(self, rels)

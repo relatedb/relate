@@ -1,0 +1,324 @@
+# Vortex store paired A/B lane — REPORT-ONLY.
+#
+# What it measures: the Vortex property store against the default in-memory
+# store, through the one harness the feature is measured with everywhere else,
+# `scripts/vortex-ab.sh` (ADR-0734 point 8). Two sweeps:
+#   * `--paired` — the store-off versus store-on A/B over a generated
+#     parquet-wide checkpoint, one ratio row per probe with the read class and
+#     that class's bar (1.10x, 1.30x for a scattered cold single-id);
+#   * `--paired --against-main` — this branch's store-off CLI against the CLI
+#     built from `origin/main`, the store-off parity signal.
+# Then the Pokec scan/group-by probes q3, q9, q10 (label scan + property
+# predicate + group by a property), store-off versus store-on, reported as ns
+# per node.
+#
+# Why per PR: the store's numbers move with the executor/read paths it fronts,
+# so a regression is only visible in the same change that introduces it — a
+# nightly on main reports a delta after the fact. The lane triggers only on the
+# paths that can move those numbers (the harness, this file, the vortex_store
+# sources), so an ordinary engine PR never pays for it.
+#
+# Wall-clock budget (~2 h, `timeout-minutes` below): two cold release builds of
+# the `vortex-store,parquet` CLI dominate — ~30 min for this branch's CLI plus
+# ~30 min for the `origin/main` CLI `--against-main` builds in its own target
+# dir — with ~15 min per paired sweep and ~10 min for the Pokec probes. Third-
+# party deps are warm from the shared rust-cache `./.github/actions/setup-rust-ci`
+# restores; the workspace + Vortex crates recompile per change.
+#
+# Report-only by construction: every measurement step carries `continue-on-error`
+# so the check always concludes success and a slow ratio can never gate a PR.
+# A ratio past its bar prints `slow` in the row (the sqlite-gate rule); the
+# numbers survive as the job summary and the uploaded artifact.
+name: Vortex store paired A/B (report-only)
+
+on:
+  # On demand, plus PRs that can move the store's numbers. Engine paths are
+  # deliberately not triggers — this lane is not a gate and an ordinary PR
+  # must not pay for a two-hour measurement.
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "scripts/vortex-ab.sh"
+      - ".github/workflows/vortex-ab.yml"
+      - "relate/**/vortex_store.rs"
+      - "relate/**/vortex_store/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vortex-ab-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  paired-ab:
+    name: Paired A/B (report-only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    # Expensive and report-only: skip while a PR is a draft, run once it is
+    # ready (or on dispatch). A PR that opens ready runs immediately.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    env:
+      OUT: ${{ github.workspace }}/vortex-ab-out
+      # 200k nodes keeps two sweeps inside the budget on a hosted runner while
+      # still spanning ~24 of the store's 8192-row groups. The harness default
+      # (2M) is a quiet-box figure.
+      VORTEX_AB_NODES: "200000"
+      POKEC_NODES: "200000"
+      POKEC_RUNS: "5"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-rust-ci
+
+      # `--against-main` exports and builds `origin/main`, which a shallow PR
+      # checkout does not carry. One depth-1 fetch of main gives the commit and
+      # its tree; the build reads only those.
+      - name: Fetch origin/main for --against-main
+        continue-on-error: true
+        run: git fetch --no-tags --depth=1 origin "main:refs/remotes/origin/main"
+
+      # Built once here so both sweeps (their internal build is then a cached
+      # no-op) and the Pokec probes share the one binary.
+      - name: Build the release CLI (vortex-store, parquet)
+        id: build
+        continue-on-error: true
+        run: cargo build --release -p relate-cli --features vortex-store,parquet
+
+      - name: Pair
+        id: paired
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT/paired"
+          bash scripts/vortex-ab.sh --paired --nodes "$VORTEX_AB_NODES" \
+            >"$OUT/paired/report.txt" 2>"$OUT/paired/log.txt"
+
+      - name: Pair against main (store-off parity)
+        id: against_main
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT/against-main"
+          bash scripts/vortex-ab.sh --paired --against-main --nodes "$VORTEX_AB_NODES" \
+            >"$OUT/against-main/report.txt" 2>"$OUT/against-main/log.txt"
+
+      # The Pokec scan/group-by probes over the deterministic synthetic fixture
+      # (`testing/relate-test-support/src/pokec.rs`), store-off versus store-on,
+      # ns per node. The real SNAP soc-pokec data lives in the private
+      # `benchmarks/pokec` harness behind a ~13 GiB load and is not built here;
+      # the probe shapes are reproduced over the fixture instead.
+      - name: Pokec scan/group-by probes q3, q9, q10
+        id: pokec
+        continue-on-error: true
+        env:
+          BIN: ${{ github.workspace }}/target/release/relate
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT/pokec"
+          python3 - <<'PY'
+          import json, os, shutil, statistics, subprocess, tempfile
+
+          binary = os.environ["BIN"]
+          out = os.environ["OUT"]
+          nodes = int(os.environ["POKEC_NODES"])
+          runs = int(os.environ["POKEC_RUNS"])
+          report = os.path.join(out, "pokec", "report.md")
+
+          probes = [
+              ("q3", "MATCH (u:User) WHERE u.gender IS NOT NULL "
+                     "RETURN u.gender AS gender, count(*) AS users ORDER BY gender"),
+              ("q9", "MATCH (u:User) WHERE u.age >= 20 AND u.age <= 29 "
+                     "RETURN u.age AS age, count(*) AS users ORDER BY age"),
+              ("q10", "MATCH (u:User) WHERE u.registration IS NOT NULL "
+                      "RETURN substring(u.registration, 0, 4) AS year, count(*) AS users ORDER BY year"),
+          ]
+
+          env = {k: v for k, v in os.environ.items() if k != "RELATE_PREVIEW"}
+
+          def note(lines, text):
+              with open(report, "w") as handle:
+                  handle.write("\n".join(lines) + "\n")
+              print("\n".join(lines))
+
+          base = [
+              "#### Pokec scan/group-by probes — synthetic fixture",
+              "",
+              "Real SNAP soc-pokec data (1.63M users / 30.6M friendships) is **not built on this runner**:",
+              "it needs the private `benchmarks/pokec` harness and a ~13 GiB load. The q3/q9/q10 shapes run",
+              f"over the deterministic synthetic pokec fixture ({nodes:,} `:User` nodes) instead.",
+              "ns per node = median `execute_ms` x 10^6 / nodes, store-off vs store-on.",
+              "",
+          ]
+
+          store = os.path.join(out, "pokec", "store")
+          shutil.rmtree(store, ignore_errors=True)
+          create = (
+              f"UNWIND range(0, {nodes - 1}) AS i CREATE (:User {{id: i, "
+              "gender: CASE WHEN i % 2 = 0 THEN 'man' ELSE 'woman' END, "
+              "age: 1 + (i % 60), completion_percentage: i % 101, "
+              "registration: '200' + toString(i % 10) + '-04-03 00:00:00.0'})"
+          )
+          try:
+              subprocess.run(
+                  [binary, "query", create, "--database", store, "--snapshot-format", "parquet"],
+                  check=True, env=env, stdout=subprocess.DEVNULL,
+              )
+          except Exception as error:  # report-only: say so, do not fail the lane
+              note(base + [f"Could not generate the synthetic pokec store: `{error}`."])
+              raise SystemExit(0)
+
+          def execute(statement, store_on):
+              work = tempfile.mkdtemp(dir=os.path.join(out, "pokec"))
+              try:
+                  copy = os.path.join(work, "s")
+                  shutil.copytree(store, copy)
+                  # The statement on stdin, as `scripts/vortex-ab.sh` feeds every
+                  # probe: one statement per line, no argv limit.
+                  args = [binary, "query", "--database", copy,
+                          "--read-only", "--jsonl", "--timings"]
+                  if store_on:
+                      args.append("--vortex-store")
+                  proc = subprocess.run(args, check=True, env=env, capture_output=True,
+                                        text=True, input=statement + "\n")
+              finally:
+                  shutil.rmtree(work, ignore_errors=True)
+              for line in proc.stdout.splitlines():
+                  if not line.startswith("{"):
+                      continue
+                  obj = json.loads(line)
+                  timings = obj.get("timings")
+                  if isinstance(timings, dict) and "execute_ms" in timings:
+                      return float(timings["execute_ms"])
+              raise RuntimeError("no execute_ms line in the timed output")
+
+          lines = base + [
+              "| probe | nodes | off p50 ms | on p50 ms | off ns/node | on ns/node | on/off |",
+              "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+          ]
+          for name, statement in probes:
+              off, on = [], []
+              try:
+                  for round_no in range(runs):
+                      # Alternate the arm order each round so neither arm
+                      # systematically lands in a quieter window.
+                      for store_on in ([False, True] if round_no % 2 == 0 else [True, False]):
+                          (on if store_on else off).append(execute(statement, store_on))
+                  off_p50, on_p50 = statistics.median(off), statistics.median(on)
+                  ratio = on_p50 / off_p50 if off_p50 else float("nan")
+                  lines.append(
+                      f"| {name} | {nodes:,} | {off_p50:.3f} | {on_p50:.3f} | "
+                      f"{off_p50 * 1e6 / nodes:.1f} | {on_p50 * 1e6 / nodes:.1f} | {ratio:.2f}x |"
+                  )
+              except Exception as error:
+                  lines.append(f"| {name} | {nodes:,} | error: `{error}` | | | | |")
+          note(lines)
+          PY
+
+      # The report author's one job: never gates, always reports. Reads what the
+      # measurement steps wrote and never re-runs them.
+      - name: Report (job summary)
+        if: always()
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          PAIRED_OUTCOME: ${{ steps.paired.outcome }}
+          AGAINST_MAIN_OUTCOME: ${{ steps.against_main.outcome }}
+          POKEC_OUTCOME: ${{ steps.pokec.outcome }}
+        run: |
+          set -uo pipefail
+          summary="$GITHUB_STEP_SUMMARY"
+          {
+            echo "### Vortex store paired A/B (report-only)"
+            echo
+            echo "- **commit**: \`${GITHUB_SHA}\`${PR_HEAD:+ (PR head \`$PR_HEAD\`)}"
+            echo "- **runner class**: ubuntu-latest (hosted); $RUNNER_OS / $RUNNER_ARCH (\`$RUNNER_NAME\`)"
+            echo "- **nodes**: $VORTEX_AB_NODES; **budget**: ~2 h, dominated by two cold release builds"
+            echo "- **never a gate**: a ratio past its bar prints \`slow\`; this check always concludes success"
+            echo
+          } >>"$summary"
+
+          # Load stamps: the harness records the 1-minute load before every run
+          # and flags any run above load 13. Surface both, and shout when the
+          # measurements ran on a busy box.
+          load_lines="$(cat "$OUT"/paired/log.txt "$OUT"/against-main/log.txt 2>/dev/null | grep -E '1-min load|load warnings:|LOAD WARNING' || true)"
+          if printf '%s\n' "$load_lines" | grep -q 'LOAD WARNING'; then
+            echo "::warning::vortex-ab: a run's 1-min load exceeded 13 — ratios on a loaded shared runner are unreliable; read shapes, not absolutes"
+            {
+              echo "> **Load stamp above 13**: at least one run measured while the runner's 1-minute load"
+              echo "> exceeded 13. Shared-runner ratios there are unreliable — compare shapes across runs,"
+              echo "> not absolute times."
+              echo
+            } >>"$summary"
+          fi
+          if [ -n "$load_lines" ]; then
+            {
+              echo "<details><summary>Load stamp per run</summary>"
+              echo
+              echo '```'
+              printf '%s\n' "$load_lines"
+              echo '```'
+              echo
+              echo "</details>"
+              echo
+            } >>"$summary"
+          fi
+
+          emit_table() { # $1 = title, $2 = report path, $3 = step outcome
+            {
+              echo "#### $1"
+              echo
+              if [ "$3" != "success" ]; then
+                echo "_Step outcome: \`$3\` — see the run log and the artifact._"
+                echo
+                return
+              fi
+              if [ -s "$2" ]; then
+                echo '```'
+                cat "$2"
+                echo '```'
+              else
+                echo "_No report written._"
+              fi
+              echo
+            } >>"$summary"
+          }
+
+          if [ "$BUILD_OUTCOME" != "success" ]; then
+            {
+              echo "> **Build step outcome: \`$BUILD_OUTCOME\`** — the sweeps below could not run against a"
+              echo "> fresh CLI; read their own outcomes before trusting any table."
+              echo
+            } >>"$summary"
+          fi
+
+          emit_table "Paired A/B — store-off vs store-on (\`--paired\`)" "$OUT/paired/report.txt" "$PAIRED_OUTCOME"
+          emit_table "Store-off parity against main (\`--paired --against-main\`)" "$OUT/against-main/report.txt" "$AGAINST_MAIN_OUTCOME"
+
+          {
+            if [ "$POKEC_OUTCOME" != "success" ]; then
+              echo "#### Pokec scan/group-by probes — synthetic fixture"
+              echo
+              echo "_Step outcome: \`$POKEC_OUTCOME\` — see the run log and the artifact._"
+              echo
+            elif [ -s "$OUT/pokec/report.md" ]; then
+              cat "$OUT/pokec/report.md"
+              echo
+            else
+              echo "#### Pokec scan/group-by probes — synthetic fixture"
+              echo
+              echo "_No report written._"
+              echo
+            fi
+          } >>"$summary"
+
+      - name: Upload the artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: vortex-ab-report
+          path: vortex-ab-out/
+          retention-days: 30

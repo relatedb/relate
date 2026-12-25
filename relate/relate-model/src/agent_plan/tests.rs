@@ -10,9 +10,16 @@ use crate::wire::plan_test_fixtures::{plan_seek_wire_node, plan_wire_node};
 #[test]
 fn actual_renders_every_metric_group() {
     use crate::wire::{
-        PlanExpandIntoWire, PlanHashJoinWire, PlanInTxWire, PlanMemoWire, PlanVectorScanWire,
+        PlanExpandIntoWire, PlanHashJoinWire, PlanInTxWire, PlanMemoWire, PlanStorePushdownWire,
+        PlanVectorScanWire,
     };
     let metrics = PlanMetricsWire {
+        store: PlanStorePushdownWire {
+            filter_pushed: 20,
+            fold_pushed: 21,
+            zone_pruned: 22,
+            decoded_groups: 23,
+        },
         memo: Some(PlanMemoWire {
             probes: 1,
             ..PlanMemoWire::default()
@@ -77,6 +84,7 @@ fn actual_renders_every_metric_group() {
         expression_built_bytes: _,
         peak_working_set_bytes: _,
         reads: _,
+        store: _,
         phases: _,
         start: _,
         kernel: _,
@@ -123,6 +131,7 @@ fn actual_renders_every_metric_group() {
         "in_tx",
         "vector_scan",
         "fulltext_scan",
+        "store",
         "combine",
         "expand_into",
         "hash_join",
@@ -132,6 +141,15 @@ fn actual_renders_every_metric_group() {
     assert_eq!(
         actual["vector_scan"],
         json!({"value_scan": 7, "companion": 8, "filter_first": 6})
+    );
+    assert_eq!(
+        actual["store"],
+        json!({
+            "filter_pushed": 20,
+            "fold_pushed": 21,
+            "zone_pruned": 22,
+            "decoded_groups": 23,
+        })
     );
     assert_eq!(
         actual["fulltext_scan"],
@@ -187,6 +205,7 @@ fn actual_renders_every_metric_group() {
     for key in [
         "vector_scan",
         "fulltext_scan",
+        "store",
         "combine",
         "expand_into",
         "hash_join",

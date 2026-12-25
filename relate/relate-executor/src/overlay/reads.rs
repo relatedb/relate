@@ -2,6 +2,7 @@
 //! scratch deletion hides the element, a scratch copy answers for it, and
 //! otherwise the snapshot at `snapshot_ts` does.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use relate_core::{Node, NodeId, RelId, Relationship, Result, Value};
@@ -82,6 +83,18 @@ impl<T> ScratchAnswer<T> {
             Self::Snapshot => snapshot(),
         }
     }
+
+    /// [`Self::resolve`] for a snapshot arm that can fail — a property
+    /// read that decodes the attached store (ADR-0726). The scratch's
+    /// answers are infallible; only the snapshot read carries the typed
+    /// storage error.
+    fn resolve_result(self, deleted: T, snapshot: impl FnOnce() -> Result<T>) -> Result<T> {
+        match self {
+            Self::Deleted => Ok(deleted),
+            Self::Answered(answer) => Ok(answer),
+            Self::Snapshot => snapshot(),
+        }
+    }
 }
 
 /// The live label set for a node id — the states the node-label
@@ -141,7 +154,20 @@ impl ExecGraph<'_> {
 
     pub fn node(&self, id: NodeId) -> Option<Node> {
         self.node_prologue(id, |n| Some(n.clone()))
-            .resolve(None, || self.base.node_at(id, self.snapshot_ts()))
+            .resolve(None, || self.node_snapshot(id))
+    }
+
+    /// The snapshot arm of [`Self::node`]: the compact record with the attached
+    /// store's carried cells merged over a served row, so a promoted key the
+    /// loader stripped is answered by the store.
+    fn node_snapshot(&self, id: NodeId) -> Option<Node> {
+        if self.base.serving_store(self.snapshot_ts()).is_some() {
+            self.base
+                .node_full(id, self.snapshot_ts())
+                .expect("the attached store decodes a visible row")
+        } else {
+            self.base.node_at(id, self.snapshot_ts())
+        }
     }
 
     /// Existence check without materializing the node. The profiled hot path
@@ -326,9 +352,12 @@ impl ExecGraph<'_> {
         .resolve(None, || self.base.rel_stub_at(id, self.snapshot_ts()))
     }
 
-    pub fn node_prop(&self, id: NodeId, key: &str) -> Option<Value> {
+    pub fn node_prop(&self, id: NodeId, key: &str) -> Result<Option<Value>> {
         self.node_prologue(id, |n| n.properties().get(key).cloned())
-            .resolve(None, || self.base.node_prop_at(id, self.snapshot_ts(), key))
+            .resolve_result(None, || match self.base.interned_id(key) {
+                Some(kid) => self.node_prop_snapshot(id, kid),
+                None => Ok(None),
+            })
     }
 
     /// The plan token as this view must read it — the one rebase policy
@@ -374,12 +403,12 @@ impl ExecGraph<'_> {
         &self,
         id: NodeId,
         (name, token): &relate_names::NamedToken<PropKeyId>,
-    ) -> Option<Value> {
+    ) -> Result<Option<Value>> {
         name.with_str(|text| {
             self.node_prologue(id, |n| n.properties().get(text).cloned())
-                .resolve(None, || {
-                    self.prop_key_id_resolved(text, *token)
-                        .and_then(|kid| self.node_prop_snapshot(id, kid))
+                .resolve_result(None, || match self.prop_key_id_resolved(text, *token) {
+                    Some(kid) => self.node_prop_snapshot(id, kid),
+                    None => Ok(None),
                 })
         })
     }
@@ -393,7 +422,7 @@ impl ExecGraph<'_> {
         id: NodeId,
         key: &relate_names::NamedToken<PropKeyId>,
         want: &Value,
-    ) -> bool {
+    ) -> Result<bool> {
         let (name, token) = key;
         name.with_str(|text| {
             self.node_prologue(id, |n| {
@@ -401,17 +430,20 @@ impl ExecGraph<'_> {
                     .get(text)
                     .is_some_and(|v| v.eq_non_null(want))
             })
-            .resolve(false, || {
+            .resolve_result(false, || {
                 let Some(kid) = self.prop_key_id_resolved(text, *token) else {
-                    return false;
+                    return Ok(false);
                 };
                 let store = self.resolved_store().map(|store| store.as_ref());
-                self.base
-                    .node_prop_eq_row(store, id, self.snapshot_ts(), kid, want)
-                    .unwrap_or_else(|| {
-                        self.node_prop_snapshot(id, kid)
-                            .is_some_and(|stored| stored.eq_non_null(want))
-                    })
+                if let Some(hit) =
+                    self.base
+                        .node_prop_eq_row(store, id, self.snapshot_ts(), kid, want)
+                {
+                    return Ok(hit);
+                }
+                Ok(self
+                    .node_prop_snapshot(id, kid)?
+                    .is_some_and(|stored| stored.eq_non_null(want)))
             })
         })
     }
@@ -422,7 +454,7 @@ impl ExecGraph<'_> {
     /// per-read gate's resolution is not paid here. The seam's one
     /// resolution (`point_through`) answers: a declined key and a store
     /// miss both fall to the compact records.
-    fn node_prop_snapshot(&self, id: NodeId, kid: PropKeyId) -> Option<Value> {
+    fn node_prop_snapshot(&self, id: NodeId, kid: PropKeyId) -> Result<Option<Value>> {
         self.base.point_through(
             self.resolved_store().map(|store| store.as_ref()),
             self.snapshot_ts(),
@@ -441,31 +473,67 @@ impl ExecGraph<'_> {
         ids: &[NodeId],
         (name, token): &relate_names::NamedToken<PropKeyId>,
         out: &mut [Option<Value>],
-    ) {
+    ) -> Result<()> {
         relate_core::invariant_eq!(
             ids.len(),
             out.len(),
             "ids and out lengths must match for node_prop_batch"
         );
-        name.with_str(|text| {
+        let read = name.with_str(|text| {
             if self.has_write_overlay() {
                 for (i, &id) in ids.iter().enumerate() {
-                    out[i] = self.node_prop(id, text);
+                    out[i] = self.node_prop(id, text)?;
                 }
-                return;
+                return Ok(());
             }
-            if let Some(kid) = self.prop_key_id_resolved(text, *token) {
-                self.base.point_batch_through(
-                    self.resolved_store().map(|store| store.as_ref()),
-                    self.snapshot_ts(),
-                    ids,
-                    kid,
-                    out,
-                );
-            } else {
+            let Some(kid) = self.prop_key_id_resolved(text, *token) else {
                 out.fill(None);
+                return Ok(());
+            };
+            // The batch-first shape: the attached store answers the whole
+            // chunk as one typed column where it can; a decline or an
+            // absent store falls to the compact records, which answer the
+            // chunk under ONE read guard (`Graph::read_rows`) — a guard per
+            // row is what the point path costs, and a whole chunk must not
+            // pay it (the aggregate folds read a property per row of the
+            // population).
+            let store = self.resolved_store().map(|store| store.as_ref());
+            let ts = self.snapshot_ts();
+            match store {
+                Some(store) if store.carries(kid) => {
+                    // A single-id read is a point read: the lean cold leaf
+                    // read answers one cell without decoding its whole row
+                    // group, which a one-row gather would (the point-probe
+                    // shape).
+                    if ids.len() == 1 {
+                        out[0] = store.point(ts, ids[0], kid)?;
+                        return Ok(());
+                    }
+                    if let Some(column) = store.slice(ts, ids, kid)? {
+                        for (i, slot) in out.iter_mut().enumerate() {
+                            *slot = match column.value_at(i) {
+                                Value::Null => None,
+                                value => Some(value),
+                            };
+                        }
+                        return Ok(());
+                    }
+                    // The store's batched row read answers where the typed
+                    // column declined (a committed delta overlay): one row
+                    // group read per touched group, the delta's versions
+                    // merged per row — a point read per id would decode its
+                    // row group per candidate.
+                    self.base
+                        .point_batch_through(Some(store), ts, ids, kid, out)?;
+                }
+                _ => self.base.compact_prop_batch(ts, ids, kid, out),
             }
+            Ok(())
         });
+        // The batch's decode growth lands on the statement's store charge
+        // (ADR-0734 point 9), once per batch.
+        self.charge_store_batch()?;
+        read
     }
 
     /// Batched interned `RelTypeId` lookup for a morsel of committed
@@ -491,26 +559,27 @@ impl ExecGraph<'_> {
 
     /// [`Self::node_prop_batch`] for every key of `keys`, into the matching
     /// buffer of `outs` (each `ids.len()` long): the records are opened
-    /// once for the whole batch ([`Graph::point_batches_through`]).
+    /// once for the whole batch ([`Graph::point_batches_through`]), and the
+    /// attached store answers each key it carries with its typed column.
     pub(crate) fn node_prop_batches(
         &self,
         ids: &[NodeId],
         keys: &[relate_names::NamedToken<PropKeyId>],
         outs: &mut [Vec<Option<Value>>],
         home: &mut crate::graph::ViewScratch,
-    ) {
+    ) -> Result<()> {
         relate_core::invariant_eq!(keys.len(), outs.len(), "one out buffer per key");
         if self.has_write_overlay() {
             for (key, out) in keys.iter().zip(outs.iter_mut()) {
-                self.node_prop_batch(ids, key, out);
+                self.node_prop_batch(ids, key, out)?;
             }
-            return;
+            return Ok(());
         }
         let kids: Vec<Option<PropKeyId>> = keys
             .iter()
             .map(|(name, token)| name.with_str(|text| self.prop_key_id_resolved(text, *token)))
             .collect();
-        self.base.point_batches_through(
+        let read = self.base.point_batches_through(
             self.resolved_store().map(|store| store.as_ref()),
             self.snapshot_ts(),
             ids,
@@ -518,6 +587,10 @@ impl ExecGraph<'_> {
             outs,
             home,
         );
+        // The batch's decode growth lands on the statement's store charge
+        // (ADR-0734 point 9), once per batch.
+        self.charge_store_batch()?;
+        read
     }
 
     /// One property of `ids` gathered into a typed column
@@ -555,7 +628,7 @@ impl ExecGraph<'_> {
     fn with_packed_key<R>(
         &self,
         (name, token): &relate_names::NamedToken<PropKeyId>,
-        read: impl FnOnce(Option<&dyn crate::PropStore>, u64, PropKeyId) -> Option<R>,
+        read: impl FnOnce(Option<&dyn crate::graph::PropStore>, u64, PropKeyId) -> Option<R>,
     ) -> Option<R> {
         if self.has_write_overlay() {
             return None;
@@ -583,59 +656,111 @@ impl ExecGraph<'_> {
         })
     }
 
-    /// Vectorized range/comparison filter over `ids` and active bits in `mask`.
-    ///
-    /// When an uncommitted write overlay is present or the store declines, returns `None`
-    /// so callers fall back cleanly to `node_prop_batch` and exact Cypher 3VL evaluation.
-    pub(crate) fn node_filter_range(
-        &self,
-        ids: &[NodeId],
-        (name, token): &relate_names::NamedToken<PropKeyId>,
-        op: relate_ir::BinaryOp,
-        lit: &Value,
-        mask: &mut [u64],
-    ) -> Option<()> {
-        if self.has_write_overlay() {
-            return None;
+    /// The whole-node batch read (ADR-0726): the base graph's batch with
+    /// the attached store's carried cells merged over each served row. A
+    /// write overlay shadows the store, so each id is read through the
+    /// statement view instead. A single-id read the current chunk prefetched
+    /// ([`Self::prefetch_nodes`]) answers from that map, so a
+    /// `properties(var)`/`keys(var)` item pays no whole-node batch read per
+    /// row.
+    pub(crate) fn nodes_batch(&self, ids: &[NodeId]) -> Result<Vec<Option<Node>>> {
+        if ids.len() == 1 {
+            if let Some(node) = self.prefetched_node(ids[0]) {
+                return Ok(vec![node]);
+            }
         }
-        name.with_str(|text| {
-            let kid = self.prop_key_id_resolved(text, *token)?;
-            self.base.filter_range_through(
-                self.resolved_store().map(|store| store.as_ref()),
-                self.snapshot_ts(),
-                ids,
-                kid,
-                op,
-                lit,
-                mask,
-            )
-        })
+        self.nodes_batch_uncached(ids)
     }
 
-    /// Folds (min/max/count) over `ids` matching active bits in `mask`.
-    /// Declines (`None`) when an uncommitted write overlay is present or the store declines.
-    #[allow(dead_code)]
-    pub(crate) fn node_folds_masked(
+    /// Pre-read a candidate chunk's whole nodes in one whole-node batch read,
+    /// so the per-row `properties(var)`/`keys(var)` single-id reads hit this
+    /// chunk's map instead of a whole-node batch read each. A later chunk
+    /// replaces it.
+    pub(crate) fn prefetch_nodes(&self, ids: &[NodeId]) -> Result<()> {
+        if ids.is_empty() {
+            *self.prefetched_nodes.borrow_mut() = None;
+            return Ok(());
+        }
+        let nodes = self.nodes_batch_uncached(ids)?;
+        let map: HashMap<NodeId, Option<Node>> = ids.iter().copied().zip(nodes).collect();
+        *self.prefetched_nodes.borrow_mut() = Some(map);
+        Ok(())
+    }
+
+    /// The prefetched node at `id`, or `None` when the current chunk did not
+    /// prefetch it. `Some(None)` is the prefetched absent node — answered as a
+    /// miss, never a fall-through.
+    fn prefetched_node(&self, id: NodeId) -> Option<Option<Node>> {
+        self.prefetched_nodes
+            .borrow()
+            .as_ref()
+            .and_then(|map| map.get(&id))
+            .cloned()
+    }
+
+    /// The base whole-node batch read, bypassing the chunk map.
+    fn nodes_batch_uncached(&self, ids: &[NodeId]) -> Result<Vec<Option<Node>>> {
+        if self.has_write_overlay() {
+            return Ok(ids.iter().map(|&id| self.node(id)).collect());
+        }
+        let nodes = self.base.nodes_batch(self.snapshot_ts(), ids)?;
+        // The whole-node batch's decode growth lands on the statement's
+        // store charge (ADR-0734 point 9), once per batch.
+        self.charge_store_batch()?;
+        Ok(nodes)
+    }
+
+    /// The attached store's typed columns for one scan batch (ADR-0726):
+    /// the plan keys' interned ids resolved once, the store answering the
+    /// whole batch or declining. `Ok(None)` when a key was never resolved,
+    /// a write overlay shadows the store, or the store declines.
+    pub(crate) fn node_scan_columns(
+        &self,
+        keys: &[relate_names::NamedToken<PropKeyId>],
+        ids: &[NodeId],
+    ) -> Result<Option<Vec<crate::exec::chunk::Column>>> {
+        if self.has_write_overlay() {
+            return Ok(None);
+        }
+        let Some(store) = self.resolved_store() else {
+            return Ok(None);
+        };
+        let mut kids = Vec::with_capacity(keys.len());
+        for (name, token) in keys {
+            let Some(kid) = name.with_str(|text| self.prop_key_id_resolved(text, *token)) else {
+                return Ok(None);
+            };
+            kids.push(kid);
+        }
+        let columns = store.columns(self.snapshot_ts(), ids, &kids)?;
+        // The batch's decode growth lands on the statement's store charge
+        // (ADR-0734 point 9), once per batch — never per read.
+        self.charge_store_batch()?;
+        Ok(columns)
+    }
+
+    /// Evaluate the compiled predicate over `ids`, through the attached
+    /// store's mask pushdown (ADR-0726); `consts` are the program's resolved
+    /// row-invariant bounds. `false` when a write overlay shadows the store
+    /// or the store declines; the caller then runs the row evaluator.
+    pub(crate) fn node_filter(
         &self,
         ids: &[NodeId],
-        mask: &[u64],
-        (name, token): &relate_names::NamedToken<PropKeyId>,
-        wants: &[crate::graph::PropFold],
-    ) -> Option<Vec<Value>> {
+        code: &crate::eval::bytecode::NodeBytecode,
+        consts: &[Value],
+        mask: &mut crate::eval::bytecode::SelectionMask,
+    ) -> Result<bool> {
         if self.has_write_overlay() {
-            return None;
+            return Ok(false);
         }
-        name.with_str(|text| {
-            let kid = self.prop_key_id_resolved(text, *token)?;
-            self.base.folds_masked_through(
-                self.resolved_store().map(|store| store.as_ref()),
-                self.snapshot_ts(),
-                ids,
-                mask,
-                kid,
-                wants,
-            )
-        })
+        let Some(store) = self.resolved_store() else {
+            return Ok(false);
+        };
+        let answered = store.filter(self.snapshot_ts(), ids, code, consts, mask)?;
+        // The pushed filter's decode growth lands on the statement's store
+        // charge (ADR-0734 point 9), once per batch.
+        self.charge_store_batch()?;
+        Ok(answered)
     }
 
     /// True when every node active in `mask` has a non-null value for `prop`
@@ -645,13 +770,13 @@ impl ExecGraph<'_> {
         ids: &[NodeId],
         mask: &crate::eval::bytecode::SelectionMask,
         (name, token): &relate_names::NamedToken<PropKeyId>,
-    ) -> bool {
+    ) -> Result<bool> {
         if self.has_write_overlay() {
-            return false;
+            return Ok(false);
         }
-        name.with_str(|text| {
+        let proof = name.with_str(|text| {
             let Some(kid) = self.prop_key_id_resolved(text, *token) else {
-                return false;
+                return Ok(false);
             };
             self.base.all_masked_prop_non_null_through(
                 self.resolved_store().map(|store| store.as_ref()),
@@ -660,31 +785,11 @@ impl ExecGraph<'_> {
                 mask,
                 kid,
             )
-        })
-    }
-
-    /// Grouped frequency counts over `ids` matching active bits in `mask`.
-    /// Declines (`None`) when an uncommitted write overlay is present or the store declines.
-    #[allow(dead_code)]
-    pub(crate) fn node_grouped_counts_masked(
-        &self,
-        ids: &[NodeId],
-        mask: &[u64],
-        (name, token): &relate_names::NamedToken<PropKeyId>,
-    ) -> Option<Vec<(Value, u64)>> {
-        if self.has_write_overlay() {
-            return None;
-        }
-        name.with_str(|text| {
-            let kid = self.prop_key_id_resolved(text, *token)?;
-            self.base.grouped_counts_masked_through(
-                self.resolved_store().map(|store| store.as_ref()),
-                self.snapshot_ts(),
-                ids,
-                mask,
-                kid,
-            )
-        })
+        });
+        // The batched non-null proof's decode growth lands on the
+        // statement's store charge (ADR-0734 point 9), once per batch.
+        self.charge_store_batch()?;
+        proof
     }
 
     /// [`Self::node_prop_resolved`] for a relationship.
@@ -726,11 +831,21 @@ impl ExecGraph<'_> {
     ) -> Result<bool> {
         self.node_prologue(id, |n| check(ScanNode::Scratch(n)))
             .resolve(Ok(false), || {
-                self.base
-                    .with_visible_node(id, self.snapshot_ts(), |live| {
-                        check(ScanNode::Live(live, self.base.interner()))
-                    })
-                    .unwrap_or(Ok(false))
+                // A serving store strips the promoted keys from the compact
+                // record: read the merged whole node so the predicate sees
+                // them. Store-off keeps the borrowed live record.
+                if self.base.serving_store(self.snapshot_ts()).is_some() {
+                    match self.base.node_full(id, self.snapshot_ts())? {
+                        Some(node) => check(ScanNode::Scratch(&node)),
+                        None => Ok(false),
+                    }
+                } else {
+                    self.base
+                        .with_visible_node(id, self.snapshot_ts(), |live| {
+                            check(ScanNode::Live(live, self.base.interner()))
+                        })
+                        .unwrap_or(Ok(false))
+                }
             })
     }
 
@@ -739,9 +854,9 @@ impl ExecGraph<'_> {
             .resolve(None, || self.base.rel_prop_at(id, self.snapshot_ts(), key))
     }
 
-    pub fn node_prop_keys(&self, id: NodeId) -> Vec<String> {
+    pub fn node_prop_keys(&self, id: NodeId) -> Result<Vec<String>> {
         self.node_prologue(id, |n| n.properties().keys().cloned().collect())
-            .resolve(Vec::new(), || {
+            .resolve_result(Vec::new(), || {
                 self.base.node_prop_keys_at(id, self.snapshot_ts())
             })
     }

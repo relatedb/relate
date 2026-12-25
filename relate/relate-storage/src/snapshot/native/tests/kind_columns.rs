@@ -191,7 +191,7 @@ fn the_walk_route_counts_what_the_counters_count() {
     }
     let ts = apply_commit(&graph);
     let ids = graph.all_node_ids_at(ts);
-    let walked = super::super::coalesce::walk_counts(&graph, ts, Kind::Node, &ids);
+    let walked = super::super::coalesce::walk_counts(&graph, ts, Kind::Node, &ids).unwrap();
     assert_eq!(
         GraphExport::global_property_counts(&graph, EntityKind::Node).unwrap(),
         walked

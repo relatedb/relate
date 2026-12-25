@@ -60,7 +60,12 @@ pub(super) fn walk_statement<'a>(
         run_part,
     };
     let result = walk.run(1, seeds, ExecScope::default())?;
+    // The statement's closing store-charge drain (ADR-0734 point 9): the
+    // last batches' decode growth is charged before the ledger settles, so
+    // no byte the statement's reads caused is left for the next one.
+    graph.charge_store_batch()?;
     report_statement_memos(graph, sink);
+    report_statement_store(graph, sink);
     Ok(result)
 }
 
@@ -153,6 +158,18 @@ impl StageWalk<'_> {
 fn report_statement_memos(graph: &ExecGraph<'_>, sink: Option<&dyn PlanMetricsSink>) {
     if let Some(sink) = sink {
         sink.record_statement_memos(graph.construct_memo_record());
+    }
+}
+
+/// Hand the statement's engine-level store working set (ADR-0734 point 9)
+/// to the PROFILE sink once the statement finished: the attached store's
+/// decoded-cache growth the statement's batches charged. It belongs to no
+/// operator — the caches outlive the clause that first touched a group —
+/// so the root carries it. A non-PROFILE statement has no sink and reads
+/// nothing.
+fn report_statement_store(graph: &ExecGraph<'_>, sink: Option<&dyn PlanMetricsSink>) {
+    if let Some(sink) = sink {
+        sink.record_statement_store(graph.store_working_set_bytes());
     }
 }
 

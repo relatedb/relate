@@ -153,7 +153,8 @@ pub(crate) fn profile_result(
     let tree = plan_node::profiled_tree(plan, Some(&metrics.collected()), stats)
         .with_statement_echo(statement_echo)
         .with_statement_memos(metrics.statement_memos())
-        .with_statement_peak(relate_core::tokens::current_statement_peak_working_set_bytes());
+        .with_statement_peak(relate_core::tokens::current_statement_peak_working_set_bytes())
+        .with_statement_store(metrics.statement_store_bytes());
     statement.extend(result.take_run_notifications());
     // ADR-0363: the list derives from the same profiled tree, so the
     // PROFILE-only `EstimationMiss` (stamped beside the metrics) rides it;

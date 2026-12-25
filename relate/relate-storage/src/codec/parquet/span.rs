@@ -116,7 +116,7 @@ pub(super) enum IdSource {
 }
 
 impl IdSource {
-    fn ids(&mut self, batch: &RecordBatch) -> Result<Int64Array> {
+    pub(super) fn ids(&mut self, batch: &RecordBatch) -> Result<Int64Array> {
         match self {
             Self::Windowed(window) => window.ids(batch),
             Self::Unchecked => non_null_id_column(batch),
@@ -460,7 +460,7 @@ mod tests {
             .lock()
             .unwrap()
             .push((current.id(), current.name().unwrap_or_default().to_owned()));
-        crate::codec::parquet::load::wide_node_rows(graph, admission, batch, ids, decoded)
+        crate::codec::parquet::load::wide_node_rows(graph, admission, batch, ids, decoded, None)
     }
 
     #[test]

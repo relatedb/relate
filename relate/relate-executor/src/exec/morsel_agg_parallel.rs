@@ -202,7 +202,7 @@ pub(super) fn for_each_admitted_anchor_degree(
         return Ok(AnchorBatchOutcome::Admitted);
     }
     if let Some(prop) = require_non_null {
-        if !ctx.graph.all_masked_prop_non_null(batch, &mask, prop) {
+        if !ctx.graph.all_masked_prop_non_null(batch, &mask, prop)? {
             return Ok(AnchorBatchOutcome::Vetoed);
         }
     }

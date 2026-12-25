@@ -264,6 +264,9 @@ impl GraphExport for CheckpointCut<'_> {
     fn node_at(&self, id: NodeId, _ts: u64) -> Option<Node> {
         self.graph.node_at(id, self.snapshot_ts)
     }
+    fn node_at_full(&self, id: NodeId, _ts: u64) -> Result<Option<Node>> {
+        self.graph.node_at_full(id, self.snapshot_ts)
+    }
     fn rel_at(&self, id: RelId, _ts: u64) -> Option<Relationship> {
         self.graph.rel_at(id, self.snapshot_ts)
     }

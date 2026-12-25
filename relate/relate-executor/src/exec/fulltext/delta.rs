@@ -231,7 +231,7 @@ fn text_fits(
     for property in &detail.properties {
         graph.cancel_tick()?;
         let named = relate_names::unresolved(relate_names::SmallName::from_name(property));
-        graph.node_prop_batch(ids, &named, &mut values);
+        graph.node_prop_batch(ids, &named, &mut values)?;
         for (total, value) in bytes.iter_mut().zip(values.iter_mut()) {
             *total += value.take().as_ref().map_or(0, Analyzer::value_text_bytes);
         }

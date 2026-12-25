@@ -184,7 +184,7 @@ fn default_run(
         survivors.into_sorted_rows().into_iter().map(|(id, _)| id),
         &mut top,
         |_| Ok(()),
-        |id| Some(cosine_score(built.exact(q, id as usize))),
+        |id| Ok(Some(cosine_score(built.exact(q, id as usize)))),
         |_| Ok(true),
     )
     .expect("the sweep's folds are infallible: no filters, no cancellation");

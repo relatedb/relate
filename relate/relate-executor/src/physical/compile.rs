@@ -197,6 +197,61 @@ fn compile_case_b(
         base_op
     };
 
+    // A single row-count projection lowers to the count operator: it folds
+    // the scan's chunks through the serving store under the filter's pushed
+    // predicate, reusing the compiled `NodeBytecode` above and the aggregate
+    // accumulator, so no second predicate compiler or aggregate evaluator is
+    // born. Any other aggregate shape keeps declining in the projection loop.
+    if items.len() == 1 && is_row_count(&items[0].expr, node_var) {
+        let column = items[0].output_name(0);
+        let mut root = PhysicalOp::Count {
+            input: Box::new(filtered_op),
+        };
+        if skip_cnt > 0 || limit_cnt.is_some() {
+            root = PhysicalOp::Limit {
+                input: Box::new(root),
+                skip: skip_cnt,
+                limit: limit_cnt,
+            };
+        }
+        return Some(PhysicalPlan {
+            columns: vec![column].into(),
+            root,
+            pattern_prop_params: pattern_prop_params.into_boxed_slice(),
+        });
+    }
+
+    // A grouped row count — one supported grouping key (`n.k` or `id(n)`)
+    // beside `count(*)`/`count(n)` — lowers to the grouped count operator:
+    // each chunk folds through the serving store's pushed aggregate fold and
+    // the rows a store decline leaves count through the accumulate seat.
+    if let Some((key, key_first)) = grouped_count_key(items, node_var) {
+        let columns: Vec<String> = items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| item.output_name(i))
+            .collect();
+        if columns[0] != columns[1] {
+            let mut root = PhysicalOp::GroupedCount {
+                input: Box::new(filtered_op),
+                key,
+                key_first,
+            };
+            if skip_cnt > 0 || limit_cnt.is_some() {
+                root = PhysicalOp::Limit {
+                    input: Box::new(root),
+                    skip: skip_cnt,
+                    limit: limit_cnt,
+                };
+            }
+            return Some(PhysicalPlan {
+                columns: columns.into(),
+                root,
+                pattern_prop_params: pattern_prop_params.into_boxed_slice(),
+            });
+        }
+    }
+
     let mut phys_items = Vec::with_capacity(items.len());
     let mut columns = Vec::with_capacity(items.len());
     for (i, it) in items.iter().enumerate() {
@@ -479,6 +534,52 @@ fn slot_bindings(node_var: Option<&SmallName>) -> Box<[(Box<str>, u16)]> {
         || Box::new([]) as Box<[(Box<str>, u16)]>,
         |nv| Box::new([(nv.to_string().into_boxed_str(), 0)]),
     )
+}
+
+/// The grouped row count's shape: one supported grouping key — a carried
+/// property of the matched node (`n.k`) or its id (`id(n)`) — beside one
+/// `count(*)`/`count(n)`, and whether the key is the first output column.
+fn grouped_count_key(
+    items: &[relate_ir::Projection],
+    node_var: Option<&SmallName>,
+) -> Option<(PhysicalExpr, bool)> {
+    let [a, b] = items else {
+        return None;
+    };
+    let (key_item, count_first) = if is_row_count(&a.expr, node_var) {
+        (b, true)
+    } else if is_row_count(&b.expr, node_var) {
+        (a, false)
+    } else {
+        return None;
+    };
+    let key = lower_node_expr(&key_item.expr, node_var);
+    match key {
+        PhysicalExpr::NodeProp { .. } | PhysicalExpr::NodeId(0) => {
+            // The key must be the scanned slot's own read; `key_first` names
+            // the count's position, so the key's is its negation.
+            Some((key, !count_first))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a projection item is the node-row count the physical engine folds:
+/// `count(*)`, or `count(v)` naming the matched node variable. A property count
+/// (`count(n.k)`), a `DISTINCT` count, or any other aggregate is not a row
+/// count and declines to the interpreter.
+fn is_row_count(expr: &Expr, node_var: Option<&SmallName>) -> bool {
+    match expr {
+        Expr::CountStar => true,
+        Expr::Function {
+            name,
+            distinct: false,
+            args,
+        } if *name == "count" => {
+            matches!(args.as_slice(), [Expr::Variable(v)] if node_var.is_some_and(|nv| nv == v))
+        }
+        _ => false,
+    }
 }
 
 fn lower_node_expr(expr: &Expr, node_var: Option<&SmallName>) -> PhysicalExpr {

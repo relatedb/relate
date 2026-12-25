@@ -23,8 +23,10 @@ parquet = ["dep:arrow", "dep:parquet", "dep:bytes"]
 rkyv-codec = ["dep:rkyv", "dep:lz4_flex", "dep:indexmap"]
 # EXPERIMENTAL, default off (ADR-0703): the Vortex snapshot codec's shard
 # byte serialization (ADR-0665/0677) — the encode/decode pair installed
-# into the shard-codec registry, with the Vortex dependency it needs.
-vortex-store = ["dep:vortex"]
+# into the shard-codec registry, with the Vortex dependency it needs — and
+# the Parquet loader's column-batch hook (ADR-0734 point 2), whose Arrow
+# batch type the engine contract carries under the same feature.
+vortex-store = ["dep:vortex", "relate-engine-api/vortex-store"]
 [dependencies]
 relate-catalog = { workspace = true }
 # The built-in markdown vault codec (ADR-0877), linked as the folder host serves it.

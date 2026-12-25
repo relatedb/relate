@@ -7,7 +7,7 @@
 //! thread-safe fields into [`SharedReadView`], which workers materialize into
 //! independent stack-local [`ExecGraph`] views.
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::Arc;
 
 use relate_core::{CancelToken, TransactionClock};
@@ -36,6 +36,11 @@ pub(crate) struct SharedReadView<'a> {
     transaction_clock: Option<TransactionClock>,
     serving_store: Option<Arc<dyn PropStore>>,
     query_threads: usize,
+    /// The statement's one engine-level store charge (ADR-0734 point 9),
+    /// shared with the coordinator's view: a worker's batch drain charges
+    /// the same statement term, and the coordinator's view — which outlives
+    /// every worker — releases it.
+    store_charge: Arc<std::sync::Mutex<Option<relate_core::tokens::EngineCharge>>>,
 }
 
 const _: () = {
@@ -74,6 +79,8 @@ impl<'a> SharedReadView<'a> {
             serving_store,
             query_threads: OnceCell::from(self.query_threads),
             tx_registry: None,
+            prefetched_nodes: RefCell::new(None),
+            store_charge: Arc::clone(&self.store_charge),
         }
     }
 }
@@ -101,6 +108,7 @@ impl<'a> ExecGraph<'a> {
             transaction_clock: self.transaction_clock,
             serving_store,
             query_threads: self.query_threads(),
+            store_charge: Arc::clone(&self.store_charge),
         })
     }
 

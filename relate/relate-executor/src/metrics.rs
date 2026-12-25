@@ -142,6 +142,55 @@ delta_counters! {
     }
 }
 
+delta_counters! {
+    merge
+    /// The attached columnar store's engagement facts for one clause
+    /// (ADR-0734): the batches its pushed predicate and its pushed fold
+    /// answered, the row groups its zone maps pruned whole before any
+    /// column read, and the group columns it decoded. The store counts
+    /// them on its own atomics — the same store instance a statement
+    /// reads from — so the clause's figures are the snapshot delta the
+    /// clause tick takes; zero on every clause the store did not serve
+    /// (no attached store, a write overlay, a declined shape). The wire
+    /// keys are `StoreFilterPushed`, `StoreFoldPushed`, `StoreZonePruned`
+    /// and `StoreDecodedGroups` (`plan_keys::STORE_GROUP_KEYS`).
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct StorePushdownCounters: u64 {
+        /// Predicate batches the store answered from its encoded group
+        /// columns — the pushdown engagements, never the declined ones.
+        filter_pushed,
+        /// Aggregate batches the store answered from its row-group
+        /// statistics and encoded columns.
+        fold_pushed,
+        /// Row groups a zone map pruned whole, before any column read —
+        /// the pushed predicate's and the equality seek's.
+        zone_pruned,
+        /// Group columns the store decoded (one per touched `(part,
+        /// group, key)`, plus the label lists) — the cache's fill rate.
+        decoded_groups,
+    }
+}
+
+impl StorePushdownCounters {
+    /// The four counts in `plan_keys::STORE_GROUP_KEYS`' order (filter
+    /// pushed, fold pushed, zone pruned, decoded groups) — the values the
+    /// wire emitter pairs with that one key table.
+    pub fn counters(&self) -> [u64; 4] {
+        [
+            self.filter_pushed,
+            self.fold_pushed,
+            self.zone_pruned,
+            self.decoded_groups,
+        ]
+    }
+
+    /// Whether the store engaged the clause — the group's one presence
+    /// rule: the wire emits its keys only when one of the four moved.
+    pub fn ran(&self) -> bool {
+        self.counters().iter().any(|&count| count > 0)
+    }
+}
+
 /// The re-arrival rule's shared expansion budget across one frontier run
 /// (the ADR-0395 fixed-constant family, like the runner's
 /// `FRONTIER_WALK_BUDGET`): a fixed constant, no ambient knob — the
@@ -654,6 +703,11 @@ pub struct ClauseMetricsRecord {
     /// The store-read mix (LABS-369) behind the operator's `Db Hits`
     /// total: hops vs neighbor walks vs node reads.
     pub reads: StoreReads,
+    /// The attached columnar store's engagement facts (ADR-0734): the
+    /// pushed predicate's and fold's answered batches, the zone-map
+    /// pruned groups and the decoded group columns — the snapshot delta
+    /// over the clause's arm, all zeros when no store served it.
+    pub store: StorePushdownCounters,
     /// The clause's inclusive phase times (LABS-448): the seek (candidate
     /// resolution and checks) and the walk (relationship traversal),
     /// stamped only while a PROFILE statement's arm runs — a non-PROFILEd
@@ -744,6 +798,16 @@ pub trait PlanMetricsSink {
     /// statement finished (ADR-0654 §3): they belong to no one operator,
     /// so the consumer attaches them at the plan root.
     fn record_statement_memos(&self, record: StatementMemoRecord);
+
+    /// The statement's engine-level store working set, reported once when
+    /// the statement finished (ADR-0734 point 9): the attached store's
+    /// decoded-cache growth the statement's batches charged. The caches
+    /// outlive any one clause, so the figure belongs to no operator and the
+    /// consumer attaches it at the plan root. Sinks that do not carry
+    /// statement-level figures keep the no-op default.
+    fn record_statement_store(&self, store_bytes: u64) {
+        let _ = store_bytes;
+    }
 }
 
 #[cfg(test)]

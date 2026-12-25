@@ -24,6 +24,9 @@ pub(crate) struct ProfileMetrics {
     /// The statement's constructor-memo facts (ADR-0654 §3), reported once
     /// at the statement's end and attached at the plan root.
     statement_memos: RefCell<StatementMemoRecord>,
+    /// The statement's engine-level store working set (ADR-0734 point 9),
+    /// reported once at the statement's end and attached at the plan root.
+    statement_store_bytes: std::cell::Cell<u64>,
 }
 
 impl ProfileMetrics {
@@ -31,6 +34,7 @@ impl ProfileMetrics {
         Self {
             collected: RefCell::new(BTreeMap::new()),
             statement_memos: RefCell::new(StatementMemoRecord::default()),
+            statement_store_bytes: std::cell::Cell::new(0),
         }
     }
 
@@ -38,6 +42,13 @@ impl ProfileMetrics {
     /// all zeros when no constructor memo was probed.
     pub(crate) fn statement_memos(&self) -> StatementMemoRecord {
         *self.statement_memos.borrow()
+    }
+
+    /// The statement's engine-level store working set (ADR-0734 point 9):
+    /// the decoded-cache growth its batches charged, `0` when the attached
+    /// store grew none.
+    pub(crate) fn statement_store_bytes(&self) -> u64 {
+        self.statement_store_bytes.get()
     }
 
     /// The collected entries, `(stage, part, clause)` keyed — the
@@ -55,5 +66,9 @@ impl PlanMetricsSink for ProfileMetrics {
 
     fn record_statement_memos(&self, record: StatementMemoRecord) {
         *self.statement_memos.borrow_mut() = record;
+    }
+
+    fn record_statement_store(&self, store_bytes: u64) {
+        self.statement_store_bytes.set(store_bytes);
     }
 }

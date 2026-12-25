@@ -37,6 +37,7 @@ pub(crate) use profiling::{
 pub(crate) mod agg_fold;
 pub(crate) mod aggregate;
 pub(crate) mod batch;
+mod batch_props;
 pub(crate) mod batch_tail;
 pub(crate) mod bulk;
 pub(crate) mod call;
@@ -128,12 +129,17 @@ mod morsel_agg_parallel;
 #[cfg(test)]
 mod morsel_agg_parallel_tests;
 mod morsel_agg_single_node;
+#[cfg(feature = "vortex-store")]
+mod morsel_agg_store_fold;
 mod morsel_agg_top_k;
 mod morsel_agg_types;
 mod morsel_agg_varlen;
 mod morsel_agg_zero_hop;
 mod morsel_agg_zero_hop_cartesian;
 mod morsel_agg_zero_hop_grouped;
+mod morsel_agg_zero_hop_kinds;
+pub(crate) use morsel_agg_types::{open_group, AggAccum, SingleScalarIndex};
+pub(crate) use morsel_agg_zero_hop_grouped::TableStorage;
 pub(crate) mod morsel_cross_filter;
 pub(crate) mod morsel_node_filter;
 pub(crate) mod morsel_pipeline;

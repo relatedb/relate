@@ -34,10 +34,18 @@ impl Graph {
             return Some(Vec::new());
         };
 
-        match EqualityRoute::choose(
-            self.range_serves_pair(lid, kid),
-            Self::values_postings_serve(std::slice::from_ref(value)),
-        ) {
+        // The one canonical route decision (ADR-0614, ADR-0734): a key the
+        // attached store carries is promoted out of the compact records, so
+        // the declared and lazy postings — built from those records — cannot
+        // see it and the route falls to the store arm and the scan. Reading
+        // the shared decider keeps this seek from re-deriving the promotion
+        // rule the by-map arm (`node_candidates`) already applies.
+        let route = self.values_equality_route(
+            std::slice::from_ref(&label.to_string()),
+            key,
+            std::slice::from_ref(value),
+        );
+        match route {
             EqualityRoute::Declared => self.recheck_pair(lid, kid, value, ts, cap, |walk| {
                 self.range_equality_each(lid, kid, value, |id| walk.visit(id))
             }),
@@ -77,7 +85,13 @@ impl Graph {
         cap: Option<usize>,
     ) -> Option<Vec<NodeId>> {
         if allow {
-            self.prop_store_equality(&[label], key, std::slice::from_ref(value), ts, cap)
+            self.prop_store_equality(
+                &[label.to_string()],
+                key,
+                std::slice::from_ref(value),
+                ts,
+                cap,
+            )
         } else {
             None
         }

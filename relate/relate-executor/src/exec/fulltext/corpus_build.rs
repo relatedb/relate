@@ -371,7 +371,7 @@ fn build_chunk_nodes(
     let mut values = vec![None; ids.len()];
     for chunk in chunks.iter_mut() {
         let named = relate_names::unresolved(relate_names::SmallName::from_name(&chunk.property));
-        graph.node_prop_batch(ids, &named, &mut values);
+        graph.node_prop_batch(ids, &named, &mut values)?;
         for (slot, value) in values.iter().enumerate() {
             graph.cancel_tick()?;
             // The batch read answers None for an absent property AND for

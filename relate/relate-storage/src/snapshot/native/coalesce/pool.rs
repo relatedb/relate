@@ -90,6 +90,7 @@ pub(super) fn map_ordered<T: Send, E: Send>(
 
 /// [`map_ordered`] for work that cannot fail: every result, in index order.
 /// No task fails, so none is skipped.
+#[cfg(test)]
 pub(super) fn map_all<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
     map_ordered(count, |index| {
         Ok::<_, std::convert::Infallible>(work(index))

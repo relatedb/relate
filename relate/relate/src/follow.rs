@@ -341,15 +341,6 @@ pub(crate) fn reload(shared: &Shared) -> Result<()> {
         &admission,
     )?;
     crate::check_loaded_graph(&graph)?;
-    // ADR-0703: a reload builds a fresh graph — the resolved opt-in
-    // re-attaches the store here, or the banner's attached claim would
-    // silently stop being true after the first gap the follower reloads
-    // through. The quiescence is the reload's own (queries keep reading
-    // the installed graph until the swap). A refusal degrades —
-    // [`reattach_resolved_store`] owns that policy and its note.
-    if let Some(note) = crate::open::reattach_resolved_store(&graph, shared.resolved.vortex_store) {
-        eprintln!("note: {note}");
-    }
     // The reload re-applies the committed schema (ADR-0649): the file
     // may have changed while following, and the reloaded graph carries
     // only the checkpointed state. The facts run against the replacement

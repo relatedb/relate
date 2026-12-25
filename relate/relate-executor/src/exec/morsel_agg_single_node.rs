@@ -194,7 +194,7 @@ fn for_each_single_node_group(
         let chunk_len = chunk_ids.len();
         for (k_idx, key) in key_specs.iter().enumerate() {
             if let KeySpec::NodeProp(_, prop) = key {
-                graph.node_prop_batch(chunk_ids, prop, &mut prop_bufs[k_idx][..chunk_len]);
+                graph.node_prop_batch(chunk_ids, prop, &mut prop_bufs[k_idx][..chunk_len])?;
             }
         }
         for (i, node_id) in chunk_ids.iter().enumerate() {
@@ -301,7 +301,7 @@ pub(super) fn for_each_grouped_node_degree(
         id_buf.clear();
         id_buf.extend(chunk.iter().map(|&(id, _)| id));
         for (prop, buf) in props.iter().zip(&mut prop_bufs) {
-            graph.node_prop_batch(&id_buf, prop, &mut buf[..chunk.len()]);
+            graph.node_prop_batch(&id_buf, prop, &mut buf[..chunk.len()])?;
         }
         for (i, &(node_id, deg)) in chunk.iter().enumerate() {
             let mut key = Vec::with_capacity(k_len);

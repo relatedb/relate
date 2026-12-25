@@ -662,3 +662,16 @@ fn a_preverb_snapshot_format_is_refused_or_redirected_by_the_row() {
         "the format flag answers before the query"
     );
 }
+
+/// ADR-0703's `--vortex-store` flag: the CLI spelling of the typed open
+/// opt-in, parsed only by a build carrying the feature.
+#[cfg(feature = "vortex-store")]
+#[test]
+fn the_vortex_store_flag_sets_the_open_option() {
+    let flags = parse_session(&argv(&["--vortex-store", "-d", ":memory:", "RETURN 1"]));
+    assert!(flags.vortex_store, "--vortex-store opts the open in");
+    assert!(
+        !parse_session(&argv(&["RETURN 1"])).vortex_store,
+        "off by default"
+    );
+}

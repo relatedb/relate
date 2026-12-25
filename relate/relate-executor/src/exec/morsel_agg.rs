@@ -2,7 +2,7 @@
 //!
 //! Subsumes and retires bespoke `agg_fold/one_hop.rs` and `agg_fold/path.rs`
 //! by composing an aggregate sink directly with `morsel_pipeline` and batched
-//! property extraction via `ctx.graph.node_prop_batch` (`PropStore::point_batch`).
+//! property extraction via `ctx.graph.node_prop_batch` (`PropStore::slice`).
 
 use std::collections::BTreeMap;
 
@@ -459,7 +459,7 @@ impl<'a> AggregateSink<'a> {
         self.sync_group_charge()
     }
 
-    fn fetch_key_batches(&mut self, chunk: &MorselChunk) {
+    fn fetch_key_batches(&mut self, chunk: &MorselChunk) -> Result<()> {
         let chunk_len = chunk.len();
         for (slot, buf) in self.scratch_rel_types.iter_mut().enumerate() {
             if !buf.is_empty() {
@@ -478,7 +478,7 @@ impl<'a> AggregateSink<'a> {
                             &chunk.nodes[*slot],
                             prop,
                             &mut self.scratch_keys[idx][0..chunk_len],
-                        );
+                        )?;
                     }
                     KeySpec::RelType(slot) => {
                         for (dst, &tid) in self.scratch_keys[idx][..chunk_len]
@@ -492,11 +492,12 @@ impl<'a> AggregateSink<'a> {
                 }
             }
         }
+        Ok(())
     }
 
-    fn fetch_batches(&mut self, chunk: &MorselChunk) {
+    fn fetch_batches(&mut self, chunk: &MorselChunk) -> Result<()> {
         let chunk_len = chunk.len();
-        self.fetch_key_batches(chunk);
+        self.fetch_key_batches(chunk)?;
         for (idx, agg) in self.agg_specs.iter().enumerate() {
             let (slot, prop) = match agg {
                 AggSpec::CountNodeProp { slot, prop, .. }
@@ -511,8 +512,9 @@ impl<'a> AggregateSink<'a> {
                 &chunk.nodes[slot],
                 prop,
                 &mut self.scratch_aggs[idx][0..chunk_len],
-            );
+            )?;
         }
+        Ok(())
     }
 }
 
@@ -534,8 +536,8 @@ impl DegreeAggTarget for AggregateSink<'_> {
         })
     }
 
-    fn fetch_key_batches(&mut self, chunk: &MorselChunk) {
-        AggregateSink::fetch_key_batches(self, chunk);
+    fn fetch_key_batches(&mut self, chunk: &MorselChunk) -> Result<()> {
+        AggregateSink::fetch_key_batches(self, chunk)
     }
 
     fn record_node_count(&mut self, node: NodeId, count: u128) -> Result<()> {
@@ -550,7 +552,7 @@ impl DegreeAggTarget for AggregateSink<'_> {
 impl MorselSink for AggregateSink<'_> {
     fn consume(&mut self, ctx: ExecCtx<'_>, chunk: &MorselChunk) -> Result<()> {
         let chunk_len = chunk.len();
-        self.fetch_batches(chunk);
+        self.fetch_batches(chunk)?;
 
         let feed_ctx = FeedCtx {
             graph: self.graph,

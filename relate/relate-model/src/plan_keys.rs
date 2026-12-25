@@ -133,6 +133,31 @@ pub const BATCHED: &str = "Batched";
 /// replaced with the correct empty survivor set — emitted only when
 /// nonzero (a count's presence-only shape), with the metric set.
 pub const ZONE_SKIPS: &str = "ZoneSkips";
+/// The attached columnar store's engagement facts for one clause
+/// (ADR-0734): the batches its pushed predicate and its pushed aggregate
+/// fold answered, the row groups its zone maps pruned whole and the group
+/// columns it decoded. Emitted together, only when the store engaged the
+/// clause (one of the four moved); all zeros on a store-off statement.
+pub const STORE_FILTER_PUSHED: &str = "StoreFilterPushed";
+/// See [`STORE_FILTER_PUSHED`].
+pub const STORE_FOLD_PUSHED: &str = "StoreFoldPushed";
+/// See [`STORE_FILTER_PUSHED`].
+pub const STORE_ZONE_PRUNED: &str = "StoreZonePruned";
+/// See [`STORE_FILTER_PUSHED`].
+pub const STORE_DECODED_GROUPS: &str = "StoreDecodedGroups";
+/// The store-engagement group keys, in canonical wire order (filter
+/// pushed, fold pushed, zone pruned, decoded groups) — the one table the
+/// producer and the decoder iterate.
+pub const STORE_GROUP_KEYS: [&str; 4] = [
+    STORE_FILTER_PUSHED,
+    STORE_FOLD_PUSHED,
+    STORE_ZONE_PRUNED,
+    STORE_DECODED_GROUPS,
+];
+/// The statement's engine-level store working set (ADR-0734 point 9): the
+/// decoded-cache growth the statement's batches charged, emitted on the
+/// root PROFILE node when nonzero and never as a per-operator peak.
+pub const STATEMENT_STORE_WORKING_SET_BYTES: &str = "StatementStoreWorkingSetBytes";
 /// Bound-both-ends ExpandInto probe attempts. Emitted with the ExpandInto
 /// group only when nonzero.
 pub const EXPAND_INTO_PROBES: &str = "ExpandIntoProbes";
@@ -467,6 +492,7 @@ pub const PROFILE_ONLY_GROUPS: &[&[&str]] = &[
     &[START_ELEMENT, START_BACKWARD, START_REASON],
     &[KERNEL_RUNG, KERNEL_HOPS],
     &[BATCHED, ZONE_SKIPS, PEAK_WORKING_SET_BYTES],
+    &STORE_GROUP_KEYS,
     &EXPAND_INTO_GROUP_KEYS,
     &HASH_JOIN_GROUP_KEYS,
     &VECTOR_SCAN_GROUP_KEYS,

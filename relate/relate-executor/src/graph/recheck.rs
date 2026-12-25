@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
-use relate_core::{NodeId, Value};
+use relate_core::{Node, NodeId, Value};
 use relate_names::{LabelId, PropKeyId};
 
 use super::{visible_version, Graph};
@@ -101,10 +101,20 @@ impl<'a, 'g> RecheckWalk<'a, 'g> {
     /// One examined candidate — the shared body; `Break` at the cap.
     pub(in crate::graph) fn visit(&mut self, id: NodeId) -> ControlFlow<()> {
         self.examined += 1;
-        let hit = self
-            .target
-            .as_ref()
-            .is_some_and(|(lids, kvs)| raw_node_matches_kvs(self.graph, id, lids, kvs, self.ts));
+        let hit = self.target.as_ref().is_some_and(|(lids, kvs)| {
+            if self.graph.serving_store(self.ts).is_some() {
+                // A promoted key lives in the columnar store, not the compact
+                // record (the loader strips it): with a serving store the
+                // candidate is read whole — its carried cells merged over the
+                // record — so the equality re-check sees the promoted keys.
+                self.graph
+                    .node_full(id, self.ts)
+                    .expect("the attached store decodes a visible row")
+                    .is_some_and(|n| full_node_matches(self.graph, &n, lids, kvs))
+            } else {
+                raw_node_matches_kvs(self.graph, id, lids, kvs, self.ts)
+            }
+        });
         if hit {
             self.matched.push(id);
         }
@@ -123,6 +133,27 @@ impl<'a, 'g> RecheckWalk<'a, 'g> {
         matched.dedup();
         matched
     }
+}
+
+/// Whether the materialized `n` carries every label in `lids` and every
+/// property in `kvs` passing `have.eq_non_null(v)` — the store-materialized
+/// twin of [`raw_node_matches_kvs`], for a row whose promoted keys live in the
+/// attached store rather than its compact record.
+fn full_node_matches(
+    graph: &Graph,
+    n: &Node,
+    lids: &[LabelId],
+    kvs: &[(PropKeyId, &Value)],
+) -> bool {
+    lids.iter().all(|lid| {
+        n.labels()
+            .iter()
+            .any(|have| have.as_str() == graph.label_name(*lid))
+    }) && kvs.iter().all(|(kid, v)| {
+        n.properties()
+            .get(graph.interner.key_name(*kid))
+            .is_some_and(|have| have.eq_non_null(v))
+    })
 }
 
 /// Raw-version per-candidate re-check against multiple properties: true when

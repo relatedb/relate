@@ -455,3 +455,30 @@ fn unbounded_ledger_tracks_clause_delta_and_statement_peak() {
     // Statement peak captures the overlapping high-water mark (1000 + 250 + 100).
     assert_eq!(current_statement_peak_working_set_bytes(), 1350);
 }
+
+/// An engine-level charge (the store's decode cache, ADR-0734 point 9)
+/// raises the statement's peak and its pool reservation, and appears in no
+/// open clause's per-operator peak: the cache is shared engine state, not
+/// the operator's working set. Its release lowers nothing already reached.
+#[test]
+fn an_engine_level_charge_raises_the_statement_peak_only() {
+    let mut ledger = TokenLedger::unbounded();
+    let _guard = LedgerGuard::install(&mut ledger);
+
+    let clause = enter_working_set_scope();
+    let mut cache = EngineCharge::retain(2 * Q).unwrap();
+    // The clause saw no workspace movement, so its per-operator peak is
+    // zero however much engine-level state the statement holds.
+    assert_eq!(clause.finish(), 0);
+    assert_eq!(current_statement_peak_working_set_bytes(), 2 * Q);
+    // The workspace meter still reads the workspace alone.
+    assert_eq!(workspace_meter().unwrap().0, 0);
+
+    // A later batch grows the same charge; the peak follows it.
+    cache.resize(3 * Q).unwrap();
+    assert_eq!(current_statement_peak_working_set_bytes(), 3 * Q);
+    // Releasing it lowers the live bytes, never the reached peak.
+    drop(cache);
+    assert_eq!(workspace_meter().unwrap().0, 0);
+    assert_eq!(current_statement_peak_working_set_bytes(), 3 * Q);
+}

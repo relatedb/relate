@@ -99,10 +99,9 @@ pub(crate) fn open_store_scoped(
 /// ADR-0703's opt-in, decided and proven buildable in one step: the
 /// typed field or the preview row, over the preview set the caller
 /// resolved. A requested store on a feature-less build fails closed. The
-/// open runs it before the codec resolves
-/// ([`install_vortex_codec_if_requested`], over the pre-open sources and
-/// the peeked declaration) and again in [`resolve_loaded_preview`] over
-/// the full union, whose answer is the attach decision.
+/// open runs it before the codec resolves ([`install_vortex_codec_if_requested`],
+/// over the pre-open sources and the peeked declaration), and the same
+/// answer asks the Parquet loader for the column-batch import.
 fn resolve_vortex(opts: &OpenOptions, preview: PreviewFeatures) -> Result<bool> {
     let requested = opts.vortex_store || preview.enabled(relate_core::PreviewFeature::VortexStore);
     #[cfg(not(feature = "vortex-store"))]
@@ -137,63 +136,45 @@ fn install_vortex_codec_if_requested(
     Ok(())
 }
 
+/// ADR-0703/ADR-0734's opt-in, resolved before the store is built: the
+/// typed field or a preview source, over the pre-open sources and the
+/// directory store's own committed declaration (ADR-0719), peeked before the
+/// parse. A requested store on a feature-less build fails closed here, before
+/// any lease. The answer asks the Parquet loader for the column-batch import
+/// (ADR-0734 point 2), so a store-on restore fills the row-group tables
+/// straight from the shards.
+fn resolve_vortex_store_if_requested(
+    opts: &OpenOptions,
+    preflight: &PreflightPreview,
+    declared: &relate_storage::StoreConfig,
+) -> Result<bool> {
+    resolve_vortex(opts, preflight.union_with(declared))
+}
+
+/// The open's preview-dependent decisions, made once over the full
+/// union (ADR-0719 decision 3) by [`resolve_loaded_preview`].
 struct LoadedPreview {
+    /// The complete sources — the store's declaration joined.
     resolved: ResolvedPreview,
-    vortex_store: bool,
+    /// The committed schema with its document half decided.
     committed: Option<crate::committed::ResolvedCommitted>,
 }
 
+/// The post-load preview step: the store-committed declaration completes
+/// the sources the preflight saw — built once, here, where the store's
+/// config is known — and the decision that reads the full union is made
+/// here: the committed document half.
 fn resolve_loaded_preview(
     preflight: PreflightPreview,
     config: &relate_storage::StoreConfig,
-    opts: &OpenOptions,
     committed: Option<relate_storage::CommittedSchema>,
 ) -> Result<LoadedPreview> {
     let resolved = preflight.complete(config);
     let union = resolved.features();
     Ok(LoadedPreview {
         resolved,
-        vortex_store: resolve_vortex(opts, union)?,
         committed: committed.map(|committed| crate::committed::resolve(committed, union)),
     })
-}
-
-/// ADR-0703's re-attach, the reload's degrade form: the same attach, but
-/// a refusal returns the note the reload prints instead of the error the
-/// open propagates — the open's fail-closed refusal was the opt-in
-/// moment; continuity is the reload's own job, and the next reload
-/// retries the attach.
-pub(crate) fn reattach_resolved_store(graph: &Graph, on: bool) -> Option<String> {
-    attach_resolved_store(graph, on).err().map(|error| {
-        format!(
-            "the experimental Vortex property store could not re-attach \
-                 after a reload ({error}); queries continue on the compact records"
-        )
-    })
-}
-
-/// ADR-0703's resolved opt-in attaches the experimental store to a
-/// freshly loaded graph — the open's own and every follower reload — so
-/// the generic reload never spells the feature. The feature fork lives
-/// here alone; the preflight's fail-closed refusal means a non-feature
-/// build never reaches a call with the opt-in on. The two callers hold
-/// the one stated policy for a refusal: the open propagates it (the
-/// opt-in moment fails closed), the follower's reload prints
-/// [`reattach_resolved_store`]'s note and continues.
-pub(crate) fn attach_resolved_store(graph: &Graph, on: bool) -> Result<()> {
-    #[cfg(feature = "vortex-store")]
-    if on {
-        relate_executor::attach_vortex_store(graph)?;
-    }
-    #[cfg(not(feature = "vortex-store"))]
-    {
-        // The loud refusal is `resolve_vortex_store`'s (the preflight);
-        // this arm is unreachable with the opt-in on — stated, not
-        // assumed, so the pair can never disagree silently.
-        debug_assert!(!on);
-        let _ = (graph, on);
-    }
-    Ok(())
 }
 
 /// The preflight-resolved open knobs, in one named carrier: the validated
@@ -353,19 +334,24 @@ impl Database {
         }
         let declared = relate_storage::peek_directory_config(uri)?;
         install_vortex_codec_if_requested(&opts, &knobs.preview, &declared)?;
+        // ADR-0734 point 2: the resolved opt-in also asks the Parquet loader
+        // for the column-batch import, so a parquet-wide restore fills the
+        // row-group tables straight from the shards.
+        let vortex_store = resolve_vortex_store_if_requested(&opts, &knobs.preview, &declared)?;
         knobs.name_store_codec(&opts, &declared, || {
             relate_storage::peek_directory_codec_name(uri)
         })?;
         // The codec-specific configuration rides the parse: the storage
         // layer installs — or refuses — it before the native lease, so
         // a failed open on a fresh path leaves nothing behind.
-        let store = parse_uri_opening_mode(
+        let mut store = parse_uri_opening_mode(
             uri,
             opts.wal_dir.clone(),
             knobs.snapshot_codec,
             storage,
             knobs.codec_config.clone(),
         )?;
+        store.set_column_import(vortex_store);
         Self::open_store(store, opts, knobs)
     }
 
@@ -384,7 +370,7 @@ impl Database {
     /// adopts it, and a legacy `.cypherlite/` without the manifest (a
     /// classic store's schema mirror alone) is inert, opened unchanged.
     pub fn open_vfs(vfs: Arc<dyn Vfs>, opts: OpenOptions) -> Result<Self> {
-        let (mut knobs, declared) = Self::preflight_and_install_codec(&opts, &*vfs)?;
+        let (mut knobs, declared, vortex_store) = Self::preflight_and_install_codec(&opts, &*vfs)?;
         knobs.name_store_codec(&opts, &declared, || {
             relate_storage::recorded_codec_name(&*vfs)
         })?;
@@ -402,8 +388,9 @@ impl Database {
         // contract and `MustExist` a pool holding at least one entry.
         let mode = opts.resolve_storage_mode()?;
         let codec = knobs.snapshot_codec.unwrap_or_default();
-        let store =
+        let mut store =
             StoreTarget::from_vfs_with_codec_opening(vfs, codec, mode, knobs.codec_config.clone())?;
+        store.set_column_import(vortex_store);
         Self::open_store(store, opts, knobs)
     }
 
@@ -461,17 +448,18 @@ impl Database {
         // read-only open refuses, never silently ignored.
         opts.validate_create_mode()?;
         let vfs = relate_storage::bundle_bytes_vfs(bytes, opts.wal_dir.clone())?;
-        let (knobs, _) = Self::preflight_and_install_codec(&opts, &*vfs)?;
+        let (knobs, _, vortex_store) = Self::preflight_and_install_codec(&opts, &*vfs)?;
         // The path open's install-before-resolve order, over the bytes
         // container: the target half's codec resolution consults the shard
         // registry the preamble may just have installed — a vortex bundle
         // on a feature build would otherwise be refused where the path
         // open succeeds.
-        let store = relate_storage::parse_bundle_bytes_with_vfs(
+        let mut store = relate_storage::parse_bundle_bytes_with_vfs(
             vfs,
             knobs.snapshot_codec,
             knobs.codec_config.clone(),
         )?;
+        store.set_column_import(vortex_store);
         Self::open_store(store, opts, knobs)
     }
 
@@ -484,11 +472,12 @@ impl Database {
     fn preflight_and_install_codec(
         opts: &OpenOptions,
         vfs: &dyn Vfs,
-    ) -> Result<(OpenKnobs, relate_storage::StoreConfig)> {
+    ) -> Result<(OpenKnobs, relate_storage::StoreConfig, bool)> {
         let knobs = Self::open_preflight(opts)?;
         let declared = relate_storage::peek_vfs_config(vfs)?;
         install_vortex_codec_if_requested(opts, &knobs.preview, &declared)?;
-        Ok((knobs, declared))
+        let vortex_store = resolve_vortex_store_if_requested(opts, &knobs.preview, &declared)?;
+        Ok((knobs, declared, vortex_store))
     }
 
     /// LOAD CSV root and byte limit from `opts` — the root with
@@ -612,9 +601,11 @@ impl Database {
         graph.configure_expression_memo_budget(expression_memo_budget);
         let LoadedPreview {
             resolved: resolved_preview,
-            vortex_store,
             committed: resolved_committed,
-        } = resolve_loaded_preview(preview, &config, &opts, committed)?;
+        } = resolve_loaded_preview(preview, &config, committed)?;
+        // ADR-0378: the store's resolved preview set lives on the same
+        // store-level `StoreServices` bundle as the CSV policy, so every
+        // namespace and session of the store gates (and lists) alike.
         graph.configure_preview(resolved_preview.sources());
         // ADR-0804: the markdown vault's resolved exclusion list rides
         // the same pre-share bundle, so every namespace's `SHOW
@@ -629,11 +620,6 @@ impl Database {
         // pre-share store-level bundle, so every namespace and session of
         // the store routes alike and a follower keeps it across a reload.
         graph.configure_pattern_engine(pattern_engine);
-        // ADR-0703: the resolved opt-in attaches the store on the
-        // quiescent, freshly loaded graph (the store's snapshot
-        // semantics); the knob reaches a follower's reload the same way
-        // (a reload builds a fresh graph and re-attaches there).
-        attach_resolved_store(&graph, vortex_store)?;
         // ADR-0120 §2/§4, narrowed by ADR-0719's re-cut: the magic tracks
         // installed document state, not the file's presence. With a
         // committed schema the file is the document's one source, so the
@@ -657,7 +643,6 @@ impl Database {
             logical_graph_size_limit,
             max_traversal_depth,
             safe_mode: opts.safe_mode,
-            vortex_store,
             preview: resolved_preview,
             budget,
             bulk_batch_threshold,

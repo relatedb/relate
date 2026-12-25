@@ -347,9 +347,19 @@ impl ExecGraph<'_> {
     /// Property `name` of entity `id`, read through `key`'s entity kind.
     fn unique_prop(&self, key: UniqueKey<'_>, id: i64, name: &str) -> Option<Value> {
         match key.entity {
-            EntityKind::Node => self.node_prop(id, name),
+            EntityKind::Node => self.node_prop_committed(id, name),
             EntityKind::Relationship => self.rel_prop(id, name),
         }
+    }
+
+    /// One property of the entity's own row — the scratch copy first, then
+    /// the compact committed record. The write-time uniqueness probe runs
+    /// before the store's publication, so the just-written scratch row is
+    /// its authoritative source; the promoted-key routing of this read is
+    /// the replace model's audit, not the point seam's.
+    fn node_prop_committed(&self, id: NodeId, key: &str) -> Option<Value> {
+        self.node(id)
+            .and_then(|node| node.properties().get(key).cloned())
     }
 
     /// Whether entity `y` holds `values` under `key`: it carries the label

@@ -85,8 +85,8 @@ static IDENTITY_NARROWED_SCANS: crate::graph::build_counter::SharedCounter =
 /// Take the number of exact vector scans over the index population named
 /// by `labels` that probed an identity allowlist instead of enumerating the
 /// label, resetting it — the test seam behind the off-by-default
-/// `test-hooks` feature.
-#[cfg(any(test, feature = "test-hooks"))]
+/// `test-hooks` feature (its only reader; an in-crate test never takes it).
+#[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub fn take_vector_identity_narrowed_scans(labels: &str) -> u64 {
     IDENTITY_NARROWED_SCANS.take(labels)
@@ -152,11 +152,11 @@ fn fold_ids(
         top,
         |row| charge_cancel_ticks(graph, row),
         |id| {
-            score_candidate(
+            Ok(score_candidate(
                 metric,
                 prepared,
-                enumerated_node_prop(graph, id, property).as_ref(),
-            )
+                enumerated_node_prop(graph, id, property)?.as_ref(),
+            ))
         },
         |id| node_filters_pass(graph, id, filters),
     )

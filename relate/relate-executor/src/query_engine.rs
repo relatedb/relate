@@ -160,6 +160,9 @@ impl GraphExport for InMemoryQueryEngine {
     fn node_at(&self, id: relate_core::NodeId, ts: u64) -> Option<relate_core::Node> {
         Graph::node_at(&self.graph, id, ts)
     }
+    fn node_at_full(&self, id: relate_core::NodeId, ts: u64) -> Result<Option<relate_core::Node>> {
+        Graph::node_full(&self.graph, id, ts)
+    }
     fn rel_at(&self, id: relate_core::RelId, ts: u64) -> Option<relate_core::Relationship> {
         Graph::rel_at(&self.graph, id, ts)
     }
@@ -231,6 +234,13 @@ impl GraphImport for InMemoryQueryEngine {
     }
     fn load_checkpoint_nodes(&self, nodes: &[relate_core::Node]) -> Result<()> {
         Graph::load_checkpoint_nodes(&self.graph, nodes)
+    }
+    #[cfg(feature = "vortex-store")]
+    fn import_node_part(
+        &self,
+        batches: &mut dyn Iterator<Item = Result<arrow::record_batch::RecordBatch>>,
+    ) -> Result<()> {
+        Graph::stage_node_part(&self.graph, batches)
     }
     fn load_checkpoint_rels(&self, rels: &[relate_core::Relationship]) -> Result<()> {
         Graph::load_checkpoint_rels(&self.graph, rels)

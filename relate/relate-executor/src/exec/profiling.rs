@@ -724,6 +724,7 @@ profile_family! {
     /// streamed stage windows (`profile_chain.rs`) both take.
     DeltaSnapshot / StageDelta {
         reads: crate::metrics::StoreReads,
+        store: crate::metrics::StorePushdownCounters,
         phases: crate::metrics::PhaseTimes,
         zone_skips: ZoneSkips,
         frontier: crate::metrics::FrontierCounters,
@@ -742,6 +743,7 @@ impl DeltaSnapshot {
         Self {
             t0: Instant::now(),
             reads: store_reads(),
+            store: graph.store_pushdown_counters(),
             phases: crate::ctx::phase_times(),
             zone_skips: ZoneSkips::now(),
             frontier: frontier_counters(),

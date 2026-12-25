@@ -110,6 +110,7 @@ pub(super) fn put_metrics(args: &mut BTreeMap<String, Value>, metrics: &ClauseMe
         (metrics.peak_working_set_bytes > 0).then(|| u128::from(metrics.peak_working_set_bytes)),
     );
     put_read_kinds_and_phases(args, metrics);
+    put_store_pushdown(args, &metrics.store);
     put_start(args, metrics.start);
     put_kernel(args, metrics.kernel);
     put_batch_chain(args, metrics);
@@ -138,6 +139,20 @@ fn put_read_kinds_and_phases(args: &mut BTreeMap<String, Value>, metrics: &Claus
     );
     put_metric(args, plan_keys::SEEK_TIME_NS, metrics.phases.seek_ns);
     put_metric(args, plan_keys::WALK_TIME_NS, metrics.phases.walk_ns);
+}
+
+/// ADR-0734: the attached store's engagement facts — the pushed
+/// predicate's and fold's answered batches, the zone-map pruned groups and
+/// the decoded group columns — emitted as one group only when the store
+/// engaged the clause (one of the four moved), the vector-scan group's
+/// presence rule. A store-off statement emits none of it.
+fn put_store_pushdown(
+    args: &mut BTreeMap<String, Value>,
+    store: &relate_executor::StorePushdownCounters,
+) {
+    if store.ran() {
+        put_group_values(args, plan_keys::STORE_GROUP_KEYS, store.counters());
+    }
 }
 
 /// LABS-369: the walk's chosen start (element, direction, reason) —

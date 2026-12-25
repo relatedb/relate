@@ -99,7 +99,7 @@ fn walk_rels(graph: &ExecGraph<'_>, ids: &BTreeSet<i64>, facts: &IndexFacts) -> 
                 .any(|label| label.as_str() == &*rel_type)
         });
         if member {
-            check_entry(facts, |key| graph.rel_prop(id, key))?;
+            check_entry(facts, |key| Ok(graph.rel_prop(id, key)))?;
         }
     }
     Ok(())
@@ -109,10 +109,10 @@ fn walk_rels(graph: &ExecGraph<'_>, ids: &BTreeSet<i64>, facts: &IndexFacts) -> 
 /// size, summed per slot — no tuple materialized. A missing indexed
 /// property keeps the entity out of the index, so it is out of the check
 /// too.
-fn check_entry(facts: &IndexFacts, prop: impl Fn(&str) -> Option<Value>) -> Result<()> {
+fn check_entry(facts: &IndexFacts, prop: impl Fn(&str) -> Result<Option<Value>>) -> Result<()> {
     let mut size = ENTITY_ID_SIZE;
     for key in &facts.properties {
-        let Some(value) = prop(key) else {
+        let Some(value) = prop(key)? else {
             return Ok(());
         };
         size += TYPE_ID_SIZE + key_value_size(&value, KeyLevel::Slot);

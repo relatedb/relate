@@ -299,18 +299,21 @@ pub(crate) fn encode_wide_rows<W: Write + Send + OutputLimit>(
         columns,
     )));
     match kind {
+        // A node's re-encoded row is the full logical row: a store-on open
+        // strips the promoted keys from the compact record (ADR-0734), so
+        // the writer asks the store-carrying read, never the compact one.
         Kind::Node => encode_live(
             writer,
             row_cap,
             ids,
-            |id| graph.node_at(id, ts),
+            |id| graph.node_at_full(id, ts).map_err(ShardError::from),
             |rows| wide::node_wide_batch(columns, rows),
         ),
         Kind::Rel => encode_live(
             writer,
             row_cap,
             ids,
-            |id| graph.rel_at(id, ts),
+            |id| Ok(graph.rel_at(id, ts)),
             |rows| wide::rel_wide_batch(columns, rows),
         ),
     }
@@ -320,13 +323,13 @@ fn encode_live<T, W: Write + Send + OutputLimit>(
     writer: &mut ShardWriter<W>,
     row_cap: usize,
     ids: &[i64],
-    mut fetch: impl FnMut(i64) -> Option<T>,
+    mut fetch: impl FnMut(i64) -> std::result::Result<Option<T>, ShardError>,
     batch: impl Fn(&[T]) -> Result<RecordBatch>,
 ) -> std::result::Result<usize, ShardError> {
     let mut rows = 0;
     let mut chunk = Vec::new();
     for &id in ids {
-        let Some(row) = fetch(id) else {
+        let Some(row) = fetch(id)? else {
             continue;
         };
         if chunk.len() == row_cap {
@@ -345,10 +348,15 @@ fn encode_live<T, W: Write + Send + OutputLimit>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::fixtures::write_table;
-    use super::super::ShardCursor;
+    use super::super::fixtures::{commit_ops, load_part, write_table};
+    use super::super::{load_nodes, ShardCursor};
     use super::*;
     use parquet::arrow::ArrowSchemaConverter;
+    use relate_catalog::{ConstraintDef, IndexDef};
+    use relate_core::{Node, NodeId, RelId, Relationship, Value};
+    use relate_engine_api::{CheckpointDirty, CheckpointTheater, GraphExport};
+    use relate_executor::Graph;
+    use std::collections::BTreeMap;
 
     #[test]
     fn leaf_columns_match_the_parquet_schema() {
@@ -419,6 +427,115 @@ mod tests {
                 .count() as u64
                 * 8;
             assert_eq!(fixed_column_bytes(kind), width);
+        }
+    }
+
+    /// A graph whose compact point read drops a promoted key the store carries,
+    /// exactly as a store-on open's stripped compact record does (ADR-0734):
+    /// the full read answers the whole row. Only the row reads matter to the
+    /// export writer; every other method forwards to the real graph.
+    struct StrippedStore<'g> {
+        graph: &'g Graph,
+        key: &'g str,
+    }
+
+    impl GraphExport for StrippedStore<'_> {
+        fn commit_ts(&self) -> u64 {
+            self.graph.commit_ts()
+        }
+        fn next_node_id(&self) -> i64 {
+            self.graph.next_node_id()
+        }
+        fn next_rel_id(&self) -> i64 {
+            self.graph.next_rel_id()
+        }
+        fn live_node_count(&self) -> usize {
+            self.graph.live_node_count()
+        }
+        fn checkpoint_dirty(&self) -> CheckpointDirty {
+            self.graph.checkpoint_dirty()
+        }
+        fn all_node_ids_at(&self, ts: u64) -> Vec<NodeId> {
+            self.graph.all_node_ids_at(ts)
+        }
+        fn all_rel_ids_at(&self, ts: u64) -> Vec<RelId> {
+            self.graph.all_rel_ids_at(ts)
+        }
+        fn node_at(&self, id: NodeId, ts: u64) -> Option<Node> {
+            let mut node = self.graph.node_at(id, ts)?;
+            Arc::make_mut(node.properties_arc_mut()).remove(self.key);
+            Some(node)
+        }
+        fn node_at_full(&self, id: NodeId, ts: u64) -> Result<Option<Node>> {
+            self.graph.node_at_full(id, ts)
+        }
+        fn rel_at(&self, id: RelId, ts: u64) -> Option<Relationship> {
+            self.graph.rel_at(id, ts)
+        }
+        fn node_checkpoint_bytes(&self, id: NodeId, ts: u64) -> Result<Option<u64>> {
+            self.graph.node_checkpoint_bytes(id, ts)
+        }
+        fn rel_checkpoint_bytes(&self, id: RelId, ts: u64) -> Result<Option<u64>> {
+            self.graph.rel_checkpoint_bytes(id, ts)
+        }
+        fn named_indexes(&self) -> Vec<IndexDef> {
+            self.graph.named_indexes()
+        }
+        fn named_constraints(&self) -> Vec<ConstraintDef> {
+            self.graph.named_constraints()
+        }
+        fn checkpoint_theater_for_write(&self) -> Result<CheckpointTheater> {
+            self.graph.checkpoint_theater_for_write()
+        }
+        fn graph_type_spec(&self) -> Result<Option<String>> {
+            self.graph.graph_type_spec()
+        }
+        fn catalog_ddl(&self) -> Vec<String> {
+            self.graph.catalog_ddl()
+        }
+    }
+
+    /// A re-encoded part writes the full logical row, never the stripped
+    /// compact record: the export writer asks `node_at_full`, so a promoted
+    /// key the store stripped survives the re-encode (ADR-0734). Without the
+    /// route the promoted column would be null and a store-off reopen would
+    /// lose the key.
+    #[test]
+    fn a_reencoded_part_keeps_a_promoted_key_the_compact_record_stripped() {
+        let graph = Graph::default();
+        graph.begin_write().unwrap();
+        for _ in 0..4 {
+            let props = BTreeMap::from([
+                ("i".to_string(), Value::Int(7)),
+                ("r".to_string(), Value::String("x".into())),
+            ]);
+            graph.create_node(Vec::new(), props).unwrap();
+        }
+        let ts = commit_ops(&graph);
+
+        let columns = vec![("i".to_string(), wide::ColumnType::Int)];
+        let ids: Vec<i64> = (0..4).collect();
+        let stripped = StrippedStore {
+            graph: &graph,
+            key: "i",
+        };
+        let (bytes, written) = with_wide_shard_writer(Kind::Node, &columns, MAX_FILE, |writer| {
+            encode_wide_rows(writer, &stripped, ts, Kind::Node, &ids, &columns)
+        })
+        .unwrap();
+        assert_eq!(written, ids.len());
+
+        // A store-off load reconstructs the promoted column into the compact
+        // record: the key survives iff the writer asked the full row.
+        let loaded = Graph::default();
+        load_part(load_nodes, &loaded, &bytes).unwrap();
+        for id in ids {
+            let node = loaded.node_at(id, 1).expect("the row loaded");
+            assert_eq!(
+                node.properties().get("i"),
+                Some(&Value::Int(7)),
+                "node {id} lost its promoted key through the re-encode"
+            );
         }
     }
 }

@@ -7,7 +7,7 @@
 use relate_names::RelTypeId;
 use std::collections::BTreeMap;
 
-use relate_core::{Node, NodeId, RelId, Relationship, Temporal, Value};
+use relate_core::{Error, Node, NodeId, RelId, Relationship, Result, Temporal, Value};
 
 use super::adjacency::AdjSide;
 use super::Graph;
@@ -386,4 +386,135 @@ pub(crate) fn node_expansions(g: &Graph) -> Vec<(NodeId, [Vec<RelId>; 3])> {
             (id, expands)
         })
         .collect()
+}
+
+use crate::eval::bytecode::{NodeBytecode, SelectionMask};
+use crate::exec::chunk::Column;
+use crate::exec::TableStorage;
+
+use super::prop_store::{GroupKeySource, PropStore, PublishedRow, PushedAgg, RowRead};
+
+/// One engine-side test store, parameterised by the keys it carries, the
+/// cells it answers, and whether its batched read fails. Every declined
+/// shape takes the one decline spelling, so a test names only the behaviour
+/// it exercises. `pub(crate)` for the sibling physical-engine tests, which
+/// need a store that serves to prove the lowering stays store-blind.
+#[derive(Debug, Default)]
+pub(crate) struct TestStore {
+    pub(crate) kids: Vec<relate_names::PropKeyId>,
+    pub(crate) values: BTreeMap<(NodeId, relate_names::PropKeyId), Value>,
+    pub(crate) fail_reads: bool,
+    /// How many pushed predicate batches reached the store — the executor's
+    /// routing proof, since every one of them declines below.
+    pub(crate) filter_calls: std::sync::atomic::AtomicUsize,
+    /// What [`PropStore::retained_bytes`] reports — the store's charge in
+    /// the graph's accounting oracle.
+    pub(crate) retained_bytes: u64,
+    /// The retained-bytes movement [`PropStore::take_pending_charge`]
+    /// answers next (the statement's batch drain reads it).
+    pub(crate) pending_charge: std::sync::atomic::AtomicI64,
+}
+
+impl TestStore {
+    pub(crate) fn one_key(kid: relate_names::PropKeyId) -> Self {
+        Self {
+            kids: vec![kid],
+            ..Self::default()
+        }
+    }
+}
+
+impl PropStore for TestStore {
+    fn read_rows(
+        &self,
+        _ts: u64,
+        ids: &[NodeId],
+        kids: &[relate_names::PropKeyId],
+    ) -> Result<Vec<RowRead>> {
+        if self.fail_reads {
+            return Err(Error::storage("a broken column"));
+        }
+        Ok(ids
+            .iter()
+            .map(|id| RowRead {
+                served: true,
+                values: kids
+                    .iter()
+                    .map(|kid| self.values.get(&(*id, *kid)).cloned())
+                    .collect(),
+            })
+            .collect())
+    }
+
+    fn columns(
+        &self,
+        _ts: u64,
+        _ids: &[NodeId],
+        _kids: &[relate_names::PropKeyId],
+    ) -> Result<Option<Vec<Column>>> {
+        Ok(None)
+    }
+
+    fn slice(
+        &self,
+        _ts: u64,
+        _ids: &[NodeId],
+        _kid: relate_names::PropKeyId,
+    ) -> Result<Option<Column>> {
+        Ok(None)
+    }
+
+    fn labels(&self, _ts: u64, _ids: &[NodeId]) -> Result<Option<Column>> {
+        Ok(None)
+    }
+
+    fn filter(
+        &self,
+        _ts: u64,
+        _ids: &[NodeId],
+        _pred: &NodeBytecode,
+        _consts: &[Value],
+        _mask: &mut SelectionMask,
+    ) -> Result<bool> {
+        self.filter_calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(false)
+    }
+
+    fn fold(
+        &self,
+        _ts: u64,
+        _ids: &[NodeId],
+        _mask: &[u64],
+        _pred: Option<(&NodeBytecode, &[Value])>,
+        _key: GroupKeySource<'_>,
+        _aggs: &[PushedAgg],
+        _sink: &mut TableStorage,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn carries(&self, kid: relate_names::PropKeyId) -> bool {
+        self.kids.contains(&kid)
+    }
+
+    fn serves_at(&self, _ts: u64) -> bool {
+        true
+    }
+
+    fn keys(&self) -> Vec<relate_names::PropKeyId> {
+        self.kids.clone()
+    }
+
+    // A test store holds no versions: publications change nothing it serves.
+    fn on_publication(&self, _ts: u64, _rows: &[PublishedRow]) {}
+
+    fn retained_bytes(&self) -> u64 {
+        self.retained_bytes
+    }
+
+    fn take_pending_charge(&self) -> i64 {
+        self.pending_charge
+            .swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
 }

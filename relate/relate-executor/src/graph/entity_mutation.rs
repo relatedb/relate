@@ -233,7 +233,38 @@ impl Graph {
     }
 
     pub(in crate::graph) fn cow_node(&self, id: NodeId) -> Option<LiveNode> {
-        cow(self.read_ts(), &self.nodes, id)
+        // A restored row's compact record carries only the residual keys: the
+        // promoted keys live in the attached store, so the copy-on-write row
+        // materializes them before the edit. A row a write already materialized
+        // carries its full state in the compact record and reads as-is.
+        let pristine = self.node_is_pristine(id);
+        let mut live = cow(self.read_ts(), &self.nodes, id)?;
+        if pristine {
+            self.merge_store_cells(id, &mut live);
+        }
+        Some(live)
+    }
+
+    /// Whether `id`'s live version predates the attached store's lifetime — a
+    /// restored row (its compact record stripped of the promoted keys). A row
+    /// a write has since authored carries its full state and is not pristine.
+    fn node_is_pristine(&self, id: NodeId) -> bool {
+        self.nodes.get(&id).is_some_and(|vers| {
+            let last = vers.last();
+            restore::is_restored_pristine(last.xmin, last.xmax)
+        })
+    }
+
+    /// The full logical live row of `id`, with the attached store's carried
+    /// cells merged over a pristine compact record. A row a write authored is
+    /// already complete.
+    fn full_live_node(&self, id: NodeId) -> Option<LiveNode> {
+        let mut live = {
+            let vers = self.nodes.get(&id)?;
+            live_version(&vers)?.live.clone()
+        };
+        self.merge_store_cells(id, &mut live);
+        Some(live)
     }
 
     pub(in crate::graph) fn put_node(&self, id: NodeId, live: LiveNode) {
@@ -550,8 +581,17 @@ impl Graph {
         // later step runs in one block off it.
         let mut dying: Option<(Vec<LabelId>, Vec<PropKeyId>)> = None;
         let before_shape = self.node_chain_shape(id);
+        // A restored row's compact record carries only the residual keys: the
+        // promoted keys live in the store. The counts, the token report and the
+        // reclamation candidates take the full logical row, so merge the store's
+        // cells before the tombstone. A row a write authored is complete.
+        let full = self
+            .node_is_pristine(id)
+            .then(|| self.full_live_node(id))
+            .flatten();
         if let Some(mut vers) = self.nodes.get_mut(&id) {
             if let Some(live) = vers.tombstone(ts) {
+                let live = full.as_ref().unwrap_or(live);
                 // LABS-370 (v1 follow-up) / LABS-851: the exact label
                 // counts and the total node count follow every delete —
                 // the count state does not. The node-liveness seam's

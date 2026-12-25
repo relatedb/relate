@@ -756,6 +756,8 @@ impl FoldState {
         graph: &crate::overlay::ExecGraph<'_>,
         plan: &ReturnPlan<'_>,
     ) -> Result<Option<FoldedReturn>> {
+        // An aggregate's rows are not the matched rows, so it carries the
+        // tally of the paths it took; a plain return's rows are them.
         let (rows, matched) = match (self, &plan.kind) {
             (FoldState::Ungrouped { accs, matched }, PlanKind::Aggregate { ranks, .. }) => {
                 let mut vals = Vec::with_capacity(accs.len());
@@ -802,7 +804,7 @@ impl FoldState {
             ) => {
                 let matched = rows.len() as u64;
                 return Ok(Some(
-                    finish_already_paged(graph, &plan.output, rows).matched(matched),
+                    finish_already_paged(graph, &plan.output, rows)?.matched(matched),
                 ));
             }
             (

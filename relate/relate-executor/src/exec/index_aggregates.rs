@@ -407,7 +407,7 @@ fn fold_values(
         // this arm to the postings path below, never a partial row.
         // The seam's acceptance protocol validated the answer (aligned,
         // one entry per ask) — a decline is the whole arm's.
-        if let Some(values) = base.prop_store_folds(&labels, key, &wants, ts) {
+        if let Some(values) = base.prop_store_folds(&labels, key, &wants, ts)? {
             return Ok(collect_fold_row(
                 folds
                     .into_iter()
@@ -465,7 +465,7 @@ fn group_values(
     let labels = [label.to_string()];
     let mut served = false;
     if !base.range_serves_key(&labels, key) {
-        if let Some(pairs) = base.prop_store_grouped_counts(&labels, key, ts) {
+        if let Some(pairs) = base.prop_store_grouped_counts(&labels, key, ts)? {
             for (value, count) in pairs {
                 groups.add_one(graph, &mut retained, &value, count)?;
             }

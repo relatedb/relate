@@ -1,0 +1,379 @@
+//! The store's pushed aggregate fold (ADR-0734): every aggregate kind per
+//! executor-supplied group, the statistics-only answer for a whole row
+//! group (no decode, no `Value`), the decoded answer for a partial group,
+//! the values grouping mode, and the declines that leave the caller's
+//! decoded fold to answer. A child of [`super`], beside [`super::filter_tests`],
+//! which owns the sibling `count(*)` fold tests through the seam.
+
+use indexmap::IndexMap;
+
+use relate_core::Value;
+use relate_ir::AggregateKind;
+
+use super::tests::{staged_store, table};
+use crate::exec::AggAccum;
+use crate::graph::{GroupKeySource, PropStore, PushedAgg};
+
+/// The five aggregates one test fold computes per group: count(*),
+/// count(v), sum(v), min(v), max(v).
+fn five_aggs(store: &super::VortexStore) -> Vec<PushedAgg> {
+    let v_kid = kid(store, "v");
+    vec![
+        PushedAgg {
+            kind: AggregateKind::Count,
+            kid: None,
+        },
+        PushedAgg {
+            kind: AggregateKind::Count,
+            kid: Some(v_kid),
+        },
+        PushedAgg {
+            kind: AggregateKind::Sum,
+            kid: Some(v_kid),
+        },
+        PushedAgg {
+            kind: AggregateKind::Min,
+            kid: Some(v_kid),
+        },
+        PushedAgg {
+            kind: AggregateKind::Max,
+            kid: Some(v_kid),
+        },
+    ]
+}
+
+/// One grouped sink over the distinct `g` values `0..groups`, with one
+/// accumulator seat per aggregate.
+fn grouped_sink(groups: i64, aggs: &[PushedAgg]) -> crate::exec::TableStorage {
+    let mut map = IndexMap::new();
+    for g in 0..groups {
+        let accs = aggs.iter().map(seat).collect::<Vec<_>>();
+        map.insert(
+            vec![crate::group_key::GroupKey::new(&Value::Int(g))],
+            (vec![Value::Int(g)], accs),
+        );
+    }
+    crate::exec::TableStorage::Grouped {
+        groups: map,
+        scalar_idx: Some(Default::default()),
+    }
+}
+
+/// One carried key's interned id, through the store's own name map.
+fn kid(store: &super::VortexStore, name: &str) -> relate_names::PropKeyId {
+    let kid = store.key_id(name).expect("the staged key resolves");
+    assert!(store.carries(relate_names::PropKeyId::from_raw(kid)));
+    relate_names::PropKeyId::from_raw(kid)
+}
+
+/// A fresh accumulator of an aggregate's kind.
+fn seat(agg: &PushedAgg) -> AggAccum {
+    use relate_ir::AggregateKind::*;
+    match agg.kind {
+        Count if agg.kid.is_none() => AggAccum::CountStar(0),
+        Count => AggAccum::Count(0),
+        Sum => AggAccum::Sum {
+            acc: crate::eval::SumAcc::new(crate::eval::Aggregate::Sum),
+            distinct: None,
+        },
+        Avg => AggAccum::Avg {
+            acc: crate::eval::SumAcc::new(crate::eval::Aggregate::Avg),
+            distinct: None,
+        },
+        Min => AggAccum::Extreme {
+            kind: crate::eval::Extreme::Min,
+            best: None,
+        },
+        Max => AggAccum::Extreme {
+            kind: crate::eval::Extreme::Max,
+            best: None,
+        },
+        _ => unreachable!("the test folds only count/sum/avg/min/max"),
+    }
+}
+
+/// One group's finished aggregate values, in `aggs` order.
+fn finished(sink: crate::exec::TableStorage) -> Vec<Vec<Value>> {
+    let crate::exec::TableStorage::Grouped { groups, .. } = sink else {
+        panic!("the grouped fold keeps a grouped sink")
+    };
+    groups
+        .into_values()
+        .map(|(_, accs)| accs.into_iter().map(|acc| acc.finish().unwrap()).collect())
+        .collect()
+}
+
+/// 24 rows over three 8-row groups: `g` = id/8, `v` = id*10 with nulls in
+/// group 1 exercised through a removed cell below.
+fn three_group_store() -> (super::VortexStore, Vec<i64>) {
+    let ids: Vec<i64> = (0..24).collect();
+    let gs: Vec<Option<Value>> = ids.iter().map(|&id| Some(Value::Int(id / 8))).collect();
+    let vs: Vec<Option<Value>> = ids.iter().map(|&id| Some(Value::Int(id * 10))).collect();
+    let store = staged_store(4, vec![table(&ids, &[("g", gs), ("v", vs)], 8)]);
+    (store, ids)
+}
+
+/// Every aggregate answers per dense group: `g`, count(*), count(v), sum(v),
+/// min(v), max(v), over the same fold.
+#[test]
+fn the_grouped_fold_answers_every_kind_per_group() {
+    let (store, ids) = three_group_store();
+    let aggs = five_aggs(&store);
+    let dense: Vec<u32> = ids.iter().map(|&id| (id / 8) as u32).collect();
+    let mut sink = grouped_sink(3, &aggs);
+    let mask = vec![u64::MAX];
+    assert!(store
+        .fold(
+            4,
+            &ids,
+            &mask,
+            None,
+            GroupKeySource::Ids(&dense),
+            &aggs,
+            &mut sink,
+        )
+        .unwrap());
+    let answers = finished(sink);
+    assert_eq!(
+        answers[0],
+        vec![
+            Value::Int(8),
+            Value::Int(8),
+            Value::Int(280),
+            Value::Int(0),
+            Value::Int(70),
+        ]
+    );
+    assert_eq!(
+        answers[1],
+        vec![
+            Value::Int(8),
+            Value::Int(8),
+            Value::Int(920),
+            Value::Int(80),
+            Value::Int(150),
+        ]
+    );
+    assert_eq!(
+        answers[2],
+        vec![
+            Value::Int(8),
+            Value::Int(8),
+            Value::Int(1560),
+            Value::Int(160),
+            Value::Int(230),
+        ]
+    );
+}
+
+/// A whole row group in the candidate set answers `count`/`min`/`max` from
+/// its statistics: no group column decodes and no property cell is built.
+#[test]
+fn the_metadata_only_fold_decodes_no_group() {
+    let (store, ids) = three_group_store();
+    let v_kid = kid(&store, "v");
+    let aggs = [
+        PushedAgg {
+            kind: AggregateKind::Count,
+            kid: None,
+        },
+        PushedAgg {
+            kind: AggregateKind::Count,
+            kid: Some(v_kid),
+        },
+        PushedAgg {
+            kind: AggregateKind::Min,
+            kid: Some(v_kid),
+        },
+        PushedAgg {
+            kind: AggregateKind::Max,
+            kid: Some(v_kid),
+        },
+    ];
+    let dense: Vec<u32> = ids.iter().map(|&id| (id / 8) as u32).collect();
+    let mut sink = grouped_sink(3, &aggs);
+    assert!(store
+        .fold(
+            4,
+            &ids,
+            &[u64::MAX],
+            None,
+            GroupKeySource::Ids(&dense),
+            &aggs,
+            &mut sink,
+        )
+        .unwrap());
+    // No column decode means no `Column` exists for the fold to build a
+    // property value from: the statistics answer every aggregate.
+    assert_eq!(store.source.decodes(), 0, "no group column decoded");
+    let counters = store.counters();
+    assert_eq!(counters.cursor_cells, 0, "no point read");
+    assert_eq!(counters.decoded_cells, 0, "no typed single cell read");
+    let answers = finished(sink);
+    assert_eq!(answers[2][0], Value::Int(8));
+    assert_eq!(answers[2][2], Value::Int(160));
+    assert_eq!(answers[2][3], Value::Int(230));
+}
+
+/// A partial group decodes its operand column and answers exactly the kept
+/// rows' cells; the sum still lands.
+#[test]
+fn a_partial_group_decodes_and_answers_the_kept_rows() {
+    let (store, ids) = three_group_store();
+    let v_kid = kid(&store, "v");
+    let aggs = [
+        PushedAgg {
+            kind: AggregateKind::Count,
+            kid: None,
+        },
+        PushedAgg {
+            kind: AggregateKind::Sum,
+            kid: Some(v_kid),
+        },
+        PushedAgg {
+            kind: AggregateKind::Min,
+            kid: Some(v_kid),
+        },
+    ];
+    let dense: Vec<u32> = ids.iter().map(|&id| (id / 8) as u32).collect();
+    // Keep rows 0..=1 only: a partial slice of group 0, nothing else.
+    let mut mask = vec![0u64];
+    mask[0] = 0b11;
+    let mut sink = grouped_sink(3, &aggs);
+    assert!(store
+        .fold(
+            4,
+            &ids,
+            &mask,
+            None,
+            GroupKeySource::Ids(&dense),
+            &aggs,
+            &mut sink,
+        )
+        .unwrap());
+    assert_eq!(
+        store.source.decodes(),
+        1,
+        "one decode per touched row group: sum and min share the decoded column"
+    );
+    let answers = finished(sink);
+    assert_eq!(
+        answers[0],
+        vec![Value::Int(2), Value::Int(10), Value::Int(0)]
+    );
+    assert_eq!(
+        answers[1][0],
+        Value::Int(0),
+        "an untouched group lands nothing"
+    );
+    assert_eq!(answers[2][0], Value::Int(0));
+}
+
+/// The values grouping mode folds equal key values into one group through
+/// the sink's own equivalence index.
+#[test]
+fn the_values_grouping_folds_by_key_value() {
+    let (store, ids) = three_group_store();
+    let v_kid = kid(&store, "v");
+    let aggs = [
+        PushedAgg {
+            kind: AggregateKind::Count,
+            kid: None,
+        },
+        PushedAgg {
+            kind: AggregateKind::Sum,
+            kid: Some(v_kid),
+        },
+    ];
+    let values: Vec<Value> = ids.iter().map(|&id| Value::Int(id / 8)).collect();
+    let mut sink = grouped_sink(3, &aggs);
+    assert!(store
+        .fold(
+            4,
+            &ids,
+            &[u64::MAX],
+            None,
+            GroupKeySource::Values(&values),
+            &aggs,
+            &mut sink,
+        )
+        .unwrap());
+    let answers = finished(sink);
+    assert_eq!(answers[0], vec![Value::Int(8), Value::Int(280)]);
+    assert_eq!(answers[2], vec![Value::Int(8), Value::Int(1560)]);
+}
+
+/// A float `sum` and an unopened group decline the batch and land nothing;
+/// a string `sum` declines the same way (the decoded fold reports its type
+/// error).
+#[test]
+fn the_declined_shapes_land_nothing() {
+    let ids: Vec<i64> = (0..24).collect();
+    let gs: Vec<Option<Value>> = ids.iter().map(|&id| Some(Value::Int(id / 8))).collect();
+    let fs: Vec<Option<Value>> = ids
+        .iter()
+        .map(|&id| Some(Value::Float(id as f64)))
+        .collect();
+    let ss: Vec<Option<Value>> = ids
+        .iter()
+        .map(|&id| Some(Value::String(format!("s{id}").into())))
+        .collect();
+    let float_store = staged_store(4, vec![table(&ids, &[("g", gs.clone()), ("f", fs)], 8)]);
+    let string_store = staged_store(4, vec![table(&ids, &[("g", gs.clone()), ("f", ss)], 8)]);
+    let float_kid = kid(&float_store, "f");
+    let string_kid = kid(&string_store, "f");
+    let dense: Vec<u32> = ids.iter().map(|&id| (id / 8) as u32).collect();
+    for (store, kid) in [(&float_store, float_kid), (&string_store, string_kid)] {
+        let aggs = [PushedAgg {
+            kind: AggregateKind::Sum,
+            kid: Some(kid),
+        }];
+        let mut sink = grouped_sink(3, &aggs);
+        assert!(
+            !store
+                .fold(
+                    4,
+                    &ids,
+                    &[u64::MAX],
+                    None,
+                    GroupKeySource::Ids(&dense),
+                    &aggs,
+                    &mut sink,
+                )
+                .unwrap(),
+            "a non-integer sum declines"
+        );
+        assert_eq!(
+            finished(sink)[0][0],
+            Value::Int(0),
+            "a decline lands nothing"
+        );
+    }
+    // A group the caller never opened declines before landing.
+    let aggs = [PushedAgg {
+        kind: AggregateKind::Count,
+        kid: None,
+    }];
+    let mut sink = grouped_sink(2, &aggs);
+    assert!(!store_not_opened(&float_store, &ids, &dense, &aggs, &mut sink).unwrap());
+}
+
+/// The fold over a sink missing one dense group. Free function so the
+/// test above keeps one borrow at a time.
+fn store_not_opened(
+    store: &super::VortexStore,
+    ids: &[i64],
+    dense: &[u32],
+    aggs: &[PushedAgg],
+    sink: &mut crate::exec::TableStorage,
+) -> relate_core::Result<bool> {
+    store.fold(
+        4,
+        ids,
+        &[u64::MAX],
+        None,
+        GroupKeySource::Ids(dense),
+        aggs,
+        sink,
+    )
+}

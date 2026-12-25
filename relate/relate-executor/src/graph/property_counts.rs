@@ -280,9 +280,18 @@ impl Graph {
     /// the adjacency and index rebuilds.
     pub(super) fn rebuild_property_counts(&self) {
         let mut fresh = PropertyCounts::default();
-        self.nodes.for_each(|_id, vers| {
+        self.nodes.for_each(|id, vers| {
             if let Some(v) = live_version(vers) {
-                fresh.nodes.note_node(v.live);
+                // A restored row's compact record carries only the residual
+                // keys: the promoted keys live in the attached store, so the
+                // recount takes the full logical row (ADR-0734).
+                if super::restore::is_restored_pristine(v.xmin, v.xmax) {
+                    let mut live = v.live.clone();
+                    self.merge_store_cells(id, &mut live);
+                    fresh.nodes.note_node(&live);
+                } else {
+                    fresh.nodes.note_node(v.live);
+                }
             }
         });
         self.rels.for_each(|_id, vers| {

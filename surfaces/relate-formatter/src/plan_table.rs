@@ -320,9 +320,52 @@ fn details_marks(metrics: &PlanMetricsWire) -> Vec<String> {
     let mut marks = start_marks(metrics);
     marks.extend(kernel_mark(metrics));
     marks.extend(batch_marks(metrics));
+    marks.extend(store_marks(metrics));
     marks.extend(frontier_marks(metrics));
     marks.extend(in_tx_marks(metrics));
     marks
+}
+
+/// ADR-0734: the attached columnar store's engagement facts — the pushed
+/// predicate's and fold's answered batches, the zone-map pruned row groups
+/// and the decoded group columns on one mark, present only when the store
+/// engaged the operator (one of the four moved).
+fn store_marks(metrics: &PlanMetricsWire) -> Vec<String> {
+    let store = &metrics.store;
+    if !store.ran() {
+        return Vec::new();
+    }
+    vec![format!(
+        "store filter-pushed={} fold-pushed={} zone-pruned={} decoded-groups={}",
+        store.filter_pushed, store.fold_pushed, store.zone_pruned, store.decoded_groups
+    )]
+}
+
+#[cfg(test)]
+mod store_mark_tests {
+    use relate_model::wire::PlanStorePushdownWire;
+
+    use super::*;
+
+    /// ADR-0734: the store's engagement facts ride one details mark, and a
+    /// store that engaged nothing adds none.
+    #[test]
+    fn the_store_mark_rides_only_an_engaged_operator() {
+        let engaged = PlanMetricsWire {
+            store: PlanStorePushdownWire {
+                filter_pushed: 2,
+                fold_pushed: 0,
+                zone_pruned: 5,
+                decoded_groups: 3,
+            },
+            ..PlanMetricsWire::default()
+        };
+        assert_eq!(
+            store_marks(&engaged),
+            vec!["store filter-pushed=2 fold-pushed=0 zone-pruned=5 decoded-groups=3".to_string()]
+        );
+        assert!(store_marks(&PlanMetricsWire::default()).is_empty());
+    }
 }
 
 /// LABS-369: the walk's chosen start — present only when the operator

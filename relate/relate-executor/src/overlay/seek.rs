@@ -215,6 +215,11 @@ impl<'a> ExecGraph<'a> {
         if self.overlay_changes_node_membership() {
             return None;
         }
+        // A promoted key's compact postings are empty; decline so the caller
+        // keeps the store-backed scan (ADR-0734).
+        if self.base.store_carries_key(key) {
+            return None;
+        }
         self.base.range_seek_cardinality(labels, key, seek)
     }
 
@@ -228,6 +233,12 @@ impl<'a> ExecGraph<'a> {
         seek: &RangeSeek,
     ) -> relate_core::Result<Option<usize>> {
         if self.overlay_changes_node_membership() {
+            return Ok(None);
+        }
+        // A promoted key lives in the columnar store, not the compact-record
+        // postings this count reads: decline so the fold runs the store-backed
+        // scan (ADR-0734).
+        if self.base.store_carries_key(key) {
             return Ok(None);
         }
         self.base

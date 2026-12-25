@@ -238,7 +238,7 @@ fn resolve_driving_starts(
         }
         let candidates = node_candidates(graph, original_start, row, params, original_conjuncts)?;
         for nid in candidates {
-            if props_all_match(&want_pairs, |key| graph.node_prop_resolved(nid, key)) {
+            if props_all_match(&want_pairs, |key| graph.node_prop_resolved(nid, key))? {
                 starts.push(nid);
             }
         }

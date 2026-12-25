@@ -132,7 +132,7 @@ impl crate::procedure_registry::RowProducer {
             Self::DbAwaitIndex => await_index_rows(graph, args)?,
             Self::DbLabels => label_rows(graph),
             Self::DbRelationshipTypes => relationship_type_rows(graph),
-            Self::DbPropertyKeys => property_key_rows(graph),
+            Self::DbPropertyKeys => property_key_rows(graph)?,
             Self::DbInfo => dbms::db_info_rows(graph),
             Self::DbmsInfo => dbms::dbms_info_rows(),
             Self::DbmsShowCurrentUser => dbms::dbms_show_current_user_rows(principal),
@@ -304,16 +304,19 @@ fn relationship_type_rows(graph: &ExecGraph<'_>) -> Vec<BTreeMap<String, Value>>
 
 /// Rows for `db.propertyKeys`: every distinct property key on stored nodes
 /// or relationships, sorted.
-fn property_key_rows(graph: &ExecGraph<'_>) -> Vec<BTreeMap<String, Value>> {
-    let node_keys = graph
-        .all_node_ids()
-        .into_iter()
-        .flat_map(|id| graph.node_prop_keys(id));
+fn property_key_rows(graph: &ExecGraph<'_>) -> Result<Vec<BTreeMap<String, Value>>> {
+    let mut node_keys = Vec::new();
+    for id in graph.all_node_ids() {
+        node_keys.extend(graph.node_prop_keys(id)?);
+    }
     let rel_keys = graph
         .all_rel_ids()
         .into_iter()
         .flat_map(|id| graph.rel_prop_keys(id));
-    distinct_string_rows(node_keys.chain(rel_keys), "propertyKey")
+    Ok(distinct_string_rows(
+        node_keys.into_iter().chain(rel_keys),
+        "propertyKey",
+    ))
 }
 
 #[cfg(test)]

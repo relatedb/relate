@@ -7,7 +7,10 @@ use relate_names::PropKeyId;
 impl Graph {
     /// [`Self::node_prop_at`] with the key already interned.
     pub(crate) fn node_prop_id_at(&self, id: NodeId, ts: u64, kid: PropKeyId) -> Option<Value> {
-        PropStore::point(self, ts, id, kid)
+        // The compact records' own point read: the attached store is
+        // dispatched by the statement view (`ExecGraph`), so the graph's
+        // own accessors stay on the records and pay no vtable.
+        self.node_prop_row(id, ts, kid)
     }
 
     /// [`Self::rel_prop_at`] with the key already interned.

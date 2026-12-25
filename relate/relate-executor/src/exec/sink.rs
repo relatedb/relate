@@ -6,10 +6,12 @@
 //! `project_rows` in `project.rs`, the plan in `classification.rs`, and the
 //! landing container, the DISTINCT pass and the tail in `post_merge.rs`.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 
-use relate_core::{Result, Value};
-use relate_ir::Clause;
+use relate_core::{NodeId, Result, Value};
+use relate_ir::{Clause, Expr};
+use relate_names::SmallName;
 
 use crate::csv::row_with_position_keys;
 use crate::eval::{eval, expr_within, is_agg_expr, ClosedSlot};
@@ -40,6 +42,31 @@ pub(crate) struct SinkProjection<'a> {
     /// its item's expression: a closed item evaluates once and every row
     /// clones the answer (ADR-0768).
     slots: Vec<ClosedSlot<'a>>,
+    /// The walk's current candidate chunk, pre-resolved: one aligned buffer
+    /// per plain `var.key` item of a node variable — [`Self::prepare`] fills
+    /// it once per chunk through the store's slice path, so
+    /// [`Self::item_values`] reads a resolved value instead of a point read
+    /// per row. `None` when no chunk is resolved (no store, or no batched
+    /// item).
+    batch: RefCell<Option<ChunkBatch>>,
+    /// The row's position in the current chunk, advanced forward as rows are
+    /// offered (the walk offers a chunk's matching candidates in order, a
+    /// subsequence of its ids), so a row reads its resolved value by index
+    /// rather than through a per-row hash.
+    cursor: Cell<usize>,
+}
+
+/// One resolved candidate chunk: the ids [`SinkProjection::prepare`] read the
+/// store's typed columns for, and per projected item the values aligned to
+/// those ids (`None` for an item the batch did not resolve). `keys` carries
+/// the same for the `ORDER BY` keys whose expressions read the incoming `var`
+/// alone — one store slice per key for the chunk, so the sort key never costs
+/// a point read per row.
+struct ChunkBatch {
+    var: SmallName,
+    ids: Vec<NodeId>,
+    items: Vec<Option<Vec<Option<Value>>>>,
+    keys: Vec<Option<Vec<Option<Value>>>>,
 }
 
 /// Row schemas and order-clause scope analysis derived once when constructing
@@ -200,13 +227,117 @@ impl<'a> SinkProjection<'a> {
                 .iter()
                 .map(|item| ClosedSlot::new(&item.expr))
                 .collect(),
+            batch: RefCell::new(None),
+            cursor: Cell::new(0),
         }
+    }
+
+    /// Pre-resolve the chunk's plain `var.key` items for `var`'s candidate
+    /// `ids`: one store slice per item for the whole chunk, so the per-row
+    /// projection reads a typed value (ADR-0734's batch read). Items reading
+    /// another variable, and every non-property item, stay per row.
+    pub(crate) fn prepare(
+        &self,
+        graph: &ExecGraph<'_>,
+        var: &SmallName,
+        ids: &[NodeId],
+    ) -> Result<()> {
+        *self.batch.borrow_mut() = None;
+        self.cursor.set(0);
+        // The chunk batch is the attached store's capability: with no store
+        // serving this snapshot the per-row evaluator answers (the compact
+        // path the store-free engine already runs), so the batch machinery
+        // would only add its own buffers to the same compact reads.
+        if ids.is_empty() || graph.resolved_store().is_none() {
+            return Ok(());
+        }
+        let mut items: Vec<Option<Vec<Option<Value>>>> = Vec::with_capacity(self.slots.len());
+        let mut resolved = false;
+        for slot in &self.slots {
+            let Expr::Property {
+                expr: base,
+                key,
+                key_id,
+            } = slot.expr()
+            else {
+                items.push(None);
+                continue;
+            };
+            let Expr::Variable(item_var) = base.as_ref() else {
+                items.push(None);
+                continue;
+            };
+            if !item_var.with_str(|name| var.with_str(|want| name == want)) {
+                items.push(None);
+                continue;
+            }
+            let mut values: Vec<Option<Value>> = vec![None; ids.len()];
+            graph.node_prop_batch(ids, &(key.clone(), *key_id), &mut values)?;
+            items.push(Some(values));
+            resolved = true;
+        }
+        // The `ORDER BY` keys that read the incoming `var` alone are the same
+        // plain `var.key` read: one store slice per key for the chunk, so a
+        // window's key-before-projection pass never costs a point read per
+        // candidate.
+        let mut keys: Vec<Option<Vec<Option<Value>>>> = Vec::with_capacity(self.order.len());
+        if self.analysis.keys_read_incoming {
+            for expr in self.order.exprs() {
+                let Some((key, key_id)) = incoming_property(expr, var) else {
+                    keys.push(None);
+                    continue;
+                };
+                let mut values: Vec<Option<Value>> = vec![None; ids.len()];
+                graph.node_prop_batch(ids, &(key, key_id), &mut values)?;
+                keys.push(Some(values));
+                resolved = true;
+            }
+        } else {
+            keys.resize_with(self.order.len(), || None);
+        }
+        if resolved {
+            *self.batch.borrow_mut() = Some(ChunkBatch {
+                var: var.clone(),
+                ids: ids.to_vec(),
+                items,
+                keys,
+            });
+        }
+        // A `properties(var)`/`keys(var)` item reads the whole node: pre-read
+        // the chunk's nodes once so each row's single-id read hits the
+        // prefetch map instead of a whole-node batch read per row (ADR-0726's
+        // whole-node batch).
+        if self
+            .slots
+            .iter()
+            .any(|slot| reads_whole_node(slot.expr(), var))
+        {
+            graph.prefetch_nodes(ids)?;
+        }
+        Ok(())
     }
 
     /// The order the clause's first key names, when a candidate stream of
     /// that order can stop a full window.
     pub(crate) fn basis(&self) -> Option<&OrderBasis> {
         self.analysis.basis.as_ref()
+    }
+
+    /// The node variable a plain `var.key` item or `ORDER BY` key reads — the
+    /// variable whose candidate chunk [`Self::prepare`] batches. `None` when
+    /// no item or key is a plain property read.
+    pub(crate) fn basis_var(&self) -> Option<SmallName> {
+        let property_var = |expr: &Expr| match expr {
+            Expr::Property { expr: base, .. } => match base.as_ref() {
+                Expr::Variable(var) => Some(var.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        self.slots
+            .iter()
+            .find_map(|slot| property_var(slot.expr()))
+            .or_else(|| self.order.exprs().find_map(property_var))
     }
 
     /// Whether a window may key `row` before projecting it: the keys read
@@ -237,7 +368,14 @@ impl<'a> SinkProjection<'a> {
         params: &BTreeMap<String, Value>,
         out: &mut Vec<Value>,
     ) -> Result<()> {
-        for expr in self.order.exprs() {
+        let batch = self.batch.borrow();
+        for (index, expr) in self.order.exprs().enumerate() {
+            // A key the chunk batch pre-resolved reads its slice by the row's
+            // node id; every other key evaluates.
+            if let Some(value) = batch.as_ref().and_then(|b| batch_key(b, index, row)) {
+                out.push(value);
+                continue;
+            }
             out.push(eval(graph, row, expr, params)?);
         }
         Ok(())
@@ -315,8 +453,25 @@ impl<'a> SinkProjection<'a> {
         params: &BTreeMap<String, Value>,
     ) -> Result<Vec<Value>> {
         let mut values = Vec::with_capacity(self.analysis.names.names().len());
-        for slot in &self.slots {
-            values.push(slot.eval(graph, row, params)?);
+        let batch = self.batch.borrow();
+        // The row's position in the chunk, advanced forward once: the walk
+        // offers a chunk's candidates in id order, so the cursor only moves
+        // past candidates that produced no row. A miss (a row whose node is
+        // not a chunk id) leaves the cursor and falls to the evaluator.
+        let pos = batch
+            .as_ref()
+            .and_then(|b| locate_row(b, &self.cursor, row));
+        for (index, slot) in self.slots.iter().enumerate() {
+            let prepared = match (batch.as_ref(), pos) {
+                (Some(b), Some(pos)) => b.items[index]
+                    .as_ref()
+                    .and_then(|values| values.get(pos).cloned().flatten()),
+                _ => None,
+            };
+            values.push(match prepared {
+                Some(value) => value,
+                None => slot.eval(graph, row, params)?,
+            });
         }
         Ok(values)
     }
@@ -337,6 +492,77 @@ impl<'a> SinkProjection<'a> {
                 .map(String::as_str),
         )
     }
+}
+
+/// One pre-resolved `ORDER BY` key's value for `row`, when the chunk batch
+/// answered it: the row's node id located in the chunk's ascending ids, then
+/// the key's slice indexed there. `None` leaves the key to the evaluator.
+fn batch_key(batch: &ChunkBatch, index: usize, row: &Row) -> Option<Value> {
+    let Some(Value::Node(node)) = row.get_name(&batch.var) else {
+        return None;
+    };
+    let values = batch.keys.get(index)?.as_ref()?;
+    let pos = batch.ids.binary_search(&node.id).ok()?;
+    Some(values.get(pos).cloned().flatten().unwrap_or(Value::Null))
+}
+
+/// The `(key, token)` of a plain `var.key` expression reading `var`, or `None`
+/// for any other shape.
+fn incoming_property(
+    expr: &Expr,
+    var: &SmallName,
+) -> Option<(SmallName, relate_names::Token<relate_names::PropKeyId>)> {
+    let Expr::Property {
+        expr: base,
+        key,
+        key_id,
+    } = expr
+    else {
+        return None;
+    };
+    let Expr::Variable(item_var) = base.as_ref() else {
+        return None;
+    };
+    item_var
+        .with_str(|name| var.with_str(|want| name == want))
+        .then(|| (key.clone(), *key_id))
+}
+
+/// The row's position in the resolved chunk: advance the cursor forward until
+/// it names the row's node id (the walk offers a chunk's candidates in id
+/// order, and a candidate that produced no row is skipped). `None` when the
+/// row's node is not a remaining chunk id, so the item falls to the evaluator.
+fn locate_row(batch: &ChunkBatch, cursor: &Cell<usize>, row: &Row) -> Option<usize> {
+    let Some(Value::Node(node)) = row.get_name(&batch.var) else {
+        return None;
+    };
+    let mut pos = cursor.get();
+    while pos < batch.ids.len() && batch.ids[pos] != node.id {
+        pos += 1;
+    }
+    (pos < batch.ids.len()).then(|| {
+        cursor.set(pos + 1);
+        pos
+    })
+}
+
+/// Whether `expr` is a `properties(var)` or `keys(var)` call — the builtins
+/// that read the whole node's property map (the store's carried cells
+/// included), so [`SinkProjection::prepare`] pre-reads the chunk's nodes for
+/// them.
+fn reads_whole_node(expr: &Expr, var: &SmallName) -> bool {
+    let Expr::Function { name, args, .. } = expr else {
+        return false;
+    };
+    let whole = name.with_str(|name| {
+        name.eq_ignore_ascii_case("properties") || name.eq_ignore_ascii_case("keys")
+    });
+    whole
+        && matches!(
+            args.as_slice(),
+            [Expr::Variable(item_var)]
+                if item_var.with_str(|name| var.with_str(|want| name == want))
+        )
 }
 
 /// The projection a `MATCH` may finish in its sink, when the next clause

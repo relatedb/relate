@@ -180,6 +180,11 @@ impl PlanNode {
             plan_keys::STATEMENT_PEAK_WORKING_SET_BYTES,
             self.statement_peak_working_set_bytes.map(u128::from),
         );
+        put_optional_metric(
+            &mut args,
+            plan_keys::STATEMENT_STORE_WORKING_SET_BYTES,
+            self.statement_store_working_set_bytes.map(u128::from),
+        );
         // LABS-1117: the store's static pattern-engine rung on a MATCH
         // operator — the one engagement fact EXPLAIN can state.
         if let Some(engine) = self.pattern_engine {
@@ -439,6 +444,82 @@ mod tests {
                 "no {key} without a batch: {args:?}"
             );
         }
+    }
+
+    /// ADR-0734: the store-engagement group survives the wire round trip —
+    /// the four counters emitted together only when the store engaged the
+    /// clause, and the statement's engine-level store working set ridden on
+    /// the root args only when nonzero.
+    #[test]
+    fn to_value_round_trips_the_store_engagement_facts() {
+        let store = relate_executor::StorePushdownCounters {
+            filter_pushed: 2,
+            fold_pushed: 0,
+            zone_pruned: 5,
+            decoded_groups: 3,
+        };
+        let mut node = PlanNode::new("NodeByLabelScan", "(n)".to_string(), Vec::new(), Vec::new());
+        node.metrics = Some(ClauseMetrics {
+            store,
+            ..zeroed_metrics()
+        });
+        let wire_value = relate_core::value_to_cypher(&node.to_value());
+        let parsed = wire::plan_node_wire(&wire_value);
+        assert_eq!(
+            parsed.metrics().expect("the node carries metrics").store,
+            wire::PlanStorePushdownWire {
+                filter_pushed: 2,
+                fold_pushed: 0,
+                zone_pruned: 5,
+                decoded_groups: 3,
+            },
+            "the store group survives the round trip"
+        );
+
+        // A store that engaged nothing emits no key — never a group of zeros.
+        node.metrics = Some(zeroed_metrics());
+        let Value::Map(node_map) = node.to_value() else {
+            panic!("the wire node is a map");
+        };
+        let Some(Value::Map(args)) = node_map.get(plan_keys::ARGS) else {
+            panic!("the node carries args");
+        };
+        for key in plan_keys::STORE_GROUP_KEYS {
+            assert!(
+                !args.contains_key(key),
+                "no {key} without an engagement: {args:?}"
+            );
+        }
+
+        // The statement's store working set rides the root args, present
+        // only when nonzero (the statement-peak shape).
+        let root = PlanNode::new(
+            "ProduceResults",
+            "1 item(s)".to_string(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let with_store = crate::plan_node::PlanTree::from_parts(root, BTreeMap::new())
+            .with_statement_store(4096);
+        let wire_root = relate_core::value_to_cypher(&with_store.root.to_value());
+        assert_eq!(
+            wire::plan_node_wire(&wire_root).statement_store_working_set_bytes,
+            Some(4096)
+        );
+        let plain = PlanNode::new(
+            "ProduceResults",
+            "1 item(s)".to_string(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let without =
+            crate::plan_node::PlanTree::from_parts(plain, BTreeMap::new()).with_statement_store(0);
+        let wire_plain = relate_core::value_to_cypher(&without.root.to_value());
+        assert_eq!(
+            wire::plan_node_wire(&wire_plain).statement_store_working_set_bytes,
+            None,
+            "a zero store working set is omitted"
+        );
     }
 
     /// The metrics fixture the batch-facts round trip's two arms share.

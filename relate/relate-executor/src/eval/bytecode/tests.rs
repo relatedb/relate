@@ -64,7 +64,7 @@ fn selection_mask_set_clear_and_iter() {
     assert_eq!(remaining, vec![1, 63, 65, 127, 128, 255, 256, 511, 512]);
 }
 
-fn make_test_graph() -> (Graph, Vec<NodeId>) {
+pub(crate) fn make_test_graph() -> (Graph, Vec<NodeId>) {
     let g = Graph::default();
     let mut ids = Vec::new();
     g.begin_write().unwrap();
@@ -119,7 +119,7 @@ fn make_test_graph() -> (Graph, Vec<NodeId>) {
     (g, ids)
 }
 
-fn var_prop(var: &str, prop: &str) -> Expr {
+pub(crate) fn var_prop(var: &str, prop: &str) -> Expr {
     Expr::Property {
         expr: Box::new(Expr::Variable(var.into())),
         key: prop.into(),
@@ -127,11 +127,11 @@ fn var_prop(var: &str, prop: &str) -> Expr {
     }
 }
 
-fn var_tok(var: &str) -> SmallName {
+pub(crate) fn var_tok(var: &str) -> SmallName {
     SmallName::from(var)
 }
 
-fn named_tok(key: &str) -> NamedToken<PropKeyId> {
+pub(crate) fn named_tok(key: &str) -> NamedToken<PropKeyId> {
     (SmallName::from(key), relate_names::Token::Unresolved)
 }
 

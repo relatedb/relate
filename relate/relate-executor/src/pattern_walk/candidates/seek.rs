@@ -491,6 +491,20 @@ impl ServedIds {
         }
     }
 
+    /// The served ids kept within an `id(v)` range another conjunct carries:
+    /// exact by construction (the range answers from the id alone), so the
+    /// exactness tag is unchanged. The OR pass's union answers its arms
+    /// only — the range conjunct is one it never reads, and the funnel's
+    /// `CandidateStream::IdRange` fallback never runs once the union
+    /// serves — so the union's ids are bounded here.
+    pub(super) fn retain_id_bounds(mut self, bounds: IdBounds) -> Self {
+        let ids = match &mut self {
+            ServedIds::Exact(ids) | ServedIds::Superset(ids) => ids,
+        };
+        ids.retain(|&id| bounds.contains(id));
+        self
+    }
+
     /// The composite of two served answers under one Boolean op's id-set
     /// fold (`union_ids` for OR, `intersect_ids` for AND): exact only
     /// when both are — one superset arm keeps the composite a superset.

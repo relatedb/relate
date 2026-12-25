@@ -65,6 +65,7 @@ pub fn plan_document(
     // It also counts the notifications that joined a node.
     let root_wire = plan_node_wire(tree);
     let statement_peak_working_set_bytes = root_wire.statement_peak_working_set_bytes;
+    let statement_store_working_set_bytes = root_wire.statement_store_working_set_bytes;
     let NodeProjection {
         json: root,
         profiled,
@@ -85,6 +86,15 @@ pub fn plan_document(
     doc.insert("statement".to_string(), json!(statement));
     if let Some(peak) = statement_peak_working_set_bytes {
         doc.insert("statement_peak_working_set_bytes".to_string(), json!(peak));
+    }
+    // ADR-0734 point 9: the statement's engine-level store working set —
+    // the decode-cache growth, never a per-operator peak — present on the
+    // root only when the store grew one.
+    if let Some(store) = statement_store_working_set_bytes {
+        doc.insert(
+            "statement_store_working_set_bytes".to_string(),
+            json!(store),
+        );
     }
     doc.insert("root".to_string(), root);
     Value::Object(doc)
@@ -386,9 +396,20 @@ fn actual_in_tx(metrics: &PlanMetricsWire) -> Option<Value> {
 fn insert_operator_counters(out: &mut Map<String, Value>, metrics: &PlanMetricsWire) {
     let (scan, probe, join) = (metrics.vector_scan, metrics.expand_into, metrics.hash_join);
     let text = metrics.fulltext_scan;
+    let store = metrics.store;
     let groups = [
         ("vector_scan", scan.ran(), vector_scan_json(&scan)),
         ("fulltext_scan", text.ran(), fulltext_scan_json(&text)),
+        (
+            "store",
+            store.ran(),
+            json!({
+                "filter_pushed": store.filter_pushed,
+                "fold_pushed": store.fold_pushed,
+                "zone_pruned": store.zone_pruned,
+                "decoded_groups": store.decoded_groups,
+            }),
+        ),
         (
             "combine",
             metrics.combine.ran(),

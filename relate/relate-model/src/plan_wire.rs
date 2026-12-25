@@ -14,7 +14,7 @@ use super::plan_keys;
 use super::plan_metrics_wire::{
     KernelRungWire, PlanExpandIntoWire, PlanFrontierWire, PlanFulltextScanWire, PlanHashJoinWire,
     PlanInTxWire, PlanMetricsWire, PlanPhasesWire, PlanProfiledFacts, PlanReadsWire, PlanStartWire,
-    PlanVectorScanWire,
+    PlanStorePushdownWire, PlanVectorScanWire,
 };
 use super::plan_warning::PlanWarning;
 use crate::CypherValue;
@@ -91,6 +91,10 @@ pub struct PlanNodeWire<'a> {
     /// Statement-wide peak working-set logical bytes across all operators
     /// (ADR-0871): present on the root PROFILE node when nonzero.
     pub statement_peak_working_set_bytes: Option<i64>,
+    /// The statement's engine-level store working set (ADR-0734 point 9):
+    /// the decoded-cache growth its batches charged, present on the root
+    /// PROFILE node when nonzero.
+    pub statement_store_working_set_bytes: Option<i64>,
 }
 
 impl PlanNodeWire<'_> {
@@ -276,6 +280,11 @@ fn decode_executed_metrics(
         kernel: decode_kernel(args),
         batched: decode_batched(args),
         zone_skips: optional_int(args, plan_keys::ZONE_SKIPS).unwrap_or(0),
+        store: decode_metric_group(
+            args,
+            plan_keys::STORE_GROUP_KEYS,
+            PlanStorePushdownWire::from_group,
+        ),
         frontier: decode_frontier(args),
         frontier_decline: vocabulary_name(
             args,
@@ -408,6 +417,8 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
     let role = decode_role(args);
     let statement_peak_working_set_bytes =
         optional_int(args, plan_keys::STATEMENT_PEAK_WORKING_SET_BYTES);
+    let statement_store_working_set_bytes =
+        optional_int(args, plan_keys::STATEMENT_STORE_WORKING_SET_BYTES);
     let children = match node.get(plan_keys::CHILDREN) {
         None => &[],
         Some(CypherValue::List(children)) => children.as_slice(),
@@ -483,6 +494,7 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
         children,
         warnings,
         statement_peak_working_set_bytes,
+        statement_store_working_set_bytes,
     }
 }
 

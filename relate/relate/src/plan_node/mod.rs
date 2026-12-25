@@ -92,6 +92,13 @@ pub struct PlanNode {
     /// EXPLAIN trees, non-root nodes, and statements that held zero charged
     /// workspace.
     pub statement_peak_working_set_bytes: Option<u64>,
+    /// The statement's engine-level store working set (ADR-0734 point 9):
+    /// the attached store's decoded-cache growth the statement's batches
+    /// charged, stamped on the root PROFILE node when nonzero. It is an
+    /// engine-level term, never a per-operator peak — the caches outlive
+    /// the clause that first touched a group. `None` on EXPLAIN trees,
+    /// non-root nodes, and statements whose store grew no cache.
+    pub statement_store_working_set_bytes: Option<u64>,
     /// The store's active pattern-engine rung (LABS-1117):
     /// `RELATE_PATTERN_ENGINE`'s `auto`/`nfa`/`walk`, stamped on every
     /// `MATCH` operator at tree construction — the one static fact
@@ -233,6 +240,16 @@ impl PlanTree {
         self
     }
 
+    /// Stamp the statement's engine-level store working set (ADR-0734
+    /// point 9) on the root node when nonzero — the `with_statement_peak`
+    /// shape: `0` stays `None` and is omitted on the wire.
+    pub(crate) fn with_statement_store(mut self, store_bytes: u64) -> Self {
+        if store_bytes > 0 {
+            self.root.statement_store_working_set_bytes = Some(store_bytes);
+        }
+        self
+    }
+
     /// The operator-scoped notifications staged on `operator_id` — empty
     /// when the node derived none.
     pub(crate) fn staged(&self, operator_id: usize) -> &[Notification] {
@@ -281,6 +298,12 @@ pub struct ClauseMetrics {
     /// The store-read mix behind [`ClauseMetrics::db_hits`] (LABS-369):
     /// the kinds the one total blends — hops, neighbor walks, node reads.
     pub reads: relate_executor::StoreReads,
+    /// The attached columnar store's engagement facts (ADR-0734): the
+    /// pushed predicate's and fold's answered batches, the zone-map pruned
+    /// groups and the decoded group columns. All zeros on a clause the
+    /// store did not serve (store-off, a write overlay, a declined shape);
+    /// the wire emits the group only when one count moved.
+    pub store: relate_executor::StorePushdownCounters,
     /// How the clause's walk chose its start (LABS-369), when it walked
     /// one — `None` for clauses that walk nothing. The fact an opaque
     /// `Expand` hid: a displaced start shows here instead of only as a
@@ -410,6 +433,7 @@ impl From<relate_executor::ClauseMetricsRecord> for ClauseMetrics {
             peak_working_set_bytes,
             time_ns,
             reads,
+            store,
             phases,
             start,
             kernel,
@@ -433,6 +457,7 @@ impl From<relate_executor::ClauseMetricsRecord> for ClauseMetrics {
             peak_working_set_bytes,
             time_ns,
             reads,
+            store,
             start,
             kernel,
             phases,
@@ -476,6 +501,7 @@ impl PlanNode {
             statement_echo: String::new(),
             token_estimate: None,
             statement_peak_working_set_bytes: None,
+            statement_store_working_set_bytes: None,
             pattern_engine: None,
             role: None,
         }

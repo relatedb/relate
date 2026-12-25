@@ -347,16 +347,78 @@ struct ShortFolds {
 }
 
 impl crate::graph::PropStore for ShortFolds {
-    fn point(
+    fn read_rows(
         &self,
         _ts: u64,
-        id: relate_core::NodeId,
-        kid: relate_names::PropKeyId,
-    ) -> Option<Value> {
-        if kid != self.kid {
-            return None;
-        }
-        self.ages.get(id as usize).cloned().flatten()
+        ids: &[relate_core::NodeId],
+        kids: &[relate_names::PropKeyId],
+    ) -> relate_core::Result<Vec<crate::graph::RowRead>> {
+        Ok(ids
+            .iter()
+            .map(|id| crate::graph::RowRead {
+                served: true,
+                values: kids
+                    .iter()
+                    .map(|kid| {
+                        if *kid == self.kid {
+                            self.ages.get(*id as usize).cloned().flatten()
+                        } else {
+                            None
+                        }
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
+
+    fn columns(
+        &self,
+        _ts: u64,
+        _ids: &[relate_core::NodeId],
+        _kids: &[relate_names::PropKeyId],
+    ) -> relate_core::Result<Option<Vec<crate::exec::chunk::Column>>> {
+        Ok(None)
+    }
+
+    fn slice(
+        &self,
+        _ts: u64,
+        _ids: &[relate_core::NodeId],
+        _kid: relate_names::PropKeyId,
+    ) -> relate_core::Result<Option<crate::exec::chunk::Column>> {
+        Ok(None)
+    }
+
+    fn labels(
+        &self,
+        _ts: u64,
+        _ids: &[relate_core::NodeId],
+    ) -> relate_core::Result<Option<crate::exec::chunk::Column>> {
+        Ok(None)
+    }
+
+    fn filter(
+        &self,
+        _ts: u64,
+        _ids: &[relate_core::NodeId],
+        _pred: &crate::eval::bytecode::NodeBytecode,
+        _consts: &[relate_core::Value],
+        _mask: &mut crate::eval::bytecode::SelectionMask,
+    ) -> relate_core::Result<bool> {
+        Ok(false)
+    }
+
+    fn fold(
+        &self,
+        _ts: u64,
+        _ids: &[relate_core::NodeId],
+        _mask: &[u64],
+        _pred: Option<(&crate::eval::bytecode::NodeBytecode, &[relate_core::Value])>,
+        _key: crate::graph::GroupKeySource<'_>,
+        _aggs: &[crate::graph::PushedAgg],
+        _sink: &mut crate::exec::TableStorage,
+    ) -> relate_core::Result<bool> {
+        Ok(false)
     }
 
     fn carries(&self, kid: relate_names::PropKeyId) -> bool {
@@ -367,16 +429,28 @@ impl crate::graph::PropStore for ShortFolds {
         true
     }
 
+    fn keys(&self) -> Vec<relate_names::PropKeyId> {
+        vec![self.kid]
+    }
+
     // A test store holds no versions: publications change nothing it serves.
     fn on_publication(&self, _ts: u64, _rows: &[crate::graph::PublishedRow]) {}
+
+    fn retained_bytes(&self) -> u64 {
+        0
+    }
+
+    fn take_pending_charge(&self) -> i64 {
+        0
+    }
 
     fn folds(
         &self,
         _labels: &[relate_names::LabelId],
         _kid: relate_names::PropKeyId,
         wants: &[crate::graph::PropFold],
-    ) -> Option<Vec<Value>> {
-        Some(vec![Value::Int(999); wants.len().saturating_sub(1)])
+    ) -> relate_core::Result<Option<Vec<Value>>> {
+        Ok(Some(vec![Value::Int(999); wants.len().saturating_sub(1)]))
     }
 }
 

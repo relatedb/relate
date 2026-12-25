@@ -129,7 +129,13 @@ impl ExecGraph<'_> {
             return None;
         }
         if !s.batch.nodes.contains_key(&id) {
-            let n = base.node_at(id, s.snapshot_ts())?;
+            // The base node with the attached store's carried cells merged over
+            // the compact record: a promoted key the loader stripped from the
+            // record is answered by the store, so the scratch copy is the full
+            // logical row (ADR-0734).
+            let n = base
+                .node_full(id, s.snapshot_ts())
+                .expect("the attached store decodes a visible row")?;
             // LABS-1085 review: a copy-on-write introduces the base node
             // into the scratch, so its whole label/property vocabulary
             // posts into the equality index — exactly what a create
@@ -316,9 +322,14 @@ impl ExecGraph<'_> {
     /// current key the map does not name, then set every entry.
     pub(crate) fn replace_properties(&self, entity: EntityId, map: BTreeMap<String, Value>) {
         let keys: Vec<String> = match entity {
-            EntityId::Node(id) => self.node_prop_keys(id),
-            EntityId::Rel(id) => self.rel_prop_keys(id),
-        };
+            EntityId::Node(id) => self
+                .node(id)
+                .map(|n| n.properties().keys().cloned().collect()),
+            EntityId::Rel(id) => self
+                .rel(id)
+                .map(|r| r.properties().keys().cloned().collect()),
+        }
+        .unwrap_or_default();
         self.with_grouped_writes(entity, || {
             replace_props(keys, map, |k, v| self.set_property(entity, k, v));
         });

@@ -70,6 +70,13 @@ impl Graph {
         // too; it carries the bytes each entry was charged, so the recount
         // and the incremental charge cannot drift.
         n = n.saturating_add(self.constraint_keys_structure_bytes());
+        // ADR-0734: the attached columnar store's compact parts, decoded caches
+        // and delta overlay are retained structure — one store term beside the
+        // compact walk, never a per-row store call.
+        n = n.saturating_add(
+            self.attached_prop_store()
+                .map_or(0, |store| store.retained_bytes()),
+        );
         n
     }
 

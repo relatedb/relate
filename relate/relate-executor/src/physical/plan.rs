@@ -91,7 +91,7 @@ impl PhysicalExpr {
                 let Some(nid) = frame_node(frame, *slot) else {
                     return Ok(Value::Null);
                 };
-                Ok(view.node_prop_resolved(nid, key).unwrap_or(Value::Null))
+                Ok(view.node_prop_resolved(nid, key)?.unwrap_or(Value::Null))
             }
             Self::NodeId(slot) => Ok(frame_node(frame, *slot).map_or(Value::Null, Value::Int)),
             Self::ElementId(slot) => {
@@ -169,6 +169,29 @@ pub(crate) enum PhysicalOp {
         slot: u16,
         predicate: NodeBytecode,
     },
+    /// The ungrouped row count over its input's rows (ADR-0914): it answers
+    /// from the serving store's zone maps and encoded mask under the
+    /// filter's pushed predicate, and falls back to the row evaluator's
+    /// compiled-predicate count — the one aggregate the physical engine
+    /// serves, reusing [`crate::exec::AggAccum`] rather than a new evaluator.
+    Count {
+        input: Box<PhysicalOp>,
+    },
+    /// The grouped row count over its input's rows (ADR-0734): one output
+    /// row per distinct value of the grouping key — a carried property of
+    /// the matched node or its id — with that group's row count. Each
+    /// chunk folds through the serving store's [`crate::graph::PropStore::fold`]
+    /// per the executor-computed group slots, and a store decline (or no
+    /// store) counts the rows through the aggregate accumulator, so neither
+    /// arm carries a second aggregate evaluator.
+    GroupedCount {
+        input: Box<PhysicalOp>,
+        /// The grouping key's read: `n.k` or `id(n)` of the scanned node.
+        key: PhysicalExpr,
+        /// Whether the key is the first output column (`RETURN n.k,
+        /// count(*)`) or the second (`RETURN count(*), n.k`).
+        key_first: bool,
+    },
     Project {
         input: Box<PhysicalOp>,
         items: Box<[PhysicalExpr]>,
@@ -196,6 +219,10 @@ impl PhysicalOp {
                 Self::Filter {
                     input, predicate, ..
                 } => input.estimated_bytes() + predicate.estimated_bytes(),
+                Self::Count { input } => input.estimated_bytes(),
+                Self::GroupedCount { input, key, .. } => {
+                    input.estimated_bytes() + key.estimated_bytes()
+                }
                 Self::Project { input, items, .. } => {
                     input.estimated_bytes()
                         + items.iter().map(|it| it.estimated_bytes()).sum::<usize>()

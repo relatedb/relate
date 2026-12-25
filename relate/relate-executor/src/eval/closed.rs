@@ -66,6 +66,14 @@ impl<'a> ClosedSlot<'a> {
         }
     }
 
+    /// The expression the slot answers — the batch projection's pre-warm reads
+    /// it to spot a plain `var.key` item across a batch.
+    pub(crate) fn expr(&self) -> &'a Expr {
+        match self {
+            Self::Open(expr) | Self::Closed(expr, _) => expr,
+        }
+    }
+
     /// `eval(graph, row, expr, params)` for the slot's expression, answered
     /// from the slot once the expression is closed and has evaluated.
     pub(crate) fn eval(

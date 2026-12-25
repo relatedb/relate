@@ -25,7 +25,9 @@ fn the_inflate_sweep_keeps_each_rows_schema() {
     let before = interned_schema_calls();
     let snapshot = rows.clone();
     let ptrs: Vec<_> = rows.iter().map(Row::schema_ptr).collect();
-    Refresh::Materialize(&mut cache).rows(&view, &mut rows);
+    Refresh::Materialize(&mut cache)
+        .rows(&view, &mut rows)
+        .unwrap();
     assert_eq!(interned_schema_calls() - before, 0);
     // `Row` equality compares schema names by value; the pointers pin
     // that no row swapped its shared schema for an equal copy.

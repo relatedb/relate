@@ -154,6 +154,10 @@ pub struct PlanMetricsWire {
     pub peak_working_set_bytes: i64,
     /// The store-read mix behind `db_hits` (LABS-369).
     pub reads: PlanReadsWire,
+    /// The attached columnar store's engagement facts (ADR-0734),
+    /// `Default` = the store did not engage this operator (no store, a
+    /// write overlay, or every shape declined).
+    pub store: PlanStorePushdownWire,
     /// The phase times behind the read kinds (LABS-448): the seek's and
     /// the walk's elapsed nanoseconds — emitted with the metric block,
     /// like the kinds, so a half-present pair is a wire-contract break.
@@ -218,6 +222,39 @@ impl PlanMetricsWire {
     /// table so neither re-derives `> 0`.
     pub fn nonzero_peak_working_set_bytes(&self) -> Option<i64> {
         (self.peak_working_set_bytes > 0).then_some(self.peak_working_set_bytes)
+    }
+}
+
+/// The attached columnar store's engagement facts a PROFILE node reports
+/// (ADR-0734): the pushed predicate's and fold's answered batches, the
+/// zone-map pruned row groups and the decoded group columns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlanStorePushdownWire {
+    pub filter_pushed: u64,
+    pub fold_pushed: u64,
+    pub zone_pruned: u64,
+    pub decoded_groups: u64,
+}
+
+impl PlanStorePushdownWire {
+    /// Decode the store-engagement group from its four wire integers in
+    /// `plan_keys::STORE_GROUP_KEYS` order.
+    pub(crate) fn from_group(ints: [i64; 4]) -> Self {
+        let [filter_pushed, fold_pushed, zone_pruned, decoded_groups] =
+            ints.map(super::plan_args::metric_u64);
+        Self {
+            filter_pushed,
+            fold_pushed,
+            zone_pruned,
+            decoded_groups,
+        }
+    }
+
+    /// Whether the store engaged the operator — the group's one presence
+    /// rule (the executor twin is `StorePushdownCounters::ran`): the wire
+    /// emits its keys only when one of the four moved.
+    pub fn ran(&self) -> bool {
+        self.filter_pushed + self.fold_pushed + self.zone_pruned + self.decoded_groups > 0
     }
 }
 

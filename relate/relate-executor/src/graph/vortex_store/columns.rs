@@ -1,39 +1,52 @@
-//! The generic Vortex array plumbing the store's arms share: the one
+//! The generic Vortex array plumbing the row-group reads share: the one
 //! single-column projected read and the field/chunk decomposition of its
-//! result — ported from the lab seam with the store (ADR-0665). The
-//! sorted side-file's own machinery lives in `side.rs`.
+//! result. The columns are bound and optimized by [`bind_column`] once per
+//! table and cached there, so a group read scans with a prepared projection
+//! instead of re-binding one per call (ADR-0734's row-read item).
 
 use relate_core::{Error, Result};
 
 use super::vortex_error;
 use vortex::array::arrays::struct_::{Struct, StructArrayExt};
 use vortex::array::ArrayRef;
+use vortex::expr::BoundExpression;
 use vortex::file::VortexFile;
 use vortex::io::runtime::BlockingRuntime;
 
-/// The module's one single-column read: bind the projection, optimize it,
-/// scan the file for exactly that column (the lab store's `projected`,
-/// ported with the store). A failure is a typed storage error — the
-/// caller either propagates it or declines the read to the compact
-/// records; nothing here panics on the user read path.
-pub(super) fn projected<R: BlockingRuntime>(
-    rt: &R,
-    vfile: &VortexFile,
-    name: &str,
-) -> Result<ArrayRef> {
-    use vortex::array::stream::ArrayStreamExt;
-    use vortex::expr::{col, BoundExpression};
-    let projection: BoundExpression = col(name)
+/// Bind `name`'s single-column projection against the file's dtype and
+/// optimize it: the prepared projection every read of that column scans
+/// with.
+pub(super) fn bind_column(vfile: &VortexFile, name: &str) -> Result<BoundExpression> {
+    use vortex::expr::col;
+    col(name)
         .bind(vfile.dtype())
         .map_err(vortex_error)?
         .optimize_recursive()
-        .map_err(vortex_error)?;
+        .map_err(vortex_error)
+}
+
+/// One single-column read of an optional row range with a prepared
+/// projection — the row-group table's group and span reads
+/// (ADR-0734): `None` reads the whole column. A failure is a typed storage
+/// error — the caller either propagates it or declines the read; nothing
+/// here panics on the user read path.
+pub(super) fn projected_in<R: BlockingRuntime>(
+    rt: &R,
+    vfile: &VortexFile,
+    projection: &BoundExpression,
+    name: &str,
+    rows: Option<std::ops::Range<u64>>,
+) -> Result<ArrayRef> {
+    use vortex::array::stream::ArrayStreamExt;
     let want = projection.dtype().clone();
     // The scan-with-projection idiom the lab store's `scan` wrapper
     // spells (ported for this module's one single-column read).
     let arr = rt
         .block_on(async {
-            let b = vfile.scan()?.with_projection(projection.clone());
+            let mut b = vfile.scan()?.with_projection(projection.clone());
+            if let Some(range) = rows {
+                b = b.with_row_range(range);
+            }
             b.into_array_stream()?.read_all().await
         })
         .map_err(vortex_error)?;

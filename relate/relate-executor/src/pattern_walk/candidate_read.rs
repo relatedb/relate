@@ -103,7 +103,7 @@ impl<'a> NodeReadView<'a> {
             &self.np.prop_keys,
             params,
         )?;
-        Ok(self.props_ok(&want))
+        self.props_ok(&want)
     }
 
     /// Visibility and label-expression admission through this view —
@@ -130,7 +130,7 @@ impl<'a> NodeReadView<'a> {
     /// Property-map admission against pre-evaluated wanted entries through
     /// this view: every entry must be present and `eq_non_null` to its
     /// wanted value.
-    pub(crate) fn props_ok(&self, want: &[(NamedToken<PropKeyId>, Value)]) -> bool {
+    pub(crate) fn props_ok(&self, want: &[(NamedToken<PropKeyId>, Value)]) -> Result<bool> {
         props_all_eq(want, |key, value| self.prop_eq(key, value))
     }
 
@@ -178,12 +178,12 @@ impl<'a> NodeReadView<'a> {
 
     /// Whether the candidate's `key` is `eq_non_null` to `want`: the
     /// tombstone's own map, or the store's in-place read.
-    fn prop_eq(&self, key: &NamedToken<PropKeyId>, want: &Value) -> bool {
+    fn prop_eq(&self, key: &NamedToken<PropKeyId>, want: &Value) -> Result<bool> {
         match self.source {
-            CandidateSource::Tombstone(node) => key
+            CandidateSource::Tombstone(node) => Ok(key
                 .0
                 .with_str(|text| node.properties().get(text))
-                .is_some_and(|stored| stored.eq_non_null(want)),
+                .is_some_and(|stored| stored.eq_non_null(want))),
             CandidateSource::Store => self.graph.node_prop_eq(self.id, key, want),
         }
     }

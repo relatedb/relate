@@ -45,12 +45,12 @@ enum GroupKeySpec {
 }
 
 impl GroupKeySpec {
-    fn eval(&self, graph: &ExecGraph<'_>, id: NodeId) -> Value {
-        match self {
-            Self::Prop(key) => graph.node_prop_resolved(id, key).unwrap_or(Value::Null),
+    fn eval(&self, graph: &ExecGraph<'_>, id: NodeId) -> Result<Value> {
+        Ok(match self {
+            Self::Prop(key) => graph.node_prop_resolved(id, key)?.unwrap_or(Value::Null),
             Self::Id => Value::Int(id),
             Self::Node => bind_node_stub(graph, id),
-        }
+        })
     }
 }
 
@@ -350,7 +350,7 @@ pub(super) fn try_fold_wcoj_grouped(
             .keys
             .iter()
             .map(|spec| spec.eval(ctx.graph, nid))
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
         groups.add(ctx.graph, &mut retained, key_vals, count_u64)?;
     }
 

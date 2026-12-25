@@ -3,6 +3,8 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use indexmap::IndexMap;
+
 use relate_core::{NodeId, RelId, Result, Value};
 use relate_ir::{classify_aggregate, var_prop_named, AggregateKind, Expr, Projection};
 use relate_model::canonical_key::f64_exact_i64;
@@ -10,8 +12,10 @@ use relate_names::{NamedToken, PropKeyId, RelTypeId, SmallName};
 
 use crate::distinct_set::DistinctSet;
 use crate::eval::{expr_vars, extreme_offer, Aggregate, Extreme, SumAcc};
+use crate::graph::PushedFold;
+use crate::group_key::GroupKey;
 use crate::hash_seed::{seeded_map, SeededMap};
-use crate::overlay::{ExecGraph, RetainedTotal};
+use crate::overlay::{ExecGraph, RetainedTotal, SeatShape};
 use crate::row::Row;
 use crate::store::ValueRef;
 
@@ -360,8 +364,54 @@ pub(super) fn classify_agg(
     }
 }
 
+/// The one group-opening policy for a grouped seat table (`TableStorage`'s
+/// `Grouped` shape): the scalar index for a single-key group, else the
+/// keyed map probe; a vacant key lands its charge and builds its seats.
+/// `None` when the sink is not a grouped seat table.
+#[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+pub(crate) fn open_group(
+    groups: &mut IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)>,
+    scalar_idx: Option<&mut SingleScalarIndex>,
+    graph: &ExecGraph<'_>,
+    retained: &mut RetainedTotal,
+    key_vals: &[Value],
+    seat_count: usize,
+    make_seats: impl FnOnce() -> Vec<AggAccum>,
+) -> Result<usize> {
+    if key_vals.len() == 1 {
+        if let Some(sidx) = scalar_idx.as_deref() {
+            if let Some(idx) = sidx.get(&key_vals[0]) {
+                return Ok(idx);
+            }
+        }
+    }
+    let keys: Vec<GroupKey> = key_vals.iter().map(GroupKey::new).collect();
+    if let Some(idx) = groups.get_index_of(keys.as_slice()) {
+        if let Some(sidx) = scalar_idx {
+            if key_vals.len() == 1 {
+                sidx.insert(&key_vals[0], idx);
+            }
+        }
+        return Ok(idx);
+    }
+    retained.add_group_landing(
+        graph,
+        groups.len(),
+        &keys,
+        key_vals.len(),
+        SeatShape::of::<AggAccum>(seat_count),
+    )?;
+    let (idx, _) = groups.insert_full(keys, (key_vals.to_vec(), make_seats()));
+    if key_vals.len() == 1 {
+        if let Some(sidx) = scalar_idx {
+            sidx.insert(&groups[idx].0[0], idx);
+        }
+    }
+    Ok(idx)
+}
+
 #[derive(Default)]
-pub(super) struct DistinctAcc {
+pub(crate) struct DistinctAcc {
     pub(super) set: DistinctSet,
 }
 
@@ -380,7 +430,7 @@ impl DistinctAcc {
     }
 }
 
-pub(super) enum AggAccum {
+pub(crate) enum AggAccum {
     CountStar(i64),
     Count(i64),
     CountDistinctNode(HashSet<NodeId>),
@@ -408,7 +458,7 @@ pub(super) enum AggAccum {
 impl AggAccum {
     /// Add `delta` matched bindings directly to a non-distinct count
     /// accumulator (ADR-0739).
-    pub(super) fn add_count(&mut self, delta: i64) -> Result<()> {
+    pub(crate) fn add_count(&mut self, delta: i64) -> Result<()> {
         match self {
             Self::CountStar(n) | Self::Count(n) => {
                 *n = n
@@ -417,6 +467,16 @@ impl AggAccum {
                 Ok(())
             }
             _ => unreachable!("add_count called on non-count AggAccum"),
+        }
+    }
+
+    /// The accumulator's count value, for a `count`/`count(*)` seat — the
+    /// shape a pushed count fold lands into (the physical count operator's
+    /// read of its seat).
+    pub(crate) fn count_value(&self) -> Option<i64> {
+        match self {
+            Self::CountStar(n) | Self::Count(n) => Some(*n),
+            _ => None,
         }
     }
 
@@ -587,7 +647,7 @@ impl AggAccum {
         Ok(())
     }
 
-    pub(super) fn finish(self) -> Result<Value> {
+    pub(crate) fn finish(self) -> Result<Value> {
         match self {
             Self::CountStar(n) | Self::Count(n) => Ok(Value::Int(n)),
             Self::CountDistinctNode(set) => Ok(Value::Int(set.len() as i64)),
@@ -708,6 +768,56 @@ impl AggAccum {
     }
 }
 
+impl AggAccum {
+    /// Land one pushed fold's answer for one group into this seat — a count
+    /// (`count(*)`, `count(n)`, `count(n.k)`'s non-null rows), an exact
+    /// integer sum for `sum`/`avg`, or a `min`/`max` extremum — through the
+    /// accumulator's own arithmetic. A seat of a different kind is the
+    /// caller's contract violation and reports typed.
+    #[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+    pub(crate) fn land_pushed(&mut self, fold: &PushedFold) -> Result<()> {
+        match fold {
+            PushedFold::Count(count) => {
+                let count = i64::try_from(*count)
+                    .map_err(|_| relate_core::Error::internal("a pushed count exceeds i64"))?;
+                if !matches!(self, Self::CountStar(_) | Self::Count(_)) {
+                    return Err(relate_core::Error::internal(
+                        "a pushed count landed in a non-count seat",
+                    ));
+                }
+                self.add_count(count)
+            }
+            PushedFold::ExactSum { sum, n } => match self {
+                Self::Sum { acc, distinct } | Self::Avg { acc, distinct } => {
+                    if distinct.is_some() {
+                        return Err(relate_core::Error::internal(
+                            "a pushed sum landed in a distinct seat",
+                        ));
+                    }
+                    acc.add_exact_sum(*sum, *n, "sum")
+                }
+                _ => Err(relate_core::Error::internal(
+                    "a pushed sum landed in a non-sum seat",
+                )),
+            },
+            PushedFold::Extreme { min, value } => {
+                let Self::Extreme { kind, best } = self else {
+                    return Err(relate_core::Error::internal(
+                        "a pushed extremum landed in a non-extremum seat",
+                    ));
+                };
+                if matches!(kind, Extreme::Min) != *min {
+                    return Err(relate_core::Error::internal(
+                        "a pushed extremum landed in the opposite seat",
+                    ));
+                }
+                extreme_offer(best, *kind, value.clone(), Value::order_by_cmp);
+                Ok(())
+            }
+        }
+    }
+}
+
 fn offer_extreme(
     best: &mut Option<Value>,
     extreme: Extreme,
@@ -768,7 +878,7 @@ pub(super) fn push_finished_group_rows(
 /// (`morsel_agg::SinkStorage::General`) grouped aggregation.
 const MAX_SCALAR_INDEX_GROUPS: usize = 8_192;
 
-pub(super) struct SingleScalarIndex {
+pub(crate) struct SingleScalarIndex {
     ints: SeededMap<i64, usize>,
     strings: SeededMap<Arc<str>, usize>,
     bools: [Option<usize>; 2],
@@ -790,7 +900,7 @@ impl Default for SingleScalarIndex {
 
 impl SingleScalarIndex {
     #[inline]
-    pub(super) fn get(&self, val: &Value) -> Option<usize> {
+    pub(crate) fn get(&self, val: &Value) -> Option<usize> {
         self.get_ref(&ValueRef::from(val))
     }
 

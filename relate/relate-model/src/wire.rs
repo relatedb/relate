@@ -789,7 +789,7 @@ pub use plan_memo::{MemoKindWire, MemoKindsWire, PlanMemoWire};
 pub use plan_metrics_wire::{
     EstimateProvenance, KernelRungWire, PlanExpandIntoWire, PlanFulltextScanWire, PlanHashJoinWire,
     PlanInTxWire, PlanMetricsWire, PlanPhasesWire, PlanProfiledFacts, PlanReadsWire,
-    PlanVectorScanWire,
+    PlanStorePushdownWire, PlanVectorScanWire,
 };
 pub use plan_wire::{
     plan_node_wire, plan_subtree_totals, profiled_facts, PlanNodeRole, PlanNodeWire, RowEstimate,

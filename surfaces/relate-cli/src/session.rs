@@ -119,7 +119,27 @@ fn exit_closed(exec: &mut Exec<'_>, code: i32) -> ! {
     // re-deriving it from the database path.
     let code = final_checkpoint(exec.db, exec.query_ctx.storage, code);
     compact_history(exec);
+    #[cfg(feature = "vortex-store")]
+    print_vortex_counters(exec.db);
     exit_flushed(exec.telemetry, code)
+}
+
+/// Print the attached Vortex store's read counters to stderr as one
+/// `vortex-counters {json}` line when `RELATE_VORTEX_COUNTERS` is set — the
+/// A/B harness reads it to attribute a probe's read cost. Off by default, so
+/// the ordinary stderr stream carries only the store note.
+#[cfg(feature = "vortex-store")]
+fn print_vortex_counters(db: &relate::Database) {
+    if std::env::var_os("RELATE_VORTEX_COUNTERS").is_none() {
+        return;
+    }
+    let Some(c) = db.vortex_store_counters() else {
+        return;
+    };
+    eprintln!(
+        "vortex-counters {{\"leaf_hits\":{},\"leaf_misses\":{},\"leaf_evictions\":{},\"chunk_decodes\":{},\"cursor_cells\":{},\"decoded_cells\":{}}}",
+        c.leaf_hits, c.leaf_misses, c.leaf_evictions, c.chunk_decodes, c.cursor_cells, c.decoded_cells
+    );
 }
 
 /// The interactive tail shared by the plain shell and the extension

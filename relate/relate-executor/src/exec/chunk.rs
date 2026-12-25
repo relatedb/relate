@@ -38,6 +38,21 @@ use crate::row::{Row, RowNames};
 /// pipeline breaker hands over is whatever the clause produced.
 pub(crate) const CHUNK_ROWS: usize = 512;
 
+/// The [`Column::value_at`] call count since the last take — the
+/// `test-hooks` seam proving a pushed fold path answers a batch from the
+/// store's encoded columns and zone maps without materializing a property
+/// cell. A `value_at` call is the one place this layer builds a property
+/// [`Value`] from a column.
+#[cfg(all(test, feature = "vortex-store"))]
+static VALUE_AT_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Take the [`Column::value_at`] call count, resetting it — the store tests'
+/// reader.
+#[cfg(all(test, feature = "vortex-store"))]
+pub(crate) fn take_value_at_calls() -> u64 {
+    VALUE_AT_CALLS.swap(0, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// One null bit per row per column, bit-packed: set means the slot is
 /// null and the buffer's entry at that index is a placeholder, never a
 /// value. Every read of a slot consults the bitmap first.
@@ -48,9 +63,8 @@ pub(crate) struct NullBitmap {
 }
 
 impl NullBitmap {
-    /// The empty bitmap over `len` slots — `pub(super)` for the type
-    /// layer's sibling test module, which builds operator-shaped columns.
-    pub(super) fn new(len: usize) -> Self {
+    /// The empty bitmap over `len` slots.
+    pub(crate) fn new(len: usize) -> Self {
         Self {
             words: vec![0; len.div_ceil(u64::BITS as usize)],
             len,
@@ -69,9 +83,8 @@ impl NullBitmap {
         self.words[row / u64::BITS as usize] & (1 << (row % u64::BITS as usize)) != 0
     }
 
-    /// Mark `row`'s slot null — `pub(super)` for the sibling test module,
-    /// see [`NullBitmap::new`].
-    pub(super) fn set(&mut self, row: usize) {
+    /// Mark `row`'s slot null.
+    pub(crate) fn set(&mut self, row: usize) {
         assert!(
             row < self.len,
             "null bit set for row {row} of {len}",
@@ -122,7 +135,54 @@ impl ColumnZone {
     pub(crate) fn min_max(&self) -> Option<(&Value, &Value)> {
         self.min_max.as_ref().map(|(min, max)| (min, max))
     }
+
+    /// A zone seeded from the writer's own stored statistics (ADR-0734): the
+    /// row group's null count and the min/max the writer recorded, instead of
+    /// a fold over a decoded buffer. Only the facts the statistics prove
+    /// exact are kept, because the zone's every consumer treats `min_max` as
+    /// a proof, never an estimate: an Int or Bool bound is the value itself,
+    /// but a Float bound orders only the group's *finite* values (a NaN is
+    /// left out of the statistics) and a variable-length bound is truncated
+    /// to 64 bytes, so neither kind's bounds rule a comparison out and both
+    /// are dropped.
+    #[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+    pub(crate) fn from_stats(
+        null_count: u64,
+        min: Option<Value>,
+        max: Option<Value>,
+    ) -> ColumnZone {
+        let exact = matches!(
+            (&min, &max),
+            (Some(Value::Int(_)), Some(Value::Int(_)))
+                | (Some(Value::Bool(_)), Some(Value::Bool(_)))
+        ) || matches!(
+            (&min, &max),
+            (Some(Value::String(low)), Some(Value::String(high)))
+                if low.len() < BOUNDED_STRING_FLOOR && high.len() < BOUNDED_STRING_FLOOR
+        );
+        let min_max = match (exact, min, max) {
+            (true, Some(min), Some(max)) => Some((min, max)),
+            _ => None,
+        };
+        ColumnZone {
+            null_present: null_count > 0,
+            min_max,
+        }
+    }
 }
+
+/// The writer's byte bound for a variable-length zone statistic
+/// (`bounded_min`/`bounded_max`): a longer value is cut to a prefix of at most
+/// this many bytes.
+#[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+const BOUNDED_STRING_BOUND_BYTES: usize = 64;
+
+/// The shortest a truncated UTF-8 bound can be: the writer searches for a
+/// character boundary no earlier than `BOUND - 3` bytes (a UTF-8 character is
+/// at most four bytes), so a string bound shorter than this is the value
+/// itself, never a cut prefix.
+#[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+const BOUNDED_STRING_FLOOR: usize = BOUNDED_STRING_BOUND_BYTES - 3;
 
 /// One column's buffer. The first four are ADR-0468's typed buffers;
 /// [`ColumnData::Value`] is the explicit degradation target.
@@ -176,14 +236,36 @@ impl Column {
     /// and can never drift from the buffer beside it. Panics if the
     /// parts disagree in length: the buffer-length invariant is the
     /// column's contract, not something a caller may fabricate around.
-    /// `pub(super)` for the sibling test module's operator-shaped columns.
-    pub(super) fn from_parts(nulls: NullBitmap, data: ColumnData) -> Column {
+    /// `pub(crate)` for the sibling test module's operator-shaped columns and
+    /// the row-group store's statistic-free group decode (a zone folded here).
+    pub(crate) fn from_parts(nulls: NullBitmap, data: ColumnData) -> Column {
         relate_core::invariant_eq!(
             nulls.len(),
             data.len(),
             "a column's bitmap and buffer agree in length"
         );
         let zone = zone_of(&nulls, &data);
+        Column { nulls, data, zone }
+    }
+
+    /// [`Self::from_parts`] with the zone supplied instead of folded — the
+    /// row-group store seeds a decoded group's zone from the writer's own
+    /// statistics (ADR-0734), and the scan's chunk constructor then reads
+    /// that zone instead of folding the buffer it just decoded. The
+    /// supplied zone obeys the same no-estimate rule the fold does
+    /// ([`ColumnZone::from_stats`] keeps only the bounds a statistic
+    /// proves exact). Panics on the same length disagreement.
+    #[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+    pub(crate) fn from_parts_with_zone(
+        nulls: NullBitmap,
+        data: ColumnData,
+        zone: ColumnZone,
+    ) -> Column {
+        assert_eq!(
+            nulls.len(),
+            data.len(),
+            "a column's bitmap and buffer agree in length"
+        );
         Column { nulls, data, zone }
     }
 
@@ -197,6 +279,8 @@ impl Column {
     /// The decoded [`Value`] at `row` — the null bitmap first, then the
     /// buffer's payload.
     pub(crate) fn value_at(&self, row: usize) -> Value {
+        #[cfg(all(test, feature = "vortex-store"))]
+        VALUE_AT_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.nulls.get(row) {
             return Value::Null;
         }
@@ -237,6 +321,31 @@ impl Column {
         encode_column(&refs)
     }
 
+    /// One column gathered from decoded source columns (ADR-0734's batch
+    /// read): `parts` pairs each source column with the `(out_row, src_row)`
+    /// positions to place from it. The typed buffers are read directly —
+    /// never a typed -> `Value` -> typed round trip — and sources of
+    /// different kinds degrade to the fallback buffer, the encoder's rule,
+    /// never a coercion. The zone is supplied (the groups' stored
+    /// statistics), never folded.
+    #[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+    pub(crate) fn gather_parts(
+        len: usize,
+        parts: &[(&Column, &[(usize, usize)])],
+        zone: ColumnZone,
+    ) -> Column {
+        debug_assert_eq!(
+            parts
+                .iter()
+                .map(|(_, positions)| positions.len())
+                .sum::<usize>(),
+            len,
+            "a gather's positions cover every output row"
+        );
+        let (nulls, data) = gather_typed(len, parts).unwrap_or_else(|| gather_values(len, parts));
+        Column::from_parts_with_zone(nulls, data, zone)
+    }
+
     /// The column restricted to the kept rows (the filter operator's
     /// compaction half): each buffer keeps `keep`'s entries in its order,
     /// and the null bitmap moves with them. The zone is re-derived over
@@ -267,6 +376,78 @@ impl Column {
         Column::from_parts(nulls, data)
     }
 }
+
+/// The typed gather: `None` when the sources disagree in kind, so the caller
+/// builds the fallback buffer.
+#[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+fn gather_typed(
+    len: usize,
+    parts: &[(&Column, &[(usize, usize)])],
+) -> Option<(NullBitmap, ColumnData)> {
+    let mut nulls = NullBitmap::new(len);
+    let data = match &parts.first()?.0.data {
+        ColumnData::Int(_) => gather_int(len, parts, &mut nulls)?,
+        ColumnData::Float(_) => gather_float(len, parts, &mut nulls)?,
+        ColumnData::Utf8(_) => gather_utf8(len, parts, &mut nulls)?,
+        ColumnData::Bool(_) => gather_bool(len, parts, &mut nulls)?,
+        ColumnData::Value(_) => return None,
+    };
+    Some((nulls, data))
+}
+
+/// The fallback gather: one `Value` per output row, for sources of two kinds.
+#[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+fn gather_values(len: usize, parts: &[(&Column, &[(usize, usize)])]) -> (NullBitmap, ColumnData) {
+    let mut nulls = NullBitmap::new(len);
+    let mut out = vec![Value::Null; len];
+    for (column, positions) in parts {
+        for &(row, src) in *positions {
+            if column.nulls.get(src) {
+                nulls.set(row);
+            } else {
+                out[row] = column.value_at(src);
+            }
+        }
+    }
+    (nulls, ColumnData::Value(out))
+}
+
+/// One typed arm of the gather: every source must hold this arm's buffer,
+/// else `None` (the fallback). The buffer is the output's length, its
+/// placeholder under every null bit, exactly the encoder's shape; each
+/// source's cell lands at its output position.
+macro_rules! gather_arm {
+    ($gather:ident, $variant:ident, $placeholder:expr, $cell:expr) => {
+        #[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+        fn $gather(
+            len: usize,
+            parts: &[(&Column, &[(usize, usize)])],
+            nulls: &mut NullBitmap,
+        ) -> Option<ColumnData> {
+            let mut out = vec![$placeholder; len];
+            for (column, positions) in parts {
+                let ColumnData::$variant(cells) = &column.data else {
+                    return None;
+                };
+                for &(row, src) in *positions {
+                    if column.nulls.get(src) {
+                        nulls.set(row);
+                    } else {
+                        out[row] = $cell(&cells[src]);
+                    }
+                }
+            }
+            Some(ColumnData::$variant(out))
+        }
+    };
+}
+
+gather_arm!(gather_int, Int, 0, |cell: &i64| *cell);
+gather_arm!(gather_float, Float, 0.0, |cell: &f64| *cell);
+gather_arm!(gather_utf8, Utf8, Arc::from(""), |cell: &Arc<str>| {
+    Arc::clone(cell)
+});
+gather_arm!(gather_bool, Bool, false, |cell: &bool| *cell);
 
 /// Which typed buffer a non-null `Value` encodes into, payload included:
 /// the encoder's half of the Value-variant → buffer mapping. The

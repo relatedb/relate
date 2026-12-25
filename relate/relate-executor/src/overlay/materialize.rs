@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use relate_core::{Path, Value};
+use relate_core::{NodeId, Path, Result, Value};
 
 use super::ExecGraph;
 
@@ -21,9 +21,18 @@ use super::ExecGraph;
 /// a new allocation while the cache lives. Entries are valid only while the
 /// graph state is fixed: one cache serves one projection, whose expressions
 /// never write.
+///
+/// The cache also carries the batch's whole-node reads ([`Self::prefetch_nodes`]):
+/// one `nodes_batch` for every node id the batch returns, so the per-value
+/// walk reads a refreshed node instead of a single-id batch read per row.
 #[derive(Default)]
 pub(crate) struct MaterializeCache {
     seen: HashMap<usize, (Value, Option<Value>)>,
+    /// The batch's refreshed nodes by id. `nodes_ready` tells an absent id
+    /// (the store has no entry — keep the value) from an unprefetched batch
+    /// (fall back to a single-id read).
+    nodes: HashMap<NodeId, Value>,
+    nodes_ready: bool,
     #[cfg(test)]
     walked: usize,
 }
@@ -36,29 +45,88 @@ impl MaterializeCache {
         &mut self,
         payload: &Arc<T>,
         v: &Value,
-        walk: impl FnOnce(&mut Self) -> Option<Value>,
-    ) -> Option<Value> {
+        walk: impl FnOnce(&mut Self) -> Result<Option<Value>>,
+    ) -> Result<Option<Value>> {
         let key = relate_core::shared_payload_key(payload);
         if let Some(key) = key {
             if let Some((_, out)) = self.seen.get(&key) {
-                return out.clone();
+                return Ok(out.clone());
             }
         }
         #[cfg(test)]
         {
             self.walked += 1;
         }
-        let out = walk(self);
+        let out = walk(self)?;
         if let Some(key) = key {
             self.seen.insert(key, (v.clone(), out.clone()));
         }
-        out
+        Ok(out)
     }
 
     /// List and map payloads whose children this cache walked.
     #[cfg(test)]
     pub(super) fn walked(&self) -> usize {
         self.walked
+    }
+
+    /// Refresh every node in `ids` with one whole-node batch read
+    /// ([`ExecGraph::nodes_batch`]), so the projection's per-value walk reads
+    /// the refreshed node from the cache instead of a single-id batch read per
+    /// row. An id the store does not answer keeps its original value (absent
+    /// from the map). One prefetch serves the batch; a later batch re-prefetches.
+    pub(crate) fn prefetch_nodes(&mut self, graph: &ExecGraph<'_>, ids: &[NodeId]) -> Result<()> {
+        self.nodes_ready = true;
+        self.nodes.clear();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let nodes = graph.nodes_batch(ids)?;
+        for (id, node) in ids.iter().zip(nodes) {
+            if let Some(node) = node {
+                self.nodes.insert(*id, Value::from_node(node));
+            }
+        }
+        Ok(())
+    }
+
+    /// The refreshed node at `id`, or `None` when no refreshed value exists
+    /// (the walk keeps the original): the prefetched batch's node, else a
+    /// single-id batch read for an unprefetched cache.
+    fn refreshed_node(&self, graph: &ExecGraph<'_>, id: NodeId) -> Result<Option<Value>> {
+        if self.nodes_ready {
+            return Ok(self.nodes.get(&id).cloned());
+        }
+        Ok(graph
+            .nodes_batch(std::slice::from_ref(&id))?
+            .into_iter()
+            .next()
+            .flatten()
+            .map(Value::from_node))
+    }
+}
+
+impl MaterializeCache {
+    /// The node ids a value's payload holds, in pre-order — the ids a
+    /// projection's batch prefetches with one whole-node read. A shared list
+    /// or map is walked; the container is not rebuilt, so the walk only
+    /// collects.
+    pub(crate) fn collect_node_ids(v: &Value, out: &mut Vec<NodeId>) {
+        match v {
+            Value::Node(n) => out.push(n.id),
+            Value::Path(p) => out.extend(p.nodes.iter().map(|n| n.id)),
+            Value::List(xs) => {
+                for x in xs.iter() {
+                    Self::collect_node_ids(x, out);
+                }
+            }
+            Value::Map(m) => {
+                for x in m.values() {
+                    Self::collect_node_ids(x, out);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -67,16 +135,20 @@ impl ExecGraph<'_> {
     /// payload at most once per `cache`. Lists and maps that hold no entity
     /// come back as the same shared payload (ADR-0170); only containers that
     /// hold an entity are rebuilt.
-    pub(crate) fn materialize_cached(&self, v: Value, cache: &mut MaterializeCache) -> Value {
-        self.refreshed(&v, cache).unwrap_or(v)
+    pub(crate) fn materialize_cached(
+        &self,
+        v: Value,
+        cache: &mut MaterializeCache,
+    ) -> Result<Value> {
+        Ok(self.refreshed(&v, cache)?.unwrap_or(v))
     }
 
     /// Copy-on-write refresh of `v`: `None` when nothing beneath `v` needs
     /// refreshing, so the caller keeps `v` and its shared payload; otherwise
     /// the rebuilt value.
-    fn refreshed(&self, v: &Value, cache: &mut MaterializeCache) -> Option<Value> {
-        match v {
-            Value::Node(n) => self.node(n.id).map(Value::from_node),
+    fn refreshed(&self, v: &Value, cache: &mut MaterializeCache) -> Result<Option<Value>> {
+        Ok(match v {
+            Value::Node(n) => cache.refreshed_node(self, n.id)?,
             Value::Relationship(r) => self.rel(r.id).map(Value::from_relationship),
             Value::Path(p) => Some(Value::from_path(Path {
                 nodes: p
@@ -91,13 +163,15 @@ impl ExecGraph<'_> {
                     .collect(),
             })),
             Value::List(xs) => cache.memo(xs, v, |cache| {
-                self.refreshed_values(xs.iter(), cache)
-                    .map(|ys| Value::List(ys.into()))
-            }),
+                Ok(self
+                    .refreshed_values(xs.iter(), cache)?
+                    .map(|ys| Value::List(ys.into())))
+            })?,
             Value::Map(m) => cache.memo(m, v, |cache| {
-                self.refreshed_values(m.values(), cache)
-                    .map(|ys| Value::Map(Arc::new(m.keys().cloned().zip(ys).collect())))
-            }),
+                Ok(self
+                    .refreshed_values(m.values(), cache)?
+                    .map(|ys| Value::Map(Arc::new(m.keys().cloned().zip(ys).collect()))))
+            })?,
             Value::Null
             | Value::Bool(_)
             | Value::Int(_)
@@ -108,7 +182,7 @@ impl ExecGraph<'_> {
             | Value::Point(_)
             | Value::Uuid(_)
             | Value::Vector { .. } => None,
-        }
+        })
     }
 
     /// Copy-on-write refresh of a container's children: `None` when no child
@@ -118,10 +192,10 @@ impl ExecGraph<'_> {
         &self,
         values: impl ExactSizeIterator<Item = &'v Value> + Clone,
         cache: &mut MaterializeCache,
-    ) -> Option<Vec<Value>> {
+    ) -> Result<Option<Vec<Value>>> {
         let mut out: Option<Vec<Value>> = None;
         for (i, x) in values.clone().enumerate() {
-            let fresh = self.refreshed(x, cache);
+            let fresh = self.refreshed(x, cache)?;
             if fresh.is_some() && out.is_none() {
                 let mut ys = Vec::with_capacity(values.len());
                 ys.extend(values.clone().take(i).cloned());
@@ -131,6 +205,6 @@ impl ExecGraph<'_> {
                 ys.push(fresh.unwrap_or_else(|| x.clone()));
             }
         }
-        out
+        Ok(out)
     }
 }

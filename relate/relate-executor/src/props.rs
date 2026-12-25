@@ -453,11 +453,17 @@ pub(crate) fn admit_props(
 /// without an interner lookup when the plan resolved the key.
 pub(crate) fn props_all_match(
     want: &[(NamedToken<PropKeyId>, Value)],
-    mut read: impl FnMut(&NamedToken<PropKeyId>) -> Option<Value>,
-) -> bool {
-    props_all_eq(want, |key, v| {
-        read(key).is_some_and(|stored| stored.eq_non_null(v))
-    })
+    mut read: impl FnMut(&NamedToken<PropKeyId>) -> Result<Option<Value>>,
+) -> Result<bool> {
+    for (key, v) in want {
+        let Some(stored) = read(key)? else {
+            return Ok(false);
+        };
+        if !stored.eq_non_null(v) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// [`props_all_match`] with the per-entry equality supplied whole, for a
@@ -466,9 +472,14 @@ pub(crate) fn props_all_match(
 /// for a missing key).
 pub(crate) fn props_all_eq(
     want: &[(NamedToken<PropKeyId>, Value)],
-    mut eq: impl FnMut(&NamedToken<PropKeyId>, &Value) -> bool,
-) -> bool {
-    want.iter().all(|(key, v)| eq(key, v))
+    mut eq: impl FnMut(&NamedToken<PropKeyId>, &Value) -> Result<bool>,
+) -> Result<bool> {
+    for (key, v) in want {
+        if !eq(key, v)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

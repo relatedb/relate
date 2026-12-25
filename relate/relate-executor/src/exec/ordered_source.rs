@@ -294,7 +294,15 @@ pub(super) fn nearest_arm(
                 .base()
                 .nearest_point_ids(lid, kid, graph.snapshot_ts(), &origin, ask, epoch)?;
         if let Some(filter) = &filter {
-            ids.retain(|&id| graph.node_prop_eq(id, &filter.key, &filter.want));
+            let mut kept = Vec::with_capacity(ids.len());
+            for &id in &ids {
+                // A store-decode error declines this ordered arm (the funnel
+                // runs as before) rather than serving a filtered page.
+                if graph.node_prop_eq(id, &filter.key, &filter.want).ok()? {
+                    kept.push(id);
+                }
+            }
+            ids = kept;
             if ids.len() < k {
                 ask *= 4;
                 if ask > filter.budget || !graph.exact_degree_still_valid(epoch) {

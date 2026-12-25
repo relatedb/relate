@@ -14,6 +14,7 @@ use crate::eval::{eval, plain_where_holds};
 use crate::overlay::{ExecGraph, RetainedTotal};
 use crate::row::Row;
 
+use super::batch_props::BatchProps;
 use super::classification::ProjectionClass;
 use super::order::{park_order_keys, PageBounds, PageCursor};
 use super::stream::RowStream;
@@ -629,31 +630,85 @@ pub(crate) fn land_feed(
     class: &ProjectionClass<'_>,
     bounds: PageBounds,
     mut feed: RowStream<'_>,
-    mut build: impl FnMut(Row) -> Result<Row>,
+    refresh: &mut crate::exec::project::Refresh<'_>,
+    mut build: impl FnMut(
+        &mut crate::exec::project::Refresh<'_>,
+        Row,
+        Option<&BatchProps>,
+        usize,
+    ) -> Result<Row>,
 ) -> Result<Landed> {
     let mut landing = OutputContainer::feed_landing(graph, class, bounds, feed.is_held())?;
-    let mut land_row = |row: Row, landing: &mut OutputContainer<'_, '_>| -> Result<bool> {
-        let mut row = build(row)?;
-        park_order_keys(&class.order_keys, &mut row, |expr, scope| {
-            eval(graph, scope, expr, params)
-        })?;
-        landing.land(graph, params, row)?;
-        Ok(landing.is_full())
-    };
     if matches!(landing.tail(), LandedTail::Page) {
         // A paged LIMIT consumer pulls one row at a time so an upstream
         // streaming filter stops as soon as the page is full instead of
         // filling a full 1024-row batch of passing rows first (REL8-2878).
         while let Some(row) = feed.next_row()? {
-            if land_row(row, &mut landing)? {
+            let mut row = build(refresh, row, None, 0)?;
+            park_order_keys(&class.order_keys, &mut row, |expr, scope| {
+                eval(graph, scope, expr, params)
+            })?;
+            landing.land(graph, params, row)?;
+            if landing.is_full() {
                 feed.stop()?;
                 break;
             }
         }
     } else {
+        // The batch key/item projection is the attached store's capability:
+        // with no store serving this snapshot every read falls to the compact
+        // records the per-row evaluator already answers, so the batch funnel's
+        // resolve, prefetch and per-batch buffers would only ride the same
+        // reads. The store-off arm keeps the plain per-row fold.
+        let armed = graph.resolved_store().is_some();
         'batches: while let Some(batch) = feed.next_batch()? {
-            for row in batch {
-                if land_row(row, &mut landing)? {
+            if !armed {
+                for row in batch {
+                    // The row-assembly closure builds the output row only; the
+                    // clause's parked sort keys are the surface every merge path
+                    // shares, so the funnel parks them — one spelling of the park
+                    // step, and it runs after the closure has dropped the source
+                    // row.
+                    let mut row = build(refresh, row, None, 0)?;
+                    park_order_keys(&class.order_keys, &mut row, |expr, scope| {
+                        eval(graph, scope, expr, params)
+                    })?;
+                    landing.land(graph, params, row)?;
+                    if landing.is_full() {
+                        // The page is satisfied: stop the producer, so it
+                        // generates nothing further.
+                        feed.stop()?;
+                        break 'batches;
+                    }
+                }
+                continue;
+            }
+            let batch = batch.into_vec();
+            let props = BatchProps::resolve(graph, class, &batch)?;
+            // Pre-read the batch's whole-node outputs in one whole-node batch,
+            // so the per-value refresh reads a refreshed node instead of a
+            // single-id batch read per row.
+            refresh.prefetch_batch(graph, class, &batch)?;
+            for (index, row) in batch.into_iter().enumerate() {
+                // The row-assembly closure builds the output row only; the
+                // clause's parked sort keys are the surface every merge path
+                // shares, so the funnel parks them — one spelling of the park
+                // step, and it runs after the closure has dropped the source
+                // row.
+                let mut row = build(refresh, row, Some(&props), index)?;
+                // A plain `var.key` sort key is one slice for the batch
+                // ([`BatchProps::order_value`]); every other key evaluates
+                // against the projected row.
+                park_order_keys(&class.order_keys, &mut row, |expr, scope| {
+                    match props.order_value(expr, index) {
+                        Some(value) => Ok(value),
+                        None => eval(graph, scope, expr, params),
+                    }
+                })?;
+                landing.land(graph, params, row)?;
+                if landing.is_full() {
+                    // The page is satisfied: stop the producer, so it
+                    // generates nothing further.
                     feed.stop()?;
                     break 'batches;
                 }

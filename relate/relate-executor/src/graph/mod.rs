@@ -100,14 +100,16 @@ mod pin;
 mod prop_read;
 mod prop_store;
 mod property_counts;
-pub(crate) use prop_store::ViewScratch;
-pub use prop_store::{PropFold, PropStore, PublishedRow};
+pub(crate) use prop_store::{GroupKeySource, PushedAgg, PushedFold};
+pub(crate) use prop_store::{PropFold, PropStore, ViewScratch};
+#[cfg(test)]
+pub(crate) use prop_store::{PublishedRow, RowRead};
 mod query_stats;
 #[cfg(feature = "vortex-store")]
-mod vortex_store;
+pub(crate) mod vortex_store;
 pub use pin::{DetachedPin, PinHandle, SnapshotPin};
-#[cfg(feature = "vortex-store")]
-pub use vortex_store::{attach_vortex_store, VortexStore};
+#[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
+pub use vortex_store::{take_store_fold_threads, take_store_folds, with_column_group_rows};
 mod range_seek;
 mod rebuild;
 mod recheck;
@@ -400,6 +402,11 @@ pub struct Graph {
     /// write-lifecycle hooks — the bundle lives beside its contract in
     /// [`prop_store`](super::prop_store).
     attached_store: prop_store::AttachedStore,
+    /// The row-group store's loader handle (ADR-0734): the concrete store the
+    /// column-batch hook appends parts to, beside the seam's erased cell. Both
+    /// hold the same `Arc`; this one is the loader's typed build handle.
+    #[cfg(feature = "vortex-store")]
+    vortex: std::sync::OnceLock<std::sync::Arc<vortex_store::VortexStore>>,
     next_node_id: AtomicI64,
     next_rel_id: AtomicI64,
     /// Last published commit (ADR-0012 / ADR-0013). Stored after apply (ADR-0018).
@@ -512,6 +519,8 @@ impl Default for Graph {
             namespace: Namespace::Neo4j,
             services: Arc::new(StoreServices::default()),
             attached_store: Default::default(),
+            #[cfg(feature = "vortex-store")]
+            vortex: Default::default(),
             next_node_id: AtomicI64::new(0),
             next_rel_id: AtomicI64::new(0),
             published_ts: AtomicU64::new(0),
@@ -789,13 +798,14 @@ impl Graph {
             .and_then(|kid| self.rel_prop_id_at(id, ts, kid))
     }
 
-    pub fn node_prop_keys_at(&self, id: NodeId, ts: u64) -> Vec<String> {
-        self.nodes
-            .get(&id)
-            .and_then(|vers| {
-                visible_version(&vers, ts).map(|v| v.live.props.keys_as_strings(&self.interner))
-            })
-            .unwrap_or_default()
+    pub fn node_prop_keys_at(&self, id: NodeId, ts: u64) -> Result<Vec<String>> {
+        Ok(self
+            .nodes_batch(ts, std::slice::from_ref(&id))?
+            .into_iter()
+            .next()
+            .flatten()
+            .map(|node| node.properties().keys().cloned().collect())
+            .unwrap_or_default())
     }
 
     pub fn rel_prop_keys_at(&self, id: RelId, ts: u64) -> Vec<String> {
@@ -954,4 +964,4 @@ impl Graph {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

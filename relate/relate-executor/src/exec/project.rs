@@ -14,6 +14,7 @@ use crate::overlay::{ExecGraph, MaterializeCache};
 use crate::row::Row;
 
 use super::aggregate::{aggregate_ex, Aggregation, EmptyKeylessAgg};
+use super::batch_props::{item_or_eval, BatchProps};
 use super::classification::{ProjectionClass, ProjectionFields, ProjectionShape};
 use super::order::{page, PageBounds};
 use super::pattern_policies::MatchFold;
@@ -21,7 +22,7 @@ use super::post_merge::{adopt_rows, land_feed, Landed, LandedTail};
 use super::scope::{
     return_columns, star_keeps_binding, star_scope_names_seeded, visible_keys_excluding, Scope,
 };
-use super::stream::{RowStream, Settle};
+use super::stream::RowStream;
 use super::{materialize_rows_strict, QueryResult, RowFeed};
 use crate::consumer::{SinkStep, StreamSink};
 use crate::csv::carry_position_keys;
@@ -352,81 +353,8 @@ pub(crate) fn open_match_fold<'a>(
         .map(|aggregation| Some(MatchFold::new(aggregation)))
 }
 
-/// The projection's payload-inflation policy: identity, a materializing
-/// refresh through the projection's one cache, or — over a feed that still
-/// writes entity state (ADR-0859) — the deferral of either until the feed
-/// is spent. One value carries both the per-value policy and what the
-/// post-projection row sweep does, so the two cannot disagree.
-enum Refresh<'a> {
-    Identity,
-    Materialize(&'a mut MaterializeCache),
-    /// Values land as they are; the sweep settles the rows once every
-    /// pending write has run, then inflates them when the deferred policy
-    /// materializes.
-    Deferred {
-        settle: Settle<'a>,
-        cache: Option<&'a mut MaterializeCache>,
-    },
-}
-
-impl<'a> Refresh<'a> {
-    /// Defer the policy when the feed owes its rows a settle
-    /// ([`RowStream::settle_due`]): the values a pending write still
-    /// changes are refreshed once, after the feed is spent.
-    fn defer_for(&mut self, settle: Settle<'a>) {
-        if !settle.is_due() {
-            return;
-        }
-        let cache = match std::mem::replace(self, Refresh::Identity) {
-            Refresh::Identity => None,
-            Refresh::Materialize(cache) => Some(cache),
-            Refresh::Deferred { cache, .. } => cache,
-        };
-        *self = Refresh::Deferred { settle, cache };
-    }
-
-    /// The policy applied to one value.
-    fn apply(&mut self, graph: &ExecGraph<'_>, value: Value) -> Value {
-        match self {
-            Refresh::Identity | Refresh::Deferred { .. } => value,
-            Refresh::Materialize(cache) => graph.materialize_cached(value, cache),
-        }
-    }
-
-    /// What a landing still owes its rows once the feed is spent: the
-    /// deferred sweep, nothing for a policy applied per value.
-    fn after_landing(&mut self, graph: &ExecGraph<'_>, rows: &mut [Row]) {
-        if matches!(self, Refresh::Deferred { .. }) {
-            self.rows(graph, rows);
-        }
-    }
-
-    /// The post-projection sweep: refresh every visible column of every row.
-    /// The parked `__ord*` sort keys keep the values the group or sink
-    /// produced — they are compared, not returned, so they are not inflation
-    /// surface. A deferred policy first re-reads the rows' bound entities.
-    fn rows(&mut self, graph: &ExecGraph<'_>, rows: &mut [Row]) {
-        let cache = match self {
-            Refresh::Identity => return,
-            Refresh::Materialize(cache) => cache,
-            Refresh::Deferred { settle, cache } => {
-                settle.rows(rows);
-                match cache {
-                    Some(cache) => cache,
-                    None => return,
-                }
-            }
-        };
-        for row in rows {
-            for (key, value) in row.iter_mut() {
-                if !graph.is_internal_key(key) {
-                    let taken = std::mem::replace(value, Value::Null);
-                    *value = graph.materialize_cached(taken, cache);
-                }
-            }
-        }
-    }
-}
+mod refresh;
+pub(crate) use refresh::Refresh;
 
 /// Where a `RETURN`/`WITH` projection's incoming rows come from, as the
 /// dispatcher's loop carries it between clauses. The sink's caller is the
@@ -604,11 +532,11 @@ fn merge_rows<'r, 'f: 'r>(
 ) -> Result<Landed> {
     match (input, run.class.shape) {
         (ProjectionInput::SinkProjected(mut rows), ProjectionShape::Plain) => {
-            run.refresh.rows(run.graph, &mut rows);
+            run.refresh.rows(run.graph, &mut rows)?;
             adopt_rows(run.graph, run.class, run.bounds, rows)
         }
         (ProjectionInput::SinkLanded(mut landed), ProjectionShape::Plain) => {
-            run.refresh.rows(run.graph, &mut landed.rows);
+            run.refresh.rows(run.graph, &mut landed.rows)?;
             Ok(landed)
         }
         (ProjectionInput::SinkProjected(_) | ProjectionInput::SinkLanded(_), _) => Err(
@@ -755,6 +683,7 @@ fn star_rows<'r, 'f: 'r>(run: &mut ProjectionRun<'r>, stream: RowStream<'f>) -> 
 /// set still names it ([`star_keeps_binding`], the one star-row keep
 /// relation). Shared by the collected landing ([`star_rows`]) and the
 /// pass-through page fold ([`land_feed`]).
+#[allow(clippy::too_many_arguments)]
 fn star_output_row(
     graph: &ExecGraph<'_>,
     params: &BTreeMap<String, Value>,
@@ -762,17 +691,19 @@ fn star_output_row(
     keep: &HashSet<String>,
     refresh: &mut Refresh<'_>,
     r: Row,
+    props: Option<&BatchProps>,
+    index: usize,
 ) -> Result<Row> {
     let mut n = Row::new();
     for (k, v) in &r {
         if !graph.is_internal_key(k) && star_keeps_binding(k, &class.star_excluded, keep) {
-            n.insert(k.clone(), refresh.apply(graph, v.clone()));
+            n.insert(k.clone(), refresh.apply(graph, v.clone())?);
         }
     }
     carry_position_keys(&r, &mut n);
-    for (name, slot) in class.value_items() {
-        let value = slot.eval(graph, &r, params)?;
-        n.insert(name.clone(), refresh.apply(graph, value));
+    for (slot_index, (name, slot)) in class.value_items().enumerate() {
+        let value = item_or_eval(props, slot_index, index, || slot.eval(graph, &r, params))?;
+        n.insert(name.clone(), refresh.apply(graph, value)?);
     }
     drop(r);
     Ok(n)
@@ -801,13 +732,16 @@ fn aggregate_rows<'r, 'f: 'r>(run: &mut ProjectionRun<'r>, feed: RowFeed<'f>) ->
             )?
         }
     };
-    run.refresh.rows(run.graph, &mut agg);
+    run.refresh.rows(run.graph, &mut agg)?;
     Ok(agg)
 }
 
 /// The row-assembly builder the landing shapes delegate to — the shared
 /// signature of [`star_output_row`] and [`plain_output_row`], named once
-/// as the type [`land_projected`]'s builder parameter carries.
+/// as the type [`land_projected`]'s builder parameter carries. The
+/// [`BatchProps`] and the row's index answer the batch's plain `var.key`
+/// items without a point read per row; `None` is the store-off fold, whose
+/// items evaluate per row exactly as before the batch funnel.
 type RowBuilder = fn(
     &ExecGraph<'_>,
     &BTreeMap<String, Value>,
@@ -815,6 +749,8 @@ type RowBuilder = fn(
     &HashSet<String>,
     &mut Refresh<'_>,
     Row,
+    Option<&BatchProps>,
+    usize,
 ) -> Result<Row>;
 
 /// The one landing for the row-assembly shapes — the exact body the
@@ -846,9 +782,12 @@ fn land_projected<'r, 'f: 'r>(
     // batch ([`Refresh::defer_for`]).
     run.refresh.defer_for(stream.settle_due());
     let refresh = &mut run.refresh;
-    let built = move |row| build(graph, params, class, &keep, refresh, row);
-    let mut landed = land_feed(graph, params, class, bounds, stream, built)?;
-    run.refresh.after_landing(graph, &mut landed.rows);
+    let built =
+        move |refresh: &mut Refresh<'_>, row: Row, props: Option<&BatchProps>, index: usize| {
+            build(graph, params, class, &keep, refresh, row, props, index)
+        };
+    let mut landed = land_feed(graph, params, class, bounds, stream, refresh, built)?;
+    run.refresh.after_landing(graph, &mut landed.rows)?;
     Ok(landed)
 }
 
@@ -908,6 +847,7 @@ fn keep_bindings(class: &ProjectionClass<'_>, scope: Option<&Row>) -> HashSet<St
 /// projected row a key is evaluated against. Shared by the collected
 /// landing ([`plain_rows`]) and the pass-through page fold
 /// ([`land_feed`]).
+#[allow(clippy::too_many_arguments)]
 fn plain_output_row(
     graph: &ExecGraph<'_>,
     params: &BTreeMap<String, Value>,
@@ -915,14 +855,16 @@ fn plain_output_row(
     keep: &HashSet<String>,
     refresh: &mut Refresh<'_>,
     mut row: Row,
+    props: Option<&BatchProps>,
+    index: usize,
 ) -> Result<Row> {
     // Reserved to the item count: `collect::<Result<Vec<_>>>()` reports a
     // size hint of 0, and the first push would allocate spare slots the
     // ledger does not charge.
-    let mut projected: Vec<(String, Value)> = Vec::with_capacity(class.out_names.len());
-    for (name, slot) in class.value_items() {
-        let val = slot.eval(graph, &row, params)?;
-        projected.push((name.clone(), refresh.apply(graph, val)));
+    let mut projected: Vec<(String, Value)> = Vec::with_capacity(class.value_items().len());
+    for (slot_index, (name, slot)) in class.value_items().enumerate() {
+        let val = item_or_eval(props, slot_index, index, || slot.eval(graph, &row, params))?;
+        projected.push((name.clone(), refresh.apply(graph, val)?));
     }
     let mut row2 = Row::new();
     carry_position_keys(&row, &mut row2);

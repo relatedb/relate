@@ -312,6 +312,29 @@ impl SumAcc {
         }
     }
 
+    /// Fold one pushed exact-integer partial into `self`: a store's
+    /// group-computed integer sum and its non-null value count. The
+    /// partial enters through the accumulation's own merge, so an
+    /// integer overflow folds to the float track exactly as the
+    /// sequential offer does, and an all-integer average keeps the exact
+    /// divided sum. `n` is zero only on a caller contract violation (a
+    /// group with no value would not be landed).
+    #[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+    pub(crate) fn add_exact_sum(&mut self, sum: i64, n: u64, name: &str) -> Result<()> {
+        let count = usize::try_from(n)
+            .ok()
+            .and_then(NonZeroUsize::new)
+            .ok_or_else(|| Error::internal("a pushed sum partial carries no value"))?;
+        let partial = Self {
+            state: SumState::Num {
+                sum: NumSum::Exact(sum),
+                mean: sum as f64 / n as f64,
+                n: count,
+            },
+        };
+        self.merge(partial, name)
+    }
+
     /// Merge another `SumAcc` accumulator into `self` — both partials of
     /// one aggregate: an empty state adopts the other's payload when its
     /// own aggregate serves it, and the payload arms merge by shape.

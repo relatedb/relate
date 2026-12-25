@@ -166,8 +166,13 @@ fn snapshot(view: &ExecGraph<'_>) -> Snapshot {
             .collect();
         let props = view
             .node_prop_keys(id)
+            .expect("the served store yields a node's property keys")
             .into_iter()
-            .filter_map(|k| view.node_prop(id, &k).map(|v| (k, v)))
+            .filter_map(|k| {
+                view.node_prop(id, &k)
+                    .expect("the served store yields a node's property read")
+                    .map(|v| (k, v))
+            })
             .collect();
         snap.nodes.insert(id, (labels, props));
     }

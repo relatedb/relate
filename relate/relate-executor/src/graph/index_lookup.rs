@@ -496,7 +496,21 @@ impl Graph {
         };
         let mut ids: Vec<_> = acc
             .into_iter()
-            .filter(|&id| self.raw_node_matches(id, &lids, kid, ts, &pred))
+            .filter(|&id| {
+                if self.serving_store(ts).is_some() {
+                    // A promoted key lives in the columnar store, not the
+                    // compact record: read the candidate whole so the
+                    // re-check sees it.
+                    self.node_full(id, ts)
+                        .expect("the attached store decodes a visible row")
+                        .is_some_and(|n| {
+                            Self::node_carries_labels(&n, labels)
+                                && n.properties().get(key).is_some_and(&pred)
+                        })
+                } else {
+                    self.raw_node_matches(id, &lids, kid, ts, &pred)
+                }
+            })
             .collect();
         ids.sort_unstable();
         ids.dedup();
@@ -509,7 +523,7 @@ impl Graph {
     /// a value whose identity is narrower than its `=` class). With
     /// `cap`, the scan stops at the first `cap + 1` matches (see
     /// [`Graph::lookup_nodes_upto_at`]).
-    fn scan_match(
+    pub(in crate::graph) fn scan_match(
         &self,
         labels: &[String],
         props: &BTreeMap<String, Value>,

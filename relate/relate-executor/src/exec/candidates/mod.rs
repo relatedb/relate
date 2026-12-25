@@ -275,12 +275,16 @@ pub(crate) fn expect_enumerated_node(graph: &ExecGraph<'_>, id: NodeId) {
 /// for a genuinely absent key: a node the enumeration named that has
 /// vanished from the read snapshot is an invariant violation, as
 /// [`index_population`]'s record read treats it.
-pub(crate) fn enumerated_node_prop(graph: &ExecGraph<'_>, id: NodeId, key: &str) -> Option<Value> {
-    let value = graph.node_prop(id, key);
+pub(crate) fn enumerated_node_prop(
+    graph: &ExecGraph<'_>,
+    id: NodeId,
+    key: &str,
+) -> Result<Option<Value>> {
+    let value = graph.node_prop(id, key)?;
     if value.is_none() {
         expect_enumerated_node(graph, id);
     }
-    value
+    Ok(value)
 }
 
 /// The node arm's enumeration alone — the exact per-label ids, sorted and

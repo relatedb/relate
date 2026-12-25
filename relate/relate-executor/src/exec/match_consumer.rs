@@ -89,11 +89,46 @@ impl<'a> BoundedSink<'a> {
 }
 
 impl RowFold for BoundedSink<'_> {
+    /// The sink's projection resolves its plain `var.key` items once per
+    /// candidate chunk (ADR-0734's batch read), so the per-row offer reads a
+    /// typed value.
+    fn prepare(
+        &self,
+        graph: &ExecGraph<'_>,
+        var: &relate_names::SmallName,
+        ids: &[relate_core::NodeId],
+    ) -> Result<()> {
+        self.projection.prepare(graph, var, ids)
+    }
+
     /// A rung's finished container headed to the sink is retained while it
     /// is folded: charge it first, as a stage does, so a kernel-built
     /// container cannot ride the pool uncharged and make the sink's bounded
-    /// state the only figure the cap sees.
+    /// state the only figure the cap sees. The batch's plain `var.key` items
+    /// and `ORDER BY` keys are pre-resolved for the chunk first, so the
+    /// per-row fold reads typed values instead of a point read per row.
     fn offer_container(&self, graph: &ExecGraph<'_>, rows: Vec<Row>) -> Result<()> {
+        // The batch pre-resolution is the attached store's capability: with no
+        // store serving this snapshot the per-row fold reads the compact
+        // records anyway, so gathering the chunk's ids here would only be a
+        // wasted schema walk per row.
+        if graph.resolved_store().is_some() {
+            if let Some(var) = self.projection.basis_var() {
+                let mut ids: Vec<relate_core::NodeId> = Vec::with_capacity(rows.len());
+                for row in &rows {
+                    match row.get_name(&var) {
+                        Some(Value::Node(node)) => ids.push(node.id),
+                        _ => {
+                            ids.clear();
+                            break;
+                        }
+                    }
+                }
+                if ids.len() == rows.len() {
+                    self.projection.prepare(graph, &var, &ids)?;
+                }
+            }
+        }
         charge_and_fold(self, graph, rows)
     }
 
@@ -171,7 +206,7 @@ impl RowFold for BoundedSink<'_> {
                     prop_buf.clear();
                     prop_buf.resize(n, None);
                     ctx.graph
-                        .node_prop_batch(&chunk.nodes[*slot], prop, &mut prop_buf);
+                        .node_prop_batch(&chunk.nodes[*slot], prop, &mut prop_buf)?;
                     key_cols.push(
                         prop_buf
                             .iter_mut()

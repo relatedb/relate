@@ -1,888 +1,815 @@
-//! The Vortex property store (ADR-0665), behind the default-off
-//! `vortex-store` gate (ADR-0703). This is the store ADR-0665 measured; the
-//! measurement harness — the kernels, the A/B driver, the epoch probes —
-//! stays in `testing/relate-vortex-lab` and drives this module.
+//! The Vortex row-group property store (ADR-0734), behind the default-off
+//! `vortex-store` gate (ADR-0703): one [`ColumnSource`] per open, built at
+//! restore from the parquet-wide node parts' decoded Arrow batches, whose
+//! decoded row groups and zone maps feed every property-read shape through
+//! the executor's [`PropStore`](super::prop_store::PropStore) seam.
 //!
-//! A node-major nullable-column store: the row index is the node id, one
-//! column per promoted property, read through the executor's
-//! [`PropStore`](super::prop_store::PropStore) seam for point reads, and
-//! dispatched to by the executor for two lookup shapes:
+//! The loader builds the store directly from the checkpoint shards
+//! (ADR-0734 point 2): the Parquet reader hands this module one part's
+//! batches at a time, each sealed into a Vortex table, so the promoted
+//! columns never pass through `Node` or `PropertyMap` values. The compact
+//! The compact records are residual — the loader strips the promoted keys
+//! from them ([`Graph::load_checkpoint_nodes_residual`](super::Graph)) — so
+//! the store is the one copy of a promoted key. It claims only the keys it
+//! answers for every row it serves ([`ColumnSource::shared_key_names`]) and
+//! serves every timestamp at or after the checkpoint's own: the base snapshot
+//! is immutable, so an unchanged row reads the same at any later timestamp,
+//! and a row a commit changed resolves through the write-side delta overlay
+//! ([`VortexStore::on_publication`]) fed by the publication close. A read
+//! below the snapshot, a key it does not carry, and a row outside its parts
+//! fall to the compact record.
 //!
-//! - the equality seek — the sorted `(key,row)` side-file that replaces the
-//!   ADR-0614 lazy equality postings ([`VortexStore::seek`]);
-//! - the `IN` member — one galloping pass over the same side-file
-//!   ([`VortexStore::member`]).
-//!
-//! The label scan never routes here: the measured ordering keeps it on the
-//! canonical label route (ADR-0665), so the store carries no label arm.
-//!
-//! The decoded cache keeps each touched column decoded whole — one flat,
-//! row-indexed `OnceLock<Arc<Vec<Option<Value>>>>` already in the seam's
-//! own shape (the `colstore` `ints()` shape the seam research measured);
-//! a point hit is one locate and one clone, the same work the compact
-//! records' `prop_by_id` pays.
-//!
-//! The read path's discipline: one relaxed atomic load while no publication
-//! has appended (the unwritten fast path pays nothing), then one read-lock
-//! acquisition plus an `Arc` clone per read once a delta exists, and the
-//! commit-time write lock under the publication close. The per-column
-//! decoded caches stay fill-once `OnceLock`s — the lock-free shape holds
-//! there. The store is `Send + Sync`; the reader runtime is the fork's
-//! [`CurrentThreadRuntime`] (`Arc<SmolExecutor>`, `Send` by construction).
-//!
-//! The store lived in the lab while the Vortex dependency sat outside the
-//! workspace (ADR-0677); with the dependency vetted, the store is product
-//! code behind the gate, and the lab is the harness that measures it.
+//! The pushed node predicate answers through [`filter`](VortexStore::filter_batch):
+//! the compiled program over the decoded typed group columns, with each row
+//! group's zone map pruning it before any decode. The pushed aggregate
+//! [`fold`](VortexStore::fold) answers the executor-supplied grouping from
+//! the same row-group statistics and encoded columns
+//! ([`fold`](self::fold)); a shape it does not answer declines to the
+//! executor's decoded fold.
 
-use relate_core::atomic64::AtomicU64;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 
-use relate_core::{Error, NodeId, Result, Value};
-use relate_ir::BinaryOp;
-use relate_names::{LabelId, PropKeyId};
-use rustc_hash::FxHashMap;
+use relate_core::{Error, NodeId, PropertyMap, Result, Value};
+use relate_names::PropKeyId;
 
-use vortex::array::VortexSessionExecute;
-use vortex::file::VortexFile;
-use vortex::io::runtime::current::CurrentThreadRuntime;
-use vortex::scalar::{PValue, Scalar, ScalarValue};
-use vortex::session::VortexSession;
+use arrow::record_batch::RecordBatch;
 
-use super::prop_store::{PropFold, PropStore, PublishedRow};
+use super::prop_store::{PropStore, PublishedRow, RowRead};
 use super::Graph;
+use crate::eval::bytecode::{
+    equality_mask, equality_verdict, NodeBytecode, SelectionMask, ZoneAnswer,
+};
+use crate::exec::chunk::Column;
+use crate::exec::TableStorage;
 
-mod build;
+mod column_source;
+use column_source::ColumnSource;
 mod columns;
-mod side;
+mod filter;
+mod fold;
+mod row_group;
 
-use build::{columnar_table, gather, row_space, seal_table, Gathered};
-use columns::{chunks, projected};
-use side::{equal_range, member_rows, side_index};
+use row_group::RowGroupTable;
 
-/// One property value the store carries. The derived order is the sort
-/// total the side-file needs: Null first, then ints, then strings (the
-/// variant list is already in that order).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) enum Val {
-    Null,
-    Int(i64),
-    Str(String),
+/// One row's store read as the loader seams report it: the served flag and
+/// the values in the requested key order.
+pub type StoreRowRead = (bool, Vec<Option<Value>>);
+
+/// The store-side read counters: block reader cache hits, misses and
+/// evictions, chunk decodes, and single-cell reads served by the ascending
+/// cursor versus a typed decode. Read by the A/B harness and the profiler to
+/// attribute a read's cost.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VortexStoreCounters {
+    pub leaf_hits: u64,
+    pub leaf_misses: u64,
+    pub leaf_evictions: u64,
+    pub chunk_decodes: u64,
+    pub cursor_cells: u64,
+    pub decoded_cells: u64,
 }
 
-/// The engine value for a stored one (`Val::Null` = absent).
-pub(crate) fn to_value(val: Val) -> Option<Value> {
-    match val {
-        Val::Null => None,
-        Val::Int(int) => Some(Value::Int(int)),
-        Val::Str(string) => Some(Value::String(std::sync::Arc::from(string))),
+/// One row group per this many rows in the loader-sealed parts (ADR-0734
+/// point 1), the measurement's `G`: pruning stays at row-group granularity
+/// while the file grows only 2.5% beside the default writer's blocks.
+const COLUMN_GROUP_ROWS: usize = 8192;
+
+/// The row-group size the loader seals with: [`COLUMN_GROUP_ROWS`], or the
+/// test override a dependent crate's tests set (`test-hooks`) so a test can
+/// seal many small groups without staging 8192 rows each.
+fn column_group_rows() -> usize {
+    #[cfg(feature = "test-hooks")]
+    if let Some(rows) = TEST_COLUMN_GROUP_ROWS.with(std::cell::Cell::get) {
+        return rows;
     }
+    COLUMN_GROUP_ROWS
 }
 
-/// A lookup value in the store's `Val` shape; `None` for a type the store
-/// does not promote (the lookup then falls through to the index route).
-pub(crate) fn promoted_val(value: &Value) -> Option<Val> {
-    match value {
-        Value::Int(int) => Some(Val::Int(*int)),
-        Value::String(string) => Some(Val::Str(string.to_string())),
-        _ => None,
-    }
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static TEST_COLUMN_GROUP_ROWS: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
 }
 
-/// A decoded scalar in the store's `Val` shape. The columns carry only
-/// ints and strings (the promoted set [`promoted_val`] admits), so any
-/// other scalar is a broken column — a typed error, never a panic on the
-/// read path and never silently answered as null: a null here is a live
-/// property disappearing from results (the no-silent-fallbacks rule).
-pub(crate) fn decoded_val(scalar: &Scalar) -> Result<Val> {
-    match scalar.value() {
-        None => Ok(Val::Null),
-        Some(ScalarValue::Primitive(PValue::I64(v))) => Ok(Val::Int(*v)),
-        Some(ScalarValue::Primitive(PValue::I32(v))) => Ok(Val::Int(*v as i64)),
-        Some(ScalarValue::Utf8(text)) => Ok(Val::Str(text.as_str().to_owned())),
-        Some(other) => Err(Error::storage(format!(
-            "a decoded {other:?} is outside the promoted column set — a broken column"
-        ))),
-    }
-}
-
-/// A dense row-id set — the per-label filter and the visibility set.
-#[derive(Clone)]
-struct BitSet {
-    words: Vec<u64>,
-    len: usize,
-}
-
-impl BitSet {
-    fn new(len: usize) -> Self {
-        Self {
-            words: vec![0; len.div_ceil(64)],
-            len,
+/// Run `f` with the loader sealing row groups of `rows` rows — the
+/// `test-hooks` seam for a dependent crate's tests (`cfg(test)` items do not
+/// exist across a crate boundary).
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn with_column_group_rows<T>(rows: usize, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<usize>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_COLUMN_GROUP_ROWS.with(|cell| cell.set(self.0));
         }
     }
-
-    /// `row < len` by construction: every caller walks ids below the
-    /// `row_count` the bitset was sized to (`gather`).
-    fn set(&mut self, row: usize) {
-        self.words[row / 64] |= 1 << (row % 64);
-    }
-
-    fn get(&self, row: usize) -> bool {
-        row < self.len && (self.words[row / 64] >> (row % 64)) & 1 == 1
-    }
-
-    fn intersect(&self, other: &BitSet) -> BitSet {
-        BitSet {
-            words: self
-                .words
-                .iter()
-                .zip(&other.words)
-                .map(|(a, b)| a & b)
-                .collect(),
-            len: self.len.min(other.len),
-        }
-    }
+    let _restore = Restore(TEST_COLUMN_GROUP_ROWS.with(|cell| cell.replace(Some(rows))));
+    f()
 }
 
-/// One column's decoded values, row-indexed directly, filled once by the
-/// first reader to touch the column — the `colstore` `ints()` shape the
-/// seam research measured. The decode memoizes the seam's own
-/// `Option<Value>` shape, so a point hit is one locate plus one clone, the
-/// same work the compact records' `prop_by_id` pays (ADR-0508's memo
-/// lesson: convert once at fill, never per read).
-type ColumnValues = Arc<Vec<Option<Value>>>;
+/// The decoded-group cache's byte budget (ADR-0734 point 9): one bounded
+/// cache over every part, so a read never holds a whole column and the
+/// retained bytes are charged. Sized for a handful of decoded groups.
+const COLUMN_DECODE_CACHE_BUDGET: u64 = 1 << 23;
 
-/// One column's fill-once decoded state, shared across reader threads
-/// (memory table 2). The hit path is one acquire load and a cold race
-/// decodes once — no lock ever reaches a reader. The cached value is a
-/// `Result`: a decode failure is cached as the column's decline (the
-/// compact records keep answering) instead of retrying per read.
-#[derive(Default)]
-struct ColumnCache {
-    values: OnceLock<Result<ColumnValues>>,
+/// The store's point-read count since the last take — the `test-hooks` seam
+/// that pins a batch projection to the store's batch path (zero point reads
+/// when the slice/gather answers a whole batch).
+#[cfg(feature = "test-hooks")]
+static POINT_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The ascending point cursor's hit count since the last take — the
+/// `test-hooks` seam proving a per-row property read was answered from the
+/// decoded typed group column, never a leaf decode.
+#[cfg(feature = "test-hooks")]
+static CURSOR_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Note one point read answered by the ascending cursor.
+#[cfg(feature = "test-hooks")]
+pub(in crate::graph) fn note_cursor_hit() {
+    CURSOR_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// One key's gathered column before the file is sealed. The variant is the
-/// column's type, so a value of the other type cannot reach a typed builder.
-#[derive(Default)]
-enum ColumnState {
-    /// No value seen yet: the first value decides the kind.
-    #[default]
-    Empty,
-    Int(Vec<Option<i64>>),
-    Str(Vec<Option<String>>),
-    /// A value the prototype cannot carry, or two promoted kinds for one
-    /// key: the key is not a faithful column and stays off the store.
-    Poisoned,
+/// Take the store's point-read count, resetting it — the `test-hooks` reader.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn take_point_reads() -> u64 {
+    POINT_READS.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
 
-impl ColumnState {
-    /// Record one property value at `row`, poisoning the key when the value
-    /// does not fit the column's kind.
-    fn push(&mut self, row: usize, value: &Value, row_count: usize) {
-        let next = match (std::mem::replace(self, ColumnState::Poisoned), value) {
-            (ColumnState::Poisoned, _) => ColumnState::Poisoned,
-            (ColumnState::Empty, Value::Int(int)) => {
-                let mut values = vec![None; row_count];
-                values[row] = Some(*int);
-                ColumnState::Int(values)
-            }
-            (ColumnState::Empty, Value::String(string)) => {
-                let mut values = vec![None; row_count];
-                values[row] = Some(string.to_string());
-                ColumnState::Str(values)
-            }
-            (ColumnState::Int(mut values), Value::Int(int)) => {
-                values[row] = Some(*int);
-                ColumnState::Int(values)
-            }
-            (ColumnState::Str(mut values), Value::String(string)) => {
-                values[row] = Some(string.to_string());
-                ColumnState::Str(values)
-            }
-            // an unpromotable value or a second kind poisons the key
-            (_, _) => ColumnState::Poisoned,
-        };
-        *self = next;
-    }
+/// Take the ascending point cursor's hit count, resetting it — the
+/// `test-hooks` reader.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn take_cursor_hits() -> u64 {
+    CURSOR_HITS.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// A faithful gathered column after filtering out `Empty` and `Poisoned` keys,
-/// consumed by both `columnar_table` and `side_index`.
-pub(super) enum FaithfulColumn {
-    Int(Vec<Option<i64>>),
-    Str(Vec<Option<String>>),
+/// The pushed aggregate folds the store answered since the last take — the
+/// `test-hooks` seam proving a grouped aggregate reached the store's fold.
+#[cfg(feature = "test-hooks")]
+static STORE_FOLDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The distinct threads that answered a pushed fold since the last take — the
+/// `test-hooks` seam proving the fold ran on more than one parallel worker,
+/// not merely that it ran.
+#[cfg(feature = "test-hooks")]
+static STORE_FOLD_THREADS: std::sync::Mutex<
+    Option<std::collections::HashSet<std::thread::ThreadId>>,
+> = std::sync::Mutex::new(None);
+
+/// Note one answered pushed fold.
+#[cfg(feature = "test-hooks")]
+fn note_store_fold() {
+    STORE_FOLDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    STORE_FOLD_THREADS
+        .lock()
+        .expect("the store-fold thread set is never held across a panic")
+        .get_or_insert_with(std::collections::HashSet::new)
+        .insert(std::thread::current().id());
 }
 
-impl ColumnState {
-    fn into_faithful(self) -> Option<FaithfulColumn> {
-        match self {
-            Self::Int(values) => Some(FaithfulColumn::Int(values)),
-            Self::Str(values) => Some(FaithfulColumn::Str(values)),
-            Self::Empty | Self::Poisoned => None,
-        }
-    }
+/// Take the answered pushed-fold count, resetting it — the `test-hooks`
+/// reader.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn take_store_folds() -> u64 {
+    STORE_FOLDS.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
 
-#[derive(Clone)]
-enum DeltaVersion {
-    Live {
-        ts: u64,
-        props: FxHashMap<PropKeyId, Value>,
-    },
-    Deleted {
-        ts: u64,
-    },
+/// Take the count of distinct threads that answered a pushed fold, resetting
+/// it — the `test-hooks` reader: two or more proves the fold parallelized.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn take_store_fold_threads() -> u64 {
+    STORE_FOLD_THREADS
+        .lock()
+        .expect("the store-fold thread set is never held across a panic")
+        .take()
+        .map_or(0, |threads| {
+            u64::try_from(threads.len()).unwrap_or(u64::MAX)
+        })
 }
 
-impl DeltaVersion {
-    fn ts(&self) -> u64 {
-        match self {
-            Self::Live { ts, .. } | Self::Deleted { ts } => *ts,
-        }
-    }
+/// The keys the store answers for every row it serves: their interned ids and
+/// precomputed names behind one shared slice, so a whole-node batch clones the
+/// `Arc`, never the list.
+type CarriedKeys = RwLock<Arc<Vec<(u32, Arc<str>)>>>;
 
-    fn prop(&self, kid: PropKeyId) -> Option<&Value> {
-        match self {
-            Self::Live { props, .. } => props.get(&kid),
-            Self::Deleted { .. } => None,
-        }
-    }
-}
-
-/// The rows changed since the base snapshot, each with its committed
-/// versions in ascending `ts` — the sparse overlay the publication feed
-/// fills and every read resolves before falling to the columnar base.
-/// Unbounded until the seal step (the design's next rung) — a
-/// prototype-scale bound, noted in ADR-0665. One `Arc` per row, so a
-/// publication clones the map shallowly and deep-copies only the rows the
-/// commit touched.
-#[derive(Default, Clone)]
-struct Delta {
-    rows: FxHashMap<NodeId, Arc<Vec<DeltaVersion>>>,
-}
-
-pub struct VortexStore {
-    session: VortexSession,
-    /// The fork's shared-executor runtime: `Arc<SmolExecutor>`, `Send + Sync`,
-    /// and the runtime the scan machinery spawns onto.
-    rt: CurrentThreadRuntime,
-    vfile: VortexFile,
-    /// The base snapshot this store answers FROM: the columnar tier's
-    /// build time. Reads at any `ts >= base` are answered (the delta
-    /// overlay resolves the rows commits changed); a read at an earlier
-    /// `ts` declines to the compact records.
-    ts: u64,
-    /// The rows commits changed since `ts` — copy-on-write per
-    /// publication (the delta is small; readers load one `Arc` with a
-    /// single lock acquisition and never lock again inside a read).
-    delta: RwLock<Arc<Delta>>,
-    /// Whether any publication has appended a delta version: the one fact
-    /// the empty-path fast checks read. Clear = no version exists, so the
-    /// base columns are still exact and a read pays one acquire load, no
-    /// lock; set = the set/aggregate arms decline and `delta()` locks.
+/// The row-group store as the engine's [`PropStore`]: the column source plus
+/// the interned key ids the kid-keyed seam needs. The source owns the parts,
+/// their row groups and their decoded caches; this wrapper translates key ids,
+/// holds the source behind an `Arc` the graph can share, and keeps the write
+/// delta overlay.
+pub(crate) struct VortexStore {
+    source: Arc<ColumnSource>,
+    /// `(kid, name)` per promoted key the source carries, in first-seen
+    /// order. Every stored column's name is interned at load, so a source key
+    /// always has its id. Read once per staged part to map names to ids.
+    key_ids: RwLock<Vec<(u32, Arc<str>)>>,
+    /// The kid-to-name map, built beside [`Self::key_ids`]: a point read's
+    /// name lookup is one hash probe, never a linear scan of the id list.
+    /// Immutable after the loader's last part.
+    names: RwLock<HashMap<u32, Arc<str>>>,
+    /// The keys the store answers for every row it serves — the source's
+    /// shared key names, mapped to their ids on every staged part, with the
+    /// names precomputed once at load so a whole-node batch never rebuilds
+    /// them. Immutable after the loader's last part.
+    shared_keys: CarriedKeys,
+    /// The write-side delta overlay (ADR-0665 round 5 step 1): per changed
+    /// row, the committed versions a publication appended, newest last, each
+    /// carrying the row's full carried-key state or its tombstone. An
+    /// unchanged row never appears here and reads the base snapshot.
+    delta: RwLock<HashMap<NodeId, Vec<DeltaRow>>>,
+    /// Whether the delta overlay holds any row — an atomic gate so a read on
+    /// an unchanged store never takes the overlay's write lock.
     delta_present: AtomicBool,
-    row_count: usize,
-    /// Rows that are visible live nodes at the snapshot (gaps excluded).
-    visible: BitSet,
-    /// Per-label dense bitsets over rows.
-    label_bits: FxHashMap<LabelId, BitSet>,
-    /// Promoted columns by interned key id, each with its fill-once cache.
-    columns: FxHashMap<PropKeyId, ColumnCache>,
-    /// The sorted `(key,row)` side-file, per interned key: `(value, row)` in
-    /// value order.
-    side: FxHashMap<PropKeyId, Vec<(Val, NodeId)>>,
-    /// The lookup arms served, for the dispatch test.
-    served: Served,
 }
 
-/// How many lookups each dispatch arm served — one counter per rung, so a
-/// test names the arm it asserts.
-#[derive(Default)]
-struct Served {
-    seek: AtomicU64,
-    member: AtomicU64,
-    folds: AtomicU64,
-    grouped: AtomicU64,
+/// One committed version of a changed row in the delta overlay: the commit
+/// timestamp it landed at, its carried-key cells in `shared` key order (an
+/// absent key is `None` — the row state, not a patch), and the tombstone for
+/// a row the commit removed.
+struct DeltaRow {
+    ts: u64,
+    cells: Vec<(u32, Option<Value>)>,
+    deleted: bool,
 }
 
 impl std::fmt::Debug for VortexStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VortexStore")
-            .field("row_count", &self.row_count)
-            .field("columns", &self.columns.len())
+            .field("source", &self.source)
             .finish_non_exhaustive()
     }
 }
 
 impl VortexStore {
-    /// Step 1's one decline gate: once a delta version exists, the
-    /// side-file and columns reflect the base tier alone — every set and
-    /// aggregate arm declines (merging the overlay's contributions into
-    /// them is the design's next rung, ADR-0665).
-    fn declines_step_one(&self) -> bool {
-        self.delta_present.load(AtomicOrdering::Acquire)
-    }
-
-    /// The lookup arms served so far — the dispatch test's assertion seam:
-    /// `(seek, member, folds, grouped)`, one counter per rung.
-    pub fn served(&self) -> (u64, u64, u64, u64) {
-        (
-            self.served.seek.load(AtomicOrdering::Relaxed),
-            self.served.member.load(AtomicOrdering::Relaxed),
-            self.served.folds.load(AtomicOrdering::Relaxed),
-            self.served.grouped.load(AtomicOrdering::Relaxed),
-        )
-    }
-
-    /// Encode the graph at `ts` node-major and open it, building the label
-    /// bitsets and the sorted side-file in the same pass. Admits the
-    /// graph's row space first — [`row_space`] owns that refusal.
-    pub fn from_graph(graph: &Graph, ts: u64) -> Result<Self> {
-        let ids = graph.all_node_ids_at(ts);
-        let row_count = row_space(&ids)?;
-        let Gathered {
-            visible,
-            label_bits,
-            columns,
-        } = gather(graph, ts, ids, row_count)?;
-        let faithful: FxHashMap<PropKeyId, FaithfulColumn> = columns
-            .into_iter()
-            .filter_map(|(kid, state)| Some((kid, state.into_faithful()?)))
-            .collect();
-        let array = columnar_table(&faithful, row_count)?;
-        let (session, rt, vfile) = seal_table(array)?;
-        let sealed_columns: FxHashMap<PropKeyId, ColumnCache> = faithful
-            .keys()
-            .map(|&kid| (kid, ColumnCache::default()))
-            .collect();
-        let side = side_index(faithful);
-        Ok(Self {
-            session,
-            rt,
-            vfile,
-            ts,
-            delta: RwLock::new(Arc::new(Delta::default())),
+    /// A store answering from the snapshot stamped `base_ts`, with no part
+    /// staged yet.
+    fn new(base_ts: u64) -> VortexStore {
+        VortexStore {
+            source: Arc::new(ColumnSource::new(
+                Vec::new(),
+                COLUMN_DECODE_CACHE_BUDGET,
+                base_ts,
+            )),
+            key_ids: RwLock::new(Vec::new()),
+            names: RwLock::new(HashMap::new()),
+            shared_keys: RwLock::new(Arc::new(Vec::new())),
+            delta: RwLock::new(HashMap::new()),
             delta_present: AtomicBool::new(false),
-            row_count,
-            visible,
-            label_bits,
-            columns: sealed_columns,
-            side,
-            served: Served::default(),
-        })
-    }
-
-    /// The delta overlay, if any publication has appended since the base
-    /// snapshot. One relaxed-path load when nothing has, else one lock
-    /// acquisition and one `Arc` clone — the read never locks twice.
-    fn delta(&self) -> Option<Arc<Delta>> {
-        if !self.declines_step_one() {
-            return None;
         }
-        Some(self.delta.read().unwrap().clone())
     }
 
-    /// The newest delta version of `id` at or before `ts`.
-    fn delta_version(delta: &Delta, id: NodeId, ts: u64) -> Option<&DeltaVersion> {
-        delta
-            .rows
-            .get(&id)?
+    /// The interned id `kid` names, when the source carries the key — one
+    /// hash probe over the map built at load.
+    fn name(&self, kid: PropKeyId) -> Option<Arc<str>> {
+        self.names.read().unwrap().get(&kid.raw()).cloned()
+    }
+
+    /// The interned id this store carries `name` under, when it carries it —
+    /// the compiled predicate's key-name lookup.
+    fn key_id(&self, name: &str) -> Option<u32> {
+        self.key_ids
+            .read()
+            .unwrap()
             .iter()
-            .rev()
-            .find(|version| version.ts() <= ts)
+            .find(|(_, known)| &**known == name)
+            .map(|(kid, _)| *kid)
     }
 
-    /// Equality seek over the sorted `(key,row)` side-file: every row whose
-    /// value equals `val`, in row order — the shared run resolution.
-    fn seek(&self, kid: PropKeyId, val: &Val) -> Vec<NodeId> {
-        let Some(entries) = self.side.get(&kid) else {
-            return Vec::new();
-        };
-        let (start, len) = equal_range(entries, 0, val);
-        entries[start..start + len]
-            .iter()
-            .map(|(_, row)| *row)
-            .collect()
-    }
-
-    /// Batched key check: rows whose value is any of `sorted_vals` (sorted
-    /// ascending) — the shared galloping member over the side-file, the
-    /// #9551 shape.
-    fn member(&self, kid: PropKeyId, sorted_vals: &[Val]) -> Vec<NodeId> {
-        let Some(entries) = self.side.get(&kid) else {
-            return Vec::new();
-        };
-        member_rows(entries, sorted_vals)
-    }
-
-    /// The rows carrying every label: the reduce's `None` (no labels) is the
-    /// unconstrained scan, the visible set; an uninterned label intersects
-    /// with an empty set, so it matches nothing.
-    fn label_candidates(&self, labels: &[LabelId]) -> BitSet {
-        labels
-            .iter()
-            .map(|lid| {
-                self.label_bits
-                    .get(lid)
-                    .cloned()
-                    .unwrap_or_else(|| BitSet::new(self.row_count))
-            })
-            .reduce(|acc, bits| acc.intersect(&bits))
-            .unwrap_or_else(|| self.visible.clone())
-    }
-
-    /// One column's decoded values, filling the cache once on first touch —
-    /// the one lazy-decode resolve every read goes through, so a key the
-    /// store does not carry answers `None` in one place. A cached decode
-    /// failure answers `None` here; `carries` reads the same cached
-    /// `Result` non-initializing, so the key stops being carried from the
-    /// next read on, and the discovering read falls through to the
-    /// compact records (`Graph::point`'s miss path).
-    fn column_values(&self, kid: PropKeyId) -> Option<&ColumnValues> {
-        let cache = self.columns.get(&kid)?;
-        cache
-            .values
-            .get_or_init(|| self.decode_column(kid))
-            .as_ref()
-            .ok()
-    }
-
-    /// The aggregate arms' shared resolve: the decoded column and the
-    /// label's candidate rows. A key the store does not carry declines
-    /// the shape.
-    fn fold_inputs(
-        &self,
-        labels: &[LabelId],
-        kid: PropKeyId,
-    ) -> Option<(&[Option<Value>], BitSet)> {
-        let values = self.column_values(kid)?;
-        Some((values.as_slice(), self.label_candidates(labels)))
-    }
-
-    /// The value at `(kid,row)` through the decoded cache: the flat
-    /// column-indexed values (filled once by the first reader to touch the
-    /// column), already in the seam's `Option<Value>` shape — a hit is one
-    /// locate plus one clone, the row store's `prop_by_id` shape.
-    fn value_at(&self, kid: PropKeyId, row: usize) -> Option<Value> {
-        if row >= self.row_count {
-            return None;
-        }
-        self.column_values(kid)?.get(row).cloned().flatten()
-    }
-
-    /// One column decoded whole into its flat row-indexed values, filled
-    /// once by whichever reader arrives first. The one-time decode also
-    /// pays the `Val`→`Option<Value>` conversion, so no hit ever converts
-    /// (first-touch cost: the column's compressed projections materialize
-    /// and every chunk runs `repeated_probe` — read-heavy columns pay it
-    /// once and hit forever). A decode failure — the store's own file
-    /// unreadable, or a scalar outside the promoted set — is cached as
-    /// the column's decline: the read falls through to the compact
-    /// records (the poisoned-key policy's read-side twin), never a
-    /// panic on the user read path.
-    fn decode_column(&self, kid: PropKeyId) -> Result<ColumnValues> {
-        let name = column_name(kid);
-        // The crate's one single-column read.
-        let field = projected(&self.rt, &self.vfile, &name)?;
-        let chunks = chunks(&field);
-        let total: usize = chunks.iter().map(|chunk| chunk.len()).sum();
-        let mut values = Vec::with_capacity(total);
-        for chunk in &chunks {
-            let mut ctx = self.session.create_execution_ctx();
-            let mut probe = chunk.repeated_probe();
-            for row in 0..chunk.len() {
-                let scalar = probe.execute_scalar(row, &mut ctx).map_err(vortex_error)?;
-                values.push(to_value(decoded_val(&scalar)?));
+    /// Append one staged part, interning every key it carries and re-reading
+    /// the keys every part shares.
+    fn push_part(&self, table: RowGroupTable, mut intern: impl FnMut(&str) -> u32) {
+        {
+            let mut key_ids = self.key_ids.write().unwrap();
+            let mut names = self.names.write().unwrap();
+            for name in table.column_names() {
+                if key_ids.iter().any(|(_, known)| &**known == name) {
+                    continue;
+                }
+                let kid = intern(name);
+                let name: Arc<str> = Arc::from(name);
+                key_ids.push((kid, Arc::clone(&name)));
+                names.insert(kid, name);
             }
         }
-        Ok(Arc::new(values))
+        self.source.push_table(table);
+        let shared_keys: Vec<(u32, Arc<str>)> = {
+            let key_ids = self.key_ids.read().unwrap();
+            self.source
+                .shared_key_names()
+                .iter()
+                .filter_map(|name| {
+                    key_ids
+                        .iter()
+                        .find(|(_, known)| known == name)
+                        .map(|(kid, arc)| (*kid, Arc::clone(arc)))
+                })
+                .collect()
+        };
+        *self.shared_keys.write().unwrap() = Arc::new(shared_keys);
     }
-}
 
-/// Build the columnar store from `graph` at its commit timestamp and install
-/// it through [`Graph::attach_prop_store`]. The graph must be quiescent: the
-/// store is built from its state at attach time. First attach wins, so an
-/// already-attached graph is an explicit error, never a silent drop.
-#[doc(hidden)]
-pub fn attach_vortex_store(graph: &Graph) -> Result<()> {
-    let store: Arc<dyn PropStore> = Arc::new(VortexStore::from_graph(graph, graph.commit_ts())?);
-    if !graph.attach_prop_store(store) {
-        return Err(Error::storage(
-            "a property store is already attached to this graph",
-        ));
+    /// How many shard parts the loader staged.
+    fn parts(&self) -> usize {
+        self.source.parts()
     }
-    Ok(())
+
+    /// The store-side read counters at this instant.
+    fn counters(&self) -> VortexStoreCounters {
+        self.source.counters()
+    }
+
+    /// The delta overlay's retained bytes: each version's own record plus its
+    /// carried cells. An approximation — the overlay is prototype-scale until
+    /// the seal folds it into a rewritten shard (ADR-0665 round 5).
+    fn delta_bytes(&self) -> u64 {
+        let delta = self.delta.read().unwrap();
+        let per_cell = std::mem::size_of::<(u32, Option<Value>)>() as u64;
+        delta
+            .values()
+            .flat_map(|versions| versions.iter())
+            .map(|version| {
+                std::mem::size_of::<DeltaRow>() as u64 + version.cells.len() as u64 * per_cell
+            })
+            .sum()
+    }
+
+    /// One typed column for `ids` from `kid`'s decoded groups, or `None` when
+    /// the store does not carry the key or a touched part holds it residual.
+    fn column_for(&self, ids: &[NodeId], kid: PropKeyId) -> Result<Option<Column>> {
+        if !self.carries(kid) {
+            return Ok(None);
+        }
+        let Some(name) = self.name(kid) else {
+            return Ok(None);
+        };
+        self.source.chunk_column(ids, kid.raw(), &name)
+    }
+
+    /// Whether a write publication has landed a delta, which the columnar
+    /// paths cannot merge: they decline and the executor's decoded path, which
+    /// reads through [`Self::read_rows`], answers the rows.
+    fn has_delta(&self) -> bool {
+        self.delta_present.load(Ordering::Acquire)
+    }
 }
 
 impl PropStore for VortexStore {
-    fn point(&self, ts: u64, id: NodeId, kid: PropKeyId) -> Option<Value> {
-        // The delta overlay first (ADR-0665 versioning step 1): a row a
-        // commit changed resolves from its newest version at or before
-        // `ts` — absent rows answer `None`, present ones read the
-        // version's full state for the key. The base tier below is one
-        // flat column index and one clone (the decode memoizes the
-        // seam's own shape, the colstore `ints()` shape the seam
-        // research measured); an unchanged row never reaches the delta.
-        if let Some(delta) = self.delta() {
-            if let Some(version) = Self::delta_version(&delta, id, ts) {
-                return version.prop(kid).cloned();
-            }
+    // The lean single-id read: a point that answers from the typed cache (or
+    // the cold block reader) directly, never the batch machinery's per-call
+    // `Vec`s. A per-row `eval::prop` across a scan (`RETURN n.key`, an
+    // `ORDER BY`/`DISTINCT` key, an expand's `RETURN m.key`) pays this instead
+    // of a one-row `read_rows`. The delta overlay resolves first, exactly as
+    // the batch path does.
+    fn point(&self, ts: u64, id: NodeId, kid: PropKeyId) -> Result<Option<Value>> {
+        #[cfg(feature = "test-hooks")]
+        POINT_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // The carry gate is the caller's (`point_through`, `node_prop_batch`
+        // and the overlay reads all check `carries` before a point), so the
+        // point does not re-ask it; the snapshot gate stays here.
+        if !self.serves_at(ts) {
+            return Ok(None);
         }
-        // No version at or before `ts`: the row reads as it was at the
-        // base — a base row falls through to its column, a row the base
-        // never held (created later) answers absent, which the column
-        // read's own row bound settles.
-        self.value_at(kid, id as usize)
-    }
-
-    fn point_batch(&self, ts: u64, ids: &[NodeId], kid: PropKeyId, out: &mut [Option<Value>]) {
-        assert_eq!(
-            ids.len(),
-            out.len(),
-            "ids and out lengths must match for point_batch"
-        );
-        let Some(col) = self.column_values(kid) else {
-            out.fill(None);
-            return;
-        };
-        if let Some(delta) = self.delta() {
-            for (i, &id) in ids.iter().enumerate() {
-                if let Some(version) = Self::delta_version(&delta, id, ts) {
-                    out[i] = version.prop(kid).cloned();
-                } else {
-                    let row = id as usize;
-                    out[i] = if row < self.row_count {
-                        col.get(row).cloned().flatten()
-                    } else {
-                        None
-                    };
+        if self.delta_present.load(Ordering::Acquire) {
+            if let Some(version) = self
+                .delta
+                .read()
+                .unwrap()
+                .get(&id)
+                .and_then(|versions| versions.iter().rev().find(|version| version.ts <= ts))
+            {
+                if version.deleted {
+                    return Ok(None);
                 }
-            }
-        } else {
-            for (i, &id) in ids.iter().enumerate() {
-                let row = id as usize;
-                out[i] = if row < self.row_count {
-                    col.get(row).cloned().flatten()
-                } else {
-                    None
-                };
+                return Ok(version
+                    .cells
+                    .iter()
+                    .find(|(known, _)| *known == kid.raw())
+                    .and_then(|(_, value)| value.clone()));
             }
         }
+        let Some(name) = self.name(kid) else {
+            return Ok(None);
+        };
+        Ok(self.source.point(ts, id, kid.raw(), &name)?.flatten())
     }
 
-    fn filter_range(
+    fn read_rows(&self, ts: u64, ids: &[NodeId], kids: &[PropKeyId]) -> Result<Vec<RowRead>> {
+        let mut rows: Vec<RowRead> = ids
+            .iter()
+            .map(|_| RowRead {
+                served: false,
+                values: vec![None; kids.len()],
+            })
+            .collect();
+        // A key the store does not claim for every row is never answered from
+        // its columns: the compact record answers it.
+        if !self.serves_at(ts) || kids.iter().any(|&kid| !self.carries(kid)) {
+            return Ok(rows);
+        }
+        // The requested columns in `kids` order, so the typed row read answers
+        // each row's values aligned to the caller's key list.
+        let keys: Vec<column_source::RequestedKey> = match kids
+            .iter()
+            .map(|&kid| self.name(kid).map(|name| (kid.raw(), name)))
+            .collect::<Option<Vec<_>>>()
+        {
+            Some(keys) => keys,
+            None => return Ok(rows),
+        };
+        let cells = self.source.row_reads(ts, ids, &keys)?;
+        // The overlay lock is taken only when a publication has landed one: an
+        // unchanged store answers every batch from the base columns.
+        let delta = self
+            .delta_present
+            .load(Ordering::Acquire)
+            .then(|| self.delta.read().unwrap());
+        for ((row, cells), &id) in rows.iter_mut().zip(cells).zip(ids) {
+            // A publication entry resolves a changed row at this ts: its full
+            // carried-key state (a key the entry omits is absent), or the
+            // tombstone.
+            if let Some(version) = delta.as_ref().and_then(|delta| {
+                delta
+                    .get(&id)
+                    .and_then(|versions| versions.iter().rev().find(|version| version.ts <= ts))
+            }) {
+                row.served = true;
+                if !version.deleted {
+                    for (slot, &kid) in kids.iter().enumerate() {
+                        row.values[slot] = version
+                            .cells
+                            .iter()
+                            .find(|(known, _)| *known == kid.raw())
+                            .and_then(|(_, value)| value.clone());
+                    }
+                }
+                continue;
+            }
+            // An unchanged row reads the immutable base snapshot; a row the
+            // source does not hold is a miss and the compact record answers it.
+            if let Some(values) = cells {
+                row.served = true;
+                row.values = values;
+            }
+        }
+        Ok(rows)
+    }
+
+    fn columns(&self, ts: u64, ids: &[NodeId], kids: &[PropKeyId]) -> Result<Option<Vec<Column>>> {
+        // A delta row's committed values live in the overlay, not the base
+        // columns, so the columnar shape declines while a delta exists.
+        if !self.serves_at(ts) || self.has_delta() {
+            return Ok(None);
+        }
+        let mut out = Vec::with_capacity(kids.len());
+        for &kid in kids {
+            match self.column_for(ids, kid)? {
+                Some(column) => out.push(column),
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(out))
+    }
+
+    fn slice(&self, ts: u64, ids: &[NodeId], kid: PropKeyId) -> Result<Option<Column>> {
+        if !self.serves_at(ts) || self.has_delta() {
+            return Ok(None);
+        }
+        self.column_for(ids, kid)
+    }
+
+    // The node label list per row, gathered from the sealed label column's
+    // decoded group buffers — the `labels(n)` grouping key's batch read. A
+    // delta declines the columnar shape exactly as `columns` does.
+    fn labels(&self, ts: u64, ids: &[NodeId]) -> Result<Option<Column>> {
+        if !self.serves_at(ts) || self.has_delta() {
+            return Ok(None);
+        }
+        self.source.chunk_labels(ids)
+    }
+
+    // The whole-node batch read's lean path: each carried key's map, built
+    // straight from the decoded typed columns with the carried names resolved
+    // once at load. A delta row's values live in the overlay, not the base
+    // columns, so a delta declines and the caller's `read_rows` merge answers.
+    fn node_maps(&self, ts: u64, ids: &[NodeId]) -> Result<Option<Vec<Option<PropertyMap>>>> {
+        if !self.serves_at(ts) || self.has_delta() {
+            return Ok(None);
+        }
+        let carried = Arc::clone(&self.shared_keys.read().unwrap());
+        if carried.is_empty() {
+            return Ok(None);
+        }
+        self.source.node_maps(ts, ids, &carried)
+    }
+
+    // The pushed node predicate answers over the typed group columns with the
+    // row-group zone maps pruning first; a decline leaves the executor's row
+    // evaluator to answer.
+    fn filter(
         &self,
         ts: u64,
         ids: &[NodeId],
-        kid: PropKeyId,
-        op: BinaryOp,
-        lit: &Value,
-        mask: &mut [u64],
-    ) -> Option<()> {
-        if !relate_ir::is_pred_op(op) {
-            return None;
+        pred: &NodeBytecode,
+        consts: &[Value],
+        mask: &mut SelectionMask,
+    ) -> Result<bool> {
+        let answered = self.filter_batch(ts, ids, pred, consts, mask)?;
+        if answered {
+            self.source.note_filter_pushed();
         }
-        // `=~` declines here, at the seam its row loop would violate: a
-        // backtracking match attempt costs long-loop time (ADR-0763) and
-        // this loop has no statement context to poll between attempts —
-        // the caller falls back to its per-row evaluation, which carries
-        // the cancel handle. The invariant lives with the loop, never
-        // with a caller-side carve-out.
-        if matches!(op, BinaryOp::Regex) {
-            return None;
-        }
-        if lit.is_null() {
-            let full_words = ids.len() / 64;
-            for item in mask.iter_mut().take(full_words) {
-                *item = 0;
-            }
-            let rem = ids.len() % 64;
-            if rem > 0 {
-                mask[full_words] &= !((1u64 << rem) - 1);
-            }
-            return Some(());
-        }
-        let col = self.column_values(kid)?;
-        let delta = self.delta();
-
-        // Atomic None semantics: write into local copy, only commit to mask on success.
-        let mut working = mask.to_vec();
-
-        for (i, &id) in ids.iter().enumerate() {
-            let word_idx = i / 64;
-            let bit = i % 64;
-            if word_idx >= working.len() || (working[word_idx] & (1u64 << bit)) == 0 {
-                continue;
-            }
-            let val = if let Some(ref delta) = delta {
-                if let Some(version) = Self::delta_version(delta, id, ts) {
-                    version.prop(kid)
-                } else {
-                    let row = id as usize;
-                    if row < self.row_count {
-                        col.get(row).and_then(|v| v.as_ref())
-                    } else {
-                        None
-                    }
-                }
-            } else {
-                let row = id as usize;
-                if row < self.row_count {
-                    col.get(row).and_then(|v| v.as_ref())
-                } else {
-                    None
-                }
-            };
-            let matches = match val {
-                Some(v) => {
-                    // No cancel handle here: the store's row loop is a
-                    // trait method with no statement context, so its one
-                    // driver (`node_filter_range`, from the bytecode
-                    // batch evaluator) declines `=~` before reaching it —
-                    // only the constant-time comparisons this filter can
-                    // serve ever run (ADR-0763's poll lives with the
-                    // per-row loop the driver falls back to).
-                    let result = crate::eval::binary_pure(None, op, v.clone(), lit.clone()).ok()?;
-                    crate::eval::predicate_value_holds(&result).ok()?
-                }
-                None => false,
-            };
-            if !matches {
-                working[word_idx] &= !(1u64 << bit);
-            }
-        }
-        mask.copy_from_slice(&working);
-        Some(())
+        Ok(answered)
     }
 
-    fn carries(&self, kid: PropKeyId) -> bool {
-        // Lock-free, from the one cell that holds the fact: an unpopulated
-        // cell is carried (nothing has failed yet), a cached `Ok` is
-        // carried, a cached `Err` — a broken column — is not, so every
-        // later read of the key falls through to the compact records.
-        self.columns
-            .get(&kid)
-            .is_some_and(|cache| cache.values.get().is_none_or(Result::is_ok))
+    // The pushed aggregate fold (ADR-0734): count/sum/avg/min/max per the
+    // executor-supplied grouping over the masked rows, answered from the
+    // row groups' statistics where a whole group is in the candidate set and
+    // otherwise from a decoded typed column. A delta, a float sum/avg, an
+    // operation the vectorized evaluator does not answer, or any other
+    // declined shape leaves the batch to the executor's decoded fold.
+    fn fold(
+        &self,
+        ts: u64,
+        ids: &[NodeId],
+        mask: &[u64],
+        pred: Option<(&NodeBytecode, &[Value])>,
+        key: super::prop_store::GroupKeySource<'_>,
+        aggs: &[super::prop_store::PushedAgg],
+        sink: &mut TableStorage,
+    ) -> Result<bool> {
+        let answered = self.fold_batch(ts, ids, mask, pred, key, aggs, sink)?;
+        if answered {
+            self.source.note_fold_pushed();
+            #[cfg(feature = "test-hooks")]
+            note_store_fold();
+        }
+        Ok(answered)
     }
 
-    fn serves_at(&self, ts: u64) -> bool {
-        // The base snapshot answers FROM its build time: the delta
-        // overlay resolves every commit since, so any `ts >= base` is
-        // served. An earlier `ts` (a reader pinned before the store was
-        // built) declines to the compact records.
-        ts >= self.ts
+    /// The store's PROFILE engagement counters (ADR-0734): the pushed
+    /// predicate's and fold's answered batches, the zone-map pruned groups
+    /// and the decoded group columns.
+    fn pushdown_counters(&self) -> crate::metrics::StorePushdownCounters {
+        self.source.pushdown_counters()
     }
 
+    // The `=` / `IN` seek over a carried column: each row group's zone map
+    // prunes a value it cannot hold, the rest answer through the same
+    // compare kernel the pushed predicate runs, and the matching rows
+    // resolve to their ascending ids. A value the kernel cannot order (a
+    // float column, a cross-kind value) declines to the index route, as
+    // does a delta row's committed state.
     fn equality(
         &self,
-        labels: &[LabelId],
         kid: PropKeyId,
         values: &[Value],
         cap: Option<usize>,
-    ) -> Option<Vec<NodeId>> {
-        // The set arms decline behind step 1's one gate.
-        if self.declines_step_one() {
-            return None;
+    ) -> Result<Option<Vec<NodeId>>> {
+        if self.has_delta() || !self.carries(kid) {
+            return Ok(None);
         }
-        // A value the store does not promote cannot be answered: fall through
-        // to the index route.
-        let vals: Vec<Val> = values.iter().map(promoted_val).collect::<Option<_>>()?;
-        let candidates = self.label_candidates(labels);
-        let mut rows = if let [val] = vals.as_slice() {
-            self.served.seek.fetch_add(1, AtomicOrdering::Relaxed);
-            self.seek(kid, val)
-        } else {
-            let mut sorted = vals;
-            sorted.sort_unstable();
-            sorted.dedup();
-            self.served.member.fetch_add(1, AtomicOrdering::Relaxed);
-            self.member(kid, &sorted)
+        let Some(name) = self.name(kid) else {
+            return Ok(None);
         };
-        rows.retain(|row| candidates.get(*row as usize));
-        rows.sort_unstable();
-        rows.truncate(cap.map_or(usize::MAX, |cap| cap + 1));
-        Some(rows)
-    }
-
-    fn folds(&self, labels: &[LabelId], kid: PropKeyId, wants: &[PropFold]) -> Option<Vec<Value>> {
-        if self.declines_step_one() {
-            return None;
-        }
-        let (values, rows) = self.fold_inputs(labels, kid)?;
-        self.served.folds.fetch_add(1, AtomicOrdering::Relaxed);
-        Some(compute_folds(present_values(values, &rows), wants))
-    }
-
-    fn grouped_counts(&self, labels: &[LabelId], kid: PropKeyId) -> Option<Vec<(Value, u64)>> {
-        if self.declines_step_one() {
-            return None;
-        }
-        let (values, rows) = self.fold_inputs(labels, kid)?;
-        self.served.grouped.fetch_add(1, AtomicOrdering::Relaxed);
-        Some(compute_grouped_counts(present_values(values, &rows)))
-    }
-
-    fn folds_masked(
-        &self,
-        _ts: u64,
-        ids: &[NodeId],
-        mask: &[u64],
-        kid: PropKeyId,
-        wants: &[PropFold],
-    ) -> Option<Vec<Value>> {
-        if self.declines_step_one() {
-            return None;
-        }
-        let values = self.column_values(kid)?.as_slice();
-        self.served.folds.fetch_add(1, AtomicOrdering::Relaxed);
-        let iter = masked_values(values, ids, mask, self.row_count);
-        Some(compute_folds(iter, wants))
-    }
-
-    fn grouped_counts_masked(
-        &self,
-        _ts: u64,
-        ids: &[NodeId],
-        mask: &[u64],
-        kid: PropKeyId,
-    ) -> Option<Vec<(Value, u64)>> {
-        if self.declines_step_one() {
-            return None;
-        }
-        let values = self.column_values(kid)?.as_slice();
-        self.served.grouped.fetch_add(1, AtomicOrdering::Relaxed);
-        let iter = masked_values(values, ids, mask, self.row_count);
-        Some(compute_grouped_counts(iter))
-    }
-
-    fn on_publication(&self, ts: u64, rows: &[PublishedRow]) {
-        // Copy-on-write per publication, the canonical `Arc::make_mut`
-        // shape: a reader that cloned the `Arc` under the read lock before
-        // this write lock keeps its snapshot, so the clone is shallow (one
-        // `Arc` bump per changed row) and only the rows this commit touched
-        // get their version vector copied — a commit pays for its own rows,
-        // not the session's changed-row history. The map clone itself is
-        // still O(changed-rows-total) — known debt the seal rung
-        // (ADR-0665's versioning step 3) compacts. Every reader keeps
-        // loading one `Arc` — no reader ever locks twice. Versions append
-        // in publication order; `ts` is monotonic by the feed's contract.
-        // Rows the store does not cover (ids and keys its columns never
-        // carried) still land: a later promotion or the seal step reads
-        // them, and an uncovered key's overlay simply holds `None`.
-        //
-        // ONE write guard covers clone, append, swap and the flag set: a
-        // reader's empty-path check can never land between an installed
-        // `Arc` and the stale flag and miss the versions already in it.
-        // Observable states are only "no publication" and "publication
-        // fully applied", and two publications serialize instead of one
-        // clobbering the other's versions.
-        let mut guard = self.delta.write().unwrap();
-        let delta = Arc::make_mut(&mut *guard);
-        for row in rows {
-            let versions = Arc::make_mut(delta.rows.entry(row.id()).or_default());
-            let version = match row {
-                PublishedRow::Live { props, .. } => DeltaVersion::Live {
-                    ts,
-                    props: props
-                        .iter()
-                        .map(|(kid, value)| (*kid, value.clone()))
-                        .collect(),
-                },
-                PublishedRow::Deleted { .. } => DeltaVersion::Deleted { ts },
+        // A null or NaN never equals a stored value (the index's own rule).
+        let wanted: Vec<&Value> = values
+            .iter()
+            .filter(|value| !value.is_null() && !matches!(value, Value::Float(f) if f.is_nan()))
+            .collect();
+        let limit = cap.map_or(usize::MAX, |cap| cap.saturating_add(1));
+        let keys = [(kid.raw(), Arc::clone(&name))];
+        let parts = self.source.snapshot();
+        let mut ids: Vec<NodeId> = Vec::new();
+        for (part, table) in parts.tables.iter().enumerate() {
+            let Some(table) = table.as_deref() else {
+                continue;
             };
-            versions.push(version);
+            for (group, meta) in table.groups().iter().enumerate() {
+                if wanted.is_empty() || ids.len() >= limit {
+                    return Ok(Some(ids));
+                }
+                let zone = self.group_zone(&parts, part, group, meta.rows, &keys, 0)?;
+                let open: Vec<&Value> = wanted
+                    .iter()
+                    .copied()
+                    .filter(|value| equality_verdict(&zone, value) != ZoneAnswer::NoRow)
+                    .collect();
+                if open.is_empty() {
+                    // Every wanted value's zone verdict was NoRow: the
+                    // group is pruned whole, before any column read.
+                    self.source.note_pruned_group();
+                    continue;
+                }
+                let Some(array) = self.source.array_in(&parts, part, &name, group)? else {
+                    continue;
+                };
+                let mut ctx = self.source.execution_ctx(&parts, part)?;
+                let mut rows: Vec<usize> = Vec::new();
+                let (mut kernels, mut settled) = (0usize, 0usize);
+                for value in open {
+                    match equality_verdict(&zone, value) {
+                        ZoneAnswer::EveryRow => {
+                            settled += 1;
+                            rows.extend(0..meta.rows);
+                        }
+                        _ => {
+                            let Some(mask) = equality_mask(&array, value, &mut ctx) else {
+                                return Ok(None);
+                            };
+                            kernels += 1;
+                            rows.extend((0..meta.rows).filter(|&row| mask.value(row)));
+                        }
+                    }
+                }
+                self.source.note_group_answer(kernels, settled);
+                if rows.is_empty() {
+                    continue;
+                }
+                rows.sort_unstable();
+                rows.dedup();
+                // A gapped group resolves its rows through the sealed id
+                // list; a dense one is its `id_min` offset.
+                let gapped = (!meta.dense())
+                    .then(|| table.group_ids(group))
+                    .transpose()?;
+                for row in rows {
+                    let id = match &gapped {
+                        Some(list) => list[row],
+                        None => meta.id_min + row as i64,
+                    };
+                    ids.push(id);
+                    if ids.len() >= limit {
+                        return Ok(Some(ids));
+                    }
+                }
+            }
         }
-        // The one fact the flag carries is "a version exists": a publication
-        // that appends none leaves the base columns exact, so the fast paths
-        // stay valid.
-        if !rows.is_empty() {
-            self.delta_present.store(true, AtomicOrdering::Release);
+        Ok(Some(ids))
+    }
+
+    fn carries(&self, kid: PropKeyId) -> bool {
+        self.shared_keys
+            .read()
+            .unwrap()
+            .iter()
+            .any(|(known, _)| *known == kid.raw())
+    }
+
+    fn serves_at(&self, ts: u64) -> bool {
+        // The base snapshot is immutable: an unchanged row reads the same at
+        // any timestamp at or after it, and a changed row resolves through the
+        // delta overlay. A read below the snapshot declines.
+        ts >= self.source.base_ts()
+    }
+
+    fn keys(&self) -> Vec<PropKeyId> {
+        self.shared_keys
+            .read()
+            .unwrap()
+            .iter()
+            .map(|(kid, _)| PropKeyId::from_raw(*kid))
+            .collect()
+    }
+
+    // The publication feed appends each changed row's committed carried-key
+    // state (or its tombstone) to the delta overlay, so a read after the
+    // commit resolves the changed row and an unchanged one reads the base.
+    fn on_publication(&self, ts: u64, rows: &[PublishedRow]) {
+        let shared = Arc::clone(&self.shared_keys.read().unwrap());
+        if shared.is_empty() {
+            // The store carries no key: nothing to overlay.
+            return;
         }
+        let mut delta = self.delta.write().unwrap();
+        for row in rows {
+            let cells: Vec<(u32, Option<Value>)> = shared
+                .iter()
+                .map(|(kid, _)| {
+                    let value = row
+                        .props
+                        .iter()
+                        .find(|(known, _)| known.raw() == *kid)
+                        .map(|(_, value)| value.clone());
+                    (*kid, value)
+                })
+                .collect();
+            delta.entry(row.id).or_default().push(DeltaRow {
+                ts,
+                cells,
+                deleted: row.deleted,
+            });
+        }
+        self.delta_present.store(true, Ordering::Release);
+    }
+
+    fn retained_bytes(&self) -> u64 {
+        self.source
+            .structure_bytes()
+            .saturating_add(self.delta_bytes())
+    }
+
+    fn take_pending_charge(&self) -> i64 {
+        self.source.take_pending_charge()
     }
 }
 
-/// The aggregation arms' shared walk: each candidate row's carried cell, in
-/// row order. Skips rows the label bitset excludes and absent (null) cells —
-/// the one home for the "present values" policy the folds and the dict-native
-/// distinct both read.
-fn present_values<'a>(
-    values: &'a [Option<Value>],
-    rows: &'a BitSet,
-) -> impl Iterator<Item = &'a Value> + 'a {
-    values
-        .iter()
-        .enumerate()
-        .filter(move |(row, _)| rows.get(*row))
-        .filter_map(|(_, value)| value.as_ref())
-}
-
-fn masked_values<'a>(
-    values: &'a [Option<Value>],
-    ids: &'a [NodeId],
-    mask: &'a [u64],
-    row_count: usize,
-) -> impl Iterator<Item = &'a Value> + 'a {
-    ids.iter().enumerate().filter_map(move |(i, &id)| {
-        let word_idx = i / 64;
-        let bit = i % 64;
-        if word_idx >= mask.len() || (mask[word_idx] & (1u64 << bit)) == 0 {
-            return None;
-        }
-        let row = id as usize;
-        if row >= row_count {
-            return None;
-        }
-        values.get(row).and_then(|v| v.as_ref())
-    })
-}
-
-fn compute_folds<'a>(values: impl Iterator<Item = &'a Value>, wants: &[PropFold]) -> Vec<Value> {
-    let mut count = 0u64;
-    let mut min: Option<&Value> = None;
-    let mut max: Option<&Value> = None;
-    for value in values {
-        count += 1;
-        if min.is_none_or(|m| value.order_by_cmp(m) == std::cmp::Ordering::Less) {
-            min = Some(value);
-        }
-        if max.is_none_or(|m| value.order_by_cmp(m) == std::cmp::Ordering::Greater) {
-            max = Some(value);
-        }
+impl Graph {
+    /// The loader's column-batch hook (ADR-0734 point 2): seal one
+    /// parquet-wide node part's decoded Arrow batches into a row-group table
+    /// and append it to this graph's store — the store is created on the
+    /// first part and grows part by part. The batches arrive in file order —
+    /// the loader decodes the part's row groups on the load pool and hands
+    /// them over as it goes — so the part is never held whole beside the
+    /// table; the promoted columns never become `Node`/`PropertyMap` values
+    /// here. The compact records are installed from the same batches by the
+    /// loader, so both tiers carry the part's rows at this stage.
+    pub(crate) fn stage_node_part(
+        &self,
+        batches: &mut dyn Iterator<Item = Result<RecordBatch>>,
+    ) -> Result<()> {
+        let Some(first) = batches.next() else {
+            return Err(Error::storage(
+                "the loader handed no column batches for a node part",
+            ));
+        };
+        let first = first?;
+        let schema = first.schema();
+        let store = match self.vortex.get() {
+            Some(store) => Arc::clone(store),
+            None => {
+                let store = Arc::new(VortexStore::new(self.commit_ts()));
+                let handle = Arc::clone(&store);
+                if !self.attach_prop_store(handle) {
+                    return Err(Error::storage(
+                        "a property store is already attached to this graph",
+                    ));
+                }
+                let _ = self.vortex.set(Arc::clone(&store));
+                store
+            }
+        };
+        let table = RowGroupTable::from_arrow_batches(
+            schema.as_ref(),
+            std::iter::once(Ok(first)).chain(batches),
+            column_group_rows(),
+        )?;
+        store.push_part(table, |name| self.interner.intern_key(name).raw());
+        Ok(())
     }
-    wants
-        .iter()
-        .map(|want| match want {
-            PropFold::Count => Value::Int(count as i64),
-            PropFold::Min => min.cloned().unwrap_or(Value::Null),
-            PropFold::Max => max.cloned().unwrap_or(Value::Null),
-        })
-        .collect()
-}
 
-fn compute_grouped_counts<'a>(values: impl Iterator<Item = &'a Value>) -> Vec<(Value, u64)> {
-    let mut counts: FxHashMap<Val, (Value, u64)> = FxHashMap::default();
-    for value in values {
-        let key = promoted_val(value).expect("a decoded column value is always promoted");
-        let entry = counts.entry(key).or_insert_with(|| (value.clone(), 0));
-        entry.1 += 1;
+    /// How many parts the attached row-group store holds — the loader tests'
+    /// seam and a store-info reader; zero when none is attached.
+    #[doc(hidden)]
+    pub fn vortex_parts(&self) -> usize {
+        self.vortex.get().map_or(0, |store| store.parts())
     }
-    counts
-        .into_iter()
-        .map(|(_, (value, count))| (value, count))
-        .collect()
+
+    /// The attached store's read counters, or `None` when none is attached —
+    /// the A/B harness and profiler's read-cost attribution.
+    #[doc(hidden)]
+    pub fn vortex_store_counters(&self) -> Option<VortexStoreCounters> {
+        self.vortex.get().map(|store| store.counters())
+    }
+
+    /// The attached store's batched row read, as `(served, values)` per id —
+    /// the loader parity tests' read of what the store itself answers, beside
+    /// the query path's merged view. `None` when no store is attached or it
+    /// does not serve `ts`.
+    #[doc(hidden)]
+    pub fn vortex_read_rows(
+        &self,
+        ts: u64,
+        ids: &[NodeId],
+        kids: &[PropKeyId],
+    ) -> Result<Option<Vec<StoreRowRead>>> {
+        let Some(store) = self.vortex.get() else {
+            return Ok(None);
+        };
+        if !store.serves_at(ts) {
+            return Ok(None);
+        }
+        let rows = store.read_rows(ts, ids, kids)?;
+        Ok(Some(
+            rows.into_iter()
+                .map(|row| (row.served, row.values))
+                .collect(),
+        ))
+    }
 }
 
-/// The wire name of one key's column (`k{kid}`) — the one file-schema
-/// fact both phases share: the builder names the struct's children with
-/// it, the decode projects the column back by the same call.
-pub(crate) fn column_name(kid: PropKeyId) -> String {
-    format!("k{}", kid.raw())
-}
-
-fn vortex_error(error: impl std::fmt::Display) -> Error {
+/// The store's one error shape: a typed storage error naming the store.
+pub(super) fn vortex_error(error: impl std::fmt::Display) -> Error {
     Error::storage(format!("vortex store: {error}"))
 }
 
+#[cfg(test)]
+mod filter_tests;
+#[cfg(test)]
+mod fold_tests;
 #[cfg(test)]
 mod tests;

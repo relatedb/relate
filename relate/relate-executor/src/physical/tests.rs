@@ -11,7 +11,7 @@ use crate::exec::test_support::exec_autocommit;
 use crate::exec::{execute_read_at, execute_read_streaming_at, ExecRequest, ReadAdmission};
 use crate::graph::Graph;
 
-fn plan_query(cypher: &str) -> LogicalPlan {
+pub(super) fn plan_query(cypher: &str) -> LogicalPlan {
     let q = parse_and_lower(cypher).expect("parse and lower");
     plan(q, &mut |_| false).expect("plan")
 }
@@ -490,6 +490,214 @@ fn streaming_execution_continue_and_stop() {
     assert!(matches!(err, Error::Cancelled));
 }
 
+/// One physical plan's operator kinds in pre-order — the shape a store tier
+/// must never change.
+pub(super) fn operator_kinds(op: &PhysicalOp, out: &mut Vec<&'static str>) {
+    match op {
+        PhysicalOp::ConstantProject { .. } => out.push("ConstantProject"),
+        PhysicalOp::NodeIndexSeek { .. } => out.push("NodeIndexSeek"),
+        PhysicalOp::NodeScan { .. } => out.push("NodeScan"),
+        PhysicalOp::Filter { .. } => out.push("Filter"),
+        PhysicalOp::Count { .. } => out.push("Count"),
+        PhysicalOp::GroupedCount { .. } => out.push("GroupedCount"),
+        PhysicalOp::Project { .. } => out.push("Project"),
+        PhysicalOp::Limit { .. } => out.push("Limit"),
+    }
+    if let PhysicalOp::Filter { input, .. }
+    | PhysicalOp::Count { input }
+    | PhysicalOp::GroupedCount { input, .. }
+    | PhysicalOp::Project { input, .. }
+    | PhysicalOp::Limit { input, .. } = op
+    {
+        operator_kinds(input, out);
+    }
+}
+
+/// The physical path's plan shape: a plain scan projection, an inline pattern
+/// predicate, the same predicate as a clause `WHERE`, a `$param` value, a
+/// reversed comparison operand and a two-property predicate all lower to one
+/// `Project → Filter → NodeScan` chain — none declines to the walker — and an
+/// attached property store leaves the shape unchanged (the store gate is the
+/// executor's at read time, never the lowering's). The store-on versus
+/// store-off `PROFILE` invariant rides the parity binary's plan-shape test.
+#[test]
+fn plan_shape_over_perturbations_stays_physical_with_and_without_a_store() {
+    let g = Graph::default();
+    let _ = exec_autocommit(&g, "CREATE (:P {i: 5, s: 'x'}), (:P {i: 7, s: 'y'})");
+    let schema = g.schema_snapshot();
+    const CASES: [&str; 7] = [
+        "MATCH (n:P) RETURN n.i AS v",
+        "MATCH (n:P {i: 5}) RETURN n.i AS v",
+        "MATCH (n:P WHERE n.i = 5) RETURN n.i AS v",
+        "MATCH (n:P WHERE n.i = $lim) RETURN n.i AS v",
+        "MATCH (n:P WHERE 3 < n.i) RETURN n.i AS v",
+        "MATCH (n:P WHERE n.i > 3) RETURN n.i AS v",
+        "MATCH (n:P WHERE n.i > 3 AND n.s <> 'x') RETURN n.i AS v",
+    ];
+    let shapes = || {
+        CASES
+            .iter()
+            .map(|cypher| {
+                let lp = plan_query(cypher);
+                let phys = try_compile_physical(&lp, &g, &schema).unwrap_or_else(|| {
+                    panic!("the physical path declined to the walker: {cypher}")
+                });
+                let mut kinds = Vec::new();
+                operator_kinds(&phys.root, &mut kinds);
+                kinds
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // The equality spellings share one `NodeIndexSeek` (the lazy postings
+    // serve them undeclared), and the residual predicates stay in the one
+    // `Filter` over the scan.
+    let store_off = shapes();
+    let expected: [&[&str]; 7] = [
+        &["Project", "NodeScan"],
+        &["Project", "NodeIndexSeek"],
+        &["Project", "NodeIndexSeek"],
+        &["Project", "NodeIndexSeek"],
+        &["Project", "Filter", "NodeScan"],
+        &["Project", "Filter", "NodeScan"],
+        &["Project", "Filter", "NodeScan"],
+    ];
+    for ((cypher, kinds), expected) in CASES.iter().zip(&store_off).zip(expected) {
+        assert_eq!(
+            kinds.as_slice(),
+            expected,
+            "the physical shape moved: {cypher}"
+        );
+    }
+    // The inline predicate, the clause `WHERE` and the `$param` value are
+    // one equality; the reversed comparison operand is the forward one.
+    assert_eq!(store_off[1], store_off[2], "inline vs clause WHERE");
+    assert_eq!(store_off[1], store_off[3], "$param vs literal");
+    assert_eq!(store_off[4], store_off[5], "reversed vs forward comparison");
+
+    // A store that serves every read answers through the executor's gather;
+    // the lowering sees no store at all.
+    let ki = g.interned_id("i").unwrap();
+    assert!(
+        g.attach_prop_store(std::sync::Arc::new(crate::graph::test_support::TestStore {
+            kids: vec![ki],
+            values: BTreeMap::new(),
+            ..Default::default()
+        }))
+    );
+    assert_eq!(shapes(), store_off, "the store moved the physical shape");
+}
+
+/// The count operator's plan shape over the predicate perturbations: a bare
+/// count, an inline pattern predicate vs a clause `WHERE`, `$param` vs literal,
+/// a mirrored comparison operand, `OR`, `NOT` and a two-property predicate all
+/// lower to a `Count` over the same scan/filter chain — none declines to the
+/// walker. The inline equality, the clause equality and the `$param` spelling
+/// land on one `Count → NodeIndexSeek`; the range, mirrored, `OR`, `NOT` and
+/// two-property spellings land on one `Count → Filter → NodeScan`.
+#[test]
+fn count_plan_shape_over_perturbations_stays_physical() {
+    let g = Graph::default();
+    let _ = exec_autocommit(&g, "CREATE (:P {i: 5, s: 'x'}), (:P {i: 7, s: 'y'})");
+    let schema = g.schema_snapshot();
+    let shape = |cypher: &str| {
+        let lp = plan_query(cypher);
+        let phys = try_compile_physical(&lp, &g, &schema)
+            .unwrap_or_else(|| panic!("the physical count declined to the walker: {cypher}"));
+        let mut kinds = Vec::new();
+        operator_kinds(&phys.root, &mut kinds);
+        kinds
+    };
+
+    let bare = shape("MATCH (n:P) RETURN count(n) AS c");
+    let range = shape("MATCH (n:P) WHERE n.i > 3 RETURN count(n) AS c");
+    let inline = shape("MATCH (n:P {i: 5}) RETURN count(n) AS c");
+    let clause = shape("MATCH (n:P WHERE n.i = 5) RETURN count(n) AS c");
+    let param = shape("MATCH (n:P) WHERE n.i = $lim RETURN count(n) AS c");
+    let mirrored = shape("MATCH (n:P) WHERE 3 < n.i RETURN count(n) AS c");
+    let or = shape("MATCH (n:P) WHERE n.i = 5 OR n.i = 7 RETURN count(n) AS c");
+    let not = shape("MATCH (n:P) WHERE NOT n.i = 5 RETURN count(n) AS c");
+    let two_prop = shape("MATCH (n:P) WHERE n.i > 3 AND n.s <> 'x' RETURN count(n) AS c");
+
+    assert_eq!(bare, ["Count", "NodeScan"]);
+    assert_eq!(range, ["Count", "Filter", "NodeScan"]);
+    for (spelling, kinds) in [("inline", &inline), ("clause", &clause), ("param", &param)] {
+        assert_eq!(
+            kinds,
+            &["Count", "NodeIndexSeek"],
+            "equality spelling {spelling} moved the count's operator"
+        );
+    }
+    assert_eq!(inline, clause, "inline vs clause WHERE");
+    assert_eq!(clause, param, "$param vs literal");
+    assert_eq!(mirrored, range, "reversed vs forward comparison");
+    assert_eq!(or, range, "OR vs the plain filter chain");
+    assert_eq!(not, range, "NOT vs the plain filter chain");
+    assert_eq!(two_prop, range, "two-property predicate vs one");
+    // Every perturbation keeps the count as its root operator.
+    for kinds in [
+        &bare, &range, &inline, &clause, &param, &mirrored, &or, &not, &two_prop,
+    ] {
+        assert_eq!(kinds.first(), Some(&"Count"), "the count root moved");
+    }
+}
+
+/// The physical count answers exactly the interpreter's rows store-off across
+/// the folded shapes — a bare count, a range, an equality clause and inline
+/// form, a `$param`, `OR`, `NOT`, a two-property predicate, a zero answer and
+/// `LIMIT 0` — proving the new operator is a faster equivalent, never a
+/// different answer.
+#[test]
+fn store_off_count_matches_the_interpreter() {
+    let g = Graph::default();
+    let _ = exec_autocommit(
+        &g,
+        "CREATE (:P {i: 5, s: 'x'}), (:P {i: 7, s: 'y'}), (:P {i: 5, s: 'z'})",
+    );
+    let schema = g.schema_snapshot();
+    let params = BTreeMap::from([("lim".to_string(), Value::Int(5))]);
+    let pin = g.pin_now().unwrap();
+
+    for q in [
+        "MATCH (n:P) RETURN count(n) AS c",
+        "MATCH (n:P) RETURN count(*) AS c",
+        "MATCH (n:P) WHERE n.i > 3 RETURN count(n) AS c",
+        "MATCH (n:P {i: 5}) RETURN count(n) AS c",
+        "MATCH (n:P WHERE n.i = 5) RETURN count(n) AS c",
+        "MATCH (n:P) WHERE n.i = $lim RETURN count(n) AS c",
+        "MATCH (n:P) WHERE n.i = 5 OR n.s = 'y' RETURN count(n) AS c",
+        "MATCH (n:P) WHERE NOT n.i = 5 RETURN count(n) AS c",
+        "MATCH (n:P) WHERE n.i > 3 AND n.s <> 'x' RETURN count(n) AS c",
+        "MATCH (n:P) WHERE n.i > 100 RETURN count(n) AS c",
+        "MATCH (n:P) RETURN count(n) AS c LIMIT 0",
+    ] {
+        let lp = plan_query(q);
+        let phys = try_compile_physical(&lp, &g, &schema).expect("count must lower to physical");
+        let phys_res = execute_read_at(&ReadAdmission {
+            graph: &g,
+            snapshot_ts: pin.ts(),
+            schema: &schema,
+            request: ExecRequest {
+                plan: &lp,
+                params: &params,
+                query_text: q,
+                principal: None,
+                batch_commit: None,
+                plan_metrics: None,
+                physical: Some(&phys),
+                tx_registry: None,
+                query_progress: None,
+            },
+            cancel: None,
+            ontology_document: None,
+        })
+        .expect("physical count runs");
+        let interp_res = crate::exec::test_support::try_exec_cypher_params(&g, q, &params).unwrap();
+        assert_eq!(phys_res.columns, interp_res.columns, "columns for {q}");
+        assert_eq!(phys_res.rows, interp_res.rows, "rows for {q}");
+    }
+}
+
 #[test]
 fn fallback_none_for_unsupported_shapes() {
     let g = Graph::default();
@@ -503,9 +711,47 @@ fn fallback_none_for_unsupported_shapes() {
     let lp_order = plan_query("MATCH (n:Person) RETURN n.name ORDER BY n.name");
     assert!(try_compile_physical(&lp_order, &g, &schema).is_none());
 
-    // Aggregate
-    let lp_agg = plan_query("MATCH (n:Person) RETURN count(n)");
-    assert!(try_compile_physical(&lp_agg, &g, &schema).is_none());
+    // A plain row count compiles (the count operator folds it); every other
+    // aggregate shape still declines explicitly to the interpreter.
+    assert!(
+        try_compile_physical(&plan_query("MATCH (n:Person) RETURN count(n)"), &g, &schema)
+            .is_some()
+    );
+    assert!(
+        try_compile_physical(&plan_query("MATCH (n:Person) RETURN count(*)"), &g, &schema)
+            .is_some()
+    );
+    // The grouped row count compiles: one supported key beside a row count.
+    assert!(try_compile_physical(
+        &plan_query("MATCH (n:Person) RETURN n.name, count(*)"),
+        &g,
+        &schema
+    )
+    .is_some());
+    assert!(try_compile_physical(
+        &plan_query("MATCH (n:Person) RETURN id(n), count(n)"),
+        &g,
+        &schema
+    )
+    .is_some());
+    for declined in [
+        // A non-count aggregate.
+        "MATCH (n:Person) RETURN sum(n.age)",
+        "MATCH (n:Person) RETURN avg(n.age)",
+        "MATCH (n:Person) RETURN min(n.age)",
+        // A property count is not a node-row count.
+        "MATCH (n:Person) RETURN count(n.name)",
+        // A DISTINCT count is not the folded shape.
+        "MATCH (n:Person) RETURN count(DISTINCT n)",
+        // A count folded into a larger expression, and two aggregates.
+        "MATCH (n:Person) RETURN count(n) + 1",
+        "MATCH (n:Person) RETURN count(n), count(*)",
+    ] {
+        assert!(
+            try_compile_physical(&plan_query(declined), &g, &schema).is_none(),
+            "expected a decline: {declined}"
+        );
+    }
 
     // Multi-hop pattern
     let lp_multihop = plan_query("MATCH (a:Person)-[:KNOWS]->(b:Person) RETURN a.name");

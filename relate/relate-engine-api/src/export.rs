@@ -23,6 +23,13 @@ pub trait GraphExport: Sync {
     fn all_node_ids_at(&self, ts: u64) -> Vec<NodeId>;
     fn all_rel_ids_at(&self, ts: u64) -> Vec<RelId>;
     fn node_at(&self, id: NodeId, ts: u64) -> Option<Node>;
+    /// The node with the attached columnar store's carried cells merged over
+    /// the compact record — the export path's whole-row read (ADR-0734): a
+    /// store that stripped a promoted key from the compact record answers it
+    /// here, a decode failure is a typed error. Default: the compact row.
+    fn node_at_full(&self, id: NodeId, ts: u64) -> Result<Option<Node>> {
+        Ok(self.node_at(id, ts))
+    }
     fn rel_at(&self, id: RelId, ts: u64) -> Option<Relationship>;
     fn node_checkpoint_bytes(&self, id: NodeId, ts: u64) -> Result<Option<u64>>;
     fn rel_checkpoint_bytes(&self, id: RelId, ts: u64) -> Result<Option<u64>>;
@@ -90,6 +97,31 @@ pub trait GraphImport: GraphExport + Sync {
     /// every id in the slice is validated here, so a caller does not
     /// repeat it, and an earlier row for an id is replaced by the later one.
     fn load_checkpoint_nodes(&self, nodes: &[Node]) -> Result<()>;
+    /// [`Self::load_checkpoint_nodes`] for a slice whose `promoted` keys live
+    /// in the attached columnar store (ADR-0734): the counts take the full
+    /// logical row, the compact record keeps only the residual keys. The
+    /// default installs the rows whole.
+    #[cfg(feature = "vortex-store")]
+    #[doc(hidden)]
+    fn load_checkpoint_nodes_residual(&self, nodes: &[Node], promoted: &[String]) -> Result<()> {
+        let _ = promoted;
+        self.load_checkpoint_nodes(nodes)
+    }
+    /// The Vortex row-group store's column-batch hook (ADR-0734 point 2):
+    /// hand one parquet-wide node part's decoded Arrow batches — the `id`
+    /// column first, then one nullable column per promoted key — to the
+    /// engine, which seals them into one row-group table for that part. The
+    /// batches are pulled in file order as the loader decodes the part's row
+    /// groups on the load pool, so the loader retains one wave of them,
+    /// never the whole part. The promoted columns reach the store straight
+    /// from Arrow; they are never built as `Node`/`PropertyMap` values on
+    /// this path.
+    #[cfg(feature = "vortex-store")]
+    #[doc(hidden)]
+    fn import_node_part(
+        &self,
+        batches: &mut dyn Iterator<Item = Result<arrow::record_batch::RecordBatch>>,
+    ) -> Result<()>;
     /// Relationship sibling of [`Self::load_checkpoint_nodes`], with the
     /// same id obligation over a row's id and both endpoints.
     fn load_checkpoint_rels(&self, rels: &[Relationship]) -> Result<()>;

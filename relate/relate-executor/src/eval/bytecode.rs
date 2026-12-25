@@ -28,6 +28,13 @@ use crate::graph::ViewScratch;
 use crate::store::{Gathered, StrConst};
 use string_cmp::string_compare;
 
+// The store's columnar predicate interpretation (ADR-0726): its only
+// consumer is the vortex store's pushed filter.
+#[cfg(feature = "vortex-store")]
+mod columnar;
+#[cfg(feature = "vortex-store")]
+pub(crate) use columnar::{equality_mask, equality_verdict, GroupMask, ZoneAnswer, ZoneCell};
+
 /// Maximum instruction count admitted by a single compiled node predicate.
 /// Expressions exceeding this budget decline cleanly to the general walker.
 const MAX_BYTECODE_OPS: usize = 512;
@@ -39,7 +46,7 @@ const MAX_BYTECODE_DEPTH: usize = 32;
 /// One instruction of a single-node predicate program.
 #[derive(Clone, Copy, Debug)]
 enum Op {
-    /// Push `graph.node_prop_resolved(node, &keys[idx]).unwrap_or(Value::Null)`.
+    /// Push `graph.node_prop_resolved(node, &keys[idx])?.unwrap_or(Value::Null)`.
     LoadProp(u16),
     /// Push `consts[idx]`, evaluating that row-invariant bound on first use.
     LoadConst(u16),
@@ -465,7 +472,7 @@ impl PreparedBytecode<'_> {
         consts: &mut [Option<Value>],
         stack: &mut Vec<Value>,
         cancel: Option<&CancelToken>,
-        mut load_prop: impl FnMut(u16) -> Value,
+        mut load_prop: impl FnMut(u16) -> Result<Value>,
     ) -> Result<bool> {
         stack.clear();
         let mut pc = 0;
@@ -473,7 +480,7 @@ impl PreparedBytecode<'_> {
             pc += 1;
             match op {
                 Op::LoadProp(idx) => {
-                    stack.push(load_prop(idx));
+                    stack.push(load_prop(idx)?);
                 }
                 Op::LoadConst(idx) => {
                     stack.push(load_const(ctx, &code.consts, consts, idx)?.clone());
@@ -530,7 +537,7 @@ impl PreparedBytecode<'_> {
                 let key = &keys[idx as usize];
                 ctx.graph
                     .node_prop_resolved(node, key)
-                    .unwrap_or(Value::Null)
+                    .map(|value| value.unwrap_or(Value::Null))
             },
         )
     }
@@ -541,10 +548,11 @@ impl PreparedBytecode<'_> {
     /// Any row that does not satisfy the predicate (or evaluates to null/false under Cypher 3VL)
     /// has its bit cleared in `mask`.
     ///
-    /// If eligible, simple single-property comparisons are fast-pathed via
-    /// `ctx.graph.node_filter_range` (`PropStore::filter_range`). Otherwise, referenced properties
-    /// are fetched in batch via `ctx.graph.node_prop_batch` into reusable scratch buffers, and the
-    /// bytecode is evaluated over surviving candidates.
+    /// The attached store's compiled-predicate pushdown (ADR-0726) answers
+    /// the whole program over its typed group buffers when it can; otherwise,
+    /// referenced properties are fetched in batch via `ctx.graph.node_prop_batch`
+    /// into reusable scratch buffers, and the bytecode is evaluated over
+    /// surviving candidates.
     pub(crate) fn eval_batch(
         &mut self,
         ctx: ExecCtx<'_>,
@@ -556,18 +564,20 @@ impl PreparedBytecode<'_> {
             return Ok(());
         }
 
-        // Fast path: single-property comparison via filter_range
+        // The store's columnar path: the compiled program over the typed
+        // columns, row groups pruned from their zone maps before any decode.
+        // A decline (no store, an operation or key it does not answer) falls
+        // through to the row evaluator below.
+        if self.filter_cells(ctx, ids, mask)? {
+            return Ok(());
+        }
+
+        // Fast path: single-property comparison over the packed records
+        // (ADR-0909) — a store-carried key declines to the batch path below.
         if let [Op::LoadProp(k), Op::LoadConst(c), Op::Binary(bin_op)] = self.code.ops.as_slice() {
             if is_pred_op(*bin_op) {
                 let key = &self.code.keys[*k as usize];
                 let lit = load_const(ctx, &self.code.consts, &mut self.consts, *c)?;
-                if ctx
-                    .graph
-                    .node_filter_range(ids, key, *bin_op, lit, mask.as_mut_slice())
-                    .is_some()
-                {
-                    return Ok(());
-                }
                 let lit = lit.clone();
                 if let Value::String(text) = &lit {
                     if self.encoded.as_ref().map(|e| e.0) != Some(*c) {
@@ -586,7 +596,7 @@ impl PreparedBytecode<'_> {
                             |_| {
                                 ctx.graph
                                     .node_prop_resolved(ids[idx], key)
-                                    .unwrap_or(Value::Null)
+                                    .map(|value| value.unwrap_or(Value::Null))
                             },
                         )?;
                         if !passed {
@@ -624,7 +634,7 @@ impl PreparedBytecode<'_> {
             &self.code.keys,
             &mut self.prop_buffers,
             &mut self.views,
-        );
+        )?;
 
         // Evaluate bytecode program per candidate row
         let cancel = ctx.graph.cancel_token();
@@ -637,9 +647,9 @@ impl PreparedBytecode<'_> {
                 &mut self.stack,
                 cancel,
                 |k_idx| {
-                    self.prop_buffers[k_idx as usize][idx]
+                    Ok(self.prop_buffers[k_idx as usize][idx]
                         .clone()
-                        .unwrap_or(Value::Null)
+                        .unwrap_or(Value::Null))
                 },
             )?;
             if !passed {
@@ -647,6 +657,48 @@ impl PreparedBytecode<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Resolve every row-invariant bound, then hand the program to the
+    /// attached store's columnar filter. A bound that raises while resolving
+    /// declines instead of surfacing: the row evaluator reads a bound only for
+    /// a row that reaches it, so raising here would move the error to a row
+    /// the program never evaluates (the lazy-const contract).
+    /// The program's resolved row-invariant bounds, in the program's const
+    /// order — the operand the store's pushed fold reads. `Ok(None)` when a
+    /// bound does not resolve (a missing parameter): the fold declines, and the
+    /// row evaluator surfaces the same error the interpreter would.
+    pub(crate) fn resolved_consts(&mut self, ctx: ExecCtx<'_>) -> Result<Option<Vec<Value>>> {
+        let mut consts = Vec::with_capacity(self.code.consts.len());
+        for idx in 0..self.code.consts.len() {
+            let const_idx = u16::try_from(idx).expect("the compiler's const index is a u16");
+            let Ok(value) = load_const(ctx, &self.code.consts, &mut self.consts, const_idx) else {
+                return Ok(None);
+            };
+            consts.push(value.clone());
+        }
+        Ok(Some(consts))
+    }
+
+    fn filter_cells(
+        &mut self,
+        ctx: ExecCtx<'_>,
+        ids: &[NodeId],
+        mask: &mut SelectionMask,
+    ) -> Result<bool> {
+        if ctx.graph.resolved_store().is_none() {
+            return Ok(false);
+        }
+        let mut consts = Vec::with_capacity(self.code.consts.len());
+        for idx in 0..self.code.consts.len() {
+            let const_idx = u16::try_from(idx).expect("the compiler's const index is a u16");
+            let value = match load_const(ctx, &self.code.consts, &mut self.consts, const_idx) {
+                Ok(value) => value.clone(),
+                Err(_) => return Ok(false),
+            };
+            consts.push(value);
+        }
+        ctx.graph.node_filter(ids, &self.code, &consts, mask)
     }
 }
 
@@ -838,12 +890,6 @@ impl SelectionMask {
         self.words[i / 64] &= !(1u64 << (i % 64));
     }
 
-    /// As mutable slice of words for passing to store primitives.
-    #[inline]
-    pub(crate) fn as_mut_slice(&mut self) -> &mut [u64] {
-        &mut self.words
-    }
-
     /// As slice of words.
     #[allow(dead_code)]
     #[inline]
@@ -914,4 +960,4 @@ mod string_cmp;
 #[cfg(test)]
 mod string_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

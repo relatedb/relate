@@ -73,6 +73,7 @@ pub(crate) fn clause_record(
         expression_built_bytes: own.expression_built.get(),
         peak_working_set_bytes: output.peak_working_set_bytes,
         reads: own.reads,
+        store: own.store,
         phases: own.phases,
         start,
         kernel,

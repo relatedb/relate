@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 
 use relate_core::{Result, Value};
 use relate_ir::PathPattern;
+use relate_names::SmallName;
 
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::UsedRels;
@@ -63,6 +64,19 @@ pub(crate) trait BindingSink {
     fn offer(&mut self, graph: &ExecGraph<'_>, row: Row, used: &UsedRels) -> Result<()>;
     fn halted(&self) -> bool;
 
+    /// Pre-resolve the fused projection's plain `var.key` items for a chunk
+    /// of `var`'s candidate ids: one store slice per item for the chunk, so
+    /// the per-row offer reads a typed value instead of a point read per row.
+    /// A sink with no fused projection, and every non-property item, ignore it.
+    fn prepare(
+        &mut self,
+        _graph: &ExecGraph<'_>,
+        _var: &SmallName,
+        _ids: &[relate_core::NodeId],
+    ) -> Result<()> {
+        Ok(())
+    }
+
     /// Cheap fold and plain-cap handle for per-candidate stop checks.
     fn scan_caps(&self) -> ScanCaps<'_> {
         ScanCaps::default()
@@ -92,6 +106,15 @@ pub(crate) struct CollectSink<'out, 'cap, 'data, 'tail> {
 }
 
 impl BindingSink for CollectSink<'_, '_, '_, '_> {
+    fn prepare(
+        &mut self,
+        graph: &ExecGraph<'_>,
+        var: &SmallName,
+        ids: &[relate_core::NodeId],
+    ) -> Result<()> {
+        self.tail.prepare(graph, var, ids)
+    }
+
     fn offer(&mut self, graph: &ExecGraph<'_>, row: Row, used: &UsedRels) -> Result<()> {
         // The fused tail step, shared with the GPM walk's Cap arm:
         // `MatchTail::finish_row` (pattern_policies) runs the reduce's
@@ -319,6 +342,18 @@ fn collect_sink<'out, 'cap, 'data, 'tail>(
 }
 
 impl BindingSink for PathSink<'_, '_, '_, '_> {
+    fn prepare(
+        &mut self,
+        graph: &ExecGraph<'_>,
+        var: &SmallName,
+        ids: &[relate_core::NodeId],
+    ) -> Result<()> {
+        match self {
+            PathSink::Collect(sink) => sink.prepare(graph, var, ids),
+            PathSink::Probe(_) | PathSink::Stream { .. } => Ok(()),
+        }
+    }
+
     fn offer(&mut self, graph: &ExecGraph<'_>, row: Row, used: &UsedRels) -> Result<()> {
         match self {
             PathSink::Probe(probe) => probe.offer(graph, row, used),

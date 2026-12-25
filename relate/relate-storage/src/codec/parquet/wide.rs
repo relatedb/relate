@@ -137,17 +137,29 @@ struct Chosen<'k> {
 /// walk route (ADR-0864) for a graph that keeps no counters. `props_of`
 /// returns each visible row's properties by id; an id with no visible row is
 /// skipped and does not count toward the denominator.
+#[cfg(test)]
 pub(crate) fn count_rows(
     ids: &[i64],
     mut props_of: impl FnMut(i64) -> Option<Arc<PropertyMap>>,
 ) -> GlobalCounts {
+    try_count_rows(ids, |id| Ok::<_, std::convert::Infallible>(props_of(id)))
+        .expect("an infallible row fold cannot fail")
+}
+
+/// [`count_rows`] when a row's properties may fail to decode — the fold a
+/// store-on graph's whole-row read runs (ADR-0734). The first error ends the
+/// walk and is returned.
+pub(crate) fn try_count_rows<E>(
+    ids: &[i64],
+    mut props_of: impl FnMut(i64) -> std::result::Result<Option<Arc<PropertyMap>>, E>,
+) -> std::result::Result<GlobalCounts, E> {
     let mut counts = GlobalCounts::default();
     for &id in ids {
-        if let Some(props) = props_of(id) {
+        if let Some(props) = props_of(id)? {
             counts.observe_row(props.iter());
         }
     }
-    counts
+    Ok(counts)
 }
 
 /// The promoted columns of the rows `props_of` yields, in key order, as a

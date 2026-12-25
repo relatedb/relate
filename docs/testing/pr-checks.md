@@ -69,6 +69,7 @@ so re-check it against the files when it matters.
 | `gitleaks.yml` | default | all | Runs (about ten seconds; scans the PR's own commits for secrets, findings redacted, ADR-0981) |
 | `third-party-licenses.yml` | default | lockfile, `deny.toml`, `about.toml`, notices | Runs |
 | `vortex-lab.yml` | default | `testing/relate-vortex-lab/**` | Runs |
+| `vortex-ab.yml` | opened, synchronize, reopened, ready_for_review | `scripts/vortex-ab.sh`, itself, `relate/**/vortex_store.rs`, `relate/**/vortex_store/**` | Skipped (job gates on non-draft; report-only paired A/B, never a required check) |
 | `cancel-on-merge.yml` | closed | all | Cancels the PR's in-flight runs on merge, which turns pending checks into failures |
 
 Two jobs in `ci.yml` form the public-API gate (ADR-0960): `C ABI header diff`

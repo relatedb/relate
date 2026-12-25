@@ -315,6 +315,12 @@ impl Graph {
         labels: &[String],
         props: &BTreeMap<String, Value>,
     ) -> EqualityRoute {
+        // A promoted key lives in the columnar store, not the compact record:
+        // the declared and lazy postings are built from the records and cannot
+        // see it, so the route falls to the store arm and the scan.
+        if props.keys().any(|key| self.store_carries_key(key)) {
+            return EqualityRoute::Scan;
+        }
         EqualityRoute::choose(
             self.range_serves_equality(labels, props),
             !props.is_empty() && Self::equality_postings_serve(labels, props.values()),
@@ -330,6 +336,12 @@ impl Graph {
         key: &str,
         values: &[Value],
     ) -> EqualityRoute {
+        // A promoted key lives in the columnar store, not the compact record:
+        // the declared and lazy postings are built from the records and cannot
+        // see it, so the route falls to the store arm and the scan.
+        if self.store_carries_key(key) {
+            return EqualityRoute::Scan;
+        }
         EqualityRoute::choose(
             self.range_serves_key(labels, key),
             Self::equality_postings_serve(labels, values),
@@ -346,6 +358,15 @@ impl Graph {
     pub(in crate::graph) fn postings_pair_ready(&self, labels: &[String], key: &str) -> bool {
         self.smallest_serve_pair(labels, key)
             .is_some_and(|pair| self.prop_pair_built(pair))
+    }
+
+    /// Whether the attached columnar store carries `key` — the fact the
+    /// equality routes read to keep a promoted key off the compact-record
+    /// postings (ADR-0734).
+    pub(crate) fn store_carries_key(&self, key: &str) -> bool {
+        self.attached_prop_store()
+            .and_then(|store| self.interner.key_id(key).map(|kid| store.carries(kid)))
+            .unwrap_or(false)
     }
 
     /// The interned `(label, key)` pair a postings serve streams: the

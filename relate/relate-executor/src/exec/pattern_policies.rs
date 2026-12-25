@@ -522,6 +522,21 @@ impl<'a> MatchReduce<'a> {
             },
         ))
     }
+    /// Pre-resolve the projection's plain `var.key` items for a chunk of
+    /// `var`'s candidate ids; a filter-only or folding reduce projects
+    /// nothing and ignores the chunk.
+    pub(crate) fn prepare(
+        &self,
+        graph: &ExecGraph<'_>,
+        var: &SmallName,
+        ids: &[NodeId],
+    ) -> Result<()> {
+        match &self.sink {
+            ReduceSink::Project(projection) => projection.prepare(graph, var, ids),
+            ReduceSink::Fold(fold) => fold.prepare(graph, var, ids),
+            ReduceSink::Filter => Ok(()),
+        }
+    }
 }
 
 /// A consumer that takes a `MATCH`'s finished rows one at a time instead of
@@ -529,6 +544,14 @@ impl<'a> MatchReduce<'a> {
 /// without naming the aggregation's lifetime.
 pub(crate) trait RowFold {
     fn offer(&self, graph: &ExecGraph<'_>, row: Row) -> Result<()>;
+
+    /// Pre-resolve the sink's fused projection for a chunk of `var`'s
+    /// candidate ids: one store slice per plain `var.key` item for the chunk,
+    /// so the per-row offer reads a typed value instead of a point read per
+    /// row. A consumer that holds no projection ignores it.
+    fn prepare(&self, _graph: &ExecGraph<'_>, _var: &SmallName, _ids: &[NodeId]) -> Result<()> {
+        Ok(())
+    }
 
     /// The order this consumer's top-k window is keyed by first, when a
     /// candidate stream of that order exists — the static half of
@@ -699,6 +722,23 @@ pub(crate) enum MatchTail<'a> {
 }
 
 impl MatchTail<'_> {
+    /// Pre-resolve the last pattern's fused projection for a chunk of `var`'s
+    /// candidate ids — one store slice per item for the chunk, so the per-row
+    /// offer reads a typed value instead of a point read per row.
+    pub(crate) fn prepare(
+        &self,
+        graph: &ExecGraph<'_>,
+        var: &SmallName,
+        ids: &[NodeId],
+    ) -> Result<()> {
+        match self {
+            MatchTail::Finish {
+                reduce: Some(reduce),
+            } => reduce.prepare(graph, var, ids),
+            MatchTail::Carry | MatchTail::Restore | MatchTail::Finish { reduce: None } => Ok(()),
+        }
+    }
+
     /// Whether this tail's reduce sink takes rows irrevocably (a streamed
     /// aggregation fold that consumes each row without materializing it).
     pub(crate) fn is_irrevocable_fold(&self) -> bool {

@@ -32,7 +32,9 @@ fn the_codec_installs_only_when_a_source_asks() {
     assert!(!SnapshotCodecKind::Vortex.is_compiled());
 
     // The store's committed declaration is a source: peeked before the
-    // codec resolves, it installs the codec and the store attaches.
+    // codec resolves, it installs the codec. The row-group store itself
+    // attaches only when a parquet-wide node part loads, so this empty store
+    // attaches nothing and answers unchanged.
     let declared = dir.path().join("declared");
     std::fs::create_dir(&declared).unwrap();
     std::fs::write(
@@ -41,6 +43,7 @@ fn the_codec_installs_only_when_a_source_asks() {
     )
     .unwrap();
     let db = vortex(&declared).expect("the declaration opts the store in");
-    assert!(db.vortex_store_attached());
+    assert!(!db.vortex_store_attached());
+    assert_eq!(db.vortex_parts(), 0);
     assert!(SnapshotCodecKind::Vortex.is_compiled());
 }

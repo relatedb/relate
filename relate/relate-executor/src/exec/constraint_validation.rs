@@ -530,7 +530,7 @@ impl<'c> ConstraintCheck<'c> {
             if first.settled_before(id) {
                 break;
             }
-            match self.visit(graph, id) {
+            match self.visit(graph, id)? {
                 Visit::Skip => {}
                 Visit::Fail(error) => first.offer(id, Rank::Entity, error),
                 Visit::Pass(values) => {
@@ -559,7 +559,7 @@ impl<'c> ConstraintCheck<'c> {
     fn slice_violates(&self, graph: &ExecGraph<'_>, slice: &ValidationSlice) -> Result<bool> {
         for id in self.revalidated_ids(graph, slice) {
             graph.cancel_tick()?;
-            if matches!(self.visit(graph, id), Visit::Fail(_)) {
+            if matches!(self.visit(graph, id)?, Visit::Fail(_)) {
                 return Ok(true);
             }
         }
@@ -600,28 +600,33 @@ impl<'c> ConstraintCheck<'c> {
         }
     }
 
-    fn visit(&self, graph: &ExecGraph<'_>, id: i64) -> Visit {
+    fn visit(&self, graph: &ExecGraph<'_>, id: i64) -> Result<Visit> {
         match &self.target {
             Target::Node { enforced } => self.visit_node(graph, id, enforced.as_deref()),
             Target::Rel { endpoint } => self.visit_rel(graph, id, endpoint.as_ref()),
         }
     }
 
-    fn visit_node(&self, graph: &ExecGraph<'_>, id: NodeId, enforced: Option<&str>) -> Visit {
+    fn visit_node(
+        &self,
+        graph: &ExecGraph<'_>,
+        id: NodeId,
+        enforced: Option<&str>,
+    ) -> Result<Visit> {
         if graph.node_has_label(id, &self.def.label) != Some(true) {
-            return Visit::Skip;
+            return Ok(Visit::Skip);
         }
         note_inspect();
         if let Some(enforced) = enforced {
             if graph.node_has_label(id, enforced) != Some(true) {
-                return Visit::Fail(node_label_error(&self.def.label, enforced));
+                return Ok(Visit::Fail(node_label_error(&self.def.label, enforced)));
             }
         }
-        self.check_values(
+        Ok(self.check_values(
             EntityKind::Node,
             id,
-            self.values_or_null(|key| graph.node_prop(id, key)),
-        )
+            self.values_or_null(|key| graph.node_prop(id, key))?,
+        ))
     }
 
     fn visit_rel(
@@ -629,24 +634,24 @@ impl<'c> ConstraintCheck<'c> {
         graph: &ExecGraph<'_>,
         id: RelId,
         endpoint: Option<&(Endpoint, String)>,
-    ) -> Visit {
+    ) -> Result<Visit> {
         if graph
             .rel_type(id)
             .is_none_or(|rel_type| rel_type != self.def.label)
         {
-            return Visit::Skip;
+            return Ok(Visit::Skip);
         }
         note_inspect();
         if let Some((end, enforced)) = endpoint {
             if let Some(failure) = self.endpoint_violation(graph, id, *end, enforced) {
-                return Visit::Fail(failure);
+                return Ok(Visit::Fail(failure));
             }
         }
-        self.check_values(
+        Ok(self.check_values(
             EntityKind::Relationship,
             id,
-            self.values_or_null(|key| graph.rel_prop(id, key)),
-        )
+            self.values_or_null(|key| Ok(graph.rel_prop(id, key)))?,
+        ))
     }
 
     /// The endpoint-label failure of relationship `id`, when its `end` node
@@ -676,11 +681,11 @@ impl<'c> ConstraintCheck<'c> {
     }
 
     /// The constrained values read through `prop`, a missing one as `Null`.
-    fn values_or_null(&self, prop: impl Fn(&str) -> Option<Value>) -> Vec<Value> {
+    fn values_or_null(&self, prop: impl Fn(&str) -> Result<Option<Value>>) -> Result<Vec<Value>> {
         self.def
             .properties
             .iter()
-            .map(|key| prop(key).unwrap_or(Value::Null))
+            .map(|key| Ok(prop(key)?.unwrap_or(Value::Null)))
             .collect()
     }
 
@@ -779,7 +784,7 @@ impl<'c> ConstraintCheck<'c> {
         let mut buckets: HashMap<Vec<GroupKey>, Vec<Vec<Value>>> = HashMap::new();
         for id in ids {
             graph.cancel_tick()?;
-            let values = match self.visit(graph, id) {
+            let values = match self.visit(graph, id)? {
                 Visit::Skip => continue,
                 Visit::Fail(error) => return Ok(Some((id, error))),
                 Visit::Pass(values) => values,

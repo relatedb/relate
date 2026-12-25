@@ -251,6 +251,7 @@ fn every_profile_metric_group_is_rejected_on_an_explain_node() {
         expression_built_bytes: _,
         peak_working_set_bytes: _,
         reads: _,
+        store: _,
         phases: _,
         start: _,
         kernel: _,

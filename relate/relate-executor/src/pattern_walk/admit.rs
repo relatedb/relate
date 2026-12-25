@@ -208,9 +208,7 @@ pub(crate) fn rel_props_ok(
     let want = pattern_match_props(graph, row, Some(props), &rp.prop_keys, params)?;
     // the wanted entries only, read key by key from the store — never
     // the rel's whole property map (LABS-853)
-    Ok(props_all_match(&want, |key| {
-        graph.rel_prop_resolved(rid, key)
-    }))
+    props_all_match(&want, |key| Ok(graph.rel_prop_resolved(rid, key)))
 }
 
 /// The row an inline per-relationship predicate reads — the binder name

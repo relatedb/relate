@@ -15,6 +15,8 @@ fn invalid(what: &str) -> Error {
     Error::storage(format!("invalid or out-of-bounds {what}"))
 }
 pub(crate) use envelope::{preflight, VfsChunkReader};
+#[cfg(feature = "vortex-store")]
+pub(crate) use load::column_import::load_node_part;
 pub(crate) use load::{load_nodes, load_rels, Loader, Origin};
 use load::{Decoded, RowLoader};
 use rules::{IdWindow, ShardRules};
@@ -38,7 +40,7 @@ pub(crate) use wide::VectorColumn;
 #[cfg(test)]
 pub(crate) use wide::MAX_PROMOTED_KEY_BYTES;
 pub(crate) use wide::{
-    count_rows, decide_columns, merge_columns, ColumnType, COLUMN_CEILING,
+    decide_columns, merge_columns, try_count_rows, ColumnType, COLUMN_CEILING,
     MAX_PROMOTED_KEY_TOTAL_BYTES, MIN_COLUMN_CAP,
 };
 

@@ -17,14 +17,12 @@ use indexmap::IndexMap;
 
 use relate_core::tokens::{WorkspaceCharge, CHARGE_QUANTUM_BYTES};
 use relate_core::{NodeId, Result, Value};
-use relate_ir::{classify_aggregate, var_prop_named, AggregateKind, Expr, PathPattern};
+use relate_ir::{Expr, PathPattern};
 use relate_names::{NamedToken, PropKeyId, SmallName};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::BATCH_ROWS;
-use crate::eval::{
-    char_range, eval, is_agg_expr, named_call, substring_call, Aggregate, Extreme, SumAcc,
-};
+use crate::eval::{char_range, eval, is_agg_expr, substring_call};
 use crate::group_key::GroupKey;
 use crate::overlay::{ExecGraph, RetainedTotal, SeatShape};
 use crate::pattern_walk::bind_node_stub;
@@ -33,176 +31,14 @@ use crate::store::{utf8_char_range, StrBlock, StrRef, ValueRef, STR_BLOCK};
 
 use super::agg_fold::{finish_folded_rows, FoldOutput, FoldedReturn, Rank};
 use super::morsel_agg::sync_group_charge;
-use super::morsel_agg_types::{push_finished_group_rows, AggAccum, SingleScalarIndex};
+use super::morsel_agg_types::{open_group, push_finished_group_rows, AggAccum, SingleScalarIndex};
+use super::morsel_agg_zero_hop_kinds::{
+    classify_operand, classify_zero_hop_agg, ZeroHopAgg, ZeroHopOperand,
+};
 use super::morsel_zero_hop_kit::{ParallelZeroHop, ZeroHopMatch};
 use super::parallel::{self, BatchSource};
 
-/// One 0-hop operand shared by grouping keys and aggregate arguments.
-enum ZeroHopOperand<'a> {
-    Star,
-    Node,
-    /// Bare `id(var)` call on the scanned node variable: evaluated directly
-    /// from `NodeId` without materializing `Arc<Node>` or a `Row` (REL8-3252).
-    NodeId,
-    Prop(NamedToken<PropKeyId>),
-    /// `substring(var.prop, start[, length])` with non-negative integer
-    /// literals: the guarded fold slices the record's string in place and
-    /// probes the group index by the slice. `expr` is the same call for the
-    /// general evaluator.
-    Substring {
-        prop: NamedToken<PropKeyId>,
-        start: usize,
-        /// `None` for the two-argument spelling (to the end of the text).
-        len: Option<usize>,
-        expr: &'a Expr,
-    },
-    Expr(&'a Expr),
-}
-
-impl ZeroHopOperand<'_> {
-    fn prop_token(&self) -> Option<&NamedToken<PropKeyId>> {
-        match self {
-            Self::Prop(p) => Some(p),
-            _ => None,
-        }
-    }
-
-    fn needs_row(&self) -> bool {
-        matches!(self, Self::Expr(_) | Self::Substring { .. })
-    }
-}
-
-struct ZeroHopAgg<'a> {
-    kind: AggregateKind,
-    operand: ZeroHopOperand<'a>,
-}
-
-impl ZeroHopAgg<'_> {
-    fn new_accum(&self) -> AggAccum {
-        match self.kind {
-            AggregateKind::Count if matches!(self.operand, ZeroHopOperand::Star) => {
-                AggAccum::CountStar(0)
-            }
-            AggregateKind::Count => AggAccum::Count(0),
-            AggregateKind::Sum => AggAccum::Sum {
-                acc: SumAcc::new(Aggregate::Sum),
-                distinct: None,
-            },
-            AggregateKind::Avg => AggAccum::Avg {
-                acc: SumAcc::new(Aggregate::Avg),
-                distinct: None,
-            },
-            AggregateKind::Min => AggAccum::Extreme {
-                kind: Extreme::Min,
-                best: None,
-            },
-            AggregateKind::Max => AggAccum::Extreme {
-                kind: Extreme::Max,
-                best: None,
-            },
-            _ => unreachable!("classify_zero_hop_agg only admits Count/Sum/Avg/Min/Max"),
-        }
-    }
-}
-
-fn classify_operand<'a>(expr: &'a Expr, var: Option<&SmallName>) -> ZeroHopOperand<'a> {
-    if let Some(v) = var {
-        if let Expr::Variable(name) = expr {
-            if name == v {
-                return ZeroHopOperand::Node;
-            }
-        }
-        if relate_ir::id_call_variable(expr) == Some(v) {
-            return ZeroHopOperand::NodeId;
-        }
-        if let Some((owner, prop)) = var_prop_named(expr) {
-            if owner == v {
-                return ZeroHopOperand::Prop(prop);
-            }
-        }
-        if let Some((prop, start, len)) = literal_substring(expr, v) {
-            return ZeroHopOperand::Substring {
-                prop,
-                start,
-                len,
-                expr,
-            };
-        }
-    }
-    ZeroHopOperand::Expr(expr)
-}
-
-/// `substring(var.prop, start[, length])` over `var` with integer literal
-/// bounds the builtin accepts (`0..=i32::MAX`); anything else is the
-/// general evaluator's, including its range errors.
-fn literal_substring(
-    expr: &Expr,
-    var: &SmallName,
-) -> Option<(NamedToken<PropKeyId>, usize, Option<usize>)> {
-    let args = named_call(expr, "substring", 3).or_else(|| named_call(expr, "substring", 2))?;
-    let (owner, prop) = var_prop_named(&args[0])?;
-    let bound = |e: &Expr| match e {
-        Expr::Int(n) if (0..=i64::from(i32::MAX)).contains(n) => usize::try_from(*n).ok(),
-        _ => None,
-    };
-    let start = bound(&args[1])?;
-    let len = match args.get(2) {
-        Some(e) => Some(bound(e)?),
-        None => None,
-    };
-    (owner == var).then_some((prop, start, len))
-}
-
-fn classify_zero_hop_agg<'a>(expr: &'a Expr, var: Option<&SmallName>) -> Option<ZeroHopAgg<'a>> {
-    match expr {
-        Expr::CountStar => Some(ZeroHopAgg {
-            kind: AggregateKind::Count,
-            operand: ZeroHopOperand::Star,
-        }),
-        Expr::Function {
-            name,
-            args,
-            distinct,
-        } => {
-            if *distinct || args.len() != 1 {
-                return None;
-            }
-            let kind = name.with_str(classify_aggregate)?;
-            if !matches!(
-                kind,
-                AggregateKind::Count
-                    | AggregateKind::Sum
-                    | AggregateKind::Avg
-                    | AggregateKind::Min
-                    | AggregateKind::Max
-            ) {
-                return None;
-            }
-            let arg = &args[0];
-            if is_agg_expr(arg) {
-                return None;
-            }
-            let operand = classify_operand(arg, var);
-            // Non-count aggregates over a bare node variable decline to the
-            // general evaluator's typed error path.
-            if kind != AggregateKind::Count && matches!(operand, ZeroHopOperand::Node) {
-                return None;
-            }
-            // `id(n)` is never null for any matched node, so `count(id(n))`
-            // counts every surviving row directly without evaluating a Value.
-            let operand =
-                if kind == AggregateKind::Count && matches!(operand, ZeroHopOperand::NodeId) {
-                    ZeroHopOperand::Star
-                } else {
-                    operand
-                };
-            Some(ZeroHopAgg { kind, operand })
-        }
-        _ => None,
-    }
-}
-
-enum TableStorage {
+pub(crate) enum TableStorage {
     Ungrouped(Vec<AggAccum>),
     Grouped {
         groups: IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)>,
@@ -210,7 +46,7 @@ enum TableStorage {
     },
 }
 
-enum TableGroups {
+pub(crate) enum TableGroups {
     Ungrouped(std::option::IntoIter<(Vec<Value>, Vec<AggAccum>)>),
     Grouped(indexmap::map::IntoValues<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)>),
 }
@@ -242,13 +78,13 @@ impl TableStorage {
     }
 }
 
-struct PartialTable {
-    storage: TableStorage,
-    retained: RetainedTotal,
-    charge: WorkspaceCharge,
+pub(super) struct PartialTable {
+    pub(super) storage: TableStorage,
+    pub(super) retained: RetainedTotal,
+    pub(super) charge: WorkspaceCharge,
     /// The rows that survived the node filter: what PROFILE reports as the
     /// `MATCH`'s rows when this fold answers it (#1580). Merged across lanes.
-    matched: u64,
+    pub(super) matched: u64,
 }
 
 impl PartialTable {
@@ -327,13 +163,12 @@ impl PartialTable {
     }
 }
 
-struct WorkerScratch {
+pub(super) struct WorkerScratch {
     key_bufs: Vec<Option<Vec<Option<Value>>>>,
     agg_bufs: Vec<Option<Vec<Option<Value>>>>,
     key_vals: Vec<Value>,
-    group_keys: Vec<GroupKey>,
-    row: Row,
-    needs_row: bool,
+    pub(super) row: Row,
+    pub(super) needs_row: bool,
     _charge: WorkspaceCharge,
 }
 
@@ -347,7 +182,6 @@ impl WorkerScratch {
         (BATCH_ROWS * std::mem::size_of::<NodeId>()) as u64
             + (prop_bufs as u64) * crate::workspace::value_buffer_bytes(BATCH_ROWS)
             + crate::workspace::value_buffer_bytes(keys.len())
-            + (keys.len() * std::mem::size_of::<GroupKey>()) as u64
     }
 
     fn new(keys: &[ZeroHopOperand<'_>], aggs: &[ZeroHopAgg<'_>], entering: &Row) -> Result<Self> {
@@ -359,7 +193,6 @@ impl WorkerScratch {
             key_bufs: vec![None; keys.len()],
             agg_bufs: vec![None; aggs.len()],
             key_vals: Vec::with_capacity(keys.len()),
-            group_keys: Vec::with_capacity(keys.len()),
             row: if needs_row {
                 entering.clone()
             } else {
@@ -388,46 +221,84 @@ fn slot_for_borrowed_single<'t>(
     graph: &ExecGraph<'_>,
     val: &Value,
     aggs: &[ZeroHopAgg<'_>],
-    scratch: &mut WorkerScratch,
+    _scratch: &mut WorkerScratch,
     storage: &'t mut TableStorage,
     retained: &mut RetainedTotal,
 ) -> Result<&'t mut [AggAccum]> {
-    match storage {
-        TableStorage::Ungrouped(accs) => Ok(accs.as_mut_slice()),
-        TableStorage::Grouped { groups, scalar_idx } => {
-            if let Some(sidx) = scalar_idx.as_ref() {
-                if let Some(idx) = sidx.get(val) {
-                    return Ok(groups[idx].1.as_mut_slice());
-                }
-            }
-            scratch.group_keys.clear();
-            scratch.group_keys.push(GroupKey::new(val));
-            if let Some(idx) = groups.get_index_of(scratch.group_keys.as_slice()) {
-                if let Some(sidx) = scalar_idx.as_mut() {
-                    sidx.insert(val, idx);
-                }
-                return Ok(groups[idx].1.as_mut_slice());
-            }
-            let map_slots = groups.len();
-            let gk = std::mem::replace(&mut scratch.group_keys, Vec::with_capacity(1));
-            retained.add_group_landing(
+    let idx = match storage {
+        TableStorage::Ungrouped(accs) => return Ok(accs.as_mut_slice()),
+        TableStorage::Grouped { .. } => {
+            let TableStorage::Grouped { groups, scalar_idx } = storage else {
+                unreachable!("the grouped storage checked above")
+            };
+            open_group(
+                groups,
+                scalar_idx.as_mut(),
                 graph,
-                map_slots,
-                &gk,
-                1,
-                SeatShape::of::<AggAccum>(aggs.len()),
-            )?;
-            let kv = vec![val.clone()];
-            let new_accs: Vec<AggAccum> = aggs.iter().map(ZeroHopAgg::new_accum).collect();
-            let (idx, _) = groups.insert_full(gk, (kv, new_accs));
-            if let Some(sidx) = scalar_idx.as_mut() {
-                sidx.insert(val, idx);
-            }
-            Ok(groups[idx].1.as_mut_slice())
+                retained,
+                std::slice::from_ref(val),
+                aggs.len(),
+                || aggs.iter().map(ZeroHopAgg::new_accum).collect(),
+            )?
         }
-    }
+    };
+    let TableStorage::Grouped { groups, .. } = storage else {
+        unreachable!("the grouped storage matched above")
+    };
+    Ok(groups[idx].1.as_mut_slice())
 }
 
+/// One row's group index in `storage` — the grouping key's evaluation, the
+/// scalar-index probe and the vacant insert, opening the group and charging
+/// its landing. Zero for an ungrouped table (no key is read).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn group_slot_for_row(
+    graph: &ExecGraph<'_>,
+    params: &BTreeMap<String, Value>,
+    id: NodeId,
+    row_idx: usize,
+    keys: &[ZeroHopOperand<'_>],
+    aggs: &[ZeroHopAgg<'_>],
+    scratch: &mut WorkerScratch,
+    storage: &mut TableStorage,
+    retained: &mut RetainedTotal,
+) -> Result<usize> {
+    let TableStorage::Grouped { .. } = storage else {
+        return Ok(0);
+    };
+    scratch.key_vals.clear();
+    for (k_idx, key) in keys.iter().enumerate() {
+        let val = match key {
+            ZeroHopOperand::Node => bind_node_stub(graph, id),
+            ZeroHopOperand::NodeId => Value::Int(id),
+            // A clone, never a take: the pushed fold's attempt runs before
+            // the per-row fallback over the same buffers.
+            ZeroHopOperand::Prop(_) => scratch.key_buf(k_idx)[row_idx]
+                .clone()
+                .unwrap_or(Value::Null),
+            ZeroHopOperand::Expr(expr) | ZeroHopOperand::Substring { expr, .. } => {
+                eval(graph, &scratch.row, expr, params)?
+            }
+            ZeroHopOperand::Star => unreachable!("keys never hold Star"),
+        };
+        scratch.key_vals.push(val);
+    }
+    let TableStorage::Grouped { groups, scalar_idx } = storage else {
+        unreachable!("the grouped storage checked above")
+    };
+    open_group(
+        groups,
+        scalar_idx.as_mut(),
+        graph,
+        retained,
+        &scratch.key_vals,
+        aggs.len(),
+        || aggs.iter().map(ZeroHopAgg::new_accum).collect(),
+    )
+}
+
+/// [`group_slot_for_row`]'s seat: the accumulators the row's aggregate
+/// offers land in.
 #[allow(clippy::too_many_arguments)]
 fn slot_for_row<'t>(
     graph: &ExecGraph<'_>,
@@ -440,63 +311,13 @@ fn slot_for_row<'t>(
     storage: &'t mut TableStorage,
     retained: &mut RetainedTotal,
 ) -> Result<&'t mut [AggAccum]> {
-    match storage {
-        TableStorage::Ungrouped(accs) => Ok(accs.as_mut_slice()),
-        TableStorage::Grouped { groups, scalar_idx } => {
-            scratch.key_vals.clear();
-            scratch.group_keys.clear();
-            for (k_idx, key) in keys.iter().enumerate() {
-                let val = match key {
-                    ZeroHopOperand::Node => bind_node_stub(graph, id),
-                    ZeroHopOperand::NodeId => Value::Int(id),
-                    ZeroHopOperand::Prop(_) => scratch.key_buf(k_idx)[row_idx]
-                        .take()
-                        .unwrap_or(Value::Null),
-                    ZeroHopOperand::Expr(expr) | ZeroHopOperand::Substring { expr, .. } => {
-                        eval(graph, &scratch.row, expr, params)?
-                    }
-                    ZeroHopOperand::Star => unreachable!("keys never hold Star"),
-                };
-                scratch.key_vals.push(val);
-            }
-            if keys.len() == 1 {
-                if let Some(sidx) = scalar_idx.as_ref() {
-                    if let Some(idx) = sidx.get(&scratch.key_vals[0]) {
-                        return Ok(groups[idx].1.as_mut_slice());
-                    }
-                }
-            }
-            for val in &scratch.key_vals {
-                scratch.group_keys.push(GroupKey::new(val));
-            }
-            if let Some(idx) = groups.get_index_of(scratch.group_keys.as_slice()) {
-                if keys.len() == 1 {
-                    if let Some(sidx) = scalar_idx.as_mut() {
-                        sidx.insert(&scratch.key_vals[0], idx);
-                    }
-                }
-                return Ok(groups[idx].1.as_mut_slice());
-            }
-            let map_slots = groups.len();
-            let gk = std::mem::replace(&mut scratch.group_keys, Vec::with_capacity(keys.len()));
-            retained.add_group_landing(
-                graph,
-                map_slots,
-                &gk,
-                scratch.key_vals.len(),
-                SeatShape::of::<AggAccum>(aggs.len()),
-            )?;
-            let kv = std::mem::replace(&mut scratch.key_vals, Vec::with_capacity(keys.len()));
-            let new_accs: Vec<AggAccum> = aggs.iter().map(ZeroHopAgg::new_accum).collect();
-            let (idx, _) = groups.insert_full(gk, (kv, new_accs));
-            if keys.len() == 1 {
-                if let Some(sidx) = scalar_idx.as_mut() {
-                    sidx.insert(&groups[idx].0[0], idx);
-                }
-            }
-            Ok(groups[idx].1.as_mut_slice())
-        }
-    }
+    let idx = group_slot_for_row(
+        graph, params, id, row_idx, keys, aggs, scratch, storage, retained,
+    )?;
+    Ok(match storage {
+        TableStorage::Ungrouped(accs) => accs.as_mut_slice(),
+        TableStorage::Grouped { groups, .. } => groups[idx].1.as_mut_slice(),
+    })
 }
 
 /// [`slot_for_borrowed_single`] for a key read in place from a record: a
@@ -763,13 +584,22 @@ fn eval_surviving_batch(
     let params = ctx.params;
     for (k_idx, key) in keys.iter().enumerate() {
         if let Some(prop) = key.prop_token() {
-            graph.node_prop_batch(surviving, prop, &mut scratch.key_buf(k_idx)[..n]);
+            graph.node_prop_batch(surviving, prop, &mut scratch.key_buf(k_idx)[..n])?;
         }
     }
     for (a_idx, agg) in aggs.iter().enumerate() {
         if let Some(prop) = agg.operand.prop_token() {
-            graph.node_prop_batch(surviving, prop, &mut scratch.agg_buf(a_idx)[..n]);
+            graph.node_prop_batch(surviving, prop, &mut scratch.agg_buf(a_idx)[..n])?;
         }
+    }
+
+    // The attached store folds the batch per group over its encoded operand
+    // columns; a decline runs the per-row offers below.
+    #[cfg(feature = "vortex-store")]
+    if super::morsel_agg_store_fold::try_push_zero_hop_fold(
+        ctx, surviving, var_name, keys, aggs, scratch, table,
+    )? {
+        return Ok(());
     }
 
     for (i, &id) in surviving.iter().enumerate() {

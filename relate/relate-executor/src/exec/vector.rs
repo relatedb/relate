@@ -54,10 +54,12 @@ pub use exact_pool::take_vector_parallel_scans;
 // (`relate_executor::take_vector_filter_first_scans`).
 #[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)]
-pub use exact_pool::{
-    take_vector_filter_first_parallel_scans, take_vector_filter_first_scans,
-    take_vector_identity_narrowed_scans,
-};
+pub use exact_pool::{take_vector_filter_first_parallel_scans, take_vector_filter_first_scans};
+// The identity-narrowed count is read only through the crate root's
+// `test-hooks` seam, so its module re-export carries that gate too.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub use exact_pool::take_vector_identity_narrowed_scans;
 // The filter-first companion seam's reader (ADR-0893): the counter lives
 // beside the mask build's module, keeping the crate's one public path
 // (`relate_executor::take_vector_filter_first_companion_scans`).

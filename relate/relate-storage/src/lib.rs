@@ -124,6 +124,10 @@ pub struct StoreTarget {
     pub(crate) native_root: Option<PathBuf>,
     wal_native: Option<PathBuf>,
     pub(crate) codec: TargetCodec,
+    /// Whether the Parquet loader hands each parquet-wide node part's decoded
+    /// Arrow batches to the engine's column-batch hook (ADR-0734 point 2) —
+    /// set by the open when ADR-0703's opt-in resolved on.
+    pub(crate) column_import: bool,
 }
 
 /// The destination-already-exists storage error (ADR-0161): the typed
@@ -508,6 +512,7 @@ pub(crate) fn assemble_target(backing: StoreBacking, codec: SnapshotCodecKind) -
         native_root,
         wal_native,
         codec: TargetCodec::from_kind(codec),
+        column_import: false,
     }
 }
 
@@ -592,6 +597,14 @@ impl std::fmt::Debug for StoreTarget {
 }
 
 impl StoreTarget {
+    /// Ask the Parquet loader for the column-batch import (ADR-0734 point 2):
+    /// one parquet-wide node part's decoded Arrow batches reach the engine's
+    /// hook as it decodes them, so a store-on restore fills the row-group
+    /// tables straight from the shards. Set by the open, never by a caller.
+    pub fn set_column_import(&mut self, on: bool) {
+        self.column_import = on;
+    }
+
     /// Snapshot and WAL on one caller-supplied [`Vfs`] (ADR-0145).
     ///
     /// The WAL prefix is `wal`. There is no native directory, so follow and

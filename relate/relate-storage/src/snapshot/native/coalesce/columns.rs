@@ -10,7 +10,7 @@ use crate::snapshot::native::*;
 use std::sync::Arc;
 
 use crate::codec::parquet::{
-    count_rows, decide_columns, previous_shard_columns, ColumnType, COLUMN_CEILING,
+    decide_columns, previous_shard_columns, try_count_rows, ColumnType, COLUMN_CEILING,
 };
 use relate_engine_api::GlobalCounts;
 
@@ -79,7 +79,7 @@ pub(super) fn decide_kind_columns(
     all_ids: &[i64],
 ) -> Result<Arc<Decision>> {
     read_footers(ctx, kind, sample.iter().copied(), footers)?;
-    let counts = kind_counts(ctx, kind, all_ids);
+    let counts = kind_counts(ctx, kind, all_ids)?;
     let previous = previous_union(footers);
     let columns = decide_columns(&counts, &previous);
     let cap = kind.column_cap(all_ids.len());
@@ -142,31 +142,38 @@ const COUNT_CHUNK: usize = 16 * 1024;
 /// keeps them (the cut serves the counts it froze), otherwise one fold over
 /// every live row, split over the checkpoint's pool — the same counts, so
 /// the stored schema never depends on which route ran.
-fn kind_counts(ctx: &ShardWrite<'_>, kind: Kind, all_ids: &[i64]) -> GlobalCounts {
+fn kind_counts(ctx: &ShardWrite<'_>, kind: Kind, all_ids: &[i64]) -> Result<GlobalCounts> {
     match ctx.graph.global_property_counts(kind.entity()) {
-        Some(counts) => counts,
+        Some(counts) => Ok(counts),
         None => walk_counts(ctx.graph, ctx.ts, kind, all_ids),
     }
 }
 
 /// The walk route: one fold over the live rows `all_ids` names, in chunks
-/// on the checkpoint's pool, merged by summing.
+/// on the checkpoint's pool, merged by summing. A node's row is the full
+/// logical row — a store-on open strips the promoted keys from the compact
+/// record (ADR-0734), so a node counts through the store-carrying read.
 pub(in crate::snapshot::native) fn walk_counts(
     graph: &dyn relate_engine_api::GraphExport,
     ts: u64,
     kind: Kind,
     all_ids: &[i64],
-) -> GlobalCounts {
+) -> Result<GlobalCounts> {
     let chunks: Vec<&[i64]> = all_ids.chunks(COUNT_CHUNK).collect();
-    let parts = pool::map_all(chunks.len(), |chunk| {
-        count_rows(chunks[chunk], |id| match kind {
-            Kind::Node => graph.node_at(id, ts).map(|node| node.into_properties()),
-            Kind::Rel => graph.rel_at(id, ts).map(|rel| rel.into_properties()),
+    let parts = pool::map_ordered(chunks.len(), |chunk| {
+        try_count_rows(chunks[chunk], |id| match kind {
+            Kind::Node => graph
+                .node_at_full(id, ts)
+                .map(|node| node.map(|node| node.into_properties())),
+            Kind::Rel => Ok(graph.rel_at(id, ts).map(|rel| rel.into_properties())),
         })
     });
     let mut total = GlobalCounts::default();
-    for part in &parts {
-        total.merge(part);
+    // The pool stops claiming after the first failure, so the earliest error
+    // in index order is the same whatever the schedule; a slot after it is
+    // `None` and contributes nothing.
+    for part in parts.into_iter().flatten() {
+        total.merge(&part?);
     }
-    total
+    Ok(total)
 }
