@@ -250,6 +250,25 @@ class RedStreak(unittest.TestCase):
         self.assertIn("FAILED: advisories", text)
         self.assertNotIn("\x1b", text)
 
+    def excerpt_of(self, fixture):
+        log = (ROOT / "scripts/tests/fixtures/cadence-logs" / fixture).read_text()
+        gh = FakeGh(["failure"] * 3, log=log)
+        alert.alert(gh, "o/r", tree())
+        return next(w for w in gh.writes if w[:2] == ["issue", "create"])[5]
+
+    def test_a_windows_stack_overflow_log_names_the_overflow_and_the_status(self):
+        # relate-bolt on windows-latest, 2026-12-25: bash reports the crash as exit 127
+        text = self.excerpt_of("windows-stack-overflow.log")
+        self.assertIn("has overflowed its stack", text)
+        self.assertIn("STATUS_STACK_OVERFLOW", text)
+        self.assertIn("Process completed with exit code 127", text)
+
+    def test_a_windows_connection_reset_log_names_the_reset(self):
+        # the same suite on 2026-12-24: a test panicked on an unwrapped reset
+        text = self.excerpt_of("windows-connection-reset.log")
+        self.assertIn("panicked at surfaces\\relate-bolt\\src\\websocket_tests.rs:37:38", text)
+        self.assertIn("kind: ConnectionReset", text)
+
     def test_an_open_issue_of_a_workflow_with_no_schedule_any_more_is_closed_and_says_so(self):
         gone = {"number": 9, "title": "Cadence red streak: pr.yml / old job"}
         gh = FakeGh(["success"], extra_issues=[gone])

@@ -52,7 +52,15 @@ EXCERPT_LINES = 8
 EXCERPT_WIDTH = 300
 # What a job log calls its first failures: the runner's error annotation, a
 # compiler or tool `error:`, a Rust panic, a test runner's FAILED.
-ERROR_LINE = re.compile(r"##\[error\]|\berror(\[[^\]]*\])?:|panicked at|\bFAILED\b")
+# What a failing log says about the cause: cargo/rustc errors, a Rust panic and
+# its message, a thread that overflowed its stack, a Windows NTSTATUS exit
+# (git-bash maps a crashed child to exit 127, which says nothing), a failed
+# test run. The two Windows excerpts in scripts/tests/fixtures/cadence-logs are
+# real job logs this has to quote.
+ERROR_LINE = re.compile(
+    r"##\[error\]|\berror(\[[^\]]*\])?:|panicked at|\bFAILED\b"
+    r"|has overflowed its stack|\bSTATUS_[A-Z_]+\b|called `Result::unwrap\(\)` on an `Err` value"
+)
 TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ")
 # Terminal escapes in a job log (colour codes, cursor moves, OSC titles): the
 # excerpt is text for an issue, so they are removed before matching.

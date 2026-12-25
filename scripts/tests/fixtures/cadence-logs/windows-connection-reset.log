@@ -1,0 +1,17 @@
+2026-12-24T12:59:04.8654266Z test keepalive::tests::keep_alive_ticks_write_noops_and_report_a_failed_write ... ok
+2026-12-24T12:59:13.8356789Z test protocol::stream_tests::a_two_million_row_pull_sequence_passes_under_a_small_pool ... ok
+2026-12-24T12:59:13.8357868Z 
+2026-12-24T12:59:13.8357979Z failures:
+2026-12-24T12:59:13.8358121Z 
+2026-12-24T12:59:13.8358569Z ---- websocket::tests::over_cap_incomplete_upgrade_request_gets_exactly_400 stdout ----
+2026-12-24T12:59:13.8359040Z 
+2026-12-24T12:59:13.8360096Z thread 'websocket::tests::over_cap_incomplete_upgrade_request_gets_exactly_400' (2624) panicked at surfaces\relate-bolt\src\websocket_tests.rs:37:38:
+2026-12-24T12:59:13.8361188Z called `Result::unwrap()` on an `Err` value: Os { code: 10054, kind: ConnectionReset, message: "An existing connection was forcibly closed by the remote host." }
+2026-12-24T12:59:13.8361730Z 
+2026-12-24T12:59:13.8362109Z 
+2026-12-24T12:59:13.8362184Z failures:
+2026-12-24T12:59:13.8362461Z     websocket::tests::over_cap_incomplete_upgrade_request_gets_exactly_400
+2026-12-24T12:59:13.8362740Z 
+2026-12-24T12:59:13.8362997Z test result: FAILED. 396 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 23.15s
+2026-12-24T12:59:13.8363347Z 
+2026-12-24T12:59:13.8540175Z error: test failed, to rerun pass `-p relate-bolt --lib`

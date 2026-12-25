@@ -1,0 +1,12 @@
+2026-12-25T01:26:49.7374848Z test refusal_tests::a_vector_at_the_cap_adds_no_level_beyond_its_container ... ok
+2026-12-25T01:26:49.7562483Z test refusal_tests::every_refusal_class_maps_to_a_client_error_and_a_gql_status ... ok
+2026-12-25T01:26:49.7740742Z test refusal_tests::an_oversize_message_answers_a_failure_to_a_client_still_sending_then_closes ... ok
+2026-12-25T01:26:49.7756081Z test requests::tests::signatures_round_trip_and_nothing_else_is_a_request ... ok
+2026-12-25T01:26:49.7765839Z 
+2026-12-25T01:26:49.7767114Z thread '<unknown>' (5712) has overflowed its stack
+2026-12-25T01:26:49.7919632Z error: test failed, to rerun pass `-p relate-bolt --lib`
+2026-12-25T01:26:49.7920029Z 
+2026-12-25T01:26:49.7920172Z Caused by:
+2026-12-25T01:26:49.7922025Z   process didn't exit successfully: `D:\a\relate\relate\target\debug\deps\relate_bolt-13a563682e178a1f.exe` (exit code: 0xc00000fd, STATUS_STACK_OVERFLOW)
+2026-12-25T01:26:49.7933536Z note: test exited abnormally; to see the full output pass --no-capture to the harness.
+2026-12-25T01:26:49.8261798Z ##[error]Process completed with exit code 127.
