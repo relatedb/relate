@@ -5,7 +5,7 @@ claim: ea92264666e1f2e818fcfc54d45dbd33368c1fad
 date: 2026-12-22
 deciders: the maintainers
 name: 1014-a-weekly-mutation-lane-gated-on-a-shrink-only-list-of-missed-mutants
-status: proposed
+status: accepted
 tags:
   - ci
   - testing
