@@ -262,7 +262,7 @@ impl<'a> AggregateSink<'a> {
             }
         }
 
-        let mut scratch_rel_types = vec![Vec::new(); chain.hops.len()];
+        let mut scratch_rel_types = Vec::new();
         for slot in key_specs
             .iter()
             .filter_map(|k| match *k {
@@ -274,6 +274,9 @@ impl<'a> AggregateSink<'a> {
                 _ => None,
             }))
         {
+            if scratch_rel_types.is_empty() {
+                scratch_rel_types = vec![Vec::new(); chain.hops.len()];
+            }
             if scratch_rel_types[slot].is_empty() {
                 scratch_rel_types[slot] = vec![None; BATCH_ROWS];
             }
