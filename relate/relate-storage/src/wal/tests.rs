@@ -25,6 +25,8 @@ mod ontology_magic;
 mod open;
 #[path = "tests/payload_cap.rs"]
 mod payload_cap;
+#[path = "tests/segment_inventory.rs"]
+mod segment_inventory;
 #[path = "tests/undecodable.rs"]
 mod undecodable;
 
