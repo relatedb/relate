@@ -5,7 +5,7 @@ claim: a64ba3ee7aad5c37a70717efe91a17ba8ebc2155
 date: 2026-12-25
 deciders: Relate maintainers
 name: 1051-breaker-meter-coverage
-status: proposed
+status: accepted
 tags:
   - memory
   - testing

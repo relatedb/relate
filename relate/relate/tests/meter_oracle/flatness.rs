@@ -173,7 +173,7 @@ const EXCLUDED: &[Excluded] = &[Excluded {
     reason: "plain and PROFILE runs take different paths; the plain net is 0 at every scale",
 }];
 
-fn ticket_is_well_formed(ticket: &str) -> bool {
+pub fn ticket_is_well_formed(ticket: &str) -> bool {
     ticket
         .strip_prefix("REL8-")
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
@@ -229,14 +229,14 @@ pub fn violations(growths: &[Growth], list: &[KnownNotFlat]) -> Vec<String> {
 }
 
 /// One row of any table, as the row checks see it.
-struct Row {
-    case: CaseId,
-    reason: &'static str,
+pub struct Row {
+    pub case: CaseId,
+    pub reason: &'static str,
 }
 
 /// The checks every table's rows share: a reason, one row per case, and a
 /// case that is a NonBreaker of the corpus.
-fn row_problems(table: &str, rows: &[Row], corpus: &[Case]) -> Vec<String> {
+pub fn row_problems(table: &str, rows: &[Row], corpus: &[Case], role: Role) -> Vec<String> {
     let mut found = Vec::new();
     for (i, row) in rows.iter().enumerate() {
         let case = row.case;
@@ -248,8 +248,8 @@ fn row_problems(table: &str, rows: &[Row], corpus: &[Case]) -> Vec<String> {
         }
         match corpus.iter().find(|c| c.id == case) {
             None => found.push(format!("{case:?} in {table} is not in the corpus")),
-            Some(c) if role_of(c) != Role::NonBreaker => found.push(format!(
-                "{case:?} in {table} is not a NonBreaker; only NonBreakers belong there"
+            Some(c) if role_of(c) != role => found.push(format!(
+                "{case:?} in {table} is not a {role:?}; only {role:?}s belong there"
             )),
             Some(_) => {}
         }
@@ -282,16 +282,19 @@ pub fn check_list(list: &[KnownNotFlat], corpus: &[Case]) -> Vec<String> {
         "EXCLUDED",
         &rows_of(&mut EXCLUDED.iter().map(|e| (e.case, e.reason))),
         corpus,
+        Role::NonBreaker,
     );
     found.extend(row_problems(
         "KNOWN_NOT_FLAT",
         &rows_of(&mut list.iter().map(|e| (e.case, e.reason))),
         corpus,
+        Role::NonBreaker,
     ));
     found.extend(row_problems(
         "BUDGETS",
         &rows_of(&mut BUDGETS.iter().map(|b| (b.case, b.reason))),
         corpus,
+        Role::NonBreaker,
     ));
     found.extend(shape_problems(list));
     for case in corpus.iter().filter(|c| role_of(c) == Role::NonBreaker) {

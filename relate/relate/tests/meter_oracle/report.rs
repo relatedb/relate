@@ -18,6 +18,7 @@ use crate::corpus::{CaseId, Owner, BASE, EIGHT_X};
 use crate::vocabulary::{ClauseKind, Role};
 
 /// What one statement run measured.
+#[derive(Clone)]
 pub struct Measurement {
     pub case: CaseId,
     pub owner: Owner,
@@ -100,7 +101,7 @@ impl Measurement {
     }
 }
 
-fn ratio(num: u64, den: u64) -> Option<f64> {
+pub fn ratio(num: u64, den: u64) -> Option<f64> {
     (den > 0).then(|| num as f64 / den as f64)
 }
 

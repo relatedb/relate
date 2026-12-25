@@ -219,8 +219,42 @@ Fix the operator, run the test, and remove the row from `KNOWN_NOT_FLAT` in
 the same PR. If the fixed case should then stay flat, give it a `Budget` in
 the same change.
 
+## The coverage assertion
+
+A declared Breaker's meter must grow with its real peak (ADR-1051,
+`meter_oracle/coverage.rs`). With `real` the net allocator peak of the plain
+run and `meter` the statement ledger's peak, at 2,000 (`BASE`) and 32,000
+(`LARGE`) rows:
+
+`rel = (meter1 - meter0) / max(meter0, 64 KiB) / ((real1 - real0) / real0)`
+
+A Breaker whose real peak grew 3x or more must read `rel >= 0.5`; a Breaker
+below 3x is not judged and the oracle prints it by name. The measured honest
+breakers read 0.76 and above, the misses 0.00 and below, so the threshold
+has margin on both sides, and it is a threshold, never an equality (one
+meter cell moves by 11% between runs).
+
+- **Known uncharged**: `KNOWN_UNCHARGED`, each row with a ticket and a
+  reason: `ShortestPath` (REL8-4362), `IndexBuild` (REL8-4363),
+  `ListComprehension` (REL8-4364), `ReduceList` (REL8-4365). A ratchet that
+  only shrinks: a listed case that now meets the rule fails and names its
+  ticket, so the fix PR removes the row; an unlisted Breaker that misses
+  fails; adding a row is a regression, not a fix.
+- **`COMBINE`** is a corpus case (a preview store, two fulltext indexes, a
+  two-source `COMBINE`). With the bug-corpus case B532 on (the fused map held
+  outside the workspace pool) its meter reads 848 B at every scale while the
+  real peak grows 16x, and the assertion is red.
+- **Canary**: `an_uncharged_breaker_reads_red` measures nothing new: it
+  takes the real rows of `Collect`, holds the meter of the larger scales at
+  the base value, and requires a red naming the case, with the unplanted rows
+  as the control.
+
+Fixing a listed case: charge the retained structure through the workspace
+ledger, run the test, and remove the row in the same PR.
+
 ## ADR status
 
 The statement meter is governed by a proposed ADR (ADR-0969). This oracle
-asserts only the ADR-0555 flatness rule for NonBreakers; it asserts no
-ratio between meter and allocator.
+asserts the ADR-0555 flatness rule for NonBreakers and the ADR-1051 coverage
+rule for Breakers; it asserts no per-operator ratio between meter and
+allocator.

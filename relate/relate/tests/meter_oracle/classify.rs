@@ -80,6 +80,7 @@ pub fn classify(kind: ClauseKind) -> Classification {
             (C::HashJoin, B),
             (C::ShortestPath, B),
             (C::PathCollect, B),
+            (C::Combine, B),
             (C::ScanFilter, N),
             (C::ExpandCount, N),
             (C::OptionalMatch, N),

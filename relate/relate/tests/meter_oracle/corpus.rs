@@ -30,6 +30,7 @@ pub enum CaseId {
     VarLengthExpand,
     ShortestPath,
     PathCollect,
+    Combine,
     SubqueryScalar,
     SubqueryCollect,
     InTransactions,
@@ -75,8 +76,10 @@ impl std::fmt::Display for Owner {
 pub const BASE: usize = 2_000;
 /// The scales every case runs at: n, 4n, 8n and 16n. The flatness
 /// comparison reads `BASE` and [`EIGHT_X`].
-pub const SCALES: [usize; 4] = [BASE, BASE * 4, EIGHT_X, BASE * 16];
+pub const SCALES: [usize; 4] = [BASE, BASE * 4, EIGHT_X, LARGE];
 pub const EIGHT_X: usize = BASE * 8;
+/// The largest scale; the coverage rule (ADR-1051) reads `BASE` and this.
+pub const LARGE: usize = BASE * 16;
 /// The rows between the two scales the flatness comparison reads.
 pub const EXTRA_ROWS: u64 = (EIGHT_X - BASE) as u64;
 
@@ -90,6 +93,9 @@ pub enum Setup {
     Fresh(Option<fn(usize) -> String>),
     /// A fresh empty store and a CSV file of `n` rows beside it.
     Csv,
+    /// A fresh store with the hybrid-search preview, two fulltext indexes
+    /// over `n` documents.
+    Combine,
 }
 
 /// Render a case template at scale `n`; `csv` is the scale's CSV file name.
@@ -131,7 +137,7 @@ fn seed_p(n: usize) -> String {
 use CaseId as C;
 use ClauseKind as K;
 use Owner::{Clause, Expression};
-use Setup::{Csv, Fresh, Graph};
+use Setup::{Combine, Csv, Fresh, Graph};
 
 /// The corpus, in report order.
 pub fn cases() -> Vec<Case> {
@@ -249,6 +255,12 @@ pub fn cases() -> Vec<Case> {
             owner: Clause(K::Match),
             setup: Graph,
             template: "MATCH (a:P {id: 1}), (b:P {id: {n}}) MATCH path = shortestPath((a)-[:R*]->(b)) RETURN length(path) AS len",
+        },
+        Case {
+            id: C::Combine,
+            owner: Clause(K::Match),
+            setup: Combine,
+            template: "MATCH (n) SEARCH n IN (COMBINE (FULLTEXT INDEX ft FOR 'alpha' LIMIT {n}, FULLTEXT INDEX ft2 FOR 'alpha' LIMIT {n}) USING WRRF) SCORE AS s RETURN count(s) AS c",
         },
         Case {
             id: C::PathCollect,

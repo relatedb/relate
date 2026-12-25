@@ -43,6 +43,8 @@ mod allocator;
 mod classify;
 #[path = "meter_oracle/corpus.rs"]
 mod corpus;
+#[path = "meter_oracle/coverage.rs"]
+mod coverage;
 #[path = "meter_oracle/detector_checks.rs"]
 mod detector_checks;
 #[path = "meter_oracle/flatness.rs"]
@@ -158,6 +160,32 @@ impl Stores<'_> {
                 if let Some(seed) = seed {
                     run(&mut conn, &seed(self.scale));
                 }
+                f(&mut conn)
+            }
+            Setup::Combine => {
+                let options = relate::OpenOptions {
+                    preview: relate::PreviewFeatures::none()
+                        .with_feature(relate::PreviewFeature::HybridSearch),
+                    ..relate::OpenOptions::default()
+                };
+                let db = Database::open_with(":memory:", options).expect("a preview store opens");
+                let mut conn = db.connect().expect("a connection opens");
+                run(
+                    &mut conn,
+                    "CREATE FULLTEXT INDEX ft FOR (n:Doc) ON EACH [n.body]",
+                );
+                run(
+                    &mut conn,
+                    "CREATE FULLTEXT INDEX ft2 FOR (n:Doc) ON EACH [n.body2]",
+                );
+                run(
+                    &mut conn,
+                    &format!(
+                        "UNWIND range(1, {}) AS i CREATE (:Doc {{id: i, body: 'alpha w' + toString(i), body2: 'alpha v' + toString(i)}})",
+                        self.scale
+                    ),
+                );
+                run(&mut conn, "CALL db.awaitIndexes()");
                 f(&mut conn)
             }
             Setup::Csv => {
@@ -321,6 +349,15 @@ fn the_meter_is_measured_against_allocator_peaks_per_operator() {
         violations.join("\n"),
         flatness::remediation()
     );
+    let covs = coverage::coverages(&rows);
+    coverage::print_coverage(&covs);
+    let uncovered = coverage::violations(&covs, coverage::KNOWN_UNCHARGED);
+    assert!(
+        uncovered.is_empty(),
+        "coverage violations:\n{}{}",
+        uncovered.join("\n"),
+        coverage::remediation()
+    );
     assert_eq!(
         rows.len(),
         corpus.len() * SCALES.len(),
@@ -339,6 +376,45 @@ fn the_meter_is_measured_against_allocator_peaks_per_operator() {
         );
     }
     a_leak_that_grows_with_the_input_reads_red(&corpus, &rows);
+    an_uncharged_breaker_reads_red(&rows);
+}
+
+/// The coverage canary (ADR-1051): the real measured rows of a healthy
+/// breaker are the control and must read green; the same rows with the meter
+/// of the largest scale held at the base scale's value (a breaker that
+/// retains without charging more) must read red naming the case.
+fn an_uncharged_breaker_reads_red(control: &[Measurement]) {
+    let healthy = corpus::CaseId::Collect;
+    let mine = |rows: &[Measurement]| -> Vec<Measurement> {
+        rows.iter().filter(|m| m.case == healthy).cloned().collect()
+    };
+    let judged = |rows: &[Measurement]| {
+        coverage::violations(&coverage::coverages(rows), coverage::KNOWN_UNCHARGED)
+    };
+    let rows = mine(control);
+    assert_eq!(
+        coverage::coverages(&rows).len(),
+        1,
+        "{healthy:?} is a Breaker of the corpus"
+    );
+    assert!(
+        judged(&rows).is_empty(),
+        "control: a healthy breaker reads green"
+    );
+    let mut planted = rows;
+    let base_meter = planted
+        .iter()
+        .find(|m| m.scale == corpus::BASE)
+        .map(|m| m.meter_peak_bytes)
+        .expect("the base scale ran");
+    for m in planted.iter_mut().filter(|m| m.scale != corpus::BASE) {
+        m.meter_peak_bytes = base_meter;
+    }
+    let found = judged(&planted);
+    assert!(
+        found.len() == 1 && found[0].contains("Collect is a declared breaker"),
+        "an uncharged breaker must read red, got {found:?}"
+    );
 }
 
 /// The oracle's own canary (ADR-0969): the real pipeline (window, growth,

@@ -12,6 +12,7 @@
 
 use crate::corpus::{cases, BASE, EIGHT_X, EXTRA_ROWS};
 use crate::corpus::{CaseId, Owner};
+use crate::coverage::{self, Coverage, KnownUncharged, Verdict};
 use crate::flatness::{
     budget_violations, check_list, violations, Budget, KnownNotFlat, KNOWN_NOT_FLAT,
 };
@@ -58,6 +59,7 @@ pub fn run() {
     check_budget();
     check_ratchet();
     check_list_shape();
+    check_coverage();
     check_remediation();
 }
 
@@ -194,4 +196,112 @@ fn check_list_shape() {
 
 fn check_remediation() {
     relate_test_support::remediation::assert_block(&crate::flatness::remediation());
+}
+
+fn cov(case: CaseId, real: (u64, u64), meter: (u64, u64)) -> Coverage {
+    Coverage {
+        case,
+        real0: real.0,
+        real1: real.1,
+        meter0: meter.0,
+        meter1: meter.1,
+    }
+}
+
+/// The coverage rule on synthetic figures: the measured misses, the honest
+/// extremes, the floor, the growth precondition and the list ratchet.
+fn check_coverage() {
+    let list = [KnownUncharged {
+        case: CaseId::ShortestPath,
+        ticket: "REL8-1",
+        reason: "synthetic",
+    }];
+    // The measured miss (the meter falls) and a flat meter under B532 are red.
+    let falling = cov(CaseId::Collect, (1_000_000, 15_700_000), (192_546, 546));
+    assert!(matches!(falling.verdict(), Verdict::Missed(r) if r < 0.0));
+    let flat = cov(CaseId::Collect, (2_130_000, 33_900_000), (848, 848));
+    assert!(matches!(flat.verdict(), Verdict::Missed(r) if r.abs() < 1e-9));
+    let found = coverage::violations(&[flat], &list);
+    assert_eq!(found.len(), 1);
+    for part in [
+        "Collect",
+        "rel 0.00",
+        "2130000",
+        "33900000",
+        "848",
+        "ADR-1051",
+        "Fix:",
+        "Escalate:",
+    ] {
+        assert!(found[0].contains(part), "{part:?} not in {found:?}");
+    }
+    // Honest extremes read green: the lowest measured `rel` (0.76) and a
+    // meter above the real peak.
+    let honest = cov(
+        CaseId::Collect,
+        (1_000_000, 16_000_000),
+        (100_000, 1_240_000),
+    );
+    assert!(matches!(honest.verdict(), Verdict::Met(r) if (r - 0.76).abs() < 0.01));
+    assert!(coverage::violations(&[honest], &list).is_empty());
+    // A tiny meter is judged against the floor: 104 B -> 1 KiB reads a miss
+    // where the raw ratio would read ~9x.
+    let tiny = cov(CaseId::Collect, (1_000_000, 16_000_000), (104, 1_128));
+    assert!(matches!(tiny.verdict(), Verdict::Missed(_)));
+    // Under 3x real growth the case is not judged, and is named.
+    let near_flat = cov(CaseId::Collect, (1_000_000, 2_900_000), (10, 10));
+    assert!(matches!(near_flat.verdict(), Verdict::NotJudged(Some(g)) if g < 3.0));
+    assert!(coverage::violations(&[near_flat], &list).is_empty());
+    assert!(coverage::not_judged(&[near_flat])[0].contains("Collect"));
+    let no_base = cov(CaseId::Collect, (0, 1_000_000), (10, 10));
+    assert!(matches!(no_base.verdict(), Verdict::NotJudged(None)));
+    // The ratchet: a listed miss is silent; a listed case that now meets the
+    // rule asks for its entry to go.
+    assert!(coverage::violations(
+        &[cov(
+            CaseId::ShortestPath,
+            (1_000_000, 15_700_000),
+            (192_546, 546)
+        )],
+        &list
+    )
+    .is_empty());
+    let fixed = coverage::violations(
+        &[cov(
+            CaseId::ShortestPath,
+            (1_000_000, 16_000_000),
+            (100_000, 900_000),
+        )],
+        &list,
+    );
+    assert_eq!(fixed.len(), 1);
+    assert!(fixed[0].contains("Remove its entry") && fixed[0].contains("REL8-1"));
+    // The list's own shape.
+    let corpus = cases();
+    assert_eq!(
+        coverage::check_list(coverage::KNOWN_UNCHARGED, &corpus),
+        Vec::<String>::new()
+    );
+    let entry = |case, ticket| KnownUncharged {
+        case,
+        ticket,
+        reason: "synthetic",
+    };
+    let refused = |entries: &[KnownUncharged], needle: &str| {
+        let found = coverage::check_list(entries, &corpus);
+        assert!(
+            found.iter().any(|m| m.contains(needle)),
+            "{needle:?} not in {found:?}"
+        );
+    };
+    refused(&[entry(CaseId::LimitWindow, "REL8-1")], "not a Breaker");
+    refused(
+        &[
+            entry(CaseId::Collect, "REL8-1"),
+            entry(CaseId::Collect, "REL8-2"),
+        ],
+        "listed twice",
+    );
+    refused(&[entry(CaseId::Collect, "LABS-1")], "REL8-<digits>");
+    relate_test_support::remediation::assert_block(&coverage::remediation());
 }
