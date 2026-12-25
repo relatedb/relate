@@ -83,8 +83,8 @@
       "query_sha256": "73a66ba931ed800c779875136187df17e6579bc6d294a63f69670522339d7ce4",
       "rows": 3,
       "db_hits": 35,
-      "allocs": 305,
-      "alloc_bytes": 165653
+      "allocs": 257,
+      "alloc_bytes": 154965
     },
     {
       "qid": 11,
@@ -172,7 +172,7 @@
       "rows": 1,
       "db_hits": 36,
       "allocs": 375,
-      "alloc_bytes": 74116
+      "alloc_bytes": 74020
     },
     {
       "qid": 22,
