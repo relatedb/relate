@@ -440,6 +440,163 @@ impl Graph {
         Ok(())
     }
 
+    /// Apply a consecutive run of property edits (sets and `Value::Null`
+    /// removals) on one node in a single copy-on-write, constraint-key,
+    /// index-dirty, and memory-accounting cycle. Replay-only seam: callers
+    /// run with recording off.
+    pub(in crate::graph) fn apply_node_prop_batch(
+        &self,
+        id: NodeId,
+        edits: Vec<(String, Value)>,
+    ) -> Result<()> {
+        debug_assert!(!self.recording());
+        for (key, value) in &edits {
+            crate::props::ensure_value_survives_stored_form(format_args!("node {id}"), key, value)?;
+        }
+        if !self.node_exists(id) {
+            return Ok(());
+        }
+        let before = self.node_slot_account(id);
+        // Resolve existing key ids before probing the constraint-key scope
+        // so lock order stays interner shard read -> map lock.
+        let existing_kids: Vec<PropKeyId> = edits
+            .iter()
+            .filter_map(|(k, _)| self.interner.key_id(k))
+            .collect();
+        let keys = self.tracked_node_edit(id, |scope| {
+            existing_kids.iter().any(|&kid| scope.touches_node_key(kid))
+        });
+        let mut n = self
+            .cow_node(id)
+            .expect("a live node has a copy-on-write version");
+        let (changed_keys, fulltext_keys, props_set) =
+            self.apply_prop_edits(&mut n.props, edits, |kid, before_s, after_s| {
+                self.node_prop_changed(kid, before_s, after_s);
+            });
+        self.note_changed_keys(changed_keys);
+        self.note_changed_labels(n.label_ids(&self.interner).iter().copied());
+        self.finish_node_edit(keys, Some(&n));
+        self.put_node(id, n);
+        self.bump_stats(|s| s.properties_set += props_set);
+        self.mark_node_dirty(id);
+        self.index_add(id);
+        for key in &fulltext_keys {
+            self.fulltext_note_node_write(id, FulltextWriteScope::Property(key));
+        }
+        self.charge_node_after_edit(id, before);
+        Ok(())
+    }
+
+    /// Relationship twin of [`Graph::apply_node_prop_batch`]: applies a
+    /// consecutive run of property edits on one relationship in a single
+    /// copy-on-write, constraint-key, timestamp-reposition, index-dirty, and
+    /// memory-accounting cycle.
+    pub(in crate::graph) fn apply_rel_prop_batch(
+        &self,
+        id: RelId,
+        edits: Vec<(String, Value)>,
+    ) -> Result<()> {
+        debug_assert!(!self.recording());
+        for (key, value) in &edits {
+            crate::props::ensure_value_survives_stored_form(
+                format_args!("relationship {id}"),
+                key,
+                value,
+            )?;
+        }
+        if !self.rel_exists(id) {
+            return Ok(());
+        }
+        let before = self.rel_slot_account(id);
+        let existing_kids: Vec<PropKeyId> = edits
+            .iter()
+            .filter_map(|(k, _)| self.interner.key_id(k))
+            .collect();
+        let keys = self.tracked_rel_edit(id, |scope| {
+            existing_kids.iter().any(|&kid| scope.touches_rel_key(kid))
+        });
+        let mut r = self
+            .cow_rel(id)
+            .expect("a live relationship has a copy-on-write version");
+        let old_ts = r.props.ts(&self.interner);
+        let (start, end, type_id) = (r.start, r.end, r.type_id);
+        let xmax = self.tombstone_ts();
+        let (changed_keys, fulltext_keys, props_set) =
+            self.apply_prop_edits(&mut r.props, edits, |kid, before_s, after_s| {
+                self.rel_prop_changed(kid, before_s, after_s);
+            });
+        self.note_changed_keys(changed_keys);
+        self.note_changed_rel_types(std::iter::once(type_id));
+        let new_ts = r.props.ts(&self.interner);
+        self.finish_rel_edit(keys, Some(&r));
+        self.put_rel(id, r);
+        if old_ts != new_ts {
+            let (out_side, in_side) = (self.out_side(), self.in_side());
+            let adj_before = out_side.floor(start) + in_side.floor(end);
+            let (sealed_refusable, sealed_spill) =
+                self.price_sealed_event(start, end, type_id, id, Supersede::Repositioned);
+            out_side.reposition(start, type_id, id, new_ts, xmax);
+            in_side.reposition(end, type_id, id, new_ts, xmax);
+            self.mark_adj_type_dirty(type_id);
+            self.charge(
+                (out_side.floor(start) + in_side.floor(end)) as i64 - adj_before as i64
+                    + sealed_refusable
+                    + sealed_spill,
+            );
+        }
+        self.rel_index_add(id);
+        for key in &fulltext_keys {
+            self.fulltext_note_write(
+                relate_model::EntityKind::Relationship,
+                &[type_id],
+                |id| self.interner.rel_type_name_arc(id),
+                FulltextWriteScope::Property(key),
+            );
+        }
+        self.bump_stats(|s| s.properties_set += props_set);
+        self.mark_rel_dirty(id);
+        self.charge_rel_after_edit(id, before);
+        Ok(())
+    }
+
+    fn apply_prop_edits(
+        &self,
+        props: &mut crate::store::CompactProps,
+        edits: Vec<(String, Value)>,
+        mut on_change: impl FnMut(PropKeyId, Option<ValueShape>, Option<ValueShape>),
+    ) -> (Vec<PropKeyId>, Vec<String>, i64) {
+        let mut changed_keys = Vec::with_capacity(edits.len());
+        let mut fulltext_keys = Vec::with_capacity(edits.len());
+        let mut props_set = 0i64;
+        for (key, value) in edits {
+            let key_id = if value.is_null() {
+                self.interner
+                    .key_id(&key)
+                    .filter(|&kid| props.view().get(kid).is_some())
+            } else {
+                Some(self.interner.intern_key(&key))
+            };
+            let shape_before = key_id
+                .and_then(|kid| props.view().get(kid))
+                .and_then(|v| ValueShape::of_value(&v.to_owned()));
+            let shape_after = ValueShape::of_value(&value);
+            if value.is_null() {
+                if let Some(kid) = key_id {
+                    props.remove(kid);
+                }
+            } else {
+                props.set(key_id.expect("a set interns its key id"), value);
+                props_set += 1;
+            }
+            if let Some(kid) = key_id {
+                on_change(kid, shape_before, shape_after);
+                changed_keys.push(kid);
+                fulltext_keys.push(key);
+            }
+        }
+        (changed_keys, fulltext_keys, props_set)
+    }
+
     /// Tombstone timestamp for a delete: the active write ts or commit ts,
     /// clamped to ≥ 1 so the tombstone is never the "no tombstone" sentinel 0.
     pub(in crate::graph) fn tombstone_ts(&self) -> u64 {
