@@ -78,6 +78,12 @@ pub mod wal_sut;
 #[allow(dead_code)]
 pub mod follow_model;
 
+/// The kill inside the recovery open and the two engine defects its judgment
+/// pins (ADR-1011); consumed only by the state-machine suite, so dead in the
+/// others.
+#[allow(dead_code)]
+pub mod open_pins;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -87,7 +93,8 @@ use relate_core::temporal::parse_iso;
 use relate_core::{uuid_hyphenated, PointValue, Value, VectorCoordKind};
 use relate_executor::RedoOp;
 use relate_model::VectorCoords;
-use relate_storage::SnapshotCodecKind;
+use relate_storage::{SnapshotCodecKind, Vfs, Wal};
+use relate_test_support::crash_vfs::{CrashState, CrashVfs};
 
 /// File name of the single WAL segment within the store's WAL directory.
 ///
@@ -105,6 +112,41 @@ pub const WAL_SEGMENT_FILE: &str = "00000001.log";
 /// it, so the literal lives in one place. The state-machine suite reaches it
 /// through [`wal_sut`], hence no `allow`.
 pub const WAL_PREFIX: &str = "wal";
+
+/// Open the WAL over `crash` with the process killed after `after` mutating
+/// calls, revive it, and report the open and whether the kill fired. The one
+/// arm / open / read-state / revive protocol both the state machine and the
+/// open-call measurement run: an open the kill interrupted must fail, and an
+/// open that failed on its own is a defect, not a kill.
+#[allow(dead_code)]
+pub fn open_under_kill(
+    crash: &Arc<CrashVfs>,
+    prefix: &str,
+    checkpoint_lsn: u64,
+    after: usize,
+) -> (relate_core::Result<Wal>, bool) {
+    crash.arm_crash_after(after);
+    let vfs: Arc<dyn Vfs> = Arc::clone(crash) as _;
+    let attempt = Wal::open(vfs, prefix, checkpoint_lsn);
+    let died = crash.state() == CrashState::Dead;
+    crash.revive();
+    assert_eq!(
+        attempt.is_err(),
+        died,
+        "an open the kill interrupted reported success, or an open failed on its own: {:?}",
+        attempt.as_ref().err()
+    );
+    (attempt, died)
+}
+
+/// The mutating calls an open of the disk `build` makes: the least kill budget
+/// the open outlives, each probe on a fresh disk.
+#[allow(dead_code)]
+pub fn open_calls(build: &dyn Fn() -> Arc<CrashVfs>, prefix: &str, checkpoint_lsn: u64) -> usize {
+    (0..64)
+        .find(|after| !open_under_kill(&build(), prefix, checkpoint_lsn, *after).1)
+        .expect("an open finishes within 64 mutating calls")
+}
 
 /// The segment path within a `:memory:` store: [`WAL_PREFIX`] joined with
 /// [`WAL_SEGMENT_FILE`]. Both suites that read the raw segment bytes build the

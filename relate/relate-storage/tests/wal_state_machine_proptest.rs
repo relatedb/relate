@@ -38,6 +38,7 @@
 //! [`WalReferenceModel`]: proptest_support::wal_model::WalReferenceModel
 
 mod proptest_support;
+mod wal_open_kill;
 
 use proptest_support::follow_model::PinnedDefect;
 use proptest_support::wal_model::ModelFlaw;
@@ -187,13 +188,61 @@ enum Vocabulary {
     WithoutKilledCheckpoint,
 }
 
+/// What a drawn run did, summed over its cases: the sequences, the ones with a
+/// kill inside the open, and what those kills did on the real engine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RunTally {
+    cases: usize,
+    with_killed_open: usize,
+    open_kills: proptest_support::wal_sut::OpenKills,
+}
+
+/// A mutation of the strategy's `KilledOpen` arm a census proof plants, to show
+/// the census floors notice a starved or inert arm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpenArm {
+    /// The arm as drawn.
+    Drawn,
+    /// A budget no open spends: the kill never fires.
+    NeverFires,
+    /// The arm replaced by a plain `Reload`.
+    PlainReload,
+    /// Every budget is zero: the kill fires, but only at the open's first call.
+    OnlyZero,
+}
+
+impl OpenArm {
+    fn mutate(
+        self,
+        transition: proptest_support::wal_model::WalTransition,
+    ) -> proptest_support::wal_model::WalTransition {
+        use proptest_support::wal_model::WalTransition::{KilledOpen, Reload};
+        match (self, transition) {
+            (Self::NeverFires, KilledOpen(_)) => KilledOpen(usize::MAX),
+            (Self::PlainReload, KilledOpen(_)) => Reload,
+            (Self::OnlyZero, KilledOpen(_)) => KilledOpen(0),
+            (_, other) => other,
+        }
+    }
+}
+
 /// Replay generated sequences against a real `Wal`, with `flaw` planted in
 /// the model, on a fixed seed and case count. `Err` carries the failure the
 /// runner reports (the minimal sequence and the assertion text).
 fn proof_run(flaw: ModelFlaw, vocabulary: Vocabulary) -> Result<(), String> {
+    proof_run_with(flaw, vocabulary, OpenArm::Drawn).map(|_| ())
+}
+
+/// [`proof_run`] with the `KilledOpen` arm mutated, reporting the tally.
+fn proof_run_with(
+    flaw: ModelFlaw,
+    vocabulary: Vocabulary,
+    arm: OpenArm,
+) -> Result<RunTally, String> {
     use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
     use proptest_state_machine::{ReferenceStateMachine, StateMachineTest};
     use proptest_support::wal_model::{apply_flawed, KilledStep, WalReferenceModel, WalTransition};
+    use std::cell::Cell;
 
     let config = Config {
         cases: 256,
@@ -206,10 +255,13 @@ fn proof_run(flaw: ModelFlaw, vocabulary: Vocabulary) -> Result<(), String> {
         proptest::test_runner::TestRng::from_seed(RngAlgorithm::default(), &[7; 32]),
     );
     let strategy = WalReferenceModel::sequential_strategy(1..=MAX_TRANSITIONS);
+    let tally = Cell::new(RunTally::default());
     runner
         .run(&strategy, |(initial, transitions, _)| {
             let mut model = initial;
             let mut sut = WalStateMachineTest::init_test(&model);
+            let mut run = tally.get();
+            run.cases += 1;
             for transition in transitions {
                 let skipped =
                     matches!(transition, WalTransition::Killed(KilledStep::Checkpoint, _))
@@ -217,13 +269,18 @@ fn proof_run(flaw: ModelFlaw, vocabulary: Vocabulary) -> Result<(), String> {
                 if skipped {
                     continue;
                 }
+                let transition = arm.mutate(transition);
                 model = apply_flawed(model, &transition, flaw);
                 sut = WalStateMachineTest::apply(sut, &model, transition);
                 WalStateMachineTest::check_invariants(&sut, &model);
             }
+            run.with_killed_open += usize::from(sut.open_kills.drawn > 0);
+            run.open_kills.absorb(&sut.open_kills);
+            tally.set(run);
             Ok(())
         })
-        .map_err(|failure| failure.to_string())
+        .map_err(|failure| failure.to_string())?;
+    Ok(tally.get())
 }
 
 /// How many of the pull-request run's generated sequences hold a relaxed

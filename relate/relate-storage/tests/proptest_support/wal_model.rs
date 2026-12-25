@@ -28,7 +28,7 @@
 //! }
 //! ```
 //!
-//! # The ten transitions
+//! # The eleven transitions
 //!
 //! | Transition | Real `Wal` API driven | Model effect |
 //! | --- | --- | --- |
@@ -42,6 +42,7 @@
 //! | `Reload` | [`Wal::open`] over the same VFS | recomputes the open-segment record count |
 //! | `PowerCut` | pessimistic power-loss image, reopened | every commit survives; the file layout becomes unknown |
 //! | `Killed(step, n)` | `step` with the process killed after `n` mutating calls, then reopened | the step's effect, then a `Reload`; a killed checkpoint leaves the pin at either of two values |
+//! | `KilledOpen(n)` | [`Wal::open`] with the process killed after `n` mutating calls, then opened again | a `Reload`; the layout becomes unknown |
 //!
 //! **Reachable vs approximated.** `AppendCommit`, `Rotate`, and `Sync` are
 //! driven verbatim. `Checkpoint` publishes a real checkpoint through
@@ -94,6 +95,20 @@
 //! the closed segment survive a cut; the model predicts that, and the proof
 //! tests plant a model that predicts their loss. The file layout is not
 //! predicted after a cut or a kill, as for `Rotate`.
+//!
+//! **A kill inside the recovery open.** `Killed(step, n)` reopens the WAL on
+//! what the kill left, but never kills that reopen. `KilledOpen(n)` does: the
+//! open that repairs a torn tail (trims it, starts a fresh segment) dies after
+//! `n` mutating calls, the VFS revives and the WAL opens again. The open is a
+//! fixpoint (a repair is idempotent, and a crash half-way loses nothing a
+//! clean open would keep), so the second open must give what a clean open of
+//! the same disk gives: the harness opens a twin of the disk once, uncut, and
+//! holds the LSN, the resident-record digest and the segment count of the
+//! killed-then-reopened WAL to it, and the model predicts a `Reload`. It is
+//! drawn only once a kill or a cut left something to repair. Unlike a kill
+//! inside a step, the budget may outlive the open (a disk with nothing to
+//! repair needs one call), so the harness counts the kills that did fire instead of asserting
+//! one did; the census test in the suite floors that count.
 //!
 //! # Model state
 //!
@@ -151,6 +166,10 @@ pub enum WalTransition {
     /// budget the step may not use up, in which case it completes), then
     /// reopen the WAL as a restart would.
     Killed(KilledStep, usize),
+    /// [`Wal::open`] with the process killed after this many mutating calls
+    /// (a budget the open may not use up: it makes few calls on a disk with nothing to repair), then
+    /// open again as a restart would. Drawn after a kill or a cut only.
+    KilledOpen(usize),
 }
 
 /// The steps a kill can interrupt: a reload or a cut is not a step that
@@ -183,6 +202,17 @@ pub const ROTATE_CALLS: usize = 4;
 pub const ROTATE_RELAXED_CALLS: usize = 2;
 pub const CHECKPOINT_CALLS: usize = 9;
 
+/// The most mutating VFS calls an open of a disk the state machine builds
+/// was measured making: trim a torn tail, one barrier per closed segment a
+/// relaxed rotation left unsynced, then start the fresh active segment with
+/// its magic and a directory sync. 21 is the most any open reached over 100
+/// pinned-seed runs of the suite; the measuring test
+/// (`an_open_makes_at_most_open_calls_mutating_calls`) reaches it with a chain
+/// of nine relaxed segments and a torn append (an open of a longer chain makes
+/// one call more per segment, past any budget drawn). A `KilledOpen` budget is
+/// drawn below it, so it is often not spent; a clean disk makes one call.
+pub const OPEN_CALLS: usize = 21;
+
 /// A flaw a proof test plants in the reference model, to show the suite
 /// notices it. Production runs use [`ModelFlaw::None`] only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,6 +230,9 @@ pub enum ModelFlaw {
     /// (the commits in it are predicted lost by the next power cut), though
     /// each was barriered by its own append.
     RelaxedClosedSegmentLostOnCut,
+    /// The model predicts a kill inside the open loses the last commit
+    /// (a fixpoint that is not one: the second open keeps it).
+    KilledOpenLosesLastCommit,
 }
 
 /// Which rotation closed the log's latest segment: a relaxed one leaves the
@@ -543,6 +576,9 @@ impl ReferenceStateMachine for WalReferenceModel {
         } else {
             // No second cut, and no kill inside a rotation: its outcome is
             // visible only in the segment layout, which is no longer predicted.
+            // A kill inside the open is drawn here only: after a kill or a
+            // cut there is something to repair.
+            let kill_open = (0..OPEN_CALLS).prop_map(WalTransition::KilledOpen);
             prop_oneof![
                 4 => append,
                 1 => append_many,
@@ -555,6 +591,7 @@ impl ReferenceStateMachine for WalReferenceModel {
                 1 => kill_append,
                 1 => kill_sync,
                 1 => kill_checkpoint,
+                1 => kill_open,
             ]
             .boxed()
         }
@@ -571,107 +608,115 @@ pub fn apply_flawed(
     transition: &WalTransition,
     flaw: ModelFlaw,
 ) -> WalModelState {
-    {
-        match transition {
-            WalTransition::AppendCommit(ops) => state.push_commit(ops),
-            WalTransition::AppendMany(count) => {
-                for _ in 0..*count {
-                    let ops = many_ops(state.lsn + 1);
-                    state.push_commit(&ops);
-                }
-            }
-            WalTransition::Follow => {}
-            WalTransition::Sync => {}
-            WalTransition::Rotate => state.rotate(Rotation::Barriered),
-            WalTransition::RotateRelaxed => {
-                let before = state.segments;
-                state.rotate(Rotation::Relaxed);
-                if flaw == ModelFlaw::RelaxedRotationAddsNoSegment {
-                    state.segments = before;
-                }
-            }
-            WalTransition::Checkpoint if !state.layout_known => {
-                state.pin_alternatives.clear();
-                // After a cut the latest closed segment is not predicted, so
-                // the harness rotates and publishes at the tip: the log holds
-                // nothing above the pin once it is recycled.
-                state.rotate(Rotation::Barriered);
-                state.checkpoint_lsn = state.lsn;
-                state.recycled_upto = state.lsn;
-            }
-            WalTransition::Checkpoint => {
-                state.pin_alternatives.clear();
-                // `checkpoint_pin` reports the latest closed segment's LSN, or
-                // the whole log when nothing is closed. `recycle` then drops
-                // every closed segment (all of them are at or below the pin),
-                // leaving only the open segment on disk. Pin and recycle are
-                // coupled: both key off `segments > 1`, so they share a branch.
-                if state.segments > 1 {
-                    state.checkpoint_lsn = state.last_rotate_lsn;
-                    state.recycled_upto = state.last_rotate_lsn;
-                    state.segments = 1;
-                } else {
-                    state.checkpoint_lsn = state.lsn;
-                }
-            }
-            WalTransition::Reload => state.reload(),
-            WalTransition::Killed(step, _) => {
-                // The step's effect (a lost append is retried by the harness;
-                // a rotation the kill may have undone is not predicted, its
-                // only observable is the file layout), then the restart.
-                match step {
-                    KilledStep::Append(ops) => {
-                        state =
-                            apply_flawed(state, &WalTransition::AppendCommit(ops.clone()), flaw);
-                    }
-                    KilledStep::Sync | KilledStep::Rotate | KilledStep::RotateRelaxed => {}
-                    KilledStep::Checkpoint => {
-                        // The publication is atomic: the pin is the old one
-                        // or the new one, and the image decides. The new one
-                        // is what the completed checkpoint would pin.
-                        let old = state.pin_candidates();
-                        let done = apply_flawed(state.clone(), &WalTransition::Checkpoint, flaw);
-                        let new = done.checkpoint_lsn;
-                        match flaw {
-                            ModelFlaw::None
-                            | ModelFlaw::RelaxedRotationAddsNoSegment
-                            | ModelFlaw::RelaxedClosedSegmentLostOnCut => {
-                                state.checkpoint_lsn = *old.iter().min().expect("a pin");
-                                state.pin_alternatives = old
-                                    .into_iter()
-                                    .chain([new])
-                                    .filter(|pin| *pin != state.checkpoint_lsn)
-                                    .collect();
-                            }
-                            ModelFlaw::PinAlwaysAdvances => {
-                                state.checkpoint_lsn = new;
-                                state.pin_alternatives.clear();
-                            }
-                            ModelFlaw::PinNeverAdvances => {}
-                        }
-                    }
-                }
-                state.reload();
-                // A torn frame makes the reopen start a fresh segment, and
-                // whether the kill tore one depends on the budget: the file
-                // layout is no longer predicted, like after a cut. The kill
-                // always fires (the budget is below the step's call count).
-                state.layout_known = false;
-                state.kill_history = KillHistory::Killed;
-            }
-            WalTransition::PowerCut => {
-                // Every commit was barriered, so none is lost; the layout is.
-                if flaw == ModelFlaw::RelaxedClosedSegmentLostOnCut
-                    && state.last_rotation == Rotation::Relaxed
-                {
-                    let closed = state.last_rotate_lsn;
-                    state.commits.retain(|(lsn, _)| *lsn > closed);
-                }
-                state.layout_known = false;
+    match transition {
+        WalTransition::AppendCommit(ops) => state.push_commit(ops),
+        WalTransition::AppendMany(count) => {
+            for _ in 0..*count {
+                let ops = many_ops(state.lsn + 1);
+                state.push_commit(&ops);
             }
         }
-        state
+        WalTransition::Follow => {}
+        WalTransition::Sync => {}
+        WalTransition::Rotate => state.rotate(Rotation::Barriered),
+        WalTransition::RotateRelaxed => {
+            let before = state.segments;
+            state.rotate(Rotation::Relaxed);
+            if flaw == ModelFlaw::RelaxedRotationAddsNoSegment {
+                state.segments = before;
+            }
+        }
+        WalTransition::Checkpoint if !state.layout_known => {
+            state.pin_alternatives.clear();
+            // After a cut the latest closed segment is not predicted, so
+            // the harness rotates and publishes at the tip: the log holds
+            // nothing above the pin once it is recycled.
+            state.rotate(Rotation::Barriered);
+            state.checkpoint_lsn = state.lsn;
+            state.recycled_upto = state.lsn;
+        }
+        WalTransition::Checkpoint => {
+            state.pin_alternatives.clear();
+            // `checkpoint_pin` reports the latest closed segment's LSN, or
+            // the whole log when nothing is closed. `recycle` then drops
+            // every closed segment (all of them are at or below the pin),
+            // leaving only the open segment on disk. Pin and recycle are
+            // coupled: both key off `segments > 1`, so they share a branch.
+            if state.segments > 1 {
+                state.checkpoint_lsn = state.last_rotate_lsn;
+                state.recycled_upto = state.last_rotate_lsn;
+                state.segments = 1;
+            } else {
+                state.checkpoint_lsn = state.lsn;
+            }
+        }
+        WalTransition::Reload => state.reload(),
+        WalTransition::Killed(step, _) => {
+            // The step's effect (a lost append is retried by the harness;
+            // a rotation the kill may have undone is not predicted, its
+            // only observable is the file layout), then the restart.
+            match step {
+                KilledStep::Append(ops) => {
+                    state = apply_flawed(state, &WalTransition::AppendCommit(ops.clone()), flaw);
+                }
+                KilledStep::Sync | KilledStep::Rotate | KilledStep::RotateRelaxed => {}
+                KilledStep::Checkpoint => {
+                    // The publication is atomic: the pin is the old one
+                    // or the new one, and the image decides. The new one
+                    // is what the completed checkpoint would pin.
+                    let old = state.pin_candidates();
+                    let done = apply_flawed(state.clone(), &WalTransition::Checkpoint, flaw);
+                    let new = done.checkpoint_lsn;
+                    match flaw {
+                        ModelFlaw::None
+                        | ModelFlaw::RelaxedRotationAddsNoSegment
+                        | ModelFlaw::RelaxedClosedSegmentLostOnCut
+                        | ModelFlaw::KilledOpenLosesLastCommit => {
+                            state.checkpoint_lsn = *old.iter().min().expect("a pin");
+                            state.pin_alternatives = old
+                                .into_iter()
+                                .chain([new])
+                                .filter(|pin| *pin != state.checkpoint_lsn)
+                                .collect();
+                        }
+                        ModelFlaw::PinAlwaysAdvances => {
+                            state.checkpoint_lsn = new;
+                            state.pin_alternatives.clear();
+                        }
+                        ModelFlaw::PinNeverAdvances => {}
+                    }
+                }
+            }
+            state.reload();
+            // A torn frame makes the reopen start a fresh segment, and
+            // whether the kill tore one depends on the budget: the file
+            // layout is no longer predicted, like after a cut. The kill
+            // always fires (the budget is below the step's call count).
+            state.layout_known = false;
+            state.kill_history = KillHistory::Killed;
+        }
+        WalTransition::KilledOpen(_) => {
+            // The open is a fixpoint: the second open gives what a clean
+            // `Reload` gives, whatever the kill left.
+            if flaw == ModelFlaw::KilledOpenLosesLastCommit {
+                state.commits.pop();
+                state.lsn = state.commits.last().map_or(0, |(lsn, _)| *lsn);
+            }
+            state.reload();
+            state.layout_known = false;
+        }
+        WalTransition::PowerCut => {
+            // Every commit was barriered, so none is lost; the layout is.
+            if flaw == ModelFlaw::RelaxedClosedSegmentLostOnCut
+                && state.last_rotation == Rotation::Relaxed
+            {
+                let closed = state.last_rotate_lsn;
+                state.commits.retain(|(lsn, _)| *lsn > closed);
+            }
+            state.layout_known = false;
+        }
     }
+    state
 }
 
 // Sanity tests removed: this module is included by every storage integration

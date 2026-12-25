@@ -11,12 +11,13 @@ use relate_storage::{
     checkpoint_with_lsn, published_checkpoint_lsn, MemoryVfs, StoreTarget, Vfs, Wal,
 };
 use relate_test_support::crash_vfs::{
-    crash_image, CrashPolicy, CrashState, CrashVfs, EntryDurability, Persistence,
+    crash_image, CrashImage, CrashPolicy, CrashState, CrashVfs, EntryDurability, Persistence,
 };
 
 use super::follow_model::{many_ops, FollowerSut};
+use super::open_pins::{run_killed_open, KilledOpenRun, LayoutVerdict, LitterVerdict, OpenVerdict};
 use super::wal_model::{
-    canonical_wal_state, KilledStep, WalModelState, WalReferenceModel, WalTransition,
+    canonical_wal_state, KilledStep, WalModelState, WalReferenceModel, WalTransition, OPEN_CALLS,
 };
 use super::WAL_PREFIX;
 
@@ -37,6 +38,85 @@ pub struct WalSut {
     wal: Wal,
     /// The read-only follower beside the writer (see `follow_model`).
     pub follower: FollowerSut,
+    /// The kills inside a recovery open this run drew, and how many fired.
+    pub open_kills: OpenKills,
+    /// The disk the last kill or cut left, before any open repaired it.
+    pre_repair: Option<PreRepair>,
+}
+
+/// A disk a kill or a power cut left, as the restart finds it, and the
+/// checkpoint LSN that restart opens it at.
+#[derive(Clone)]
+struct PreRepair {
+    image: CrashImage,
+    checkpoint_lsn: u64,
+}
+
+/// What the `KilledOpen` steps of a run did: the budget is not always spent
+/// (an open of a disk with little to repair makes few calls), so a run reports
+/// how often, and at which budget, the process really died inside the open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpenKills {
+    /// `KilledOpen` steps run.
+    pub drawn: usize,
+    /// Of those, the opens the kill interrupted.
+    pub fired: usize,
+    /// The fired kills by budget `n` (the process dies at call `n + 1`).
+    pub fired_by_budget: [usize; OPEN_CALLS],
+    /// The fired kills by the mutating calls the same open makes when it is
+    /// not killed (index = calls; the last slot also holds any larger count).
+    pub fired_by_open_calls: [usize; OPEN_CALLS + 1],
+    /// The most mutating calls any measured open of a disk made.
+    pub max_open_calls: usize,
+    /// The fired kills whose open had a torn tail to repair.
+    pub fired_repairing: usize,
+    /// The fired kills the layout pin permitted (one segment short).
+    pub layout_pins: usize,
+    /// The fired kills the litter pin permitted (a leftover temporary file).
+    pub litter_pins: usize,
+}
+
+impl OpenKills {
+    /// The fired kills with a budget of at least one: the process dies at
+    /// call two or later, so the open it interrupted made more than one call.
+    pub fn fired_beyond_first_call(&self) -> usize {
+        self.fired_by_budget[1..].iter().sum()
+    }
+
+    /// Fold another run's tally into this one.
+    pub fn absorb(&mut self, other: &Self) {
+        self.drawn += other.drawn;
+        self.fired += other.fired;
+        for (mine, theirs) in self.fired_by_budget.iter_mut().zip(other.fired_by_budget) {
+            *mine += theirs;
+        }
+        for (mine, theirs) in self
+            .fired_by_open_calls
+            .iter_mut()
+            .zip(other.fired_by_open_calls)
+        {
+            *mine += theirs;
+        }
+        self.max_open_calls = self.max_open_calls.max(other.max_open_calls);
+        self.fired_repairing += other.fired_repairing;
+        self.layout_pins += other.layout_pins;
+        self.litter_pins += other.litter_pins;
+    }
+
+    fn record(&mut self, after: usize, run: &KilledOpenRun) {
+        self.drawn += 1;
+        self.max_open_calls = self.max_open_calls.max(run.open_calls);
+        if run.fired {
+            self.fired += 1;
+            self.fired_repairing += usize::from(run.repairing);
+            self.fired_by_budget[after.min(OPEN_CALLS - 1)] += 1;
+            self.fired_by_open_calls[run.open_calls.min(OPEN_CALLS)] += 1;
+        }
+        if let Ok(OpenVerdict { layout, litter }) = run.verdict {
+            self.layout_pins += usize::from(layout == LayoutVerdict::PinnedShortfall);
+            self.litter_pins += usize::from(matches!(litter, LitterVerdict::PinnedTmp { .. }));
+        }
+    }
 }
 
 /// Open a fresh memory-backed WAL for a model run.
@@ -53,6 +133,8 @@ pub fn init_wal_sut() -> WalSut {
         layout_lost: false,
         wal,
         follower: FollowerSut::default(),
+        open_kills: OpenKills::default(),
+        pre_repair: None,
     }
 }
 
@@ -65,6 +147,59 @@ impl WalSut {
     fn reopen(&mut self) {
         self.wal = Wal::open(Arc::clone(&self.vfs), &self.prefix, self.checkpoint_lsn)
             .expect("reopen WAL over the same VFS");
+    }
+
+    /// The disk the process dies on, as a restart finds it: the Kill image of
+    /// the trace so far, at the checkpoint LSN the restart opens at.
+    fn kill_image(&self) -> PreRepair {
+        let trace = self.crash.trace();
+        PreRepair {
+            image: crash_image(&trace, trace.len(), &Persistence::Kill, &CUT_POLICY)
+                .expect("kill image of the disk"),
+            checkpoint_lsn: self.checkpoint_lsn,
+        }
+    }
+
+    /// Open the WAL with the process killed after `after` mutating calls, on
+    /// a twin of the disk the last kill or cut left before any open repaired
+    /// it (the current disk's kill image when none ran yet), restart, and
+    /// open again. The second open must give what a clean open of another
+    /// copy of the same disk gives, read in full (replay from 0, the live
+    /// segment count), up to the two pinned defects (`open_pins`). The budget may outlive the open: the run counts the
+    /// kills that fired, by budget and by the open's call count.
+    ///
+    /// The image is a snapshot, so a later append, reload or checkpoint on
+    /// the live disk cannot change what this checks: the property is "a killed
+    /// open of the image the kill left, then an open, equals a clean open of
+    /// that image", independent of any later step. It stays recorded until
+    /// the next kill or cut replaces it, so several budgets are tried on one
+    /// repairing disk. The live WAL takes a plain reopen, as `Reload` does,
+    /// which is what the model predicts.
+    ///
+    /// The layout pin (REL8-4373) lets the killed twin hold one segment fewer
+    /// than a clean open. Nothing after it compares a segment count against
+    /// the model: a `KilledOpen` is drawn only once the layout is unknown, and
+    /// the model's `layout_known` never turns true again after a kill or a cut,
+    /// so `canonical_wal_state` carries no count (`segments: None`) from then
+    /// on, and the live WAL, which this step reopens plainly, is never the
+    /// shortfall disk. The LSN and the digest stay compared at every step; the
+    /// follow-on control in `wal_open_kill/pins.rs` runs the shortfall disk
+    /// itself through appends, a rotation and a power cut.
+    fn killed_open(&mut self, after: usize) {
+        let PreRepair {
+            image,
+            checkpoint_lsn,
+        } = self.pre_repair.clone().unwrap_or_else(|| self.kill_image());
+        let run = run_killed_open(&image, &self.prefix, checkpoint_lsn, after);
+        self.open_kills.record(after, &run);
+        if let Err(divergence) = &run.verdict {
+            panic!(
+                "a kill after {after} calls (fired: {}, the open makes {}) inside the open: {divergence}",
+                run.fired, run.open_calls
+            );
+        }
+        self.layout_lost = true;
+        self.reopen();
     }
 
     /// The pin a checkpoint publishes at: the latest closed segment's LSN while
@@ -131,6 +266,7 @@ impl WalSut {
                 post.pin_candidates()
             );
         }
+        self.pre_repair = Some(self.kill_image());
         self.reopen();
         self.layout_lost = true;
         match step {
@@ -223,6 +359,7 @@ impl StateMachineTest for WalStateMachineTest {
                 sut.publish_and_recycle(pin);
             }
             WalTransition::Killed(step, after) => sut.killed(step, after, ref_state),
+            WalTransition::KilledOpen(after) => sut.killed_open(after),
             WalTransition::Reload => sut.reopen(),
             WalTransition::PowerCut => {
                 let trace = sut.crash.trace();
@@ -230,6 +367,10 @@ impl StateMachineTest for WalStateMachineTest {
                     .expect("power-cut image");
                 // The handle dies with the process; reopen on the image.
                 let crash = CrashVfs::over_image(&image, true).expect("the image seeds a disk");
+                sut.pre_repair = Some(PreRepair {
+                    image,
+                    checkpoint_lsn: sut.checkpoint_lsn,
+                });
                 sut.vfs = Arc::clone(&crash) as _;
                 sut.crash = crash;
                 sut.target = store_target(&sut.vfs);
