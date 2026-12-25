@@ -169,7 +169,7 @@ pub(crate) fn refuse_unadopted_legacy(root: &Path) -> Result<()> {
 /// (a file, an alias).
 fn engine_entry(root: &Path, name: &str) -> Result<EngineEntry> {
     match fs::symlink_metadata(root.join(name)) {
-        Err(err) if crate::codec::benign_absence(&err) => Ok(EngineEntry::Absent),
+        Err(err) if crate::vfs::benign_absence(&err) => Ok(EngineEntry::Absent),
         Err(err) => Err(crate::codec::sidecar::engine_dir_probe_error(name, &err)),
         Ok(meta) => Ok(match native_entry_kind(&meta) {
             NativeEntryKind::Dir => EngineEntry::Dir,

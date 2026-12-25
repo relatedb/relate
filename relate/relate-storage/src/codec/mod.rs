@@ -382,24 +382,9 @@ pub(crate) fn root_envelope_names_sidecar_codec(codec: SnapshotCodecKind) -> Err
     ))
 }
 
-/// Whether an I/O error proves a probed engine file cannot be present —
-/// plain absence, or a path component that is a regular file (a `.rl`
-/// bundle's store root is the file itself, so a path under it can never
-/// resolve). Every other error is a present-but-unreadable file and
-/// fails closed. Codec-neutral I/O classification, so it lives here —
-/// the lowest module both path-level probes share — and the markdown
-/// sidecar probe imports it downward; a markdown policy it is not.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn benign_absence(err: &std::io::Error) -> bool {
-    matches!(
-        err.kind(),
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-    )
-}
-
 /// Stat one path-level store-evidence object: its metadata when present,
-/// `None` for a benign absence ([`benign_absence`] — missing, or under a
-/// `.rl` bundle file), and every other error — a present-but-unreadable
+/// `None` for a benign absence ([`crate::vfs::benign_absence`] — missing, or
+/// under a `.rl` bundle file), and every other error — a present-but-unreadable
 /// object (permissions, an I/O fault) — fails the probe naming the path,
 /// never reads as "no store". `try_exists` is not this: it treats the
 /// bundle's NotADirectory as an error.
@@ -407,7 +392,7 @@ pub(crate) fn benign_absence(err: &std::io::Error) -> bool {
 pub(crate) fn stat_evidence(path: &std::path::Path) -> Result<Option<std::fs::Metadata>> {
     match std::fs::metadata(path) {
         Ok(meta) => Ok(Some(meta)),
-        Err(err) if benign_absence(&err) => Ok(None),
+        Err(err) if crate::vfs::benign_absence(&err) => Ok(None),
         Err(err) => Err(relate_core::Error::storage(format!(
             "cannot inspect store evidence {}: {err}",
             path.display()
@@ -436,7 +421,7 @@ struct ClassicProbe {
 /// legitimate markdown open.
 ///
 /// Read errors are never folded into "no classic evidence" (the
-/// no-silent-fallbacks rule): a benign absence — [`benign_absence`]'s
+/// no-silent-fallbacks rule): a benign absence — [`crate::vfs::benign_absence`]'s
 /// vocabulary — is a definite "no", and every other read error is
 /// treated as classic evidence, fail-closed in
 /// [`probe_path`](crate::codec::markdown::probe_path)'s direction, so
@@ -449,7 +434,7 @@ struct ClassicProbe {
 pub(crate) fn root_envelope_names_classic(path: &std::path::Path) -> bool {
     let manifest = path.join(snapshot::MANIFEST_JSON);
     match std::fs::metadata(&manifest) {
-        Err(err) if benign_absence(&err) => return false,
+        Err(err) if crate::vfs::benign_absence(&err) => return false,
         Err(_) => return true,
         Ok(meta) if meta.len() > snapshot::MAX_JSON_OBJECT => return true,
         Ok(_) => {}
@@ -458,7 +443,7 @@ pub(crate) fn root_envelope_names_classic(path: &std::path::Path) -> bool {
         Ok(bytes) => bytes,
         // A benign absence here is a removal race with the metadata
         // above: the file is gone, so there is no evidence.
-        Err(err) if benign_absence(&err) => return false,
+        Err(err) if crate::vfs::benign_absence(&err) => return false,
         Err(_) => return true,
     };
     let Ok(probe) = serde_json::from_slice::<ClassicProbe>(&bytes) else {

@@ -300,7 +300,7 @@ fn remediation() -> String {
     relate_test_support::remediation::block(
         "NativeVfs OS faults",
         "only a real absence (NotFound, or NotADirectory under a bundle file) may read as absent; a denied stat, a wrong-kind entry or any other OS fault folded into Ok(false)/Ok(empty) hides a damaged store as a missing one (the B169 defect class)",
-        "make the probe match benign_absence and return the error otherwise (relate-storage/src/vfs/native.rs, codec/mod.rs benign_absence); if the new outcome is the intended contract, change its cell in table() with a reason in the PR",
+        "make the probe match benign_absence and return the error otherwise (relate-storage/src/vfs/native.rs, vfs/mod.rs benign_absence); if the new outcome is the intended contract, change its cell in table() with a reason in the PR",
         "the cell is a platform difference you cannot express as one typed outcome: ask before loosening a cell to accept two outcomes",
     )
 }

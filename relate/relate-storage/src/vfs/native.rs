@@ -325,11 +325,11 @@ impl Vfs for NativeVfs {
             Err(err) if err.kind() == std::io::ErrorKind::NotADirectory => {
                 return match fs::metadata(&dir) {
                     Ok(_) => Err(err.into()),
-                    Err(under) if crate::codec::benign_absence(&under) => Ok(Vec::new()),
+                    Err(under) if super::benign_absence(&under) => Ok(Vec::new()),
                     Err(under) => Err(under.into()),
                 };
             }
-            Err(err) if crate::codec::benign_absence(&err) => return Ok(Vec::new()),
+            Err(err) if super::benign_absence(&err) => return Ok(Vec::new()),
             Err(err) => return Err(err.into()),
         };
         let mut names = Vec::new();
@@ -343,7 +343,7 @@ impl Vfs for NativeVfs {
     fn exists(&self, path: &str) -> Result<bool> {
         match fs::metadata(self.resolve(path)?) {
             Ok(_) => Ok(true),
-            Err(err) if crate::codec::benign_absence(&err) => Ok(false),
+            Err(err) if super::benign_absence(&err) => Ok(false),
             Err(err) => Err(err.into()),
         }
     }

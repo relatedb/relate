@@ -16,6 +16,22 @@ use relate_core::{Error, Result};
 
 pub(crate) use batch::atomic_write_batch;
 
+/// Whether an I/O error proves a probed engine file cannot be present —
+/// plain absence, or a path component that is a regular file (a `.rl`
+/// bundle's store root is the file itself, so a path under it can never
+/// resolve). Every other error is a present-but-unreadable file and
+/// fails closed. Backend-neutral I/O classification, so it lives with the
+/// filesystem backends: the native VFS applies it to `exists` and
+/// `list_dir`, and the codec probes and the native adoption import it
+/// from here.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn benign_absence(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const IO_WORKER_CAP: usize = 8;
 

@@ -7,11 +7,11 @@
 
 use relate_core::{Error, Result};
 
-#[cfg(not(target_arch = "wasm32"))]
-use super::super::super::benign_absence;
 use super::super::layout::{engine_dir_probe_error, SidecarSpelling};
 use super::{CodecKeys, CodecRecord, SidecarCodec, MAX_SIDECAR};
 use crate::codec::SnapshotCodecKind;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::vfs::benign_absence;
 use crate::vfs::{Vfs, VfsFile, VfsOpen};
 use crate::StoreTarget;
 use std::io::Read;
