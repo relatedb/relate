@@ -362,15 +362,30 @@ enum PollEnd {
     Spun,
 }
 
-/// The follower the SUT keeps beside the writer, and what the harness has
-/// recorded about it.
-#[derive(Default)]
-pub struct FollowerSut {
-    handle: Option<Wal>,
+/// An open follower and what the harness has recorded about it: the record
+/// only exists while the handle does.
+struct OpenFollower {
+    handle: Wal,
     /// The LSN the follower has committed: delivered and applied.
     delivered_upto: u64,
     /// The last cursor a follow ended on (the monotonic chain), if any.
     last_cursor: Option<CursorPos>,
+}
+
+/// Where the follower is in its life: not yet opened (or dropped by a power
+/// cut), or open.
+#[derive(Default)]
+enum Lifecycle {
+    #[default]
+    Closed,
+    Open(Box<OpenFollower>),
+}
+
+/// The follower the SUT keeps beside the writer, and what the harness has
+/// recorded about it.
+#[derive(Default)]
+pub struct FollowerSut {
+    lifecycle: Lifecycle,
     gaps: usize,
     short_idles: usize,
     lsn_regressions: usize,
@@ -389,8 +404,7 @@ impl FollowerSut {
     /// The follower dies with the process (a power cut replaces the VFS); the
     /// next `Follow` opens a fresh one at the new tip.
     pub fn restart(&mut self) {
-        self.handle = None;
-        self.last_cursor = None;
+        self.lifecycle = Lifecycle::Closed;
     }
 
     /// Permitted `Gap`s that have reopened the follower since it was built.
@@ -423,9 +437,9 @@ impl FollowerSut {
     /// After every transition: a writer `Reload` (or anything else the writer
     /// does) never moves the follower's committed LSN.
     pub fn check_unmoved(&self) {
-        if let Some(handle) = &self.handle {
+        if let Lifecycle::Open(open) = &self.lifecycle {
             assert_eq!(
-                handle.lsn, self.delivered_upto,
+                open.handle.lsn, open.delivered_upto,
                 "the follower's committed LSN moved without a commit_follow_cursor: a writer reload must not move a follower cursor (ADR-0137): engine or harness defect"
             );
         }
@@ -443,14 +457,31 @@ impl FollowerSut {
             handle.lsn, tip,
             "a fresh follower must rest at the writer's tip: the model's LSN is {tip}"
         );
-        self.delivered_upto = handle.lsn;
-        self.last_cursor = None;
-        self.handle = Some(handle);
+        self.lifecycle = Lifecycle::Open(Box::new(OpenFollower {
+            delivered_upto: handle.lsn,
+            last_cursor: None,
+            handle,
+        }));
+    }
+
+    /// The open follower; every caller runs only while it is open.
+    fn opened(&self) -> &OpenFollower {
+        match &self.lifecycle {
+            Lifecycle::Open(open) => open,
+            Lifecycle::Closed => panic!("the follower is open"),
+        }
+    }
+
+    fn opened_mut(&mut self) -> &mut OpenFollower {
+        match &mut self.lifecycle {
+            Lifecycle::Open(open) => open,
+            Lifecycle::Closed => panic!("the follower is open"),
+        }
     }
 
     /// Poll until `Idle` or `Gap`, committing the cursor after each batch.
     fn poll_to_end(&mut self, checkpoint_lsn: u64, budget: usize) -> Polled {
-        let handle = self.handle.as_mut().expect("the follower is open");
+        let handle = &mut self.opened_mut().handle;
         let mut polled = Polled {
             end: PollEnd::Spun,
             batches: Vec::new(),
@@ -502,10 +533,10 @@ impl FollowerSut {
         checkpoint_lsn: u64,
         model: &WalModelState,
     ) {
-        if self.handle.is_none() {
+        if matches!(self.lifecycle, Lifecycle::Closed) {
             self.open(vfs, prefix, checkpoint_lsn, model.lsn);
         }
-        let expected = model.commit_digests_above(self.delivered_upto);
+        let expected = model.commit_digests_above(self.opened().delivered_upto);
         // A walk delivers at least one record per Records outcome, so more
         // polls than records plus the closing one is a livelock.
         let polled = self.poll_to_end(checkpoint_lsn, expected.len() + 2);
@@ -534,7 +565,7 @@ impl FollowerSut {
                     &expected,
                     &polled.batches,
                     &polled.cursors,
-                    self.last_cursor,
+                    self.opened().last_cursor,
                 ) {
                     let leftover = Leftover::observe(model, vfs, prefix);
                     if !self.is_pinned_short_idle(leftover, model, &expected, &polled) {
@@ -545,9 +576,9 @@ impl FollowerSut {
                     return;
                 }
                 if let Some(last) = polled.cursors.last() {
-                    self.last_cursor = Some(*last);
+                    self.opened_mut().last_cursor = Some(*last);
                 }
-                let committed = self.handle.as_ref().expect("opened above").lsn;
+                let committed = self.opened().handle.lsn;
                 if committed != model.lsn {
                     if let Err(refusal) = permits_lsn_regression(
                         Leftover::observe(model, vfs, prefix),
@@ -560,7 +591,7 @@ impl FollowerSut {
                     self.open(vfs, prefix, checkpoint_lsn, model.lsn);
                     return;
                 }
-                self.delivered_upto = model.lsn;
+                self.opened_mut().delivered_upto = model.lsn;
             }
         }
     }
@@ -577,7 +608,7 @@ impl FollowerSut {
         let delivered: usize = polled.batches.iter().map(Vec::len).sum();
         permits_short_idle(
             leftover,
-            self.delivered_upto,
+            self.opened().delivered_upto,
             model.recycled_upto(),
             model.lsn,
             delivered,
@@ -597,7 +628,7 @@ impl FollowerSut {
             &expected[..delivered.min(expected.len())],
             &polled.batches,
             &polled.cursors,
-            self.last_cursor,
+            self.opened().last_cursor,
         )
     }
 
@@ -610,11 +641,11 @@ impl FollowerSut {
         expected: &[Delivered],
         polled: &Polled,
     ) {
-        let behind_checkpoint = self.delivered_upto < checkpoint_lsn;
+        let behind_checkpoint = self.opened().delivered_upto < checkpoint_lsn;
         assert!(
             !model.layout_known() || behind_checkpoint,
             "unexpected follower Gap: the follower is at LSN {} (not behind the checkpoint {checkpoint_lsn}) and the layout is known (no kill or cut ran); a Gap is yielded only when the cursor's segment is gone and the follower is behind the checkpoint (ADR-0137, ADR-0441): engine defect, file it with this transition sequence, never widen the permitted set here",
-            self.delivered_upto
+            self.opened().delivered_upto
         );
         if let Err(failure) = self.check_delivered_prefix(expected, polled) {
             panic!("before a Gap: {failure}");
