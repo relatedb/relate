@@ -60,18 +60,6 @@ relate/relate-storage/src/wal/rotation.rs :: replace > with >= in Wal::rotate_in
 relate/relate-storage/src/wal/rotation.rs :: replace RotationSync::syncs_new_magic -> bool with false
 relate/relate-storage/src/wal/rotation.rs :: replace RotationSync::syncs_new_magic -> bool with true
 relate/relate-storage/src/wal/rotation.rs :: replace Wal::rotate_away_from_trimmed_active -> Result<()> with Ok(())
-relate/relate-storage/src/wal/scan.rs :: delete ! in write_empty_segment
-relate/relate-storage/src/wal/scan.rs :: replace < with <= in classify_segment_header
-relate/relate-storage/src/wal/scan.rs :: replace < with <= in records_after_inventory
-relate/relate-storage/src/wal/scan.rs :: replace < with == in records_after_inventory
-relate/relate-storage/src/wal/scan.rs :: replace < with > in records_after_inventory
-relate/relate-storage/src/wal/scan.rs :: replace < with > in records_after_inventory
-relate/relate-storage/src/wal/scan.rs :: replace <= with > in records_after_inventory
-relate/relate-storage/src/wal/scan.rs :: replace > with >= in scan_segments
-relate/relate-storage/src/wal/scan.rs :: replace ScanMode::records_trims -> bool with true
-relate/relate-storage/src/wal/scan.rs :: replace match guard self.mode.records_trims() with true in Recovery::absorb
-relate/relate-storage/src/wal/scan.rs :: replace || with && in parse_seg_name
-relate/relate-storage/src/wal/scan.rs :: replace || with && in scan_seg
 relate/relate-storage/src/wal/state.rs :: replace == with != in WritableWal::recycle
 relate/relate-storage/src/wal/state.rs :: replace == with != in WritableWal::recycle
 relate/relate-storage/src/wal/state.rs :: replace WalSource::sync_entries -> Result<()> with Ok(())

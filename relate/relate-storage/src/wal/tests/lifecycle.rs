@@ -32,13 +32,13 @@ impl Trace {
 /// `relate-storage` instance, which a lib unit test cannot pass to this
 /// crate's `Wal`; this adapter records the same `VfsEvent` stream so the
 /// crash image is built by the one shared `crash_image` model.
-struct TraceVfs {
+pub(super) struct TraceVfs {
     inner: MemoryVfs,
     trace: Arc<Trace>,
 }
 
 impl TraceVfs {
-    fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             inner: MemoryVfs::new(),
             trace: Trace::new(),
@@ -49,7 +49,7 @@ impl TraceVfs {
         self.trace.record(event);
     }
 
-    fn trace(&self) -> Vec<VfsEvent> {
+    pub(super) fn trace(&self) -> Vec<VfsEvent> {
         self.trace.events()
     }
 }

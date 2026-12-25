@@ -1,0 +1,3 @@
+### Notes
+
+- Twelve more known-missed WAL mutants, in the segment scanner (`wal/scan.rs`), are killed and leave the mutation lane's list: behaviour tests drive which file names are segments, the directory syncs of a first segment, header classification at exactly the magic's length, the offsets a scan refuses, what a read-only scan leaves untrimmed, when an unwritten sole segment is tolerated, and paged reads and resume hints across closed segments (ADR-1014). The lane's gates row also says a verdict that flips between weekly runs is a timing-dependent kill, fixed by a deterministic test and never a re-run.
