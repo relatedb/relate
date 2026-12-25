@@ -28,11 +28,13 @@
 //! }
 //! ```
 //!
-//! # The seven transitions
+//! # The nine transitions
 //!
 //! | Transition | Real `Wal` API driven | Model effect |
 //! | --- | --- | --- |
 //! | `AppendCommit(ops)` | [`Wal::append_commit`] (append + sync) | `lsn += 1`, ops recorded |
+//! | `AppendMany(n)` | [`Wal::append_commit`] `n` times (single-op commits) | `lsn += n`, ops recorded |
+//! | `Follow` | `Wal::open_readonly` (lazily), `poll_follow` + `commit_follow_cursor` until `Idle`, in [`super::follow_model`] | none: the follower is held to the model's commits |
 //! | `Sync` | [`Wal::sync`] | none (durability only) |
 //! | `Rotate` | [`Wal::rotate`] | `segments += 1` when the segment holds records |
 //! | `Checkpoint` | [`Wal::checkpoint_pin`], `checkpoint_with_lsn` (a real publication), [`Wal::recycle`] | closes/recycles closed segments |
@@ -110,6 +112,9 @@ use relate_test_support::crash_vfs::{
     crash_image, CrashPolicy, CrashState, CrashVfs, EntryDurability, Persistence,
 };
 
+use super::follow_model::{
+    many_ops, Delivered, FollowerSut, FOLLOW_BATCH_RECORDS, MAX_APPEND_MANY,
+};
 use super::{encode_ops, redo_op_sequence, WAL_PREFIX};
 
 /// One step in a modelled WAL run.
@@ -117,6 +122,12 @@ use super::{encode_ops, redo_op_sequence, WAL_PREFIX};
 pub enum WalTransition {
     /// Append and sync one commit of `ops`.
     AppendCommit(Vec<RedoOp>),
+    /// `n` single-op commits, one `append_commit` each: a backlog long enough
+    /// (up to [`MAX_APPEND_MANY`]) to need more than one follow poll.
+    AppendMany(usize),
+    /// The follower polls to `Idle` (see [`super::follow_model`]); no effect
+    /// on the writer's state, so the model does not change.
+    Follow,
     /// Issue the durability barrier without appending.
     Sync,
     /// Close the open segment so a checkpoint can dump up to its LSN.
@@ -229,6 +240,16 @@ fn codec_roundtrip(ops: &[RedoOp]) -> Vec<RedoOp> {
     serde_json::from_slice(&encoded).expect("WAL-encoded ops deserialize")
 }
 
+/// Whether a kill has run in this sequence. A kill can tear a segment's first
+/// frame and leave a segment the reopen starts past (see `follow_model`); a
+/// power cut alone is not recorded here. Sticky: the leftover survives later
+/// steps and cuts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KillHistory {
+    NoKill,
+    Killed,
+}
+
 /// The live segment-file count of `prefix` under `vfs`: one file per segment.
 pub fn segment_count(vfs: &dyn Vfs, prefix: &str) -> usize {
     vfs.list_dir(prefix)
@@ -295,6 +316,8 @@ pub struct WalModelState {
     /// False after a power cut: segment files, the replay-from-0 digest and
     /// the closed-segment flag are no longer predicted.
     layout_known: bool,
+    /// Whether a `Killed` step has run (sticky).
+    kill_history: KillHistory,
 }
 
 impl WalModelState {
@@ -310,6 +333,7 @@ impl WalModelState {
             checkpoint_lsn: 0,
             pin_alternatives: Vec::new(),
             layout_known: true,
+            kill_history: KillHistory::NoKill,
         }
     }
 
@@ -334,6 +358,33 @@ impl WalModelState {
             .iter()
             .filter(|(lsn, _)| *lsn > above)
             .flat_map(|(_, ops)| ops.iter().cloned())
+            .collect()
+    }
+
+    /// Record one commit at the next LSN, as the WAL would return it.
+    fn push_commit(&mut self, ops: &[RedoOp]) {
+        // Store the ops as the WAL codec would return them, so the
+        // canonical digest compares like with like across a `Reload`.
+        let ops = codec_roundtrip(ops);
+        self.lsn += 1;
+        self.commits.push((self.lsn, ops));
+        self.open_commits += 1;
+    }
+
+    /// The highest LSN a checkpoint has recycled out of the log: records at
+    /// or below it may be gone from disk (a follower short of it can be
+    /// handed a `Gap`).
+    pub fn recycled_upto(&self) -> u64 {
+        self.recycled_upto
+    }
+
+    /// Every commit above `above`, as (LSN, op digest): what a follower
+    /// resting at `above` must be handed to reach the tip.
+    pub fn commit_digests_above(&self, above: u64) -> Vec<Delivered> {
+        self.commits
+            .iter()
+            .filter(|(lsn, _)| *lsn > above)
+            .map(|(lsn, ops)| (*lsn, op_digest(ops)))
             .collect()
     }
 
@@ -373,7 +424,12 @@ impl WalModelState {
         }
     }
 
-    /// Whether the file layout is still predicted.
+    /// Whether a kill has run in this sequence.
+    pub fn kill_history(&self) -> KillHistory {
+        self.kill_history
+    }
+
+    /// Whether the segment layout is still predicted (no kill or cut yet).
     pub fn layout_known(&self) -> bool {
         self.layout_known
     }
@@ -406,6 +462,20 @@ impl ReferenceStateMachine for WalReferenceModel {
 
     fn transitions(state: &Self::State) -> BoxedStrategy<Self::Transition> {
         let append = redo_op_sequence().prop_map(WalTransition::AppendCommit);
+        // Mostly short runs; a backlog past the follow bound is offered only
+        // while the log holds fewer than one bound's worth of records above
+        // the recycle point, so a case replays a long log at most once per
+        // checkpoint (every transition re-reads the whole log).
+        let append_many = if state.lsn - state.recycled_upto < FOLLOW_BATCH_RECORDS as u64 {
+            prop_oneof![
+                9 => 1..=16usize,
+                1 => (FOLLOW_BATCH_RECORDS + 1)..=MAX_APPEND_MANY,
+            ]
+            .boxed()
+        } else {
+            (1..=16usize).boxed()
+        }
+        .prop_map(WalTransition::AppendMany);
         let kill_append = (redo_op_sequence(), 0..APPEND_CALLS)
             .prop_map(|(ops, after)| WalTransition::Killed(KilledStep::Append(ops), after));
         let kill_sync =
@@ -423,6 +493,8 @@ impl ReferenceStateMachine for WalReferenceModel {
             };
             prop_oneof![
                 4 => append,
+                1 => append_many,
+                2 => Just(WalTransition::Follow),
                 1 => Just(WalTransition::Rotate),
                 1 => Just(WalTransition::Sync),
                 1 => Just(WalTransition::Checkpoint),
@@ -439,6 +511,8 @@ impl ReferenceStateMachine for WalReferenceModel {
             // visible only in the segment layout, which is no longer predicted.
             prop_oneof![
                 4 => append,
+                1 => append_many,
+                2 => Just(WalTransition::Follow),
                 1 => Just(WalTransition::Rotate),
                 1 => Just(WalTransition::Sync),
                 1 => Just(WalTransition::Checkpoint),
@@ -464,14 +538,14 @@ pub fn apply_flawed(
 ) -> WalModelState {
     {
         match transition {
-            WalTransition::AppendCommit(ops) => {
-                // Store the ops as the WAL codec would return them, so the
-                // canonical digest compares like with like across a `Reload`.
-                let ops = codec_roundtrip(ops);
-                state.lsn += 1;
-                state.commits.push((state.lsn, ops));
-                state.open_commits += 1;
+            WalTransition::AppendCommit(ops) => state.push_commit(ops),
+            WalTransition::AppendMany(count) => {
+                for _ in 0..*count {
+                    let ops = many_ops(state.lsn + 1);
+                    state.push_commit(&ops);
+                }
             }
+            WalTransition::Follow => {}
             WalTransition::Sync => {}
             WalTransition::Rotate => state.rotate(),
             WalTransition::Checkpoint if !state.layout_known => {
@@ -539,6 +613,7 @@ pub fn apply_flawed(
                 // layout is no longer predicted, like after a cut. The kill
                 // always fires (the budget is below the step's call count).
                 state.layout_known = false;
+                state.kill_history = KillHistory::Killed;
             }
             WalTransition::PowerCut => {
                 // Every commit was barriered, so none is lost; the layout is.
@@ -561,6 +636,8 @@ pub struct WalSut {
     /// Whether a kill or a cut made the segment layout unpredicted.
     layout_lost: bool,
     wal: Wal,
+    /// The read-only follower beside the writer (see `follow_model`).
+    pub follower: FollowerSut,
 }
 
 /// Open a fresh memory-backed WAL for a model run.
@@ -576,6 +653,7 @@ pub fn init_wal_sut() -> WalSut {
         checkpoint_lsn: 0,
         layout_lost: false,
         wal,
+        follower: FollowerSut::default(),
     }
 }
 
@@ -714,6 +792,19 @@ impl StateMachineTest for WalStateMachineTest {
                     .append_commit(ref_state.lsn, &ops)
                     .expect("append_commit on a memory WAL never fails");
             }
+            WalTransition::AppendMany(count) => {
+                let first = ref_state.lsn - count as u64 + 1;
+                for lsn in first..=ref_state.lsn {
+                    sut.wal
+                        .append_commit(lsn, &many_ops(lsn))
+                        .expect("append_commit on a memory WAL never fails");
+                }
+            }
+            WalTransition::Follow => {
+                let (prefix, checkpoint_lsn) = (sut.prefix.clone(), sut.checkpoint_lsn);
+                sut.follower
+                    .follow(&sut.vfs, &prefix, checkpoint_lsn, ref_state);
+            }
             WalTransition::Sync => {
                 sut.wal.sync().expect("sync on a memory WAL never fails");
             }
@@ -738,6 +829,7 @@ impl StateMachineTest for WalStateMachineTest {
                 sut.crash = crash;
                 sut.target = store_target(&sut.vfs);
                 sut.layout_lost = true;
+                sut.follower.restart();
                 sut.reopen();
             }
         }
@@ -745,6 +837,7 @@ impl StateMachineTest for WalStateMachineTest {
     }
 
     fn check_invariants(sut: &Self::SystemUnderTest, ref_state: &WalModelState) {
+        sut.follower.check_unmoved();
         // The published checkpoint is the last pin (one of two after a kill
         // inside a checkpoint), and a lower bound on what the log recovers to.
         let published = published_checkpoint_lsn(&sut.target).expect("the published LSN reads");

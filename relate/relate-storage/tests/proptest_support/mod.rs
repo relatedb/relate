@@ -66,6 +66,12 @@
 #[allow(dead_code)]
 pub mod wal_model;
 
+/// The follower half of the WAL state machine (ADR-0268, ADR-0137): the
+/// follower handle, its batch/continuity/cursor checks and their unit controls'
+/// helper; consumed only by the state-machine suite, so dead in the others.
+#[allow(dead_code)]
+pub mod follow_model;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
