@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use relate_core::tokens::WorkspaceCharge;
 use relate_core::{Error, Result, Value};
 use relate_ir::Expr;
 use relate_names::SmallName;
@@ -260,10 +261,12 @@ pub(crate) fn retain_value_vec(
     values: impl Iterator<Item = Result<Value>>,
 ) -> Result<Vec<Value>> {
     let mut retained = graph.retain_slots(bound)?;
+    let mut charge = WorkspaceCharge::retain_with(|| retained.total())?;
     let mut out = Vec::with_capacity(bound);
     for value in values {
         let value = value?;
         retained.add_owned(graph, &value)?;
+        charge.resize_with(|| retained.total())?;
         out.push(value);
     }
     Ok(out)
@@ -292,10 +295,12 @@ pub(crate) fn retain_map(
     entries: impl Iterator<Item = Result<(String, Value)>>,
 ) -> Result<Value> {
     let mut retained = graph.retain_map_entries(bound)?;
+    let mut charge = WorkspaceCharge::retain_with(|| retained.total())?;
     let mut out: BTreeMap<String, Value> = BTreeMap::new();
     for entry in entries {
         let (key, value) = entry?;
         retained.add_map_entry(graph, &key, &value)?;
+        charge.resize_with(|| retained.total())?;
         out.insert(key, value);
     }
     Value::checked_map(out)

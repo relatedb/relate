@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use relate_core::tokens::WorkspaceCharge;
 use relate_core::{Error, Result, Value};
 use relate_ir::{BinaryOp, Expr, QuantifierKind};
 use relate_names::SmallName;
@@ -150,9 +151,11 @@ pub(crate) fn eval_reduce(
     // accumulator advance — bindings, update, growth charge — is one
     // implementation ([`AllReduceFold::advance`]).
     let mut fold = AllReduceFold::start(acc, accumulator, ident, expression);
+    let mut charge = WorkspaceCharge::retain_with(|| accumulator_allocation_bytes(&fold.acc))?;
     let mut inner = row.clone();
     for item in into_items(items) {
         fold.advance(graph, &mut inner, &item, params)?;
+        charge.resize_with(|| accumulator_allocation_bytes(&fold.acc))?;
     }
     Ok(fold.acc)
 }
@@ -177,10 +180,13 @@ pub(crate) fn eval_all_reduce(
     };
     let _guard = graph.push_shadowed_value_names(&[accumulator, ident]);
     let mut fold = AllReduceFold::start(acc, accumulator, ident, expression);
+    let mut charge = WorkspaceCharge::retain_with(|| accumulator_allocation_bytes(&fold.acc))?;
     let mut saw_null = false;
     let mut inner = row.clone();
     for item in into_items(items) {
-        match fold.step(graph, &mut inner, &item, predicate, params)? {
+        let step = fold.step(graph, &mut inner, &item, predicate, params)?;
+        charge.resize_with(|| accumulator_allocation_bytes(&fold.acc))?;
+        match step {
             // The deciding element ends the scan: the `1 / 0` element after
             // it is never evaluated (pinned by the quantifier tests below).
             AllReduceStep::Failed => return Ok(Value::Bool(false)),
