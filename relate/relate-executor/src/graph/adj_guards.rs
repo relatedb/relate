@@ -95,13 +95,19 @@ impl LabelSetBitmap {
                 impossible: true,
             };
         }
-        let covered = interner.label_set_count();
+        let upper = interner.label_set_count();
+        let mut covered = 0usize;
         let mut inline = 0u64;
-        let overflow_words = covered.saturating_sub(64).div_ceil(64);
+        let overflow_words = upper.saturating_sub(64).div_ceil(64);
         let mut overflow = vec![0u64; overflow_words];
-        for raw in 0..covered {
+        for raw in 0..upper {
             let set = relate_names::LabelSetId::from_raw(raw as u32);
-            let ids = interner.label_set_ids(set);
+            // Stop at the first contiguous unpublished slot so concurrent
+            // `intern` calls never panic and fall back to exact MVCC checks.
+            let Some(ids) = interner.try_label_set_ids(set) else {
+                break;
+            };
+            covered = raw + 1;
             let ok = required.iter().all(|lid| ids.binary_search(lid).is_ok())
                 && (any_of.is_empty() || any_of.iter().any(|lid| ids.binary_search(lid).is_ok()));
             if ok {
@@ -113,6 +119,7 @@ impl LabelSetBitmap {
                 }
             }
         }
+        overflow.truncate(covered.saturating_sub(64).div_ceil(64));
         Self {
             inline,
             overflow,
@@ -133,10 +140,16 @@ impl LabelSetBitmap {
         interner: &crate::store::Interner,
         req: LabelRequest<'_>,
     ) -> (u64, usize) {
-        let covered = interner.label_set_count().min(64);
+        let upper = interner.label_set_count().min(64);
+        let mut covered = 0usize;
         let mut inline = 0u64;
-        for raw in 0..covered {
-            let ids = interner.label_set_ids(relate_names::LabelSetId::from_raw(raw as u32));
+        for raw in 0..upper {
+            let Some(ids) =
+                interner.try_label_set_ids(relate_names::LabelSetId::from_raw(raw as u32))
+            else {
+                break;
+            };
+            covered = raw + 1;
             let ok = req
                 .required
                 .iter()

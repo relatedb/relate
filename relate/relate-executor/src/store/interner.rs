@@ -152,6 +152,11 @@ impl Interner {
         self.label_sets.len()
     }
 
+    /// The sorted label ids of `set`, or `None` if `set` is not yet published.
+    pub(crate) fn try_label_set_ids(&self, set: LabelSetId) -> Option<&[LabelId]> {
+        self.label_sets.try_ids(set)
+    }
+
     /// The sorted label ids of `set`.
     pub(crate) fn label_set_ids(&self, set: LabelSetId) -> &[LabelId] {
         self.label_sets.ids(set)

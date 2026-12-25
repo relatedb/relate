@@ -156,12 +156,28 @@ impl Search<'_, '_> {
                 self.graph.cancel_tick()?;
                 batch.clear();
                 let mut walks = 0u64;
+                let mut hub_node: Option<NodeId> = None;
                 {
                     let morsel = self.graph.base().morsel_read_guards();
                     while f_idx < grown.frontier.len()
                         && batch.len() < crate::eval::bytecode::BATCH_ROWS
                     {
                         let cur = grown.frontier[f_idx];
+                        let deg = morsel.adj.typed_adj_len(cur, self.dir, &self.types);
+                        if deg > crate::eval::bytecode::BATCH_ROWS {
+                            // Stream high-degree hubs outside the bounded batch
+                            // via `each_hop` so `batch` stays <= `BATCH_ROWS`.
+                            if batch.is_empty() {
+                                f_idx += 1;
+                                hub_node = Some(cur);
+                            }
+                            break;
+                        }
+                        if !batch.is_empty()
+                            && batch.len() + deg > crate::eval::bytecode::BATCH_ROWS
+                        {
+                            break;
+                        }
                         f_idx += 1;
                         if grown.depth > 0
                             && bitmap.is_some_and(|bm| !morsel.nodes.admits_bitmap_at(cur, ts, bm))
@@ -205,6 +221,24 @@ impl Search<'_, '_> {
                         if stopped && !self.all {
                             break;
                         }
+                    }
+                }
+                if let Some(cur) = hub_node {
+                    if !(grown.depth > 0 && !self.admits_interior(cur)?) {
+                        self.each_hop(cur, |n, rid| {
+                            if stopped && !self.all {
+                                return Ok(());
+                            }
+                            let discovered =
+                                grown.dag.record_arrival(cur, n, rid, next_depth, || {
+                                    Ok(target.is_none_or(|t| n == t) || self.admits_interior(n)?)
+                                })?;
+                            if discovered {
+                                next.push(n);
+                                stopped |= stop(n, next_depth)?;
+                            }
+                            Ok(())
+                        })?;
                     }
                 }
             }

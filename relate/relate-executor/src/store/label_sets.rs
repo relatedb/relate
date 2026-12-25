@@ -140,6 +140,18 @@ impl LabelSets {
         self.to_id.get(ids).map(|id| *id)
     }
 
+    /// The sorted label ids of `set`, or `None` if `set` has been reserved by
+    /// a concurrent `intern` call and not yet published into its segment slot.
+    pub(crate) fn try_ids(&self, set: LabelSetId) -> Option<&[LabelId]> {
+        let (seg, off) = locate(set.raw());
+        self.segments
+            .get(seg)?
+            .get()?
+            .get(off)?
+            .get()
+            .map(|entry| entry.ids.as_ref())
+    }
+
     /// The sorted label ids of `set`. Every reachable id was published by
     /// [`LabelSets::intern`] before use, so a miss is a bug, not data.
     pub(crate) fn ids(&self, set: LabelSetId) -> &[LabelId] {
