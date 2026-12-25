@@ -11,18 +11,28 @@ effect only once it has landed through review.
 Usage: scripts/advisories_new.py [--base REF]      (default origin/main)
 
 Exit 0 clean, 1 an introduced advisory, 2 the scan could not run.
+
+cargo-deny writes its JSON diagnostics to stderr, the stream rustup and cargo
+also use for their notices. The scan therefore runs with rustup's toolchain
+auto-install off: a runner without the pinned toolchain must fail loudly with
+rustup's own error, never download one mid-gate and put its progress lines in
+front of the diagnostics. A line that is not JSON fails the scan and is quoted.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import tomllib
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import remediation  # noqa: E402
 
 Package = tuple[str, str]  # (name, version)
 
@@ -61,7 +71,11 @@ def introduced(diagnostics_jsonl: str, changed: set[Package]) -> list[tuple[str,
         try:
             doc = json.loads(line)
         except json.JSONDecodeError as e:
-            raise ScanError(f"cargo-deny output line is not JSON: {e}") from e
+            raise ScanError(
+                f"cargo-deny output line is not JSON ({e}): {line[:200]!r}; the diagnostics stream must carry "
+                "JSON only, so a toolchain or cargo notice here means the runner lacks the pinned toolchain "
+                "(rust-toolchain.toml)"
+            ) from e
         if doc.get("type") == "summary":
             seen_summary = True
             continue
@@ -103,21 +117,39 @@ def deny_command(config: Path) -> list[str]:
     return ["cargo", "deny", "--config", str(config), "--format", "json", "check", "advisories"]
 
 
+def summary(line: str) -> None:
+    """The verdict line, on stdout and in the job summary when Actions provides one,
+    so a run that did not scan says so and never looks like a pass."""
+    print(line)
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"**advisories introduced by this change:** {line}\n")
+
+
+def deny_env() -> dict[str, str]:
+    """The environment the scan runs under: rustup may not install a toolchain
+    (its progress lines would precede the JSON diagnostics on stderr)."""
+    return {**os.environ, "RUSTUP_AUTO_INSTALL": "0"}
+
+
 def run(base: str) -> list[tuple[str, str, str, str]]:
     merge_base = subprocess.run(["git", "merge-base", base, "HEAD"], capture_output=True, text=True)
     if merge_base.returncode != 0:
         raise ScanError(f"no merge base between {base!r} and HEAD: {merge_base.stderr.strip()}")
     changed = changed_packages(git_show(merge_base.stdout.strip(), "Cargo.lock"), git_show("HEAD", "Cargo.lock"))
     if not changed:
-        print("advisories_new: Cargo.lock adds or changes no package; nothing to scan")
+        summary("Cargo.lock unchanged: nothing to scan (cargo-deny did not run)")
         return []
     # cargo-deny exits non-zero when it reports an error-level advisory; the
     # verdict comes from the parsed diagnostics, and a run without a summary
     # line is a tool failure.
     with tempfile.TemporaryDirectory() as tmp:
         config = base_deny_config(merge_base.stdout.strip(), Path(tmp) / "deny.toml")
-        scan = subprocess.run(deny_command(config), capture_output=True, text=True)
-    return introduced(scan.stderr, changed)
+        scan = subprocess.run(deny_command(config), capture_output=True, text=True, env=deny_env())
+    found = introduced(scan.stderr, changed)
+    summary(f"scanned {len(changed)} added or changed package(s), {len(found)} advisor{'y' if len(found) == 1 else 'ies'}")
+    return found
 
 
 def main(argv: list[str]) -> int:
@@ -128,6 +160,12 @@ def main(argv: list[str]) -> int:
         found = run(args.base)
     except Exception as e:  # any failure to reach a verdict is exit 2, never a pass
         print(f"advisories_new: {type(e).__name__}: {e}", file=sys.stderr)
+        remediation.emit(
+            "cargo deny check advisories (scan did not run)",
+            "ADR-0989: a gate that cannot reach a verdict never passes; a PR is not judged on advisories it was never scanned for.",
+            "read the error above: a non-JSON line means the runner printed a toolchain or cargo notice (install the pinned toolchain before the scan); a missing summary means cargo-deny died; a git or lock error means the checkout lacks history (fetch-depth: 0).",
+            "the error names nothing you can act on, or the same scan fails on main: tell the human driver; never skip the scan or edit the gate to pass.",
+        )
         return 2
     for adv, name, version, title in found:
         print(f"::error::{adv} {name} {version}: {title} (introduced by this change)")

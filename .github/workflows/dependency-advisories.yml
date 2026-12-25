@@ -17,6 +17,8 @@ name: dependency advisories
 #   (npm, NuGet, Go, and Maven resolved transitively), plus relate-python's
 #   optional extras pinned at scan time by scripts/resolve-python-extras.py.
 #   Crates are excluded there. Triage lives in osv-scanner.toml.
+# - gate: a self-test of the per-pull-request advisory gate (cargo-deny.yml):
+#   its scan path forced on a scratch lock change, seeded red and control.
 # - pip-audit: the PyPI advisory database over the same pinned extras
 #   (a second source for the one ecosystem that has no lock file).
 #   pip-audit has no ignore config; the job carries none.
@@ -104,6 +106,59 @@ jobs:
         run: |
           cargo deny --manifest-path "$LOCK_DIR/Cargo.toml" --config deny.toml check advisories || {
             bash scripts/advisory_failure_block.sh rust
+            exit 1
+          }
+
+  # The per-pull-request gate (cargo-deny.yml, scripts/advisories_new.py)
+  # returns early on a PR that leaves Cargo.lock alone, so a broken scan
+  # showed only when some PR happened to change the lock. This job forces
+  # the scan path every night on a scratch lock change: a known advisory
+  # must go red and a clean crate must be scanned and pass. A scan that
+  # errors, never runs or goes green on the seeded advisory fails the run.
+  gate:
+    name: advisory gate self-test (scan path)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Patch CVE-2026-111943 (eMudhra CA compromise)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --only-upgrade -y ca-certificates
+          sudo update-ca-certificates --fresh
+          # Post-condition (remediation assurance): the compromised root
+          # must be absent from the rebuilt store -- an on-path attacker
+          # replaying validly-signed metadata could otherwise make the
+          # upgrade a silent no-op behind a green check. A fixed runner
+          # image satisfies this too, so it never false-fails the lane.
+          # Match the certificate SUBJECT (the roots are emSign, O=eMudhra), never a
+          # file name; it counts every match instead of stopping at the first.
+          # A store with no certificate to scan is a failure, never a pass.
+          ls /etc/ssl/certs/*.pem >/dev/null 2>&1 || { echo "::error::no CA certificates to check (CVE-2026-111943)"; exit 1; }
+          subjects="$(for c in /etc/ssl/certs/*.pem; do openssl x509 -in "$c" -noout -subject 2>/dev/null; done)" || :
+          [ -n "$subjects" ] || { echo "::error::no CA certificate subject could be read; is openssl installed? (CVE-2026-111943)"; exit 1; }
+          if [ "$(printf '%s\n' "$subjects" | grep -ic emudhra)" != 0 ]; then
+            echo "::error::eMudhra root still trusted after CA rebuild (CVE-2026-111943)"
+            exit 1
+          fi
+          dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1
+        with:
+          toolchain: '1.99.1'
+
+      - name: Install the pinned cargo-deny
+        run: bash scripts/install-cargo-deny.sh
+
+      - name: Seeded red and control scan through the real gate script
+        env:
+          RELATE_REQUIRE_TOOLS: "1"
+        run: |
+          python3 scripts/tests/test_advisories_new_scan.py || {
+            bash scripts/advisory_failure_block.sh gate
             exit 1
           }
 
@@ -317,7 +372,7 @@ jobs:
 
   report:
     name: file the advisory alarm
-    needs: [rust, osv, pip-audit, trivy]
+    needs: [rust, gate, osv, pip-audit, trivy]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -356,6 +411,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RUST_RESULT: ${{ needs.rust.result }}
+          GATE_RESULT: ${{ needs.gate.result }}
           OSV_RESULT: ${{ needs.osv.result }}
           PIP_AUDIT_RESULT: ${{ needs.pip-audit.result }}
           TRIVY_RESULT: ${{ needs.trivy.result }}
@@ -364,6 +420,7 @@ jobs:
           body="The nightly dependency advisory scan failed on main at $GITHUB_SHA.
 
           - cargo-deny (Rust): $RUST_RESULT
+          - per-PR advisory gate self-test (seeded scan): $GATE_RESULT
           - osv-scanner (npm, NuGet, Go, Maven, Python extras): $OSV_RESULT
           - pip-audit (Python extras): $PIP_AUDIT_RESULT
           - trivy (container base images): $TRIVY_RESULT

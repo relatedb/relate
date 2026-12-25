@@ -52,6 +52,47 @@ class Introduced(unittest.TestCase):
             adv.introduced("not json\n", set())
 
 
+RUSTUP_NOTICES = (Path(__file__).parent / "fixtures" / "cargo-deny-rustup-stderr.txt").read_text()
+
+
+class ToolchainNoise(unittest.TestCase):
+    """The first CI failure of this gate: the runner had no pinned toolchain, rustup
+    installed one mid-scan, and its notices (captured in the fixture) came out on the
+    stream the diagnostics use. The scan must fail naming the line, never skip it."""
+
+    def test_rustup_notices_before_the_diagnostics_fail_the_scan_and_are_quoted(self):
+        with self.assertRaises(adv.ScanError) as ctx:
+            adv.introduced(RUSTUP_NOTICES + FIXTURE, {("time", "0.1.43")})
+        self.assertIn("info: syncing channel updates", str(ctx.exception))
+        self.assertIn("rust-toolchain.toml", str(ctx.exception))
+
+    def test_a_notice_between_diagnostics_fails_too(self):
+        first, rest = FIXTURE.splitlines()[0], "\n".join(FIXTURE.splitlines()[1:])
+        with self.assertRaises(adv.ScanError):
+            adv.introduced(first + "\nwarn: something\n" + rest + "\n", {("time", "0.1.43")})
+
+    def test_the_scan_never_lets_rustup_install_a_toolchain(self):
+        self.assertEqual(adv.deny_env()["RUSTUP_AUTO_INSTALL"], "0")
+
+
+class Summary(unittest.TestCase):
+    """A run that did not scan says so in the job summary; it never looks like a pass."""
+
+    def test_the_verdict_line_lands_in_the_job_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "summary.md"
+            old = os.environ.get("GITHUB_STEP_SUMMARY")
+            os.environ["GITHUB_STEP_SUMMARY"] = str(path)
+            try:
+                adv.summary("Cargo.lock unchanged: nothing to scan (cargo-deny did not run)")
+            finally:
+                if old is None:
+                    del os.environ["GITHUB_STEP_SUMMARY"]
+                else:
+                    os.environ["GITHUB_STEP_SUMMARY"] = old
+            self.assertIn("nothing to scan", path.read_text())
+
+
 class BasePolicy(unittest.TestCase):
     """The scan reads the merge base's deny.toml, never the PR's."""
 

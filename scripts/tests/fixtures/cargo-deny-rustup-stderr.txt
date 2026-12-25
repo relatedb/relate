@@ -1,0 +1,8 @@
+info: syncing channel updates for 1.99.1-aarch64-apple-darwin
+info: latest update on 2026-10-15 for version 1.99.1 (58cf8f9c3 2026-10-13)
+info: downloading 6 components
+warn: the missing active toolchain `1.99.1-aarch64-apple-darwin` has been auto-installed
+warn: this might cause rustup commands to take longer time to finish than expected
+info: you may opt out with `RUSTUP_AUTO_INSTALL=0` or `rustup set auto-install disable`
+{"fields":{"code":"advisory-not-detected","graphs":[],"labels":[{"column":13,"line":32,"message":"no crate matched advisory criteria","span":"RUSTSEC-2024-0436"},{"column":43,"line":32,"message":"ignore reason","span":"paste is a compile-time proc-macro reached only through the optional vortex feature (vortex-array); upstream is unmaintained and no fixed release exists, so this entry is re-triaged at expiry or dropped when vortex moves off paste"}],"message":"advisory was not encountered","severity":"warning"},"type":"diagnostic"}
+{"fields":{"advisories":{"errors":0,"helps":0,"notes":10,"warnings":1}},"type":"summary"}
