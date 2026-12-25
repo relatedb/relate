@@ -25,6 +25,9 @@ on:
       - "**/.cargo/**"
       - deny.toml
       - scripts/install-cargo-deny.sh
+      - scripts/advisories_new.py
+      - scripts/tests/test_advisories_new.py
+      - scripts/tests/test_advisories_new_scan.py
       - scripts/tests/test_cargo_deny_sources.sh
       - scripts/tests/lib/tap.sh
       - .github/workflows/cargo-deny.yml
@@ -107,15 +110,34 @@ jobs:
     name: cargo deny check advisories (introduced by this change)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
+      # cargo-deny runs `cargo metadata`, which resolves rust-toolchain.toml.
+      # The runner has no 1.99.1, and rustup's auto-install notices came out
+      # on the stream the JSON diagnostics use, failing every scan that got
+      # past the unchanged-lock early return. The scan now runs with
+      # auto-install off (scripts/advisories_new.py), so the toolchain is
+      # installed here, once, before it.
+      - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1
+        with:
+          toolchain: '1.99.1'
+
       - name: Install the pinned cargo-deny
         run: bash scripts/install-cargo-deny.sh
+
+      # The gate proves its scan path: a scratch lock change that adds a
+      # crate with a known advisory must go red, and one that adds a clean
+      # crate must be scanned and pass. RELATE_REQUIRE_TOOLS makes a missing
+      # tool or an unreachable network a failure, never a skip.
+      - name: The scan path runs (seeded red and control)
+        env:
+          RELATE_REQUIRE_TOOLS: "1"
+        run: python3 scripts/tests/test_advisories_new_scan.py
 
       # Fails only on an advisory that hits a package this PR adds or whose
       # version it changes against the merge-base Cargo.lock; an older

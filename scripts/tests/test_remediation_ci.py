@@ -43,7 +43,7 @@ class CiRemediation(unittest.TestCase):
 
     def test_introduced_advisory_prints_the_block(self):
         src = text("scripts/advisories_new.py")
-        for part in ("advisory introduced by this change) failed", "ADR-0989", "How to fix:", "Escalate when:"):
+        for part in ("remediation.emit(", "cargo deny (advisory introduced by this change)", "ADR-0989", "no fixed version exists: ask the human driver"):
             self.assertIn(part, src)
 
     def test_each_advisory_scanner_prints_the_block(self):
