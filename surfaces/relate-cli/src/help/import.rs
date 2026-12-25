@@ -1,7 +1,7 @@
 //! The `import` command help page: the shared synopsis plus its flags.
 
 /// The `import` synopsis, shared by its help page and its usage errors.
-pub(super) const IMPORT_USAGE: &str = "Usage: relate import --database PATH --nodes TAG=FILE[,FILE...] [--nodes ...] [--relationships TYPE=FILE[,FILE...] ...] [--on-error fail|skip] [--null TEXT] [--graph-type] [--check] [--json] [--pretty] [--max-rows N]";
+pub(super) const IMPORT_USAGE: &str = "Usage: relate import --database PATH --nodes TAG=FILE[,FILE...] [--nodes ...] [--relationships TYPE=FILE[,FILE...] ...] [--on-error fail|skip] [--id-type string|int] [--null TEXT] [--graph-type] [--check] [--json] [--pretty] [--max-rows N]";
 
 pub(super) fn import_help() -> String {
     format!(
@@ -19,6 +19,8 @@ streaming pass and exits. The store opens with a clean WAL.
                           Relationship files; TYPE is the relationship type; repeatable
   --on-error fail|skip    fail (default): stop at the first bad row; skip: record it
                           in the report and continue
+  --id-type string|int    The id type of every id group whose header names none (integer and
+                          long also read as int; actual is refused); unset, it is detected
   --null TEXT             A CSV cell equal to TEXT is a null (e.g. --null null); an
                           empty cell is always null
   --graph-type            Install a graph type derived from the headers: the id column is
@@ -34,7 +36,11 @@ append [] for an array, `;`-separated; `loc:point` for a point, each cell a Cyph
 \"{{x: 1.5, y: 2.0}}\" or \"{{longitude: 12.5, latitude: 55.5, crs: 'wgs-84'}}\" (quote it, it holds
 a comma), `loc:point[]` is `;`-separated maps; {}; \"emb:vector{{dimensions:3}}\" for a vector: {}; the coordinates
 are `;`-separated in CSV, a Parquet list is read directly). Parquet dates and timestamps import as
-temporal values; spaces around the commas of a file list are ignored. The delimiter and untyped column types are detected. A headerless
+temporal values; spaces around the commas of a file list are ignored. The delimiter and untyped column types are detected.
+An id column of digits is read as int, so 007 is stored as 7: write id:ID(Group){{id-type:string}}
+(or id:ID(Group):string) to keep the text, or pass --id-type string; a header wins over the flag
+for its group, and a group declared on one file needs the same type on its other files. :START_ID and :END_ID take the
+type of their group's ids. A headerless
 one-column node file is the id; a headerless two-column relationship file is
 start,end. Each named id column also gets a uniqueness constraint per label, its range index the owned index
 (an id shared by several id groups keeps a plain range index).
@@ -78,6 +84,7 @@ mod tests {
             "Presigned S3 URLs work",
             "vector{dimensions:3}",
             "uses=Count",
+            "id:ID(Group){id-type:string}",
         ] {
             assert!(help.contains(present), "{present:?} missing:\n{help}");
         }
