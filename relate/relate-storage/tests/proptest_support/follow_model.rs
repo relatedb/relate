@@ -83,7 +83,6 @@
 
 use std::sync::Arc;
 
-use relate_executor::RedoOp;
 use relate_storage::{Vfs, Wal, WalCatchUp};
 
 use super::wal_model::{op_digest, segment_count, KillHistory, WalModelState};
@@ -93,20 +92,6 @@ use super::wal_model::{op_digest, segment_count, KillHistory, WalModelState};
 /// integration test. If the engine's bound changes on purpose, change both
 /// (with the ADR that moved it); never raise this to make a run pass.
 pub const FOLLOW_BATCH_RECORDS: usize = 1024;
-
-/// The largest `AppendMany` run: past the follow bound, so one backlog needs
-/// more than one poll.
-pub const MAX_APPEND_MANY: usize = 1500;
-
-/// The ops of one `AppendMany` commit: one small node create, keyed by the
-/// commit's LSN so no two commits carry the same digest.
-pub fn many_ops(lsn: u64) -> Vec<RedoOp> {
-    vec![RedoOp::CreateNode {
-        id: i64::try_from(lsn).expect("a test LSN fits an i64"),
-        labels: Default::default(),
-        properties: Default::default(),
-    }]
-}
 
 /// The storage error text a poll over the leftover segment fails with.
 const PINNED_POLL_ERROR: &str = "non-increasing or unsupported WAL commit timestamp";

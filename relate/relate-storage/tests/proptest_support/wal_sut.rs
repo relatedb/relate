@@ -14,10 +14,11 @@ use relate_test_support::crash_vfs::{
     crash_image, CrashImage, CrashPolicy, CrashState, CrashVfs, EntryDurability, Persistence,
 };
 
-use super::follow_model::{many_ops, FollowerSut};
+use super::follow_model::FollowerSut;
 use super::open_pins::{run_killed_open, KilledOpenRun, LayoutVerdict, LitterVerdict, OpenVerdict};
 use super::wal_model::{
-    canonical_wal_state, KilledStep, WalModelState, WalReferenceModel, WalTransition, OPEN_CALLS,
+    canonical_wal_state, many_ops, KilledStep, WalModelState, WalReferenceModel, WalTransition,
+    OPEN_CALLS,
 };
 use super::WAL_PREFIX;
 

@@ -129,8 +129,22 @@ use proptest_state_machine::ReferenceStateMachine;
 use relate_executor::RedoOp;
 use relate_storage::{Vfs, Wal};
 
-use super::follow_model::{many_ops, Delivered, FOLLOW_BATCH_RECORDS, MAX_APPEND_MANY};
+use super::follow_model::{Delivered, FOLLOW_BATCH_RECORDS};
 use super::{encode_ops, redo_op_sequence};
+
+/// The largest `AppendMany` run: past the follow bound, so one backlog needs
+/// more than one poll.
+pub const MAX_APPEND_MANY: usize = 1500;
+
+/// The ops of one `AppendMany` commit: one small node create, keyed by the
+/// commit's LSN so no two commits carry the same digest.
+pub fn many_ops(lsn: u64) -> Vec<RedoOp> {
+    vec![RedoOp::CreateNode {
+        id: i64::try_from(lsn).expect("a test LSN fits an i64"),
+        labels: Default::default(),
+        properties: Default::default(),
+    }]
+}
 
 /// One step in a modelled WAL run.
 #[derive(Clone, Debug)]
