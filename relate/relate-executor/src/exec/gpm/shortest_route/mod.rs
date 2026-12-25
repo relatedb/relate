@@ -86,9 +86,6 @@ pub(crate) struct RouteCaches {
     /// clause: the fact the clause's PROFILE record reports as its rung. It
     /// lives with the clause's caches, so a nested evaluation's own routes
     /// can never mark the enclosing clause.
-    /// Clause-hoisted QPP static interior label bitmap keyed by the QPP's
-    /// `RelPattern` AST address, avoiding per-input-row label-set table scans.
-    pub(super) qpp_interior_bitmap: RefCell<Option<Box<CachedQppBitmap>>>,
     served: Cell<bool>,
 }
 

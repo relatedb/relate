@@ -143,19 +143,11 @@ impl<'a> QppSearch<'a> {
         });
         let interior_bitmap = (!filters.is_unconstrained())
             .then(|| {
-                let key = std::ptr::from_ref(rel) as usize;
-                let mut slot = caches.qpp_interior_bitmap.borrow_mut();
-                if let Some(entry) = slot.as_deref() {
-                    if entry.key == key {
-                        return entry.bitmap.clone();
-                    }
-                }
-                let compiled = filters.static_label_bitmap(ctx.graph);
-                *slot = Some(Box::new(super::CachedQppBitmap {
-                    key,
-                    bitmap: compiled.clone(),
-                }));
-                compiled
+                caches
+                    .ends
+                    .qpp_bitmap_or_init(std::ptr::from_ref(rel) as usize, || {
+                        filters.static_label_bitmap(ctx.graph)
+                    })
             })
             .flatten();
         let edges = filters.edge_admission(ctx, row, caches.next_admission_id());

@@ -51,44 +51,86 @@ enum Slot {
     Listed(Vec<NodeId>),
 }
 
-/// One endpoint's filtered listing, computed at most once per clause: a
-/// side that does not read the row filters once, not once per row.
-pub(crate) struct SideCell(RefCell<Slot>);
+/// Which endpoint side a [`EndFilterCache`] lookup addresses.
+#[derive(Clone, Copy)]
+pub(crate) enum SideCell {
+    Start,
+    End,
+}
 
-impl Default for SideCell {
+struct EndFilterSlots {
+    start: Slot,
+    end: Slot,
+    qpp_bitmap: Option<Box<super::CachedQppBitmap>>,
+}
+
+impl Default for EndFilterSlots {
     fn default() -> Self {
-        Self(RefCell::new(Slot::Unknown))
+        Self {
+            start: Slot::Unknown,
+            end: Slot::Unknown,
+            qpp_bitmap: None,
+        }
     }
 }
 
-impl SideCell {
-    /// The cell's listing: the stored answer, or `scan`'s, stored. `None`
-    /// is "unlisted".
+/// The filtered sides of one clause's pattern, shared by its input rows,
+/// together with the clause-hoisted QPP interior label bitmap (sharing one
+/// `RefCell` so `RouteCaches` keeps its exact byte size).
+#[derive(Default)]
+pub(crate) struct EndFilterCache(RefCell<EndFilterSlots>);
+
+impl EndFilterCache {
     fn listed(
         &self,
+        side: SideCell,
         scan: impl FnOnce() -> Result<Option<Vec<NodeId>>>,
     ) -> Result<Option<Vec<NodeId>>> {
-        match &*self.0.borrow() {
-            Slot::Unknown => {}
-            Slot::Unlisted => return Ok(None),
-            Slot::Listed(ids) => return Ok(Some(ids.clone())),
+        {
+            let slots = self.0.borrow();
+            let slot = match side {
+                SideCell::Start => &slots.start,
+                SideCell::End => &slots.end,
+            };
+            match slot {
+                Slot::Unknown => {}
+                Slot::Unlisted => return Ok(None),
+                Slot::Listed(ids) => return Ok(Some(ids.clone())),
+            }
         }
         let ids = scan()?;
-        *self.0.borrow_mut() = match &ids {
+        let mut slots = self.0.borrow_mut();
+        let slot = match side {
+            SideCell::Start => &mut slots.start,
+            SideCell::End => &mut slots.end,
+        };
+        *slot = match &ids {
             Some(ids) => Slot::Listed(ids.clone()),
             None => Slot::Unlisted,
         };
         Ok(ids)
     }
-}
 
-/// The filtered sides of one clause's pattern, shared by its input rows.
-/// Lives in the pattern's tier state beside the reach cache (so it never
-/// spans a write).
-#[derive(Default)]
-pub(crate) struct EndFilterCache {
-    pub(super) start: SideCell,
-    pub(super) end: SideCell,
+    pub(super) fn qpp_bitmap_or_init(
+        &self,
+        key: usize,
+        compile: impl FnOnce() -> Option<crate::graph::LabelSetBitmap>,
+    ) -> Option<crate::graph::LabelSetBitmap> {
+        {
+            let slots = self.0.borrow();
+            if let Some(entry) = slots.qpp_bitmap.as_deref() {
+                if entry.key == key {
+                    return entry.bitmap.clone();
+                }
+            }
+        }
+        let compiled = compile();
+        self.0.borrow_mut().qpp_bitmap = Some(Box::new(super::CachedQppBitmap {
+            key,
+            bitmap: compiled.clone(),
+        }));
+        compiled
+    }
 }
 
 impl Route<'_> {
@@ -97,12 +139,12 @@ impl Route<'_> {
     /// `None` (the side stays unlisted, the fan handles it) when there is
     /// nothing to filter by, more than [`SEEK_PAIR_LIMIT`] nodes match, a
     /// conjunct raises, or the side reads the input row. `cell` is the
-    /// side's own cache cell.
+    /// side's own cache slot.
     pub(super) fn filtered_side(
         &self,
         np: &NodePattern,
         class: NodeBinding<'_>,
-        cell: &SideCell,
+        cell: SideCell,
     ) -> Result<Option<Side>> {
         let Binding::Unbound(v) = class else {
             return Ok(None);
@@ -121,8 +163,10 @@ impl Route<'_> {
         if usable.is_empty() {
             return Ok(None);
         }
-        Ok(cell
-            .listed(|| self.scan_matches(np, &usable))?
+        Ok(self
+            .caches
+            .ends
+            .listed(cell, || self.scan_matches(np, &usable))?
             .map(Side::Many))
     }
 

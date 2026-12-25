@@ -324,10 +324,9 @@ impl Route<'_> {
         // `SEEK_PAIR_LIMIT`, and a bigger match is [`Probed::Over`] — its
         // list is built only where both sides are over (below).
         // [`Probed::Scan`] is territory the fan answers itself.
-        let side_caches = &self.caches.ends;
         let probed = (
-            self.probe(start, &side_caches.start)?,
-            self.probe(end, &side_caches.end)?,
+            self.probe(start, SideCell::Start)?,
+            self.probe(end, SideCell::End)?,
         );
         let anchor = match probed {
             // Both past the bound: the fan runs from the shorter side,
@@ -488,7 +487,7 @@ impl Route<'_> {
     /// seek) is seeked through the capped funnel — the scan stops at the first match past
     /// [`SEEK_PAIR_LIMIT`], so a non-selective map never materializes
     /// every match to learn the pair product is over the bound.
-    fn probe(&self, np: &NodePattern, cell: &SideCell) -> Result<Probed> {
+    fn probe(&self, np: &NodePattern, cell: SideCell) -> Result<Probed> {
         let class = binding(np, self.row);
         // The classification's one table ([`admitted`]), read here as the
         // sides it already answers — a row-bound endpoint is one node, a
@@ -531,7 +530,7 @@ impl Route<'_> {
         &self,
         np: &NodePattern,
         class: NodeBinding<'_>,
-        cell: &SideCell,
+        cell: SideCell,
         props_ready: bool,
     ) -> Result<Probed> {
         Ok(self
