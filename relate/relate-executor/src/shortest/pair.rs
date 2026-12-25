@@ -263,15 +263,15 @@ impl<'s, 'a, 'g> Side<'s, 'a, 'g> {
         origin: NodeId,
         q: &'s mut VecDeque<(NodeId, u32)>,
         mut tree: TreeView<'s>,
-    ) -> Self {
+    ) -> Result<Self> {
         q.push_back((origin, 0));
-        tree.insert_root(origin);
-        Self {
+        tree.insert_root(origin)?;
+        Ok(Self {
             search,
             q,
             tree,
             frontier_edges: FrontierEdges::default(),
-        }
+        })
     }
 
     /// Depth of the layer to expand next.
@@ -463,8 +463,8 @@ fn bidir_drive<T>(
             front_tree,
             back_tree,
         } = scratch.prepare_bidir(span, allow_dense);
-        let mut front = Side::new(s.clone(), start, front_q, front_tree);
-        let mut back = Side::new(s.reversed(), end, back_q, back_tree);
+        let mut front = Side::new(s.clone(), start, front_q, front_tree)?;
+        let mut back = Side::new(s.reversed(), end, back_q, back_tree)?;
         let mut best: Option<Meet> = None;
         // Every layer below both heads is finished, so some split of every
         // trail of length ≤ df + db was already checked as a meet. With start

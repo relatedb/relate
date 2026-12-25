@@ -38,28 +38,11 @@ pub struct KnownUncharged {
 }
 
 /// The shrink-only list. Do not add to it.
-pub const KNOWN_UNCHARGED: &[KnownUncharged] = &[
-    KnownUncharged {
-        case: CaseId::ShortestPath,
-        ticket: "REL8-4362",
-        reason: "the meter falls from 192,546 B to 546 B while the real peak grows 15.7x",
-    },
-    KnownUncharged {
-        case: CaseId::IndexBuild,
-        ticket: "REL8-4363",
-        reason: "the index build retains in proportion to the rows and charges nothing as it grows",
-    },
-    KnownUncharged {
-        case: CaseId::ListComprehension,
-        ticket: "REL8-4364",
-        reason: "the comprehension's result list is retained and its meter stays at 104 B",
-    },
-    KnownUncharged {
-        case: CaseId::ReduceList,
-        ticket: "REL8-4365",
-        reason: "the reduced list is retained and its meter stays at 104 B",
-    },
-];
+pub const KNOWN_UNCHARGED: &[KnownUncharged] = &[KnownUncharged {
+    case: CaseId::IndexBuild,
+    ticket: "REL8-4363",
+    reason: "the index build retains in proportion to the rows and charges nothing as it grows",
+}];
 
 /// One Breaker's figures at `BASE` and `LARGE`.
 #[derive(Clone, Copy)]
