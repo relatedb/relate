@@ -270,216 +270,66 @@ impl Graph {
     }
 
     pub fn set_property_node(&self, id: NodeId, key: &str, value: Value) -> Result<()> {
-        // A value the record cannot carry is refused before anything is
-        // touched: a replayed or defaulted edit is persisted input.
-        crate::props::ensure_value_survives_stored_form(format_args!("node {id}"), key, &value)?;
-        if !self.node_exists(id) {
-            // No live entity: there is nothing to edit or to hand off.
-            return Ok(());
-        }
-        let before = self.node_slot_account(id);
-        // ADR-0439: capture the before-image only when a uniqueness
-        // constraint reads this key; a SET of an unconstrained property
-        // cannot change any tuple, so it skips the map entirely. The map's
-        // scope is the only source of that answer.
-        let keys = self.tracked_node_key_edit(id, key);
-        let mut n = self
-            .cow_node(id)
-            .expect("a live node has a copy-on-write version");
-        // ADR-0687's property-edit rule: report the key the edit touched
-        // beside the node's labels — the (label, key) equality and range
-        // cardinalities a seek consult read. A set interns its key; a removal
-        // resolves the id without minting and reports it only when the live
-        // version carried the key, so a `SET n.k = null` for a key the node
-        // never had changes nothing and stamps nothing.
-        let key_id = if value.is_null() {
-            self.interner
-                .key_id(key)
-                .filter(|&kid| n.props.view().get(kid).is_some())
-        } else {
-            Some(self.interner.intern_key(key))
-        };
-        self.note_changed_keys(key_id);
-        self.note_changed_labels(n.label_ids(&self.interner).iter().copied());
-        // ADR-0864: the key's shape on the row before the edit; the edit's
-        // own shape follows it into the counts once the edit is applied.
-        let shape_before = key_id
-            .and_then(|kid| n.props.view().get(kid))
-            .and_then(|v| ValueShape::of_value(&v.to_owned()));
-        let shape_after = ValueShape::of_value(&value);
-        let (op, props_set) = if value.is_null() {
-            if let Some(kid) = key_id {
-                n.props.remove(kid);
-            }
-            (RedoOp::remove_node_prop(id, key.to_string()), 0i64)
-        } else {
-            n.props
-                .set(key_id.expect("a set interns its key id"), value.clone());
-            (RedoOp::set_node_prop(id, key.to_string(), value.clone()), 1)
-        };
-        // The edited live view is in hand: hand it to the map before it
-        // moves into the version chain, never re-read it from the map.
-        self.finish_node_edit(keys, Some(&n));
-        self.put_node(id, n);
-        if let Some(kid) = key_id {
-            self.node_prop_changed(kid, shape_before, shape_after);
-        }
-        self.bump_stats(|s| s.properties_set += props_set);
-        self.push_redo(op);
-        self.mark_node_dirty(id);
-        // Dirty-mark only after the new version is installed — the ADR-0185
-        // invariant: `index_add` marks every (label, key) pair the installed
-        // version carries; a removal leaves stale postings, which the
-        // residual re-verification filters.
-        self.index_add(id);
-        // ADR-0781: dirty-mark only cached node fulltext slots covering this
-        // property, strictly after install; skip on a no-op property removal
-        // (`key_id.is_none()`).
-        if key_id.is_some() {
-            self.fulltext_note_node_write(id, FulltextWriteScope::Property(key));
-        }
-        self.charge_node_after_edit(id, before);
-        Ok(())
+        self.apply_node_prop_edits(id, [(key.to_string(), value)])
     }
 
     pub fn set_property_rel(&self, id: RelId, key: &str, value: Value) -> Result<()> {
-        crate::props::ensure_value_survives_stored_form(
-            format_args!("relationship {id}"),
-            key,
-            &value,
-        )?;
-        if !self.rel_exists(id) {
-            // No live entity: there is nothing to edit or to hand off.
-            return Ok(());
-        }
-        let before = self.rel_slot_account(id);
-        let keys = self.tracked_rel_key_edit(id, key);
-        let mut r = self
-            .cow_rel(id)
-            .expect("a live relationship has a copy-on-write version");
-        let old_ts = r.props.ts(&self.interner);
-        let start = r.start;
-        let end = r.end;
-        let type_id = r.type_id;
-        let xmax = self.tombstone_ts();
-        // ADR-0687's property-edit rule: the key the edit touched beside the
-        // rel type. A set interns its key; a removal resolves the id without
-        // minting and reports it only when the live version carried the key,
-        // so a `SET r.k = null` for a key the relationship never had changes
-        // nothing and stamps nothing (matching `set_property_node`).
-        let key_id = if value.is_null() {
-            self.interner
-                .key_id(key)
-                .filter(|&kid| r.props.view().get(kid).is_some())
-        } else {
-            Some(self.interner.intern_key(key))
-        };
-        // ADR-0864: the key's shape on the row before the edit; the edit's
-        // own shape follows it into the counts once the edit is applied.
-        let shape_before = key_id
-            .and_then(|kid| r.props.view().get(kid))
-            .and_then(|v| ValueShape::of_value(&v.to_owned()));
-        let shape_after = ValueShape::of_value(&value);
-        let (op, props_set) = if value.is_null() {
-            if let Some(kid) = key_id {
-                r.props.remove(kid);
-            }
-            (RedoOp::remove_rel_prop(id, key.to_string()), 0i64)
-        } else {
-            r.props
-                .set(key_id.expect("a set interns its key id"), value.clone());
-            (RedoOp::set_rel_prop(id, key.to_string(), value.clone()), 1)
-        };
-        self.note_changed_keys(key_id);
-        self.note_changed_rel_types(std::iter::once(type_id));
-        if let Some(kid) = key_id {
-            self.rel_prop_changed(kid, shape_before, shape_after);
-        }
-        let new_ts = r.props.ts(&self.interner);
-        // The edited live view is in hand: hand it to the map before it
-        // moves into the version chain, never re-read it from the map.
-        self.finish_rel_edit(keys, Some(&r));
-        self.put_rel(id, r);
-        if old_ts != new_ts {
-            // A sealed position is superseded at `xmax` (ADR-0551); the
-            // new hop lands in the delta. The sealed charge is the event's
-            // price_side terms — the one formula the admission estimate
-            // prices batches with — never a whole-tier floor walk.
-            let (out_side, in_side) = (self.out_side(), self.in_side());
-            let adj_before = out_side.floor(start) + in_side.floor(end);
-            let (sealed_refusable, sealed_spill) =
-                self.price_sealed_event(start, end, type_id, id, Supersede::Repositioned);
-            out_side.reposition(start, type_id, id, new_ts, xmax);
-            in_side.reposition(end, type_id, id, new_ts, xmax);
-            self.mark_adj_type_dirty(type_id);
-            self.charge(
-                (out_side.floor(start) + in_side.floor(end)) as i64 - adj_before as i64
-                    + sealed_refusable
-                    + sealed_spill,
-            );
-        }
-        // Dirty-mark only after the new version is installed — the
-        // ADR-0185 invariant: `rel_index_add` reads the installed version's
-        // own type and keys; a removal's key is gone from the props, and
-        // its stale postings are filtered by the residual re-verification.
-        self.rel_index_add(id);
-        // ADR-0781: dirty-mark only relationship fulltext slots covering both
-        // this type and this property, strictly after install.
-        if key_id.is_some() {
-            self.fulltext_note_write(
-                relate_model::EntityKind::Relationship,
-                &[type_id],
-                |id| self.interner.rel_type_name_arc(id),
-                FulltextWriteScope::Property(key),
-            );
-        }
-        self.bump_stats(|s| s.properties_set += props_set);
-        self.push_redo(op);
-        self.mark_rel_dirty(id);
-        self.charge_rel_after_edit(id, before);
-        Ok(())
+        self.apply_rel_prop_edits(id, [(key.to_string(), value)])
     }
 
-    /// Apply a consecutive run of property edits (sets and `Value::Null`
-    /// removals) on one node in a single copy-on-write, constraint-key,
-    /// index-dirty, and memory-accounting cycle. Replay-only seam: callers
-    /// run with recording off.
-    pub(in crate::graph) fn apply_node_prop_batch(
+    /// Apply one or more property edits (sets and `Value::Null` removals) on
+    /// one node in a single copy-on-write, constraint-key, index-dirty, and
+    /// memory-accounting cycle.
+    pub(in crate::graph) fn apply_node_prop_edits(
         &self,
         id: NodeId,
-        edits: Vec<(String, Value)>,
+        edits: impl IntoIterator<Item = (String, Value)>,
     ) -> Result<()> {
-        debug_assert!(!self.recording());
+        let edits: Vec<(String, Value)> = edits.into_iter().collect();
+        // A value the record cannot carry is refused before anything is
+        // touched: a replayed or defaulted edit is persisted input.
         for (key, value) in &edits {
             crate::props::ensure_value_survives_stored_form(format_args!("node {id}"), key, value)?;
         }
         if !self.node_exists(id) {
+            // No live entity: there is nothing to edit or to hand off.
             return Ok(());
         }
         let before = self.node_slot_account(id);
-        // Resolve existing key ids before probing the constraint-key scope
-        // so lock order stays interner shard read -> map lock.
-        let existing_kids: Vec<PropKeyId> = edits
-            .iter()
-            .filter_map(|(k, _)| self.interner.key_id(k))
-            .collect();
-        let keys = self.tracked_node_edit(id, |scope| {
-            existing_kids.iter().any(|&kid| scope.touches_node_key(kid))
-        });
+        let keys = self.tracked_node_keys_edit(id, edits.iter().map(|(k, _)| k.as_str()));
         let mut n = self
             .cow_node(id)
             .expect("a live node has a copy-on-write version");
+        let recording = self.recording();
+        let mut redo_ops = Vec::new();
         let (changed_keys, fulltext_keys, props_set) =
-            self.apply_prop_edits(&mut n.props, edits, |kid, before_s, after_s| {
-                self.node_prop_changed(kid, before_s, after_s);
+            self.apply_prop_edits(&mut n.props, edits, |kid, before_s, after_s, key, val| {
+                if let Some(kid) = kid {
+                    self.node_prop_changed(kid, before_s, after_s);
+                }
+                if recording {
+                    redo_ops.push(match val {
+                        Some(v) => RedoOp::set_node_prop(id, key.to_string(), v.clone()),
+                        None => RedoOp::remove_node_prop(id, key.to_string()),
+                    });
+                }
             });
+        // ADR-0687's property-edit rule: report touched keys beside labels.
         self.note_changed_keys(changed_keys);
         self.note_changed_labels(n.label_ids(&self.interner).iter().copied());
+        // The edited live view is in hand: hand it to the map before it moves
+        // into the version chain, never re-read it from the map.
         self.finish_node_edit(keys, Some(&n));
         self.put_node(id, n);
         self.bump_stats(|s| s.properties_set += props_set);
+        for op in redo_ops {
+            self.push_redo(op);
+        }
         self.mark_node_dirty(id);
+        // Dirty-mark only after the new version is installed (ADR-0185).
         self.index_add(id);
+        // ADR-0781: dirty-mark cached node fulltext slots strictly after
+        // install; skip on no-op property removals.
         for key in &fulltext_keys {
             self.fulltext_note_node_write(id, FulltextWriteScope::Property(key));
         }
@@ -487,16 +337,16 @@ impl Graph {
         Ok(())
     }
 
-    /// Relationship twin of [`Graph::apply_node_prop_batch`]: applies a
-    /// consecutive run of property edits on one relationship in a single
-    /// copy-on-write, constraint-key, timestamp-reposition, index-dirty, and
-    /// memory-accounting cycle.
-    pub(in crate::graph) fn apply_rel_prop_batch(
+    /// Relationship twin of [`Graph::apply_node_prop_edits`]: applies one or
+    /// more property edits on one relationship in a single copy-on-write,
+    /// constraint-key, timestamp-reposition, index-dirty, and memory-accounting
+    /// cycle.
+    pub(in crate::graph) fn apply_rel_prop_edits(
         &self,
         id: RelId,
-        edits: Vec<(String, Value)>,
+        edits: impl IntoIterator<Item = (String, Value)>,
     ) -> Result<()> {
-        debug_assert!(!self.recording());
+        let edits: Vec<(String, Value)> = edits.into_iter().collect();
         for (key, value) in &edits {
             crate::props::ensure_value_survives_stored_form(
                 format_args!("relationship {id}"),
@@ -508,22 +358,26 @@ impl Graph {
             return Ok(());
         }
         let before = self.rel_slot_account(id);
-        let existing_kids: Vec<PropKeyId> = edits
-            .iter()
-            .filter_map(|(k, _)| self.interner.key_id(k))
-            .collect();
-        let keys = self.tracked_rel_edit(id, |scope| {
-            existing_kids.iter().any(|&kid| scope.touches_rel_key(kid))
-        });
+        let keys = self.tracked_rel_keys_edit(id, edits.iter().map(|(k, _)| k.as_str()));
         let mut r = self
             .cow_rel(id)
             .expect("a live relationship has a copy-on-write version");
         let old_ts = r.props.ts(&self.interner);
         let (start, end, type_id) = (r.start, r.end, r.type_id);
         let xmax = self.tombstone_ts();
+        let recording = self.recording();
+        let mut redo_ops = Vec::new();
         let (changed_keys, fulltext_keys, props_set) =
-            self.apply_prop_edits(&mut r.props, edits, |kid, before_s, after_s| {
-                self.rel_prop_changed(kid, before_s, after_s);
+            self.apply_prop_edits(&mut r.props, edits, |kid, before_s, after_s, key, val| {
+                if let Some(kid) = kid {
+                    self.rel_prop_changed(kid, before_s, after_s);
+                }
+                if recording {
+                    redo_ops.push(match val {
+                        Some(v) => RedoOp::set_rel_prop(id, key.to_string(), v.clone()),
+                        None => RedoOp::remove_rel_prop(id, key.to_string()),
+                    });
+                }
             });
         self.note_changed_keys(changed_keys);
         self.note_changed_rel_types(std::iter::once(type_id));
@@ -531,6 +385,8 @@ impl Graph {
         self.finish_rel_edit(keys, Some(&r));
         self.put_rel(id, r);
         if old_ts != new_ts {
+            // A sealed position is superseded at `xmax` (ADR-0551); the
+            // new hop lands in the delta.
             let (out_side, in_side) = (self.out_side(), self.in_side());
             let adj_before = out_side.floor(start) + in_side.floor(end);
             let (sealed_refusable, sealed_spill) =
@@ -554,6 +410,9 @@ impl Graph {
             );
         }
         self.bump_stats(|s| s.properties_set += props_set);
+        for op in redo_ops {
+            self.push_redo(op);
+        }
         self.mark_rel_dirty(id);
         self.charge_rel_after_edit(id, before);
         Ok(())
@@ -563,7 +422,13 @@ impl Graph {
         &self,
         props: &mut crate::store::CompactProps,
         edits: Vec<(String, Value)>,
-        mut on_change: impl FnMut(PropKeyId, Option<ValueShape>, Option<ValueShape>),
+        mut on_edit: impl FnMut(
+            Option<PropKeyId>,
+            Option<ValueShape>,
+            Option<ValueShape>,
+            &str,
+            Option<&Value>,
+        ),
     ) -> (Vec<PropKeyId>, Vec<String>, i64) {
         let mut changed_keys = Vec::with_capacity(edits.len());
         let mut fulltext_keys = Vec::with_capacity(edits.len());
@@ -584,12 +449,13 @@ impl Graph {
                 if let Some(kid) = key_id {
                     props.remove(kid);
                 }
+                on_edit(key_id, shape_before, shape_after, &key, None);
             } else {
+                on_edit(key_id, shape_before, shape_after, &key, Some(&value));
                 props.set(key_id.expect("a set interns its key id"), value);
                 props_set += 1;
             }
             if let Some(kid) = key_id {
-                on_change(kid, shape_before, shape_after);
                 changed_keys.push(kid);
                 fulltext_keys.push(key);
             }

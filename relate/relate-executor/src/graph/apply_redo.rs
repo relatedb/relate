@@ -141,21 +141,21 @@ impl Graph {
                     deleted.push(id);
                     touched_rels.push(id);
                 }
-                RedoOp::SetNodeProp { id, key, value } => {
-                    self.apply_node_prop_run(id, key, value, &mut iter)?;
-                    touched_nodes.push(id);
-                }
-                RedoOp::RemoveNodeProp { id, key } => {
-                    self.apply_node_prop_run(id, key, Value::Null, &mut iter)?;
-                    touched_nodes.push(id);
-                }
-                RedoOp::SetRelProp { id, key, value } => {
-                    self.apply_rel_prop_run(id, key, value, &mut iter)?;
-                    touched_rels.push(id);
-                }
-                RedoOp::RemoveRelProp { id, key } => {
-                    self.apply_rel_prop_run(id, key, Value::Null, &mut iter)?;
-                    touched_rels.push(id);
+                op @ (RedoOp::SetNodeProp { .. }
+                | RedoOp::RemoveNodeProp { .. }
+                | RedoOp::SetRelProp { .. }
+                | RedoOp::RemoveRelProp { .. }) => {
+                    let (target, batch) = drain_prop_run(op, &mut iter);
+                    match target {
+                        PropTarget::Node(id) => {
+                            self.apply_node_prop_edits(id, batch)?;
+                            touched_nodes.push(id);
+                        }
+                        PropTarget::Rel(id) => {
+                            self.apply_rel_prop_edits(id, batch)?;
+                            touched_rels.push(id);
+                        }
+                    }
                 }
                 RedoOp::AddLabels { id, labels } => {
                     self.add_labels(id, &labels);
@@ -313,89 +313,50 @@ impl Graph {
         );
         pin_result
     }
+}
 
-    fn apply_node_prop_run(
-        &self,
-        id: NodeId,
-        first_key: String,
-        first_value: Value,
-        iter: &mut std::iter::Peekable<std::vec::IntoIter<RedoOp>>,
-    ) -> Result<()> {
-        match take_prop_run(
-            first_key,
-            first_value,
-            iter,
-            |op| {
-                matches!(
-                    op,
-                    RedoOp::SetNodeProp { id: next, .. } | RedoOp::RemoveNodeProp { id: next, .. }
-                    if *next == id
-                )
-            },
-            |op| match op {
-                RedoOp::SetNodeProp { key, value, .. } => (key, value),
-                RedoOp::RemoveNodeProp { key, .. } => (key, Value::Null),
-                _ => unreachable!(),
-            },
-        ) {
-            PropRun::Single(key, value) => self.set_property_node(id, &key, value),
-            PropRun::Batch(batch) => self.apply_node_prop_batch(id, batch),
-        }
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PropTarget {
+    Node(NodeId),
+    Rel(RelId),
+}
 
-    fn apply_rel_prop_run(
-        &self,
-        id: RelId,
-        first_key: String,
-        first_value: Value,
-        iter: &mut std::iter::Peekable<std::vec::IntoIter<RedoOp>>,
-    ) -> Result<()> {
-        match take_prop_run(
-            first_key,
-            first_value,
-            iter,
-            |op| {
-                matches!(
-                    op,
-                    RedoOp::SetRelProp { id: next, .. } | RedoOp::RemoveRelProp { id: next, .. }
-                    if *next == id
-                )
-            },
-            |op| match op {
-                RedoOp::SetRelProp { key, value, .. } => (key, value),
-                RedoOp::RemoveRelProp { key, .. } => (key, Value::Null),
-                _ => unreachable!(),
-            },
-        ) {
-            PropRun::Single(key, value) => self.set_property_rel(id, &key, value),
-            PropRun::Batch(batch) => self.apply_rel_prop_batch(id, batch),
+fn prop_edit_target(op: &RedoOp) -> Option<PropTarget> {
+    match op {
+        RedoOp::SetNodeProp { id, .. } | RedoOp::RemoveNodeProp { id, .. } => {
+            Some(PropTarget::Node(*id))
         }
+        RedoOp::SetRelProp { id, .. } | RedoOp::RemoveRelProp { id, .. } => {
+            Some(PropTarget::Rel(*id))
+        }
+        _ => None,
     }
 }
 
-enum PropRun {
-    Single(String, Value),
-    Batch(Vec<(String, Value)>),
+fn into_prop_edit(op: RedoOp) -> Option<(PropTarget, String, Value)> {
+    match op {
+        RedoOp::SetNodeProp { id, key, value } => Some((PropTarget::Node(id), key, value)),
+        RedoOp::RemoveNodeProp { id, key } => Some((PropTarget::Node(id), key, Value::Null)),
+        RedoOp::SetRelProp { id, key, value } => Some((PropTarget::Rel(id), key, value)),
+        RedoOp::RemoveRelProp { id, key } => Some((PropTarget::Rel(id), key, Value::Null)),
+        _ => None,
+    }
 }
 
-/// If the next op in `iter` satisfies `same_entity`, drain the whole
-/// consecutive run into `PropRun::Batch` starting with `(first_key, first_value)`.
-/// Returns `PropRun::Single` for a singleton op so the caller skips allocating a `Vec`.
-fn take_prop_run(
-    first_key: String,
-    first_value: Value,
+/// Drain `first` and every immediately following property op on the same
+/// entity into a single `(target, edits)` batch.
+fn drain_prop_run(
+    first: RedoOp,
     iter: &mut std::iter::Peekable<std::vec::IntoIter<RedoOp>>,
-    same_entity: impl Fn(&RedoOp) -> bool,
-    unpack: impl Fn(RedoOp) -> (String, Value),
-) -> PropRun {
-    if !iter.peek().is_some_and(&same_entity) {
-        return PropRun::Single(first_key, first_value);
+) -> (PropTarget, Vec<(String, Value)>) {
+    let (target, key, value) = into_prop_edit(first).expect("called on a property op");
+    let mut batch = vec![(key, value)];
+    while let Some(op) = iter.next_if(|o| prop_edit_target(o) == Some(target)) {
+        if let Some((_, k, v)) = into_prop_edit(op) {
+            batch.push((k, v));
+        }
     }
-    let mut batch = vec![(first_key, first_value)];
-    while let Some(op) = iter.next_if(&same_entity) {
-        batch.push(unpack(op));
-    }
-    PropRun::Batch(batch)
+    (target, batch)
 }
 
 #[cfg(test)]

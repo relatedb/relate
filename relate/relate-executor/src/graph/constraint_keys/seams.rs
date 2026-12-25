@@ -79,23 +79,37 @@ impl Graph {
         }
     }
 
-    /// A node property edit's tracked hand-off: the key can change a tuple
-    /// iff it is interned and the map maintains it. The interner lookup runs
+    /// A node property edit's tracked hand-off: any touched key can change a
+    /// tuple iff it is interned and the map maintains it. Interner lookups run
     /// BEFORE the scope probe takes the map lock, preserving the seam's
     /// original lock order (interner shard read, then map lock — never the
     /// reverse).
-    pub(in crate::graph) fn tracked_node_key_edit(&self, id: NodeId, key: &str) -> TrackedNodeEdit {
-        let kid = self.interner.key_id(key);
+    pub(in crate::graph) fn tracked_node_keys_edit<'a>(
+        &self,
+        id: NodeId,
+        keys: impl IntoIterator<Item = &'a str>,
+    ) -> TrackedNodeEdit {
+        let kids: Vec<_> = keys
+            .into_iter()
+            .filter_map(|k| self.interner.key_id(k))
+            .collect();
         self.tracked_node_edit(id, |scope| {
-            kid.is_some_and(|kid| scope.touches_node_key(kid))
+            kids.iter().any(|&kid| scope.touches_node_key(kid))
         })
     }
 
-    /// The relationship twin of [`Graph::tracked_node_key_edit`].
-    pub(in crate::graph) fn tracked_rel_key_edit(&self, id: RelId, key: &str) -> TrackedRelEdit {
-        let kid = self.interner.key_id(key);
+    /// The relationship twin of [`Graph::tracked_node_keys_edit`].
+    pub(in crate::graph) fn tracked_rel_keys_edit<'a>(
+        &self,
+        id: RelId,
+        keys: impl IntoIterator<Item = &'a str>,
+    ) -> TrackedRelEdit {
+        let kids: Vec<_> = keys
+            .into_iter()
+            .filter_map(|k| self.interner.key_id(k))
+            .collect();
         self.tracked_rel_edit(id, |scope| {
-            kid.is_some_and(|kid| scope.touches_rel_key(kid))
+            kids.iter().any(|&kid| scope.touches_rel_key(kid))
         })
     }
 }
