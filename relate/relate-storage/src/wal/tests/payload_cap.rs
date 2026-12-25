@@ -5,6 +5,7 @@
 //! path loudly while an overrunning length reads as the torn tail it
 //! indistinguishably is, and a stale preflight proof never writes a frame.
 
+use super::accounting::fat_record;
 use super::*;
 use relate_core::CapacityKind;
 
@@ -204,4 +205,77 @@ fn preflight_encoded_cap_check_accounts_for_stamped_header_bytes() {
         "{err}"
     );
     assert_eq!(wal.lsn, 0);
+}
+
+#[test]
+fn a_record_exactly_at_the_cap_is_written_and_one_byte_over_is_refused() {
+    // A refusal reports the length it measured, and the stamped payload (the
+    // one the cap bounds) is longer than the encoding: chase the reported
+    // length upward until the record fits, which is its exact stamped size.
+    let ops = fat_record(1_000);
+    let wal_with_cap = |cap: u64| {
+        Wal::open_with_report(Arc::new(MemoryVfs::new()), "wal", 0, cap)
+            .unwrap()
+            .0
+    };
+    let mut len = 1;
+    while let Some(err) = wal_with_cap(len).preflight_record(1, 1, &ops).err() {
+        let Error::Capacity { used, .. } = err else {
+            panic!("a capacity refusal, got {err}");
+        };
+        assert!(used > len, "the reported length exceeds the cap it broke");
+        len = used;
+    }
+
+    let mut at_cap = wal_with_cap(len);
+    assert_eq!(
+        at_cap.append_record(1, &ops).unwrap().lsn,
+        1,
+        "a payload of exactly the cap fits"
+    );
+
+    let under = wal_with_cap(len - 1);
+    let Some(err) = under.preflight_record(1, 1, &ops).err() else {
+        panic!("one byte over the cap must be refused");
+    };
+    assert!(
+        matches!(err, Error::Capacity { .. }),
+        "a typed capacity refusal, got {err}"
+    );
+}
+
+#[test]
+fn a_proof_with_the_right_timestamp_but_the_wrong_lsn_is_refused_and_writes_nothing() {
+    let mut wal = Wal::memory();
+    let proofs = wal
+        .preflight_group([
+            (
+                5,
+                EncodedOps::encode_unmetered(&[], Error::WAL_PAYLOAD_CAP_BYTES).unwrap(),
+            ),
+            (
+                6,
+                EncodedOps::encode_unmetered(&[], Error::WAL_PAYLOAD_CAP_BYTES).unwrap(),
+            ),
+        ])
+        .unwrap();
+    let mut proofs = proofs.into_iter();
+    let first = proofs.next().unwrap();
+    let second = proofs.next().unwrap();
+
+    // `second` is for lsn 2 with an advancing timestamp: only its lsn is wrong
+    // while the log is still empty.
+    assert!(wal.append_preflighted(second).is_err());
+    assert_eq!(wal.lsn, 0);
+    assert_eq!(wal.replay(0).unwrap().len(), 0);
+
+    assert_eq!(wal.append_preflighted(first).unwrap().lsn, 1);
+    assert_eq!(
+        wal.replay(0)
+            .unwrap()
+            .iter()
+            .map(|r| r.lsn)
+            .collect::<Vec<_>>(),
+        vec![1]
+    );
 }
