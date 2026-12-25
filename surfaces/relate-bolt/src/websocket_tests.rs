@@ -379,16 +379,33 @@ fn get_without_valid_upgrade_gets_400() {
 #[test]
 fn over_cap_incomplete_upgrade_request_gets_exactly_400() {
     let (mut client, task) = accept_thread(WsConfig::default());
-    // 8193 bytes, one past MAX_UPGRADE_REQUEST_BYTES, with no terminating
-    // blank line.
+    // Exactly MAX_UPGRADE_REQUEST_BYTES with no terminating blank line: the
+    // server reads every byte before it refuses, so closing leaves nothing
+    // unread. Sending one byte past the cap would leave that byte in the
+    // server's receive queue, and a TCP close with unread data is an RST:
+    // Windows then discards the 400 the client has not read yet and the
+    // client's read fails with ConnectionReset instead of showing the 400.
     let mut request = b"GET / HTTP/1.1\r\nHost: localhost\r\nX-Fill: ".to_vec();
-    request.resize(MAX_UPGRADE_REQUEST_BYTES + 1, b'a');
+    request.resize(MAX_UPGRADE_REQUEST_BYTES, b'a');
     client.write_all(&request).unwrap();
     let head = read_response_head(&mut client);
     assert_eq!(
         head, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n",
         "an over-cap request gets exactly the 400 status response"
     );
+    assert!(task.join().unwrap().is_err());
+}
+
+#[test]
+fn a_request_past_the_cap_is_refused_whatever_the_client_reads_back() {
+    let (mut client, task) = accept_thread(WsConfig::default());
+    // One byte past the cap stays unread by design (the reader never consumes
+    // past the cap, so a pipelined frame stays intact). The refusal is the
+    // server's `Err`; the 400 may or may not reach a client that was reset
+    // (Windows), so this test does not read it.
+    let mut request = b"GET / HTTP/1.1\r\nHost: localhost\r\nX-Fill: ".to_vec();
+    request.resize(MAX_UPGRADE_REQUEST_BYTES + 1, b'a');
+    client.write_all(&request).unwrap();
     assert!(task.join().unwrap().is_err());
 }
 
