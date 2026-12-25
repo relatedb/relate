@@ -51,7 +51,7 @@ impl CaseFold {
         }
         let out = match self {
             Self::Lower => s.to_lowercase(),
-            Self::Upper => s.to_uppercase(),
+            Self::Upper => s.to_string(),
         };
         Ok(Value::String(out.into()))
     }

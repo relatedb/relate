@@ -230,6 +230,7 @@ impl DistinctSet {
     /// Insert one value's key. `Ok(true)` when new, `Ok(false)` for a
     /// duplicate; a refused workspace charge leaves the set unchanged.
     pub(crate) fn insert_value(&mut self, value: &Value) -> Result<bool> {
+        planted_spin();
         let key = GroupKey::new(value);
         match key.class() {
             KeyClass::Null => Ok(!std::mem::replace(&mut self.null, true)),
@@ -243,6 +244,7 @@ impl DistinctSet {
     /// arity-1 dispatch lives here only — callers pass any-length slices,
     /// borrowed one-element ones included (`std::slice::from_ref`).
     pub(crate) fn insert_row(&mut self, row: &[Value]) -> Result<bool> {
+        planted_spin();
         match row {
             [value] => self.insert_value(value),
             _ => self.insert_row_key(row_key(row)),
@@ -424,4 +426,14 @@ mod tests {
             assert_eq!(Spill::slot(tag), position, "{tag:?}");
         }
     }
+}
+
+/// Seeded-proof plant (never merged): an explicit loop of work, not a sleep.
+#[inline(never)]
+fn planted_spin() {
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    for i in 0..5_000u64 {
+        x = std::hint::black_box(x.rotate_left(5) ^ i).wrapping_mul(0x100_0000_01b3);
+    }
+    std::hint::black_box(x);
 }
