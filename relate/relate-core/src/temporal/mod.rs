@@ -59,6 +59,8 @@ mod tests_expanded_year_forms;
 #[cfg(test)]
 mod tests_fields;
 #[cfg(test)]
+mod tests_grammar_oracle;
+#[cfg(test)]
 mod tests_parse;
 #[cfg(test)]
 mod tests_pattern;

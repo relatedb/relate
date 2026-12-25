@@ -42,8 +42,8 @@ Rows that exist but carry caveats the page repeats: [gate: Query latency] is adv
 ## 2. Claim blocks
 
 ### Parser and front end
-**Claims.** The dialect accepted is the openCypher TCK floor with `CYPHER 25` as the semantic target ([ADR-0002 accepted], [ADR-0056 accepted]). Statement text up to 4 MiB and 500 nesting levels parses without a stack overflow; one level past is refused with a typed syntax error ([ADR-0257 accepted]).
-**Backed by.** [gate: Cypher harness] (failing-id ratchet, [ADR-0661 accepted]); [gate: Fuzz smoke (planning work)] ([ADR-0978 accepted], [ADR-0984 accepted]); [gate: wasm host-stack budget] ([ADR-0982 accepted]); [gate: Identifier round trip] (hostile names through every surface); [test: relate/relate/src/tests/stack_caps.rs].
+**Claims.** The dialect accepted is the openCypher TCK floor with `CYPHER 25` as the semantic target ([ADR-0002 accepted], [ADR-0056 accepted]). Statement text up to 4 MiB and 500 nesting levels parses without a stack overflow; one level past is refused with a typed syntax error ([ADR-0257 accepted]). A temporal literal is accepted or refused as the manual's and ISO 8601's grammar says, and an accepted one reads the fields the grammar names (the year width, the month and day ranges, the offset bound).
+**Backed by.** [gate: Cypher harness] (failing-id ratchet, [ADR-0661 accepted]); [gate: Fuzz smoke (planning work)] ([ADR-0978 accepted], [ADR-0984 accepted]); [gate: wasm host-stack budget] ([ADR-0982 accepted]); [gate: Identifier round trip] (hostile names through every surface); [gate: Temporal grammar recognizer]; [test: relate/relate/src/tests/stack_caps.rs].
 **Not claimed.** Error message text (only the TCK error kind is the contract, [ADR-0003 accepted]); GQLSTATUS alignment; that the planning-work bound is wall time rather than allocations per statement byte.
 
 ### Planner and rewrites
