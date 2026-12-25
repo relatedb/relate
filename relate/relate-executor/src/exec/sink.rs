@@ -107,6 +107,11 @@ impl<'a> SinkProjection<'a> {
         &self.fields
     }
 
+    /// The `ORDER BY` key expressions in sort order.
+    pub(crate) fn order_exprs(&self) -> impl Iterator<Item = &relate_ir::Expr> + '_ {
+        self.order.exprs()
+    }
+
     fn new(graph: &ExecGraph<'_>, fields: ProjectionFields<'a>, item_names: Vec<String>) -> Self {
         let items = fields.items;
         let order_items = fields.order;

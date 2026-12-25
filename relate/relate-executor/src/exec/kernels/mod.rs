@@ -197,26 +197,34 @@ pub(crate) fn count_fold_tail_consuming(
 /// space; the ordered and distinct caps still decline (their semantics are the
 /// walker's own, the ladder's gate keeps them there).
 #[allow(clippy::too_many_arguments)]
+/// Output of [`try_match_kernel`]: either streamed directly into the caller's
+/// [`RowFold`] (`O(BATCH_ROWS)` memory) or collected into a `Vec<Row>`.
+pub(crate) enum KernelOutput {
+    Folded,
+    Rows(Vec<Row>),
+}
+
 pub(crate) fn try_match_kernel(
     ctx: ExecCtx<'_>,
     rows: &[Row],
-    optional: bool,
-    match_mode: MatchMode,
-    patterns: &[PathPattern],
-    where_clause: Option<&Expr>,
+    clause: super::ladder_facts::MatchClauseInputs<'_>,
     cap_want: Option<usize>,
     projection: Option<&super::sink::SinkProjection<'_>>,
-) -> Result<Option<(Vec<Row>, KernelRung)>> {
+    fold: Option<&dyn super::pattern_policies::RowFold>,
+) -> Result<Option<(KernelOutput, KernelRung)>> {
     if kernels_stood_down(ctx.graph.base()) {
         return Ok(None);
     }
-    if optional || rows.len() != 1 {
+    if clause.optional || rows.len() != 1 {
         return Ok(None);
     }
-    let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
+    let conjuncts = clause
+        .where_clause
+        .map(flatten_and_owned)
+        .unwrap_or_default();
     let Some(contract) = matcher::compile_in_scope(
-        patterns,
-        match_mode,
+        clause.patterns,
+        clause.match_mode,
         &rows[0],
         &conjuncts,
         ctx.value_scope(),
@@ -248,13 +256,26 @@ pub(crate) fn try_match_kernel(
     // the context's scope-constant row — the residual's name scope is
     // built from it (not from the driving row, a second copy of the same
     // constants) and the emitted rows are re-attached from it below.
-    let scope = match_scope(ctx.graph, ctx.scope_consts, patterns);
+    let scope = match_scope(ctx.graph, ctx.scope_consts, clause.patterns);
     let residual = Residual::complete(&conjuncts, &scope);
+    if let Some(fold) = fold {
+        let starts = chain_stream(ctx, chain, &residual)?;
+        super::morsel_pipeline_sink::try_morsel_match_into_fold(
+            ctx,
+            chain,
+            starts,
+            cap_want,
+            columns,
+            carry_scope,
+            fold,
+        )?;
+        return Ok(Some((KernelOutput::Folded, rung)));
+    }
     let mut out = run_rows(ctx, chain, &residual, cap_want, columns)?;
     if carry_scope {
         super::scope::carry_scope_bindings(&mut out, ctx.scope_consts);
     }
-    Ok(Some((out, rung)))
+    Ok(Some((KernelOutput::Rows(out), rung)))
 }
 
 /// The existence entry: the patterns of a plain `MATCH` span (the

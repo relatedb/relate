@@ -561,21 +561,14 @@ fn try_chain_or_kernel_rung(
     // re-judge (`declining_to_walker`): the ladder ends at it.
     let kernel = declining_to_walker(
         clause.patterns,
-        kernels::try_match_kernel(
-            ctx,
-            rows,
-            clause.optional,
-            clause.match_mode,
-            clause.patterns,
-            clause.where_clause,
-            plain_want,
-            with_projection,
-        ),
+        kernels::try_match_kernel(ctx, rows, clause, plain_want, with_projection, fold),
     )?;
     let Some((kernel_out, rung)) = kernel else {
         return Ok(None);
     };
-    emit(kernel_out)?;
+    if let kernels::KernelOutput::Rows(batch) = kernel_out {
+        emit(batch)?;
+    }
     Ok(Some(facts(MatchOperator::Rung(rung))))
 }
 

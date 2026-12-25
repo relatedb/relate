@@ -502,6 +502,28 @@ pub(crate) struct PipelineRunner<'a> {
 /// homogeneous hop into row weights before driving the pipeline.
 pub(crate) type StartWeightFn<'w> = &'w dyn Fn(&AdjReadGuards<'_>, NodeId, &WalkTallies) -> u64;
 
+/// Per-hop `NodeMemo` policy for [`PipelineRunner`].
+#[derive(Clone, Copy)]
+enum HopMemoPolicy {
+    /// Memoize every hop target (multi-seed converging walks).
+    EveryHop,
+    /// Skip memoization on hop 0 (single-seed start cannot converge across
+    /// seeds; uses batched static-label checks instead), memoize later hops.
+    SkipFirstHop,
+    /// No hop memoization (hub-split parallel workers).
+    None,
+}
+
+impl HopMemoPolicy {
+    fn for_hop(self, start_hop: usize, local_idx: usize) -> bool {
+        match self {
+            Self::EveryHop => true,
+            Self::SkipFirstHop => !(start_hop == 0 && local_idx == 0),
+            Self::None => false,
+        }
+    }
+}
+
 impl<'a> PipelineRunner<'a> {
     pub(crate) fn total_stage_bytes(k: usize, weighted: bool) -> usize {
         let mut total = 0;
@@ -521,14 +543,37 @@ impl<'a> PipelineRunner<'a> {
     }
 
     pub(crate) fn new(ctx: ExecCtx<'a>, chain: &'a Chain<'a>) -> Result<Self> {
-        Self::new_window_inner(ctx, chain, 0, chain.hops.len(), false, true)
+        Self::new_window_inner(
+            ctx,
+            chain,
+            0,
+            chain.hops.len(),
+            false,
+            HopMemoPolicy::EveryHop,
+        )
+    }
+
+    /// Construct a pipeline runner sized to `starts`: skips hop-0 `NodeMemo`
+    /// when `starts` is a single seed (no multi-seed convergence on hop 0),
+    /// using batched `filter_batch` instead.
+    pub(crate) fn new_for_starts(
+        ctx: ExecCtx<'a>,
+        chain: &'a Chain<'a>,
+        starts: &CandidateStream,
+    ) -> Result<Self> {
+        let policy = if starts.is_single_seed() {
+            HopMemoPolicy::SkipFirstHop
+        } else {
+            HopMemoPolicy::EveryHop
+        };
+        Self::new_window_inner(ctx, chain, 0, chain.hops.len(), false, policy)
     }
 
     /// Construct a pipeline runner using batched static-label checks without
     /// per-hop `NodeMemo` (used by hub-split parallel workers so large first-hop
     /// fan-outs avoid per-node memo lookups and atomic `MemoLive` contention).
     pub(crate) fn new_unmemoized(ctx: ExecCtx<'a>, chain: &'a Chain<'a>) -> Result<Self> {
-        Self::new_window_inner(ctx, chain, 0, chain.hops.len(), false, false)
+        Self::new_window_inner(ctx, chain, 0, chain.hops.len(), false, HopMemoPolicy::None)
     }
 
     /// Construct a pipeline runner over the first `prefix_hops` hops of
@@ -539,7 +584,7 @@ impl<'a> PipelineRunner<'a> {
         chain: &'a Chain<'a>,
         prefix_hops: usize,
     ) -> Result<Self> {
-        Self::new_window_inner(ctx, chain, 0, prefix_hops, false, true)
+        Self::new_window_inner(ctx, chain, 0, prefix_hops, false, HopMemoPolicy::EveryHop)
     }
 
     /// Construct a pipeline runner over `chain.hops[start_hop..start_hop + hop_count]`,
@@ -551,7 +596,14 @@ impl<'a> PipelineRunner<'a> {
         hop_count: usize,
         weighted: bool,
     ) -> Result<Self> {
-        Self::new_window_inner(ctx, chain, start_hop, hop_count, weighted, true)
+        Self::new_window_inner(
+            ctx,
+            chain,
+            start_hop,
+            hop_count,
+            weighted,
+            HopMemoPolicy::EveryHop,
+        )
     }
 
     fn new_window_inner(
@@ -560,7 +612,7 @@ impl<'a> PipelineRunner<'a> {
         start_hop: usize,
         hop_count: usize,
         weighted: bool,
-        allow_hop_memo: bool,
+        memo_policy: HopMemoPolicy,
     ) -> Result<Self> {
         let k = hop_count;
         if k == 0
@@ -581,7 +633,7 @@ impl<'a> PipelineRunner<'a> {
             && chain.hops[0].expand_into.is_none()
             && chain.hops[1].expand_into == Some(0);
         let mut hops = Vec::with_capacity(k);
-        for hop in &chain.hops[start_hop..start_hop + k] {
+        for (local_idx, hop) in chain.hops[start_hop..start_hop + k].iter().enumerate() {
             let expand_into = hop
                 .expand_into
                 .map(|slot| {
@@ -601,7 +653,7 @@ impl<'a> PipelineRunner<'a> {
                 } else {
                     PreparedNodeFilter::prepare(ctx, &hop.target)?
                 }
-            } else if allow_hop_memo && !is_two_cycle {
+            } else if memo_policy.for_hop(start_hop, local_idx) && !is_two_cycle {
                 PreparedNodeFilter::prepare_hop(ctx, &hop.target)?
             } else {
                 PreparedNodeFilter::prepare(ctx, &hop.target)?

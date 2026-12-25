@@ -19,7 +19,7 @@ use super::agg_fold::{project_ranked_row, Rank};
 use super::kernels::matcher::Chain;
 
 #[derive(Clone, Copy, Debug)]
-pub(super) enum VarSlot {
+pub(crate) enum VarSlot {
     Node(usize),
     Rel(usize),
 }

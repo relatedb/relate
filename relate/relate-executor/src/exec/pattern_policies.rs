@@ -576,6 +576,21 @@ pub(crate) trait RowFold {
         0
     }
 
+    /// Consume one [`MorselChunk`] directly without materializing a `Row` for
+    /// every candidate (e.g. key-first top-k over a morsel pipeline). Returns
+    /// `Ok(true)` when the chunk was consumed, `Ok(false)` to fall back to
+    /// per-row [`Self::offer`].
+    fn offer_morsel_chunk(
+        &self,
+        _ctx: crate::ctx::ExecCtx<'_>,
+        _chain: &super::kernels::matcher::Chain<'_>,
+        _chunk: &super::morsel_pipeline::MorselChunk,
+        _columns: &[(String, super::morsel_agg_types::VarSlot)],
+        _carry_scope: bool,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
     /// A finished container a rung built (the batch chain, the contracted
     /// kernels) offered whole. The default folds it row by row via
     /// [`fold_rows`], uncharged (an aggregation keeps its historical answer:

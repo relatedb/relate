@@ -394,6 +394,7 @@ mod temporal_week_form_signed_compact;
 mod temporal_week_form_year_width;
 mod temporal_year_digit_count;
 mod temporal_zone_id_reopen;
+mod terminal_hop_topk_plan_shape;
 mod to_integer_error_classes;
 mod to_string_java_float;
 mod to_string_path_display;

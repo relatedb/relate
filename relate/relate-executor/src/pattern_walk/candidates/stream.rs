@@ -36,6 +36,13 @@ impl CandidateStream {
         }
     }
 
+    /// Whether this stream is proven to yield at most one seed node (e.g. a
+    /// unique index seek or single id lookup), so a first-hop expansion from
+    /// it cannot converge across multiple seeds.
+    pub(crate) fn is_single_seed(&self) -> bool {
+        matches!(self, Self::Ids(ids) if ids.len() <= 1)
+    }
+
     /// Visit candidates in bounded slices of at most `chunk_size`, stopping
     /// early on `ControlFlow::Break(())`. For `AllNodes`, `IdRange`, and
     /// `LabelUnion`, bumps `count_node_reads` per emitted chunk so PROFILE Db

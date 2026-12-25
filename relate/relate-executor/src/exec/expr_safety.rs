@@ -39,6 +39,25 @@ pub(crate) fn is_bare_node_scan_of(
             .all(|predicate| where_cannot_fail(predicate, var, params))
 }
 
+/// Whether evaluating `expr` against a live entity-binding set cannot raise:
+/// the same 4-arm contract as [`cannot_fail_on`] when every bound variable is
+/// known to be a live node or relationship (e.g. a [`MorselChunk`] from the
+/// current snapshot).
+pub(crate) fn cannot_fail_over_entities(
+    expr: &Expr,
+    has_live_entity: impl Fn(&SmallName) -> bool,
+) -> bool {
+    if is_literal_expr(expr) {
+        return true;
+    }
+    match expr {
+        Expr::Variable(name) => has_live_entity(name),
+        Expr::Property { .. } => property_root_variable(expr).is_some_and(&has_live_entity),
+        Expr::Function { .. } => id_call_variable(expr).is_some_and(&has_live_entity),
+        _ => false,
+    }
+}
+
 /// Whether evaluating `expr` against `row` cannot raise: a literal, a bound
 /// variable, a property read of a node, relationship, map or null, or `id()`
 /// of a node, relationship or null. The one list the key-before-projection

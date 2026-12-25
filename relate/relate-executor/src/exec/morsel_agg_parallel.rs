@@ -738,7 +738,7 @@ fn run_morsel_agg_general_on_stream(
         None
     };
     if ran.is_none() {
-        let mut runner = PipelineRunner::new(ctx, chain)?;
+        let mut runner = PipelineRunner::new_for_starts(ctx, chain, stream)?;
         sink.set_bound_nodes(bound_nodes.to_vec());
         runner.execute_stream(stream, &chain.start, None, sink)?;
     }
