@@ -963,3 +963,5 @@ mod validation_cursor_tests;
 mod workspace_peak_tests;
 #[cfg(test)]
 mod write_stat_tests;
+#[cfg(test)]
+mod write_stats_model_tests;

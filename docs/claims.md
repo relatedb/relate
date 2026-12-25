@@ -52,8 +52,8 @@ Rows that exist but carry caveats the page repeats: [gate: Query latency] is adv
 **Not claimed.** Plan quality: latency is advisory. No translation validation; the planner may pick a slow plan that returns the right rows.
 
 ### Executor and memory
-**Claims.** Non-breaker operators keep peak memory flat as input grows 8x; every allocation that grows with input is charged to the statement meter; a statement past its limit fails with a typed capacity error without partial effect (INV-MEM-1; [ADR-0463 accepted]). The engine's equalities agree: wherever `=` decides a pair (no NaN, no `null`, no named-zone datetime), `=`, the `ORDER BY` order and the `DISTINCT`/`GROUP BY` key all call the same two values equal.
-**Backed by.** [gate: Memory flatness]; [gate: Memory meter oracle] ([ADR-0969 proposed]); [gate: Exact work counts] ([ADR-0992 accepted]); [gate: Invariant checks] ([ADR-0983 accepted]); [gate: Unchecked invariants lane]; [gate: Value equality laws]; [gate: Open churn peak RSS] (nightly, not a merge gate).
+**Claims.** Non-breaker operators keep peak memory flat as input grows 8x; every allocation that grows with input is charged to the statement meter; a statement past its limit fails with a typed capacity error without partial effect (INV-MEM-1; [ADR-0463 accepted]). A write statement's reported counters (nodes, relationships, labels, properties) equal what the store diff shows, including for writes aimed at ids the store does not hold. The engine's equalities agree: wherever `=` decides a pair (no NaN, no `null`, no named-zone datetime), `=`, the `ORDER BY` order and the `DISTINCT`/`GROUP BY` key all call the same two values equal.
+**Backed by.** [gate: Memory flatness]; [gate: Memory meter oracle] ([ADR-0969 proposed]); [gate: Exact work counts] ([ADR-0992 accepted]); [gate: Invariant checks] ([ADR-0983 accepted]); [gate: Unchecked invariants lane]; [gate: Value equality laws]; [gate: Write stats against the store diff]; [gate: Open churn peak RSS] (nightly, not a merge gate).
 **Not claimed.** A default per-statement cap; that every allocation path charges ([ADR-0555 proposed]).
 
 ### Storage, WAL and checkpoints
