@@ -154,6 +154,25 @@ Fetch first (`git fetch origin`): the ratchets compare with `origin/main`,
 and a stale base gives a wrong answer. Long runs sit under `timeout`;
 `verify-local` does it for you (`GATE_TIMEOUT`, default 900 s per gate).
 
+### What `verify-local` runs from CI's scripts and lint lanes, and what it leaves out
+
+`make verify-local` also runs the `scripts/tests` groups that CI's
+`review-scripts-test.yml` job `bats` runs, so a script-test red shows up before
+the push instead of after it: the direct Python suites, the release skeleton
+contract and the wasm judges, the whole `make test-scripts` aggregate (about
+4 minutes, which now includes `make test-ci-tool-scripts`, the six suites no
+lane ran before), `scripts/keyword_symbolic_name_probe.py`, `cargo test -p xtask`,
+`scripts/check-os-matrix.py` and the stellar-tools unittest. The five YAML-reading
+suites and `check-os-matrix` need PyYAML: without it each prints a `SKIP` line
+naming the module and the install line (CI's job has no install step; the runner
+image carries it), never a silent pass.
+
+Left out, because it needs something a laptop may not have or is not a script
+test: `bats .github/scripts/tests/` (needs `bats`), the shard-exemption base-copy
+check (needs the PR base copy of the checker), the winget manifest lane (Windows),
+`test_install_ps1.ps1` (PowerShell on Windows), and the seeded lint-policy proof in
+`ci.yml` (it runs inside `make test-scripts` as `test-workspace-lints-seeded`).
+
 ### Running the Cypher harness locally
 
 The harness is the private repo `relatedb/relate-cypher-compat-private`,

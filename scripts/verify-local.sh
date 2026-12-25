@@ -84,6 +84,42 @@ if command -v cargo-semver-checks >/dev/null 2>&1; then
 else
 	skip semver "run scripts/install-cargo-semver-checks.sh first"
 fi
+# CI's scripts job (review-scripts-test.yml), the cheap part: the direct
+# python suites, the skeleton contract and the wasm judges, then the
+# full `make test-scripts` aggregate (about 285 s measured, inside the
+# per-gate budget).
+# docs/testing/verification-gates.md ("What verify-local leaves out") names them.
+yaml_ok=0
+python3 -c 'import yaml' >/dev/null 2>&1 && yaml_ok=1
+for t in test_pr_review_digest test_non_vortex_features test_check_shard_exemptions \
+	test_ci_sample_resources test_cadence_red_streak test_check_links \
+	test_check_fuzz_lock test_spec_harness_coverage test_spec_harness_gate \
+	test_spec_harness_ids test_spec_harness_baseline; do
+	gate "$t" python3 "scripts/tests/$t.py"
+done
+for t in test_ci_gate test_ci_main_lane test_cadence_gates test_workflow_timeouts test_workflow_remediation; do
+	if [ "$yaml_ok" = 1 ]; then
+		gate "$t" python3 "scripts/tests/$t.py"
+	else
+		skip "$t" "needs PyYAML: python3 -m pip install --user pyyaml (review-scripts-test.yml has no install step: the runner image carries it)"
+	fi
+done
+gate releases-skeleton python3 scripts/compare-releases-json-skeletons.py
+if command -v node >/dev/null 2>&1; then
+	gate wasm-judges node --test surfaces/relate-wasm/tests/judges.test.mjs
+else
+	skip wasm-judges "needs node (CI runs it on the runner image's node)"
+fi
+gate test-scripts make -s test-scripts
+# The cheap parts of the lint and stellar-tools lanes (each about 25 s warm or less).
+gate keyword-probe python3 scripts/keyword_symbolic_name_probe.py --summary
+if [ "$yaml_ok" = 1 ]; then
+	gate os-matrix python3 scripts/check-os-matrix.py
+else
+	skip os-matrix "needs PyYAML: python3 -m pip install --user pyyaml (CI's runner image carries it)"
+fi
+gate xtask-tests cargo test -q -p xtask
+gate stellar-tools python3 -m unittest discover -s .agents/skills/stellar-review/tools/tests
 [ "$with_clippy" = 1 ] && gate clippy cargo clippy --workspace --all-targets --exclude relate-python -- -D warnings
 [ "$with_clippy" = 1 ] && gate clippy-python cargo clippy -p relate-python --all-targets -- -D warnings
 

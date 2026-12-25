@@ -13,6 +13,8 @@ on:
       - "surfaces/relate-wasm/tests/*.mjs"
       - "scripts/**"
       - "Makefile"
+      # Targets included from the Makefile (mk/*.mk).
+      - "mk/**"
       - "surfaces/relate-cli/tests/fixtures/releases.json"
       - "surfaces/relate-cli/tests/fixtures/extension/extensions.json"
       - "distribution/extension-packages.json"

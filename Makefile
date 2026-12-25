@@ -9,7 +9,7 @@
 # TARGET_NAME is the one spelling of that grammar (an annotation name IS
 # a target name); the guard reads it back from make's database too.
 TARGET_NAME := [a-zA-Z0-9_][a-zA-Z0-9_-]*
-ANNOTATED := $(shell sed -n 's/^\#\# \($(TARGET_NAME)\):.*/\1/p' $(MAKEFILE_LIST))
+ANNOTATED := $(shell sed -n 's/^\#\# \($(TARGET_NAME)\):.*/\1/p' $(MAKEFILE_LIST) $(wildcard mk/*.mk))
 .PHONY: $(ANNOTATED)
 
 BASELINES ?= $(CURDIR)/baselines
@@ -953,8 +953,8 @@ test-scripts: test-compare-loadtest test-install-sh test-release-dryrun test-rel
 	test-build-xcframework test-rename-residuals test-merge-test-binaries \
 	test-makefile-targets test-premerge-check test-premerge-arms \
 	test-load-perf-scripts test-perf-det-scripts test-pr-classify test-pr-review-map \
-	test-unchecked-invariants-scripts test-overfit-scripts test-overfit-lane test-loadtest-pair-inputs
-
+	test-unchecked-invariants-scripts test-overfit-scripts test-overfit-lane test-loadtest-pair-inputs test-ci-tool-scripts
+include mk/test-tools.mk
 VERSION ?= $(shell sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)
 
 ## docker: Build the relate-bolt server image (Dockerfile, ADR-0128;

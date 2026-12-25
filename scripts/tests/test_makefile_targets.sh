@@ -103,7 +103,7 @@ TARGET_LINE="^${NAME_GRAMMAR}:([[:space:]]|$)"
 # invariant. A missing Makefile or broken grep rides its own stderr
 # into the log and leaves an empty inventory for the non-empty guard
 # below.
-grep -E "$TARGET_LINE" "$MAKEFILE" \
+grep -hE "$TARGET_LINE" "$MAKEFILE" "$ROOT"/mk/*.mk \
 	| cut -d: -f1 | sort -u >"$sandbox/targets"
 
 # The annotated inventory, read back from the database's ANNOTATED
@@ -139,7 +139,7 @@ gated_diff -3 "$sandbox/annotated" "$sandbox/phony" \
 # the diffs above) reads only names that satisfy TARGET_NAME. A `## ` line
 # that is neither a `## <name>:` annotation nor a `##   ` continuation would
 # be printed by help yet never reach the inventory — report it.
-grep -E '^## ' "$MAKEFILE" \
+grep -hE '^## ' "$MAKEFILE" "$ROOT"/mk/*.mk \
 	| grep -Ev "^## ${NAME_GRAMMAR}:|^##   " >"$sandbox/help-offenders"
 must_be_empty "$sandbox/help-offenders" \
 	"every '## ' line is a target annotation or a '##   ' continuation"
@@ -174,7 +174,7 @@ if awk -v line="$TARGET_LINE" -v offenders="$sandbox/unattributed" '
 	$0 ~ line { name = $1; sub(/:.*$/, "", name); next }
 	/^[[:space:]]*$/ { next }
 	{ name = "" }
-' "$MAKEFILE" >"$sandbox/suite-runners-raw" 2>"$sandbox/scan-err"; then
+' "$MAKEFILE" "$ROOT"/mk/*.mk >"$sandbox/suite-runners-raw" 2>"$sandbox/scan-err"; then
 	tap_ok "the suite-runner scan ran"
 else
 	tap_not_ok "the suite-runner scan ran ($(head -n 1 "$sandbox/scan-err" 2>/dev/null))"
