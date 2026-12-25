@@ -320,6 +320,10 @@ pub(crate) struct Search<'a, 'g> {
     /// quantified path patterns carrying inner node labels or predicates).
     /// `None` admits every interior node without overhead.
     pub interior: Option<Rc<dyn Fn(NodeId) -> Result<bool> + 'a>>,
+    /// Pre-compiled static-label bitmap equivalent of `interior` when every
+    /// interior node guard is a pure static-label check, allowing `grow` to
+    /// probe labels in O(1) under a per-morsel [`crate::graph::NodeReadGuard`].
+    pub interior_bitmap: Option<crate::graph::LabelSetBitmap>,
     /// Optional admission for the relationships the searches follow
     /// (ADR-0776): an inline rel `WHERE` or property map, or a lowered
     /// universal clause fold, the route compiled once. `None` admits

@@ -190,13 +190,18 @@ impl<'a> Route<'a> {
             }
         }
         let growth = shape.growth();
-        let (qpp_filters, interior, edges) = match shape.qpp_inner.as_ref() {
+        let (qpp_filters, interior, interior_bitmap, edges) = match shape.qpp_inner.as_ref() {
             Some(inner) => {
                 let prepared =
                     super::qpp_filter::QppSearch::prepare(ctx, inner, shape.rel, row, caches);
-                (Some(prepared.filters), prepared.interior, prepared.edges)
+                (
+                    Some(prepared.filters),
+                    prepared.interior,
+                    prepared.interior_bitmap,
+                    prepared.edges,
+                )
             }
-            None => (None, None, None),
+            None => (None, None, None, None),
         };
         let rel = shape.rel;
         let search = Search {
@@ -212,6 +217,7 @@ impl<'a> Route<'a> {
             scratch: Default::default(),
             bfs: Some(&caches.bfs),
             interior,
+            interior_bitmap,
             rels: prepared.admission,
             edges,
             is_reversed: false,

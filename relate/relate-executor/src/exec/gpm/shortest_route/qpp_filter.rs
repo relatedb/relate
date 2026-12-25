@@ -93,6 +93,16 @@ impl<'a> InnerNodeFilter<'a> {
         )
     }
 
+    fn static_label_bitmap(&self, graph: &ExecGraph<'_>) -> Option<crate::graph::LabelSetBitmap> {
+        match self {
+            Self::Fast {
+                labels,
+                bytecode: None,
+            } => Some(labels.to_bitmap(graph)),
+            _ => None,
+        }
+    }
+
     fn admits(&self, ctx: ExecCtx<'_>, id: NodeId, row: &Row) -> Result<bool> {
         match self {
             Self::Fast { labels, bytecode } => {
@@ -114,6 +124,7 @@ impl<'a> InnerNodeFilter<'a> {
 pub(super) struct QppSearch<'a> {
     pub(super) filters: Rc<QppFilters<'a>>,
     pub(super) interior: Option<Rc<dyn Fn(NodeId) -> Result<bool> + 'a>>,
+    pub(super) interior_bitmap: Option<crate::graph::LabelSetBitmap>,
     pub(super) edges: Option<EdgeAdmission<'a>>,
 }
 
@@ -130,10 +141,14 @@ impl<'a> QppSearch<'a> {
             let f = Rc::clone(&filters);
             super::memoised_verdicts(move |id: NodeId| f.admits_node(ctx, id, row))
         });
+        let interior_bitmap = (!filters.is_unconstrained())
+            .then(|| filters.static_label_bitmap(ctx.graph))
+            .flatten();
         let edges = filters.edge_admission(ctx, row, caches.next_admission_id());
         Self {
             filters,
             interior,
+            interior_bitmap,
             edges,
         }
     }
@@ -222,6 +237,15 @@ impl<'a> QppFilters<'a> {
     /// Whether a single interior node satisfies both the inner head and inner
     /// tail filters (an interior node serves as the tail of the incoming hop
     /// and the head of the outgoing hop).
+    pub(super) fn static_label_bitmap(
+        &self,
+        graph: &ExecGraph<'_>,
+    ) -> Option<crate::graph::LabelSetBitmap> {
+        let head = self.head.static_label_bitmap(graph)?;
+        let tail = self.tail.static_label_bitmap(graph)?;
+        Some(head.intersect(&tail, graph.base().interner()))
+    }
+
     pub(super) fn admits_node(&self, ctx: ExecCtx<'_>, id: NodeId, row: &Row) -> Result<bool> {
         self.admits_pair(ctx, id, id, row)
     }

@@ -147,6 +147,11 @@ impl Interner {
         self.label_sets.get(ids)
     }
 
+    /// Number of distinct interned label sets currently in the table.
+    pub(crate) fn label_set_count(&self) -> usize {
+        self.label_sets.len()
+    }
+
     /// The sorted label ids of `set`.
     pub(crate) fn label_set_ids(&self, set: LabelSetId) -> &[LabelId] {
         self.label_sets.ids(set)

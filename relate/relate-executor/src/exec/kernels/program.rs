@@ -192,6 +192,16 @@ impl InternedLabels<'_> {
         })
     }
 
+    /// Compile this label requirement into a [`crate::graph::LabelSetBitmap`]
+    /// for O(1) per-node label checks under a held [`crate::graph::NodeReadGuard`].
+    pub(crate) fn to_bitmap(&self, graph: &ExecGraph<'_>) -> crate::graph::LabelSetBitmap {
+        let interner = graph.base().interner();
+        match crate::graph::LabelRequest::resolve(&self.required, &self.any_of) {
+            Some(req) => crate::graph::LabelSetBitmap::from_request(interner, req),
+            None => crate::graph::LabelSetBitmap::compile(interner, &[], &[], true),
+        }
+    }
+
     /// Check `node` visibility and static label requirement (all `required`
     /// labels present, plus at least one `any_of` label when non-empty).
     #[inline]

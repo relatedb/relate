@@ -24,6 +24,7 @@ pub(crate) fn search<'a, 'g>(graph: &'a ExecGraph<'g>, dir: Direction, max: u32)
         scratch: Default::default(),
         bfs: None,
         interior: None,
+        interior_bitmap: None,
         rels: None,
         edges: None,
         is_reversed: false,

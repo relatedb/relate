@@ -674,12 +674,81 @@ impl NeighborPass<'_, '_, '_, '_, '_> {
         level_end: usize,
     ) -> Result<Closed> {
         let mut closed = Closed::Done;
+        if view.has_no_pending_writes() {
+            let ts = view.snapshot_ts();
+            let mut seen = crate::UsedSet::default();
+            let mut batch: Vec<(NodeId, u32, usize, RelId, NodeId, bool)> =
+                Vec::with_capacity(crate::eval::bytecode::BATCH_ROWS);
+            let mut index = level_start;
+            while index < level_end {
+                batch.clear();
+                let mut guard_err: Option<Error> = None;
+                {
+                    let morsel = view.base().morsel_read_guards();
+                    while index < level_end && batch.len() < crate::eval::bytecode::BATCH_ROWS {
+                        let (u, s) = self.tables.pair_at(index);
+                        for (arm_idx, arm) in arms[s as usize].iter().enumerate() {
+                            let t = &self.nfa.transitions[arm.transition];
+                            morsel.adj.for_each_hop_at(
+                                &morsel.rels,
+                                u,
+                                t.direction,
+                                ts,
+                                &arm.types,
+                                &mut seen,
+                                |rid, v| {
+                                    if guard_err.is_some() {
+                                        return;
+                                    }
+                                    match self.guards.state_admits_with_guard(
+                                        &morsel.nodes,
+                                        ts,
+                                        t.to,
+                                        v,
+                                    ) {
+                                        Some(Ok(true)) => {
+                                            batch.push((u, s, arm_idx, rid, v, true));
+                                        }
+                                        Some(Ok(false)) => {
+                                            self.edge_visits += 1;
+                                        }
+                                        Some(Err(e)) => {
+                                            guard_err = Some(e);
+                                        }
+                                        None => {
+                                            batch.push((u, s, arm_idx, rid, v, false));
+                                        }
+                                    }
+                                },
+                            );
+                            if guard_err.is_some() {
+                                break;
+                            }
+                        }
+                        index += 1;
+                        if guard_err.is_some() {
+                            break;
+                        }
+                    }
+                }
+                if let Some(e) = guard_err {
+                    return Err(e);
+                }
+                for &(u, s, arm_idx, rid, v, state_admitted) in &batch {
+                    let arm = &arms[s as usize][arm_idx];
+                    if self.hop_checked(u, s, arm, rid, v, state_admitted)? == Closed::Ceiling {
+                        closed = Closed::Ceiling;
+                    }
+                }
+            }
+            return Ok(closed);
+        }
         for index in level_start..level_end {
             let (u, s) = self.tables.pair_at(index);
             for arm in &arms[s as usize] {
                 let direction = self.nfa.transitions[arm.transition].direction;
                 view.try_for_each_hop_resolved::<Error>(u, direction, &arm.types, |rid, v| {
-                    if self.hop(u, s, arm, rid, v)? == Closed::Ceiling {
+                    if self.hop_checked(u, s, arm, rid, v, false)? == Closed::Ceiling {
                         closed = Closed::Ceiling;
                     }
                     Ok(())
@@ -697,7 +766,15 @@ impl NeighborPass<'_, '_, '_, '_, '_> {
     /// A table-ceiling crossing is the returned [`Closed::Ceiling`] —
     /// the run's table-budget decline fact, the one channel the level
     /// loop's condition ends the run on — and this hop stops there.
-    fn hop(&mut self, u: NodeId, s: u32, arm: &Arm, rid: RelId, v: NodeId) -> Result<Closed> {
+    fn hop_checked(
+        &mut self,
+        u: NodeId,
+        s: u32,
+        arm: &Arm,
+        rid: RelId,
+        v: NodeId,
+        state_admitted: bool,
+    ) -> Result<Closed> {
         self.edge_visits += 1;
         let t = &self.nfa.transitions[arm.transition];
         // The guards (the forced rung's gap classes): an
@@ -709,7 +786,7 @@ impl NeighborPass<'_, '_, '_, '_, '_> {
         // the DFS's semantics exactly; the predicate reads the
         // referenced variables' last bindings (the class F
         // contract, `TransitionPredicate`).
-        if !self.guards.state_admits(t.to, v)?
+        if (!state_admitted && !self.guards.state_admits(t.to, v)?)
             || !self.guards.predicate_admits(
                 arm.transition,
                 (u, s),

@@ -136,6 +136,84 @@ impl Search<'_, '_> {
         let next_depth = grown.depth + 1;
         let mut next = Vec::new();
         let mut stopped = false;
+
+        // Batched read-only fast path (REL8-4288): hold one `MorselReadGuards`
+        // (`adj + rels + nodes`) per bounded chunk of frontier hops and probe
+        // static interior labels through `LabelSetBitmap` instead of acquiring
+        // store locks per node.
+        if self.graph.has_no_pending_writes()
+            && !self.filters_rels()
+            && !self.filters_edges()
+            && (self.interior.is_none() || self.interior_bitmap.is_some())
+        {
+            let ts = self.graph.snapshot_ts();
+            let bitmap = self.interior_bitmap.as_ref();
+            let mut seen = crate::UsedSet::default();
+            let mut batch: Vec<(NodeId, NodeId, RelId, bool)> =
+                Vec::with_capacity(crate::eval::bytecode::BATCH_ROWS);
+            let mut f_idx = 0usize;
+            while f_idx < grown.frontier.len() && !(stopped && !self.all) {
+                self.graph.cancel_tick()?;
+                batch.clear();
+                let mut walks = 0u64;
+                {
+                    let morsel = self.graph.base().morsel_read_guards();
+                    while f_idx < grown.frontier.len()
+                        && batch.len() < crate::eval::bytecode::BATCH_ROWS
+                    {
+                        let cur = grown.frontier[f_idx];
+                        f_idx += 1;
+                        if grown.depth > 0
+                            && bitmap.is_some_and(|bm| !morsel.nodes.admits_bitmap_at(cur, ts, bm))
+                        {
+                            continue;
+                        }
+                        morsel.adj.for_each_hop_at(
+                            &morsel.rels,
+                            cur,
+                            self.dir,
+                            ts,
+                            &self.types,
+                            &mut seen,
+                            |rid, n| {
+                                walks += 1;
+                                if Some(rid) == self.skip {
+                                    return;
+                                }
+                                let interior_ok = target.is_none_or(|t| n == t)
+                                    || bitmap
+                                        .is_none_or(|bm| morsel.nodes.admits_bitmap_at(n, ts, bm));
+                                batch.push((cur, n, rid, interior_ok));
+                            },
+                        );
+                    }
+                }
+                if walks > 0 {
+                    self.graph.cancel_ticks_n(walks as usize)?;
+                    super::note_expands(walks as usize);
+                    if let Some(t) = self.tallies {
+                        t.record(walks, walks);
+                    }
+                }
+                for &(cur, n, rid, interior_ok) in &batch {
+                    let discovered = grown
+                        .dag
+                        .record_arrival(cur, n, rid, next_depth, || Ok(interior_ok))?;
+                    if discovered {
+                        next.push(n);
+                        stopped |= stop(n, next_depth)?;
+                        if stopped && !self.all {
+                            break;
+                        }
+                    }
+                }
+            }
+            grown.frontier = next;
+            grown.depth = next_depth;
+            grown.frontier_edges.clear();
+            return Ok(stopped);
+        }
+
         for &cur in &grown.frontier {
             // A non-origin frontier node reached during an open fan
             // (`target == None`) is reported in its layer as a potential

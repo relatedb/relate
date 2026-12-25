@@ -37,6 +37,19 @@ impl RunGuards<'_, '_> {
             .state_admits(self.ctx.graph, self.nfa, self.ctx.params, state, node)
     }
 
+    /// Batched-guard twin of [`Self::state_admits`] for pure static-label
+    /// states under an already-held [`crate::graph::NodeReadGuard`].
+    pub(crate) fn state_admits_with_guard(
+        &self,
+        nodes: &crate::graph::NodeReadGuard<'_>,
+        ts: u64,
+        state: u32,
+        node: NodeId,
+    ) -> Option<Result<bool>> {
+        self.memos
+            .state_admits_with_guard(self.ctx.graph, self.nfa, nodes, ts, state, node)
+    }
+
     /// The transition's group predicate at one arrival: each referenced
     /// variable reads its LAST binding — the arrival node at the
     /// transition's landing state, the departure node at its source

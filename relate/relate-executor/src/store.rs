@@ -165,6 +165,12 @@ impl LiveNode {
         )
     }
 
+    /// The node's dense interned label-set id.
+    #[inline]
+    pub(crate) fn label_set_id(&self) -> LabelSetId {
+        self.labels
+    }
+
     /// The node's interned label ids, sorted and unique — the one read of
     /// the label field. The ids live in the interner's set table, so every
     /// reader passes the interner it belongs to.

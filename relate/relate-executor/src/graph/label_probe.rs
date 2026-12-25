@@ -427,9 +427,10 @@ impl Graph {
             }
             return;
         };
+        let bitmap = super::LabelSetBitmap::from_request(&self.interner, req);
         let guard = self.nodes_read_guard();
         for (i, &node) in nodes.iter().enumerate() {
-            if mask.is_set(i) && !guard.admits_labels_at(node, ts, req) {
+            if mask.is_set(i) && !guard.admits_bitmap_at(node, ts, &bitmap) {
                 mask.clear(i);
             }
         }

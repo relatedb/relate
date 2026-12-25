@@ -43,7 +43,7 @@ mod engine_api;
 
 mod adj_guards;
 pub(crate) use adj_guards::{
-    AdjReadGuards, LabelRequest, MorselReadGuards, NodeReadGuard, RelReadGuard,
+    AdjReadGuards, LabelRequest, LabelSetBitmap, MorselReadGuards, NodeReadGuard, RelReadGuard,
 };
 mod adjacency;
 mod apply_redo;
