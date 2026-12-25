@@ -712,12 +712,7 @@ impl IdConversion {
             IdConversion::NodeValue => crate::pattern_walk::node_id(value),
         }
     }
-}
 
-/// The left-shape dispatch shared by the node and rel id seeks: a
-/// single-argument `id(var)` or `elementId(var)` call selects the id
-/// conversion — integer for `id()`, the engine's self-encoding element
-impl IdConversion {
     /// Map an [`IdentityForm`] onto its [`IdConversion`] under the caller's
     /// element-id parser (node or relationship namespace).
     fn of(form: IdentityForm, parse_element_id: fn(&str) -> Option<i64>) -> Self {
@@ -729,6 +724,9 @@ impl IdConversion {
     }
 }
 
+/// The left-shape dispatch shared by the node and rel id seeks: a
+/// single-argument `id(var)` or `elementId(var)` call selects the id
+/// conversion — integer for `id()`, the engine's self-encoding element
 /// id string for `elementId()` (`parse_element_id` picks the node or
 /// rel namespace). Any other left shape declines.
 pub(crate) fn id_fn_conversion(
