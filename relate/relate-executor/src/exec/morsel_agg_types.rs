@@ -770,7 +770,9 @@ const MAX_SCALAR_INDEX_GROUPS: usize = 8_192;
 
 pub(super) struct SingleScalarIndex {
     ints: SeededMap<i64, usize>,
-    strings: SeededMap<Arc<str>, usize>,
+    /// Keyed by the string's bytes (`Arc<[u8]>: Borrow<[u8]>`), so a probe
+    /// from a record's stored bytes needs no UTF-8 validation.
+    strings: SeededMap<Arc<[u8]>, usize>,
     bools: [Option<usize>; 2],
     null_slot: Option<usize>,
     entries: usize,
@@ -795,7 +797,7 @@ impl SingleScalarIndex {
     }
 
     /// The slot for a value read in place from a record: no owned
-    /// [`Value`] built (a string probes by its `&str`). The one
+    /// [`Value`] built (a string probes by its stored bytes, unvalidated). The one
     /// implementation of the scalar-equivalence policy; [`Self::get`]
     /// delegates here.
     #[inline]
@@ -807,7 +809,7 @@ impl SingleScalarIndex {
             ValueRef::Float(f) if !f.is_nan() => {
                 f64_exact_i64(*f).and_then(|i| self.ints.get(&i).copied())
             }
-            ValueRef::Str(s) => self.strings.get(&**s).copied(),
+            ValueRef::Str(s) => self.strings.get(s.as_bytes()).copied(),
             _ => None,
         }
     }
@@ -824,11 +826,35 @@ impl SingleScalarIndex {
             Value::Float(f) if !f.is_nan() => {
                 f64_exact_i64(*f).is_some_and(|i| self.ints.insert(i, idx).is_none())
             }
-            Value::String(s) => self.strings.insert(Arc::clone(s), idx).is_none(),
+            Value::String(s) => self
+                .strings
+                .insert(Arc::<[u8]>::from(Arc::clone(s)), idx)
+                .is_none(),
             _ => false,
         };
         if inserted {
             self.entries += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod scalar_index_tests {
+    use super::*;
+    use crate::store::StrRef;
+
+    #[test]
+    fn a_string_probe_matches_by_stored_bytes_without_validating() {
+        let mut index = SingleScalarIndex::default();
+        index.insert(&Value::String("man".into()), 3);
+        index.insert(&Value::String("ñandú".into()), 4);
+        let probe = |bytes: &[u8]| index.get_ref(&ValueRef::Str(StrRef::Record(bytes)));
+        assert_eq!(probe(b"man"), Some(3));
+        assert_eq!(probe("ñandú".as_bytes()), Some(4));
+        assert_eq!(probe(b"woman"), None);
+        // Corrupt (non-UTF-8) stored bytes miss; only a deref would panic.
+        assert_eq!(probe(&[0xFF, 0xFE]), None);
+        // The owned-value probe agrees.
+        assert_eq!(index.get(&Value::String("man".into())), Some(3));
     }
 }
