@@ -137,10 +137,18 @@ impl InternedLabels<'_> {
         ctx: ExecCtx<'_>,
         pattern: &'a NodePattern,
     ) -> Option<InternedLabels<'a>> {
+        Self::resolve_on_graph(ctx.graph, pattern)
+    }
+
+    /// Resolve a node pattern's static label requirement against `graph`.
+    pub(crate) fn resolve_on_graph<'a>(
+        graph: &ExecGraph<'_>,
+        pattern: &'a NodePattern,
+    ) -> Option<InternedLabels<'a>> {
         let intern = |label: &'a SmallName| {
             (
                 label,
-                label.with_str(|text| ctx.graph.base().interned_label_id(text)),
+                label.with_str(|text| graph.base().interned_label_id(text)),
             )
         };
         match pattern.label_scan() {
@@ -152,7 +160,7 @@ impl InternedLabels<'_> {
                     .iter()
                     .map(|(label, token)| {
                         let id = token.id_or_else(|| {
-                            label.with_str(|text| ctx.graph.base().interned_label_id(text))
+                            label.with_str(|text| graph.base().interned_label_id(text))
                         });
                         (label, id)
                     })

@@ -70,7 +70,7 @@ pub(crate) struct LabelSetBitmap {
     overflow: Vec<u64>,
     covered: usize,
     required: Vec<LabelId>,
-    any_of: Vec<LabelId>,
+    any_of_groups: Vec<Vec<LabelId>>,
     impossible: bool,
 }
 
@@ -91,7 +91,7 @@ impl LabelSetBitmap {
                 overflow: Vec::new(),
                 covered: 0,
                 required: Vec::new(),
-                any_of: Vec::new(),
+                any_of_groups: Vec::new(),
                 impossible: true,
             };
         }
@@ -118,9 +118,39 @@ impl LabelSetBitmap {
             overflow,
             covered,
             required: required.to_vec(),
-            any_of: any_of.to_vec(),
+            any_of_groups: if any_of.is_empty() {
+                Vec::new()
+            } else {
+                vec![any_of.to_vec()]
+            },
             impossible: false,
         }
+    }
+
+    /// Compile a stack-only 64-set bitmap (`(inline_bits, covered)`) with zero
+    /// heap allocations for bounded morsel label probes.
+    pub(crate) fn compile_inline(
+        interner: &crate::store::Interner,
+        req: LabelRequest<'_>,
+    ) -> (u64, usize) {
+        let covered = interner.label_set_count().min(64);
+        let mut inline = 0u64;
+        for raw in 0..covered {
+            let ids = interner.label_set_ids(relate_names::LabelSetId::from_raw(raw as u32));
+            let ok = req
+                .required
+                .iter()
+                .all(|&(_, lid)| lid.is_some_and(|l| ids.binary_search(&l).is_ok()))
+                && (req.any_of.is_empty()
+                    || req
+                        .any_of
+                        .iter()
+                        .any(|&(_, lid)| lid.is_some_and(|l| ids.binary_search(&l).is_ok())));
+            if ok {
+                inline |= 1u64 << raw;
+            }
+        }
+        (inline, covered)
     }
 
     /// Compile a bitmap from a resolved [`LabelRequest`].
@@ -157,8 +187,6 @@ impl LabelSetBitmap {
                 required.push(lid);
             }
         }
-        // Only combine cleanly when at most one side carries an `any_of` disjunction;
-        // otherwise re-compile from exact set intersection across `0..covered`.
         let covered = self.covered.min(other.covered);
         let inline = self.inline & other.inline;
         let overflow_words = covered.saturating_sub(64).div_ceil(64);
@@ -166,17 +194,16 @@ impl LabelSetBitmap {
         for w in 0..overflow_words {
             overflow.push(self.overflow[w] & other.overflow[w]);
         }
-        let any_of = if self.any_of.is_empty() {
-            other.any_of.clone()
-        } else {
-            self.any_of.clone()
-        };
+        let mut any_of_groups =
+            Vec::with_capacity(self.any_of_groups.len() + other.any_of_groups.len());
+        any_of_groups.extend(self.any_of_groups.iter().cloned());
+        any_of_groups.extend(other.any_of_groups.iter().cloned());
         Self {
             inline,
             overflow,
             covered,
             required,
-            any_of,
+            any_of_groups,
             impossible: false,
         }
     }
@@ -266,11 +293,42 @@ impl NodeReadGuard<'_> {
             .required
             .iter()
             .all(|&l| v.live.has_label(self.interner, l))
-            && (bitmap.any_of.is_empty()
-                || bitmap
+            && bitmap
+                .any_of_groups
+                .iter()
+                .all(|grp| grp.iter().any(|&l| v.live.has_label(self.interner, l)))
+    }
+
+    /// Zero-allocation stack-bitmap check for sets `0..covered` (`covered <= 64`),
+    /// falling back to `req` for sets `>= covered`.
+    #[inline]
+    pub(crate) fn admits_inline_bitmap_at(
+        &self,
+        id: NodeId,
+        ts: u64,
+        inline: u64,
+        covered: usize,
+        req: LabelRequest<'_>,
+    ) -> bool {
+        let Some(v) = self
+            .nodes
+            .get(&id)
+            .and_then(|vers| visible_version(vers, ts))
+        else {
+            return false;
+        };
+        let idx = v.live.label_set_id().raw() as usize;
+        if idx < covered {
+            return (inline >> idx) & 1 != 0;
+        }
+        req.required
+            .iter()
+            .all(|&(_, lid)| lid.is_some_and(|l| v.live.has_label(self.interner, l)))
+            && (req.any_of.is_empty()
+                || req
                     .any_of
                     .iter()
-                    .any(|&l| v.live.has_label(self.interner, l)))
+                    .any(|&(_, lid)| lid.is_some_and(|l| v.live.has_label(self.interner, l))))
     }
 
     /// Fill `block` with the values of `kid` on `ids` (at most

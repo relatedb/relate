@@ -75,31 +75,21 @@ impl StateMemos {
                 if guards.is_empty() {
                     return None;
                 }
-                let mut required = Vec::new();
+                let mut combined: Option<LabelSetBitmap> = None;
                 for guard in guards {
-                    if guard.properties.is_some()
-                        || guard.where_clause.is_some()
-                        || guard.label_expr.is_some()
-                    {
+                    if guard.properties.is_some() || guard.where_clause.is_some() {
                         return None;
                     }
-                    for (lbl, tok) in &guard.labels {
-                        let lid = match *tok {
-                            relate_names::Token::Id(id) => Some(id),
-                            relate_names::Token::Absent => None,
-                            relate_names::Token::Unresolved => {
-                                lbl.with_str(|s| graph.base().interned_label_id(s))
-                            }
-                        };
-                        let Some(id) = lid else {
-                            return Some(LabelSetBitmap::compile(interner, &[], &[], true));
-                        };
-                        if !required.contains(&id) {
-                            required.push(id);
-                        }
-                    }
+                    let resolved = crate::exec::kernels::program::InternedLabels::resolve_on_graph(
+                        graph, guard,
+                    )?;
+                    let bm = resolved.to_bitmap(graph);
+                    combined = Some(match combined {
+                        Some(prev) => prev.intersect(&bm, interner),
+                        None => bm,
+                    });
                 }
-                Some(LabelSetBitmap::compile(interner, &required, &[], false))
+                combined
             })
             .collect();
         *slot = Some(compiled);
