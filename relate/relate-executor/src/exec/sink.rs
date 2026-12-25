@@ -139,11 +139,20 @@ impl<'a> SinkProjection<'a> {
         let mut keys = Vec::new();
         for raw_expr in self.order.exprs() {
             let expr = match raw_expr {
-                relate_ir::Expr::Variable(alias) => self
-                    .item_pairs()
-                    .find(|(_, name)| alias.with_str(|s| s == *name))
-                    .map_or(raw_expr, |(item, _)| &item.expr),
-                other => other,
+                relate_ir::Expr::Variable(alias) => {
+                    if let Some((item, _)) = self
+                        .item_pairs()
+                        .find(|(_, name)| alias.with_str(|s| s == *name))
+                    {
+                        &item.expr
+                    } else if self.analysis.keys_read_incoming {
+                        raw_expr
+                    } else {
+                        return None;
+                    }
+                }
+                other if self.analysis.keys_read_incoming => other,
+                _ => return None,
             };
             if let Some((var, prop)) = relate_ir::var_prop_named(expr) {
                 let super::morsel_agg_types::VarSlot::Node(slot) =
