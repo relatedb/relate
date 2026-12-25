@@ -38,6 +38,8 @@ mod graph_type_visualize;
 mod group_key;
 #[cfg(test)]
 mod group_key_tests;
+#[cfg(test)]
+mod value_equality_laws_tests;
 // The hasher seam: the Fx alias and the one process-wide seeded state.
 mod hash_seed;
 mod memory;
