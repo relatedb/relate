@@ -337,7 +337,11 @@ fn iso_week1_monday(year: i64) -> i128 {
 fn decoded_from_week(year: i64, week: u32, dow: u32) -> Option<DecodedDate> {
     let w1 = iso_week1_monday(year);
     let offset = i128::from(week - 1) * 7 + i128::from(dow - 1);
-    let (y, m, d) = civil_from_days(w1.checked_add(offset)?);
+    let days = w1.checked_add(offset)?;
+    if days < civil_epoch_days(i64::MIN, 1, 1) || days > civil_epoch_days(i64::MAX, 12, 31) {
+        return None;
+    }
+    let (y, m, d) = civil_from_days(days);
     decoded_calendar(y, m, d)
 }
 

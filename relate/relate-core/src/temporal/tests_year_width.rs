@@ -394,7 +394,12 @@ fn the_stored_decode_replays_years_the_literal_declines() {
     }
     // The sign-and-digits grammar is the decode's too: a second sign or
     // a non-digit year is not a stored value any engine wrote.
-    for text in ["++2024-01-01", "+abc-01-01"] {
+    for text in [
+        "++2024-01-01",
+        "+abc-01-01",
+        // Week 53 of i64::MAX crosses into i64::MAX + 1 and must decline instead of wrapping.
+        "+9223372036854775807-W53-7",
+    ] {
         let kind = TemporalKind::from_name("date").unwrap();
         assert!(
             parse_stored_iso(kind, text).is_err(),
