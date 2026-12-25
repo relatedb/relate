@@ -128,6 +128,16 @@ impl AdjacencyCensus {
             }
             c.delta_bytes += adj.floor_bytes();
         });
+        // ADR-1046: restore-sealed nodes with no delta entry live solely in
+        // the sealed arena; include their node, chunk, and hop counts.
+        side.sealed().for_each_live_node(|id, chunks, hops| {
+            if !side.delta().contains_key(&id) {
+                c.nodes += 1;
+                c.sealed_chunks += chunks as u64;
+                c.hops += hops as u64;
+                c.sealed_hops += hops as u64;
+            }
+        });
         c.delta_bytes += side.delta().array_bytes();
         c
     }

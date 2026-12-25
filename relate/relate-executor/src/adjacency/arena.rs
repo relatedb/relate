@@ -686,12 +686,10 @@ impl SealedArena {
         self.write().reclaim_streamless_delta(node, horizon)
     }
 
-    /// Every node whose span holds a streamless entry with a tombstone
-    /// dead at `horizon` — the tier's own candidate list for the fold's
-    /// streamless reclaim (ADR-0850), under the one read guard. Whether
-    /// the node also holds a delta entry is the caller's question (its
-    /// store, its lock).
-    pub(crate) fn streamless_reclaimable_nodes(&self, horizon: u64) -> Vec<NodeId> {
+    /// Every node whose span holds any entry (streamed or streamless) with a
+    /// tombstone dead at `horizon` — drives fold reclamation for sealed-only
+    /// nodes that hold no delta entry (ADR-0850 / ADR-1046).
+    pub(crate) fn reclaimable_nodes(&self, horizon: u64) -> Vec<NodeId> {
         let s = self.read();
         if s.tombstones.is_empty() {
             return Vec::new();
@@ -704,11 +702,31 @@ impl SealedArena {
                     .any(|e| {
                         s.tombstones
                             .get(node, e.type_id)
-                            .is_some_and(|col| streamless_reclaimable(*e, col, horizon))
+                            .is_some_and(|col| any_dead_at(col, horizon))
                     })
                     .then_some(node)
             })
             .collect()
+    }
+
+    /// Visit every node in the arena that has at least one live (non-empty)
+    /// sealed chunk, passing `(node, chunk_count, total_hops)`.
+    #[cfg(any(feature = "research", feature = "test-hooks"))]
+    pub(crate) fn for_each_live_node(&self, mut f: impl FnMut(NodeId, usize, usize)) {
+        let s = self.read();
+        for (node, span) in s.spans.live_spans() {
+            let mut chunks = 0usize;
+            let mut hops = 0usize;
+            for e in &s.entries[span.range()] {
+                if e.hops > 0 {
+                    chunks += 1;
+                    hops += e.hops as usize;
+                }
+            }
+            if chunks > 0 {
+                f(node, chunks, hops);
+            }
+        }
     }
 
     pub(crate) fn clear(&self) {
@@ -787,6 +805,4 @@ pub(crate) use bytes::{
 mod region;
 pub(crate) use region::{ArenaReadGuard, SealedRegion, TombstoneGrowth};
 mod tombstones;
-use tombstones::{
-    any_dead_at, streamless_reclaimable, TombstoneColumn, TombstoneSideMap, TombstoneStamps,
-};
+use tombstones::{any_dead_at, TombstoneColumn, TombstoneSideMap, TombstoneStamps};

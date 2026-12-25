@@ -33,7 +33,8 @@ mod delta;
 mod pages;
 
 pub(crate) use self::delta::{
-    adjacency_bytes, cmp_ts_desc, resolve, AdjHop, DeltaChunk, Hop, TypedAdj,
+    adjacency_bytes, cmp_ts_desc, fold_sealed_only_node, resolve, AdjHop, DeltaChunk, Hop,
+    TypedAdj, EMPTY_TYPED_ADJ,
 };
 
 use std::cmp::Ordering;

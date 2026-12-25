@@ -182,9 +182,7 @@ impl AdjReadGuards<'_> {
         id: NodeId,
         type_ids: impl Iterator<Item = RelTypeId>,
     ) -> usize {
-        let Some(adj) = delta.get(&id) else {
-            return 0;
-        };
+        let adj = delta.get(&id).unwrap_or(&crate::adjacency::EMPTY_TYPED_ADJ);
         type_ids
             .map(|tid| adj.total_len_with_arena(sealed, id, tid))
             .sum()
@@ -198,7 +196,8 @@ impl AdjReadGuards<'_> {
     ) -> usize {
         delta
             .get(&id)
-            .map_or(0, |adj| adj.all_chunks_len_with_arena(sealed, id))
+            .unwrap_or(&crate::adjacency::EMPTY_TYPED_ADJ)
+            .all_chunks_len_with_arena(sealed, id)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -213,9 +212,7 @@ impl AdjReadGuards<'_> {
         types: &RelTypes,
         mut emit: impl FnMut(RelId, NodeId),
     ) {
-        let Some(by_type) = delta.get(&id) else {
-            return;
-        };
+        let by_type = delta.get(&id).unwrap_or(&crate::adjacency::EMPTY_TYPED_ADJ);
         let mut on_hop = |hop: crate::adjacency::Hop| {
             if let Some((start, end)) = rels.rel_ends_at(hop.id, ts) {
                 if let Some(peer) = crate::store::hop_other(id, start, end, dir) {

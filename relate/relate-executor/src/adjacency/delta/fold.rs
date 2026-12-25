@@ -102,7 +102,8 @@ impl TypedAdj {
         sealed: Option<SealedRegion<'_>>,
         horizon: u64,
     ) -> Vec<FoldCandidate> {
-        self.chunks
+        let mut out: Vec<FoldCandidate> = self
+            .chunks
             .iter()
             .filter_map(|c| match classify_chunk(c, sealed, horizon) {
                 ChunkWork::Act(action) => Some(FoldCandidate {
@@ -111,7 +112,20 @@ impl TypedAdj {
                 }),
                 ChunkWork::None | ChunkWork::NoteBaseline => None,
             })
-            .collect()
+            .collect();
+        // ADR-1046: restore-sealed types carry no delta slot; include any
+        // sealed-only type whose tombstones are reclaimable at `horizon`.
+        if let Some(region) = sealed {
+            for (type_id, _) in region.live_entries() {
+                if self.chunk_ref(type_id).is_none() && region.reclaimable(type_id, horizon) {
+                    out.push(FoldCandidate {
+                        type_id,
+                        action: FoldAction::Fold,
+                    });
+                }
+            }
+        }
+        out
     }
 
     /// Note every banded never-sealed chunk's current length as its stability
@@ -130,6 +144,11 @@ impl TypedAdj {
         self.chunks
             .iter()
             .any(|c| !matches!(classify_chunk(c, sealed, horizon), ChunkWork::None))
+            || sealed.is_some_and(|region| {
+                region.live_entries().into_iter().any(|(tid, _)| {
+                    self.chunk_ref(tid).is_none() && region.reclaimable(tid, horizon)
+                })
+            })
     }
 
     /// The node's whole fold pass at `horizon`, under the caller's write
@@ -150,14 +169,16 @@ impl TypedAdj {
     ) -> bool {
         let mut changed = false;
         for candidate in candidates {
-            // A selected chunk is still present when its turn comes:
-            // `fold_chunk` removes only the chunk it just folded, and the
-            // selection holds each type id once.
-            let ci = self
+            let Some(ci) = self
                 .chunks
                 .iter()
                 .position(|c| c.type_id == candidate.type_id)
-                .expect("a selected chunk is still present");
+            else {
+                // ADR-1046: sealed-only type (no delta slot) — reclaim dead
+                // hops and tombstones directly in the sealed arena.
+                changed |= fold_sealed_only_chunk(sealed, candidate.type_id, horizon);
+                continue;
+            };
             changed |= match candidate.action {
                 FoldAction::Reclaim => self.reclaim_orphans(sealed, ci),
                 FoldAction::Fold => self.fold_chunk(sealed, ci, horizon),
@@ -231,5 +252,34 @@ impl TypedAdj {
             return false;
         }
         sealed.put_chunk(type_id, &[], kept)
+    }
+}
+
+/// Reclaim dead hops and tombstones on a sealed-only chunk (no delta slot,
+/// ADR-1046) without allocating a delta entry.
+fn fold_sealed_only_chunk(sealed: SealedRegion<'_>, type_id: RelTypeId, horizon: u64) -> bool {
+    let (mut hops, tombstones) = (sealed.decoded(type_id), sealed.tombstones(type_id));
+    if hops.is_empty() && tombstones.is_empty() {
+        return false;
+    }
+    let (sealed_hops, sealed_tombstones) = (hops.len(), tombstones.len());
+    let mut empty_delta = Vec::new();
+    let kept = reclaim(&mut hops, &mut empty_delta, tombstones, horizon);
+    let sealed_ids: UsedSet = hops.iter().map(|h| h.id).collect();
+    let empty_ids = UsedSet::default();
+    let kept = live_tombstones(kept, Some(&sealed_ids), &empty_ids);
+    if hops.len() == sealed_hops && kept.len() == sealed_tombstones {
+        return false;
+    }
+    sealed.put_chunk(type_id, &hops, kept)
+}
+
+/// Fold every live sealed-only chunk on a node that holds no delta entry
+/// (ADR-1046).
+pub(crate) fn fold_sealed_only_node(sealed: SealedRegion<'_>, horizon: u64) {
+    for (type_id, _) in sealed.live_entries() {
+        if sealed.reclaimable(type_id, horizon) {
+            fold_sealed_only_chunk(sealed, type_id, horizon);
+        }
     }
 }

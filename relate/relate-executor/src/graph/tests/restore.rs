@@ -616,18 +616,25 @@ fn restore_seals_multi_hop_chunks_and_leaves_short_ones_delta() {
         } else {
             opened.in_side()
         };
-        side.delta()
-            .get(&node)
-            .unwrap()
-            .chunk_lens(side.sealed().region(node))
-            .find(|(tid, _, _)| *tid == type_id)
-            .map(|(_, delta, sealed)| (delta, sealed))
+        side.chunk_lens_split(node)
+            .into_iter()
+            .find(|c| c.type_id == type_id)
+            .map(|c| (c.delta, c.sealed))
             .unwrap()
     };
 
-    // The long type seals on both sides: no delta left, its hops in the stream.
+    // The long type seals on both sides: no delta slot retained (ADR-1046).
     assert_eq!(lens(0, "LONG", true), (0, long as usize));
     assert_eq!(lens(1, "LONG", false), (0, long as usize));
+    assert!(
+        opened.in_side().delta().get(&1).is_none(),
+        "all-sealed node holds no delta entry"
+    );
+    assert_eq!(
+        opened.out_side().delta().get(&0).unwrap().chunks.len(),
+        1,
+        "mixed node delta holds only the unsealed SHORT chunk"
+    );
     // The short type stays delta: nothing sealed, its hops untouched.
     assert_eq!(lens(0, "SHORT", true), (short as usize, 0));
     assert_eq!(lens(2, "SHORT", false), (short as usize, 0));

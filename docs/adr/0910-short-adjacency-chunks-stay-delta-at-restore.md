@@ -91,5 +91,8 @@ risk. Each is its own decision; neither rides a gate constant.
 
 - [ADR-1036](./1036-sealed-tombstone-side-map.md) implements step (a):
   moving sealed tombstone columns into a sparse side map so tombstone-free
-  chunks pay no 48 B `TombstoneColumn` stride. Step (b) (dropping the
-  retained empty delta slot) and any restore-gate change remain separate.
+  chunks pay no 48 B `TombstoneColumn` stride.
+- [ADR-1046](./1046-drop-empty-restore-sealed-delta-slots.md) implements
+  step (b): dropping the empty 40 B delta slot retained by restore-sealed
+  adjacency runs and merging sealed-only types on read. Any restore-gate
+  change remains separate.

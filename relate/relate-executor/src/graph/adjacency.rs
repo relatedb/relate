@@ -68,9 +68,31 @@ impl HopPage {
     }
 }
 
-fn type_id_at(by_type: &TypedAdj, types: &RelTypes, type_idx: usize) -> Option<RelTypeId> {
+fn type_id_at(
+    by_type: &TypedAdj,
+    region: Option<SealedRegion<'_>>,
+    types: &RelTypes,
+    type_idx: usize,
+) -> Option<RelTypeId> {
     match types.ids() {
-        None => by_type.chunks.get(type_idx).map(|c| c.type_id),
+        None => match region {
+            Some(region) => {
+                let sealed_only: Vec<RelTypeId> = region
+                    .live_entries()
+                    .into_iter()
+                    .map(|(tid, _)| tid)
+                    .filter(|tid| !by_type.chunks.iter().any(|c| c.type_id == *tid))
+                    .collect();
+                if let Some(&tid) = sealed_only.get(type_idx) {
+                    return Some(tid);
+                }
+                by_type
+                    .chunks
+                    .get(type_idx - sealed_only.len())
+                    .map(|c| c.type_id)
+            }
+            None => by_type.chunks.get(type_idx).map(|c| c.type_id),
+        },
         Some(mut it) => it.nth(type_idx),
     }
 }
@@ -100,15 +122,22 @@ impl<'a> AdjSide<'a> {
 
     /// `node`'s delta chunks and its sealed region, both read guards taken
     /// delta first (the order every adjacency accessor takes them in).
-    /// `None` when the node has no delta entry.
+    /// `None` only when the node has neither a delta entry nor a sealed
+    /// region (ADR-1046: restore-sealed nodes may hold no delta entry).
     pub(super) fn with_adj<R>(
         &self,
         node: NodeId,
         f: impl FnOnce(&TypedAdj, Option<SealedRegion<'_>>) -> R,
     ) -> Option<R> {
-        let adj = self.delta.get(&node)?;
+        let adj = self.delta.get(&node);
         let region = self.sealed.region(node);
-        Some(f(&adj, region))
+        if adj.is_none() && region.is_none() {
+            return None;
+        }
+        Some(f(
+            adj.as_deref().unwrap_or(&crate::adjacency::EMPTY_TYPED_ADJ),
+            region,
+        ))
     }
 
     /// Append `node`'s visible hop ids at `ts` to `ids`, in merged order,
@@ -145,7 +174,7 @@ impl<'a> AdjSide<'a> {
                 if ids.len() >= target_len {
                     return;
                 }
-                let Some(type_id) = type_id_at(by_type, types, page.type_idx) else {
+                let Some(type_id) = type_id_at(by_type, region, types, page.type_idx) else {
                     return;
                 };
 
@@ -259,7 +288,11 @@ impl<'a> AdjSide<'a> {
     }
 
     pub(super) fn insert(&self, node: NodeId, type_id: RelTypeId, id: RelId, ts: Option<i64>) {
-        self.delta.entry(node).or_default().insert(type_id, id, ts);
+        let mut entry = self.delta.entry(node);
+        let region = self.sealed.region(node);
+        entry
+            .or_default()
+            .insert_with_sealed(region, type_id, id, ts);
     }
 
     pub(super) fn reposition(
@@ -341,20 +374,16 @@ impl<'a> AdjSide<'a> {
             };
             adj.fold_at(self.sealed.region_or_default(node), horizon);
         }
-        // ADR-0850: the commit-time reclaim drops the delta entry but
-        // keeps the region; its tombstones are reclaimed here, where the
-        // delta walk can no longer drive it. The delta-membership filter
-        // is stated here, and reclaimability is stamp-based
-        // (`TombstoneStamps::dead_at`), not residence-based: the sweep
-        // visits only entries holding a tombstone dead at the horizon,
-        // and `reclaim_streamless`'s retain keeps any above it.
-        for node in self.sealed.streamless_reclaimable_nodes(horizon) {
+        // ADR-0850 / ADR-1046: nodes with no delta entry (commit-time
+        // reclaimed or restore-sealed) reclaim dead hops and tombstones here,
+        // where the delta walk cannot drive them.
+        for node in self.sealed.reclaimable_nodes(horizon) {
             if self.delta.contains_key(&node) {
                 continue;
             }
-            self.sealed
-                .region_or_default(node)
-                .reclaim_streamless(horizon);
+            let region = self.sealed.region_or_default(node);
+            crate::adjacency::fold_sealed_only_node(region, horizon);
+            region.reclaim_streamless(horizon);
         }
     }
 
@@ -476,7 +505,10 @@ fn build_side(graph: &Graph, rows: &[RelRow], side: Side, shards: &mut ShardPart
     let mut streams = Vec::with_capacity(parts.len());
     for (nodes, stream) in parts {
         for (node, adj) in nodes {
-            adjacency.delta.insert(node, adj);
+            // ADR-1046: nodes whose runs all sealed carry no delta entry.
+            if !adj.is_empty() {
+                adjacency.delta.insert(node, adj);
+            }
         }
         streams.push(stream);
     }
