@@ -280,3 +280,49 @@ fn values_54_elements_without_element_ids_fail_typed() {
     assert!(Pack::from_mdb(&node, ValueCodec::plain_44()).is_ok());
     assert!(Pack::from_mdb(&rel, ValueCodec::plain_44()).is_ok());
 }
+
+/// Decodes, encodes and drops a value at the wire's depth cap, then refuses one
+/// level past it: the codec's whole recursion at its deepest, on whatever
+/// stack the caller runs it on.
+fn round_trip_at_the_cap() {
+    let mut value = vec![0x91; VALUE_LEVELS];
+    value.push(0xC0);
+    let pack = decode(&value).expect("a value at the cap decodes");
+    let bytes = encode(&pack).expect("and encodes again");
+    assert_eq!(bytes, value);
+    drop(pack);
+    let mut over = vec![0x91; MAX_DEPTH + 1];
+    over.push(0xC0);
+    assert!(decode(&over).is_err());
+}
+
+/// The stack the cap test runs on, derived from the production connection
+/// thread's (`CONNECTION_STACK_BYTES`): a fixed fraction, so a larger
+/// production stack never leaves the test proving less than the product
+/// holds, and a frame-cost regression of the codec reads red here long
+/// before it can overflow the real thread. The fraction leaves the codec
+/// `CONNECTION_STACK_BYTES / CAP_TEST_STACK_DIVISOR / MAX_DEPTH` bytes a level.
+const CAP_TEST_STACK_DIVISOR: usize = 32;
+
+#[test]
+fn the_codec_runs_the_cap_on_a_small_stack() {
+    relate_test_support::run_with_stack(
+        crate::server::CONNECTION_STACK_BYTES / CAP_TEST_STACK_DIVISOR,
+        round_trip_at_the_cap,
+    );
+}
+
+/// Measurement probe, not a gate: `RELATE_STACK_PROBE_KIB=<n>` runs the cap
+/// round trip on an n KiB stack. Re-run the test binary with shrinking sizes
+/// (`for k in 128 192 256 320 512; do RELATE_STACK_PROBE_KIB=$k <test binary>
+/// --ignored stack_cost_probe; done`) and the smallest size that exits 0 is
+/// the per-level frame cost of that platform's debug build times `MAX_DEPTH`.
+#[test]
+#[ignore = "measurement probe: needs RELATE_STACK_PROBE_KIB, run by hand"]
+fn stack_cost_probe() {
+    let kib: usize = std::env::var("RELATE_STACK_PROBE_KIB")
+        .expect("RELATE_STACK_PROBE_KIB")
+        .parse()
+        .expect("a number of KiB");
+    relate_test_support::run_with_stack(kib * 1024, round_trip_at_the_cap);
+}
