@@ -618,10 +618,10 @@ Process, not code shape:
   = the worker's lifecycle to drive, never the filer's default
 - **Deferred review findings are filed per PR and consolidated per
   hotspot, never one ticket per finding.** A PR's deferred design /
-  architecture / code-rot findings go into ONE `review-tasks` ticket
-  (`deferred findings #<PR>`, a `Files:` section, one line per finding
-  with its id and `file:line`). Actual defects are fixed in the PR, never
-  deferred. A re-reported or already-ticketed finding files nothing.
+  architecture / code-rot / cleanup-only findings go into ONE
+  `review-tasks` ticket (`deferred findings #<PR>`, a `Files:` section,
+  one line per finding with its id and `file:line`). Actual defects are
+  fixed in the PR, never deferred. A re-reported or already-ticketed finding files nothing.
   **Every deferral ticket has a hotspot umbrella as its Linear parent**
   (`parentId`), never a stand-alone filing. The **umbrella** ticket
   (Agent Backlog, `relate` project, one Area and the `code-health` Theme
@@ -747,11 +747,14 @@ Process, not code shape:
 
 ## Merge bar and review-loop bounds
 
-- **Fix before merge: blocker / critical / high / medium** findings from
-  any review bot. **Defer nits and lows** — batch them into the PR's one
-  `review-tasks` Linear issue (Agent Backlog, with a `Files:` section; see
-  the deferral and hotspot-umbrella rules above) and merge without them;
-  never block a security or feature PR on polish
+- **Fix before merge: blocker / critical / high findings, and medium
+  findings that are bugs** (wrong result, crash, leak, data loss, security
+  hole, broken contract or gate) from any review bot. **Defer the rest** —
+  nits, lows, and medium findings that are pure cleanup the change does not
+  require (naming, duplication, structure, comment or doc polish) — batch
+  them into the PR's one `review-tasks` Linear issue (Agent Backlog, with a
+  `Files:` section; see the deferral and hotspot-umbrella rules above) and
+  merge without them; never block a security or feature PR on polish
 - **Bound the loop.** A round that only re-reports stale entries or
   repeats an already-ticketed class ends the loop: land the PR — target
   hours, not days
@@ -841,8 +844,9 @@ Process, not code shape:
     cluster shapes
 - **The PR cycle is one loop, in this order: draft → review → fix →
   defer → flip → watch → review → fix → defer → merge.** Draft runs the
-  fast gate and the three bot reviews; every finding at or above medium
-  is fixed in the same squashed commit, nits and lows are deferred to a
+  fast gate and the three bot reviews; every blocker / critical / high
+  finding, and every medium that is a bug, is fixed in the same squashed
+  commit; nits, lows and cleanup-only mediums are deferred to a
   `review-tasks` ticket (Agent Backlog); the clean fast gate is the flip
   signal; the full matrix is watched round by round, newest findings
   first, repeating fix/defer until it is clean; a clean matrix is the
