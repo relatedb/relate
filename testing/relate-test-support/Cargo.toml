@@ -16,6 +16,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+time01 = { package = "time", version = "=0.1.43" }
 # The DST-overlap fixture (`temporal`) builds `Temporal` values.
 chrono = { workspace = true }
 # The durability-mode table (`durability`) names the engine's mode type.
