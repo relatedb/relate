@@ -265,6 +265,14 @@ memory backstop polled every 1,024 executor ticks:
    count together. Without `concurrentLogicalWorkspaceLimit`, the 512 MiB default physical delta
    and 1.5 GiB linear ceiling protect the instance from runaway memory growth while leaving the
    envelope's bytes and one-string hand-over unchanged.
+4. **Parameters decode in one pass.** `paramsJson` is deserialized straight into the bound
+   value, so a large list costs the text plus one value tree (about 32 bytes per element); it is
+   no longer parsed into a second and third intermediate tree. A parameter whose decoded form
+   exceeds the live-allocation ceiling above is refused with the same typed
+   `resource limit exceeded: wasm-default-memory-limit` error and the handle stays usable (a
+   10M-integer, 79 MB `paramsJson` is refused this way). The decode itself is not polled: text
+   large enough to exhaust the 4 GiB address space before the first poll still aborts the
+   instance, so keep `paramsJson` well under 1 GiB.
 
 `await RelateDb.open(uri, readOnly?, preview?, options?)` — opens a durable OPFS
 database
