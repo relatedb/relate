@@ -193,6 +193,35 @@ pub fn where_cannot_fail(
     where_cannot_fail_over_vars(predicate, &[var], params)
 }
 
+/// Whether the whole span one clause evaluates — every constraint across
+/// `patterns`, the clause `where_clause`, and every expression in `values` —
+/// cannot raise under the live binding kinds `patterns` introduce, with
+/// concrete `params`.
+///
+/// The single entry point for a caller whose early exit skips part of that
+/// span (a probe that answers at the first qualifying binding, a cap that
+/// stops the walk): it may fire only when skipping cannot hide an error the
+/// full evaluation would raise. It builds no [`BindingKinds`] tracker — the
+/// kind lookup scans the patterns on demand — so asking the question once
+/// per statement allocates nothing.
+pub fn span_cannot_raise(
+    patterns: &[PathPattern],
+    where_clause: Option<&Expr>,
+    values: &[&Expr],
+    params: &BTreeMap<String, Value>,
+) -> bool {
+    let kind = |name: &SmallName| binding_kinds::pattern_binding_kind(patterns, name);
+    let scope = SafetyScope {
+        kind: &kind,
+        params: ParamPolicy::BoundIn(params),
+    };
+    where_clause.is_none_or(|where_clause| cannot_raise_in(where_clause, &scope))
+        && patterns
+            .iter()
+            .all(|pattern| path_pattern_cannot_raise(pattern, &scope))
+        && values.iter().all(|value| safe_operand(value, &scope))
+}
+
 fn properties_cannot_raise(props: &Expr, scope: &SafetyScope<'_>) -> bool {
     matches!(props, Expr::Map(entries) if entries.iter().all(|(_, v)| safe_operand(v, scope)))
 }
