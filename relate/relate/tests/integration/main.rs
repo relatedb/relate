@@ -259,6 +259,7 @@ mod packed_gather_plan_shape;
 mod packed_string_plan_shape;
 mod parallel_morsels;
 mod parameter_missing;
+mod parity_rust;
 mod parquet_wide_format_facade;
 mod parser_syntax_gap_regressions;
 mod parser_syntax_gap_regressions_preview;

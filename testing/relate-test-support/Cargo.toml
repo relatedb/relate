@@ -88,6 +88,10 @@ store_names = ["dep:relate"]
 # files with safe mode off and on and reports every difference; the facade's
 # matrix test and `make safe-invariance` share it.
 safe_invariance = ["dep:relate", "dep:serde_json"]
+# The cross-surface parity gate (ADR-1054): the scenario loader, the
+# normalized outcome, the typed comparison and the reference file, shared by
+# every surface's runner. The data lives in `testing/relate-test-support/parity/`.
+parity = ["dep:serde_json"]
 # The ADR-0395 budget assertion (`nested_eval`): pulls the error registry
 # and the executor's budget constant. Only the two budget-test consumers
 # (relate-executor and relate as dev-deps) enable it, so the

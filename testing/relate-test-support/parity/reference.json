@@ -1,0 +1,426 @@
+{
+  "comment": "Generated from the Rust API by the parity Rust runner; never edit by hand and never regenerate to make another surface pass (ADR-1054).",
+  "outcomes": {
+    "int": {
+      "kind": "rows",
+      "columns": [
+        "n"
+      ],
+      "rows": [
+        [
+          [
+            "int",
+            "1"
+          ]
+        ]
+      ],
+      "queryType": "r",
+      "namespace": "neo4j"
+    },
+    "float-one": {
+      "kind": "rows",
+      "columns": [
+        "n"
+      ],
+      "rows": [
+        [
+          [
+            "float",
+            "1.0"
+          ]
+        ]
+      ],
+      "queryType": "r",
+      "namespace": "neo4j"
+    },
+    "null": {
+      "kind": "rows",
+      "columns": [
+        "n"
+      ],
+      "rows": [
+        [
+          [
+            "null"
+          ]
+        ]
+      ],
+      "queryType": "r",
+      "namespace": "neo4j"
+    },
+    "bool-and-string": {
+      "kind": "rows",
+      "columns": [
+        "b",
+        "s"
+      ],
+      "rows": [
+        [
+          [
+            "bool",
+            true
+          ],
+          [
+            "str",
+            "x"
+          ]
+        ]
+      ],
+      "queryType": "r",
+      "namespace": "neo4j"
+    },
+    "big-int": {
+      "kind": "rows",
+      "columns": [
+        "n",
+        "m"
+      ],
+      "rows": [
+        [
+          [
+            "int",
+            "9223372036854775807"
+          ],
+          [
+            "int",
+            "-9223372036854775808"
+          ]
+        ]
+      ],
+      "queryType": "r",
+      "namespace": "neo4j"
+    },
+    "list-mixed": {
+      "kind": "rows",
+      "columns": [
+        "l"
+      ],
+      "rows": [
+        [
+          [
+            "list",
+            [
+              [
+                "int",
+                "1"
+              ],
+              [
+                "float",
+                "2.5"
+              ],
+              [
+                "str",
+                "a"
+              ],
+              [
+                "null"
+              ],
+              [
+                "list",
+                [
+                  [
+                    "int",
+                    "3"
+                  ]
+                ]
+              ]
+            ]
+          ]
+        ]
+      ],
+      "queryType": "r",
+      "namespace": "neo4j"
+    },
+    "map-keys": {
+      "kind": "rows",
+      "columns": [
+        "m"
+      ],
+      "rows": [
+        [
+          [
+            "map",
+            {
+              "a": [
+                "int",
+                "1"
+              ],
+              "b": [
+                "int",
+                "2"
+              ],
+              "n": [
+                "null"
+              ]
+            }
+          ]
+        ]
+      ],
+      "queryType": "r",
+      "namespace": "neo4j"
+    },
+    "float-nonfinite": {
+      "kind": "rows",
+      "columns": [
+        "inf",
+        "ninf"
+      ],
+      "rows": [
+        [
+          [
+            "float",
+            "Infinity"
+          ],
+          [
+            "float",
+            "-Infinity"
+          ]
+        ]
+      ],
+      "queryType": "r",
+      "namespace": "neo4j"
+    },
+    "column-order": {
+      "kind": "rows",
+      "columns": [
+        "b",
+        "a"
+      ],
+      "rows": [
+        [
+          [
+            "int",
+            "2"
+          ],
+          [
+            "int",
+            "1"
+          ]
+        ]
+      ],
+      "queryType": "r",
+      "namespace": "neo4j"
+    },
+    "rows-in-order": {
+      "kind": "rows",
+      "columns": [
+        "x"
+      ],
+      "rows": [
+        [
+          [
+            "int",
+            "3"
+          ]
+        ],
+        [
+          [
+            "int",
+            "1"
+          ]
+        ],
+        [
+          [
+            "int",
+            "2"
+          ]
+        ]
+      ],
+      "queryType": "r",
+      "namespace": "neo4j"
+    },
+    "no-rows": {
+      "kind": "rows",
+      "columns": [
+        "x"
+      ],
+      "rows": [],
+      "queryType": "r",
+      "namespace": "neo4j"
+    },
+    "param-int": {
+      "kind": "rows",
+      "columns": [
+        "p"
+      ],
+      "rows": [
+        [
+          [
+            "int",
+            "42"
+          ]
+        ]
+      ],
+      "queryType": "r",
+      "namespace": "neo4j"
+    },
+    "param-string": {
+      "kind": "rows",
+      "columns": [
+        "p"
+      ],
+      "rows": [
+        [
+          [
+            "str",
+            "héllo"
+          ]
+        ]
+      ],
+      "queryType": "r",
+      "namespace": "neo4j"
+    },
+    "param-null": {
+      "kind": "rows",
+      "columns": [
+        "p"
+      ],
+      "rows": [
+        [
+          [
+            "null"
+          ]
+        ]
+      ],
+      "queryType": "r",
+      "namespace": "neo4j"
+    },
+    "param-bool": {
+      "kind": "rows",
+      "columns": [
+        "p"
+      ],
+      "rows": [
+        [
+          [
+            "bool",
+            true
+          ]
+        ]
+      ],
+      "queryType": "r",
+      "namespace": "neo4j"
+    },
+    "param-list": {
+      "kind": "rows",
+      "columns": [
+        "p"
+      ],
+      "rows": [
+        [
+          [
+            "list",
+            [
+              [
+                "int",
+                "1"
+              ],
+              [
+                "str",
+                "a"
+              ],
+              [
+                "null"
+              ]
+            ]
+          ]
+        ]
+      ],
+      "queryType": "r",
+      "namespace": "neo4j"
+    },
+    "create-returning": {
+      "kind": "rows",
+      "columns": [
+        "name"
+      ],
+      "rows": [
+        [
+          [
+            "str",
+            "a"
+          ]
+        ]
+      ],
+      "queryType": "rw",
+      "namespace": "neo4j"
+    },
+    "create-no-return": {
+      "kind": "rows",
+      "columns": [],
+      "rows": [],
+      "queryType": "w",
+      "namespace": "neo4j"
+    },
+    "match-after-setup": {
+      "kind": "rows",
+      "columns": [
+        "k"
+      ],
+      "rows": [
+        [
+          [
+            "int",
+            "1"
+          ]
+        ],
+        [
+          [
+            "int",
+            "2"
+          ]
+        ]
+      ],
+      "queryType": "r",
+      "namespace": "neo4j"
+    },
+    "schema-index": {
+      "kind": "rows",
+      "columns": [],
+      "rows": [],
+      "queryType": "s",
+      "namespace": "neo4j"
+    },
+    "use-neo4j": {
+      "kind": "rows",
+      "columns": [
+        "n"
+      ],
+      "rows": [
+        [
+          [
+            "int",
+            "1"
+          ]
+        ]
+      ],
+      "queryType": "r",
+      "namespace": "neo4j"
+    },
+    "err-syntax": {
+      "kind": "failed",
+      "gqlStatus": "42N06",
+      "neo4jCode": "Neo.ClientError.Statement.SyntaxError"
+    },
+    "err-division": {
+      "kind": "failed",
+      "gqlStatus": "22G03",
+      "neo4jCode": "Neo.ClientError.Statement.ArithmeticError"
+    },
+    "err-missing-parameter": {
+      "kind": "failed",
+      "gqlStatus": "42N02",
+      "neo4jCode": "Neo.ClientError.Statement.ParameterMissing"
+    },
+    "err-unknown-function": {
+      "kind": "failed",
+      "gqlStatus": "42N06",
+      "neo4jCode": "Neo.ClientError.Statement.SyntaxError"
+    },
+    "err-type": {
+      "kind": "failed",
+      "gqlStatus": "22G03",
+      "neo4jCode": "Neo.ClientError.Statement.TypeError"
+    }
+  }
+}
