@@ -1827,7 +1827,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: python -m pip install neo4j==6.4.1
+      - run: python -m pip install "neo4j==$(python3 scripts/dev_tools.py get neo4j-docker-smoke)"
 
       # The build pulls its base images from Docker Hub, which rate-limits
       # anonymous pulls per IP, and hosted runners share IPs (LABS-248).

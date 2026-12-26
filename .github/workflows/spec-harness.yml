@@ -258,7 +258,7 @@ jobs:
         run: |
           python3 -m venv harness/.venv
           harness/.venv/bin/pip install --upgrade pip
-          harness/.venv/bin/pip install behave maturin
+          harness/.venv/bin/pip install "behave==$(python3 scripts/dev_tools.py get behave)" "maturin==$(python3 scripts/dev_tools.py get maturin)"
 
       # maturin must run from the package dir, not the workspace root
       # (root fails with "TOML parse error ... missing field 'package'",

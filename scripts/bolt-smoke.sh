@@ -34,7 +34,8 @@ cargo build -p relate-cli
 # (on some platforms its wheel also carries the rust Bolt socket; the
 # darwin wheel is packstream-only — so nothing here relies on it to
 # bypass the python driver's identity gate, the shim below does that).
-python3 -m pip install neo4j==5.28.8 neo4j-rust-ext==5.28.8.0
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+python3 -m pip install "neo4j==$(python3 "$here/dev_tools.py" get neo4j-bolt-smoke)" "neo4j-rust-ext==$(python3 "$here/dev_tools.py" get neo4j-rust-ext)"
 
 # Readiness, not a startup guess (LABS-622), spelled once: the port poll
 # proves the server accepts connections, then kill -0 stays as the crash

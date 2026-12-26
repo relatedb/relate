@@ -1035,7 +1035,8 @@ jobs:
         shell: bash
         working-directory: surfaces/relate-python
         run: |
-          pip install pytest maturin
+          dt="$GITHUB_WORKSPACE/scripts/dev_tools.py"
+          pip install "pytest==$(python3 "$dt" get pytest)" "maturin==$(python3 "$dt" get maturin)"
           pip install . --no-build-isolation --config-settings="build-args=--profile dev"
 
       # Literal block so `#` in the Java -Dtest selector stays in the script.
