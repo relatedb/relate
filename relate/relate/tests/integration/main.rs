@@ -167,6 +167,7 @@ mod graph_type_trio;
 mod hash_join_where_plan_shape;
 mod having_filters_the_page;
 mod hybrid_search;
+mod id_in_list_null_seek;
 mod id_ordered_access;
 mod identifier_round_trip;
 mod index_constraint_coexistence;

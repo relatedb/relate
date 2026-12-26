@@ -790,22 +790,75 @@ fn ids_seek_recognized(
 /// The `IN`-seek tail shared by every left shape (id()/elementId() and the
 /// bare node variable, LABS-250): a list value mapped through the id
 /// conversion, deduped — a duplicate list element is a semantic regression
-/// (a duplicate row), not a harmless extra. The conversion is total over
-/// the list, the same contract as the scalar arm: one element it cannot
-/// read declines the seek, and the residual re-evaluates the predicate —
-/// the same answer, since an unreadable element can never equal the
-/// variable's id. A non-list declines the seek the same way; the residual
-/// re-evaluates the predicate anyway — null matches nothing, any other
-/// non-list errors with InvalidArgumentType.
+/// (a duplicate row), not a harmless extra. Null members are dropped before
+/// the conversion: null equals nothing under three-valued logic, so it can
+/// never admit a row — the scalar arm's rule, and the reason a list
+/// assembled from optional matches keeps its direct seek. The residual
+/// re-evaluates the predicate, so the seek set narrows, never the answer.
+/// Over the rest the conversion is total, the same contract as the scalar
+/// arm: one non-null element it cannot read declines the seek, and the
+/// residual re-evaluates the predicate — the same answer, since an
+/// unreadable element can never equal the variable's id. A non-list
+/// declines the seek the same way; the residual re-evaluates the predicate
+/// anyway — null matches nothing, any other non-list errors with
+/// InvalidArgumentType.
 fn in_list_ids(val: &Value, to_id: &IdConversion) -> Option<Vec<NodeId>> {
     let Value::List(xs) = val else {
         return None;
     };
     let mut ids: Vec<NodeId> = xs
         .iter()
+        .filter(|x| !x.is_null())
         .map(|x| to_id.apply(x))
         .collect::<Option<Vec<_>>>()?;
     ids.sort_unstable();
     ids.dedup();
     Some(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [`in_list_ids`]: a null member can never admit a row, so it is
+    /// dropped before the id conversion — a mixed list keeps its seek, a
+    /// null-only list seeks nothing — while a non-null element the
+    /// conversion cannot read still declines the whole seek (the residual
+    /// answers that list at scan cost, the fractional control the issue
+    /// keeps).
+    #[test]
+    fn in_list_ids_drops_null_members_and_keeps_the_rest() {
+        let ids = |xs: Vec<Value>, conv: &IdConversion| in_list_ids(&Value::List(xs.into()), conv);
+        let int = IdConversion::Int;
+        // Null mixed in, duplicated member, either order: one id survives.
+        assert_eq!(
+            ids(vec![Value::Null, Value::Int(9), Value::Int(9)], &int),
+            Some(vec![9])
+        );
+        assert_eq!(ids(vec![Value::Int(9), Value::Null], &int), Some(vec![9]));
+        // Null-only: a positive seek with an empty answer, not a scan.
+        assert_eq!(ids(vec![Value::Null], &int), Some(Vec::new()));
+        // A non-null unreadable element still declines, with or without a
+        // null beside it.
+        assert_eq!(ids(vec![Value::Int(9), Value::Float(1.25)], &int), None);
+        assert_eq!(ids(vec![Value::Null, Value::Float(1.25)], &int), None);
+
+        // The elementId spelling takes the same rule: null is unreadable,
+        // never a reason to abandon the other members.
+        let element = IdConversion::ElementId(relate_core::parse_node_element_id);
+        assert_eq!(
+            ids(
+                vec![
+                    Value::String("4:rl-id:n9".into()),
+                    Value::Null,
+                    Value::String("4:rl-id:n9".into()),
+                ],
+                &element,
+            ),
+            Some(vec![9])
+        );
+        assert_eq!(ids(vec![Value::Null], &element), Some(Vec::new()));
+        // A non-null string the parser rejects keeps declining.
+        assert_eq!(ids(vec![Value::String("garbage".into())], &element), None);
+    }
 }
