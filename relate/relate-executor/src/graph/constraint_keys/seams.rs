@@ -191,7 +191,7 @@ impl Graph {
     /// Free every constrained tuple a node holds: the entity guard reads the
     /// live version in place, then the transition seam frees it with a `None`
     /// after-image (one free path; ADR-0439 lock order: guard first, map lock
-    /// last, no `LiveNode` clone). The transition owns the `is_empty` guard.
+    /// last, no `LiveNode` clone).
     pub(in crate::graph) fn constraint_keys_delete_node(&self, id: NodeId) {
         let Some(vers) = self.nodes.get(&id) else {
             return;
@@ -236,9 +236,6 @@ impl Graph {
         after: Option<&LiveNode>,
     ) {
         let delta = self.with_constraint_keys(|index| {
-            if index.is_empty() {
-                return 0;
-            }
             let entity = EntityId::Node(id);
             let mut delta = 0i64;
             for kc in index.constraints.values_mut() {
@@ -254,9 +251,6 @@ impl Graph {
     /// The relationship twin of [`Graph::constraint_keys_node`].
     fn constraint_keys_rel(&self, id: RelId, before: Option<&LiveRel>, after: Option<&LiveRel>) {
         let delta = self.with_constraint_keys(|index| {
-            if index.is_empty() {
-                return 0;
-            }
             let entity = EntityId::Rel(id);
             let mut delta = 0i64;
             for kc in index.constraints.values_mut() {

@@ -661,7 +661,11 @@ jobs:
   # 90-minute budget, and at 27 mutants a shard took 19 to 73 minutes
   # (about 2.3 minutes a mutant: a recompile plus the suite), so 104 safe-mode
   # mutants run in 4 shards (26 each, 20 to 30 minutes) and about 430 WAL
-  # mutants in 20 (about 21 each, under 60 minutes).
+  # mutants in 20 (about 21 each, under 60 minutes). The executor's 94
+  # `constraint_keys` mutants cost 5 to 8 minutes each (a relink of the large
+  # crate): 4 shards overran 90 minutes, 10 shards took 25 to 83 minutes with a
+  # shard varying by 25 minutes between runs, so 94 mutants run in 12 shards
+  # (7 to 8 each).
   mutation:
     name: Mutation lane (${{ matrix.target }} ${{ matrix.shard }})
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '20 4 * * 0'
@@ -698,6 +702,18 @@ jobs:
           - { target: wal, shard: "17/20" }
           - { target: wal, shard: "18/20" }
           - { target: wal, shard: "19/20" }
+          - { target: constraint-keys, shard: "0/12" }
+          - { target: constraint-keys, shard: "1/12" }
+          - { target: constraint-keys, shard: "2/12" }
+          - { target: constraint-keys, shard: "3/12" }
+          - { target: constraint-keys, shard: "4/12" }
+          - { target: constraint-keys, shard: "5/12" }
+          - { target: constraint-keys, shard: "6/12" }
+          - { target: constraint-keys, shard: "7/12" }
+          - { target: constraint-keys, shard: "8/12" }
+          - { target: constraint-keys, shard: "9/12" }
+          - { target: constraint-keys, shard: "10/12" }
+          - { target: constraint-keys, shard: "11/12" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -765,7 +781,7 @@ jobs:
         shell: bash
         run: |
           red=0
-          for target in safe-mode wal; do
+          for target in safe-mode wal constraint-keys; do
             python3 scripts/mutation_lane.py judge-all "$target" --dir mutation-artifacts || red=1
           done
           exit $red

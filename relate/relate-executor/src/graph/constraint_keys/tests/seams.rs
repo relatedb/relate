@@ -483,3 +483,19 @@ fn estimate_is_exact_for_drop_constraint_with_entity_frees() {
     assert_eq!(estimate, actual);
     assert_eq!(actual, -(2 * ONE_ENTRY));
 }
+
+#[test]
+fn a_wholesale_rebuild_keeps_the_incremental_charge_in_step_with_the_entries() {
+    let graph = seeded_constrained();
+    let entries = graph.constraint_keys_structure_bytes();
+    assert!(entries > 0, "the constraint holds charged entries");
+    let used = graph.used_bytes();
+    assert_eq!(used, graph.accounted_bytes());
+
+    // A rebuild replaces the entries with an identical map: the account moves
+    // by the difference between the new and the old charge, here nothing.
+    graph.rebuild_constraint_keys();
+    assert_eq!(graph.constraint_keys_structure_bytes(), entries);
+    assert_eq!(graph.used_bytes(), used, "the charge is the difference");
+    assert_eq!(graph.used_bytes(), graph.accounted_bytes());
+}

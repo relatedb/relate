@@ -315,10 +315,6 @@ pub(crate) struct ConstraintKeyIndex {
 }
 
 impl ConstraintKeyIndex {
-    fn is_empty(&self) -> bool {
-        self.constraints.is_empty()
-    }
-
     /// The constrained scope every seam and the admission probe ask.
     pub(super) fn scope(&self) -> &ConstraintKeyScope {
         &self.scope

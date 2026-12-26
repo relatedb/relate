@@ -82,6 +82,11 @@ TARGETS = {
         ("relate/relate-storage/src/wal.rs", "relate/relate-storage/src/wal/*.rs"),
         "test(wal::)",
     ),
+    "constraint-keys": Target(
+        "relate-executor",
+        ("relate/relate-executor/src/graph/constraint_keys/mod.rs",),
+        "test(constraint_keys)",
+    ),
 }
 
 
