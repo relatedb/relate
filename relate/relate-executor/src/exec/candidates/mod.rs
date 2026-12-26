@@ -18,14 +18,14 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use relate_core::{Error, Node, NodeId, PropertyMap, RelId, Relationship, Result, Value};
-use relate_ir::{BinaryOp, Direction, Expr, NodePattern, RelPattern};
+use relate_ir::{BinaryOp, Direction, Expr, IdentityForm, NodePattern, RelPattern};
 use relate_model::EntityKind;
 use relate_names::SmallName;
 
 use crate::eval::eval_bound;
 use crate::graph::{NodeScanRange, DEFAULT_SCAN_CHUNK};
 use crate::overlay::ExecGraph;
-use crate::pattern_walk::{id_fn_conversion, static_rel_type_ok, IdConversion, NodeReadView};
+use crate::pattern_walk::{static_rel_type_ok, IdConversion, NodeReadView};
 use crate::redo::{IndexDetailSpec, IndexKindSpec};
 use crate::row::Row;
 use crate::store::RelTypes;
@@ -35,9 +35,14 @@ use crate::store::RelTypes;
 /// (integer) or `elementId(r) = <expr>` (the `5:rl-id:r<id>` string
 /// form, which self-encodes the RelId) on the relationship variable `var`
 /// resolves the RelId directly, so the walk can seek the id-keyed
-/// relationship storage instead of walking every node's adjacency. Only
-/// equality — an `IN` list stays a walk (the residual re-evaluates the
-/// predicate either way, so a declined seek never changes the result).
+/// relationship storage instead of walking every node's adjacency. Both
+/// operand orders seek: the shape comes from the shared two-sided
+/// [`identity_comparison`](relate_ir::identity_comparison) policy the node
+/// twin reads, so `$x = id(r)` normalises to the same decode as
+/// `id(r) = $x`. Only equality — an `IN` list stays a walk (the residual
+/// re-evaluates the predicate either way, so a declined seek never changes
+/// the result) — and only the `id()`/`elementId()` spellings: a bare `r`
+/// is the row-binding path [`resolve_rel_seek`] already reconciles.
 pub(crate) fn rel_seek_expr(
     var: &SmallName,
     expr: &Expr,
@@ -45,16 +50,14 @@ pub(crate) fn rel_seek_expr(
     row: &Row,
     params: &BTreeMap<String, Value>,
 ) -> Option<RelId> {
-    let Expr::Binary { op, left, right } = expr else {
-        return None;
-    };
-    if !matches!(op, BinaryOp::Eq) {
+    let (form, bound, op) = relate_ir::identity_comparison(expr, var)?;
+    if op != BinaryOp::Eq || form == IdentityForm::Entity {
         return None;
     }
-    let to_id: IdConversion = id_fn_conversion(var, left, relate_core::parse_rel_element_id)?;
+    let to_id = IdConversion::of(form, relate_core::parse_rel_element_id);
     // The id evaluates on the entry row — the same readiness-proof
     // pairing the node-side seek recognizers read (`crate::eval::eval_bound`).
-    let val = eval_bound(right, graph, row, params)?;
+    let val = eval_bound(bound, graph, row, params)?;
     to_id.apply(&val)
 }
 

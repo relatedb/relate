@@ -3,12 +3,12 @@
 //! prefix, RANGE bounds, SPATIAL, and the `id()`/`elementId()` direct
 //! seeks — the family the parent module's funnel (`leaf_seek`), the
 //! exec engine's far-node prefilter, and the rel twin's decode
-//! ([`id_fn_conversion`]) consult.
+//! ([`IdConversion::of`]) consult.
 
 use std::collections::BTreeMap;
 
 use relate_core::{NodeId, Result, Value};
-use relate_ir::{identity_comparison, identity_form, BinaryOp, Expr, IdentityForm};
+use relate_ir::{identity_comparison, BinaryOp, Expr, IdentityForm};
 use relate_names::SmallName;
 
 use crate::eval::{eval_bound, named_call, orient};
@@ -714,29 +714,18 @@ impl IdConversion {
     }
 
     /// Map an [`IdentityForm`] onto its [`IdConversion`] under the caller's
-    /// element-id parser (node or relationship namespace).
-    fn of(form: IdentityForm, parse_element_id: fn(&str) -> Option<i64>) -> Self {
+    /// element-id parser (node or relationship namespace) — the one form
+    /// dispatch both id seeks read (the node ids recognizer here and the rel
+    /// twin's `exec::candidates::rel_seek_expr`). The `Entity` arm is the
+    /// node-value form (`n = <node>`); the rel caller declines that form,
+    /// where a bare `r` is the row-binding path, not an id spelling.
+    pub(crate) fn of(form: IdentityForm, parse_element_id: fn(&str) -> Option<i64>) -> Self {
         match form {
             IdentityForm::Entity => Self::NodeValue,
             IdentityForm::Id => Self::Int,
             IdentityForm::ElementId => Self::ElementId(parse_element_id),
         }
     }
-}
-
-/// The left-shape dispatch shared by the node and rel id seeks: a
-/// single-argument `id(var)` or `elementId(var)` call selects the id
-/// conversion — integer for `id()`, the engine's self-encoding element
-/// id string for `elementId()` (`parse_element_id` picks the node or
-/// rel namespace). Any other left shape declines.
-pub(crate) fn id_fn_conversion(
-    var: &SmallName,
-    left: &Expr,
-    parse_element_id: fn(&str) -> Option<i64>,
-) -> Option<IdConversion> {
-    identity_form(left, var)
-        .filter(|form| *form != IdentityForm::Entity)
-        .map(|form| IdConversion::of(form, parse_element_id))
 }
 
 /// How many nodes an already-recognized identity comparison names: the

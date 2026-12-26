@@ -43,8 +43,7 @@ mod union;
 mod union_tests;
 
 pub(crate) use seek::{
-    extract_id_bounds, id_fn_conversion, ids_seek_rows, leaf_seek, IdBounds, IdConversion, Seek,
-    ServedIds,
+    extract_id_bounds, ids_seek_rows, leaf_seek, IdBounds, IdConversion, Seek, ServedIds,
 };
 pub(crate) use stream::CandidateStream;
 use union::{
