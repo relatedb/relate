@@ -692,6 +692,8 @@ impl Connection {
         cypher: &str,
         params: BTreeMap<String, Value>,
     ) -> Result<QueryResult> {
+        // PLANTED REGRESSION (scratch, never merged): one extra allocation per query.
+        std::hint::black_box(Box::new([0u8; 64]));
         let token = if self.polled_sources().is_empty() {
             self.idle_cancel_token.clone()
         } else {
