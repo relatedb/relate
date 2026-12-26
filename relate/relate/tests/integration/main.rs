@@ -294,6 +294,7 @@ mod profile_folded_metrics;
 mod profile_frontier_metrics;
 mod profile_kernel_rung;
 mod profile_metrics;
+mod profile_or_probe_scan_reads;
 mod profile_served_by;
 mod profile_warnings;
 mod profile_working_set;

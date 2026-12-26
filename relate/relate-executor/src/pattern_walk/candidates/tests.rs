@@ -852,3 +852,75 @@ fn or_union_with_row_bound_variables_uses_index_seek() {
     let ids = node_candidates(&eg, &np, &row, &params, &[or_unbound]).unwrap();
     assert_eq!(ids.len(), 200);
 }
+
+/// Issue #2699: an equality OR'd with an unfiltered arm probes the equality,
+/// declines the union (the other arm is no seek), then materializes the whole
+/// label. The funnel must charge the probe AND the scanned rows — the probe
+/// alone must not hide the scan (before the fix it reported one read for the
+/// whole label). The plain scan stays charged once, and a two-key lookup
+/// stays its two reads — the pure-probe path is not double counted.
+#[test]
+fn a_declined_or_probe_still_charges_the_fallback_scan() {
+    // `n.age = 0 OR true`: one probe, then the whole `:Person` label.
+    let g = Graph::default();
+    let ids = same_name(&g, 64);
+    let np = pattern("p", &["Person"], None);
+    let or_true = Expr::Binary {
+        op: BinaryOp::Or,
+        left: Box::new(comparison(
+            "p",
+            "age",
+            BinaryOp::Eq,
+            Expr::RuntimeValue(Value::Int(0)),
+        )),
+        right: Box::new(Expr::RuntimeValue(Value::Bool(true))),
+    };
+    let _ = crate::ctx::take_node_reads();
+    assert_eq!(
+        candidates_with(&g, &np, std::slice::from_ref(&or_true)),
+        ids
+    );
+    assert_eq!(
+        crate::ctx::take_node_reads(),
+        65,
+        "one probe plus 64 scanned rows"
+    );
+
+    // The plain scan is still charged exactly once.
+    let _ = crate::ctx::take_node_reads();
+    assert_eq!(candidates(&g, &np), ids);
+    assert_eq!(crate::ctx::take_node_reads(), 64);
+
+    // A pure probe — every OR arm served — is its two reads, no scan charge.
+    let g2 = Graph::default();
+    g2.begin_write().unwrap();
+    let alice = labeled_node(&g2, &["P"], "Alice", 1);
+    let bob = labeled_node(&g2, &["P"], "Bob", 2);
+    let _cy = labeled_node(&g2, &["P"], "Cy", 3);
+    g2.commit_write();
+    let two_key = Expr::Binary {
+        op: BinaryOp::Or,
+        left: Box::new(comparison(
+            "p",
+            "name",
+            BinaryOp::Eq,
+            Expr::RuntimeValue(Value::String("Alice".into())),
+        )),
+        right: Box::new(comparison(
+            "p",
+            "name",
+            BinaryOp::Eq,
+            Expr::RuntimeValue(Value::String("Bob".into())),
+        )),
+    };
+    let _ = crate::ctx::take_node_reads();
+    assert_eq!(
+        candidates_with(&g2, &pattern("p", &["P"], None), &[two_key]),
+        vec![alice, bob]
+    );
+    assert_eq!(
+        crate::ctx::take_node_reads(),
+        2,
+        "a two-key lookup is its two reads, no scan charge"
+    );
+}
