@@ -698,6 +698,16 @@ jobs:
           - { target: wal, shard: "17/20" }
           - { target: wal, shard: "18/20" }
           - { target: wal, shard: "19/20" }
+          - { target: constraint-keys, shard: "0/10" }
+          - { target: constraint-keys, shard: "1/10" }
+          - { target: constraint-keys, shard: "2/10" }
+          - { target: constraint-keys, shard: "3/10" }
+          - { target: constraint-keys, shard: "4/10" }
+          - { target: constraint-keys, shard: "5/10" }
+          - { target: constraint-keys, shard: "6/10" }
+          - { target: constraint-keys, shard: "7/10" }
+          - { target: constraint-keys, shard: "8/10" }
+          - { target: constraint-keys, shard: "9/10" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -765,7 +775,7 @@ jobs:
         shell: bash
         run: |
           red=0
-          for target in safe-mode wal; do
+          for target in safe-mode wal constraint-keys; do
             python3 scripts/mutation_lane.py judge-all "$target" --dir mutation-artifacts || red=1
           done
           exit $red

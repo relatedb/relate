@@ -7,17 +7,8 @@
 # mutant do not churn the list; a duplicate line is a count (the same mutation at two sites).
 # The lane is red on a missed mutant NOT listed, and red on a listed mutant now caught or no longer
 # existing (delete the line). Nothing is added to make a run pass: a new miss is a test gap to
-# close, or an equivalent mutant to escalate (never add it yourself). The
-# relate-executor constraint_keys entries belong to a target that is not in the lane yet
-# (ADR-1014 section 1: it joins when a run on an idle runner finishes inside its budget);
-# they are carried here unjudged, and only shrink.
+# close, or an equivalent mutant to escalate (never add it yourself).
 
-relate/relate-executor/src/graph/constraint_keys/mod.rs :: replace ConstraintKeyScope::touches_node -> bool with false
-relate/relate-executor/src/graph/constraint_keys/mod.rs :: replace ConstraintKeyScope::touches_node_key -> bool with false
-relate/relate-executor/src/graph/constraint_keys/mod.rs :: replace ConstraintKeyScope::touches_node_labels -> bool with false
-relate/relate-executor/src/graph/constraint_keys/mod.rs :: replace ConstraintKeyScope::touches_node_labels -> bool with true
-relate/relate-executor/src/graph/constraint_keys/mod.rs :: replace ConstraintKeyScope::touches_rel -> bool with false
-relate/relate-executor/src/graph/constraint_keys/mod.rs :: replace || with && in ConstraintKeyScope::touches_rel
 # Equivalent, kept listed on purpose: `clauses[position * 1..]` only gains the projection at `position` itself,
 # which is never an updating clause, so no statement can tell it from `clauses[position + 1..]`. Not a test gap.
 relate/relate-front/src/validate/safe_mode.rs :: replace + with * in validate_bounded_reads

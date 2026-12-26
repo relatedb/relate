@@ -15,6 +15,7 @@ use crate::group_key::GroupKey;
 use crate::redo::RedoOp;
 
 mod admission;
+mod scope;
 mod seams;
 
 /// The one property-map builder: any key/value pairs, owned.
