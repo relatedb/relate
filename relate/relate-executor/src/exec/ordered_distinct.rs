@@ -95,6 +95,7 @@ pub(super) fn facet_page(
         node,
         row,
         &conjuncts,
+        ctx.params,
         &basis,
         |label, property, direction| {
             let window = RangeWindow::from_filter_conjuncts(var, key, &conjuncts, ctx.params)?;
