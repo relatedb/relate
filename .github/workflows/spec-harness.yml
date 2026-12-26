@@ -30,7 +30,7 @@ on:
     # `ready_for_review` is not in the default types list — without it
     # here, flipping a draft to ready would never trigger this lane.
     # Draft pushes (synchronize) still reach the job and skip below.
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
     # No paths-ignore, on purpose (ADR-0661 §5): a path-filtered
     # workflow leaves a required check in Expected and blocks the PRs
     # it filters out. Docs-only diffs are detected inside the job and
@@ -56,12 +56,13 @@ permissions:
 # merges closer together than one run cancel the older run —
 # acceptable, the newer merge commit supersedes it.
 concurrency:
-  group: spec-harness-${{ github.head_ref || github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
+  group: spec-harness-${{ github.head_ref || github.ref }}${{ (github.event.pull_request.draft || (github.event.pull_request.user.login == 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'full-ci'))) && '-draft' || '' }}${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && '-label' || '' }}
   cancel-in-progress: true
 
 jobs:
   harness:
-    name: Spec harness (coverage and regression gate)
+    # A label event that starts nothing reports its skipped job under its own name, never this one (ADR-1050).
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Spec harness (label event)' || 'Spec harness (coverage and regression gate)' }}
     # Least privilege (ADR-0661, security review): this job builds and
     # executes PR-authored code (the wheel under test), so it carries
     # the minimum grant — contents: read. The write grants the report
@@ -74,7 +75,7 @@ jobs:
     # The draft contract (AGENTS.md): drafts run the light fast gate
     # only; this lane waits for ready-for-review. A dispatch or push
     # run has no pull_request context and passes the guard.
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !(github.event.pull_request.draft || (github.event.pull_request.user.login == 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'full-ci'))) && !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     # The free tier is enough (measured, ADR-0482 Later references): the
     # lane's whole footprint is ~1–2 GB (its rust-cache is 188 MiB — one
     # cdylib, no test binaries; the Bolt-lane ENOSPC history was

@@ -7,6 +7,7 @@ from typing import Any
 
 import yaml
 from script_loader import ROOT
+from ci_draft_fixtures import DRAFT, NOISE
 
 # Jobs of ci.yml the aggregate does not wait for: manual A/B dispatch lanes
 # (and the gate itself), and the cache warm-up that runs on main pushes and
@@ -155,10 +156,11 @@ class NoFalseGreen(unittest.TestCase):
     def test_a_draft_run_reports_under_its_own_context(self):
         name = ci_gate_job()["name"]
         # ADR-1029 adds the hourly no-op arm: it can only be true on the scheduled
-        # trigger (the output is empty elsewhere), never on a pull request.
+        # trigger (the output is empty elsewhere), never on a pull request. ADR-1050: a Dependabot
+        # PR without `full-ci` reports as a draft, and a label event that starts nothing under its own name.
         self.assertEqual(
             name,
-            "${{ (github.event.pull_request.draft && 'CI gate (draft)') || "
+            f"${{{{ ({NOISE} && 'CI gate (label event)') || ({DRAFT} && 'CI gate (draft)') || "
             "(needs.changes.outputs.noop == 'true' && 'CI gate (hourly, nothing new)') || 'CI gate' }}",
         )
 

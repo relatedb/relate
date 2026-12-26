@@ -5,6 +5,7 @@ mod cfg_test;
 mod claims;
 mod committed_list;
 mod corpus;
+mod dependabot_labels;
 mod dup;
 mod fixture_sync;
 mod gate_change;
@@ -44,6 +45,7 @@ Commands:
   shape             Check the code-shape rules: file-length ratchet, double public path (ADR-0958)
   check-unsafe      Check the unsafe-code policy: forbid(unsafe_code) on unsafe-free crates, workspace lint seam
   check-vocabulary  Check that no benchmark vocabulary (labels, types, keys of the datasets and benchmark queries) is a string literal in engine code; --list prints the hits, --write-seed writes the first allowlist once
+  check-dependabot-labels  Check that .github/dependabot.yml never attaches the `full-ci` label (ADR-1050)
   check-claims      Check docs/claims.md against the repository: cited gates, ADR statuses and test paths exist, every live gate is cited, every block and not-backed row is complete
   check-invariants  Check the switchable-invariant use rules (ADR-0983); --inventory lists assertion sites; --artifact FILE... proves built files free of the unchecked witness
   check-limits-doc  Check the generated limits documents against the limits table (--write regenerates; ADR-0996)
@@ -143,6 +145,9 @@ fn main() -> ExitCode {
         Some("check-invariants") => invariants::run(&args),
         Some("check-vocabulary") => vocab_leak::run(&args),
         Some("check-claims") => subcommand(&args, claims::HELP, claims::run),
+        Some("check-dependabot-labels") => {
+            subcommand(&args, dependabot_labels::HELP, dependabot_labels::run)
+        }
         Some("check-guards") => guards::run(&args),
         Some("check-limits-doc") => limits_doc::run(&args),
         Some(other) => usage_error(&format!("unknown command '{other}'")),

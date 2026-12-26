@@ -28,7 +28,7 @@ name: load-perf
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths-ignore:
       - "docs/**"
       - "**.md"
@@ -42,16 +42,17 @@ permissions:
   contents: read
 
 concurrency:
-  group: load-perf-${{ github.head_ref || github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
+  group: load-perf-${{ github.head_ref || github.ref }}${{ (github.event.pull_request.draft || (github.event.pull_request.user.login == 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'full-ci'))) && '-draft' || '' }}${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && '-label' || '' }}
   cancel-in-progress: true
 
 jobs:
   measure:
-    name: Load perf (REL8-211 ground truth)
+    # A label event that starts nothing reports its skipped job under its own name, never this one (ADR-1050).
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Load perf (label event)' || 'Load perf (REL8-211 ground truth)' }}
     # Drafts run the light fast gate only (AGENTS.md); this lane waits for
     # ready-for-review. A dispatch or push run has no pull_request context
     # and passes the guard.
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !(github.event.pull_request.draft || (github.event.pull_request.user.login == 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'full-ci'))) && !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     # The loadtest runner class (`vars.LOADTEST_RUNNER`, the query-latency
     # lane's variable — one place a class change lands). Not the free tier:
     # the lane is a timing measurement, and the quieter 4-core host
