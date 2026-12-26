@@ -8,6 +8,7 @@ use crate::parquet::write_test_parquet;
 use crate::source::open;
 
 use super::*;
+use crate::layout::IdGroups;
 
 fn write_csv(dir: &Path, name: &str, body: &str) -> String {
     let path = dir.join(name);
@@ -40,21 +41,21 @@ fn group_phase_transitions_through_empty_header_only_and_resolved() {
 
     let mut input = open(&empty, None).unwrap();
     assert!(phase
-        .prime(&mut input, &empty, Kind::Nodes)
+        .prime(&mut input, &empty, Kind::Nodes, &IdGroups::default())
         .unwrap()
         .is_none());
     assert!(matches!(phase, GroupPhase::Unprimed));
 
     let mut input = open(&header_only, None).unwrap();
     assert!(phase
-        .prime(&mut input, &header_only, Kind::Nodes)
+        .prime(&mut input, &header_only, Kind::Nodes, &IdGroups::default())
         .unwrap()
         .is_none());
     assert!(matches!(phase, GroupPhase::HeaderOnly(_)));
 
     let mut input = open(&data, None).unwrap();
     let resolved = phase
-        .prime(&mut input, &data, Kind::Nodes)
+        .prime(&mut input, &data, Kind::Nodes, &IdGroups::default())
         .unwrap()
         .expect("data file must resolve the group");
     assert_eq!(resolved.file, data.as_str());
@@ -74,7 +75,7 @@ fn group_phase_transitions_through_empty_header_only_and_resolved() {
 
     let mut input = open(&repeated, None).unwrap();
     let resolved = phase
-        .prime(&mut input, &repeated, Kind::Nodes)
+        .prime(&mut input, &repeated, Kind::Nodes, &IdGroups::default())
         .unwrap()
         .expect("resolved group stays Ready");
     assert_eq!(resolved.file, data.as_str());
@@ -90,7 +91,7 @@ fn group_phase_headerless_mismatched_and_wrong_kind_roles() {
 
     let mut input = open(&snap1, None).unwrap();
     let resolved = phase
-        .prime(&mut input, &snap1, Kind::Nodes)
+        .prime(&mut input, &snap1, Kind::Nodes, &IdGroups::default())
         .unwrap()
         .expect("headerless data file must resolve");
     assert!(resolved.header.is_none());
@@ -98,7 +99,7 @@ fn group_phase_headerless_mismatched_and_wrong_kind_roles() {
 
     let mut input = open(&snap2, None).unwrap();
     assert!(phase
-        .prime(&mut input, &snap2, Kind::Nodes)
+        .prime(&mut input, &snap2, Kind::Nodes, &IdGroups::default())
         .unwrap()
         .is_some());
     assert_eq!(drain_count(&mut input), 1);
@@ -108,12 +109,12 @@ fn group_phase_headerless_mismatched_and_wrong_kind_roles() {
     let mut mismatch_phase = GroupPhase::Unprimed;
     let mut input = open(&hdr, None).unwrap();
     assert!(mismatch_phase
-        .prime(&mut input, &hdr, Kind::Nodes)
+        .prime(&mut input, &hdr, Kind::Nodes, &IdGroups::default())
         .unwrap()
         .is_none());
     let mut input = open(&bad, None).unwrap();
     let err = mismatch_phase
-        .prime(&mut input, &bad, Kind::Nodes)
+        .prime(&mut input, &bad, Kind::Nodes, &IdGroups::default())
         .err()
         .expect("mismatched header must fail");
     assert!(
@@ -123,7 +124,7 @@ fn group_phase_headerless_mismatched_and_wrong_kind_roles() {
     let bad_node = write_csv(dir.path(), "bad_node.csv", "id:ID(P),:START_ID(P)\n1,1\n");
     let mut input = open(&bad_node, None).unwrap();
     let err = GroupPhase::Unprimed
-        .prime(&mut input, &bad_node, Kind::Nodes)
+        .prime(&mut input, &bad_node, Kind::Nodes, &IdGroups::default())
         .err()
         .expect("START_ID in node file must fail");
     assert!(
@@ -137,7 +138,7 @@ fn group_phase_headerless_mismatched_and_wrong_kind_roles() {
     );
     let mut input = open(&bad_rel, None).unwrap();
     let err = GroupPhase::Unprimed
-        .prime(&mut input, &bad_rel, Kind::Rels)
+        .prime(&mut input, &bad_rel, Kind::Rels, &IdGroups::default())
         .err()
         .expect("ID in rel file must fail");
     assert!(
@@ -147,7 +148,7 @@ fn group_phase_headerless_mismatched_and_wrong_kind_roles() {
     let float_id = write_csv(dir.path(), "float_id.csv", "id:ID(P)\n1.5\n");
     let mut input = open(&float_id, None).unwrap();
     let err = GroupPhase::Unprimed
-        .prime(&mut input, &float_id, Kind::Nodes)
+        .prime(&mut input, &float_id, Kind::Nodes, &IdGroups::default())
         .err()
         .expect("float id column must fail at resolve");
     assert!(
@@ -189,14 +190,14 @@ fn group_phase_parquet_empty_then_matching_and_mismatched() {
     let mut phase = GroupPhase::Unprimed;
     let mut input = open(&empty_pq, None).unwrap();
     assert!(phase
-        .prime(&mut input, &empty_pq, Kind::Nodes)
+        .prime(&mut input, &empty_pq, Kind::Nodes, &IdGroups::default())
         .unwrap()
         .is_none());
     assert!(matches!(phase, GroupPhase::HeaderOnly(_)));
 
     let mut input = open(&data_pq, None).unwrap();
     let resolved = phase
-        .prime(&mut input, &data_pq, Kind::Nodes)
+        .prime(&mut input, &data_pq, Kind::Nodes, &IdGroups::default())
         .unwrap()
         .expect("non-empty parquet must resolve");
     assert_eq!(drain_count(&mut input), 1);
@@ -204,7 +205,7 @@ fn group_phase_parquet_empty_then_matching_and_mismatched() {
 
     let mut input = open(&bad_pq, None).unwrap();
     let err = phase
-        .prime(&mut input, &bad_pq, Kind::Nodes)
+        .prime(&mut input, &bad_pq, Kind::Nodes, &IdGroups::default())
         .err()
         .expect("reordered parquet columns must fail");
     assert!(

@@ -22,6 +22,7 @@ pub fn opts(db: &Path, nodes: &[String], rels: &[String]) -> Options {
         progress: false,
         null: None,
         graph_type: false,
+        id_type: None,
     }
 }
 
