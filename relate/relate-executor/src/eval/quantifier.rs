@@ -257,13 +257,13 @@ impl<'e> AllReduceFold<'e> {
         })
     }
 
-    /// Fallible clone for branch-forking drivers (QPP DFS): reserves a fresh
-    /// [`WorkspaceCharge`] matching the accumulator's current retained size.
+    /// Clone for branch-forking drivers (QPP DFS): `self.acc.clone()` shares
+    /// any `Arc`-backed payload with the parent fold and allocates nothing new,
+    /// so the child starts with an empty charge until `advance` builds its own.
     pub(crate) fn try_clone(&self) -> Result<Self> {
-        let charge = WorkspaceCharge::retain_with(|| self.charge.bytes())?;
         Ok(Self {
             acc: self.acc.clone(),
-            charge,
+            charge: WorkspaceCharge::empty(),
             started_as_integer: self.started_as_integer,
             update: self.update,
             acc_name: self.acc_name.clone(),

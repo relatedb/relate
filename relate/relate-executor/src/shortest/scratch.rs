@@ -28,7 +28,9 @@ type TreeEntry = (u32, Option<(NodeId, RelId)>);
 pub(super) type Tree = IdMap<NodeId, TreeEntry>;
 
 /// Entry plus control-byte stride of one [`Tree`] hashbrown bucket.
-const SPARSE_TREE_SLOT_BYTES: u64 = std::mem::size_of::<(NodeId, TreeEntry)>() as u64 + 1;
+const fn sparse_tree_bucket_stride() -> u64 {
+    std::mem::size_of::<(NodeId, TreeEntry)>() as u64 + 1
+}
 
 /// Maximum node-id span eligible for dense promotion (1M nodes → 48 MiB for
 /// both bidirectional sides combined).
@@ -210,7 +212,7 @@ impl SparseSide {
     fn charge_capacity(&mut self) -> Result<()> {
         let cap = self.map.capacity();
         self.charge
-            .resize_with(|| crate::memory::id_map_heap(cap, SPARSE_TREE_SLOT_BYTES))
+            .resize_with(|| crate::memory::id_map_heap(cap, sparse_tree_bucket_stride()))
     }
 
     #[inline]
@@ -340,6 +342,7 @@ impl Default for BfsStorage {
 }
 
 impl BfsStorage {
+    #[cfg(test)]
     fn select_dense(&mut self, span: usize, allow_dense: bool) -> Option<&mut DensePair> {
         self.select_dense_with(span, allow_dense, DensePair::try_new)
     }
@@ -431,31 +434,28 @@ impl BfsScratch {
         state.front_q.clear();
         state.back_q.clear();
 
-        // Release any retained sparse maps before attempting dense promotion
-        // so the dense reservation does not stack on top of the sparse ones.
-        if allow_dense
-            && matches!(
-                state.storage,
-                BfsStorage::Sparse { total_visited } if should_promote(span, total_visited)
+        let front_sparse = &mut state.front_sparse;
+        let back_sparse = &mut state.back_sparse;
+        let (front_tree, back_tree) = if let Some(pair) =
+            state.storage.select_dense_with(span, allow_dense, |span| {
+                // Release retained sparse maps before allocating the dense pair
+                // so the two reservations never stack.
+                front_sparse.release();
+                back_sparse.release();
+                DensePair::try_new(span)
+            }) {
+            (
+                TreeView::Dense(&mut pair.front),
+                TreeView::Dense(&mut pair.back),
             )
-        {
-            state.front_sparse.release();
-            state.back_sparse.release();
-        }
-        let (front_tree, back_tree) =
-            if let Some(pair) = state.storage.select_dense(span, allow_dense) {
-                (
-                    TreeView::Dense(&mut pair.front),
-                    TreeView::Dense(&mut pair.back),
-                )
-            } else {
-                state.front_sparse.clear();
-                state.back_sparse.clear();
-                (
-                    TreeView::Sparse(&mut state.front_sparse),
-                    TreeView::Sparse(&mut state.back_sparse),
-                )
-            };
+        } else {
+            front_sparse.clear();
+            back_sparse.clear();
+            (
+                TreeView::Sparse(front_sparse),
+                TreeView::Sparse(back_sparse),
+            )
+        };
 
         BidirBorrow {
             hop_buf: &mut state.hop_buf,
