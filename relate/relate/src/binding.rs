@@ -109,6 +109,17 @@ pub fn query_stats_to_wire(stats: &QueryStats) -> relate_model::wire::WireStatsS
 pub fn params_from_json(text: &str) -> Result<BTreeMap<String, Value>, String> {
     relate_model::serde_value::check_integer_tokens(text.as_bytes())
         .map_err(|e| format!("invalid params JSON: {e}"))?;
+    if let Some(params) = stream::params_one_pass(text) {
+        return Ok(params);
+    }
+    params_from_tree(text)
+}
+
+/// The tree route behind [`params_from_json`]: parse to a `serde_json` tree,
+/// then fold it. It is the one author of every error text (the one-pass
+/// route hands failures here) and the reference the one-pass route is
+/// tested against.
+fn params_from_tree(text: &str) -> Result<BTreeMap<String, Value>, String> {
     match serde_json::from_str::<serde_json::Value>(text) {
         Ok(value) => params_from_value(&value),
         Err(e) => Err(format!("invalid params JSON: {e}")),
@@ -665,6 +676,7 @@ fn still_stringly_class(payload: &str, fallback: NestedErrorClass) -> (&'static 
     (class, class)
 }
 
+mod stream;
 mod text;
 
 pub use text::{execute_wire_text, query_result_to_wire_text, run_script_wire_text};
