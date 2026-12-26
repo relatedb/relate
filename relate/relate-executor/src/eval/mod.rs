@@ -251,22 +251,23 @@ pub(crate) fn rows_logical_bytes(rows: &[Row]) -> u64 {
 }
 
 /// Shared retaining-collection loop: pairs [`RetainedTotal`] with a
-/// [`WorkspaceCharge`] resized from the running total as each item lands.
-fn retain_all<T>(
+/// [`WorkspaceCharge`] resized from the running total as each item lands,
+/// feeding the caller's target container directly without an intermediate
+/// buffer.
+fn retain_each<T>(
     mut retained: crate::overlay::RetainedTotal,
-    bound: usize,
     items: impl Iterator<Item = Result<T>>,
     mut land: impl FnMut(&mut crate::overlay::RetainedTotal, &T) -> Result<()>,
-) -> Result<Vec<T>> {
+    mut push: impl FnMut(T),
+) -> Result<()> {
     let mut charge = WorkspaceCharge::retain_with(|| retained.total())?;
-    let mut out = Vec::with_capacity(bound);
     for item in items {
         let item = item?;
         land(&mut retained, &item)?;
         charge.resize_with(|| retained.total())?;
-        out.push(item);
+        push(item);
     }
-    Ok(out)
+    Ok(())
 }
 
 /// The one retaining value collector (ADR-0463): charge the output
@@ -280,9 +281,14 @@ pub(crate) fn retain_value_vec(
     values: impl Iterator<Item = Result<Value>>,
 ) -> Result<Vec<Value>> {
     let retained = graph.retain_slots(bound)?;
-    retain_all(retained, bound, values, |r, value| {
-        r.add_owned(graph, value)
-    })
+    let mut out = Vec::with_capacity(bound);
+    retain_each(
+        retained,
+        values,
+        |r, value| r.add_owned(graph, value),
+        |value| out.push(value),
+    )?;
+    Ok(out)
 }
 
 /// The Cypher-list form of [`retain_value_vec`]: the two comprehension
@@ -308,10 +314,16 @@ pub(crate) fn retain_map(
     entries: impl Iterator<Item = Result<(String, Value)>>,
 ) -> Result<Value> {
     let retained = graph.retain_map_entries(bound)?;
-    let pairs = retain_all(retained, bound, entries, |r, (key, value)| {
-        r.add_map_entry(graph, key, value)
-    })?;
-    Value::checked_map(pairs.into_iter().collect::<BTreeMap<_, _>>())
+    let mut out = BTreeMap::new();
+    retain_each(
+        retained,
+        entries,
+        |r, (key, value)| r.add_map_entry(graph, key, value),
+        |(key, value)| {
+            out.insert(key, value);
+        },
+    )?;
+    Value::checked_map(out)
 }
 
 fn call_parts(expr: &Expr) -> Option<(&relate_names::FunctionName, bool, &[Expr])> {
