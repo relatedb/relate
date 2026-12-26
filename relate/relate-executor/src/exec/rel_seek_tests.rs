@@ -89,6 +89,62 @@ fn id_equality_seeks_instead_of_walking() {
     assert!(rows.is_empty());
 }
 
+/// Either operand order seeks: the literal on the left is the same
+/// identity comparison, so it must read the one rel, not walk the
+/// adjacency (the node twin's two-sided orientation policy).
+#[test]
+fn mirrored_equality_seeks_instead_of_walking() {
+    let (g, rid) = chain(40);
+    let eid = relate_core::rel_element_id(rid, relate_core::Namespace::Neo4j)
+        .expect("the neo4j namespace spells an element id");
+    let rid_map = BTreeMap::from([("rid".into(), Value::Int(rid))]);
+    let bindings = [
+        (
+            format!("MATCH ()-[r]->() WHERE id(r) = {rid} RETURN r"),
+            BTreeMap::new(),
+        ),
+        (
+            format!("MATCH ()-[r]->() WHERE {rid} = id(r) RETURN r"),
+            BTreeMap::new(),
+        ),
+        (
+            format!("MATCH ()-[r]->() WHERE elementId(r) = '{eid}' RETURN r"),
+            BTreeMap::new(),
+        ),
+        (
+            format!("MATCH ()-[r]->() WHERE '{eid}' = elementId(r) RETURN r"),
+            BTreeMap::new(),
+        ),
+        (
+            format!("MATCH (n)<-[r:R]-(a) WHERE id(r) = {rid} RETURN r"),
+            BTreeMap::new(),
+        ),
+        (
+            format!("MATCH (n)<-[r:R]-(a) WHERE {rid} = id(r) RETURN r"),
+            BTreeMap::new(),
+        ),
+        (
+            "MATCH ()-[r]->() WHERE id(r) = $rid RETURN r".to_string(),
+            rid_map.clone(),
+        ),
+        (
+            "MATCH ()-[r]->() WHERE $rid = id(r) RETURN r".to_string(),
+            rid_map,
+        ),
+    ];
+    for (query, params) in bindings {
+        take_neighbor_walks();
+        let rows = try_exec_cypher_params(&g, &query, &params).unwrap().rows;
+        let walks = take_neighbor_walks();
+        assert_eq!(rows.len(), 1, "{query}");
+        assert_eq!(rel_id(&rows[0][0]), rid, "{query}");
+        assert_eq!(
+            walks, 1,
+            "{query}: the seek must not walk the adjacency: {walks}"
+        );
+    }
+}
+
 /// A node element id never matches a relationship, and a foreign
 /// namespace is not this engine's id space: no rows, no error.
 #[test]
