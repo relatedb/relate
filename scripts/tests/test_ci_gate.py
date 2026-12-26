@@ -46,6 +46,43 @@ class NeedsList(unittest.TestCase):
         self.assertFalse(needs & NOT_GATED)
 
 
+class PerfDet(unittest.TestCase):
+    """ADR-1053: the CI gate waits for the perf-det exact work counts. The
+    check is the reusable workflow perf-det.yml; it skips only on an explicit
+    `perf_det == 'false'`, so a missing output runs it."""
+
+    IF = "needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.perf_det != 'false'"
+
+    def test_the_gate_waits_for_the_called_workflow(self):
+        self.assertIn("perf-det", ci_gate_job()["needs"])
+        job = ci_jobs()["perf-det"]
+        self.assertEqual(job["uses"], "$/.github/workflows/perf-det.yml")
+        self.assertEqual(job["needs"], ["changes"])
+
+    def test_the_skip_is_fail_closed_and_a_draft_skips(self):
+        job = ci_jobs()["perf-det"]
+        self.assertEqual(job["if"], self.IF)
+        self.assertNotIn("== 'true'", job["if"].split("&&")[1], "only an explicit 'false' may skip")
+
+    def test_the_caller_grants_what_the_called_gate_reads(self):
+        self.assertEqual(ci_jobs()["perf-det"]["permissions"], {"contents": "read", "checks": "read", "pull-requests": "read"})
+
+    def test_the_path_list_is_read_by_the_one_script_in_the_changes_job(self):
+        steps = ci_jobs()["changes"]["steps"]
+        detect = next(s for s in steps if s.get("id") == "detect")
+        self.assertIn('python3 scripts/perf_det_scope.py --range "$range" >> "$GITHUB_OUTPUT"', detect["run"])
+        self.assertEqual(ci_jobs()["changes"]["outputs"]["perf_det"], "${{ steps.detect.outputs.perf_det }}")
+
+    def test_the_called_workflow_has_no_pull_request_trigger_and_no_paths_copy(self):
+        doc = yaml.safe_load((ROOT / ".github/workflows/perf-det.yml").read_text())
+        triggers = doc.get("on", doc.get(True))
+        self.assertIn("workflow_call", triggers)
+        self.assertNotIn("pull_request", triggers)
+        self.assertNotIn("paths", triggers["push"], "the one path list is .github/perf-det-paths.txt")
+        scope = next(s for s in doc["jobs"]["scope"]["steps"] if s.get("id") == "scope")
+        self.assertIn("scripts/perf_det_scope.py", scope["run"])
+
+
 class MainGuards(unittest.TestCase):
     """A docs-only push to main skips the path-filtered Lint, so the guards
     also run on every main push, unfiltered, and the gate waits for them."""
@@ -129,19 +166,50 @@ class VerdictFlips(unittest.TestCase):
         self.assertFalse(verdict_is_red(self.expression(), ["timed_out"]))
 
 
+def timebox_problems(jobs: dict[str, Any], callee_jobs) -> list[str]:
+    """Why a job map has no timebox on some job. A reusable-workflow call
+    cannot carry `timeout-minutes` (GitHub refuses the key), so it is accepted
+    only when it is a same-repository `$/.github/workflows/` (or `./`) call and every job of the
+    callee carries its own bounded timeout. A remote `uses:` or a callee job
+    without one is a problem."""
+    problems = []
+    for name, job in jobs.items():
+        if "uses" in job:
+            uses = str(job["uses"])
+            if not uses.startswith(LOCAL_CALL_PREFIXES):
+                problems.append(f"job `{name}` calls `{uses}`: only a same-repository .github/workflows/ call has no timebox of its own")
+                continue
+            for callee, cjob in callee_jobs(uses).items():
+                problems += timebox_problems({f"{name} / {callee}": cjob}, callee_jobs)
+            continue
+        minutes = job.get("timeout-minutes")
+        if type(minutes) is not int:
+            problems.append(f"job `{name}` has no integer timeout-minutes (got {minutes!r})")
+        elif not 1 <= minutes <= MAX_TIMEOUT_MINUTES:
+            problems.append(f"job `{name}`: {minutes} minutes is not a timebox")
+    return problems
+
+
+LOCAL_CALL_PREFIXES = ("$/.github/workflows/", "./.github/workflows/")
+
+
+def local_callee_jobs(uses: str) -> dict[str, Any]:
+    doc = yaml.safe_load((ROOT / uses[2:]).read_text())
+    return doc["jobs"]
+
+
 class EveryJobHasATimebox(unittest.TestCase):
     """AGENTS.md: every long-running command runs in a timebox. A job without
     `timeout-minutes` can hold the merge queue for GitHub's six-hour default."""
 
     def test_every_job_sets_a_bounded_timeout(self):
-        for name, job in ci_jobs().items():
-            minutes = job.get("timeout-minutes")
-            self.assertTrue(
-                type(minutes) is int, f"job `{name}` has no integer timeout-minutes (got {minutes!r})"
-            )
-            self.assertTrue(
-                1 <= minutes <= MAX_TIMEOUT_MINUTES, f"job `{name}`: {minutes} minutes is not a timebox"
-            )
+        self.assertEqual(timebox_problems(ci_jobs(), local_callee_jobs), [])
+
+    def test_a_remote_call_and_an_unboxed_callee_still_fail(self):
+        self.assertTrue(timebox_problems({"x": {"uses": "someone/repo/.github/workflows/w.yml@v1"}}, local_callee_jobs))
+        self.assertTrue(timebox_problems({"x": {"uses": "$/.github/workflows/w.yml"}}, lambda _u: {"j": {"runs-on": "x"}}))
+        self.assertTrue(timebox_problems({"x": {"uses": "$/.github/workflows/w.yml"}}, lambda _u: {"j": {"timeout-minutes": 999}}))
+        self.assertEqual(timebox_problems({"x": {"uses": "$/.github/workflows/w.yml"}}, lambda _u: {"j": {"timeout-minutes": 5}}), [])
 
     def test_the_gate_failure_says_a_timeout_is_a_hang(self):
         verdict = verdict_step()

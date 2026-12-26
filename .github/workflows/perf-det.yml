@@ -14,40 +14,20 @@ name: perf-det
 # budgets below (build 25 min, runs 10 min) and the 60-minute job timeout
 # are hang detectors, and the first runs set the real figure, which the
 # gate-enabling PR must state. It runs only when a PR is ready (drafts run
-# the fast gate only) and only for changes that can move a count.
+# the fast gate only) and only for changes that can move a count
+# (.github/perf-det-paths.txt, ADR-1053).
 
 on:
   # The default branch is measured too: a baseline commit pushed by the freeze
   # workflow starts no pull-request checks, so main is where a wrong baseline
-  # (or a drifted runner image) is first seen.
+  # (or a drifted runner image) is first seen. No `paths:` filter: the
+  # `scope` job below applies the one list, .github/perf-det-paths.txt.
   push:
     branches: [main]
-    paths:
-      - "relate/**"
-      - "testing/relate-query-latency/**"
-      - "testing/relate-test-support/**"
-      - "testing/relate-datasets/**"
-      - "scripts/perf_det_*"
-      - "baselines/perf-det-*.json"
-      - ".github/workflows/perf-det.yml"
-      - ".github/actions/setup-rust-ci/**"
-      - "rust-toolchain.toml"
-      - "Cargo.toml"
-      - "Cargo.lock"
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "relate/**"
-      - "testing/relate-query-latency/**"
-      - "testing/relate-test-support/**"
-      - "testing/relate-datasets/**"
-      - "scripts/perf_det_*"
-      - "baselines/perf-det-*.json"
-      - ".github/workflows/perf-det.yml"
-      - ".github/actions/setup-rust-ci/**"
-      - "rust-toolchain.toml"
-      - "Cargo.toml"
-      - "Cargo.lock"
+  # ADR-1053: pull requests reach this workflow through ci.yml's `perf-det`
+  # job, so the check is part of the CI gate. There is no pull_request
+  # trigger of its own.
+  workflow_call:
 
 permissions:
   contents: read
@@ -61,9 +41,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # A push is scoped here; a pull request is scoped by ci.yml's `changes` job
+  # before it calls this workflow. Both read the one path list through
+  # scripts/perf_det_scope.py, and a diff it cannot read fails the run.
+  scope:
+    name: Scope (push)
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      perf_det: ${{ steps.scope.outputs.perf_det }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: scope
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ "$BEFORE" =~ ^0+$ ]]; then
+            range="$(git rev-parse "${GITHUB_SHA}^" 2>/dev/null || echo "")...${GITHUB_SHA}"
+          else
+            range="${BEFORE}...${GITHUB_SHA}"
+          fi
+          python3 scripts/perf_det_scope.py --range "$range" >> "$GITHUB_OUTPUT"
+
   counts:
     name: Exact work counts
-    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    needs: [scope]
+    # A failed scope skips this job and fails the run; a skipped scope (a
+    # called run, already scoped by ci.yml) passes; only an explicit 'false'
+    # skips.
+    if: ${{ !failure() && !cancelled() && (github.event_name != 'push' || needs.scope.outputs.perf_det != 'false') && (github.event_name == 'push' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:

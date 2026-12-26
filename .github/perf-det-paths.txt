@@ -1,0 +1,18 @@
+# The paths that arm the perf-det exact-work-count check (ADR-0992, ADR-1053).
+# One pattern per line; `*` matches within a path segment, `**` across
+# segments, as in a workflow `paths:` filter. This file is the only copy of
+# the list: scripts/perf_det_scope.py reads it for the ci.yml `changes` job
+# and for the `main` push of perf-det.yml. Adding a path here arms the check
+# for it; removing one needs the same review as removing a gate.
+relate/**
+testing/relate-query-latency/**
+testing/relate-test-support/**
+testing/relate-datasets/**
+scripts/perf_det_*
+baselines/perf-det-*.json
+.github/workflows/perf-det.yml
+.github/actions/setup-rust-ci/**
+.github/perf-det-paths.txt
+rust-toolchain.toml
+Cargo.toml
+Cargo.lock
