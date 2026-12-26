@@ -28,6 +28,7 @@ mod avg_float_running_mean;
 mod bar_function;
 mod batch_consumer;
 mod batched_walk_lookup_plan_shape;
+mod boolean_count_probe_raise_safety;
 mod boolean_operand_types;
 mod boolean_position_derived_types;
 mod boolean_short_circuit;

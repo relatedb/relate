@@ -1,5 +1,6 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
+use relate_core::Value;
 use relate_names::{FunctionName, SmallName, Token};
 
 use super::*;
@@ -537,4 +538,89 @@ fn match_clause_checks_qpp_where_clause_over_qpp_local_elements() {
         Expr::Int(0),
     )));
     assert!(!kinds.match_clause_cannot_raise(&fallible_qpp));
+}
+
+/// The one span entry point an early exit asks before it may skip rows:
+/// pattern constraints, the `WHERE` and the values, all under the live kinds
+/// the patterns introduce and concrete `params` — and it answers them from
+/// the patterns on demand, building no tracker.
+#[test]
+fn span_check_covers_patterns_where_and_values() {
+    let patterns = [PathPattern {
+        nodes: vec![NodePattern {
+            variable: Some(SmallName::from("a")),
+            ..NodePattern::anonymous()
+        }],
+        rels: vec![RelPattern {
+            variable: Some(SmallName::from("rs")),
+            quantification: RelQuantification::VarLength {
+                min: 1,
+                max: Some(1),
+            },
+            direction: Direction::Outgoing,
+            ..RelPattern::anonymous()
+        }],
+        ..PathPattern::default()
+    }];
+    let no_params = BTreeMap::new();
+    let safe_where = bin(BinaryOp::Eq, prop("a", "k"), Expr::Int(1));
+    let raising_where = bin(
+        BinaryOp::Eq,
+        bin(BinaryOp::Div, Expr::Int(1), prop("a", "z")),
+        Expr::Int(1),
+    );
+
+    // No `WHERE`, a raise-free `WHERE`, and a raising one.
+    assert!(span_cannot_raise(&patterns, None, &[], &no_params));
+    assert!(span_cannot_raise(
+        &patterns,
+        Some(&safe_where),
+        &[],
+        &no_params
+    ));
+    assert!(!span_cannot_raise(
+        &patterns,
+        Some(&raising_where),
+        &[],
+        &no_params
+    ));
+
+    // A parameter leaf is raise-free only once `params` carries it.
+    let parameterised = bin(BinaryOp::Eq, prop("a", "k"), Expr::Parameter("p".into()));
+    assert!(!span_cannot_raise(
+        &patterns,
+        Some(&parameterised),
+        &[],
+        &no_params
+    ));
+    let bound = BTreeMap::from([("p".to_string(), Value::Int(1))]);
+    assert!(span_cannot_raise(
+        &patterns,
+        Some(&parameterised),
+        &[],
+        &bound
+    ));
+
+    // Value expressions: a literal, a single-hop property of a live element,
+    // and `id()` are raise-free; arithmetic, a property of a list-bound
+    // variable (`rs` is var-length), and an unbound parameter are not.
+    let id_a = call("id", vec![var("a")]);
+    for safe in [Expr::Int(1), prop("a", "k"), id_a] {
+        assert!(
+            span_cannot_raise(&patterns, None, &[&safe], &no_params),
+            "expected raise-free value: {safe:?}"
+        );
+    }
+    for fallible in [
+        bin(BinaryOp::Div, Expr::Int(1), prop("a", "z")),
+        prop("rs", "k"),
+        Expr::Parameter("p".into()),
+    ] {
+        assert!(
+            !span_cannot_raise(&patterns, None, &[&fallible], &no_params),
+            "expected fallible value: {fallible:?}"
+        );
+    }
+    let parameter = Expr::Parameter("p".into());
+    assert!(span_cannot_raise(&patterns, None, &[&parameter], &bound));
 }

@@ -5,10 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use relate_core::Value;
 use relate_names::SmallName;
 
-use crate::{
-    Clause, Expr, NodePattern, PathPattern, PatternPayload, Projection, RelPattern,
-    RelQuantification,
-};
+use crate::{Clause, Expr, PathPattern, PatternPayload, Projection, RelPattern, RelQuantification};
 
 use super::{cannot_raise_in, path_pattern_cannot_raise, safe_operand, ParamPolicy, SafetyScope};
 
@@ -36,6 +33,61 @@ pub(super) fn rel_binding_kind(rel: &RelPattern) -> BindingKind {
             BindingKind::ElementList
         }
     }
+}
+
+/// The live binding kind `patterns` give every variable they introduce, one
+/// `(name, kind)` pair at a time — the one place the recording rules live:
+/// [`BindingKinds::record_patterns_filtered`] folds them into the tracker's
+/// map, and [`pattern_binding_kind`] answers a lookup from them without
+/// building one.
+fn for_each_pattern_binding(patterns: &[PathPattern], mut f: impl FnMut(&SmallName, BindingKind)) {
+    for pattern in patterns {
+        for path_name in pattern.path_names() {
+            f(path_name, BindingKind::Path);
+        }
+        for node in &pattern.nodes {
+            if let Some(var) = &node.variable {
+                f(var, BindingKind::Element);
+            }
+        }
+        for rel in &pattern.rels {
+            if let Some(var) = &rel.variable {
+                f(var, rel_binding_kind(rel));
+            }
+        }
+        for element in &pattern.elements {
+            match PatternPayload::of(element) {
+                PatternPayload::Node(node) => {
+                    if let Some(var) = &node.variable {
+                        f(var, BindingKind::Element);
+                    }
+                }
+                PatternPayload::Relationship(rel) => {
+                    if let Some(var) = &rel.variable {
+                        f(var, rel_binding_kind(rel));
+                    }
+                }
+                PatternPayload::Quantified(_) => {}
+            }
+        }
+    }
+}
+
+/// The live binding kind `patterns` give `name`, answered on demand: the
+/// zero-allocation spelling for a caller that proves one span once per
+/// statement, where building [`BindingKinds`]' map would cost allocations the
+/// statement never needed.
+pub(super) fn pattern_binding_kind(
+    patterns: &[PathPattern],
+    name: &SmallName,
+) -> Option<BindingKind> {
+    let mut kind = None;
+    for_each_pattern_binding(patterns, |var, bound| {
+        if var == name {
+            kind = Some(bound);
+        }
+    });
+    kind
 }
 
 /// Tracked live binding kinds across a query part's clauses so planner passes
@@ -66,43 +118,13 @@ impl BindingKinds {
         kinds
     }
 
-    fn record_name(&mut self, var: &SmallName, kind: BindingKind, allow: &impl Fn(&str) -> bool) {
-        if var.with_str(allow) {
-            self.bindings.insert(var.clone(), kind);
-        }
-    }
-
-    fn record_node(&mut self, node: &NodePattern, allow: &impl Fn(&str) -> bool) {
-        if let Some(var) = &node.variable {
-            self.record_name(var, BindingKind::Element, allow);
-        }
-    }
-
-    fn record_rel(&mut self, rel: &RelPattern, allow: &impl Fn(&str) -> bool) {
-        if let Some(var) = &rel.variable {
-            self.record_name(var, rel_binding_kind(rel), allow);
-        }
-    }
-
     fn record_patterns_filtered(&mut self, patterns: &[PathPattern], allow: impl Fn(&str) -> bool) {
-        for pattern in patterns {
-            for path_name in pattern.path_names() {
-                self.record_name(path_name, BindingKind::Path, &allow);
+        let bindings = &mut self.bindings;
+        for_each_pattern_binding(patterns, |var, kind| {
+            if var.with_str(&allow) {
+                bindings.insert(var.clone(), kind);
             }
-            for node in &pattern.nodes {
-                self.record_node(node, &allow);
-            }
-            for rel in &pattern.rels {
-                self.record_rel(rel, &allow);
-            }
-            for element in &pattern.elements {
-                match PatternPayload::of(element) {
-                    PatternPayload::Node(node) => self.record_node(node, &allow),
-                    PatternPayload::Relationship(rel) => self.record_rel(rel, &allow),
-                    PatternPayload::Quantified(_) => {}
-                }
-            }
-        }
+        });
     }
 
     /// Advance tracked live binding kinds past one clause.

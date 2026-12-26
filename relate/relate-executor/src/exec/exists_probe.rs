@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 
 use relate_core::{Result, Value};
 use relate_ir::{
-    classify_aggregate, AggregateKind, BinaryOp, BindingKinds, Clause, Expr, MatchMode, OrderItem,
-    PathPattern, PlainMatch, Projection,
+    classify_aggregate, span_cannot_raise, AggregateKind, BinaryOp, BindingKinds, Clause, Expr,
+    MatchMode, OrderItem, PathPattern, PlainMatch, Projection,
 };
 
 use crate::ctx::ExecCtx;
@@ -290,7 +290,10 @@ struct BoolCount<'a> {
 
 /// One plain `MATCH` clause followed by an ungrouped
 /// `RETURN count(DISTINCT expr) > 0` or `>= 1` — the threshold literal or
-/// a parameter resolving to it (see [`counted_existence`]). The `MATCH`
+/// a parameter resolving to it (see [`counted_existence`]) — whose span is
+/// proven raise-free (the counted expression, the pattern constraints and
+/// the `WHERE`): only then can the probe stop at the first qualifying
+/// binding without hiding an error a full aggregate raises. The `MATCH`
 /// decodes through [`plain_match`], the module's one plain-MATCH
 /// decoder: relationship uniqueness is scoped to a clause, so two
 /// clauses' patterns cannot be probed as one list (issue 84). The
@@ -320,6 +323,19 @@ fn boolean_count_span<'a>(
     }
     let Projection { expr, .. } = &items[0];
     let counted = counted_existence(expr, params)?;
+    // The probe answers at the first binding whose counted expression is
+    // non-null and never evaluates a later row's counted expression, inline
+    // predicate, or `WHERE` — so a raise on such a row would be hidden,
+    // while the full aggregate over the same span evaluates every row and
+    // raises (ADR-0809 §4: an optimization never changes an answer, and a
+    // hidden raise is one). The probe therefore fires only when the whole
+    // span is proven raise-free over the pattern's live element bindings;
+    // `span_cannot_raise` answers that without building a binding tracker,
+    // so a probe-eligible statement allocates nothing for the proof.
+    // Everything else keeps the full-count path.
+    if !span_cannot_raise(plain.patterns, plain.where_clause, &[counted], params) {
+        return None;
+    }
     Some(BoolCount {
         plain,
         output: items[0].output_name(0),
@@ -622,5 +638,74 @@ mod span_tests {
         assert!(!decodes("MATCH (a)((x)-[:R]->(y)){1,}(b) RETURN x.id"));
         assert!(decodes("MATCH (a)-[r:R]->(b) RETURN r.id"));
         assert!(decodes("MATCH (a)((x)-[:R]->(y)){1,}(b) RETURN a.id"));
+    }
+}
+
+/// Issue 2580: the raise-safety gate the boolean-count probe's decode
+/// carries. The probe answers at its first qualifying binding and never
+/// evaluates a later row, so it may decode only a span whose counted
+/// expression, inline element predicates and `WHERE` are all proven
+/// raise-free; anything else keeps the full aggregate, whose per-row
+/// evaluation surfaces the error in every insertion order.
+#[cfg(test)]
+mod probe_gate_tests {
+    use std::collections::BTreeMap;
+
+    use relate_core::Value;
+    use relate_front::parse_and_lower;
+
+    use super::boolean_count_span;
+
+    fn decodes_with(cypher: &str, params: BTreeMap<String, Value>) -> bool {
+        let query = parse_and_lower(cypher).unwrap();
+        boolean_count_span(&query.parts[0].clauses, &params).is_some()
+    }
+
+    fn decodes(cypher: &str) -> bool {
+        decodes_with(cypher, BTreeMap::new())
+    }
+
+    /// A raise-free span keeps the probe: a property read or `id()` of the
+    /// matched element, a literal or element-`WHERE` (with or without a
+    /// bound parameter), and a threshold literal or bound parameter.
+    #[test]
+    fn raise_free_spans_decode() {
+        assert!(decodes("MATCH (n:N) RETURN count(DISTINCT n.k) > 0"));
+        assert!(decodes("MATCH (n:N) RETURN count(DISTINCT n.k) >= 1"));
+        assert!(decodes(
+            "MATCH (n:N) WHERE n.k > 0 RETURN count(DISTINCT n.k) > 0"
+        ));
+        assert!(decodes("MATCH (n:N {k: 1}) RETURN count(DISTINCT n.k) > 0"));
+        assert!(decodes("MATCH (n:N) RETURN count(DISTINCT id(n)) > 0"));
+        assert!(decodes_with(
+            "MATCH (n:N) RETURN count(DISTINCT n.k) > $t",
+            BTreeMap::from([("t".to_string(), Value::Int(0))]),
+        ));
+        assert!(decodes_with(
+            "MATCH (n:N) WHERE n.k = $k RETURN count(DISTINCT n.k) > 0",
+            BTreeMap::from([("k".to_string(), Value::Int(1))]),
+        ));
+    }
+
+    /// A span that can raise anywhere declines the probe: arithmetic or a
+    /// subscript in the counted expression, an unbound parameter in it, a
+    /// raising clause `WHERE`, and raising inline element predicates.
+    #[test]
+    fn raisable_spans_decline() {
+        assert!(!decodes("MATCH (n:N) RETURN count(DISTINCT 1/n.k) > 0"));
+        assert!(!decodes("MATCH (n:N) RETURN count(DISTINCT n.k + 0) > 0"));
+        assert!(!decodes("MATCH (n:N) RETURN count(DISTINCT n.tags[0]) > 0"));
+        assert!(!decodes(
+            "MATCH (n:N) RETURN count(DISTINCT n.k + $missing) > 0"
+        ));
+        assert!(!decodes(
+            "MATCH (n:N) WHERE 1/n.k = 1 RETURN count(DISTINCT n.k) > 0"
+        ));
+        assert!(!decodes(
+            "MATCH (n:N WHERE 1/n.k = 1) RETURN count(DISTINCT n.k) > 0"
+        ));
+        assert!(!decodes(
+            "MATCH (n:N {k: 1/n.z}) RETURN count(DISTINCT n.k) > 0"
+        ));
     }
 }
