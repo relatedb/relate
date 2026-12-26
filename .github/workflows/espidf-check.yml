@@ -75,3 +75,27 @@ jobs:
           . "$HOME/export-esp.sh"
           cargo +esp check --locked -p relate --lib --no-default-features \
             -Z build-std=std,panic_abort --target xtensa-esp32s3-espidf
+
+  compile-riscv:
+    name: relate builds for riscv32imafc-esp-espidf (ESP32-P4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          mold: "false"
+      # The RISC-V ESP-IDF targets are tier 3 in rustc: no prebuilt std, so a
+      # nightly with the rust-src component and -Z build-std. No espup: the
+      # Espressif fork is only needed for Xtensa.
+      - name: Install a nightly with rust-src
+        timeout-minutes: 10
+        run: rustup toolchain install nightly --profile minimal --component rust-src
+      - name: cargo check the library for the target
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          cargo +nightly check --locked -p relate --lib --no-default-features \
+            -Z build-std=std,panic_abort --target riscv32imafc-esp-espidf
