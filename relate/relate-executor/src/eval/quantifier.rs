@@ -150,12 +150,10 @@ pub(crate) fn eval_reduce(
     // The reduce loop drives the same fold the allReduce step does: the
     // accumulator advance — bindings, update, growth charge — is one
     // implementation ([`AllReduceFold::advance`]).
-    let mut fold = AllReduceFold::start(acc, accumulator, ident, expression);
-    let mut charge = WorkspaceCharge::retain_with(|| accumulator_allocation_bytes(&fold.acc))?;
+    let mut fold = AllReduceFold::start(acc, accumulator, ident, expression)?;
     let mut inner = row.clone();
     for item in into_items(items) {
         fold.advance(graph, &mut inner, &item, params)?;
-        charge.resize_with(|| accumulator_allocation_bytes(&fold.acc))?;
     }
     Ok(fold.acc)
 }
@@ -179,14 +177,11 @@ pub(crate) fn eval_all_reduce(
         return Ok(Value::Null);
     };
     let _guard = graph.push_shadowed_value_names(&[accumulator, ident]);
-    let mut fold = AllReduceFold::start(acc, accumulator, ident, expression);
-    let mut charge = WorkspaceCharge::retain_with(|| accumulator_allocation_bytes(&fold.acc))?;
+    let mut fold = AllReduceFold::start(acc, accumulator, ident, expression)?;
     let mut saw_null = false;
     let mut inner = row.clone();
     for item in into_items(items) {
-        let step = fold.step(graph, &mut inner, &item, predicate, params)?;
-        charge.resize_with(|| accumulator_allocation_bytes(&fold.acc))?;
-        match step {
+        match fold.step(graph, &mut inner, &item, predicate, params)? {
             // The deciding element ends the scan: the `1 / 0` element after
             // it is never evaluated (pinned by the quantifier tests below).
             AllReduceStep::Failed => return Ok(Value::Bool(false)),
@@ -210,9 +205,9 @@ pub(crate) fn eval_all_reduce(
 /// evaluator above ([`eval_all_reduce`]), and the QPP expansion's
 /// mid-path inliner (`exec/gpm/qpp.rs`) — so the advance itself exists
 /// exactly once and takes only per-element facts.
-#[derive(Clone)]
 pub(crate) struct AllReduceFold<'e> {
     acc: Value,
+    charge: WorkspaceCharge,
     started_as_integer: bool,
     update: AccUpdate<'e>,
     acc_name: String,
@@ -248,16 +243,34 @@ impl<'e> AllReduceFold<'e> {
         accumulator: &SmallName,
         ident: &SmallName,
         expression: &'e Expr,
-    ) -> Self {
-        Self {
+    ) -> Result<Self> {
+        let charge = WorkspaceCharge::retain_with(|| accumulator_allocation_bytes(&acc))?;
+        Ok(Self {
             started_as_integer: matches!(acc, Value::Int(_)),
             update: AccUpdate::classify(expression, accumulator, &acc),
             acc_name: accumulator.to_string(),
             ident_name: ident.to_string(),
             acc,
+            charge,
             expression,
             _depths: relate_core::SharedDepthScope::enter(),
-        }
+        })
+    }
+
+    /// Fallible clone for branch-forking drivers (QPP DFS): reserves a fresh
+    /// [`WorkspaceCharge`] matching the accumulator's current retained size.
+    pub(crate) fn try_clone(&self) -> Result<Self> {
+        let charge = WorkspaceCharge::retain_with(|| self.charge.bytes())?;
+        Ok(Self {
+            acc: self.acc.clone(),
+            charge,
+            started_as_integer: self.started_as_integer,
+            update: self.update,
+            acc_name: self.acc_name.clone(),
+            ident_name: self.ident_name.clone(),
+            expression: self.expression,
+            _depths: self._depths.clone(),
+        })
     }
 
     /// Advance the accumulator one element: bind the pre-update accumulator
@@ -304,6 +317,8 @@ impl<'e> AllReduceFold<'e> {
             AccUpdate::General => eval(graph, inner, self.expression, params)?,
         };
         charge_growth(graph, before, &next)?;
+        self.charge
+            .resize_with(|| accumulator_allocation_bytes(&next))?;
         self.acc = next;
         inner.insert(self.acc_name.clone(), self.acc.clone());
         Ok(())

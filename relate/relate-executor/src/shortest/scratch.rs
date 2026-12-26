@@ -20,9 +20,15 @@ use relate_core::{NodeId, RelId, Result};
 use crate::graph::HopBuf;
 use crate::hash_seed::IdMap;
 
-/// Sparse visited tree: maps each reached node to `(depth, parent)`.
+/// One entry of a sparse visited tree: `(depth, parent)`.
 /// The origin has `depth == 0` and `parent == None`.
-pub(super) type Tree = IdMap<NodeId, (u32, Option<(NodeId, RelId)>)>;
+type TreeEntry = (u32, Option<(NodeId, RelId)>);
+
+/// Sparse visited tree: maps each reached node to `(depth, parent)`.
+pub(super) type Tree = IdMap<NodeId, TreeEntry>;
+
+/// Entry plus control-byte stride of one [`Tree`] hashbrown bucket.
+const SPARSE_TREE_SLOT_BYTES: u64 = std::mem::size_of::<(NodeId, TreeEntry)>() as u64 + 1;
 
 /// Maximum node-id span eligible for dense promotion (1M nodes → 48 MiB for
 /// both bidirectional sides combined).
@@ -163,36 +169,94 @@ impl DensePair {
     }
 }
 
-/// Retained byte estimate of one sparse BFS visited map (hashbrown bucket
-/// array: power-of-two slots for the 7/8 load factor, each carrying the entry
-/// plus its control byte).
-fn sparse_tree_bytes(map: &Tree) -> u64 {
-    const SLOT_BYTES: u64 =
-        std::mem::size_of::<(NodeId, (u32, Option<(NodeId, RelId)>))>() as u64 + 1;
-    let cap = map.capacity();
-    if cap == 0 {
-        return 0;
+/// One sparse BFS visited tree paired with the workspace charge that tracks
+/// its live hashbrown bucket array.
+pub(super) struct SparseSide {
+    map: Tree,
+    charge: WorkspaceCharge,
+}
+
+impl Default for SparseSide {
+    fn default() -> Self {
+        Self {
+            map: Tree::default(),
+            charge: WorkspaceCharge::empty(),
+        }
     }
-    let buckets = cap.saturating_mul(8).div_ceil(7).next_power_of_two();
-    (buckets as u64).saturating_mul(SLOT_BYTES)
+}
+
+impl SparseSide {
+    #[inline]
+    fn get(&self, id: NodeId) -> Option<TreeEntry> {
+        self.map.get(&id).copied()
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+    }
+
+    /// Free the map allocation and release its workspace charge.
+    fn release(&mut self) {
+        self.map = Tree::default();
+        self.charge = WorkspaceCharge::empty();
+    }
+
+    #[inline]
+    fn charge_capacity(&mut self) -> Result<()> {
+        let cap = self.map.capacity();
+        self.charge
+            .resize_with(|| crate::memory::id_map_heap(cap, SPARSE_TREE_SLOT_BYTES))
+    }
+
+    #[inline]
+    fn insert_root(&mut self, origin: NodeId) -> Result<()> {
+        self.map.insert(origin, (0, None));
+        self.charge_capacity()
+    }
+
+    #[inline]
+    fn try_insert_with(
+        &mut self,
+        id: NodeId,
+        depth: u32,
+        parent: Option<(NodeId, RelId)>,
+        admit: impl FnOnce() -> Result<bool>,
+    ) -> Result<bool> {
+        let inserted = match self.map.entry(id) {
+            Entry::Occupied(_) => false,
+            Entry::Vacant(v) => {
+                if !admit()? {
+                    return Ok(false);
+                }
+                v.insert((depth, parent));
+                true
+            }
+        };
+        if inserted {
+            self.charge_capacity()?;
+        }
+        Ok(inserted)
+    }
 }
 
 /// Unified view over either a generation-stamped [`DenseSide`] or a reusable
-/// sparse [`Tree`] paired with its workspace charge.
+/// [`SparseSide`].
 pub(super) enum TreeView<'s> {
     Dense(&'s mut DenseSide),
-    Sparse {
-        map: &'s mut Tree,
-        charge: &'s mut WorkspaceCharge,
-    },
+    Sparse(&'s mut SparseSide),
 }
 
 impl TreeView<'_> {
     #[inline]
-    pub(super) fn get(&self, id: NodeId) -> Option<(u32, Option<(NodeId, RelId)>)> {
+    pub(super) fn get(&self, id: NodeId) -> Option<TreeEntry> {
         match self {
             TreeView::Dense(d) => d.get(id),
-            TreeView::Sparse { map, .. } => map.get(&id).copied(),
+            TreeView::Sparse(s) => s.get(id),
         }
     }
 
@@ -201,17 +265,10 @@ impl TreeView<'_> {
         match self {
             TreeView::Dense(d) => {
                 let inserted = d.insert_if_vacant(origin, 0, None);
-                debug_assert!(inserted, "origin id must fit within dense span");
+                assert!(inserted, "origin id must fit within dense span");
                 Ok(())
             }
-            TreeView::Sparse { map, charge } => {
-                let prev_cap = map.capacity();
-                map.insert(origin, (0, None));
-                if map.capacity() != prev_cap {
-                    charge.resize_with(|| sparse_tree_bytes(map))?;
-                }
-                Ok(())
-            }
+            TreeView::Sparse(s) => s.insert_root(origin),
         }
     }
 
@@ -235,23 +292,7 @@ impl TreeView<'_> {
                 }
                 Ok(d.insert_if_vacant(id, depth, parent))
             }
-            TreeView::Sparse { map, charge } => {
-                let prev_cap = map.capacity();
-                let inserted = match map.entry(id) {
-                    Entry::Occupied(_) => false,
-                    Entry::Vacant(v) => {
-                        if !admit()? {
-                            return Ok(false);
-                        }
-                        v.insert((depth, parent));
-                        true
-                    }
-                };
-                if inserted && map.capacity() != prev_cap {
-                    charge.resize_with(|| sparse_tree_bytes(map))?;
-                }
-                Ok(inserted)
-            }
+            TreeView::Sparse(s) => s.try_insert_with(id, depth, parent, admit),
         }
     }
 
@@ -261,7 +302,7 @@ impl TreeView<'_> {
     pub(super) fn sparse_len(&self) -> usize {
         match self {
             TreeView::Dense(_) => 0,
-            TreeView::Sparse { map, .. } => map.len(),
+            TreeView::Sparse(s) => s.len(),
         }
     }
 }
@@ -354,32 +395,15 @@ impl BfsStorage {
     }
 }
 
+#[derive(Default)]
 struct BfsScratchState {
     hop_buf: HopBuf,
     front_q: VecDeque<(NodeId, u32)>,
     back_q: VecDeque<(NodeId, u32)>,
-    front_map: Tree,
-    back_map: Tree,
-    front_charge: WorkspaceCharge,
-    back_charge: WorkspaceCharge,
+    front_sparse: SparseSide,
+    back_sparse: SparseSide,
     storage: BfsStorage,
     runs: u32,
-}
-
-impl Default for BfsScratchState {
-    fn default() -> Self {
-        Self {
-            hop_buf: HopBuf::default(),
-            front_q: VecDeque::new(),
-            back_q: VecDeque::new(),
-            front_map: Tree::default(),
-            back_map: Tree::default(),
-            front_charge: WorkspaceCharge::empty(),
-            back_charge: WorkspaceCharge::empty(),
-            storage: BfsStorage::default(),
-            runs: 0,
-        }
-    }
 }
 
 impl BfsScratch {
@@ -407,33 +431,29 @@ impl BfsScratch {
         state.front_q.clear();
         state.back_q.clear();
 
+        // Release any retained sparse maps before attempting dense promotion
+        // so the dense reservation does not stack on top of the sparse ones.
+        if allow_dense
+            && matches!(
+                state.storage,
+                BfsStorage::Sparse { total_visited } if should_promote(span, total_visited)
+            )
+        {
+            state.front_sparse.release();
+            state.back_sparse.release();
+        }
         let (front_tree, back_tree) =
             if let Some(pair) = state.storage.select_dense(span, allow_dense) {
-                // Release any sparse maps retained before dense promotion.
-                if state.front_map.capacity() > 0 {
-                    state.front_map = Tree::default();
-                    state.front_charge = WorkspaceCharge::empty();
-                }
-                if state.back_map.capacity() > 0 {
-                    state.back_map = Tree::default();
-                    state.back_charge = WorkspaceCharge::empty();
-                }
                 (
                     TreeView::Dense(&mut pair.front),
                     TreeView::Dense(&mut pair.back),
                 )
             } else {
-                state.front_map.clear();
-                state.back_map.clear();
+                state.front_sparse.clear();
+                state.back_sparse.clear();
                 (
-                    TreeView::Sparse {
-                        map: &mut state.front_map,
-                        charge: &mut state.front_charge,
-                    },
-                    TreeView::Sparse {
-                        map: &mut state.back_map,
-                        charge: &mut state.back_charge,
-                    },
+                    TreeView::Sparse(&mut state.front_sparse),
+                    TreeView::Sparse(&mut state.back_sparse),
                 )
             };
 
@@ -557,10 +577,10 @@ mod tests {
         {
             let borrow = scratch.prepare_bidir(4096, true);
             assert!(
-                matches!(borrow.front_tree, TreeView::Sparse { .. }),
+                matches!(borrow.front_tree, TreeView::Sparse(_)),
                 "expected sparse fallback under tight pool"
             );
-            assert!(matches!(borrow.back_tree, TreeView::Sparse { .. }));
+            assert!(matches!(borrow.back_tree, TreeView::Sparse(_)));
         }
         scratch.finish_bidir(10);
 
@@ -575,7 +595,7 @@ mod tests {
         // Subsequent run reuses the sparse maps cleanly.
         {
             let borrow = scratch.prepare_bidir(4096, true);
-            assert!(matches!(borrow.front_tree, TreeView::Sparse { .. }));
+            assert!(matches!(borrow.front_tree, TreeView::Sparse(_)));
         }
         scratch.finish_bidir(10);
         assert!(relate_core::tokens::poll().is_ok());
@@ -592,14 +612,14 @@ mod tests {
         // Run 1: total_visited = 0 < 2048 -> stays Sparse.
         {
             let borrow = scratch.prepare_bidir(span, true);
-            assert!(matches!(borrow.front_tree, TreeView::Sparse { .. }));
+            assert!(matches!(borrow.front_tree, TreeView::Sparse(_)));
         }
         scratch.finish_bidir(1000);
 
         // Run 2: total_visited = 1000 < 2048 -> still Sparse.
         {
             let borrow = scratch.prepare_bidir(span, true);
-            assert!(matches!(borrow.front_tree, TreeView::Sparse { .. }));
+            assert!(matches!(borrow.front_tree, TreeView::Sparse(_)));
         }
         scratch.finish_bidir(1100);
 
@@ -620,7 +640,7 @@ mod tests {
         // Run 5: span grows past allocated dense capacity -> safe Sparse fallback.
         {
             let mut borrow = scratch.prepare_bidir(span + 10, true);
-            assert!(matches!(borrow.front_tree, TreeView::Sparse { .. }));
+            assert!(matches!(borrow.front_tree, TreeView::Sparse(_)));
             borrow.front_tree.insert_root((span + 5) as NodeId).unwrap();
             assert_eq!(borrow.front_tree.get((span + 5) as NodeId), Some((0, None)));
         }
@@ -634,23 +654,30 @@ mod tests {
 
     #[test]
     fn sparse_tree_charges_workspace_as_it_grows_and_releases_on_drop() {
-        let mut ledger = capped_ledger(1 << 20);
+        const CAP: u64 = 1 << 20;
+        let mut ledger = capped_ledger(CAP);
         {
             let _guard = LedgerGuard::install(&mut ledger);
-            let mut scratch = BfsScratch::default();
-            let mut borrow = scratch.prepare_bidir(SMALL_DENSE_SPAN * 4, false);
-            assert!(matches!(borrow.front_tree, TreeView::Sparse { .. }));
-            borrow.front_tree.insert_root(0).unwrap();
-            for i in 1..=2000i64 {
-                assert!(borrow
-                    .front_tree
-                    .try_insert_with(i, 1, Some((0, i)), || Ok(true))
-                    .unwrap());
+            {
+                let mut scratch = BfsScratch::default();
+                let mut borrow = scratch.prepare_bidir(SMALL_DENSE_SPAN * 4, false);
+                assert!(matches!(borrow.front_tree, TreeView::Sparse(_)));
+                borrow.front_tree.insert_root(0).unwrap();
+                for i in 1..=2000i64 {
+                    assert!(borrow
+                        .front_tree
+                        .try_insert_with(i, 1, Some((0, i)), || Ok(true))
+                        .unwrap());
+                }
+                assert!(
+                    relate_core::tokens::current_statement_peak_working_set_bytes() > 64 * 1024,
+                    "expected sparse BFS tree to charge workspace ledger"
+                );
             }
-            assert!(
-                relate_core::tokens::current_statement_peak_working_set_bytes() > 64 * 1024,
-                "expected sparse BFS tree to charge workspace ledger"
-            );
+            // Dropping `scratch` must have released its charge so the full cap
+            // is available again.
+            let _full = WorkspaceCharge::retain(CAP)
+                .expect("dropping BfsScratch must release its sparse workspace charge");
         }
         assert!(
             ledger.peak_logical_bytes() > 64 * 1024,

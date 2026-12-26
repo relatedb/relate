@@ -250,6 +250,25 @@ pub(crate) fn rows_logical_bytes(rows: &[Row]) -> u64 {
         .sum()
 }
 
+/// Shared retaining-collection loop: pairs [`RetainedTotal`] with a
+/// [`WorkspaceCharge`] resized from the running total as each item lands.
+fn retain_all<T>(
+    mut retained: crate::overlay::RetainedTotal,
+    bound: usize,
+    items: impl Iterator<Item = Result<T>>,
+    mut land: impl FnMut(&mut crate::overlay::RetainedTotal, &T) -> Result<()>,
+) -> Result<Vec<T>> {
+    let mut charge = WorkspaceCharge::retain_with(|| retained.total())?;
+    let mut out = Vec::with_capacity(bound);
+    for item in items {
+        let item = item?;
+        land(&mut retained, &item)?;
+        charge.resize_with(|| retained.total())?;
+        out.push(item);
+    }
+    Ok(out)
+}
+
 /// The one retaining value collector (ADR-0463): charge the output
 /// container's slot buffer, then land each value with its owned payload.
 /// Every charged value-sequence site routes through it (directly, or
@@ -260,16 +279,10 @@ pub(crate) fn retain_value_vec(
     bound: usize,
     values: impl Iterator<Item = Result<Value>>,
 ) -> Result<Vec<Value>> {
-    let mut retained = graph.retain_slots(bound)?;
-    let mut charge = WorkspaceCharge::retain_with(|| retained.total())?;
-    let mut out = Vec::with_capacity(bound);
-    for value in values {
-        let value = value?;
-        retained.add_owned(graph, &value)?;
-        charge.resize_with(|| retained.total())?;
-        out.push(value);
-    }
-    Ok(out)
+    let retained = graph.retain_slots(bound)?;
+    retain_all(retained, bound, values, |r, value| {
+        r.add_owned(graph, value)
+    })
 }
 
 /// The Cypher-list form of [`retain_value_vec`]: the two comprehension
@@ -294,16 +307,11 @@ pub(crate) fn retain_map(
     bound: usize,
     entries: impl Iterator<Item = Result<(String, Value)>>,
 ) -> Result<Value> {
-    let mut retained = graph.retain_map_entries(bound)?;
-    let mut charge = WorkspaceCharge::retain_with(|| retained.total())?;
-    let mut out: BTreeMap<String, Value> = BTreeMap::new();
-    for entry in entries {
-        let (key, value) = entry?;
-        retained.add_map_entry(graph, &key, &value)?;
-        charge.resize_with(|| retained.total())?;
-        out.insert(key, value);
-    }
-    Value::checked_map(out)
+    let retained = graph.retain_map_entries(bound)?;
+    let pairs = retain_all(retained, bound, entries, |r, (key, value)| {
+        r.add_map_entry(graph, key, value)
+    })?;
+    Value::checked_map(pairs.into_iter().collect::<BTreeMap<_, _>>())
 }
 
 fn call_parts(expr: &Expr) -> Option<(&relate_names::FunctionName, bool, &[Expr])> {
