@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::thread::LocalKey;
 
 use relate_core::{Result, Value};
+use relate_ir::Clause;
 use relate_planner::{CachedWcojPlan, LogicalPlan, MatchStrategy, PlanPart};
 use web_time::Instant;
 
@@ -345,6 +346,21 @@ pub(crate) struct ExecCtx<'a> {
     pub scope_consts: &'a Row,
     pub query_progress: Option<&'a std::sync::Arc<relate_engine_api::LiveQueryProgress>>,
     strategies: Option<PartStrategies<'a>>,
+    /// The statement's batch hand-off and its terminal `RETURN`, set for the
+    /// top part of a streaming statement only (ADR-1055): a `MATCH` whose
+    /// barrier is that very clause streams its rows into it. Nested parts
+    /// build their contexts without it.
+    stream_out: Option<StreamHandle<'a>>,
+}
+
+/// The statement's batch hand-off beside the terminal `RETURN` clause it
+/// serves: a `MATCH` streams into the hand-off only when the clause after
+/// it is that terminal (identity, not shape — a nested part's `RETURN` is
+/// the same shape and must not stream).
+#[derive(Clone, Copy)]
+pub(crate) struct StreamHandle<'a> {
+    pub(crate) out: &'a dyn crate::consumer::BatchOut,
+    pub(crate) terminal: &'a Clause,
 }
 
 /// The one shared empty row — the absent spelling of every row-typed
@@ -369,6 +385,7 @@ impl<'a> ExecCtx<'a> {
             scope_consts: empty_row(),
             strategies: None,
             query_progress: None,
+            stream_out: None,
         }
     }
 
@@ -388,6 +405,19 @@ impl<'a> ExecCtx<'a> {
     pub(crate) fn with_scope_consts(mut self, scope_consts: &'a Row) -> Self {
         self.scope_consts = scope_consts;
         self
+    }
+
+    pub(crate) fn with_stream_out(mut self, handle: StreamHandle<'a>) -> Self {
+        self.stream_out = Some(handle);
+        self
+    }
+
+    /// The hand-off a `MATCH` may stream into when `clause` is the terminal
+    /// `RETURN` it serves ([`StreamHandle`]).
+    pub(crate) fn stream_into(&self, clause: &Clause) -> Option<&'a dyn crate::consumer::BatchOut> {
+        self.stream_out
+            .filter(|handle| std::ptr::eq(handle.terminal, clause))
+            .map(|handle| handle.out)
     }
 
     pub(crate) fn with_query_progress(
@@ -429,6 +459,7 @@ impl<'a> ExecCtx<'a> {
             scope_consts,
             strategies,
             query_progress,
+            stream_out: _,
         } = self;
         WorkerCtx {
             params,

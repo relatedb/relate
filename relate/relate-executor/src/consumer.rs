@@ -6,7 +6,9 @@
 //! answering [`BatchFlow::Stop`] ends the walk (what that means for the
 //! statement is stated there).
 
-use relate_core::{Result, Value};
+use std::cell::RefCell;
+
+use relate_core::{Error, Result, Value};
 
 /// Rows per result batch (ADR-0555's batch bound): the terminal's consumer
 /// deliveries and the materialized path's replay chunking share the one
@@ -178,5 +180,66 @@ impl<'a> StreamSink<'a> {
             (BatchFlow::Continue, true) => SinkStep::CapReached,
             (BatchFlow::Continue, false) => SinkStep::Continue,
         })
+    }
+}
+
+/// The statement's batch hand-off as a shared handle (ADR-1055): the
+/// terminal `RETURN` and a `MATCH` walk feeding it both deliver through
+/// the one [`StreamSink`], never at the same moment — the walk finishes
+/// before the terminal runs — so a re-entrant borrow is an invariant break
+/// and reports as an internal error rather than a panic.
+pub(crate) struct StreamOut<'s, 'a> {
+    sink: RefCell<&'s mut StreamSink<'a>>,
+}
+
+impl<'s, 'a> StreamOut<'s, 'a> {
+    pub(crate) fn new(sink: &'s mut StreamSink<'a>) -> Self {
+        Self {
+            sink: RefCell::new(sink),
+        }
+    }
+
+    /// Run `deliver` over the sink.
+    pub(crate) fn with<R>(
+        &self,
+        deliver: impl FnOnce(&mut StreamSink<'a>) -> Result<R>,
+    ) -> Result<R> {
+        let mut sink = self
+            .sink
+            .try_borrow_mut()
+            .map_err(|_| Error::internal("the stream sink was entered twice"))?;
+        deliver(&mut sink)
+    }
+}
+
+/// What a `MATCH` walk's streaming sink needs of the statement's batch
+/// hand-off, object-safe so the context carries it without naming the
+/// sink's lifetimes ([`StreamOut`] is the one implementation).
+pub(crate) trait BatchOut {
+    /// Whether the columns announcement already went out.
+    fn engaged(&self) -> Result<bool>;
+    /// [`StreamSink::flush_threshold`].
+    fn flush_threshold(&self) -> Result<usize>;
+    /// [`StreamSink::columns`].
+    fn columns(&self, columns: &[String]) -> Result<()>;
+    /// [`StreamSink::batch_step`].
+    fn batch_step(&self, rows: Vec<Vec<Value>>) -> Result<SinkStep>;
+}
+
+impl BatchOut for StreamOut<'_, '_> {
+    fn engaged(&self) -> Result<bool> {
+        self.with(|sink| Ok(sink.engaged()))
+    }
+
+    fn flush_threshold(&self) -> Result<usize> {
+        self.with(|sink| Ok(sink.flush_threshold()))
+    }
+
+    fn columns(&self, columns: &[String]) -> Result<()> {
+        self.with(|sink| sink.columns(columns))
+    }
+
+    fn batch_step(&self, rows: Vec<Vec<Value>>) -> Result<SinkStep> {
+        self.with(|sink| sink.batch_step(rows))
     }
 }

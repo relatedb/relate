@@ -1,5 +1,5 @@
 //! [`super::maps_each_row`]'s and [`super::streams_terminal`]'s shape tables,
-//! a child of `project.rs`.
+//! a child of `stream_terminal.rs`.
 
 use super::*;
 use crate::exec::test_support::clauses_of;
