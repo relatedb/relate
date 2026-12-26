@@ -12,7 +12,19 @@ use crate::common;
 
 use common::fixtures::connection;
 use common::plan::{find_node, plan};
-use relate::Value;
+use relate::{Connection, Value};
+
+fn index_read_count(conn: &mut Connection, index_name: &str) -> i64 {
+    let res = conn
+        .query(&format!(
+            "SHOW INDEXES YIELD name, readCount WHERE name = '{index_name}' RETURN readCount"
+        ))
+        .expect("SHOW INDEXES readCount");
+    match res.rows[0][0] {
+        Value::Int(n) => n,
+        ref other => panic!("expected integer readCount, got {other:?}"),
+    }
+}
 
 #[test]
 fn guarded_min_max_profile_plan_shape_and_perturbations() {
@@ -24,6 +36,23 @@ fn guarded_min_max_profile_plan_shape_and_perturbations() {
         .unwrap();
 
     let expected = vec![vec![Value::Int(1), Value::Int(100)]];
+
+    // Confirm ordinary execution exercises the RANGE index (2 endpoint reads per
+    // query) across clause WHERE, inline WHERE, bounded range, AND order, and $param.
+    for query in [
+        "MATCH (n:Item) WHERE n.val IS NOT NULL RETURN min(n.val), max(n.val)",
+        "MATCH (n:Item WHERE n.val IS NOT NULL) RETURN min(n.val), max(n.val)",
+    ] {
+        let before = index_read_count(&mut conn, "item_val");
+        let res = conn.query(query).expect(query);
+        let after = index_read_count(&mut conn, "item_val");
+        assert_eq!(res.rows, expected, "{query}");
+        assert_eq!(
+            after - before,
+            2,
+            "{query}: expected 2 RANGE index endpoint reads"
+        );
+    }
 
     // Perturbations: clause WHERE, inline WHERE
     let q_clause = "PROFILE MATCH (n:Item) WHERE n.val IS NOT NULL RETURN min(n.val), max(n.val)";
@@ -86,6 +115,21 @@ fn distinct_count_profile_plan_shape_and_perturbations() {
         .unwrap();
 
     let expected = vec![vec![Value::Int(10)]];
+
+    for query in [
+        "MATCH (n:ItemCat) RETURN count(DISTINCT n.cat)",
+        "MATCH (n:ItemCat) WHERE n.cat IS NOT NULL RETURN count(DISTINCT n.cat)",
+        "MATCH (n:ItemCat WHERE n.cat IS NOT NULL) RETURN count(DISTINCT n.cat)",
+    ] {
+        let before = index_read_count(&mut conn, "item_cat");
+        let res = conn.query(query).expect(query);
+        let after = index_read_count(&mut conn, "item_cat");
+        assert_eq!(res.rows, expected, "{query}");
+        assert!(
+            after > before,
+            "{query}: expected RANGE index distinct-key read (before={before}, after={after})"
+        );
+    }
 
     let q_bare = "PROFILE MATCH (n:ItemCat) RETURN count(DISTINCT n.cat)";
     let q_clause = "PROFILE MATCH (n:ItemCat) WHERE n.cat IS NOT NULL RETURN count(DISTINCT n.cat)";
