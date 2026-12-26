@@ -163,6 +163,10 @@ mod tabular_bookmarks_tests;
 mod value_walker_tests;
 
 #[cfg(test)]
+#[path = "tests/parity.rs"]
+mod parity_tests;
+
+#[cfg(test)]
 #[path = "tests/params_builder.rs"]
 mod params_builder_tests;
 

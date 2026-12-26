@@ -28,7 +28,7 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 
 [dev-dependencies]
-relate-test-support = { workspace = true, features = ["wire"] }
+relate-test-support = { workspace = true, features = ["parity", "wire"] }
 # The pull client's HTTP stack (ADR-0386 §Context): its chunk decode and gzip
 # decode are what the streaming reply must satisfy end to end.
 ureq = { workspace = true }

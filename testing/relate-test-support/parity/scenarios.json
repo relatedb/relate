@@ -1,0 +1,136 @@
+{
+ "comment": "The cross-surface scenario set (ADR-1054): read by every surface's runner, never copied. Parameters are plain JSON (null, bool, integer, string, list of those). A scenario a surface cannot run names the surface under `deferred` with the reason.",
+ "scenarios": [
+  {
+   "id": "int",
+   "statement": "RETURN 1 AS n"
+  },
+  {
+   "id": "float-one",
+   "statement": "RETURN 1.0 AS n"
+  },
+  {
+   "id": "null",
+   "statement": "RETURN null AS n"
+  },
+  {
+   "id": "bool-and-string",
+   "statement": "RETURN true AS b, 'x' AS s"
+  },
+  {
+   "id": "big-int",
+   "statement": "RETURN 9223372036854775807 AS n, -9223372036854775808 AS m"
+  },
+  {
+   "id": "list-mixed",
+   "statement": "RETURN [1, 2.5, 'a', null, [3]] AS l"
+  },
+  {
+   "id": "map-keys",
+   "statement": "RETURN {b: 2, a: 1, n: null} AS m"
+  },
+  {
+   "id": "float-nonfinite",
+   "statement": "RETURN 1.0/0.0 AS inf, -1.0/0.0 AS ninf",
+   "deferred": {
+    "http": "docs/api/http/spec.md (Response envelope) documents a non-finite float as the string \"Infinity\"/\"-Infinity\"/\"NaN\" in plain JSON, which the plain form cannot tell from a string; the typed form can, and is a later slice",
+    "mcp": "the wire JSON renders the same strings and docs/api/mcp/spec.md does not document it (ticketed with the MCP gaps); compared once documented or encoded unambiguously"
+   }
+  },
+  {
+   "id": "column-order",
+   "statement": "RETURN 2 AS b, 1 AS a"
+  },
+  {
+   "id": "rows-in-order",
+   "statement": "UNWIND [3, 1, 2] AS x RETURN x"
+  },
+  {
+   "id": "no-rows",
+   "statement": "UNWIND [] AS x RETURN x"
+  },
+  {
+   "id": "param-int",
+   "statement": "RETURN $p AS p",
+   "parameters": {
+    "p": 42
+   }
+  },
+  {
+   "id": "param-string",
+   "statement": "RETURN $p AS p",
+   "parameters": {
+    "p": "héllo"
+   }
+  },
+  {
+   "id": "param-null",
+   "statement": "RETURN $p AS p",
+   "parameters": {
+    "p": null
+   }
+  },
+  {
+   "id": "param-bool",
+   "statement": "RETURN $p AS p",
+   "parameters": {
+    "p": true
+   }
+  },
+  {
+   "id": "param-list",
+   "statement": "RETURN $p AS p",
+   "parameters": {
+    "p": [
+     1,
+     "a",
+     null
+    ]
+   }
+  },
+  {
+   "id": "create-returning",
+   "statement": "CREATE (n:Parity {name: 'a'}) RETURN n.name AS name"
+  },
+  {
+   "id": "create-no-return",
+   "statement": "CREATE (:Parity)"
+  },
+  {
+   "id": "match-after-setup",
+   "statement": "MATCH (n:Parity) RETURN n.k AS k ORDER BY k",
+   "setup": [
+    "CREATE (:Parity {k: 2})",
+    "CREATE (:Parity {k: 1})"
+   ]
+  },
+  {
+   "id": "schema-index",
+   "statement": "CREATE INDEX parity_name FOR (n:Parity) ON (n.name)"
+  },
+  {
+   "id": "use-neo4j",
+   "statement": "USE neo4j RETURN 1 AS n"
+  },
+  {
+   "id": "err-syntax",
+   "statement": "RETRUN 1"
+  },
+  {
+   "id": "err-division",
+   "statement": "RETURN 1/0 AS x"
+  },
+  {
+   "id": "err-missing-parameter",
+   "statement": "RETURN $missing AS x"
+  },
+  {
+   "id": "err-unknown-function",
+   "statement": "RETURN parity.nosuchfunction(1) AS x"
+  },
+  {
+   "id": "err-type",
+   "statement": "RETURN toInteger([1]) AS x"
+  }
+ ]
+}

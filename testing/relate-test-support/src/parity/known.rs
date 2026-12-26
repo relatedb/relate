@@ -1,0 +1,195 @@
+//! The shrink-only table of divergences the gate knows (ADR-1054), and the
+//! verdict that applies it.
+//!
+//! Result metadata stays aligned across surfaces, so a surface that does not
+//! return a field the Rust API returns is a contract gap, not a coverage
+//! choice: every such gap is an entry here with its ticket, and the verdict
+//! is red when the entry stops reproducing ("remove this entry"), so the
+//! table only shrinks. An entry is never added to make a change pass.
+
+use super::outcome::{Divergence, Field, Surface, ABSENT};
+
+/// A result field a surface does not return at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    QueryType,
+    Namespace,
+    GqlStatus,
+    Neo4jCode,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Known {
+    pub surface: Surface,
+    pub field: Missing,
+    pub ticket: &'static str,
+}
+
+/// Shrink-only. Each entry's ticket fixes the surface; the fix removes the entry.
+pub const KNOWN_DIVERGENCES: &[Known] = &[
+    Known {
+        surface: Surface::Http,
+        field: Missing::QueryType,
+        ticket: "REL8-4428",
+    },
+    Known {
+        surface: Surface::Http,
+        field: Missing::Namespace,
+        ticket: "REL8-4428",
+    },
+    Known {
+        surface: Surface::Http,
+        field: Missing::Neo4jCode,
+        ticket: "REL8-4428",
+    },
+    Known {
+        surface: Surface::Mcp,
+        field: Missing::QueryType,
+        ticket: "REL8-4429",
+    },
+    Known {
+        surface: Surface::Mcp,
+        field: Missing::Namespace,
+        ticket: "REL8-4429",
+    },
+    Known {
+        surface: Surface::Mcp,
+        field: Missing::GqlStatus,
+        ticket: "REL8-4429",
+    },
+    Known {
+        surface: Surface::Mcp,
+        field: Missing::Neo4jCode,
+        ticket: "REL8-4429",
+    },
+];
+
+fn missing(d: &Divergence) -> Option<Missing> {
+    if d.got != ABSENT {
+        return None;
+    }
+    match d.field {
+        Field::QueryType => Some(Missing::QueryType),
+        Field::Namespace => Some(Missing::Namespace),
+        Field::GqlStatus => Some(Missing::GqlStatus),
+        Field::Neo4jCode => Some(Missing::Neo4jCode),
+        Field::Kind | Field::Columns | Field::RowCount | Field::Cell { .. } => None,
+    }
+}
+
+/// The verdict for one surface's whole run: every divergence the table does
+/// not name is a failure, and every entry of the surface that did not
+/// reproduce is a failure too.
+pub fn judge(surface: Surface, divergences: &[Divergence]) -> Result<(), String> {
+    judge_with(KNOWN_DIVERGENCES, surface, divergences)
+}
+
+fn judge_with(table: &[Known], surface: Surface, divergences: &[Divergence]) -> Result<(), String> {
+    let mine: Vec<&Known> = table.iter().filter(|k| k.surface == surface).collect();
+    let mut seen = vec![false; mine.len()];
+    let mut unexpected = Vec::new();
+    for d in divergences {
+        let hit = missing(d).and_then(|m| mine.iter().position(|k| k.field == m));
+        match hit {
+            Some(i) => seen[i] = true,
+            None => unexpected.push(d),
+        }
+    }
+    let mut problems = Vec::new();
+    if !unexpected.is_empty() {
+        problems.push(format!(
+            "{} diverges from the Rust API: {unexpected:#?}",
+            surface.name()
+        ));
+    }
+    for (k, seen) in mine.iter().zip(&seen) {
+        if !seen {
+            problems.push(format!(
+                "{}: {} no longer diverges on {:?}: remove this entry from KNOWN_DIVERGENCES",
+                k.ticket,
+                surface.name(),
+                k.field
+            ));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gap(surface: Surface, field: Field) -> Divergence {
+        Divergence {
+            scenario: "s".into(),
+            surface,
+            field,
+            expected: "r".into(),
+            got: ABSENT.into(),
+        }
+    }
+
+    const TABLE: &[Known] = &[Known {
+        surface: Surface::Http,
+        field: Missing::QueryType,
+        ticket: "T-1",
+    }];
+
+    #[test]
+    fn a_known_gap_passes_and_a_gap_that_closed_is_red() {
+        assert!(judge_with(
+            TABLE,
+            Surface::Http,
+            &[gap(Surface::Http, Field::QueryType)]
+        )
+        .is_ok());
+        let closed = judge_with(TABLE, Surface::Http, &[]).unwrap_err();
+        assert!(
+            closed.contains("T-1")
+                && closed.contains("no longer diverges")
+                && closed.contains("remove this entry"),
+            "{closed}"
+        );
+    }
+
+    #[test]
+    fn a_gap_not_in_the_table_and_a_wrong_value_on_a_known_field_are_red() {
+        let other = judge_with(
+            TABLE,
+            Surface::Http,
+            &[
+                gap(Surface::Http, Field::QueryType),
+                gap(Surface::Http, Field::Namespace),
+            ],
+        );
+        assert!(other.unwrap_err().contains("Namespace"));
+        // The field is known to be absent; a present-but-wrong value is a new defect.
+        let mut wrong = gap(Surface::Http, Field::QueryType);
+        wrong.got = "w".into();
+        assert!(judge_with(TABLE, Surface::Http, &[wrong]).is_err());
+        // Another surface's table entries do not excuse this one.
+        assert!(judge_with(
+            TABLE,
+            Surface::CAbi,
+            &[gap(Surface::CAbi, Field::QueryType)]
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn the_committed_table_names_a_ticket_per_entry_and_no_duplicates() {
+        for (i, k) in KNOWN_DIVERGENCES.iter().enumerate() {
+            assert!(k.ticket.starts_with("REL8-"), "{k:?}");
+            assert!(
+                !KNOWN_DIVERGENCES[..i]
+                    .iter()
+                    .any(|o| o.surface == k.surface && o.field == k.field),
+                "{k:?}"
+            );
+        }
+    }
+}

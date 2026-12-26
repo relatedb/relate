@@ -47,6 +47,8 @@ pub mod loopback;
 pub mod markdown_vault;
 #[cfg(feature = "nested_eval")]
 pub mod nested_eval;
+#[cfg(feature = "parity")]
+pub mod parity;
 pub mod peak_pool;
 pub mod plan_rung;
 pub mod planning_cancel;
