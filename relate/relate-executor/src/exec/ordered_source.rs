@@ -27,19 +27,19 @@ mod id_walk;
 
 pub(crate) use id_walk::{ordered_node_id_arm, NodeIdWalk};
 
-const MAX_POSTINGS: usize = 32;
+const SMALL_IN_LIST_CROSSOVER: usize = 32;
 
 fn is_small_range_in_list(expr: &Expr, params: &BTreeMap<String, Value>) -> bool {
     match expr {
         Expr::List(xs) => {
-            xs.len() <= MAX_POSTINGS
+            xs.len() <= SMALL_IN_LIST_CROSSOVER
                 && xs
                     .iter()
                     .all(|v| matches!(v, Expr::Int(_) | Expr::String(_)))
         }
         Expr::Parameter(name) => match params.get(name) {
             Some(Value::List(xs)) => {
-                xs.len() <= MAX_POSTINGS
+                xs.len() <= SMALL_IN_LIST_CROSSOVER
                     && xs
                         .iter()
                         .all(|v| matches!(v, Value::Int(_) | Value::String(_)))
@@ -47,7 +47,7 @@ fn is_small_range_in_list(expr: &Expr, params: &BTreeMap<String, Value>) -> bool
             _ => false,
         },
         Expr::RuntimeValue(Value::List(xs)) => {
-            xs.len() <= MAX_POSTINGS
+            xs.len() <= SMALL_IN_LIST_CROSSOVER
                 && xs
                     .iter()
                     .all(|v| matches!(v, Value::Int(_) | Value::String(_)))
@@ -99,7 +99,7 @@ fn declines_small_range_in_list(
             graph
                 .base()
                 .range_seek_cardinality(&[label.to_owned()], key, &seek)
-                .is_some_and(|n| n <= MAX_POSTINGS)
+                .is_some_and(|n| n <= SMALL_IN_LIST_CROSSOVER)
         })
     })
 }
