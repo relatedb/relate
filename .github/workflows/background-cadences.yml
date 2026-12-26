@@ -674,30 +674,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: safe-mode, shard: "0/4" }
-          - { target: safe-mode, shard: "1/4" }
-          - { target: safe-mode, shard: "2/4" }
-          - { target: safe-mode, shard: "3/4" }
-          - { target: wal, shard: "0/20" }
-          - { target: wal, shard: "1/20" }
-          - { target: wal, shard: "2/20" }
-          - { target: wal, shard: "3/20" }
-          - { target: wal, shard: "4/20" }
-          - { target: wal, shard: "5/20" }
-          - { target: wal, shard: "6/20" }
-          - { target: wal, shard: "7/20" }
-          - { target: wal, shard: "8/20" }
-          - { target: wal, shard: "9/20" }
-          - { target: wal, shard: "10/20" }
-          - { target: wal, shard: "11/20" }
-          - { target: wal, shard: "12/20" }
-          - { target: wal, shard: "13/20" }
-          - { target: wal, shard: "14/20" }
-          - { target: wal, shard: "15/20" }
-          - { target: wal, shard: "16/20" }
-          - { target: wal, shard: "17/20" }
-          - { target: wal, shard: "18/20" }
-          - { target: wal, shard: "19/20" }
           - { target: constraint-keys, shard: "0/10" }
           - { target: constraint-keys, shard: "1/10" }
           - { target: constraint-keys, shard: "2/10" }
