@@ -3,7 +3,7 @@ name: .NET client
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'clients/dotnet/**'
       - 'docs/api/dotnet/**'
@@ -31,7 +31,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: dotnet-${{ github.ref }}-${{ github.event.pull_request.draft || false }}
+  group: dotnet-${{ github.ref }}-${{ (github.event.pull_request.draft || (github.event.pull_request.user.login == 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'full-ci'))) || false }}${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && '-label' || '' }}
   cancel-in-progress: true
 
 env:
@@ -43,12 +43,14 @@ env:
 
 jobs:
   test:
-    name: .NET (${{ matrix.os }})
+    # A label event that starts nothing reports its skipped job under its own name, never this one (ADR-1050).
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && '.NET (label event)' || format('.NET ({0})', matrix.os) }}
+    if: ${{ !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     # Drafts run one host; ready PRs, main and manual runs cover all three.
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'pull_request' && (github.event.pull_request.draft || (github.event.pull_request.user.login == 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'full-ci'))) && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:

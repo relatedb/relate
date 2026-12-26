@@ -2,11 +2,13 @@
 """Tests for the ci.yml `CI gate` job (ADR-0976): its needs list covers every
 job, and its verdict is the workflow's own expression, never repository code."""
 
+import re
 import unittest
 from typing import Any
 
 import yaml
 from script_loader import ROOT
+from ci_draft_fixtures import DRAFT, GATED, NOISE
 
 # Jobs of ci.yml the aggregate does not wait for: manual A/B dispatch lanes
 # (and the gate itself), and the cache warm-up that runs on main pushes and
@@ -237,10 +239,11 @@ class NoFalseGreen(unittest.TestCase):
     def test_a_draft_run_reports_under_its_own_context(self):
         name = ci_gate_job()["name"]
         # ADR-1029 adds the hourly no-op arm: it can only be true on the scheduled
-        # trigger (the output is empty elsewhere), never on a pull request.
+        # trigger (the output is empty elsewhere), never on a pull request. ADR-1050: a Dependabot
+        # PR without `full-ci` reports as a draft, and a label event that starts nothing under its own name.
         self.assertEqual(
             name,
-            "${{ (github.event.pull_request.draft && 'CI gate (draft)') || "
+            f"${{{{ ({NOISE} && 'CI gate (label event)') || ({DRAFT} && 'CI gate (draft)') || "
             "(needs.changes.outputs.noop == 'true' && 'CI gate (hourly, nothing new)') || 'CI gate' }}",
         )
 
@@ -251,6 +254,30 @@ class NoFalseGreen(unittest.TestCase):
         tolerant = script.index('files="$(git diff --name-only "$range" 2>/dev/null || true)"')
         self.assertLess(pr_read, tolerant, "the pull_request branch reads the diff strictly")
         self.assertIn("set -euo pipefail", script)
+
+
+def jobs_without_a_label_event_name(doc: dict[str, Any]) -> list[str]:
+    """Jobs whose `name` can report under a normal context on a noise label run (ADR-1050)."""
+    shape = re.compile(r"^\$\{\{ \(?" + re.escape(NOISE) + r" && '[^']*(?:''[^']*)* \(label event\)'")
+    return [job for job, spec in doc["jobs"].items() if not shape.match(str(spec.get("name", "")))]
+
+
+class NoiseLabelRunsReportUnderTheirOwnName(unittest.TestCase):
+    """A label event that starts nothing must not leave a skipped job under a name a real run reports.
+
+    GitHub reads a skipped check as passing, so a skip under `Changelog placement` or `C ABI header diff`
+    at the same commit would hide an earlier red one. Every job of every gated workflow therefore names
+    itself `... (label event)` first when the run is a noise label event (ADR-1050)."""
+
+    def test_every_job_of_every_gated_workflow_is_renamed_on_a_noise_run(self):
+        for workflow in GATED:
+            doc = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())
+            self.assertIn("labeled", doc[True]["pull_request"]["types"], workflow)
+            self.assertEqual(jobs_without_a_label_event_name(doc), [], workflow)
+
+    def test_a_job_added_without_the_rename_is_refused(self):
+        doc = {"jobs": {"a": {"name": f"${{{{ {NOISE} && 'A (label event)' || 'A' }}}}"}, "b": {"name": "B"}, "c": {}}}
+        self.assertEqual(jobs_without_a_label_event_name(doc), ["b", "c"])
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ name: CI
 # cancels its predecessor, and merge-time cancellation is
 # cancel-on-merge.yml's job.
 concurrency:
-  group: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && format('ci-main-push-{0}', github.sha)) || (github.event_name == 'schedule' && 'ci-main-hourly') || format('ci-{0}-{1}{2}', github.workflow, github.ref, github.event.pull_request.draft && '-draft' || '') }}
+  group: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && format('ci-main-push-{0}', github.sha)) || (github.event_name == 'schedule' && 'ci-main-hourly') || format('ci-{0}-{1}{2}{3}', github.workflow, github.ref, (github.event.pull_request.draft || (github.event.pull_request.user.login == 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'full-ci'))) && '-draft' || '', (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && '-label' || '') }}
   # ADR-1029: a push to main is never cancelled by the next push (each merge
   # shows its own result), and the hourly full run is never cancelled.
   cancel-in-progress: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
@@ -28,7 +28,7 @@ on:
     # the draft-era run (full_ci=false, heavy jobs skipped) must not be
     # the run that satisfies the merge gate — the full suite runs at
     # ready, before merge, not first on push to main afterwards.
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   # Manual dispatch: the push trigger only matches main / claude/*, so a
   # feature branch run needs an explicit `gh workflow run ci.yml --ref <branch>`.
   workflow_dispatch:
@@ -68,7 +68,9 @@ jobs:
   # so this job builds the CLI once and the gosonic action downloads it.
   # No `needs`: it overlaps change detection.
   sonic-init:
-    name: Sonic init
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Sonic init (label event)' || 'Sonic init' }}
+    # A `labeled` event that is not `full-ci` on a Dependabot PR starts nothing (ADR-1050).
+    if: ${{ !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # The job reads nothing from this repository: the gosonic checkout is
@@ -128,7 +130,9 @@ jobs:
   # docs-validating jobs (link-check, doc-examples, notebook) always run,
   # so a bad docs edit is still caught.
   changes:
-    name: Detect changes
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Detect changes (label event)' || 'Detect changes' }}
+    # A `labeled` event that is not `full-ci` on a Dependabot PR starts nothing (ADR-1050).
+    if: ${{ !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # The full-history checkout behind the diff is the only token use.
@@ -197,7 +201,7 @@ jobs:
         env:
           NOOP: ${{ steps.hourly.outputs.noop }}
         run: |
-          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" && "${{ github.event.pull_request.draft }}" == "true" ]]; then
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" && "${{ (github.event.pull_request.draft || (github.event.pull_request.user.login == 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'full-ci'))) }}" == "true" ]]; then
             echo "full=false" >> "$GITHUB_OUTPUT"
           elif [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/main" ]]; then
             # ADR-1029: every job already passed on the PR head; main re-checks
@@ -346,10 +350,10 @@ jobs:
   # released sections on main by design. The `changelog-repair` label is
   # the sanctioned escape for correcting the published record.
   changelog-placement:
-    name: Changelog placement
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Changelog placement (label event)' || 'Changelog placement' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'changelog-repair')
+    if: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'changelog-repair') && !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     permissions:
       contents: read
     steps:
@@ -434,7 +438,7 @@ jobs:
   # after the full lane. No history (fresh branch, renamed check) degrades
   # to the annotation being empty; the API read never fails the run.
   failfast:
-    name: Fail-fast (previous failures first)
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Fail-fast (previous failures first) (label event)' || 'Fail-fast (previous failures first)' }}
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -514,7 +518,7 @@ jobs:
         run: scripts/report-disk.sh
 
   lint:
-    name: Lint
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Lint (label event)' || 'Lint' }}
     needs: [changes, sonic-init]
     # Workspace fmt + clippy wait for ready-for-review. On drafts,
     # draft-smoke runs fmt and light-crate clippy.
@@ -570,7 +574,7 @@ jobs:
   # the test lanes, which this sits under. Own rust-cache key (the feature
   # set builds different artifacts than lint's).
   lint-features:
-    name: Lint (all features)
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Lint (all features) (label event)' || 'Lint (all features)' }}
     needs: [changes, sonic-init]
     # Waits for ready-for-review like `lint`.
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
@@ -602,7 +606,7 @@ jobs:
         run: scripts/report-disk.sh
 
   test:
-    name: Test (${{ matrix.os }} / ${{ matrix.shard.name }})
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Test (label event)' || format('Test ({0} / {1})', matrix.os, matrix.shard.name) }}
     # One Sonic test stage per shard. The crate lists for each shard live in
     # .sonic/ci.yml; this matrix only selects the shard. Gated on
     # ready-for-review: draft-smoke covers the light crates.
@@ -687,7 +691,7 @@ jobs:
         run: scripts/report-disk.sh
 
   draft-smoke:
-    name: Draft smoke (light unit lane)
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Draft smoke (light unit lane) (label event)' || 'Draft smoke (light unit lane)' }}
     # Draft fast gate's one compiled signal (draft PRs skip the sharded
     # test lanes): the 9 light crates — warm dev-v2 shared cache, nextest
     # parallel execution. The heavy compiles (executor, storage, planner,
@@ -765,7 +769,7 @@ jobs:
   # writes nothing to the shared rust-cache, so it cannot be a cache-poisoning
   # path.
   isa-baseline:
-    name: ISA execution (x86-64 baseline, aarch64 NEON)
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'ISA execution (x86-64 baseline, aarch64 NEON) (label event)' || 'ISA execution (x86-64 baseline, aarch64 NEON)' }}
     needs: [changes]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.isa == 'true'
     runs-on: linux-4-core-x86
@@ -834,7 +838,7 @@ jobs:
   # wearing a green badge. The script fetches current origin/main, decides
   # the merge itself, and type-checks that exact tree.
   merge-compiles:
-    name: Merge compiles (the tree that lands)
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Merge compiles (the tree that lands) (label event)' || 'Merge compiles (the tree that lands)' }}
     needs: [changes]
     # Deliberately NOT gated on `changes.code`: the break this exists for
     # rode in on a docs-only merge, whose path filter skips every code lane
@@ -887,7 +891,7 @@ jobs:
   # cancel-on-merge cancels runs on the merged PR's head branch, never on
   # main, so this run survives the merge that triggers it.
   main-compiles:
-    name: Main compiles
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Main compiles (label event)' || 'Main compiles' }}
     needs: [changes]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: linux-4-core-x86
@@ -923,7 +927,7 @@ jobs:
   # guards are tree-only and take about a minute, so this lane runs on every
   # push to main with no path filter, and the CI gate waits for it.
   main-guards:
-    name: Main guards
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Main guards (label event)' || 'Main guards' }}
     needs: [changes]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: linux-4-core-x86
@@ -968,7 +972,7 @@ jobs:
   # multi-OS sweep (complete surface harness suites) runs 6-hourly in
   # background-cadences.yml.
   os-smoke:
-    name: OS smoke (${{ matrix.os }})
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'OS smoke (label event)' || format('OS smoke ({0})', matrix.os) }}
     needs: changes
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
@@ -1130,7 +1134,7 @@ jobs:
   # example app built for the simulator. Drafts skip it like the other
   # macOS lane.
   swift:
-    name: Swift (iOS / macOS)
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Swift (iOS / macOS) (label event)' || 'Swift (iOS / macOS)' }}
     needs: changes
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: macos-5-core-arm64
@@ -1243,7 +1247,7 @@ jobs:
   # two are the continuous Windows delta lanes; the full sweep runs
   # 6-hourly in background-cadences.yml.
   os-filesystem:
-    name: OS filesystem (windows-16-core)
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'OS filesystem (windows-16-core) (label event)' || 'OS filesystem (windows-16-core)' }}
     needs: changes
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: windows-16-core
@@ -1303,7 +1307,7 @@ jobs:
         if: always() && runner.os == 'Linux'
         run: scripts/report-disk.sh
   os-surface:
-    name: OS surface (windows-16-core)
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'OS surface (windows-16-core) (label event)' || 'OS surface (windows-16-core)' }}
     needs: changes
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: windows-16-core
@@ -1436,7 +1440,7 @@ jobs:
   # from `os-filesystem` (`cargo test -p relate-storage
   # --no-default-features`), not the full engine `--no-default-features` suite.
   feature-bundles:
-    name: Feature bundles (${{ matrix.os }} / ${{ matrix.suite }})
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Feature bundles (label event)' || format('Feature bundles ({0} / {1})', matrix.os, matrix.suite) }}
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
@@ -1490,7 +1494,7 @@ jobs:
   # against release frame sizes. Scoped to the stack suite: the tests take
   # ~0.01 s once compiled; compilation dominates.
   stack-release:
-    name: Stack-depth engine tests (release)
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Stack-depth engine tests (release) (label event)' || 'Stack-depth engine tests (release)' }}
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     # LABS-310 runner pilot (docs/testing/runtime.md): the release-profile
@@ -1531,7 +1535,7 @@ jobs:
   # build/link; Windows runs neither — its Python coverage is
   # OS-independent (ADR-0251 §2).
   python:
-    name: Python package (${{ matrix.os }})
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Python package (label event)' || format('Python package ({0})', matrix.os) }}
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     # The debug-info trim the `dev` shared-key (ADR-0251 §5) jobs must
@@ -1570,7 +1574,7 @@ jobs:
         run: scripts/report-disk.sh
 
   link-check:
-    name: Link check (README + docs)
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Link check (README + docs) (label event)' || 'Link check (README + docs)' }}
     needs: sonic-init
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1616,8 +1620,8 @@ jobs:
   # Linux lanes that run without a forge; this gate needs the PR's base ref
   # and its label events, which only exist on GitHub.
   c-abi-diff:
-    name: C ABI header diff
-    if: github.event_name == 'pull_request'
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'C ABI header diff (label event)' || 'C ABI header diff' }}
+    if: ${{ github.event_name == 'pull_request' && !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -1688,7 +1692,7 @@ jobs:
         run: make test-api-gate-scripts
 
   api-semver:
-    name: Public API semver (cargo-semver-checks)
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Public API semver (cargo-semver-checks) (label event)' || 'Public API semver (cargo-semver-checks)' }}
     needs: [changes]
     if: github.event_name == 'pull_request' && needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.engine == 'true'
     runs-on: linux-4-core-x86
@@ -1785,7 +1789,7 @@ jobs:
   # entry is keyed on (the lockfile, the toolchain, the tool pin) or on
   # dispatch, so an ordinary main push costs a few seconds.
   api-semver-warm:
-    name: Public API semver cache warm-up
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Public API semver cache warm-up (label event)' || 'Public API semver cache warm-up' }}
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     runs-on: linux-4-core-x86
     timeout-minutes: 30
@@ -1826,8 +1830,8 @@ jobs:
         run: bash scripts/check-api-stability.sh HEAD --all
 
   adr-numbers:
-    name: ADR number conflicts
-    if: github.event_name == 'pull_request'
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'ADR number conflicts (label event)' || 'ADR number conflicts' }}
+    if: ${{ github.event_name == 'pull_request' && !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # Scopes only this job's token (other jobs keep the default): the job
@@ -1893,7 +1897,7 @@ jobs:
         run: python3 scripts/check_adr_numbers.py --base "origin/${GITHUB_BASE_REF}" --pr-title "$PR_TITLE"
 
   doc-examples:
-    name: Documented function examples
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Documented function examples (label event)' || 'Documented function examples' }}
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     # LABS-310 runner pilot: release-profile lane on the 4-core group
@@ -1928,7 +1932,7 @@ jobs:
         run: scripts/report-disk.sh
 
   notebook:
-    name: Notebook execution (getting started)
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Notebook execution (getting started) (label event)' || 'Notebook execution (getting started)' }}
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     # LABS-310 runner pilot: release-profile lane on the 4-core group
@@ -1965,7 +1969,7 @@ jobs:
   # ADR-0252: the LDBC SF0.1 answer gate. A code change on a draft waits
   # for ready-for-review.
   corpus:
-    name: Corpus (LDBC SF0.1 answers)
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Corpus (LDBC SF0.1 answers) (label event)' || 'Corpus (LDBC SF0.1 answers)' }}
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     # LABS-310 runner pilot (docs/testing/runtime.md): the compile-dominated
@@ -2001,7 +2005,7 @@ jobs:
         run: scripts/report-disk.sh
 
   relate-bolt:
-    name: Bolt + official driver smoke (${{ matrix.leg }}${{ matrix.shard && format(' {0}/4', matrix.shard) || '' }})
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Bolt + official driver smoke (label event)' || format('Bolt + official driver smoke ({0}{1})', matrix.leg, matrix.shard && format(' {0}/4', matrix.shard) || '') }}
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     # The e2e leg compiles four integration binaries on a cold fingerprint;
@@ -2070,7 +2074,7 @@ jobs:
         run: scripts/report-disk.sh
 
   relate-clients:
-    name: Bolt language clients
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Bolt language clients (label event)' || 'Bolt language clients' }}
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -2109,7 +2113,7 @@ jobs:
   # `vars.LOADTEST_RUNNER` variable) so the environment classes match.
   # The report uploads as an artifact for every run, green or not.
   query-latency:
-    name: Query latency (ADR-0245 ratchet)
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Query latency (ADR-0245 ratchet) (label event)' || 'Query latency (ADR-0245 ratchet)' }}
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     # The 4-core class (the LABS-310 compile-bound rationale): the suite's
@@ -2208,7 +2212,7 @@ jobs:
   # wasm32 compile gate (ADR-0084, ADR-0085). The full browser lane runs
   # 6-hourly in background-cadences.yml.
   wasm:
-    name: WASM (relate-wasm)
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'WASM (relate-wasm) (label event)' || 'WASM (relate-wasm)' }}
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -2242,7 +2246,7 @@ jobs:
 
   # npm pack/install smoke (scripts/npm-smoke-test.sh).
   npm-smoke:
-    name: npm pack/install smoke tests
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'npm pack/install smoke tests (label event)' || 'npm pack/install smoke tests' }}
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -2278,7 +2282,7 @@ jobs:
   # install.sh harness tests. Full-scale fixtures run nightly in
   # background-cadences.yml (RELATE_FULL_DATA=1).
   loadtest-smoke:
-    name: Loadtest smoke
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Loadtest smoke (label event)' || 'Loadtest smoke' }}
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -2336,7 +2340,7 @@ jobs:
   # Upload, comparison render, and the PR comment stay here.
   # Draft PRs skip it with the rest of the full suite.
   loadtest-baselines:
-    name: Loadtest baselines gate
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Loadtest baselines gate (label event)' || 'Loadtest baselines gate' }}
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     # The same `vars.LOADTEST_RUNNER` class as the freeze's default and the
@@ -2431,7 +2435,7 @@ jobs:
   # miss still fails the stage. The upload, the step summary, and the
   # PR comment still run.
   memory-controls:
-    name: Memory controls
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Memory controls (label event)' || 'Memory controls' }}
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ${{ vars.LOADTEST_RUNNER }}
@@ -2506,7 +2510,7 @@ jobs:
   # still fails the stage. The upload, the step summary, and the PR
   # comment still run.
   memory-shape:
-    name: Memory shape
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Memory shape (label event)' || 'Memory shape' }}
     needs: [changes, sonic-init]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ${{ vars.LOADTEST_RUNNER }}
@@ -2584,7 +2588,7 @@ jobs:
   # this job is skipped — the `jepsen` job's own first step makes the
   # same check before paying for the image build.
   jepsen-harness-sanity:
-    name: Jepsen harness sanity (compose config)
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Jepsen harness sanity (compose config) (label event)' || 'Jepsen harness sanity (compose config)' }}
     needs: [changes]
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.full_ci == 'false'
     runs-on: ubuntu-latest
@@ -2635,7 +2639,7 @@ jobs:
   # Same Sonic stages as the continuous lanes, on linux-8-core-x86.
   # Trigger with `gh workflow run ci.yml` once the runner is provisioned.
   test-8core-ab:
-    name: "A/B: Test (linux-8-core-x86 / ${{ matrix.shard.name }})"
+    name: "${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'A/B: Test (label event)' || format('A/B: Test (linux-8-core-x86 / {0})', matrix.shard.name) }}"
     needs: [changes, sonic-init]
     if: github.event_name == 'workflow_dispatch' && needs.changes.outputs.code == 'true'
     runs-on: linux-8-core-x86
@@ -2674,7 +2678,7 @@ jobs:
         run: scripts/report-disk.sh
 
   python-8core-ab:
-    name: "A/B: Python package (linux-8-core-x86)"
+    name: "${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'A/B: Python package (linux-8-core-x86) (label event)' || 'A/B: Python package (linux-8-core-x86)' }}"
     needs: [changes, sonic-init]
     if: github.event_name == 'workflow_dispatch' && needs.changes.outputs.code == 'true'
     runs-on: linux-8-core-x86
@@ -2712,6 +2716,7 @@ jobs:
   # diff touches .github/perf-det-paths.txt; it skips only on an explicit
   # `perf_det == 'false'`, so a missing output runs it.
   perf-det:
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'perf-det (label event)' || 'perf-det' }}
     needs: [changes]
     if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.perf_det != 'false'
     permissions:
@@ -2736,7 +2741,7 @@ jobs:
     # An hourly run with nothing new (ADR-1029) reports under its own name, like
     # a draft: its all-skipped green is not a verdict on main, so it must not
     # close the alert the red run on the same commit opened.
-    name: ${{ (github.event.pull_request.draft && 'CI gate (draft)') || (needs.changes.outputs.noop == 'true' && 'CI gate (hourly, nothing new)') || 'CI gate' }}
+    name: ${{ ((github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'CI gate (label event)') || ((github.event.pull_request.draft || (github.event.pull_request.user.login == 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'full-ci'))) && 'CI gate (draft)') || (needs.changes.outputs.noop == 'true' && 'CI gate (hourly, nothing new)') || 'CI gate' }}
     needs: [sonic-init, changes, changelog-placement, failfast, lint, lint-features, test, draft-smoke, isa-baseline, merge-compiles, main-compiles, main-guards, os-smoke, swift, os-filesystem, os-surface, feature-bundles, stack-release, python, link-check, adr-numbers, doc-examples, notebook, corpus, relate-bolt, relate-clients, query-latency, wasm, npm-smoke, loadtest-smoke, loadtest-baselines, memory-controls, memory-shape, jepsen-harness-sanity, c-abi-diff, api-semver, perf-det]
     if: always()
     runs-on: ubuntu-latest
@@ -2771,7 +2776,7 @@ jobs:
   # belongs to, which is not yet "completed" for the history query, so it is
   # passed explicitly. It runs only on the scheduled trigger, after the gate.
   hourly-red-alert:
-    name: Hourly red alert
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Hourly red alert (label event)' || 'Hourly red alert' }}
     needs: [changes, ci-gate]
     if: always() && github.event_name == 'schedule' && needs.changes.outputs.noop != 'true'
     runs-on: ubuntu-latest
