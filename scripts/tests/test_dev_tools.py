@@ -28,7 +28,7 @@ RULE = ("a declared tool's version lives in [workspace.metadata.dev-tools] only 
 
 def scanned_files():
     pats = [".github/workflows/*.yml", ".github/actions/*/action.yml", "scripts/*.sh",
-            "scripts/*.py", "scripts/lib/*.sh", "Makefile", "mk/*.mk"]
+            "scripts/*.py", "scripts/lib/*.sh", "Makefile", "mk/*.mk", ".sonic/ci.yml"]
     skip = {os.path.join(ROOT, "scripts", "dev_tools.py")}
     for pat in pats:
         for path in sorted(glob.glob(os.path.join(ROOT, pat))):
@@ -80,7 +80,7 @@ class Table(unittest.TestCase):
     def test_every_entry_is_well_formed(self):
         table = dev_tools.load()
         for name, spec in table.items():
-            self.assertIn(spec.get("method"), ("release-binary", "cargo-install", "pipx-run", "runner"), name)
+            self.assertIn(spec.get("method"), ("release-binary", "cargo-install", "pip", "pipx-run", "runner"), name)
             if spec["method"] == "runner":
                 self.assertNotIn("version", spec, f"{name}: a runner-provided tool carries no version")
             else:
@@ -145,6 +145,53 @@ def scripts_missing_from_filter(text, job, filter_text):
     """Scripts the job runs that the change filter does not list (the job then skips when only they change)."""
     block = re.search(rf"\n  {job}:\n(.*?)(?=\n  [\w-]+:\n)", text, re.S).group(1)
     return sorted(n for n in gate_scripts(block) if f"scripts/{n}" not in filter_text)
+
+
+PIP_INSTALL = re.compile(r"(?:^|&&\s|;\s)\s*(?:-\s+)?(?:run:\s*)?(?:[\w./-]*pip3?|python3?\s+-m\s+pip|uv\s+pip)\s+install\s+(.*)")
+
+# Python packages installed unpinned before the table covered pip. Entries only leave this
+# table: a package here is pinned by declaring it in [workspace.metadata.dev-tools] and
+# reading it with dev_tools.py, never by adding a line (ADR-1052).
+UNDECLARED_PIP = {
+    ".github/workflows/background-cadences.yml": {"neo4j"},  # no log shows its version yet
+    ".github/workflows/release-dryrun-t2.yml": {"maturin"},
+    ".github/workflows/release-dryrun.yml": {"maturin", "twine"},
+    ".sonic/ci.yml": {"pytest", "pyarrow", "neo4j-viz", "maturin", "nbconvert", "ipykernel", "pandas", "networkx", "matplotlib"},
+    "Makefile": {"maturin", "pytest", "pyarrow"},
+}
+
+
+def unpinned_pip(path):
+    """Bare package names a file installs with no version from the table (a line that does not read dev_tools.py)."""
+    names = set()
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            m = None if line.lstrip().startswith("#") else PIP_INSTALL.search(line)
+            if m and "dev_tools.py" not in line:
+                args = re.sub(r"\$\([^)]*\)|\$\{?\w+\}?|--[\w-]+(?:=(?:\"[^\"]*\"|\S+))?", "", re.split(r"&&|;|\|", m.group(1))[0])
+                names |= {t.strip("\"'") for t in args.split() if re.fullmatch(r"[A-Za-z][\w.-]*", t.strip("\"'")) and t != "pip"}  # `--upgrade pip` is the installer itself
+    return names
+
+
+class PipPins(unittest.TestCase):
+    def test_no_package_is_installed_unpinned_and_the_known_ones_only_shrink(self):
+        seen = {}
+        for path in scanned_files():
+            found = unpinned_pip(path)
+            if found:
+                seen[os.path.relpath(path, ROOT)] = found
+        new = {k: sorted(v - UNDECLARED_PIP.get(k, set())) for k, v in seen.items() if v - UNDECLARED_PIP.get(k, set())}
+        self.assertEqual(new, {}, f"a Python package installed with no version from the table. {RULE}")
+        gone = {k: sorted(v - seen.get(k, set())) for k, v in UNDECLARED_PIP.items() if v - seen.get(k, set())}
+        self.assertEqual(gone, {}, "UNDECLARED_PIP lists installs that are now pinned: delete those entries (the list only shrinks)")
+
+    def test_a_new_unpinned_install_is_reported(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False) as fh:
+            fh.write("      - run: pip install requests\n      - run: pip install \"pytest==$(python3 scripts/dev_tools.py get pytest)\"\n")
+        try:
+            self.assertEqual(unpinned_pip(fh.name), {"requests"})
+        finally:
+            os.unlink(fh.name)
 
 
 class GateFilter(unittest.TestCase):

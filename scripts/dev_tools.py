@@ -28,7 +28,7 @@ import sys
 import tomllib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FIELDS = ("version", "method", "script", "probe", "hint", "features")
+FIELDS = ("version", "method", "script", "probe", "hint", "features", "package")
 
 
 def load(root=ROOT):
@@ -57,6 +57,8 @@ def install_line(name, spec):
     if method == "cargo-install":
         features = f" --features {spec['features']}" if "features" in spec else ""
         return f"cargo install {name} --version {version} --locked{features}"
+    if method == "pip":
+        return f"python3 -m pip install {spec.get('package', name)}=={version}"
     if method == "pipx-run":
         return f"pipx run {name}=={version}"
     if method == "runner":

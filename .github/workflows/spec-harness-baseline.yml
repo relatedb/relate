@@ -129,7 +129,7 @@ jobs:
         run: |
           python3 -m venv harness/.venv
           harness/.venv/bin/pip install --upgrade pip
-          harness/.venv/bin/pip install behave maturin
+          harness/.venv/bin/pip install "behave==$(python3 scripts/dev_tools.py get behave)" "maturin==$(python3 scripts/dev_tools.py get maturin)"
 
       - name: Build the engine wheel from the merged commit (maturin, release)
         if: env.DOCS_ONLY != '1'
