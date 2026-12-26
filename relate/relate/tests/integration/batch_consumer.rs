@@ -370,3 +370,63 @@ fn a_row_outside_the_page_is_never_evaluated() {
         assert_eq!(rows, expected.rows, "{statement}");
     }
 }
+
+/// ADR-1055 memory proof: a `MATCH` expansion feeding the terminal `RETURN`
+/// pushes its rows into the consumer as the walk produces them, so the
+/// walk's peak workspace is one batch whatever the row count — with and
+/// without a `LIMIT` (whose cap collected its page before). The collected
+/// form holds every row of the answer.
+#[test]
+fn a_match_expansion_streams_with_a_peak_of_one_batch() {
+    let mut c = common::fixtures::workspace_capped(BUDGET);
+    common::rows::run(&mut c, "UNWIND range(1, 2000) AS i CREATE (:N {i: i})");
+    for batch in 0..10 {
+        let (from, to) = (batch * 10_000 + 1, (batch + 1) * 10_000);
+        common::rows::run(
+            &mut c,
+            &format!(
+                "UNWIND range({from}, {to}) AS x \
+                 MATCH (a:N {{i: x % 2000 + 1}}), (b:N {{i: (x * 7) % 2000 + 1}}) \
+                 CREATE (a)-[:R {{w: x}}]->(b)"
+            ),
+        );
+    }
+    for (statement, expected) in [
+        (
+            "MATCH (a:N)-[r:R]->(b:N) RETURN a.i AS a, b.i AS b, r.w AS w",
+            100_000,
+        ),
+        (
+            "MATCH (a:N)-[r:R]->(b:N) RETURN a.i AS a, b.i AS b, r.w AS w LIMIT 90000",
+            90_000,
+        ),
+        (
+            "MATCH (a:N)-[r:R]->(b:N) RETURN a.i AS a, b.i AS b, r.w AS w SKIP 5 LIMIT 90000",
+            90_000,
+        ),
+    ] {
+        let (mut seen, mut batches) = (0usize, 0usize);
+        let summary = c
+            .query_streaming(statement, Default::default(), CancelToken::new(), |event| {
+                if let StreamEvent::Batch(batch) = event {
+                    batches += 1;
+                    seen += batch.len();
+                }
+                Ok(BatchFlow::Continue)
+            })
+            .unwrap_or_else(|e| panic!("{statement}: {e}"));
+        assert_eq!(seen, expected, "{statement}");
+        assert!(batches > 50, "{statement}: bounded batches, got {batches}");
+        assert!(summary.rows.is_empty(), "{statement}");
+        assert_eq!(summary.header.columns, ["a", "b", "w"], "{statement}");
+        let peak = summary
+            .receipt
+            .as_ref()
+            .expect("admission receipt present")
+            .peak_logical_bytes;
+        assert!(
+            peak < 2 << 20,
+            "{statement}: the walk's peak workspace is one batch, got {peak} bytes"
+        );
+    }
+}

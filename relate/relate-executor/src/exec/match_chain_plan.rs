@@ -23,11 +23,13 @@ use super::match_collector::{Collected, Collector};
 use super::match_consumer::{may_open_sink, open_sink, Sink};
 use super::match_folds::fold_would_take;
 use super::match_stage_cache::MatchStageCache;
+use super::match_stream_sink::StreamingSink;
 use super::pattern_policies::{MatchFold, RowFold};
-use super::project::{maps_each_row, open_match_fold, streams_into_projection};
+use super::project::{open_match_fold, streams_into_projection};
 use super::pushdown::{live_from, match_limit_cap};
 use super::scope::{ExecScope, Scope};
 use super::sink::{sinkable_projection, SinkProjection};
+use super::stream_terminal::maps_each_row;
 use super::unwind::UnwindSource;
 
 /// The most stages one run covers. A stage's flush and finish recurse into
@@ -374,6 +376,8 @@ pub(super) enum BarrierProbe<'a, C> {
 /// 3. caller's middle rung (`try_middle`: a multi-stage chain on the head
 ///    `MATCH`, `Ok(None)` at a chain's tail)
 /// 4. bounded `DISTINCT` / `ORDER BY … LIMIT` -> [`Sink`]
+/// 5. the statement's terminal `RETURN`, when it streams -> the streaming
+///    [`Sink`] (ADR-1055)
 pub(super) fn probe_barrier<'a, C>(
     ctx: ExecCtx<'a>,
     next: &'a Clause,
@@ -398,6 +402,9 @@ pub(super) fn probe_barrier<'a, C>(
     // `Vec<Row>` accumulation, and key-before-project on `TopKWindow`).
     let mut projection = sinkable_projection(graph, next);
     if let Some(sink) = open_sink(ctx, next, slot, &mut projection)? {
+        return Ok(BarrierProbe::Sink(sink));
+    }
+    if let Some(sink) = StreamingSink::open(ctx, next, &mut projection)? {
         return Ok(BarrierProbe::Sink(sink));
     }
     Ok(BarrierProbe::Declined(projection))

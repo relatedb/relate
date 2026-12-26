@@ -291,7 +291,13 @@ fn open_match_tail<'a>(
             Some(entering),
         )?
     };
-    if cap.is_none() {
+    // A statement streaming to its consumer lets the terminal `RETURN`'s own
+    // streaming sink (ADR-1055) take a capped run too: its page bound halts
+    // the walk as the cap would, and the rows go out instead of collecting.
+    let streams_to_consumer = clauses
+        .get(last_idx + 1)
+        .is_some_and(|next| ctx.stream_into(next).is_some());
+    if cap.is_none() || streams_to_consumer {
         if let Some(consumer) = open_match_consumer(
             ctx.at_clause_offset(last_idx),
             &clauses[last_idx..],

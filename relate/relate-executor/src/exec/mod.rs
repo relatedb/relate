@@ -122,6 +122,9 @@ mod match_collector;
 pub(crate) mod match_consumer;
 pub(crate) mod match_folds;
 mod match_stage_cache;
+mod match_stream_sink;
+#[cfg(test)]
+mod match_stream_sink_tests;
 pub(crate) mod morsel_agg;
 mod morsel_agg_driving;
 mod morsel_agg_parallel;
@@ -184,6 +187,7 @@ mod stage_walk;
 pub(crate) mod statement_errors;
 mod stats_short_circuit;
 pub(crate) mod stream;
+mod stream_terminal;
 pub(crate) mod subquery_eval;
 mod subquery_one_hop;
 pub(crate) mod top_k;
