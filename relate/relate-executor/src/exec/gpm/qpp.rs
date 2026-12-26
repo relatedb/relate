@@ -28,10 +28,23 @@ use relate_ir::{PatternElement, QuantifiedPathPattern};
 /// surface: a raised step would raise identically in the post-filter of
 /// every row this branch produces, and a branch that produces no rows was
 /// never evaluated there.
-#[derive(Clone)]
 pub(super) struct BranchReduce<'a> {
     spec: &'a InlinedAllReduce<'a>,
     fold: Option<AllReduceFold<'a>>,
+}
+
+impl<'a> BranchReduce<'a> {
+    fn try_clone(&self) -> Result<Self> {
+        let fold = self
+            .fold
+            .as_ref()
+            .map(AllReduceFold::try_clone)
+            .transpose()?;
+        Ok(Self {
+            spec: self.spec,
+            fold,
+        })
+    }
 }
 
 /// The inlined allReduce specs tracking this quantification (their group
@@ -59,12 +72,9 @@ fn active_reduces<'a>(gctx: &'a GpmCtx<'a>, names: &[String], row: &Row) -> Vec<
                 // A raising initial poisons the fold rather than
                 // propagating: the untouched post-filter raises it on the
                 // rows that survive, exactly as it did before inlining.
-                Ok(acc) => Some(AllReduceFold::start(
-                    acc,
-                    spec.accumulator,
-                    spec.ident,
-                    spec.expression,
-                )),
+                Ok(acc) => {
+                    AllReduceFold::start(acc, spec.accumulator, spec.ident, spec.expression).ok()
+                }
                 Err(_) => None,
             };
             BranchReduce { spec, fold }
@@ -375,7 +385,12 @@ pub(super) fn qpp_descend(
         }
     }
     gctx.walk.tallies.hop();
-    let mut next_reduces = stack.qpp_level_mut(owner).reduces.clone();
+    let mut next_reduces = stack
+        .qpp_level_mut(owner)
+        .reduces
+        .iter()
+        .map(BranchReduce::try_clone)
+        .collect::<Result<Vec<_>>>()?;
     if !advance_reduces(gctx, &mut next_reduces, &iteration.row)? {
         return Ok(());
     }

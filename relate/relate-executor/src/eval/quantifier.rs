@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use relate_core::tokens::WorkspaceCharge;
 use relate_core::{Error, Result, Value};
 use relate_ir::{BinaryOp, Expr, QuantifierKind};
 use relate_names::SmallName;
@@ -149,7 +150,7 @@ pub(crate) fn eval_reduce(
     // The reduce loop drives the same fold the allReduce step does: the
     // accumulator advance — bindings, update, growth charge — is one
     // implementation ([`AllReduceFold::advance`]).
-    let mut fold = AllReduceFold::start(acc, accumulator, ident, expression);
+    let mut fold = AllReduceFold::start(acc, accumulator, ident, expression)?;
     let mut inner = row.clone();
     for item in into_items(items) {
         fold.advance(graph, &mut inner, &item, params)?;
@@ -176,7 +177,7 @@ pub(crate) fn eval_all_reduce(
         return Ok(Value::Null);
     };
     let _guard = graph.push_shadowed_value_names(&[accumulator, ident]);
-    let mut fold = AllReduceFold::start(acc, accumulator, ident, expression);
+    let mut fold = AllReduceFold::start(acc, accumulator, ident, expression)?;
     let mut saw_null = false;
     let mut inner = row.clone();
     for item in into_items(items) {
@@ -204,9 +205,9 @@ pub(crate) fn eval_all_reduce(
 /// evaluator above ([`eval_all_reduce`]), and the QPP expansion's
 /// mid-path inliner (`exec/gpm/qpp.rs`) — so the advance itself exists
 /// exactly once and takes only per-element facts.
-#[derive(Clone)]
 pub(crate) struct AllReduceFold<'e> {
     acc: Value,
+    charge: WorkspaceCharge,
     started_as_integer: bool,
     update: AccUpdate<'e>,
     acc_name: String,
@@ -242,16 +243,34 @@ impl<'e> AllReduceFold<'e> {
         accumulator: &SmallName,
         ident: &SmallName,
         expression: &'e Expr,
-    ) -> Self {
-        Self {
+    ) -> Result<Self> {
+        let charge = WorkspaceCharge::retain_with(|| accumulator_allocation_bytes(&acc))?;
+        Ok(Self {
             started_as_integer: matches!(acc, Value::Int(_)),
             update: AccUpdate::classify(expression, accumulator, &acc),
             acc_name: accumulator.to_string(),
             ident_name: ident.to_string(),
             acc,
+            charge,
             expression,
             _depths: relate_core::SharedDepthScope::enter(),
-        }
+        })
+    }
+
+    /// Clone for branch-forking drivers (QPP DFS): `self.acc.clone()` shares
+    /// any `Arc`-backed payload with the parent fold and allocates nothing new,
+    /// so the child starts with an empty charge until `advance` builds its own.
+    pub(crate) fn try_clone(&self) -> Result<Self> {
+        Ok(Self {
+            acc: self.acc.clone(),
+            charge: WorkspaceCharge::empty(),
+            started_as_integer: self.started_as_integer,
+            update: self.update,
+            acc_name: self.acc_name.clone(),
+            ident_name: self.ident_name.clone(),
+            expression: self.expression,
+            _depths: self._depths.clone(),
+        })
     }
 
     /// Advance the accumulator one element: bind the pre-update accumulator
@@ -298,6 +317,8 @@ impl<'e> AllReduceFold<'e> {
             AccUpdate::General => eval(graph, inner, self.expression, params)?,
         };
         charge_growth(graph, before, &next)?;
+        self.charge
+            .resize_with(|| accumulator_allocation_bytes(&next))?;
         self.acc = next;
         inner.insert(self.acc_name.clone(), self.acc.clone());
         Ok(())

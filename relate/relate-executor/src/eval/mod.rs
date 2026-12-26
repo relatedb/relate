@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use relate_core::tokens::WorkspaceCharge;
 use relate_core::{Error, Result, Value};
 use relate_ir::Expr;
 use relate_names::SmallName;
@@ -249,6 +250,26 @@ pub(crate) fn rows_logical_bytes(rows: &[Row]) -> u64 {
         .sum()
 }
 
+/// Shared retaining-collection loop: pairs [`RetainedTotal`] with a
+/// [`WorkspaceCharge`] resized from the running total as each item lands,
+/// feeding the caller's target container directly without an intermediate
+/// buffer.
+fn retain_each<T>(
+    mut retained: crate::overlay::RetainedTotal,
+    items: impl Iterator<Item = Result<T>>,
+    mut land: impl FnMut(&mut crate::overlay::RetainedTotal, &T) -> Result<()>,
+    mut push: impl FnMut(T),
+) -> Result<()> {
+    let mut charge = WorkspaceCharge::retain_with(|| retained.total())?;
+    for item in items {
+        let item = item?;
+        land(&mut retained, &item)?;
+        charge.resize_with(|| retained.total())?;
+        push(item);
+    }
+    Ok(())
+}
+
 /// The one retaining value collector (ADR-0463): charge the output
 /// container's slot buffer, then land each value with its owned payload.
 /// Every charged value-sequence site routes through it (directly, or
@@ -259,13 +280,14 @@ pub(crate) fn retain_value_vec(
     bound: usize,
     values: impl Iterator<Item = Result<Value>>,
 ) -> Result<Vec<Value>> {
-    let mut retained = graph.retain_slots(bound)?;
+    let retained = graph.retain_slots(bound)?;
     let mut out = Vec::with_capacity(bound);
-    for value in values {
-        let value = value?;
-        retained.add_owned(graph, &value)?;
-        out.push(value);
-    }
+    retain_each(
+        retained,
+        values,
+        |r, value| r.add_owned(graph, value),
+        |value| out.push(value),
+    )?;
     Ok(out)
 }
 
@@ -291,13 +313,16 @@ pub(crate) fn retain_map(
     bound: usize,
     entries: impl Iterator<Item = Result<(String, Value)>>,
 ) -> Result<Value> {
-    let mut retained = graph.retain_map_entries(bound)?;
-    let mut out: BTreeMap<String, Value> = BTreeMap::new();
-    for entry in entries {
-        let (key, value) = entry?;
-        retained.add_map_entry(graph, &key, &value)?;
-        out.insert(key, value);
-    }
+    let retained = graph.retain_map_entries(bound)?;
+    let mut out = BTreeMap::new();
+    retain_each(
+        retained,
+        entries,
+        |r, (key, value)| r.add_map_entry(graph, key, value),
+        |(key, value)| {
+            out.insert(key, value);
+        },
+    )?;
     Value::checked_map(out)
 }
 
