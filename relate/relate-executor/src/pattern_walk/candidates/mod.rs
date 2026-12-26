@@ -499,15 +499,17 @@ fn cap_answer(ids: Vec<NodeId>, cap: usize) -> Capped {
 /// caller re-stamps — the stamp is the funnel's, exactly once. Each entry
 /// names its own answered length: the plain funnel's list (always
 /// answered — every classification arm ends in a list, the scan tail) and
-/// the point ask's `Option` (a decline counts `0`).
-fn counted<T>(arm: impl FnOnce() -> Result<T>, answered: impl Fn(&T) -> usize) -> Result<T> {
+/// the point ask's `Option` (a decline counts `0`). The length is a
+/// [`crate::ctx::count_node_reads`] `u64`, the one count type every entry
+/// answers, so no caller re-widens a `usize`.
+fn counted<T>(arm: impl FnOnce() -> Result<T>, answered: impl Fn(&T) -> u64) -> Result<T> {
     let reads_before = crate::ctx::node_reads();
     let candidates = crate::ctx::phase_seek(arm)?;
     // A scan counts the nodes it examined as it reads them; an answer
     // served whole from postings has examined exactly what it returns.
     // A decline (the point ask's `None`) counts nothing — its zero.
     if crate::ctx::node_reads() == reads_before {
-        crate::ctx::count_node_reads(answered(&candidates) as u64);
+        crate::ctx::count_node_reads(answered(&candidates));
     }
     Ok(candidates)
 }
@@ -557,7 +559,7 @@ fn funnel(
                 Ok(out)
             }
         },
-        |candidates: &Vec<NodeId>| candidates.len(),
+        |candidates: &Vec<NodeId>| candidates.len() as u64,
     )
 }
 
@@ -574,7 +576,7 @@ fn point_funnel(
 ) -> Result<Option<Vec<NodeId>>> {
     counted(
         || point_arm(binding(np, row), np, conjuncts, graph, row, params, cap),
-        |answer: &Option<Vec<NodeId>>| answer.as_ref().map_or(0, Vec::len),
+        |answer: &Option<Vec<NodeId>>| answer.as_ref().map_or(0, |ids| ids.len() as u64),
     )
 }
 
@@ -723,7 +725,8 @@ fn binding_arm_stream(
             return Ok(CandidateStream::LabelIdRange { lid, label, bounds });
         }
     }
-    // No seek served the variable: the scan policy answers it.
+    // No seek served the variable: the scan policy answers it, and charges
+    // a materialized id list itself ([`scan_stream`]).
     scan_stream(graph, np, Some((row, params)), cap, tail)
 }
 
@@ -807,6 +810,34 @@ fn try_single_prop_scan(
     Ok(Some(ids))
 }
 
+/// The scan's read charge: run [`scan_arm`] and charge the reads it
+/// performs, at the scan's one producer. The label lookup copies its bucket
+/// without touching the node store, so a materialized [`CandidateStream::Ids`]
+/// list is charged against a baseline taken just before [`scan_arm`] runs. A
+/// probe a declined OR arm already spent (a partial OR lookup whose other arm
+/// is no seek) must not suppress the charge (issue #2699), and a lookup that
+/// already bumped (the multi-label intersection) is not charged twice.
+/// [`counted`] then sees the total move and leaves the served-answer charge to
+/// the posting paths; the lazy streams ([`CandidateStream::AllNodes`], the id
+/// ranges, the label union) keep their consumption-based charge in
+/// [`CandidateStream::for_each_batch`].
+fn scan_stream(
+    graph: &ExecGraph<'_>,
+    np: &NodePattern,
+    props: Option<(&Row, &BTreeMap<String, Value>)>,
+    cap: Option<usize>,
+    tail: ScanTail,
+) -> Result<CandidateStream> {
+    let before_scan = crate::ctx::node_reads();
+    let stream = scan_arm(graph, np, props, cap, tail)?;
+    if let Some(examined) = stream.materialized_len() {
+        if crate::ctx::node_reads() == before_scan {
+            crate::ctx::count_node_reads(examined);
+        }
+    }
+    Ok(stream)
+}
+
 /// The one scan policy, every site that answers a node pattern with a
 /// scan: the label/property lookup a static label conjunction allows
 /// (the caller's property map — the binding arm's nameless arm and
@@ -817,8 +848,9 @@ fn try_single_prop_scan(
 /// is [`ExecGraph::lookup_nodes_upto`]'s: a residual scan may stop at
 /// `cap + 1` matches. The disjunction fold's shapes (LABS-1083) answer
 /// through their own helper ([`scan_disjunction_arms`]), never a
-/// whole-store scan of their own spelling.
-fn scan_stream(
+/// whole-store scan of their own spelling. [`scan_stream`] is its only
+/// entry, adding the read charge.
+fn scan_arm(
     graph: &ExecGraph<'_>,
     np: &NodePattern,
     props: Option<(&Row, &BTreeMap<String, Value>)>,

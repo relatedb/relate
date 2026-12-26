@@ -43,6 +43,19 @@ impl CandidateStream {
         matches!(self, Self::Ids(ids) if ids.len() <= 1)
     }
 
+    /// The node count of a materialized id list, or `None` for a lazy stream
+    /// (`AllNodes`, the id ranges, the label union) whose reads are charged as
+    /// it is consumed in [`Self::for_each_batch`]. The one place a scan's
+    /// materialized read count is read ([`super::scan_stream`]).
+    pub(crate) fn materialized_len(&self) -> Option<u64> {
+        match self {
+            Self::Ids(ids) => Some(ids.len() as u64),
+            Self::AllNodes | Self::IdRange(_) | Self::LabelIdRange { .. } | Self::LabelUnion(_) => {
+                None
+            }
+        }
+    }
+
     /// Visit candidates in bounded slices of at most `chunk_size`, stopping
     /// early on `ControlFlow::Break(())`. For `AllNodes`, `IdRange`, and
     /// `LabelUnion`, bumps `count_node_reads` per emitted chunk so PROFILE Db

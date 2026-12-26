@@ -39,13 +39,12 @@ fn stream_with_tail(
                 params,
             )
         },
-        |stream| match stream {
-            CandidateStream::AllNodes
-            | CandidateStream::IdRange(_)
-            | CandidateStream::LabelIdRange { .. }
-            | CandidateStream::LabelUnion(_) => 0,
-            CandidateStream::Ids(ids) => ids.len(),
-        },
+        // A served id list is charged its length; a lazy stream is charged as
+        // it is consumed ([`CandidateStream::for_each_batch`]). The partition
+        // is [`CandidateStream::materialized_len`]'s, read here, never
+        // re-spelled. The length is already the `u64` [`super::counted`]
+        // charges, so no cast.
+        |stream| stream.materialized_len().unwrap_or(0),
     )
 }
 
