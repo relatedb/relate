@@ -145,6 +145,16 @@ pub(crate) const GUARDS: &[Guard] = &[
         },
     },
     Guard {
+        name: "check-dependabot-labels",
+        checks: "dependabot.yml never attaches the full-ci label (ADR-1050)",
+        needs: Needs::Tree,
+        fix: Fix {
+            rule: "ADR-1050",
+            how: "Remove `full-ci` from the `labels:` list of the dependabot.yml entry the message names: the label is the maintainer's request for the full matrix on a Dependabot PR, and Dependabot must not apply it.",
+            escalate: Some("a Dependabot entry that needs the full matrix on every PR is an ADR-1050 change: ask the human driver."),
+        },
+    },
+    Guard {
         name: "lint-baseline",
         checks: "lint-waiver gate: the #[expect] count only shrinks (ADR-0963)",
         needs: Needs::History,

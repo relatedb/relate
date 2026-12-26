@@ -19,6 +19,35 @@ so re-check it against the files when it matters.
   feature bundles, Bolt and client smokes, corpus, memory, loadtest gates,
   `Merge compiles (the tree that lands)`, plus `load-perf` and
   `spec-harness`.
+- **Dependabot PR (ADR-1050):** a draft for CI purposes until a maintainer
+  applies the `full-ci` label. Dependabot cannot open a draft, so the
+  workflows read one predicate instead of the raw draft field: a draft, or
+  a PR authored by `dependabot[bot]` without `full-ci`. Without the label it
+  gets the fast gate, on open and on every rebase; `CI gate (draft)` is its
+  gate name. Applying `full-ci` is the flip: the `labeled` event starts the
+  full matrix. The label is not a merge authorization. `.github/dependabot.yml`
+  never lists it under `labels:` (`cargo xtask check-dependabot-labels`, one
+  of `check-guards`), or Dependabot would apply it itself.
+  The expression is one canonical string repeated verbatim in `ci.yml`,
+  `spec-harness.yml`, `load-perf.yml`, `perf-det.yml` and `dotnet.yml`;
+  `scripts/tests/test_ci_draft_predicate.py` holds it and fails any copy that
+  drifts or any raw read of the field elsewhere. `sqlite-gate.yml`,
+  `bench-dispatch.yml` and `loadtest-pair.yml` keep the raw field: each runs
+  only when a maintainer applies its own lane label, which is already the
+  explicit request.
+  A `labeled` event that is not `full-ci` on a Dependabot PR (every other
+  label, and `full-ci` on anyone else's PR) starts nothing: its run group
+  carries a `-label` suffix, so it never cancels a run in flight, its jobs are
+  skipped, and its gate reports as `CI gate (label event)`, never the required
+  name.
+  **The normal route is the batch flow:** a run triggered by Dependabot gets
+  only Dependabot's secrets, so the review bots and the spec harness are red
+  on a Dependabot PR even with `full-ci`. A maintainer or agent batch PR off
+  `main` runs the real matrix with the repository's secrets; the individual
+  PRs are closed as included. `full-ci` on one is for a single urgent bump,
+  and its secret-needing lanes are expected red: a reason to batch, never to
+  merge over them. A security update waits for the label too; the alarm is the
+  nightly advisory scan (ADR-1041), which does not depend on a PR.
 - **Main push (ADR-1029):** the fast lane only: `Main compiles` (the merged
   tree's `cargo check`) and `Main guards` (every repository guard, `cargo
   xtask check-guards --base <the push's parent>`, plus `cargo fmt --all
@@ -51,16 +80,16 @@ so re-check it against the files when it matters.
 
 | Workflow | Types | Paths | On a draft |
 | --- | --- | --- | --- |
-| `ci.yml` | opened, synchronize, reopened, ready_for_review; base `main` | all | Fast gate only (above) |
+| `ci.yml` | opened, synchronize, reopened, ready_for_review, labeled; base `main` | all | Fast gate only (above) |
 | `opencode-review-stellar.yml`, `-security.yml`, `-rust.yml` | opened, synchronize, reopened, ready_for_review | all | Run |
 | `pr-classify.yml` | opened, synchronize, ready_for_review, reopened, edited | all | Runs; sets the `changelog:`, `risk:` and `complexity:` labels |
 | `pr-review-map.yml` | opened, synchronize, reopened | all | Runs |
-| `load-perf.yml` | opened, synchronize, reopened, ready_for_review; base `main` | everything but its ignore list | Skipped |
-| `spec-harness.yml` | opened, synchronize, reopened, ready_for_review; base `main` | all | Skipped (the job gates on non-draft) |
+| `load-perf.yml` | opened, synchronize, reopened, ready_for_review, labeled; base `main` | everything but its ignore list | Skipped |
+| `spec-harness.yml` | opened, synchronize, reopened, ready_for_review, labeled; base `main` | all | Skipped (the job gates on non-draft) |
 | `loadtest-pair.yml` | labeled, synchronize; base `main`; dispatch with `pr`, or with `base` and `head` (full 40-hex SHAs on main, never both forms) | everything | Skipped; needs the `loadtest-pair` label on a same-repository PR |
 | `sqlite-gate.yml` | labeled, synchronize; base `main` | everything but its ignore list | Skipped; needs the `sqlite-gate` label |
 | `android.yml` | default; base `main` | Android scripts, `clients/java/**`, `surfaces/relate-ffi/**` | Runs (natives legs, AAR smoke) |
-| `dotnet.yml` | opened, synchronize, reopened, ready_for_review; base `main` | `clients/dotnet/**`, `relate/**`, the FFI surface, the Cargo manifests | One host; ready runs all three |
+| `dotnet.yml` | opened, synchronize, reopened, ready_for_review, labeled; base `main` | `clients/dotnet/**`, `relate/**`, the FFI surface, the Cargo manifests | One host; ready runs all three |
 | `release-dryrun.yml` | opened, synchronize, reopened, ready_for_review; base `main` | release and publish workflows, `distribution/**`, Cargo manifests and lockfile, the dry-run scripts | Runs (installer leg 15 min, ADR-0967; crates-closure leg 10 min, packages without compiling, ADR-0968; sdist and npm package leg 10 min, ADR-0970; the two cargo legs fetch registry dependencies in a named network step with cargo's bounded retry, and the crates-closure packaging runs offline after it) |
 | `release-dryrun-t2.yml` | schedule (nightly), merge queue, dispatch, and PRs to `main` editing it | its own files, `distribution/install.ps1` | Runs on a PR only for those paths (heavier tier: install.ps1 on Windows, crates built from archives, sdist install; 45-minute budget per job, ADR-0971) |
 | `mixpanel-probe.yml` | opened, synchronize, reopened, ready_for_review; base `main` | `surfaces/relate-feedback/**`, CLI telemetry | Runs (live network write) |
@@ -77,8 +106,9 @@ runs on every pull request, drafts included, and `Public API semver
 `relate/`. Both
 fail on a breaking diff unless a maintainer other than the author has
 applied the `api-break-approved` label (until 2027-01-04 the author's own
-label counts, ADR-1017). `ci.yml` does not trigger on
-`labeled`, so after labelling someone re-runs the failed job by hand. The
+label counts, ADR-1017). `ci.yml` triggers on
+`labeled` only for `full-ci` on a Dependabot PR (ADR-1050), so after labelling
+someone re-runs the failed job by hand. The
 semver job compares only the published crates the change can affect, against
 the merge base, and restores its own `semver-v1` rust-cache entry; a main push
 that changes the lockfile, the toolchain or the tool pin warms that entry

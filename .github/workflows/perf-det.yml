@@ -35,7 +35,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - "relate/**"
       - "testing/relate-query-latency/**"
@@ -57,13 +57,14 @@ env:
   CARGO_TERM_COLOR: always
 
 concurrency:
-  group: perf-det-${{ github.event.pull_request.number || github.sha }}
+  group: perf-det-${{ github.event.pull_request.number || github.sha }}${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && '-label' || '' }}
   cancel-in-progress: true
 
 jobs:
   counts:
-    name: Exact work counts
-    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    # A label event that starts nothing reports its skipped job under its own name, never this one (ADR-1050).
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Exact work counts (label event)' || 'Exact work counts' }}
+    if: ${{ github.event_name == 'push' || (!(github.event.pull_request.draft || (github.event.pull_request.user.login == 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'full-ci'))) && !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:

@@ -5,7 +5,7 @@ claim: 852387dae8f5ec4d6aedb4baedb9d99b976edca6
 date: 2026-12-25
 deciders: Relate maintainers
 name: 1050-dependabot-pull-requests-run-the-fast-gate-until-a-maintainer-labels-them
-status: proposed
+status: accepted
 tags:
   - ci
   - supply-chain
@@ -50,10 +50,14 @@ secrets, fail on a Dependabot PR whatever its draft state.
    question.
 2. **Treat it as a draft until labelled.** One predicate, "draft for CI
    purposes": `draft == true`, or the author is `dependabot[bot]` and the PR
-   does not carry the `full-ci` label. It is computed once, where `full_ci`
-   is decided, and every draft-gated workflow reads that result, not the raw
-   field. The workflows add the `labeled` type, so applying `full-ci` starts
-   the full matrix the way the flip does. Nothing races: a Dependabot PR
+   does not carry the `full-ci` label. It is one canonical expression,
+   repeated verbatim in each workflow that gates its full-matrix jobs on
+   draft state, and a test fails any copy that drifts or any other read of
+   the raw field (a result computed once cannot be read across workflow
+   files: a workflow cannot see another's outputs, and a job per workflow to
+   compute it would cost a runner on every PR). Those workflows add the
+   `labeled` type, so applying `full-ci` starts the full matrix the way the
+   flip does. Nothing races: a Dependabot PR
    never starts the heavy lanes unless a maintainer asks.
 3. **Do nothing.** Grouped updates cut the PR count, but each remaining PR
    and each rebase of it still pays a full matrix.
@@ -70,6 +74,18 @@ Take option 2.
   over `.github/dependabot.yml`, run with the other repository guards,
   fails when any entry's `labels:` lists `full-ci`. Its failure message names
   the rule and the fix: remove the label from the entry.
+- **Label events that start nothing.** Every label change on any PR fires
+  `labeled`, and the repository labels each PR itself. A `labeled` event
+  starts nothing unless the label is `full-ci` on a Dependabot PR: its run
+  group carries a `-label` suffix so it never cancels a run in flight, its
+  jobs skip under a `(label event)` name, and the CI gate reports under its
+  own name there, never the required one.
+- **Three workflows read the raw draft field on purpose.** `sqlite-gate`,
+  `bench-dispatch` and `loadtest-pair` run only when a maintainer applies
+  their own lane label to a PR, which is already the explicit request the
+  predicate exists to wait for, and two of them re-check the PR's draft
+  state through the API before running. The test names them as the only
+  allowed raw readers.
 - **The normal path is the batch flow.** Dependabot-triggered runs get only
   Dependabot secrets, so the review bots and the spec harness are red on a
   Dependabot PR even with `full-ci`. The expected route is a maintainer or
@@ -82,8 +98,8 @@ Take option 2.
 
 ## Consequences
 
-- The predicate lives in one place, `pr-checks.md` documents it and the
-  label, and the repeated `pull_request.draft` checks cannot drift apart.
+- The predicate is one canonical expression held by a test, `pr-checks.md`
+  documents it and the label, and the repeated copies cannot drift apart.
 - An unlabelled Dependabot PR is never merged on a green fast gate: the
   merge bar still names the full matrix.
 - **Security updates** wait for a maintainer to label them. That delay is
@@ -95,6 +111,6 @@ Take option 2.
   re-evaluates the predicate.
 - Option 1 stays available later as a refinement; it does not replace the
   predicate.
-- The implementation (the shared predicate, the `labeled` trigger types, the
+- The implementation (the canonical predicate, the `labeled` trigger types, the
   `dependabot.yml` guard and the `pr-checks.md` rows) follows this ADR's
   acceptance as its own change.

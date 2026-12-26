@@ -9,7 +9,7 @@ name: CI
 # cancels its predecessor, and merge-time cancellation is
 # cancel-on-merge.yml's job.
 concurrency:
-  group: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && format('ci-main-push-{0}', github.sha)) || (github.event_name == 'schedule' && 'ci-main-hourly') || format('ci-{0}-{1}{2}', github.workflow, github.ref, github.event.pull_request.draft && '-draft' || '') }}
+  group: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && format('ci-main-push-{0}', github.sha)) || (github.event_name == 'schedule' && 'ci-main-hourly') || format('ci-{0}-{1}{2}{3}', github.workflow, github.ref, (github.event.pull_request.draft || (github.event.pull_request.user.login == 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'full-ci'))) && '-draft' || '', (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && '-label' || '') }}
   # ADR-1029: a push to main is never cancelled by the next push (each merge
   # shows its own result), and the hourly full run is never cancelled.
   cancel-in-progress: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
@@ -28,7 +28,7 @@ on:
     # the draft-era run (full_ci=false, heavy jobs skipped) must not be
     # the run that satisfies the merge gate — the full suite runs at
     # ready, before merge, not first on push to main afterwards.
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   # Manual dispatch: the push trigger only matches main / claude/*, so a
   # feature branch run needs an explicit `gh workflow run ci.yml --ref <branch>`.
   workflow_dispatch:
@@ -69,6 +69,8 @@ jobs:
   # No `needs`: it overlaps change detection.
   sonic-init:
     name: Sonic init
+    # A `labeled` event that is not `full-ci` on a Dependabot PR starts nothing (ADR-1050).
+    if: ${{ !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # The job reads nothing from this repository: the gosonic checkout is
@@ -129,6 +131,8 @@ jobs:
   # so a bad docs edit is still caught.
   changes:
     name: Detect changes
+    # A `labeled` event that is not `full-ci` on a Dependabot PR starts nothing (ADR-1050).
+    if: ${{ !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # The full-history checkout behind the diff is the only token use.
@@ -193,7 +197,7 @@ jobs:
         env:
           NOOP: ${{ steps.hourly.outputs.noop }}
         run: |
-          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" && "${{ github.event.pull_request.draft }}" == "true" ]]; then
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" && "${{ (github.event.pull_request.draft || (github.event.pull_request.user.login == 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'full-ci'))) }}" == "true" ]]; then
             echo "full=false" >> "$GITHUB_OUTPUT"
           elif [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/main" ]]; then
             # ADR-1029: every job already passed on the PR head; main re-checks
@@ -323,7 +327,7 @@ jobs:
     name: Changelog placement
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'changelog-repair')
+    if: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'changelog-repair') && !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     permissions:
       contents: read
     steps:
@@ -1590,7 +1594,7 @@ jobs:
   # and its label events, which only exist on GitHub.
   c-abi-diff:
     name: C ABI header diff
-    if: github.event_name == 'pull_request'
+    if: ${{ github.event_name == 'pull_request' && !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -1796,7 +1800,7 @@ jobs:
 
   adr-numbers:
     name: ADR number conflicts
-    if: github.event_name == 'pull_request'
+    if: ${{ github.event_name == 'pull_request' && !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # Scopes only this job's token (other jobs keep the default): the job
@@ -2689,7 +2693,7 @@ jobs:
     # An hourly run with nothing new (ADR-1029) reports under its own name, like
     # a draft: its all-skipped green is not a verdict on main, so it must not
     # close the alert the red run on the same commit opened.
-    name: ${{ (github.event.pull_request.draft && 'CI gate (draft)') || (needs.changes.outputs.noop == 'true' && 'CI gate (hourly, nothing new)') || 'CI gate' }}
+    name: ${{ ((github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'CI gate (label event)') || ((github.event.pull_request.draft || (github.event.pull_request.user.login == 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'full-ci'))) && 'CI gate (draft)') || (needs.changes.outputs.noop == 'true' && 'CI gate (hourly, nothing new)') || 'CI gate' }}
     needs: [sonic-init, changes, changelog-placement, failfast, lint, lint-features, test, draft-smoke, isa-baseline, merge-compiles, main-compiles, main-guards, os-smoke, swift, os-filesystem, os-surface, feature-bundles, stack-release, python, link-check, adr-numbers, doc-examples, notebook, corpus, relate-bolt, relate-clients, query-latency, wasm, npm-smoke, loadtest-smoke, loadtest-baselines, memory-controls, memory-shape, jepsen-harness-sanity, c-abi-diff, api-semver]
     if: always()
     runs-on: ubuntu-latest
