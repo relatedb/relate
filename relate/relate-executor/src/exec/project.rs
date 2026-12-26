@@ -8,14 +8,14 @@ use relate_core::{Error, Result, Value};
 use relate_ir::{expr_row_vars, Clause, Projection};
 
 use crate::ctx::ExecCtx;
-use crate::eval::expr_vars;
+use crate::eval::{expr_vars, page_bounds_are_row_invariant};
 use crate::metrics::ParkedRecord;
 use crate::overlay::{ExecGraph, MaterializeCache};
 use crate::row::Row;
 
 use super::aggregate::{aggregate_ex, Aggregation, EmptyKeylessAgg};
 use super::classification::{ProjectionClass, ProjectionFields, ProjectionShape};
-use super::order::{page, PageBounds};
+use super::order::{page, PageBounds, PageCursor};
 use super::pattern_policies::MatchFold;
 use super::post_merge::{adopt_rows, land_feed, Landed, LandedTail};
 use super::scope::{
@@ -166,7 +166,12 @@ pub(crate) fn stream_with<'a>(
 /// column announcement reads — so the streaming terminal's signature
 /// names the facts instead of carrying eight positionals.
 pub(crate) struct TerminalProjection<'a> {
+    /// The class of the clause with its `SKIP`/`LIMIT` taken off: a batch
+    /// projects with no paging of its own, so the page cannot apply once
+    /// per batch.
     pub(crate) class: ProjectionClass<'a>,
+    /// The clause's page, resolved once and applied across the batches.
+    pub(crate) page: PageBounds,
     pub(crate) scope: Scope<'a>,
     pub(crate) clauses: &'a [Clause],
 }
@@ -178,9 +183,11 @@ pub(crate) struct TerminalProjection<'a> {
 /// returns — and a consumer answering [`BatchFlow::Stop`] stops the stream
 /// and cancels the statement (`Error::Cancelled`, `"query cancelled"`).
 ///
-/// Only the map-each-row shape reaches here (the dispatcher's gate): no
-/// aggregation, `DISTINCT`, `ORDER BY`, `SKIP` or `LIMIT`, so each batch
-/// projects independently of every other. The columns are announced once,
+/// Only a streaming shape reaches here (the dispatcher's gate): no
+/// aggregation, `DISTINCT` or `ORDER BY`, and a `SKIP`/`LIMIT` only when its
+/// bounds are row-invariant. Each batch projects with no paging of its own;
+/// the page is one window carried across the pulled batches (it cuts each
+/// batch before projection), and the pull ends once the limit is met. The columns are announced once,
 /// with the first batch — a `RETURN *` learns them from its first row (the
 /// star-excluded VALUE bindings never join them), so they cannot go out
 /// earlier — or alone when the answer is empty. The returned result
@@ -196,6 +203,7 @@ pub(crate) fn stream_terminal_return(
     let graph = ctx.graph;
     let TerminalProjection {
         class,
+        page,
         scope,
         clauses,
     } = terminal;
@@ -205,9 +213,26 @@ pub(crate) fn stream_terminal_return(
         sink.columns(&announced)?;
         Ok(announced)
     };
+    // The page window (a row-invariant `SKIP`/`LIMIT` streams, `streams_terminal`):
+    // the bounds resolve once, the skipped rows drop as they pass and the pull
+    // ends at the limit, so a paged answer holds one batch like an unpaged one.
+    let mut window = PageCursor::new(*page);
     let mut columns: Option<Vec<String>> = None;
-    while let Some(batch) = stream.next_batch()? {
-        let batch = batch.into_vec();
+    loop {
+        if window.is_exhausted() {
+            break;
+        }
+        let Some(batch) = stream.next_batch()? else {
+            break;
+        };
+        // The page cuts the batch before it projects: a row outside the page
+        // is never evaluated, so an error in one (`10 / i` at `i = 0`) cannot
+        // fail an answer the materialized terminal gives.
+        let mut batch = batch.into_vec();
+        batch.retain(|_| window.admit());
+        if batch.is_empty() {
+            continue;
+        }
         let input = match rows_from {
             RowSource::Bindings => ProjectionInput::Feed(RowFeed::Held(RowStream::held(batch))),
             RowSource::SinkProjected => ProjectionInput::SinkProjected(batch),
@@ -224,6 +249,9 @@ pub(crate) fn stream_terminal_return(
         };
         let cells = materialize_rows_strict(&mut rows, &announced)?;
         columns = Some(announced);
+        if cells.is_empty() {
+            continue;
+        }
         // ADR-0691: the streamed cells cross the same expansion check the
         // materialized result does, one batch at a time (a batch's memo
         // lives only while the batch does).
@@ -245,6 +273,10 @@ pub(crate) fn stream_terminal_return(
             }
         }
     }
+    if window.is_exhausted() {
+        // The limit was met before the input ran out: stop the walk.
+        stream.stop()?;
+    }
     let columns = match columns {
         Some(columns) => columns,
         // An empty answer still announces its columns once.
@@ -263,13 +295,22 @@ pub(crate) fn stream_terminal_return(
 /// of bounded batches (a `WHERE` filters per row and streams). The
 /// complement — the breakers — keep the held path.
 pub(crate) fn maps_each_row(fields: &ProjectionFields<'_>) -> bool {
+    streams_terminal(fields) && fields.skip.is_none() && fields.limit.is_none()
+}
+
+/// Whether a terminal `RETURN` streams its input to a batch consumer: it
+/// maps each row ([`maps_each_row`]'s shape) or additionally pages it with
+/// a row-invariant `SKIP`/`LIMIT`, which the streaming terminal applies as
+/// a window over the batches it pulls and ends the pull at the limit. A
+/// bound that differs per evaluation (`rand()`) keeps the materialized
+/// terminal, which resolves it once over the projection.
+pub(crate) fn streams_terminal(fields: &ProjectionFields<'_>) -> bool {
     !fields.distinct
         && fields.group_by.is_none()
         && fields.order.is_empty()
-        && fields.skip.is_none()
-        && fields.limit.is_none()
         && !fields.items_aggregate()
         && !fields.subclause_aggregates()
+        && page_bounds_are_row_invariant(fields.skip, fields.limit)
 }
 
 /// The next clause's projection fields and decided shape, when it is a

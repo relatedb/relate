@@ -17,7 +17,7 @@ use crate::row::Row;
 
 use super::super::call::concluding_part_result;
 use super::super::classification::ProjectionFields;
-use super::super::project::maps_each_row;
+use super::super::project::streams_terminal;
 use super::super::scope::{ExecScope, Scope};
 use super::super::QueryResult;
 use super::{run_clauses_mode, ClauseMode, Terminal};
@@ -37,8 +37,9 @@ pub(crate) struct StreamablePart<'p> {
 /// The plan's streamable part, when its shape streams (ADR-0682 decision
 /// 1): a single stage (no `NEXT`) with a single part (no `UNION`), no
 /// `USE` clause, ending in a `RETURN` whose projection maps each row — no
-/// aggregation, `DISTINCT`, `ORDER BY`, `SKIP` or `LIMIT`, so each pulled
-/// batch projects independently of every other. `None` keeps the
+/// aggregation, `DISTINCT` or `ORDER BY`; a row-invariant `SKIP`/`LIMIT`
+/// streams as one window (`streams_terminal` is the one admission rule,
+/// ADR-1047). `None` keeps the
 /// materialized terminal; its result replays through the same consumer
 /// after the run.
 pub(crate) fn streamable_part(plan: &LogicalPlan) -> Result<Option<StreamablePart<'_>>> {
@@ -58,7 +59,7 @@ pub(crate) fn streamable_part(plan: &LogicalPlan) -> Result<Option<StreamablePar
     let Some(clause @ Clause::Return { .. }) = clauses.last() else {
         return Ok(None);
     };
-    let streams = maps_each_row(&ProjectionFields::of_projection(clause)?);
+    let streams = streams_terminal(&ProjectionFields::of_projection(clause)?);
     Ok(streams.then_some(StreamablePart {
         clauses,
         value_defs: &plan.value_defs,

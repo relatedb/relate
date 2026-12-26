@@ -90,6 +90,99 @@ fn a_streaming_terminal_answers_two_million_rows_under_a_small_pool() {
     assert_eq!(summary.header.column_types, ["INTEGER"]);
 }
 
+/// A paged terminal over two million generated rows delivers the page's
+/// rows exactly — the first row after the skip, the limit's count — under
+/// the small pool. The routing itself is pinned by `streams_terminal`'s
+/// shape table in the executor (`project_maps_each_row_tests.rs`): this
+/// generated source already pages cheaply on the materialized path, so
+/// the pool alone does not tell the two routes apart.
+#[test]
+fn a_paged_streaming_terminal_answers_under_a_small_pool() {
+    let mut c = common::fixtures::workspace_capped(BUDGET);
+    let mut seen = 0usize;
+    let mut batches = 0usize;
+    let mut first = None;
+    let mut columns = Vec::new();
+    let summary = c
+        .query_streaming(
+            "UNWIND range(1, 2_000_000) AS i RETURN i SKIP 10 LIMIT 1_900_000",
+            Default::default(),
+            CancelToken::new(),
+            |event| {
+                match event {
+                    StreamEvent::Columns(announced) => columns = announced,
+                    StreamEvent::Batch(batch) => {
+                        first.get_or_insert_with(|| batch[0].clone());
+                        batches += 1;
+                        seen += batch.len();
+                    }
+                }
+                Ok(BatchFlow::Continue)
+            },
+        )
+        .unwrap();
+    assert_eq!(columns, ["i"]);
+    assert_eq!(seen, 1_900_000);
+    assert_eq!(first, Some(vec![Value::Int(11)]));
+    assert!(batches > 1, "the page arrived in bounded batches");
+    assert!(summary.rows.is_empty(), "the consumer has the rows");
+}
+
+/// A paged terminal answers what `query` answers at every page edge: the
+/// skip and limit falling inside one batch, on a batch boundary, past the
+/// answer, a zero limit, a skip-only and a limit-only page, and a
+/// `RETURN *` whose columns the first batch names.
+#[test]
+fn a_paged_terminal_answers_what_query_answers() {
+    let mut c = common::fixtures::connection();
+    common::rows::run(
+        &mut c,
+        "UNWIND range(1, 3000) AS i CREATE (:N {i: i, m: i % 7})",
+    );
+    let pages = [
+        "SKIP 0",
+        "LIMIT 0",
+        "LIMIT 5",
+        "SKIP 5",
+        "SKIP 5 LIMIT 5",
+        "SKIP 1023 LIMIT 2",
+        "SKIP 1024 LIMIT 1024",
+        "SKIP 1000 LIMIT 1100",
+        "SKIP 2999 LIMIT 10",
+        "SKIP 3000",
+        "SKIP 5000 LIMIT 10",
+        "LIMIT 3000",
+        "LIMIT 100000",
+        "SKIP 1 + 1 LIMIT 2 * 3",
+    ];
+    for page in pages {
+        // The generated source projects bindings per batch (no sink in
+        // front of it), the match sources land projected rows: both feed
+        // the one window.
+        let generated = format!("UNWIND range(1, 3000) AS i RETURN i {page}");
+        let expected = common::rows::run(&mut c, &generated);
+        let (columns, rows, summary) = collect(&mut c, &generated);
+        assert_eq!(columns, expected.header.columns, "{generated}");
+        assert_eq!(
+            summary.header.column_types, expected.header.column_types,
+            "{generated}"
+        );
+        assert_eq!(rows, expected.rows, "{generated}");
+        for projection in ["n.i AS i, n.m AS m", "n.i AS i", "*"] {
+            let statement = format!("MATCH (n:N) RETURN {projection} {page}");
+            let expected = common::rows::run(&mut c, &statement);
+            let (columns, rows, summary) = collect(&mut c, &statement);
+            assert_eq!(columns, expected.header.columns, "{statement}");
+            assert_eq!(
+                summary.header.column_types, expected.header.column_types,
+                "{statement}"
+            );
+            assert_eq!(rows, expected.rows, "{statement}");
+            assert!(summary.rows.is_empty(), "{statement}");
+        }
+    }
+}
+
 /// The materialized shapes replay through the consumer and answer exactly
 /// what `query` answers: a `UNION ALL`, a distinct `UNION`, an unlimited
 /// `ORDER BY`, an aggregation and a `USE`-routed statement.
@@ -258,4 +351,22 @@ fn a_streamed_cell_over_the_expansion_cap_is_refused_before_delivery() {
         "typed expression-capacity refusal, got {err:?}"
     );
     assert_eq!(batches, 0, "no batch may carry the refused cell");
+}
+
+/// A row outside the page is never projected, as on the materialized
+/// terminal: the error a skipped or cut row would raise (`10 / 0`) does not
+/// fail an answer the page does not contain.
+#[test]
+fn a_row_outside_the_page_is_never_evaluated() {
+    let mut c = common::fixtures::connection();
+    for statement in [
+        "UNWIND [1, 2, 0] AS i RETURN 10 / i AS q LIMIT 2",
+        "UNWIND [0, 1, 2] AS i RETURN 10 / i AS q SKIP 1",
+        "UNWIND [0, 1, 0] AS i RETURN 10 / i AS q SKIP 1 LIMIT 1",
+    ] {
+        let expected = common::rows::run(&mut c, statement);
+        let (columns, rows, _) = collect(&mut c, statement);
+        assert_eq!(columns, expected.header.columns, "{statement}");
+        assert_eq!(rows, expected.rows, "{statement}");
+    }
 }

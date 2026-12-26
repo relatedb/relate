@@ -599,8 +599,11 @@ carry `framing::BodyEncoding` (`identity` or `gzip`).
   `STREAM_THRESHOLD_BYTES`, then sends the chunked head and the opening of
   the envelope and encodes every later batch straight into the frame
   writer — the server holds one batch at a time, so peak memory does not grow
-  with the row count. A statement whose whole answer stays below the
-  threshold is collected and answered one-shot, exactly as before. The tx
+  with the row count. A `SKIP`/`LIMIT` on the final `RETURN` streams as a
+  window over those batches (ADR-1047); `DISTINCT`, `ORDER BY`,
+  aggregation, `UNION` and writes are collected first. A statement whose
+  whole answer stays below the threshold is collected and answered one-shot,
+  exactly as before. The tx
   routes' statements are collected, not streamed.
   - **An error after the chunked head is in-band.** The `200` and the head
     are already sent, so the failure is written as the envelope's `errors`

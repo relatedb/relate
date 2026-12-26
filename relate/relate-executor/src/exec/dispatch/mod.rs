@@ -45,6 +45,7 @@ use super::foreach::{foreach_from_stream, ForeachSpec};
 use super::ladder_facts::LadderFacts;
 use super::load_csv::{exec_load_csv, load_csv_feed, LoadCsvSpec};
 use super::match_arm::exec_match_arm;
+use super::order::resolve_page_bounds;
 use super::procedures::{exec_call_clause, CallClauseOut, CallPipeline, CallSpec};
 use super::profile_tick::{finish_parked_feed, profile_tick, record_fused_clauses, ProfileTick};
 use super::project::{
@@ -697,6 +698,11 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                         RowStream::held,
                     ) {
                         StreamOrProject::Stream { stream, source } => {
+                            let unpaged = ProjectionFields {
+                                skip: None,
+                                limit: None,
+                                ..spec
+                            };
                             self.last_result = Some(stream_terminal_return(
                                 ctx,
                                 stream,
@@ -704,9 +710,12 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                                 &TerminalProjection {
                                     class: classed(
                                         graph,
-                                        &spec,
+                                        &unpaged,
                                         part_scope,
                                         EmptyKeylessAgg::Identity,
+                                    )?,
+                                    page: resolve_page_bounds(
+                                        graph, ctx.params, spec.skip, spec.limit,
                                     )?,
                                     scope: part_scope,
                                     clauses,
