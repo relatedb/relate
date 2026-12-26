@@ -39,7 +39,8 @@ import remediation  # noqa: E402
 import label_approval  # noqa: E402
 from gh import field, flatten_pages, run_gh  # noqa: E402
 
-WORKFLOW = "perf-det.yml"
+WORKFLOW = "ci.yml"  # the perf-det check is a job of the CI run (ADR-1053)
+JOB = "perf-det / Exact work counts"
 ARTIFACT = "perf-det-counts"
 APPROVAL_LABEL = compare.APPROVAL_LABEL
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
@@ -60,6 +61,8 @@ HARNESS_PREFIXES = (
     "scripts/perf_det_",  # measure, compare, freeze, variance and their tests
     ".github/workflows/perf-det.yml",
     ".github/workflows/perf-det-freeze.yml",
+    ".github/workflows/ci.yml",  # the `perf-det` job that calls the check and the CI gate that waits for it (ADR-1053)
+    ".github/perf-det-paths.txt",  # the list that arms the check: narrowing it switches the gate off (ADR-1053)
 )
 
 Gh = Callable[[list[str]], str]
@@ -75,7 +78,7 @@ def refuse(message: str, fix: str, escalate: str | None = None) -> FreezeError:
         + remediation.block(
             "perf-det re-freeze",
             "ADR-1006: the re-freeze reads the pull request's own counts and runs none of its code; "
-            "it writes only improvements, and only for a head whose own perf-det run is green.",
+            "it writes only improvements, and only for a head whose own `perf-det / Exact work counts` job is green.",
             fix,
             escalate,
         )
@@ -106,25 +109,25 @@ def validate_pr(pr: dict, repo: str) -> tuple[str, str]:
     return sha, ref
 
 
-def select_run(runs: list[dict], sha: str) -> int:
-    """The newest successful perf-det pull_request run for exactly `sha`."""
-    ok = [
-        r
-        for r in runs
-        if r.get("head_sha") == sha
-        and r.get("event") == "pull_request"
-        and r.get("status") == "completed"
-        and r.get("conclusion") == "success"
+def select_run(runs: list[dict], sha: str, jobs_of: Callable[[int], list[dict]]) -> int:
+    """The newest `ci.yml` pull_request run for exactly `sha` whose perf-det job succeeded.
+
+    The success test is per job (ADR-1053): a run that is red or still
+    running elsewhere still freezes a green perf-det."""
+    candidates = [
+        r for r in runs
+        if r.get("head_sha") == sha and r.get("event") == "pull_request"
     ]
-    if not ok:
-        raise refuse(
-            f"no successful perf-det run for head {sha}",
-            "wait for the pull request's perf-det check on this exact head (a new push needs a new run), "
-            "then dispatch again; the workflow runs only when files that can move a count change",
-            "the change touches nothing perf-det measures: there is nothing to re-freeze",
-        )
-    newest = max(ok, key=lambda r: field(r, "created_at", str, error=FreezeError))
-    return field(newest, "id", int, error=FreezeError)
+    for run in sorted(candidates, key=lambda r: field(r, "created_at", str, error=FreezeError), reverse=True):
+        run_id = field(run, "id", int, error=FreezeError)
+        if any(j.get("name") == JOB and j.get("conclusion") == "success" for j in jobs_of(run_id)):
+            return run_id
+    raise refuse(
+        f"no successful perf-det job for head {sha}",
+        "wait for the pull request's `perf-det / Exact work counts` job on this exact head (a new push needs a new run), "
+        "then dispatch again; the check runs only when files that can move a count change",
+        "the change touches nothing perf-det measures: there is nothing to re-freeze",
+    )
 
 
 def normalise(report: dict) -> str:
@@ -165,15 +168,26 @@ def plan(repo: str, pr_number: int, out: Path, baselines_root: Path, gh: Gh = re
     pr = json.loads(gh(["api", f"repos/{repo}/pulls/{pr_number}"]))
     sha, ref = validate_pr(pr, repo)
     runs = json.loads(
-        gh(["api", f"repos/{repo}/actions/workflows/{WORKFLOW}/runs?head_sha={sha}&event=pull_request&status=success&per_page=50"])
+        gh(["api", f"repos/{repo}/actions/workflows/{WORKFLOW}/runs?head_sha={sha}&event=pull_request&per_page=50"])
     ).get("workflow_runs", [])
-    run_id = select_run(runs, sha)
+
+    def jobs_of(run_id: int) -> list[dict]:
+        jobs: list[dict] = []
+        page = 1
+        while True:
+            got = json.loads(gh(["api", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100&page={page}"])).get("jobs", [])
+            jobs += got
+            if len(got) < 100:
+                return jobs
+            page += 1
+
+    run_id = select_run(runs, sha, jobs_of)
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         gh(["run", "download", str(run_id), "-R", repo, "-n", ARTIFACT, "-D", tmp])
         counts = Path(tmp, "head.json")
         if not counts.is_file():
-            raise refuse(f"run {run_id} uploaded no head.json", "re-run the pull request's perf-det check")
+            raise refuse(f"run {run_id} uploaded no head.json", "re-run the pull request's `perf-det / Exact work counts` job")
         report = json.loads(counts.read_text())
     path = baseline_path(report)
     current = baselines_root / path
@@ -236,7 +250,7 @@ def commit(repo: str, pr_number: int, plan_dir: Path, expect_plan_sha256: str, g
     if sha != info["head_sha"] or ref != info["head_ref"]:
         raise refuse(
             f"the head moved from {info['head_sha']} to {sha} since the plan",
-            "wait for the perf-det check on the new head and dispatch again",
+            "wait for the `perf-det / Exact work counts` job on the new head and dispatch again",
         )
     path = info["path"]
     if not path.startswith("baselines/perf-det-") or "/" in path[len("baselines/"):]:

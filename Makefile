@@ -791,6 +791,7 @@ test-perf-det-scripts:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_perf_det_variance.py
 	sh $(CURDIR)/scripts/tests/test_perf_det_measure_guard.sh
 	$(PYTHON) $(CURDIR)/scripts/tests/test_perf_det_freeze.py
+	$(PYTHON) $(CURDIR)/scripts/tests/test_perf_det_scope.py
 
 ## test-scripts: Every scripts/tests suite through one owner — the CI lanes
 ##   run this aggregate; membership is enforced by test_makefile_targets.sh

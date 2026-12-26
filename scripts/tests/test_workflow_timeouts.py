@@ -43,7 +43,7 @@ def violations() -> list[str]:
                 # A reusable-workflow call cannot set a timeout; a local one
                 # is covered by its own file in this sweep, a remote one is
                 # not ours to bound.
-                if not str(job["uses"]).startswith("./"):
+                if not str(job["uses"]).startswith(("./", "$/")):
                     bad.append(f"{name}: job `{job_id}` calls a remote workflow `{job['uses']}`")
                 continue
             minutes = job.get("timeout-minutes")

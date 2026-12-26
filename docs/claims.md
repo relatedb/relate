@@ -37,7 +37,7 @@ exists is cited, the rest is open).
 | U11 | Index seeks never miss a row the predicate accepts (INV-ORD-1). | Example tests of order keys. | No generated property pairs index key order with the evaluator's. | open |
 | U12 | Markdown vault stores round-trip without loss. | Codec tests, among them [test: relate/relate-storage/src/codec/markdown/tests/label_keys.rs] (a key value the filename sanitizer changes reads back as written, for the whole sanitizer class drawn from the sanitizer itself). | The recovery properties cover the JSON and Parquet codecs only. | open |
 
-Rows that exist but carry caveats the page repeats: [gate: Query latency] is advisory; [gate: Exact work counts] is report only; [gate: Differential corpus (engine side)] is pending, its ADR accepted and its corpus not built.
+Rows that exist but carry caveats the page repeats: [gate: Query latency] is advisory; [gate: Differential corpus (engine side)] is pending, its ADR accepted and its corpus not built.
 
 ## 2. Claim blocks
 

@@ -63,3 +63,7 @@ decision; this ADR changes no ruleset.
   the one file a ruleset protects, as any workflow edit is. Protecting
   that file is the job of a gate-change check and code ownership, not of
   this check.
+
+## Later references
+
+[ADR-1053](./1053-the-ci-gate-waits-for-the-perf-det-exact-work-counts.md) puts one job of another workflow behind the gate: `ci.yml`'s `perf-det` job calls `perf-det.yml`, and `ci-gate` waits for it. The line that jobs of other workflows are not behind the gate no longer holds for perf-det; the spec harness and the reviews stay separate contexts.
