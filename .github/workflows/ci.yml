@@ -145,6 +145,10 @@ jobs:
       # build pin that governs it. Kept separate from `code` so the qemu lane
       # runs only when the kernel (or its build pin) can have changed.
       isa: ${{ steps.detect.outputs.isa }}
+      # The perf-det check's path filter (ADR-1053): the one list in
+      # .github/perf-det-paths.txt, read by scripts/perf_det_scope.py. Only an
+      # explicit 'false' skips the check; an empty output runs it.
+      perf_det: ${{ steps.detect.outputs.perf_det }}
       # The public-API gate's path filter (ADR-0960): the published crates
       # all live under relate/, so a surfaces-only or docs-only change
       # cannot move the Rust API. The gate's own scripts arm it too.
@@ -217,6 +221,7 @@ jobs:
             echo "code=false" >> "$GITHUB_OUTPUT"
             echo "isa=false" >> "$GITHUB_OUTPUT"
             echo "engine=false" >> "$GITHUB_OUTPUT"
+            echo "perf_det=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # Manual and hourly runs always take the full suite, the ISA gate included.
@@ -224,6 +229,7 @@ jobs:
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "isa=true" >> "$GITHUB_OUTPUT"
             echo "engine=true" >> "$GITHUB_OUTPUT"
+            echo "perf_det=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
@@ -247,6 +253,24 @@ jobs:
             files="$(git diff --name-only "$range" 2>/dev/null || true)"
           fi
           echo "changed files:"; echo "${files:-<none>}"
+
+          # ADR-1053: the perf-det path list is one file, matched by one
+          # script; a diff it cannot read fails this step, never skips. On a
+          # pull request the script and the list come from the BASE branch,
+          # never the head: a head that edits either must not decide whether
+          # its own change is checked. A base that has neither yet (the pull
+          # request that introduces them) runs the check.
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            scope_dir="$(mktemp -d)"
+            if git show "origin/${GITHUB_BASE_REF}:scripts/perf_det_scope.py" > "$scope_dir/perf_det_scope.py" 2>/dev/null \
+              && git show "origin/${GITHUB_BASE_REF}:.github/perf-det-paths.txt" > "$scope_dir/paths.txt" 2>/dev/null; then
+              python3 "$scope_dir/perf_det_scope.py" --range "$range" --paths "$scope_dir/paths.txt" >> "$GITHUB_OUTPUT"
+            else
+              echo "perf_det=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            python3 scripts/perf_det_scope.py --range "$range" >> "$GITHUB_OUTPUT"
+          fi
 
           code=false
           isa=false
@@ -2681,6 +2705,22 @@ jobs:
         if: always() && runner.os == 'Linux'
         run: scripts/report-disk.sh
 
+  # ADR-1053: the perf-det exact work counts are part of the CI gate. The
+  # check is the reusable workflow perf-det.yml, so its job reads as
+  # `perf-det / Exact work counts`. It runs on a full run (not a draft) whose
+  # diff touches .github/perf-det-paths.txt; it skips only on an explicit
+  # `perf_det == 'false'`, so a missing output runs it.
+  perf-det:
+    needs: [changes]
+    if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.perf_det != 'false'
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+    # `$/` is the self-repository form zizmor asks for (audit self-repository);
+    # GitHub runs it as the same-repository, same-commit call `./` makes.
+    uses: $/.github/workflows/perf-det.yml
+
   # ADR-0976: the one aggregate check context. It waits for every other job
   # of this workflow and reports even when one failed, so a ruleset can
   # require this single name instead of the matrix-expanded job names
@@ -2696,7 +2736,7 @@ jobs:
     # a draft: its all-skipped green is not a verdict on main, so it must not
     # close the alert the red run on the same commit opened.
     name: ${{ (github.event.pull_request.draft && 'CI gate (draft)') || (needs.changes.outputs.noop == 'true' && 'CI gate (hourly, nothing new)') || 'CI gate' }}
-    needs: [sonic-init, changes, changelog-placement, failfast, lint, lint-features, test, draft-smoke, isa-baseline, merge-compiles, main-compiles, main-guards, os-smoke, swift, os-filesystem, os-surface, feature-bundles, stack-release, python, link-check, adr-numbers, doc-examples, notebook, corpus, relate-bolt, relate-clients, query-latency, wasm, npm-smoke, loadtest-smoke, loadtest-baselines, memory-controls, memory-shape, jepsen-harness-sanity, c-abi-diff, api-semver]
+    needs: [sonic-init, changes, changelog-placement, failfast, lint, lint-features, test, draft-smoke, isa-baseline, merge-compiles, main-compiles, main-guards, os-smoke, swift, os-filesystem, os-surface, feature-bundles, stack-release, python, link-check, adr-numbers, doc-examples, notebook, corpus, relate-bolt, relate-clients, query-latency, wasm, npm-smoke, loadtest-smoke, loadtest-baselines, memory-controls, memory-shape, jepsen-harness-sanity, c-abi-diff, api-semver, perf-det]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

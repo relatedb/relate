@@ -260,10 +260,14 @@ yourself, never merge over a red gate: escalate to the human driver.
   the check re-measures; a change to the measuring harness
   (`testing/relate-query-latency/`, `testing/relate-test-support/`,
   `testing/relate-datasets/`, `rust-toolchain.toml`, the setup-rust-ci action,
-  `scripts/perf_det_*`, the perf-det workflows) or a worse count passes only
+  `scripts/perf_det_*`, the perf-det workflows, `.github/workflows/ci.yml`, `.github/perf-det-paths.txt`) or a worse count passes only
   with `perf-det-regression-approved` from a maintainer other than the author
   after your last push, never yours to apply; never edit the baseline to a
   worse count, and escalate an unexplained base drift instead of loosening.
+  The check is the `perf-det / Exact work counts` job inside `CI gate`
+  (ADR-1053): a red count holds a ready PR that touches a path of
+  `.github/perf-det-paths.txt`, and that file is the only list of those
+  paths (never copy it into a workflow `paths:` filter).
 - **Red scheduled lanes** (`scripts/cadence_red_streak.py`, nightly in
   `background-cadences.yml`): one issue per scheduled job after 3 consecutive
   reds, naming the failing step and the gate rows skipped behind it, closed on

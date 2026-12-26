@@ -103,3 +103,7 @@ the checkout, and a dismissal would hide a real class of mistakes.
 - A repository with no `perf-det` run for a path-filtered change (the
   workflow runs only when files that can move a count change) cannot be
   re-frozen: there is nothing to improve.
+
+## Later references
+
+[ADR-1053](./1053-the-ci-gate-waits-for-the-perf-det-exact-work-counts.md) moves the `perf-det` pull-request check into the `CI gate` run. The freeze (decision 2 above) no longer lists `perf-det.yml` runs: it lists `ci.yml` runs for the head SHA and takes the newest whose job `perf-det / Exact work counts` succeeded, then downloads the `perf-det-counts` artifact from that run.

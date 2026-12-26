@@ -26,6 +26,16 @@ def pr(**over):
     return doc
 
 
+def job_row(**over):
+    row = {"name": freeze.JOB, "conclusion": "success"}
+    row.update(over)
+    return row
+
+
+def jobs_of(table):
+    return lambda run_id: table.get(run_id, [])
+
+
 def run_row(**over):
     row = {"id": 7, "head_sha": SHA, "event": "pull_request", "status": "completed", "conclusion": "success",
            "created_at": "2026-12-22T10:00:00Z"}
@@ -36,9 +46,10 @@ def run_row(**over):
 class FakeGh:
     """Answers the exact gh calls the freeze makes; records the writes."""
 
-    def __init__(self, pull=None, runs=None, counts=None):
+    def __init__(self, pull=None, runs=None, counts=None, jobs=None):
         self.pull = pull or pr()
         self.runs = [run_row()] if runs is None else runs
+        self.jobs = {7: [job_row()]} if jobs is None else jobs  # run id -> jobs of that run
         self.counts = counts
         self.files = [{"filename": "relate/relate-executor/src/x.rs"}]
         self.writes = []  # (method, url, body)
@@ -59,8 +70,11 @@ class FakeGh:
             return json.dumps([self.files])
         if args[0] == "api" and "/pulls/" in args[1]:
             return json.dumps(self.pull)
-        if args[0] == "api" and "/actions/workflows/" in args[1]:
+        if args[0] == "api" and "/actions/workflows/ci.yml/runs?" in args[1]:
             return json.dumps({"workflow_runs": self.runs})
+        if args[0] == "api" and "/actions/runs/" in args[1] and "/jobs?" in args[1]:
+            run_id = int(args[1].split("/actions/runs/")[1].split("/")[0])
+            return json.dumps({"jobs": self.jobs.get(run_id, [])})
         if args[0] == "api" and "/git/commits/" in args[1]:
             return json.dumps({"tree": {"sha": "tree0"}})
         if args[:2] == ["run", "download"]:
@@ -106,20 +120,36 @@ class Validation(unittest.TestCase):
 
 
 class Selection(unittest.TestCase):
+    def test_the_job_name_is_the_one_ci_yml_gives_the_called_workflow(self):
+        self.assertEqual(freeze.WORKFLOW, "ci.yml")
+        self.assertEqual(freeze.JOB, "perf-det / Exact work counts")
+
     def test_no_run_for_the_exact_head_is_refused_naming_the_check(self):
-        for runs in ([], [run_row(head_sha="b" * 40)], [run_row(conclusion="failure")], [run_row(event="push")]):
+        ok = {7: [job_row()]}
+        for runs, table in (([], ok), ([run_row(head_sha="b" * 40)], ok), ([run_row(event="push")], ok),
+                            ([run_row()], {7: [job_row(conclusion="failure")]}),
+                            ([run_row()], {7: [job_row(name="Exact work counts")]}),
+                            ([run_row()], {7: []})):
             with self.assertRaises(freeze.FreezeError) as cm:
-                freeze.select_run(runs, SHA)
+                freeze.select_run(runs, SHA, jobs_of(table))
             self.assertIn("perf-det", str(cm.exception))
+
+    def test_a_run_red_elsewhere_still_freezes_a_green_perf_det_job(self):
+        self.assertEqual(freeze.select_run([run_row(conclusion="failure")], SHA, jobs_of({7: [job_row()]})), 7)
+
+    def test_a_run_still_in_progress_with_a_finished_green_job_counts(self):
+        self.assertEqual(freeze.select_run([run_row(status="in_progress", conclusion=None)], SHA, jobs_of({7: [job_row()]})), 7)
 
     def test_a_run_row_missing_a_field_is_a_typed_refusal_not_a_keyerror(self):
         for row in ({k: v for k, v in run_row().items() if k != "created_at"}, {k: v for k, v in run_row().items() if k != "id"}):
             with self.assertRaises(freeze.FreezeError):
-                freeze.select_run([row], SHA)
+                freeze.select_run([row], SHA, jobs_of({7: [job_row()]}))
 
-    def test_the_newest_successful_run_wins(self):
-        runs = [run_row(id=1), run_row(id=2, created_at="2026-12-22T11:00:00Z"), run_row(id=3, created_at="2026-12-22T09:00:00Z")]
-        self.assertEqual(freeze.select_run(runs, SHA), 2)
+    def test_the_newest_run_with_a_green_job_wins_and_a_red_newer_run_is_skipped(self):
+        runs = [run_row(id=1), run_row(id=2, created_at="2026-12-22T11:00:00Z"), run_row(id=3, created_at="2026-12-22T09:00:00Z"),
+                run_row(id=4, created_at="2026-12-22T12:00:00Z")]
+        table = {1: [job_row()], 2: [job_row()], 3: [job_row()], 4: [job_row(conclusion="failure")]}
+        self.assertEqual(freeze.select_run(runs, SHA, jobs_of(table)), 2)
 
 
 class Plan(unittest.TestCase):
@@ -218,11 +248,21 @@ class HarnessPath(unittest.TestCase):
         for name in ("testing/relate-query-latency/src/counts.rs", "testing/relate-test-support/src/lib.rs",
                      "scripts/perf_det_measure.sh", "testing/relate-query-latency/workloads/q1.cypher",
                      "testing/relate-datasets/src/lib.rs", "rust-toolchain.toml", ".github/actions/setup-rust-ci/action.yml",
-                     ".github/workflows/perf-det.yml"):
+                     ".github/workflows/perf-det.yml", ".github/perf-det-paths.txt", ".github/workflows/ci.yml"):
             result = self.plan_with([{"filename": name}], approved=False)
             self.assertTrue(result["maintainer_path"], name)
             self.assertFalse(result["approved"], name)
             self.assertEqual(result["harness_touched"], [name])
+
+    def test_narrowing_the_path_list_needs_the_maintainer_approval(self):
+        # ADR-1053: the list arms the check, so editing it is how a pull request
+        # would switch the gate off for its own change.
+        self.assertIn(".github/perf-det-paths.txt", freeze.HARNESS_PREFIXES)
+        unapproved = self.plan_with([{"filename": ".github/perf-det-paths.txt"}], approved=False)
+        self.assertTrue(unapproved["maintainer_path"])
+        self.assertFalse(unapproved["approved"])
+        approved = self.plan_with([{"filename": ".github/perf-det-paths.txt"}], approved=True)
+        self.assertTrue(approved["approved"])
 
     def test_a_rename_out_of_the_harness_counts(self):
         result = self.plan_with([{"filename": "docs/x.md", "previous_filename": "scripts/perf_det_compare.py"}], approved=False)

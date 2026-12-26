@@ -207,7 +207,7 @@ def cmd_gate(rows: list[Move], base_rows: list[Move] | None, baseline_change: li
         if rises else ""
     ) + (
         "a drop is an improvement: re-freeze the baseline in this pull request (ADR-1006: dispatch the "
-        "perf-det-freeze workflow for this pull request once its perf-det check is green on the head, then "
+        "perf-det-freeze workflow for this pull request once its `perf-det / Exact work counts` job is green on the head, then "
         "re-run the checks)."
         if drops else ""
     )

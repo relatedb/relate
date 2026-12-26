@@ -110,3 +110,7 @@ after a merge, and half the runner time spent on runs nobody reads.
   with no result.
 - **A merge queue that tests the merged tree per merge.** The right long-term
   answer, and a separate decision; this one needs no new queue.
+
+## Later references
+
+[ADR-1053](./1053-the-ci-gate-waits-for-the-perf-det-exact-work-counts.md) keeps the `main` push trigger of perf-det in `perf-det.yml`, so "the perf-det gates keep their triggers" holds for `main`; the pull-request trigger moved into `ci.yml`, where the `perf-det` job runs on a ready pull request and never on a push to `main` or an hourly run with nothing new.
