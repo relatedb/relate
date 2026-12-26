@@ -66,9 +66,13 @@ fn a_three_way_staged_product_never_retains_its_rows() {
 }
 
 /// The one-clause three-way product: a million rows, discarded under a
-/// per-value cap its retained answer is refused by.
+/// per-value cap a retained answer is refused by. Returned through the
+/// batch consumer it streams (ADR-1055): the consumer holds one batch at a
+/// time, so the cap on a retained answer has nothing to refuse; a caller
+/// that collects the answer (`query`) is bounded by the pool instead, as the
+/// next test pins.
 #[test]
-fn a_one_clause_product_fits_the_expression_cap_only_when_discarded() {
+fn a_one_clause_product_fits_the_expression_cap_when_discarded_or_streamed() {
     let (_dir, mut c) = common::fixtures::reopened_expression_capped(
         common::fixtures::EXPRESSION_CAP,
         &[HUNDRED_A],
@@ -78,7 +82,22 @@ fn a_one_clause_product_fits_the_expression_cap_only_when_discarded() {
         "MATCH (a:A), (b:A), (c:A) FINISH",
         Default::default(),
     );
-    common::rows::refused_expression_cap(&mut c, "MATCH (a:A), (b:A), (c:A) RETURN a, b, c");
+    let (mut rows, mut batches) = (0usize, 0usize);
+    c.query_streaming(
+        "MATCH (a:A), (b:A), (c:A) RETURN a, b, c",
+        Default::default(),
+        relate::CancelToken::new(),
+        |event| {
+            if let relate::StreamEvent::Batch(batch) = event {
+                batches += 1;
+                rows += batch.len();
+            }
+            Ok(relate::BatchFlow::Continue)
+        },
+    )
+    .expect("a streamed product holds one batch, not the answer");
+    assert_eq!(rows, 1_000_000);
+    assert!(batches >= 900, "bounded batches, got {batches}");
 }
 
 /// The guard still holds what is retained: the same product returned is

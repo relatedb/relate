@@ -323,7 +323,7 @@ impl<'a> SinkProjection<'a> {
 
     /// The projected items' columns: the output schema's leading
     /// `items.len()` names, in item order — read from `item_row_names`.
-    fn item_names(&self) -> &[String] {
+    pub(crate) fn item_names(&self) -> &[String] {
         self.analysis.item_row_names.names()
     }
 
@@ -345,6 +345,24 @@ pub(crate) fn sinkable_projection<'c>(
     graph: &ExecGraph<'_>,
     clause: &'c Clause,
 ) -> Option<SinkProjection<'c>> {
+    sink_projection_of(graph, clause, true)
+}
+
+/// [`sinkable_projection`] for the streaming terminal (ADR-1055), which
+/// also takes a paged clause: the page is the streaming sink's own window,
+/// cut before the projection, never the projection path's eager page.
+pub(crate) fn streaming_sink_projection<'c>(
+    graph: &ExecGraph<'_>,
+    clause: &'c Clause,
+) -> Option<SinkProjection<'c>> {
+    sink_projection_of(graph, clause, false)
+}
+
+fn sink_projection_of<'c>(
+    graph: &ExecGraph<'_>,
+    clause: &'c Clause,
+    declines_eager_page: bool,
+) -> Option<SinkProjection<'c>> {
     let fields = ProjectionFields::from_clause(clause)?;
     let ProjectionFields {
         items,
@@ -362,7 +380,7 @@ pub(crate) fn sinkable_projection<'c>(
         // incoming row, so it declines and the aggregation path answers.
         || order.iter().any(|o| is_agg_expr(&o.expr))
         || where_clause.is_some_and(is_agg_expr)
-        || pages_eagerly(&fields)
+        || (declines_eager_page && pages_eagerly(&fields))
     {
         return None;
     }

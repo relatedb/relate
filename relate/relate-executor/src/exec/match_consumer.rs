@@ -263,12 +263,16 @@ impl RowFold for CountingSink {
     }
 }
 
-/// The bounded sink the admission chose: a container fold, or the count-only
-/// sink of an answer that needs no rows.
+/// The sink the admission chose: a bounded container fold (retaining its
+/// page or window), the count-only sink of an answer that needs no rows, or
+/// the streaming sink that hands batches to the statement's consumer and
+/// retains one batch (ADR-1055).
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Sink<'a> {
     Bounded(BoundedSink<'a>),
     Counting(CountingSink),
+    /// A `MATCH` feeding the streaming terminal `RETURN` (ADR-1055).
+    Streaming(super::match_stream_sink::StreamingSink<'a>),
 }
 
 impl<'a> Sink<'a> {
@@ -283,20 +287,22 @@ impl<'a> Sink<'a> {
         match self {
             Sink::Bounded(sink) => sink,
             Sink::Counting(sink) => sink,
+            Sink::Streaming(sink) => sink,
         }
     }
 
-    pub(crate) fn finish(self) -> Landing<'a> {
+    pub(crate) fn finish(self, graph: &ExecGraph<'_>) -> Result<Landing<'a>> {
         match self {
-            Sink::Bounded(sink) => sink.finish(),
-            Sink::Counting(sink) => sink.finish(),
+            Sink::Bounded(sink) => Ok(sink.finish()),
+            Sink::Counting(sink) => Ok(sink.finish()),
+            Sink::Streaming(sink) => sink.finish(graph),
         }
     }
 
     pub(crate) fn retained_bytes(&self) -> u64 {
         match self {
             Sink::Bounded(sink) => sink.retained_bytes(),
-            Sink::Counting(_) => 0,
+            Sink::Counting(_) | Sink::Streaming(_) => 0,
         }
     }
 }
