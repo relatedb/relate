@@ -29,7 +29,7 @@
       <dependency>
         <groupId>io.projectreactor</groupId>
         <artifactId>reactor-core</artifactId>
-        <version>3.8.7</version>
+        <version>3.9.1</version>
       </dependency>
     </dependencies>
   </dependencyManagement>
@@ -50,7 +50,7 @@
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>exec-maven-plugin</artifactId>
-        <version>3.1.0</version>
+        <version>3.8.0</version>
         <configuration>
           <mainClass>com.relate.smoke.JavaDriverSmoke</mainClass>
         </configuration>
