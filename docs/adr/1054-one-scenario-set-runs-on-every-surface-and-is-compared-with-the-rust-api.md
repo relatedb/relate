@@ -99,3 +99,9 @@ Option 2.
   is a reviewable statement that the engine's answer changed.
 - Until every surface is covered the claim stays partly backed, and the
   uncovered surfaces are listed where the claim is cited.
+
+## Later references
+
+- [ADR-1056](./1056-result-counters-and-notifications-join-the-cross-surface-parity-outcome.md)
+  is the extension this ADR names as deferred: the 11 result counters and the
+  ordered notification codes join the compared outcome.
