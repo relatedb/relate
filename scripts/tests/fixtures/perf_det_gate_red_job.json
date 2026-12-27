@@ -1,0 +1,98 @@
+{
+ "_source": "gh api repos/relatedb/relate/actions/runs/51889507506/jobs (the #2734 bite proof): the perf-det job red only on the gate step",
+ "job": {
+  "id": 160427502313,
+  "run_id": 51889507506,
+  "name": "perf-det / Exact work counts",
+  "status": "completed",
+  "conclusion": "failure",
+  "started_at": "2026-12-26T03:19:57Z",
+  "completed_at": "2026-12-26T03:39:57Z",
+  "steps": [
+   {
+    "name": "Set up job",
+    "status": "completed",
+    "conclusion": "success",
+    "number": 1
+   },
+   {
+    "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+    "status": "completed",
+    "conclusion": "success",
+    "number": 2
+   },
+   {
+    "name": "Check out the base",
+    "status": "completed",
+    "conclusion": "success",
+    "number": 3
+   },
+   {
+    "name": "Run ./.github/actions/setup-rust-ci",
+    "status": "completed",
+    "conclusion": "success",
+    "number": 4
+   },
+   {
+    "name": "Cache the data set",
+    "status": "completed",
+    "conclusion": "success",
+    "number": 5
+   },
+   {
+    "name": "Measure the head",
+    "status": "completed",
+    "conclusion": "success",
+    "number": 6
+   },
+   {
+    "name": "Save the data set (default branch only)",
+    "status": "completed",
+    "conclusion": "skipped",
+    "number": 7
+   },
+   {
+    "name": "Measure the base",
+    "status": "completed",
+    "conclusion": "success",
+    "number": 8
+   },
+   {
+    "name": "Report",
+    "status": "completed",
+    "conclusion": "success",
+    "number": 9
+   },
+   {
+    "name": "Gate on the committed baseline",
+    "status": "completed",
+    "conclusion": "failure",
+    "number": 10
+   },
+   {
+    "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+    "status": "completed",
+    "conclusion": "success",
+    "number": 11
+   },
+   {
+    "name": "Post Run ./.github/actions/setup-rust-ci",
+    "status": "completed",
+    "conclusion": "success",
+    "number": 21
+   },
+   {
+    "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+    "status": "completed",
+    "conclusion": "success",
+    "number": 22
+   },
+   {
+    "name": "Complete job",
+    "status": "completed",
+    "conclusion": "success",
+    "number": 23
+   }
+  ]
+ }
+}

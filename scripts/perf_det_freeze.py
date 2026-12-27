@@ -30,7 +30,7 @@ import sys
 import tempfile
 import urllib.parse
 from pathlib import Path
-from typing import Callable
+from typing import Callable, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -41,6 +41,8 @@ from gh import field, flatten_pages, run_gh  # noqa: E402
 
 WORKFLOW = "ci.yml"  # the perf-det check is a job of the CI run (ADR-1053)
 JOB = "perf-det / Exact work counts"
+GATE_STEP = "Gate on the committed baseline"  # the step of perf-det.yml that fails a drop
+REPORT_ONLY_STEP = "Measure the base"  # continue-on-error in perf-det.yml: red here is not the job's verdict
 ARTIFACT = "perf-det-counts"
 APPROVAL_LABEL = compare.APPROVAL_LABEL
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
@@ -109,23 +111,57 @@ def validate_pr(pr: dict, repo: str) -> tuple[str, str]:
     return sha, ref
 
 
-def select_run(runs: list[dict], sha: str, jobs_of: Callable[[int], list[dict]]) -> int:
+class Selected(NamedTuple):
+    run_id: int
+    red: bool  # the perf-det job is red only on the gate step: a candidate pure drop
+
+
+def red_only_on_the_gate(job: dict) -> bool:
+    """Whether the job's one failed step is the gate (REL8-4433).
+
+    The gate fails a pure count drop (a drop moves the baseline), so the job
+    the freeze needs is red exactly when there is something to freeze. A red
+    job is accepted only when its step rows say every other step finished
+    green or skipped, the counts upload included; the plan then recomputes
+    the comparison from the artifact and refuses unless it is a pure drop, so
+    a red from anything else never reaches a commit."""
+    steps = job.get("steps")
+    if job.get("name") != JOB or job.get("conclusion") != "failure" or not isinstance(steps, list):
+        return False
+    gate = [s for s in steps if s.get("name") == GATE_STEP]
+    if len(gate) != 1 or gate[0].get("conclusion") != "failure":
+        return False
+    return all(
+        s.get("conclusion") in ("success", "skipped")
+        for s in steps
+        if s.get("name") not in (GATE_STEP, REPORT_ONLY_STEP)
+    )
+
+
+def select_run(runs: list[dict], sha: str, jobs_of: Callable[[int], list[dict]]) -> Selected:
     """The newest `ci.yml` pull_request run for exactly `sha` whose perf-det job succeeded.
 
     The success test is per job (ADR-1053): a run that is red or still
-    running elsewhere still freezes a green perf-det."""
-    candidates = [
-        r for r in runs
-        if r.get("head_sha") == sha and r.get("event") == "pull_request"
-    ]
+    running elsewhere still freezes a green perf-det. With no such run, the
+    newest run whose perf-det job is red only on the gate step is returned
+    marked `red` (ADR-1057); `plan` proves its counts are a pure drop. Each
+    run's jobs are fetched once."""
+    candidates = [r for r in runs if r.get("head_sha") == sha and r.get("event") == "pull_request"]
+    red: int | None = None
     for run in sorted(candidates, key=lambda r: field(r, "created_at", str, error=FreezeError), reverse=True):
         run_id = field(run, "id", int, error=FreezeError)
-        if any(j.get("name") == JOB and j.get("conclusion") == "success" for j in jobs_of(run_id)):
-            return run_id
+        jobs = jobs_of(run_id)
+        if any(j.get("name") == JOB and j.get("conclusion") == "success" for j in jobs):
+            return Selected(run_id, False)
+        if red is None and any(red_only_on_the_gate(j) for j in jobs):
+            red = run_id
+    if red is not None:
+        return Selected(red, True)
     raise refuse(
         f"no successful perf-det job for head {sha}",
         "wait for the pull request's `perf-det / Exact work counts` job on this exact head (a new push needs a new run), "
-        "then dispatch again; the check runs only when files that can move a count change",
+        "then dispatch again; the check runs only when files that can move a count change; a job that failed before "
+        "the gate (build, measurement, answer check) has nothing to freeze",
         "the change touches nothing perf-det measures: there is nothing to re-freeze",
     )
 
@@ -181,7 +217,7 @@ def plan(repo: str, pr_number: int, out: Path, baselines_root: Path, gh: Gh = re
                 return jobs
             page += 1
 
-    run_id = select_run(runs, sha, jobs_of)
+    run_id, red = select_run(runs, sha, jobs_of)
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         gh(["run", "download", str(run_id), "-R", repo, "-n", ARTIFACT, "-D", tmp])
@@ -204,6 +240,12 @@ def plan(repo: str, pr_number: int, out: Path, baselines_root: Path, gh: Gh = re
     except compare.NotComparable as err:
         raise refuse(f"the counts are not comparable with the committed baseline: {err}", "re-run on the runner class the baseline was frozen on") from err
     regressed = any(m.regressed for m in rows)
+    if red and (regressed or not rows):
+        raise refuse(
+            f"run {run_id}'s perf-det job is red on the gate but its counts are not a pure drop against the committed baseline",
+            "fix the cause the gate step printed (a rise is fixed in code); a count that equals the baseline has nothing to freeze",
+            "the gate is red for a reason the counts do not show: ask a maintainer",
+        )
     touched = harness_files(gh, repo, pr_number)
     maintainer = regressed or bool(touched)
     result = {

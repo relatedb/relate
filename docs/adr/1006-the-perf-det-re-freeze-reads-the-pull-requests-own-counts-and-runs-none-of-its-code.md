@@ -107,3 +107,5 @@ the checkout, and a dismissal would hide a real class of mistakes.
 ## Later references
 
 [ADR-1053](./1053-the-ci-gate-waits-for-the-perf-det-exact-work-counts.md) moves the `perf-det` pull-request check into the `CI gate` run. The freeze (decision 2 above) no longer lists `perf-det.yml` runs: it lists `ci.yml` runs for the head SHA and takes the newest whose job `perf-det / Exact work counts` succeeded, then downloads the `perf-det-counts` artifact from that run.
+
+[ADR-1057](./1057-the-perf-det-re-freeze-accepts-a-job-that-is-red-only-on-a-count-drop.md) widens decision 2: when no run of the head has a successful perf-det job, the freeze also reads the newest run whose job is red only on the gate step (which is how the gate fails a pure drop), and the plan refuses unless the recomputed comparison is a pure drop.

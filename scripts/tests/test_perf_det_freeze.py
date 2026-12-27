@@ -135,10 +135,10 @@ class Selection(unittest.TestCase):
             self.assertIn("perf-det", str(cm.exception))
 
     def test_a_run_red_elsewhere_still_freezes_a_green_perf_det_job(self):
-        self.assertEqual(freeze.select_run([run_row(conclusion="failure")], SHA, jobs_of({7: [job_row()]})), 7)
+        self.assertEqual(freeze.select_run([run_row(conclusion="failure")], SHA, jobs_of({7: [job_row()]})).run_id, 7)
 
     def test_a_run_still_in_progress_with_a_finished_green_job_counts(self):
-        self.assertEqual(freeze.select_run([run_row(status="in_progress", conclusion=None)], SHA, jobs_of({7: [job_row()]})), 7)
+        self.assertEqual(freeze.select_run([run_row(status="in_progress", conclusion=None)], SHA, jobs_of({7: [job_row()]})).run_id, 7)
 
     def test_a_run_row_missing_a_field_is_a_typed_refusal_not_a_keyerror(self):
         for row in ({k: v for k, v in run_row().items() if k != "created_at"}, {k: v for k, v in run_row().items() if k != "id"}):
@@ -149,7 +149,65 @@ class Selection(unittest.TestCase):
         runs = [run_row(id=1), run_row(id=2, created_at="2026-12-22T11:00:00Z"), run_row(id=3, created_at="2026-12-22T09:00:00Z"),
                 run_row(id=4, created_at="2026-12-22T12:00:00Z")]
         table = {1: [job_row()], 2: [job_row()], 3: [job_row()], 4: [job_row(conclusion="failure")]}
-        self.assertEqual(freeze.select_run(runs, SHA, jobs_of(table)), 2)
+        self.assertEqual(freeze.select_run(runs, SHA, jobs_of(table)).run_id, 2)
+
+
+def red_on_the_gate(**steps):
+    """The perf-det job as GitHub reports it when only the gate step failed:
+    every step green, the gate step red, the counts uploaded."""
+    names = ("Measure the head", "Report", "Upload")
+    conclusions = {**{n: "success" for n in names}, freeze.GATE_STEP: "failure", **steps}
+    return job_row(conclusion="failure", steps=[{"name": n, "conclusion": c} for n, c in conclusions.items()])
+
+
+class RedOnADrop(unittest.TestCase):
+    """REL8-4433: the gate fails a pure count drop, so the job the freeze needs
+    green is red; the freeze accepts that job only when the recomputed
+    comparison proves the red was the drop."""
+
+    def test_the_step_names_are_the_ones_perf_det_yml_declares(self):
+        text = (SCRIPTS.parent / ".github" / "workflows" / "perf-det.yml").read_text()
+        for name in (freeze.GATE_STEP, freeze.REPORT_ONLY_STEP):
+            self.assertIn(f"- name: {name}\n", text)
+
+    def test_the_job_github_reported_for_a_gate_red_run_is_selected(self):
+        """The real jobs-API row of a perf-det job that failed only at the gate
+        (the bite-proof run 51889507506): the step rows are what the selection reads."""
+        job = json.loads((Path(__file__).parent / "fixtures" / "perf_det_gate_red_job.json").read_text())["job"]
+        self.assertEqual(job["name"], freeze.JOB)
+        self.assertTrue(freeze.red_only_on_the_gate(job))
+        picked = freeze.select_run([run_row()], SHA, jobs_of({7: [job]}))
+        self.assertEqual(picked, freeze.Selected(7, True))
+
+    def test_a_job_red_only_on_a_pure_drop_is_planned(self):
+        result, out, _ = plan_for(report(query(allocs=99)), jobs={7: [red_on_the_gate()]})
+        self.assertFalse(result["regressed"])
+        self.assertEqual(result["moves"], 1)
+        self.assertTrue((out / "baseline.json").is_file())
+
+    def test_a_red_job_whose_counts_rose_is_refused_even_with_only_the_gate_red(self):
+        with self.assertRaises(freeze.FreezeError) as cm:
+            plan_for(report(query(allocs=101)), jobs={7: [red_on_the_gate()]})
+        self.assertIn("not a pure drop", str(cm.exception))
+
+    def test_a_red_job_with_no_difference_is_refused(self):
+        with self.assertRaises(freeze.FreezeError) as cm:
+            plan_for(report(), jobs={7: [red_on_the_gate()]})
+        self.assertIn("not a pure drop", str(cm.exception))
+
+    def test_a_job_red_before_the_gate_is_never_accepted(self):
+        for step in ("Measure the head", "Report", "Upload"):
+            with self.assertRaises(freeze.FreezeError, msg=step):
+                plan_for(report(query(allocs=99)), jobs={7: [red_on_the_gate(**{step: "failure"})]})
+
+    def test_a_red_job_without_step_rows_is_refused(self):
+        with self.assertRaises(freeze.FreezeError):
+            plan_for(report(query(allocs=99)), jobs={7: [job_row(conclusion="failure")]})
+
+    def test_a_green_job_still_wins_over_a_newer_red_one(self):
+        runs = [run_row(id=1), run_row(id=2, created_at="2026-12-22T11:00:00Z")]
+        table = {1: [job_row()], 2: [red_on_the_gate()]}
+        self.assertEqual(freeze.select_run(runs, SHA, jobs_of(table)).run_id, 1)
 
 
 class Plan(unittest.TestCase):
