@@ -188,6 +188,18 @@ impl Graph {
         self.with_constraint_keys(|index| index.holders(name, tuple).len())
     }
 
+    /// The refund releasing `entity`'s hold on `tuple` would yield (test
+    /// support: the estimate's read of the arithmetic `free_entry` applies).
+    #[cfg(test)]
+    pub(crate) fn constraint_key_refund(
+        &self,
+        name: &str,
+        tuple: &KeyTuple,
+        entity: EntityId,
+    ) -> u64 {
+        self.with_constraint_keys(|index| index.refund_for(name, tuple, entity))
+    }
+
     /// Free every constrained tuple a node holds: the entity guard reads the
     /// live version in place, then the transition seam frees it with a `None`
     /// after-image (one free path; ADR-0439 lock order: guard first, map lock

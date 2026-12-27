@@ -96,38 +96,3 @@ fn a_relationship_is_in_scope_by_its_type_or_by_any_of_its_keys() {
     assert!(!touches(2, &[]), "an unconstrained type with no keys");
     assert!(!touches(2, &[10]), "a node's key is not a relationship's");
 }
-
-#[test]
-fn the_estimate_reads_the_refund_a_committed_holder_would_release() {
-    use super::{seeded_constrained, tuple};
-    use crate::graph::EntityId;
-    use crate::redo::RedoOp;
-    use relate_core::Value;
-
-    let graph = seeded_constrained();
-    let held = tuple([Value::Int(1)]);
-    let refund_of = |name: &str, tuple: &_, entity: EntityId| {
-        graph.with_constraint_keys(|index| index.refund_for(name, tuple, entity))
-    };
-    let before = graph.constraint_keys_structure_bytes();
-    let refund = refund_of("c", &held, EntityId::Node(0));
-    assert!(
-        refund > 1,
-        "a held tuple refunds its charged bytes: {refund}"
-    );
-    // The reference: the bytes the same holder's removal actually frees.
-    graph
-        .apply_redo(vec![RedoOp::DeleteNode { id: 0 }], 3)
-        .unwrap();
-    assert_eq!(
-        before - graph.constraint_keys_structure_bytes(),
-        refund,
-        "the estimate reads the arithmetic `free_entry` applies"
-    );
-    // The two legitimate misses refund nothing.
-    assert_eq!(refund_of("absent", &held, EntityId::Node(0)), 0);
-    assert_eq!(
-        refund_of("c", &tuple([Value::Int(99)]), EntityId::Node(0)),
-        0
-    );
-}

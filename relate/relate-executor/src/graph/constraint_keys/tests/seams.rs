@@ -5,7 +5,7 @@
 
 use relate_core::Value;
 
-use crate::graph::Graph;
+use crate::graph::{EntityId, Graph};
 use crate::redo::RedoOp;
 
 use super::super::ConstraintKeyScope;
@@ -482,6 +482,36 @@ fn estimate_is_exact_for_drop_constraint_with_entity_frees() {
     let (estimate, actual) = estimate_and_apply(&graph, ops);
     assert_eq!(estimate, actual);
     assert_eq!(actual, -(2 * ONE_ENTRY));
+}
+
+#[test]
+fn the_estimate_reads_the_refund_a_committed_holder_would_release() {
+    let graph = seeded_constrained();
+    let held = tuple([Value::Int(1)]);
+    let before = graph.constraint_keys_structure_bytes();
+    let refund = graph.constraint_key_refund("c", &held, EntityId::Node(0));
+    assert!(
+        refund > 1,
+        "a held tuple refunds its charged bytes: {refund}"
+    );
+    // The reference: the bytes the same holder's removal actually frees.
+    graph
+        .apply_redo(vec![RedoOp::DeleteNode { id: 0 }], 3)
+        .unwrap();
+    assert_eq!(
+        before - graph.constraint_keys_structure_bytes(),
+        refund,
+        "the estimate reads the arithmetic `free_entry` applies"
+    );
+    // The two legitimate misses refund nothing.
+    assert_eq!(
+        graph.constraint_key_refund("absent", &held, EntityId::Node(0)),
+        0
+    );
+    assert_eq!(
+        graph.constraint_key_refund("c", &tuple([Value::Int(99)]), EntityId::Node(0)),
+        0
+    );
 }
 
 #[test]
