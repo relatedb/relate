@@ -27,6 +27,7 @@ import datetime as dt
 import http.client
 import json
 import os
+import re
 import statistics
 import sys
 import time
@@ -175,6 +176,26 @@ def main_coverage(runs: list[dict]) -> dict:
 
 # ---- M1, M3: per job -------------------------------------------------------
 
+# A job whose `name:` is an expression reports that expression, unevaluated, when the job is skipped
+# (GitHub only evaluates the name of a job that starts). ci.yml's per-job rename (ADR-1050) is
+# `<noise predicate> && '<label> (label event)' || <the job's own name>`; the literal between the quotes
+# is the job's label.
+RENAME_EXPRESSION = re.compile(r"^\(github\.event\.action == 'labeled'.*? && '((?:[^']|'')*) \(label event\)' \|\| ")
+UNPARSED_NAME = "(unparsed name expression)"
+
+
+def job_label(name: str) -> str:
+    """The job's label: its name up to the first ` (`; for a skipped job's raw rename expression, the
+    label that expression carries. Any other expression is counted under one explicit key, never as a
+    job of its own and never dropped."""
+    m = RENAME_EXPRESSION.match(name)
+    if m:
+        name = m.group(1).replace("''", "'")
+    elif "github.event." in name:
+        return UNPARSED_NAME
+    return name.split(" (")[0]
+
+
 def job_stats(jobs_by_run: list[tuple[dict, list[dict]]]) -> dict:
     """Per job name, over the sampled runs only (so `red` is a count in a
     red-heavy sample, never a rate). A skipped job is counted apart and has
@@ -186,7 +207,7 @@ def job_stats(jobs_by_run: list[tuple[dict, list[dict]]]) -> dict:
         if classify(run["conclusion"]) == "superseded":
             continue
         for job in jobs:
-            name = job["name"].split(" (")[0]
+            name = job_label(job["name"])
             s = stats.setdefault(name, {"sampled": 0, "red": 0, "skipped": 0, "wall": []})
             s["sampled"] += 1
             if job["conclusion"] == "skipped":

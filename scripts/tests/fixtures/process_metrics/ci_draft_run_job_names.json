@@ -1,0 +1,137 @@
+{
+ "source": "actions run 52152114111 (ci.yml, pull_request on a draft PR); check-run names exactly as GitHub reported them",
+ "jobs": [
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'A/B: Python package (linux-8-core-x86) (label event)' || 'A/B: Python package (linux-8-core-x86)'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'A/B: Test (label event)' || format('A/B: Test (linux-8-core-x86 / {0})', matrix.shard.name)"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Bolt + official driver smoke (label event)' || format('Bolt + official driver smoke ({0}{1})', matrix.leg, matrix.shard && format(' {0}/4', matrix.shard) || '')"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Bolt language clients (label event)' || 'Bolt language clients'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Corpus (LDBC SF0.1 answers) (label event)' || 'Corpus (LDBC SF0.1 answers)'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Documented function examples (label event)' || 'Documented function examples'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Feature bundles (label event)' || format('Feature bundles ({0} / {1})', matrix.os, matrix.suite)"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'ISA execution (x86-64 baseline, aarch64 NEON) (label event)' || 'ISA execution (x86-64 baseline, aarch64 NEON)'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Lint (all features) (label event)' || 'Lint (all features)'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Lint (label event)' || 'Lint'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Loadtest baselines gate (label event)' || 'Loadtest baselines gate'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Loadtest smoke (label event)' || 'Loadtest smoke'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Main compiles (label event)' || 'Main compiles'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Main guards (label event)' || 'Main guards'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Memory controls (label event)' || 'Memory controls'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Memory shape (label event)' || 'Memory shape'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Merge compiles (the tree that lands) (label event)' || 'Merge compiles (the tree that lands)'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Notebook execution (getting started) (label event)' || 'Notebook execution (getting started)'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'OS filesystem (windows-16-core) (label event)' || 'OS filesystem (windows-16-core)'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'OS smoke (label event)' || format('OS smoke ({0})', matrix.os)"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'OS surface (windows-16-core) (label event)' || 'OS surface (windows-16-core)'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Public API semver (cargo-semver-checks) (label event)' || 'Public API semver (cargo-semver-checks)'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Public API semver cache warm-up (label event)' || 'Public API semver cache warm-up'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Python package (label event)' || format('Python package ({0})', matrix.os)"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Query latency (ADR-0245 ratchet) (label event)' || 'Query latency (ADR-0245 ratchet)'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Stack-depth engine tests (release) (label event)' || 'Stack-depth engine tests (release)'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Swift (iOS / macOS) (label event)' || 'Swift (iOS / macOS)'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Test (label event)' || format('Test ({0} / {1})', matrix.os, matrix.shard.name)"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'WASM (relate-wasm) (label event)' || 'WASM (relate-wasm)'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'npm pack/install smoke tests (label event)' || 'npm pack/install smoke tests'"
+  },
+  {
+   "conclusion": "skipped",
+   "name": "perf-det"
+  },
+  {
+   "conclusion": "success",
+   "name": "Changelog placement"
+  },
+  {
+   "conclusion": "success",
+   "name": "Detect changes"
+  }
+ ]
+}

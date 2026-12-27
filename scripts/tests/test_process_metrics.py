@@ -96,6 +96,35 @@ class JobStats(unittest.TestCase):
         self.assertIsNone(s["Draft smoke"]["wall_p50_min"])
         self.assertEqual((s["Test"]["timed"], s["Test"]["skipped"]), (2, 0))
 
+    def test_a_skipped_jobs_raw_rename_expression_is_counted_under_its_label(self):
+        with open(os.path.join(FIX, "ci_draft_run_job_names.json"), encoding="utf-8") as fh:
+            rows = json.load(fh)["jobs"]
+        skipped = [r for r in rows if r["conclusion"] == "skipped"]
+        self.assertEqual(len(skipped), 31)
+        raw = [r["name"] for r in skipped if r["name"].startswith("(github.event.action")]
+        self.assertEqual(len(raw), 30)  # the 31st is `perf-det`, a called workflow, which keeps its plain job id
+        self.assertEqual([r["name"] for r in skipped if r["name"] not in raw], ["perf-det"])
+        s = pm.job_stats([(run(1, 0, "success"), [self.job(r["name"], r["conclusion"], 0, 5) for r in rows])])
+        self.assertEqual([k for k in s if "github.event" in k or k.startswith("(")], [])
+        self.assertEqual(sum(v["skipped"] for v in s.values()), 31)
+        self.assertEqual(s["Lint"]["skipped"], 2)  # `Lint` and `Lint (all features)` share a label, as before
+        self.assertEqual(s["Test"]["skipped"], 1)  # a matrix job: the label, not the unevaluated matrix name
+        self.assertEqual(s["A/B: Test"]["skipped"], 1)
+        self.assertEqual(s["Detect changes"]["skipped"], 0)
+
+    def test_a_name_expression_that_does_not_parse_is_counted_under_one_explicit_key(self):
+        runs = [(run(1, 0, "success"), [self.job("(github.event.action == 'labeled') ? 'x' : 'y'", "skipped", 0, 0)])]
+        s = pm.job_stats(runs)
+        self.assertEqual(list(s), [pm.UNPARSED_NAME])
+        self.assertEqual(s[pm.UNPARSED_NAME]["skipped"], 1)
+
+    def test_job_labels_before_and_after_the_rename(self):
+        self.assertEqual(pm.job_label("Test (${{ matrix.os }} / ${{ matrix.shard.name }})"), "Test")
+        self.assertEqual(pm.job_label("Test (linux / a)"), "Test")
+        self.assertEqual(pm.job_label("CI gate"), "CI gate")
+        raw = "(github.event.action == 'labeled' && (github.event.label.name != 'full-ci')) && 'It''s (label event)' || 'It''s'"
+        self.assertEqual(pm.job_label(raw), "It's")
+
     def test_the_rendered_table_names_the_sample_and_marks_untimed_jobs_n_a(self):
         runs = [(run(1, 0, "success"), [self.job("Draft smoke", "skipped", 0, 0), self.job("Test (a)", "success", 0, 8)])]
         sample = {"red_runs": 0, "passing_runs": 1, "completed_runs": 217}
