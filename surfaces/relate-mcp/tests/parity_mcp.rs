@@ -17,8 +17,8 @@
 use relate::Database;
 use relate_mcp::{handle_http, McpServer, McpServerConfig};
 use relate_test_support::parity::{
-    compare, judge, load_reference, load_scenarios, reference_for, Failure, Outcome, Rows,
-    Scenario, Surface, Val,
+    compare, counters_from_wire, judge, load_reference, load_scenarios, notification_codes,
+    reference_for, Failure, Outcome, Rows, Scenario, Surface, Val,
 };
 use serde_json::{json, Value as Json};
 
@@ -119,6 +119,10 @@ fn run(scenario: &Scenario, reference: &Outcome) -> Outcome {
         rows,
         query_type: None,
         namespace: None,
+        counters: Some(counters_from_wire(&envelope["stats"]).expect("the 11 counters")),
+        notifications: Some(
+            notification_codes(&envelope["notifications"]).expect("notification codes"),
+        ),
     })
 }
 

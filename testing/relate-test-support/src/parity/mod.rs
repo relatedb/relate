@@ -9,7 +9,10 @@ mod scenario;
 mod val;
 
 pub use known::{judge, Known, Missing, KNOWN_DIVERGENCES};
-pub use outcome::{compare, Divergence, Failure, Field, Outcome, Rows, Surface, ABSENT};
+pub use outcome::{
+    compare, counters_from_wire, notification_codes, Counters, Divergence, Failure, Field, Outcome,
+    Rows, Surface, ABSENT,
+};
 pub use scenario::{
     check_reference, data_dir, load_reference, load_scenarios, reference_for, Scenario,
     REGENERATE_ENV,

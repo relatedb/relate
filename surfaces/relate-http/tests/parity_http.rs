@@ -12,7 +12,10 @@
 //! surfaces), recorded in `KNOWN_DIVERGENCES` with their ticket and red
 //! the day the surface returns them. `non-finite floats` are the strings
 //! the spec documents, which the plain form cannot tell from a string, so
-//! that scenario is deferred here.
+//! that scenario is deferred here. Counters are asked for with
+//! `includeCounters` (the spec: present "when `includeCounters` was true or
+//! the statement updated the graph"), so one is never absent from the
+//! comparison; see [`notifications`] for the one reading rule (ADR-1056).
 
 #![forbid(unsafe_code)]
 
@@ -23,8 +26,8 @@ use relate::Database;
 use relate_auth::AuthConfig;
 use relate_http::{serve, HttpConfig};
 use relate_test_support::parity::{
-    compare, judge, load_reference, load_scenarios, reference_for, Failure, Outcome, Rows,
-    Scenario, Surface, Val,
+    compare, counters_from_wire, judge, load_reference, load_scenarios, notification_codes,
+    reference_for, Failure, Outcome, Rows, Scenario, Surface, Val,
 };
 use serde_json::Value as Json;
 
@@ -55,7 +58,12 @@ fn post(base: &str, statement: &str, parameters: &Json) -> Json {
         .http_status_as_error(false)
         .build()
         .into();
-    let body = serde_json::json!({ "statement": statement, "parameters": parameters }).to_string();
+    let body = serde_json::json!({
+        "statement": statement,
+        "parameters": parameters,
+        "includeCounters": true,
+    })
+    .to_string();
     let mut response = agent
         .post(&format!("{base}/db/neo4j/query/v2"))
         .header("Content-Type", "application/json")
@@ -89,7 +97,23 @@ fn read_rows(data: &Json, id: &str) -> Vec<Vec<Val>> {
         .collect()
 }
 
-fn run(scenario: &Scenario) -> Outcome {
+/// The notification codes of a reply (ADR-1056). The spec's `notifications`
+/// bullet under "Response envelope (success, 200)" says the member is "absent
+/// entirely when the list is empty (a plain run carries none)", so an omitted
+/// member is read as the empty list, but only when the reference list is empty:
+/// where the reference raised notifications an omitted member stays absent and
+/// diverges, so a dropped non-empty list is never normalized away.
+fn notifications(reply: &Json, reference: &Outcome) -> Option<Vec<String>> {
+    match reply.get("notifications") {
+        Some(list) => Some(notification_codes(list).expect("notification codes")),
+        None => match reference {
+            Outcome::Rows(rows) if rows.notifications.as_deref() == Some(&[]) => Some(Vec::new()),
+            _ => None,
+        },
+    }
+}
+
+fn run(scenario: &Scenario, reference: &Outcome) -> Outcome {
     let base = start();
     for statement in &scenario.setup {
         let reply = post(&base, statement, &Json::Object(Default::default()));
@@ -122,6 +146,10 @@ fn run(scenario: &Scenario) -> Outcome {
         rows: read_rows(data, &scenario.id),
         query_type: None,
         namespace: None,
+        counters: reply
+            .get("counters")
+            .map(|c| counters_from_wire(c).expect("the 11 counters")),
+        notifications: notifications(&reply, reference),
     })
 }
 
@@ -135,13 +163,9 @@ fn http_answers_every_scenario_as_the_rust_api_does() {
             continue;
         }
         ran += 1;
-        let got = run(&scenario);
-        divergences.extend(compare(
-            &scenario.id,
-            SURFACE,
-            reference_for(&reference, &scenario.id),
-            &got,
-        ));
+        let expected = reference_for(&reference, &scenario.id);
+        let got = run(&scenario, expected);
+        divergences.extend(compare(&scenario.id, SURFACE, expected, &got));
     }
     assert!(ran > 0, "no scenario ran on {}", SURFACE.name());
     if let Err(message) = judge(SURFACE, &divergences) {
@@ -172,4 +196,42 @@ fn a_misaligned_row_is_refused_and_a_null_cell_is_a_value() {
             "{bad}"
         );
     }
+}
+
+/// The omitted-list rule reads an omitted member as empty only where the
+/// reference is empty: a non-empty list HTTP drops is a divergence
+/// (ADR-1056).
+#[test]
+fn a_dropped_non_empty_notification_list_is_not_read_as_empty() {
+    let reply = serde_json::json!({ "data": {} });
+    let reference = |codes: Vec<String>| {
+        Outcome::Rows(Rows {
+            columns: vec![],
+            rows: vec![],
+            query_type: None,
+            namespace: None,
+            counters: None,
+            notifications: Some(codes),
+        })
+    };
+    assert_eq!(notifications(&reply, &reference(vec![])), Some(vec![]));
+    let raised = reference(vec![
+        "Neo.ClientNotification.Statement.CartesianProduct".into()
+    ]);
+    assert_eq!(notifications(&reply, &raised), None);
+    let got = Outcome::Rows(Rows {
+        columns: vec![],
+        rows: vec![],
+        query_type: None,
+        namespace: None,
+        counters: None,
+        notifications: notifications(&reply, &raised),
+    });
+    let found = compare("t", SURFACE, &raised, &got);
+    assert!(
+        found
+            .iter()
+            .any(|d| d.field == relate_test_support::parity::Field::Notifications),
+        "{found:?}"
+    );
 }

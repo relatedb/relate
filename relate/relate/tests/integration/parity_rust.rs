@@ -6,7 +6,8 @@
 
 use relate::{Database, Value};
 use relate_test_support::parity::{
-    check_reference, load_scenarios, Failure, Outcome, Rows, Scenario, Val,
+    check_reference, counters_from_wire, load_scenarios, Counters, Failure, Outcome, Rows,
+    Scenario, Val,
 };
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
@@ -34,6 +35,14 @@ fn normalize(value: &Value) -> Result<Val, String> {
             ))
         }
     })
+}
+
+/// The 11 counters as the wire states them (ADR-1056): the engine's own wire
+/// encoder renders the snapshot and the gate's strict reader reads it back, so
+/// the counter names exist once, in the kit.
+fn counters(stats: &relate::QueryStats) -> Counters {
+    let wire = relate_model::wire::stats_to_wire_json(&relate::query_stats_to_wire(stats));
+    counters_from_wire(&wire).expect("the engine's wire snapshot carries the 11 counters")
 }
 
 /// A scenario parameter (plain JSON) as the Rust API's value.
@@ -74,6 +83,14 @@ fn run(scenario: &Scenario) -> Outcome {
                 .collect(),
             query_type: Some(result.header.query_type.as_str().to_string()),
             namespace: Some(result.header.namespace.as_str().to_string()),
+            counters: Some(counters(&result.stats)),
+            notifications: Some(
+                result
+                    .notifications()
+                    .iter()
+                    .map(|n| n.code().to_string())
+                    .collect(),
+            ),
         }),
         Err(e) => {
             let info = relate::error_info(&e);

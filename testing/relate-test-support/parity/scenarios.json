@@ -113,6 +113,68 @@
    "statement": "USE neo4j RETURN 1 AS n"
   },
   {
+   "id": "counters-nodes-created",
+   "statement": "CREATE (:ParityA), (:ParityB)"
+  },
+  {
+   "id": "counters-relationship-created",
+   "statement": "CREATE (:ParityA)-[:PARITY_REL]->(:ParityB)"
+  },
+  {
+   "id": "counters-deletes",
+   "statement": "MATCH (a:ParityA)-[r:PARITY_REL]->(b:ParityB) DELETE r, a, b",
+   "setup": [
+    "CREATE (:ParityA)-[:PARITY_REL]->(:ParityB)"
+   ]
+  },
+  {
+   "id": "counters-properties",
+   "statement": "MATCH (n:ParityA) SET n.b = 2, n.c = 3 REMOVE n.a",
+   "setup": [
+    "CREATE (:ParityA {a: 1})"
+   ]
+  },
+  {
+   "id": "counters-labels",
+   "statement": "MATCH (n:ParityA) SET n:ParityB REMOVE n:ParityA",
+   "setup": [
+    "CREATE (:ParityA)"
+   ]
+  },
+  {
+   "id": "counters-constraint-added",
+   "statement": "CREATE CONSTRAINT parity_k FOR (n:Parity) REQUIRE n.k IS UNIQUE"
+  },
+  {
+   "id": "counters-constraint-removed",
+   "statement": "DROP CONSTRAINT parity_k",
+   "setup": [
+    "CREATE CONSTRAINT parity_k FOR (n:Parity) REQUIRE n.k IS UNIQUE"
+   ]
+  },
+  {
+   "id": "counters-index-removed",
+   "statement": "DROP INDEX parity_name",
+   "setup": [
+    "CREATE INDEX parity_name FOR (n:Parity) ON (n.name)"
+   ]
+  },
+  {
+   "id": "counters-index-skipped",
+   "statement": "CREATE INDEX parity_name IF NOT EXISTS FOR (n:Parity) ON (n.name)",
+   "setup": [
+    "CREATE INDEX parity_name FOR (n:Parity) ON (n.name)"
+   ]
+  },
+  {
+   "id": "notifications-explain-cartesian",
+   "statement": "EXPLAIN MATCH (a:ParityA), (b:ParityB) RETURN a, b"
+  },
+  {
+   "id": "notifications-explain-none",
+   "statement": "EXPLAIN RETURN 1 AS n"
+  },
+  {
    "id": "err-syntax",
    "statement": "RETRUN 1"
   },

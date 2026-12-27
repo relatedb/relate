@@ -14,8 +14,8 @@ use std::ffi::CString;
 use std::ptr;
 
 use relate_test_support::parity::{
-    compare, judge, load_reference, load_scenarios, reference_for, Failure, Outcome, Rows,
-    Scenario, Surface, Val,
+    compare, counters_from_wire, judge, load_reference, load_scenarios, notification_codes,
+    reference_for, Failure, Outcome, Rows, Scenario, Surface, Val,
 };
 use serde_json::Value as Json;
 
@@ -270,6 +270,22 @@ impl Res {
         let p = unsafe { relate_result_namespace(self.0) };
         owned(p)
     }
+
+    /// `relate_result_stats`: the 11 counters as a JSON object (NULL on an
+    /// error result, which `owned` refuses).
+    fn stats_json(&self) -> Json {
+        // SAFETY: live good result; the string is result-owned.
+        let p = unsafe { relate_result_stats(self.0) };
+        serde_json::from_str(&owned(p)).expect("stats JSON")
+    }
+
+    /// `relate_result_notifications`: the notification array, always present
+    /// on a good result (NULL on an error result, which `owned` refuses).
+    fn notifications_json(&self) -> Json {
+        // SAFETY: live good result; the string is result-owned.
+        let p = unsafe { relate_result_notifications(self.0) };
+        serde_json::from_str(&owned(p)).expect("notifications JSON")
+    }
 }
 
 impl Drop for Res {
@@ -329,6 +345,10 @@ fn run(scenario: &Scenario) -> Outcome {
         rows,
         query_type: Some(result.query_type()),
         namespace: Some(result.namespace()),
+        counters: Some(counters_from_wire(&result.stats_json()).expect("the 11 counters")),
+        notifications: Some(
+            notification_codes(&result.notifications_json()).expect("notification codes"),
+        ),
     })
 }
 

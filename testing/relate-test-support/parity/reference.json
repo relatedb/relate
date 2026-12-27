@@ -15,7 +15,21 @@
         ]
       ],
       "queryType": "r",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "float-one": {
       "kind": "rows",
@@ -31,7 +45,21 @@
         ]
       ],
       "queryType": "r",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "null": {
       "kind": "rows",
@@ -46,7 +74,21 @@
         ]
       ],
       "queryType": "r",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "bool-and-string": {
       "kind": "rows",
@@ -67,7 +109,21 @@
         ]
       ],
       "queryType": "r",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "big-int": {
       "kind": "rows",
@@ -88,7 +144,21 @@
         ]
       ],
       "queryType": "r",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "list-mixed": {
       "kind": "rows",
@@ -129,7 +199,21 @@
         ]
       ],
       "queryType": "r",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "map-keys": {
       "kind": "rows",
@@ -157,7 +241,21 @@
         ]
       ],
       "queryType": "r",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "float-nonfinite": {
       "kind": "rows",
@@ -178,7 +276,21 @@
         ]
       ],
       "queryType": "r",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "column-order": {
       "kind": "rows",
@@ -199,7 +311,21 @@
         ]
       ],
       "queryType": "r",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "rows-in-order": {
       "kind": "rows",
@@ -227,7 +353,21 @@
         ]
       ],
       "queryType": "r",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "no-rows": {
       "kind": "rows",
@@ -236,7 +376,21 @@
       ],
       "rows": [],
       "queryType": "r",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "param-int": {
       "kind": "rows",
@@ -252,7 +406,21 @@
         ]
       ],
       "queryType": "r",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "param-string": {
       "kind": "rows",
@@ -268,7 +436,21 @@
         ]
       ],
       "queryType": "r",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "param-null": {
       "kind": "rows",
@@ -283,7 +465,21 @@
         ]
       ],
       "queryType": "r",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "param-bool": {
       "kind": "rows",
@@ -299,7 +495,21 @@
         ]
       ],
       "queryType": "r",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "param-list": {
       "kind": "rows",
@@ -327,7 +537,21 @@
         ]
       ],
       "queryType": "r",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "create-returning": {
       "kind": "rows",
@@ -343,14 +567,42 @@
         ]
       ],
       "queryType": "rw",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 1,
+        "labels_removed": 0,
+        "nodes_created": 1,
+        "nodes_deleted": 0,
+        "properties_set": 1,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "create-no-return": {
       "kind": "rows",
       "columns": [],
       "rows": [],
       "queryType": "w",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 1,
+        "labels_removed": 0,
+        "nodes_created": 1,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "match-after-setup": {
       "kind": "rows",
@@ -372,14 +624,42 @@
         ]
       ],
       "queryType": "r",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "schema-index": {
       "kind": "rows",
       "columns": [],
       "rows": [],
       "queryType": "s",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 1,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "use-neo4j": {
       "kind": "rows",
@@ -395,7 +675,258 @@
         ]
       ],
       "queryType": "r",
-      "namespace": "neo4j"
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
+    },
+    "counters-nodes-created": {
+      "kind": "rows",
+      "columns": [],
+      "rows": [],
+      "queryType": "w",
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 2,
+        "labels_removed": 0,
+        "nodes_created": 2,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
+    },
+    "counters-relationship-created": {
+      "kind": "rows",
+      "columns": [],
+      "rows": [],
+      "queryType": "w",
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 2,
+        "labels_removed": 0,
+        "nodes_created": 2,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 1,
+        "relationships_deleted": 0
+      },
+      "notifications": []
+    },
+    "counters-deletes": {
+      "kind": "rows",
+      "columns": [],
+      "rows": [],
+      "queryType": "w",
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 2,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 1
+      },
+      "notifications": []
+    },
+    "counters-properties": {
+      "kind": "rows",
+      "columns": [],
+      "rows": [],
+      "queryType": "w",
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 3,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
+    },
+    "counters-labels": {
+      "kind": "rows",
+      "columns": [],
+      "rows": [],
+      "queryType": "w",
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 1,
+        "labels_removed": 1,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
+    },
+    "counters-constraint-added": {
+      "kind": "rows",
+      "columns": [],
+      "rows": [],
+      "queryType": "s",
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 1,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
+    },
+    "counters-constraint-removed": {
+      "kind": "rows",
+      "columns": [],
+      "rows": [],
+      "queryType": "s",
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 1,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
+    },
+    "counters-index-removed": {
+      "kind": "rows",
+      "columns": [],
+      "rows": [],
+      "queryType": "s",
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 1,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
+    },
+    "counters-index-skipped": {
+      "kind": "rows",
+      "columns": [],
+      "rows": [],
+      "queryType": "s",
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": [
+        "Neo.ClientNotification.Schema.IndexOrConstraintAlreadyExists"
+      ]
+    },
+    "notifications-explain-cartesian": {
+      "kind": "rows",
+      "columns": [],
+      "rows": [],
+      "queryType": "r",
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": [
+        "Neo.ClientNotification.Statement.CartesianProduct",
+        "Neo.ClientNotification.Statement.UnknownLabelWarning",
+        "Neo.ClientNotification.Statement.UnknownLabelWarning"
+      ]
+    },
+    "notifications-explain-none": {
+      "kind": "rows",
+      "columns": [],
+      "rows": [],
+      "queryType": "r",
+      "namespace": "neo4j",
+      "counters": {
+        "constraints_added": 0,
+        "constraints_removed": 0,
+        "indexes_added": 0,
+        "indexes_removed": 0,
+        "labels_added": 0,
+        "labels_removed": 0,
+        "nodes_created": 0,
+        "nodes_deleted": 0,
+        "properties_set": 0,
+        "relationships_created": 0,
+        "relationships_deleted": 0
+      },
+      "notifications": []
     },
     "err-syntax": {
       "kind": "failed",

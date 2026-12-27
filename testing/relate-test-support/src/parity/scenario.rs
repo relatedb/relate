@@ -214,6 +214,8 @@ mod tests {
                 rows: vec![vec![Val::Int(n)]],
                 query_type: Some("r".into()),
                 namespace: Some("neo4j".into()),
+                counters: None,
+                notifications: None,
             }),
         )]
     }

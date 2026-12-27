@@ -3,6 +3,62 @@
 
 use super::val::Val;
 use serde_json::{json, Value as Json};
+use std::collections::BTreeMap;
+
+/// The 11 mutation counters of the wire form, in the order the wire states
+/// them (ADR-1056). A reader refuses any other name or a missing one.
+const COUNTER_NAMES: [&str; 11] = [
+    "nodes_created",
+    "nodes_deleted",
+    "relationships_created",
+    "relationships_deleted",
+    "properties_set",
+    "labels_added",
+    "labels_removed",
+    "indexes_added",
+    "indexes_removed",
+    "constraints_added",
+    "constraints_removed",
+];
+
+/// Counters by name. Always all 11 when present.
+pub type Counters = BTreeMap<String, u64>;
+
+/// The 11 counters out of a wire JSON object (ADR-1056): exactly those names,
+/// each a non-negative integer. A missing name, an extra name or any other
+/// value is refused, never padded with zero.
+pub fn counters_from_wire(json: &Json) -> Result<Counters, String> {
+    let object = json.as_object().ok_or("counters: want an object")?;
+    if let Some(extra) = object.keys().find(|k| !COUNTER_NAMES.contains(&k.as_str())) {
+        return Err(format!("counters: unknown counter {extra}"));
+    }
+    COUNTER_NAMES
+        .iter()
+        .map(|name| {
+            let value = object
+                .get(*name)
+                .ok_or_else(|| format!("counters: {name} is missing"))?
+                .as_u64()
+                .ok_or_else(|| format!("counters: {name} is not a non-negative integer"))?;
+            Ok(((*name).to_string(), value))
+        })
+        .collect()
+}
+
+/// The codes of a notification array in emission order (ADR-1056). Every
+/// entry must carry a string `code`; anything else is refused.
+pub fn notification_codes(json: &Json) -> Result<Vec<String>, String> {
+    json.as_array()
+        .ok_or("notifications: want an array")?
+        .iter()
+        .map(|n| {
+            n.get("code")
+                .and_then(Json::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| format!("notifications: an entry has no string code: {n}"))
+        })
+        .collect()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rows {
@@ -12,6 +68,12 @@ pub struct Rows {
     pub query_type: Option<String>,
     /// The resolved namespace; `None` where the surface does not carry it.
     pub namespace: Option<String>,
+    /// The 11 mutation counters; `None` where the surface does not return them.
+    pub counters: Option<Counters>,
+    /// The notification codes in emission order; `None` where the surface does
+    /// not return the member. HTTP's documented omission of an empty list is
+    /// read as `Some([])` by its runner alone (ADR-1056).
+    pub notifications: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +111,8 @@ impl Outcome {
                 "rows": r.rows.iter().map(|row| row.iter().map(Val::to_json).collect::<Vec<_>>()).collect::<Vec<_>>(),
                 "queryType": to_opt(&r.query_type),
                 "namespace": to_opt(&r.namespace),
+                "counters": r.counters,
+                "notifications": r.notifications,
             }),
             Outcome::Failed(f) => json!({
                 "kind": "failed",
@@ -85,6 +149,20 @@ impl Outcome {
                     .collect::<Result<_, _>>()?,
                 query_type: opt(json, "queryType")?,
                 namespace: opt(json, "namespace")?,
+                counters: match json.get("counters") {
+                    None | Some(Json::Null) => None,
+                    Some(c) => Some(counters_from_wire(c)?),
+                },
+                notifications: match json.get("notifications") {
+                    None | Some(Json::Null) => None,
+                    Some(list) => Some(
+                        list.as_array()
+                            .ok_or("notifications")?
+                            .iter()
+                            .map(|c| c.as_str().map(str::to_string).ok_or("a code".to_string()))
+                            .collect::<Result<_, _>>()?,
+                    ),
+                },
             })),
             Some("failed") => Ok(Outcome::Failed(Failure {
                 gql_status: opt(json, "gqlStatus")?,
@@ -132,9 +210,15 @@ pub enum Field {
     Kind,
     Columns,
     RowCount,
-    Cell { row: usize, col: usize },
+    Cell {
+        row: usize,
+        col: usize,
+    },
     QueryType,
     Namespace,
+    /// One counter, by its wire name.
+    Counter(String),
+    Notifications,
     GqlStatus,
     Neo4jCode,
 }
@@ -211,6 +295,18 @@ pub fn compare(
             if e.namespace != g.namespace {
                 push(Field::Namespace, shown(&e.namespace), shown(&g.namespace));
             }
+            compare_counters(&e.counters, &g.counters, &mut push);
+            if e.notifications != g.notifications {
+                let show = |n: &Option<Vec<String>>| {
+                    n.as_ref()
+                        .map_or_else(|| ABSENT.to_string(), |l| format!("{l:?}"))
+                };
+                push(
+                    Field::Notifications,
+                    show(&e.notifications),
+                    show(&g.notifications),
+                );
+            }
         }
         (Outcome::Failed(e), Outcome::Failed(g)) => {
             if e.gql_status != g.gql_status {
@@ -223,6 +319,28 @@ pub fn compare(
         (e, g) => push(Field::Kind, kind(e).into(), kind(g).into()),
     }
     out
+}
+
+/// Every counter is compared by name; a surface that returns none diverges on
+/// each of the 11 as `<absent>`.
+fn compare_counters(
+    expected: &Option<Counters>,
+    got: &Option<Counters>,
+    push: &mut impl FnMut(Field, String, String),
+) {
+    if expected == got {
+        return;
+    }
+    for name in COUNTER_NAMES {
+        let at = |c: &Option<Counters>| c.as_ref().and_then(|m| m.get(name)).map(u64::to_string);
+        if at(expected) != at(got) {
+            push(
+                Field::Counter(name.to_string()),
+                at(expected).unwrap_or_else(|| ABSENT.into()),
+                at(got).unwrap_or_else(|| ABSENT.into()),
+            );
+        }
+    }
 }
 
 fn kind(o: &Outcome) -> &'static str {
@@ -242,6 +360,8 @@ mod tests {
             rows: v,
             query_type: Some("r".into()),
             namespace: Some("neo4j".into()),
+            counters: None,
+            notifications: None,
         })
     }
 
@@ -338,6 +458,94 @@ mod tests {
             let d = compare("t", Surface::RustApi, &base, &rows(got.clone()));
             assert_eq!(d.len(), 1, "{got:?}: {d:?}");
         }
+    }
+
+    fn with_meta(counters: Option<Counters>, notifications: Option<Vec<String>>) -> Outcome {
+        Outcome::Rows(Rows {
+            counters,
+            notifications,
+            ..match rows(vec![]) {
+                Outcome::Rows(r) => r,
+                Outcome::Failed(_) => unreachable!(),
+            }
+        })
+    }
+
+    fn all_zero() -> Counters {
+        COUNTER_NAMES.iter().map(|n| (n.to_string(), 0)).collect()
+    }
+
+    #[test]
+    fn a_counter_that_differs_or_is_absent_is_a_divergence_naming_the_counter() {
+        let base = with_meta(Some(all_zero()), Some(vec![]));
+        let mut one_off = all_zero();
+        one_off.insert("nodes_created".into(), 2);
+        let d = compare(
+            "t",
+            Surface::Http,
+            &base,
+            &with_meta(Some(one_off), Some(vec![])),
+        );
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].field, Field::Counter("nodes_created".into()));
+        assert_eq!((d[0].expected.as_str(), d[0].got.as_str()), ("0", "2"));
+        // No counters at all: each of the 11 diverges as absent.
+        let d = compare("t", Surface::Http, &base, &with_meta(None, Some(vec![])));
+        assert_eq!(d.len(), 11, "{d:?}");
+        assert!(d.iter().all(|d| d.got == ABSENT));
+    }
+
+    #[test]
+    fn a_reordered_extra_or_absent_notification_list_is_a_divergence() {
+        let list = |codes: &[&str]| Some(codes.iter().map(|c| c.to_string()).collect());
+        let base = with_meta(Some(all_zero()), list(&["A", "B"]));
+        for got in [
+            list(&["B", "A"]),
+            list(&["A", "B", "B"]),
+            list(&["A"]),
+            None,
+        ] {
+            let d = compare(
+                "t",
+                Surface::Mcp,
+                &base,
+                &with_meta(Some(all_zero()), got.clone()),
+            );
+            assert_eq!(d.len(), 1, "{got:?}: {d:?}");
+            assert_eq!(d[0].field, Field::Notifications);
+        }
+        assert!(compare("t", Surface::Mcp, &base, &base).is_empty());
+    }
+
+    #[test]
+    fn the_counter_reader_refuses_a_short_extra_or_malformed_object() {
+        let full = serde_json::to_value(all_zero()).unwrap();
+        assert_eq!(counters_from_wire(&full).unwrap(), all_zero());
+        let mut short = full.clone();
+        short.as_object_mut().unwrap().remove("labels_added");
+        assert!(counters_from_wire(&short)
+            .unwrap_err()
+            .contains("labels_added"));
+        let mut extra = full.clone();
+        extra["relationships_touched"] = json!(1);
+        assert!(counters_from_wire(&extra)
+            .unwrap_err()
+            .contains("relationships_touched"));
+        for bad in [json!(-1), json!(1.5), json!("1"), json!(null)] {
+            let mut one = full.clone();
+            one["nodes_created"] = bad.clone();
+            assert!(counters_from_wire(&one).is_err(), "{bad}");
+        }
+        assert!(counters_from_wire(&json!([])).is_err());
+    }
+
+    #[test]
+    fn the_notification_reader_keeps_order_and_refuses_an_entry_without_a_code() {
+        let list = json!([{"code": "B"}, {"code": "A", "severity": "x"}]);
+        assert_eq!(notification_codes(&list).unwrap(), vec!["B", "A"]);
+        assert!(notification_codes(&json!([{"title": "t"}])).is_err());
+        assert!(notification_codes(&json!([{"code": 3}])).is_err());
+        assert!(notification_codes(&json!({})).is_err());
     }
 
     #[test]

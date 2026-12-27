@@ -9,19 +9,28 @@
 
 use super::outcome::{Divergence, Field, Surface, ABSENT};
 
-/// A result field a surface does not return at all.
+/// A known gap in one result field: a field a surface does not return at
+/// all, or (`Notifications`) a list it returns that differs from the Rust API.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Missing {
     QueryType,
     Namespace,
     GqlStatus,
     Neo4jCode,
+    Notifications,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Known {
     pub surface: Surface,
     pub field: Missing,
+    /// The one scenario the gap reproduces on, or `None` for every scenario.
+    pub scenario: Option<&'static str>,
+    /// The exact (expected, got) the divergence must show, or `None` for a
+    /// field that is simply not returned (`got` is then `<absent>`). A gap
+    /// that pins its values excuses that difference only: a different list
+    /// in the same scenario is a new finding.
+    pub values: Option<(&'static str, &'static str)>,
     pub ticket: &'static str,
 }
 
@@ -30,41 +39,68 @@ pub const KNOWN_DIVERGENCES: &[Known] = &[
     Known {
         surface: Surface::Http,
         field: Missing::QueryType,
+        scenario: None,
+        values: None,
         ticket: "REL8-4428",
     },
     Known {
         surface: Surface::Http,
         field: Missing::Namespace,
+        scenario: None,
+        values: None,
         ticket: "REL8-4428",
     },
     Known {
         surface: Surface::Http,
         field: Missing::Neo4jCode,
+        scenario: None,
+        values: None,
         ticket: "REL8-4428",
     },
     Known {
         surface: Surface::Mcp,
         field: Missing::QueryType,
+        scenario: None,
+        values: None,
         ticket: "REL8-4429",
     },
     Known {
         surface: Surface::Mcp,
         field: Missing::Namespace,
+        scenario: None,
+        values: None,
         ticket: "REL8-4429",
     },
     Known {
         surface: Surface::Mcp,
         field: Missing::GqlStatus,
+        scenario: None,
+        values: None,
         ticket: "REL8-4429",
     },
     Known {
         surface: Surface::Mcp,
         field: Missing::Neo4jCode,
+        scenario: None,
+        values: None,
         ticket: "REL8-4429",
+    },
+    Known {
+        surface: Surface::Mcp,
+        field: Missing::Notifications,
+        scenario: Some("create-returning"),
+        values: Some((
+            "[]",
+            "[\"Neo.ClientNotification.Statement.UnknownPropertyKeyWarning\"]",
+        )),
+        ticket: "REL8-4462",
     },
 ];
 
 fn missing(d: &Divergence) -> Option<Missing> {
+    if d.field == Field::Notifications {
+        return Some(Missing::Notifications);
+    }
     if d.got != ABSENT {
         return None;
     }
@@ -73,7 +109,12 @@ fn missing(d: &Divergence) -> Option<Missing> {
         Field::Namespace => Some(Missing::Namespace),
         Field::GqlStatus => Some(Missing::GqlStatus),
         Field::Neo4jCode => Some(Missing::Neo4jCode),
-        Field::Kind | Field::Columns | Field::RowCount | Field::Cell { .. } => None,
+        Field::Kind
+        | Field::Columns
+        | Field::RowCount
+        | Field::Cell { .. }
+        | Field::Counter(_)
+        | Field::Notifications => None,
     }
 }
 
@@ -89,7 +130,13 @@ fn judge_with(table: &[Known], surface: Surface, divergences: &[Divergence]) -> 
     let mut seen = vec![false; mine.len()];
     let mut unexpected = Vec::new();
     for d in divergences {
-        let hit = missing(d).and_then(|m| mine.iter().position(|k| k.field == m));
+        let hit = missing(d).and_then(|m| {
+            mine.iter().position(|k| {
+                k.field == m
+                    && k.scenario.is_none_or(|s| s == d.scenario)
+                    && k.values.is_none_or(|(e, g)| e == d.expected && g == d.got)
+            })
+        });
         match hit {
             Some(i) => seen[i] = true,
             None => unexpected.push(d),
@@ -105,10 +152,12 @@ fn judge_with(table: &[Known], surface: Surface, divergences: &[Divergence]) -> 
     for (k, seen) in mine.iter().zip(&seen) {
         if !seen {
             problems.push(format!(
-                "{}: {} no longer diverges on {:?}: remove this entry from KNOWN_DIVERGENCES",
+                "{}: {} no longer diverges on {:?}{}: remove this entry from KNOWN_DIVERGENCES",
                 k.ticket,
                 surface.name(),
-                k.field
+                k.field,
+                k.scenario
+                    .map_or(String::new(), |s| format!(" in scenario {s}"))
             ));
         }
     }
@@ -136,6 +185,8 @@ mod tests {
     const TABLE: &[Known] = &[Known {
         surface: Surface::Http,
         field: Missing::QueryType,
+        scenario: None,
+        values: None,
         ticket: "T-1",
     }];
 
@@ -178,6 +229,38 @@ mod tests {
             &[gap(Surface::CAbi, Field::QueryType)]
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_scenario_scoped_gap_excuses_only_its_own_scenario() {
+        const SCOPED: &[Known] = &[Known {
+            surface: Surface::Mcp,
+            field: Missing::Notifications,
+            scenario: Some("a"),
+            values: Some(("[]", "[\"X\"]")),
+            ticket: "T-2",
+        }];
+        let differs = |scenario: &str| Divergence {
+            scenario: scenario.into(),
+            surface: Surface::Mcp,
+            field: Field::Notifications,
+            expected: "[]".into(),
+            got: "[\"X\"]".into(),
+        };
+        assert!(judge_with(SCOPED, Surface::Mcp, &[differs("a")]).is_ok());
+        // A different list in the same scenario is a new finding.
+        let mut changed = differs("a");
+        changed.got = "[\"Y\"]".into();
+        assert!(judge_with(SCOPED, Surface::Mcp, &[changed]).is_err());
+        // The same difference in another scenario is a new finding.
+        let other = judge_with(SCOPED, Surface::Mcp, &[differs("a"), differs("b")]);
+        assert!(other.is_err(), "{other:?}");
+        // The scoped entry that stopped reproducing is red and names its scenario.
+        let closed = judge_with(SCOPED, Surface::Mcp, &[]).unwrap_err();
+        assert!(
+            closed.contains("T-2") && closed.contains("scenario a"),
+            "{closed}"
+        );
     }
 
     #[test]
