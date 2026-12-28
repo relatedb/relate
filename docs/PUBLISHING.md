@@ -247,10 +247,11 @@ public; the `relatedb.ai/...` links resolve once relate-web serves them
   silently 404. Once the repo is public, open each one (or run a link check
   without the not-yet-public host exclusion) and confirm every target
   resolves.
-- [ ] Turn on the cookbook's GitHub links (ADR-0133): delete the not-yet-public
-  entries from `lychee.toml`'s `exclude` list on `main` once the repository
-  is public, and confirm the cookbook pages' source and companion links
-  resolve on the relate-web build. (The navigation's GitHub link is already
+- [ ] Turn on the cookbook's GitHub links (ADR-0133): the repository and site
+  are no longer excluded from the link check (`lychee.toml` keeps only the
+  unpublished package-repository URLs, whose entries go when those
+  repositories are published), so confirm the cookbook pages' source and
+  companion links resolve on the relate-web build. (The navigation's GitHub link is already
   on, ADR-0288.)
 
 Once every box is checked, the first release is fully published:

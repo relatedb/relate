@@ -7,14 +7,16 @@
 #
 # NOTE: the input scope is README.md + docs/guides + docs/reference only.
 
-# --- Documented allowlist: not-yet-public URLs (publication pending) ----------
-# The relatedb GitHub repository and its site 404 until the repo
-# is made public and the site is live (see docs/PUBLISHING.md). They are excluded
-# so the checker can still guard every OTHER link. Delete these two entries as
-# part of the publication checklist, once the URLs go live.
+# --- Documented excludes: each one names the reason it is still real -------
+# Never the project's own repository or site: a dead link to either must
+# fail the build. The unpublished package-repository URLs are exact entries;
+# stackoverflow.com is the one whole host, because it blocks CI runners. The README says these package-repository URLs are not live
+# yet; delete the three entries when the apt and rpm repositories are
+# published (scripts/build-apt-repo.sh, RELEASING.md).
 exclude = [
-  '^https://github\.com/relatedb/relate',
-  '^https://relatedb\.ai',
+  '^https://relatedb\.ai/apt$',
+  '^https://relatedb\.ai/apt/repo-signing-key\.asc$',
+  '^https://relatedb\.ai/rpm/relate\.repo$',
   # stackoverflow.com persistently answers 503 to the CI runners (bot
   # protection), reddening the link-check job on main and on PRs. Excluded
   # so the checker can still guard every OTHER link; revisit if SO stops
