@@ -124,6 +124,9 @@ pub(super) struct Indexes {
     /// caches, so a rebuild keeps the history; `DROP INDEX` removes the entry.
     /// Default SipHash `DashMap`: the key is a user-chosen name (ADR-0355).
     pub(super) fulltext_reads: dashmap::DashMap<String, super::index_reads::IndexReads>,
+    /// ADR-1061: skip building declared-index reverse maps (`by_node` /
+    /// `eq_by_node`) on fixed read-only opens (`ReadOnly` / `Ephemeral`).
+    pub(super) omit_reverse_maps: std::sync::atomic::AtomicBool,
 }
 
 impl Indexes {
@@ -142,6 +145,7 @@ impl Indexes {
             charge_cache: Mutex::new(Arc::new(crate::memory::IndexCharge::default())),
             caches: IndexCaches::default(),
             fulltext_reads: dashmap::DashMap::default(),
+            omit_reverse_maps: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -307,6 +311,39 @@ impl Graph {
     /// `Graph::finish_restore` builds it after a checkpoint load. The open
     /// flow's single post-replay site owns this rebuild — exactly once per
     /// open, after the graph is final (snapshot plus replayed tail).
+    /// ADR-1061: configure whether declared-index materialisation omits
+    /// reverse maps (`by_node` / `eq_by_node`) on a fixed read-only open.
+    pub fn set_omit_index_reverse_maps(&self, omit: bool) {
+        self.indexes
+            .omit_reverse_maps
+            .store(omit, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(super) fn omits_index_reverse_maps(&self) -> bool {
+        self.indexes
+            .omit_reverse_maps
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Total entries currently held across all declared `RANGE` and `TEXT`
+    /// index reverse maps (ADR-1061 diagnostic / differential test probe).
+    #[doc(hidden)]
+    pub fn declared_reverse_map_entries(&self) -> usize {
+        let range: usize = self
+            .indexes
+            .range_pairs
+            .iter()
+            .map(|p| p.value().reverse_map_len())
+            .sum();
+        let gram: usize = self
+            .indexes
+            .gram_pairs
+            .iter()
+            .map(|p| p.value().reverse_map_len())
+            .sum();
+        range + gram
+    }
+
     pub fn rebuild_indexes(&self) {
         #[cfg(feature = "test-hooks")]
         INDEX_REBUILDS.with(BuildCounter::bump);

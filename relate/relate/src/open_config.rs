@@ -620,6 +620,29 @@ pub(crate) fn resolve_pattern_engine() -> Result<PatternEngine> {
     pattern_engine_from_setting(std::env::var("RELATE_PATTERN_ENGINE"))
 }
 
+/// Diagnostic off-switch for ADR-1061 (ADR-1010 point 2): when set to `1` or
+/// `true`, fixed read-only opens still build declared-index reverse maps
+/// (`by_node` / `eq_by_node`). Unset, blank, `0`, or `false` omits them; any
+/// other value fails open with a typed error.
+pub(crate) fn keep_readonly_reverse_maps_from_setting(
+    raw: std::result::Result<String, std::env::VarError>,
+) -> Result<bool> {
+    let Some(value) = present_env_value("RELATE_KEEP_READONLY_REVERSE_MAPS", raw)? else {
+        return Ok(false);
+    };
+    match value.to_ascii_lowercase().as_str() {
+        "1" | "true" => Ok(true),
+        "0" | "false" => Ok(false),
+        other => Err(Error::semantic(format!(
+            "invalid RELATE_KEEP_READONLY_REVERSE_MAPS: expected 0, 1, false, or true, got {other:?}"
+        ))),
+    }
+}
+
+pub(crate) fn resolve_keep_readonly_reverse_maps() -> Result<bool> {
+    keep_readonly_reverse_maps_from_setting(std::env::var("RELATE_KEEP_READONLY_REVERSE_MAPS"))
+}
+
 /// The LOAD CSV root from the ladder's chosen raw value (ADR-0081): blank
 /// is unset ([`relate_core::is_blank_env_value`], the one blank test), so a
 /// blank typed option and a blank variable both leave local files denied; a

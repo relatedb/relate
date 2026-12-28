@@ -127,9 +127,14 @@ pub(crate) struct GramIndex {
     grams: GramPostings,
     by_node: HashMap<NodeId, Vec<Arc<str>>>,
     dirty: HashSet<NodeId>,
+    /// ADR-1061: when true, `by_node` is never populated.
+    omit_reverse_maps: bool,
 }
 
 impl GramIndex {
+    pub(crate) fn reverse_map_len(&self) -> usize {
+        self.by_node.len()
+    }
     #[cfg(any(test, feature = "research"))]
     pub(super) fn gram_count(&self) -> usize {
         self.grams.len()
@@ -150,6 +155,9 @@ impl DrainState for GramIndex {
     fn dirty_mut(&mut self) -> &mut HashSet<NodeId> {
         &mut self.dirty
     }
+    fn set_omit_reverse_maps(&mut self, omit: bool) {
+        self.omit_reverse_maps = omit;
+    }
     fn seal(&mut self) {
         self.grams.seal();
     }
@@ -164,6 +172,10 @@ impl DrainState for GramIndex {
 }
 
 pub(super) fn gram_remove_node(st: &mut GramIndex, id: NodeId) {
+    debug_assert!(
+        !st.omit_reverse_maps,
+        "gram_remove_node called on a fixed read-only GramIndex without reverse maps"
+    );
     let Some(sources) = st.by_node.remove(&id) else {
         return;
     };
@@ -183,12 +195,14 @@ pub(super) fn gram_insert(st: &mut GramIndex, s: &Arc<str>, id: NodeId) {
     if keys.is_empty() {
         return;
     }
-    let sources = st.by_node.entry(id).or_default();
-    if !sources
-        .iter()
-        .any(|existing| Arc::ptr_eq(existing, s) || existing.as_ref() == s.as_ref())
-    {
-        sources.push(Arc::clone(s));
+    if !st.omit_reverse_maps {
+        let sources = st.by_node.entry(id).or_default();
+        if !sources
+            .iter()
+            .any(|existing| Arc::ptr_eq(existing, s) || existing.as_ref() == s.as_ref())
+        {
+            sources.push(Arc::clone(s));
+        }
     }
     for key in keys {
         st.grams.insert_id(key, id);

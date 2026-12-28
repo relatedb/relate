@@ -271,9 +271,14 @@ pub(crate) struct RangeIndex {
     /// satisfies no comparison); only the aggregate reads consult it.
     pub(super) unposted: UnpostedMark,
     pub(super) dirty: HashSet<NodeId>,
+    /// ADR-1061: when true, `by_node` and `eq_by_node` are never populated.
+    omit_reverse_maps: bool,
 }
 
 impl RangeIndex {
+    pub(crate) fn reverse_map_len(&self) -> usize {
+        self.by_node.len() + self.eq_by_node.len()
+    }
     /// Every posting sits in the order map: no equality-only side map, no
     /// unbounded temporals and no unposted NaN values, so each posted value's
     /// order key is its own `=` identity and a walk of the map sees every
@@ -346,6 +351,9 @@ impl RangeIndex {
 impl DrainState for RangeIndex {
     fn dirty_mut(&mut self) -> &mut HashSet<NodeId> {
         &mut self.dirty
+    }
+    fn set_omit_reverse_maps(&mut self, omit: bool) {
+        self.omit_reverse_maps = omit;
     }
     fn insert(&mut self, id: NodeId, value: &Value) {
         insert_order(self, value, id);
@@ -702,26 +710,34 @@ where
 /// [`forget`]'s posting counterpart — the one forward-and-reverse pair
 /// write every [`insert_order`] arm takes: remember the key on the node's
 /// reverse side, then post the id under it forward.
-fn post<K, M>(reverse: &mut HashMap<NodeId, RevKeys<K>>, forward: &mut M, id: NodeId, key: K)
-where
+fn post<K, M>(
+    reverse: &mut HashMap<NodeId, RevKeys<K>>,
+    forward: &mut M,
+    id: NodeId,
+    key: K,
+    omit_reverse: bool,
+) where
     K: PartialEq + Clone,
     M: ForwardPostings<Key = K>,
 {
-    remember(reverse, id, key.clone());
+    if !omit_reverse {
+        remember(reverse, id, key.clone());
+    }
     forward.post(key, id);
 }
 
 pub(super) fn insert_order(st: &mut RangeIndex, value: &Value, id: NodeId) {
+    let omit = st.omit_reverse_maps;
     let d = Destinations::of(value);
     match d.range {
-        RangeTarget::Ordered(k) => post(&mut st.by_node, &mut st.order, id, k),
+        RangeTarget::Ordered(k) => post(&mut st.by_node, &mut st.order, id, k, omit),
         RangeTarget::Unbounded => {
             st.unbounded.insert(id);
         }
         RangeTarget::None => {}
     }
     if let Some(gk) = d.eq_side {
-        post(&mut st.eq_by_node, &mut st.eq_only, id, gk);
+        post(&mut st.eq_by_node, &mut st.eq_only, id, gk, omit);
     }
 }
 
@@ -794,6 +810,10 @@ impl Destinations {
 }
 
 pub(super) fn order_remove_node(st: &mut RangeIndex, id: NodeId) {
+    debug_assert!(
+        !st.omit_reverse_maps,
+        "order_remove_node called on a fixed read-only RangeIndex without reverse maps"
+    );
     st.unbounded.remove(&id);
     st.unposted.clear(id);
     forget(&mut st.by_node, &mut st.order, id);

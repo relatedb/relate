@@ -104,6 +104,10 @@ pub trait GraphImport: GraphExport + Sync {
         self.load_checkpoint_rels(std::slice::from_ref(&rel))
     }
     fn apply_replayed_redo(&self, ops: Vec<RedoOp>, commit_ts: u64) -> Result<()>;
+    /// Omit declared-index reverse maps (`by_node` / `eq_by_node`) on a fixed
+    /// read-only open (ADR-1061). Default no-op for graph implementations
+    /// without declared-index reverse maps.
+    fn set_omit_index_reverse_maps(&self, _omit: bool) {}
     fn rebuild_indexes(&self);
     fn restore_graph_type_spec(&self, spec: Option<&str>) -> Result<()>;
     fn restore_legacy_enforced_constraints(&self, constraints: Vec<Constraint>) -> Result<()>;

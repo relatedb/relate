@@ -14,8 +14,8 @@ use relate_core::{
 };
 use relate_executor::{CsvPolicy, Graph, PatternEngine};
 use relate_storage::{
-    open_store_for_mode, parse_uri_opening_mode, CodecOpenConfig, SnapshotCodecKind, StoreTarget,
-    Vfs, Wal,
+    open_store_for_mode_with_reverse_maps, parse_uri_opening_mode, CodecOpenConfig,
+    SnapshotCodecKind, StoreTarget, Vfs, Wal,
 };
 
 use super::commit_timing::commit_timing_env;
@@ -63,12 +63,17 @@ pub(crate) fn open_store_screened(
     wal_payload_limit: u64,
     admission: &relate_storage::OpenAdmission,
 ) -> Result<ScreenedOpen> {
-    let opened = open_store_for_mode(
+    // ADR-1061: fixed read-only opens (`ReadOnly`, `Ephemeral`) omit declared
+    // index reverse maps unless the diagnostic off-switch asks to keep them.
+    let omit_reverse_maps =
+        mode.is_fixed_read_only() && !crate::open_config::resolve_keep_readonly_reverse_maps()?;
+    let opened = open_store_for_mode_with_reverse_maps(
         target,
         mode.storage_mode(),
         wal_payload_limit,
         &mut report_trimmed_tail,
         admission,
+        omit_reverse_maps,
     )?
     .store;
     ontology::validate_stored_document(opened.ontology.as_deref())?;

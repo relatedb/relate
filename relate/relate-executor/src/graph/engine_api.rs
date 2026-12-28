@@ -110,6 +110,9 @@ impl GraphImport for Graph {
     fn apply_replayed_redo(&self, ops: Vec<RedoOp>, commit_ts: u64) -> Result<()> {
         Graph::apply_replayed_redo(self, ops, commit_ts)
     }
+    fn set_omit_index_reverse_maps(&self, omit: bool) {
+        Graph::set_omit_index_reverse_maps(self, omit)
+    }
     fn rebuild_indexes(&self) {
         Graph::rebuild_indexes(self)
     }

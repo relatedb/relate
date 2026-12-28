@@ -66,9 +66,9 @@ pub use open::{
 };
 #[doc(hidden)]
 pub use open::{
-    open_store_for_mode, open_store_notifying, open_store_readonly_with_ontology,
-    open_store_with_report, open_writer_wal_notifying, OpenAdmission, OpenReport, OpenedStore,
-    ReadonlyStore,
+    open_store_for_mode, open_store_for_mode_with_reverse_maps, open_store_notifying,
+    open_store_readonly_with_ontology, open_store_with_report, open_writer_wal_notifying,
+    OpenAdmission, OpenReport, OpenedStore, ReadonlyStore,
 };
 /// The preview-feature set type [`StoreConfig::preview`] returns —
 /// re-exported so the declaration's type is nameable where the config

@@ -794,6 +794,13 @@ impl Database {
         self.inner.write_role.is_read_only()
     }
 
+    /// Total entries currently held across all declared `RANGE` and `TEXT`
+    /// index reverse maps (ADR-1061 diagnostic / differential test probe).
+    #[doc(hidden)]
+    pub fn declared_reverse_map_entries(&self) -> usize {
+        self.inner.graph.declared_reverse_map_entries()
+    }
+
     /// Whether this handle was opened [`OpenMode::Follow`] (ADR-0440).
     /// A `Writable` open is already the writer and `promote` on it is a
     /// no-op; after `demote` that same handle can `promote` again. A

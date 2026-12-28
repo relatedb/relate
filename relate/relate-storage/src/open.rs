@@ -219,11 +219,20 @@ pub fn open_store_readonly_with_ontology<G: SnapshotGraph>(
     payload_cap: u64,
     admission: &OpenAdmission,
 ) -> Result<ReadonlyStore<G>> {
+    open_store_readonly_with_index_policy(target, payload_cap, admission, false)
+}
+
+fn open_store_readonly_with_index_policy<G: SnapshotGraph>(
+    target: &StoreTarget,
+    payload_cap: u64,
+    admission: &OpenAdmission,
+    omit_index_reverse_maps: bool,
+) -> Result<ReadonlyStore<G>> {
     const ATTEMPTS: u32 = 8;
     let mut last_err = None;
     for attempt in 0..ATTEMPTS {
         let before = manifest_stamp(target)?;
-        match open_store_readonly_once(target, payload_cap, admission) {
+        match open_store_readonly_once(target, payload_cap, admission, omit_index_reverse_maps) {
             Ok(opened) => {
                 let after = manifest_stamp(target)?;
                 if before == after {
@@ -261,9 +270,30 @@ pub fn open_store_for_mode<G: SnapshotGraph + relate_engine_api::CheckpointDirty
     on_trim: &mut dyn FnMut(&crate::TrimmedTail),
     admission: &OpenAdmission,
 ) -> Result<OpenedStore<G>> {
+    open_store_for_mode_with_reverse_maps(target, mode, payload_cap, on_trim, admission, false)
+}
+
+/// [`open_store_for_mode`] carrying ADR-1061's fixed-read-only reverse-map
+/// omission flag into the read-only load's index rebuild.
+#[doc(hidden)]
+pub fn open_store_for_mode_with_reverse_maps<
+    G: SnapshotGraph + relate_engine_api::CheckpointDirtyMarks,
+>(
+    target: &StoreTarget,
+    mode: crate::OpenMode,
+    payload_cap: u64,
+    on_trim: &mut dyn FnMut(&crate::TrimmedTail),
+    admission: &OpenAdmission,
+    omit_index_reverse_maps: bool,
+) -> Result<OpenedStore<G>> {
     match mode {
         crate::OpenMode::ReadOnly => Ok(OpenedStore {
-            store: open_store_readonly_with_ontology(target, payload_cap, admission)?,
+            store: open_store_readonly_with_index_policy(
+                target,
+                payload_cap,
+                admission,
+                omit_index_reverse_maps,
+            )?,
             report: OpenReport::default(),
         }),
         crate::OpenMode::OpenOrCreate
@@ -324,6 +354,7 @@ fn open_store_readonly_once<G: SnapshotGraph>(
     target: &StoreTarget,
     payload_cap: u64,
     admission: &OpenAdmission,
+    omit_index_reverse_maps: bool,
 ) -> Result<ReadonlyStore<G>> {
     let LoadedOpen {
         snapshot:
@@ -351,7 +382,14 @@ fn open_store_readonly_once<G: SnapshotGraph>(
     // (`folder::finish_open` runs its guard before any deferred
     // action); the classic codecs admit every replay.
     finish_open(target, codec::OpenTail::over(&wal, checkpoint_lsn, None))?;
-    let ontology = replay_after_ontology(target, &graph, &wal, checkpoint_lsn, ontology)?;
+    let ontology = replay_after_ontology(
+        target,
+        &graph,
+        &wal,
+        checkpoint_lsn,
+        ontology,
+        omit_index_reverse_maps,
+    )?;
     Ok(ReadonlyStore {
         graph,
         wal,
@@ -491,7 +529,7 @@ pub fn open_store_notifying<G: SnapshotGraph + relate_engine_api::CheckpointDirt
         target,
         codec::OpenTail::over(&wal, checkpoint_lsn, deferred),
     )?;
-    let ontology = replay_after_ontology(target, &graph, &wal, checkpoint_lsn, ontology)?;
+    let ontology = replay_after_ontology(target, &graph, &wal, checkpoint_lsn, ontology, false)?;
     let mut report = OpenReport {
         migrations: version::MigrationReport::default(),
         trimmed_tails,
@@ -601,7 +639,7 @@ fn replay_after(
     wal: &Wal,
     checkpoint_lsn: u64,
 ) -> Result<()> {
-    replay_after_ontology(target, graph, wal, checkpoint_lsn, None).map(|_| ())
+    replay_after_ontology(target, graph, wal, checkpoint_lsn, None, false).map(|_| ())
 }
 
 /// [`replay_after`] plus the store-level ontology state (ADR-0120 §1/§3):
@@ -617,6 +655,7 @@ fn replay_after_ontology(
     wal: &Wal,
     checkpoint_lsn: u64,
     snapshot: Option<String>,
+    omit_index_reverse_maps: bool,
 ) -> Result<Option<String>> {
     let mut ontology = snapshot;
     wal.for_each_after(checkpoint_lsn, |rec| {
@@ -644,6 +683,9 @@ fn replay_after_ontology(
     // (`live_node_count`) materializes and sorts the node-id list this call
     // walks anyway. The rebuild over an empty graph is a clear plus an empty
     // refill.
+    if omit_index_reverse_maps {
+        graph.set_omit_index_reverse_maps(true);
+    }
     graph.rebuild_indexes();
     Ok(ontology)
 }
