@@ -24,19 +24,20 @@
     <dependencies>
       <!-- The driver pulls reactor-core 3.6.x, which carries GHSA-5jp2-w3vg-5w3x
            and GHSA-p9xf-3946-vr35 (Flux.bufferTimeout / windowTimeout hangs);
-           the 3.5-3.7 lines have no fix, 3.8.7 is the first fixed release. The
+           the 3.5-3.7 lines have no fix, 3.8.7 is the first fixed release, so the
+           pin stays at or above it. The
            smoke drives the blocking API, not Flux operators. -->
       <dependency>
         <groupId>io.projectreactor</groupId>
         <artifactId>reactor-core</artifactId>
-        <version>3.8.7</version>
+        <version>3.9.1</version>
       </dependency>
     </dependencies>
   </dependencyManagement>
 
   <dependencies>
     <!-- The official Java driver, pinned to the same driver line as the Go
-         smoke's v5.28.5: 5.x negotiates down to Bolt 4.4 — Relate's
+         smoke's v5.x: 5.x negotiates down to Bolt 4.4 — Relate's
          only protocol version. -->
     <dependency>
       <groupId>org.neo4j.driver</groupId>
@@ -50,7 +51,7 @@
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>exec-maven-plugin</artifactId>
-        <version>3.1.0</version>
+        <version>3.8.0</version>
         <configuration>
           <mainClass>com.relate.smoke.JavaDriverSmoke</mainClass>
         </configuration>

@@ -96,7 +96,7 @@
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-enforcer-plugin</artifactId>
-          <version>3.7.0</version>
+          <version>3.8.0</version>
         </plugin>
       </plugins>
     </pluginManagement>
@@ -145,13 +145,13 @@
       </plugin>
       <!-- The docs/api/java examples compile with the tests; PackagedJarIT
            runs BundledNative from them against the built jars.
-           Held at 3.6.2, the version this build was verified with. Newer
-           releases need Maven 3.9.0 (as surefire/failsafe 3.7 do), which the
-           polyglot image now ships, so this pin may move freely. -->
+           Pinned to the version in the element below, the one this build was
+           verified with. Newer releases need Maven 3.9.0 (as surefire/failsafe 3.7 do), which the
+           polyglot image now ships, so the pin may move freely. -->
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>build-helper-maven-plugin</artifactId>
-        <version>3.6.2</version>
+        <version>3.9.0</version>
         <executions>
           <execution>
             <id>docs-examples</id>
