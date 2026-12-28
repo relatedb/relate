@@ -150,8 +150,16 @@ fn a_sealed_part_locates_dense_and_gapped_groups() {
     assert_eq!(table.group_ids(0).unwrap(), vec![0, 2]);
     let values = table.read_group("age", 1).unwrap();
     assert_eq!(values, vec![None, Some(Value::Int(50))]);
-    let span = table.read_span("score", 1, 0, 2).unwrap();
-    assert_eq!(span, vec![Some(Value::Float(3.5)), Some(Value::Float(5.5))]);
+    let cells = table
+        .cells_at(
+            &table.leaf_array(1, 1).unwrap().expect("score's chunk"),
+            &[0, 1],
+        )
+        .unwrap();
+    assert_eq!(
+        cells,
+        vec![Some(Value::Float(3.5)), Some(Value::Float(5.5))]
+    );
 }
 
 #[test]
@@ -371,13 +379,17 @@ fn the_charge_drain_answers_each_retained_growth_once() {
         "an unchanged store's drain is the gate's zero"
     );
 
-    // A decode fills the bounded cache: the next drain answers exactly the
-    // growth once, and the gate closes again.
+    // A read fills the bounded leaf cache (one chunk per touched group): the
+    // next drain answers exactly the growth once, and the gate closes again.
     let kid = relate_names::PropKeyId::from_raw(0);
     store.slice(4, &ids, kid).unwrap().expect("the age column");
-    assert_eq!(store.pushdown_counters().decoded_groups, 3);
+    assert_eq!(
+        store.counters().chunk_decodes,
+        3,
+        "one chunk read per touched group"
+    );
     let growth = store.take_pending_charge();
-    assert!(growth > 0, "the decoded groups grew the retained bytes");
+    assert!(growth > 0, "the decoded chunks grew the retained bytes");
     assert_eq!(
         store.take_pending_charge(),
         0,
@@ -671,4 +683,54 @@ fn a_key_missing_from_one_part_is_not_claimed() {
     let rows = store.read_rows(9, &[0], &[key("age")]).unwrap();
     assert!(!rows[0].served, "an unshared key is never served");
     assert_eq!(store.parts(), 2);
+}
+
+/// The cell read (ADR-0734's batch read): one chunk read per touched group
+/// and only the requested rows' cells materialized — never a whole-group
+/// column — with the writer's narrowed integer width widened back to `Int`,
+/// and a row order the batch chose rather than the group's.
+#[test]
+fn the_cell_read_materializes_only_the_requested_cells() {
+    // 24 ids over three 8-row groups; the writer narrows the small `age`
+    // values into a bit-packed width, so the cells prove the widening.
+    let ids: Vec<i64> = (0..24).collect();
+    let source = ColumnSource::new(vec![table(&ids, &age_score(&ids), 8)], 1 << 20, 1);
+
+    // Group 0's rows 5 and 1 (out of order), group 2's row 0 — the members a
+    // scattered batch buckets together.
+    let parts = source.snapshot();
+    let cells = source
+        .group_cells(
+            &parts,
+            0,
+            0,
+            super::column_source::GroupColumn::Key(0, "age"),
+            &[1, 5],
+        )
+        .unwrap()
+        .expect("the part carries age");
+    assert_eq!(
+        cells,
+        vec![Some(Value::Int(10)), Some(Value::Int(50))],
+        "the requested cells, widened to Int"
+    );
+    let cells = source
+        .group_cells(
+            &parts,
+            0,
+            2,
+            super::column_source::GroupColumn::Key(0, "age"),
+            &[0],
+        )
+        .unwrap()
+        .expect("the part carries age");
+    assert_eq!(cells, vec![Some(Value::Int(160))]);
+
+    // Two groups touched, two chunk reads — never one per requested id.
+    assert_eq!(source.counters().chunk_decodes, 2);
+    assert_eq!(
+        source.counters().decoded_cells,
+        3,
+        "three cells, not the groups' rows"
+    );
 }

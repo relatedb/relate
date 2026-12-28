@@ -1,10 +1,12 @@
 //! The store-on `id(n)` batch read (ADR-0734): the shape the A/B harness's
 //! `batch_in_*` and `batch_range` probes measure — `MATCH (n) WHERE id(n) IN
 //! [...]` / `id(n) >= .. AND id(n) < ..` feeding a zero-hop aggregate
-//! (`count(n.key)`). The aggregate reads each touched row group once through the
-//! store's typed gather — one decode per group, never a point cell per id — and
-//! answers store-on exactly as store-off over duplicate, unsorted, gapped,
-//! other-label, missing and overlay-shadowed ids.
+//! (`count(n.key)`). The aggregate reads each touched row group's chunk once
+//! and materializes only the requested ids' cells — never a group column, never
+//! a point cell per id — and answers store-on exactly as store-off over
+//! duplicate, unsorted, gapped, other-label, missing and overlay-shadowed ids.
+//! The counter pairs pin both bounds: `chunk_decodes` is the touched groups,
+//! `decoded_cells` the requested (id, key) cells.
 //!
 //! A child of the parity binary: the store-off oracle is a second open in the
 //! same process, which must stay its own binary for the preview-Once rule. The
@@ -41,17 +43,24 @@ fn drain() {
 }
 
 /// One store-on statement's rendered answer, the point cells it read, and its
-/// `chunk_decodes` delta — the counter probe the fix is judged by.
-fn counted(conn: &mut Connection, db: &Database, statement: &str) -> (Vec<Vec<String>>, u64, i64) {
+/// `chunk_decodes` and `decoded_cells` deltas — the counter probe the fix is
+/// judged by: one chunk read per touched group, and only the requested cells
+/// materialized.
+fn counted(
+    conn: &mut Connection,
+    db: &Database,
+    statement: &str,
+) -> (Vec<Vec<String>>, u64, i64, i64) {
     drain();
     let before = db
         .vortex_store_counters()
-        .expect("the store-on side carries counters")
-        .chunk_decodes;
+        .expect("the store-on side carries counters");
     let answer = rows(conn, statement);
     let point_reads = relate_executor::take_vortex_point_reads();
-    let after = db.vortex_store_counters().unwrap().chunk_decodes;
-    (answer, point_reads, i64::try_from(after - before).unwrap())
+    let after = db.vortex_store_counters().unwrap();
+    let decodes = i64::try_from(after.chunk_decodes - before.chunk_decodes).unwrap();
+    let cells = i64::try_from(after.decoded_cells - before.decoded_cells).unwrap();
+    (answer, point_reads, decodes, cells)
 }
 
 /// A batch `IN` of mixed ids — unsorted, a duplicate, a gap, a missing id and
@@ -79,7 +88,7 @@ fn store_on_batch_in_reads_one_decode_per_group() {
 
     // Pinned single-threaded so the serial batch lane runs and the decode count
     // is deterministic rather than split across MVCC workers.
-    let (answer, point_reads, decodes) =
+    let (answer, point_reads, decodes, cells) =
         with_query_threads(1, || counted(&mut on_conn, &on, &statement));
     assert_eq!(
         answer,
@@ -92,10 +101,10 @@ fn store_on_batch_in_reads_one_decode_per_group() {
         "store-on matches store-off"
     );
     assert_eq!(point_reads, 0, "no store point cell is read");
-    assert_eq!(
-        decodes, GROUPS,
-        "exactly one group decode per touched group"
-    );
+    assert_eq!(decodes, GROUPS, "exactly one group read per touched group");
+    // The duplicate id collapses in the serve and the missing id is no row, so
+    // six ids reach the read: one cell each, never the groups' 1000-row counts.
+    assert_eq!(cells, 6, "one cell per served id, never a group's rows");
 }
 
 /// The same batch `IN` over ids a committed update and a committed delete
@@ -136,7 +145,7 @@ fn store_on_batch_in_shadowed_ids_read_one_decode_per_group() {
             .unwrap();
     }
 
-    let (answer, point_reads, decodes) =
+    let (answer, point_reads, decodes, cells) =
         with_query_threads(1, || counted(&mut on_conn, &on, &statement));
     // ids 3, 1500 and 2500 answer a non-null key; id 7 is the tombstone.
     assert_eq!(
@@ -152,8 +161,10 @@ fn store_on_batch_in_shadowed_ids_read_one_decode_per_group() {
     assert_eq!(point_reads, 0, "no store point cell is read");
     assert_eq!(
         decodes, COLD_GROUPS,
-        "one decode per group holding an unchanged row, never one per id"
+        "one chunk read per group holding an unchanged row, never one per id"
     );
+    // The deleted id is no served row; the three live ids each cost one cell.
+    assert_eq!(cells, 3, "one cell per served id, never a group's rows");
 }
 
 /// A contiguous id range (`id(n) >= .. AND id(n) < ..`) over the same aggregate
@@ -176,14 +187,15 @@ fn store_on_batch_range_reads_one_decode_per_group() {
     let mut off = off.connect().unwrap();
     let mut on_conn = on.connect().unwrap();
 
-    let (answer, point_reads, decodes) =
+    let (answer, point_reads, decodes, cells) =
         with_query_threads(1, || counted(&mut on_conn, &on, RANGE));
     assert_eq!(answer, vec![vec!["2000".to_string()]]);
     assert_eq!(rows(&mut off, RANGE), answer, "store-on matches store-off");
     assert_eq!(point_reads, 0, "no store point cell is read");
+    assert_eq!(decodes, GROUPS, "exactly one group read per touched group");
     assert_eq!(
-        decodes, GROUPS,
-        "exactly one group decode per touched group"
+        cells, 2000,
+        "one cell per requested id, never a group's rows"
     );
 }
 
@@ -291,7 +303,7 @@ fn store_on_or_served_ids_keep_the_id_range() {
 
     // The union-served answer costs no store point cell: the 20 bounded ids read
     // as one batch, never one property read per id.
-    let (answer, point_reads, _decodes) =
+    let (answer, point_reads, _decodes, _cells) =
         with_query_threads(1, || counted(&mut on, &on_db, OR_SHAPE));
     assert_eq!(answer, vec![vec!["20".to_string()]]);
     assert_eq!(point_reads, 0, "no store point cell is read");
@@ -414,4 +426,137 @@ fn store_on_batch_in_matches_store_off_across_shapes() {
     for conn in [&mut off, &mut on] {
         conn.rollback().unwrap();
     }
+}
+
+/// The A/B harness's scattered batch shape: 200 ids spread across all four
+/// of a 4000-node checkpoint's 1000-row groups answer one chunk read per
+/// touched group and exactly one materialized cell per requested id — the
+/// bound the lane's `batch_in_100`/`batch_in_1000` probes judge, where the
+/// whole-group decode this replaced materialized 4000 cells.
+#[test]
+fn store_on_scattered_batch_in_materializes_only_the_requested_cells() {
+    let _exclusive = exclusive();
+    const SHAPE_SEED: &str = "UNWIND range(0, 3999) AS i CREATE (:Item {key: i, grp: i % 10})";
+    const GROUPS: i64 = 4;
+    const IDS: usize = 200;
+    let ids: Vec<i64> = (0..IDS as i64)
+        .map(|i| i * 3999 / (IDS as i64 - 1))
+        .collect();
+    let list = ids
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let statement = format!("MATCH (n) WHERE id(n) IN [{list}] RETURN count(n.key) AS v");
+
+    let (_off_dir, off) = seeded_store(OpenOptions::default(), SHAPE_SEED);
+    let (_on_dir, on) =
+        relate_executor::with_column_group_rows(1000, || seeded_store(store_on(), SHAPE_SEED));
+    assert!(
+        on.vortex_parts() >= 1,
+        "the store-on side restores the part"
+    );
+    let mut off = off.connect().unwrap();
+    let mut on_conn = on.connect().unwrap();
+
+    let (answer, point_reads, decodes, cells) =
+        with_query_threads(1, || counted(&mut on_conn, &on, &statement));
+    assert_eq!(answer, vec![vec![IDS.to_string()]]);
+    assert_eq!(
+        rows(&mut off, &statement),
+        answer,
+        "store-on matches store-off"
+    );
+    assert_eq!(point_reads, 0, "no store point cell is read");
+    assert_eq!(
+        decodes, GROUPS,
+        "one chunk read per touched group, never one per id"
+    );
+    assert_eq!(
+        cells, IDS as i64,
+        "one materialized cell per requested id, never the groups' rows"
+    );
+}
+
+/// `properties(n)` over a scattered id list: each carried key's chunk is read
+/// once per touched group and only the requested rows' cells materialize —
+/// the whole-node batch's share of the same bound.
+#[test]
+fn store_on_whole_node_batch_materializes_only_the_requested_cells() {
+    let _exclusive = exclusive();
+    const SHAPE_SEED: &str = "UNWIND range(0, 3999) AS i CREATE (:Item {key: i, grp: i % 10})";
+    // Both promoted keys (`key`, `grp`) are carried, so one id costs two cells.
+    const CARRIED: i64 = 2;
+    const GROUPS: i64 = 4;
+    const IDS: usize = 200;
+    let ids: Vec<i64> = (0..IDS as i64)
+        .map(|i| i * 3999 / (IDS as i64 - 1))
+        .collect();
+    // The list the read crosses: reversed (unsorted), with the first id repeated
+    // (a duplicate) and an id no node holds (a gap) — the served set is the
+    // same 200 nodes the sorted list names.
+    let mut listed: Vec<i64> = ids.iter().rev().copied().collect();
+    listed.push(ids[0]);
+    listed.push(999_999);
+    let list = listed
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let statement =
+        format!("MATCH (n) WHERE id(n) IN [{list}] RETURN properties(n) AS p ORDER BY id(n)");
+
+    let (_off_dir, off) = seeded_store(OpenOptions::default(), SHAPE_SEED);
+    let (_on_dir, on) =
+        relate_executor::with_column_group_rows(1000, || seeded_store(store_on(), SHAPE_SEED));
+    assert!(
+        on.vortex_parts() >= 1,
+        "the store-on side restores the part"
+    );
+    let mut off = off.connect().unwrap();
+    let mut on_conn = on.connect().unwrap();
+
+    // `properties(n)` asks the whole node twice: the chunk prefetch, and the
+    // `properties()` evaluator's per-row whole-node read, which resolves the
+    // node directly rather than from the prefetch map. Both stay bounded by
+    // the ids — never by the groups' row counts.
+    let (answer, point_reads, decodes, cells) =
+        with_query_threads(1, || counted(&mut on_conn, &on, &statement));
+    assert_eq!(answer.len(), IDS, "every requested node answers its map");
+    assert_eq!(
+        rows(&mut off, &statement),
+        answer,
+        "store-on matches store-off"
+    );
+    assert_eq!(point_reads, 0, "no store point cell is read");
+    assert_eq!(
+        decodes,
+        GROUPS * CARRIED,
+        "one chunk read per (touched group, carried key)"
+    );
+    assert_eq!(
+        cells,
+        IDS as i64 * CARRIED * 2,
+        "the prefetch and the per-row read each materialize one cell per (id, key)"
+    );
+
+    // `RETURN n` reads the whole node through the prefetch alone: the chunks
+    // the statement above decoded answer warm, and one cell per (id, key)
+    // materializes.
+    let node_statement = format!("MATCH (n) WHERE id(n) IN [{list}] RETURN n AS p");
+    let (answer, point_reads, decodes, cells) =
+        with_query_threads(1, || counted(&mut on_conn, &on, &node_statement));
+    assert_eq!(answer.len(), IDS, "every requested node answers");
+    assert_eq!(
+        rows(&mut off, &node_statement),
+        answer,
+        "store-on matches store-off"
+    );
+    assert_eq!(point_reads, 0, "no store point cell is read");
+    assert_eq!(decodes, 0, "the chunks the read above decoded answer warm");
+    assert_eq!(
+        cells,
+        IDS as i64 * CARRIED,
+        "one materialized cell per (requested id, carried key)"
+    );
 }

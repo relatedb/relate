@@ -491,7 +491,8 @@ impl ExecGraph<'_> {
                 return Ok(());
             };
             // The batch-first shape: the attached store answers the whole
-            // chunk as one typed column where it can; a decline or an
+            // chunk as one values-only column (each touched group's chunk
+            // read once, only the requested cells decoded); a decline or an
             // absent store falls to the compact records, which answer the
             // chunk under ONE read guard (`Graph::read_rows`) — a guard per
             // row is what the point path costs, and a whole chunk must not
@@ -499,38 +500,24 @@ impl ExecGraph<'_> {
             // population).
             let store = self.resolved_store().map(|store| store.as_ref());
             let ts = self.snapshot_ts();
-            match store {
-                Some(store) if store.carries(kid) => {
-                    // A single-id read is a point read: the lean cold leaf
-                    // read answers one cell without decoding its whole row
-                    // group, which a one-row gather would (the point-probe
-                    // shape).
-                    if ids.len() == 1 {
-                        out[0] = store.point(ts, ids[0], kid)?;
-                        return Ok(());
+            if let Some(store) = store.filter(|store| store.carries(kid)) {
+                if let Some(column) = store.slice(ts, ids, kid)? {
+                    for (i, slot) in out.iter_mut().enumerate() {
+                        *slot = match column.value_at(i) {
+                            Value::Null => None,
+                            value => Some(value),
+                        };
                     }
-                    if let Some(column) = store.slice(ts, ids, kid)? {
-                        for (i, slot) in out.iter_mut().enumerate() {
-                            *slot = match column.value_at(i) {
-                                Value::Null => None,
-                                value => Some(value),
-                            };
-                        }
-                        return Ok(());
-                    }
-                    // The store's batched row read answers where the typed
-                    // column declined (a committed delta overlay): one row
-                    // group read per touched group, the delta's versions
-                    // merged per row — a point read per id would decode its
-                    // row group per candidate.
-                    self.base
-                        .point_batch_through(Some(store), ts, ids, kid, out)?;
+                    return Ok(());
                 }
-                // The compact records answer the chunk under one read guard,
-                // the key's record position carried from row to row — the
-                // store-off batch read the store-free engine always ran.
-                _ => self.base.point_batch_through(None, ts, ids, kid, out)?,
             }
+            // The store's batched row read answers where the values-only
+            // column declined (a committed delta overlay, an id outside the
+            // store's parts): one row group read per touched group, the
+            // delta's versions merged per row — a point read per id would
+            // decode its row group per candidate. An absent store and an
+            // uncarried key read the compact records the same way.
+            self.base.point_batch_through(store, ts, ids, kid, out)?;
             Ok(())
         });
         // The batch's decode growth lands on the statement's store charge

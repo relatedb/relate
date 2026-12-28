@@ -287,22 +287,6 @@ impl RowGroupTable {
         &self.session
     }
 
-    /// One row group's `column` over the rows `first_row..+rows` — the
-    /// batched projection's one decode of the span a batch's ids cover, so a
-    /// 1000-id batch reads 1000 rows, never the group's full 8192. The span
-    /// is always inside the group (the caller's located rows), so the
-    /// expected-count check in [`Self::decode_range`] is the guard.
-    pub(super) fn read_span(
-        &self,
-        column: &str,
-        group: usize,
-        first_row: usize,
-        rows: usize,
-    ) -> Result<Vec<Option<Value>>> {
-        let start = (self.group_meta(group)?.first_row + first_row) as u64;
-        self.decode_range(column, start..start + rows as u64, rows)
-    }
-
     /// `column`'s prepared single-column projection, bound and optimized on
     /// first use and cached for every later read (ADR-0734's row-read item).
     fn column_projection(&self, column: &str) -> Result<BoundExpression> {
@@ -345,23 +329,47 @@ impl RowGroupTable {
         Ok(values)
     }
 
-    /// One projected column array's cells, decoded through the execution
-    /// context: the one decode loop the group, row and whole-row reads share.
+    /// One projected column array's cells at `rows` (absolute rows inside
+    /// `field`, ascending): the one decode loop the group, span and batch
+    /// reads share, so a read materializes exactly the rows it names.
+    pub(in crate::graph::vortex_store) fn cells_at(
+        &self,
+        field: &vortex::array::ArrayRef,
+        rows: &[usize],
+    ) -> Result<Vec<Option<Value>>> {
+        let mut values = Vec::with_capacity(rows.len());
+        let mut wanted = rows.iter().copied().peekable();
+        let mut base = 0usize;
+        for chunk in chunks(field) {
+            let end = base + chunk.len();
+            if wanted.peek().is_none() {
+                break;
+            }
+            let mut ctx = self.session.create_execution_ctx();
+            let mut probe = chunk.repeated_probe();
+            while let Some(&row) = wanted.peek() {
+                if row >= end {
+                    break;
+                }
+                let scalar = probe
+                    .execute_scalar(row - base, &mut ctx)
+                    .map_err(vortex_error)?;
+                values.push(scalar_value(&scalar)?);
+                wanted.next();
+            }
+            base = end;
+        }
+        Ok(values)
+    }
+
+    /// The whole array's cells, in row order.
     fn decode_field(
         &self,
         field: &vortex::array::ArrayRef,
         expected: usize,
     ) -> Result<Vec<Option<Value>>> {
-        let mut values = Vec::with_capacity(expected);
-        for chunk in chunks(field) {
-            let mut ctx = self.session.create_execution_ctx();
-            let mut probe = chunk.repeated_probe();
-            for row in 0..chunk.len() {
-                let scalar = probe.execute_scalar(row, &mut ctx).map_err(vortex_error)?;
-                values.push(scalar_value(&scalar)?);
-            }
-        }
-        Ok(values)
+        let rows: Vec<usize> = (0..expected).collect();
+        self.cells_at(field, &rows)
     }
 
     /// The per-group zone (min, max, null count) for `column`, read from the
@@ -463,13 +471,25 @@ fn seal(
 }
 
 /// A decoded scalar as an engine value: `None` is the absent cell, and the
-/// label list decodes as a `Value::List` of strings.
+/// label list decodes as a `Value::List` of strings. The writer narrows an
+/// integer or float column into its compressed physical width (a bit-packed
+/// `U16`, a FastLanes integer, a `F32`), so every primitive width is widened
+/// to the engine's `Int`/`Float` — the same lossless widening the typed
+/// column decode applies (`read_ints`/`read_floats` in `column.rs`).
 fn scalar_value(scalar: &Scalar) -> Result<Option<Value>> {
     match scalar.value() {
         None => Ok(None),
         Some(ScalarValue::Bool(flag)) => Ok(Some(Value::Bool(*flag))),
         Some(ScalarValue::Primitive(PValue::I64(v))) => Ok(Some(Value::Int(*v))),
+        Some(ScalarValue::Primitive(PValue::I32(v))) => Ok(Some(Value::Int(*v as i64))),
+        Some(ScalarValue::Primitive(PValue::I16(v))) => Ok(Some(Value::Int(*v as i64))),
+        Some(ScalarValue::Primitive(PValue::I8(v))) => Ok(Some(Value::Int(*v as i64))),
+        Some(ScalarValue::Primitive(PValue::U64(v))) => Ok(Some(Value::Int(*v as i64))),
+        Some(ScalarValue::Primitive(PValue::U32(v))) => Ok(Some(Value::Int(*v as i64))),
+        Some(ScalarValue::Primitive(PValue::U16(v))) => Ok(Some(Value::Int(*v as i64))),
+        Some(ScalarValue::Primitive(PValue::U8(v))) => Ok(Some(Value::Int(*v as i64))),
         Some(ScalarValue::Primitive(PValue::F64(v))) => Ok(Some(Value::Float(*v))),
+        Some(ScalarValue::Primitive(PValue::F32(v))) => Ok(Some(Value::Float(f64::from(*v)))),
         Some(ScalarValue::Utf8(text)) => {
             Ok(Some(Value::String(std::sync::Arc::from(text.as_str()))))
         }

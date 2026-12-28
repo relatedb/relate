@@ -4,7 +4,10 @@
 //! pass resolves every id to its `(part, group)` and row — ascending ids walk
 //! a running group cursor with dense (`id - id_min`) offsets — and the gather
 //! then reads the decoded typed buffers directly, never a typed -> `Value` ->
-//! typed round trip.
+//! typed round trip. The values-only shape ([`ColumnSource::chunk_values`])
+//! instead reads each touched group's chunk once and materializes only the
+//! requested cells, so the aggregate and row-fill reads cost the ids, not the
+//! groups' rows.
 
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -35,6 +38,45 @@ impl ColumnSource {
         key: &str,
     ) -> Result<Option<Column>> {
         self.gather_column(ids, GroupColumn::Key(kid, key))
+    }
+
+    /// One promoted key's cells for `ids` in order — the values-only batch
+    /// read (`PropStore::slice`, the aggregate and row-fill shape): each
+    /// touched group's chunk array is read once and only the requested rows'
+    /// cells decoded, so the work is bounded by the ids and the groups they
+    /// touch, never by the groups' row counts. `Ok(None)` when the source
+    /// cannot answer the whole batch (an id it does not hold, or a part where
+    /// `key` is residual), so the caller falls back exactly as the typed
+    /// gather's decline does.
+    pub(in crate::graph::vortex_store) fn chunk_values(
+        &self,
+        ids: &[NodeId],
+        kid: u32,
+        key: &str,
+    ) -> Result<Option<Column>> {
+        let parts = self.snapshot();
+        let located = self.locate(&parts, ids)?;
+        if located.iter().any(Option::is_none) {
+            return Ok(None);
+        }
+        let mut values: Vec<Value> = vec![Value::Null; ids.len()];
+        for ((part, group), mut members) in super::bucket_rows(&located, 0..ids.len()) {
+            // The group's cells read in ascending row order, then scattered
+            // back to each id's position — the batch's order is the caller's.
+            members.sort_unstable_by_key(|&(_, row)| row);
+            let rows: Vec<usize> = members.iter().map(|&(_, row)| row).collect();
+            let Some(cells) =
+                self.group_cells(&parts, part, group, GroupColumn::Key(kid, key), &rows)?
+            else {
+                return Ok(None);
+            };
+            for (&(index, _), cell) in members.iter().zip(cells) {
+                if let Some(cell) = cell {
+                    values[index] = cell;
+                }
+            }
+        }
+        Ok(Some(Column::from_values(&values)))
     }
 
     /// The node label-list column for `ids`, gathered from the decoded group

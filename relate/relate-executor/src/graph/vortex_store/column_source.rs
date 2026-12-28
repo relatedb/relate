@@ -111,8 +111,8 @@ pub(crate) struct ColumnSource {
     /// unchanged store's batch pays one relaxed load and no ledger work.
     charge_dirty: Arc<AtomicBool>,
     /// The store-side read counters ([`super::VortexStoreCounters`]): block
-    /// reader cache hits/misses/evictions, chunk decodes, and single-cell
-    /// reads served by the cursor versus a typed decode.
+    /// reader cache hits/misses/evictions, chunk decodes, and property cells
+    /// decoded — a cursor hit, or a cell read out of a group's chunk array.
     leaf_hits: AtomicU64,
     leaf_misses: AtomicU64,
     leaf_evictions: AtomicU64,
@@ -534,6 +534,75 @@ impl ColumnSource {
         drop(cache);
         parts.note_retained(after as i64 - before as i64);
         Ok(Some(column))
+    }
+
+    /// One group's requested cells of `column`, in `rows` order
+    /// (group-relative, ascending): the group's chunk array through the block
+    /// reader (the shared leaf cache), then only the named rows' scalars — a
+    /// batch materializes its own cells, never the group's row count. A chunk
+    /// the block reader does not answer (a dictionary's separate leaves)
+    /// falls back to the decoded group column, so the answer never depends on
+    /// the encoding. `Ok(None)` when the part does not carry the column.
+    pub(super) fn group_cells(
+        &self,
+        parts: &Parts,
+        part: usize,
+        group: usize,
+        column: GroupColumn<'_>,
+        rows: &[usize],
+    ) -> Result<Option<Vec<Option<Value>>>> {
+        match column {
+            GroupColumn::Key(kid, key) => self.key_cells(parts, part, kid, key, group, rows),
+            // The label list is a part-wide row-built column, not a promoted
+            // chunk: its decoded group column answers, indexed per cell.
+            GroupColumn::Labels => {
+                let Some(column) = self.labels_column_in(parts, part, group)? else {
+                    return Ok(None);
+                };
+                Ok(Some(
+                    rows.iter()
+                        .map(|&row| present(column.value_at(row)))
+                        .collect(),
+                ))
+            }
+        }
+    }
+
+    /// [`Self::group_cells`] for one promoted key: the group's serialized
+    /// chunk array decoded once (cached), then the requested rows' scalars.
+    fn key_cells(
+        &self,
+        parts: &Parts,
+        part: usize,
+        kid: u32,
+        key: &str,
+        group: usize,
+        rows: &[usize],
+    ) -> Result<Option<Vec<Option<Value>>>> {
+        let table = part_table(&parts.tables, part)?;
+        let Some(index) = table.column_index(key) else {
+            return Ok(None);
+        };
+        let Some(array) = self.block_array(parts, index, part, group)? else {
+            // A chunk that is not one serialized array: the decoded group
+            // column answers, still read at the requested cells alone.
+            let Some(column) = self.key_column_in(parts, part, kid, key, group)? else {
+                return Ok(None);
+            };
+            return Ok(Some(
+                rows.iter()
+                    .map(|&row| present(column.value_at(row)))
+                    .collect(),
+            ));
+        };
+        // The leaf the block reader answered is the one that places the group
+        // inside its chunk, exactly as the encoded-array read takes it.
+        let base = table.leaf_offset(index, group).unwrap_or(0);
+        let absolute: Vec<usize> = rows.iter().map(|&row| base + row).collect();
+        let cells = table.cells_at(&array, &absolute)?;
+        self.decoded_cells
+            .fetch_add(cells.len() as u64, AtomicOrdering::Relaxed);
+        Ok(Some(cells))
     }
 
     /// One promoted key's **encoded** group array: the block reader's chunk
