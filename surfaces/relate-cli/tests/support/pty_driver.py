@@ -18,6 +18,7 @@ import errno
 import fcntl
 import os
 import pty
+import re
 import select
 import signal
 import struct
@@ -179,6 +180,26 @@ def cleanup(pid: int, fd: int) -> None:
 def prompt_ready(data: bytes) -> bool:
     """The default readiness check: a ``> `` prompt has been printed."""
     return b"> " in data
+
+
+# The editor draws its prompt inside a synchronized update that ends with
+# ``ESC[?2026l``, after it has put the terminal in raw mode and enabled
+# bracketed paste: the point from which a typed line is read, not lost.
+_PROMPT_DRAWN = re.compile(rb"> \r\x1b\[\d+C\x1b\[\?2026l$")
+
+
+def prompt_drawn(data: bytes) -> bool:
+    """True when the transcript ends with a fully drawn prompt."""
+    return _PROMPT_DRAWN.search(data) is not None
+
+
+def then_prompt(pred: Pred) -> Pred:
+    """``pred`` and then the editor is ready for the next line. A driver that
+    returns on a command's output and types at once can beat the editor: the
+    line reaches the terminal before it is in raw mode, is echoed by the tty
+    instead of the editor, and the input flush that comes with entering raw
+    mode may drop what is typed while the command still runs."""
+    return lambda data: pred(data) and prompt_drawn(data)
 
 
 @contextmanager

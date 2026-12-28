@@ -22,6 +22,12 @@ def has(pattern: str):
     return lambda blob: rx.search(blob.decode("utf-8", "replace")) is not None
 
 
+def has_ready(pattern: str):
+    """``has(pattern)`` and the editor is drawn and reading again, so the next
+    line sent is never typed ahead of it."""
+    return pty_driver.then_prompt(has(pattern))
+
+
 def send_line(fd: int, line: str) -> None:
     os.write(fd, line.encode() + b"\r")
 
@@ -37,20 +43,20 @@ def main() -> int:
     # Session one.
     with pty_driver.session(binary, args=args) as (fd, _):
         send_line(fd, "RETURN 1 AS a;")
-        pty_driver.expect(fd, has(r"\|\s*1\s*\|"), "the first result")
+        pty_driver.expect(fd, has_ready(r"\|\s*1\s*\|"), "the first result")
         send_line(fd, "RETURN 2 AS b;")
-        pty_driver.expect(fd, has(r"\|\s*2\s*\|"), "the second result")
+        pty_driver.expect(fd, has_ready(r"\|\s*2\s*\|"), "the second result")
         send_line(fd, ".history")
         out = pty_driver.expect(
             fd,
-            has(r"^\s*2  RETURN 2 AS b;"),
+            has_ready(r"^\s*2  RETURN 2 AS b;"),
             "the listing of both entries",
         )
         if not has(r"^\s*1  RETURN 1 AS a;")(out):
             pty_driver.fail("entry 1 is not listed", out)
         # The history command is never an entry: a second listing is unchanged.
         send_line(fd, ".history 9")
-        out = pty_driver.expect(fd, has(r"^\s*2  RETURN 2 AS b;"), "the second listing")
+        out = pty_driver.expect(fd, has_ready(r"^\s*2  RETURN 2 AS b;"), "the second listing")
         if re.search(r"^\s*3  ", out.decode("utf-8", "replace").split(".history 9")[-1], re.M):
             pty_driver.fail("the .history command was recorded", out)
         # Up arrow recalls the last statement; Enter runs it again.
@@ -58,7 +64,9 @@ def main() -> int:
         os.write(fd, b"\x1b[A")
         time.sleep(0.2)
         os.write(fd, b"\r")
-        pty_driver.expect(fd, has(r"\|\s*b\s*\|"), "the recalled statement's header")
+        pty_driver.expect(
+            fd, has_ready(r"\|\s*b\s*\|"), "the recalled statement's header"
+        )
 
     with open(path, encoding="utf-8") as f:
         saved = f.read()
@@ -73,15 +81,15 @@ def main() -> int:
     # Session two starts from the file.
     with pty_driver.session(binary, args=args) as (fd, _):
         send_line(fd, ".history 1")
-        out = pty_driver.expect(fd, has(r"^\s*3  \.quit"), "the persisted last entry")
+        out = pty_driver.expect(fd, has_ready(r"^\s*3  \.quit"), "the persisted last entry")
         if has(r"^\s*2  RETURN 2 AS b;")(out):
             pty_driver.fail("`.history 1` listed more than one entry", out)
         send_line(fd, ".history AS a")
-        pty_driver.expect(fd, has(r"^\s*1  RETURN 1 AS a;"), "the filtered entry")
+        pty_driver.expect(fd, has_ready(r"^\s*1  RETURN 1 AS a;"), "the filtered entry")
         send_line(fd, ".history clear")
-        pty_driver.expect(fd, pty_driver.prompt_ready, "prompt after clear", 15.0)
+        pty_driver.expect(fd, pty_driver.prompt_drawn, "prompt after clear", 15.0)
         send_line(fd, ".history 0")
-        pty_driver.expect(fd, has(r"Usage: \.history"), "the usage line")
+        pty_driver.expect(fd, has_ready(r"Usage: \.history"), "the usage line")
 
     with open(path, encoding="utf-8") as f:
         left = f.read()
