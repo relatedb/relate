@@ -241,3 +241,29 @@ fn write_cypher_returns_the_rows_of_a_returning_write_with_its_stats() {
     );
     assert_eq!(read["rows"], serde_json::json!([{"k": 1}]));
 }
+
+/// ADR-1059: the classification's list the envelope carries skips a name the
+/// same write created earlier, so a fresh store's `CREATE … RETURN n.name`
+/// matches a plain run (an empty list), while a misspelt read still reports.
+#[test]
+fn write_cypher_does_not_warn_about_a_name_its_own_create_wrote() {
+    let server = server();
+    let out = call_json(
+        &server,
+        WRITE_CYPHER,
+        args!({"statement": "CREATE (n:Parity {name: 'a'}) RETURN n.name AS name"}),
+    );
+    assert_eq!(out["rows"], serde_json::json!([{"name": "a"}]));
+    assert_eq!(out["notifications"], serde_json::json!([]), "{out}");
+
+    let typo = call_json(
+        &server,
+        WRITE_CYPHER,
+        args!({"statement": "CREATE (n:Parity {name: 'b'}) RETURN n.nmae AS name"}),
+    );
+    assert_eq!(
+        typo["notifications"][0]["code"],
+        "Neo.ClientNotification.Statement.UnknownPropertyKeyWarning",
+        "{typo}"
+    );
+}

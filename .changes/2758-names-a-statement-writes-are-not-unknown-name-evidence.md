@@ -1,0 +1,3 @@
+### Changed
+
+- A label, relationship type or property key that a statement writes (a `CREATE`/`MERGE` pattern, `SET n.key`, the literal keys of `SET n = {…}` / `SET n += {…}`, `SET n:Label`) no longer raises `UnknownLabelWarning`, `UnknownRelationshipTypeWarning` or `UnknownPropertyKeyWarning` when a later clause of the same statement reads it. `CREATE (n:Parity {name: 'a'}) RETURN n.name` now carries an empty notification list in `EXPLAIN`, `PROFILE` and the MCP `write_cypher`/`read_cypher` envelope, matching the plain-run list of the Rust API, C ABI and HTTP; a read before the write and a misspelt read still warn (ADR-1059).

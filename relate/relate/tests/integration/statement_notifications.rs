@@ -209,6 +209,79 @@ fn write_targets_do_not_warn_but_a_read_in_the_same_statement_does() {
     );
 }
 
+/// ADR-1057: a label, relationship type or property key the same statement
+/// writes — a `CREATE`/`MERGE` pattern, a `SET n.k`, `SET n = {…}`,
+/// `SET n += {…}` or `SET n:Label` — is its own output, so a read of it in a
+/// later clause raises no `Unknown*Warning`; `EXPLAIN` and `PROFILE` agree.
+#[test]
+fn a_name_the_statement_wrote_earlier_is_not_read_evidence() {
+    let mut conn = connection();
+    for statement in [
+        "CREATE (n:Parity {name: 'a'}) RETURN n.name AS name",
+        "CREATE (a:Fresh)-[r:LINKS {w: 1}]->(b:Fresh) WITH a MATCH (m:Fresh)-[:LINKS]->() RETURN a.w, m",
+        "MERGE (n:Merged {k: 1}) ON CREATE SET n.created = true RETURN n.k, n.created",
+        "MERGE (n:Merged2 {k: 1}) ON MATCH SET n.matched = true RETURN n.matched",
+        "CREATE (n:Base) SET n.assigned = 1 RETURN n.assigned",
+        "CREATE (n:Base) SET n = {replaced: 1} RETURN n.replaced",
+        "CREATE (n:Base) SET n += {merged_in: 1} RETURN n.merged_in",
+        "CREATE (n:Base) SET n:Late WITH n MATCH (m:Late) RETURN m",
+    ] {
+        for prefix in ["EXPLAIN ", "PROFILE "] {
+            let result = conn.query(&format!("{prefix}{statement}")).unwrap();
+            assert!(
+                result.notifications().is_empty(),
+                "{prefix}{statement}: {:?}",
+                result.notifications()
+            );
+        }
+    }
+}
+
+/// The other direction: a misspelt read that nothing in the statement writes
+/// still warns, and so does a read that runs before the write of the same
+/// name, and a sibling key the statement did not write.
+#[test]
+fn a_read_nothing_earlier_wrote_still_warns() {
+    let mut conn = connection();
+    for (statement, kind) in [
+        (
+            "CREATE (n:Parity {name: 'a'}) RETURN n.nmae AS name",
+            NotificationKind::UnknownPropertyKeyWarning,
+        ),
+        (
+            "MATCH (n:Persn) CREATE (:Person) RETURN n",
+            NotificationKind::UnknownLabelWarning,
+        ),
+        (
+            "MATCH (n:Ahead) CREATE (:Ahead) RETURN n",
+            NotificationKind::UnknownLabelWarning,
+        ),
+        (
+            "MATCH (a)-[:AHEAD_T]->() CREATE ()-[:AHEAD_T]->() RETURN a",
+            NotificationKind::UnknownRelationshipTypeWarning,
+        ),
+        (
+            "MATCH (n) WHERE n.ahead_k = 1 CREATE (:K {ahead_k: 1}) RETURN n",
+            NotificationKind::UnknownPropertyKeyWarning,
+        ),
+        (
+            "CREATE (n:K) SET n.written_k = 1 RETURN n.unwritten_k",
+            NotificationKind::UnknownPropertyKeyWarning,
+        ),
+    ] {
+        for prefix in ["EXPLAIN ", "PROFILE "] {
+            let result = conn
+                .query(&format!("{prefix}{statement}"))
+                .unwrap_or_else(|e| panic!("{prefix}{statement}: {e:?}"));
+            assert!(
+                result.notifications().iter().any(|n| n.kind() == kind),
+                "{prefix}{statement}: expected {kind:?}, got {:?}",
+                result.notifications()
+            );
+        }
+    }
+}
+
 /// Acceptance 2: a property-key access warns while no stored key carries
 /// the name; the first write that sets it clears the warning.
 #[test]

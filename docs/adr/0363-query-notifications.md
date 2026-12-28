@@ -362,3 +362,8 @@ The facts the design starts from:
 - [ADR-0773](./0773-classify-statement-as-sent-for-access-gates.md): decision 10's classification runs on the
   statement as sent (`Connection::classify`) instead of a wrapped
   `EXPLAIN`; the list the MCP envelope carries is unchanged.
+- [ADR-1059](./1059-names-a-statement-writes-are-not-unknown-name-evidence.md): decision 13's write-clause scope extends to the
+  statement's later reads: a label, relationship type or property key the
+  same statement wrote earlier is not unknown-name evidence for `01N50`,
+  `01N51` and `01N52`, and the three table rows carry that condition; a read
+  that comes before the write still warns.

@@ -85,16 +85,6 @@ pub const KNOWN_DIVERGENCES: &[Known] = &[
         values: None,
         ticket: "REL8-4429",
     },
-    Known {
-        surface: Surface::Mcp,
-        field: Missing::Notifications,
-        scenario: Some("create-returning"),
-        values: Some((
-            "[]",
-            "[\"Neo.ClientNotification.Statement.UnknownPropertyKeyWarning\"]",
-        )),
-        ticket: "REL8-4462",
-    },
 ];
 
 fn missing(d: &Divergence) -> Option<Missing> {

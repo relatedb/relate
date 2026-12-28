@@ -99,7 +99,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use relate_executor::{ExecGraph, IndexFacts, Procedure};
 use relate_ir::{
     walk_pattern_payloads, Clause, Expr, ExprRole, LabelExpr, MapProjectionItem, NodePattern,
-    PathPattern, PatternPayload, RelPattern, SearchSpec,
+    PathPattern, PatternPayload, RelPattern, SearchSpec, SetItem,
 };
 use relate_model::wire::{Notification, NotificationCategory, NotificationKind};
 use relate_names::{SmallName, Token};
@@ -128,7 +128,10 @@ pub(crate) fn merge(
 }
 
 /// One plan part with its visited clauses, each flagged nested or not.
-type StagedPart<'a> = (&'a [relate_ir::Clause], Vec<(&'a relate_ir::Clause, bool)>);
+/// One clause of a part: the clause, whether it is nested, and its position
+/// in the statement's one walk order (see [`Mentions`]).
+type StagedClause<'a> = (&'a relate_ir::Clause, bool, usize);
+type StagedPart<'a> = (&'a [relate_ir::Clause], Vec<StagedClause<'a>>);
 
 /// Pre-rewrite statement notification inputs captured at admission before
 /// planner rewrites erase the authored syntax. `None` when the admission will
@@ -191,6 +194,14 @@ pub(crate) fn statement_notifications(
     // just to split the two callback borrows).
     let mut staged: Vec<StagedPart<'_>> = Vec::new();
     let mut exprs = Vec::new();
+    // One counter orders clauses and expressions in the walk's own order, so
+    // a read can be told from a name an earlier clause already wrote.
+    let position = std::cell::Cell::new(0usize);
+    let next = || {
+        let at = position.get();
+        position.set(at + 1);
+        at
+    };
     // A clause is nested when it sits inside a `CALL { … }` body, a `WHEN`
     // branch or an expression subquery. The walk reports that as data on its
     // clause callback (never inferred from callback order), so a walker
@@ -209,8 +220,8 @@ pub(crate) fn statement_notifications(
         let mut group = Vec::new();
         relate_ir::walk_clauses_with_roles(
             part,
-            &mut |clause, nested| group.push((clause, nested)),
-            &mut |expr, role| exprs.push((expr, role)),
+            &mut |clause, nested| group.push((clause, nested, next())),
+            &mut |expr, role| exprs.push((expr, role, next())),
             &mut |_| {},
         );
         staged.push((part, group));
@@ -228,7 +239,8 @@ pub(crate) fn statement_notifications(
     for (_, group) in staged {
         facts.observe_part(group, view, params, &indexes)?;
     }
-    for (expr, role) in exprs {
+    for (expr, role, at) in exprs {
+        facts.at = at;
         facts.observe_expr(expr, role);
     }
     let mut notifications = facts.finish(view);
@@ -300,15 +312,44 @@ fn category_rank(category: NotificationCategory) -> u8 {
     }
 }
 
+/// Names with the walk position of their first mention. Reads and writes
+/// share the one position order, so "written earlier" is a comparison.
+#[derive(Default)]
+struct Mentions(BTreeMap<String, usize>);
+
+impl Mentions {
+    fn note(&mut self, names: BTreeSet<String>, at: usize) {
+        for name in names {
+            self.0
+                .entry(name)
+                .and_modify(|first| *first = (*first).min(at))
+                .or_insert(at);
+        }
+    }
+
+    fn first(&self, name: &str) -> Option<usize> {
+        self.0.get(name).copied()
+    }
+}
+
 /// The names and deprecations one statement mentions, accumulated before
 /// the catalog/interner lookups decide which names are unknown.
 #[derive(Default)]
 struct Facts {
     /// The shape pass's one work meter (see [`shape::WorkMeter`]).
     meter: shape::WorkMeter,
-    labels: BTreeSet<String>,
-    rel_types: BTreeSet<String>,
-    property_keys: BTreeSet<String>,
+    /// Names the statement reads, by first mention.
+    labels: Mentions,
+    rel_types: Mentions,
+    property_keys: Mentions,
+    /// Names the statement writes (`CREATE`/`MERGE` patterns, `SET` items),
+    /// by first write: a read after one is the statement's own output, not
+    /// evidence of a typo (ADR-1059).
+    written_labels: Mentions,
+    written_rel_types: Mentions,
+    written_keys: Mentions,
+    /// The walk position of the clause or expression being observed.
+    at: usize,
     /// The deprecation notifications, already formed; [`merge`] orders and
     /// deduplicates them.
     notifications: Vec<Notification>,
@@ -332,13 +373,14 @@ impl Facts {
     /// the accumulator against the statement's one index snapshot.
     fn observe_part(
         &mut self,
-        clauses: Vec<(&Clause, bool)>,
+        clauses: Vec<StagedClause<'_>>,
         view: &ExecGraph<'_>,
         params: &BTreeMap<String, relate_core::Value>,
         indexes: &[IndexFacts],
     ) -> relate_core::Result<()> {
         let mut previous_nested = false;
-        for (clause, nested) in clauses {
+        for (clause, nested, at) in clauses {
+            self.at = at;
             if nested || previous_nested {
                 self.flush_dynamic(indexes);
             }
@@ -401,7 +443,13 @@ impl Facts {
             Clause::With { .. } | Clause::Return { .. } => {
                 shape::observe_projection(&mut self.shape(), clause);
             }
-            Clause::Create { patterns, .. } => shape::observe_create(&mut self.shape(), patterns),
+            Clause::Create { patterns, .. } => {
+                for pattern in patterns {
+                    self.observe_written(pattern);
+                }
+                shape::observe_create(&mut self.shape(), patterns)
+            }
+            Clause::Set { items, .. } => self.observe_set_items(items),
             Clause::Call { name, optional, .. } => {
                 // One lookup serves both readers: the deprecation detector's
                 // shadow check and the redundant-`OPTIONAL` void check. Each
@@ -422,7 +470,17 @@ impl Facts {
             // a deprecation fact, not unknown-name evidence, so it is
             // observed here even though a MERGE target pattern contributes
             // no name evidence (decision 13).
-            Clause::Merge { pattern, .. } => shape::observe_merge(&mut self.shape(), pattern),
+            Clause::Merge {
+                pattern,
+                on_create,
+                on_match,
+                ..
+            } => {
+                self.observe_written(pattern);
+                self.observe_set_items(on_create);
+                self.observe_set_items(on_match);
+                shape::observe_merge(&mut self.shape(), pattern)
+            }
             Clause::CallSubquery {
                 scope,
                 optional,
@@ -449,7 +507,8 @@ impl Facts {
     fn observe_expr(&mut self, expr: &Expr, role: ExprRole) {
         match expr {
             Expr::Property { key, .. } if role == ExprRole::Read => {
-                self.property_keys.insert(key.to_string());
+                self.property_keys
+                    .note(BTreeSet::from([key.to_string()]), self.at);
             }
             Expr::Function { name, .. } => {
                 name.with_str(|text| {
@@ -461,7 +520,8 @@ impl Facts {
             Expr::MapProjection { items, .. } if role == ExprRole::Read => {
                 for item in items {
                     if let MapProjectionItem::Property { key } = item {
-                        self.property_keys.insert(key.to_string());
+                        self.property_keys
+                            .note(BTreeSet::from([key.to_string()]), self.at);
                     }
                 }
             }
@@ -524,13 +584,65 @@ impl Facts {
     }
 
     fn observe_node(&mut self, node: &NodePattern) {
-        resolve_names(node.label_expr.as_ref(), &node.labels, &mut self.labels);
-        collect_pattern_property_keys(node.properties.as_ref(), &mut self.property_keys);
+        let (labels, keys) = node_names(node);
+        self.labels.note(labels, self.at);
+        self.property_keys.note(keys, self.at);
     }
 
     fn observe_rel(&mut self, rel: &RelPattern) {
-        resolve_names(rel.type_expr.as_ref(), &rel.types, &mut self.rel_types);
-        collect_pattern_property_keys(rel.properties.as_ref(), &mut self.property_keys);
+        let (types, keys) = rel_names(rel);
+        self.rel_types.note(types, self.at);
+        self.property_keys.note(keys, self.at);
+    }
+
+    /// A `CREATE`/`MERGE` target pattern's labels, types and property-map
+    /// keys: the statement's own output (ADR-1059), recorded as writes so a
+    /// later read of the same name in this statement is not a typo.
+    fn observe_written(&mut self, pattern: &PathPattern) {
+        walk_pattern_payloads(pattern, &mut |payload| match payload {
+            PatternPayload::Node(node) => {
+                let (labels, keys) = node_names(node);
+                self.written_labels.note(labels, self.at);
+                self.written_keys.note(keys, self.at);
+            }
+            PatternPayload::Relationship(rel) => {
+                let (types, keys) = rel_names(rel);
+                self.written_rel_types.note(types, self.at);
+                self.written_keys.note(keys, self.at);
+            }
+            PatternPayload::Quantified(_) => {}
+        });
+    }
+
+    /// `SET n.k = v`, `SET n = {…}`, `SET n += {…}` (literal map keys) and
+    /// `SET n:Label` write names a later read in the statement may use. A
+    /// parameter or computed map names no static key.
+    fn observe_set_items(&mut self, items: &[SetItem]) {
+        for item in items {
+            match item {
+                SetItem::Property { target, .. } => {
+                    if let Expr::Property { key, .. } = target {
+                        self.written_keys
+                            .note(BTreeSet::from([key.to_string()]), self.at);
+                    }
+                }
+                SetItem::ReplaceAll { value, .. } | SetItem::MergeMap { value, .. } => {
+                    let mut keys = BTreeSet::new();
+                    if let Expr::Map(entries) = value {
+                        keys.extend(entries.iter().map(|(key, _)| key.clone()));
+                    }
+                    self.written_keys.note(keys, self.at);
+                }
+                SetItem::Labels { labels, .. } => {
+                    let mut names = BTreeSet::new();
+                    for label in labels {
+                        collect_label_names(label, &mut names);
+                    }
+                    self.written_labels.note(names, self.at);
+                }
+                SetItem::LabelsFunction { .. } => {}
+            }
+        }
     }
 
     /// Fire and reset the 03N95 accumulator — at a scope boundary (a plan
@@ -547,13 +659,24 @@ impl Facts {
     /// predicate, kind and noun once.
     fn finish(self, view: &ExecGraph<'_>) -> Vec<Notification> {
         let mut notifications = self.notifications;
-        for (names, class) in [
-            (self.labels, CatalogName::Label),
-            (self.rel_types, CatalogName::RelationshipType),
-            (self.property_keys, CatalogName::PropertyKey),
+        for (reads, written, class) in [
+            (self.labels, self.written_labels, CatalogName::Label),
+            (
+                self.rel_types,
+                self.written_rel_types,
+                CatalogName::RelationshipType,
+            ),
+            (
+                self.property_keys,
+                self.written_keys,
+                CatalogName::PropertyKey,
+            ),
         ] {
-            for name in names {
-                if !class.exists(view, &name) {
+            for (name, read_at) in reads.0 {
+                // A name this statement wrote earlier is its own output;
+                // a read before the write still reads the stored state.
+                let written_before = written.first(&name).is_some_and(|at| at < read_at);
+                if !written_before && !class.exists(view, &name) {
                     notifications.push(Notification::new(
                         class.kind(),
                         format!(
@@ -668,6 +791,24 @@ pub(super) fn collect_label_names(expr: &LabelExpr, out: &mut BTreeSet<String>) 
             }
         }
     }
+}
+
+/// A node pattern's static label names and property-map keys.
+fn node_names(node: &NodePattern) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut labels = BTreeSet::new();
+    let mut keys = BTreeSet::new();
+    resolve_names(node.label_expr.as_ref(), &node.labels, &mut labels);
+    collect_pattern_property_keys(node.properties.as_ref(), &mut keys);
+    (labels, keys)
+}
+
+/// A relationship pattern's static type names and property-map keys.
+fn rel_names(rel: &RelPattern) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut types = BTreeSet::new();
+    let mut keys = BTreeSet::new();
+    resolve_names(rel.type_expr.as_ref(), &rel.types, &mut types);
+    collect_pattern_property_keys(rel.properties.as_ref(), &mut keys);
+    (types, keys)
 }
 
 /// The keys a pattern property map mentions. A parameter map (`$props`)

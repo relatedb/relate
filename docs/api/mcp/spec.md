@@ -119,7 +119,10 @@ empty when the statement raises nothing, e.g. a bare `RETURN 1 AS n`, which
 names no label, relationship type, property key or variable-length pattern.
 A write's own target names are not read-side evidence (decision 13): a
 `CREATE`/`MERGE` target pattern or a `SET`/`REMOVE` property target raises
-no `Unknown*Warning`, while a read clause in the same write still can.
+no `Unknown*Warning`, and neither does a later read of a name the same
+statement wrote earlier (ADR-1059: `CREATE (n:Parity {name: 'a'}) RETURN
+n.name` returns `[]`), while a read of a name nothing earlier in the
+statement wrote still can.
 A statement that does raise one reports it in that same array: a `MATCH
 (a:Person), (b:City) RETURN a, b` over a store holding a `:Person` and a
 `:City` node reports `Neo.ClientNotification.Statement.CartesianProduct`

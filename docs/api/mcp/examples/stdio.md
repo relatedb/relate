@@ -49,7 +49,9 @@ write's own target names are not read-side evidence (ADR-0363 decision
 13): `CREATE (:Person {name: 'Ada'})` brings `Person` and `name` into
 existence, so the fresh store raises no 01N50/01N52 for them and the array
 stays `[]`. The read that follows finds both names known, so it carries
-`[]` too; a typo in a read clause of the same write still reports.
+`[]` too, and so does a read in the same statement of a name it wrote
+earlier (ADR-1059: `CREATE (n:Person {name: 'Ada'}) RETURN n.name`); a typo
+in a read clause of the same write still reports.
 
 A write sent to `read_cypher` is rejected as a tool error, not a protocol
 error:

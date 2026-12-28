@@ -2485,6 +2485,15 @@ mixed statement still reports its read half: `MATCH (n:Persn) SET n.name =
 'Ada'` reports 01N50 for `Persn` and nothing for `name`, and a fresh
 `CREATE (:Person {name: 'Ada'})` reports neither 01N50 nor 01N52.
 
+**Names the statement wrote earlier (ADR-1059).** A label, relationship type
+or property key that a `CREATE`/`MERGE` pattern, a `SET n.key`, the literal
+keys of `SET n = {…}` / `SET n += {…}`, or a `SET n:Label` wrote earlier in
+the same statement is not evidence for a later read of it:
+`CREATE (n:Parity {name: 'a'}) RETURN n.name` reports no 01N52, in `EXPLAIN`
+and `PROFILE` alike. A read that comes before the write (`MATCH (n:Ahead)
+CREATE (:Ahead)`) and a misspelt read nothing in the statement writes
+(`… RETURN n.nmae`) still report.
+
 `UnknownLabelWarning`, `UnknownRelationshipTypeWarning` and
 `UnknownPropertyKeyWarning` are emitted at most once per unknown name per
 statement. The deprecation rows are 01N01 because every deprecated catalog
