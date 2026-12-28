@@ -91,8 +91,8 @@
       "query_sha256": "fabb5a05adc529d0ba13b7f9db55850f0436829f1d14b11c571a724492493f60",
       "rows": 1,
       "db_hits": 4841,
-      "allocs": 16645,
-      "alloc_bytes": 1546156
+      "allocs": 16642,
+      "alloc_bytes": 1546046
     },
     {
       "qid": 12,
@@ -139,8 +139,8 @@
       "query_sha256": "1111b2831dbef55e2a1c2bcb1816a85566b47a5ab71f0343e5e7af37fc01d467",
       "rows": 1,
       "db_hits": 938,
-      "allocs": 4734,
-      "alloc_bytes": 444461
+      "allocs": 4731,
+      "alloc_bytes": 444350
     },
     {
       "qid": 18,
@@ -155,8 +155,8 @@
       "query_sha256": "59aaab033c1e50515a2bd70a2965339fb569a94b61d846a9e60d38c6b9479d17",
       "rows": 1,
       "db_hits": 16389,
-      "allocs": 740,
-      "alloc_bytes": 590678
+      "allocs": 737,
+      "alloc_bytes": 590563
     },
     {
       "qid": 20,
