@@ -1,4 +1,4 @@
-//! The per-`(part, column, group)` decoded block reader (ADR-0734's
+//! The per-`(part, column, group)` decoded block reader (ADR-1065's
 //! synchronous cold read): a point, whole-node or span read decodes the
 //! chunk's serialized array once and caches it, so a repeat read of the same
 //! row group probes the decoded array instead of re-parsing its flatbuffer and

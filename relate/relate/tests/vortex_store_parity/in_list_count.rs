@@ -1,4 +1,4 @@
-//! The store-on `IN`-list count (ADR-0734): a pure-count query filtered by
+//! The store-on `IN`-list count (ADR-1065): a pure-count query filtered by
 //! `WHERE n.<key> IN [...]` answered 0 with the Vortex store attached while
 //! the store-off open answered the matching rows. The zero-hop column count
 //! fold admitted the `IN` conjunct into its unit verdict, whose bounds table

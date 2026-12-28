@@ -1,4 +1,4 @@
-//! The 0-hop grouped lane's pushed store fold (ADR-0734): one surviving
+//! The 0-hop grouped lane's pushed store fold (ADR-1065): one surviving
 //! batch of a `MATCH (n) [WHERE ...] RETURN/WITH <keys>, <aggs>` fold is
 //! handed to the attached store's [`PropStore::fold`] per the executor's
 //! computed group slots, and the store answers the aggregate operand
@@ -20,7 +20,7 @@ use relate_ir::AggregateKind;
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::SelectionMask;
-use crate::graph::{GroupKeySource, PushedAgg};
+use crate::graph::{FoldRequest, GroupKeySource, PushedAgg};
 use crate::overlay::ExecGraph;
 
 use super::morsel_agg::sync_group_charge;
@@ -107,12 +107,14 @@ pub(super) fn try_push_zero_hop_fold(
         };
     let mask = SelectionMask::all_set(surviving.len());
     let answered = store.fold(
-        ts,
-        surviving,
-        mask.as_slice(),
-        None,
-        key_source,
-        &pushed,
+        FoldRequest {
+            ts,
+            ids: surviving,
+            mask: mask.as_slice(),
+            pred: None,
+            key: key_source,
+            aggs: &pushed,
+        },
         &mut table.storage,
     )?;
     // The opened (and any landed) groups' charge lands now, whether the

@@ -446,7 +446,7 @@ mod tests {
         }
     }
 
-    /// ADR-0734: the store-engagement group survives the wire round trip —
+    /// ADR-1065: the store-engagement group survives the wire round trip —
     /// the four counters emitted together only when the store engaged the
     /// clause, and the statement's engine-level store working set ridden on
     /// the root args only when nonzero.

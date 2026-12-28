@@ -71,12 +71,7 @@ impl PropStore for AccountingOnlyStore {
 
     fn fold(
         &self,
-        _ts: u64,
-        _ids: &[NodeId],
-        _mask: &[u64],
-        _pred: Option<(&crate::eval::bytecode::NodeBytecode, &[Value])>,
-        _key: super::super::GroupKeySource<'_>,
-        _aggs: &[super::super::PushedAgg],
+        _req: super::super::FoldRequest<'_>,
         _sink: &mut crate::exec::TableStorage,
     ) -> relate_core::Result<bool> {
         panic!("the accounting oracle ran a pushed fold");
@@ -105,7 +100,7 @@ impl PropStore for AccountingOnlyStore {
     }
 }
 
-/// ADR-0734 point 9: the store's retained bytes are one term of
+/// ADR-1065 point 9: the store's retained bytes are one term of
 /// `structure_bytes`, charged once, and the oracle never reaches a row —
 /// [`Graph::recompute_used`] rebuilds the counter to exactly the oracle's
 /// figure with the store attached.

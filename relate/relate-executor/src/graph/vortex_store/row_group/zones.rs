@@ -1,4 +1,4 @@
-//! The row-group zone reader (ADR-0734 point 1): a column's min, max and
+//! The row-group zone reader (ADR-1065 point 1): a column's min, max and
 //! null-count cells read from the Vortex file's own statistics, one row per
 //! row group — the node-10 spike's reader, ported. No data chunk is touched.
 //! Split from the parent row-group module to keep it under the file-size

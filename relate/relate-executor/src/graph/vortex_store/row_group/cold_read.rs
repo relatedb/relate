@@ -1,4 +1,4 @@
-//! The synchronous cold read (ADR-0734's synchronous cold-read item): a cold
+//! The synchronous cold read (ADR-1065's synchronous cold-read item): a cold
 //! whole-node read and a cold batch span decode the addressed rows straight
 //! from the compressed row-group block, never a Vortex scan. Each promoted
 //! column's chunk leaf is resolved once at seal, so a read requests the leaf's
@@ -27,7 +27,7 @@ use super::super::vortex_error;
 use super::{GroupMeta, PromotedKind, RowGroupTable};
 
 /// A row group's serialized-array flat leaf and its first row inside that leaf
-/// (ADR-0734's synchronous cold read): the writer coalesces chunks, so one
+/// (ADR-1065's synchronous cold read): the writer coalesces chunks, so one
 /// chunk can hold several engine row groups and a group's rows start at its
 /// offset within the chunk.
 pub(super) struct RowLeaf {
@@ -42,7 +42,7 @@ impl RowGroupTable {
     }
 
     /// The decoded reader for the `index`th column's row group: the chunk's
-    /// serialized-array flat leaf parsed and decoded once (ADR-0734's
+    /// serialized-array flat leaf parsed and decoded once (ADR-1065's
     /// synchronous cold read). `None` when the chunk is not one serialized
     /// array — a dictionary's separate codes and values are two leaves — so the
     /// caller's span scan answers it instead.
@@ -122,7 +122,7 @@ fn kind_matches(kind: PromotedKind, dtype: &DType) -> bool {
 }
 
 /// Each promoted column's per-group serialized-array flat leaf, in group order
-/// (ADR-0734's synchronous cold read): the writer coalesces chunks, so a row
+/// (ADR-1065's synchronous cold read): the writer coalesces chunks, so a row
 /// group's leaf is the chunk that holds its rows and the group's offset is its
 /// first row inside that chunk. A shape that breaks that mapping — a chunk
 /// smaller than a row group — is a typed storage error, never a silently wrong

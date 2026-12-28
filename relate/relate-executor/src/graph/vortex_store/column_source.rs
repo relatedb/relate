@@ -1,4 +1,4 @@
-//! The column source over row-group tables (ADR-0734 step 30): one
+//! The column source over row-group tables (ADR-1065 step 30): one
 //! [`RowGroupTable`] per checkpoint part, served per row group — the group's
 //! id range, a decoded typed [`Column`] for a key, and the group's zone
 //! (min, max, null count) read from the file's own statistics. Decoded
@@ -14,16 +14,17 @@
 //! store reports as [`super::VortexStore`]'s retained size.
 //!
 //! The source answers a single immutable snapshot, stamped with the
-//! checkpoint's commit timestamp at load (ADR-0734 point 6): a read below that
+//! checkpoint's commit timestamp at load (ADR-1065 point 6): a read below that
 //! stamp declines, and every timestamp at or after it reads the same base — an
 //! unchanged row is immutable, so it reads the same at any later timestamp.
 //! A row a commit changed resolves through [`super::VortexStore`]'s delta
 //! overlay, which wraps this source.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, RwLock};
 
+use relate_core::atomic64::{AtomicI64, AtomicU64};
 use relate_core::{Error, NodeId, Result, Value};
 use vortex::array::{ArrayRef, VortexSessionExecute};
 
@@ -36,9 +37,9 @@ use caches::{column_bytes, zone_bytes, Cache, CacheKey, LabelKey, LeafKey, ZoneK
 
 mod chunk;
 mod column;
-// The per-(part, column, group) decoded block reader (ADR-0734's cold read).
+// The per-(part, column, group) decoded block reader (ADR-1065's cold read).
 mod leaf;
-// The N-id batch read's span decode (ADR-0734 point 3).
+// The N-id batch read's span decode (ADR-1065 point 3).
 mod row_batch;
 
 /// One requested carried key: its interned id and its column name.
@@ -72,7 +73,7 @@ pub(crate) struct ColumnSource {
     parts: RwLock<Arc<Parts>>,
     budget: u64,
     /// The snapshot this source answers FROM — the checkpoint's commit
-    /// timestamp at load (ADR-0734 point 6). A read at any other timestamp
+    /// timestamp at load (ADR-1065 point 6). A read at any other timestamp
     /// declines, and the compact records answer.
     base_ts: u64,
     /// The retained bytes a staged part added since the last drain. A
@@ -84,7 +85,7 @@ pub(crate) struct ColumnSource {
     /// so a thread's cached snapshot is retired exactly when the parts move.
     generation: AtomicU64,
     /// The group-column decodes this source actually performed — a
-    /// production PROFILE counter (`store_decoded_groups`, ADR-0734) and
+    /// production PROFILE counter (`store_decoded_groups`, ADR-1065) and
     /// the batch read's one-decode-per-touched-group proof.
     decoded_groups: AtomicU64,
     /// The batches this source's pushed predicate answered from its
@@ -102,7 +103,7 @@ pub(crate) struct ColumnSource {
     #[cfg(test)]
     settled_slots: AtomicI64,
     /// The row groups a zone map pruned whole, before any column read —
-    /// a production PROFILE counter (`store_zone_pruned`, ADR-0734) and
+    /// a production PROFILE counter (`store_zone_pruned`, ADR-1065) and
     /// the pruning test's probe.
     zone_pruned: AtomicU64,
     /// Whether the retained bytes moved since the last
@@ -130,7 +131,7 @@ pub(super) struct Parts {
     /// a point, whole-node or span read of a group decodes the chunk's
     /// serialized array once, and a repeat read of the same group probes the
     /// decoded array instead of re-parsing its flatbuffer and statistics
-    /// (ADR-0734's synchronous cold read).
+    /// (ADR-1065's synchronous cold read).
     leaves: Mutex<Cache<LeafKey, vortex::array::ArrayRef>>,
     /// The zone vectors, one per `(part, kid)`: the file's whole statistics
     /// table decoded once, so every group's zone lookup reads the vector
@@ -672,14 +673,14 @@ impl ColumnSource {
         group: usize,
     ) -> Result<Option<Arc<Column>>> {
         let table = part_table(&parts.tables, part)?;
-        if !table.has_labels() {
+        let Some(label_column) = table.label_column() else {
             return Ok(None);
-        }
+        };
         let cache_key: LabelKey = (part, group);
         if let Some(hit) = parts.labels.lock().unwrap().get(&cache_key) {
             return Ok(Some(hit));
         }
-        let values = table.read_group(super::row_group::LABELS_COLUMN, group)?;
+        let values = table.read_group(label_column, group)?;
         self.decoded_groups.fetch_add(1, AtomicOrdering::Relaxed);
         let cells: Vec<Value> = values
             .into_iter()
@@ -696,7 +697,7 @@ impl ColumnSource {
         Ok(Some(column))
     }
 
-    /// The store's PROFILE engagement counters at this instant (ADR-0734):
+    /// The store's PROFILE engagement counters at this instant (ADR-1065):
     /// the pushed predicate's and fold's answered batches, the zone-map
     /// pruned groups and the decoded group columns.
     pub(crate) fn pushdown_counters(&self) -> crate::metrics::StorePushdownCounters {

@@ -1,4 +1,4 @@
-//! The statement's engine-level store charge (ADR-0734 point 9): the
+//! The statement's engine-level store charge (ADR-1065 point 9): the
 //! attached columnar store's decoded-cache growth, drained once per batch
 //! off the store's own dirty gate, held as an
 //! [`relate_core::tokens::EngineCharge`] on the statement's ledger — it raises the
@@ -13,7 +13,7 @@ use relate_core::Result;
 use super::ExecGraph;
 
 impl ExecGraph<'_> {
-    /// The attached store's PROFILE engagement counters (ADR-0734), all
+    /// The attached store's PROFILE engagement counters (ADR-1065), all
     /// zeros without a store — the clause tick's snapshot reads them
     /// through here.
     pub(crate) fn store_pushdown_counters(&self) -> crate::metrics::StorePushdownCounters {
@@ -21,7 +21,7 @@ impl ExecGraph<'_> {
     }
 
     /// Drain the attached store's retained-bytes growth into this
-    /// statement's engine-level store charge (ADR-0734 point 9) — once
+    /// statement's engine-level store charge (ADR-1065 point 9) — once
     /// per batch, through the store's own dirty gate, so a batch that
     /// decoded nothing pays one relaxed load and no ledger work. The
     /// charge is engine-level: it raises the statement's working-set peak
@@ -53,7 +53,7 @@ impl ExecGraph<'_> {
         }
     }
 
-    /// The statement's engine-level store working set (ADR-0734 point 9):
+    /// The statement's engine-level store working set (ADR-1065 point 9):
     /// the decoded-cache growth its batches charged this statement, `0`
     /// when the store never grew one — the PROFILE root's store term.
     pub(crate) fn store_working_set_bytes(&self) -> u64 {

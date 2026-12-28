@@ -1,4 +1,4 @@
-//! The store-on `id(n)` batch read (ADR-0734): the shape the A/B harness's
+//! The store-on `id(n)` batch read (ADR-1065): the shape the A/B harness's
 //! `batch_in_*` and `batch_range` probes measure — `MATCH (n) WHERE id(n) IN
 //! [...]` / `id(n) >= .. AND id(n) < ..` feeding a zero-hop aggregate
 //! (`count(n.key)`). The aggregate reads each touched row group's chunk once

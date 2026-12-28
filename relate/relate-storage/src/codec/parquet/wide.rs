@@ -147,7 +147,7 @@ pub(crate) fn count_rows(
 }
 
 /// [`count_rows`] when a row's properties may fail to decode — the fold a
-/// store-on graph's whole-row read runs (ADR-0734). The first error ends the
+/// store-on graph's whole-row read runs (ADR-1065). The first error ends the
 /// walk and is returned.
 pub(crate) fn try_count_rows<E>(
     ids: &[i64],
@@ -182,6 +182,11 @@ pub(super) fn derive_columns(
 /// `end_id`, `properties`) — a key named `id` or `properties` is
 /// representable (ADR-0534).
 pub(super) const COLUMN_PREFIX: &str = "p_";
+
+/// The node part's reserved label-list column: a `List<Utf8>`, the store's
+/// one non-promoted column beside `id`. Stated once here, so a promoted-key
+/// collision rule and the store's column projection consult the same name.
+pub(super) const LABELS_FIELD: &str = "labels";
 
 /// The fewest new promoted columns a part may take (ADR-0534): the cap the
 /// writer always had, now the floor of the derived cap
@@ -365,7 +370,7 @@ pub(super) fn wide_schema(kind: Kind, columns: &[(String, ColumnType)]) -> Arc<S
         Kind::Node => vec![
             Field::new("id", DataType::Int64, false),
             Field::new(
-                "labels",
+                LABELS_FIELD,
                 DataType::List(Arc::new(Field::new("item", DataType::Utf8, true))),
                 true,
             ),

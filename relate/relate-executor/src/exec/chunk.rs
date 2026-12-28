@@ -44,7 +44,7 @@ pub(crate) const CHUNK_ROWS: usize = 512;
 /// cell. A `value_at` call is the one place this layer builds a property
 /// [`Value`] from a column.
 #[cfg(all(test, feature = "vortex-store"))]
-static VALUE_AT_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static VALUE_AT_CALLS: relate_core::atomic64::AtomicU64 = relate_core::atomic64::AtomicU64::new(0);
 
 /// Take the [`Column::value_at`] call count, resetting it — the store tests'
 /// reader.
@@ -136,7 +136,7 @@ impl ColumnZone {
         self.min_max.as_ref().map(|(min, max)| (min, max))
     }
 
-    /// A zone seeded from the writer's own stored statistics (ADR-0734): the
+    /// A zone seeded from the writer's own stored statistics (ADR-1065): the
     /// row group's null count and the min/max the writer recorded, instead of
     /// a fold over a decoded buffer. Only the facts the statistics prove
     /// exact are kept, because the zone's every consumer treats `min_max` as
@@ -172,10 +172,11 @@ impl ColumnZone {
 }
 
 /// The writer's byte bound for a variable-length zone statistic
-/// (`bounded_min`/`bounded_max`): a longer value is cut to a prefix of at most
-/// this many bytes.
+/// (`bounded_min`/`bounded_max`), read from the limits table (ADR-0996): a
+/// longer value is cut to a prefix of at most this many bytes.
 #[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
-const BOUNDED_STRING_BOUND_BYTES: usize = 64;
+const BOUNDED_STRING_BOUND_BYTES: usize =
+    relate_model::limits::ZONE_STATISTIC_STRING_BYTES as usize;
 
 /// The shortest a truncated UTF-8 bound can be: the writer searches for a
 /// character boundary no earlier than `BOUND - 3` bytes (a UTF-8 character is
@@ -250,7 +251,7 @@ impl Column {
 
     /// [`Self::from_parts`] with the zone supplied instead of folded — the
     /// row-group store seeds a decoded group's zone from the writer's own
-    /// statistics (ADR-0734), and the scan's chunk constructor then reads
+    /// statistics (ADR-1065), and the scan's chunk constructor then reads
     /// that zone instead of folding the buffer it just decoded. The
     /// supplied zone obeys the same no-estimate rule the fold does
     /// ([`ColumnZone::from_stats`] keeps only the bounds a statistic
@@ -321,7 +322,7 @@ impl Column {
         encode_column(&refs)
     }
 
-    /// One column gathered from decoded source columns (ADR-0734's batch
+    /// One column gathered from decoded source columns (ADR-1065's batch
     /// read): `parts` pairs each source column with the `(out_row, src_row)`
     /// positions to place from it. The typed buffers are read directly —
     /// never a typed -> `Value` -> typed round trip — and sources of

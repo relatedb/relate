@@ -442,16 +442,7 @@ impl PropStore for Graph {
         Ok(false)
     }
 
-    fn fold(
-        &self,
-        _ts: u64,
-        _ids: &[NodeId],
-        _mask: &[u64],
-        _pred: Option<(&NodeBytecode, &[Value])>,
-        _key: GroupKeySource<'_>,
-        _aggs: &[PushedAgg],
-        _sink: &mut TableStorage,
-    ) -> Result<bool> {
+    fn fold(&self, _req: FoldRequest<'_>, _sink: &mut TableStorage) -> Result<bool> {
         Ok(false)
     }
 

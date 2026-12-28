@@ -1,4 +1,4 @@
-//! The store's pushed aggregate fold (ADR-0734): every aggregate kind per
+//! The store's pushed aggregate fold (ADR-1065): every aggregate kind per
 //! executor-supplied group, the statistics-only answer for a whole row
 //! group (no decode, no `Value`), the decoded answer for a partial group,
 //! the values grouping mode, and the declines that leave the caller's
@@ -12,7 +12,7 @@ use relate_ir::AggregateKind;
 
 use super::tests::{staged_store, table};
 use crate::exec::AggAccum;
-use crate::graph::{GroupKeySource, PropStore, PushedAgg};
+use crate::graph::{FoldRequest, GroupKeySource, PropStore, PushedAgg};
 
 /// The five aggregates one test fold computes per group: count(*),
 /// count(v), sum(v), min(v), max(v).
@@ -124,12 +124,14 @@ fn the_grouped_fold_answers_every_kind_per_group() {
     let mask = vec![u64::MAX];
     assert!(store
         .fold(
-            4,
-            &ids,
-            &mask,
-            None,
-            GroupKeySource::Ids(&dense),
-            &aggs,
+            FoldRequest {
+                ts: 4,
+                ids: &ids,
+                mask: &mask,
+                pred: None,
+                key: GroupKeySource::Ids(&dense),
+                aggs: &aggs,
+            },
             &mut sink,
         )
         .unwrap());
@@ -194,12 +196,14 @@ fn the_metadata_only_fold_decodes_no_group() {
     let mut sink = grouped_sink(3, &aggs);
     assert!(store
         .fold(
-            4,
-            &ids,
-            &[u64::MAX],
-            None,
-            GroupKeySource::Ids(&dense),
-            &aggs,
+            FoldRequest {
+                ts: 4,
+                ids: &ids,
+                mask: &[u64::MAX],
+                pred: None,
+                key: GroupKeySource::Ids(&dense),
+                aggs: &aggs,
+            },
             &mut sink,
         )
         .unwrap());
@@ -247,12 +251,14 @@ fn a_partial_group_decodes_and_answers_the_kept_rows() {
     let _ = crate::exec::chunk::take_value_at_calls();
     assert!(store
         .fold(
-            4,
-            &ids,
-            &mask,
-            None,
-            GroupKeySource::Ids(&dense),
-            &aggs,
+            FoldRequest {
+                ts: 4,
+                ids: &ids,
+                mask: &mask,
+                pred: None,
+                key: GroupKeySource::Ids(&dense),
+                aggs: &aggs,
+            },
             &mut sink,
         )
         .unwrap());
@@ -306,12 +312,14 @@ fn a_row_count_only_fold_decodes_no_group() {
     mask[0] &= !(0b11 << 14);
     assert!(store
         .fold(
-            4,
-            &ids,
-            &mask,
-            None,
-            GroupKeySource::Ids(&dense),
-            &aggs,
+            FoldRequest {
+                ts: 4,
+                ids: &ids,
+                mask: &mask,
+                pred: None,
+                key: GroupKeySource::Ids(&dense),
+                aggs: &aggs,
+            },
             &mut sink,
         )
         .unwrap());
@@ -365,12 +373,14 @@ fn the_extremum_fold_reads_encoded_cells() {
     let mut sink = grouped_sink(2, &aggs);
     assert!(store
         .fold(
-            4,
-            &ids,
-            &[u64::MAX],
-            None,
-            GroupKeySource::Ids(&dense),
-            &aggs,
+            FoldRequest {
+                ts: 4,
+                ids: &ids,
+                mask: &[u64::MAX],
+                pred: None,
+                key: GroupKeySource::Ids(&dense),
+                aggs: &aggs,
+            },
             &mut sink,
         )
         .unwrap());
@@ -413,12 +423,14 @@ fn the_values_grouping_folds_by_key_value() {
     let mut sink = grouped_sink(3, &aggs);
     assert!(store
         .fold(
-            4,
-            &ids,
-            &[u64::MAX],
-            None,
-            GroupKeySource::Values(&values),
-            &aggs,
+            FoldRequest {
+                ts: 4,
+                ids: &ids,
+                mask: &[u64::MAX],
+                pred: None,
+                key: GroupKeySource::Values(&values),
+                aggs: &aggs,
+            },
             &mut sink,
         )
         .unwrap());
@@ -456,12 +468,14 @@ fn the_declined_shapes_land_nothing() {
         assert!(
             !store
                 .fold(
-                    4,
-                    &ids,
-                    &[u64::MAX],
-                    None,
-                    GroupKeySource::Ids(&dense),
-                    &aggs,
+                    FoldRequest {
+                        ts: 4,
+                        ids: &ids,
+                        mask: &[u64::MAX],
+                        pred: None,
+                        key: GroupKeySource::Ids(&dense),
+                        aggs: &aggs,
+                    },
                     &mut sink,
                 )
                 .unwrap(),
@@ -492,12 +506,14 @@ fn store_not_opened(
     sink: &mut crate::exec::TableStorage,
 ) -> relate_core::Result<bool> {
     store.fold(
-        4,
-        ids,
-        &[u64::MAX],
-        None,
-        GroupKeySource::Ids(dense),
-        aggs,
+        FoldRequest {
+            ts: 4,
+            ids,
+            mask: &[u64::MAX],
+            pred: None,
+            key: GroupKeySource::Ids(dense),
+            aggs,
+        },
         sink,
     )
 }

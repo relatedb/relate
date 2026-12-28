@@ -24,7 +24,7 @@ pub(crate) struct ProfileMetrics {
     /// The statement's constructor-memo facts (ADR-0654 §3), reported once
     /// at the statement's end and attached at the plan root.
     statement_memos: RefCell<StatementMemoRecord>,
-    /// The statement's engine-level store working set (ADR-0734 point 9),
+    /// The statement's engine-level store working set (ADR-1065 point 9),
     /// reported once at the statement's end and attached at the plan root.
     statement_store_bytes: std::cell::Cell<u64>,
 }
@@ -44,7 +44,7 @@ impl ProfileMetrics {
         *self.statement_memos.borrow()
     }
 
-    /// The statement's engine-level store working set (ADR-0734 point 9):
+    /// The statement's engine-level store working set (ADR-1065 point 9):
     /// the decoded-cache growth its batches charged, `0` when the attached
     /// store grew none.
     pub(crate) fn statement_store_bytes(&self) -> u64 {

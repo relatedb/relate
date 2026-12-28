@@ -1,4 +1,4 @@
-//! The physical grouped row count's tests (ADR-0734): its answers against
+//! The physical grouped row count's tests (ADR-1065): its answers against
 //! the interpreter over an all-store-off graph and its plan shape across the
 //! predicate spellings. Split from [`super::tests`] to keep each file under
 //! the 1000-line gate.

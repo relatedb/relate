@@ -91,7 +91,7 @@ pub struct PlanNodeWire<'a> {
     /// Statement-wide peak working-set logical bytes across all operators
     /// (ADR-0871): present on the root PROFILE node when nonzero.
     pub statement_peak_working_set_bytes: Option<i64>,
-    /// The statement's engine-level store working set (ADR-0734 point 9):
+    /// The statement's engine-level store working set (ADR-1065 point 9):
     /// the decoded-cache growth its batches charged, present on the root
     /// PROFILE node when nonzero.
     pub statement_store_working_set_bytes: Option<i64>,

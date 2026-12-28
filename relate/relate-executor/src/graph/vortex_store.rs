@@ -1,11 +1,11 @@
-//! The Vortex row-group property store (ADR-0734), behind the default-off
+//! The Vortex row-group property store (ADR-1065), behind the default-off
 //! `vortex-store` gate (ADR-0703): one [`ColumnSource`] per open, built at
 //! restore from the parquet-wide node parts' decoded Arrow batches, whose
 //! decoded row groups and zone maps feed every property-read shape through
 //! the executor's [`PropStore`](super::prop_store::PropStore) seam.
 //!
 //! The loader builds the store directly from the checkpoint shards
-//! (ADR-0734 point 2): the Parquet reader hands this module one part's
+//! (ADR-1065 point 2): the Parquet reader hands this module one part's
 //! batches at a time, each sealed into a Vortex table, so the promoted
 //! columns never pass through `Node` or `PropertyMap` values. The compact
 //! The compact records are residual — the loader strips the promoted keys
@@ -31,6 +31,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
+use relate_core::atomic64::AtomicU64;
 use relate_core::{Error, NodeId, PropertyMap, Result, Value};
 use relate_names::PropKeyId;
 
@@ -73,7 +74,7 @@ pub struct VortexStoreCounters {
     pub decoded_cells: u64,
 }
 
-/// One row group per this many rows in the loader-sealed parts (ADR-0734
+/// One row group per this many rows in the loader-sealed parts (ADR-1065
 /// point 1), the measurement's `G`: pruning stays at row-group granularity
 /// while the file grows only 2.5% beside the default writer's blocks.
 const COLUMN_GROUP_ROWS: usize = 8192;
@@ -111,7 +112,7 @@ pub fn with_column_group_rows<T>(rows: usize, f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// The decoded-group cache's byte budget (ADR-0734 point 9): one bounded
+/// The decoded-group cache's byte budget (ADR-1065 point 9): one bounded
 /// cache over every part, so a read never holds a whole column and the
 /// retained bytes are charged. Sized for a handful of decoded groups.
 const COLUMN_DECODE_CACHE_BUDGET: u64 = 1 << 23;
@@ -120,13 +121,13 @@ const COLUMN_DECODE_CACHE_BUDGET: u64 = 1 << 23;
 /// that pins a batch projection to the store's batch path (zero point reads
 /// when the slice/gather answers a whole batch).
 #[cfg(feature = "test-hooks")]
-static POINT_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static POINT_READS: AtomicU64 = AtomicU64::new(0);
 
 /// The ascending point cursor's hit count since the last take — the
 /// `test-hooks` seam proving a per-row property read was answered from the
 /// decoded typed group column, never a leaf decode.
 #[cfg(feature = "test-hooks")]
-static CURSOR_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CURSOR_HITS: AtomicU64 = AtomicU64::new(0);
 
 /// Note one point read answered by the ascending cursor.
 #[cfg(feature = "test-hooks")]
@@ -152,7 +153,7 @@ pub fn take_cursor_hits() -> u64 {
 /// The pushed aggregate folds the store answered since the last take — the
 /// `test-hooks` seam proving a grouped aggregate reached the store's fold.
 #[cfg(feature = "test-hooks")]
-static STORE_FOLDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static STORE_FOLDS: AtomicU64 = AtomicU64::new(0);
 
 /// The distinct threads that answered a pushed fold since the last take — the
 /// `test-hooks` seam proving the fold ran on more than one parallel worker,
@@ -243,7 +244,7 @@ struct DeltaRow {
 impl std::fmt::Debug for VortexStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VortexStore")
-            .field("source", &self.source)
+            .field("column_source", &self.source)
             .finish_non_exhaustive()
     }
 }
@@ -540,7 +541,7 @@ impl PropStore for VortexStore {
         Ok(answered)
     }
 
-    // The pushed aggregate fold (ADR-0734): count/sum/avg/min/max per the
+    // The pushed aggregate fold (ADR-1065): count/sum/avg/min/max per the
     // executor-supplied grouping over the masked rows, answered from the
     // row groups' statistics where a whole group is in the candidate set and
     // otherwise from a decoded typed column. A delta, a float sum/avg, an
@@ -548,15 +549,10 @@ impl PropStore for VortexStore {
     // declined shape leaves the batch to the executor's decoded fold.
     fn fold(
         &self,
-        ts: u64,
-        ids: &[NodeId],
-        mask: &[u64],
-        pred: Option<(&NodeBytecode, &[Value])>,
-        key: super::prop_store::GroupKeySource<'_>,
-        aggs: &[super::prop_store::PushedAgg],
+        req: super::prop_store::FoldRequest<'_>,
         sink: &mut TableStorage,
     ) -> Result<bool> {
-        let answered = self.fold_batch(ts, ids, mask, pred, key, aggs, sink)?;
+        let answered = self.fold_batch(req, sink)?;
         if answered {
             self.source.note_fold_pushed();
             #[cfg(feature = "test-hooks")]
@@ -565,7 +561,7 @@ impl PropStore for VortexStore {
         Ok(answered)
     }
 
-    /// The store's PROFILE engagement counters (ADR-0734): the pushed
+    /// The store's PROFILE engagement counters (ADR-1065): the pushed
     /// predicate's and fold's answered batches, the zone-map pruned groups
     /// and the decoded group columns.
     fn pushdown_counters(&self) -> crate::metrics::StorePushdownCounters {
@@ -733,7 +729,7 @@ impl PropStore for VortexStore {
 }
 
 impl Graph {
-    /// The loader's column-batch hook (ADR-0734 point 2): seal one
+    /// The loader's column-batch hook (ADR-1065 point 2): seal one
     /// parquet-wide node part's decoded Arrow batches into a row-group table
     /// and append it to this graph's store — the store is created on the
     /// first part and grows part by part. The batches arrive in file order —

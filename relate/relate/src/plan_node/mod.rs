@@ -92,7 +92,7 @@ pub struct PlanNode {
     /// EXPLAIN trees, non-root nodes, and statements that held zero charged
     /// workspace.
     pub statement_peak_working_set_bytes: Option<u64>,
-    /// The statement's engine-level store working set (ADR-0734 point 9):
+    /// The statement's engine-level store working set (ADR-1065 point 9):
     /// the attached store's decoded-cache growth the statement's batches
     /// charged, stamped on the root PROFILE node when nonzero. It is an
     /// engine-level term, never a per-operator peak — the caches outlive
@@ -240,7 +240,7 @@ impl PlanTree {
         self
     }
 
-    /// Stamp the statement's engine-level store working set (ADR-0734
+    /// Stamp the statement's engine-level store working set (ADR-1065
     /// point 9) on the root node when nonzero — the `with_statement_peak`
     /// shape: `0` stays `None` and is omitted on the wire.
     pub(crate) fn with_statement_store(mut self, store_bytes: u64) -> Self {
@@ -298,7 +298,7 @@ pub struct ClauseMetrics {
     /// The store-read mix behind [`ClauseMetrics::db_hits`] (LABS-369):
     /// the kinds the one total blends — hops, neighbor walks, node reads.
     pub reads: relate_executor::StoreReads,
-    /// The attached columnar store's engagement facts (ADR-0734): the
+    /// The attached columnar store's engagement facts (ADR-1065): the
     /// pushed predicate's and fold's answered batches, the zone-map pruned
     /// groups and the decoded group columns. All zeros on a clause the
     /// store did not serve (store-off, a write overlay, a declined shape);

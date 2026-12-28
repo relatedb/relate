@@ -493,7 +493,7 @@ pub struct OpenOptions {
     /// `count(*)`, which returns one row per distinct key). Default `false`;
     /// never auto-detected. A policy, not a database limit.
     pub safe_mode: bool,
-    /// The experimental Vortex row-group property store (ADR-0734, the
+    /// The experimental Vortex row-group property store (ADR-1065, the
     /// gate is ADR-0703): `true` loads a parquet-wide checkpoint's promoted
     /// node columns into the store at this open, and the property reads the
     /// store serves answer from it; a store with no parquet-wide node part
@@ -694,7 +694,7 @@ impl Database {
         &self.inner.graph
     }
 
-    /// ADR-0703/ADR-0734: whether this open attached the experimental
+    /// ADR-0703/ADR-1065: whether this open attached the experimental
     /// Vortex row-group property store — the opt-in resolved at open (the
     /// typed field, the `vortex-store` preview row or the store's own
     /// declaration) and the parquet-wide node shards loaded into it. An
@@ -710,7 +710,7 @@ impl Database {
         self.inner.graph.has_attached_prop_store()
     }
 
-    /// ADR-0734: the attached Vortex store's read counters — block-reader
+    /// ADR-1065: the attached Vortex store's read counters — block-reader
     /// cache hits, misses and evictions, chunk decodes, and single-cell
     /// reads served by the ascending cursor versus a typed decode. `None`
     /// when no store is attached (or the build carries no `vortex-store`

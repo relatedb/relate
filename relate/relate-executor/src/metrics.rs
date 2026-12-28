@@ -145,7 +145,7 @@ delta_counters! {
 delta_counters! {
     merge
     /// The attached columnar store's engagement facts for one clause
-    /// (ADR-0734): the batches its pushed predicate and its pushed fold
+    /// (ADR-1065): the batches its pushed predicate and its pushed fold
     /// answered, the row groups its zone maps pruned whole before any
     /// column read, and the group columns it decoded. The store counts
     /// them on its own atomics — the same store instance a statement
@@ -703,7 +703,7 @@ pub struct ClauseMetricsRecord {
     /// The store-read mix (LABS-369) behind the operator's `Db Hits`
     /// total: hops vs neighbor walks vs node reads.
     pub reads: StoreReads,
-    /// The attached columnar store's engagement facts (ADR-0734): the
+    /// The attached columnar store's engagement facts (ADR-1065): the
     /// pushed predicate's and fold's answered batches, the zone-map
     /// pruned groups and the decoded group columns — the snapshot delta
     /// over the clause's arm, all zeros when no store served it.
@@ -800,7 +800,7 @@ pub trait PlanMetricsSink {
     fn record_statement_memos(&self, record: StatementMemoRecord);
 
     /// The statement's engine-level store working set, reported once when
-    /// the statement finished (ADR-0734 point 9): the attached store's
+    /// the statement finished (ADR-1065 point 9): the attached store's
     /// decoded-cache growth the statement's batches charged. The caches
     /// outlive any one clause, so the figure belongs to no operator and the
     /// consumer attaches it at the plan root. Sinks that do not carry

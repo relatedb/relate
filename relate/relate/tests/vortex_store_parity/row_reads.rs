@@ -1,4 +1,4 @@
-//! The row-by-row property reads (ADR-0734's row-read item): a plain
+//! The row-by-row property reads (ADR-1065's row-read item): a plain
 //! projection, ORDER BY / DISTINCT key materialization, the `OR` / `NOT` /
 //! two-key `AND` predicate reads, a scan projection and whole-node
 //! materialization answer store-on exactly as store-off, over duplicate,
@@ -88,7 +88,7 @@ fn store_on_row_reads_match_store_off_through_writes() {
 }
 
 /// A cold point read and a cold whole-node read of one row decode the row
-/// straight from the compressed row-group block (ADR-0734's synchronous cold
+/// straight from the compressed row-group block (ADR-1065's synchronous cold
 /// read), so every promoted cell kind and the edge rows answer store-on exactly
 /// as store-off: Int, Float (a fraction), Utf8 and a null cell, an id the graph
 /// does not hold, a committed delta's row and a node created after the

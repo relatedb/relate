@@ -138,7 +138,7 @@ mod morsel_agg_zero_hop;
 mod morsel_agg_zero_hop_cartesian;
 mod morsel_agg_zero_hop_grouped;
 mod morsel_agg_zero_hop_kinds;
-pub(crate) use morsel_agg_types::{open_group, AggAccum, SingleScalarIndex};
+pub(crate) use morsel_agg_types::{open_group, AggAccum, SeatPlan, SingleScalarIndex};
 pub(crate) use morsel_agg_zero_hop_grouped::TableStorage;
 pub(crate) mod morsel_cross_filter;
 pub(crate) mod morsel_node_filter;

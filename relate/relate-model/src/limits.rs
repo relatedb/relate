@@ -149,6 +149,10 @@ pub const LOAD_CSV_MAX_BYTES: u64 = 8_388_608;
 pub const INDEX_KEY_BYTES: u64 = 8175;
 /// The widest `bar()` result, in characters.
 pub const BAR_WIDTH: u64 = 1024;
+/// The writer's byte bound for a string zone statistic: a longer value is cut
+/// to a prefix of at most this many bytes, so the bound proves a non-match
+/// but never entails one.
+pub const ZONE_STATISTIC_STRING_BYTES: u64 = 64;
 
 const COMPILE_42N06: Option<Refusal> = Some(Refusal {
     gql_status: "42N06",
@@ -383,6 +387,16 @@ limits! {
         knob: None,
         surfaces: &[],
         doc: "Widest result the bar() function builds.",
+    },
+    ZoneStatisticStringBytes {
+        name: "zone-statistic-string-bytes",
+        class: Internal,
+        value: LimitValue::Fixed(ZONE_STATISTIC_STRING_BYTES),
+        unit: Bytes,
+        refusal: None,
+        knob: None,
+        surfaces: &[],
+        doc: "Longest string a serialized zone statistic keeps; a longer value is cut to this prefix and is a bound, never the value.",
     },
     LabelsPerNode {
         name: "labels-per-node",

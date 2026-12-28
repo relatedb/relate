@@ -216,7 +216,7 @@ impl<'a> ExecGraph<'a> {
             return None;
         }
         // A promoted key's compact postings are empty; decline so the caller
-        // keeps the store-backed scan (ADR-0734).
+        // keeps the store-backed scan (ADR-1065).
         if self.base.store_carries_key(key) {
             return None;
         }
@@ -237,7 +237,7 @@ impl<'a> ExecGraph<'a> {
         }
         // A promoted key lives in the columnar store, not the compact-record
         // postings this count reads: decline so the fold runs the store-backed
-        // scan (ADR-0734).
+        // scan (ADR-1065).
         if self.base.store_carries_key(key) {
             return Ok(None);
         }

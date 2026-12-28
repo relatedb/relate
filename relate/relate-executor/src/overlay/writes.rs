@@ -132,7 +132,7 @@ impl ExecGraph<'_> {
             // The base node with the attached store's carried cells merged over
             // the compact record: a promoted key the loader stripped from the
             // record is answered by the store, so the scratch copy is the full
-            // logical row (ADR-0734).
+            // logical row (ADR-1065).
             let n = base
                 .node_full(id, s.snapshot_ts())
                 .expect("the attached store decodes a visible row")?;

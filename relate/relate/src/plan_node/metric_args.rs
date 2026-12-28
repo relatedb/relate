@@ -141,7 +141,7 @@ fn put_read_kinds_and_phases(args: &mut BTreeMap<String, Value>, metrics: &Claus
     put_metric(args, plan_keys::WALK_TIME_NS, metrics.phases.walk_ns);
 }
 
-/// ADR-0734: the attached store's engagement facts — the pushed
+/// ADR-1065: the attached store's engagement facts — the pushed
 /// predicate's and fold's answered batches, the zone-map pruned groups and
 /// the decoded group columns — emitted as one group only when the store
 /// engaged the clause (one of the four moved), the vector-scan group's

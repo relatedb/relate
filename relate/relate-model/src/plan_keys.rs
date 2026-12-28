@@ -134,7 +134,7 @@ pub const BATCHED: &str = "Batched";
 /// nonzero (a count's presence-only shape), with the metric set.
 pub const ZONE_SKIPS: &str = "ZoneSkips";
 /// The attached columnar store's engagement facts for one clause
-/// (ADR-0734): the batches its pushed predicate and its pushed aggregate
+/// (ADR-1065): the batches its pushed predicate and its pushed aggregate
 /// fold answered, the row groups its zone maps pruned whole and the group
 /// columns it decoded. Emitted together, only when the store engaged the
 /// clause (one of the four moved); all zeros on a store-off statement.
@@ -154,7 +154,7 @@ pub const STORE_GROUP_KEYS: [&str; 4] = [
     STORE_ZONE_PRUNED,
     STORE_DECODED_GROUPS,
 ];
-/// The statement's engine-level store working set (ADR-0734 point 9): the
+/// The statement's engine-level store working set (ADR-1065 point 9): the
 /// decoded-cache growth the statement's batches charged, emitted on the
 /// root PROFILE node when nonzero and never as a per-operator peak.
 pub const STATEMENT_STORE_WORKING_SET_BYTES: &str = "StatementStoreWorkingSetBytes";

@@ -36,7 +36,7 @@ pub(crate) struct SharedReadView<'a> {
     transaction_clock: Option<TransactionClock>,
     serving_store: Option<Arc<dyn PropStore>>,
     query_threads: usize,
-    /// The statement's one engine-level store charge (ADR-0734 point 9),
+    /// The statement's one engine-level store charge (ADR-1065 point 9),
     /// shared with the coordinator's view: a worker's batch drain charges
     /// the same statement term, and the coordinator's view — which outlives
     /// every worker — releases it.

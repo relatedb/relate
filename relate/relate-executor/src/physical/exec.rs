@@ -14,11 +14,11 @@ use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{NodeBytecode, PreparedBytecode, SelectionMask};
 use crate::eval::MembershipIndexGuard;
 use crate::exec::chunk::Column;
-use crate::exec::{open_group, AggAccum, QueryResult, SingleScalarIndex, TableStorage};
-use crate::graph::{GroupKeySource, PropStore, PushedAgg, QueryStats};
+use crate::exec::{open_group, AggAccum, QueryResult, SeatPlan, SingleScalarIndex, TableStorage};
+use crate::graph::{FoldRequest, GroupKeySource, PropStore, PushedAgg, QueryStats};
 use crate::overlay::ExecGraph;
 
-/// The physical path's batched property projection (ADR-0734): the plain
+/// The physical path's batched property projection (ADR-1065): the plain
 /// `n.key` items of a [`PhysicalOp::Project`] over an unfiltered scan chunk
 /// gathered as one typed column per key, so the projection reads the chunk's
 /// column instead of a store point read per row. Built once per statement
@@ -168,7 +168,7 @@ pub(crate) fn execute_physical_read(
     }
     let _clock = QueryClockGuard::within(view.transaction_clock());
     let _membership_index = MembershipIndexGuard::enter();
-    // The statement's one property-store resolution (ADR-0734): every
+    // The statement's one property-store resolution (ADR-1065): every
     // projection below gathers its chunk through this handle, and no per-row
     // read re-resolves it.
     let store: Option<&dyn PropStore> = view.resolved_store().map(|store| &**store);
@@ -244,7 +244,7 @@ fn emit_rows(
         } => {
             let count = *slot_count as usize;
             // A store-serving scan projection gathers the chunk's property
-            // columns (ADR-0734); every other statement keeps the per-row
+            // columns (ADR-1065); every other statement keeps the per-row
             // evaluator.
             match BatchColumns::new(view, store, input, items) {
                 Some(mut batch) => {
@@ -672,8 +672,10 @@ fn grouped_count_rows(
                     &mut retained,
                     std::slice::from_ref(&value),
                     &mut keys_buf,
-                    1,
-                    || vec![AggAccum::CountStar(0)],
+                    SeatPlan {
+                        count: 1,
+                        make: || vec![AggAccum::CountStar(0)],
+                    },
                 )?;
                 dense[row] = u32::try_from(slot)
                     .map_err(|_| Error::internal("a grouped count's group count exceeds u32"))?;
@@ -682,12 +684,14 @@ fn grouped_count_rows(
         if fold {
             let answered = match store {
                 Some(store) => store.fold(
-                    ts,
-                    chunk,
-                    mask.as_slice(),
-                    None,
-                    GroupKeySource::Ids(&dense),
-                    &aggs,
+                    FoldRequest {
+                        ts,
+                        ids: chunk,
+                        mask: mask.as_slice(),
+                        pred: None,
+                        key: GroupKeySource::Ids(&dense),
+                        aggs: &aggs,
+                    },
                     &mut sink,
                 )?,
                 None => false,
@@ -744,12 +748,14 @@ fn fold_chunk(
         kid: None,
     }];
     let answered = store.fold(
-        view.snapshot_ts(),
-        ids,
-        mask.as_slice(),
-        pred,
-        GroupKeySource::None,
-        &aggs,
+        FoldRequest {
+            ts: view.snapshot_ts(),
+            ids,
+            mask: mask.as_slice(),
+            pred,
+            key: GroupKeySource::None,
+            aggs: &aggs,
+        },
         &mut sink,
     )?;
     if !answered {

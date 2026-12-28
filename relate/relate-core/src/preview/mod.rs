@@ -506,7 +506,7 @@ preview_feature_registry! {
     ),
     (
         VortexStore,
-        "The Vortex row-group property store (ADR-0734), experimental: a \
+        "The Vortex row-group property store (ADR-1065), experimental: a \
          parquet-wide checkpoint's promoted node columns load into the \
          store at open, behind the executor's PropStore seam. The \
          registry's first storage-representation row (ADR-0703): the gate is \

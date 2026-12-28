@@ -1,4 +1,4 @@
-//! A projection batch's pre-resolved plain `var.key` values (ADR-0734's
+//! A projection batch's pre-resolved plain `var.key` values (ADR-1065's
 //! batch read): one store slice per item for the whole candidate chunk, so a
 //! row builder reads a typed value instead of a point read per row. The
 //! `ORDER BY`/`DISTINCT` key projection is resolved the same way — one store
@@ -24,7 +24,7 @@ type BatchValues = Vec<Option<Value>>;
 /// projection reads a resolved value instead of a point read per row — the
 /// batch projection `RETURN n.key`, a `DISTINCT n.key`, an expand's
 /// `RETURN m.key`, and an `ORDER BY n.key` sort key each pay one slice per
-/// batch (ADR-0734's batch read).
+/// batch (ADR-1065's batch read).
 pub(crate) struct BatchProps {
     /// One slot per [`ProjectionClass::value_items`] entry: the index into
     /// [`Self::fetched`] when the batch read answered the item, `None` when

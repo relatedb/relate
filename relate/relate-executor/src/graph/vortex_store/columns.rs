@@ -2,7 +2,7 @@
 //! single-column projected read and the field/chunk decomposition of its
 //! result. The columns are bound and optimized by [`bind_column`] once per
 //! table and cached there, so a group read scans with a prepared projection
-//! instead of re-binding one per call (ADR-0734's row-read item).
+//! instead of re-binding one per call (ADR-1065's row-read item).
 
 use relate_core::{Error, Result};
 
@@ -27,7 +27,7 @@ pub(super) fn bind_column(vfile: &VortexFile, name: &str) -> Result<BoundExpress
 
 /// One single-column read of an optional row range with a prepared
 /// projection — the row-group table's group and span reads
-/// (ADR-0734): `None` reads the whole column. A failure is a typed storage
+/// (ADR-1065): `None` reads the whole column. A failure is a typed storage
 /// error — the caller either propagates it or declines the read; nothing
 /// here panics on the user read path.
 pub(super) fn projected_in<R: BlockingRuntime>(

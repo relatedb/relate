@@ -1,4 +1,4 @@
-//! The store's pushed-predicate tests (ADR-0726, ADR-0734): the compiled
+//! The store's pushed-predicate tests (ADR-0726, ADR-1065): the compiled
 //! program over the encoded group columns, its zone-map pruning and settled
 //! conjuncts, the pushed `count(*)` fold, and the physical / interpreter
 //! paths that reach them. A sibling of [`super::tests`], which owns the
@@ -14,7 +14,7 @@ use relate_names::{NamedToken, PropKeyId, SmallName, Token};
 use super::tests::{batch, staged_store, table};
 use crate::eval::bytecode::{NodeBytecode, SelectionMask};
 use crate::exec::{execute_read_at, ExecRequest, ReadAdmission};
-use crate::graph::PropStore;
+use crate::graph::{FoldRequest, PropStore};
 use crate::physical::try_compile_physical;
 
 /// A plan-unresolved property key token.
@@ -558,12 +558,14 @@ fn the_count_fold_answers_a_predicate_without_materializing_a_row() {
     let mask = [u64::MAX];
     assert!(store
         .fold(
-            4,
-            &ids,
-            &mask,
-            Some((&code, &consts)),
-            crate::graph::GroupKeySource::None,
-            &aggs,
+            FoldRequest {
+                ts: 4,
+                ids: &ids,
+                mask: &mask,
+                pred: Some((&code, &consts)),
+                key: crate::graph::GroupKeySource::None,
+                aggs: &aggs,
+            },
             &mut sink,
         )
         .unwrap());
@@ -626,12 +628,14 @@ fn the_count_fold_answers_a_predicate_without_materializing_a_row() {
         crate::exec::TableStorage::Ungrouped(vec![crate::exec::AggAccum::CountStar(0)]);
     assert!(!float_store
         .fold(
-            4,
-            &ids,
-            &mask,
-            Some((&float_code, &[Value::Float(12.0)])),
-            crate::graph::GroupKeySource::None,
-            &aggs,
+            FoldRequest {
+                ts: 4,
+                ids: &ids,
+                mask: &mask,
+                pred: Some((&float_code, &[Value::Float(12.0)])),
+                key: crate::graph::GroupKeySource::None,
+                aggs: &aggs,
+            },
             &mut float_sink,
         )
         .unwrap());

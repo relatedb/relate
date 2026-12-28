@@ -1,4 +1,4 @@
-//! The columnar scan's chunk constructor (ADR-0734 point 3): one batch of
+//! The columnar scan's chunk constructor (ADR-1065 point 3): one batch of
 //! node ids grown into one typed [`Column`] from the source's decoded row
 //! groups, with the zone unioned from the same groups' file statistics. One
 //! pass resolves every id to its `(part, group)` and row — ascending ids walk
@@ -24,7 +24,7 @@ use super::{group_in, part_table, ColumnSource, GroupColumn, Parts};
 type Gathered = (Arc<Column>, Vec<(usize, usize)>);
 
 impl ColumnSource {
-    /// The columnar scan's chunk constructor (ADR-0734 point 3): one typed
+    /// The columnar scan's chunk constructor (ADR-1065 point 3): one typed
     /// [`Column`] for a batch `ids` in order, gathered from the decoded group
     /// columns, with the zone unioned from the touched groups' file
     /// statistics instead of folded over the gathered buffer. `Ok(None)` when
@@ -299,7 +299,7 @@ fn with_cursor<R>(source: &ColumnSource, f: impl FnOnce(&mut PointCursor) -> R) 
     CURSORS.with(|cursors| f(cursors.borrow_mut().entry(key).or_default()))
 }
 
-/// The ascending point cursor (ADR-0734 point 3): the last `(kid, part,
+/// The ascending point cursor (ADR-1065 point 3): the last `(kid, part,
 /// group)` a point read resolved and, once a second read landed in the same
 /// dense group, that group's decoded typed column. One lock, one range check
 /// and one typed index answer a scan's ascending point reads; a scattered read

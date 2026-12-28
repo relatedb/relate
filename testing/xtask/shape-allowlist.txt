@@ -96,7 +96,6 @@ limit-const relate/relate-executor/src/graph/label_set.rs::MAX_DENSE_SLOT -- pre
 limit-const relate/relate-executor/src/graph/two_hop_stats.rs::MAX_TWO_HOP_ENTRIES -- predates the limits table; re-point it to a row or justify it
 limit-const relate/relate-executor/src/graph/two_hop_stats.rs::MAX_TWO_HOP_NODE_LABELS -- predates the limits table; re-point it to a row or justify it
 limit-const relate/relate-executor/src/graph/two_hop_stats.rs::MAX_TWO_HOP_NODE_TYPES -- predates the limits table; re-point it to a row or justify it
-limit-const relate/relate-executor/src/graph/vortex_store/build.rs::MAX_DENSE_CELLS -- predates the limits table; re-point it to a row or justify it
 limit-const relate/relate-executor/src/shortest/multi_source.rs::MAX_SPAN -- predates the limits table; re-point it to a row or justify it
 limit-const relate/relate-front/src/ast/mod.rs::MAX_NESTING_DEPTH -- predates the limits table; re-point it to a row or justify it
 limit-const relate/relate-front/src/compat_callables.rs::MAX_TABLE_ENTRIES -- predates the limits table; re-point it to a row or justify it

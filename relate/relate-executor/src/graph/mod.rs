@@ -100,7 +100,7 @@ mod pin;
 mod prop_read;
 mod prop_store;
 mod property_counts;
-pub(crate) use prop_store::{GroupKeySource, PushedAgg, PushedFold};
+pub(crate) use prop_store::{FoldRequest, GroupKeySource, PushedAgg, PushedFold};
 pub(crate) use prop_store::{PropFold, PropStore, ViewScratch};
 #[cfg(test)]
 pub(crate) use prop_store::{PublishedRow, RowRead};
@@ -402,7 +402,7 @@ pub struct Graph {
     /// write-lifecycle hooks — the bundle lives beside its contract in
     /// [`prop_store`](super::prop_store).
     attached_store: prop_store::AttachedStore,
-    /// The row-group store's loader handle (ADR-0734): the concrete store the
+    /// The row-group store's loader handle (ADR-1065): the concrete store the
     /// column-batch hook appends parts to, beside the seam's erased cell. Both
     /// hold the same `Arc`; this one is the loader's typed build handle.
     #[cfg(feature = "vortex-store")]

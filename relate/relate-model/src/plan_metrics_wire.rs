@@ -154,7 +154,7 @@ pub struct PlanMetricsWire {
     pub peak_working_set_bytes: i64,
     /// The store-read mix behind `db_hits` (LABS-369).
     pub reads: PlanReadsWire,
-    /// The attached columnar store's engagement facts (ADR-0734),
+    /// The attached columnar store's engagement facts (ADR-1065),
     /// `Default` = the store did not engage this operator (no store, a
     /// write overlay, or every shape declined).
     pub store: PlanStorePushdownWire,
@@ -226,7 +226,7 @@ impl PlanMetricsWire {
 }
 
 /// The attached columnar store's engagement facts a PROFILE node reports
-/// (ADR-0734): the pushed predicate's and fold's answered batches, the
+/// (ADR-1065): the pushed predicate's and fold's answered batches, the
 /// zone-map pruned row groups and the decoded group columns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlanStorePushdownWire {

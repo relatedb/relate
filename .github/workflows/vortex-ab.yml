@@ -2,7 +2,7 @@
 #
 # What it measures: the Vortex property store against the default in-memory
 # store, through the one harness the feature is measured with everywhere else,
-# `scripts/vortex-ab.sh` (ADR-0734 point 8). Two sweeps:
+# `scripts/vortex-ab.sh` (ADR-1065 point 8). Two sweeps:
 #   * `--paired` — the store-off versus store-on A/B over a generated
 #     parquet-wide checkpoint, one ratio row per probe with the read class and
 #     that class's bar (1.10x, 1.30x for a scattered cold single-id);

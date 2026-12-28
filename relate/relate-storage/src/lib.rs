@@ -125,7 +125,7 @@ pub struct StoreTarget {
     wal_native: Option<PathBuf>,
     pub(crate) codec: TargetCodec,
     /// Whether the Parquet loader hands each parquet-wide node part's decoded
-    /// Arrow batches to the engine's column-batch hook (ADR-0734 point 2) —
+    /// Arrow batches to the engine's column-batch hook (ADR-1065 point 2) —
     /// set by the open when ADR-0703's opt-in resolved on.
     pub(crate) column_import: bool,
 }
@@ -597,7 +597,7 @@ impl std::fmt::Debug for StoreTarget {
 }
 
 impl StoreTarget {
-    /// Ask the Parquet loader for the column-batch import (ADR-0734 point 2):
+    /// Ask the Parquet loader for the column-batch import (ADR-1065 point 2):
     /// one parquet-wide node part's decoded Arrow batches reach the engine's
     /// hook as it decodes them, so a store-on restore fills the row-group
     /// tables straight from the shards. Set by the open, never by a caller.

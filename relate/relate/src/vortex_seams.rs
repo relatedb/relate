@@ -1,5 +1,5 @@
 //! The `vortex-store` build's loader parity seams on [`Database`]
-//! (ADR-0734): how many shard parts the row-group store staged, and the
+//! (ADR-1065): how many shard parts the row-group store staged, and the
 //! store's own batched row read, so the loader test can compare what the
 //! store answers with the compact records' values. Doc-hidden like every
 //! evaluation seam.

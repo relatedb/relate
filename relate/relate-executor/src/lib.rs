@@ -161,7 +161,7 @@ pub use graph::take_index_rebuilds;
 pub use overlay::poll_gap::{
     cancel_after_relationships, poll_gaps, take_relationships_read_after_cancel, PollGaps,
 };
-// The row-group store's loader group-size override (ADR-0734), for a
+// The row-group store's loader group-size override (ADR-1065), for a
 // dependent crate's parity tests: `cfg(test)` items do not exist across a
 // crate boundary.
 #[cfg(all(feature = "vortex-store", feature = "test-hooks"))]
@@ -172,7 +172,7 @@ pub use graph::take_store_folds;
 #[doc(hidden)]
 pub use graph::with_column_group_rows;
 // The row-group store's batched-read answer shape, read by the facade's
-// loader parity seam (ADR-0734).
+// loader parity seam (ADR-1065).
 #[cfg(feature = "vortex-store")]
 #[doc(hidden)]
 pub use graph::vortex_store::StoreRowRead;

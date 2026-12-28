@@ -90,7 +90,7 @@ impl<'a> BoundedSink<'a> {
 
 impl RowFold for BoundedSink<'_> {
     /// The sink's projection resolves its plain `var.key` items once per
-    /// candidate chunk (ADR-0734's batch read), so the per-row offer reads a
+    /// candidate chunk (ADR-1065's batch read), so the per-row offer reads a
     /// typed value.
     fn prepare(
         &self,
