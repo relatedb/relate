@@ -339,6 +339,9 @@ pub(crate) fn reload(shared: &Shared) -> Result<()> {
         shared.resolved.wal_payload_limit,
         shared.resolved.load_threads,
         &admission,
+        // A follower applies incremental WAL commits after reload and may
+        // promote to writer (ADR-0440), so it always retains reverse maps.
+        false,
     )?;
     crate::check_loaded_graph(&graph)?;
     // ADR-0703: a reload builds a fresh graph — the resolved opt-in
