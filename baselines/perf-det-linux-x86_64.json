@@ -11,16 +11,16 @@
       "query_sha256": "689151e546ace7d3fe44f806a47a09610d52f2eaa360693aafbced30b83e5b28",
       "rows": 1,
       "db_hits": 2,
-      "allocs": 328,
-      "alloc_bytes": 43710
+      "allocs": 327,
+      "alloc_bytes": 43030
     },
     {
       "qid": 2,
       "query_sha256": "8fa0f6eee888e42c137556bb81e49ea273cdc649c0c97702c1e9a5a5acda6ae6",
       "rows": 2,
       "db_hits": 147,
-      "allocs": 719,
-      "alloc_bytes": 47470
+      "allocs": 716,
+      "alloc_bytes": 46318
     },
     {
       "qid": 3,
@@ -43,16 +43,16 @@
       "query_sha256": "b5e1843a936e2e08bc6f8d59051fbd33b63f7269e3de5c84eadff6a0604ef3a7",
       "rows": 1,
       "db_hits": 2185,
-      "allocs": 4528,
-      "alloc_bytes": 232790
+      "allocs": 4524,
+      "alloc_bytes": 227534
     },
     {
       "qid": 6,
       "query_sha256": "130d97d6c21bb9130564491beb9591398333041644f97d8fd259927cbcc89894",
       "rows": 2,
       "db_hits": 5,
-      "allocs": 228,
-      "alloc_bytes": 18735
+      "allocs": 227,
+      "alloc_bytes": 18703
     },
     {
       "qid": 7,
@@ -67,96 +67,96 @@
       "query_sha256": "37d70ec955f59c84e5407aea8aa26930afcb63ea52916b42f0d2b2684faf9b32",
       "rows": 1,
       "db_hits": 1666,
-      "allocs": 4154,
-      "alloc_bytes": 253641
+      "allocs": 4147,
+      "alloc_bytes": 252601
     },
     {
       "qid": 9,
       "query_sha256": "a0a1cae40cca77cd357fe732d2e5ea8eca1f74d81d7c95fdfad053841a98453b",
       "rows": 1,
       "db_hits": 33,
-      "allocs": 323,
-      "alloc_bytes": 22945
+      "allocs": 321,
+      "alloc_bytes": 22801
     },
     {
       "qid": 10,
       "query_sha256": "73a66ba931ed800c779875136187df17e6579bc6d294a63f69670522339d7ce4",
       "rows": 3,
       "db_hits": 35,
-      "allocs": 257,
-      "alloc_bytes": 154933
+      "allocs": 255,
+      "alloc_bytes": 154773
     },
     {
       "qid": 11,
       "query_sha256": "fabb5a05adc529d0ba13b7f9db55850f0436829f1d14b11c571a724492493f60",
       "rows": 1,
       "db_hits": 4841,
-      "allocs": 16642,
-      "alloc_bytes": 1546046
+      "allocs": 15902,
+      "alloc_bytes": 1494558
     },
     {
       "qid": 12,
       "query_sha256": "ec691b02f905bc2273229dfbd680e35582cd1c6974060d70d1c73c4749e2dcae",
       "rows": 1,
       "db_hits": 1103,
-      "allocs": 191,
-      "alloc_bytes": 164881
+      "allocs": 187,
+      "alloc_bytes": 147281
     },
     {
       "qid": 13,
       "query_sha256": "1a3ed21df9f223384d529dec7eb1a06a6e76d5a5814db373fbd9c5e1e123d7ed",
       "rows": 1,
       "db_hits": 1537,
-      "allocs": 222,
-      "alloc_bytes": 171218
+      "allocs": 200,
+      "alloc_bytes": 139090
     },
     {
       "qid": 14,
       "query_sha256": "2067f9a57e32fa3f2e685c9c8e3c69a2c754f5c399577857893c9a84c8bc579b",
       "rows": 1,
       "db_hits": 28,
-      "allocs": 150,
-      "alloc_bytes": 126489
+      "allocs": 146,
+      "alloc_bytes": 125977
     },
     {
       "qid": 15,
       "query_sha256": "4c17f68ce8741a26d7117c815cc2d5dd42edba8f3d5d0a980e3823c0f826eeff",
       "rows": 1,
       "db_hits": 37,
-      "allocs": 163,
-      "alloc_bytes": 126746
+      "allocs": 159,
+      "alloc_bytes": 126298
     },
     {
       "qid": 16,
       "query_sha256": "e1638610789c48ad1a3a702b2986bc153aaa8fdfeeeff0f6aa3bb410ce8aef2e",
       "rows": 1,
       "db_hits": 220,
-      "allocs": 201,
-      "alloc_bytes": 134804
+      "allocs": 199,
+      "alloc_bytes": 131316
     },
     {
       "qid": 17,
       "query_sha256": "1111b2831dbef55e2a1c2bcb1816a85566b47a5ab71f0343e5e7af37fc01d467",
       "rows": 1,
       "db_hits": 938,
-      "allocs": 4731,
-      "alloc_bytes": 444350
+      "allocs": 4707,
+      "alloc_bytes": 429278
     },
     {
       "qid": 18,
       "query_sha256": "f23a5d6574b9a883c06fee00477797dce0c1575a21d75288c2601af09f040a48",
       "rows": 1,
       "db_hits": 2,
-      "allocs": 301,
-      "alloc_bytes": 160670
+      "allocs": 299,
+      "alloc_bytes": 159206
     },
     {
       "qid": 19,
       "query_sha256": "59aaab033c1e50515a2bd70a2965339fb569a94b61d846a9e60d38c6b9479d17",
       "rows": 1,
       "db_hits": 16389,
-      "allocs": 737,
-      "alloc_bytes": 590563
+      "allocs": 735,
+      "alloc_bytes": 587267
     },
     {
       "qid": 20,
@@ -171,24 +171,24 @@
       "query_sha256": "bf8f8698e0c6a0202add49fd07ae0152d78736202aba11deecb536ba5c743c52",
       "rows": 1,
       "db_hits": 36,
-      "allocs": 375,
-      "alloc_bytes": 73988
+      "allocs": 373,
+      "alloc_bytes": 72868
     },
     {
       "qid": 22,
       "query_sha256": "2f923b25e0c25dc1a14110542b2be49297cce094a21816a7366d2fe8b3551db7",
       "rows": 1,
       "db_hits": 6,
-      "allocs": 155,
-      "alloc_bytes": 145660
+      "allocs": 154,
+      "alloc_bytes": 145316
     },
     {
       "qid": 23,
       "query_sha256": "3da86423736edd14a0b718911a7de9b391782dad9c63d20fed70324c8eee2e88",
       "rows": 1,
       "db_hits": 62,
-      "allocs": 246,
-      "alloc_bytes": 97205
+      "allocs": 245,
+      "alloc_bytes": 97069
     },
     {
       "qid": 24,
@@ -219,16 +219,16 @@
       "query_sha256": "0b8becabe37db525f7ff56385e8e467e83847fb3cb3e8f8fe987697dba0089dd",
       "rows": 1,
       "db_hits": 341,
-      "allocs": 307,
-      "alloc_bytes": 157186
+      "allocs": 306,
+      "alloc_bytes": 156154
     },
     {
       "qid": 28,
       "query_sha256": "62ef98bee3852e58395cac66a36d4ee836458b9daefa3f33c5c79d117c319e5a",
       "rows": 1,
       "db_hits": 22,
-      "allocs": 175,
-      "alloc_bytes": 147734
+      "allocs": 174,
+      "alloc_bytes": 147246
     },
     {
       "qid": 29,
@@ -243,8 +243,8 @@
       "query_sha256": "c9f7cadbf3200f53f0eae7b334ca6e0c184942c02869420319990d86b7e05ea7",
       "rows": 1,
       "db_hits": 1574,
-      "allocs": 1676,
-      "alloc_bytes": 972886
+      "allocs": 1654,
+      "alloc_bytes": 913270
     }
   ]
 }
