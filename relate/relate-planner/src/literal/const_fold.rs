@@ -12,20 +12,18 @@ use relate_ir::{BinaryOp, Expr, UnaryOp};
 
 use super::{literal_kind, static_arg_value, LiteralKind};
 
-/// Whether `expr` folds to the constant `false`.
-pub(crate) fn is_const_false(expr: &Expr) -> bool {
-    matches!(fold(expr), Some(Value::Bool(false)))
-}
-
 /// The value of `expr` when it is a statically-known `Bool`, `Null`, `Int`
 /// or `Float` or an operator over those; `None` for anything else. A
 /// plan-cache placeholder resolves only while its literals are installed
 /// ([`relate_core::AutoLiteralGuard`]); otherwise it is unknown, which
-/// keeps a statement a write — the safe side.
-fn fold(expr: &Expr) -> Option<Value> {
+/// keeps a statement a write — the safe side. The one operator fold the
+/// crate's binding classifier
+/// ([`crate::binding::Binding::of_static_expr`]) also reads, so a
+/// computed constant (`0 + 0`) and its folded value classify alike.
+pub(crate) fn const_value(expr: &Expr) -> Option<Value> {
     match expr {
-        Expr::Unary { op, expr } => fold_unary(*op, fold(expr)?),
-        Expr::Binary { op, left, right } => fold_binary(*op, fold(left), fold(right)),
+        Expr::Unary { op, expr } => fold_unary(*op, const_value(expr)?),
+        Expr::Binary { op, left, right } => fold_binary(*op, const_value(left), const_value(right)),
         leaf => static_arg_value(leaf).filter(|value| {
             matches!(
                 literal_kind(value),
@@ -33,6 +31,11 @@ fn fold(expr: &Expr) -> Option<Value> {
             )
         }),
     }
+}
+
+/// Whether `expr` folds to the constant `false`.
+pub(crate) fn is_const_false(expr: &Expr) -> bool {
+    matches!(const_value(expr), Some(Value::Bool(false)))
 }
 
 fn fold_unary(op: UnaryOp, operand: Value) -> Option<Value> {

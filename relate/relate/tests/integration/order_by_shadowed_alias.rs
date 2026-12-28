@@ -6,14 +6,18 @@
 //! the shadowed read (`c1.title + 'x'`) or sits under an explicit
 //! `GROUP BY` still reads the projected scalar (verified live Neo4j
 //! 2026.10.1). A pattern comprehension in a key joins the alias it names,
-//! so a scalar alias over its node variable is a type conflict.
+//! so a scalar alias over its node variable is a type conflict — the
+//! computed spelling too (REL8-4008): a constant expression folds to the
+//! scalar it denotes (`0 + 0` like `7`), and a non-node anchor reaching
+//! the variable-length routes errors 22N27 instead of silently matching
+//! nothing.
 
 use std::collections::BTreeMap;
 
 use crate::common;
 
 use common::fixtures::connection;
-use common::rows::{assert_rejected, err_text};
+use common::rows::{assert_rejected, assert_rejected_with_params, err_text};
 use relate::{Connection, QueryResult, Value};
 
 /// Three movies, two titles: `Alien` twice, so grouping and DISTINCT are
@@ -169,7 +173,10 @@ fn non_restating_keys_keep_reading_the_alias() {
 /// A pattern comprehension in an ORDER BY key joins every outer name its
 /// pattern names, and the key reads the projected alias: a scalar alias
 /// over the pattern's node variable is the plan-time type conflict live
-/// Neo4j raises, on an empty store and a populated one alike.
+/// Neo4j raises, on an empty store and a populated one alike — the
+/// literal and the computed spelling (a constant expression folds to the
+/// scalar it denotes, `0 + 0` like `7`), the fixed-length and the
+/// variable-length relationship.
 #[test]
 fn an_order_by_comprehension_over_a_scalar_alias_is_a_type_conflict() {
     let mut empty = connection();
@@ -179,6 +186,14 @@ fn an_order_by_comprehension_over_a_scalar_alias_is_a_type_conflict() {
             "MATCH (c1:Person) RETURN 7 AS c1 ORDER BY size([(c1)-[:KNOWS]-(x) | 1])",
             "MATCH (c1:Person) WITH 7 AS c1 ORDER BY size([(c1)-[:KNOWS]-(x) | 1]) RETURN c1",
             "MATCH (c1:Person) RETURN 7 AS c1 ORDER BY size([(c1)-[:KNOWS]-(x) | 1]) > 0",
+            "MATCH (c1:Person) RETURN 0 + 0 AS c1 ORDER BY size([(c1)-[*1..2]-(x) | 1])",
+            "MATCH (c1:Person) RETURN 0 + 0 AS c1 ORDER BY size([(c1)-[:KNOWS]-(x) | 1])",
+            "MATCH (c1:Person) RETURN 0 + 0 AS c1 \
+             ORDER BY size([(c1)-[:KNOWS]-(x) | 1]) > 0",
+            "MATCH (c1:Person) RETURN 1 < 2 AS c1 ORDER BY size([(c1)-[*1..2]-(x) | 1])",
+            "MATCH (c1:Person) RETURN 2 * 3 - 1 AS c1 ORDER BY size([(c1)-[*1..2]-(x) | 1])",
+            "MATCH (c1:Person) WITH 0 + 0 AS c1 ORDER BY size([(c1)-[*1..2]-(x) | 1]) RETURN c1",
+            "MATCH (c1:Person) RETURN DISTINCT 0 + 0 AS c1 ORDER BY size([(c1)-[*1..2]-(x) | 1])",
         ] {
             assert_rejected(conn, src, "VariableTypeConflict");
         }
@@ -207,17 +222,24 @@ fn an_order_by_comprehension_over_a_node_still_orders() {
 /// A runtime-typed alias passes planning, and a non-node value reaching
 /// the comprehension's pattern fails the statement instead of sorting
 /// null: the key reads a projected column, so it is not the deprecated
-/// implicit-grouping resolution.
+/// implicit-grouping resolution. The fixed-length and the variable-length
+/// relationship fail alike — the quantified route (GPM/frontier) answers
+/// 22N27 through the clause-entry check, not a silent empty comprehension.
 #[test]
-fn an_order_by_comprehension_over_a_non_node_parameter_fails() {
+fn an_order_by_comprehension_over_a_non_node_value_fails() {
     let mut conn = knows_fixture();
     let params = BTreeMap::from([("p".to_string(), Value::Int(7))]);
     for src in [
         "MATCH (c1:Person) RETURN $p AS c1 ORDER BY size([(c1)-[:KNOWS]-(x) | 1])",
         "MATCH (c1:Person) WITH $p AS c1 ORDER BY size([(c1)-[:KNOWS]-(x) | 1]) RETURN c1",
+        "MATCH (c1:Person) RETURN $p AS c1 ORDER BY size([(c1)-[*1..2]-(x) | 1])",
+        "MATCH (c1:Person) WITH $p AS c1 ORDER BY size([(c1)-[*1..2]-(x) | 1]) RETURN c1",
+        // A float arithmetic expression stays per-row typed at plan time
+        // (the fold is integer-only), so it fails at evaluation like a
+        // parameter does.
+        "MATCH (c1:Person) RETURN 0.0 + 0.0 AS c1 ORDER BY size([(c1)-[*1..2]-(x) | 1])",
     ] {
-        let err = err_text(conn.query_with_params(src, params.clone()));
-        assert!(err.contains("Expected to be NODE"), "{src}: {err}");
+        assert_rejected_with_params(&mut conn, src, params.clone(), "Expected to be NODE");
     }
 }
 

@@ -81,11 +81,7 @@ fn labs157_binding_semantics_are_unchanged() {
     // type-checks the pattern position). A null binding still matches
     // nothing (the next arm).
     let non_node = "UNWIND [1] AS m MATCH (a:A), (m)-[:R]->(b:B) RETURN count(*)";
-    let rendered = common::rows::err_text(conn.query(non_node));
-    assert!(
-        rendered.contains("Expected to be NODE"),
-        "a scalar in a node position must be 22N27, got: {rendered}"
-    );
+    common::rows::assert_rejected(&mut conn, non_node, "Expected to be NODE");
 
     // A Null binding (OPTIONAL MATCH miss) matches nothing, like Neo4j.
     let null_bound = "OPTIONAL MATCH (x:Missing) WITH x \

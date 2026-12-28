@@ -7,7 +7,7 @@ use relate_core::{Error, Result};
 use relate_ir::{Expr, PathPattern, PatternElement, Projection};
 use relate_names::SmallName;
 
-use crate::literal::{literal_kind, static_arg_value, static_literal, LiteralKind};
+use crate::literal::{const_value, literal_kind, static_arg_value, static_literal, LiteralKind};
 use relate_core::Value;
 
 /// What kind of value a name in scope is bound to. The binder tracks only
@@ -176,7 +176,8 @@ impl Binding {
     }
 
     /// The binding an expression's static result type implies, when the
-    /// expression is a literal or a typed subquery expression — the one
+    /// expression is a literal, a typed subquery expression, or a constant
+    /// operator expression that folds ([`const_value`]) — the one
     /// classifier behind a projection's next-stage scope. A variable's kind
     /// comes from the environment (the caller's arm); an expression whose
     /// type is only known per row returns `None` (the caller binds `Value`).
@@ -186,7 +187,10 @@ impl Binding {
     /// `COUNT {…}` an INTEGER, and `COLLECT {…}` a LIST, so reusing a
     /// projected subquery expression as a pattern element is the same type
     /// conflict a literal reuse is (live Neo4j 2026.10.1:
-    /// VariableTypeConflict).
+    /// VariableTypeConflict). A folded constant expression (`0 + 0`, a
+    /// comparison over literals) is the scalar its folded value is — the
+    /// same rule live Neo4j's static typing applies to a computed alias
+    /// reused as a pattern element.
     pub(crate) fn of_static_expr(expr: &Expr) -> Option<Binding> {
         match expr {
             Expr::ExistsSubquery { .. } | Expr::CountSubquery { .. } => Some(Binding::Scalar),
@@ -195,14 +199,19 @@ impl Binding {
             // here: the projection's name stays `Value` so component access
             // on it remains legal (`WITH date('…') AS d RETURN d.year`).
             Expr::RuntimeValue(_) => None,
-            expr => match static_literal(expr)? {
-                LiteralKind::List => Some(Binding::List),
-                LiteralKind::Map => Some(Binding::Map),
-                LiteralKind::Null => None,
-                LiteralKind::Bool | LiteralKind::Int | LiteralKind::Float | LiteralKind::Other => {
-                    Some(Binding::Scalar)
+            expr => {
+                let kind = static_literal(expr)
+                    .or_else(|| const_value(expr).as_ref().map(literal_kind))?;
+                match kind {
+                    LiteralKind::List => Some(Binding::List),
+                    LiteralKind::Map => Some(Binding::Map),
+                    LiteralKind::Null => None,
+                    LiteralKind::Bool
+                    | LiteralKind::Int
+                    | LiteralKind::Float
+                    | LiteralKind::Other => Some(Binding::Scalar),
                 }
-            },
+            }
         }
     }
 

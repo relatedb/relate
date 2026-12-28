@@ -15,7 +15,7 @@ use crate::metrics::ParkedRecord;
 use crate::overlay::RetainedTotal;
 use crate::row::Row;
 
-use super::pattern_policies::RowFold;
+use super::fold::RowFold;
 use super::profile_tick::{timed, ParkedFacts};
 use super::stream::{Pending, RowStream};
 

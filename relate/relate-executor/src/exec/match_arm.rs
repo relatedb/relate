@@ -70,6 +70,12 @@ pub(super) fn exec_match_arm<'a>(
     if !rows.is_empty() {
         super::validate_match_patterns(patterns, params)?;
         super::closed_conjuncts::check_entering_row_closed_conjuncts(ctx, &clauses[i], i)?;
+        // The pre-bound entity-type check ahead of every fold, rung and
+        // engine: a non-entity value an entering row binds to a pattern's
+        // node or fixed relationship position is 22N27/22N01, never the
+        // silent no-match a specialized route (a var-length fold, the
+        // frontier, the GPM start selection) would answer with.
+        super::pattern_policies::check_entering_prebound(patterns, &rows)?;
     }
     let mut out = MatchArm {
         carrier: ClauseCarrier::empty(),
@@ -315,7 +321,7 @@ fn open_match_tail<'a>(
 }
 
 enum TailRun<'a> {
-    Fold(&'a dyn super::pattern_policies::RowFold),
+    Fold(&'a dyn super::fold::RowFold),
     Direct {
         cap: Option<Box<super::pushdown::MatchCap<'a>>>,
         projection: Option<&'a super::sink::SinkProjection<'a>>,

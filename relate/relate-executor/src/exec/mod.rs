@@ -86,6 +86,7 @@ pub(crate) mod schema_conflict;
 
 pub(crate) mod far_probe;
 pub(crate) mod feed;
+pub(crate) mod fold;
 mod footprint;
 pub(crate) mod fulltext;
 pub(crate) mod gpm;

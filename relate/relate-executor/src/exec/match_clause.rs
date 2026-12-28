@@ -26,6 +26,7 @@ use crate::row::{Row, RowRung};
 use crate::UsedSet;
 
 use super::batch::try_scan_filter_batch_into;
+use super::fold::{fold_rows, RowFold};
 use super::frontier::frontier_run::{try_frontier_rows, FrontierRows};
 use super::frontier::ms_bfs::BatchExistsOutcome;
 use super::hash_join::hash_join_answer;
@@ -33,9 +34,7 @@ use super::kernels;
 use super::ladder_facts::{LadderFacts, LadderRun, MatchClauseInputs, MatchOperator};
 use super::match_stage_cache::{MatchStageCache, ScopeCache};
 use super::one_path::{match_one_path, ResolvedPatterns};
-use super::pattern_policies::{
-    binds_a_null_in_any, fold_rows, MatchReduce, MatchTail, ReduceSink, RowFold,
-};
+use super::pattern_policies::{binds_a_null_in_any, MatchReduce, MatchTail, ReduceSink};
 use super::pushdown::{flatten_and_owned, MatchCap, Residual};
 use super::rider::Rider;
 use super::sink::{finish_match_row, SinkProjection};
@@ -88,7 +87,7 @@ pub(crate) fn run_match_operator_ladder(
         where_clause,
     } = clause;
     // A name an earlier clause bound to null matches nothing in any pattern
-    // of this clause (REL8-2023 issue 34; `pattern_policies::binds_a_null`),
+    // of this clause (REL8-2023 issue 34; `prebound::binds_a_null`),
     // so a plain `MATCH` loses such a row here, before any rung — the
     // frontier rung runs ahead of the per-row walker, and its own `optional`
     // gate keeps the optional form out of every specialized rung, where the

@@ -37,8 +37,9 @@ pub use clause::{
 };
 pub use pattern::{
     any_pattern_payload, for_each_payload_field, pattern_anchor_variables,
-    pattern_node_anchor_variables, patterns_share_an_anchor, walk_pattern_elements,
-    walk_pattern_payloads, PatternPayload,
+    pattern_node_anchor_variables, patterns_share_an_anchor,
+    try_for_each_top_level_pattern_payload, walk_pattern_elements, walk_pattern_payloads,
+    walk_top_level_pattern_payloads, PatternPayload,
 };
 
 /// The syntactic role an expression occupies for a consumer that must tell

@@ -41,8 +41,9 @@ use crate::graph::Graph;
 use crate::metrics::{FrontierCounters, WalkStart};
 use crate::row::Row;
 
+use super::super::fold::RowFold;
 use super::super::graph_stats::GraphStats;
-use super::super::pattern_policies::{MatchReduce, ReduceSink, RowFold};
+use super::super::pattern_policies::{MatchReduce, ReduceSink};
 use super::super::pushdown::{flatten_and_owned, match_scope, Residual};
 use super::super::record_walk_start;
 use super::super::sink::SinkProjection;

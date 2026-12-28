@@ -238,7 +238,7 @@ pub(crate) fn try_morsel_match_rows(
 /// [`RowFold`] without accumulating all matched rows in a `Vec<Row>`.
 struct MorselFoldSink<'a> {
     chain: &'a Chain<'a>,
-    fold: &'a dyn super::pattern_policies::RowFold,
+    fold: &'a dyn super::fold::RowFold,
     halt: Option<usize>,
     emitted: usize,
     columns: Vec<(String, VarSlot)>,
@@ -338,7 +338,7 @@ pub(crate) fn try_morsel_match_into_fold(
     want: Option<usize>,
     columns: Vec<(String, VarSlot)>,
     carry_scope: bool,
-    fold: &dyn super::pattern_policies::RowFold,
+    fold: &dyn super::fold::RowFold,
 ) -> std::result::Result<(), FoldError> {
     let mut runner =
         PipelineRunner::new_for_starts(ctx, chain, &starts).map_err(FoldError::Untouched)?;

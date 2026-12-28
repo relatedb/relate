@@ -411,8 +411,8 @@ fn a_cancelled_statement_stops_at_the_next_batch() {
     use relate_core::CancelToken;
 
     use super::classification::ClassSlots;
+    use super::fold::RowFold;
     use super::match_chain::open_match_chain;
-    use super::pattern_policies::RowFold;
 
     let built = ring(40);
     let query = parse_and_lower(

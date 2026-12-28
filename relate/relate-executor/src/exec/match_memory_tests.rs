@@ -13,10 +13,10 @@ use relate_front::parse_and_lower;
 use relate_ir::Clause;
 
 use super::classification::ClassSlots;
+use super::fold::RowFold;
 use super::ladder_facts::MatchClauseInputs;
 use super::match_chain::open_match_consumer;
 use super::match_clause::{charge_and_fold, run_match_operator_ladder};
-use super::pattern_policies::RowFold;
 use super::scope::Scope;
 use super::test_support::{
     build, exec_cypher, profiled, profiled_metered, record_for, refusal, ring, ring_labelled,

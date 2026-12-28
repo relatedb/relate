@@ -17,8 +17,8 @@ use crate::exec::order_basis::OrderBasis;
 use crate::metrics::{BatchFacts, ClauseMetricsRecord, InTxBatches, PlanMetricsSite, WalkStart};
 use crate::overlay::ExecGraph;
 
+use super::fold::RowFold;
 use super::ladder_facts::{LadderFacts, MatchOperator};
-use super::pattern_policies::RowFold;
 use super::{DeltaSnapshot, StageDelta};
 
 /// Per-site output facts bundled for [`clause_record`]: rows emitted

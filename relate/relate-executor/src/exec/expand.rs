@@ -19,9 +19,7 @@
 use crate::UsedSet;
 use std::collections::BTreeMap;
 
-use relate_core::{
-    bare_type_name, expected_value_type_detail, Error, NodeId, RelId, Result, Value,
-};
+use relate_core::{NodeId, RelId, Result, Value};
 use relate_ir::{Direction, NodePattern, PathPattern};
 
 use crate::ctx::ExecCtx;
@@ -83,61 +81,6 @@ pub(crate) struct PathMatch<'a, 'data> {
     pub tallies: &'a super::WalkTallies,
 }
 
-/// Neo4j 2026's runtime entity-type check for a pre-bound pattern variable.
-///
-/// A node position whose variable the row already binds to a non-null
-/// non-node value raises 22N27 (`Invalid input '<type>' for <var>. Expected
-/// to be NODE.`); a map raises 22N01's "expected … but was of type MAP"
-/// sentence. A fixed-length relationship position is the same for
-/// `RELATIONSHIP`. Null stays a mismatch (no rows) — the pinned classic
-/// walker behavior (`a_null_prebound_rel_variable_is_not_rebound_by_the_classic_walker`)
-/// and Neo4j's own. A variable-length relationship keeps the legacy
-/// list-pre-binding carve-out (`WITH [r1, r2] AS rs … ()-[rs*]->()`), so it
-/// is exempt.
-fn check_prebound_entities(path: &PathPattern, row: &Row) -> Result<()> {
-    for node in &path.nodes {
-        let Some(variable) = &node.variable else {
-            continue;
-        };
-        // Row reads bridge through the allocation-free text read.
-        let Some(value) = row.get_name(variable) else {
-            continue;
-        };
-        if !matches!(value, Value::Null | Value::Node(_)) {
-            return Err(variable.with_str(|text| entity_type_error(text, value, "NODE")));
-        }
-    }
-    for rel in &path.rels {
-        if rel.quantification.is_var_length() {
-            continue;
-        }
-        let Some(variable) = &rel.variable else {
-            continue;
-        };
-        let Some(value) = row.get_name(variable) else {
-            continue;
-        };
-        if !matches!(value, Value::Null | Value::Relationship(_)) {
-            return Err(variable.with_str(|text| entity_type_error(text, value, "RELATIONSHIP")));
-        }
-    }
-    Ok(())
-}
-
-/// The 22N27 / 22N01 error for a wrong-typed pre-bound entity: a map gets
-/// 22N01's "expected … but was of type MAP" sentence, every other value
-/// 22N27's invalid-entity sentence.
-fn entity_type_error(variable: &str, value: &Value, expected: &str) -> Error {
-    if matches!(value, Value::Map(_)) {
-        Error::invalid_argument_type(expected_value_type_detail(expected, value))
-    } else {
-        Error::invalid_argument_type(format!(
-            "Invalid input '{}' for {variable}. Expected to be {expected}.",
-            bare_type_name(value)
-        ))
-    }
-}
-
 /// The resolve-then-walk orchestration shared by `match_one_path` and the
 /// EXISTS probe: arm the destination prefilter ([`FarProbe::prepare`],
 /// #303 — a blocking probe matches nothing), decode the LABS-161 rel seek
@@ -160,13 +103,12 @@ pub(crate) fn match_resolved_path(
     // and cypher version arrive as the one `ExecCtx`, not three loose
     // parameters beside it.
     let ExecCtx { graph, params, .. } = ctx;
-    // Neo4j 2026's runtime entity-type check: a pattern variable already
-    // bound to a non-null value that is not the entity its position demands
-    // is 22N27 (22N01 for a map), not the silent no-match the classic
-    // walker's `Binding::Mismatch` produced. Checked per path, before any
-    // candidate enumeration, so it fires even when the graph holds no
-    // candidate for the other endpoint.
-    check_prebound_entities(path, &row)?;
+    // The pre-bound entity-type check (22N27/22N01) — the classic engine's
+    // own entry, the tier every caller of this walk passes (the engine
+    // fork's classic arm, the exists probe's seek, the junction-split
+    // join's fixed leg); the GPM arm admits at the fork, and the clause
+    // arm and probe entries admit ahead of the routes that never walk.
+    super::pattern_policies::check_prebound_entities(path, &row)?;
     let probe = FarProbe::prepare(graph, path, &row, params, residual)?;
     if probe.blocks_path() {
         return Ok(());

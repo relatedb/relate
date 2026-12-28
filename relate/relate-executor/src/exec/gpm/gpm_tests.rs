@@ -1,6 +1,8 @@
 use super::selector::apply_gpm_selector;
 use super::*;
-use crate::exec::test_support::{build, column, exec_cypher, int_cell, path_value, Builder};
+use crate::exec::test_support::{
+    build, column, error_of, exec_cypher, int_cell, path_value, try_exec_cypher, Builder,
+};
 use crate::graph::Graph;
 use crate::test_support::ints;
 use relate_ir::{PathCount, PathMode, PathSelector};
@@ -414,6 +416,36 @@ fn a_null_prebound_end_variable_matches_nothing_in_either_engine() {
     // The GPM engine's spelling of the same row (the selector routes the
     // pattern to the GPM engine).
     assert_eq!(targets("p = shortestPath((x)-[*]->(y))"), Vec::<i64>::new());
+}
+
+/// A non-null non-node pre-bound node variable errors the statement in
+/// both engines — the 22N27 arm of the null rule above (REL8-4008): a
+/// quantified pattern's start selection reconciles a pinned value against
+/// nothing, which used to answer empty, so the clause-entry check every
+/// engine route reads raises first. The fixed-length spelling kept the
+/// walker's own check; the var-length one (and its comprehension form,
+/// which lowers to the same body) now answers identically.
+#[test]
+fn a_non_node_prebound_anchor_errors_in_either_engine() {
+    let graph = build(&[&["A"], &["B"]], &[(0, 1, "R")]).graph;
+    for cypher in [
+        "UNWIND [1] AS y MATCH (x:A), (y)-[:R]->(z) RETURN z",
+        "UNWIND [1] AS y MATCH (y)-[:R*1..2]->(z) RETURN z",
+        "UNWIND [1] AS y MATCH (y)-[*1..2]-(z) RETURN count(*)",
+        "UNWIND [1] AS y RETURN size([(y)-[:R*1..2]->(z) | 1]) AS s",
+    ] {
+        let err = error_of(try_exec_cypher(&graph, cypher));
+        assert!(
+            err.contains("Expected to be NODE"),
+            "{cypher}: a non-node anchor must be 22N27 in both engines, got: {err}"
+        );
+    }
+    // A node anchor keeps matching through the same routes.
+    let result = exec_cypher(
+        &graph,
+        "MATCH (x:A) RETURN size([(x)-[:R*1..2]->(z) | 1]) AS s",
+    );
+    assert_eq!(column(&result, "s", int_cell), vec![1]);
 }
 
 /// The GPM walk ticks the traversed-rel counter (`neighbor_walks`, the

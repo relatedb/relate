@@ -226,11 +226,15 @@ fn subquery_pattern_may_shadow_a_non_entity_import() {
 /// an outer non-entity binding there is the `VariableTypeConflict` live
 /// Neo4j raises at compile time — unlike a `COLLECT { … }` body, which
 /// shadows it. An `ORDER BY` key reads the projected alias, so a scalar
-/// alias over the pattern's node variable conflicts too, while a key that
-/// restates a projection item reads the incoming node, and an emptiness
-/// test over the comprehension (lowered to `EXISTS`) keeps the rule. A
-/// runtime-typed
-/// outer name adopts the pattern's kind, and the path variable still
+/// alias over the pattern's node variable conflicts too — the literal and
+/// the computed spelling alike (a constant expression folds to the scalar
+/// it denotes, REL8-4008), on the fixed-length and the variable-length
+/// relationship — while a key that restates a projection item reads the
+/// incoming node, and an emptiness test over the comprehension (lowered
+/// to `EXISTS`) keeps the rule. A runtime-typed
+/// outer name adopts the pattern's kind (a float arithmetic expression
+/// and a property read stay per-row typed — the fold is integer-only over
+/// resolved literals), and the path variable still
 /// shadows whatever the outer kind.
 #[test]
 fn a_comprehension_pattern_joins_an_outer_non_entity_name() {
@@ -245,6 +249,15 @@ fn a_comprehension_pattern_joins_an_outer_non_entity_name() {
         "MATCH (c1) RETURN 7 AS c1 ORDER BY size([p = (c1)-[:KNOWS]-(x) | p])",
         "MATCH (c1) RETURN 7 AS c1 ORDER BY size([(c1)-[:KNOWS]-(x) | 1]) > 0",
         "WITH 7 AS n RETURN size([(n)-->(x) | 1]) = 0 AS r",
+        "MATCH (c1) RETURN 0 + 0 AS c1 ORDER BY size([(c1)-[*1..2]-(x) | 1])",
+        "MATCH (c1) RETURN 0 + 0 AS c1 ORDER BY size([(c1)-[:KNOWS]-(x) | 1])",
+        "MATCH (c1) RETURN 0 + 0 AS c1 ORDER BY size([(c1)-[*1..2]-(x) | 1]) > 0",
+        "MATCH (c1) RETURN 1 < 2 AS c1 ORDER BY size([(c1)-[*1..2]-(x) | 1])",
+        "MATCH (c1) RETURN 2 * 3 - 1 AS c1 ORDER BY size([(c1)-[*1..2]-(x) | 1])",
+        "MATCH (c1) WITH 0 + 0 AS c1 ORDER BY size([(c1)-[*1..2]-(x) | 1]) RETURN c1",
+        "MATCH (c1) WITH 0 + 0 AS c1 MATCH (c1)-[*1..2]-(x) RETURN x",
+        "MATCH (c1) WITH 0 + 0 AS c1 MATCH (c1) RETURN c1",
+        "VALUE x = 0 + 0 RETURN EXISTS { (x) } AS res",
     ] {
         let error = rejection(src);
         assert!(error.contains("VariableTypeConflict"), "{src}: {error}");
@@ -259,6 +272,11 @@ fn a_comprehension_pattern_joins_an_outer_non_entity_name() {
         "WITH $p AS n RETURN [(n)-->(x) | 1] AS r",
         "UNWIND [1, 2] AS n RETURN [(n)-->(x) | 1] AS r",
         "WITH 7 AS p RETURN [p = (a)-->(x) | p] AS r",
+        "MATCH (c1) RETURN c1.age + 0 AS c1 ORDER BY size([(c1)-[:KNOWS]-(x) | 1])",
+        "MATCH (c1) RETURN 0.0 + 0.0 AS c1 ORDER BY size([(c1)-[*1..2]-(x) | 1])",
+        "MATCH (c1) RETURN $p + 0 AS c1 ORDER BY size([(c1)-[*1..2]-(x) | 1])",
+        "WITH 0 + 0 AS n RETURN n",
+        "MATCH (c1) RETURN 0 + 0 AS c1 ORDER BY c1",
     ] {
         accepted(src);
     }

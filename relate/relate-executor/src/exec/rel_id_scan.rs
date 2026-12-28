@@ -29,8 +29,8 @@ use crate::pattern_walk::{
 use crate::row::Row;
 
 use super::completion::conjuncts_hold_at;
+use super::fold::RowFold;
 use super::order_basis::OrderBasis;
-use super::pattern_policies::RowFold;
 use super::profiling::count_hop_expands;
 use super::pushdown::{flatten_and_owned, ready_conjuncts, Residual};
 use super::rider::BindingSink;

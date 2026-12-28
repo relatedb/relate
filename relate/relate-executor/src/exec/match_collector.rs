@@ -12,8 +12,8 @@ use relate_core::Result;
 use crate::overlay::{ExecGraph, RetainedTotal};
 use crate::row::Row;
 
+use super::fold::RowFold;
 use super::match_chain::LandingKind;
-use super::pattern_policies::RowFold;
 use super::project::RowSource;
 use super::pushdown::trim_rows;
 

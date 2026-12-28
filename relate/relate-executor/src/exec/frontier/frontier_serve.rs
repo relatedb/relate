@@ -10,7 +10,8 @@ use crate::overlay::RetainedTotal;
 use crate::row::Row;
 use crate::workspace;
 
-use super::super::pattern_policies::{fold_rows, reduce_row, MatchReduce, Matched, RowFold};
+use super::super::fold::{fold_rows, RowFold};
+use super::super::pattern_policies::{reduce_row, MatchReduce, Matched};
 use super::frontier::FrontierRun;
 use super::frontier_emit::{capped_rows, CappedRun};
 use super::frontier_match::FrontierContract;

@@ -5,8 +5,8 @@ use std::cell::Cell;
 
 use relate_core::Result;
 
+use super::fold::RowFold;
 use super::order_basis::OrderBasis;
-use super::pattern_policies::RowFold;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 

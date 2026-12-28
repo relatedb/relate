@@ -13,9 +13,9 @@ use relate_ir::{
 use relate_names::{LabelId, NamedToken, PropKeyId, SmallName};
 
 use super::expr_safety::is_bare_node_scan_of;
+use super::fold::RowFold;
 use super::order::resolve_page_bounds;
 use super::order_basis::OrderBasis;
-use super::pattern_policies::RowFold;
 use super::pushdown::{flatten_and_owned, parse_property_bound, BoundSide, Residual};
 use crate::graph::NEAREST_MAX_K;
 use crate::graph::{Extremum, OrderedPostedWalk, OrderedWalkStart};

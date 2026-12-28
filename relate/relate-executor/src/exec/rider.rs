@@ -25,8 +25,9 @@ use crate::overlay::ExecGraph;
 use crate::pattern_walk::UsedRels;
 use crate::row::Row;
 
+use super::fold::RowFold;
 use super::match_cap::MatchCap;
-use super::pattern_policies::{MatchTail, Matched, RowFold};
+use super::pattern_policies::{MatchTail, Matched};
 use super::pushdown::{residual_ok, Residual};
 
 /// Cheap, copyable fold/cap handle a [`BindingSink`] exposes to start-scan

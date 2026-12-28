@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use relate_core::Value;
 
 use super::{take_hash_join_engagements, with_hash_join_disabled, with_hash_join_forced};
-use crate::exec::test_support::{exec_cypher, profiled, same_rows, try_exec_cypher_params};
+use crate::exec::test_support::{
+    error_of, exec_cypher, profiled, same_rows, try_exec_cypher, try_exec_cypher_params,
+};
 use crate::graph::Graph;
 
 fn build_snw_q7_graph(persons: usize, interests_per_person: usize) -> Graph {
@@ -199,12 +201,18 @@ fn cross_clause_hash_join_parameter_equivalence() {
 }
 
 #[test]
-fn cross_clause_non_node_variable_declines_without_panic() {
+fn cross_clause_non_node_variable_errors_22n27() {
     let g = build_snw_q7_graph(50, 2);
+    // A non-node value reaching a pattern's node position is 22N27
+    // (REL8-4008) — the same typed error whether the cross-clause join
+    // takes the clause or declines it, never a silent zero count.
     let query =
         "UNWIND range(1, 30) AS p WITH p MATCH (p:Person)-[:LIVES_IN]->(s) RETURN count(s) AS c";
-    let res = exec_cypher(&g, query);
-    assert_eq!(res.rows, vec![vec![Value::Int(0)]]);
+    let err = error_of(try_exec_cypher(&g, query));
+    assert!(
+        err.contains("Expected to be NODE"),
+        "a non-node pattern anchor must be 22N27, got: {err}"
+    );
 }
 
 #[test]

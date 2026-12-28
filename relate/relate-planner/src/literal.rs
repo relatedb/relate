@@ -15,7 +15,7 @@
 
 mod const_fold;
 
-pub(crate) use const_fold::is_const_false;
+pub(crate) use const_fold::{const_value, is_const_false};
 
 use relate_core::integer_args::{
     self, range_text, IntegerArgSite, TX_BATCH_SIZE, TX_CONCURRENCY, TX_RETRY_DURATION,

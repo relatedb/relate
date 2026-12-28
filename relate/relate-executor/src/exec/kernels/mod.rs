@@ -212,7 +212,7 @@ pub(crate) fn try_match_kernel(
     clause: super::ladder_facts::MatchClauseInputs<'_>,
     cap_want: Option<usize>,
     projection: Option<&super::sink::SinkProjection<'_>>,
-    fold: Option<&dyn super::pattern_policies::RowFold>,
+    fold: Option<&dyn super::fold::RowFold>,
 ) -> Result<Option<(KernelOutput, KernelRung)>> {
     if kernels_stood_down(ctx.graph.base()) {
         return Ok(None);

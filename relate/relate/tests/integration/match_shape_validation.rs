@@ -325,6 +325,44 @@ fn prebound_non_entity_in_a_pattern_position_is_a_type_error() {
     );
 }
 
+/// The pre-bound entity-type check reaches every engine route, the
+/// quantified ones included (REL8-4008): a var-length relationship lowers
+/// to a quantified element, so the pattern walks the GPM/frontier family —
+/// whose start selections reconcile a pinned non-node value against
+/// nothing and used to answer empty (or `false`, or a silent zero count).
+/// The fixed-length spelling, the var-length one, an `OPTIONAL MATCH`, an
+/// `EXISTS { … }` and a pattern comprehension all answer 22N27 for a
+/// non-node anchor, while a null anchor still matches nothing and a node
+/// anchor keeps matching.
+#[test]
+fn a_non_node_prebound_anchor_errors_on_every_engine_route() {
+    let mut conn = connection();
+    run(&mut conn, "CREATE (a:A)-[:R]->(b:B)");
+    for src in [
+        "UNWIND [1] AS m MATCH (m)-[:R]->(b) RETURN b",
+        "UNWIND [1] AS m MATCH (m)-[:R*1..2]->(b) RETURN b",
+        "UNWIND [1] AS m MATCH (m)-[:R*1..2]-(b) RETURN count(*)",
+        "UNWIND [1] AS m OPTIONAL MATCH (m)-[:R*1..2]->(b) RETURN b",
+        "UNWIND [1] AS m RETURN EXISTS { (m)-[:R]->(b) } AS e",
+        "UNWIND [1] AS m RETURN EXISTS { (m)-[:R*1..2]->(b) } AS e",
+        "UNWIND [1] AS m RETURN size([(m)-[:R*1..2]->(b) | 1]) AS s",
+    ] {
+        assert_rejected(&mut conn, src, "Expected to be NODE");
+    }
+    // A null anchor still matches nothing — never the error.
+    let null_anchor = "OPTIONAL MATCH (x:Missing) WITH x \
+                       MATCH (x)-[:R*1..2]->(b) RETURN count(*)";
+    assert_eq!(scalar_one(&mut conn, null_anchor), Value::Int(0));
+    // A node anchor keeps matching through the same routes.
+    assert_eq!(
+        scalar_one(
+            &mut conn,
+            "MATCH (a:A) RETURN size([(a)-[:R*1..2]->(b) | 1]) AS s"
+        ),
+        Value::Int(1)
+    );
+}
+
 // ---- 42N07: subquery projection may not shadow an outer name ----
 
 #[test]

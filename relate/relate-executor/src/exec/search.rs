@@ -24,10 +24,10 @@ use crate::eval::{eval, eval_row_invariant, filter_rows_where_clause};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
+use super::fold::{fold_rows, RowFold};
 use super::fulltext;
 use super::ladder_facts::MatchClauseInputs;
 use super::match_clause::bind_pattern_nulls;
-use super::pattern_policies::{fold_rows, RowFold};
 use super::vector::{self, vector_operand};
 
 mod combine;

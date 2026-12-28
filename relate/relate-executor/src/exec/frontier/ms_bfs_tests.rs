@@ -4,8 +4,9 @@
 use relate_core::{CancelToken, Error, Value};
 
 use crate::exec::test_support::{
-    cycle_chords_31, exec_cypher, metered_peak, profiled, reset_frontier_facts, same_rows,
-    try_exec_cypher, try_exec_cypher_on, write_scratch, Builder, CORRELATED_SELF_TARGET_LEGS,
+    cycle_chords_31, error_of, exec_cypher, metered_peak, profiled, reset_frontier_facts,
+    same_rows, try_exec_cypher, try_exec_cypher_on, write_scratch, Builder,
+    CORRELATED_SELF_TARGET_LEGS,
 };
 use crate::graph::Graph;
 use crate::overlay::ExecGraph;
@@ -309,13 +310,22 @@ fn min_hops_two_declines_cleanly_with_parity() {
 }
 
 #[test]
-fn null_and_non_node_bindings_decline_safely() {
+fn a_non_node_prebound_binding_errors_and_a_null_still_matches_nothing() {
     let g = build_shared_dag(20);
-    // Null and integer values in UNWIND must not crash or mis-answer.
-    let q =
-        "UNWIND [null, 42, 'x'] AS s WITH s WHERE EXISTS { (s)-[:R*1..3]->(:T) } RETURN count(s)";
-    let with_ms = exec_cypher(&g, q);
-    let baseline = with_ms_bfs_disabled(|| exec_cypher(&g, q));
+    // A non-node value in UNWIND reaching a pattern position is 22N27
+    // (REL8-4008) — the same typed error on the MS-BFS route and every
+    // route it declines to, never a silent `false` or a panic.
+    let non_node =
+        "UNWIND [42, 'x'] AS s WITH s WHERE EXISTS { (s)-[:R*1..3]->(:T) } RETURN count(s)";
+    let with_ms = error_of(try_exec_cypher(&g, non_node));
+    let baseline = with_ms_bfs_disabled(|| error_of(try_exec_cypher(&g, non_node)));
+    assert_eq!(with_ms, baseline);
+    assert!(with_ms.contains("Expected to be NODE"), "{with_ms}");
+    // Null values still match nothing, on both routes.
+    let nulls =
+        "UNWIND [null, null] AS s WITH s WHERE EXISTS { (s)-[:R*1..3]->(:T) } RETURN count(s)";
+    let with_ms = exec_cypher(&g, nulls);
+    let baseline = with_ms_bfs_disabled(|| exec_cypher(&g, nulls));
     assert!(same_rows(&with_ms, &baseline));
     assert_eq!(with_ms.rows, vec![vec![Value::Int(0)]]);
 }

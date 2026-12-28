@@ -17,13 +17,14 @@ use crate::ctx::ExecCtx;
 use crate::overlay::ExecGraph;
 
 use super::classification::{ClassSlots, ProjectionClass, ProjectionFields};
+use super::fold::RowFold;
 use super::match_arm::hash_join_disabled;
 use super::match_cap::{has_eager_page, page_want, PageWant};
 use super::match_collector::{Collected, Collector};
 use super::match_consumer::{may_open_sink, open_sink, Sink};
 use super::match_folds::fold_would_take;
 use super::match_stage_cache::MatchStageCache;
-use super::pattern_policies::{MatchFold, RowFold};
+use super::pattern_policies::MatchFold;
 use super::project::{maps_each_row, open_match_fold, streams_into_projection};
 use super::pushdown::{live_from, match_limit_cap};
 use super::scope::{ExecScope, Scope};

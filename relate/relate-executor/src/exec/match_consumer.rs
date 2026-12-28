@@ -29,9 +29,9 @@ use crate::row::Row;
 use super::classification::{
     may_cut, streams_distinct, ProjectionClass, ProjectionFields, ProjectionShape,
 };
+use super::fold::RowFold;
 use super::match_chain::{Landing, LandingKind};
 use super::match_clause::charge_and_fold;
-use super::pattern_policies::RowFold;
 use super::post_merge::{LandedTail, OutputContainer};
 use super::project::{classed_with_shape, RowSource};
 use super::scope::Scope;

@@ -154,8 +154,17 @@ pub(crate) fn match_one_path(
     // `MatchTail` state model, never a loose reduce/keep_used pair. The
     // filters arrive resolved beside them (LABS-801): the fork reads the
     // variant, the same fact [`PathFilters::resolve`] built it from.
+    //
+    // The pre-bound entity-type check (22N27/22N01) is one tier per
+    // engine: the GPM arm admits here, the classic arm at its own walk
+    // entry (`match_resolved_path`, which the fork, the probe's seek and
+    // the junction-split join all reach) — so every row a fused
+    // `WITH`-erasure clause, a streamed MatchChain stage or a join hands
+    // a pattern without a clause arm's admission passes exactly one
+    // engine-level check.
     match filters {
         PathFilters::Gpm { table, caches } => {
+            super::pattern_policies::check_prebound_entities(path, &row)?;
             // A cap rider is the LIMIT pull-in (`gpm::emit`): every complete
             // state is offered as it emerges and the walk halts once the cap
             // is full, instead of materializing the whole enumeration for the

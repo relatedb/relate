@@ -74,13 +74,14 @@ use super::aggregate::{Aggregation, EmptyKeylessAgg};
 use super::classification::ClassSlots;
 use super::closed_conjuncts::judge_entering_filter;
 use super::feed::drive_source_into_fold;
+use super::fold::{fold_rows, RowFold};
 use super::ladder_facts::{LadderRun, MatchClauseInputs};
 use super::match_chain_plan::{
     probe_barrier, stage_run, terminal, BarrierProbe, Terminal, Transform,
 };
 use super::match_clause::{charge_and_fold, run_match_operator_ladder};
 use super::match_consumer::Sink;
-use super::pattern_policies::{fold_rows, MatchFold, RowFold};
+use super::pattern_policies::MatchFold;
 use super::profile_chain::{CountingFold, StageStats};
 use super::project::{project_scoped_batch, RowSource};
 use super::pushdown::trim_rows;

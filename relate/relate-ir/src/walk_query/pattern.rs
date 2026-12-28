@@ -59,21 +59,93 @@ impl<'a> PatternPayload<'a> {
 /// view only; the lossless `elements` sequence is authoritative for
 /// quantified/GPM shapes ([`PathPattern::needs_gpm`]) and for legacy IR
 /// built with only that view. Walking both would double-visit every payload
-/// and would read the pre-fold twins.
+/// and would read the pre-fold twins. [`pattern_payload_source`] owns the
+/// choice; every payload walk in this family reads it.
 pub fn walk_pattern_payloads<'a>(
     pattern: &'a PathPattern,
     on_payload: &mut impl FnMut(PatternPayload<'a>),
 ) {
+    match pattern_payload_source(pattern) {
+        PayloadSource::Compact { nodes, rels } => {
+            for node in nodes {
+                on_payload(PatternPayload::Node(node));
+            }
+            for rel in rels {
+                on_payload(PatternPayload::Relationship(rel));
+            }
+        }
+        PayloadSource::Elements(elements) => {
+            walk_pattern_elements(elements, on_payload);
+        }
+    }
+}
+
+/// [`walk_pattern_payloads`]' top-level-only twin: the same one
+/// post-rewrite precedence over the two representations, but a quantified
+/// group is one payload and its interior payloads are not visited. The
+/// walk a pre-bound position check reads: a group's names are list-valued
+/// group variables and its rels are clamped to a plain one-hop by
+/// lowering, so a check over the full walk's interior payloads would
+/// judge list bindings by the entity kinds of the positions they sit in.
+pub fn walk_top_level_pattern_payloads<'a>(
+    pattern: &'a PathPattern,
+    on_payload: &mut impl FnMut(PatternPayload<'a>),
+) {
+    match pattern_payload_source(pattern) {
+        PayloadSource::Compact { nodes, rels } => {
+            for node in nodes {
+                on_payload(PatternPayload::Node(node));
+            }
+            for rel in rels {
+                on_payload(PatternPayload::Relationship(rel));
+            }
+        }
+        PayloadSource::Elements(elements) => {
+            for element in elements {
+                on_payload(PatternPayload::of(element));
+            }
+        }
+    }
+}
+
+/// [`walk_top_level_pattern_payloads`]' fallible twin: the same
+/// top-level-only walk, stopping at the first `Err` — the shape a
+/// validating consumer reads instead of hand-rolling a short-circuit
+/// `Result` fold over the walk.
+pub fn try_for_each_top_level_pattern_payload<'a, E>(
+    pattern: &'a PathPattern,
+    on_payload: &mut impl FnMut(PatternPayload<'a>) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
+    let mut verdict = Ok(());
+    walk_top_level_pattern_payloads(pattern, &mut |payload| {
+        if verdict.is_ok() {
+            verdict = on_payload(payload);
+        }
+    });
+    verdict
+}
+
+/// The one view choice every payload walk reads ([`walk_pattern_payloads`]'s
+/// doc states the rule): the compact `nodes`/`rels` view when it is
+/// populated and the pattern does not need the GPM form, the lossless
+/// `elements` sequence otherwise.
+enum PayloadSource<'a> {
+    Compact {
+        nodes: &'a [NodePattern],
+        rels: &'a [RelPattern],
+    },
+    Elements(&'a [PatternElement]),
+}
+
+fn pattern_payload_source(pattern: &PathPattern) -> PayloadSource<'_> {
     let compact = !pattern.nodes.is_empty() || !pattern.rels.is_empty();
     if compact && (pattern.elements.is_empty() || !pattern.needs_gpm()) {
-        for node in &pattern.nodes {
-            on_payload(PatternPayload::Node(node));
-        }
-        for rel in &pattern.rels {
-            on_payload(PatternPayload::Relationship(rel));
+        PayloadSource::Compact {
+            nodes: &pattern.nodes,
+            rels: &pattern.rels,
         }
     } else {
-        walk_pattern_elements(&pattern.elements, on_payload);
+        PayloadSource::Elements(&pattern.elements)
     }
 }
 

@@ -73,10 +73,10 @@ pub(crate) fn patterns_exist(
     if patterns.is_empty() || patterns.iter().any(|path| path.is_shortest_path_function) {
         return Ok(None);
     }
-    // A clause-bound null on any pattern variable reconciles against nothing.
-    // Check ahead of the GPM walk just as `match_clause` does (`gpm/bind.rs::prebound`
-    // treats null as an engine-internal placeholder, not a failed OPTIONAL MATCH binding).
-    if super::pattern_policies::binds_a_null_in_any(patterns, &row) {
+    // A clause-bound null on any pattern variable reconciles against nothing,
+    // and a wrong-typed pre-binding is 22N27 — one admission, both halves,
+    // ahead of the kernels and the seek (`prebound::admit`).
+    if !super::pattern_policies::admit(patterns, &row)? {
         return Ok(Some(false));
     }
     // ADR-0473: a contracted kernel takes the existence walk when the
@@ -482,6 +482,13 @@ pub(crate) fn probe_multi_pattern_exists(
     let Some(plain) = single_plain_match(clauses, params) else {
         return Ok(None);
     };
+    // The pre-bound row rules' one admission, both halves together: a
+    // null-bound name answers `false` (the row matches nothing), a
+    // wrong-typed value errors — never the silent `false` the endpoint
+    // probe, a seek or a BFS would answer for a non-entity binding.
+    if !super::pattern_policies::admit(plain.patterns, row)? {
+        return Ok(Some(false));
+    }
     if let Some(hit) = endpoint_rung(graph, row, &plain, params)? {
         return Ok(Some(hit));
     }
