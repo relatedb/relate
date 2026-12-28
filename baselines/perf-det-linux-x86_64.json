@@ -12,7 +12,7 @@
       "rows": 1,
       "db_hits": 2,
       "allocs": 328,
-      "alloc_bytes": 43734
+      "alloc_bytes": 43710
     },
     {
       "qid": 2,
@@ -20,7 +20,7 @@
       "rows": 2,
       "db_hits": 147,
       "allocs": 719,
-      "alloc_bytes": 47494
+      "alloc_bytes": 47470
     },
     {
       "qid": 3,
@@ -28,7 +28,7 @@
       "rows": 1,
       "db_hits": 5,
       "allocs": 264,
-      "alloc_bytes": 23113
+      "alloc_bytes": 23089
     },
     {
       "qid": 4,
@@ -36,7 +36,7 @@
       "rows": 1,
       "db_hits": 4,
       "allocs": 226,
-      "alloc_bytes": 19996
+      "alloc_bytes": 19972
     },
     {
       "qid": 5,
@@ -44,7 +44,7 @@
       "rows": 1,
       "db_hits": 2185,
       "allocs": 4528,
-      "alloc_bytes": 232822
+      "alloc_bytes": 232790
     },
     {
       "qid": 6,
@@ -52,7 +52,7 @@
       "rows": 2,
       "db_hits": 5,
       "allocs": 228,
-      "alloc_bytes": 18759
+      "alloc_bytes": 18735
     },
     {
       "qid": 7,
@@ -60,7 +60,7 @@
       "rows": 0,
       "db_hits": 0,
       "allocs": 135,
-      "alloc_bytes": 11149
+      "alloc_bytes": 11117
     },
     {
       "qid": 8,
@@ -68,7 +68,7 @@
       "rows": 1,
       "db_hits": 1666,
       "allocs": 4154,
-      "alloc_bytes": 253673
+      "alloc_bytes": 253641
     },
     {
       "qid": 9,
@@ -76,7 +76,7 @@
       "rows": 1,
       "db_hits": 33,
       "allocs": 323,
-      "alloc_bytes": 22969
+      "alloc_bytes": 22945
     },
     {
       "qid": 10,
@@ -84,7 +84,7 @@
       "rows": 3,
       "db_hits": 35,
       "allocs": 257,
-      "alloc_bytes": 154965
+      "alloc_bytes": 154933
     },
     {
       "qid": 11,
@@ -172,7 +172,7 @@
       "rows": 1,
       "db_hits": 36,
       "allocs": 375,
-      "alloc_bytes": 74020
+      "alloc_bytes": 73988
     },
     {
       "qid": 22,
@@ -236,7 +236,7 @@
       "rows": 1,
       "db_hits": 0,
       "allocs": 298,
-      "alloc_bytes": 72263
+      "alloc_bytes": 72231
     },
     {
       "qid": 30,
