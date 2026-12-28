@@ -16,6 +16,7 @@ pub mod schema;
 pub mod serde_value;
 mod span;
 mod spanned;
+pub mod unicode_identifier;
 pub mod uuid;
 pub mod value;
 mod vector;

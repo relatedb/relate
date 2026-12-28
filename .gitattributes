@@ -9,7 +9,7 @@ surfaces/relate-cli/src/skill/bundle/** text eol=lf
 # via `include_bytes!`, which reads the checked-out bytes at compile time.
 # Force LF so a Windows checkout (core.autocrlf) cannot convert them to CRLF
 # and shift the digest.
-relate/relate-parser/src/unicode_identifier/tables.rs text eol=lf
+relate/relate-model/src/unicode_identifier/tables.rs text eol=lf
 
 # Golden-store fixtures (ADR-0114 §3) are binary on-disk stores; never
 # normalize their line endings.

@@ -16,3 +16,11 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 base64 = { workspace = true }
 semver = { workspace = true }
+
+[dev-dependencies]
+relate-test-support = { workspace = true }
+# Drift guard for the generated Unicode tables (ADR-0182). Dev-only: the
+# canonical SHA-256 replaces the hand-rolled test helper and is never compiled
+# into the shipped engine (precedent: relate-storage's tempfile/proptest,
+# ADR-0268).
+sha2 = { workspace = true }

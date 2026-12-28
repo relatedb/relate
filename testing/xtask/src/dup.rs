@@ -580,7 +580,7 @@ mod tests {
             "a/src/x_tests.rs",
             "a/src/tests.rs",
             "testing/relate-vortex-lab/src/a.rs",
-            "relate/relate-parser/src/unicode_identifier/tables.rs",
+            "relate/relate-model/src/unicode_identifier/tables.rs",
         ] {
             assert!(!in_scope(p), "{p}");
         }

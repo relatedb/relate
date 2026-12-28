@@ -13,6 +13,11 @@
 //! `Pattern_Syntax`; there are no exceptions. The tables start at U+0080 --
 //! ASCII is decided by the `is_ascii` branch of the predicates below, the
 //! fast path and the source of truth for ASCII.
+//!
+//! The module sits in `relate-model` because two consumers share the one
+//! table: the parser's lexer (what may lex unquoted, ADR-0182) and the
+//! value display rendering (what `toString` writes bare,
+//! `identifier::quote_identifier_unquoted`).
 
 pub(crate) mod tables;
 

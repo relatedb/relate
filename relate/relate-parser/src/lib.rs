@@ -20,11 +20,6 @@ pub(crate) mod stack_budget;
 pub mod token;
 pub mod type_normalize;
 
-// The Unicode 13.0.0 identifier predicates and their generated tables
-// (ADR-0182) are a lexer implementation detail, not part of the crate's
-// public API.
-mod unicode_identifier;
-
 // Re-export the main parse function and key types for convenience.
 pub use ast::*;
 pub use auto_parameter::{

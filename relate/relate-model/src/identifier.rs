@@ -15,13 +15,12 @@
 /// rendered Cypher ASCII — readable by older Relate versions that
 /// predate Unicode identifiers, and independent of the pinned Unicode table
 /// version — and the quoted form round-trips exactly in every name position,
-/// so the narrower gate is a rendering choice, not a dialect claim.
+/// so the narrower gate is a rendering choice, not a dialect claim. The
+/// shape is the unquoted-identifier scan narrowed to ASCII
+/// (`has_unquoted_identifier_shape` agrees with this gate on every ASCII
+/// name), not a second character-class walk.
 pub fn has_plain_identifier_shape(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii() && (c == '_' || c.is_ascii_alphabetic()))
-        && chars.all(|c| c.is_ascii() && (c == '_' || c.is_ascii_alphanumeric()))
+    name.is_ascii() && has_unquoted_identifier_shape(name)
 }
 
 /// Renders `name` in the always-backtick-quoted form: wrapped in backticks
@@ -41,11 +40,51 @@ pub fn quote_identifier_always(name: &str) -> String {
 /// here, while generated Cypher that must round-trip as a statement uses the
 /// parser's keyword-aware `token::quote_identifier` instead.
 pub fn quote_identifier_shaped(name: &str) -> String {
-    if has_plain_identifier_shape(name) {
+    quote_identifier_when(name, has_plain_identifier_shape)
+}
+
+/// True when `name` has the shape an unquoted Cypher identifier may take:
+/// the first character passes [`unicode_identifier::is_identifier_start`]
+/// and every following one [`unicode_identifier::is_identifier_part`] —
+/// the ADR-0182 Unicode 13.0.0 classes the lexer itself applies to a bare
+/// name, so `café` and `日本語` hold here while
+/// [`has_plain_identifier_shape`] rejects them. The one character-class
+/// scan of this module: the plain shape narrows it to ASCII instead of
+/// re-spelling the walk.
+pub(crate) fn has_unquoted_identifier_shape(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(crate::unicode_identifier::is_identifier_start)
+        && chars.all(crate::unicode_identifier::is_identifier_part)
+}
+
+/// The one quoting conditional, the gate as its parameter: bare when the
+/// gate holds, otherwise [`quote_identifier_always`]. Each public quoting
+/// policy below is a one-line binding of its gate onto this arm, so the
+/// escape spelling exists once.
+fn quote_identifier_when(name: &str, bare: impl Fn(&str) -> bool) -> String {
+    if bare(name) {
         name.to_string()
     } else {
         quote_identifier_always(name)
     }
+}
+
+/// Renders a map key for value display text — the `toString()` rendering of
+/// a map: bare when `has_unquoted_identifier_shape` holds, otherwise
+/// through [`quote_identifier_always`].
+///
+/// The gate is the lexer's own unquoted-identifier shape rather than
+/// [`has_plain_identifier_shape`]'s ASCII one because the rendered text
+/// must byte-match Neo4j's `toString`, which writes a non-ASCII identifier
+/// key bare (`toString({日本語: 2})` is `{日本語: 2}` on Neo4j 2027.01);
+/// the ASCII-special shapes — a space, hyphen, digit start, dot — stay
+/// backticked, as both engines write them. Generated Cypher and plan text
+/// keep [`quote_identifier_shaped`]: they owe older Relate versions ASCII
+/// output, a contract value display text never had.
+pub fn quote_identifier_unquoted(name: &str) -> String {
+    quote_identifier_when(name, has_unquoted_identifier_shape)
 }
 
 /// Renders a parameter reference `$name` for text that must stay
@@ -104,5 +143,41 @@ mod tests {
         assert_eq!(quote_identifier_shaped("first name"), "`first name`");
         assert_eq!(quote_identifier_shaped("we`ird"), "`we``ird`");
         assert_eq!(quote_identifier_always("Person"), "`Person`");
+    }
+
+    #[test]
+    fn unquoted_shape_admits_the_unicode_identifier_classes() {
+        for bare in ["a", "café", "日本語", "Öl", "_x", "a1", "ſ"] {
+            assert!(has_unquoted_identifier_shape(bare), "{bare}");
+        }
+        for quoted in [
+            "",
+            "1a",
+            "a b",
+            "a-b",
+            "a.b",
+            "we`ird",
+            // Outside the lexer's unquoted classes: an emoji and a
+            // supplementary-plane letter are not BMP identifier characters.
+            "a\u{1F600}",
+            "\u{1D400}",
+        ] {
+            assert!(!has_unquoted_identifier_shape(quoted), "{quoted}");
+        }
+    }
+
+    #[test]
+    fn unquoted_quoting_writes_a_unicode_map_key_bare_and_the_rest_backticked() {
+        // The toString map-key policy: a Unicode identifier key renders
+        // bare (Neo4j 2027.01 writes `{日本語: 2}`), every key the plain
+        // shape already backticks still backticks.
+        assert_eq!(quote_identifier_unquoted("日本語"), "日本語");
+        assert_eq!(quote_identifier_unquoted("café"), "café");
+        assert_eq!(quote_identifier_unquoted("a"), "a");
+        assert_eq!(quote_identifier_unquoted("first name"), "`first name`");
+        assert_eq!(quote_identifier_unquoted("k-1"), "`k-1`");
+        assert_eq!(quote_identifier_unquoted("123"), "`123`");
+        assert_eq!(quote_identifier_unquoted("a.b"), "`a.b`");
+        assert_eq!(quote_identifier_unquoted(""), "``");
     }
 }

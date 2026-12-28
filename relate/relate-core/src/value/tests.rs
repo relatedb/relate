@@ -1,89 +1,8 @@
-use super::*;
 use std::cmp::Ordering;
-
 use std::sync::Arc;
 
-// CIP-271: the toString() display form, pinned against Neo4j 2026.09.0
-// probes (unquoted strings, sorted map keys, recursive rendering).
-#[test]
-fn to_display_string_matches_neo4j_2026_09() {
-    let m = |pairs: &[(&str, Value)]| {
-        Value::map(
-            pairs
-                .iter()
-                .map(|(k, v)| ((*k).to_string(), v.clone()))
-                .collect::<BTreeMap<_, _>>(),
-        )
-    };
-    let cases: Vec<(Value, &str)> = vec![
-        (
-            m(&[
-                ("a", Value::Int(1)),
-                ("b", Value::String("x y".into())),
-                ("c", Value::List(vec![Value::Int(1), Value::Int(2)].into())),
-                ("d", m(&[("e", Value::Bool(true))])),
-            ]),
-            "{a: 1, b: x y, c: [1, 2], d: {e: true}}",
-        ),
-        // Sorted key order regardless of construction order.
-        (
-            m(&[("z", Value::Int(1)), ("a", Value::Int(2))]),
-            "{a: 2, z: 1}",
-        ),
-        (Value::map(BTreeMap::new()), "{}"),
-        (Value::List(vec![].into()), "[]"),
-        (
-            Value::List(vec![Value::Int(1), Value::Null, Value::String("a".into())].into()),
-            "[1, null, a]",
-        ),
-        (Value::Float(1.0), "1.0"),
-        (Value::Float(1.5), "1.5"),
-        // A point renders the CRS name and float coordinates (the harness's
-        // `toString(point())` and `'hi' + point(...)` pins).
-        (
-            Value::point(PointValue::cartesian_2d(1.0, 2.5)),
-            "point({x: 1.0, y: 2.5, crs: 'cartesian'})",
-        ),
-        (
-            Value::point(PointValue::cartesian_3d(0.0, 4.0, 1.5)),
-            "point({x: 0.0, y: 4.0, z: 1.5, crs: 'cartesian-3d'})",
-        ),
-        (
-            Value::point(PointValue::wgs84_2d(-73.9857, 40.7484)),
-            "point({x: -73.9857, y: 40.7484, crs: 'wgs-84'})",
-        ),
-        (Value::Null, "null"),
-        (Value::Bool(true), "true"),
-        (
-            Value::from_node(Node::new(
-                1,
-                Arc::new(vec!["X".into()]),
-                crate::PropertyMap::share(BTreeMap::new()),
-            )),
-            "(:X)",
-        ),
-        (
-            Value::from_relationship(Relationship::new(
-                1,
-                1,
-                2,
-                "REL".into(),
-                crate::PropertyMap::share(BTreeMap::new()),
-            )),
-            "[:REL]",
-        ),
-        // A vector renders as its value constructor: the coordinate type is
-        // `vector()`'s argument, never a `NOT NULL` type expression
-        // (TypeConversion4 [3], StringInterpolation [1.10]).
-        (
-            Value::vector(VectorCoordKind::Int8, VectorCoords::from_int(vec![1, 2])),
-            "vector([1, 2], 2, INTEGER8)",
-        ),
-    ];
-    for (input, expected) in cases {
-        assert_eq!(input.to_display_string(), expected, "input {input:?}");
-    }
-}
+use super::test_support::value_map;
+use super::*;
 
 #[test]
 fn vector_literal_is_a_value_constructor() {
@@ -188,104 +107,6 @@ fn float_literal_policy_is_shared_by_scalars_and_vector_coordinates() {
         "vector([10000000000000000.0], 1, FLOAT64)"
     );
     assert_eq!(vector.to_display_string(), vector.to_cypher_literal());
-}
-
-// CIP-271: labels print alphabetically, and every name position whose
-// spelling is not a plain identifier is backticked — the labels/types/keys
-// of the spec's worked examples.
-#[test]
-fn to_display_string_quotes_special_names_and_sorts_labels() {
-    let node = |labels: &[&str]| {
-        Value::from_node(Node::new(
-            1,
-            Arc::new(labels.iter().map(|l| (*l).to_string()).collect()),
-            crate::PropertyMap::share(BTreeMap::new()),
-        ))
-    };
-    // A node created as (:B:A:`special label`) renders sorted, with only the
-    // name that needs escaping quoted.
-    assert_eq!(
-        node(&["B", "A", "special label"]).to_display_string(),
-        "(:A:B:`special label`)"
-    );
-    assert_eq!(node(&["X"]).to_display_string(), "(:X)");
-    let rel = Value::from_relationship(Relationship::new(
-        2,
-        1,
-        3,
-        "REL TYPE".into(),
-        crate::PropertyMap::share(BTreeMap::new()),
-    ));
-    assert_eq!(rel.to_display_string(), "[:`REL TYPE`]");
-    // A map prints sorted, and only the keys outside the plain identifier
-    // shape are backticked.
-    let map = Value::map(
-        [
-            ("first name".to_string(), Value::String("Alice".into())),
-            ("123".to_string(), Value::String("digit key".into())),
-            ("a.b".to_string(), Value::String("dot".into())),
-            ("z".to_string(), Value::Int(1)),
-        ]
-        .into_iter()
-        .collect::<BTreeMap<_, _>>(),
-    );
-    assert_eq!(
-        map.to_display_string(),
-        "{`123`: digit key, `a.b`: dot, `first name`: Alice, z: 1}"
-    );
-}
-
-// `toString(path)` is the bare traversal chain — no enclosing `<…>` and
-// no properties — while the round-trippable literal keeps both. Verified
-// against Neo4j 2026.10.1:
-// `toString(p)` of (:A {name:'a'})-[:FIRST]->(:B)<-[:SECOND]-(:C) is
-// `(:A)-[:FIRST]->(:B)<-[:SECOND]-(:C)`.
-#[test]
-fn to_display_string_of_a_path_is_the_bare_traversal_chain() {
-    let node = |id, label: &str| {
-        Node::new(
-            id,
-            Arc::new(vec![label.into()]),
-            crate::PropertyMap::share(BTreeMap::from([(
-                "name".into(),
-                Value::String(label.to_ascii_lowercase().into()),
-            )])),
-        )
-    };
-    let rel = |id, start, end, ty: &str| {
-        Relationship::new(
-            id,
-            start,
-            end,
-            ty.into(),
-            crate::PropertyMap::share(BTreeMap::from([("w".into(), Value::Int(1))])),
-        )
-    };
-    // The second relationship is traversed backwards.
-    let path = Value::from_path(Path {
-        nodes: vec![node(1, "A"), node(2, "B"), node(3, "C")],
-        rels: vec![rel(10, 1, 2, "FIRST"), rel(11, 3, 2, "SECOND")],
-    });
-    assert_eq!(
-        path.to_display_string(),
-        "(:A)-[:FIRST]->(:B)<-[:SECOND]-(:C)"
-    );
-    assert_eq!(
-        path.to_cypher_literal(),
-        "<(:A {name: 'a'})-[:FIRST {w: 1}]->(:B {name: 'b'})<-[:SECOND {w: 1}]-(:C {name: 'c'})>"
-    );
-    // A zero-length path is its single node.
-    let single = Value::from_path(Path {
-        nodes: vec![node(1, "A")],
-        rels: vec![],
-    });
-    assert_eq!(single.to_display_string(), "(:A)");
-    // `toStringList([path])` renders the same bare chain.
-    let list = Value::List(vec![path].into());
-    assert_eq!(
-        list.to_display_string(),
-        "[(:A)-[:FIRST]->(:B)<-[:SECOND]-(:C)]"
-    );
 }
 
 // ADR-0170: cloning a String, List, Map or Vector shares its payload.
@@ -752,39 +573,35 @@ fn bytes_value_semantics() {
 // (TCK TernaryComparisonAcceptance).
 #[test]
 fn maps_compare_by_size_then_sorted_keys_then_values() {
-    let m = |pairs: &[(&str, Value)]| {
-        Value::map(
-            pairs
-                .iter()
-                .map(|(k, v)| ((*k).to_string(), v.clone()))
-                .collect::<BTreeMap<_, _>>(),
-        )
-    };
     assert_eq!(
-        m(&[("k", Value::Int(42))]).compare(&m(&[("k", Value::Int(43))])),
+        value_map(&[("k", Value::Int(42))]).compare(&value_map(&[("k", Value::Int(43))])),
         Some(Ordering::Less)
     );
     assert_eq!(
-        m(&[("k", Value::Int(42))]).compare(&m(&[("k", Value::Int(42))])),
+        value_map(&[("k", Value::Int(42))]).compare(&value_map(&[("k", Value::Int(42))])),
         Some(Ordering::Equal)
     );
     // A differing key decides the order without inspecting values.
     assert_eq!(
-        m(&[("k1", Value::Int(42))]).compare(&m(&[("k2", Value::Null)])),
+        value_map(&[("k1", Value::Int(42))]).compare(&value_map(&[("k2", Value::Null)])),
         Some(Ordering::Less)
     );
     // A null value under a shared key makes the comparison null.
     assert_eq!(
-        m(&[("k", Value::Int(42))]).compare(&m(&[("k", Value::Null)])),
+        value_map(&[("k", Value::Int(42))]).compare(&value_map(&[("k", Value::Null)])),
         None
     );
     // Size first: one entry orders before two, whatever the keys.
     assert_eq!(
-        m(&[("z", Value::Int(9))]).compare(&m(&[("a", Value::Int(1)), ("b", Value::Int(2))])),
+        value_map(&[("z", Value::Int(9))])
+            .compare(&value_map(&[("a", Value::Int(1)), ("b", Value::Int(2))])),
         Some(Ordering::Less)
     );
     // Across types a map stays incomparable.
-    assert_eq!(m(&[("k", Value::Int(1))]).compare(&Value::Int(1)), None);
+    assert_eq!(
+        value_map(&[("k", Value::Int(1))]).compare(&Value::Int(1)),
+        None
+    );
 }
 
 // An empty path (public fields; any decoder or foreign binding can

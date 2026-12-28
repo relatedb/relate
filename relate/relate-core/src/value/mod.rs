@@ -8,7 +8,7 @@ pub use relate_model::value::PointValue;
 pub use relate_model::VectorCoordKind;
 pub use relate_model::{Coord, VectorCoords};
 
-use relate_model::identifier::quote_identifier_shaped;
+use relate_model::identifier::{quote_identifier_shaped, quote_identifier_unquoted};
 
 use crate::temporal::Temporal;
 use crate::NodeId;
@@ -548,10 +548,17 @@ impl Value {
                 |joined| format!("[{joined}]"),
                 |d| xs.iter().map(|v| v.to_display_string_at(d)).collect(),
             ),
-            // A key outside the plain identifier shape is backticked
+            // A key outside the unquoted identifier shape is backticked
             // (CIP-271: `{`123`: digit key, `a.b`: dot, `first name`:
-            // Alice}`); the map's own iteration order is already the
-            // sorted one.
+            // Alice}`); the gate is the lexer's own Unicode shape
+            // (ADR-0182), so a non-ASCII identifier key such as `日本語`
+            // renders bare, as Neo4j's toString writes it. The map arm is
+            // the one name position of this walk live-probed against
+            // Neo4j: the label and type arms below keep
+            // `quote_identifier_shaped`'s ASCII gate — no live probe yet
+            // writes a non-ASCII label bare, and the ASCII gate is the
+            // conservative render. The map's own iteration order is
+            // already the sorted one.
             Value::Map(m) => guarded_container(
                 depth,
                 |joined| format!("{{{joined}}}"),
@@ -560,7 +567,7 @@ impl Value {
                         .map(|(k, v)| {
                             format!(
                                 "{}: {}",
-                                quote_identifier_shaped(k),
+                                quote_identifier_unquoted(k),
                                 v.to_display_string_at(d)
                             )
                         })
@@ -605,7 +612,9 @@ fn directed((left, right): (&'static str, &'static str), rendered: String) -> St
 
 /// Labels only, no properties, alphabetically (CIP-271): Neo4j 2026.09.0
 /// renders `toString(node-with-props)` as `(:X)` and a multi-label node as
-/// `(:A:B:C)` whatever the creation order.
+/// `(:A:B:C)` whatever the creation order. The name gate stays the ASCII
+/// one (`quote_identifier_shaped`) — the deliberate split the Map arm's
+/// comment above records.
 fn node_display(n: &Node) -> String {
     let mut labels: Vec<&str> = n.labels.iter().map(String::as_str).collect();
     labels.sort_unstable();
@@ -709,6 +718,8 @@ pub use relate_model::uuid::uuid_parse;
 #[cfg(test)]
 mod depth_tests;
 #[cfg(test)]
+mod display_tests;
+#[cfg(test)]
 mod expansion_tests;
 #[cfg(test)]
 mod json_tests;
@@ -716,6 +727,8 @@ mod json_tests;
 mod point_tests;
 #[cfg(test)]
 mod pretty_tests;
+#[cfg(test)]
+mod test_support;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

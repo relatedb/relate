@@ -4,7 +4,7 @@ use crate::token::{
     lookup_keyword, pattern_symbols::unicode_pattern_symbol, Token, TokenType,
     INVALID_UNICODE_CHARACTER_DETAIL,
 };
-use crate::unicode_identifier;
+use relate_model::unicode_identifier;
 
 mod ascii;
 mod number;

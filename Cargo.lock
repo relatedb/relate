@@ -3991,9 +3991,11 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "indexmap",
+ "relate-test-support",
  "semver",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -4029,7 +4031,6 @@ dependencies = [
  "relate-model",
  "relate-names",
  "relate-test-support",
- "sha2",
 ]
 
 [[package]]

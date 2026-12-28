@@ -2,12 +2,12 @@
 //! `value::ordering` (REL8-2030): the recorded prevention for the comparator
 //! class, where a pair of values with no ordering arm compared `Equal`.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
 use super::*;
+use crate::value::test_support::value_map;
 use crate::value::PropertyMap;
 use crate::{Node, NodeId, Path, RelId, Relationship};
 
@@ -50,14 +50,6 @@ fn path_with_props(node_ids: &[NodeId], rel_ids: &[RelId], props: &Arc<PropertyM
 fn path(node_ids: &[NodeId]) -> Value {
     let rel_ids: Vec<RelId> = node_ids.iter().skip(1).copied().collect();
     path_with_props(node_ids, &rel_ids, &Arc::new(PropertyMap::new()))
-}
-
-fn map(entries: &[(&str, Value)]) -> Value {
-    let map: BTreeMap<String, Value> = entries
-        .iter()
-        .map(|(k, v)| ((*k).to_string(), v.clone()))
-        .collect();
-    Value::map(map)
 }
 
 fn list(values: &[Value]) -> Value {
@@ -105,12 +97,12 @@ fn sample() -> Vec<Value> {
         list(&[Value::String("a".into())]),
         list(&[Value::Int(1), Value::Int(2)]),
         list(&[Value::Null]),
-        map(&[]),
-        map(&[("a", Value::Int(1))]),
-        map(&[("a", Value::String("x".into()))]),
-        map(&[("a", Value::Null)]),
-        map(&[("a", Value::Int(1)), ("b", Value::Int(2))]),
-        map(&[("a", Value::point(point()))]),
+        value_map(&[]),
+        value_map(&[("a", Value::Int(1))]),
+        value_map(&[("a", Value::String("x".into()))]),
+        value_map(&[("a", Value::Null)]),
+        value_map(&[("a", Value::Int(1)), ("b", Value::Int(2))]),
+        value_map(&[("a", Value::point(point()))]),
         node(1),
         node(2),
         relationship(1),
@@ -221,7 +213,7 @@ fn sorting_more_than_twenty_maps_does_not_panic() {
         68, 39, 60, 0, 40, 0, 0, 7, 0, 90, 0, 42, 0, 0, 90, 0, 69, 0, 56, 0, 40,
     ]
     .into_iter()
-    .map(|a| map(&[("a", if a == 0 { Value::Null } else { Value::Int(a) })]))
+    .map(|a| value_map(&[("a", if a == 0 { Value::Null } else { Value::Int(a) })]))
     .collect();
     maps.sort_by(Value::order_by_cmp);
     assert_eq!(maps.len(), 21);
@@ -233,33 +225,36 @@ fn sorting_more_than_twenty_maps_does_not_panic() {
 #[test]
 fn maps_and_points_order_by_their_parts() {
     let mut maps = [
-        map(&[("a", Value::Int(1))]),
-        map(&[("a", Value::String("x".into()))]),
-        map(&[("a", Value::Null)]),
+        value_map(&[("a", Value::Int(1))]),
+        value_map(&[("a", Value::String("x".into()))]),
+        value_map(&[("a", Value::Null)]),
     ];
     maps.sort_by(Value::order_by_cmp);
     assert_eq!(
         maps,
         [
-            map(&[("a", Value::String("x".into()))]),
-            map(&[("a", Value::Int(1))]),
-            map(&[("a", Value::Null)]),
+            value_map(&[("a", Value::String("x".into()))]),
+            value_map(&[("a", Value::Int(1))]),
+            value_map(&[("a", Value::Null)]),
         ]
     );
     // Same key, a null against a number: the two values decide.
     assert!(less(
-        &map(&[("a", Value::Null), ("b", Value::Int(1))]),
-        &map(&[("a", Value::Null), ("b", Value::Int(2))])
+        &value_map(&[("a", Value::Null), ("b", Value::Int(1))]),
+        &value_map(&[("a", Value::Null), ("b", Value::Int(2))])
     ));
     // Size, then keys.
-    assert!(less(&map(&[]), &map(&[("a", Value::Int(1))])));
+    assert!(less(&value_map(&[]), &value_map(&[("a", Value::Int(1))])));
     // A map nested in a list reaches the map arm.
     let mut lists = [
-        list(&[map(&[("a", Value::Int(1))])]),
-        list(&[map(&[("a", Value::String("x".into()))])]),
+        list(&[value_map(&[("a", Value::Int(1))])]),
+        list(&[value_map(&[("a", Value::String("x".into()))])]),
     ];
     lists.sort_by(Value::order_by_cmp);
-    assert_eq!(lists[0], list(&[map(&[("a", Value::String("x".into()))])]));
+    assert_eq!(
+        lists[0],
+        list(&[value_map(&[("a", Value::String("x".into()))])])
+    );
 
     let points = || {
         vec![

@@ -9,7 +9,8 @@
 //! classification step therefore covers eight bytes and never decodes a
 //! character per byte.
 //!
-//! The ADR-0182 Unicode predicates ([`crate::unicode_identifier`]) stay
+//! The ADR-0182 Unicode predicates
+//! ([`relate_model::unicode_identifier`]) stay
 //! authoritative: the class tables below never accept a byte >= 0x80, so
 //! any non-ASCII byte ends the fast run and the decoded slow path decides
 //! it. The ASCII agreement is pinned by a test that sweeps all 128 ASCII
@@ -17,7 +18,8 @@
 
 /// True when `b` is an ASCII identifier-start byte (`[A-Za-z_]`).
 ///
-/// This is the ASCII branch of `unicode_identifier::is_identifier_start`,
+/// This is the ASCII branch of
+/// `relate_model::unicode_identifier::is_identifier_start`,
 /// spelled as a `const fn` so the byte-level decision below is one
 /// classification, never a second copy of the rule; the sweep test pins
 /// the agreement, so the two can never diverge.
@@ -26,7 +28,8 @@ pub(super) const fn ascii_ident_start(b: u8) -> bool {
 }
 
 /// True when `b` is an ASCII identifier-part byte (`[A-Za-z0-9_]`) — the
-/// ASCII branch of `unicode_identifier::is_identifier_part`.
+/// ASCII branch of
+/// `relate_model::unicode_identifier::is_identifier_part`.
 /// `pub(super)` because the lexer module's `at_ident_part` (the number
 /// scanner's glue policy) reads the class through its wrapper, exactly
 /// as `ascii_ident_start` is read.
@@ -170,7 +173,7 @@ fn zero_lanes(w: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unicode_identifier;
+    use relate_model::unicode_identifier;
 
     /// A word loaded the way the lexer loads it: `s`'s bytes as lanes,
     /// zero-padded (`s` must not exceed eight bytes).

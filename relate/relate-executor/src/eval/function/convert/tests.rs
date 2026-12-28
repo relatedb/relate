@@ -198,6 +198,14 @@ fn tostring_map_and_scalar_render_in_display_form() {
         Value::String("{a: 1}".into())
     );
 
+    // The display policy's Unicode map-key gate — the value-level table
+    // in relate-core pins the exact spellings; this row only proves the
+    // executor's toString routes a map key through that policy.
+    assert_eq!(
+        call("toString", Expr::Map(vec![("日本語".into(), Expr::Int(2))])).unwrap(),
+        Value::String("{日本語: 2}".into())
+    );
+
     // Scalars render through the same one display policy.
     assert_eq!(
         call("toString", Expr::Int(7)).unwrap(),

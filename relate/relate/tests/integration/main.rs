@@ -406,6 +406,7 @@ mod temporal_zone_id_reopen;
 mod terminal_hop_topk_plan_shape;
 mod to_integer_error_classes;
 mod to_string_java_float;
+mod to_string_map_key_display;
 mod to_string_path_display;
 mod tointeger_unicode_digits;
 mod token_names_never_empty;

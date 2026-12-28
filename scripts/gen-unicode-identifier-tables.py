@@ -18,7 +18,7 @@ deliberately not UAX #31 `ID_Start`/`ID_Continue` (U+203F is a valid start,
 This script reads `UnicodeData.txt` and `PropList.txt` from
 <https://www.unicode.org/Public/13.0.0/ucd/> (both SHA-256-pinned below),
 applies the predicates, and writes the data-only module
-`relate/relate-parser/src/unicode_identifier/tables.rs` with two
+`relate/relate-model/src/unicode_identifier/tables.rs` with two
 sorted inclusive BMP range tables. ASCII is decided by the hand-written
 predicates in the parent module (`[A-Za-z_]` / `[A-Za-z0-9_]`, ADR-0182),
 so the emitted tables start at U+0080 and hold 383 start + 436 part
@@ -29,7 +29,7 @@ Usage
 
 Regenerate (fetches the UCD over HTTPS, verifies the pinned digests, writes
 the file and prints its SHA-256 -- the drift-guard test in
-`lexer_tests.rs` pins that digest):
+`unicode_identifier.rs` pins that digest):
 
     python3 scripts/gen-unicode-identifier-tables.py
 
@@ -67,7 +67,7 @@ ASCII_MAX = 0x7F
 OUT_PATH = (
     Path(__file__).resolve().parent.parent
     / "relate"
-    / "relate-parser"
+    / "relate-model"
     / "src"
     / "unicode_identifier"
     / "tables.rs"

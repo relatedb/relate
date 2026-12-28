@@ -599,16 +599,16 @@ impl<'a, 't> Pass<'a, 't> {
 }
 
 /// Whether `ch` continues a parameter name after a replaced literal —
-/// the glue rule's one predicate, the crate's own identifier-part
-/// test (ADR-0182's Unicode 13 tables) plus the two sigils, so the
-/// splice's separator decision cannot drift from the lexer's name
-/// grammar: a non-ASCII identifier-part byte directly after a
-/// placeholder must get the separator as any ASCII one does, or the
-/// rewritten text would lex the two as one longer name (the
-/// parameter then is not carried, and the plan's column keeps the
-/// wrong text).
+/// the glue rule's one predicate: the canonical identifier-part class
+/// (ADR-0182's Unicode 13 tables, `_` included) plus the single `$`
+/// sigil a parameter name may carry beyond it, so the splice's separator
+/// decision cannot drift from the lexer's name grammar: a non-ASCII
+/// identifier-part byte directly after a placeholder must get the
+/// separator as any ASCII one does, or the rewritten text would lex the
+/// two as one longer name (the parameter then is not carried, and the
+/// plan's column keeps the wrong text).
 fn continues_parameter_name(ch: char) -> bool {
-    ch == '$' || ch == '_' || crate::unicode_identifier::is_identifier_part(ch)
+    ch == '$' || relate_model::unicode_identifier::is_identifier_part(ch)
 }
 
 /// The literal value one literal token carries — the one token-to-value
