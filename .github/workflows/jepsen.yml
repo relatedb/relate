@@ -254,6 +254,35 @@ jobs:
               "a change in isolation behaviour is an engine decision: file a ticket (engine, correctness) and tell the human driver; do not edit the ADRs to match."
           fi
 
+      # The negative control (README "Lanes"; ADR-0470): the same kill -9
+      # fault against a store with no durable medium (LANE=memory-vfs) MUST
+      # lose acknowledged writes. run.sh exits 0 only when it did; a control
+      # that loses nothing means the fault machinery is a no-op and every
+      # green lane above is vacuous, so this step is red then. Its own
+      # JEPSEN_SUFFIX keeps its container and volume apart.
+      - name: Run the negative control (memory-vfs, acked writes MUST be lost)
+        id: jepsen-memory-vfs
+        if: always() && github.event.inputs.workload == ''
+        working-directory: testing/jepsen
+        env:
+          TIME_LIMIT: ${{ github.event.inputs.time_limit || '90' }}
+          LANE: memory-vfs
+          CHECKPOINT_INTERVAL_SECS: "300"
+          JEPSEN_SUFFIX: memory-vfs
+        run: |
+          set -uo pipefail
+          rc=0
+          ./run.sh || rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          if [[ "$rc" -ne 0 ]]; then
+            echo "::error::Jepsen negative control exit $rc (0 = the memory-vfs store lost acked writes, as it must; 1 = it LOST NOTHING or a check failed: the kill fault is a no-op and every green lane is vacuous, 2 = unknown, 254 = bad arguments); the run log is the jepsen-run-log artifact"
+            . "$GITHUB_WORKSPACE/scripts/remediation.sh"
+            remediation "Jepsen negative control" \
+              "the memory-vfs control must lose acked writes under the same kill -9 fault (testing/jepsen/README.md, Lanes): a fault that cannot fail a known-bad config cannot validate a good one" \
+              "Read the control's run log. A control that lost nothing means the nemesis did not kill or the store was not in memory: fix the harness (nemesis, run.sh lane wiring), never the checker. Exit 2 is an unknown result: rerun once and file the log if it repeats." \
+              "a vacuous durability lane is a verification finding: file a ticket (infra, correctness) with the artifacts and tell the human driver; do not disable the control to turn the lane green."
+          fi
+
       - name: Fail when any lane failed
         if: always()
         env:
@@ -261,7 +290,20 @@ jobs:
           WRITE_SKEW_RC: ${{ steps.jepsen-write-skew.outputs.rc }}
           EVERYSECOND_RC: ${{ steps.jepsen-everysecond.outputs.rc }}
           SNAPSHOT_RC: ${{ steps.jepsen-snapshot.outputs.rc }}
+          MEMORY_VFS_RC: ${{ steps.jepsen-memory-vfs.outputs.rc }}
+          WORKLOAD: ${{ github.event.inputs.workload }}
         run: |
+          # The control runs on every nightly and every default dispatch (blank
+          # workload); an absent verdict there is not a pass, it is a control
+          # that never reported.
+          if [[ -z "${WORKLOAD:-}" && -z "${MEMORY_VFS_RC:-}" ]]; then
+            echo "::error::Jepsen negative control recorded no verdict (the step did not run to its rc output): a green lane without a working control proves nothing"
+            exit 1
+          fi
+          if [[ "${MEMORY_VFS_RC:-0}" != "0" ]]; then
+            echo "::error::Jepsen negative control failed (rc=$MEMORY_VFS_RC): the memory-vfs store must lose acked writes; a green lane without a working control proves nothing"
+            exit 1
+          fi
           if [[ "${EVERYSECOND_RC:-0}" != "0" ]]; then
             echo "::error::Jepsen everysecond lane failed (rc=$EVERYSECOND_RC)"
             exit 1

@@ -62,9 +62,10 @@ class LaneFailuresCarryTheBlock(unittest.TestCase):
     def test_every_jepsen_lane_error_is_followed_by_a_block(self):
         run = "\n".join(steps("jepsen.yml").values())
         errors = [l for l in run.splitlines() if "::error::Jepsen" in l and " exit $rc" in l]
-        self.assertEqual(len(errors), 5, "the five Jepsen lanes (harness, everysecond, snapshot, HTTP, write-skew)")
+        self.assertEqual(len(errors), 6, "the six Jepsen lanes (harness, everysecond, snapshot, HTTP, write-skew, negative control)")
         self.assertEqual(run.count('remediation "Jepsen nightly"'), 4)
         self.assertEqual(run.count('remediation "Jepsen write-skew probe"'), 1)
+        self.assertEqual(run.count('remediation "Jepsen negative control"'), 1)
 
     def test_each_call_run_as_written_prints_all_four_parts(self):
         for workflow in LANES:

@@ -23,8 +23,11 @@ on:
         description: "volume (followers as containers, writer kill -9) or lazyfs (followers inside the lazyfs container, power-off faults; pins REL8-4098 by default)"
         default: "volume"
       pin:
-        description: "1 pins REL8-4098 as an expected failure; 0 (default) runs unpinned"
-        default: "0"
+        description: "1 pins REL8-4098 as an expected failure; 0 runs unpinned; blank (default) takes the rig's default (lazyfs pins it, volume runs unpinned)"
+        # Blank, not "0": a non-empty default is truthy, so the rig default
+        # in `inputs.pin || '1'` below never applied and every lazyfs
+        # dispatch ran unpinned (and red on the known defect).
+        default: ""
 
 concurrency:
   group: jepsen-follow-${{ github.ref }}-${{ github.event.inputs.rig || 'volume' }}
