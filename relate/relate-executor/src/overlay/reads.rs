@@ -521,7 +521,7 @@ impl ExecGraph<'_> {
             Ok(())
         });
         // The batch's decode growth lands on the statement's store charge
-        // (ADR-0734 point 9), once per batch.
+        // (ADR-1065 point 9), once per batch.
         self.charge_store_batch()?;
         read
     }
@@ -578,7 +578,7 @@ impl ExecGraph<'_> {
             home,
         );
         // The batch's decode growth lands on the statement's store charge
-        // (ADR-0734 point 9), once per batch.
+        // (ADR-1065 point 9), once per batch.
         self.charge_store_batch()?;
         read
     }
@@ -695,7 +695,7 @@ impl ExecGraph<'_> {
         }
         let nodes = self.base.nodes_batch(self.snapshot_ts(), ids)?;
         // The whole-node batch's decode growth lands on the statement's
-        // store charge (ADR-0734 point 9), once per batch.
+        // store charge (ADR-1065 point 9), once per batch.
         self.charge_store_batch()?;
         Ok(nodes)
     }
@@ -724,7 +724,7 @@ impl ExecGraph<'_> {
         }
         let columns = store.columns(self.snapshot_ts(), ids, &kids)?;
         // The batch's decode growth lands on the statement's store charge
-        // (ADR-0734 point 9), once per batch — never per read.
+        // (ADR-1065 point 9), once per batch — never per read.
         self.charge_store_batch()?;
         Ok(columns)
     }
@@ -748,7 +748,7 @@ impl ExecGraph<'_> {
         };
         let answered = store.filter(self.snapshot_ts(), ids, code, consts, mask)?;
         // The pushed filter's decode growth lands on the statement's store
-        // charge (ADR-0734 point 9), once per batch.
+        // charge (ADR-1065 point 9), once per batch.
         self.charge_store_batch()?;
         Ok(answered)
     }
@@ -777,7 +777,7 @@ impl ExecGraph<'_> {
             )
         });
         // The batched non-null proof's decode growth lands on the
-        // statement's store charge (ADR-0734 point 9), once per batch.
+        // statement's store charge (ADR-1065 point 9), once per batch.
         self.charge_store_batch()?;
         proof
     }

@@ -1,4 +1,4 @@
-//! The row-group store's own reads (ADR-0734): the loader-sealed table's
+//! The row-group store's own reads (ADR-1065): the loader-sealed table's
 //! group layout, its decoded point / whole-node / batch reads, the store's
 //! snapshot gate and its shared-key claim, and the [`PropStore`] surface the
 //! executor dispatches to. The end-to-end loader and parity lanes live under
@@ -359,7 +359,7 @@ fn warm_typed_gather_is_two_nanoseconds_per_value() {
     );
 }
 
-/// The store's retained-bytes drain (ADR-0734 point 9): each cache growth
+/// The store's retained-bytes drain (ADR-1065 point 9): each cache growth
 /// is answered once by `take_pending_charge`, and the next take is the
 /// dirty gate's zero — the unchanged batch pays one load, no sums.
 #[test]
@@ -626,7 +626,10 @@ fn the_store_answers_each_rows_label_list_from_its_sealed_column() {
     let table =
         RowGroupTable::from_arrow_batches(batch.schema().as_ref(), std::iter::once(Ok(batch)), 2)
             .unwrap();
-    assert!(table.has_labels(), "the part seals the label list");
+    assert!(
+        table.label_column().is_some(),
+        "the part seals the label list"
+    );
     let store = staged_store(4, vec![table]);
 
     let column = store
@@ -685,7 +688,7 @@ fn a_key_missing_from_one_part_is_not_claimed() {
     assert_eq!(store.parts(), 2);
 }
 
-/// The cell read (ADR-0734's batch read): one chunk read per touched group
+/// The cell read (ADR-1065's batch read): one chunk read per touched group
 /// and only the requested rows' cells materialized — never a whole-group
 /// column — with the writer's narrowed integer width widened back to `Int`,
 /// and a row order the batch chose rather than the group's.

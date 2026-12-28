@@ -60,7 +60,7 @@ pub(super) fn walk_statement<'a>(
         run_part,
     };
     let result = walk.run(1, seeds, ExecScope::default())?;
-    // The statement's closing store-charge drain (ADR-0734 point 9): the
+    // The statement's closing store-charge drain (ADR-1065 point 9): the
     // last batches' decode growth is charged before the ledger settles, so
     // no byte the statement's reads caused is left for the next one.
     graph.charge_store_batch()?;
@@ -161,7 +161,7 @@ fn report_statement_memos(graph: &ExecGraph<'_>, sink: Option<&dyn PlanMetricsSi
     }
 }
 
-/// Hand the statement's engine-level store working set (ADR-0734 point 9)
+/// Hand the statement's engine-level store working set (ADR-1065 point 9)
 /// to the PROFILE sink once the statement finished: the attached store's
 /// decoded-cache growth the statement's batches charged. It belongs to no
 /// operator — the caches outlive the clause that first touched a group —

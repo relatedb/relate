@@ -57,7 +57,7 @@ fn load_kind(
         }
         return Ok(());
     }
-    // ADR-0734 point 2: with the loader opt-in on, a node part's decoded
+    // ADR-1065 point 2: with the loader opt-in on, a node part's decoded
     // Arrow batches ride the column-batch hook, which also installs the
     // part's rows in the compact records. Only the parquet-wide parts of a
     // node load take it; relationships and the pre-shard monolith keep the

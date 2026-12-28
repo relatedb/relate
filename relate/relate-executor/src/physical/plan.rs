@@ -177,7 +177,7 @@ pub(crate) enum PhysicalOp {
     Count {
         input: Box<PhysicalOp>,
     },
-    /// The grouped row count over its input's rows (ADR-0734): one output
+    /// The grouped row count over its input's rows (ADR-1065): one output
     /// row per distinct value of the grouping key — a carried property of
     /// the matched node or its id — with that group's row count. Each
     /// chunk folds through the serving store's [`crate::graph::PropStore::fold`]

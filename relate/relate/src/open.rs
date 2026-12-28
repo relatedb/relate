@@ -136,12 +136,12 @@ fn install_vortex_codec_if_requested(
     Ok(())
 }
 
-/// ADR-0703/ADR-0734's opt-in, resolved before the store is built: the
+/// ADR-0703/ADR-1065's opt-in, resolved before the store is built: the
 /// typed field or a preview source, over the pre-open sources and the
 /// directory store's own committed declaration (ADR-0719), peeked before the
 /// parse. A requested store on a feature-less build fails closed here, before
 /// any lease. The answer asks the Parquet loader for the column-batch import
-/// (ADR-0734 point 2), so a store-on restore fills the row-group tables
+/// (ADR-1065 point 2), so a store-on restore fills the row-group tables
 /// straight from the shards.
 fn resolve_vortex_store_if_requested(
     opts: &OpenOptions,
@@ -334,7 +334,7 @@ impl Database {
         }
         let declared = relate_storage::peek_directory_config(uri)?;
         install_vortex_codec_if_requested(&opts, &knobs.preview, &declared)?;
-        // ADR-0734 point 2: the resolved opt-in also asks the Parquet loader
+        // ADR-1065 point 2: the resolved opt-in also asks the Parquet loader
         // for the column-batch import, so a parquet-wide restore fills the
         // row-group tables straight from the shards.
         let vortex_store = resolve_vortex_store_if_requested(&opts, &knobs.preview, &declared)?;

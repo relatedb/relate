@@ -389,7 +389,7 @@ pub(crate) fn match_node(
     let gate = NodeGate::new(pm, idx, &row, &used, path_len);
     while let Some(chunk) = source.next_chunk(graph)? {
         // The finished pattern's fused projection resolves its plain `var.key`
-        // items once for the chunk (ADR-0734's batch read), so each offered
+        // items once for the chunk (ADR-1065's batch read), so each offered
         // row reads a typed value instead of a point read.
         if idx >= path.rels.len() {
             if let Some(var) = np.variable.as_ref() {

@@ -326,7 +326,7 @@ fn details_marks(metrics: &PlanMetricsWire) -> Vec<String> {
     marks
 }
 
-/// ADR-0734: the attached columnar store's engagement facts — the pushed
+/// ADR-1065: the attached columnar store's engagement facts — the pushed
 /// predicate's and fold's answered batches, the zone-map pruned row groups
 /// and the decoded group columns on one mark, present only when the store
 /// engaged the operator (one of the four moved).
@@ -347,7 +347,7 @@ mod store_mark_tests {
 
     use super::*;
 
-    /// ADR-0734: the store's engagement facts ride one details mark, and a
+    /// ADR-1065: the store's engagement facts ride one details mark, and a
     /// store that engaged nothing adds none.
     #[test]
     fn the_store_mark_rides_only_an_engaged_operator() {

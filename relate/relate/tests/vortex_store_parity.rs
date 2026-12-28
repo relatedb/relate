@@ -1,4 +1,4 @@
-//! ADR-0734's store-on end-to-end parity: a parquet-wide restore reopened
+//! ADR-1065's store-on end-to-end parity: a parquet-wide restore reopened
 //! with the vortex-store opt-in answers every step of a write / commit /
 //! abort / older-timestamp / WAL-replay lane exactly as the store-off open,
 //! a write transaction's own uncommitted promoted writes are never shadowed
@@ -204,7 +204,7 @@ fn both_rows(off: &mut Connection, on: &mut Connection, statement: &str) -> Vec<
     actual
 }
 
-/// The record-replacement parity lane (ADR-0734): the promoted keys are
+/// The record-replacement parity lane (ADR-1065): the promoted keys are
 /// stripped from the compact records and answered by the store, so every
 /// whole-row read shape — `RETURN n`, `properties(n)`, `keys(n)`, `n{.*}` —
 /// and the writes that change a promoted key (SET, REMOVE), a DELETE, and the

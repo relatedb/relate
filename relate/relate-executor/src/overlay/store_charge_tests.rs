@@ -1,12 +1,14 @@
-//! The statement's engine-level store charge (ADR-0734 point 9): the batch
+//! The statement's engine-level store charge (ADR-1065 point 9): the batch
 //! drain takes the attached store's gated pending sum once per batch,
 //! grows one engine-level [`relate_core::tokens::WorkspaceCharge`] — which
 //! raises the statement's working-set peak and pool reservation and enters
 //! no clause's per-operator peak — and reports as the statement's store
 //! working set.
 
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+
+use relate_core::atomic64::AtomicI64;
 
 use relate_core::tokens::{
     current_statement_peak_working_set_bytes, enter_working_set_scope, workspace_meter,

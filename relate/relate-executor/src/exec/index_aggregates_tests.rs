@@ -410,12 +410,7 @@ impl crate::graph::PropStore for ShortFolds {
 
     fn fold(
         &self,
-        _ts: u64,
-        _ids: &[relate_core::NodeId],
-        _mask: &[u64],
-        _pred: Option<(&crate::eval::bytecode::NodeBytecode, &[relate_core::Value])>,
-        _key: crate::graph::GroupKeySource<'_>,
-        _aggs: &[crate::graph::PushedAgg],
+        _req: crate::graph::FoldRequest<'_>,
         _sink: &mut crate::exec::TableStorage,
     ) -> relate_core::Result<bool> {
         Ok(false)

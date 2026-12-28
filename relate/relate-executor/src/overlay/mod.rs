@@ -142,7 +142,7 @@ pub struct ExecGraph<'a> {
     /// (every single-id read falls through to the base). A cell like its
     /// neighbours: single-threaded executor access.
     prefetched_nodes: RefCell<Option<HashMap<NodeId, Option<Node>>>>,
-    /// The statement's engine-level store charge (ADR-0734 point 9): the
+    /// The statement's engine-level store charge (ADR-1065 point 9): the
     /// attached store's decoded-cache growth, drained once per batch off
     /// its dirty gate and held as a [`relate_core::tokens::EngineCharge`]
     /// — it raises the statement's working-set peak and pool

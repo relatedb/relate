@@ -152,7 +152,7 @@ fn kind_counts(ctx: &ShardWrite<'_>, kind: Kind, all_ids: &[i64]) -> Result<Glob
 /// The walk route: one fold over the live rows `all_ids` names, in chunks
 /// on the checkpoint's pool, merged by summing. A node's row is the full
 /// logical row — a store-on open strips the promoted keys from the compact
-/// record (ADR-0734), so a node counts through the store-carrying read.
+/// record (ADR-1065), so a node counts through the store-carrying read.
 pub(in crate::snapshot::native) fn walk_counts(
     graph: &dyn relate_engine_api::GraphExport,
     ts: u64,

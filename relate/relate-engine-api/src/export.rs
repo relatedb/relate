@@ -24,7 +24,7 @@ pub trait GraphExport: Sync {
     fn all_rel_ids_at(&self, ts: u64) -> Vec<RelId>;
     fn node_at(&self, id: NodeId, ts: u64) -> Option<Node>;
     /// The node with the attached columnar store's carried cells merged over
-    /// the compact record — the export path's whole-row read (ADR-0734): a
+    /// the compact record — the export path's whole-row read (ADR-1065): a
     /// store that stripped a promoted key from the compact record answers it
     /// here, a decode failure is a typed error. Default: the compact row.
     fn node_at_full(&self, id: NodeId, ts: u64) -> Result<Option<Node>> {
@@ -98,7 +98,7 @@ pub trait GraphImport: GraphExport + Sync {
     /// repeat it, and an earlier row for an id is replaced by the later one.
     fn load_checkpoint_nodes(&self, nodes: &[Node]) -> Result<()>;
     /// [`Self::load_checkpoint_nodes`] for a slice whose `promoted` keys live
-    /// in the attached columnar store (ADR-0734): the counts take the full
+    /// in the attached columnar store (ADR-1065): the counts take the full
     /// logical row, the compact record keeps only the residual keys. The
     /// default installs the rows whole.
     #[cfg(feature = "vortex-store")]
@@ -107,7 +107,7 @@ pub trait GraphImport: GraphExport + Sync {
         let _ = promoted;
         self.load_checkpoint_nodes(nodes)
     }
-    /// The Vortex row-group store's column-batch hook (ADR-0734 point 2):
+    /// The Vortex row-group store's column-batch hook (ADR-1065 point 2):
     /// hand one parquet-wide node part's decoded Arrow batches — the `id`
     /// column first, then one nullable column per promoted key — to the
     /// engine, which seals them into one row-group table for that part. The

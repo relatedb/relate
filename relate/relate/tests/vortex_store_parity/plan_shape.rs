@@ -1,4 +1,4 @@
-//! ADR-0734 plan shape: the store tier changes how a read answers, never the
+//! ADR-1065 plan shape: the store tier changes how a read answers, never the
 //! plan. A scan projection, an `ORDER BY` and a `DISTINCT` land on the same
 //! operator tree store-on and store-off, across a single comparison, a
 //! range, an `IN` list, `IS [NOT] NULL`, `OR`, `NOT`, an inline pattern

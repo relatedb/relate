@@ -362,7 +362,7 @@ impl Graph {
 
     /// Whether the attached columnar store carries `key` — the fact the
     /// equality routes read to keep a promoted key off the compact-record
-    /// postings (ADR-0734).
+    /// postings (ADR-1065).
     pub(crate) fn store_carries_key(&self, key: &str) -> bool {
         self.attached_prop_store()
             .and_then(|store| self.interner.key_id(key).map(|kid| store.carries(kid)))

@@ -31,7 +31,9 @@ use crate::store::{utf8_char_range, StrBlock, StrRef, ValueRef, STR_BLOCK};
 
 use super::agg_fold::{finish_folded_rows, FoldOutput, FoldedReturn, Rank};
 use super::morsel_agg::sync_group_charge;
-use super::morsel_agg_types::{open_group, push_finished_group_rows, AggAccum, SingleScalarIndex};
+use super::morsel_agg_types::{
+    open_group, push_finished_group_rows, AggAccum, SeatPlan, SingleScalarIndex,
+};
 use super::morsel_agg_zero_hop_kinds::{
     classify_operand, classify_zero_hop_agg, ZeroHopAgg, ZeroHopOperand,
 };
@@ -243,8 +245,10 @@ fn slot_for_borrowed_single<'t>(
                 retained,
                 std::slice::from_ref(val),
                 &mut scratch.group_keys,
-                aggs.len(),
-                || aggs.iter().map(ZeroHopAgg::new_accum).collect(),
+                SeatPlan {
+                    count: aggs.len(),
+                    make: || aggs.iter().map(ZeroHopAgg::new_accum).collect(),
+                },
             )?
         }
     };
@@ -299,8 +303,10 @@ pub(super) fn group_slot_for_row(
         retained,
         &scratch.key_vals,
         &mut scratch.group_keys,
-        aggs.len(),
-        || aggs.iter().map(ZeroHopAgg::new_accum).collect(),
+        SeatPlan {
+            count: aggs.len(),
+            make: || aggs.iter().map(ZeroHopAgg::new_accum).collect(),
+        },
     )
 }
 
@@ -568,7 +574,6 @@ fn try_eval_surviving_batch_guarded(
     Ok(true)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn eval_surviving_batch(
     ctx: ExecCtx<'_>,
     surviving: &[NodeId],

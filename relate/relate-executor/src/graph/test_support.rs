@@ -392,7 +392,7 @@ use crate::eval::bytecode::{NodeBytecode, SelectionMask};
 use crate::exec::chunk::Column;
 use crate::exec::TableStorage;
 
-use super::prop_store::{GroupKeySource, PropStore, PublishedRow, PushedAgg, RowRead};
+use super::prop_store::{FoldRequest, PropStore, PublishedRow, RowRead};
 
 /// One engine-side test store, parameterised by the keys it carries, the
 /// cells it answers, and whether its batched read fails. Every declined
@@ -412,7 +412,7 @@ pub(crate) struct TestStore {
     pub(crate) retained_bytes: u64,
     /// The retained-bytes movement [`PropStore::take_pending_charge`]
     /// answers next (the statement's batch drain reads it).
-    pub(crate) pending_charge: std::sync::atomic::AtomicI64,
+    pub(crate) pending_charge: relate_core::atomic64::AtomicI64,
 }
 
 impl TestStore {
@@ -481,16 +481,7 @@ impl PropStore for TestStore {
         Ok(false)
     }
 
-    fn fold(
-        &self,
-        _ts: u64,
-        _ids: &[NodeId],
-        _mask: &[u64],
-        _pred: Option<(&NodeBytecode, &[Value])>,
-        _key: GroupKeySource<'_>,
-        _aggs: &[PushedAgg],
-        _sink: &mut TableStorage,
-    ) -> Result<bool> {
+    fn fold(&self, _req: FoldRequest<'_>, _sink: &mut TableStorage) -> Result<bool> {
         Ok(false)
     }
 

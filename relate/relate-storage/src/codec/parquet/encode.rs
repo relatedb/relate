@@ -300,7 +300,7 @@ pub(crate) fn encode_wide_rows<W: Write + Send + OutputLimit>(
     )));
     match kind {
         // A node's re-encoded row is the full logical row: a store-on open
-        // strips the promoted keys from the compact record (ADR-0734), so
+        // strips the promoted keys from the compact record (ADR-1065), so
         // the writer asks the store-carrying read, never the compact one.
         Kind::Node => encode_live(
             writer,
@@ -431,7 +431,7 @@ mod tests {
     }
 
     /// A graph whose compact point read drops a promoted key the store carries,
-    /// exactly as a store-on open's stripped compact record does (ADR-0734):
+    /// exactly as a store-on open's stripped compact record does (ADR-1065):
     /// the full read answers the whole row. Only the row reads matter to the
     /// export writer; every other method forwards to the real graph.
     struct StrippedStore<'g> {
@@ -497,7 +497,7 @@ mod tests {
 
     /// A re-encoded part writes the full logical row, never the stripped
     /// compact record: the export writer asks `node_at_full`, so a promoted
-    /// key the store stripped survives the re-encode (ADR-0734). Without the
+    /// key the store stripped survives the re-encode (ADR-1065). Without the
     /// route the promoted column would be null and a store-off reopen would
     /// lose the key.
     #[test]

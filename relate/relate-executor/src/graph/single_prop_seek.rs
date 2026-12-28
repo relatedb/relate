@@ -34,7 +34,7 @@ impl Graph {
             return Some(Vec::new());
         };
 
-        // The one canonical route decision (ADR-0614, ADR-0734): a key the
+        // The one canonical route decision (ADR-0614, ADR-1065): a key the
         // attached store carries is promoted out of the compact records, so
         // the declared and lazy postings — built from those records — cannot
         // see it and the route falls to the store arm and the scan. Reading

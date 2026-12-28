@@ -1,4 +1,4 @@
-//! The grouped aggregate pushdown's differential lanes (ADR-0734): the
+//! The grouped aggregate pushdown's differential lanes (ADR-1065): the
 //! `labels(n)`, `id(n)`, `substring(n.k, 0, 4)`, `n.k` and multi-aggregate
 //! grouped answers are identical store-on and store-off over the parallel
 //! morsel lane, the serial lane (`RELATE_QUERY_THREADS=1`) and a write

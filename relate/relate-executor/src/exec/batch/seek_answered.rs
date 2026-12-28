@@ -1,6 +1,6 @@
 //! Which start-node `WHERE` conjuncts the 0-hop batch chain compiles into
 //! per-candidate predicates, versus which the candidate stream it drives from
-//! the same conjuncts already answers exactly (ADR-0734).
+//! the same conjuncts already answers exactly (ADR-1065).
 //!
 //! An `id(v)` / `elementId(v)` / bare-node predicate has no `NodeBytecode`
 //! arm, so compiling it as a per-candidate predicate declines [`super::compile`]

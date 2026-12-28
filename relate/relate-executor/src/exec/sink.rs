@@ -234,7 +234,7 @@ impl<'a> SinkProjection<'a> {
 
     /// Pre-resolve the chunk's plain `var.key` items for `var`'s candidate
     /// `ids`: one store slice per item for the whole chunk, so the per-row
-    /// projection reads a typed value (ADR-0734's batch read). Items reading
+    /// projection reads a typed value (ADR-1065's batch read). Items reading
     /// another variable, and every non-property item, stay per row.
     pub(crate) fn prepare(
         &self,

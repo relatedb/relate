@@ -1,4 +1,4 @@
-//! The column source's bounded decode caches (ADR-0734 points 4 and 9): one
+//! The column source's bounded decode caches (ADR-1065 points 4 and 9): one
 //! generic byte-bounded cache serves the decoded group columns (and the
 //! per-group label lists), the `(part, kid)` zone vectors, the `(part,
 //! group)` id lists and the decoded block readers alike. Every key is an

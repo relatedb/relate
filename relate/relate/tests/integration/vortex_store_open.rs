@@ -1,5 +1,5 @@
 //! ADR-0703's open wiring, end to end: the typed field opts in, and an open
-//! with no parquet-wide node part attaches nothing — ADR-0734's store is
+//! with no parquet-wide node part attaches nothing — ADR-1065's store is
 //! loaded from the checkpoint's shards, never built from the live graph, so
 //! an in-memory store keeps `vortex_store_attached` false and the compact
 //! records answer unchanged. Compiled only behind the feature it tests.

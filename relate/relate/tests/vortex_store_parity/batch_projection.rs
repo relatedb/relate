@@ -1,4 +1,4 @@
-//! The N-id batch read (ADR-0734): the seek-then-project projection of an
+//! The N-id batch read (ADR-1065): the seek-then-project projection of an
 //! id batch answers store-on exactly as store-off over duplicate, unsorted,
 //! absent, cross-group and changed ids. A child module of the parity binary,
 //! which must stay its own test binary for the preview-Once rule; the file

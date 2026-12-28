@@ -121,7 +121,7 @@ struct LedgerState {
     /// Owned workspace still retained.
     current_bytes: u64,
     /// Engine-level retained memory outside every clause's workspace — the
-    /// attached property store's decoded caches and delta (ADR-0734 point
+    /// attached property store's decoded caches and delta (ADR-1065 point
     /// 9). It counts toward the statement's peak and its pool reservation,
     /// never toward [`ClausePeakScope`]'s per-operator delta: the caches
     /// are shared engine state that outlives the clause which first
@@ -305,7 +305,7 @@ impl TokenLedger {
     }
 
     /// Move the engine-level retained bytes from `from` to `to` — the
-    /// store's decoded-cache charge (ADR-0734 point 9). [`Self::reaccount`]'s
+    /// store's decoded-cache charge (ADR-1065 point 9). [`Self::reaccount`]'s
     /// twin: the same peak, pool and sticky rules, but the movement is
     /// outside [`LedgerState::current_bytes`] and so outside every active
     /// clause scope's per-operator peak.
@@ -630,7 +630,7 @@ pub struct WorkspaceCharge {
     bytes: u64,
 }
 
-/// The engine-level retained-memory twin of [`WorkspaceCharge`] (ADR-0734
+/// The engine-level retained-memory twin of [`WorkspaceCharge`] (ADR-1065
 /// point 9): the attached columnar store's decoded caches and delta. The
 /// same [`TokenLedger`], the same reservation and refusal rules, its own
 /// account — [`LedgerState::engine_bytes`] — so it raises the statement's

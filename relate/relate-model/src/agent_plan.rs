@@ -87,7 +87,7 @@ pub fn plan_document(
     if let Some(peak) = statement_peak_working_set_bytes {
         doc.insert("statement_peak_working_set_bytes".to_string(), json!(peak));
     }
-    // ADR-0734 point 9: the statement's engine-level store working set —
+    // ADR-1065 point 9: the statement's engine-level store working set —
     // the decode-cache growth, never a per-operator peak — present on the
     // root only when the store grew one.
     if let Some(store) = statement_store_working_set_bytes {

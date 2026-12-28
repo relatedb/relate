@@ -163,7 +163,7 @@ impl Graph {
 
     /// Merge the attached store's carried cells for `id` into a restored row's
     /// compact record, materializing the promoted keys the loader stripped
-    /// (ADR-0734). A present cell fills the key; an absent one leaves it
+    /// (ADR-1065). A present cell fills the key; an absent one leaves it
     /// absent. Called only for a row that predates the store's lifetime — a row
     /// a write authored already carries its full state, so no cell can shadow a
     /// write this store never saw.

@@ -1,4 +1,4 @@
-//! ADR-0734 point 2's loader, end to end: a parquet-wide checkpoint reopened
+//! ADR-1065 point 2's loader, end to end: a parquet-wide checkpoint reopened
 //! with the `vortex-store` opt-in builds the row-group store straight from
 //! the shards' decoded Arrow batches, and the store's batched row read over
 //! every id and every promoted key answers exactly the compact records'

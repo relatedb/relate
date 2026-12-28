@@ -15,7 +15,7 @@ pub(super) const RESTORED_XMIN: u64 = 1;
 /// Whether a version is a restored checkpoint row still untouched by a write:
 /// born at [`RESTORED_XMIN`], never given an `xmax`. Such a row's compact
 /// record carries only the residual keys — the promoted keys live in the
-/// attached store, so a full-row read must merge them back (ADR-0734).
+/// attached store, so a full-row read must merge them back (ADR-1065).
 pub(super) fn is_restored_pristine(xmin: u64, xmax: u64) -> bool {
     xmin == RESTORED_XMIN && xmax == 0
 }
@@ -139,7 +139,7 @@ impl Graph {
     /// width. Borrows compact properties; does not build the property map.
     pub fn node_checkpoint_bytes(&self, id: NodeId, ts: u64) -> Result<Option<u64>> {
         // A store that carries promoted keys strips them from the compact
-        // record: the checkpoint payload is the full logical row (ADR-0734).
+        // record: the checkpoint payload is the full logical row (ADR-1065).
         if let Some(store) = self.serving_store(ts) {
             if !store.keys().is_empty() {
                 let Some(node) = self.node_full(id, ts)? else {
@@ -197,7 +197,7 @@ impl Graph {
     }
 
     /// [`Self::load_checkpoint_nodes`] for a slice whose promoted keys live in
-    /// the attached columnar store (ADR-0734): the counts take the full logical
+    /// the attached columnar store (ADR-1065): the counts take the full logical
     /// row, the compact record keeps only the residual keys — so the store is
     /// the one copy of a promoted key and the checkpoint writer still sees the
     /// row's full key set through the store-merged reads.

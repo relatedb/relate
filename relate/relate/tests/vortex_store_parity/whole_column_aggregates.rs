@@ -1,4 +1,4 @@
-//! ADR-0734's whole-column aggregate lane: the ungrouped and grouped
+//! ADR-1065's whole-column aggregate lane: the ungrouped and grouped
 //! `count`/`sum`/`avg`/`min`/`max` folds answer from the pushed store fold —
 //! the zone map for a whole group's count/extremum, the group's typed column
 //! for an encoded sum/avg or a contiguous slice, and only a scattered

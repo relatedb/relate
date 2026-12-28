@@ -1,4 +1,4 @@
-//! The store's pushed aggregate fold (ADR-0734): [`PropStore::fold`] over
+//! The store's pushed aggregate fold (ADR-1065): [`PropStore::fold`] over
 //! the row groups' encoded columns, per the executor-supplied grouping.
 //!
 //! The executor computes every grouping key — a property, `labels(n)`,
@@ -27,7 +27,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use relate_core::{NodeId, Result, Value};
+use relate_core::{Result, Value};
 use relate_ir::AggregateKind;
 
 use super::column_source::{self, GroupColumn};
@@ -36,7 +36,7 @@ use crate::eval::bytecode::{NodeBytecode, ZoneAnswer};
 use crate::eval::{extreme_offer, Extreme};
 use crate::exec::chunk::{Column, ColumnData};
 use crate::exec::{AggAccum, TableStorage};
-use crate::graph::prop_store::{GroupKeySource, PushedAgg};
+use crate::graph::prop_store::{FoldRequest, GroupKeySource, PushedAgg};
 use crate::graph::{PropStore, PushedFold};
 use crate::group_key::GroupKey;
 
@@ -76,22 +76,37 @@ impl GroupAcc {
     }
 }
 
+/// One row group's fold pass: the batch's snapshot, the caller's dense group
+/// ids, the aggregates-per-group count and the flat seat table, plus the one
+/// group and aggregate under fold.
+struct FoldGroup<'a> {
+    parts: &'a column_source::Parts,
+    dense: &'a [u32],
+    agg_count: usize,
+    results: &'a mut [GroupAcc],
+    part: usize,
+    group: usize,
+    kept: &'a [(usize, usize)],
+    whole_group: bool,
+    agg: &'a PushedAgg,
+    operand: Option<&'a str>,
+    agg_index: usize,
+}
+
 impl VortexStore {
     /// [`super::PropStore::fold`]: the pushed aggregate fold over the masked
-    /// rows of `ids`, per the caller's grouping. `Ok(false)` declines — a
-    /// delta row, a row outside the parts, a shape the column arithmetic
+    /// rows of the request, per the caller's grouping. `Ok(false)` declines
+    /// — a delta row, a row outside the parts, a shape the column arithmetic
     /// does not answer — and the caller's decoded fold answers.
-    #[expect(clippy::too_many_arguments, reason = "the seam's folded shape")]
-    pub(super) fn fold_batch(
-        &self,
-        ts: u64,
-        ids: &[NodeId],
-        mask: &[u64],
-        pred: Option<(&NodeBytecode, &[Value])>,
-        key: GroupKeySource<'_>,
-        aggs: &[PushedAgg],
-        sink: &mut TableStorage,
-    ) -> Result<bool> {
+    pub(super) fn fold_batch(&self, req: FoldRequest<'_>, sink: &mut TableStorage) -> Result<bool> {
+        let FoldRequest {
+            ts,
+            ids,
+            mask,
+            pred,
+            key,
+            aggs,
+        } = req;
         // The base columns are immutable; a delta row's committed values
         // live in the overlay, which a columnar fold cannot merge.
         if !self.serves_at(ts) || self.has_delta() {
@@ -246,19 +261,20 @@ impl VortexStore {
                     .iter()
                     .all(|&(index, _)| dense[index] == dense[kept[0].0]);
             for (agg_index, agg) in aggs.iter().enumerate() {
-                if !self.fold_group(
-                    &parts,
+                let fold = FoldGroup {
+                    parts: &parts,
+                    dense: &dense,
+                    agg_count: aggs.len(),
+                    results: &mut results,
                     part,
                     group,
-                    &kept,
+                    kept: &kept,
                     whole_group,
-                    &dense,
                     agg,
-                    operands[agg_index].as_deref(),
+                    operand: operands[agg_index].as_deref(),
                     agg_index,
-                    aggs.len(),
-                    &mut results,
-                )? {
+                };
+                if !self.fold_group(fold)? {
                     return Ok(false);
                 }
             }
@@ -311,23 +327,23 @@ impl VortexStore {
         }
     }
 
-    /// Fold one aggregate over one row group's kept rows into `results`.
-    /// `Ok(false)` declines the whole batch before anything lands.
-    #[expect(clippy::too_many_arguments, reason = "one row group's fold state")]
-    fn fold_group(
-        &self,
-        parts: &column_source::Parts,
-        part: usize,
-        group: usize,
-        kept: &[(usize, usize)],
-        whole_group: bool,
-        dense: &[u32],
-        agg: &PushedAgg,
-        operand: Option<&str>,
-        agg_index: usize,
-        agg_count: usize,
-        results: &mut [GroupAcc],
-    ) -> Result<bool> {
+    /// Fold one aggregate over one row group's kept rows into
+    /// [`FoldGroup::results`]. `Ok(false)` declines the whole batch before
+    /// anything lands.
+    fn fold_group(&self, fold: FoldGroup<'_>) -> Result<bool> {
+        let FoldGroup {
+            parts,
+            dense,
+            agg_count,
+            results,
+            part,
+            group,
+            kept,
+            whole_group,
+            agg,
+            operand,
+            agg_index,
+        } = fold;
         // The row's seat: its dense group's slot for this aggregate in the
         // flat `aggs.len()`-per-group table.
         macro_rules! seat {

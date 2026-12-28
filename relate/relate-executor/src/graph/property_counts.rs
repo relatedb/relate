@@ -284,7 +284,7 @@ impl Graph {
             if let Some(v) = live_version(vers) {
                 // A restored row's compact record carries only the residual
                 // keys: the promoted keys live in the attached store, so the
-                // recount takes the full logical row (ADR-0734).
+                // recount takes the full logical row (ADR-1065).
                 if super::restore::is_restored_pristine(v.xmin, v.xmax) {
                     let mut live = v.live.clone();
                     self.merge_store_cells(id, &mut live);

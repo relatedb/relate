@@ -683,7 +683,6 @@ fn star_rows<'r, 'f: 'r>(run: &mut ProjectionRun<'r>, stream: RowStream<'f>) -> 
 /// set still names it ([`star_keeps_binding`], the one star-row keep
 /// relation). Shared by the collected landing ([`star_rows`]) and the
 /// pass-through page fold ([`land_feed`]).
-#[allow(clippy::too_many_arguments)]
 fn star_output_row(
     graph: &ExecGraph<'_>,
     params: &BTreeMap<String, Value>,
@@ -691,8 +690,7 @@ fn star_output_row(
     keep: &HashSet<String>,
     refresh: &mut Refresh<'_>,
     r: Row,
-    props: Option<&BatchProps>,
-    index: usize,
+    batch: BatchRead<'_>,
 ) -> Result<Row> {
     let mut n = Row::new();
     for (k, v) in &r {
@@ -702,7 +700,9 @@ fn star_output_row(
     }
     carry_position_keys(&r, &mut n);
     for (slot_index, (name, slot)) in class.value_items().enumerate() {
-        let value = item_or_eval(props, slot_index, index, || slot.eval(graph, &r, params))?;
+        let value = item_or_eval(batch.props, slot_index, batch.index, || {
+            slot.eval(graph, &r, params)
+        })?;
         n.insert(name.clone(), refresh.apply(graph, value)?);
     }
     drop(r);
@@ -736,12 +736,20 @@ fn aggregate_rows<'r, 'f: 'r>(run: &mut ProjectionRun<'r>, feed: RowFeed<'f>) ->
     Ok(agg)
 }
 
+/// One output row's batch-read context: the batch's pre-resolved plain
+/// `var.key` values (`None` on the store-off fold) and the row's index
+/// inside the batch.
+struct BatchRead<'a> {
+    props: Option<&'a BatchProps>,
+    index: usize,
+}
+
 /// The row-assembly builder the landing shapes delegate to — the shared
 /// signature of [`star_output_row`] and [`plain_output_row`], named once
 /// as the type [`land_projected`]'s builder parameter carries. The
-/// [`BatchProps`] and the row's index answer the batch's plain `var.key`
-/// items without a point read per row; `None` is the store-off fold, whose
-/// items evaluate per row exactly as before the batch funnel.
+/// [`BatchRead`] context answers the batch's plain `var.key` items without
+/// a point read per row; `None` is the store-off fold, whose items evaluate
+/// per row exactly as before the batch funnel.
 type RowBuilder = fn(
     &ExecGraph<'_>,
     &BTreeMap<String, Value>,
@@ -749,8 +757,7 @@ type RowBuilder = fn(
     &HashSet<String>,
     &mut Refresh<'_>,
     Row,
-    Option<&BatchProps>,
-    usize,
+    BatchRead<'_>,
 ) -> Result<Row>;
 
 /// The one landing for the row-assembly shapes — the exact body the
@@ -784,7 +791,15 @@ fn land_projected<'r, 'f: 'r>(
     let refresh = &mut run.refresh;
     let built =
         move |refresh: &mut Refresh<'_>, row: Row, props: Option<&BatchProps>, index: usize| {
-            build(graph, params, class, &keep, refresh, row, props, index)
+            build(
+                graph,
+                params,
+                class,
+                &keep,
+                refresh,
+                row,
+                BatchRead { props, index },
+            )
         };
     let mut landed = land_feed(graph, params, class, bounds, stream, refresh, built)?;
     run.refresh.after_landing(graph, &mut landed.rows)?;
@@ -847,7 +862,6 @@ fn keep_bindings(class: &ProjectionClass<'_>, scope: Option<&Row>) -> HashSet<St
 /// projected row a key is evaluated against. Shared by the collected
 /// landing ([`plain_rows`]) and the pass-through page fold
 /// ([`land_feed`]).
-#[allow(clippy::too_many_arguments)]
 fn plain_output_row(
     graph: &ExecGraph<'_>,
     params: &BTreeMap<String, Value>,
@@ -855,15 +869,16 @@ fn plain_output_row(
     keep: &HashSet<String>,
     refresh: &mut Refresh<'_>,
     mut row: Row,
-    props: Option<&BatchProps>,
-    index: usize,
+    batch: BatchRead<'_>,
 ) -> Result<Row> {
     // Reserved to the item count: `collect::<Result<Vec<_>>>()` reports a
     // size hint of 0, and the first push would allocate spare slots the
     // ledger does not charge.
     let mut projected: Vec<(String, Value)> = Vec::with_capacity(class.value_items().len());
     for (slot_index, (name, slot)) in class.value_items().enumerate() {
-        let val = item_or_eval(props, slot_index, index, || slot.eval(graph, &row, params))?;
+        let val = item_or_eval(batch.props, slot_index, batch.index, || {
+            slot.eval(graph, &row, params)
+        })?;
         projected.push((name.clone(), refresh.apply(graph, val)?));
     }
     let mut row2 = Row::new();

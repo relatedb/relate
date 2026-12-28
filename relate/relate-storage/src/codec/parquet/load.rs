@@ -333,7 +333,7 @@ pub(super) fn wide_node_rows(
         .collect::<Result<_>>()?;
     let props = Properties::column(batch, head + columns.len())?;
     // The store-on path strips the keys the columnar store carries from the
-    // compact record: the store is their one copy (ADR-0734). The count still
+    // compact record: the store is their one copy (ADR-1065). The count still
     // takes the full row, so it is resolved here by name.
     #[cfg(feature = "vortex-store")]
     let promoted_names: Option<Vec<String>> = store_promoted.map(|columns| {
@@ -499,7 +499,7 @@ impl RowColumns<'_> {
     }
 }
 
-/// The store-on node load (ADR-0734 point 2): decode one parquet-wide node
+/// The store-on node load (ADR-1065 point 2): decode one parquet-wide node
 /// part, install its rows through the ordinary wide decoder (the compact
 /// records stay complete at this stage), and hand the part's promoted
 /// columns — the `id` column plus one column per promoted key — to the
@@ -669,7 +669,7 @@ pub(crate) mod column_import {
                 });
             }
             // The promoted keys are installed in the store's columns alone —
-            // the compact records keep them stripped (ADR-0734).
+            // the compact records keep them stripped (ADR-1065).
             wide_node_rows(
                 graph,
                 admission,
@@ -684,7 +684,7 @@ pub(crate) mod column_import {
     }
 
     /// Project one decoded node batch to the store's column-batch shape
-    /// (ADR-0734 point 2): the `id` column first, the node label list second,
+    /// (ADR-1065 point 2): the `id` column first, the node label list second,
     /// then one nullable column per promoted key, renamed from its `p_<key>`
     /// shard column to the bare key the store answers by. The residual text
     /// stays out — it lives in the compact records.
@@ -720,15 +720,16 @@ pub(crate) mod column_import {
     }
 }
 
-/// Whether a promoted checkpoint column becomes a store column (ADR-0734):
+/// Whether a promoted checkpoint column becomes a store column (ADR-1065):
 /// a promoted key named `id` cannot (the store's own id column owns that
-/// name), a promoted key named `labels` cannot (the store's sealed label
-/// list owns that name), and a vector column has no promoted store kind, so
-/// all stay in the compact record — the one predicate the store's column
-/// projection and the compact-record strip share.
+/// name), a promoted key named like the reserved label list cannot (the
+/// store's sealed label column owns that name), and a vector column has no
+/// promoted store kind, so all stay in the compact record — the one
+/// predicate the store's column projection and the compact-record strip
+/// share.
 #[cfg(feature = "vortex-store")]
 fn store_promoted_column(key: &str, ty: ColumnType) -> bool {
-    key != "id" && key != "labels" && !matches!(ty, ColumnType::Vector(_))
+    key != "id" && key != wide::LABELS_FIELD && !matches!(ty, ColumnType::Vector(_))
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-//! The N-id batch read's tier primitive (ADR-0734 point 3): one chunk read per
+//! The N-id batch read's tier primitive (ADR-1065 point 3): one chunk read per
 //! touched row group, then only the requested cells' scalars — the batch
 //! materializes the rows it names, never the group's row count. Split from the
 //! parent beside the point read it parallels and to keep the source under the

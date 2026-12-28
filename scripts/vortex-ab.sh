@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The paired Vortex store A/B harness (ADR-0734 point 8), ported from
+# The paired Vortex store A/B harness (ADR-1065 point 8), ported from
 # feat/vortex-rowgroup-store onto main. One invocation builds the release CLI
 # with the vortex-store and parquet features, generates (or reuses) a
 # parquet-wide checkpoint of N :Item nodes carrying one promoted key and a

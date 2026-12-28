@@ -1,10 +1,10 @@
-//! The one decoded group column (ADR-0734 point 4): a row group's decoded
+//! The one decoded group column (ADR-1065 point 4): a row group's decoded
 //! values and its statistics zone built into a typed [`Column`] — the shape
 //! the group cache holds and the batched read and streamed builder gather
 //! from.
 //!
 //! The decode is a bulk Arrow export of the group's decoded array, read
-//! straight into the column's typed buffer (ADR-0734's typed group decode):
+//! straight into the column's typed buffer (ADR-1065's typed group decode):
 //! the physical Vortex array is exported to its Arrow array once and the
 //! buffer's slots are copied into `ColumnData`, never an `execute_scalar` +
 //! `Value` per row.

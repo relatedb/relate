@@ -102,6 +102,21 @@ pub(crate) struct PushedAgg {
     pub kid: Option<PropKeyId>,
 }
 
+/// One pushed fold's request: the answered timestamp, the batch's ids, the
+/// selection mask over them, the optional compiled predicate with its
+/// resolved row-invariant bounds, the caller's grouping, and the aggregates
+/// to land. The answer goes to the sink beside it ([`PropStore::fold`]).
+#[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+#[derive(Clone, Copy)]
+pub(crate) struct FoldRequest<'a> {
+    pub ts: u64,
+    pub ids: &'a [NodeId],
+    pub mask: &'a [u64],
+    pub pred: Option<(&'a NodeBytecode, &'a [Value])>,
+    pub key: GroupKeySource<'a>,
+    pub aggs: &'a [PushedAgg],
+}
+
 /// One pushed fold's answer for one group's rows: the column arithmetic a
 /// tier computed for an accumulator seat. A count and an exact integer sum
 /// are built from the encoded column, never a per-row [`Value`]; an
@@ -160,26 +175,16 @@ pub(crate) trait PropStore: Send + Sync + std::fmt::Debug {
         mask: &mut SelectionMask,
     ) -> Result<bool>;
 
-    /// Fold `aggs` per group of the caller-supplied `key` over the masked
-    /// rows of `ids` under `pred` at `ts`, landing into `sink`'s
-    /// accumulators. `pred` is the compiled predicate and its resolved
-    /// row-invariant bounds — a count then answers the group from its zone
-    /// map and its encoded mask, never a row materialization.
+    /// Fold `req.aggs` per group of the caller-supplied `req.key` over the
+    /// masked rows of `req.ids` under `req.pred` at `req.ts`, landing into
+    /// `sink`'s accumulators. `req.pred` is the compiled predicate and its
+    /// resolved row-invariant bounds — a count then answers the group from
+    /// its zone map and its encoded mask, never a row materialization.
     /// `Ok(true)` = the tier answered the whole batch; `Ok(false)` =
     /// decline, and the caller runs its decoded fold. `Err` is a decode
     /// failure.
     #[allow(dead_code)]
-    #[expect(clippy::too_many_arguments, reason = "the seam's folded shape")]
-    fn fold(
-        &self,
-        ts: u64,
-        ids: &[NodeId],
-        mask: &[u64],
-        pred: Option<(&NodeBytecode, &[Value])>,
-        key: GroupKeySource<'_>,
-        aggs: &[PushedAgg],
-        sink: &mut TableStorage,
-    ) -> Result<bool>;
+    fn fold(&self, req: FoldRequest<'_>, sink: &mut TableStorage) -> Result<bool>;
 
     /// `=` / `IN` rows over the store's column for `kid`, capped at
     /// `cap + 1`, **ascending and deduplicated** — the shape the engine's
@@ -268,7 +273,7 @@ pub(crate) trait PropStore: Send + Sync + std::fmt::Debug {
     #[allow(dead_code)]
     fn take_pending_charge(&self) -> i64;
 
-    /// The store's PROFILE engagement counters (ADR-0734): the pushed
+    /// The store's PROFILE engagement counters (ADR-1065): the pushed
     /// predicate's and fold's answered batches, the zone-map pruned groups
     /// and the decoded group columns. The tier counts on its own atomics,
     /// so a store that does not push (the compact records) keeps the
@@ -420,7 +425,7 @@ impl Graph {
         self.serving_store(ts).cloned()
     }
 
-    /// The attached store's PROFILE engagement counters (ADR-0734), all
+    /// The attached store's PROFILE engagement counters (ADR-1065), all
     /// zeros when no store is attached — the clause tick's snapshot reads
     /// them here, so a store the statement declined contributes nothing.
     pub(crate) fn store_pushdown_counters(&self) -> crate::metrics::StorePushdownCounters {

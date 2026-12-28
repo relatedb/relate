@@ -1,4 +1,4 @@
-//! ADR-0734's PROFILE facts over the wire (feature acceptance a-9): a
+//! ADR-1065's PROFILE facts over the wire (feature acceptance a-9): a
 //! store-on `PROFILE` statement reports the pushed predicate's and fold's
 //! answered batches, the zone-map pruned row groups and the decoded group
 //! columns as production counters, its root carries the statement's

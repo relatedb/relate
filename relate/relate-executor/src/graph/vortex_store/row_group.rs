@@ -1,4 +1,4 @@
-//! The row-group table (ADR-0734): one Vortex file per checkpoint part,
+//! The row-group table (ADR-1065): one Vortex file per checkpoint part,
 //! written with true `G`-row chunks (`with_row_block_size(G)` and no
 //! byte-target coalescing, so the zone maps and the scan's split pruning work
 //! at row-group granularity), an `id` column beside one nullable column per
@@ -34,13 +34,7 @@ use super::vortex_error;
 /// The id column's name; a promoted key may not take it.
 const ID_COLUMN: &str = "id";
 
-/// The node part's label-list column (ADR-0734 point 2): the parquet-wide
-/// part's `labels: List<Utf8>`, sealed beside the promoted keys so the store
-/// answers `labels(n)` without the compact record. Its Arrow type is not a
-/// promoted kind, so it is never interned as a property key.
-pub(super) const LABELS_COLUMN: &str = "labels";
-
-/// The typed buffer a promoted key claims in one part (ADR-0734): the same
+/// The typed buffer a promoted key claims in one part (ADR-1065): the same
 /// key may be Int here, Float-or-residual there, so the answer is per
 /// (part, key) and never global.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,7 +47,7 @@ pub(super) enum PromotedKind {
 
 impl PromotedKind {
     /// The promoted kind an Arrow column carries — the loader's Arrow-batch
-    /// column types (ADR-0734 point 2), `None` for any other Arrow type.
+    /// column types (ADR-1065 point 2), `None` for any other Arrow type.
     fn of_arrow(data_type: &ArrowDataType) -> Option<Self> {
         match data_type {
             ArrowDataType::Boolean => Some(Self::Bool),
@@ -95,17 +89,21 @@ pub(super) struct RowGroupTable {
     /// Each promoted column's name and its type in this part, in write
     /// order — the per-part `carries` answer, carried beside the file
     /// because a residual key has no column to ask the schema about. The
-    /// label list is not a promoted key and lives in [`Self::labels`].
+    /// label list is not a promoted key and lives in
+    /// [`Self::label_column`].
     columns: Vec<(String, PromotedKind)>,
-    /// Whether this part carries the node `labels` column — the store's
-    /// whole-part answer for [`ColumnSource::labels`](super::column_source)'
-    /// label reads.
-    labels: bool,
+    /// The node part's label-list column name, when the part carries one —
+    /// the store's whole-part answer for
+    /// [`ColumnSource::labels`](super::column_source)' label reads. The
+    /// column is recognized by its Arrow type (the one non-promoted
+    /// `List<Utf8>`), never a name, and read back under the name it arrived
+    /// with.
+    label_column: Option<String>,
     /// The sealed file's own length: the retained compressed chunks the
-    /// column source charges to the memory counter (ADR-0734 point 9).
+    /// column source charges to the memory counter (ADR-1065 point 9).
     file_bytes: u64,
     /// Per promoted column, per row group, the serialized-array flat leaf that
-    /// holds the group's rows and the group's offset inside it (ADR-0734's
+    /// holds the group's rows and the group's offset inside it (ADR-1065's
     /// synchronous cold read): a cold point or whole-node read decodes the
     /// addressed row straight from the compressed block through this leaf,
     /// never a Vortex scan. `None` is a column whose chunk is not one
@@ -113,7 +111,7 @@ pub(super) struct RowGroupTable {
     /// which falls back to the span read.
     leaves: Vec<Vec<Option<cold_read::RowLeaf>>>,
     /// The projections this part reads with, bound and optimized once
-    /// (ADR-0734's row-read item): a group read scans with the cached
+    /// (ADR-1065's row-read item): a group read scans with the cached
     /// expression, so no per-call bind or optimize remains.
     bindings: Mutex<Bindings>,
 }
@@ -126,7 +124,7 @@ struct Bindings {
 }
 
 impl RowGroupTable {
-    /// Seal one part's decoded Arrow batches (ADR-0734 point 2) into a
+    /// Seal one part's decoded Arrow batches (ADR-1065 point 2) into a
     /// table: `schema` is the batch shape the parquet loader projects — the
     /// `id` column first, then one nullable column per promoted key, the
     /// bare key as the field name. The batches are pulled from `batches` one
@@ -152,19 +150,22 @@ impl RowGroupTable {
         }
         let mut kinds = Vec::with_capacity(fields.len() - 1);
         let mut seen = BTreeSet::new();
-        let mut labels = false;
+        let mut label_column: Option<String> = None;
         for field in &fields[1..] {
             // The node part's label list is the one non-promoted column: a
-            // `List<Utf8>` named `labels`. It is sealed but never interned as
-            // a property key.
-            if field.name() == LABELS_COLUMN
-                && matches!(
-                    field.data_type(),
-                    ArrowDataType::List(item)
-                        if item.data_type() == &ArrowDataType::Utf8
-                )
-            {
-                labels = true;
+            // `List<Utf8>`. It is sealed but never interned as a property
+            // key, and read back under the name it arrived with.
+            if matches!(
+                field.data_type(),
+                ArrowDataType::List(item)
+                    if item.data_type() == &ArrowDataType::Utf8
+            ) {
+                if label_column.is_some() {
+                    return Err(vortex_error(
+                        "a column part carries more than one label-list column",
+                    ));
+                }
+                label_column = Some(field.name().clone());
                 continue;
             }
             let kind = PromotedKind::of_arrow(field.data_type()).ok_or_else(|| {
@@ -207,12 +208,12 @@ impl RowGroupTable {
                     .map_err(vortex_error)?,
             );
         }
-        seal(arrays, &ids, kinds, labels, group_rows)
+        seal(arrays, &ids, kinds, label_column, group_rows)
     }
 
-    /// Whether this part sealed the node label-list column.
-    pub(super) fn has_labels(&self) -> bool {
-        self.labels
+    /// The sealed label-list column's name, when this part carries one.
+    pub(super) fn label_column(&self) -> Option<&str> {
+        self.label_column.as_deref()
     }
 
     pub(super) fn groups(&self) -> &[GroupMeta] {
@@ -288,7 +289,7 @@ impl RowGroupTable {
     }
 
     /// `column`'s prepared single-column projection, bound and optimized on
-    /// first use and cached for every later read (ADR-0734's row-read item).
+    /// first use and cached for every later read (ADR-1065's row-read item).
     fn column_projection(&self, column: &str) -> Result<BoundExpression> {
         let mut bindings = self.bindings.lock().unwrap();
         if let Some(bound) = bindings.columns.get(column) {
@@ -374,7 +375,7 @@ impl RowGroupTable {
 
     /// The per-group zone (min, max, null count) for `column`, read from the
     /// file's own statistics: only the small zone table is decoded, never
-    /// column data (ADR-0734 point 1; verified against the writer for every
+    /// column data (ADR-1065 point 1; verified against the writer for every
     /// promoted type in the node-10 spike).
     pub(super) fn group_stats(&self, column: &str) -> Result<Vec<GroupZone>> {
         if self.groups.is_empty() {
@@ -385,7 +386,7 @@ impl RowGroupTable {
 
     /// One group's ascending node ids, decoded once — the batched read locates
     /// each requested id's row inside its group by a binary search of this
-    /// list (ADR-0734 point 3), so it reads it once per touched group rather
+    /// list (ADR-1065 point 3), so it reads it once per touched group rather
     /// than once per id. A point read over a gapped group falls back to the
     /// same list; a dense group never decodes it.
     pub(super) fn group_ids(&self, group: usize) -> Result<Vec<i64>> {
@@ -410,7 +411,7 @@ fn seal(
     arrays: Vec<ArrayRef>,
     ids: &[i64],
     columns: Vec<(String, PromotedKind)>,
-    labels: bool,
+    label_column: Option<String>,
     group_rows: usize,
 ) -> Result<RowGroupTable> {
     if group_rows == 0 {
@@ -463,7 +464,7 @@ fn seal(
         vfile,
         groups,
         columns,
-        labels,
+        label_column,
         file_bytes,
         leaves,
         bindings: Mutex::new(Bindings::default()),

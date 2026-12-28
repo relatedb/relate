@@ -456,7 +456,7 @@ fn unbounded_ledger_tracks_clause_delta_and_statement_peak() {
     assert_eq!(current_statement_peak_working_set_bytes(), 1350);
 }
 
-/// An engine-level charge (the store's decode cache, ADR-0734 point 9)
+/// An engine-level charge (the store's decode cache, ADR-1065 point 9)
 /// raises the statement's peak and its pool reservation, and appears in no
 /// open clause's per-operator peak: the cache is shared engine state, not
 /// the operator's working set. Its release lowers nothing already reached.
