@@ -13,7 +13,7 @@ use super::open_kill_pins::{
     decide_layout, decide_litter, decide_open_outcome, decide_refusal, LayoutVerdict,
     LitterVerdict, OpenOutcome, OpenPin,
 };
-use super::oracle::Check;
+use super::oracle::{self, Check};
 use super::sut::budget_u8;
 use super::{Deep, Mode, Step, Sut};
 
@@ -253,20 +253,99 @@ const REFUSAL_STEPS: [Step; 4] = [
     Step::KillInCommit { after: 1 },
 ];
 
+/// How many fresh stores a chain may be rebuilt on before the setup counts
+/// as unestablishable.
+const SETUP_ATTEMPTS: usize = 5;
+
+/// One run of the chain on a fresh store.
+enum ChainRun {
+    /// A step before the last failed: the last step never ran, so nothing
+    /// is known about its setup.
+    LeadFailed(oracle::Violation),
+    /// The last step ran: its failure, if any, and whether the setup held. A
+    /// closed WAL segment existed when it started and no detached checkpoint
+    /// removed a WAL segment from then on. The pinned refusal is the leftover
+    /// that segment is; without it the last commit has nothing to refuse
+    /// over, and that is no verdict about the engine.
+    Ran {
+        failure: Option<oracle::Violation>,
+        setup_held: bool,
+    },
+}
+
+impl ChainRun {
+    /// The violation the run ends in, if it does.
+    fn into_failure(self) -> Option<oracle::Violation> {
+        match self {
+            Self::LeadFailed(failure) => Some(failure),
+            Self::Ran { failure, .. } => failure,
+        }
+    }
+
+    /// Whether the memory disk's run is a verdict: it refused, or its setup
+    /// held. A quiet run with the setup lost is not.
+    fn is_verdict(&self) -> bool {
+        match self {
+            Self::LeadFailed(_) => true,
+            Self::Ran {
+                failure,
+                setup_held,
+            } => failure.is_some() || *setup_held,
+        }
+    }
+}
+
+fn run_refusal_chain(mode: Mode) -> ChainRun {
+    let mut sut = Sut::new(mode, Deep::FromEnv).expect("store");
+    let (last, lead) = REFUSAL_STEPS.split_last().expect("the chain has steps");
+    if let Some(failure) = lead.iter().find_map(|step| sut.step(*step).err()) {
+        return ChainRun::LeadFailed(failure);
+    }
+    // The trace mark precedes the probe, so a removal during it counts.
+    let lo = sut.trace_len();
+    let leftover = sut.checkpoint_due();
+    let failure = sut.step(*last).err();
+    ChainRun::Ran {
+        failure,
+        setup_held: leftover && !sut.wal_segment_removed_since(lo),
+    }
+}
+
 /// The pin is reached only where it is permitted: `full` runs the chain
 /// clean (a refusal there is red), the memory disk refuses the last commit
-/// every time (no timers), and `everysecond` and `snapshot` refuse it with
-/// exactly the pinned text when they refuse at all: their background work
-/// races the chain, so under a loaded machine the refusal can be missed (2 of
-/// 30 full-module runs missed it in `snapshot`); a missed refusal is no
-/// finding, only a hit not counted. No hit at all is the engine fixed, and
-/// the permission goes.
+/// whenever the chain's setup holds, and `everysecond` and `snapshot` refuse
+/// it with exactly the pinned text when they refuse at all: their background
+/// work races the chain, so under a loaded machine the refusal can be missed
+/// (2 of 30 full-module runs missed it in `snapshot`); a missed refusal is
+/// no finding, only a hit not counted. No hit at all is the engine fixed,
+/// and the permission goes.
+///
+/// The setup is the leftover closed segment the earlier killed commits
+/// leave. A rotation checkpoint a commit schedules runs on its own thread and
+/// can recycle that segment before the last step starts (ticket REL8-4521),
+/// and then the last commit has nothing to refuse over. The `memory` disk is
+/// judged only on a run where the setup held, and judged strictly there: a
+/// run whose setup was lost is discarded and the chain rebuilt on a fresh
+/// store, up to [`SETUP_ATTEMPTS`] times, and never passes. This
+/// re-establishes a precondition; it does not retry a verdict.
 #[test]
 fn an_uncertain_outcome_refusal_pins_the_leftover_defect() {
     let mut hits = 0;
+    let mut rebuilds = 0;
     for mode in Mode::ALL {
-        let mut sut = Sut::new(mode, Deep::FromEnv).expect("store");
-        let failure = REFUSAL_STEPS.iter().find_map(|step| sut.step(*step).err());
+        let mut attempts = 0;
+        let failure = loop {
+            attempts += 1;
+            let run = run_refusal_chain(mode);
+            if mode != Mode::Memory || run.is_verdict() {
+                break run.into_failure();
+            }
+            rebuilds += 1;
+            assert!(
+                attempts < SETUP_ATTEMPTS,
+                "setup could not be established after {SETUP_ATTEMPTS} attempts (REL8-4521)"
+            );
+        };
         match failure {
             Some(violation) => {
                 assert!(mode != Mode::Full, "Full refused: {}", violation.detail);
@@ -277,7 +356,7 @@ fn an_uncertain_outcome_refusal_pins_the_leftover_defect() {
             None => assert!(mode != Mode::Memory, "Memory did not refuse"),
         }
     }
-    eprintln!("pin hits: uncertain-outcome refusal {hits}");
+    eprintln!("pin hits: uncertain-outcome refusal {hits}; setup rebuilds {rebuilds}");
     OpenPin::Refusal
         .still_reproduces(hits)
         .unwrap_or_else(|message| panic!("{message}"));
