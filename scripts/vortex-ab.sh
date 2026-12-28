@@ -193,9 +193,12 @@ load1() {
 	esac
 }
 
-# Above the flag line: exit 0 true, 1 false.
-load_high() { # $1 = load
-	awk -v load="$1" -v flag="$LOAD_FLAG" 'BEGIN { exit !(load + 0 > flag + 0) }'
+# Above the flag line: exit 0 true, 1 false. The variable is `observed`, not
+# `load`: gawk reserves `load` for its extension loader and refuses it as a
+# -v variable name ("cannot use gawk builtin `load' as variable name"), which
+# made every comparison fail and silently disabled the load warnings.
+load_high() { # $1 = the run's 1-minute load average
+	awk -v observed="$1" -v flag="$LOAD_FLAG" 'BEGIN { exit !(observed + 0 > flag + 0) }'
 }
 
 TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/target}

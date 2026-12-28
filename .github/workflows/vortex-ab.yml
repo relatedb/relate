@@ -111,6 +111,11 @@ jobs:
       # ns per node. The real SNAP soc-pokec data lives in the private
       # `benchmarks/pokec` harness behind a ~13 GiB load and is not built here;
       # the probe shapes are reproduced over the fixture instead.
+      #
+      # The step always leaves `$OUT/pokec/report.md`: the table when the probes
+      # ran, or one explicit skip line naming why (fixture not built, step
+      # failed). The shell guard below writes that skip line for any failure
+      # the Python never got to report, so an absent report is impossible.
       - name: Pokec scan/group-by probes q3, q9, q10
         id: pokec
         continue-on-error: true
@@ -119,7 +124,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$OUT/pokec"
-          python3 - <<'PY'
+          status=0
+          python3 - <<'PY' || status=$?
           import json, os, shutil, statistics, subprocess, tempfile
 
           binary = os.environ["BIN"]
@@ -139,7 +145,7 @@ jobs:
 
           env = {k: v for k, v in os.environ.items() if k != "RELATE_PREVIEW"}
 
-          def note(lines, text):
+          def note(lines):
               with open(report, "w") as handle:
                   handle.write("\n".join(lines) + "\n")
               print("\n".join(lines))
@@ -168,7 +174,7 @@ jobs:
                   check=True, env=env, stdout=subprocess.DEVNULL,
               )
           except Exception as error:  # report-only: say so, do not fail the lane
-              note(base + [f"Could not generate the synthetic pokec store: `{error}`."])
+              note(base + [f"_Skipped: could not generate the synthetic pokec store: `{error}`._"])
               raise SystemExit(0)
 
           def execute(statement, store_on):
@@ -214,9 +220,14 @@ jobs:
                       f"{off_p50 * 1e6 / nodes:.1f} | {on_p50 * 1e6 / nodes:.1f} | {ratio:.2f}x |"
                   )
               except Exception as error:
-                  lines.append(f"| {name} | {nodes:,} | error: `{error}` | | | | |")
+                  lines.append(f"| {name} | {nodes:,} | skipped: `{error}` | — | — | — | — |")
           note(lines)
           PY
+          if [ "$status" -ne 0 ]; then
+            printf '#### Pokec scan/group-by probes — synthetic fixture\n\n_Skipped: the probe step failed (exit %s) before it wrote a report; see the run log._\n' \
+              "$status" >"$OUT/pokec/report.md"
+          fi
+          exit "$status"
 
       # The report author's one job: never gates, always reports. Reads what the
       # measurement steps wrote and never re-runs them.
@@ -298,19 +309,20 @@ jobs:
           emit_table "Paired A/B — store-off vs store-on (\`--paired\`)" "$OUT/paired/report.txt" "$PAIRED_OUTCOME"
           emit_table "Store-off parity against main (\`--paired --against-main\`)" "$OUT/against-main/report.txt" "$AGAINST_MAIN_OUTCOME"
 
+          # The probe step always leaves a report (the table, or one skip line
+          # naming why); print it and, when the step itself failed, say so.
           {
-            if [ "$POKEC_OUTCOME" != "success" ]; then
-              echo "#### Pokec scan/group-by probes — synthetic fixture"
-              echo
-              echo "_Step outcome: \`$POKEC_OUTCOME\` — see the run log and the artifact._"
-              echo
-            elif [ -s "$OUT/pokec/report.md" ]; then
+            if [ -s "$OUT/pokec/report.md" ]; then
               cat "$OUT/pokec/report.md"
               echo
-            else
+            fi
+            if [ "$POKEC_OUTCOME" != "success" ]; then
+              echo "_Step outcome: \`$POKEC_OUTCOME\` — see the run log and the artifact._"
+              echo
+            elif [ ! -s "$OUT/pokec/report.md" ]; then
               echo "#### Pokec scan/group-by probes — synthetic fixture"
               echo
-              echo "_No report written._"
+              echo "_Skipped: the probe step concluded without a report._"
               echo
             fi
           } >>"$summary"
