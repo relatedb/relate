@@ -157,3 +157,15 @@ run inside the same per-batch attempt.
   per row again (ADR-0395's rule, ADR-0748's consequence), with no
   `OF n ROWS` relief on the tick count — same consequence ADR-0748
   recorded for mixed bodies.
+
+## Later references
+
+[ADR-1067](./1067-in-transactions-deleted-node-write-per-row-and-committed-refusal.md)
+takes the family this ADR excluded: `DELETE` targets and the write
+shapes that must load their target's entity (a label item, a `CREATE`
+relationship's endpoints) became their own evidence kinds in the same
+walk, crossing property reads at variable grain, and a write
+resolving to an entity an earlier committed batch deleted refuses
+with the `EntityNotFound` class instead of no-oping. The
+`SET`-of-a-constant-beside-a-delete control this ADR's measurement
+rests on keeps the batch pass.

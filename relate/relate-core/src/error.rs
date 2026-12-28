@@ -478,6 +478,17 @@ impl Error {
         Self::execution(kind_prefixed(ErrorKind::DeletedEntityAccess, detail))
     }
 
+    /// A write whose target entity is not a live store entry — live's
+    /// `EntityNotFound` class (`ErrorKind::EntityNotFound`,
+    /// `error_kinds.rs`), composing the kind token once so every
+    /// not-live-target rejection site answers the same class live does
+    /// (a relationship whose endpoint is not a live node: the overlay
+    /// create, the primitive's endpoint validation and the redo
+    /// preflight share it), instead of a plain semantic error.
+    pub fn entity_not_found(detail: impl Into<String>) -> Self {
+        Self::execution(kind_prefixed(ErrorKind::EntityNotFound, detail))
+    }
+
     /// A wrong-typed argument whose detail is the shared 22N01 sentence
     /// ([`expected_type_detail`]) — the one constructor of that family, so
     /// callers stop hand-spelling it.

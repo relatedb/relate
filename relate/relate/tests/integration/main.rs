@@ -43,6 +43,7 @@ mod bytes_value;
 mod call_body_label_reads;
 mod call_in_transactions_batch_pass;
 mod call_in_transactions_deleted_reads;
+mod call_in_transactions_deleted_writes;
 mod call_in_transactions_profile;
 mod call_star_scope;
 mod call_subquery_input_streams;

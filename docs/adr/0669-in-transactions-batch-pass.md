@@ -143,3 +143,12 @@ clauses read properties its earlier clauses write (`SET g.v = …` then
 crossing let the later clause see every row's earlier-clause writes,
 where the within-clause rule this ADR records keeps a single-clause
 body coincident on the pass.
+
+[ADR-1067](./1067-in-transactions-deleted-node-write-per-row-and-committed-refusal.md)
+narrows the admission a third time, to entity deletion: a body whose
+clause slots touch a variable another slot deletes — a `CREATE` of a
+relationship from it, a label write on it, a read of its properties —
+runs per row, and a write targeting an entity an earlier batch
+committed a deletion of refuses with the `EntityNotFound` class. A
+lone delete body and a constant property write beside a delete keep
+the pass.

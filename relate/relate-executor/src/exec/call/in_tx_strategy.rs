@@ -12,6 +12,7 @@ use std::collections::HashSet;
 
 use relate_core::{Result, Value};
 use relate_ir::{Clause, Query};
+use relate_names::SmallName;
 
 use super::super::seeded_body::execute_query_seeded;
 use super::{row_product, scope_seed, BodySeed, SubquerySpec};
@@ -99,19 +100,25 @@ impl EvidenceSpan {
 }
 
 /// The parity exclusion (ADR-0748, widened to property evidence by
-/// ADR-1066): some clause position of the body reads the graph while a
-/// *different* clause position writes it — the pass runs clause *k*
-/// for every row of the batch before clause *k+1* starts, where
-/// Neo4j's nested loop finishes each row's whole body first, so a read
-/// and a write at different positions observe different states (a read
-/// before the write misses the earlier rows' writes; a read after it
-/// sees the later rows' too) — a later clause reads a *property* an
-/// earlier clause writes (two `SET` clauses: `SET g.v = …` then `SET
-/// g.w = toString(g.v)`, where the pass let every row's second `SET`
-/// read the whole batch's final `v`) — or the body carries a procedure
-/// call, whose reads are not knowable from the IR. One leg of the
-/// admission, not the whole per-row decision: a `WITH`-carrying,
-/// projecting or DDL body runs per row by the other exclusions.
+/// ADR-1066 and entity-deletion evidence by ADR-1067): some clause
+/// position of the body reads the graph while a *different* clause
+/// position writes it — the pass runs clause *k* for every row of the
+/// batch before clause *k+1* starts, where Neo4j's nested loop finishes
+/// each row's whole body first, so a read and a write at different
+/// positions observe different states (a read before the write misses
+/// the earlier rows' writes; a read after it sees the later rows' too)
+/// — a later clause reads a *property* an earlier clause writes (two
+/// `SET` clauses: `SET g.v = …` then `SET g.w = toString(g.v)`, where
+/// the pass let every row's second `SET` read the whole batch's final
+/// `v`) — a clause position touches a *variable* another position
+/// deletes (a `CREATE` of a relationship from it, a label write on it,
+/// a read of its properties: on the pass row 2's touch runs before row
+/// 1's delete or after every row's, where Neo4j's row 2 runs after row
+/// 1's delete and fails to load the entity, ADR-1067) — or the body
+/// carries a procedure call, whose reads are not knowable from the IR.
+/// One leg of the admission, not the whole per-row decision: a
+/// `WITH`-carrying, projecting or DDL body runs per row by the other
+/// exclusions.
 ///
 /// The input is exactly the shape it reads — the flat part's clause
 /// slice, its slots the loop positions — and each clause's evidence is
@@ -159,6 +166,7 @@ fn clauses_need_per_row_interleaving(clauses: &[Clause]) -> bool {
     let evidence: Vec<ClauseEvidence> = clauses.iter().map(clause_evidence).collect();
     graph_reads_and_writes_span_slots(&evidence)
         || a_property_read_and_its_write_span_slots(&evidence)
+        || a_delete_and_its_raising_touch_span_slots(&evidence)
 }
 
 /// ADR-0748's rule over the fold: a graph read and a graph write at
@@ -228,6 +236,56 @@ fn a_property_read_and_its_write_span_slots(evidence: &[ClauseEvidence]) -> bool
         writes_so_far.extend(clause.props.writes.iter().cloned());
     }
     false
+}
+
+/// ADR-1067's rule over the fold: a delete of a variable at **one**
+/// clause slot and a raising touch of that variable at **another** —
+/// in either direction. A raising touch is a touch that must load the
+/// variable's entity: a property read of it (any key — the ADR-1066
+/// walk's read half, `SET n.name = n.name`'s right-hand side, a
+/// whole-node read) or a hard write on it (the vocabulary
+/// `EntityEvidence::hard_writes` names: a label item's target, a
+/// `CREATE` pattern's named node positions). On the pass, the touch at the
+/// earlier slot runs for every row before any row's delete (row 2's
+/// `CREATE` builds on a node row 1 has not deleted yet), and the touch
+/// at the later slot runs for every row after every row's delete (row
+/// 1's touch sees row 2's delete too) — where Neo4j's nested loop runs
+/// row *j*'s touch between rows *j−1*'s and *j*'s deletes and fails to
+/// load the entity. A property *write* is not a raising touch: the
+/// measured control (a constant `SET` beside a delete, one batch)
+/// answers the same on both paths, a same-batch-deleted property write
+/// being the lenient no-op both engines keep. Each slot is checked
+/// against the prefix of earlier slots, never its own: same-slot
+/// delete-and-touch is the within-clause rule's coincident case (a
+/// nested body's evidence lands on its host's slot and evaluates
+/// inside the host's per-row pass).
+fn a_delete_and_its_raising_touch_span_slots(evidence: &[ClauseEvidence]) -> bool {
+    let mut deletes_so_far: HashSet<&SmallName> = HashSet::new();
+    let mut touches_so_far: HashSet<&SmallName> = HashSet::new();
+    for clause in evidence {
+        if touches_cross(clause, &deletes_so_far) || deletes_cross(clause, &touches_so_far) {
+            return true;
+        }
+        deletes_so_far.extend(clause.entity.deletes.iter());
+        touches_so_far.extend(clause.raising_touches());
+    }
+    false
+}
+
+/// Whether this clause's raising touches name any variable an earlier
+/// slot deletes — the touch-after-delete direction.
+fn touches_cross(clause: &ClauseEvidence, deletes: &HashSet<&SmallName>) -> bool {
+    clause.raising_touches().any(|var| deletes.contains(&var))
+}
+
+/// Whether this clause's deletes name any variable an earlier slot
+/// raises a touch on — the delete-after-touch direction.
+fn deletes_cross(clause: &ClauseEvidence, touches: &HashSet<&SmallName>) -> bool {
+    clause
+        .entity
+        .deletes
+        .iter()
+        .any(|var| touches.contains(var))
 }
 
 /// Whether any location in `reads` observes any location in `writes`

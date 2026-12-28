@@ -26,7 +26,10 @@ fn deleted_in_batch(graph: &ExecGraph<'_>, id: EntityId) -> bool {
     )
 }
 
-fn committed_deleted(graph: &ExecGraph<'_>, id: EntityId) -> bool {
+/// Whether `id` names an entity a committed earlier batch deleted —
+/// the one predicate every committed-deletion policy reads (the
+/// payload readers' empty form, the write arms' refusal, ADR-1067).
+pub(crate) fn committed_deleted(graph: &ExecGraph<'_>, id: EntityId) -> bool {
     id.fold(
         |node| graph.is_committed_deleted_node(node),
         |rel| graph.is_committed_deleted_rel(rel),

@@ -1,9 +1,10 @@
 //! One clause's read-and-write evidence (ADR-0748, widened to property
-//! evidence by ADR-1066): the [`ClauseEvidence`] facts and the one
-//! [`clause_evidence`] walk that folds them, read by the `IN
-//! TRANSACTIONS` parity admission and the `CALL { … }` product's park
-//! admission. The eager clause boundary's named reads and writes are
-//! the footprint's own walk (`exec/footprint.rs`, ADR-0859).
+//! evidence by ADR-1066 and entity-deletion evidence by ADR-1067): the
+//! [`ClauseEvidence`] facts and the one [`clause_evidence`] walk that
+//! folds them, read by the `IN TRANSACTIONS` parity admission and the
+//! `CALL { … }` product's park admission. The eager clause boundary's
+//! named reads and writes are the footprint's own walk
+//! (`exec/footprint.rs`, ADR-0859).
 
 use std::collections::HashSet;
 use std::ops::ControlFlow;
@@ -63,6 +64,21 @@ impl PropLocation {
     }
 }
 
+impl ClauseEvidence {
+    /// The variables this clause touches in a shape that must load
+    /// their entity (ADR-1067): a property read of the variable (any
+    /// key — the ADR-1066 walk's read half) or a hard write on it (the
+    /// vocabulary [`EntityEvidence::hard_writes`] names). Derived from
+    /// the walk's own facts, never collected twice.
+    pub(crate) fn raising_touches(&self) -> impl Iterator<Item = &SmallName> + '_ {
+        self.props
+            .reads
+            .iter()
+            .map(|location| &location.var)
+            .chain(self.entity.hard_writes.iter())
+    }
+}
+
 /// The one access-shape recognizer both property halves read
 /// (ADR-1066): the static `<var>.<key>` pair through the canonical
 /// [`relate_ir::var_prop`], and the dynamic `<var>[<key>]` bracket as
@@ -100,18 +116,39 @@ pub(crate) struct PropEvidence {
     pub(crate) writes: HashSet<PropLocation>,
 }
 
+/// The entity evidence (ADR-1067): the variables a clause's `DELETE`
+/// targets name, and the variables whose entity its write shapes must
+/// load — two halves of the delete-crossing rule whose third half, the
+/// raising-touch *read*, lives in the property walk's
+/// [`PropEvidence::reads`] (any key of the variable) and is derived
+/// there, never re-collected.
+#[derive(Default)]
+pub(crate) struct EntityEvidence {
+    /// Every variable this clause's `DELETE`/`DETACH DELETE` target
+    /// subtrees name — a computed target (`coalesce(a, r)`, a list)
+    /// names everything it may resolve through, so overcounting only
+    /// forgoes the pass (per row is the reference semantics the
+    /// per-row path runs), never undercounting a divergence.
+    pub(crate) deletes: HashSet<SmallName>,
+    /// The variables this clause writes in a shape that must load
+    /// their entity: a label `SET`/`REMOVE` item's target, a `CREATE`
+    /// pattern's named node positions.
+    pub(crate) hard_writes: HashSet<SmallName>,
+}
+
 /// One clause's read-and-write evidence — the facts the `IN
-/// TRANSACTIONS` parity admission (ADR-0748, ADR-1066) asks about a
-/// clause: whether the clause itself reads the graph (the planner's
-/// per-clause verdict, a `MATCH` or a `MERGE`'s pattern), whether a
-/// procedure call inside it leaves its reads — and, unregistered, its
-/// writes — unknown, whether a graph-reading *expression* inside it
-/// reads, and whether it writes the store. The read facts are kept
-/// apart because the admission asks which kind: a clause-verdict read
-/// is coincident with a same-slot write where a graph-reading
-/// expression never is. The property facts ([`PropEvidence`],
-/// ADR-1066) carry the same question at property granularity, per
-/// location.
+/// TRANSACTIONS` parity admission (ADR-0748, ADR-1066, ADR-1067) asks
+/// about a clause: whether the clause itself reads the graph (the
+/// planner's per-clause verdict, a `MATCH` or a `MERGE`'s pattern),
+/// whether a procedure call inside it leaves its reads — and,
+/// unregistered, its writes — unknown, whether a graph-reading
+/// *expression* inside it reads, and whether it writes the store. The
+/// read facts are kept apart because the admission asks which kind: a
+/// clause-verdict read is coincident with a same-slot write where a
+/// graph-reading expression never is. The property facts
+/// ([`PropEvidence`], ADR-1066) carry the same question at property
+/// granularity, per location; the entity facts ([`EntityEvidence`],
+/// ADR-1067) carry it at variable grain for the delete-crossing rule.
 #[derive(Default)]
 #[expect(clippy::struct_excessive_bools, reason = "predates the lint")]
 pub(crate) struct ClauseEvidence {
@@ -127,6 +164,23 @@ pub(crate) struct ClauseEvidence {
     pub(crate) writes: bool,
     /// The property evidence (ADR-1066).
     pub(crate) props: PropEvidence,
+    /// The entity-deletion evidence (ADR-1067): the `DELETE` targets
+    /// and the label/endpoint writes that must load their entity.
+    pub(crate) entity: EntityEvidence,
+}
+
+/// The one entity-variable sweep both halves of the entity evidence
+/// share (ADR-1067): every variable `expr`'s subtree names, through the
+/// canonical read-set collector — a computed target (`coalesce(a, r)`,
+/// a list, a comprehension) names everything it may resolve through,
+/// comprehension-bound identifiers excluded — folded into `into`, so
+/// the delete targets and the label targets answer one sweep policy.
+/// Overcounting only forgoes the batch pass, per row being the
+/// reference semantics.
+fn sweep_entity_vars(expr: &Expr, into: &mut HashSet<SmallName>) {
+    let mut names = HashSet::new();
+    relate_ir::expr_vars(expr, &mut names);
+    into.extend(names.iter().map(|name| SmallName::from_name(name.as_str())));
 }
 
 /// One clause's [`ClauseEvidence`], folded in a single
@@ -193,10 +247,11 @@ impl<'a> ClauseVisitor<'a> for EvidenceFold<'_> {
 }
 
 impl EvidenceFold<'_> {
-    /// The property evidence of one clause's own update items and
-    /// pattern payloads — everything nested inside it lands on its
-    /// host's slot through the same walk, so only the host's own
-    /// shapes are matched here.
+    /// The clause evidence of one clause's own update items and pattern
+    /// payloads — the property half (ADR-1066) and the entity half
+    /// (ADR-1067) of its own shapes; everything nested inside it lands
+    /// on its host's slot through the same walk, so only the host's
+    /// own shapes are matched here.
     fn note_clause(&mut self, clause: &Clause) {
         match clause {
             Clause::Set { items, .. } => {
@@ -222,19 +277,32 @@ impl EvidenceFold<'_> {
             }
             Clause::Create { patterns, .. } => {
                 for pattern in patterns {
-                    self.note_pattern_writes(pattern);
+                    // One payload walk for both halves (ADR-1066,
+                    // ADR-1067): the property writes and the hard
+                    // write every named node position carries — the
+                    // pattern is enumerated once, never re-walked.
+                    walk_pattern_payloads(pattern, &mut |payload| {
+                        self.note_payload_write(payload);
+                        if let PatternPayload::Node(node) = payload {
+                            if let Some(var) = &node.variable {
+                                self.evidence.entity.hard_writes.insert(var.clone());
+                            }
+                        }
+                    });
                 }
             }
-            // The exhaustive no-property arm: none of these carries
+            Clause::Delete { expressions, .. } => {
+                self.note_delete_targets(expressions);
+            }
+            // The exhaustive no-evidence arm: none of these carries
             // update items or pattern payloads of its own — a nested
             // body's items arrive as their own clause visits — so a
             // new clause variant fails compilation here and its author
-            // decides its property evidence, never silently reading
-            // as none.
+            // decides its property and entity evidence, never silently
+            // reading as none.
             Clause::Catalog(_)
             | Clause::Match { .. }
             | Clause::Call { .. }
-            | Clause::Delete { .. }
             | Clause::With { .. }
             | Clause::Unwind { .. }
             | Clause::Return { .. }
@@ -268,7 +336,9 @@ impl EvidenceFold<'_> {
                     self.evidence.props.reads.insert(PropLocation::any(var));
                 }
             }
-            SetItem::Labels { .. } | SetItem::LabelsFunction { .. } => {}
+            SetItem::Labels { target, .. } | SetItem::LabelsFunction { target, .. } => {
+                self.note_label_target(target);
+            }
         }
     }
 
@@ -281,7 +351,28 @@ impl EvidenceFold<'_> {
                 self.write_targets.insert(target);
                 self.note_target_write(target);
             }
-            RemoveItem::Labels { .. } => {}
+            RemoveItem::Labels { target, .. } => {
+                self.note_label_target(target);
+            }
+        }
+    }
+
+    /// One label item's target — the entity evidence's write half
+    /// (ADR-1067): a label `SET`/`REMOVE` must load its target's
+    /// entity, so every variable the target subtree names (the delete
+    /// half's own sweep policy, [`sweep_entity_vars`]) is a hard write.
+    fn note_label_target(&mut self, target: &Expr) {
+        sweep_entity_vars(target, &mut self.evidence.entity.hard_writes);
+    }
+
+    /// The entity evidence of one `DELETE` clause's targets
+    /// (ADR-1067): every variable each target subtree names, through
+    /// the canonical read-set collector — a computed target
+    /// (`coalesce(a, r)`, a list, a comprehension) names everything it
+    /// may resolve through, comprehension-bound identifiers excluded.
+    fn note_delete_targets(&mut self, expressions: &[Expr]) {
+        for target in expressions {
+            sweep_entity_vars(target, &mut self.evidence.entity.deletes);
         }
     }
 
@@ -294,36 +385,40 @@ impl EvidenceFold<'_> {
     }
 
     /// The property locations a `CREATE`/`MERGE` pattern's payloads
-    /// write: each payload's literal map keys on its anchor variable —
-    /// a map that does not spell its keys literally (a parameter)
-    /// writes every property of the anchor.
+    /// write — the [`Self::note_payload_write`] half over the
+    /// canonical payload walk; the `CREATE` arm runs its own walk to
+    /// fold the entity half in beside it.
     fn note_pattern_writes(&mut self, pattern: &PathPattern) {
-        walk_pattern_payloads(pattern, &mut |payload| {
-            let properties = match payload {
-                PatternPayload::Node(node) => node.properties.as_ref(),
-                PatternPayload::Relationship(rel) => rel.properties.as_ref(),
-                // A quantified group's subpath name binds no property
-                // map.
-                PatternPayload::Quantified(_) => return,
-            };
-            let Some(var) = payload.variable() else {
-                return;
-            };
-            match properties {
-                Some(Expr::Map(entries)) => {
-                    for (key, _) in entries {
-                        self.evidence
-                            .props
-                            .writes
-                            .insert(PropLocation::named(var, &SmallName::from_name(key)));
-                    }
+        walk_pattern_payloads(pattern, &mut |payload| self.note_payload_write(payload));
+    }
+
+    /// One payload's property write (ADR-1066): its literal map keys on
+    /// its anchor variable — a map that does not spell its keys
+    /// literally (a parameter) writes every property of the anchor.
+    fn note_payload_write(&mut self, payload: PatternPayload) {
+        let properties = match payload {
+            PatternPayload::Node(node) => node.properties.as_ref(),
+            PatternPayload::Relationship(rel) => rel.properties.as_ref(),
+            // A quantified group's subpath name binds no property map.
+            PatternPayload::Quantified(_) => return,
+        };
+        let Some(var) = payload.variable() else {
+            return;
+        };
+        match properties {
+            Some(Expr::Map(entries)) => {
+                for (key, _) in entries {
+                    self.evidence
+                        .props
+                        .writes
+                        .insert(PropLocation::named(var, &SmallName::from_name(key)));
                 }
-                Some(_) => {
-                    self.evidence.props.writes.insert(PropLocation::any(var));
-                }
-                None => {}
             }
-        });
+            Some(_) => {
+                self.evidence.props.writes.insert(PropLocation::any(var));
+            }
+            None => {}
+        }
     }
 
     /// The property locations one expression *node* reads (ADR-1066):
@@ -596,5 +691,107 @@ mod tests {
         assert!(loc("g", named("v")).observes(&loc("g", any())));
         assert!(!loc("g", named("v")).observes(&loc("g", named("w"))));
         assert!(!loc("g", any()).observes(&loc("h", named("v"))));
+    }
+
+    fn names(items: &[&str]) -> HashSet<SmallName> {
+        items
+            .iter()
+            .map(|name| SmallName::from_name(name))
+            .collect()
+    }
+
+    fn delete_clause(targets: Vec<Expr>) -> Clause {
+        Clause::Delete {
+            detach: true,
+            expressions: targets,
+            span: Default::default(),
+        }
+    }
+
+    fn label_set(target: Expr) -> SetItem {
+        SetItem::Labels {
+            target,
+            labels: Vec::new(),
+        }
+    }
+
+    /// A `DELETE` target names every variable its subtree may resolve
+    /// through (ADR-1067): a plain variable, a computed target, a
+    /// list.
+    #[test]
+    fn delete_targets_name_their_variables() {
+        let evidence = clause_evidence(&delete_clause(vec![
+            var("n"),
+            Expr::Function {
+                name: "coalesce".into(),
+                distinct: false,
+                args: vec![var("a"), prop("r", "w")],
+            },
+            Expr::List(vec![var("b"), var("c")]),
+        ]));
+        assert_eq!(evidence.entity.deletes, names(&["n", "a", "r", "b", "c"]));
+    }
+
+    /// A label item's target is the entity evidence's write half
+    /// (ADR-1067): a hard write on its variable, for both the SET and
+    /// the REMOVE spellings — and `raising_touches` folds the property
+    /// walk's read half into the one touch vocabulary.
+    #[test]
+    fn label_targets_are_hard_writes_and_reads_raise() {
+        let set = clause_evidence(&set_clause(vec![label_set(var("n"))]));
+        let remove = clause_evidence(&Clause::Remove {
+            items: vec![RemoveItem::Labels {
+                target: var("n"),
+                labels: Vec::new(),
+            }],
+            span: Default::default(),
+        });
+        for evidence in [set, remove] {
+            assert_eq!(evidence.entity.hard_writes, names(&["n"]));
+            assert_eq!(
+                evidence.raising_touches().cloned().collect::<HashSet<_>>(),
+                names(&["n"])
+            );
+        }
+        let read = clause_evidence(&set_clause(vec![assign(prop("h", "x"), prop("g", "y"))]));
+        assert_eq!(
+            read.raising_touches().cloned().collect::<HashSet<_>>(),
+            names(&["g"])
+        );
+        assert!(read.entity.hard_writes.is_empty());
+    }
+
+    /// A `CREATE` pattern's named node positions are hard writes, the
+    /// lone-node and endpoint shapes swept alike (ADR-1067): a
+    /// relationship's endpoints must load, and a named lone node's
+    /// write is the same must-load family — an anonymous position names
+    /// nothing.
+    #[test]
+    fn create_node_positions_are_hard_writes_named_or_endpoints() {
+        let pattern = |nodes: &[&str], rels: usize| relate_ir::PathPattern {
+            nodes: nodes
+                .iter()
+                .map(|name| relate_ir::NodePattern {
+                    variable: Some(SmallName::from_name(name)),
+                    ..relate_ir::NodePattern::anonymous()
+                })
+                .collect(),
+            rels: vec![relate_ir::RelPattern::anonymous(); rels],
+            ..Default::default()
+        };
+        let anonymous = relate_ir::PathPattern {
+            nodes: vec![relate_ir::NodePattern::anonymous()],
+            ..Default::default()
+        };
+        let lone = clause_evidence(&Clause::Create {
+            patterns: vec![pattern(&["n"], 0)],
+            span: Default::default(),
+        });
+        assert_eq!(lone.entity.hard_writes, names(&["n"]));
+        let endpoints = clause_evidence(&Clause::Create {
+            patterns: vec![pattern(&["a", "b"], 1), anonymous],
+            span: Default::default(),
+        });
+        assert_eq!(endpoints.entity.hard_writes, names(&["a", "b"]));
     }
 }

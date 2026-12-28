@@ -6,13 +6,18 @@
 //! batch-as-a-unit pins flipped to the per-row answers — ADR-1066's
 //! property-evidence pins — a later clause reading a property an earlier
 //! clause writes interleaves per row, while the same-slot and
-//! independent-property shapes keep the pass — the strategy
+//! independent-property shapes keep the pass — ADR-1067's
+//! delete-crossing pins — a clause touching a variable another slot
+//! deletes interleaves per row, while the constant-write and
+//! independent-variable shapes keep the pass — the strategy
 //! the plan details carry per body shape, per-batch rollback with
 //! `REPORT STATUS` on the pass, and the plan details carrying the
 //! strategy (`batch pass` / `per-row`). Split from
 //! `call_in_transactions.rs` (the clause forms, batch boundaries, ON
 //! ERROR and the modifier-argument coverage stay there) while that file
-//! approached the 1000-line bar.
+//! approached the 1000-line bar. The deleted-entity write refusals the
+//! interleaved and committed paths answer are
+//! `call_in_transactions_deleted_writes.rs`'s own.
 
 use crate::common;
 
@@ -401,7 +406,12 @@ fn assert_call_strategy(cases: &[(&str, &str)], marker: &str) {
 /// cost. ADR-1066 adds the property-evidence rows: a single-`SET`
 /// body reading the very property it writes (same slot: the operator
 /// evaluates per row) and two `SET`s on independent properties (no
-/// location read after it was written) keep the pass too.
+/// location read after it was written) keep the pass too. ADR-1067
+/// adds the delete-crossing pass rows: a constant property write
+/// beside a delete (the measured control — a same-batch-deleted
+/// property write no-ops on both paths), a property write on an
+/// independent variable beside another variable's delete, and a
+/// relationship's constant write beside its delete.
 #[test]
 fn same_slot_bodies_keep_the_batch_pass() {
     assert_call_strategy(
@@ -428,6 +438,21 @@ fn same_slot_bodies_keep_the_batch_pass() {
                 "MATCH (a:A), (b:B) CALL (a, b) { SET a.x = 1 SET b.y = 2 }",
                 "two SETs on independent properties (ADR-1066)",
             ),
+            (
+                "MATCH (n:G) UNWIND [1, 2] AS u \
+                  CALL (n) { SET n.released = 1 DETACH DELETE n }",
+                "a constant property write beside a delete (ADR-1067's control)",
+            ),
+            (
+                "MATCH (a:A), (b:B) UNWIND [1, 2] AS u \
+                  CALL (a, b) { SET a.x = 1 DELETE b }",
+                "a property write on an independent variable beside another's delete (ADR-1067)",
+            ),
+            (
+                "MATCH ()-[r:R]->() UNWIND [1, 2] AS u \
+                  CALL (r) { SET r.w = 5 DELETE r }",
+                "a relationship's constant write beside its delete (ADR-1067)",
+            ),
         ],
         "batch pass",
     );
@@ -443,7 +468,9 @@ fn same_slot_bodies_keep_the_batch_pass() {
 /// opaque to the IR-level read classifier, runs per row. ADR-1066
 /// adds the property-evidence rows: a later `SET` reading the
 /// property an earlier `SET` writes, and a `CREATE` payload reading
-/// an earlier-written property.
+/// an earlier-written property. ADR-1067 adds the delete-crossing
+/// rows: a `CREATE` relationship from the variable another slot
+/// deletes, a property read or label write beside the deleting slot.
 #[test]
 fn mixed_and_procedure_bodies_run_per_row() {
     assert_call_strategy(
@@ -499,6 +526,26 @@ fn mixed_and_procedure_bodies_run_per_row() {
             (
                 "MATCH (g:G) CALL (g) { SET g.v = 1 CREATE (m:M {w: g.v}) }",
                 "a CREATE payload reading an earlier-written property (ADR-1066)",
+            ),
+            (
+                "MATCH (n:G) UNWIND [1, 2] AS u \
+                 CALL (n) { CREATE (n)-[:SELF]->(n) DETACH DELETE n }",
+                "a CREATE relationship from the variable a later slot deletes (ADR-1067)",
+            ),
+            (
+                "MATCH (g:G) UNWIND [1, 2] AS u \
+                 CALL (g) { SET g.w = g.v DETACH DELETE g }",
+                "a property read beside the deleting slot (ADR-1067)",
+            ),
+            (
+                "MATCH (g:G) UNWIND [1, 2] AS u \
+                 CALL (g) { SET g:Sequel DETACH DELETE g }",
+                "a label write beside the deleting slot (ADR-1067)",
+            ),
+            (
+                "MATCH (g:G) UNWIND [1, 2] AS u \
+                 CALL (g) { DETACH DELETE g REMOVE g:G }",
+                "a label removal after the deleting slot (ADR-1067)",
             ),
         ],
         "per-row",

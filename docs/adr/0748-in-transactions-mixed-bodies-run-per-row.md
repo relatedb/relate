@@ -214,3 +214,11 @@ interleaves per row the same way, and property read/write evidence
 folds into this ADR's single clause-evidence walk. Same-slot property
 reads and writes stay coincident under this ADR's within-clause rule;
 `DELETE` and label writes stay outside.
+
+[ADR-1067](./1067-in-transactions-deleted-node-write-per-row-and-committed-refusal.md)
+brings the excluded family in with its own evidence: a clause's
+`DELETE` targets and the write shapes that must load their target's
+entity (a label item, a `CREATE` relationship's endpoints) cross at
+variable grain the same way this ADR's structural facts do, and a
+write resolving to an entity an earlier committed batch deleted
+refuses instead of no-oping.

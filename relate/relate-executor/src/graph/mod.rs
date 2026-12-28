@@ -286,11 +286,21 @@ pub(crate) fn delete_connected_node_error() -> relate_core::Error {
     ))
 }
 
-/// The one typed reply for a relationship whose endpoint is not a live node:
-/// the create path's semantic error, shared by the overlay's create, the
-/// primitive's endpoint validation, and the redo preflight.
+const MISSING_REL_ENDPOINT_MSG: &str = "cannot create relationship on missing node";
+
+/// The one typed reply for a relationship whose endpoint is not a live node
+/// at the storage / replication boundary (`Graph::validate_rel_endpoints` and
+/// `RedoPreflight`, matching `Database::apply_replicated`'s `Error::Semantic`
+/// contract).
 pub(crate) fn missing_rel_endpoint_error() -> relate_core::Error {
-    relate_core::Error::semantic("cannot create relationship on missing node")
+    relate_core::Error::semantic(MISSING_REL_ENDPOINT_MSG)
+}
+
+/// The Cypher execution reply for a `CREATE` relationship whose endpoint is
+/// not a live node: Neo4j's `EntityNotFound` class (`Error::Execution`), used
+/// by `ExecGraph::create_rel`.
+pub(crate) fn missing_rel_endpoint_execution_error() -> relate_core::Error {
+    relate_core::Error::entity_not_found(MISSING_REL_ENDPOINT_MSG)
 }
 
 /// Allocate the next exhaustible id from `counter`, mapping exhaustion to the

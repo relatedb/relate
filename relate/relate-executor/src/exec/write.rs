@@ -7,6 +7,7 @@ use relate_core::{is_virtual_id, Error, NodeId, RelId, Result, Value};
 use relate_ir::{Expr, LabelsFunctionOp, RemoveItem, SetItem};
 use relate_names::SmallName;
 
+use crate::eval::entity_access::{committed_deleted, EntityAccess};
 use crate::eval::{dynamic_label_names, dynamic_property_key, eval, resolve_write_labels};
 use crate::graph::EntityId;
 use crate::overlay::ExecGraph;
@@ -94,15 +95,19 @@ pub(crate) fn apply_sets(
 /// label SET/REMOVE on it (EntityNotFound), unlike a property write,
 /// which both engines keep accepting as a no-op — so this guard sits
 /// only in the label arms, never in the property targets
-/// [`resolve_entity`] resolves. A null target yields `None`, same as
-/// [`resolve_entity`].
+/// [`resolve_entity`] resolves. A node an earlier committed `CALL { … }
+/// IN TRANSACTIONS` batch deleted refuses the same way (ADR-1067): a
+/// label write must load its target's entity, and a committed deletion
+/// leaves nothing to load — the property arms' shared resolver carries
+/// the same refusal, so every write family answers it. A null target
+/// yields `None`, same as [`resolve_entity`].
 ///
 /// "Deleted" here is [`ExecGraph::is_deleted_node`]'s own scope: the
 /// current write batch's scratch (`PerBatchState::deleted_nodes`), not
 /// the whole statement — a `CALL { … } IN TRANSACTIONS` arm's batch
 /// boundary commits (and clears the scratch) before its next batch runs,
 /// so this guard only ever sees a delete from a clause in the *same*
-/// batch.
+/// batch, beside the committed arm below it.
 fn resolve_label_target(
     graph: &ExecGraph<'_>,
     row: &Row,
@@ -112,10 +117,15 @@ fn resolve_label_target(
     match eval(graph, row, target, params)? {
         Value::Null => Ok(None),
         Value::Node(n) if is_virtual_id(n.id) => Err(Error::execution("Unable to load NODE")),
-        Value::Node(n) if graph.is_deleted_node(n.id) => Err(Error::deleted_entity_access(
-            "cannot set or remove labels on a deleted node",
-        )),
-        Value::Node(n) => Ok(Some(n.id)),
+        Value::Node(n) => match EntityAccess::of(graph, EntityId::Node(n.id)) {
+            EntityAccess::DeletedInBatch(_) => Err(Error::deleted_entity_access(
+                "cannot set or remove labels on a deleted node",
+            )),
+            EntityAccess::CommittedDeleted => Err(Error::deleted_entity_access(
+                "cannot set or remove labels on a node an earlier transaction deleted",
+            )),
+            EntityAccess::Live => Ok(Some(n.id)),
+        },
         // Every other value — a relationship included — joins the one
         // runtime sentence: the same per-row rejection the reference
         // raises, the found value named in it.
@@ -271,24 +281,48 @@ impl ResolvedWrite {
 /// Resolve a write item's target expression to the entity id it names,
 /// raising the non-entity rejection *here*, where the target's shape is
 /// still visible — so the class is decided once, by the shape
-/// ([`TargetReject`]), and the apply step carries a typed entity and no
-/// policy. A null target yields `None` (Cypher's null-tolerant write: the
-/// payload is dropped), and a non-entity value fails with the caller's
-/// message under the caller's class.
+/// ([`TargetReject::classify`], read inside from the expression this
+/// resolver already holds), and the apply step carries a typed entity
+/// and no policy. A null target yields `None` (Cypher's null-tolerant
+/// write: the payload is dropped), and a non-entity value fails with
+/// the caller's message under the caller's class. A target naming an
+/// entity an earlier committed `CALL { … } IN TRANSACTIONS` batch
+/// deleted refuses here (ADR-1067) — the one refusal every
+/// property-family arm (`SET x.p`, the map forms, `REMOVE x.k`) shares,
+/// the label arms' [`resolve_label_target`] carrying its own.
 fn resolve_entity(
     graph: &ExecGraph<'_>,
     row: &Row,
     entity: &Expr,
     err: &'static str,
-    reject: TargetReject,
     params: &BTreeMap<String, Value>,
 ) -> Result<Option<EntityId>> {
-    match eval(graph, row, entity, params)? {
-        Value::Null => Ok(None),
-        Value::Node(n) => Ok(Some(EntityId::Node(n.id))),
-        Value::Relationship(r) => Ok(Some(EntityId::Rel(r.id))),
-        _ => Err(non_entity_target(err, reject)),
+    let id = match eval(graph, row, entity, params)? {
+        Value::Null => return Ok(None),
+        Value::Node(n) => EntityId::Node(n.id),
+        Value::Relationship(r) => EntityId::Rel(r.id),
+        _ => return Err(non_entity_target(err, TargetReject::classify(entity))),
+    };
+    committed_deleted_refusal(graph, id)?;
+    Ok(Some(id))
+}
+
+/// The property family's committed-deletion refusal (ADR-1067): a write
+/// target resolving to an entity an earlier committed batch deleted —
+/// an entity the new batch's transaction cannot load — refuses with the
+/// `DeletedEntityAccess` token, live's `EntityNotFound` class, through
+/// the entity-access module's one committed-deletion predicate. A
+/// deletion inside the current batch stays the lenient no-op both
+/// engines keep (the measured control: a constant `SET` beside a
+/// `DELETE`, one batch), so only the committed state refuses.
+fn committed_deleted_refusal(graph: &ExecGraph<'_>, id: EntityId) -> Result<()> {
+    if committed_deleted(graph, id) {
+        return Err(Error::deleted_entity_access(format!(
+            "cannot set or remove properties of a {} deleted by an earlier transaction",
+            id.noun()
+        )));
     }
+    Ok(())
 }
 
 /// Resolve one write item's `n.k` / `n[expr]` property target against the
@@ -319,14 +353,7 @@ fn resolve_property_target(
         Expr::DynamicProperty { expr, key } => (expr, KeySource::Dynamic(key)),
         _ => return Err(Error::ty(err)),
     };
-    let entity = resolve_entity(
-        graph,
-        row,
-        expr,
-        err,
-        TargetReject::classify(target),
-        params,
-    )?;
+    let entity = resolve_entity(graph, row, expr, err, params)?;
     let key = match key {
         // The property key renders once, at the write it names. A
         // dynamic key renders even when the entity resolved to null:
@@ -451,15 +478,7 @@ fn resolve_map_write(
     params: &BTreeMap<String, Value>,
 ) -> Result<Option<ResolvedWrite>> {
     let rules = form.rules();
-    let Some(entity) = resolve_entity(
-        graph,
-        row,
-        target,
-        rules.target_error,
-        TargetReject::classify(target),
-        params,
-    )?
-    else {
+    let Some(entity) = resolve_entity(graph, row, target, rules.target_error, params)? else {
         return Ok(None);
     };
     let val = eval(graph, row, value, params)?;
