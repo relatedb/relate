@@ -302,6 +302,10 @@ stages:
           # this shard for relate-cli) ran in no lane before.
           bash scripts/stage-timing.sh "$rec" crash-vfs-nextest cargo nextest run -p relate-test-support --features crash_vfs,safe_invariance
           bash scripts/stage-timing.sh "$rec" crash-vfs-doc-tests cargo test --doc -p relate-test-support --features crash_vfs
+          # The parity kit's self-tests (ADR-1054, ADR-1056) sit behind the
+          # `parity` feature no dependent enables as a normal build; the
+          # surface runners run in their own crates' shards.
+          bash scripts/stage-timing.sh "$rec" parity-kit-nextest cargo nextest run -p relate-test-support --features parity
         fi
 
   feature-bundles:
