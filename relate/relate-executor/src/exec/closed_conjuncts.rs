@@ -15,6 +15,15 @@
 //! conjunct and evaluate with the engine's short-circuiting evaluator, so
 //! only the taken branch is judged.
 //!
+//! What is unstable for the judgment is the statement-stability set
+//! (ADR-1068), not the row-stability one the hoisting paths read: a
+//! temporal constructor's clock reads are pinned per statement, so its
+//! conjuncts are judged — the reference raises the invalid constant
+//! constructor (`date({year: 2015, month: 2, day: 30})`, a null source
+//! key, an unknown timezone) at filter start, and so does the judgment —
+//! while the entropy samplers, the `.realtime` spellings and the row-state
+//! forms (`file()`, `linenumber()`) keep lazy evaluation.
+//!
 //! When a clause's filter starts is decided once, by [`filter_starting`]: the
 //! part-entry check and the `MATCH` arm both read it, so the two halves
 //! cannot drift.
@@ -25,7 +34,7 @@ use relate_core::{Result, Value};
 use relate_ir::{is_agg_expr, Clause, Expr};
 
 use crate::ctx::ExecCtx;
-use crate::eval::eval_row_invariant;
+use crate::eval::eval_statement_stable;
 use crate::exec::pushdown::and_conjuncts;
 
 /// When a clause's `WHERE` filter starts.
@@ -135,7 +144,10 @@ enum Verdict {
 /// the reference engine answers in either operand order. `null` decides
 /// nothing. Every error a closed conjunct raises is the statement's,
 /// the wrong-type argument errors included: the reference raises them
-/// when the filter starts too.
+/// when the filter starts too. A temporal constructor is judged however
+/// spelled except `.realtime` (ADR-1068): its clock reads are pinned per
+/// statement, so the judgment sees the same value — or the same error —
+/// a row would.
 fn judge_closed_conjuncts(ctx: ExecCtx<'_>, where_expr: &Expr) -> Result<Verdict> {
     let mut conjuncts = Vec::new();
     and_conjuncts(where_expr, &mut conjuncts);
@@ -146,7 +158,7 @@ fn judge_closed_conjuncts(ctx: ExecCtx<'_>, where_expr: &Expr) -> Result<Verdict
         if is_agg_expr(conjunct) {
             continue;
         }
-        match eval_row_invariant(conjunct, ctx.graph, ctx.params) {
+        match eval_statement_stable(conjunct, ctx.graph, ctx.params) {
             Ok(Some(Value::Bool(false))) => {
                 return Ok(if conjuncts.len() > 1 {
                     Verdict::Dead

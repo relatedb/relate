@@ -284,3 +284,134 @@ fn every_dispatch_route_judges_the_part() {
         ],
     );
 }
+
+/// A temporal constructor whose constant arguments cannot construct raises
+/// when the filter starts, over a pattern no row matches (ADR-1068): the
+/// clock a constructor reads is pinned per statement, so the closed
+/// conjunct judges the call and raises the error the same expression
+/// already raises with a row. The reference engine rejects each statement
+/// at filter start; the one-argument string form was already rejected at
+/// compile time, and the map and timezone forms are this judgment.
+#[test]
+fn a_temporal_constructor_that_must_fail_raises_without_a_row() {
+    let mut conn = people();
+    for (query, needle) in [
+        (
+            "MATCH (n:Person {name:'nobody'}) WHERE date({year: 2015, month: 2, day: 30}) IS NOT NULL RETURN n",
+            "invalid date",
+        ),
+        (
+            "MATCH (n:Person {name:'nobody'}) WHERE localdatetime({date: null, hour: 12}) IS NOT NULL RETURN n",
+            "Cannot construct date from: NO_VALUE",
+        ),
+        (
+            "MATCH (n:Person {name:'nobody'}) WHERE datetime({year: 2024, month: 13}) IS NOT NULL RETURN n",
+            "invalid date",
+        ),
+        (
+            "MATCH (n:Person {name:'nobody'}) WHERE datetime({timezone: 'Nope/Zone'}) IS NOT NULL RETURN n",
+            "unknown timezone",
+        ),
+        (
+            "MATCH (n:Person {name:'nobody'}) WHERE date.statement('Nope/Zone') IS NOT NULL RETURN n",
+            "unknown timezone",
+        ),
+        (
+            "MATCH (n:Person {name:'nobody'}) WHERE date.truncate('bogus') IS NOT NULL RETURN n",
+            "Unsupported unit",
+        ),
+        // The judgment follows the filter wherever it starts, and judges
+        // the closed conjunct beside conjuncts that need a row.
+        (
+            "MATCH (n:Person {name:'nobody'}) WITH n WHERE date({year: 2015, month: 2, day: 30}) IS NOT NULL RETURN n",
+            "invalid date",
+        ),
+        (
+            "MATCH (n:Person) WHERE n.name = 'x' AND date({year: 2015, month: 2, day: 30}) IS NOT NULL RETURN n",
+            "invalid date",
+        ),
+    ] {
+        assert_rejected(&mut conn, query, needle);
+    }
+}
+
+/// A statement-volatile conjunct — an entropy sampler, `timestamp()`, a
+/// `.realtime` clock spelling — keeps lazy evaluation (ADR-1068): no row
+/// reaches it, nothing is judged, and the statement answers no rows.
+#[test]
+fn a_statement_volatile_conjunct_keeps_lazy_evaluation() {
+    let mut conn = people();
+    for query in [
+        "MATCH (n:Person {name:'nobody'}) WHERE rand() > 0.5 RETURN n",
+        "MATCH (n:Person {name:'nobody'}) WHERE randomUUID() IS NOT NULL RETURN n",
+        "MATCH (n:Person {name:'nobody'}) WHERE timestamp() > 0 RETURN n",
+        "MATCH (n:Person {name:'nobody'}) WHERE date.realtime() IS NOT NULL RETURN n",
+        "MATCH (n:Person {name:'nobody'}) WHERE datetime.realtime() IS NOT NULL RETURN n",
+    ] {
+        answers_no_rows(&mut conn, query);
+    }
+}
+
+/// A temporal conjunct that constructs — the pinned clock read, a valid
+/// timezone, a truncation of the current value — decides nothing and
+/// changes no answer, and a constant `false` beside a failing constructor
+/// decides the conjunction in either operand order, as it does for
+/// `1/0 > 0` (ADR-0895 decision 2).
+#[test]
+fn a_valid_or_decided_temporal_conjunct_answers_as_before() {
+    let mut conn = people();
+    for query in [
+        "MATCH (n:Person {name:'nobody'}) WHERE date() IS NOT NULL RETURN n",
+        "MATCH (n:Person {name:'nobody'}) WHERE datetime({timezone: 'Europe/Stockholm'}) IS NOT NULL RETURN n",
+        "MATCH (n:Person {name:'nobody'}) WHERE date.statement() IS NOT NULL RETURN n",
+        "MATCH (n:Person {name:'nobody'}) WHERE date.truncate('day') IS NOT NULL RETURN n",
+        // A pinned clock reading is a value, so `IS NULL` is `false`: the
+        // conjunct decides the conjunction without an error, per row or
+        // at the filter's start alike.
+        "MATCH (n:Person) WHERE date() IS NULL AND n.name = 'frank' RETURN n",
+        "MATCH (n:Person) WHERE date() IS NULL RETURN n",
+        // The issue's control: a plain `false` prunes the branch.
+        "MATCH (n:Person) WHERE false AND localdatetime({date: null, hour: 12}) IS NOT NULL RETURN n",
+        "MATCH (n:Person {name:'nobody'}) WHERE date({year: 2015, month: 2, day: 30}) IS NOT NULL AND 1 > 2 RETURN n",
+        "MATCH (n:Person {name:'nobody'}) WHERE 1 > 2 AND date({year: 2015, month: 2, day: 30}) IS NOT NULL RETURN n",
+    ] {
+        answers_no_rows(&mut conn, query);
+    }
+}
+
+/// A temporal constructor's parameter is a constant of its execution
+/// (ADR-0895 decision 3): the one cached plan serves a value that
+/// constructs and a value that cannot.
+#[test]
+fn a_temporal_parameter_folds_with_its_executions_value() {
+    let mut conn = people();
+    let query = "MATCH (n:Person {name:'nobody'}) WHERE date($s) IS NOT NULL RETURN n";
+    let param = |s: &str| BTreeMap::from([("s".to_string(), Value::String(s.into()))]);
+
+    let ok = run_with_params(&mut conn, query, param("2020-01-01"));
+    assert!(first_column(&ok).is_empty());
+    assert_eq!(ok.plan_cache(), PlanCacheOutcome::Miss);
+
+    let error = refused(&mut conn, query, param("bad")).to_string();
+    assert!(error.contains("Text cannot be parsed to a Date"), "{error}");
+
+    let again = run_with_params(&mut conn, query, param("2021-01-01"));
+    assert!(first_column(&again).is_empty());
+    assert_eq!(again.plan_cache(), PlanCacheOutcome::HitRawFastPath);
+}
+
+/// A subquery body holding a failing temporal constructor raises only
+/// once an outer row enters it, like the `1/0` form (ADR-0895 decision 1).
+#[test]
+fn a_temporal_conjunct_in_a_body_raises_when_an_outer_row_enters_it() {
+    let mut conn = people();
+    answers_no_rows(
+        &mut conn,
+        "MATCH (n:Person {name:'nobody'}) CALL { MATCH (m:Person) WHERE date({year: 2015, month: 2, day: 30}) IS NOT NULL RETURN m } RETURN m",
+    );
+    assert_rejected(
+        &mut conn,
+        "MATCH (n:Person) CALL { MATCH (m:Person) WHERE date({year: 2015, month: 2, day: 30}) IS NOT NULL RETURN m } RETURN m",
+        "invalid date",
+    );
+}

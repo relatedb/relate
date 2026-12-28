@@ -49,8 +49,8 @@ pub(crate) fn unwrap_case_fold_expr(expr: &Expr) -> Option<(CaseFold, &Expr)> {
 
 /// Whether a builtin samples the clock or entropy on each call, so two
 /// evaluations in one statement can return different values. This is the
-/// one classification site: the statement-entropy half is core's one
-/// answer ([`relate_core::is_statement_volatile`] — `rand`,
+/// one row-stability classification site: the statement-entropy half is
+/// core's one answer ([`relate_core::is_statement_volatile`] — `rand`,
 /// `randomUUID`, `uuid`, `timestamp`; the rows below carry no flag for
 /// them),
 /// and the row half reads the same rows the dispatch does,
@@ -59,11 +59,33 @@ pub(crate) fn unwrap_case_fold_expr(expr: &Expr) -> Option<(CaseFold, &Expr)> {
 /// is (the one-argument truncate truncates the current value), so their
 /// determinism is derived from the shape — a conservative superset of
 /// core's realtime-only clock split; the callers treat a false positive
-/// as "no fast path", never as an error.
+/// as "no fast path", never as an error. ADR-1068's judge reads the
+/// narrower statement-stability twin ([`is_statement_unstable_node`]),
+/// not this row.
 pub(crate) fn is_nondeterministic(name: &str) -> bool {
     relate_core::is_statement_volatile(name)
-        || lookup_builtin(name)
-            .is_some_and(|row| row.nondeterministic || row.implementation.samples_clock())
+        || lookup_builtin(name).is_some_and(|row| {
+            row.nondeterministic || row.row_state || row.implementation.samples_clock()
+        })
+}
+
+/// Whether `expr` itself (not its children) makes an expression unstable
+/// *within the statement* — the closed-conjunct judge's node predicate
+/// (ADR-0895, ADR-1068): a statement-volatile call (core's one row: the
+/// entropy samplers, `timestamp`, the `.realtime` clock spellings), or a
+/// row-state form ([`reads_row_state`]). Everything temporal stays stable
+/// here: its clock reads are pinned per statement (`QueryClockGuard`), so
+/// a closed conjunct may judge the call at filter start — the hoisting
+/// paths keep the conservative [`is_nondeterministic`] row and keep
+/// declining it. Scope-bearing forms stay unstable, as there.
+pub(crate) fn is_statement_unstable_node(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Function { name, .. }
+            if name.with_str(|text| {
+                relate_core::is_statement_volatile(text) || reads_row_state(text)
+            })
+    ) || expr.is_scope_bearing()
 }
 
 /// Whether `expr` itself (not its children) makes an expression unsafe to
@@ -94,6 +116,13 @@ pub(super) struct BuiltinRow {
     /// values: the eager clause boundary's entity-read fact (ADR-0859,
     /// [`reads_entity_state`]).
     pub(super) reads_entity: bool,
+    /// Whether the call reads the *executing row's* own state rather
+    /// than its arguments' values — `file()`/`linenumber()`, the `LOAD
+    /// CSV` position. The row-state half of ADR-1068's judge
+    /// classification ([`is_statement_unstable_node`]); the
+    /// row-stability row ([`is_nondeterministic`]) consults the same
+    /// flag beside its own.
+    pub(super) row_state: bool,
 }
 
 /// A builtin's argument contract (LABS-667) as data — the least and
@@ -394,6 +423,7 @@ const fn row(
         nondeterministic,
         arity,
         reads_entity: false,
+        row_state: false,
     }
 }
 
@@ -406,6 +436,7 @@ const fn case_fold_row(name: &'static str, fold: CaseFold) -> BuiltinRow {
         nondeterministic: false,
         arity: ARITY_AT_LEAST_ONE,
         reads_entity: false,
+        row_state: false,
     }
 }
 
@@ -418,6 +449,7 @@ pub(super) const fn between_row(name: &'static str, unit: BetweenUnit) -> Builti
         nondeterministic: false,
         arity: ARITY_EXACTLY_TWO,
         reads_entity: false,
+        row_state: false,
     }
 }
 
@@ -432,21 +464,21 @@ pub(super) const fn form_row(name: &'static str, form: Form, arity: Arity) -> Bu
         nondeterministic: false,
         arity,
         reads_entity: false,
+        row_state: false,
     }
 }
 
 /// Row constructor for a form that reads the *row's* state, not its
 /// arguments (`linenumber()`, `file()`: the `LOAD CSV` position the row
-/// carries). Flagged non-deterministic so no row-stable shortcut hoists the
-/// call out of the per-row evaluation — the one classification site
-/// (`is_nondeterministic`) then declines every fast path for it.
+/// carries). The row-state flag is the fact both stability classifications
+/// read: no row-stable shortcut hoists the call out of the per-row
+/// evaluation (`is_nondeterministic` consults the flag), and ADR-1068's
+/// closed-conjunct judge declines it ([`is_statement_unstable_node`]) —
+/// the row's position is nothing a filter-start judgment could evaluate.
 pub(super) const fn row_state_form_row(name: &'static str, form: Form, arity: Arity) -> BuiltinRow {
     BuiltinRow {
-        name,
-        implementation: BuiltinImplementation::Form(form),
-        nondeterministic: true,
-        arity,
-        reads_entity: false,
+        row_state: true,
+        ..form_row(name, form, arity)
     }
 }
 
@@ -475,9 +507,22 @@ pub(super) const fn entity_form_row(name: &'static str, form: Form, arity: Arity
 
 /// Whether a call to `name` reads a bound entity's live state — the one
 /// classification site the eager clause boundary's footprint reads
-/// (ADR-0859), case-insensitive like [`is_nondeterministic`].
+/// (ADR-0859), case-insensitive like [`is_nondeterministic`] (the lookup
+/// itself folds case).
 pub(crate) fn reads_entity_state(name: &str) -> bool {
-    lookup_builtin(&name.to_ascii_lowercase()).is_some_and(|row| row.reads_entity)
+    lookup_builtin(name).is_some_and(|row| row.reads_entity)
+}
+
+/// Whether a call to `name` reads the executing row's own state rather
+/// than its arguments' values — `file()`/`linenumber()`, the `LOAD CSV`
+/// position. The one row-state classification site (the row's
+/// `row_state` flag), read by the two classifications this module owns:
+/// ADR-1068's statement-stability classifier
+/// ([`is_statement_unstable_node`]) and the row-stability row
+/// ([`is_nondeterministic`]), case-insensitive like
+/// [`reads_entity_state`].
+fn reads_row_state(name: &str) -> bool {
+    lookup_builtin(name).is_some_and(|row| row.row_state)
 }
 
 /// Row constructor for a `<kind>.truncate` spelling: the row carries the
@@ -489,6 +534,7 @@ pub(super) const fn truncate_row(name: &'static str, kind: ClockKind) -> Builtin
         nondeterministic: false,
         arity: ARITY_ONE_TO_THREE,
         reads_entity: false,
+        row_state: false,
     }
 }
 
@@ -529,6 +575,7 @@ pub(super) const BUILTINS: &[BuiltinRow] = &[
         nondeterministic: false,
         arity: ARITY_AT_LEAST_ONE,
         reads_entity: false,
+        row_state: false,
     },
     row(
         "coll.distinct",
@@ -913,6 +960,7 @@ pub(super) fn builtins() -> &'static [BuiltinRow] {
             nondeterministic: false,
             arity: ARITY_AT_MOST_ONE,
             reads_entity: false,
+            row_state: false,
         }));
         rows.sort_by(|a, b| {
             relate_names::FunctionName::folded_bytes(a.name)

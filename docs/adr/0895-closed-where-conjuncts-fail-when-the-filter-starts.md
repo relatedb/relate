@@ -187,3 +187,13 @@ division by zero and out-of-range arguments all carry a row (`CREATE (n
   tests are one differential case per row of the table above plus the
   "does not raise" rows, a subquery-body case (raises only with an outer
   row), and a plan-cache test that one plan serves `$z = 1` and `$z = 0`.
+
+## Later references
+
+- [ADR-1068](./1068-closed-conjuncts-judge-statement-pinned-clock-reads.md)
+  delivers the temporal row of the Context table: "non-deterministic
+  function" in decision 1 is the statement-volatile set (the entropy
+  samplers, the `.realtime` spellings, `timestamp`), so a temporal
+  constructor's statement-pinned clock reads are judged at filter start.
+  The row-stability classification the implementation first read keeps
+  declining them for every hoisting path.

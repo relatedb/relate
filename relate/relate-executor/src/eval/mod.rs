@@ -101,6 +101,19 @@ pub(crate) fn row_stable(expr: &Expr) -> bool {
     !expr.any(&mut is_row_unstable_node)
 }
 
+/// The ADR-0895 stability fact the closed-conjunct judge reads
+/// (ADR-1068): no call that is unstable *within the statement* — no
+/// statement-volatile name (entropy, `timestamp`, the `.realtime` clock
+/// spellings; [`is_statement_unstable_node`] is the node classifier) and
+/// no row-state form — and no scope-bearing form. Narrower than
+/// [`row_stable`]: a temporal constructor's clock reads are pinned per
+/// statement (`QueryClockGuard`), so a closed conjunct may judge the call
+/// at filter start and raise its error there, as the reference engine
+/// does; the hoisting paths keep [`row_stable`] and keep declining it.
+pub(crate) fn statement_stable(expr: &Expr) -> bool {
+    !expr.any(&mut is_statement_unstable_node)
+}
+
 /// Whether `bound` may evaluate once per clause instead of per row: no
 /// variables at all (so no row can change it) and [`row_stable`] (no
 /// nondeterministic call or scope-bearing form) — defined as [`bound_ready`]
@@ -175,10 +188,32 @@ pub(crate) fn eval_row_invariant(
     eval(graph, &Row::new(), expr, params).map(Some)
 }
 
+/// The closed-conjunct judge's evaluation (ADR-0895, ADR-1068): the same
+/// shape as [`eval_row_invariant`] — no variable, so no row can change
+/// the expression — but the proof is [`statement_stable`] instead of
+/// [`row_stable`], so a temporal constructor's statement-pinned clock
+/// reads are judged and their errors surface when the filter starts,
+/// while the entropy samplers, the `.realtime` spellings and the
+/// row-state forms keep lazy evaluation. `Ok(None)` is the proof's
+/// decline: the conjunct needs a row, and the per-row filter owns it.
+/// Nothing is reused across statements — the value is judged inside the
+/// statement's own clock pin, once per execution.
+pub(crate) fn eval_statement_stable(
+    expr: &Expr,
+    graph: &ExecGraph<'_>,
+    params: &BTreeMap<String, Value>,
+) -> Result<Option<Value>> {
+    if !all_vars_satisfy(expr, row_bound(&Row::new())) || !statement_stable(expr) {
+        return Ok(None);
+    }
+    eval(graph, &Row::new(), expr, params).map(Some)
+}
+
 pub(crate) use function::check_call_arity;
 pub(crate) use function::eval_function_with;
 use function::function;
 pub(crate) use function::is_row_unstable_node;
+use function::is_statement_unstable_node;
 pub(crate) use function::reads_entity_state;
 pub(crate) use function::substring_call;
 pub(crate) use predicates::plain_where_holds;

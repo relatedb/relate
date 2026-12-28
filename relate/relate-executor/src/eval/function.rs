@@ -34,7 +34,8 @@ mod vector;
 use implementation::{BuiltinImplementation, Form};
 use registry::{arity_rejection, lookup_builtin, BuiltinRow};
 pub(crate) use registry::{
-    is_row_unstable_node, reads_entity_state, unwrap_case_fold_expr, unwrap_rel_type_expr,
+    is_row_unstable_node, is_statement_unstable_node, reads_entity_state, unwrap_case_fold_expr,
+    unwrap_rel_type_expr,
 };
 
 /// `substring(vals[0], vals[1], vals[2])` through the builtin itself: the
@@ -447,6 +448,85 @@ mod tests {
         }
         assert!(!is_nondeterministic("datetime.fromepoch"));
         assert!(!is_nondeterministic("tostring"));
+    }
+
+    /// The row-state forms stay row-unstable through their own flag: the
+    /// classification they fed before the flag split is the same answer.
+    #[test]
+    fn row_state_forms_stay_nondeterministic() {
+        for name in ["file", "linenumber"] {
+            assert!(is_nondeterministic(name), "{name}");
+        }
+    }
+
+    /// ADR-1068's judge classification, pinned beside the row-stability
+    /// one it narrows. Every pin reads a registry or a declared fact,
+    /// never the classifier's own composition: the clock spellings'
+    /// mode column decides their stability, a row-state flag a
+    /// registration declares must reach the judge, and core's one
+    /// statement-volatile row plus the plain constructors — the spellings
+    /// no mode row covers — are pinned by name against live rows, as
+    /// core's own pin spells its row.
+    #[test]
+    fn statement_stability_splits_the_temporal_spellings_from_the_volatile() {
+        let call = |name: &str| Expr::Function {
+            name: relate_names::FunctionName::from(name),
+            distinct: false,
+            args: Vec::new(),
+        };
+        // The clock spellings: unstable exactly when the spelling's own
+        // mode column says realtime — the pinned mode is the registry's,
+        // never a hand list beside it.
+        for (spelling, _, mode) in relate_core::temporal::clock_spelling_rows() {
+            assert_eq!(
+                is_statement_unstable_node(&call(spelling)),
+                mode == relate_core::temporal::ClockMode::Realtime,
+                "{spelling}: unstable exactly when the mode is realtime"
+            );
+        }
+        // A row that declares row state is unstable: the flag a
+        // registration carries reaches the judge (`file()`/`linenumber()`
+        // today; a third row-state form joins this pin by being
+        // registered).
+        for row in builtins() {
+            if row.row_state {
+                assert!(
+                    is_statement_unstable_node(&call(row.name)),
+                    "{} reads the row's own state",
+                    row.name
+                );
+            }
+        }
+        // The judgment's purpose and core's one row, by name against live
+        // rows: the entropy names and `timestamp` are statement-volatile
+        // (core's determinism row spells them there alone), the plain
+        // temporal constructors — no mode row covers their spellings —
+        // are stable however spelled.
+        for (name, unstable) in [
+            ("rand", true),
+            ("randomUUID", true),
+            ("uuid", true),
+            ("timestamp", true),
+            ("date", false),
+            ("datetime", false),
+            ("localdatetime", false),
+            ("duration", false),
+        ] {
+            assert!(
+                lookup_builtin(name).is_some(),
+                "{name} must stay a registered row for this pin to guard it"
+            );
+            assert_eq!(
+                is_statement_unstable_node(&call(name)),
+                unstable,
+                "{name}: {}",
+                if unstable {
+                    "unstable within the statement"
+                } else {
+                    "stable within the statement"
+                }
+            );
+        }
     }
 
     #[test]
