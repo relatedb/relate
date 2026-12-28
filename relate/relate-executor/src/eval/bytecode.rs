@@ -567,7 +567,9 @@ impl PreparedBytecode<'_> {
         // The store's columnar path: the compiled program over the typed
         // columns, row groups pruned from their zone maps before any decode.
         // A decline (no store, an operation or key it does not answer) falls
-        // through to the row evaluator below.
+        // through to the row evaluator below. The arm is out of line, so this
+        // function — the store-off path's per-batch evaluator — keeps the
+        // store-free engine's body.
         if self.filter_cells(ctx, ids, mask)? {
             return Ok(());
         }
@@ -659,15 +661,12 @@ impl PreparedBytecode<'_> {
         Ok(())
     }
 
-    /// Resolve every row-invariant bound, then hand the program to the
-    /// attached store's columnar filter. A bound that raises while resolving
-    /// declines instead of surfacing: the row evaluator reads a bound only for
-    /// a row that reaches it, so raising here would move the error to a row
-    /// the program never evaluates (the lazy-const contract).
     /// The program's resolved row-invariant bounds, in the program's const
-    /// order — the operand the store's pushed fold reads. `Ok(None)` when a
-    /// bound does not resolve (a missing parameter): the fold declines, and the
-    /// row evaluator surfaces the same error the interpreter would.
+    /// order — the operand the store's pushed filter and fold read. `Ok(None)`
+    /// when a bound does not resolve (a missing parameter) or raises while
+    /// resolving: the store declines, and the row evaluator surfaces the same
+    /// error the interpreter would, at the row that reaches the bound (the
+    /// lazy-const contract).
     pub(crate) fn resolved_consts(&mut self, ctx: ExecCtx<'_>) -> Result<Option<Vec<Value>>> {
         let mut consts = Vec::with_capacity(self.code.consts.len());
         for idx in 0..self.code.consts.len() {
@@ -680,6 +679,12 @@ impl PreparedBytecode<'_> {
         Ok(Some(consts))
     }
 
+    /// Hand the program to the attached store's columnar filter over `ids`.
+    /// `Ok(false)` when no store serves the statement or a bound does not
+    /// resolve; the caller then runs the row evaluator below, exactly as the
+    /// store-free engine always has. Never inlined: the store arm must not
+    /// grow [`Self::eval_batch`], the store-off path's per-row function.
+    #[inline(never)]
     fn filter_cells(
         &mut self,
         ctx: ExecCtx<'_>,
@@ -689,15 +694,9 @@ impl PreparedBytecode<'_> {
         if ctx.graph.resolved_store().is_none() {
             return Ok(false);
         }
-        let mut consts = Vec::with_capacity(self.code.consts.len());
-        for idx in 0..self.code.consts.len() {
-            let const_idx = u16::try_from(idx).expect("the compiler's const index is a u16");
-            let value = match load_const(ctx, &self.code.consts, &mut self.consts, const_idx) {
-                Ok(value) => value.clone(),
-                Err(_) => return Ok(false),
-            };
-            consts.push(value);
-        }
+        let Some(consts) = self.resolved_consts(ctx)? else {
+            return Ok(false);
+        };
         ctx.graph.node_filter(ids, &self.code, &consts, mask)
     }
 }

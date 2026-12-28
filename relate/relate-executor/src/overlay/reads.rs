@@ -526,7 +526,10 @@ impl ExecGraph<'_> {
                     self.base
                         .point_batch_through(Some(store), ts, ids, kid, out)?;
                 }
-                _ => self.base.compact_prop_batch(ts, ids, kid, out),
+                // The compact records answer the chunk under one read guard,
+                // the key's record position carried from row to row — the
+                // store-off batch read the store-free engine always ran.
+                _ => self.base.point_batch_through(None, ts, ids, kid, out)?,
             }
             Ok(())
         });

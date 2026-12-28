@@ -637,6 +637,9 @@ fn grouped_count_rows(
         kid: None,
     }];
     let mut key_buf = vec![None; BATCH_ROWS];
+    // The group opener's reusable key scratch: the row loop refills it, so an
+    // existing group's probe allocates nothing.
+    let mut keys_buf: Vec<crate::group_key::GroupKey> = Vec::new();
     let mut visit = |_slot: u16, chunk: &[NodeId]| -> Result<ControlFlow<()>> {
         view.check_cancelled()?;
         crate::ctx::count_node_reads(chunk.len() as u64);
@@ -668,6 +671,7 @@ fn grouped_count_rows(
                     view,
                     &mut retained,
                     std::slice::from_ref(&value),
+                    &mut keys_buf,
                     1,
                     || vec![AggAccum::CountStar(0)],
                 )?;

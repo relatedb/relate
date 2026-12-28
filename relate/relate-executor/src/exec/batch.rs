@@ -706,8 +706,8 @@ fn compile_pred(
 /// through the store's canonical property accessor, without materializing
 /// `Arc<Node>` bindings (REL8-3252).
 fn scan_chunk(graph: &ExecGraph<'_>, plan: &BatchPlan<'_>, batch: &[NodeId]) -> Result<Chunk> {
-    let names: Vec<String> = plan.keys.iter().map(|(name, _)| name.to_string()).collect();
     if let Some(columns) = graph.node_scan_columns(&plan.keys, batch)? {
+        let names: Vec<String> = plan.keys.iter().map(|(name, _)| name.to_string()).collect();
         return Ok(Chunk::from_columns(&names, columns));
     }
     let mut scratch: Vec<Vec<Value>> = plan
@@ -720,6 +720,7 @@ fn scan_chunk(graph: &ExecGraph<'_>, plan: &BatchPlan<'_>, batch: &[NodeId]) -> 
             column.push(graph.node_prop_resolved(id, key)?.unwrap_or(Value::Null));
         }
     }
+    let names: Vec<String> = plan.keys.iter().map(|(name, _)| name.to_string()).collect();
     let columns: Vec<Column> = scratch.iter().map(|c| Column::from_values(c)).collect();
     Ok(Chunk::from_columns(&names, columns))
 }

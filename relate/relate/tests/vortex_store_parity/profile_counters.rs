@@ -136,6 +136,46 @@ fn profile_reports_the_store_pushdown_counters_and_the_engine_store_term() {
     let (off_metrics, _) = profile(&mut off_conn, COUNT);
     assert_eq!(total(&off_metrics, |m| m.store.fold_pushed), 0);
 
+    // The zero-hop scan filter: the count lane offers the scan's surviving
+    // batch to the store's pushed fold (or its pushed filter, when the fold
+    // declines), and the store-off statement takes the compact-record route —
+    // no store counter moves on any node.
+    const SCAN_FILTER: &str = "MATCH (n:N) WHERE n.i < 300 RETURN count(n) AS c";
+    let (scan_on_metrics, _) = profile(&mut on_conn, SCAN_FILTER);
+    assert!(
+        total(&scan_on_metrics, |m| m.store.filter_pushed)
+            + total(&scan_on_metrics, |m| m.store.fold_pushed)
+            > 0,
+        "the store answered the zero-hop scan filter: {scan_on_metrics:?}"
+    );
+    // The `NOT` spelling of the same scan filter: the store-off route is the
+    // row evaluator's batch path, and no store counter moves there either.
+    const SCAN_NOT: &str = "MATCH (n:N) WHERE NOT n.i = 300 RETURN count(n) AS c";
+    let (off_metrics, off_store) = profile(&mut off_conn, SCAN_NOT);
+    for counter in counters {
+        assert_eq!(
+            total(&off_metrics, counter),
+            0,
+            "the store-off NOT scan filter reports no store counter"
+        );
+    }
+    assert!(
+        off_store.is_none(),
+        "the store-off NOT scan filter charges no store working set"
+    );
+    let (off_metrics, off_store) = profile(&mut off_conn, SCAN_FILTER);
+    for counter in counters {
+        assert_eq!(
+            total(&off_metrics, counter),
+            0,
+            "the store-off scan filter reports no store counter"
+        );
+    }
+    assert!(
+        off_store.is_none(),
+        "the store-off scan filter charges no store working set"
+    );
+
     // ADR-0866: the fold's head `MATCH` reports the rows it matched or no
     // `Rows` at all — never a number the engine did not count.
     for metrics in on_metrics.iter().filter(|m| m.store.fold_pushed > 0) {
@@ -153,7 +193,7 @@ fn profile_reports_the_store_pushdown_counters_and_the_engine_store_term() {
             .map(|row| row.iter().map(ToString::to_string).collect())
             .collect()
     };
-    for statement in [FILTER, PROJECT, COUNT] {
+    for statement in [FILTER, PROJECT, COUNT, SCAN_FILTER, SCAN_NOT] {
         let off_rows = rows(&mut off_conn, statement);
         assert_eq!(
             rows(&mut on_conn, statement),
