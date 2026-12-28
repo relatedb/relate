@@ -123,51 +123,12 @@ fn checkpoint_kill(step: &Step) -> bool {
     matches!(step, Step::KillInCheckpoint { .. })
 }
 
-fn kill(step: &Step) -> bool {
-    matches!(
-        step,
-        Step::KillInCommit { .. } | Step::KillInCheckpoint { .. }
-    )
-}
-
 /// The engine's error text of the REL8-4151 cut route: a manifest the open
 /// cannot find beside a snapshot object it names.
 const CUT_DETAIL: &str = "manifest.json is missing but snapshot object";
 
 /// The confirmed defects. The list may only shrink.
-pub const DB_EXPECTED_FAILURES: [DbExpectedFailure; 2] = [
-    DbExpectedFailure {
-        ticket: "REL8-4150",
-        summary: "a store on a non-durable VFS recycles the WAL segment a recovery left closed without a dump, \
-                  so the next commit after a killed commit or checkpoint loses an acknowledged row on a plain reopen",
-        modes: &[Mode::Memory],
-        check: Check::NotPrefix,
-        sources: &[Source::Restart, Source::Kill, Source::LastStep],
-        cut: None,
-        enabled_by: |steps| then_writes(steps, kill),
-        witnesses: &[
-            (
-                Mode::Memory,
-                &[
-                    Step::Commit,
-                    Step::KillInCommit { after: 1 },
-                    Step::Commit,
-                    Step::Restart,
-                ],
-            ),
-            (
-                Mode::Memory,
-                &[
-                    Step::Commit,
-                    Step::KillInCheckpoint { after: 1 },
-                    Step::Commit,
-                    Step::Restart,
-                ],
-            ),
-        ],
-        rename_witnesses: &[],
-        parquet_only: false,
-    },
+pub const DB_EXPECTED_FAILURES: [DbExpectedFailure; 1] = [
     DbExpectedFailure {
         ticket: "REL8-4151",
         summary: "a checkpoint killed between its manifest rename and the directory sync leaves a rename the next \
@@ -230,10 +191,31 @@ pub const DB_EXPECTED_FAILURES: [DbExpectedFailure; 2] = [
 /// showed it — a killed commit or a relaxed-mode restart followed by a
 /// checkpoint and a commit — recover the whole prefix now that a reopen
 /// adopts the segment unsynced and a barrier covers every earlier unsynced
-/// segment first.
+/// segment first. And the retired recycle-only defect (REL8-4150): a store
+/// on a caller-supplied non-durable VFS dumps before it recycles, so a killed
+/// commit or checkpoint followed by a commit and a plain reopen keeps the
+/// acknowledged row.
 #[test]
 fn the_retired_reopen_barrier_witnesses_run_clean() {
     for (mode, steps) in [
+        (
+            Mode::Memory,
+            &[
+                Step::Commit,
+                Step::KillInCommit { after: 1 },
+                Step::Commit,
+                Step::Restart,
+            ][..],
+        ),
+        (
+            Mode::Memory,
+            &[
+                Step::Commit,
+                Step::KillInCheckpoint { after: 1 },
+                Step::Commit,
+                Step::Restart,
+            ][..],
+        ),
         (
             Mode::Full,
             &[
@@ -428,10 +410,20 @@ mod cut_route_tests {
 
     #[test]
     fn a_defect_without_a_cut_route_excuses_no_cut_finding() {
-        let other = DB_EXPECTED_FAILURES
-            .iter()
-            .find(|e| e.cut.is_none())
-            .expect("an entry without a cut route");
+        // No confirmed defect lacks a cut route now, so build the shape: an
+        // entry that excuses the same check and sources but names no route.
+        let other = DbExpectedFailure {
+            ticket: "none",
+            summary: "a defect with no power-cut route",
+            modes: &[Mode::Full, Mode::EverySecond, Mode::Snapshot],
+            check: Check::OpenFailed,
+            sources: &[Source::LastStep],
+            cut: None,
+            enabled_by: |_| true,
+            witnesses: &[],
+            rename_witnesses: &[],
+            parquet_only: false,
+        };
         let found = finding(Check::OpenFailed, Source::Cut, ROUTE_TEXT);
         assert!(!other.explains(Mode::Snapshot, witness(), &found));
     }

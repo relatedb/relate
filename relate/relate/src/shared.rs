@@ -399,8 +399,12 @@ impl Shared {
     ) -> Result<()> {
         let commit_ts = self.advance_allocators()?;
 
-        let due = checkpoint::rotate_if_due(&mut wal, self.resolved.durability_mode)
-            .map_err(|cause| self.poison(&cause))?;
+        let due = checkpoint::rotate_if_due(
+            &mut wal,
+            self.resolved.durability_mode,
+            self.store.is_private_memory(),
+        )
+        .map_err(|cause| self.poison(&cause))?;
         self.publish_data_state(wal.lsn, commit_ts);
         drop(wal);
         drop(publication);

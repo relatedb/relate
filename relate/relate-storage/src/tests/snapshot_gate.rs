@@ -164,6 +164,7 @@ fn unsupported_snapshot_without_wal_never_creates_wal_dir() {
         native_root: Some(root.clone()),
         wal_native: Some(wal.clone()),
         codec: TargetCodec::Json,
+        private_memory: false,
     };
     let err = open_store::<relate_executor::Graph>(&target)
         .err()

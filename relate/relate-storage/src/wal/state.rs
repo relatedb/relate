@@ -386,6 +386,26 @@ pub(super) struct CheckpointThresholds {
     pub(super) commits: u64,
 }
 
+impl CheckpointThresholds {
+    /// The rotation bounds: a private `:memory:` store rotates early because
+    /// its recycle-only checkpoints are O(1); every other store, durable VFS
+    /// or caller-supplied, dumps on a rotation and so rotates at the durable
+    /// bounds (ADR-1048).
+    pub(super) fn for_store(private_memory: bool) -> Self {
+        if private_memory {
+            Self {
+                bytes: super::MEMORY_CHECKPOINT_BYTES,
+                commits: super::MEMORY_CHECKPOINT_COMMITS,
+            }
+        } else {
+            Self {
+                bytes: super::CHECKPOINT_BYTES,
+                commits: super::CHECKPOINT_COMMITS,
+            }
+        }
+    }
+}
+
 impl WalState {
     pub(super) fn follow_source(&self) -> Result<FollowSource<'_>> {
         match self {
@@ -398,22 +418,11 @@ impl WalState {
         }
     }
 
-    pub(super) fn checkpoint_thresholds(&self) -> CheckpointThresholds {
-        let durable = match self {
+    pub(super) fn vfs_durable(&self) -> bool {
+        match self {
             Self::Writable(w) => w.source.vfs.durable(),
             Self::ReadOnly(ro) => ro.source.vfs.durable(),
             Self::Released => false,
-        };
-        if durable {
-            CheckpointThresholds {
-                bytes: super::CHECKPOINT_BYTES,
-                commits: super::CHECKPOINT_COMMITS,
-            }
-        } else {
-            CheckpointThresholds {
-                bytes: super::MEMORY_CHECKPOINT_BYTES,
-                commits: super::MEMORY_CHECKPOINT_COMMITS,
-            }
         }
     }
 

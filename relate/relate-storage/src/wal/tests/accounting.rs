@@ -22,37 +22,61 @@ fn append_fat(wal: &mut Wal, size: usize) {
 }
 
 #[test]
-fn a_non_durable_wal_is_due_a_checkpoint_at_256_commits_not_before() {
+fn a_private_memory_store_is_due_a_checkpoint_at_256_commits_not_before() {
     let mut wal = Wal::memory();
-    assert!(!wal.should_checkpoint(), "a fresh WAL owes nothing");
+    assert!(!wal.should_checkpoint_for(true), "a fresh WAL owes nothing");
     append_n(&mut wal, 255);
     assert!(
-        !wal.should_checkpoint(),
+        !wal.should_checkpoint_for(true),
         "255 tiny commits are below both bounds"
     );
     append_n(&mut wal, 1);
     assert_eq!(wal.commits, 256);
     assert!(
-        wal.should_checkpoint(),
+        wal.should_checkpoint_for(true),
         "the 256th commit reaches the commit bound alone"
     );
 }
 
 #[test]
-fn a_non_durable_wal_is_due_a_checkpoint_by_bytes_alone_at_256_kib() {
+fn a_caller_supplied_non_durable_wal_keeps_the_durable_bounds() {
+    let mut wal = Wal::open(Arc::new(MemoryVfs::new()), "wal", 0).unwrap();
+    append_n(&mut wal, 256);
+    assert!(
+        !wal.should_checkpoint_for(false),
+        "a store that dumps on rotation rotates at the durable bounds, not every 256 commits"
+    );
+    assert!(
+        wal.should_checkpoint_for(true),
+        "the same WAL asked as a private :memory: store is due at 256 commits"
+    );
+}
+
+#[test]
+fn a_bare_non_durable_handle_keeps_the_memory_bounds() {
+    let mut wal = Wal::memory();
+    append_n(&mut wal, 256);
+    assert!(
+        wal.should_checkpoint(),
+        "a bare non-durable handle rotates at 256 commits"
+    );
+}
+
+#[test]
+fn a_private_memory_store_is_due_a_checkpoint_by_bytes_alone_at_256_kib() {
     let mut wal = Wal::memory();
     append_fat(&mut wal, 100 * 1024);
     assert!(
-        wal.bytes < 256 * 1024 && !wal.should_checkpoint(),
+        wal.bytes < 256 * 1024 && !wal.should_checkpoint_for(true),
         "100 KiB in one commit is below the bound"
     );
     append_fat(&mut wal, 100 * 1024);
-    assert!(wal.bytes < 256 * 1024 && !wal.should_checkpoint());
+    assert!(wal.bytes < 256 * 1024 && !wal.should_checkpoint_for(true));
     append_fat(&mut wal, 100 * 1024);
     assert!(wal.bytes >= 256 * 1024, "{} bytes", wal.bytes);
     assert_eq!(wal.commits, 3);
     assert!(
-        wal.should_checkpoint(),
+        wal.should_checkpoint_for(true),
         "the byte bound alone makes a checkpoint due"
     );
 }

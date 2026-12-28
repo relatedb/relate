@@ -23,9 +23,10 @@ pub use crate::version::wal::CURRENT_MAGIC as MAGIC;
 pub use crate::version::wal::ONTOLOGY_MAGIC;
 pub const CHECKPOINT_BYTES: u64 = 64 * 1024 * 1024;
 pub const CHECKPOINT_COMMITS: u64 = 10_000;
-/// Rotation thresholds for a non-durable (`MemoryVfs`) WAL: every WAL byte
-/// sits in process RAM (and grows WASM linear memory monotonically), and
-/// recycle-only checkpoints drop closed segments in O(1) without a dump.
+/// Rotation thresholds for a private `:memory:` store's WAL: every WAL byte
+/// sits in process RAM (and grows WASM linear memory monotonically), and a
+/// private `:memory:` store's recycle-only checkpoints drop closed segments
+/// in O(1) without a dump.
 pub(crate) const MEMORY_CHECKPOINT_BYTES: u64 = 256 * 1024;
 pub(crate) const MEMORY_CHECKPOINT_COMMITS: u64 = 256;
 
@@ -505,8 +506,20 @@ impl Wal {
         Ok(())
     }
 
+    /// Whether the WAL crossed its rotation bound for a bare handle: the
+    /// small memory bounds on a non-durable VFS, the durable bounds
+    /// otherwise. A store that knows its ownership asks
+    /// [`should_checkpoint_for`](Self::should_checkpoint_for) instead.
     pub fn should_checkpoint(&self) -> bool {
-        let thresholds = self.state.checkpoint_thresholds();
+        self.should_checkpoint_for(!self.state.vfs_durable())
+    }
+
+    /// Whether the WAL crossed its rotation bound. `private_memory` is the
+    /// store's own fact (`StoreTarget::is_private_memory`): only a private
+    /// `:memory:` store rotates at the small memory bounds; a caller-supplied
+    /// VFS dumps on rotation and keeps the durable bounds (ADR-1048).
+    pub fn should_checkpoint_for(&self, private_memory: bool) -> bool {
+        let thresholds = state::CheckpointThresholds::for_store(private_memory);
         self.bytes >= thresholds.bytes || self.commits >= thresholds.commits
     }
 
