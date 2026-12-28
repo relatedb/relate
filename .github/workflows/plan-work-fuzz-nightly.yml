@@ -200,7 +200,7 @@ jobs:
           if-no-files-found: error
 
   open-fuzz:
-    name: open fuzz (${{ matrix.target }})
+    name: open fuzz (${{ matrix.leg || matrix.target }})
     needs: open-fuzz-build
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -217,11 +217,18 @@ jobs:
           - { target: graph_json, seconds: 300, seeded: false }
           - { target: relate_yaml, seconds: 300, seeded: false }
           - { target: vault_md, seconds: 300, seeded: false }
-          - { target: seeded_defect, seconds: 60, seeded: true }
+          # The seeded target has two defects and libFuzzer stops at the first
+          # crash it reaches, so each defect gets its own leg with only its own
+          # seed, and each leg must print its own message: the two together
+          # prove both every night.
+          - { target: seeded_defect, leg: seeded_defect_oom, seconds: 60, seeded: true, seed: OOMxxxx, expect: "memory bound exceeded" }
+          - { target: seeded_defect, leg: seeded_defect_panic, seconds: 60, seeded: true, seed: PANxxxx, expect: "seeded defect reached" }
     env:
       TARGET: ${{ matrix.target }}
       BUDGET_S: ${{ matrix.seconds }}
       SEEDED: ${{ matrix.seeded }}
+      SEED: ${{ matrix.seed }}
+      EXPECT: ${{ matrix.expect }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -249,8 +256,8 @@ jobs:
           chmod +x open-fuzz-bin/*
           mkdir -p "open-fuzz-corpus/$TARGET" artifacts
           if [ "$SEEDED" = "true" ]; then
-            printf 'OOMxxxx' > "open-fuzz-corpus/$TARGET/oom"
-            printf 'PANxxxx' > "open-fuzz-corpus/$TARGET/pan"
+            rm -f "open-fuzz-corpus/$TARGET"/*
+            printf '%s' "$SEED" > "open-fuzz-corpus/$TARGET/seed"
             seeds=""
           else
             relate/relate/fuzz/seeds.sh "$PWD/seeds" > /dev/null
@@ -266,11 +273,11 @@ jobs:
             exit 124
           fi
           if [ "$SEEDED" = "true" ]; then
-            if [ "$status" -ne 0 ] && grep -qE "seeded defect reached|memory bound exceeded" fuzz.log; then
-              echo "The fuzzer found the seeded defect."
+            if [ "$status" -ne 0 ] && grep -qF "$EXPECT" fuzz.log; then
+              echo "The fuzzer found the seeded defect ($EXPECT)."
               exit 0
             fi
-            echo "::error::the fuzzer did not find the seeded defect within ${BUDGET_S} s (exit $status)"
+            echo "::error::the fuzzer did not find the seeded defect '$EXPECT' within ${BUDGET_S} s (exit $status)"
             exit 1
           fi
           exit "$status"

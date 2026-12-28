@@ -12,7 +12,7 @@ read-only, seeded from the golden stores in `testdata/stores`:
 | `graph_json` | `graph.json` of the `json` golden dir | `open_read_only` |
 | `relate_yaml` | `relate.yaml` added to the `parquet` dir | `open_read_only` |
 | `vault_md` | `Tail/one.md` of the `markdown` vault | `open_read_only` |
-| `seeded_defect` | test-only: `PAN...` panics, `OOM...` holds one allocation just above the bound | proves the lane sees both |
+| `seeded_defect` | test-only: `PAN...` panics, `OOM...` holds one allocation just above the bound | proves the lane sees both: the nightly runs one leg per defect, each with only its own seed |
 
 A finding is a panic, a hang (`-timeout=30`), or live heap above
 **64 x the input length + 32 MiB** (`BOUND_FACTOR`, `BOUND_FLOOR` in

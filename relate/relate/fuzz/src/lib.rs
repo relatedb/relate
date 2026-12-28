@@ -164,18 +164,40 @@ fn golden() -> PathBuf {
         })
 }
 
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+/// Run an I/O step, repeating it when the call was interrupted by a signal
+/// (`EINTR`): an interrupted copy of the golden set is the harness failing,
+/// not a finding in the store the target opens (it reddened a nightly run).
+/// Bounded, so a step that is interrupted forever still ends in an error.
+fn retry_interrupted<T>(mut step: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    const ATTEMPTS: usize = 16;
+    let mut attempt = 1;
+    loop {
+        match step() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted && attempt < ATTEMPTS => attempt += 1,
+            done => return done,
+        }
+    }
+}
+
+/// One pass over the tree. It is idempotent (directories are created if
+/// missing, files are overwritten), so the whole pass is the unit that is
+/// repeated after an interruption, wherever in it the signal landed.
+fn copy_tree_once(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let dest = to.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            copy_tree(&entry.path(), &dest)?;
+            copy_tree_once(&entry.path(), &dest)?;
         } else {
             fs::copy(entry.path(), dest)?;
         }
     }
     Ok(())
+}
+
+fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    retry_interrupted(|| copy_tree_once(from, to))
 }
 
 /// A scratch copy of one golden directory, removed on drop (also on unwind).
@@ -263,4 +285,39 @@ pub fn open_bundle(bytes: &[u8]) {
     exercise(bytes.len(), || {
         relate::Database::open_bundle_bytes(bytes, relate::OpenOptions::default())
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_interrupted_step_is_repeated_and_any_other_error_is_returned() {
+        let mut calls = 0;
+        let out = retry_interrupted(|| {
+            calls += 1;
+            if calls < 3 {
+                Err(io::Error::from(io::ErrorKind::Interrupted))
+            } else {
+                Ok(calls)
+            }
+        });
+        assert_eq!(out.unwrap(), 3);
+
+        let mut calls = 0;
+        let out: io::Result<()> = retry_interrupted(|| {
+            calls += 1;
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        });
+        assert_eq!(out.unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(calls, 1, "a real error is not retried");
+
+        let out: io::Result<()> =
+            retry_interrupted(|| Err(io::Error::from(io::ErrorKind::Interrupted)));
+        assert_eq!(
+            out.unwrap_err().kind(),
+            io::ErrorKind::Interrupted,
+            "bounded"
+        );
+    }
 }
