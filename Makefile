@@ -380,7 +380,10 @@ MEMORY_SHAPE_ARGS = --uri $(URI_MEMORY_SHAPE) --logical-mb $(LOGICAL_MB) --attri
 # Logical size is per filled shape (1024×1024 bytes). At 32 MB, unindexed
 # dense-ring RSS is about 1.3 GB, so the container default matches the other
 # suites. A larger LOGICAL_MB needs a higher MEMORY_SHAPE_MEMORY.
-LOGICAL_MB ?= 32
+# The indexed leg (ADR-1062) fills the same shapes to the same counts but holds three
+# indexes per node: on 120k flat nodes they pass the 32 MB engine ceiling (the fill stopped
+# at 76k nodes), so that leg runs under a 64 MB ceiling and keeps its own envelope.
+LOGICAL_MB ?= $(if $(filter indexed,$(MEMORY_SHAPE_LEG)),64,32)
 MEMORY_SHAPE_MEMORY ?= 2g
 # Integer properties on every node. The first is `id`.
 ATTRIBUTES ?= 1
