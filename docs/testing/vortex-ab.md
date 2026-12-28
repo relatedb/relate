@@ -12,11 +12,12 @@ The protocol is paired and alternating:
 1. **Build once.** One release `relate` CLI with the `vortex-store` and
    `parquet` features.
 2. **One checkpoint.** A parquet-wide checkpoint of `:Item` nodes carrying one
-   promoted `key` and a second `grp` property, each node with a self-loop
-   `:NEXT` relationship (2,000,000 nodes with an Int key by default). The
-   node and relationship row counts are validated against the request before
-   any run; the checkpoint is cached under `$TMPDIR` and regenerated only when
-   the node count or key kind changes.
+   promoted `key`, a second `grp` property and a string-heavy promoted `tag`
+   (about 60 bytes per row), each node with a self-loop `:NEXT` relationship
+   (2,000,000 nodes with an Int key by default). The node and relationship row
+   counts, and the `tag` column's presence on every row, are validated
+   against the request before any run; the checkpoint is cached under
+   `$TMPDIR` and regenerated only when the node count or key kind changes.
 3. **Seven runs per arm, alternating.** Run 1 opens the store-off copy, then
    the store-on copy; run 2 does the same, through run 7. Every run gets its
    **own fresh copy** of the checkpoint, so no run sees a sibling's lock
@@ -31,8 +32,19 @@ The protocol is paired and alternating:
    `execute_ms` from the CLI's `--timings` output across the seven runs (the
    single-read probes carry one sample per id). Each arm's nearest-rank median
    is the figure the report's plain ratio is taken between.
-6. **Store-side read counters.** After the ratio table, one store-on run per
-   probe reads the CLI's `vortex-counters {json}` stderr line
+6. **Peak RSS per probe.** Every probe process runs under `time(1)` when the
+   host has one with peak-RSS output (GNU `-v` on Linux, BSD `-l` on macOS;
+   `VORTEX_AB_TIME` names another binary). Each arm's median maximum resident
+   set is one row per probe, and a verdict line says whether the second arm
+   stayed at or below the first on every probe. The `tag` column makes the
+   comparison measure string memory, not per-node integers.
+7. **`agg_count_where` CPU over wall.** After the RSS table, one process per
+   arm runs 100 copies of the `agg_count_where` statement on a fresh copy,
+   timed by the same `time(1)`: CPU seconds (user+sys) divided by the
+   process's wall seconds, with the store-on verdict against **1.5** — the
+   pushed fold is expected to keep more than one core busy.
+8. **Store-side read counters.** After the resource tables, one store-on run
+   per probe reads the CLI's `vortex-counters {json}` stderr line
    (`RELATE_VORTEX_COUNTERS=1`): leaf-cache hits/misses/evictions, chunk
    decodes, and single cells served by the cursor versus a typed decode.
 
@@ -83,6 +95,10 @@ A **string** key carries no `agg_avg_prop`: the aggregate raises over
 strings, so that probe is skipped for the kind rather than aborting the run.
 `ORDER BY`/`LIMIT` keep every capped result a deterministic row set.
 
+The `agg_count_where` statement is also repeated 100 times into one fixture
+file for the CPU-over-wall measurement; that loop file is not a probe and
+never enters the ratio or RSS tables.
+
 ## Judging a run
 
 The judgment is the **plain ratio** of the two medians, against a **per-class
@@ -102,11 +118,18 @@ ratio is read beside the absolute cost it scales. The store-on run prints its
 store-side read counters per probe (leaf-cache hits/misses/evictions, chunk
 decodes, cursor-served vs typed-decoded single cells) after the ratio table.
 
-Both are reporting rules, not gates (the sqlite-gate rule): a `slow` row never
-changes the exit status. The script exits non-zero only on something it cannot
-read back — a failed open, or a probe pass whose `--timings` line count does
-not match its statements (a silently short distribution would make the median
-a lie).
+The resource rows are read the same way: a probe's peak RSS `pass` means the
+second arm stayed at or below the first on the same checkpoint (`over`
+otherwise, and the verdict line names every probe over), and the
+`agg_count_where` store-on `cpu/wall` `pass` means user+sys over wall reached
+1.5.
+
+All of these are reporting rules, not gates (the sqlite-gate rule): a `slow`
+row or an `over` RSS row never changes the exit status. The script exits
+non-zero only on something it cannot read back — a failed open, a probe pass
+whose `--timings` line count does not match its statements (a silently short
+distribution would make the median a lie), or a detected `time(1)` whose
+stats went missing.
 
 ## Running it
 
@@ -160,6 +183,7 @@ arms never share cargo artifacts; a fresh export is a full release build.
 | `CARGO_TARGET_DIR` | cargo's build output; the CLI is read from `<CARGO_TARGET_DIR>/release/relate` (default `<repo>/target`) |
 | `VORTEX_AB_MAIN_TARGET` | the `--against-main` ref build's cargo target dir (default `$TMPDIR/relate-vortex-ab/target-<ref>`) |
 | `VORTEX_AB_PROC_LOADAVG` | the load-average file the `sysctl` probe falls back to (default `/proc/loadavg`) |
+| `VORTEX_AB_TIME` | the `time(1)` binary probed for peak-RSS and CPU output (default `/usr/bin/time`); without `-v` or `-l` output the RSS and CPU/wall sections print a skip line |
 
 ## Output
 
@@ -182,15 +206,34 @@ order_asc          sort_key         1.10     8.1000     8.3000    7.9000    8.00
 Absolute `execute_ms` is the raw per-statement cost; the ratio is that cost
 scaled. The ratio is read against the class's bar: `store-on ÷ store-off`
 against 1.10 (1.30 for `scattered_single`), and `off ÷ main` against 1.05 under
-`--against-main`. The stderr stream carries the per-run 1-minute load stamps, a
-closing `load warnings: N run(s) above 13` (or `none`), and — after the ratio
-table — the store-on read counters per probe:
+`--against-main`. After the ratio table, stdout carries the peak-RSS rows
+(median of the runs, kB) and their verdict line, then the CPU-over-wall rows
+and verdict, then the store-on read counters:
+
+```
+vortex-ab: peak RSS of the engine process per probe (median of 7 runs, kB)
+probe                 off_rss_kb    on_rss_kb   ratio verdict
+point_scattered            93184        88640   0.951 pass
+whole_node                 99072        91216   0.921 pass
+...
+vortex-ab: RSS verdict: store-on <= store-off on 38/38 probes
+vortex-ab: agg_count_where CPU over wall (user+sys / wall, 100 statements per process)
+arm           cpu_s   wall_s  cpu/wall
+store-off     0.610    0.640     0.953
+store-on      0.870    0.410     2.122
+vortex-ab: agg_count_where store-on cpu/wall: 2.122 (bar 1.5: pass)
+```
+
+The counters table (one store-on run per probe):
 
 ```
 probe                   hits   misses   evicts  decodes   cursor  decoded
 point_scattered           84      116        9      116      113       87
 batch_in_1000             16        3        0        3     1016        0
 ```
+
+The stderr stream carries the per-run 1-minute load stamps and a closing
+`load warnings: N run(s) above 13` (or `none`).
 
 A ratio is only meaningful on the same host in one invocation; absolute
 numbers are host-class properties.

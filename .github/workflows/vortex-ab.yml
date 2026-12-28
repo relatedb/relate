@@ -12,6 +12,15 @@
 # predicate + group by a property), store-off versus store-on, reported as ns
 # per node.
 #
+# The harness also reports the resource side of the same probe runs, from the
+# same checkpoint (every row carries a string-heavy promoted `tag` column):
+# the engine process's peak RSS per probe (`/usr/bin/time -v`), store-on
+# versus store-off, with a verdict line on whether store-on stays at or below
+# store-off; and the `agg_count_where` statement loop's CPU seconds (user+sys)
+# over wall seconds, with the store-on verdict against 1.5. Both land in the
+# report artifact and in the summary's "Resource verdicts" block; a runner
+# without peak-RSS `time(1)` output prints a skip line instead.
+#
 # Why per PR: the store's numbers move with the executor/read paths it fronts,
 # so a regression is only visible in the same change that introduces it — a
 # nightly on main reports a delta after the fact. The lane triggers only on the
@@ -308,6 +317,26 @@ jobs:
 
           emit_table "Paired A/B — store-off vs store-on (\`--paired\`)" "$OUT/paired/report.txt" "$PAIRED_OUTCOME"
           emit_table "Store-off parity against main (\`--paired --against-main\`)" "$OUT/against-main/report.txt" "$AGAINST_MAIN_OUTCOME"
+
+          # The two resource numbers by themselves, read from the paired
+          # report whether or not that step concluded success (the report is
+          # written as it runs): the per-probe peak RSS table with its
+          # store-on <= store-off verdict, and the agg_count_where CPU over
+          # wall table with its store-on verdict against 1.5. They are also
+          # inside the paired table above when that step succeeded.
+          {
+            echo "#### Resource verdicts — peak RSS, agg_count_where CPU over wall"
+            echo
+            resource_lines="$(sed -n '/^vortex-ab: peak RSS .*per probe/,/^vortex-ab: agg_count_where .* cpu\/wall: /p' "$OUT/paired/report.txt" 2>/dev/null || true)"
+            if [ -n "$resource_lines" ]; then
+              echo '```'
+              printf '%s\n' "$resource_lines"
+              echo '```'
+            else
+              echo "_No resource verdicts in the paired report (step outcome: \`$PAIRED_OUTCOME\`) — see the run log._"
+            fi
+            echo
+          } >>"$summary"
 
           # The probe step always leaves a report (the table, or one skip line
           # naming why); print it and, when the step itself failed, say so.

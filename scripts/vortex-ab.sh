@@ -25,7 +25,20 @@
 # every class. A ratio beyond its bar is printed as `slow`, never a nonzero
 # exit — reporting only (the sqlite-gate rule). The run fails only on what it
 # cannot read back: a failed open, a probe pass whose `--timings` line count
-# misses its statements.
+# misses its statements, or a detected time(1) whose stats went missing.
+#
+# The report also carries the resource side of the same probe runs. Every
+# probe process is wrapped in `time(1)` when the host has one with peak-RSS
+# output, and after the ratio table one row per probe prints both arms'
+# median peak RSS (the engine process's maximum resident set) on the same
+# checkpoint, closing with a verdict line on whether the second arm stays at
+# or below the first. Every checkpoint row carries a string-heavy promoted
+# `tag` column, so that comparison measures string memory, not per-node
+# integers. After it, the `agg_count_where` statement loop's CPU seconds
+# (getrusage user+sys, as `time(1)` reports them) over the process's wall
+# seconds prints per arm, with the store-on verdict against 1.5 — the pushed
+# fold is expected to keep more than one core busy. Both are reported, never
+# gates.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -37,6 +50,8 @@ KEY=key
 MAIN_REF=
 PROC_LOADAVG=${VORTEX_AB_PROC_LOADAVG:-/proc/loadavg}
 LOAD_FLAG=13
+TIME_BIN=${VORTEX_AB_TIME:-/usr/bin/time}
+CPU_WALL_REPEATS=100
 
 # The probes the report carries, in report order, grouped by the class the
 # read belongs to (the report prints the class and that class's bar beside
@@ -74,6 +89,14 @@ beside their verdicts. The store-on run also prints its store-side read
 counters per probe (leaf-cache hits/misses/evictions, chunk decodes, cursor vs
 decoded single cells).
 
+The report also carries the resource side of the same runs: per probe, both
+arms' median peak RSS of the engine process (time(1), on the same
+checkpoint) and a verdict line on whether the second arm stays at or below
+the first; then the agg_count_where statement loop's CPU seconds (user+sys)
+over wall seconds per arm, with the store-on verdict against 1.5. Every
+checkpoint row carries a string-heavy promoted `tag` column, so the RSS
+comparison measures string memory too.
+
 --against-main runs the store-off parity A/B instead: this branch's CLI with
 the store off against the CLI built from REF (default origin/main), the same
 runs per arm over the same checkpoint, one row per probe (branch / main). The
@@ -103,6 +126,10 @@ env:
                           $TMPDIR/relate-vortex-ab by default
   VORTEX_AB_PROC_LOADAVG  the load-average file the sysctl probe falls back
                           to (default /proc/loadavg)
+  VORTEX_AB_TIME          the time(1) binary probed for peak RSS and CPU
+                          output (default /usr/bin/time); without `-v` or
+                          `-l` output the RSS and CPU/wall sections print a
+                          skip line
 EOF
 }
 
@@ -201,6 +228,71 @@ load_high() { # $1 = the run's 1-minute load average
 	awk -v observed="$1" -v flag="$LOAD_FLAG" 'BEGIN { exit !(observed + 0 > flag + 0) }'
 }
 
+# The time(1) flavor carrying the engine process's peak RSS and CPU: GNU `-v`
+# prints `Maximum resident set size (kbytes)`, BSD `-l` prints `maximum
+# resident set size` in bytes. Decided on observed output like the load
+# source, so a host with neither leaves the RSS and CPU/wall sections as
+# printed skip lines instead of a 127 misread as a failed probe.
+# `scripts/load-perf.sh` probes the same three states; its extractors are
+# private to its own `-o` round files, so the probe shape and the labels are
+# the shared contract.
+TIME_ARGS=()
+if command -v "$TIME_BIN" >/dev/null 2>&1; then
+	if "$TIME_BIN" -v true 2>&1 | grep -q 'Maximum resident set size'; then
+		TIME_ARGS=("$TIME_BIN" -v)
+	elif "$TIME_BIN" -l true 2>&1 | grep -q 'maximum resident set size'; then
+		TIME_ARGS=("$TIME_BIN" -l)
+	fi
+fi
+if [ ${#TIME_ARGS[@]} -eq 0 ]; then
+	printf 'vortex-ab: %s carries no peak-RSS output (-v or -l); the RSS and CPU/wall sections will print a skip line\n' \
+		"$TIME_BIN" >&2
+fi
+
+# One run's time(1) stats from its stderr capture: "rss_kb user_s sys_s
+# wall_s" on one line, exit 1 when the flavor's labels are absent. GNU's
+# elapsed is h:mm:ss.cc (fields fold left-to-right); BSD's is the `R real U
+# user S sys` summary line, selected on its field shape so a command's own
+# stderr cannot counterfeit it.
+time_stats() { # $1 = the run's stderr capture
+	python3 - "$1" <<'PY'
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
+    text = handle.read()
+
+
+def gnu(label):
+    found = re.findall(r"^\s*%s(?: \([^)]*\))?: (.*)$" % re.escape(label), text, re.M)
+    return found[-1].strip() if found else None
+
+
+def seconds(value):
+    total = 0.0
+    for field in value.split(":"):
+        total = total * 60 + float(field)
+    return total
+
+
+rss = gnu("Maximum resident set size")
+user = gnu("User time (seconds)")
+sys_time = gnu("System time (seconds)")
+wall = gnu("Elapsed (wall clock) time")
+if None not in (rss, user, sys_time, wall):
+    print(f"{int(rss)} {float(user):.3f} {float(sys_time):.3f} {seconds(wall):.3f}")
+    sys.exit(0)
+
+summary = re.findall(r"^\s*([0-9.]+) real\s+([0-9.]+) user\s+([0-9.]+) sys\s*$", text, re.M)
+rss = re.findall(r"^\s*([0-9]+)\s+maximum resident set size\s*$", text, re.M)
+if summary and rss:
+    real, user, sys_time = summary[-1]
+    print(f"{int(rss[-1]) // 1024} {float(user):.3f} {float(sys_time):.3f} {float(real):.3f}")
+    sys.exit(0)
+sys.exit(1)
+PY
+}
+
 TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/target}
 case "$TARGET_DIR" in
 	/*) ;;
@@ -258,14 +350,16 @@ if [ -n "$MAIN_REF" ]; then
 fi
 
 CACHE=$CACHE_ROOT/checkpoint-$NODES-$KEY_KIND
-STAMP="nodes=$NODES kind=$KEY_KIND key=$KEY grp=grp rel=NEXT"
+STAMP="nodes=$NODES kind=$KEY_KIND key=$KEY grp=grp tag=str rel=NEXT"
 
-# One node row per id, every row carrying the promoted key and a second
-# (int) property plus a self-loop `:NEXT` relationship: parquet-wide promotion
-# (ADR-0534) derives the p_<key> and p_grp columns from exactly this shape,
-# the second property backs the two-key AND probe, and the self-loop backs the
-# expand-then-property read without changing the node count.
-STMT="UNWIND range(0, $((NODES - 1))) AS i CREATE (n:Item {$KEY: $VALUE, grp: i % 4})-[:NEXT]->(n)"
+# One node row per id, every row carrying the promoted key, an int property, a
+# string-heavy `tag` (each about 60 bytes, so the RSS comparison measures
+# string memory on every row, not per-node integers) and a self-loop `:NEXT`
+# relationship: parquet-wide promotion (ADR-0534) derives the p_<key>, p_grp
+# and p_tag columns from exactly this shape, the int property backs the
+# two-key AND probe, and the self-loop backs the expand-then-property read
+# without changing the node count.
+STMT="UNWIND range(0, $((NODES - 1))) AS i CREATE (n:Item {$KEY: $VALUE, grp: i % 4, tag: 'item-' + toString(i) + '-' + toString(i * 7919) + '-the-quick-brown-fox-jumps-over-the-lazy-dog'})-[:NEXT]->(n)"
 
 # The checkpoint's rows and parts are the promise the A/B rests on: a store
 # over a truncated, relationship-less or non-parquet checkpoint would measure
@@ -294,6 +388,15 @@ if not rels:
 if sum(part["rows"] for part in rels) != nodes:
     sys.exit("vortex-ab: the checkpoint's relationship rows do not match its nodes")
 PY
+	# The string-heavy `tag` column is the RSS comparison's premise: a
+	# checkpoint generated without it would pass the row counts above and
+	# measure integer memory only.
+	local tag_count
+	tag_count=$(env -u RELATE_PREVIEW "$BIN" query \
+		'MATCH (n:Item) RETURN count(n.tag) AS c' --database "$1" --read-only --jsonl \
+		| sed -n 's/^{"c":\([0-9][0-9]*\)}$/\1/p' | head -n 1)
+	[ "$tag_count" = "$NODES" ] \
+		|| die "the checkpoint's string-heavy tag column is not on every row (count '${tag_count:-?}', expected $NODES)"
 }
 
 gen_tmp=
@@ -453,6 +556,13 @@ write_fixtures() { # $1 = the fixture directory
 				;;
 		esac
 	done
+	# The CPU-over-wall loop: the `agg_count_where` statement repeated, so the
+	# process's wall clock covers the statement loop instead of one call's
+	# startup. It is not a probe; only `cpu_wall_report` reads it.
+	: >"$dir/agg_count_where_loop.cypher"
+	for _ in $(seq 1 "$CPU_WALL_REPEATS"); do
+		cat "$dir/agg_count_where.cypher" >>"$dir/agg_count_where_loop.cypher"
+	done
 	# The group probes: the expression-operand grouping aggregate (sum(id(n))
 	# is the operand the pushed fold declines), and the three grouping keys the
 	# store's parts cannot answer — the node label, the id, and an arithmetic
@@ -495,16 +605,30 @@ arm_flag() {
 # A probe's per-statement execute times from its own process, one value per
 # line: stdin carries the statement file, and every statement's `--timings`
 # line is one sample. A failed pass and a pass whose line count misses the
-# fixture are both refusals, never a silently short distribution.
+# fixture are both refusals, never a silently short distribution. The one
+# process also carries the arm's peak RSS sample, read from the same `time(1)`
+# capture that timed it, when the host has a time(1) with peak-RSS output.
 probe_samples() { # $1 = checkpoint copy, $2 = off|on|main, $3 = run, $4 = probe
-	local out="$RUNS_DIR/$2-$3-$4.jsonl" err="$RUNS_DIR/$2-$3-$4.err" flag bin
+	local out="$RUNS_DIR/$2-$3-$4.jsonl" err="$RUNS_DIR/$2-$3-$4.err" flag bin stats cmd
 	flag=$(arm_flag "$2")
 	bin=$(arm_bin "$2")
-	if ! env -u RELATE_PREVIEW "$bin" query --database "$1" --read-only \
-		$flag --jsonl --timings \
-		<"$RUNS_DIR/fixtures/$4.cypher" >"$out" 2>"$err"; then
+	cmd=(env -u RELATE_PREVIEW)
+	if [ ${#TIME_ARGS[@]} -gt 0 ]; then
+		cmd+=("${TIME_ARGS[@]}")
+	fi
+	cmd+=("$bin" query --database "$1" --read-only)
+	if [ -n "$flag" ]; then
+		cmd+=("$flag")
+	fi
+	cmd+=(--jsonl --timings)
+	if ! "${cmd[@]}" <"$RUNS_DIR/fixtures/$4.cypher" >"$out" 2>"$err"; then
 		sed -n '1,20p' "$out" "$err" >&2
 		die "store-$2 run $3 probe $4 failed"
+	fi
+	if [ ${#TIME_ARGS[@]} -gt 0 ]; then
+		stats=$(time_stats "$err") \
+			|| die "store-$2 run $3 probe $4: no time(1) stats in $err"
+		printf '%s\n' "$stats" | awk '{ print $1 }' >>"$RUNS_DIR/rss-$4-$2"
 	fi
 	local values count expected
 	values=$(python3 - "$out" <<'PY'
@@ -570,6 +694,9 @@ median() { # $1 = probe, $2 = off|on|main -> median execute time, ms
 }
 minimum() { # $1 = probe, $2 = off|on|main -> fastest execute time, ms
 	percentile 0 <"$RUNS_DIR/samples-$1-$2"
+}
+rss_median() { # $1 = probe, $2 = off|on|main -> median peak RSS, kB
+	percentile 50 <"$RUNS_DIR/rss-$1-$2"
 }
 
 # The class a probe belongs to — the report prints it, and the class picks the
@@ -681,6 +808,119 @@ PY
 	done
 }
 
+arm_label() { # $1 = off|on|main -> the report's column name for the arm
+	case "$1" in
+		off) printf 'store-off' ;;
+		on) printf 'store-on' ;;
+		main) printf 'main-ref' ;;
+	esac
+}
+
+# `second <= first` on the peak RSS, with the plain ratio.
+rss_verdict() { # $1 = first kB, $2 = second kB
+	awk -v a="$1" -v b="$2" 'BEGIN {
+		if (a + 0 == 0) { print "0.000 over"; exit }
+		r = b / a
+		printf "%.3f %s", r, (b + 0 <= a + 0) ? "pass" : "over"
+	}'
+}
+
+# The engine process's peak RSS per probe, the median of the runs, both arms
+# on the same checkpoint: the second arm should not carry more resident memory
+# than the first over the same rows. One row per probe plus a verdict line
+# naming how many probes the second arm stays at or below the first on.
+rss_report() { # $1 = first arm, $2 = second arm
+	if [ ${#TIME_ARGS[@]} -eq 0 ]; then
+		printf 'vortex-ab: peak-RSS report skipped: %s has no -v or -l output\n' "$TIME_BIN"
+		return
+	fi
+	printf 'vortex-ab: peak RSS of the engine process per probe (median of %s runs, kB)\n' "$RUNS"
+	printf '%-18s %12s %12s %7s %s\n' probe "${1}_rss_kb" "${2}_rss_kb" ratio verdict
+	local probe first second row ratio verdict at_or_below=0 over=0 over_names=
+	for probe in $PROBES; do
+		first=$(rss_median "$probe" "$1")
+		second=$(rss_median "$probe" "$2")
+		[ -n "$first" ] && [ -n "$second" ] \
+			|| die "probe $probe: no peak-RSS samples for the $1/$2 arms"
+		row=$(rss_verdict "$first" "$second")
+		read -r ratio verdict <<<"$row"
+		if [ "$verdict" = pass ]; then
+			at_or_below=$((at_or_below + 1))
+		else
+			over=$((over + 1))
+			over_names="$over_names $probe"
+		fi
+		printf '%-18s %12s %12s %7s %s\n' "$probe" "$first" "$second" "$ratio" "$verdict"
+	done
+	printf 'vortex-ab: RSS verdict: %s <= %s on %s/%s probes' \
+		"$(arm_label "$2")" "$(arm_label "$1")" "$at_or_below" "$((at_or_below + over))"
+	if [ "$over" -gt 0 ]; then
+		printf ' (%s over:%s)' "$over" "$over_names"
+	fi
+	printf '\n'
+}
+
+# The CPU-over-wall bar: the store-on statement loop is expected to keep more
+# than one core busy, so user+sys over wall is expected at or above 1.5.
+cpu_wall_verdict() { # $1 = CPU seconds, $2 = wall seconds
+	awk -v c="$1" -v w="$2" 'BEGIN {
+		if (w + 0 == 0) { print "0.000 slow"; exit }
+		r = c / w
+		printf "%.3f %s", r, (r >= 1.5) ? "pass" : "slow"
+	}'
+}
+
+# One arm's CPU seconds (user+sys) and wall seconds for the `agg_count_where`
+# statement loop: one process over `CPU_WALL_REPEATS` copies of the statement,
+# on a fresh copy of the checkpoint, timed by time(1).
+cpu_wall_measure() { # $1 = off|on -> "cpu_s wall_s"
+	local dir="$RUNS_DIR/cpu-wall-$1" err="$RUNS_DIR/cpu-wall-$1.err" flag bin stats cmd
+	flag=$(arm_flag "$1")
+	bin=$(arm_bin "$1")
+	cp -R "$CACHE" "$dir"
+	cmd=(env -u RELATE_PREVIEW)
+	cmd+=("${TIME_ARGS[@]}")
+	cmd+=("$bin" query --database "$dir" --read-only)
+	if [ -n "$flag" ]; then
+		cmd+=("$flag")
+	fi
+	cmd+=(--jsonl)
+	if ! "${cmd[@]}" <"$RUNS_DIR/fixtures/agg_count_where_loop.cypher" \
+		>/dev/null 2>"$err"; then
+		sed -n '1,20p' "$err" >&2
+		die "agg_count_where CPU/wall measure for the $1 arm failed"
+	fi
+	rm -rf "$dir"
+	stats=$(time_stats "$err") \
+		|| die "agg_count_where CPU/wall measure for the $1 arm: no time(1) stats in $err"
+	printf '%s\n' "$stats" | awk '{ printf "%.3f %.3f", $2 + $3, $4 }'
+}
+
+# The `agg_count_where` statement loop's CPU seconds over wall seconds per arm
+# (getrusage's user+sys over the process's wall) and the second arm's verdict
+# against 1.5: the pushed fold should keep more than one core busy.
+cpu_wall_report() { # $1 = first arm, $2 = second arm (the one the bar judges)
+	if [ ${#TIME_ARGS[@]} -eq 0 ]; then
+		printf 'vortex-ab: agg_count_where CPU/wall report skipped: %s has no -v or -l output\n' "$TIME_BIN"
+		return
+	fi
+	printf 'vortex-ab: agg_count_where CPU over wall (user+sys / wall, %s statements per process)\n' \
+		"$CPU_WALL_REPEATS"
+	printf '%-10s %8s %8s %9s\n' arm cpu_s wall_s cpu/wall
+	local arm cpu wall ratio verdict second_ratio second_verdict
+	for arm in "$1" "$2"; do
+		read -r cpu wall <<<"$(cpu_wall_measure "$arm")"
+		read -r ratio verdict <<<"$(cpu_wall_verdict "$cpu" "$wall")"
+		printf '%-10s %8s %8s %9s\n' "$(arm_label "$arm")" "$cpu" "$wall" "$ratio"
+		if [ "$arm" = "$2" ]; then
+			second_ratio=$ratio
+			second_verdict=$verdict
+		fi
+	done
+	printf 'vortex-ab: agg_count_where %s cpu/wall: %s (bar 1.5: %s)\n' \
+		"$(arm_label "$2")" "$second_ratio" "$second_verdict"
+}
+
 # The run loop alternates the arms and their order: off/on, then on/off, then
 # off/on … (or main/off, off/main, …), each arm on a fresh copy, so neither
 # arm systematically runs in a quieter window on a shared box.
@@ -695,6 +935,7 @@ if [ -n "$MAIN_REF" ]; then
 		fi
 	done
 	paired_report main off 1
+	rss_report main off
 else
 	for n in $(seq 1 "$RUNS"); do
 		if [ $((n % 2)) -eq 1 ]; then
@@ -706,5 +947,7 @@ else
 		fi
 	done
 	paired_report off on 0
+	rss_report off on
+	cpu_wall_report off on
 	counter_report
 fi
