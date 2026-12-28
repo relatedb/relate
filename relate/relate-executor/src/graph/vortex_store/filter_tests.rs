@@ -303,8 +303,8 @@ fn a_physical_scan_filters_through_the_store_and_decodes_no_pruned_group() {
 /// operator's `PropStore::fold`): the predicate's mixed group answers from its
 /// encoded mask and the two groups above the bound are pruned whole, so the
 /// statement builds no property value (zero `Column::value_at` calls), reads no
-/// point cell and decodes no group — and the store-off physical count is
-/// identical.
+/// point cell and decodes no group — and the store-free interpreter, the route
+/// a store-off statement keeps, answers the same row.
 #[test]
 fn a_physical_count_folds_under_a_pushed_predicate_without_a_cell() {
     let ids: Vec<i64> = (0..24_576).collect();
@@ -316,7 +316,8 @@ fn a_physical_count_folds_under_a_pushed_predicate_without_a_cell() {
     const QUERY: &str = "MATCH (n:N) WHERE n.age < 1000 RETURN count(n) AS c";
     let (on_rows, on_decodes, _) = run_read(&on, QUERY, true);
     let value_at = crate::exec::chunk::take_value_at_calls();
-    let (off_rows, _, _) = run_read(&off, QUERY, true);
+    // The store-free graph runs the interpreter's own count fold.
+    let (off_rows, _, _) = run_read(&off, QUERY, false);
 
     assert_eq!(
         on_rows,

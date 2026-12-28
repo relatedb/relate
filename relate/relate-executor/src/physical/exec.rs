@@ -18,6 +18,21 @@ use crate::exec::{open_group, AggAccum, QueryResult, SeatPlan, SingleScalarIndex
 use crate::graph::{FoldRequest, GroupKeySource, PropStore, PushedAgg, QueryStats};
 use crate::overlay::ExecGraph;
 
+#[cfg(test)]
+thread_local! {
+    /// Physical read executions that ran — the count tests' proof that a
+    /// store-off statement never reaches this engine (the read route stands
+    /// the store-fold plans down to the interpreter).
+    static PHYSICAL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Take the physical read executions counted on this thread since the last
+/// take (test-only, [`PHYSICAL_READS`]).
+#[cfg(test)]
+pub(crate) fn take_physical_read_count() -> usize {
+    PHYSICAL_READS.with(|count| count.replace(0))
+}
+
 /// The physical path's batched property projection (ADR-1065): the plain
 /// `n.key` items of a [`PhysicalOp::Project`] over an unfiltered scan chunk
 /// gathered as one typed column per key, so the projection reads the chunk's
@@ -158,6 +173,8 @@ pub(crate) fn execute_physical_read(
     params: &BTreeMap<String, Value>,
     sink: Option<&mut StreamSink<'_>>,
 ) -> Result<QueryResult> {
+    #[cfg(test)]
+    PHYSICAL_READS.with(|count| count.set(count.get() + 1));
     debug_assert!(view.has_no_pending_writes());
     view.check_cancelled()?;
     for name in plan.pattern_prop_params.iter() {
