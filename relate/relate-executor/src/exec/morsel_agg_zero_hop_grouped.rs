@@ -589,14 +589,13 @@ fn eval_surviving_batch(
         return Ok(());
     }
     let params = ctx.params;
+    // The grouping keys are read for the fold's group slots as well, so the
+    // key columns fill first. The aggregate operands are only read by the
+    // per-row offers below — the fold answers them from the encoded columns —
+    // so a folded batch never materializes a per-row operand value.
     for (k_idx, key) in keys.iter().enumerate() {
         if let Some(prop) = key.prop_token() {
             graph.node_prop_batch(surviving, prop, &mut scratch.key_buf(k_idx)[..n])?;
-        }
-    }
-    for (a_idx, agg) in aggs.iter().enumerate() {
-        if let Some(prop) = agg.operand.prop_token() {
-            graph.node_prop_batch(surviving, prop, &mut scratch.agg_buf(a_idx)[..n])?;
         }
     }
 
@@ -607,6 +606,12 @@ fn eval_surviving_batch(
         ctx, surviving, var_name, keys, aggs, scratch, table,
     )? {
         return Ok(());
+    }
+
+    for (a_idx, agg) in aggs.iter().enumerate() {
+        if let Some(prop) = agg.operand.prop_token() {
+            graph.node_prop_batch(surviving, prop, &mut scratch.agg_buf(a_idx)[..n])?;
+        }
     }
 
     for (i, &id) in surviving.iter().enumerate() {

@@ -215,8 +215,10 @@ fn the_metadata_only_fold_decodes_no_group() {
     assert_eq!(answers[2][3], Value::Int(230));
 }
 
-/// A partial group decodes its operand column and answers exactly the kept
-/// rows' cells; the sum still lands.
+/// A scattered slice of a row group (the `id(n)` list shape) reads its chunk
+/// once and materializes only the kept rows' cells, never the group's whole
+/// typed column; the sum still lands and the fold builds no property value
+/// through `Column::value_at`.
 #[test]
 fn a_partial_group_decodes_and_answers_the_kept_rows() {
     let (store, ids) = three_group_store();
@@ -236,10 +238,13 @@ fn a_partial_group_decodes_and_answers_the_kept_rows() {
         },
     ];
     let dense: Vec<u32> = ids.iter().map(|&id| (id / 8) as u32).collect();
-    // Keep rows 0..=1 only: a partial slice of group 0, nothing else.
+    // Keep rows 0 and 2 only: a scattered slice of group 0, nothing else.
     let mut mask = vec![0u64];
-    mask[0] = 0b11;
+    mask[0] = 0b101;
     let mut sink = grouped_sink(3, &aggs);
+    // The measurement starts at the fold: the staged store's own reads are
+    // not its subject.
+    let _ = crate::exec::chunk::take_value_at_calls();
     assert!(store
         .fold(
             4,
@@ -251,15 +256,30 @@ fn a_partial_group_decodes_and_answers_the_kept_rows() {
             &mut sink,
         )
         .unwrap());
+    let counters = store.counters();
     assert_eq!(
         store.source.decodes(),
-        1,
-        "one decode per touched row group: sum and min share the decoded column"
+        0,
+        "a partial group reads its requested cells, not the whole typed column"
+    );
+    assert_eq!(
+        counters.chunk_decodes, 1,
+        "one chunk read per touched row group: sum and min share it"
+    );
+    assert_eq!(
+        counters.decoded_cells, 4,
+        "each aggregate materializes only the kept rows' cells (2 each), \
+         from the one chunk read"
+    );
+    assert_eq!(
+        crate::exec::chunk::take_value_at_calls(),
+        0,
+        "the fold builds no property value cell"
     );
     let answers = finished(sink);
     assert_eq!(
         answers[0],
-        vec![Value::Int(2), Value::Int(10), Value::Int(0)]
+        vec![Value::Int(2), Value::Int(20), Value::Int(0)]
     );
     assert_eq!(
         answers[1][0],
@@ -267,6 +287,110 @@ fn a_partial_group_decodes_and_answers_the_kept_rows() {
         "an untouched group lands nothing"
     );
     assert_eq!(answers[2][0], Value::Int(0));
+}
+
+/// A row-count-only fold answers from the mask and the dense ids: no row
+/// group column is read (zero decodes) and every group's seat counts exactly
+/// its rows.
+#[test]
+fn a_row_count_only_fold_decodes_no_group() {
+    let (store, ids) = three_group_store();
+    let aggs = [PushedAgg {
+        kind: AggregateKind::Count,
+        kid: None,
+    }];
+    let dense: Vec<u32> = ids.iter().map(|&id| (id / 8) as u32).collect();
+    let mut sink = grouped_sink(3, &aggs);
+    // Group 1's last two rows are out of the mask.
+    let mut mask = vec![u64::MAX];
+    mask[0] &= !(0b11 << 14);
+    assert!(store
+        .fold(
+            4,
+            &ids,
+            &mask,
+            None,
+            GroupKeySource::Ids(&dense),
+            &aggs,
+            &mut sink,
+        )
+        .unwrap());
+    assert_eq!(store.source.decodes(), 0, "no group column decoded");
+    let answers = finished(sink);
+    assert_eq!(answers[0], vec![Value::Int(8)]);
+    assert_eq!(
+        answers[1],
+        vec![Value::Int(6)],
+        "the masked rows do not count"
+    );
+    assert_eq!(answers[2], vec![Value::Int(8)]);
+}
+
+/// The extremum fold reads a float and a string operand's typed cells
+/// directly: no `Column::value_at`, one decode per touched group, and the
+/// landed answers are the kept rows' extremes.
+#[test]
+fn the_extremum_fold_reads_encoded_cells() {
+    let ids: Vec<i64> = (0..16).collect();
+    let gs: Vec<Option<Value>> = ids.iter().map(|&id| Some(Value::Int(id / 8))).collect();
+    let fs: Vec<Option<Value>> = ids
+        .iter()
+        .map(|&id| Some(Value::Float(id as f64 / 2.0)))
+        .collect();
+    let ss: Vec<Option<Value>> = ids
+        .iter()
+        .map(|&id| Some(Value::String(format!("s{id:02}").into())))
+        .collect();
+    let store = staged_store(4, vec![table(&ids, &[("g", gs), ("f", fs), ("s", ss)], 8)]);
+    let aggs = [
+        PushedAgg {
+            kind: AggregateKind::Min,
+            kid: Some(kid(&store, "f")),
+        },
+        PushedAgg {
+            kind: AggregateKind::Max,
+            kid: Some(kid(&store, "f")),
+        },
+        PushedAgg {
+            kind: AggregateKind::Min,
+            kid: Some(kid(&store, "s")),
+        },
+        PushedAgg {
+            kind: AggregateKind::Max,
+            kid: Some(kid(&store, "s")),
+        },
+    ];
+    let dense: Vec<u32> = ids.iter().map(|&id| (id / 8) as u32).collect();
+    let _ = crate::exec::chunk::take_value_at_calls();
+    let mut sink = grouped_sink(2, &aggs);
+    assert!(store
+        .fold(
+            4,
+            &ids,
+            &[u64::MAX],
+            None,
+            GroupKeySource::Ids(&dense),
+            &aggs,
+            &mut sink,
+        )
+        .unwrap());
+    assert_eq!(
+        crate::exec::chunk::take_value_at_calls(),
+        0,
+        "the extremum compares the typed cells, never a Column::value_at"
+    );
+    assert_eq!(
+        store.source.decodes(),
+        2,
+        "one decode per touched group: the float and the string columns share it"
+    );
+    let answers = finished(sink);
+    assert_eq!(answers[0][0], Value::Float(0.0));
+    assert_eq!(answers[0][1], Value::Float(3.5));
+    assert_eq!(answers[0][2], Value::String("s00".into()));
+    assert_eq!(answers[0][3], Value::String("s07".into()));
+    assert_eq!(answers[1][0], Value::Float(4.0));
+    assert_eq!(answers[1][1], Value::Float(7.5));
 }
 
 /// The values grouping mode folds equal key values into one group through

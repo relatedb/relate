@@ -20,6 +20,8 @@ mod batch_projection;
 mod plan_shape;
 #[path = "vortex_store_parity/profile_counters.rs"]
 mod profile_counters;
+#[path = "vortex_store_parity/whole_column_aggregates.rs"]
+mod whole_column_aggregates;
 use relate::{Connection, Database, OpenOptions};
 use relate_model::EntityKind;
 use relate_test_support::rng::Rng;
