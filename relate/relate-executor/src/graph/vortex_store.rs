@@ -58,9 +58,11 @@ use row_group::RowGroupTable;
 pub type StoreRowRead = (bool, Vec<Option<Value>>);
 
 /// The store-side read counters: block reader cache hits, misses and
-/// evictions, chunk decodes, and single-cell reads served by the ascending
-/// cursor versus a typed decode. Read by the A/B harness and the profiler to
-/// attribute a read's cost.
+/// evictions, chunk decodes, and property cells decoded — single cells a
+/// point read indexes out of a cursor-held column, or the requested cells a
+/// batch read takes out of a touched group's chunk. Read by the A/B harness
+/// and the profiler to attribute a read's cost; a batch's `decoded_cells`
+/// against its `chunk_decodes` is the bound on how much a read materializes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VortexStoreCounters {
     pub leaf_hits: u64,
@@ -342,13 +344,25 @@ impl VortexStore {
     /// One typed column for `ids` from `kid`'s decoded groups, or `None` when
     /// the store does not carry the key or a touched part holds it residual.
     fn column_for(&self, ids: &[NodeId], kid: PropKeyId) -> Result<Option<Column>> {
-        if !self.carries(kid) {
-            return Ok(None);
-        }
-        let Some(name) = self.name(kid) else {
+        let Some(name) = self.carried_name(kid) else {
             return Ok(None);
         };
         self.source.chunk_column(ids, kid.raw(), &name)
+    }
+
+    /// One values-only typed column for `ids` from `kid`'s requested cells —
+    /// the aggregate and row-fill shape, bounded by the ids.
+    fn values_for(&self, ids: &[NodeId], kid: PropKeyId) -> Result<Option<Column>> {
+        let Some(name) = self.carried_name(kid) else {
+            return Ok(None);
+        };
+        self.source.chunk_values(ids, kid.raw(), &name)
+    }
+
+    /// `kid`'s column name when the store carries the key — the one gate both
+    /// batch column shapes resolve a read through.
+    fn carried_name(&self, kid: PropKeyId) -> Option<Arc<str>> {
+        self.carries(kid).then(|| self.name(kid)).flatten()
     }
 
     /// Whether a write publication has landed a delta, which the columnar
@@ -480,7 +494,7 @@ impl PropStore for VortexStore {
         if !self.serves_at(ts) || self.has_delta() {
             return Ok(None);
         }
-        self.column_for(ids, kid)
+        self.values_for(ids, kid)
     }
 
     // The node label list per row, gathered from the sealed label column's

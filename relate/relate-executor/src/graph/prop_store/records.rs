@@ -140,15 +140,6 @@ impl Drop for BatchViews<'_, '_> {
     }
 }
 
-/// The type-tagged column value at `row` of a store's typed column, in the
-/// seam's `Option<Value>` shape.
-fn column_cell(column: &Column, row: usize) -> Option<Value> {
-    match column.value_at(row) {
-        Value::Null => None,
-        value => Some(value),
-    }
-}
-
 impl Graph {
     /// The seam's one point-read resolution, stated once beside the trait it
     /// governs (ADR-0665 A/B): a store that carries `kid` answers — present or
@@ -250,9 +241,9 @@ impl Graph {
         Ok(())
     }
 
-    /// Fill `out` with one key's values from the store: its typed column for
-    /// the batch when it answers one, its batched row read otherwise (the
-    /// delta overlay's path). An unserved row is `None`.
+    /// Fill `out` with one key's values from the store's batched row read —
+    /// each touched group's chunk read once, only the requested cells
+    /// decoded, a delta's versions merged per row. An unserved row is `None`.
     fn store_batch_into(
         &self,
         store: &dyn PropStore,
@@ -261,12 +252,6 @@ impl Graph {
         kid: PropKeyId,
         out: &mut [Option<Value>],
     ) -> Result<()> {
-        if let Some(column) = store.slice(ts, ids, kid)? {
-            for (row, slot) in out.iter_mut().enumerate() {
-                *slot = column_cell(&column, row);
-            }
-            return Ok(());
-        }
         let rows = store.read_rows(ts, ids, std::slice::from_ref(&kid))?;
         for (slot, row) in out.iter_mut().zip(rows) {
             *slot = if row.served {

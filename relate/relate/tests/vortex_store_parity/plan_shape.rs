@@ -72,7 +72,7 @@ fn store_on_plans_match_store_off_across_projection_order_and_distinct() {
     const CLAUSE: &str = "MATCH (n:P WHERE n.i = 5) RETURN n.i AS v";
     const CLAUSE_PARAM: &str = "MATCH (n:P WHERE n.i = $lim) RETURN n.i AS v";
 
-    let cases: [(&str, &BTreeMap<String, Value>); 33] = [
+    let cases: [(&str, &BTreeMap<String, Value>); 38] = [
         ("MATCH (n:P) RETURN n.i AS v", &literal),
         ("MATCH (n:P) WHERE n.i > 5 RETURN n.i AS v", &literal),
         ("MATCH (n:P) WHERE n.i > 5 WITH n RETURN n.i AS v", &literal),
@@ -141,6 +141,30 @@ fn store_on_plans_match_store_off_across_projection_order_and_distinct() {
             "MATCH (n) WHERE id(n) IN [3, 7, 9] RETURN count(n.i) AS v",
             &literal,
         ),
+        // The same batch family in its other spellings: the clause `WHERE`
+        // form, a `$param` list in the clause form, a reversed id list, the
+        // `=  OR =` mirror of an `IN` list, and the range with its operands
+        // mirrored — every one lands on the base shape's operator tree.
+        (
+            "MATCH (n:P WHERE id(n) IN [3, 7, 9]) RETURN count(n.i) AS v",
+            &literal,
+        ),
+        (
+            "MATCH (n:P WHERE id(n) IN $ids) RETURN count(n.i) AS v",
+            &ids,
+        ),
+        (
+            "MATCH (n:P) WHERE id(n) IN [9, 3, 7] RETURN count(n.i) AS v",
+            &literal,
+        ),
+        (
+            "MATCH (n:P) WHERE id(n) = 3 OR id(n) = 7 OR id(n) = 9 RETURN count(n.i) AS v",
+            &literal,
+        ),
+        (
+            "MATCH (n:P) WHERE 5 <= id(n) AND 20 > id(n) RETURN count(n.i) AS v",
+            &literal,
+        ),
         // An `id(n)` range beside an OR-served union: the union answers the
         // arms and the range bounds its ids, on the same operator tree the
         // store-off open uses. `$param` arms, a `NOT` over the union and an
@@ -195,6 +219,37 @@ fn store_on_plans_match_store_off_across_projection_order_and_distinct() {
             plan_operators(&mut off, statement, params),
             inline_ops,
             "the inline pattern predicate and the clause WHERE diverged: {statement}"
+        );
+    }
+
+    // The `id(n)` batch family's spellings must land on ONE operator tree: the
+    // clause `WHERE` form, a `$param` list, a reversed list and the `= OR =`
+    // mirror of an `IN` list all answer the base `WHERE id(n) IN [...]` shape's
+    // plan.
+    const BATCH_IN: &str = "MATCH (n:P) WHERE id(n) IN [3, 7, 9] RETURN count(n.i) AS v";
+    let batch_ops = plan_operators(&mut off, BATCH_IN, &literal);
+    for (statement, params) in [
+        (
+            "MATCH (n:P WHERE id(n) IN [3, 7, 9]) RETURN count(n.i) AS v",
+            &literal,
+        ),
+        (
+            "MATCH (n:P WHERE id(n) IN $ids) RETURN count(n.i) AS v",
+            &ids,
+        ),
+        (
+            "MATCH (n:P) WHERE id(n) IN [9, 3, 7] RETURN count(n.i) AS v",
+            &literal,
+        ),
+        (
+            "MATCH (n:P) WHERE id(n) = 3 OR id(n) = 7 OR id(n) = 9 RETURN count(n.i) AS v",
+            &literal,
+        ),
+    ] {
+        assert_eq!(
+            plan_operators(&mut off, statement, params),
+            batch_ops,
+            "the id(n) batch family's spellings diverged: {statement}"
         );
     }
 }
