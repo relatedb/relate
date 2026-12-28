@@ -13,7 +13,7 @@ use relate_ir::{Expr, Projection};
 
 use super::aggregate::{Aggregation, GroupSubclauses};
 use super::hash_join::take_hub_join_engagements;
-use super::order::OrderKeys;
+use super::order::{KeyScope, OrderKeys};
 use super::stream::RowStream;
 use super::test_support::{build, run_metered, Built};
 use crate::graph::Graph;
@@ -128,7 +128,7 @@ fn star_billed(groups: i64) -> u64 {
     let g = Graph::default();
     let graph = ExecGraph::read(&g);
     let items = [item(Expr::Star, "*"), item(Expr::CountStar, "n")];
-    let order = OrderKeys::new(&graph, &[], &items, false);
+    let order = OrderKeys::new(&graph, &[], &items, KeyScope::ImplicitAggregate);
     let params = BTreeMap::new();
     let names = RowNames::new(&["k".to_string()]);
     // One probe row teaches the `*` key its shape; the fold then streams

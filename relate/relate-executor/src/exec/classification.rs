@@ -16,7 +16,7 @@ use crate::row::Row;
 use relate_ir::{Clause, Expr, OrderItem, Projection};
 
 use super::aggregate::{is_implicitly_keyless, EmptyKeylessAgg, GroupSubclauses};
-use super::order::{resolve_page_bounds, OrderKeys, PageBounds};
+use super::order::{resolve_page_bounds, KeyScope, OrderKeys, PageBounds};
 use super::scope::{has_star_item, is_star_item, projection_names};
 
 /// Whether a projection clause is an intermediate `WITH` or a terminal
@@ -114,6 +114,32 @@ impl<'a> ProjectionFields<'a> {
         self.items.iter().any(|p| is_agg_expr(&p.expr))
     }
 
+    /// Whether the projection aggregates — an aggregating item, an
+    /// explicit `GROUP BY`, or a `DISTINCT` whose subclauses aggregate: the
+    /// shape fact [`ProjectionShape::decide`] decides the shape from and
+    /// the parked-key plan's failure policy reads, stated once so the two
+    /// cannot drift.
+    pub(crate) fn aggregating(&self) -> bool {
+        self.items_aggregate()
+            || self.group_by.is_some()
+            || (self.distinct && self.subclause_aggregates())
+    }
+
+    /// The key-scope shape the parked-key plan reads ([`KeyScope`]): the
+    /// one derivation, stated on the fields' own side so the order module
+    /// needs no classification import — a `GROUP BY` is grouped, an
+    /// aggregating projection without one is implicit, anything else
+    /// plain.
+    pub(crate) fn key_scope(&self) -> KeyScope {
+        if self.group_by.is_some() {
+            KeyScope::Grouped
+        } else if self.aggregating() {
+            KeyScope::ImplicitAggregate
+        } else {
+            KeyScope::Plain
+        }
+    }
+
     /// Whether this projection is a keyless aggregating `WITH` that drops
     /// the phantom identity row on empty input under `policy` — the single
     /// predicate shared by [`ProjectionClass::group_subclauses`] and the
@@ -169,9 +195,7 @@ impl ProjectionShape {
     pub(crate) fn decide(fields: &ProjectionFields<'_>) -> Result<Self> {
         let aggregating_subclause = fields.subclause_aggregates();
         let star = has_star_item(fields.items);
-        let has_agg = fields.items_aggregate()
-            || fields.group_by.is_some()
-            || (fields.distinct && aggregating_subclause);
+        let has_agg = fields.aggregating();
         if fields.distinct && star && aggregating_subclause {
             return Err(Error::syntax(
                 "InvalidAggregation: a DISTINCT * projection cannot aggregate in its ORDER BY or WHERE subclause",
@@ -480,12 +504,7 @@ impl<'a> ProjectionClass<'a> {
             shape,
             where_mode,
             eager_paged: !aggregating && pages_eagerly(fields),
-            order_keys: OrderKeys::new(
-                graph,
-                fields.order,
-                fields.items,
-                fields.group_by.is_some(),
-            ),
+            order_keys: OrderKeys::new(graph, fields.order, fields.items, fields.key_scope()),
             out_names,
             value_slots,
             star_excluded: star_excluded.clone(),

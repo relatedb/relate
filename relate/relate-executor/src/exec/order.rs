@@ -31,24 +31,16 @@ use super::scope::{projection_names, projects_name, result_column};
 /// keeps the deprecated implicit-grouping resolution — one that is exactly a
 /// projection item expression is answered from that item
 /// (`ProjectionSubclauseDeprecation`).
-fn order_key_alias_scoped(expr: &Expr, items: &[Projection], explicit_grouping: bool) -> bool {
-    explicit_grouping
+fn order_key_alias_scoped(expr: &Expr, items: &[Projection], scope: KeyScope) -> bool {
+    scope.explicit_grouping()
         || is_agg_expr(expr)
         || matches!(expr, Expr::Variable(name) if projects_name(items, name))
 }
 
-/// A `__` column-name prefix no result column starts with, so a parked sort
-/// key can never overwrite — or be read back as — a user alias. The `__`
-/// namespace is where internal columns live, and a user alias is allowed to
-/// spell one (`AS __ord0`).
-fn parked_prefix(graph: &ExecGraph<'_>, items: &[Projection]) -> String {
-    uncolliding_parked_prefix(graph, &projection_names(items))
-}
-
-/// [`parked_prefix`] over a row scope's real column vocabulary: the form
-/// for the paths that order rows without projection items (the catalog
-/// `YIELD` paging, whose composed rows are their own scope), so the
-/// collision guard is decided by the columns that actually exist.
+/// A `__` column-name prefix no column of the scope starts with, so a
+/// parked sort key can never overwrite — or be read back as — a user
+/// alias. The `__` namespace is where internal columns live, and a user
+/// alias is allowed to spell one (`AS __ord0`).
 fn uncolliding_parked_prefix(graph: &ExecGraph<'_>, columns: &[String]) -> String {
     graph.uncolliding_prefix("__ord", columns.iter().map(String::as_str))
 }
@@ -69,104 +61,210 @@ pub(crate) struct OrderKeys<'a> {
 struct KeyPlan<'a> {
     key: &'a relate_ir::OrderItem,
     /// The projected column a verbatim, non-alias-scoped key answers from;
-    /// `None` means the key is evaluated. Resolved once here, never per row.
+    /// `None` means the key is evaluated. Resolved once here.
     verbatim: Option<String>,
-    /// Whether a failed evaluation of this key is a null sort key: true for
-    /// the deprecated implicit-grouping resolution — a key that reads a name
-    /// the projection does not output. Decided once here, never per row.
-    null_on_failure: bool,
+    /// How a failed evaluation of this key answers. Decided once here; the
+    /// one row-dependent arm, [`KeyFailure::NullWhileUnreadable`], settles
+    /// null-vs-raise against the scope row when a failure reaches it.
+    failure: KeyFailure,
     parked: String,
 }
 
-/// The one per-key plan builder both column-vocabulary constructors share
-/// ([`OrderKeys::parked_only`] over projection items,
-/// [`OrderKeys::over_columns`] over a row scope's real columns): a parked
-/// name per key off the caller's freshened `prefix`, and the
-/// null-on-failure policy the caller's vocabulary decides — the two
-/// constructors differ in nothing else ([`OrderKeys::new`] layers the
-/// verbatim table on top of the parked-only plan). The prefix is derived
-/// lazily: with no keys nothing is parked, so the name list and string it
-/// costs are never built (a nested body would otherwise rebuild them on
-/// every pass of every projection it runs).
-fn keyed_plan<'a>(
-    keys: impl IntoIterator<Item = &'a relate_ir::OrderItem>,
-    prefix: impl FnOnce() -> String,
-    null_on_failure: impl Fn(&Expr) -> bool,
-) -> Vec<KeyPlan<'a>> {
-    let mut keys = keys.into_iter().peekable();
-    if keys.peek().is_none() {
-        return Vec::new();
+/// The projection-shape facts the key plan reads — the reachable
+/// combinations of the alias-scope rule and the aggregating fact, so the
+/// degenerate shape (an explicit `GROUP BY` on a projection that does not
+/// aggregate, the `GROUP BY`'s presence being a disjunct of the
+/// aggregating fact) is unrepresentable and no call site spells positional
+/// bools. Derived once on the fields' own side,
+/// `ProjectionFields::key_scope`.
+#[derive(Clone, Copy)]
+pub(crate) enum KeyScope {
+    /// A non-aggregating projection: the deprecated implicit-grouping
+    /// resolution's keys sort null only while a name they read is
+    /// unbound in the scope row.
+    Plain,
+    /// An aggregating projection without an explicit `GROUP BY`.
+    ImplicitAggregate,
+    /// An explicit `GROUP BY` — which makes the projection aggregating
+    /// and establishes the alias scope for every key (`GroupByAcceptance`
+    /// [73]).
+    Grouped,
+}
+
+impl KeyScope {
+    /// Whether an explicit `GROUP BY` establishes the alias scope for
+    /// every key.
+    fn explicit_grouping(self) -> bool {
+        matches!(self, Self::Grouped)
     }
-    let prefix = prefix();
-    keys.enumerate()
-        .map(|(index, key)| KeyPlan {
-            key,
-            verbatim: None,
-            null_on_failure: null_on_failure(&key.expr),
-            parked: format!("{prefix}{index}"),
-        })
-        .collect()
+
+    /// Whether the projection aggregates.
+    fn aggregating(self) -> bool {
+        matches!(self, Self::ImplicitAggregate | Self::Grouped)
+    }
+}
+
+/// One key's failure policy — the plan-time half of how a failed
+/// evaluation of the key answers; the one row-dependent arm,
+/// [`Self::NullWhileUnreadable`], settles null-vs-raise against the scope
+/// row when a failure reaches it.
+enum KeyFailure {
+    /// The statement fails: the key reads only names the projection
+    /// outputs, so its evaluation error is the statement failure live
+    /// Neo4j raises (22G03).
+    Raise,
+    /// A null sort key, never a statement failure: the key belongs to an
+    /// aggregating context — a key of an aggregating projection reading
+    /// outside its grouping scope, where the grouped answer resolves the
+    /// read as null (`GroupByAcceptance` [86]), or a key carrying an
+    /// aggregate call over a name the projection does not output, whose
+    /// fold error is a null key.
+    NullOnEvaluation,
+    /// The deprecated implicit-grouping resolution: a scalar key of a
+    /// non-aggregating projection reading a name the projection does not
+    /// output. Its failure sorts null only while a name the key reads is
+    /// unbound in the scope row — the one shape the resolution covers, a
+    /// value the row cannot supply; once every read name is bound the key
+    /// is evaluated like any other, so its error is the statement failure
+    /// live Neo4j raises.
+    NullWhileUnreadable,
+}
+
+impl KeyFailure {
+    /// Whether this key's failed evaluation against `scope` is a null sort
+    /// key instead of the statement's failure.
+    fn sorts_null(&self, expr: &Expr, scope: &Row) -> bool {
+        match self {
+            Self::Raise => false,
+            Self::NullOnEvaluation => true,
+            Self::NullWhileUnreadable => reads_name_unbound(expr, scope),
+        }
+    }
+}
+
+/// The failure policy of one key over a scope the projection (or column
+/// list) may not cover: [`KeyFailure::Raise`] when every name the key
+/// reads is covered; a failed evaluation answering as the grouping
+/// scope's null for a key of an aggregating projection, or one carrying
+/// an aggregate call, that reads outside; and
+/// [`KeyFailure::NullWhileUnreadable`] for a scalar key of a
+/// non-aggregating projection.
+fn key_failure(expr: &Expr, reads_outside: bool, scope: KeyScope) -> KeyFailure {
+    if !reads_outside {
+        KeyFailure::Raise
+    } else if scope.aggregating() || is_agg_expr(expr) {
+        KeyFailure::NullOnEvaluation
+    } else {
+        KeyFailure::NullWhileUnreadable
+    }
+}
+
+/// [`reads_name_outside`]'s runtime twin: whether `expr` reads a name the
+/// scope row does not bind — the unavailable value the deprecated
+/// implicit-grouping resolution sorts as null. The same correlated walk,
+/// tested against the row instead of the plan-time column vocabulary.
+fn reads_name_unbound(expr: &Expr, row: &Row) -> bool {
+    !relate_ir::all_correlated_vars_satisfy(expr, |name| row.contains_key(name))
 }
 
 impl<'a> OrderKeys<'a> {
     /// Every key's plan, verbatim resolution included — for callers that
     /// evaluate keys against a projected row. The per-key scope depends only
-    /// on the key expressions and the items, never on a row, so the decision
-    /// is taken once here.
+    /// on the key expressions, the items and the projection's `scope`
+    /// shape, never on a row, so the decision is taken once here.
     pub(crate) fn new(
         graph: &ExecGraph<'_>,
         keys: &'a [relate_ir::OrderItem],
         items: &'a [Projection],
-        explicit_grouping: bool,
+        scope: KeyScope,
     ) -> Self {
-        let mut this = Self::parked_only(graph, keys, items);
-        for (index, key) in keys.iter().enumerate() {
-            if !order_key_alias_scoped(&key.expr, items, explicit_grouping) {
-                this.plan[index].verbatim = verbatim_column(items, &key.expr);
-            }
-        }
-        this
+        Self::over_names(
+            graph,
+            keys,
+            || projection_names(items),
+            scope,
+            |expr| {
+                if order_key_alias_scoped(expr, items, scope) {
+                    None
+                } else {
+                    verbatim_column(items, expr)
+                }
+            },
+        )
     }
 
-    /// Parked names only, no verbatim table: the folded-aggregate path
-    /// resolves each key's value statically (an aggregate item's expression
-    /// cannot be re-evaluated on the folded row), so it must never consult
-    /// the per-row resolver. This constructor owns the per-key
-    /// `null_on_failure` decision for every plan it builds; [`Self::new`]
-    /// inherits it rather than recomputing the same value.
-    pub(crate) fn parked_only(
+    /// The folded-aggregate path's plan: parked names only, no verbatim
+    /// table — every key resolves statically from its folded source
+    /// column ([`folded_order_names`]) through `park_values`, so the
+    /// plan's failure policy is never consulted on this path. The fold
+    /// aggregates without a `GROUP BY`, hence the implicit scope.
+    pub(crate) fn folded(
         graph: &ExecGraph<'_>,
         keys: impl IntoIterator<Item = &'a relate_ir::OrderItem>,
         items: &'a [Projection],
     ) -> Self {
-        Self {
-            plan: keyed_plan(
-                keys,
-                || parked_prefix(graph, items),
-                |expr| reads_unprojected_name(expr, items),
-            ),
-        }
+        Self::over_names(
+            graph,
+            keys,
+            || projection_names(items),
+            KeyScope::ImplicitAggregate,
+            |_| None,
+        )
     }
 
     /// Every key's plan over a row scope's real column vocabulary — the
     /// catalog ordering path (`SHOW … YIELD … ORDER BY`): the rows are
     /// their own scope (a `YIELD` key names an output column, so parking
     /// reads the row itself), and the parked prefix's collision guard and
-    /// the null-on-failure policy are decided by the columns the composed
+    /// the failure policy are decided by the columns the composed
     /// rows actually carry, never by a projection item list this path
     /// does not have. No verbatim table: with no projection items to
-    /// answer from, every key is evaluated against the row.
+    /// answer from, every key is evaluated against the row — a
+    /// non-aggregating scope, so an outside-reading key's failure is
+    /// [`KeyFailure::NullWhileUnreadable`] and the row decides it.
     pub(crate) fn over_columns(
         graph: &ExecGraph<'_>,
         keys: &'a [relate_ir::OrderItem],
-        columns: &[String],
+        columns: Vec<String>,
     ) -> Self {
+        Self::over_names(graph, keys, || columns, KeyScope::Plain, |_| None)
+    }
+
+    /// The one plan construction every constructor lands in: the scope's
+    /// column vocabulary is derived lazily — with no keys nothing is
+    /// parked, so the name list, the collision-guarded prefix and the
+    /// per-key failure policy are never built (a nested body would
+    /// otherwise rebuild them on every pass of every projection it
+    /// runs) — then a parked name per key over that vocabulary (the
+    /// projected item names for a projection, the row's own columns for
+    /// the catalog path), the failure policy the columns and `scope`
+    /// decide, and the verbatim column the caller's resolver finds,
+    /// resolved in one construction, never patched by position
+    /// afterwards — the column-scope path's keys are all evaluated, the
+    /// folded path's values are supplied by `park_values`.
+    fn over_names(
+        graph: &ExecGraph<'_>,
+        keys: impl IntoIterator<Item = &'a relate_ir::OrderItem>,
+        columns: impl FnOnce() -> Vec<String>,
+        scope: KeyScope,
+        verbatim: impl Fn(&Expr) -> Option<String>,
+    ) -> Self {
+        let mut keys = keys.into_iter().peekable();
+        if keys.peek().is_none() {
+            return Self { plan: Vec::new() };
+        }
+        let columns = columns();
+        let prefix = uncolliding_parked_prefix(graph, &columns);
         Self {
-            plan: keyed_plan(
-                keys,
-                || uncolliding_parked_prefix(graph, columns),
-                |expr| reads_name_outside(expr, columns),
-            ),
+            plan: keys
+                .enumerate()
+                .map(|(index, key)| KeyPlan {
+                    key,
+                    verbatim: verbatim(&key.expr),
+                    failure: key_failure(&key.expr, reads_name_outside(&key.expr, &columns), scope),
+                    parked: format!("{prefix}{index}"),
+                })
+                .collect(),
         }
     }
 
@@ -211,12 +309,15 @@ impl<'a> OrderKeys<'a> {
     /// output the scope row carries by contract, so a miss is a bug, not a
     /// reason to sort on a re-evaluated value.
     ///
-    /// A key in the deprecated implicit-grouping resolution — one that reads
-    /// a name the projection does not output — sorts null when it cannot be
-    /// evaluated, not failing the statement. A key that reads only projected
-    /// columns is alias-scoped, so a failed evaluation is the statement
-    /// failure live Neo4j raises (22G03, e.g. a property access on a
-    /// projected integer alias under an explicit `GROUP BY`).
+    /// A key in the deprecated implicit-grouping resolution — one that
+    /// reads a name the projection does not output — sorts null only while
+    /// a name it reads is unbound in the scope row, the value the row
+    /// cannot supply; once every read name is bound the key is evaluated
+    /// like any other, so its error is the statement failure live Neo4j
+    /// raises. A key that reads only projected columns is alias-scoped, so
+    /// a failed evaluation is the statement failure live Neo4j raises
+    /// (22G03, e.g. a property access on a projected integer alias under
+    /// an explicit `GROUP BY`).
     fn value<F>(&self, index: usize, scope: &Row, key_value: &F) -> Result<Value>
     where
         F: Fn(&Expr, &Row) -> Result<Value>,
@@ -227,7 +328,7 @@ impl<'a> OrderKeys<'a> {
         }
         match key_value(&plan.key.expr, scope) {
             Ok(value) => Ok(value),
-            Err(_) if plan.null_on_failure => Ok(Value::Null),
+            Err(_) if plan.failure.sorts_null(&plan.key.expr, scope) => Ok(Value::Null),
             Err(e) => Err(e),
         }
     }
@@ -246,8 +347,9 @@ impl<'a> OrderKeys<'a> {
 /// `n.num AS n` reads the projected `n`, as the TCK pins).
 ///
 /// `key_value` evaluates one key against the projected row; a deprecated
-/// key it cannot evaluate becomes a null sort key, while an alias-scoped
-/// key's failure propagates ([`OrderKeys::value`]).
+/// key's failure sorts null only while the row does not bind a name the
+/// key reads, while a bound row's failure — like an alias-scoped key's —
+/// propagates ([`OrderKeys::value`]).
 pub(crate) fn park_order_keys(
     keys: &OrderKeys<'_>,
     projected: &mut Row,
@@ -301,21 +403,15 @@ fn verbatim_column(items: &[Projection], expr: &Expr) -> Option<String> {
     })
 }
 
-/// Whether `expr` reads a name the projection does not output — the
-/// deprecated implicit-grouping resolution whose failure sorts null.
-/// Comprehension- and reduce-bound identifiers are excluded, and a
-/// subquery body contributes only the names it correlates on
-/// ([`relate_ir::all_correlated_vars_satisfy`]): a name its own pattern binds is
-/// the body's, so a pattern comprehension over a projected column fails
-/// the statement instead of sorting null.
-fn reads_unprojected_name(expr: &Expr, items: &[Projection]) -> bool {
-    reads_name_outside(expr, &projection_names(items))
-}
-
-/// [`reads_unprojected_name`] over a row scope's real column vocabulary:
-/// whether `expr` reads a name no column of the scope carries — the
-/// null-on-failure decision for the paths that order rows without
-/// projection items.
+/// Whether `expr` reads a name no column of the scope carries — for a
+/// projection, the item names; for the catalog path, the row's own
+/// columns — the deprecated implicit-grouping resolution whose
+/// unbindable key sorts null. Comprehension- and reduce-bound
+/// identifiers are excluded, and a subquery body contributes only the
+/// names it correlates on ([`relate_ir::all_correlated_vars_satisfy`]):
+/// a name its own pattern binds is the body's, so a pattern
+/// comprehension over a projected column fails the statement instead of
+/// sorting null.
 fn reads_name_outside(expr: &Expr, columns: &[String]) -> bool {
     !relate_ir::all_correlated_vars_satisfy(expr, |name| {
         columns.iter().any(|column| column == name)

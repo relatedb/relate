@@ -932,6 +932,8 @@ mod procedures_tests;
 #[cfg(test)]
 mod profiling_tests;
 #[cfg(test)]
+mod project_order_error_tests;
+#[cfg(test)]
 mod project_tests;
 #[cfg(test)]
 mod pushdown_tests;

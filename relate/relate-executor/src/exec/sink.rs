@@ -209,7 +209,11 @@ impl<'a> SinkProjection<'a> {
         // The sink declines a `*` item and any repeated resolved name, so the
         // filtered name list aligns with `items` index for index and the
         // output schema opens with the items' columns in that order.
-        let order = OrderKeys::new(graph, order_items, items, false);
+        // `sinkable_projection`'s decline chain has already rejected every
+        // aggregating form, so the scope derived here is plain — the
+        // assert holds that invariant beside the derivation.
+        debug_assert!(!fields.aggregating());
+        let order = OrderKeys::new(graph, order_items, items, fields.key_scope());
         let analysis = OrderAnalysis::derive(&fields, &item_names, &order);
         Self {
             fields,

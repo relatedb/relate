@@ -21,7 +21,7 @@ fn window_state_fresh_jumps_skip_and_locks_once_active() {
         ascending: true,
     }];
     let cols = ["x".to_string()];
-    let keys = OrderKeys::over_columns(&view, &items, &cols);
+    let keys = OrderKeys::over_columns(&view, &items, cols.to_vec());
     let mut state = WindowState::new(&keys, NonZeroUsize::new(5).unwrap(), 3);
     assert!(matches!(state, WindowState::Fresh { skip_left: 3, .. }));
     assert_eq!(state.skip_budget(), 3);

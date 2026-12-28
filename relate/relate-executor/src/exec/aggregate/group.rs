@@ -399,9 +399,10 @@ impl<'a> Aggregation<'a> {
             // A key reads `n`, the projected row, so an aggregate call in it
             // reads this group's resolved value and the deprecated
             // implicit-grouping shapes still answer from their item; a key
-            // that cannot be resolved orders as null, while an ill-typed
-            // read of a present value fails — the documented `ORDER BY`
-            // policy.
+            // reading outside the grouping scope orders as null — the
+            // grouped answer's null, `GroupByAcceptance` [86] — while a
+            // key over names the projection outputs fails the statement
+            // on its own error, as live Neo4j raises.
             park_order_keys(order, &mut n, |expr, scope| {
                 agg_eval(
                     graph,

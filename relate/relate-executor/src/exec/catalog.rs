@@ -361,7 +361,7 @@ fn apply_yield_page_stages(
                     }
                     columns.into_iter().collect()
                 };
-                let keys = OrderKeys::over_columns(graph, &order, &columns);
+                let keys = OrderKeys::over_columns(graph, &order, columns);
                 for row in output.iter_mut() {
                     park_order_keys(&keys, row, |expr, scope| eval(graph, scope, expr, params))?;
                 }

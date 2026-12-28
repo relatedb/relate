@@ -264,7 +264,7 @@ fn order_folded_rows(
     // of the item `folded_order_names` resolved for it, and the shared sort
     // entry point orders the rows by those parked columns, bounding selection
     // to `bounds.window()` (`skip + limit`) when a `LIMIT` is present.
-    let keys = OrderKeys::parked_only(
+    let keys = OrderKeys::folded(
         graph,
         output.order.iter().map(|folded| folded.key),
         output.items,

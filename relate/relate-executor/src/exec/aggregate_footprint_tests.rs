@@ -15,7 +15,7 @@ use relate_core::Value;
 use relate_ir::{Expr, Projection};
 
 use super::aggregate::{Aggregation, GroupSubclauses};
-use super::order::OrderKeys;
+use super::order::{KeyScope, OrderKeys};
 use super::test_support::{
     assert_expression_cap, exec_cypher, node_value, try_exec_cypher, Builder,
 };
@@ -42,7 +42,7 @@ fn billed(groups: i64, extra: usize, make_key: impl Fn(i64) -> Value) -> u64 {
         item(Expr::Variable("k".into()), "k"),
         item(Expr::CountStar, "n"),
     ];
-    let order = OrderKeys::new(&graph, &[], &items, false);
+    let order = OrderKeys::new(&graph, &[], &items, KeyScope::ImplicitAggregate);
     let params = BTreeMap::new();
     let mut aggregation = Aggregation::open(
         &graph,
@@ -338,7 +338,7 @@ fn a_collect_reserves_its_operands_on_the_workspace_ledger() {
         },
         "xs",
     )];
-    let order = OrderKeys::new(&graph, &[], &items, false);
+    let order = OrderKeys::new(&graph, &[], &items, KeyScope::ImplicitAggregate);
     let params = BTreeMap::new();
     let mut aggregation = Aggregation::open(
         &graph,
