@@ -243,9 +243,10 @@ yourself, never merge over a red gate: escalate to the human driver.
   finished fails the run (`surfaces/relate-ffi/tests/handle_memory.rs`,
   `surfaces/relate-http/tests/request_memory.rs`, `surfaces/relate-mcp/tests/call_memory.rs`). A wasm call cycle that
   moves linear memory after its work finished fails the nightly run
-  (`surfaces/relate-wasm/tests/memory-flat.test.mjs`). Fix what is retained, and lower a baseline in the same change
-  only for a real saving; never raise a baseline, an envelope or a flatness budget, and never re-freeze or drop a case
-  to pass: escalate to the human driver.
+  (`surfaces/relate-wasm/tests/memory-flat.test.mjs`). A client cycle that moves the interpreter's live block count
+  fails the run (`surfaces/relate-python/python/tests/test_memory_flat.py`). Fix what is retained, and lower a
+  baseline in the same change only for a real saving; never raise a baseline, an envelope or a flatness budget, and
+  never re-freeze or drop a case to pass: escalate to the human driver.
 - **Cache saves main-only, zizmor, gitleaks, golden stores**: fix the
   workflow, secret or compatibility break; exemptions go through their own
   reviewed change.
