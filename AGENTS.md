@@ -235,6 +235,10 @@ yourself, never merge over a red gate: escalate to the human driver.
   text is written; an implementation PR cites only accepted ADRs.
 - **Merged-tree check** (`scripts/premerge-check.sh`): rebase onto main, fix
   the code or the test on the branch; no bypass.
+- **Index memory** (`relate/relate/tests/index_memory.rs`, ADR-1062): an index that holds more bytes per entry
+  than its committed baseline, or keeps memory after a rewrite, a drop or a close, fails the run. Fix what is
+  retained, and lower a baseline in the same change only for a real saving; never raise a baseline, an envelope or a
+  flatness budget, and never re-freeze or drop a case to pass: escalate to the human driver.
 - **Cache saves main-only, zizmor, gitleaks, golden stores**: fix the
   workflow, secret or compatibility break; exemptions go through their own
   reviewed change.
