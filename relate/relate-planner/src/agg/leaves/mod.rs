@@ -10,7 +10,7 @@
 use relate_core::Result;
 use relate_ir::{
     is_agg_call, is_agg_expr, try_for_each_scope_child, Bearing, ChildScope, Expr,
-    MapProjectionItem, PathPattern, Query,
+    MapProjectionItem, PathPattern, Query, SubqueryOrigin,
 };
 use relate_names::SmallName;
 
@@ -29,9 +29,13 @@ pub(super) enum SubqueryScopeMode {
     /// never inset property grouping keys (`a.p` reads `a`).
     Implicit,
     /// Explicit `GROUP BY`: non-grouping outer variables are not in
-    /// post-grouping scope, so pattern anchors introduced by a subquery's
-    /// graph clauses bind fresh locally, while inset property expressions
-    /// (`a.p`) stay whole so they can match explicit property grouping keys.
+    /// post-grouping scope, so pattern anchors introduced by a
+    /// user-written subquery body's graph clauses bind fresh locally,
+    /// while a pattern comprehension inside an aggregating item keeps
+    /// its join semantics
+    /// ([`PatternAnchorSite::ComprehensionClause`]) and inset property
+    /// expressions (`a.p`) stay whole so they can match explicit
+    /// property grouping keys.
     Explicit,
 }
 
@@ -40,18 +44,29 @@ pub(super) enum SubqueryScopeMode {
 /// nested subquery-expression bodies.
 #[derive(Clone, Copy)]
 pub(super) enum LeafWalkPolicy {
-    /// Top-level enclosing projection item: aggregate calls fold the group
+    /// Top-level enclosing projection item, carrying whether the item
+    /// aggregates (`item_aggregates`): aggregate calls fold the group
     /// (pruned), atomic and compound property leaves stay whole, and
     /// subquery-expression bodies merge their outer reads under
-    /// `SubqueryScopeMode`.
-    ProjectionItem(SubqueryScopeMode),
+    /// `SubqueryScopeMode`. A pattern comprehension's joined anchors are
+    /// an enclosing-row read only when the item aggregates — a
+    /// non-aggregating item's comprehension evaluates per group with its
+    /// anchors unbound.
+    ProjectionItem {
+        mode: SubqueryScopeMode,
+        item_aggregates: bool,
+    },
     /// Inside an element-scoping construct (comprehension, quantifier,
     /// `reduce`, pattern predicate) of an enclosing projection item:
-    /// aggregate calls stay pruned and subqueries keep `SubqueryScopeMode`,
-    /// but compound properties (`a.p.q`, `{a: x}.a`) descend so locally
-    /// bound element variables are subtracted instead of misreported as
-    /// outer non-grouping leaves.
-    NestedElement(SubqueryScopeMode),
+    /// aggregate calls stay pruned and subqueries keep
+    /// `SubqueryScopeMode` and the item's aggregating-ness, but compound
+    /// properties (`a.p.q`, `{a: x}.a`) descend so locally bound element
+    /// variables are subtracted instead of misreported as outer
+    /// non-grouping leaves.
+    NestedElement {
+        mode: SubqueryScopeMode,
+        item_aggregates: bool,
+    },
     /// Post-projection subclause (`ORDER BY` / `WITH … WHERE`): aggregate
     /// calls are pruned, compound properties descend into their constituent
     /// leaves (so `ORDER BY n.a.b` or `ORDER BY properties(n).name` under
@@ -67,17 +82,59 @@ pub(super) enum LeafWalkPolicy {
     SubqueryBody(SubqueryScopeMode),
 }
 
-/// Whether a pattern belongs to an expression predicate (`(a)-[:R]->(b)`)
-/// or a subquery graph clause (`MATCH`/`CREATE`/`MERGE`).
+/// Whether a pattern belongs to an expression predicate (`(a)-[:R]->(b)`),
+/// a user-written subquery graph clause (`MATCH`/`CREATE`/`MERGE`), or a
+/// pattern comprehension's synthesized graph clause (ADR-0685).
 #[derive(Clone, Copy)]
 enum PatternAnchorSite {
     /// Expression pattern predicate: any anchor present in `outer_names`
     /// correlates with the enclosing row regardless of grouping mode.
     Predicate,
-    /// Subquery graph clause (`MATCH`/`CREATE`/`MERGE`): correlates with
-    /// `outer_names` under implicit grouping, binds fresh locally under
-    /// explicit `GROUP BY`.
-    GraphClause,
+    /// A user-written subquery body's graph clause
+    /// (`MATCH`/`CREATE`/`MERGE`), carrying the body walk's grouping
+    /// mode: correlates with `outer_names` under implicit grouping,
+    /// binds fresh locally under explicit `GROUP BY`.
+    GraphClause(SubqueryScopeMode),
+    /// A pattern comprehension's synthesized body's graph clause
+    /// (ADR-0685), reached from an **aggregating** projection item: every
+    /// outer name the pattern mentions joins the enclosing row, under
+    /// both grouping modes — inside an aggregating item the comprehension
+    /// reads the row through that join, and only a recognizable grouping
+    /// key (a variable, a property access, a static map access on a
+    /// variable) covers it. A non-aggregating item's comprehension never
+    /// reaches this site: it evaluates per group with its anchors
+    /// unbound, so they read nothing of the row.
+    ComprehensionClause,
+}
+
+impl PatternAnchorSite {
+    /// Whether an unbound anchor at this site correlates with an
+    /// enclosing-row variable (`true`, a read of that row) rather than
+    /// binding fresh locally — the one statement of the anchor-import
+    /// rule: a pattern predicate and a pattern comprehension's
+    /// synthesized graph clause join under every mode, a user-written
+    /// subquery body's graph clause joins under implicit grouping and
+    /// binds fresh under explicit `GROUP BY` (non-grouping outer
+    /// variables are not in post-grouping scope).
+    fn correlates(self, name: &SmallName, outer_names: &Env) -> bool {
+        let joins = match self {
+            Self::Predicate | Self::ComprehensionClause => true,
+            Self::GraphClause(SubqueryScopeMode::Implicit) => true,
+            Self::GraphClause(SubqueryScopeMode::Explicit) => false,
+        };
+        joins && is_outer_name(name, outer_names)
+    }
+}
+
+/// The body a subquery walk enters, deciding its graph clauses' anchor
+/// site once the body's grouping mode is known.
+#[derive(Clone, Copy)]
+enum BodySource {
+    /// A user-written `EXISTS`/`COUNT`/`COLLECT { … }` expression body
+    /// or a `CALL { … }` / `WHEN` arm.
+    UserWritten,
+    /// A pattern comprehension's synthesized body (ADR-0685).
+    Synthesized,
 }
 
 impl LeafWalkPolicy {
@@ -86,9 +143,9 @@ impl LeafWalkPolicy {
     /// inside a subquery body.
     fn is_enclosing(self) -> bool {
         match self {
-            Self::ProjectionItem(_) | Self::NestedElement(_) | Self::PostProjectionSubclause => {
-                true
-            }
+            Self::ProjectionItem { .. }
+            | Self::NestedElement { .. }
+            | Self::PostProjectionSubclause => true,
             Self::SubqueryBody(_) => false,
         }
     }
@@ -99,8 +156,10 @@ impl LeafWalkPolicy {
     /// projection items keep compound properties whole.
     fn keeps_compound_leaves(self) -> bool {
         match self {
-            Self::ProjectionItem(_) => true,
-            Self::NestedElement(_) | Self::PostProjectionSubclause | Self::SubqueryBody(_) => false,
+            Self::ProjectionItem { .. } => true,
+            Self::NestedElement { .. } | Self::PostProjectionSubclause | Self::SubqueryBody(_) => {
+                false
+            }
         }
     }
 
@@ -109,7 +168,17 @@ impl LeafWalkPolicy {
     /// so compound properties descend and subtract local element binders.
     fn in_nested_element(self) -> Self {
         match self {
-            Self::ProjectionItem(mode) | Self::NestedElement(mode) => Self::NestedElement(mode),
+            Self::ProjectionItem {
+                mode,
+                item_aggregates,
+            }
+            | Self::NestedElement {
+                mode,
+                item_aggregates,
+            } => Self::NestedElement {
+                mode,
+                item_aggregates,
+            },
             Self::PostProjectionSubclause => Self::PostProjectionSubclause,
             Self::SubqueryBody(mode) => Self::SubqueryBody(mode),
         }
@@ -119,9 +188,9 @@ impl LeafWalkPolicy {
     /// or `None` for post-projection subclauses.
     fn subquery_mode(self) -> Option<SubqueryScopeMode> {
         match self {
-            Self::ProjectionItem(mode) | Self::NestedElement(mode) | Self::SubqueryBody(mode) => {
-                Some(mode)
-            }
+            Self::ProjectionItem { mode, .. }
+            | Self::NestedElement { mode, .. }
+            | Self::SubqueryBody(mode) => Some(mode),
             Self::PostProjectionSubclause => None,
         }
     }
@@ -132,9 +201,9 @@ impl LeafWalkPolicy {
     /// not a non-grouping reference to an enclosing-row variable.
     fn admits_leaf(self, base: &SmallName, outer_names: &Env) -> bool {
         match self {
-            Self::ProjectionItem(_) | Self::NestedElement(_) | Self::PostProjectionSubclause => {
-                true
-            }
+            Self::ProjectionItem { .. }
+            | Self::NestedElement { .. }
+            | Self::PostProjectionSubclause => true,
             Self::SubqueryBody(_) => is_outer_name(base, outer_names),
         }
     }
@@ -142,39 +211,12 @@ impl LeafWalkPolicy {
     /// Shape of an admitted direct leaf under this policy.
     fn emit_leaf(self, expr: &Expr, base: &SmallName) -> Expr {
         match self {
-            Self::ProjectionItem(_)
-            | Self::NestedElement(_)
+            Self::ProjectionItem { .. }
+            | Self::NestedElement { .. }
             | Self::PostProjectionSubclause
             | Self::SubqueryBody(SubqueryScopeMode::Explicit) => expr.clone(),
             Self::SubqueryBody(SubqueryScopeMode::Implicit) => Expr::Variable(base.clone()),
         }
-    }
-
-    /// Whether this policy imports enclosing-row variables as pattern anchors
-    /// in subquery graph clauses (`MATCH`/`CREATE`/`MERGE`).
-    fn imports_enclosing_graph_anchors(self) -> bool {
-        match self {
-            Self::ProjectionItem(_)
-            | Self::NestedElement(_)
-            | Self::PostProjectionSubclause
-            | Self::SubqueryBody(SubqueryScopeMode::Implicit) => true,
-            Self::SubqueryBody(SubqueryScopeMode::Explicit) => false,
-        }
-    }
-
-    /// Whether an unbound pattern anchor at `site` correlates with an
-    /// enclosing-row variable (`true`) rather than binding fresh locally.
-    fn correlates_anchor(
-        self,
-        site: PatternAnchorSite,
-        name: &SmallName,
-        outer_names: &Env,
-    ) -> bool {
-        let imports = match site {
-            PatternAnchorSite::Predicate => true,
-            PatternAnchorSite::GraphClause => self.imports_enclosing_graph_anchors(),
-        };
-        imports && is_outer_name(name, outer_names)
     }
 }
 
@@ -415,14 +457,15 @@ impl<'a> LeafWalk<'a> {
 
     /// Classify a pattern's anchor variables against `self.scopes` under
     /// `self.policy` and `site`: already-bound names are skipped; anchors
-    /// that `correlates_anchor` admits are emitted as enclosing-row reads;
-    /// all other anchors bind fresh into the local frame.
+    /// that [`PatternAnchorSite::correlates`] admits are emitted as
+    /// enclosing-row reads; all other anchors bind fresh into the local
+    /// frame.
     fn classify_pattern_anchors(&mut self, path: &PathPattern, site: PatternAnchorSite) {
         for name in relate_ir::pattern_anchor_variables(path) {
             if self.is_bound(&name) {
                 continue;
             }
-            if self.policy.correlates_anchor(site, &name, self.outer_names) {
+            if site.correlates(&name, self.outer_names) {
                 self.out.push(Expr::Variable(name));
             } else {
                 self.scopes.bind(name.to_string());
@@ -451,14 +494,21 @@ impl<'a> LeafWalk<'a> {
             Some(LeafShape::CompoundProperty) | None => {}
         }
 
-        match expr.bearing() {
-            Some(Bearing::Subquery { query, shadow }) => {
-                return self.with_bindings(shadow.map(ToString::to_string), |walk| {
-                    walk.walk_subquery_body(query)
-                });
-            }
-            Some(Bearing::Pattern(path)) => return self.walk_pattern_predicate(path),
-            None => {}
+        // The subquery arm reads the payload accessor that carries the
+        // origin beside the body — the public `Bearing` shape keeps only
+        // the derived shadow binding (semver).
+        if let Some((query, origin)) = expr.subquery_payload() {
+            let source = match origin {
+                SubqueryOrigin::Subquery => BodySource::UserWritten,
+                SubqueryOrigin::Comprehension { .. } => BodySource::Synthesized,
+            };
+            let shadow = origin.path_shadow();
+            return self.with_bindings(shadow.map(ToString::to_string), |walk| {
+                walk.walk_subquery_body(query, source)
+            });
+        }
+        if let Some(Bearing::Pattern(path)) = expr.bearing() {
+            return self.walk_pattern_predicate(path);
         }
 
         if let Expr::MapProjection {
@@ -483,17 +533,40 @@ impl<'a> LeafWalk<'a> {
 
     /// Walk a nested query body (`EXISTS`/`COUNT`/`COLLECT`, `CALL { … }`,
     /// or `WHEN`/`ELSE` arm) under this walk's visible bound names and
-    /// `policy.subquery_mode()`. No-op when the policy does not descend into
-    /// subquery bodies (`PostProjectionSubclause`).
-    fn walk_subquery_body(&mut self, query: &Query) -> Result<()> {
+    /// `policy.subquery_mode()`, resolving the body's graph-clause anchor
+    /// site from `source` and that mode — the one place both facts are
+    /// known. No-op when the policy does not descend into subquery bodies
+    /// (`PostProjectionSubclause`).
+    fn walk_subquery_body(&mut self, query: &Query, source: BodySource) -> Result<()> {
         let Some(mode) = self.policy.subquery_mode() else {
             return Ok(());
+        };
+        let anchor_site = match source {
+            BodySource::UserWritten => PatternAnchorSite::GraphClause(mode),
+            // A pattern comprehension inside an aggregating item joins
+            // its outer anchors — the read must be covered by a
+            // recognizable grouping key (REL8-4015). Inside a
+            // non-aggregating item (or another body) it evaluates per
+            // group with its anchors unbound, so they read nothing of
+            // the row.
+            BodySource::Synthesized => match self.policy {
+                LeafWalkPolicy::ProjectionItem {
+                    item_aggregates: true,
+                    ..
+                }
+                | LeafWalkPolicy::NestedElement {
+                    item_aggregates: true,
+                    ..
+                } => PatternAnchorSite::ComprehensionClause,
+                _ => PatternAnchorSite::GraphClause(mode),
+            },
         };
         collect_subquery_body_leaves(
             query,
             self.scopes.visible_names(),
             self.outer_names,
             mode,
+            anchor_site,
             self.out,
         )
     }

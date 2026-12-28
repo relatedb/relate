@@ -165,6 +165,7 @@ mod graph_type;
 mod graph_type_show_variants;
 mod graph_type_show_variants_state;
 mod graph_type_trio;
+mod group_by_complex_key;
 mod hash_join_where_plan_shape;
 mod having_filters_the_page;
 mod hybrid_search;

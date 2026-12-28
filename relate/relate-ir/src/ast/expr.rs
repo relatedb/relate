@@ -352,24 +352,20 @@ impl Expr {
         )
     }
 
-    /// The one scope-bearing payload classification: the subquery body (with
-    /// any path-comprehension shadow binding it introduces) or the pattern
-    /// payload a scope-bearing variant carries, so a payload-bearing walker's
-    /// prologue is one exhaustive match on [`bearing`](Self::bearing) instead
-    /// of one accessor probe per half.
+    /// The one scope-bearing payload classification: the subquery body
+    /// (with any path-comprehension shadow binding it introduces) or the
+    /// pattern payload a scope-bearing variant carries, so a
+    /// payload-bearing walker's prologue is one exhaustive match on
+    /// [`bearing`](Self::bearing) instead of one accessor probe per half.
     pub fn bearing(&self) -> Option<Bearing<'_>> {
         if let Some(path) = self.pattern_path() {
             return Some(Bearing::Pattern(path));
         }
-        match self {
-            Expr::ExistsSubquery { query, origin }
-            | Expr::CountSubquery { query, origin }
-            | Expr::CollectSubquery { query, origin } => Some(Bearing::Subquery {
+        self.subquery_payload()
+            .map(|(query, origin)| Bearing::Subquery {
                 query,
                 shadow: origin.path_shadow(),
-            }),
-            _ => None,
-        }
+            })
     }
 
     /// The pattern payload this expression carries, if it is a
@@ -387,12 +383,25 @@ impl Expr {
 
     /// The subquery body this expression opens, if it is an
     /// expression-subquery variant (`EXISTS`/`COUNT`/`COLLECT`), else
-    /// `None` — projected from [`bearing`](Self::bearing) so subquery-variant
-    /// recognition stays in one place.
+    /// `None` — projected from [`subquery_payload`](Self::subquery_payload)
+    /// so subquery-variant recognition stays in one place.
     pub fn subquery_body(&self) -> Option<&Query> {
-        match self.bearing() {
-            Some(Bearing::Subquery { query, .. }) => Some(query),
-            Some(Bearing::Pattern(_)) | None => None,
+        self.subquery_payload().map(|(query, _)| query)
+    }
+
+    /// The subquery body with its origin spelling —
+    /// [`bearing`](Self::bearing)'s `Subquery` half plus the
+    /// [`SubqueryOrigin`] that governs what the body's patterns may do
+    /// with an outer name, in one accessor for the walkers that need
+    /// both facts at once (the public [`Bearing`] shape carries the
+    /// derived shadow binding, never the origin). `None` for every
+    /// non-subquery variant.
+    pub fn subquery_payload(&self) -> Option<(&Query, &SubqueryOrigin)> {
+        match self {
+            Expr::ExistsSubquery { query, origin }
+            | Expr::CountSubquery { query, origin }
+            | Expr::CollectSubquery { query, origin } => Some((query, origin)),
+            _ => None,
         }
     }
 }

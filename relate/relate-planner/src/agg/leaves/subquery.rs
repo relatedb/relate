@@ -9,8 +9,14 @@
 //! (or imports / VALUE constants). Leaves whose root is bound locally inside
 //! the subquery (`UNWIND`, `LOAD CSV`, `WITH`/`RETURN`, `LET`, `CALL … YIELD`,
 //! `FOREACH`, `VALUE`, comprehensions/quantifiers, and under explicit
-//! `GROUP BY` fresh pattern anchors in `MATCH`/`CREATE`/`MERGE`) are local
-//! reads rather than outer references.
+//! `GROUP BY` fresh pattern anchors in a user-written body's
+//! `MATCH`/`CREATE`/`MERGE`) are local reads rather than outer references.
+//! A pattern comprehension's synthesized body is the exception
+//! ([`PatternAnchorSite::ComprehensionClause`]), and only inside an
+//! aggregating item: every outer name its pattern mentions joins
+//! (ADR-0685), so its joined anchors are outer reads under both grouping
+//! modes. A non-aggregating item's comprehension evaluates per group with
+//! its anchors unbound, reading nothing of the row.
 
 use std::ops::ControlFlow;
 
@@ -25,21 +31,30 @@ use relate_names::SmallName;
 use crate::binding::Env;
 use crate::names::{clause_bindings, no_excluded_imports, parts_output_names, projected_scope};
 
-use super::{LeafWalk, LeafWalkPolicy, PatternAnchorSite, ScopeLevel, SubqueryScopeMode};
+use super::{
+    BodySource, LeafWalk, LeafWalkPolicy, PatternAnchorSite, ScopeLevel, SubqueryScopeMode,
+};
 
 /// Collect every outer-scope row leaf (bare variable or property leaf) read
 /// inside `query`, subtracting variables in `bound` or introduced by the
-/// subquery's own clauses and nested expression scopes.
+/// subquery's own clauses and nested expression scopes. `anchor_site` is
+/// the site the body's graph clauses classify their pattern anchors at,
+/// resolved once at body entry from the body's origin, grouping mode, and
+/// the enclosing item's aggregating-ness — a pattern comprehension inside
+/// an aggregating item joins outer names (ADR-0685), every other body's
+/// graph clauses bind fresh under explicit `GROUP BY`.
 pub(super) fn collect_subquery_body_leaves(
     query: &Query,
     bound: Vec<String>,
     outer_names: &Env,
     mode: SubqueryScopeMode,
+    anchor_site: PatternAnchorSite,
     out: &mut Vec<Expr>,
 ) -> Result<()> {
     let mut walker = SubqueryLeafWalker {
         walk: LeafWalk::new(bound, outer_names, LeafWalkPolicy::SubqueryBody(mode), out),
         stage_seed: Vec::new(),
+        anchor_site,
     };
     control_to_result(walk_query_with(query, &mut walker))
 }
@@ -54,6 +69,9 @@ struct SubqueryLeafWalker<'a> {
     walk: LeafWalk<'a>,
     /// Columns carried across `NEXT` from the preceding stage.
     stage_seed: Vec<String>,
+    /// The [`PatternAnchorSite`] this body's graph clauses classify their
+    /// pattern anchors at, fixed at body entry from the body's origin.
+    anchor_site: PatternAnchorSite,
 }
 
 impl SubqueryLeafWalker<'_> {
@@ -66,7 +84,7 @@ impl SubqueryLeafWalker<'_> {
     fn record_pattern_anchors(&mut self, patterns: &[PathPattern]) {
         for pattern in patterns {
             self.walk
-                .classify_pattern_anchors(pattern, PatternAnchorSite::GraphClause);
+                .classify_pattern_anchors(pattern, self.anchor_site);
         }
     }
 }
@@ -171,7 +189,10 @@ impl<'a> ClauseVisitor<'a, Error> for SubqueryLeafWalker<'_> {
             }
             return ControlFlow::Continue(());
         }
-        result_to_control(self.walk.walk_subquery_body(query))
+        // A `CALL { … }` / `WHEN` arm body is user-written: its graph
+        // clauses classify anchors at the policy's site, never a
+        // comprehension's join site.
+        result_to_control(self.walk.walk_subquery_body(query, BodySource::UserWritten))
     }
 
     fn on_foreach(

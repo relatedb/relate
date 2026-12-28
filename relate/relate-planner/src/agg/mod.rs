@@ -226,7 +226,10 @@ pub(crate) fn grouping_keys<'a>(
 /// One projection item's grouping discipline: every variable/property leaf
 /// it reads outside its aggregate calls must be a grouping key (or an
 /// allowed property of one), including leaves read inside a nested
-/// per-element, pattern-predicate, or subquery body.
+/// per-element, pattern-predicate, or subquery body. A pattern
+/// comprehension's anchors count as reads only when the item aggregates
+/// (REL8-4015); a non-aggregating item's comprehension evaluates per group
+/// with its anchors unbound.
 fn check_item_grouping(
     expr: &Expr,
     group_keys: &[&Expr],
@@ -234,7 +237,14 @@ fn check_item_grouping(
     outer_names: &crate::binding::Env,
     mode: SubqueryScopeMode,
 ) -> Result<()> {
-    let leaves = collect_scoped_leaves(expr, outer_names, LeafWalkPolicy::ProjectionItem(mode))?;
+    let leaves = collect_scoped_leaves(
+        expr,
+        outer_names,
+        LeafWalkPolicy::ProjectionItem {
+            mode,
+            item_aggregates: is_agg_expr(expr),
+        },
+    )?;
     let offending: Vec<&Expr> = leaves
         .iter()
         .filter(|leaf| !leaf_allowed_as_group(leaf, group_keys, imports))

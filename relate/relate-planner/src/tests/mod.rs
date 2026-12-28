@@ -4,6 +4,7 @@
 mod fsm_model_tests;
 mod function_args;
 mod gql_value;
+mod group_by_complex_key;
 mod hit_veto_fold;
 mod next_stage_aggregation;
 mod semantic_error_corpus;
