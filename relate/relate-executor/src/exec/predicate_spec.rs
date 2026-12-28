@@ -11,8 +11,8 @@
 //! compiled conjunct is *settled*: the gate evaluated it against the
 //! candidate's own record, the compile rules guarantee the residual's
 //! re-evaluation would see identical inputs, and the walk's residual
-//! selection (`ready_conjuncts`' `settled` parameter, with
-//! `residual_ok_skipping` the single-candidate spelling) skips the
+//! selection (`ready_conjuncts`' `settled` parameter, also honored by
+//! `newly_ready_conjuncts`) skips the
 //! redundant re-run — measured on GBL SF0.1 q8 at ~10% of the walk (the
 //! re-parse of every surviving candidate's date at both binds).
 //!

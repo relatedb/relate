@@ -26,7 +26,7 @@ use super::completion::{conjuncts_hold_at, Completion};
 use super::expand::{admit_candidate, admit_far_node_at, match_node, PathMatch};
 use super::graph_stats::element_estimate;
 use super::predicate_spec;
-use super::pushdown::residual_ok_skipping;
+use super::pushdown::newly_ready_conjuncts;
 use super::rel_seek::RelSeek;
 use super::rider::BindingSink;
 use super::walk_plans::{StartPlan, WalkPlans};
@@ -667,6 +667,16 @@ fn backward_continue(
     if !predicate_spec::admit(graph, gate, prev, np, &row2, params)? {
         return Ok(());
     }
+    // Derive newly ready conjuncts against `row2` before `np` binds so an
+    // already-bound node variable does not re-trigger earlier conjuncts.
+    let partial = residual.for_pattern(false);
+    let ready = newly_ready_conjuncts(
+        &partial,
+        &row2,
+        path.rels[rel_idx].variable.as_ref(),
+        np.variable.as_ref(),
+        pm.spec.settled_conjuncts(),
+    );
     if !bind_pattern_node(
         graph,
         &mut row2,
@@ -681,13 +691,7 @@ fn backward_continue(
     // A backward bind never completes the path (the residual narrowed to a
     // non-final bind, as every backward site reads it): the forward resume
     // from the pivot binds the rest, and `match_node`'s last bind decides.
-    if !residual_ok_skipping(
-        graph,
-        &row2,
-        params,
-        &residual.for_pattern(false),
-        pm.spec.settled_conjuncts(),
-    )? {
+    if !conjuncts_hold_at(graph, &row2, &ready, params, Completion::Partial)? {
         return Ok(());
     }
     if rel_idx == 0 {

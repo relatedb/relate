@@ -19,7 +19,7 @@ use crate::row::{row_bound, Row};
 
 pub(crate) use super::agg_fold::FoldedReturn;
 use super::classification::ProjectionFields;
-use super::completion::{binding_conjuncts_first, conjuncts_hold_at, Completion};
+use super::completion::{binding_conjuncts_first, conjuncts_hold_at, expr_mentions, Completion};
 pub(crate) use super::match_cap::{match_limit_cap, MatchCap};
 use super::scope::{for_each_pattern_bound_name, has_star_item};
 
@@ -124,16 +124,16 @@ pub(crate) fn conjunct_ready(
     })
 }
 
-/// The degenerate residual pass — no settled conjuncts — the one-line
-/// form every no-skip caller reads; the body lives once in
-/// [`residual_ok_skipping`].
+/// The single-row residual pass: every conjunct ready on `row`, evaluated
+/// where the residual's walk ends ([`Residual::completion`]).
 pub(crate) fn residual_ok(
     graph: &ExecGraph<'_>,
     row: &Row,
     params: &BTreeMap<String, Value>,
     residual: &Residual<'_>,
 ) -> Result<bool> {
-    residual_ok_skipping(graph, row, params, residual, &[])
+    let ready = ready_conjuncts(residual, row, None, &[]);
+    conjuncts_hold_at(graph, row, &ready, params, residual.completion())
 }
 
 /// The residual's conjuncts that are ready on `row` — every scope name
@@ -191,6 +191,31 @@ pub(crate) fn ready_conjuncts_ordered<'a>(
     ready
 }
 
+/// The ready list of an intermediate hop bind before the clause completes:
+/// [`ready_conjuncts_ordered`] narrowed to the conjuncts this hop made
+/// ready — those referencing its relationship variable (`hop`) or a
+/// `binding` that `row` (the row before the node binds) does not hold.
+/// Every other ready conjunct already held (or deferred its error to the
+/// completion pass) at an earlier bind, so re-running it per candidate
+/// prunes nothing while multiplying subquery cost across later nodes.
+pub(crate) fn newly_ready_conjuncts<'a>(
+    residual: &'a Residual<'_>,
+    row: &Row,
+    hop: Option<&SmallName>,
+    binding: Option<&SmallName>,
+    settled: &[usize],
+) -> Vec<&'a Expr> {
+    let unbound = binding.filter(|name| row.get_name(name).is_none());
+    let mut ready = ready_conjuncts_ordered(residual, row, binding, settled);
+    ready.retain(|c| {
+        [hop, unbound]
+            .into_iter()
+            .flatten()
+            .any(|name| expr_mentions(c, name))
+    });
+    ready
+}
+
 /// Whether every conjunct of `ready` (a [`ready_conjuncts`] list) holds on
 /// `row`: the per-candidate half of [`residual_ok`], the evaluation the
 /// once-per-loop readiness derivation feeds. Every conjunct decides and
@@ -202,23 +227,6 @@ pub(crate) fn conjuncts_hold<E: std::borrow::Borrow<Expr>>(
     params: &BTreeMap<String, Value>,
 ) -> Result<bool> {
     conjuncts_hold_at(graph, row, ready, params, Completion::Complete)
-}
-
-/// The single-candidate residual pass ([`residual_ok`] with skips): the
-/// backward walker's per-candidate spelling of the same selection
-/// [`ready_conjuncts`] makes — the settled conjuncts skipped, the rest
-/// evaluated when ready on the bound row — for callers with no candidate
-/// loop to hoist the derivation out of. The pass runs where the
-/// residual's walk ends ([`Residual::completion`]).
-pub(crate) fn residual_ok_skipping(
-    graph: &ExecGraph<'_>,
-    row: &Row,
-    params: &BTreeMap<String, Value>,
-    residual: &Residual<'_>,
-    settled: &[usize],
-) -> Result<bool> {
-    let ready = ready_conjuncts(residual, row, None, settled);
-    conjuncts_hold_at(graph, row, &ready, params, residual.completion())
 }
 
 /// Flatten an `AND` tree into independent conjunct references, each

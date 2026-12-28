@@ -15,7 +15,7 @@ use crate::row::Row;
 use super::super::completion::{conjuncts_hold_at, Completion};
 use super::super::named_path::bind_named_path;
 use super::super::predicate_spec::{self, VarSpec};
-use super::super::pushdown::ready_conjuncts_ordered;
+use super::super::pushdown::{newly_ready_conjuncts, ready_conjuncts_ordered};
 use super::super::rider::BindingSink;
 use super::{expand_rel, PathMatch};
 
@@ -49,6 +49,23 @@ impl<'g, 'a, 'data> NodeGate<'g, 'a, 'data> {
         path_len: u32,
     ) -> Self {
         let np = &pm.path.nodes[idx];
+        let completion = pm.residual.completion_at(idx >= pm.path.rels.len());
+        let ready = if idx > 0 && completion == Completion::Partial {
+            newly_ready_conjuncts(
+                pm.residual,
+                row,
+                pm.path.rels[idx - 1].variable.as_ref(),
+                np.variable.as_ref(),
+                pm.spec.settled_conjuncts(),
+            )
+        } else {
+            ready_conjuncts_ordered(
+                pm.residual,
+                row,
+                np.variable.as_ref(),
+                pm.spec.settled_conjuncts(),
+            )
+        };
         Self {
             pm,
             idx,
@@ -56,14 +73,9 @@ impl<'g, 'a, 'data> NodeGate<'g, 'a, 'data> {
             row,
             used,
             path_len,
-            ready: ready_conjuncts_ordered(
-                pm.residual,
-                row,
-                np.variable.as_ref(),
-                pm.spec.settled_conjuncts(),
-            ),
+            ready,
             gate: pm.spec.gate_spec(np, row),
-            completion: pm.residual.completion_at(idx >= pm.path.rels.len()),
+            completion,
         }
     }
 

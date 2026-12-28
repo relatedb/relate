@@ -382,3 +382,61 @@ fn with_star_rebind_to_scalar_blocks_property_pushdown_to_earlier_match() {
         assert_rejected(&mut conn, &reached, "InvalidArgumentType");
     }
 }
+
+/// A `WHERE` `EXISTS { }` / `COUNT { }` subquery depending only on an
+/// earlier-bound node must not re-run at every intermediate later node of the
+/// path (forward or backward walk). Before `newly_ready_conjuncts`, the 300-post
+/// graph below spent ~80k+ db hits re-running the subquery on every post; with
+/// it, total db hits stay linear in the graph size.
+#[test]
+fn where_subquery_on_earlier_node_does_not_rerun_per_later_node() {
+    fn total_db_hits(node: &relate::PlanNode) -> u64 {
+        node.metrics.as_ref().map_or(0, |m| m.db_hits)
+            + node.children.iter().map(total_db_hits).sum::<u64>()
+    }
+
+    let mut conn = connection();
+    run(
+        &mut conn,
+        "CREATE (a:Author) \
+         WITH a UNWIND range(1, 300) AS i \
+         CREATE (a)<-[:BY]-(:Post {i: i})<-[:ON]-(:Comment {flagged: false})",
+    );
+    run(
+        &mut conn,
+        "MATCH (p:Post) WHERE p.i <= 5 CREATE (p)<-[:ON]-(:Comment {flagged: true})",
+    );
+    run(
+        &mut conn,
+        "MATCH (p:Post) WHERE p.i <= 80 CREATE (p)<-[:LIKES]-(:Reader)",
+    );
+
+    for (label, query) in [
+        (
+            "exists-forward-or-backward",
+            "MATCH (a:Author)<-[:BY]-(p:Post)<-[:ON]-(c:Comment {flagged: true}) \
+             WHERE EXISTS { MATCH (a)<-[:BY]-(:Post)<-[:LIKES]-(:Reader) } \
+             RETURN count(c) AS n",
+        ),
+        (
+            "exists-reversed-pattern",
+            "MATCH (c:Comment {flagged: true})-[:ON]->(p:Post)-[:BY]->(a:Author) \
+             WHERE EXISTS { MATCH (a)<-[:BY]-(:Post)<-[:LIKES]-(:Reader) } \
+             RETURN count(c) AS n",
+        ),
+        (
+            "count-subquery",
+            "MATCH (a:Author)<-[:BY]-(p:Post)<-[:ON]-(c:Comment {flagged: true}) \
+             WHERE COUNT { MATCH (a)<-[:BY]-(:Post)<-[:LIKES]-(:Reader) } > 0 \
+             RETURN count(c) AS n",
+        ),
+    ] {
+        let result = run(&mut conn, &format!("PROFILE {query}"));
+        assert_eq!(result.rows, vec![vec![Value::Int(5)]], "{label}");
+        let hits = total_db_hits(plan(&result));
+        assert!(
+            hits < 20_000,
+            "{label}: expected linear db hits (< 20_000), got {hits} (subquery re-ran per intermediate node)"
+        );
+    }
+}

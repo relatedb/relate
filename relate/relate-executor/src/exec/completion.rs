@@ -86,6 +86,11 @@ impl Completion {
     }
 }
 
+/// Whether `expr` references `name` anywhere in its variable tree.
+pub(super) fn expr_mentions(expr: &Expr, name: &SmallName) -> bool {
+    name.with_str(|text| !relate_ir::all_vars_satisfy(expr, |v| v != text))
+}
+
 /// The binding's own conjuncts first, each group in clause order — the
 /// error-precedence contract of a walk whose earlier level may have
 /// deferred a raising conjunct ([`Completion::Partial`]): a conjunct
@@ -97,9 +102,7 @@ impl Completion {
 /// loops' one derivation, `pushdown::ready_conjuncts_ordered`.
 pub(super) fn binding_conjuncts_first(ready: &mut [&Expr], binding: Option<&SmallName>) {
     if let Some(binding) = binding {
-        let mentions =
-            |c: &Expr| binding.with_str(|name| !relate_ir::all_vars_satisfy(c, |v| v != name));
-        ready.sort_by_key(|c| !mentions(c));
+        ready.sort_by_key(|c| !expr_mentions(c, binding));
     }
 }
 
