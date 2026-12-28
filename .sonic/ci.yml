@@ -617,6 +617,7 @@ stages:
       - BASELINE_RUNNER
       - GITHUB_ACTIONS
       - CI_COMPARE
+      - MEMORY_SHAPE_LEG
     environment:
       <<: *cargo-env
       CARGO_TARGET_DIR: /cargo-target/loadtest-baselines

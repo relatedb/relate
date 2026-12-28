@@ -244,20 +244,28 @@ baseline-memory-shape:
 		exit 1; \
 	fi
 	mkdir -p $(BASELINES)
-	rm -f $(CURDIR)/target/memory-shape-envelope-run*.json
+	rm -f $(CURDIR)/target/memory-shape$(MEMORY_SHAPE_TAG)-envelope-run*.json
 	@set -e; i=1; while [ $$i -le $(BASELINE_RUNS) ]; do \
 		echo "baseline-memory-shape: round $$i/$(BASELINE_RUNS)"; \
-		$(MAKE) memory-shape-loadtest OUT_MEMORY_SHAPE=target/memory-shape-envelope-run$$i.json; \
+		$(MAKE) memory-shape-loadtest OUT_MEMORY_SHAPE=target/memory-shape$(MEMORY_SHAPE_TAG)-envelope-run$$i.json; \
 		i=$$((i + 1)); \
 	done
-	$(PYTHON) $(CURDIR)/scripts/freeze-memory-shape.py --out $(BASELINES)/memory-shape.json $(CURDIR)/target/memory-shape-envelope-run*.json
+	$(PYTHON) $(CURDIR)/scripts/freeze-memory-shape.py --out $(BASELINE_MEMORY_SHAPE) $(CURDIR)/target/memory-shape$(MEMORY_SHAPE_TAG)-envelope-run*.json
 
 ## compare-memory-shape: Judge target/memory-shape-loadtest.json against the envelope
 compare-memory-shape:
-	$(PYTHON) $(CURDIR)/scripts/compare-memory-shape.py --baseline $(BASELINES)/memory-shape.json --report $(OUT_MEMORY_SHAPE) --doc $(DOC_MEMORY_SHAPE) --verdict $(VERDICT_MEMORY_SHAPE)
+	$(PYTHON) $(CURDIR)/scripts/compare-memory-shape.py --baseline $(BASELINE_MEMORY_SHAPE) --report $(OUT_MEMORY_SHAPE) --doc $(DOC_MEMORY_SHAPE) --verdict $(VERDICT_MEMORY_SHAPE)
 
 ## memory-shape-gate: Run the suite, then compare
 memory-shape-gate: memory-shape-loadtest compare-memory-shape
+
+## baseline-memory-shape-indexed: Freeze the index-1 memory-shape envelope (Docker only; ADR-1062)
+baseline-memory-shape-indexed:
+	$(MAKE) baseline-memory-shape MEMORY_SHAPE_LEG=indexed
+
+## memory-shape-indexed-gate: Run the index-1 memory-shape suite, then compare to its own envelope (ADR-1062)
+memory-shape-indexed-gate:
+	$(MAKE) memory-shape-gate MEMORY_SHAPE_LEG=indexed
 
 ## compare-loadtests: Compare current in-tree reports to baselines/fraud-loadtest.json
 compare-loadtests:
@@ -315,9 +323,11 @@ FANOUT_K ?= 12
 CYCLE_LEN ?= 4
 URI_IDENTITY ?= :memory:
 OUT_IDENTITY ?= target/identity-loadtest.json
-OUT_MEMORY_SHAPE ?= target/memory-shape-loadtest.json
-DOC_MEMORY_SHAPE ?= target/memory-shape.md
-VERDICT_MEMORY_SHAPE ?= target/memory-shape-verdict.json
+MEMORY_SHAPE_TAG = $(if $(MEMORY_SHAPE_LEG),-$(MEMORY_SHAPE_LEG))
+OUT_MEMORY_SHAPE ?= target/memory-shape$(MEMORY_SHAPE_TAG)-loadtest.json
+DOC_MEMORY_SHAPE ?= target/memory-shape$(MEMORY_SHAPE_TAG).md
+VERDICT_MEMORY_SHAPE ?= target/memory-shape$(MEMORY_SHAPE_TAG)-verdict.json
+BASELINE_MEMORY_SHAPE ?= $(BASELINES)/memory-shape$(MEMORY_SHAPE_TAG).json
 # One directory per invocation. Each shape is stored at $(URI_MEMORY_SHAPE)/<shape>.
 MEMORY_SHAPE_RUN ?= $(shell date +%Y%m%dT%H%M%S)
 URI_MEMORY_SHAPE ?= /tmp/memory-shape-loadtest-$(MEMORY_SHAPE_RUN)
@@ -376,6 +386,16 @@ MEMORY_SHAPE_MEMORY ?= 2g
 ATTRIBUTES ?= 1
 # Indexed attributes per node, on every filled shape. Text and point are extra
 # properties. Range indexes the first ATTRIBUTES integer properties.
+# MEMORY_SHAPE_LEG=indexed selects the indexed leg (ADR-1062): one text, one point and
+# one range index per shape, its own envelope and its own report names. The same
+# targets serve both legs, so the nightly stage forwards one variable.
+ifeq ($(MEMORY_SHAPE_LEG),indexed)
+TEXT_INDEXES ?= 1
+POINT_INDEXES ?= 1
+RANGE_INDEXES ?= 1
+else ifneq ($(MEMORY_SHAPE_LEG),)
+$(error MEMORY_SHAPE_LEG must be empty or indexed (got '$(MEMORY_SHAPE_LEG)'))
+endif
 TEXT_INDEXES ?= 0
 POINT_INDEXES ?= 0
 RANGE_INDEXES ?= 0

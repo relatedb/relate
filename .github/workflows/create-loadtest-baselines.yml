@@ -83,6 +83,10 @@ jobs:
       - name: Memory-shape envelope freeze
         run: make baseline-memory-shape
 
+      - name: Memory-shape indexed envelope freeze
+        if: ${{ !cancelled() }}
+        run: make baseline-memory-shape-indexed
+
       - name: Upload frozen baselines
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -95,6 +99,7 @@ jobs:
             baselines/query-latency-sf0.1.json
             baselines/memory-controls.json
             baselines/memory-shape.json
+            baselines/memory-shape-indexed.json
           if-no-files-found: error
 
       - name: Open PR with envelopes
@@ -117,7 +122,8 @@ jobs:
             baselines/memory-shape-loadtest.json \
             baselines/query-latency-sf0.1.json \
             baselines/memory-controls.json \
-            baselines/memory-shape.json
+            baselines/memory-shape.json \
+            baselines/memory-shape-indexed.json
           if git diff --cached --quiet; then
             echo "No envelope changes; skipping PR."
             exit 0

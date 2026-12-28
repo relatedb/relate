@@ -276,6 +276,85 @@ jobs:
             target/memory-shape.md
           if-no-files-found: warn
 
+  # The memory-shape gate with one text, one point and one range index per
+  # shape (ADR-1062), against its own envelope. A separate job, so a red
+  # index-0 run never skips it and its 40-minute budget is its own; its
+  # report steps read `!cancelled()` so a red run still publishes.
+  memory-shape-indexed:
+    name: Memory shape (indexed)
+    if: (github.event_name == 'workflow_dispatch' && inputs.only != 'mutation') || github.event.schedule == '30 3 * * *'
+    runs-on: ${{ vars.LOADTEST_RUNNER }}
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: read
+    env:
+      BASELINE_RUNNER: github-actions:${{ vars.LOADTEST_RUNNER }}
+      CI_COMPARE: "1"
+      MEMORY_SHAPE_LEG: indexed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Check the Sonic socket policy
+        run: bash scripts/check-sonic-socket-policy.sh
+
+      - name: Log in to Docker Hub
+        if: env.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Check out gosonic
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          repository: triha74/gosonic
+          ref: 36b8e47f575c2436515e3ba5f4819771131e83ff
+          path: gosonic-src
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        # A hung download fails this step with its log, not the whole job
+        # cancelled with none (REL8-4169).
+        timeout-minutes: 10
+        with:
+          go-version-file: gosonic-src/go.mod
+
+      - name: Install gosonic
+        working-directory: gosonic-src
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          CGO_ENABLED=0 go build -o "$HOME/.local/bin/gosonic" .
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Make target writable for the stage
+        run: mkdir -p target && chmod 1777 target
+
+      - name: Run the memory-shape stage on the indexed leg
+        run: gosonic ci run memory-shape
+
+      - name: Write the memory-shape-indexed summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f target/memory-shape-indexed.md ]; then
+            cat target/memory-shape-indexed.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the memory-shape-indexed report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: memory-shape-indexed-report
+          path: |
+            target/memory-shape-indexed-loadtest.json
+            target/memory-shape-indexed-verdict.json
+            target/memory-shape-indexed.md
+          if-no-files-found: warn
+
   # The docker image build + smoke (ADR-0128), moved off the merge path
   # (LABS-310): the full in-container `make docker` musl build is a
   # from-scratch guarantee (~18 min on a cold buildx cache, LABS-144), and
