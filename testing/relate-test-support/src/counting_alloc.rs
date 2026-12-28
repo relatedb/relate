@@ -91,3 +91,47 @@ pub fn reset_counts() {
     ALLOCS.store(0, Ordering::Relaxed);
     BYTES.store(0, Ordering::Relaxed);
 }
+
+/// Bytes of drift one half of a flat series may show: allocator and table
+/// noise, never a per-cycle leak (one 64-byte allocation per cycle is 6.4 KiB
+/// a round at 100 cycles) (ADR-1062).
+pub const FLAT_BUDGET: i64 = 8 * 1024;
+
+/// Live bytes after each of `rounds` rounds of `cycles` calls to `cycle`,
+/// after `warm` unread calls that fill caches, interned names and tables.
+pub fn live_series(warm: usize, rounds: usize, cycles: usize, mut cycle: impl FnMut()) -> Vec<i64> {
+    for _ in 0..warm {
+        cycle();
+    }
+    (0..rounds)
+        .map(|_| {
+            for _ in 0..cycles {
+                cycle();
+            }
+            live()
+        })
+        .collect()
+}
+
+/// Growth of a series: the smaller of its first-to-middle and middle-to-last
+/// lifts. A one-time step moves one half; a per-cycle leak moves both.
+pub fn growth(series: &[i64]) -> i64 {
+    assert!(
+        series.len() >= 4,
+        "a series needs at least four readings, got {}",
+        series.len()
+    );
+    let mid = series.len() / 2;
+    (series[mid] - series[0]).min(series[series.len() - 1] - series[mid])
+}
+
+/// The judge's canary: a cycle that leaks 64 bytes must read red against
+/// [`FLAT_BUDGET`], or the judge is blind.
+pub fn assert_seeded_leak_reads_red(warm: usize, rounds: usize, cycles: usize) {
+    let leaky = live_series(warm, rounds, cycles, || std::mem::forget(vec![0u8; 64]));
+    let g = growth(&leaky);
+    assert!(
+        g > FLAT_BUDGET,
+        "the seeded 64 B per cycle leak grew only {g} B over {rounds} rounds: the judge is blind"
+    );
+}

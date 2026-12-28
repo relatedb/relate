@@ -239,9 +239,11 @@ yourself, never merge over a red gate: escalate to the human driver.
   its committed baseline, or keeps memory after a rewrite, a drop or a close, fails the run. The nightly memory-shape
   leg with one text, one point and one range index per shape fails when a shape leaves its own envelope (`make
   memory-shape-indexed-gate`, `baselines/memory-shape-indexed.json`; the envelope is CI-owned and frozen by
-  dispatching `create-loadtest-baselines`). Fix what is retained, and lower a baseline in the same change only for a
-  real saving; never raise a baseline, an envelope or a flatness budget, and never re-freeze or drop a case to pass:
-  escalate to the human driver.
+  dispatching `create-loadtest-baselines`). A client cycle or request mix that keeps heap bytes after its work
+  finished fails the run (`surfaces/relate-ffi/tests/handle_memory.rs`,
+  `surfaces/relate-http/tests/request_memory.rs`, `surfaces/relate-mcp/tests/call_memory.rs`). Fix what is retained,
+  and lower a baseline in the same change only for a real saving; never raise a baseline, an envelope or a flatness
+  budget, and never re-freeze or drop a case to pass: escalate to the human driver.
 - **Cache saves main-only, zizmor, gitleaks, golden stores**: fix the
   workflow, secret or compatibility break; exemptions go through their own
   reviewed change.
