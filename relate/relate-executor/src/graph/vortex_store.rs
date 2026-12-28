@@ -822,4 +822,6 @@ mod filter_tests;
 #[cfg(test)]
 mod fold_tests;
 #[cfg(test)]
+mod read_bounds_tests;
+#[cfg(test)]
 mod tests;

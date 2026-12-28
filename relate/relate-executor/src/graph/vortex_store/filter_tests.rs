@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use relate_core::{Node, PropertyMap, Value};
 use relate_ir::{BinaryOp, Expr};
-use relate_names::{NamedToken, PropKeyId, SmallName, Token};
+use relate_names::{NamedToken, SmallName, Token};
 
-use super::tests::{batch, staged_store, table};
+use super::tests::{batch, carried_kid, staged_store, table};
 use crate::eval::bytecode::{NodeBytecode, SelectionMask};
 use crate::exec::{execute_read_at, ExecRequest, ReadAdmission};
 use crate::graph::{FoldRequest, PropStore};
@@ -353,9 +353,7 @@ fn the_equality_seek_prunes_by_zone_and_answers_ascending_ids() {
     let keys: Vec<Option<Value>> = ids.iter().map(|&id| Some(Value::Int(id * 10))).collect();
     let grps: Vec<Option<Value>> = ids.iter().map(|&id| Some(Value::Int(id / 8))).collect();
     let store = staged_store(4, vec![table(&ids, &[("k", keys), ("grp", grps)], 8)]);
-    let kid = |name: &str| {
-        PropKeyId::from_raw(store.key_id(name).expect("the staged part carries the key"))
-    };
+    let kid = |name: &str| carried_kid(&store, name);
 
     // Only the group holding 30 is read: the later groups' minimum is 80.
     let found = store
@@ -406,7 +404,7 @@ fn the_equality_seek_prunes_by_zone_and_answers_ascending_ids() {
     // A float column declines: the kernel cannot order it.
     let floats: Vec<Option<Value>> = (0..24).map(|id| Some(Value::Float(id as f64))).collect();
     let float_store = staged_store(4, vec![table(&ids, &[("f", floats)], 8)]);
-    let float_kid = PropKeyId::from_raw(float_store.key_id("f").unwrap());
+    let float_kid = carried_kid(&float_store, "f");
     assert_eq!(
         float_store
             .equality(float_kid, &[Value::Float(2.0)], None)

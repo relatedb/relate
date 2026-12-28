@@ -10,14 +10,14 @@ use indexmap::IndexMap;
 use relate_core::Value;
 use relate_ir::AggregateKind;
 
-use super::tests::{staged_store, table};
+use super::tests::{carried_kid, staged_store, table};
 use crate::exec::AggAccum;
 use crate::graph::{FoldRequest, GroupKeySource, PropStore, PushedAgg};
 
 /// The five aggregates one test fold computes per group: count(*),
 /// count(v), sum(v), min(v), max(v).
 fn five_aggs(store: &super::VortexStore) -> Vec<PushedAgg> {
-    let v_kid = kid(store, "v");
+    let v_kid = carried_kid(store, "v");
     vec![
         PushedAgg {
             kind: AggregateKind::Count,
@@ -57,13 +57,6 @@ fn grouped_sink(groups: i64, aggs: &[PushedAgg]) -> crate::exec::TableStorage {
         groups: map,
         scalar_idx: Some(Default::default()),
     }
-}
-
-/// One carried key's interned id, through the store's own name map.
-fn kid(store: &super::VortexStore, name: &str) -> relate_names::PropKeyId {
-    let kid = store.key_id(name).expect("the staged key resolves");
-    assert!(store.carries(relate_names::PropKeyId::from_raw(kid)));
-    relate_names::PropKeyId::from_raw(kid)
 }
 
 /// A fresh accumulator of an aggregate's kind.
@@ -173,7 +166,7 @@ fn the_grouped_fold_answers_every_kind_per_group() {
 #[test]
 fn the_metadata_only_fold_decodes_no_group() {
     let (store, ids) = three_group_store();
-    let v_kid = kid(&store, "v");
+    let v_kid = carried_kid(&store, "v");
     let aggs = [
         PushedAgg {
             kind: AggregateKind::Count,
@@ -217,6 +210,61 @@ fn the_metadata_only_fold_decodes_no_group() {
     assert_eq!(answers[2][0], Value::Int(8));
     assert_eq!(answers[2][2], Value::Int(160));
     assert_eq!(answers[2][3], Value::Int(230));
+    assert_eq!(
+        store.source.test_counts().zone_decodes,
+        1,
+        "the statistics answer decodes one zone table per (part, key)"
+    );
+}
+
+/// A partial group's `count(column)` answers from its kept cells alone: a
+/// group the statistics cannot answer never decodes its zone table, so a
+/// scattered batch pays no whole-column statistics decode.
+#[test]
+fn a_partial_group_count_decodes_no_zone_table() {
+    let (store, ids) = three_group_store();
+    let v_kid = carried_kid(&store, "v");
+    let aggs = [PushedAgg {
+        kind: AggregateKind::Count,
+        kid: Some(v_kid),
+    }];
+    let dense: Vec<u32> = ids.iter().map(|&id| (id / 8) as u32).collect();
+    // Keep rows 0 and 2 only: a scattered slice of group 0, nothing else.
+    let mut mask = vec![0u64];
+    mask[0] = 0b101;
+    let mut sink = grouped_sink(3, &aggs);
+    let before = store.source.test_counts();
+    assert!(store
+        .fold(
+            FoldRequest {
+                ts: 4,
+                ids: &ids,
+                mask: &mask,
+                pred: None,
+                key: GroupKeySource::Ids(&dense),
+                aggs: &aggs,
+            },
+            &mut sink,
+        )
+        .unwrap());
+    let after = store.source.test_counts();
+    assert_eq!(
+        after.zone_decodes - before.zone_decodes,
+        0,
+        "a partial group decodes no zone table"
+    );
+    assert_eq!(
+        after.typed_buffers - before.typed_buffers,
+        0,
+        "the kept cells build no typed group buffer"
+    );
+    assert_eq!(
+        store.counters().chunk_decodes,
+        1,
+        "one chunk read for the partial group"
+    );
+    let answers = finished(sink);
+    assert_eq!(answers[0], vec![Value::Int(2)]);
 }
 
 /// A scattered slice of a row group (the `id(n)` list shape) reads its chunk
@@ -226,7 +274,7 @@ fn the_metadata_only_fold_decodes_no_group() {
 #[test]
 fn a_partial_group_decodes_and_answers_the_kept_rows() {
     let (store, ids) = three_group_store();
-    let v_kid = kid(&store, "v");
+    let v_kid = carried_kid(&store, "v");
     let aggs = [
         PushedAgg {
             kind: AggregateKind::Count,
@@ -353,19 +401,19 @@ fn the_extremum_fold_reads_encoded_cells() {
     let aggs = [
         PushedAgg {
             kind: AggregateKind::Min,
-            kid: Some(kid(&store, "f")),
+            kid: Some(carried_kid(&store, "f")),
         },
         PushedAgg {
             kind: AggregateKind::Max,
-            kid: Some(kid(&store, "f")),
+            kid: Some(carried_kid(&store, "f")),
         },
         PushedAgg {
             kind: AggregateKind::Min,
-            kid: Some(kid(&store, "s")),
+            kid: Some(carried_kid(&store, "s")),
         },
         PushedAgg {
             kind: AggregateKind::Max,
-            kid: Some(kid(&store, "s")),
+            kid: Some(carried_kid(&store, "s")),
         },
     ];
     let dense: Vec<u32> = ids.iter().map(|&id| (id / 8) as u32).collect();
@@ -408,7 +456,7 @@ fn the_extremum_fold_reads_encoded_cells() {
 #[test]
 fn the_values_grouping_folds_by_key_value() {
     let (store, ids) = three_group_store();
-    let v_kid = kid(&store, "v");
+    let v_kid = carried_kid(&store, "v");
     let aggs = [
         PushedAgg {
             kind: AggregateKind::Count,
@@ -456,8 +504,8 @@ fn the_declined_shapes_land_nothing() {
         .collect();
     let float_store = staged_store(4, vec![table(&ids, &[("g", gs.clone()), ("f", fs)], 8)]);
     let string_store = staged_store(4, vec![table(&ids, &[("g", gs.clone()), ("f", ss)], 8)]);
-    let float_kid = kid(&float_store, "f");
-    let string_kid = kid(&string_store, "f");
+    let float_kid = carried_kid(&float_store, "f");
+    let string_kid = carried_kid(&string_store, "f");
     let dense: Vec<u32> = ids.iter().map(|&id| (id / 8) as u32).collect();
     for (store, kid) in [(&float_store, float_kid), (&string_store, string_kid)] {
         let aggs = [PushedAgg {

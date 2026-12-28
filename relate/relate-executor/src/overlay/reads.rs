@@ -159,8 +159,14 @@ impl ExecGraph<'_> {
 
     /// The snapshot arm of [`Self::node`]: the compact record with the attached
     /// store's carried cells merged over a served row, so a promoted key the
-    /// loader stripped is answered by the store.
+    /// loader stripped is answered by the store. A row the current chunk
+    /// prefetched ([`Self::prefetch_nodes`]) answers from that map, so a
+    /// `properties(var)`/`keys(var)` item's per-row read costs no second
+    /// whole-node batch read — the one read per row the prefetch already made.
     fn node_snapshot(&self, id: NodeId) -> Option<Node> {
+        if let Some(node) = self.prefetched_node(id) {
+            return node;
+        }
         if self.base.serving_store(self.snapshot_ts()).is_some() {
             self.base
                 .node_full(id, self.snapshot_ts())

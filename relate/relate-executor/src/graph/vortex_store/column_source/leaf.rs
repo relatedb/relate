@@ -21,6 +21,7 @@ impl ColumnSource {
         array: vortex::array::ArrayRef,
     ) {
         let size = leaf_bytes(&array);
+        self.note_cache_lock();
         let mut cache = parts.leaves.lock().unwrap();
         let before = cache.bytes;
         let evicted = cache.insert(cache_key, Arc::new(array), size, self.budget);
