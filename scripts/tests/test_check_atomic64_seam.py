@@ -41,6 +41,46 @@ class AtomicSeamGuard(unittest.TestCase):
         src = "fn f() { let _ = core::sync::atomic::AtomicU64::new(0); }\n"
         self.assertEqual(len(self.found({"relate/relate-core/src/c.rs": src})), 1)
 
+    def test_a_nested_braced_import_is_refused(self):
+        src = "use std::{sync::atomic::{AtomicU64, Ordering}, fmt};\n"
+        self.assertEqual(len(self.found({"relate/relate-ir/src/g.rs": src})), 1)
+
+    def test_an_import_braced_at_the_sync_level_is_refused(self):
+        src = "use std::sync::{atomic::AtomicI64, Arc};\n"
+        self.assertEqual(len(self.found({"relate/relate-ir/src/h.rs": src})), 1)
+
+    def test_a_module_import_then_a_qualified_use_is_refused(self):
+        src = "use std::sync::atomic;\nfn f() { let _ = atomic::AtomicU64::new(0); }\n"
+        self.assertEqual(len(self.found({"relate/relate-ir/src/i.rs": src})), 1)
+
+    def test_a_later_import_of_the_same_local_name_does_not_hide_the_std_one(self):
+        src = (
+            "mod a { use std::sync::atomic; fn f() { let _ = atomic::AtomicU64::new(0); } }\n"
+            "mod b { use other::atomic; }\n"
+        )
+        self.assertEqual(len(self.found({"relate/relate-ir/src/i.rs": src})), 1)
+
+    def test_an_aliased_or_self_imported_module_is_refused(self):
+        aliased = "use std::sync::atomic as a;\nfn f() { let _ = a::AtomicI64::new(0); }\n"
+        self_leaf = "use std::sync::atomic::{self, Ordering};\nfn f() { atomic::AtomicU64::new(1); }\n"
+        parent = "use std::sync::{self, Arc};\nfn f() { let _ = sync::atomic::AtomicU64::new(0); }\n"
+        for i, src in enumerate([aliased, self_leaf, parent]):
+            self.assertEqual(len(self.found({f"relate/relate-ir/src/j{i}.rs": src})), 1, src)
+
+    def test_a_renamed_import_and_a_module_glob_are_refused(self):
+        renamed = "use std::sync::atomic::AtomicU64 as Counter;\n"
+        glob = "use std::sync::atomic::*;\nstatic X: AtomicU64 = AtomicU64::new(0);\n"
+        self.assertEqual(len(self.found({"relate/relate-ir/src/k.rs": renamed})), 1)
+        self.assertGreaterEqual(len(self.found({"relate/relate-ir/src/l.rs": glob})), 1)
+
+    def test_a_block_comment_and_the_seam_path_with_a_same_named_module_pass(self):
+        files = {
+            "relate/relate-ir/src/m.rs": "/* std::sync::atomic::AtomicU64 */\nfn f() {}\n",
+            "relate/relate-ir/src/n.rs": "use relate_core::atomic64;\nfn f() { atomic64::AtomicU64::new(0); }\n",
+            "relate/relate-ir/src/o.rs": "use std::sync::atomic::AtomicUsize;\nfn f() { let _: AtomicUsize; }\n",
+        }
+        self.assertEqual(self.found(files), [])
+
     def test_narrow_atomics_and_the_seam_import_pass(self):
         src = "use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};\nuse relate_core::atomic64::AtomicU64;\n"
         self.assertEqual(self.found({"relate/relate-ir/src/d.rs": src}), [])
