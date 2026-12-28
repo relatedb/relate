@@ -356,28 +356,6 @@ impl Graph {
         }))
     }
 
-    /// The compact records' slice-writing batch read: each id's `kid` cell
-    /// written into `out` under one read guard, with no per-row `Vec` — the
-    /// compact store's half of the batch read. The batch read calls this
-    /// when no attached store carries the key.
-    pub(crate) fn compact_prop_batch(
-        &self,
-        ts: u64,
-        ids: &[NodeId],
-        kid: PropKeyId,
-        out: &mut [Option<Value>],
-    ) {
-        assert_eq!(
-            ids.len(),
-            out.len(),
-            "ids and out lengths must match for compact_prop_batch"
-        );
-        let nodes = self.nodes.read_guard();
-        for (slot, &id) in out.iter_mut().zip(ids) {
-            *slot = prop_row_of(&nodes, id, ts, kid);
-        }
-    }
-
     /// The compact records' own point read — the default arm of
     /// [`PropStore::point`] and the per-statement resolution's fallback
     /// when the resolved store declines a key.

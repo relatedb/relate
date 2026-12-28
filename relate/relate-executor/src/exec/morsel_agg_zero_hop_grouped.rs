@@ -167,6 +167,9 @@ pub(super) struct WorkerScratch {
     key_bufs: Vec<Option<Vec<Option<Value>>>>,
     agg_bufs: Vec<Option<Vec<Option<Value>>>>,
     key_vals: Vec<Value>,
+    /// The group-opener's reusable key buffer: the row loop clears and
+    /// refills it, so probing an existing group allocates nothing.
+    group_keys: Vec<GroupKey>,
     pub(super) row: Row,
     pub(super) needs_row: bool,
     _charge: WorkspaceCharge,
@@ -182,6 +185,7 @@ impl WorkerScratch {
         (BATCH_ROWS * std::mem::size_of::<NodeId>()) as u64
             + (prop_bufs as u64) * crate::workspace::value_buffer_bytes(BATCH_ROWS)
             + crate::workspace::value_buffer_bytes(keys.len())
+            + (keys.len() * std::mem::size_of::<GroupKey>()) as u64
     }
 
     fn new(keys: &[ZeroHopOperand<'_>], aggs: &[ZeroHopAgg<'_>], entering: &Row) -> Result<Self> {
@@ -193,6 +197,7 @@ impl WorkerScratch {
             key_bufs: vec![None; keys.len()],
             agg_bufs: vec![None; aggs.len()],
             key_vals: Vec::with_capacity(keys.len()),
+            group_keys: Vec::with_capacity(keys.len()),
             row: if needs_row {
                 entering.clone()
             } else {
@@ -221,7 +226,7 @@ fn slot_for_borrowed_single<'t>(
     graph: &ExecGraph<'_>,
     val: &Value,
     aggs: &[ZeroHopAgg<'_>],
-    _scratch: &mut WorkerScratch,
+    scratch: &mut WorkerScratch,
     storage: &'t mut TableStorage,
     retained: &mut RetainedTotal,
 ) -> Result<&'t mut [AggAccum]> {
@@ -237,6 +242,7 @@ fn slot_for_borrowed_single<'t>(
                 graph,
                 retained,
                 std::slice::from_ref(val),
+                &mut scratch.group_keys,
                 aggs.len(),
                 || aggs.iter().map(ZeroHopAgg::new_accum).collect(),
             )?
@@ -292,6 +298,7 @@ pub(super) fn group_slot_for_row(
         graph,
         retained,
         &scratch.key_vals,
+        &mut scratch.group_keys,
         aggs.len(),
         || aggs.iter().map(ZeroHopAgg::new_accum).collect(),
     )

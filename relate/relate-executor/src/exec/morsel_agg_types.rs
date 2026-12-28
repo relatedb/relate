@@ -367,14 +367,18 @@ pub(super) fn classify_agg(
 /// The one group-opening policy for a grouped seat table (`TableStorage`'s
 /// `Grouped` shape): the scalar index for a single-key group, else the
 /// keyed map probe; a vacant key lands its charge and builds its seats.
-/// `None` when the sink is not a grouped seat table.
+/// `keys_buf` is the caller's reusable key scratch — the row loop clears and
+/// refills it, so an existing group's probe allocates nothing; only a vacant
+/// key hands its buffer to the map and refills the scratch.
 #[cfg_attr(not(feature = "vortex-store"), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn open_group(
     groups: &mut IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)>,
     scalar_idx: Option<&mut SingleScalarIndex>,
     graph: &ExecGraph<'_>,
     retained: &mut RetainedTotal,
     key_vals: &[Value],
+    keys_buf: &mut Vec<GroupKey>,
     seat_count: usize,
     make_seats: impl FnOnce() -> Vec<AggAccum>,
 ) -> Result<usize> {
@@ -385,8 +389,9 @@ pub(crate) fn open_group(
             }
         }
     }
-    let keys: Vec<GroupKey> = key_vals.iter().map(GroupKey::new).collect();
-    if let Some(idx) = groups.get_index_of(keys.as_slice()) {
+    keys_buf.clear();
+    keys_buf.extend(key_vals.iter().map(GroupKey::new));
+    if let Some(idx) = groups.get_index_of(keys_buf.as_slice()) {
         if let Some(sidx) = scalar_idx {
             if key_vals.len() == 1 {
                 sidx.insert(&key_vals[0], idx);
@@ -397,10 +402,11 @@ pub(crate) fn open_group(
     retained.add_group_landing(
         graph,
         groups.len(),
-        &keys,
+        keys_buf,
         key_vals.len(),
         SeatShape::of::<AggAccum>(seat_count),
     )?;
+    let keys = std::mem::replace(keys_buf, Vec::with_capacity(key_vals.len()));
     let (idx, _) = groups.insert_full(keys, (key_vals.to_vec(), make_seats()));
     if key_vals.len() == 1 {
         if let Some(sidx) = scalar_idx {
