@@ -21,8 +21,8 @@ create (p:Person {name:"Tomas "+id, id:id, age:id%100})-[:KNOWS]->(p);
   workload, `LOAD_PERF_ROUNDS` sets the best-of-N; both ride the
   environment, which `make` passes through.
 - In CI: the `load-perf` workflow ([ci-lanes.md](ci-lanes.md)) runs the
-  same script on the loadtest runner class for every ready PR, on every
-  push to `main`, and on demand (`workflow_dispatch` on any ref that
+  same script on the loadtest runner class for every ready PR, in the
+  hourly full run of `ci.yml` (ADR-1058), and on demand (`workflow_dispatch` on any ref that
   carries the workflow file — `main` and branches based on it; a PR head
   predating the workflow cannot be dispatched and gets its numbers at
   ready-for-review, on the PR's merge ref).

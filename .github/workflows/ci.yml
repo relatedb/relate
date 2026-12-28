@@ -2727,6 +2727,32 @@ jobs:
     # GitHub runs it as the same-repository, same-commit call `./` makes.
     uses: $/.github/workflows/perf-det.yml
 
+  # ADR-1058: the SQLite gate and the load-perf lane are reporting lanes that
+  # ran on every push to main; they run inside the hourly full run instead,
+  # behind the same early exit (`noop`) and the same red alert. Each is a
+  # reusable workflow called on the schedule and on a manual dispatch only; a
+  # pull request still reaches them through their own workflows. Neither is
+  # in the CI gate's needs: a ratio or a round never fails a merge, only a
+  # report the script cannot read is red (ADR-0482 §4). The SQLite gate's one
+  # secret is passed by name, so only that job holds the token.
+  sqlite-gate:
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'SQLite gate (label event)' || 'SQLite gate' }}
+    needs: [changes]
+    if: github.repository == 'relatedb/relate' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.noop != 'true'
+    permissions:
+      contents: read
+    uses: $/.github/workflows/sqlite-gate.yml
+    secrets:
+      BENCHMARKS_READ_TOKEN: ${{ secrets.BENCHMARKS_READ_TOKEN }}
+
+  load-perf:
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Load perf (label event)' || 'Load perf' }}
+    needs: [changes]
+    if: github.repository == 'relatedb/relate' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.noop != 'true'
+    permissions:
+      contents: read
+    uses: $/.github/workflows/load-perf.yml
+
   # ADR-0976: the one aggregate check context. It waits for every other job
   # of this workflow and reports even when one failed, so a ruleset can
   # require this single name instead of the matrix-expanded job names
@@ -2777,7 +2803,7 @@ jobs:
   # passed explicitly. It runs only on the scheduled trigger, after the gate.
   hourly-red-alert:
     name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || github.event.pull_request.user.login != 'dependabot[bot]')) && 'Hourly red alert (label event)' || 'Hourly red alert' }}
-    needs: [changes, ci-gate]
+    needs: [changes, ci-gate, sqlite-gate, load-perf]
     if: always() && github.event_name == 'schedule' && needs.changes.outputs.noop != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10

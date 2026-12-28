@@ -57,7 +57,10 @@ so re-check it against the files when it matters.
 - **Main hourly:** the full matrix runs at :07 every hour on main (never
   cancelled), exits early as `CI gate (hourly, nothing new)` when `HEAD` has
   not moved, and a red run files an issue on its first red
-  (`hourly-red-alert`). It never blocks a pull request.
+  (`hourly-red-alert`). It never blocks a pull request. It also runs the
+  `sqlite-gate` and `load-perf` reporting lanes (ADR-1058): neither starts on a
+  push to main, neither is in the CI gate, and both wait for the hourly run's
+  early exit.
 - **The flip** (`ready_for_review`) starts the full matrix. Run groups carry
   a `-draft` suffix while a PR is a draft, so the flip does not cancel the
   draft run still in flight; a new push in the same state cancels its
@@ -84,10 +87,10 @@ so re-check it against the files when it matters.
 | `opencode-review-stellar.yml`, `-security.yml`, `-rust.yml` | opened, synchronize, reopened, ready_for_review | all | Run |
 | `pr-classify.yml` | opened, synchronize, ready_for_review, reopened, edited | all | Runs; sets the `changelog:`, `risk:` and `complexity:` labels |
 | `pr-review-map.yml` | opened, synchronize, reopened | all | Runs |
-| `load-perf.yml` | opened, synchronize, reopened, ready_for_review, labeled; base `main` | everything but its ignore list | Skipped |
+| `load-perf.yml` | opened, synchronize, reopened, ready_for_review, labeled; base `main`; called by the hourly `ci.yml` run (ADR-1058); no push trigger | everything but its ignore list | Skipped |
 | `spec-harness.yml` | opened, synchronize, reopened, ready_for_review, labeled; base `main` | all | Skipped (the job gates on non-draft) |
 | `loadtest-pair.yml` | labeled, synchronize; base `main`; dispatch with `pr`, or with `base` and `head` (full 40-hex SHAs on main, never both forms) | everything | Skipped; needs the `loadtest-pair` label on a same-repository PR |
-| `sqlite-gate.yml` | labeled, synchronize; base `main` | everything but its ignore list | Skipped; needs the `sqlite-gate` label |
+| `sqlite-gate.yml` | labeled, synchronize; base `main`; called by the hourly `ci.yml` run (ADR-1058); no push trigger | everything but its ignore list | Skipped; needs the `sqlite-gate` label |
 | `android.yml` | default; base `main` | Android scripts, `clients/java/**`, `surfaces/relate-ffi/**` | Runs (natives legs, AAR smoke) |
 | `dotnet.yml` | opened, synchronize, reopened, ready_for_review, labeled; base `main` | `clients/dotnet/**`, `relate/**`, the FFI surface, the Cargo manifests | One host; ready runs all three |
 | `release-dryrun.yml` | opened, synchronize, reopened, ready_for_review; base `main` | release and publish workflows, `distribution/**`, Cargo manifests and lockfile, the dry-run scripts | Runs (installer leg 15 min, ADR-0967; crates-closure leg 10 min, packages without compiling, ADR-0968; sdist and npm package leg 10 min, ADR-0970; the two cargo legs fetch registry dependencies in a named network step with cargo's bounded retry, and the crates-closure packaging runs offline after it) |

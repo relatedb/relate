@@ -32,8 +32,9 @@ on:
     paths-ignore:
       - "docs/**"
       - "**.md"
-  push:
-    branches: [main]
+  # ADR-1058: a push to main no longer runs this lane; the hourly full run
+  # of ci.yml calls it.
+  workflow_call:
   workflow_dispatch:
 
 # contents: read only. The report rides the job summary and the artifact;

@@ -3,7 +3,7 @@ name: sqlite-gate
 # The side-by-side Relate-vs-SQLite performance lane (LABS-1354): builds
 # the engine wheel from the checked-out head and runs the Tracetoon-report
 # shapes against SQLite in-process, then reports the per-case ratio as a
-# traffic light in the job summary. It runs on every push to main, on a
+# traffic light in the job summary. It runs in the hourly full run of ci.yml (ADR-1058), on a
 # manual dispatch, and on a PR only when the PR carries the `sqlite-gate`
 # label: the engine build takes about 12 minutes even with warm caches for
 # an 18-second measurement, so it is not a per-PR cost.
@@ -25,8 +25,12 @@ on:
     paths-ignore:
       - "docs/**"
       - "**.md"
-  push:
-    branches: [main]
+  # ADR-1058: a push to main no longer runs this lane; the hourly full run
+  # of ci.yml calls it. The token is the one secret the call passes.
+  workflow_call:
+    secrets:
+      BENCHMARKS_READ_TOKEN:
+        required: false
   workflow_dispatch:
 
 # contents: read only. There is no PR-comment step: the ratios ride the

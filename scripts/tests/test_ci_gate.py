@@ -13,8 +13,9 @@ from ci_draft_fixtures import DRAFT, GATED, NOISE
 # Jobs of ci.yml the aggregate does not wait for: manual A/B dispatch lanes
 # (and the gate itself), and the cache warm-up that runs on main pushes and
 # dispatch only (`api-semver-warm`, ADR-0960), and the hourly alert that runs
-# after the gate on the scheduled trigger (`hourly-red-alert`, ADR-1029).
-NOT_GATED = {"ci-gate", "test-8core-ab", "python-8core-ab", "api-semver-warm", "hourly-red-alert"}
+# after the gate on the scheduled trigger (`hourly-red-alert`, ADR-1029), and the two
+# reporting lanes the hourly run calls (`sqlite-gate`, `load-perf`, ADR-1058).
+NOT_GATED = {"ci-gate", "test-8core-ab", "python-8core-ab", "api-semver-warm", "hourly-red-alert", "sqlite-gate", "load-perf"}
 
 # A timebox is a positive whole number of minutes no larger than this: the
 # policy bound of the job-timeout rule (docs/testing/verification-gates.md).
