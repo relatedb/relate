@@ -46,6 +46,12 @@ pub(super) fn try_push_zero_hop_fold(
         return Ok(false);
     }
     let graph = ctx.graph;
+    // The store's columns hold committed state only: an uncommitted write
+    // overlay's SET/REMOVE rows would read stale cells, so the batch answers
+    // through the per-row offers, which read the overlay.
+    if graph.has_write_overlay() {
+        return Ok(false);
+    }
     let ts = graph.snapshot_ts();
     let Some(store) = graph.base().serving_store(ts) else {
         return Ok(false);

@@ -125,7 +125,7 @@ fn the_grouped_aggregate_plan_and_fold_survive_perturbations() {
     let param = std::collections::BTreeMap::from([("lim".to_string(), relate::Value::Int(5))]);
     let literal = std::collections::BTreeMap::new();
 
-    let cases: [(&str, &std::collections::BTreeMap<String, relate::Value>); 8] = [
+    let cases: [(&str, &std::collections::BTreeMap<String, relate::Value>); 14] = [
         ("MATCH (n:A) RETURN count(n.v) AS c", &literal),
         ("MATCH (n:A) WHERE n.v > 5 RETURN count(n.v) AS c", &literal),
         // The inline pattern predicate answers the same operator tree.
@@ -151,6 +151,15 @@ fn the_grouped_aggregate_plan_and_fold_survive_perturbations() {
             "MATCH (n:A) RETURN n.g AS g, count(n.v) AS c ORDER BY g",
             &literal,
         ),
+        // The remaining whole-column aggregate kinds answer over the same
+        // operator and reach the fold: a zone-answered extremum and an
+        // encoded sum/avg.
+        ("MATCH (n:A) RETURN min(n.v) AS c", &literal),
+        ("MATCH (n:A) RETURN max(n.v) AS c", &literal),
+        ("MATCH (n:A) RETURN sum(n.v) AS c", &literal),
+        ("MATCH (n:A) RETURN avg(n.v) AS c", &literal),
+        ("MATCH (n:A) WHERE n.v > 5 RETURN min(n.v) AS c", &literal),
+        ("MATCH (n:A) WHERE n.v > $lim RETURN max(n.v) AS c", &param),
     ];
 
     let _ = relate_executor::take_store_folds();
