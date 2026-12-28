@@ -38,7 +38,7 @@ fn wcoj_counted_return<'c>(
 ) -> Option<&'c Projection> {
     let Some(Clause::Return {
         distinct: false,
-        group_by: None,
+        group_by: relate_ir::GroupBy::Infer,
         items,
         order,
         skip: None,

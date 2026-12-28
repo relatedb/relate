@@ -107,7 +107,7 @@ fn match_grouped_return<'a>(
 ) -> Option<GroupedWcojShape<'a>> {
     let Clause::Return {
         distinct: false,
-        group_by: None,
+        group_by: relate_ir::GroupBy::Infer,
         items,
         order,
         skip,

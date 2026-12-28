@@ -237,12 +237,12 @@ fn single_plain_match<'c>(
 /// ([`existence_neutral_return`] and [`boolean_count_span`]), so the
 /// two cannot drift on which fields re-shape or page the clause's rows.
 fn return_has_window(
-    group_by: &Option<Vec<Expr>>,
+    group_by: &relate_ir::GroupBy,
     order: &[OrderItem],
     skip: &Option<Expr>,
     limit: &Option<Expr>,
 ) -> bool {
-    group_by.is_some() || !order.is_empty() || skip.is_some() || limit.is_some()
+    group_by.is_explicit() || !order.is_empty() || skip.is_some() || limit.is_some()
 }
 
 /// Whether a trailing `RETURN` decides nothing about the body's

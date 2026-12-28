@@ -66,7 +66,7 @@ fn fold_agg_clause<'a>(
         _ => return None,
     };
     if fields.distinct
-        || fields.group_by.is_some()
+        || fields.group_by.is_explicit()
         || has_star_item(fields.items)
         || projection_collides_with_internal_names(fields.items)
         || !fields.items_aggregate()
@@ -134,7 +134,7 @@ pub(crate) fn fold_plain_return<'a>(
         return None;
     };
     if *distinct
-        || group_by.is_some()
+        || group_by.is_explicit()
         || has_star_item(items)
         || projection_collides_with_internal_names(items)
         || items.iter().any(|item| is_agg_expr(&item.expr))

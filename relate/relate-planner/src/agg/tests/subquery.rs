@@ -87,7 +87,7 @@ fn subquery_with_where_keeps_local_pre_projection_bindings_until_after_where() {
         Clause::With {
             distinct: false,
             items: vec![item_as(prop("b", "p"), "y")],
-            group_by: None,
+            group_by: relate_ir::GroupBy::Infer,
             order: Vec::new(),
             skip: None,
             limit: None,

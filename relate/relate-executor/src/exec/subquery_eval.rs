@@ -67,7 +67,7 @@ fn counted_match_part(clauses: &[Clause]) -> Option<Vec<Clause>> {
     counted.extend_from_slice(clauses);
     counted.push(Clause::Return {
         distinct: false,
-        group_by: None,
+        group_by: relate_ir::GroupBy::Infer,
         items: vec![Projection {
             expr: Expr::CountStar,
             alias: None,

@@ -62,7 +62,7 @@ fn compile_case_a(ret: &Clause) -> Option<PhysicalPlan> {
     else {
         return None;
     };
-    if *distinct || group_by.is_some() || !order.is_empty() || items.is_empty() {
+    if *distinct || group_by.is_explicit() || !order.is_empty() || items.is_empty() {
         return None;
     }
     let (skip_cnt, limit_cnt) = parse_page_bounds(skip.as_ref(), limit.as_ref())?;
@@ -114,7 +114,7 @@ fn compile_case_b(
         return None;
     };
     if *distinct
-        || group_by.is_some()
+        || group_by.is_explicit()
         || !order.is_empty()
         || items.is_empty()
         || patterns.len() != 1

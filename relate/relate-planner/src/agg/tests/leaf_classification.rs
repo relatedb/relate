@@ -278,7 +278,7 @@ fn parameter_properties_are_admitted_in_aggregating_subclauses() {
     let items = vec![item(var("x")), item(Expr::CountStar)];
     let outer: crate::binding::Env = ["x", "n"].into_iter().map(scope_binding).collect();
     let imports = Imports::new();
-    let scope = SubclauseScope::new(&items, None, false, &imports, &outer);
+    let scope = SubclauseScope::new(&items, &relate_ir::GroupBy::Infer, false, &imports, &outer);
 
     let param_prop = Expr::property(param("p"), "x".into());
     let order_param = mul(Expr::CountStar, param_prop.clone());
@@ -343,8 +343,8 @@ fn a_row_varying_dynamic_key_in_a_nested_scope_is_its_own_read() {
     let outer: crate::binding::Env = ["a", "c", "k"].into_iter().map(scope_binding).collect();
     let check = |expr: &Expr| {
         let imports = Imports::new();
-        let keys = [var("a")];
-        let scope = SubclauseScope::new(&items, Some(&keys), false, &imports, &outer);
+        let group_by = relate_ir::GroupBy::explicit(vec![var("a")]);
+        let scope = SubclauseScope::new(&items, &group_by, false, &imports, &outer);
         check_post_projection_leaves(&scope, expr, "ORDER BY")
     };
     let varying = list_comp(

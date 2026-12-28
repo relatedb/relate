@@ -60,7 +60,7 @@ pub(crate) struct ReturnWithSuffix<'a> {
     /// CIP-236: an explicit GROUP BY changes what the clause projects
     /// (grouped rows, not one row per match), so a per-match cap no
     /// longer describes the output — every cap declines it.
-    pub(crate) group_by: Option<&'a [Expr]>,
+    pub(crate) group_by: &'a relate_ir::GroupBy,
     pub(crate) items: &'a [Projection],
     pub(crate) order: &'a [OrderItem],
     pub(crate) skip: Option<&'a Expr>,
@@ -81,7 +81,7 @@ pub(crate) fn return_with_suffix(clause: &Clause) -> Option<ReturnWithSuffix<'_>
             limit,
         } => Some(ReturnWithSuffix {
             distinct: *distinct,
-            group_by: group_by.as_deref(),
+            group_by,
             items,
             order,
             skip: skip.as_ref(),
@@ -99,7 +99,7 @@ pub(crate) fn return_with_suffix(clause: &Clause) -> Option<ReturnWithSuffix<'_>
             ..
         } => Some(ReturnWithSuffix {
             distinct: *distinct,
-            group_by: group_by.as_deref(),
+            group_by,
             items,
             order,
             skip: skip.as_ref(),
@@ -128,7 +128,7 @@ impl ReturnWithSuffix<'_> {
     /// [`distinct_limit_cap`] both read this; each keeps only its own
     /// `DISTINCT` polarity and its own `ORDER BY`/`SKIP` gates.
     fn one_row_per_match(&self) -> bool {
-        self.group_by.is_none() && self.where_clause.is_none() && !self.star_or_aggregate()
+        self.group_by.is_infer() && self.where_clause.is_none() && !self.star_or_aggregate()
     }
 
     /// Whether the suffix pages one match per row without deduplication:

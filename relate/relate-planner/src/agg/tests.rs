@@ -18,7 +18,7 @@ use super::*;
 fn implicit(items: &[Projection]) -> Result<()> {
     check_agg_projections_scoped(
         items,
-        None,
+        &relate_ir::GroupBy::Infer,
         &Imports::new(),
         &Default::default(),
         &ValueFacts::default(),
@@ -38,9 +38,10 @@ fn assert_ambiguous_aggregation(result: Result<()>) {
 /// [`implicit`]'s key-taking sibling: the same fixed imports and scope
 /// under an explicit key list.
 fn grouped_by(items: &[Projection], keys: &[Expr]) -> Result<()> {
+    let group_by = relate_ir::GroupBy::explicit(keys.to_vec());
     check_agg_projections_scoped(
         items,
-        Some(keys),
+        &group_by,
         &Imports::new(),
         &Default::default(),
         &ValueFacts::default(),
@@ -54,9 +55,10 @@ fn grouped_in_scope(
     keys: &[Expr],
     outer: &crate::binding::Env,
 ) -> Result<()> {
+    let group_by = relate_ir::GroupBy::explicit(keys.to_vec());
     check_agg_projections_scoped(
         items,
-        Some(keys),
+        &group_by,
         &Imports::new(),
         outer,
         &ValueFacts::default(),
@@ -221,7 +223,11 @@ fn post_projection_leaves_follow_the_grouping_keys() {
     let outer: crate::binding::Env = ["a", "c"].into_iter().map(scope_binding).collect();
     let check = |items: &[Projection], expr: &Expr, keys: Option<&[Expr]>| {
         let imports = Imports::new();
-        let scope = SubclauseScope::new(items, keys, false, &imports, &outer);
+        let group_by = match keys {
+            Some(keys) => relate_ir::GroupBy::explicit(keys.to_vec()),
+            None => relate_ir::GroupBy::Infer,
+        };
+        let scope = SubclauseScope::new(items, &group_by, false, &imports, &outer);
         check_post_projection_leaves(&scope, expr, "ORDER BY")
     };
     // Exact key and alias-free accepted; another property rejected.

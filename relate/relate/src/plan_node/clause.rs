@@ -229,7 +229,7 @@ pub(super) fn clause_node(
                 operator,
                 *distinct,
                 items,
-                group_by.as_deref(),
+                group_by,
                 &ProjectionTail {
                     where_filter: where_clause.is_some(),
                     ordered: !order.is_empty(),
@@ -252,7 +252,7 @@ pub(super) fn clause_node(
             "ProduceResults",
             *distinct,
             items,
-            group_by.as_deref(),
+            group_by,
             &ProjectionTail {
                 where_filter: false,
                 ordered: !order.is_empty(),
@@ -494,8 +494,8 @@ struct ProjectionTail {
 /// groups. An explicit `GROUP BY` list and the non-aggregating items an
 /// inferred grouping is read from both name the same columns, which is what
 /// the details render.
-fn grouping(items: &[Projection], group_by: Option<&[Expr]>) -> Option<Vec<String>> {
-    if group_by.is_none() && !items.iter().any(|it| is_agg_expr(&it.expr)) {
+fn grouping(items: &[Projection], group_by: &relate_ir::GroupBy) -> Option<Vec<String>> {
+    if group_by.is_infer() && !items.iter().any(|it| is_agg_expr(&it.expr)) {
         return None;
     }
     Some(
@@ -517,7 +517,7 @@ fn projection_node(
     operator: &'static str,
     distinct: bool,
     items: &[Projection],
-    group_by: Option<&[Expr]>,
+    group_by: &relate_ir::GroupBy,
     tail: &ProjectionTail,
 ) -> ClauseNode {
     // One decision, two outputs: the grouping fact stamps the operator and

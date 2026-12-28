@@ -269,7 +269,7 @@ fn lower_page(page: &cl::StandaloneOrderByClause) -> Result<Vec<mdb::Clause>> {
             };
             Ok(mdb::Clause::With {
                 distinct: false,
-                group_by: None,
+                group_by: mdb::GroupBy::Infer,
                 items: vec![mdb::Projection {
                     expr: mdb::Expr::Star,
                     alias: None,
@@ -339,21 +339,26 @@ fn lower_grouping_key(key: &cl::Expr, items: &[cl::ReturnItem]) -> Result<mdb::E
 fn lower_group_by(
     spec: &Option<cl::GroupBySpec>,
     items: &[cl::ReturnItem],
-) -> Result<Option<Vec<mdb::Expr>>> {
-    let Some(spec) = spec else { return Ok(None) };
-    Ok(Some(match spec {
-        cl::GroupBySpec::Empty => Vec::new(),
+) -> Result<mdb::GroupBy> {
+    let Some(spec) = spec else {
+        return Ok(mdb::GroupBy::Infer);
+    };
+    Ok(match spec {
+        cl::GroupBySpec::Empty => mdb::GroupBy::ExplicitEmpty,
         // `GROUP BY ALL` is the non-aggregating partition — its one
         // home (`validate::aggregation::non_aggregating_items`), the same
         // partition the inferred grouping keys derive from.
-        cl::GroupBySpec::All => crate::validate::non_aggregating_items(items)
-            .map(|i| lower_expr(&i.expr))
-            .collect::<Result<Vec<_>>>()?,
-        cl::GroupBySpec::Keys(keys) => keys
-            .iter()
-            .map(|k| lower_grouping_key(k, items))
-            .collect::<Result<Vec<_>>>()?,
-    }))
+        cl::GroupBySpec::All => mdb::GroupBy::explicit(
+            crate::validate::non_aggregating_items(items)
+                .map(|i| lower_expr(&i.expr))
+                .collect::<Result<Vec<_>>>()?,
+        ),
+        cl::GroupBySpec::Keys(keys) => mdb::GroupBy::explicit(
+            keys.iter()
+                .map(|k| lower_grouping_key(k, items))
+                .collect::<Result<Vec<_>>>()?,
+        ),
+    })
 }
 
 mod clause;

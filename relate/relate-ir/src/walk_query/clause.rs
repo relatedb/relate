@@ -318,7 +318,7 @@ fn walk_projection<'a, B, V: ClauseVisitor<'a, B>>(
         .items
         .iter()
         .map(|item| &item.expr)
-        .chain(slots.group_by.into_iter().flatten())
+        .chain(slots.group_by.iter())
     {
         walk_expr(expr, ExprRole::Read, visitor)?;
     }

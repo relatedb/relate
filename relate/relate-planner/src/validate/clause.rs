@@ -555,13 +555,7 @@ pub(super) fn check_with_clause(
         .filter(|n| (has_star && scope.env.contains_key(*n)) || projected.contains_key(*n))
         .cloned()
         .collect();
-    check_agg_projections_scoped(
-        items,
-        group_by.as_deref(),
-        &effective,
-        &scope.env,
-        &scope.value,
-    )?;
+    check_agg_projections_scoped(items, group_by, &effective, &scope.env, &scope.value)?;
     // The aggregating keys read the demoted set: a declared import this
     // projection drops loses its per-row-constant standing, a VALUE
     // constant never does.
@@ -570,8 +564,7 @@ pub(super) fn check_with_clause(
     // set: the whole declared import set plus the VALUE constants — the
     // projection's carrying decisions do not demote a constant.
     let carried = relaxed_imports(&scope.imports, &scope.value);
-    let subclauses =
-        SubclauseScope::new(items, group_by.as_deref(), *distinct, &carried, &scope.env);
+    let subclauses = SubclauseScope::new(items, group_by, *distinct, &carried, &scope.env);
     check_projection_tail(
         scope,
         &subclauses,
@@ -637,19 +630,12 @@ pub(super) fn check_return_clause(
     for item in items {
         check_expr(scope.expr_ctx(), is_write_procedure, &item.expr)?;
     }
-    check_agg_projections_scoped(
-        items,
-        group_by.as_deref(),
-        &scope.imports,
-        &scope.env,
-        &scope.value,
-    )?;
+    check_agg_projections_scoped(items, group_by, &scope.imports, &scope.env, &scope.value)?;
     // A `RETURN`'s subclauses and aggregating keys both read the clause's
     // own per-row-constant set, undemoted: the declared imports plus the
     // VALUE constants.
     let carried = relaxed_imports(&scope.imports, &scope.value);
-    let subclauses =
-        SubclauseScope::new(items, group_by.as_deref(), *distinct, &carried, &scope.env);
+    let subclauses = SubclauseScope::new(items, group_by, *distinct, &carried, &scope.env);
     // Only an ORDER BY / SKIP / LIMIT reads the projected names.
     let projected = if order.is_empty() && skip.is_none() && limit.is_none() {
         Env::new()

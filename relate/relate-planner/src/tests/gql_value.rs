@@ -209,7 +209,7 @@ fn rule2_collisions_duplicates_and_rebinding_fail_with_variable_already_bound() 
             vec![
                 Clause::With {
                     distinct: false,
-                    group_by: None,
+                    group_by: relate_ir::GroupBy::Infer,
                     items: vec![Projection {
                         expr: Expr::Int(2),
                         alias: Some("x".into()),

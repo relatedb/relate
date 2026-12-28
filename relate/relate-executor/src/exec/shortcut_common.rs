@@ -146,7 +146,7 @@ pub(super) fn match_row_preserving_return_pattern(clauses: &[Clause]) -> Option<
         [match_clause] => plain_match_pattern(match_clause),
         [match_clause, Clause::Return {
             distinct: false,
-            group_by: None,
+            group_by: relate_ir::GroupBy::Infer,
             items,
             order,
             skip: None,
@@ -285,7 +285,7 @@ pub(super) fn finish_grouped_rows(
         kind: ProjectionKind::Return,
         items: &identity,
         distinct: false,
-        group_by: None,
+        group_by: &relate_ir::GroupBy::Infer,
         order: &page.order,
         skip: page.skip,
         limit: page.limit,

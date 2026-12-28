@@ -59,7 +59,7 @@ pub fn body(clauses: Vec<Clause>) -> Query {
 pub fn return_clause(items: Vec<Projection>) -> Clause {
     Clause::Return {
         distinct: false,
-        group_by: None,
+        group_by: super::GroupBy::Infer,
         items,
         order: Vec::new(),
         skip: None,

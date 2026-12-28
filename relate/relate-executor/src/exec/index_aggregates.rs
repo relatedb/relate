@@ -193,7 +193,7 @@ pub(super) fn recognize<'a>(
     let (pattern, clause_where) = match_return_pattern_with_where(clauses)?;
     let Clause::Return {
         distinct: false,
-        group_by: None,
+        group_by: relate_ir::GroupBy::Infer,
         items,
         order,
         skip,

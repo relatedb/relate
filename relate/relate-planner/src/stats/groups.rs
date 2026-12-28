@@ -117,7 +117,7 @@ pub struct ProjectionEstimate {
 /// needed for projection output-row estimation.
 pub struct ProjectionInputs<'a> {
     pub distinct: bool,
-    pub group_by: Option<&'a [Expr]>,
+    pub group_by: &'a relate_ir::GroupBy,
     pub items: &'a [Projection],
     pub skip: Option<&'a Expr>,
     pub limit: Option<&'a Expr>,
@@ -137,7 +137,7 @@ impl<'a> ProjectionInputs<'a> {
                 ..
             } => Some(Self {
                 distinct: *distinct,
-                group_by: group_by.as_deref(),
+                group_by,
                 items,
                 skip: skip.as_ref(),
                 limit: limit.as_ref(),
@@ -152,7 +152,7 @@ impl<'a> ProjectionInputs<'a> {
                 ..
             } => Some(Self {
                 distinct: *distinct,
-                group_by: group_by.as_deref(),
+                group_by,
                 items,
                 skip: skip.as_ref(),
                 limit: limit.as_ref(),
@@ -206,7 +206,8 @@ pub fn projection_rows(
     if proj.filtered {
         return None;
     }
-    let grouped = proj.group_by.is_some() || proj.items.iter().any(|item| is_agg_expr(&item.expr));
+    let grouped =
+        proj.group_by.is_explicit() || proj.items.iter().any(|item| is_agg_expr(&item.expr));
     let (mut rows, modelled) = if grouped || proj.distinct {
         let keys = crate::agg::grouping_keys(proj.items, proj.group_by);
         if keys.is_empty() {

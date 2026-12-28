@@ -287,7 +287,7 @@ fn set_and_remove_compound_targets_substitute_active_index() {
     // compound `nodes[i]` target: must substitute `i` -> `0`, never leaving `i` dangling.
     let leading = Clause::With {
         distinct: false,
-        group_by: None,
+        group_by: relate_ir::GroupBy::Infer,
         items: vec![Projection {
             expr: Expr::Int(0),
             alias: Some(SmallName::from_name("i")),

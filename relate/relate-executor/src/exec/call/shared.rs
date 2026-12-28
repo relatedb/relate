@@ -149,16 +149,14 @@ fn body_safe_projection(
     order: &[relate_ir::OrderItem],
     skip: &Option<Expr>,
     limit: &Option<Expr>,
-    group_by: &Option<Vec<Expr>>,
+    group_by: &relate_ir::GroupBy,
     check: &HashSet<String>,
 ) -> bool {
     items.iter().all(|item| body_safe_item(item, check))
         && order.iter().all(|o| body_safe_expr(&o.expr, check))
         && skip.as_ref().is_none_or(|e| body_safe_expr(e, check))
         && limit.as_ref().is_none_or(|e| body_safe_expr(e, check))
-        && group_by
-            .as_ref()
-            .is_none_or(|keys| keys.iter().all(|k| body_safe_expr(k, check)))
+        && group_by.keys().iter().all(|k| body_safe_expr(k, check))
 }
 
 /// Per-clause shape eligibility: read-only, position-insensitive clauses

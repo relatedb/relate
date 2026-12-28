@@ -36,7 +36,7 @@ pub(crate) struct ProjectionFields<'a> {
     pub kind: ProjectionKind,
     pub distinct: bool,
     pub items: &'a [Projection],
-    pub group_by: Option<&'a [Expr]>,
+    pub group_by: &'a relate_ir::GroupBy,
     pub order: &'a [OrderItem],
     pub skip: Option<&'a Expr>,
     pub limit: Option<&'a Expr>,
@@ -93,7 +93,7 @@ impl<'a> ProjectionFields<'a> {
             kind,
             distinct,
             items,
-            group_by: group_by.as_deref(),
+            group_by,
             order,
             skip: skip.as_ref(),
             limit: limit.as_ref(),
@@ -121,7 +121,7 @@ impl<'a> ProjectionFields<'a> {
     /// cannot drift.
     pub(crate) fn aggregating(&self) -> bool {
         self.items_aggregate()
-            || self.group_by.is_some()
+            || self.group_by.is_explicit()
             || (self.distinct && self.subclause_aggregates())
     }
 
@@ -131,7 +131,7 @@ impl<'a> ProjectionFields<'a> {
     /// aggregating projection without one is implicit, anything else
     /// plain.
     pub(crate) fn key_scope(&self) -> KeyScope {
-        if self.group_by.is_some() {
+        if self.group_by.is_explicit() {
             KeyScope::Grouped
         } else if self.aggregating() {
             KeyScope::ImplicitAggregate
@@ -147,7 +147,7 @@ impl<'a> ProjectionFields<'a> {
     pub(crate) fn drops_empty_keyless_agg(&self, policy: EmptyKeylessAgg) -> bool {
         policy == EmptyKeylessAgg::Drop
             && self.kind == ProjectionKind::With
-            && self.group_by.is_none()
+            && self.group_by.is_infer()
             && is_implicitly_keyless(self.items)
     }
 

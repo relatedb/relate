@@ -336,7 +336,7 @@ fn with_rename_projection(clause: &Clause) -> Option<RenameProjection> {
         return None;
     };
     if *distinct
-        || group_by.is_some()
+        || group_by.is_explicit()
         || !order.is_empty()
         || skip.is_some()
         || limit.is_some()

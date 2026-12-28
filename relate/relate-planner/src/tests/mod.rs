@@ -294,7 +294,7 @@ fn group_by_key_in_aggregate_expr_is_valid() {
     // The planner-IR parser does not parse GROUP BY, so build the IR the
     // front-end would lower: `UNWIND [1,1,2] AS x RETURN count(*) + x AS c`
     // with an optional explicit grouping-key set.
-    fn query(group_by: Option<Vec<Expr>>) -> relate_ir::Query {
+    fn query(group_by: relate_ir::GroupBy) -> relate_ir::Query {
         relate_ir::Query {
             value_defs: vec![],
             parts: vec![relate_ir::SingleQuery {
@@ -329,13 +329,18 @@ fn group_by_key_in_aggregate_expr_is_valid() {
     }
 
     // `GROUP BY x`: the key is in scope, so `count(*) + x` is valid.
-    plan(query(Some(vec![Expr::Variable("x".into())])), &mut |_| {
-        false
-    })
+    plan(
+        query(relate_ir::GroupBy::explicit(vec![Expr::Variable(
+            "x".into(),
+        )])),
+        &mut |_| false,
+    )
     .unwrap();
 
     // No GROUP BY: nothing is grouped, so the same expression is ambiguous.
-    let err = plan(query(None), &mut |_| false).unwrap_err().to_string();
+    let err = plan(query(relate_ir::GroupBy::Infer), &mut |_| false)
+        .unwrap_err()
+        .to_string();
     assert!(
         err.contains("AmbiguousAggregationExpression"),
         "expected AmbiguousAggregationExpression, got {err}"
@@ -343,7 +348,7 @@ fn group_by_key_in_aggregate_expr_is_valid() {
 
     // `GROUP BY ()`: the empty grouping set groups nothing, so `x` stays
     // a non-grouped variable and the expression is ambiguous.
-    let err = plan(query(Some(vec![])), &mut |_| false)
+    let err = plan(query(relate_ir::GroupBy::ExplicitEmpty), &mut |_| false)
         .unwrap_err()
         .to_string();
     assert!(

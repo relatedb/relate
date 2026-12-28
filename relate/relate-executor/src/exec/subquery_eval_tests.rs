@@ -94,7 +94,7 @@ fn the_mix_scan_rejects_a_mixed_query_defense_in_depth() {
         vec![
             vec![Clause::Return {
                 distinct: false,
-                group_by: None,
+                group_by: relate_ir::GroupBy::Infer,
                 items: Vec::new(),
                 order: Vec::new(),
                 skip: None,

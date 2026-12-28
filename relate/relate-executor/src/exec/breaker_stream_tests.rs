@@ -139,7 +139,7 @@ fn star_billed(groups: i64) -> u64 {
         &graph,
         &probe,
         &items,
-        None,
+        &relate_ir::GroupBy::Infer,
         &params,
         GroupSubclauses::bare(&order),
     )

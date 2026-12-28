@@ -225,7 +225,7 @@ fn walk_query_descends_into_subqueries_and_next_stages() {
         },
         Clause::Return {
             distinct: false,
-            group_by: None,
+            group_by: crate::GroupBy::Infer,
             items: vec![Projection {
                 expr: Expr::CountSubquery {
                     query: body(vec![use_clause("count_inner")]),
@@ -292,7 +292,7 @@ fn query_any_value_def_finds_defs_at_every_nesting() {
         .push(value_clause("v", var("v")));
     let expression_subquery = body(vec![Clause::Return {
         distinct: false,
-        group_by: None,
+        group_by: crate::GroupBy::Infer,
         items: vec![Projection {
             expr: Expr::CountSubquery {
                 query: in_subquery_expr,
@@ -432,7 +432,7 @@ fn direct_slots_skips_projections_handles_empty_conditional_and_propagates_error
         skip: None,
         limit: None,
         where_clause: Some(var("b")),
-        group_by: Some(vec![var("c")]),
+        group_by: crate::GroupBy::explicit(vec![var("c")]),
         origin: crate::WithOrigin::Explicit,
     };
     let mut reads = HashSet::new();

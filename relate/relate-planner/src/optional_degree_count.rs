@@ -209,7 +209,7 @@ pub(crate) fn rewrite_optional_match_count_to_subquery(clauses: &mut Vec<Clause>
     }
 
     let Clause::With {
-        group_by: None,
+        group_by: relate_ir::GroupBy::Infer,
         items,
         order,
         where_clause: with_where,

@@ -28,7 +28,7 @@ enum ProjectionMode {
 /// boundary and threaded through the subclause checks.
 pub(crate) struct SubclauseScope<'a> {
     items: &'a [Projection],
-    group_by: Option<&'a [Expr]>,
+    group_by: &'a relate_ir::GroupBy,
     imports: &'a Imports,
     outer_names: &'a Env,
     mode: ProjectionMode,
@@ -46,7 +46,7 @@ pub(crate) struct SubclauseScope<'a> {
 impl<'a> SubclauseScope<'a> {
     pub(crate) fn new(
         items: &'a [Projection],
-        group_by: Option<&'a [Expr]>,
+        group_by: &'a relate_ir::GroupBy,
         distinct: bool,
         imports: &'a Imports,
         outer_names: &'a Env,
@@ -129,7 +129,7 @@ impl<'a> SubclauseScope<'a> {
         check_projected: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         if self.restates_item(expr) {
-            if self.group_by.is_some() {
+            if self.group_by.is_explicit() {
                 check_projected()?;
             }
             return Ok(());
@@ -176,7 +176,7 @@ impl<'a> SubclauseScope<'a> {
 
     fn is_bare_variable_key(&self, name: &str) -> bool {
         let groups =
-            self.group_by.is_some() || self.items.iter().any(|item| is_agg_expr(&item.expr));
+            self.group_by.is_explicit() || self.items.iter().any(|item| is_agg_expr(&item.expr));
         groups
             && self
                 .group_keys
@@ -190,7 +190,7 @@ impl<'a> SubclauseScope<'a> {
     /// incoming row (`WITH COUNT { RETURN a } > 0 AS b, sum(a.p) AS s
     /// WHERE COUNT { RETURN a } > 0`), so such an `expr` drops nothing.
     fn row_dropped_for(&self, expr: &Expr) -> Vec<String> {
-        if self.group_by.is_none()
+        if self.group_by.is_infer()
             && self.group_keys.iter().any(|key| {
                 key.any(&mut |node| node.subquery_body().is_some()) && subexpr_contains(expr, key)
             })
@@ -293,7 +293,7 @@ pub(crate) fn check_post_projection_leaves(
         // [51]/[61]), so containment descends into subquery bodies — but a
         // bare subquery-expression key is not a "complex projection item
         // expression" and stays unrecognized ([34]/[48]/[53]).
-        if scope.group_by.is_none()
+        if scope.group_by.is_infer()
             && scope
                 .group_keys
                 .iter()
@@ -603,12 +603,24 @@ mod projection_mode_tests {
             alias: None,
             source_text: None,
         }];
-        let plain = SubclauseScope::new(&plain_items, None, false, &imports, &outer);
+        let plain = SubclauseScope::new(
+            &plain_items,
+            &relate_ir::GroupBy::Infer,
+            false,
+            &imports,
+            &outer,
+        );
         assert_eq!(plain.mode, ProjectionMode::Plain);
         assert!(!plain.aggregating());
         assert!(plain.row_dropped().is_empty());
 
-        let distinct = SubclauseScope::new(&plain_items, None, true, &imports, &outer);
+        let distinct = SubclauseScope::new(
+            &plain_items,
+            &relate_ir::GroupBy::Infer,
+            true,
+            &imports,
+            &outer,
+        );
         assert_eq!(
             distinct.mode,
             ProjectionMode::Aggregating { drops_row: true }
@@ -620,7 +632,13 @@ mod projection_mode_tests {
             alias: None,
             source_text: None,
         }];
-        let distinct_star = SubclauseScope::new(&star_items, None, true, &imports, &outer);
+        let distinct_star = SubclauseScope::new(
+            &star_items,
+            &relate_ir::GroupBy::Infer,
+            true,
+            &imports,
+            &outer,
+        );
         assert_eq!(
             distinct_star.mode,
             ProjectionMode::Aggregating { drops_row: false }

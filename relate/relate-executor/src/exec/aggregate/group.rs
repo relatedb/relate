@@ -167,18 +167,18 @@ pub(crate) struct Aggregation<'a> {
 }
 
 impl<'a> Aggregation<'a> {
-    /// Plan setup. `group_by` (CIP-236) carries explicit grouping keys when
-    /// a GROUP BY clause is present; that is the only difference from the
-    /// implicit form, whose keys come from the non-aggregating projection
-    /// items. `Some(&[])` is the empty grouping set (`GROUP BY ()`): one
-    /// global group. `rows` supplies the first-row shape for the `*` key
-    /// desugar and the held input vector to bill (`aggregate_ex` passes the
-    /// feed's probe; a streamed fold passes none).
+    /// Plan setup. `group_by` (ADR-0993) carries the clause's grouping policy:
+    /// `GroupBy::Infer` derives keys from the non-aggregating projection items,
+    /// `GroupBy::ExplicitEmpty` is the empty grouping set (`GROUP BY ()`: one
+    /// global group), and `GroupBy::ExplicitKeys` names the explicit keys.
+    /// `rows` supplies the first-row shape for the `*` key desugar and the held
+    /// input vector to bill (`aggregate_ex` passes the feed's probe; a streamed
+    /// fold passes none).
     pub(crate) fn open(
         graph: &ExecGraph<'_>,
         rows: &[Row],
         items: &'a [Projection],
-        group_by: Option<&'a [Expr]>,
+        group_by: &'a relate_ir::GroupBy,
         params: &'a BTreeMap<String, Value>,
         subclauses: GroupSubclauses<'a>,
     ) -> Result<Self> {
@@ -188,8 +188,9 @@ impl<'a> Aggregation<'a> {
         let key_exprs = desugar_star_keys_over(
             graph,
             match group_by {
-                Some(keys) => keys.iter().map(Cow::Borrowed).collect(),
-                None => implicit_key_exprs(items).map(Cow::Borrowed).collect(),
+                relate_ir::GroupBy::ExplicitEmpty => Vec::new(),
+                relate_ir::GroupBy::ExplicitKeys(keys) => keys.iter().map(Cow::Borrowed).collect(),
+                relate_ir::GroupBy::Infer => implicit_key_exprs(items).map(Cow::Borrowed).collect(),
             },
             rows,
             subclauses.star_excluded,
@@ -449,7 +450,7 @@ pub(crate) fn aggregate_ex<'a>(
     graph: &ExecGraph<'_>,
     mut stream: RowStream<'a>,
     items: &'a [Projection],
-    group_by: Option<&'a [Expr]>,
+    group_by: &'a relate_ir::GroupBy,
     params: &'a BTreeMap<String, Value>,
     subclauses: GroupSubclauses<'a>,
 ) -> Result<Vec<Row>> {

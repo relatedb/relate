@@ -18,7 +18,7 @@ use relate_names::SmallName;
 pub(crate) fn drop_id_order_over_node_scan(clauses: &mut [Clause]) {
     let [matching, Clause::Return {
         distinct: false,
-        group_by: None,
+        group_by: relate_ir::GroupBy::Infer,
         items,
         order,
         skip,

@@ -157,13 +157,16 @@ fn advance_distinct_vars(clause: &Clause, prev: &HashSet<String>) -> HashSet<Str
             if has_agg {
                 // A single bare-variable grouping key guarantees that key is
                 // unique across output rows (e.g. `WITH u, count(*) AS od`).
-                let key_var = match group_by.as_deref() {
-                    Some([Expr::Variable(v)]) => items
-                        .iter()
-                        .find(|it| matches!(&it.expr, Expr::Variable(iv) if iv == v))
-                        .map(|it| it.alias.as_ref().unwrap_or(v).to_string()),
-                    Some(_) => None,
-                    None => {
+                let key_var = match group_by {
+                    relate_ir::GroupBy::ExplicitKeys(keys) => match keys.as_slice() {
+                        [Expr::Variable(v)] => items
+                            .iter()
+                            .find(|it| matches!(&it.expr, Expr::Variable(iv) if iv == v))
+                            .map(|it| it.alias.as_ref().unwrap_or(v).to_string()),
+                        _ => None,
+                    },
+                    relate_ir::GroupBy::ExplicitEmpty => None,
+                    relate_ir::GroupBy::Infer => {
                         let non_agg: Vec<&Projection> =
                             items.iter().filter(|it| !is_agg_expr(&it.expr)).collect();
                         match non_agg.as_slice() {
@@ -498,12 +501,12 @@ fn advance_est_rows(
             where_clause,
             ..
         } => {
-            if is_ungrouped_agg(items, group_by.as_deref()) {
+            if is_ungrouped_agg(items, group_by) {
                 return Some(1);
             }
             let proj = crate::stats::ProjectionInputs {
                 distinct: *distinct,
-                group_by: group_by.as_deref(),
+                group_by,
                 items,
                 skip: skip.as_ref(),
                 limit: limit.as_ref(),
@@ -542,14 +545,15 @@ fn advance_est_rows(
     }
 }
 
-fn is_ungrouped_agg(items: &[Projection], group_by: Option<&[Expr]>) -> bool {
+fn is_ungrouped_agg(items: &[Projection], group_by: &relate_ir::GroupBy) -> bool {
     let has_agg = items.iter().any(|it| is_agg_expr(&it.expr));
     if !has_agg {
         return false;
     }
     match group_by {
-        Some(keys) => keys.is_empty(),
-        None => items.iter().all(|it| is_agg_expr(&it.expr)),
+        relate_ir::GroupBy::ExplicitEmpty => true,
+        relate_ir::GroupBy::ExplicitKeys(_) => false,
+        relate_ir::GroupBy::Infer => items.iter().all(|it| is_agg_expr(&it.expr)),
     }
 }
 

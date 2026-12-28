@@ -167,7 +167,7 @@ pub(crate) fn elide_passthrough_with_before_return(clauses: &mut Vec<Clause>) {
             origin: relate_ir::WithOrigin::Filter,
             where_clause: None,
             distinct: false,
-            group_by: None,
+            group_by: relate_ir::GroupBy::Infer,
             order,
             skip: None,
             limit: None,
@@ -266,7 +266,7 @@ pub(crate) fn rewrite_clause_subqueries(
             for item in items {
                 rewrite_expr_subqueries(&mut item.expr, pre_scope, pre_bound, stats);
             }
-            if let Some(keys) = group_by {
+            if let relate_ir::GroupBy::ExplicitKeys(keys) = group_by {
                 for key in keys {
                     rewrite_expr_subqueries(key, pre_scope, pre_bound, stats);
                 }
@@ -295,7 +295,7 @@ pub(crate) fn rewrite_clause_subqueries(
             for item in items {
                 rewrite_expr_subqueries(&mut item.expr, post_scope, post_bound, stats);
             }
-            if let Some(keys) = group_by {
+            if let relate_ir::GroupBy::ExplicitKeys(keys) = group_by {
                 for key in keys {
                     rewrite_expr_subqueries(key, post_scope, post_bound, stats);
                 }

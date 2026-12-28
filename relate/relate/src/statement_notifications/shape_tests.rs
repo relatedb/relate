@@ -726,7 +726,7 @@ fn a_spent_meter_declines_the_ambiguous_reference_scan() {
     let clause = relate_ir::Clause::Return {
         distinct: false,
         items: vec![item],
-        group_by: None,
+        group_by: relate_ir::GroupBy::Infer,
         order: vec![order],
         skip: None,
         limit: None,

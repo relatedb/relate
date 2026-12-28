@@ -146,7 +146,7 @@ fn extract_leading_const_with(
 ) -> Option<(HashMap<SmallName, ConstBinding>, HashSet<SmallName>)> {
     let Clause::With {
         distinct: false,
-        group_by: None,
+        group_by: relate_ir::GroupBy::Infer,
         items,
         order,
         skip: None,
@@ -358,7 +358,7 @@ impl<'a> Subst<'a> {
     /// `WITH` or `RETURN` clause. Declines on projection wildcards (`*`) or any
     /// unaliased item referencing an active variable (preserving output column
     /// names).
-    fn projection(&mut self, items: &mut [Projection], group_by: &mut Option<Vec<Expr>>) -> bool {
+    fn projection(&mut self, items: &mut [Projection], group_by: &mut relate_ir::GroupBy) -> bool {
         if items.iter().any(|item| matches!(item.expr, Expr::Star))
             || items
                 .iter()
@@ -369,9 +369,10 @@ impl<'a> Subst<'a> {
         items
             .iter_mut()
             .all(|item| self.expr_in_place(&mut item.expr))
-            && group_by
-                .as_deref_mut()
-                .is_none_or(|keys| self.expr_slice(keys))
+            && match group_by {
+                relate_ir::GroupBy::Infer | relate_ir::GroupBy::ExplicitEmpty => true,
+                relate_ir::GroupBy::ExplicitKeys(keys) => self.expr_slice(keys),
+            }
     }
 
     fn expr_in_place(&mut self, expr: &mut Expr) -> bool {

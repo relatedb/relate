@@ -383,10 +383,8 @@ pub(crate) fn projection_needs(fields: &ProjectionFields<'_>, needed: &mut HashS
     for i in fields.items {
         expr_vars(&i.expr, needed);
     }
-    if let Some(keys) = fields.group_by {
-        for k in keys {
-            expr_vars(k, needed);
-        }
+    for k in fields.group_by.keys() {
+        expr_vars(k, needed);
     }
     for o in fields.order {
         expr_vars(&o.expr, needed);
@@ -430,10 +428,7 @@ fn projection_has_scope_bearing_expr(fields: &ProjectionFields<'_>) -> bool {
         expr.any(&mut |node| node.is_scope_bearing())
     }
     fields.items.iter().any(|item| scope_bearing(&item.expr))
-        || fields
-            .group_by
-            .as_ref()
-            .is_some_and(|keys| keys.iter().any(scope_bearing))
+        || fields.group_by.keys().iter().any(scope_bearing)
         || fields.order.iter().any(|item| scope_bearing(&item.expr))
         || fields.skip.is_some_and(scope_bearing)
         || fields.limit.is_some_and(scope_bearing)

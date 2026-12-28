@@ -89,7 +89,7 @@ fn decode_shape_a(
 ) -> Option<DistinctFoldPlan> {
     let Clause::With {
         distinct: true,
-        group_by: None,
+        group_by: relate_ir::GroupBy::Infer,
         items: with_items,
         order: with_order,
         skip: None,
@@ -226,7 +226,7 @@ fn decode_shape_b(
 fn plain_return_items(clause: &Clause) -> Option<&[Projection]> {
     let Clause::Return {
         distinct: false,
-        group_by: None,
+        group_by: relate_ir::GroupBy::Infer,
         items,
         order,
         skip: None,

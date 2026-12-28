@@ -487,7 +487,7 @@ fn references_any_treats_a_subquery_body_as_opaque() {
             value_defs: Vec::new(),
             clauses: vec![Clause::Return {
                 distinct: false,
-                group_by: None,
+                group_by: crate::GroupBy::Infer,
                 items: vec![crate::Projection {
                     expr: var("outer"),
                     alias: None,

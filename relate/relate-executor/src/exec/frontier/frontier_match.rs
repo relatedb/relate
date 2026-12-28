@@ -611,7 +611,7 @@ pub(crate) fn decode_consumer(
     // Grouped output is not one row per match (CIP-236 — every per-match
     // cap declines it, and so does the pair-shaped answer); a filtered
     // WITH re-filters rows the enumeration would have to produce whole.
-    if s.group_by.is_some() || s.where_clause.is_some() {
+    if s.group_by.is_explicit() || s.where_clause.is_some() {
         return Err(FrontierDecline::FullEnumeration);
     }
     let (start, target) = pattern.boundary_nodes().ok_or(FrontierDecline::NfaShape)?;

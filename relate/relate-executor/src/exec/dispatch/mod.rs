@@ -774,8 +774,10 @@ fn conditional_follower_order_insensitive(next: Option<&Clause>) -> bool {
     {
         return false;
     }
-    let ungrouped_aggregate = fields.group_by.is_none_or(<[relate_ir::Expr]>::is_empty)
-        && !fields.items.is_empty()
+    let ungrouped_aggregate = matches!(
+        fields.group_by,
+        relate_ir::GroupBy::Infer | relate_ir::GroupBy::ExplicitEmpty
+    ) && !fields.items.is_empty()
         && fields
             .items
             .iter()
@@ -803,7 +805,7 @@ fn downstream_has_limit(tail: &[Clause]) -> bool {
             return false;
         };
         if fields.order.is_empty()
-            && fields.group_by.is_none()
+            && fields.group_by.is_infer()
             && !fields.items_aggregate()
             && !fields.subclause_aggregates()
             && fields.limit.is_some()

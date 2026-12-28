@@ -501,23 +501,25 @@ fn subclause_slots_mut(
     match clause {
         Clause::With {
             items,
-            group_by: None,
+            group_by: relate_ir::GroupBy::Infer,
             distinct,
             order,
             where_clause,
             ..
         } if (!order.is_empty() || where_clause.is_some())
-            && projection_aggregates(items, None, *distinct) =>
+            && projection_aggregates(items, &relate_ir::GroupBy::Infer, *distinct) =>
         {
             Some((items, order, where_clause.as_mut()))
         }
         Clause::Return {
             items,
-            group_by: None,
+            group_by: relate_ir::GroupBy::Infer,
             distinct,
             order,
             ..
-        } if !order.is_empty() && projection_aggregates(items, None, *distinct) => {
+        } if !order.is_empty()
+            && projection_aggregates(items, &relate_ir::GroupBy::Infer, *distinct) =>
+        {
             Some((items, order, None))
         }
         _ => None,
@@ -673,7 +675,7 @@ mod tests {
         let mut clause = Clause::Return {
             distinct: true,
             items: distinct_items,
-            group_by: None,
+            group_by: relate_ir::GroupBy::Infer,
             order: vec![OrderItem {
                 expr: order_expr,
                 ascending: true,
@@ -719,7 +721,7 @@ mod tests {
         let mut dup_clause = Clause::Return {
             distinct: true,
             items: dup_items,
-            group_by: None,
+            group_by: relate_ir::GroupBy::Infer,
             order: vec![OrderItem {
                 expr: Expr::List(vec![dup_expr; WIDTH]),
                 ascending: true,

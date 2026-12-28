@@ -86,7 +86,7 @@ fn extract_anti_join_optional(
 fn is_null_filter_with(clause: &Clause, rel_var: &SmallName) -> bool {
     let Clause::With {
         distinct: false,
-        group_by: None,
+        group_by: relate_ir::GroupBy::Infer,
         items,
         order,
         skip: None,

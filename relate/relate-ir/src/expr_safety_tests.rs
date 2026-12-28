@@ -409,7 +409,7 @@ fn binding_kinds_tracks_match_optional_with_and_delete() {
                 source_text: None,
             },
         ],
-        group_by: None,
+        group_by: crate::GroupBy::Infer,
         where_clause: None,
         order: vec![],
         skip: None,
@@ -439,7 +439,7 @@ fn with_star_variable_alias_clears_stale_kind_on_overwritten_name() {
     let make_with = |items| Clause::With {
         distinct: false,
         items,
-        group_by: None,
+        group_by: crate::GroupBy::Infer,
         where_clause: None,
         order: vec![],
         skip: None,

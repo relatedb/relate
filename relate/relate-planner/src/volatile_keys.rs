@@ -193,7 +193,7 @@ pub(crate) fn hoist_volatile_match_keys(clauses: &mut Vec<Clause>, entering_rows
                 i,
                 Clause::With {
                     distinct: false,
-                    group_by: None,
+                    group_by: relate_ir::GroupBy::Infer,
                     items: hoisted,
                     order: Vec::new(),
                     skip: None,

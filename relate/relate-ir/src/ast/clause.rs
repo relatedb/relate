@@ -67,9 +67,8 @@ pub enum Clause {
     },
     With {
         distinct: bool,
-        /// CIP-236: explicit grouping keys (Some(vec![]) = `GROUP BY ()`
-        /// empty set; None = infer from the non-aggregating items).
-        group_by: Option<Vec<Expr>>,
+        /// Grouping policy (ADR-0993).
+        group_by: GroupBy,
         items: Vec<Projection>,
         order: Vec<OrderItem>,
         skip: Option<Expr>,
@@ -83,8 +82,8 @@ pub enum Clause {
     },
     Return {
         distinct: bool,
-        /// CIP-236 explicit grouping keys (same encoding as `With`).
-        group_by: Option<Vec<Expr>>,
+        /// Grouping policy (ADR-0993).
+        group_by: GroupBy,
         items: Vec<Projection>,
         order: Vec<OrderItem>,
         skip: Option<Expr>,
@@ -227,7 +226,7 @@ impl Clause {
     pub fn modifier_free_with(&self) -> Option<WithBody<'_>> {
         let Clause::With {
             distinct: false,
-            group_by: None,
+            group_by: GroupBy::Infer,
             items,
             order,
             skip: None,
@@ -333,7 +332,7 @@ impl Clause {
                 ..
             } => Some(ProjectionSlots {
                 items,
-                group_by: group_by.as_deref(),
+                group_by,
                 order,
                 skip: skip.as_ref(),
                 limit: limit.as_ref(),
@@ -348,7 +347,7 @@ impl Clause {
                 ..
             } => Some(ProjectionSlots {
                 items,
-                group_by: group_by.as_deref(),
+                group_by,
                 order,
                 skip: skip.as_ref(),
                 limit: limit.as_ref(),
@@ -411,14 +410,101 @@ impl<'a> PlainMatch<'a> {
     }
 }
 
+/// Grouping policy on a `WITH` or `RETURN` projection clause (ADR-0993).
+///
+/// The empty grouping set (`GROUP BY ()`) is its own variant rather than an
+/// empty `Vec`, so no reader inspects a list's length to distinguish
+/// "explicit empty grouping set" from "no `GROUP BY` clause".
+///
+/// Use [`GroupBy::explicit`] to construct an explicit grouping from a key list:
+/// an empty list yields [`GroupBy::ExplicitEmpty`] and a non-empty list yields
+/// [`GroupBy::ExplicitKeys`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum GroupBy {
+    /// No `GROUP BY` clause; infer grouping keys from the non-aggregating items (ADR-0198).
+    #[default]
+    Infer,
+    /// Explicit empty grouping set (`GROUP BY ()`, or `GROUP BY ALL` when every item aggregates):
+    /// one global group.
+    ExplicitEmpty,
+    /// Explicit non-empty list of grouping keys. Construct via [`GroupBy::explicit`].
+    ExplicitKeys(Vec<Expr>),
+}
+
+impl GroupBy {
+    /// Build an explicit grouping from `keys`: an empty list becomes
+    /// [`GroupBy::ExplicitEmpty`], never `ExplicitKeys(vec![])`.
+    pub fn explicit(keys: Vec<Expr>) -> Self {
+        if keys.is_empty() {
+            Self::ExplicitEmpty
+        } else {
+            Self::ExplicitKeys(keys)
+        }
+    }
+
+    /// True when the clause carries an explicit `GROUP BY` (`ExplicitEmpty` or `ExplicitKeys`).
+    pub fn is_explicit(&self) -> bool {
+        !matches!(self, Self::Infer)
+    }
+
+    /// True when the clause infers grouping keys (`GroupBy::Infer`).
+    pub fn is_infer(&self) -> bool {
+        matches!(self, Self::Infer)
+    }
+
+    /// The explicit key slice: `&[]` for `Infer` and `ExplicitEmpty`, `&keys` for `ExplicitKeys`.
+    pub fn keys(&self) -> &[Expr] {
+        match self {
+            Self::Infer | Self::ExplicitEmpty => &[],
+            Self::ExplicitKeys(keys) => keys,
+        }
+    }
+
+    /// Mutable access to explicit keys, or `&mut []` when there are none.
+    pub fn keys_mut(&mut self) -> &mut [Expr] {
+        match self {
+            Self::Infer | Self::ExplicitEmpty => &mut [],
+            Self::ExplicitKeys(keys) => keys,
+        }
+    }
+
+    /// Iterate over explicit grouping keys (empty for `Infer` and `ExplicitEmpty`).
+    pub fn iter(&self) -> std::slice::Iter<'_, Expr> {
+        self.keys().iter()
+    }
+}
+
 /// Borrowed expression slots of a `WITH` or `RETURN` projection clause,
 /// returned by [`Clause::projection_slots`].
 #[derive(Clone, Copy)]
 pub(crate) struct ProjectionSlots<'a> {
     pub(crate) items: &'a [Projection],
-    pub(crate) group_by: Option<&'a [Expr]>,
+    pub(crate) group_by: &'a GroupBy,
     pub(crate) order: &'a [OrderItem],
     pub(crate) skip: Option<&'a Expr>,
     pub(crate) limit: Option<&'a Expr>,
     pub(crate) where_clause: Option<&'a Expr>,
+}
+
+#[cfg(test)]
+mod group_by_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_constructor_normalizes_empty_to_explicit_empty() {
+        assert_eq!(GroupBy::explicit(Vec::new()), GroupBy::ExplicitEmpty);
+        assert!(GroupBy::ExplicitEmpty.is_explicit());
+        assert!(!GroupBy::ExplicitEmpty.is_infer());
+        assert!(GroupBy::ExplicitEmpty.keys().is_empty());
+
+        assert!(GroupBy::Infer.is_infer());
+        assert!(!GroupBy::Infer.is_explicit());
+        assert!(GroupBy::Infer.keys().is_empty());
+
+        let key = Expr::Variable(SmallName::from("x"));
+        let gb = GroupBy::explicit(vec![key.clone()]);
+        assert_eq!(gb, GroupBy::ExplicitKeys(vec![key.clone()]));
+        assert!(gb.is_explicit());
+        assert_eq!(gb.keys(), std::slice::from_ref(&key));
+    }
 }

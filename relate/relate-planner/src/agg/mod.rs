@@ -109,7 +109,7 @@ fn explicit_keys_cover_star_scope(
 // caller could swap for the imports.
 pub(crate) fn check_agg_projections_scoped(
     items: &[Projection],
-    group_by: Option<&[Expr]>,
+    group_by: &relate_ir::GroupBy,
     imports: &Imports,
     outer_names: &crate::binding::Env,
     value: &ValueFacts,
@@ -119,12 +119,12 @@ pub(crate) fn check_agg_projections_scoped(
     // item or an explicit `GROUP BY` (which aggregates even with no
     // aggregate items: it acts as DISTINCT). A plain projection carries no
     // grouping discipline.
-    if !items.iter().any(|i| is_agg_expr(&i.expr)) && group_by.is_none() {
+    if !items.iter().any(|i| is_agg_expr(&i.expr)) && group_by.is_infer() {
         return Ok(());
     }
     let relaxed = relaxed_imports(imports, value);
     let group_keys = grouping_keys(items, group_by);
-    let mode = if group_by.is_some() {
+    let mode = if group_by.is_explicit() {
         SubqueryScopeMode::Explicit
     } else {
         SubqueryScopeMode::Implicit
@@ -167,12 +167,14 @@ pub(crate) fn check_agg_projections_scoped(
 /// `WITH *, n GROUP BY n`).
 fn reject_star_with_uncovered_explicit_keys(
     items: &[Projection],
-    group_by: Option<&[Expr]>,
+    group_by: &relate_ir::GroupBy,
     outer_names: &crate::binding::Env,
     value: &ValueFacts,
 ) -> Result<()> {
-    let Some(keys) = group_by else {
-        return Ok(());
+    let keys = match group_by {
+        relate_ir::GroupBy::Infer => return Ok(()),
+        relate_ir::GroupBy::ExplicitEmpty => &[][..],
+        relate_ir::GroupBy::ExplicitKeys(keys) => keys.as_slice(),
     };
     if !items.iter().any(is_star_item) {
         return Ok(());
@@ -211,11 +213,12 @@ fn key_is_property_of(key: &Expr, item: &Expr) -> bool {
 /// non-aggregating items.
 pub(crate) fn grouping_keys<'a>(
     items: &'a [Projection],
-    group_by: Option<&'a [Expr]>,
+    group_by: &'a relate_ir::GroupBy,
 ) -> Vec<&'a Expr> {
     match group_by {
-        Some(keys) => keys.iter().collect(),
-        None => items
+        relate_ir::GroupBy::ExplicitEmpty => Vec::new(),
+        relate_ir::GroupBy::ExplicitKeys(keys) => keys.iter().collect(),
+        relate_ir::GroupBy::Infer => items
             .iter()
             .filter(|i| !is_agg_expr(&i.expr))
             .map(|i| &i.expr)
@@ -332,10 +335,10 @@ fn leaf_allowed_as_group(leaf: &Expr, group_keys: &[&Expr], imports: &Imports) -
 /// no aggregate items), or `DISTINCT` (whose items are the grouping keys).
 pub(crate) fn projection_aggregates(
     items: &[Projection],
-    group_by: Option<&[Expr]>,
+    group_by: &relate_ir::GroupBy,
     distinct: bool,
 ) -> bool {
-    items.iter().any(|i| is_agg_expr(&i.expr)) || group_by.is_some() || distinct
+    items.iter().any(|i| is_agg_expr(&i.expr)) || group_by.is_explicit() || distinct
 }
 
 #[cfg(test)]

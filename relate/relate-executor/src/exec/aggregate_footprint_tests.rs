@@ -48,7 +48,7 @@ fn billed(groups: i64, extra: usize, make_key: impl Fn(i64) -> Value) -> u64 {
         &graph,
         &[],
         &items,
-        None,
+        &relate_ir::GroupBy::Infer,
         &params,
         GroupSubclauses::bare(&order),
     )
@@ -344,7 +344,7 @@ fn a_collect_reserves_its_operands_on_the_workspace_ledger() {
         &graph,
         &[],
         &items,
-        None,
+        &relate_ir::GroupBy::Infer,
         &params,
         GroupSubclauses::bare(&order),
     )

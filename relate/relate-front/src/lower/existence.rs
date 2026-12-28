@@ -89,7 +89,7 @@ fn comprehension_shape<'a>(
         ..
     }, mdb::Clause::Return {
         distinct: false,
-        group_by: None,
+        group_by: mdb::GroupBy::Infer,
         items,
         order,
         skip,

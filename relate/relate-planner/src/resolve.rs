@@ -88,7 +88,7 @@ fn resolve_clause(clause: &mut Clause, resolver: &dyn TokenResolver) {
             where_clause,
             ..
         } => {
-            resolve_projection(group_by.as_mut(), items, order, resolver);
+            resolve_projection(group_by, items, order, resolver);
             resolve_opt_expr(where_clause.as_mut(), resolver);
         }
         Clause::Return {
@@ -96,7 +96,7 @@ fn resolve_clause(clause: &mut Clause, resolver: &dyn TokenResolver) {
             items,
             order,
             ..
-        } => resolve_projection(group_by.as_mut(), items, order, resolver),
+        } => resolve_projection(group_by, items, order, resolver),
         Clause::Unwind { expression, .. } => resolve_expr_in_place(expression, resolver),
         Clause::CallSubquery { query, .. } => resolve_query(query, resolver),
         Clause::Conditional {
@@ -131,12 +131,12 @@ fn resolve_clause(clause: &mut Clause, resolver: &dyn TokenResolver) {
 }
 
 fn resolve_projection(
-    group_by: Option<&mut Vec<Expr>>,
+    group_by: &mut relate_ir::GroupBy,
     items: &mut [Projection],
     order: &mut [OrderItem],
     resolver: &dyn TokenResolver,
 ) {
-    for expr in group_by.into_iter().flatten() {
+    for expr in group_by.keys_mut() {
         resolve_expr_in_place(expr, resolver);
     }
     for item in items {
@@ -371,7 +371,7 @@ mod tests {
             plan_of("MATCH (a) RETURN a.age AS k, COUNT { RETURN a.age } AS c GROUP BY a.age");
         let Clause::Return {
             items,
-            group_by: Some(keys),
+            group_by: relate_ir::GroupBy::ExplicitKeys(keys),
             ..
         } = &plan.parts[0].clauses[1]
         else {

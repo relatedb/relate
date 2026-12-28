@@ -376,7 +376,7 @@ pub(crate) fn sinkable_projection<'c>(
         where_clause,
         ..
     } = fields;
-    if group_by.is_some()
+    if group_by.is_explicit()
         || items
             .iter()
             .any(|item| is_star_item(item) || is_agg_expr(&item.expr))

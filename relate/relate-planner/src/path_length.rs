@@ -395,15 +395,7 @@ fn validate_downstream_clause(clause: &Clause, ctx: &mut ValidateCtx<'_>) -> Dow
             where_clause,
             ..
         } => {
-            if !validate_projection_clause(
-                items,
-                group_by.as_deref(),
-                order,
-                skip,
-                limit,
-                where_clause,
-                ctx,
-            ) {
+            if !validate_projection_clause(items, group_by, order, skip, limit, where_clause, ctx) {
                 return DownstreamStep::BailOut;
             }
             DownstreamStep::ScopeEnded
@@ -416,15 +408,7 @@ fn validate_downstream_clause(clause: &Clause, ctx: &mut ValidateCtx<'_>) -> Dow
             limit,
             ..
         } => {
-            if !validate_projection_clause(
-                items,
-                group_by.as_deref(),
-                order,
-                skip,
-                limit,
-                &None,
-                ctx,
-            ) {
+            if !validate_projection_clause(items, group_by, order, skip, limit, &None, ctx) {
                 return DownstreamStep::BailOut;
             }
             DownstreamStep::ScopeEnded
@@ -481,7 +465,7 @@ fn rewrite_downstream_clause(clause: &mut Clause, ctx: &mut RewriteCtx<'_>) -> D
 
 fn validate_projection_clause(
     items: &[Projection],
-    group_by: Option<&[Expr]>,
+    group_by: &relate_ir::GroupBy,
     order: &[relate_ir::OrderItem],
     skip: &Option<Expr>,
     limit: &Option<Expr>,
@@ -495,16 +479,14 @@ fn validate_projection_clause(
         .iter()
         .enumerate()
         .any(|(index, item)| ctx.target.with_str(|t| item.output_name(index) == t));
-    if shadows_target && group_by.is_some() {
+    if shadows_target && group_by.is_explicit() {
         return false;
     }
     if !items.iter().all(|item| validate_expr(&item.expr, ctx)) {
         return false;
     }
-    if let Some(keys) = group_by {
-        if !keys.iter().all(|expr| validate_expr(expr, ctx)) {
-            return false;
-        }
+    if !group_by.keys().iter().all(|expr| validate_expr(expr, ctx)) {
+        return false;
     }
     if !rewrite_exprs::visit_opt_expr(skip, &mut |e| validate_expr(e, ctx))
         || !rewrite_exprs::visit_opt_expr(limit, &mut |e| validate_expr(e, ctx))
@@ -524,7 +506,7 @@ fn validate_projection_clause(
 
 fn rewrite_projection_clause(
     items: &mut [Projection],
-    group_by: &mut Option<Vec<Expr>>,
+    group_by: &mut relate_ir::GroupBy,
     order: &mut [relate_ir::OrderItem],
     skip: &mut Option<Expr>,
     limit: &mut Option<Expr>,
@@ -538,7 +520,7 @@ fn rewrite_projection_clause(
         .iter()
         .enumerate()
         .any(|(index, item)| ctx.target.with_str(|t| item.output_name(index) == t));
-    if shadows_target && group_by.is_some() {
+    if shadows_target && group_by.is_explicit() {
         return false;
     }
     for (index, item) in items.iter_mut().enumerate() {
@@ -549,7 +531,7 @@ fn rewrite_projection_clause(
             return false;
         }
     }
-    if let Some(keys) = group_by.as_deref_mut() {
+    if let relate_ir::GroupBy::ExplicitKeys(keys) = group_by {
         if !rewrite_exprs::rewrite_expr_slice(keys, &mut |e| rewrite_expr_in_place(e, ctx)) {
             return false;
         }

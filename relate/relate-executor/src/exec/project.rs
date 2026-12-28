@@ -264,7 +264,7 @@ pub(crate) fn stream_terminal_return(
 /// complement — the breakers — keep the held path.
 pub(crate) fn maps_each_row(fields: &ProjectionFields<'_>) -> bool {
     !fields.distinct
-        && fields.group_by.is_none()
+        && fields.group_by.is_infer()
         && fields.order.is_empty()
         && fields.skip.is_none()
         && fields.limit.is_none()
