@@ -4,6 +4,10 @@ on:
   pull_request:
     paths:
       - ".github/scripts/**"
+      # The Dev-tools table test scans .github/actions/*/action.yml for tool
+      # version literals (test_dev_tools.py): a composite-action edit must
+      # run it.
+      - ".github/actions/**"
       # The CI gate's needs list is pinned against ci.yml's jobs
       # (test_ci_gate.py): a ci.yml-only edit must run it (ADR-0976).
       - ".github/workflows/ci.yml"

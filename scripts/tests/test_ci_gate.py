@@ -7,7 +7,7 @@ import unittest
 from typing import Any
 
 import yaml
-from script_loader import ROOT
+from script_loader import ROOT, load
 from ci_draft_fixtures import DRAFT, GATED, NOISE
 
 # Jobs of ci.yml the aggregate does not wait for: manual A/B dispatch lanes
@@ -83,8 +83,10 @@ class PerfDet(unittest.TestCase):
     def test_the_path_list_is_read_by_the_one_script_in_the_changes_job(self):
         steps = ci_jobs()["changes"]["steps"]
         detect = next(s for s in steps if s.get("id") == "detect")
-        self.assertIn('python3 scripts/perf_det_scope.py --range "$range" >> "$GITHUB_OUTPUT"', detect["run"])
-        # a pull request never lets its own head decide: script and list come from the base
+        # only a pull request reaches the diff read (every push takes the full suite), and it never
+        # lets its own head decide: script and list come from the base
+        self.assertIn('python3 "$scope_dir/perf_det_scope.py" --range "$range" --paths "$scope_dir/paths.txt"', detect["run"])
+        self.assertNotIn('python3 scripts/perf_det_scope.py', detect["run"])
         self.assertIn('git show "origin/${GITHUB_BASE_REF}:scripts/perf_det_scope.py"', detect["run"])
         self.assertIn('git show "origin/${GITHUB_BASE_REF}:.github/perf-det-paths.txt"', detect["run"])
         self.assertIn('echo "perf_det=true" >> "$GITHUB_OUTPUT"', detect["run"].split("git show")[-1])
@@ -248,13 +250,39 @@ class NoFalseGreen(unittest.TestCase):
             "(needs.changes.outputs.noop == 'true' && 'CI gate (hourly, nothing new)') || 'CI gate' }}",
         )
 
+    def detect_script(self):
+        return next(s for s in ci_jobs()["changes"]["steps"] if s.get("id") == "detect")["run"]
+
     def test_a_failed_pull_request_diff_fails_change_detection(self):
-        detect = next(s for s in ci_jobs()["changes"]["steps"] if s.get("id") == "detect")
-        script = detect["run"]
-        pr_read = script.index('files="$(git diff --name-only "$range")"')
-        tolerant = script.index('files="$(git diff --name-only "$range" 2>/dev/null || true)"')
-        self.assertLess(pr_read, tolerant, "the pull_request branch reads the diff strictly")
+        script = self.detect_script()
+        self.assertIn('files="$(git diff --name-only "$range")"', script)
+        self.assertNotIn("|| true", script, "no diff read may be tolerant: a failed read would skip every code lane")
         self.assertIn("set -euo pipefail", script)
+
+    def test_a_push_to_another_branch_takes_the_full_suite_not_a_last_push_diff(self):
+        """REL8-4483: a claude/* push has no pull request context; its last-push diff can be empty or
+        unreadable, which used to skip every code lane and report a green CI gate."""
+        script = self.detect_script()
+        events = " || ".join(f'"${{GITHUB_EVENT_NAME}}" == "{e}"' for e in ("workflow_dispatch", "schedule", "push"))
+        arm = f'if [[ {events} ]]; then\n  echo "code=true" >> "$GITHUB_OUTPUT"'
+        self.assertIn(arm, script, "the full-suite arm must name push beside dispatch and schedule")
+        self.assertNotIn("github.event.before", script)
+        # The main push exits earlier with the fast lane, before this arm.
+        self.assertLess(script.index('"${GITHUB_REF}" == "refs/heads/main"'), script.index(arm))
+
+    def test_the_hourly_noop_step_fails_when_its_script_does(self):
+        step = next(s for s in ci_jobs()["changes"]["steps"] if s.get("id") == "hourly")
+        self.assertIn("set -euo pipefail", step["run"])
+        self.assertIn("ci_hourly_noop.py", step["run"])
+
+    def test_the_engine_filter_selects_what_the_api_gate_selects_everything_for(self):
+        """REL8-4483: api_gate.ALL_CRATES_FILES lists the files that put every crate in scope; each must
+        also arm the api-semver job's `engine` filter, or its PR skips the gate."""
+        script = self.detect_script()
+        api_gate = load("api_gate", ROOT / "scripts" / "api_gate.py")
+        for name in sorted(api_gate.ALL_CRATES_FILES):
+            arms = [l for l in script.splitlines() if "engine=true" in l and re.search(rf"(^|[\s|]){re.escape(name)}(\||\))", l)]
+            self.assertTrue(arms, f"{name} selects every crate in api_gate.py but does not arm the engine filter")
 
 
 def jobs_without_a_label_event_name(doc: dict[str, Any]) -> list[str]:

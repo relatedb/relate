@@ -194,7 +194,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-        run: python3 scripts/ci_hourly_noop.py --repo "$REPO" --sha "${GITHUB_SHA}" | tee -a "$GITHUB_OUTPUT"
+        # pipefail: the script answers `noop=false` itself when its read of the
+        # last run fails (after retries, with a warning: a transient API error
+        # runs everything, never turns the run red); pipefail makes any other
+        # failure of it (a crash) fail this step instead of vanishing into the
+        # pipe and leaving `noop` empty (REL8-4483).
+        run: |
+          set -euo pipefail
+          python3 scripts/ci_hourly_noop.py --repo "$REPO" --sha "${GITHUB_SHA}" | tee -a "$GITHUB_OUTPUT"
 
       - id: full
         name: Draft PRs and main pushes run the fast gate only (full suite on ready-for-review and hourly)
@@ -228,34 +235,24 @@ jobs:
             echo "perf_det=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # Manual and hourly runs always take the full suite, the ISA gate included.
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" || "${GITHUB_EVENT_NAME}" == "schedule" ]]; then
+          # Manual and hourly runs always take the full suite, the ISA gate
+          # included, and so does a push to any other branch (`claude/*`): a
+          # push has no pull request context and its last-push diff can be
+          # empty or unreadable (a force-push whose `before` is gone, a
+          # docs-only follow-up), which used to skip every code lane and
+          # report a green `CI gate` over a head whose code never ran.
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" || "${GITHUB_EVENT_NAME}" == "schedule" || "${GITHUB_EVENT_NAME}" == "push" ]]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "isa=true" >> "$GITHUB_OUTPUT"
             echo "engine=true" >> "$GITHUB_OUTPUT"
             echo "perf_det=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
-            range="origin/${GITHUB_BASE_REF}...${GITHUB_SHA}"
-          else
-            before="${{ github.event.before }}"
-            # All-zero `before` means a new branch push: no base to diff.
-            if [[ "$before" =~ ^0+$ ]]; then
-              range="$(git rev-parse "${GITHUB_SHA}^" 2>/dev/null || echo "")...${GITHUB_SHA}"
-            else
-              range="${before}...${GITHUB_SHA}"
-            fi
-          fi
-
-          # A pull request's diff must succeed: a failed diff read as "no
-          # files" would skip every code job and open the CI gate. A push
-          # keeps the tolerant read (a new branch has no base to diff).
-          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
-            files="$(git diff --name-only "$range")"
-          else
-            files="$(git diff --name-only "$range" 2>/dev/null || true)"
-          fi
+          # Only a pull request reaches here (every other event took the full
+          # suite above): its diff must succeed, since a failed diff read as
+          # "no files" would skip every code job and open the CI gate.
+          range="origin/${GITHUB_BASE_REF}...${GITHUB_SHA}"
+          files="$(git diff --name-only "$range")"
           echo "changed files:"; echo "${files:-<none>}"
 
           # ADR-1053: the perf-det path list is one file, matched by one
@@ -264,16 +261,12 @@ jobs:
           # never the head: a head that edits either must not decide whether
           # its own change is checked. A base that has neither yet (the pull
           # request that introduces them) runs the check.
-          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
-            scope_dir="$(mktemp -d)"
-            if git show "origin/${GITHUB_BASE_REF}:scripts/perf_det_scope.py" > "$scope_dir/perf_det_scope.py" 2>/dev/null \
-              && git show "origin/${GITHUB_BASE_REF}:.github/perf-det-paths.txt" > "$scope_dir/paths.txt" 2>/dev/null; then
-              python3 "$scope_dir/perf_det_scope.py" --range "$range" --paths "$scope_dir/paths.txt" >> "$GITHUB_OUTPUT"
-            else
-              echo "perf_det=true" >> "$GITHUB_OUTPUT"
-            fi
+          scope_dir="$(mktemp -d)"
+          if git show "origin/${GITHUB_BASE_REF}:scripts/perf_det_scope.py" > "$scope_dir/perf_det_scope.py" 2>/dev/null \
+            && git show "origin/${GITHUB_BASE_REF}:.github/perf-det-paths.txt" > "$scope_dir/paths.txt" 2>/dev/null; then
+            python3 "$scope_dir/perf_det_scope.py" --range "$range" --paths "$scope_dir/paths.txt" >> "$GITHUB_OUTPUT"
           else
-            python3 scripts/perf_det_scope.py --range "$range" >> "$GITHUB_OUTPUT"
+            echo "perf_det=true" >> "$GITHUB_OUTPUT"
           fi
 
           code=false
@@ -298,7 +291,9 @@ jobs:
               .github/workflows/ci.yml) isa=true ;;
             esac
             case "$f" in
-              relate/*|Cargo.toml) engine=true ;;
+              # The toolchain changes the rustdoc every crate's API is read from
+              # (scripts/api_gate.py ALL_CRATES_FILES selects all crates for it).
+              relate/*|Cargo.toml|rust-toolchain.toml) engine=true ;;
               # The semver job is defined here: an edit to it must run it.
               .github/workflows/ci.yml) engine=true ;;
               scripts/api_gate.py|scripts/api-gate-tool-failure.sh|scripts/check-api-stability.sh|scripts/check-semver-canary.sh|scripts/check-semver-stale-base.sh|scripts/install-cargo-semver-checks.sh|scripts/dev_tools.py|scripts/github-download.sh|scripts/label_approval.py|scripts/remediation.sh|scripts/lib/common.sh|scripts/lib/gh.py|scripts/lib/semver_status.sh|scripts/tests/fixtures/semver-canary/*) engine=true ;;

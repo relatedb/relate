@@ -5,6 +5,7 @@ that a declared tool's version has one home.
 The drift scan reads every installer, workflow, action, script and makefile
 and fails a literal version of a declared tool anywhere but the table.
 """
+import fnmatch
 import glob
 import os
 import re
@@ -213,6 +214,33 @@ class GateFilter(unittest.TestCase):
         self.assertEqual(scripts_missing_from_filter(text, "api-semver", filt.replace("scripts/dev_tools.py|", "")),
                          ["dev_tools.py"])
 
+
+
+class ScanTrigger(unittest.TestCase):
+    """The drift scan reads .github/actions/*/action.yml, so the PR workflow that runs this test
+    must start on a change there (REL8-4483): a version literal added only to a composite action
+    otherwise went unseen until the next PR touching scripts/."""
+
+    def paths(self):
+        import yaml
+
+        with open(os.path.join(ROOT, ".github", "workflows", "review-scripts-test.yml"), encoding="utf-8") as fh:
+            doc = yaml.safe_load(fh)
+        return doc.get("on", doc.get(True))["pull_request"]["paths"]
+
+    def test_a_change_under_the_actions_directory_starts_the_scan(self):
+        self.assertIn(".github/actions/**", self.paths(),
+                      "review-scripts-test.yml scans action.yml files but does not start on a change under "
+                      ".github/actions/. Fix: add the path.")
+
+    def test_every_scanned_glob_has_a_trigger_path(self):
+        paths = self.paths()
+        for pattern in (".github/actions/*/action.yml", ".github/workflows/*.yml", "scripts/*.sh"):
+            probe = pattern.replace("*", "x")
+            self.assertTrue(
+                any(fnmatch.fnmatch(probe, p.replace("**", "*")) for p in paths),
+                f"{pattern} is scanned by test_dev_tools but no review-scripts-test.yml path covers it",
+            )
 
 
 class CopiedTrees(unittest.TestCase):
