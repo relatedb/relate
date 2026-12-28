@@ -203,3 +203,14 @@ per-batch ticks.
   shows which path a body takes before any row runs.
 - Reads after the call still observe every batch's committed writes
   across batch boundaries (ADR-0210's per-batch commits) — unchanged.
+
+## Later references
+
+[ADR-1066](./1066-in-transactions-property-read-after-write-per-row.md)
+extends the position rule from graph-structure evidence to property
+evidence: a read at clause position *k* of a property a strictly
+earlier position *j* wrote — same variable, keys equal or dynamic —
+interleaves per row the same way, and property read/write evidence
+folds into this ADR's single clause-evidence walk. Same-slot property
+reads and writes stay coincident under this ADR's within-clause rule;
+`DELETE` and label writes stay outside.

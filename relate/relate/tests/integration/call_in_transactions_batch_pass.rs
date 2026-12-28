@@ -3,7 +3,10 @@
 //! the old 100 000-pass budget, the pass's results matching the per-row
 //! path's, ADR-0748's parity pins — subquery executions observing the
 //! previous executions' writes within a batch, and the two
-//! batch-as-a-unit pins flipped to the per-row answers — the strategy
+//! batch-as-a-unit pins flipped to the per-row answers — ADR-1066's
+//! property-evidence pins — a later clause reading a property an earlier
+//! clause writes interleaves per row, while the same-slot and
+//! independent-property shapes keep the pass — the strategy
 //! the plan details carry per body shape, per-batch rollback with
 //! `REPORT STATUS` on the pass, and the plan details carrying the
 //! strategy (`batch pass` / `per-row`). Split from
@@ -298,6 +301,83 @@ fn scope_bearing_expression_body_interleaves_per_row() {
     );
 }
 
+/// A body whose later clauses read properties its earlier clauses
+/// write runs per row (ADR-1066): the two-`SET` shape found by
+/// differential testing — `SET g.v = coalesce(g.v, 0) + i` then `SET
+/// g.w = coalesce(g.w, '') + toString(g.v)` over three rows in one
+/// batch. The pass ran clause 1 for every row before clause 2 started,
+/// so each row's second `SET` read the whole batch's final `v = 6` and
+/// built `w = "666"`; Neo4j — and Relate's own plain `CALL` without
+/// `IN TRANSACTIONS`, the same per-row machinery — answer `w = "136"`:
+/// row *j*'s second `SET` reads only rows ≤ *j*'s first-`SET` writes.
+/// The single-`SET` control (same slot: coincident, the within-clause
+/// rule) accumulates `v = 6` identically either way.
+#[test]
+fn property_read_after_property_write_interleaves_per_row() {
+    let mut c = connection();
+    c.query("CREATE (:Genre {name: 'SciFi'})").unwrap();
+    c.query(
+        "MATCH (g:Genre {name: 'SciFi'}) \
+         UNWIND [1, 2, 3] AS i \
+         CALL (g, i) { \
+           SET g.v = coalesce(g.v, 0) + i \
+           SET g.w = coalesce(g.w, '') + toString(g.v) \
+         } IN TRANSACTIONS OF 5 ROWS",
+    )
+    .unwrap();
+    assert_eq!(
+        c.query("MATCH (g:Genre) RETURN g.v AS v, g.w AS w")
+            .unwrap()
+            .rows,
+        vec![vec![Value::Int(6), Value::String("136".to_string().into())]],
+        "row j's second SET reads only rows <= j's first-SET writes"
+    );
+
+    let mut single = connection();
+    single.query("CREATE (:Genre {name: 'SciFi'})").unwrap();
+    single
+        .query(
+            "MATCH (g:Genre {name: 'SciFi'}) \
+             UNWIND [1, 2, 3] AS i \
+             CALL (g, i) { SET g.v = coalesce(g.v, 0) + i } \
+             IN TRANSACTIONS OF 5 ROWS",
+        )
+        .unwrap();
+    assert_eq!(
+        scalar(&mut single, "MATCH (g:Genre) RETURN g.v"),
+        Value::Int(6),
+        "a single-clause body is same-slot coincident on the pass"
+    );
+}
+
+/// The mirrored direction (ADR-1066): a later clause *writing* a
+/// property an earlier clause read also interleaves per row. On the
+/// pass, clause 1 (`SET g.w = g.v`) ran for every row while `v` was
+/// still null — every row's `w` read nothing and ended null, where
+/// Neo4j's row *j* reads rows < *j*'s first-`SET` writes (`w` ends 3:
+/// row 2 reads `v = 1`, row 3 reads `v = 3`).
+#[test]
+fn a_property_write_after_an_earlier_read_interleaves_per_row() {
+    let mut c = connection();
+    c.query("CREATE (:Genre {name: 'SciFi'})").unwrap();
+    c.query(
+        "MATCH (g:Genre {name: 'SciFi'}) \
+         UNWIND [1, 2, 3] AS i \
+         CALL (g, i) { \
+           SET g.w = g.v \
+           SET g.v = coalesce(g.v, 0) + i \
+         } IN TRANSACTIONS OF 5 ROWS",
+    )
+    .unwrap();
+    assert_eq!(
+        c.query("MATCH (g:Genre) RETURN g.v AS v, g.w AS w")
+            .unwrap()
+            .rows,
+        vec![vec![Value::Int(6), Value::Int(3)]],
+        "row j's first SET reads rows < j's second-SET writes"
+    );
+}
+
 /// The strategy-detail assertion both admission tests share: each
 /// case's `EXPLAIN` carries `marker` on its `CallSubquery` node, so a
 /// body shape's strategy is pinned by a table row, never a copied loop.
@@ -318,7 +398,10 @@ fn assert_call_strategy(cases: &[(&str, &str)], marker: &str) {
 /// clause slot: coincident, the operator matching per row), the
 /// scope-clause bulk delete (whose `MATCH` is the outer statement's,
 /// outside the body) — keep the batch pass and its one-pass-per-batch
-/// cost.
+/// cost. ADR-1066 adds the property-evidence rows: a single-`SET`
+/// body reading the very property it writes (same slot: the operator
+/// evaluates per row) and two `SET`s on independent properties (no
+/// location read after it was written) keep the pass too.
 #[test]
 fn same_slot_bodies_keep_the_batch_pass() {
     assert_call_strategy(
@@ -336,6 +419,15 @@ fn same_slot_bodies_keep_the_batch_pass() {
                 "MATCH (n:X) CALL (n) { DETACH DELETE n }",
                 "the scope-clause bulk delete",
             ),
+            (
+                "MATCH (g:G) UNWIND range(1, 10) AS i \
+                 CALL (g, i) { SET g.v = coalesce(g.v, 0) + i }",
+                "a single SET reading the property it writes (same slot, ADR-1066)",
+            ),
+            (
+                "MATCH (a:A), (b:B) CALL (a, b) { SET a.x = 1 SET b.y = 2 }",
+                "two SETs on independent properties (ADR-1066)",
+            ),
         ],
         "batch pass",
     );
@@ -348,7 +440,10 @@ fn same_slot_bodies_keep_the_batch_pass() {
 /// with a write (never coincident: the batch evaluates a clause's
 /// expressions for every row before its writes land, even in the
 /// expression's own clause), and any body carrying a procedure call,
-/// opaque to the IR-level read classifier, runs per row.
+/// opaque to the IR-level read classifier, runs per row. ADR-1066
+/// adds the property-evidence rows: a later `SET` reading the
+/// property an earlier `SET` writes, and a `CREATE` payload reading
+/// an earlier-written property.
 #[test]
 fn mixed_and_procedure_bodies_run_per_row() {
     assert_call_strategy(
@@ -384,6 +479,26 @@ fn mixed_and_procedure_bodies_run_per_row() {
             (
                 "UNWIND range(1, 10) AS id CALL (id) { CALL db.awaitIndexes() }",
                 "a procedure call, alone",
+            ),
+            (
+                "MATCH (g:G) CALL (g) { SET g.v = 1 SET g.w = toString(g.v) }",
+                "a later SET reading the property an earlier SET writes (ADR-1066)",
+            ),
+            (
+                "MATCH (g:G) CALL (g) { SET g.w = g.v SET g.v = 1 }",
+                "a later SET writing the property an earlier SET reads (ADR-1066)",
+            ),
+            (
+                "MATCH (g:G) CALL (g) { SET g.v = 1 SET g.w = g['v'] }",
+                "a later SET reading it through a dynamic bracket (ADR-1066)",
+            ),
+            (
+                "MATCH (g:G) CALL (g) { SET g.v = 1 SET g.w = size(keys(g)) }",
+                "a later SET reading it through an entity-state reader (ADR-1066)",
+            ),
+            (
+                "MATCH (g:G) CALL (g) { SET g.v = 1 CREATE (m:M {w: g.v}) }",
+                "a CREATE payload reading an earlier-written property (ADR-1066)",
             ),
         ],
         "per-row",

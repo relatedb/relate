@@ -1,13 +1,14 @@
 //! The `CALL { … } IN TRANSACTIONS` body's row-production strategy
-//! (ADR-0669, narrowed by ADR-0748): the statement-level admission
-//! [`batch_pass_admission`] and the two producers it chooses between —
-//! the batch pass ([`pass_batch_rows`], one clause-engine crossing over
-//! the whole batch) and the per-row path ([`per_row_batch_rows`]).
-//! Split out of `in_transactions.rs`, which keeps the arm's streaming
-//! loop, its charging invariant, the option resolution and the
-//! error/status rendering.
+//! (ADR-0669, narrowed by ADR-0748 and ADR-1066): the statement-level
+//! admission [`batch_pass_admission`] and the two producers it chooses
+//! between — the batch pass ([`pass_batch_rows`], one clause-engine
+//! crossing over the whole batch) and the per-row path
+//! ([`per_row_batch_rows`]). Split out of `in_transactions.rs`, which
+//! keeps the arm's streaming loop, its charging invariant, the option
+//! resolution and the error/status rendering.
 
 use std::collections::BTreeMap;
+use std::collections::HashSet;
 
 use relate_core::{Result, Value};
 use relate_ir::{Clause, Query};
@@ -16,14 +17,14 @@ use super::super::seeded_body::execute_query_seeded;
 use super::{row_product, scope_seed, BodySeed, SubquerySpec};
 use crate::ctx::QueryCtx;
 use crate::exec::call::in_tx_batch::ChargedRows;
-use crate::exec::evidence::clause_evidence;
+use crate::exec::evidence::{clause_evidence, ClauseEvidence, PropLocation};
 use crate::exec::row_production::body_projects_rows;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
 /// Whether an `IN TRANSACTIONS` body takes the batch pass (ADR-0669,
-/// narrowed by ADR-0748): one clause-engine invocation and one
-/// nested-budget tick per batch, the body's clause list running over
+/// narrowed by ADR-0748 and ADR-1066): one clause-engine invocation and
+/// one nested-budget tick per batch, the body's clause list running over
 /// the batch's seed rows exactly as it would in a plain statement —
 /// the per-row statement-engine loop never entered. The batch commits
 /// per batch either way (ADR-0210); what the pass removes is the
@@ -37,11 +38,12 @@ use crate::row::Row;
 /// terminal `LOAD CSV` projects and stays per-row with it) have no
 /// one-pass shape; a `WITH`-carrying body ([`body_carries_with`]) and
 /// a DDL body ([`body_has_ddl`]) are per-row by construction; a body
-/// whose graph reads and writes sit at different clause slots, or
+/// whose graph reads and writes sit at different clause slots, whose
+/// later clauses read properties its earlier clauses write, or
 /// carrying a procedure call
-/// ([`clauses_need_per_row_interleaving`], ADR-0748), runs per row for
-/// Neo4j parity — its executions observe the earlier executions'
-/// writes within a batch, and only those.
+/// ([`clauses_need_per_row_interleaving`], ADR-0748, ADR-1066), runs
+/// per row for Neo4j parity — its executions observe the earlier
+/// executions' writes within a batch, and only those.
 pub fn batch_pass_admission(query: &Query) -> bool {
     query.is_single_flat_part()
         && !body_projects_rows(query)
@@ -96,17 +98,20 @@ impl EvidenceSpan {
     }
 }
 
-/// The parity exclusion (ADR-0748): some clause position of the body
-/// reads the graph while a *different* clause position writes it — the
-/// pass runs clause *k* for every row of the batch before clause
-/// *k+1* starts, where Neo4j's nested loop finishes each row's whole
-/// body first, so a read and a write at different positions observe
-/// different states (a read before the write misses the earlier rows'
-/// writes; a read after it sees the later rows' too) — or the body
-/// carries a procedure call, whose reads are not knowable from the IR.
-/// One leg of the admission, not the whole per-row decision: a
-/// `WITH`-carrying, projecting or DDL body runs per row by the other
-/// exclusions.
+/// The parity exclusion (ADR-0748, widened to property evidence by
+/// ADR-1066): some clause position of the body reads the graph while a
+/// *different* clause position writes it — the pass runs clause *k*
+/// for every row of the batch before clause *k+1* starts, where
+/// Neo4j's nested loop finishes each row's whole body first, so a read
+/// and a write at different positions observe different states (a read
+/// before the write misses the earlier rows' writes; a read after it
+/// sees the later rows' too) — a later clause reads a *property* an
+/// earlier clause writes (two `SET` clauses: `SET g.v = …` then `SET
+/// g.w = toString(g.v)`, where the pass let every row's second `SET`
+/// read the whole batch's final `v`) — or the body carries a procedure
+/// call, whose reads are not knowable from the IR. One leg of the
+/// admission, not the whole per-row decision: a `WITH`-carrying,
+/// projecting or DDL body runs per row by the other exclusions.
 ///
 /// The input is exactly the shape it reads — the flat part's clause
 /// slice, its slots the loop positions — and each clause's evidence is
@@ -116,6 +121,9 @@ impl EvidenceSpan {
 /// list, an expression subquery) evaluates inside its host's slot, so
 /// its evidence lands there — a nested body mixing reads and writes is
 /// internally per-row and never excludes the outer body by itself.
+/// The walk folds once; the two named rules below each judge the fold
+/// with their own model — the graph-structure rule its clause-slot
+/// spans, the property rule its prefix of written locations.
 ///
 /// A clause-verdict read and a write at the SAME slot are coincident —
 /// the operator matches its pattern per row on both paths (ADR-0669's
@@ -127,26 +135,45 @@ impl EvidenceSpan {
 /// the batch before its writes land, so a lone write clause carrying a
 /// pattern comprehension interleaves too (measured: a lone `CREATE`
 /// whose property map holds a pattern comprehension answers `[0, 0]`
-/// on the pass where Neo4j answers `[0, 1]`).
+/// on the pass where Neo4j answers `[0, 1]`). A **property** read on a
+/// bound variable is back to coincident at its own slot — the
+/// mutating operator evaluates its expressions per row (measured,
+/// ADR-1066: a lone `SET g.v = coalesce(g.v, 0) + i` accumulates
+/// identically on both paths) — but never beside a write of the same
+/// location at another slot, in either direction.
 ///
 /// Read evidence: a `MATCH` or `MERGE` clause (the planner's per-clause
 /// verdict [`clause_reads_graph`](relate_planner::clause_reads_graph),
-/// its `Opaque` arm the procedure case) or a graph-reading expression
+/// its `Opaque` arm the procedure case), a graph-reading expression
 /// ([`Expr::reads_graph`](relate_ir::Expr::reads_graph), the one home
 /// of that shape list — its evidence lands on its hosting clause's
-/// slot). Write evidence: the executor's one per-clause mutation
+/// slot), or a property read on a bound variable
+/// ([`PropEvidence::reads`](crate::exec::evidence::PropEvidence),
+/// ADR-1066). Write evidence: the executor's one per-clause mutation
 /// answer ([`mutates_store`](crate::exec::mutates_store): the
 /// planner's clause table plus the procedure registry's writes flag),
-/// which never counts `LOAD CSV` (a file read).
+/// which never counts `LOAD CSV` (a file read), and the property
+/// writes ([`PropEvidence::writes`](crate::exec::evidence::PropEvidence),
+/// ADR-1066).
 fn clauses_need_per_row_interleaving(clauses: &[Clause]) -> bool {
+    let evidence: Vec<ClauseEvidence> = clauses.iter().map(clause_evidence).collect();
+    graph_reads_and_writes_span_slots(&evidence)
+        || a_property_read_and_its_write_span_slots(&evidence)
+}
+
+/// ADR-0748's rule over the fold: a graph read and a graph write at
+/// different clause slots, or any procedure call — the structural
+/// divergence class. Same-slot read-and-write is coincident
+/// (ADR-0669's within-clause rule); a graph-reading expression never
+/// is, so it spreads the read span outright.
+fn graph_reads_and_writes_span_slots(evidence: &[ClauseEvidence]) -> bool {
     let mut reads = EvidenceSpan::Absent;
     let mut writes = EvidenceSpan::Absent;
-    for (slot, clause) in clauses.iter().enumerate() {
-        let evidence = clause_evidence(clause);
-        // A procedure call decides the predicate on its own — its
-        // reads are not knowable from the IR, and an unregistered
-        // procedure's writes are not either, so nothing later in the
-        // body can make it coincident (ADR-0748's outright rule).
+    for (slot, evidence) in evidence.iter().enumerate() {
+        // A procedure call decides the rule on its own — its reads are
+        // not knowable from the IR, and an unregistered procedure's
+        // writes are not either, so nothing later in the body can make
+        // it coincident (ADR-0748's outright rule).
         if evidence.opaque {
             return true;
         }
@@ -175,6 +202,41 @@ fn clauses_need_per_row_interleaving(clauses: &[Clause]) -> bool {
         // A read and a write at different slots: interleave (ADR-0748).
         _ => true,
     }
+}
+
+/// ADR-1066's rule over the fold: a read and a write of one property
+/// location at **different** clause slots, in either direction — a
+/// later slot reading a location an earlier slot wrote (the pass lets
+/// the read observe every row's write, later rows' included, where
+/// Neo4j's nested loop gives it the earlier rows' and its own only —
+/// the measured two-`SET` divergence), or a later slot writing a
+/// location an earlier slot read (the pass lets the earlier read miss
+/// every row's write, where Neo4j's row *j* sees rows < *j*'s). Each
+/// slot is checked against the prefix of earlier slots' reads and
+/// writes, never its own: same-slot read-and-write is the
+/// within-clause rule's coincident case.
+fn a_property_read_and_its_write_span_slots(evidence: &[ClauseEvidence]) -> bool {
+    let mut reads_so_far: HashSet<PropLocation> = HashSet::new();
+    let mut writes_so_far: HashSet<PropLocation> = HashSet::new();
+    for clause in evidence {
+        if observes_any(&clause.props.reads, &writes_so_far)
+            || observes_any(&reads_so_far, &clause.props.writes)
+        {
+            return true;
+        }
+        reads_so_far.extend(clause.props.reads.iter().cloned());
+        writes_so_far.extend(clause.props.writes.iter().cloned());
+    }
+    false
+}
+
+/// Whether any location in `reads` observes any location in `writes`
+/// (ADR-1066) — the one directional scan the slot rule runs twice,
+/// once per direction.
+fn observes_any(reads: &HashSet<PropLocation>, writes: &HashSet<PropLocation>) -> bool {
+    reads
+        .iter()
+        .any(|read| writes.iter().any(|write| read.observes(write)))
 }
 
 /// The batch pass (ADR-0669): the whole batch's scope seeds — the same
@@ -207,13 +269,14 @@ pub(super) fn pass_batch_rows(
 }
 
 /// The per-row path, for the bodies the pass cannot take (a
-/// `WITH`-carrying body, a projecting body, schema/admin DDL) and, since
-/// ADR-0748, every body whose graph reads and writes sit at different
-/// clause positions, and every body carrying a procedure call — the
-/// shapes whose executions must observe the earlier executions' writes
-/// within a batch: one nested statement-engine invocation per row
-/// through [`row_product`], the `OPTIONAL CALL` empty-body pad
-/// included.
+/// `WITH`-carrying body, a projecting body, schema/admin DDL) and,
+/// since ADR-0748, every body whose graph reads and writes sit at
+/// different clause positions, and every body carrying a procedure
+/// call — and, since ADR-1066, every body whose later clauses read
+/// properties its earlier clauses write — the shapes whose executions
+/// must observe the earlier executions' writes within a batch: one
+/// nested statement-engine invocation per row through
+/// [`row_product`], the `OPTIONAL CALL` empty-body pad included.
 pub(super) fn per_row_batch_rows(
     graph: &ExecGraph<'_>,
     batch: &[Row],

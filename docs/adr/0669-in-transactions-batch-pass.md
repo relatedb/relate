@@ -135,3 +135,11 @@ read-after-write interleaving ("a caller needing per-row observation
 runs smaller batches") is superseded by it; the batch pass itself, for
 the write-only and read-only bodies the narrowed admission still takes,
 stands as decided.
+
+[ADR-1066](./1066-in-transactions-property-read-after-write-per-row.md)
+extends the same narrowing to property evidence: a body whose later
+clauses read properties its earlier clauses write (`SET g.v = …` then
+`SET g.w = toString(g.v)`) runs per row too — the clause-by-clause
+crossing let the later clause see every row's earlier-clause writes,
+where the within-clause rule this ADR records keeps a single-clause
+body coincident on the pass.
