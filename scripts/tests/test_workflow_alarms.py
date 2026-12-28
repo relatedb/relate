@@ -69,6 +69,27 @@ class MetamorphicNightlyAlarm(unittest.TestCase):
         self.assertIn("crashed", self.issue["run"])
 
 
+class AdvisoryAlarm(unittest.TestCase):
+    """The advisory scan's report job files its alarm when a scan job failed or
+    was cancelled (a timed-out scan is cancelled, REL8-4478), on schedule only."""
+
+    def setUp(self):
+        job = workflow("dependency-advisories.yml")["jobs"]["report"]
+        self.condition = job["if"]
+
+    def files(self, job_status, event="schedule"):
+        return holds(self.condition, {"github": {"event_name": event}}, job_status=job_status)
+
+    def test_a_failed_or_cancelled_scheduled_scan_files_the_alarm(self):
+        self.assertTrue(self.files("failure"))
+        self.assertTrue(self.files("cancelled"))
+
+    def test_a_green_scan_or_a_manual_run_files_nothing(self):
+        self.assertFalse(self.files("success"))
+        self.assertFalse(self.files("failure", event="workflow_dispatch"))
+        self.assertFalse(self.files("cancelled", event="pull_request"))
+
+
 class ConditionEvaluator(unittest.TestCase):
     CTX = {"steps": {"a": {"outcome": "failure"}}, "github": {"event_name": "schedule"}}
 

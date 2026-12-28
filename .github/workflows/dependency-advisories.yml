@@ -389,7 +389,7 @@ jobs:
   report:
     name: file the advisory alarm
     needs: [rust, gate, osv, pip-audit, trivy]
-    if: failure() && github.event_name == 'schedule'
+    if: (failure() || cancelled()) && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
