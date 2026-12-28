@@ -1,0 +1,151 @@
+{
+  "schema_version": 1,
+  "name": "memory-shape",
+  "frozen": true,
+  "rounds": 5,
+  "environment": {
+    "class": "relate-loadtest-baseline/v1",
+    "arch": "x86_64",
+    "os": "linux",
+    "build_image": "rust:1.99-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c",
+    "run_image": "debian:bookworm-20261123-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+    "cpus": 2,
+    "cpu_period_us": 10000,
+    "cpu_quota_us": 20000,
+    "memory": "2g",
+    "ops": null,
+    "warmup": null,
+    "workers": null,
+    "runner": "github-actions:linux-4-core-x86",
+    "cpu_model": "AMD EPYC 7763 64-Core Processor"
+  },
+  "knobs": {
+    "logical_target_bytes": 67108864,
+    "attributes": 1,
+    "text_indexes": 1,
+    "point_indexes": 1,
+    "range_indexes": 1
+  },
+  "shapes": {
+    "base": {
+      "nodes": 0,
+      "relationships": 0,
+      "logical_bytes": {
+        "min": 434,
+        "max": 434
+      },
+      "disk_bytes": {
+        "min": 819,
+        "max": 819
+      },
+      "attributed_rss_bytes": {
+        "min": 0,
+        "max": 0
+      },
+      "ratio": {
+        "min": 0.0,
+        "max": 0.0
+      }
+    },
+    "flat": {
+      "nodes": 120000,
+      "relationships": 0,
+      "logical_bytes": {
+        "min": 52077658,
+        "max": 52077658
+      },
+      "disk_bytes": {
+        "min": 1360120,
+        "max": 1360120
+      },
+      "attributed_rss_bytes": {
+        "min": 39342080,
+        "max": 39964672
+      },
+      "ratio": {
+        "min": 0.7554502546946331,
+        "max": 0.7674053237954749
+      }
+    },
+    "fanout": {
+      "nodes": 52016,
+      "relationships": 52000,
+      "logical_bytes": {
+        "min": 31933278,
+        "max": 31933278
+      },
+      "disk_bytes": {
+        "min": 1178504,
+        "max": 1178504
+      },
+      "attributed_rss_bytes": {
+        "min": 33591296,
+        "max": 34734080
+      },
+      "ratio": {
+        "min": 1.0519213217008287,
+        "max": 1.0877079390346334
+      }
+    },
+    "ring": {
+      "nodes": 46000,
+      "relationships": 46000,
+      "logical_bytes": {
+        "min": 31936914,
+        "max": 31936914
+      },
+      "disk_bytes": {
+        "min": 1281243,
+        "max": 1281243
+      },
+      "attributed_rss_bytes": {
+        "min": 40329216,
+        "max": 40759296
+      },
+      "ratio": {
+        "min": 1.2627774868918142,
+        "max": 1.2762440353504412
+      }
+    },
+    "dense ring": {
+      "nodes": 5000,
+      "relationships": 100000,
+      "logical_bytes": {
+        "min": 17732777,
+        "max": 17732777
+      },
+      "disk_bytes": {
+        "min": 784303,
+        "max": 784303
+      },
+      "attributed_rss_bytes": {
+        "min": 27398144,
+        "max": 28209152
+      },
+      "ratio": {
+        "min": 1.5450565920949664,
+        "max": 1.5907915607352419
+      }
+    },
+    "mid degree": {
+      "nodes": 1312,
+      "relationships": 119392,
+      "logical_bytes": {
+        "min": 13133743,
+        "max": 13133743
+      },
+      "disk_bytes": {
+        "min": 1021328,
+        "max": 1021328
+      },
+      "attributed_rss_bytes": {
+        "min": 26886144,
+        "max": 27365376
+      },
+      "ratio": {
+        "min": 2.0471044697615906,
+        "max": 2.083593077769224
+      }
+    }
+  }
+}
