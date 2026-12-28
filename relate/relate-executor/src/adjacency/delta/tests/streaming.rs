@@ -54,11 +54,12 @@ fn streaming_hop_id_walk_matches_for_each_hop_with_delta_and_tombstones() {
     }
     assert!(fold(&mut adj, region, 0), "both chunks must seal");
 
-    // Tombstone first, middle-of-first-block, and last sealed hops of type A,
-    // and insert live delta hops into type A while leaving type B sealed-only.
+    // Tombstone first hop, middle of the first packed ID_BLOCK, and last hop
+    // of type A, and insert live delta hops into type A while leaving type B
+    // sealed-only.
     let victims = [
         1,
-        (MULTI_BLOCK_HOPS / 2) as RelId,
+        (crate::adjacency::codec::ID_BLOCK / 2) as RelId,
         MULTI_BLOCK_HOPS as RelId,
     ];
     for rid in victims {
