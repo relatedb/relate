@@ -231,6 +231,23 @@ impl PhysicalOp {
                 Self::Limit { input, .. } => input.estimated_bytes(),
             }
     }
+
+    /// Whether the plan folds a row count through the serving store (ADR-1065):
+    /// the count operators answer from the store's zone maps, encoded mask and
+    /// aggregate fold, so a statement with no serving store keeps the
+    /// interpreter's own count fold — the store-free engine's route — rather
+    /// than the physical count's serial one.
+    pub(crate) fn folds_through_the_store(&self) -> bool {
+        match self {
+            Self::Count { .. } | Self::GroupedCount { .. } => true,
+            Self::Filter { input, .. }
+            | Self::Project { input, .. }
+            | Self::Limit { input, .. } => input.folds_through_the_store(),
+            Self::ConstantProject { .. } | Self::NodeIndexSeek { .. } | Self::NodeScan { .. } => {
+                false
+            }
+        }
+    }
 }
 
 /// An immutable, cacheable physical execution plan (ADR-0914).
@@ -257,5 +274,10 @@ impl PhysicalPlan {
             .map(|p| p.len() + std::mem::size_of::<Box<str>>())
             .sum::<usize>();
         std::mem::size_of::<Self>() + col_bytes + param_bytes + self.root.estimated_bytes()
+    }
+
+    /// See [`PhysicalOp::folds_through_the_store`].
+    pub(crate) fn folds_through_the_store(&self) -> bool {
+        self.root.folds_through_the_store()
     }
 }

@@ -1,7 +1,7 @@
 //! The physical grouped row count's tests (ADR-1065): its answers against
-//! the interpreter over an all-store-off graph and its plan shape across the
-//! predicate spellings. Split from [`super::tests`] to keep each file under
-//! the 1000-line gate.
+//! the interpreter through a store that declines every pushed fold, and its
+//! plan shape across the predicate spellings. Split from [`super::tests`] to
+//! keep each file under the 1000-line gate.
 
 use std::collections::BTreeMap;
 
@@ -13,24 +13,28 @@ use crate::exec::test_support::exec_autocommit;
 use crate::exec::{execute_read_at, ExecRequest, ReadAdmission};
 use crate::graph::Graph;
 
-/// The grouped row count answers exactly as the interpreter over an
-/// all-store-off graph, across the key's output position, an inline pattern
-/// predicate, a clause `WHERE`, a `$param`, `OR`, `NOT` and a `LIMIT`.
+/// A serving store that answers no pushed fold leaves the grouped count
+/// counting through its accumulate seat, and that path answers exactly as the
+/// interpreter across the key's output position, an inline pattern predicate,
+/// a clause `WHERE`, a `$param`, `OR`, `NOT` and a `LIMIT`.
 #[test]
-fn grouped_count_matches_the_interpreter_store_off() {
+fn a_declining_store_keeps_the_grouped_count_matching_the_interpreter() {
     let g = Graph::default();
     let _ = exec_autocommit(
         &g,
         "CREATE (:P {i: 5, s: 'x'}), (:P {i: 7, s: 'y'}), (:P {i: 5, s: 'z'}), (:Q {i: 5})",
     );
+    // A store that carries no key declines every pushed fold (and the
+    // filter's pushdown), so each chunk counts through the accumulate seat.
+    assert!(
+        g.attach_prop_store(std::sync::Arc::new(
+            crate::graph::test_support::TestStore::default()
+        )),
+        "the test store attaches to a fresh graph"
+    );
     let schema = g.schema_snapshot();
     let params = BTreeMap::from([("lim".to_string(), Value::Int(5))]);
     let pin = g.pin_now().unwrap();
-    let sorted = |rows: Vec<Vec<Value>>| -> Vec<String> {
-        let mut rendered: Vec<String> = rows.iter().map(|row| format!("{row:?}")).collect();
-        rendered.sort();
-        rendered
-    };
     for q in [
         "MATCH (n:P) RETURN n.i AS k, count(*) AS c",
         "MATCH (n:P) RETURN count(*) AS c, n.i AS k",
@@ -66,11 +70,9 @@ fn grouped_count_matches_the_interpreter_store_off() {
         })
         .expect("the grouped count runs");
         let interp_res = crate::exec::test_support::try_exec_cypher_params(&g, q, &params).unwrap();
-        assert_eq!(phys_res.columns, interp_res.columns, "columns for {q}");
-        assert_eq!(
-            sorted(phys_res.rows),
-            sorted(interp_res.rows),
-            "rows for {q}"
+        assert!(
+            crate::exec::test_support::same_rows(&phys_res, &interp_res),
+            "the interpreter's rows moved for {q}"
         );
     }
 }

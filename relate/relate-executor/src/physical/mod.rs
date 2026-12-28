@@ -1,6 +1,8 @@
 //! Opt-in cached physical execution plan (ADR-0914).
 
 mod compile;
+#[cfg(test)]
+mod count_tests;
 mod exec;
 #[cfg(test)]
 mod grouped_count_tests;

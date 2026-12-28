@@ -64,12 +64,20 @@ fn execute_read_inner(
         .with_tx_registry(admission.request.tx_registry);
     if admission.request.plan_metrics.is_none() {
         if let Some(phys) = admission.request.physical {
-            return crate::physical::execute_physical_read(
-                &view,
-                phys,
-                admission.request.params,
-                sink,
-            );
+            // ADR-1065: the physical count operators are the serving store's
+            // pushed fold. With no store serving this statement they stand
+            // down to the interpreter's own count fold — the store-free
+            // engine's route — rather than run their serial store-off row
+            // path, measured slower than that fold on the store-off A/B's
+            // row counts.
+            if !phys.folds_through_the_store() || view.resolved_store().is_some() {
+                return crate::physical::execute_physical_read(
+                    &view,
+                    phys,
+                    admission.request.params,
+                    sink,
+                );
+            }
         }
     }
     // A read view carries no scratch, so the resets are vacuous and this
