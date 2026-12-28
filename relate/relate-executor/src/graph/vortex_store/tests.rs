@@ -401,6 +401,17 @@ fn the_charge_drain_answers_each_retained_growth_once() {
     );
 }
 
+/// One carried key's interned id, through the store's own name map — the one
+/// staged-key `kid` lookup every store test shares.
+pub(super) fn carried_kid(store: &VortexStore, name: &str) -> relate_names::PropKeyId {
+    let kid = store.key_id(name).expect("the staged part carries the key");
+    assert!(
+        store.carries(relate_names::PropKeyId::from_raw(kid)),
+        "the staged store claims {name:?} for every row it serves"
+    );
+    relate_names::PropKeyId::from_raw(kid)
+}
+
 /// One store over one staged table, its keys interned by first sight.
 pub(super) fn staged_store(base_ts: u64, parts: Vec<RowGroupTable>) -> VortexStore {
     let store = VortexStore::new(base_ts);

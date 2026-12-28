@@ -120,6 +120,39 @@ pub(crate) struct ColumnSource {
     chunk_decodes: AtomicU64,
     cursor_cells: AtomicU64,
     decoded_cells: AtomicU64,
+    /// The parts-snapshot takes that acquired [`Self::parts`]' lock (the
+    /// thread-local cache's misses), the decoded-cache lock acquisitions,
+    /// the zone-table decodes and the typed group columns built — the
+    /// test-only bookkeeping a batch's per-id bound is read from.
+    #[cfg(test)]
+    snapshot_locks: AtomicU64,
+    #[cfg(test)]
+    cache_locks: AtomicU64,
+    #[cfg(test)]
+    zone_decodes: AtomicU64,
+    #[cfg(test)]
+    typed_buffers: AtomicU64,
+    /// The charge seam's polls and the polls that took a pending growth (the
+    /// dirty gate's open calls) — a test counter proving the per-batch drain
+    /// is one gate check and drains each growth once.
+    #[cfg(test)]
+    charge_polls: AtomicU64,
+    #[cfg(test)]
+    charge_drains: AtomicU64,
+}
+
+/// The test-only read bookkeeping [`ColumnSource::test_counts`] answers:
+/// lock acquisitions and decodes a counter test bounds per touched group,
+/// never per id.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct SourceTestCounts {
+    pub(super) snapshot_locks: u64,
+    pub(super) cache_locks: u64,
+    pub(super) zone_decodes: u64,
+    pub(super) typed_buffers: u64,
+    pub(super) charge_polls: u64,
+    pub(super) charge_drains: u64,
 }
 
 /// One immutable set of parts with the decoded caches that belong to exactly
@@ -232,6 +265,53 @@ impl ColumnSource {
             chunk_decodes: AtomicU64::new(0),
             cursor_cells: AtomicU64::new(0),
             decoded_cells: AtomicU64::new(0),
+            #[cfg(test)]
+            snapshot_locks: AtomicU64::new(0),
+            #[cfg(test)]
+            cache_locks: AtomicU64::new(0),
+            #[cfg(test)]
+            zone_decodes: AtomicU64::new(0),
+            #[cfg(test)]
+            typed_buffers: AtomicU64::new(0),
+            #[cfg(test)]
+            charge_polls: AtomicU64::new(0),
+            #[cfg(test)]
+            charge_drains: AtomicU64::new(0),
+        }
+    }
+
+    /// Note one decoded-cache lock acquisition — a test counter; a no-op
+    /// outside tests. A batch's lock traffic is bounded by the groups it
+    /// touches, never by its ids.
+    fn note_cache_lock(&self) {
+        #[cfg(test)]
+        self.cache_locks.fetch_add(1, AtomicOrdering::Relaxed);
+    }
+
+    /// Note one zone-table decode (a test counter; a no-op outside tests).
+    fn note_zone_decode(&self) {
+        #[cfg(test)]
+        self.zone_decodes.fetch_add(1, AtomicOrdering::Relaxed);
+    }
+
+    /// Note one typed group column built (a test counter; a no-op outside
+    /// tests): the one typed buffer a touched group costs.
+    fn note_typed_buffer(&self) {
+        #[cfg(test)]
+        self.typed_buffers.fetch_add(1, AtomicOrdering::Relaxed);
+    }
+
+    /// The test-only read bookkeeping at this instant.
+    #[cfg(test)]
+    pub(super) fn test_counts(&self) -> SourceTestCounts {
+        use std::sync::atomic::Ordering::Relaxed;
+        SourceTestCounts {
+            snapshot_locks: self.snapshot_locks.load(Relaxed),
+            cache_locks: self.cache_locks.load(Relaxed),
+            zone_decodes: self.zone_decodes.load(Relaxed),
+            typed_buffers: self.typed_buffers.load(Relaxed),
+            charge_polls: self.charge_polls.load(Relaxed),
+            charge_drains: self.charge_drains.load(Relaxed),
         }
     }
 
@@ -290,6 +370,8 @@ impl ColumnSource {
                     return Arc::clone(parts);
                 }
             }
+            #[cfg(test)]
+            self.snapshot_locks.fetch_add(1, AtomicOrdering::Relaxed);
             let parts = self.parts.read().unwrap().clone();
             *slot = Some((key, generation, Arc::clone(&parts)));
             parts
@@ -304,9 +386,13 @@ impl ColumnSource {
     /// touching either sum, so an unchanged batch's drain is one relaxed
     /// load.
     pub(crate) fn take_pending_charge(&self) -> i64 {
+        #[cfg(test)]
+        self.charge_polls.fetch_add(1, AtomicOrdering::Relaxed);
         if !self.charge_dirty.swap(false, AtomicOrdering::AcqRel) {
             return 0;
         }
+        #[cfg(test)]
+        self.charge_drains.fetch_add(1, AtomicOrdering::Relaxed);
         let caches = self
             .snapshot()
             .pending_charge
@@ -416,11 +502,14 @@ impl ColumnSource {
         key: &str,
     ) -> Result<Arc<Vec<GroupZone>>> {
         let cache_key: ZoneKey = (part, kid);
+        self.note_cache_lock();
         if let Some(hit) = parts.zones.lock().unwrap().get(&cache_key) {
             return Ok(hit);
         }
         let zones = Arc::new(part_table(&parts.tables, part)?.group_stats(key)?);
+        self.note_zone_decode();
         let size = zone_bytes(&zones);
+        self.note_cache_lock();
         let mut cache = parts.zones.lock().unwrap();
         let before = cache.bytes;
         cache.insert(cache_key, Arc::clone(&zones), size, self.budget);
@@ -435,11 +524,13 @@ impl ColumnSource {
     /// read's fallback over a gapped group.
     fn group_id_list(&self, parts: &Parts, part: usize, group: usize) -> Result<Arc<Vec<i64>>> {
         let cache_key = (part, group);
+        self.note_cache_lock();
         if let Some(hit) = parts.group_ids.lock().unwrap().get(&cache_key) {
             return Ok(hit);
         }
         let ids = Arc::new(part_table(&parts.tables, part)?.group_ids(group)?);
         let size = (ids.len() as u64).saturating_mul(std::mem::size_of::<i64>() as u64);
+        self.note_cache_lock();
         let mut cache = parts.group_ids.lock().unwrap();
         let before = cache.bytes;
         cache.insert(cache_key, Arc::clone(&ids), size, self.budget);
@@ -499,6 +590,7 @@ impl ColumnSource {
             return Ok(None);
         };
         let cache_key: CacheKey = (part, group, kid);
+        self.note_cache_lock();
         if let Some(hit) = parts.cache.lock().unwrap().get(&cache_key) {
             return Ok(Some(hit));
         }
@@ -527,7 +619,9 @@ impl ColumnSource {
             zone.as_ref(),
             table.session(),
         )?);
+        self.note_typed_buffer();
         let size = column_bytes(&column);
+        self.note_cache_lock();
         let mut cache = parts.cache.lock().unwrap();
         let before = cache.bytes;
         cache.insert(cache_key, Arc::clone(&column), size, self.budget);
@@ -649,6 +743,7 @@ impl ColumnSource {
         group: usize,
     ) -> Result<Option<vortex::array::ArrayRef>> {
         let cache_key: LeafKey = (part, index, group);
+        self.note_cache_lock();
         if let Some(hit) = parts.leaves.lock().unwrap().get(&cache_key) {
             self.leaf_hits.fetch_add(1, AtomicOrdering::Relaxed);
             return Ok(Some((*hit).clone()));
@@ -677,6 +772,7 @@ impl ColumnSource {
             return Ok(None);
         };
         let cache_key: LabelKey = (part, group);
+        self.note_cache_lock();
         if let Some(hit) = parts.labels.lock().unwrap().get(&cache_key) {
             return Ok(Some(hit));
         }
@@ -687,7 +783,9 @@ impl ColumnSource {
             .map(|cell| cell.unwrap_or_else(|| Value::List(Vec::new().into())))
             .collect();
         let column = Arc::new(Column::from_values(&cells));
+        self.note_typed_buffer();
         let size = column_bytes(&column);
+        self.note_cache_lock();
         let mut cache = parts.labels.lock().unwrap();
         let before = cache.bytes;
         cache.insert(cache_key, Arc::clone(&column), size, self.budget);

@@ -369,18 +369,25 @@ impl VortexStore {
                     }
                     return Ok(true);
                 };
-                // A whole group with no null answers from its statistics.
-                let zone = self
-                    .source
-                    .zone_in(parts, part, agg_kid(agg), operand, group)?;
-                if whole_group && zone.as_ref().is_some_and(|z| z.null_count == 0) {
-                    for &(index, _) in kept {
-                        let count = seat!(index, Count);
-                        *count = count.checked_add(1).ok_or_else(|| {
-                            relate_core::Error::internal("a pushed count overflows")
-                        })?;
+                // A whole group with no null answers from its statistics; a
+                // partial group is never answered from them, so it decodes no
+                // zone table — the whole column's statistics are the one
+                // per-statement cost a small scattered batch must not pay.
+                if whole_group {
+                    if let Some(zone) =
+                        self.source
+                            .zone_in(parts, part, agg_kid(agg), operand, group)?
+                    {
+                        if zone.null_count == 0 {
+                            for &(index, _) in kept {
+                                let count = seat!(index, Count);
+                                *count = count.checked_add(1).ok_or_else(|| {
+                                    relate_core::Error::internal("a pushed count overflows")
+                                })?;
+                            }
+                            return Ok(true);
+                        }
                     }
-                    return Ok(true);
                 }
                 if typed_column {
                     let Some(column) =

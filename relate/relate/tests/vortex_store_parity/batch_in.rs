@@ -358,7 +358,7 @@ fn store_on_batch_in_matches_store_off_across_shapes() {
             Value::Int(99999),
         ])),
     )]);
-    let cases: [(&str, &BTreeMap<String, Value>); 8] = [
+    let cases: [(&str, &BTreeMap<String, Value>); 9] = [
         // A literal IN list with a duplicate and a missing id.
         (
             "MATCH (n) WHERE id(n) IN [3, 500, 2001, 3, 999999] RETURN count(n.key) AS v",
@@ -392,6 +392,15 @@ fn store_on_batch_in_matches_store_off_across_shapes() {
         // A range over the label.
         (
             "MATCH (n:Item) WHERE id(n) >= 100 AND id(n) < 200 RETURN n.key AS k ORDER BY k",
+            &none,
+        ),
+        // The whole-node read (`properties(n)`) over the same list: the
+        // chunk prefetch's map answers each row, and a committed or
+        // uncommitted change still resolves through the delta or the
+        // overlay.
+        (
+            "MATCH (n:Item) WHERE id(n) IN [3, 7, 500, 3999] RETURN properties(n) AS p \
+             ORDER BY id(n)",
             &none,
         ),
     ];
@@ -520,10 +529,10 @@ fn store_on_whole_node_batch_materializes_only_the_requested_cells() {
     let mut off = off.connect().unwrap();
     let mut on_conn = on.connect().unwrap();
 
-    // `properties(n)` asks the whole node twice: the chunk prefetch, and the
-    // `properties()` evaluator's per-row whole-node read, which resolves the
-    // node directly rather than from the prefetch map. Both stay bounded by
-    // the ids — never by the groups' row counts.
+    // `properties(n)` reads the whole node once per id: the chunk prefetch,
+    // which the `properties()` evaluator's per-row read answers from (the
+    // statement's one read per row, never a second batch read). Both stay
+    // bounded by the ids — never by the groups' row counts.
     let (answer, point_reads, decodes, cells) =
         with_query_threads(1, || counted(&mut on_conn, &on, &statement));
     assert_eq!(answer.len(), IDS, "every requested node answers its map");
@@ -540,9 +549,19 @@ fn store_on_whole_node_batch_materializes_only_the_requested_cells() {
     );
     assert_eq!(
         cells,
-        IDS as i64 * CARRIED * 2,
-        "the prefetch and the per-row read each materialize one cell per (id, key)"
+        IDS as i64 * CARRIED,
+        "one materialized cell per (requested id, carried key), never a second
+         whole-node read per id"
     );
+
+    // The same statement again answers from the resident groups: no chunk
+    // decode, and the same one cell per (id, key).
+    let (answer, point_reads, decodes, cells) =
+        with_query_threads(1, || counted(&mut on_conn, &on, &statement));
+    assert_eq!(answer.len(), IDS);
+    assert_eq!(point_reads, 0);
+    assert_eq!(decodes, 0, "a warm repeated statement decodes no chunk");
+    assert_eq!(cells, IDS as i64 * CARRIED);
 
     // `RETURN n` reads the whole node through the prefetch alone: the chunks
     // the statement above decoded answer warm, and one cell per (id, key)
