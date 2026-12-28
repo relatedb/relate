@@ -3,6 +3,7 @@ use super::*;
 mod bytes;
 mod chunk;
 mod fold;
+mod streaming;
 
 /// The due predicate for one type id, as the tests read it: the selection
 /// the production pass makes ([`TypedAdj::due_chunks`]), narrowed to a type.

@@ -51,6 +51,14 @@ pub(super) fn any_dead_at(column: &TombstoneColumn, horizon: u64) -> bool {
     column.values().any(|t| t.dead_at(horizon))
 }
 
+/// Whether `id` is visible at snapshot `ts` given its chunk's optional
+/// tombstone column — the one spelling of the visibility predicate across
+/// materializing and streaming arena reads.
+#[inline]
+pub(super) fn hop_visible(column: Option<&TombstoneColumn>, id: RelId, ts: u64) -> bool {
+    column.is_none_or(|col| col.get(&id).is_none_or(|t| t.xmax > ts))
+}
+
 /// The one "the fold's streamless reclaim would modify this entry" rule,
 /// read by the sweep's candidate walk and by the reclaim itself.
 pub(super) fn streamless_reclaimable(entry: Entry, column: &TombstoneColumn, horizon: u64) -> bool {

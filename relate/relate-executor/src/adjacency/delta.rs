@@ -560,6 +560,25 @@ impl TypedAdj {
         total
     }
 
+    /// Canonical ADR-1046 merged type order parameterized by how live sealed
+    /// entries are visited: sealed-only types (no delta slot) first in arena
+    /// order, followed by delta chunks in first-seen order.
+    #[inline]
+    fn for_each_merged_type_order(
+        &self,
+        visit_live_sealed: impl FnOnce(&mut dyn FnMut(RelTypeId)),
+        mut f: impl FnMut(RelTypeId, Option<&DeltaChunk>),
+    ) {
+        visit_live_sealed(&mut |tid| {
+            if self.chunk_ref(tid).is_none() {
+                f(tid, None);
+            }
+        });
+        for c in &self.chunks {
+            f(c.type_id, Some(c));
+        }
+    }
+
     /// Single source of the ADR-1046 merged type order: live sealed-only
     /// types (no delta slot) first in arena order, followed by delta chunks
     /// in first-seen order (each paired with its sealed hop count).
@@ -568,16 +587,16 @@ impl TypedAdj {
         sealed: Option<SealedRegion<'_>>,
         mut f: impl FnMut(RelTypeId, Option<&DeltaChunk>, usize),
     ) {
-        if let Some(region) = sealed {
-            for (tid, slen) in region.live_entries() {
-                if self.chunk_ref(tid).is_none() {
-                    f(tid, None, slen);
+        self.for_each_merged_type_order(
+            |visit| {
+                if let Some(region) = sealed {
+                    for (tid, _) in region.live_entries() {
+                        visit(tid);
+                    }
                 }
-            }
-        }
-        for c in &self.chunks {
-            f(c.type_id, Some(c), Self::sealed_len(sealed, c.type_id));
-        }
+            },
+            |tid, delta| f(tid, delta, Self::sealed_len(sealed, tid)),
+        );
     }
 
     /// Every chunk's type id with its live delta and sealed hop counts in
@@ -620,6 +639,7 @@ impl TypedAdj {
 
     /// Visit `type_id`'s merged hop stream at `ts` under a caller-held
     /// [`super::ArenaReadGuard`].
+    #[cfg(test)]
     pub(crate) fn for_each_hop_of_with_arena(
         &self,
         arena: &super::ArenaReadGuard<'_>,
@@ -630,7 +650,7 @@ impl TypedAdj {
     ) {
         merge_chunk(
             self.chunk_ref(type_id),
-            &arena.visible_hops(node, type_id, ts),
+            arena.visible_hops(node, type_id, ts),
             &mut f,
         );
     }
@@ -638,6 +658,7 @@ impl TypedAdj {
     /// Visit every chunk's merged hop stream at `ts` under a caller-held
     /// [`super::ArenaReadGuard`] (live sealed-only types first, then delta
     /// chunks in first-seen order, ADR-1046).
+    #[cfg(test)]
     pub(crate) fn for_each_hop_with_arena(
         &self,
         arena: &super::ArenaReadGuard<'_>,
@@ -645,18 +666,66 @@ impl TypedAdj {
         ts: u64,
         mut f: impl FnMut(Hop),
     ) {
-        arena.for_each_live_entry(node, |tid, _| {
-            if self.chunk_ref(tid).is_none() {
-                merge_chunk(None, &arena.visible_hops(node, tid, ts), &mut f);
+        self.for_each_merged_type_order(
+            |visit| arena.for_each_live_entry(node, |tid, _| visit(tid)),
+            |tid, delta| merge_chunk(delta, arena.visible_hops(node, tid, ts), &mut f),
+        );
+    }
+
+    /// Visit one type's merged hop ids at `ts` with zero heap allocations.
+    /// When no live delta hops exist for `type_id`, skips decoding the sealed
+    /// `ts` section completely (GH #2789); otherwise merges `delta` against the
+    /// streaming sealed iterator through [`merge_chunk`].
+    #[inline]
+    fn visit_hop_ids_with_arena(
+        delta: Option<&DeltaChunk>,
+        arena: &super::ArenaReadGuard<'_>,
+        node: relate_core::NodeId,
+        type_id: RelTypeId,
+        ts: u64,
+        mut f: impl FnMut(RelId),
+    ) {
+        match delta.filter(|c| !c.hops.is_empty()) {
+            None => arena.for_each_visible_hop_id(node, type_id, ts, f),
+            Some(delta) => {
+                merge_chunk(
+                    Some(delta),
+                    arena.visible_hop_iter(node, type_id, ts),
+                    |h| f(h.id),
+                );
             }
-        });
-        for chunk in &self.chunks {
-            merge_chunk(
-                Some(chunk),
-                &arena.visible_hops(node, chunk.type_id, ts),
-                &mut f,
-            );
         }
+    }
+
+    /// Visit `type_id`'s merged hop ids at `ts` under a caller-held
+    /// [`super::ArenaReadGuard`] with zero heap allocations.
+    #[inline]
+    pub(crate) fn for_each_hop_id_of_with_arena(
+        &self,
+        arena: &super::ArenaReadGuard<'_>,
+        node: relate_core::NodeId,
+        type_id: RelTypeId,
+        ts: u64,
+        f: impl FnMut(RelId),
+    ) {
+        Self::visit_hop_ids_with_arena(self.chunk_ref(type_id), arena, node, type_id, ts, f);
+    }
+
+    /// Visit every chunk's merged hop ids at `ts` under a caller-held
+    /// [`super::ArenaReadGuard`] with zero heap allocations (live sealed-only
+    /// types first, then delta chunks in first-seen order, ADR-1046).
+    #[inline]
+    pub(crate) fn for_each_hop_id_with_arena(
+        &self,
+        arena: &super::ArenaReadGuard<'_>,
+        node: relate_core::NodeId,
+        ts: u64,
+        mut f: impl FnMut(RelId),
+    ) {
+        self.for_each_merged_type_order(
+            |visit| arena.for_each_live_entry(node, |tid, _| visit(tid)),
+            |tid, delta| Self::visit_hop_ids_with_arena(delta, arena, node, tid, ts, &mut f),
+        );
     }
 
     /// The mut twin of [`Self::chunk_ref`] — the one find-chunk spelling the
@@ -676,10 +745,11 @@ fn visit_chunk(
     // A missing delta chunk is the empty hop slice and a missing sealed
     // region the empty sealed stream — the one merge, against nothing,
     // with the chunk passed whole so its boundary never travels split.
-    match sealed {
-        Some(region) => merge_chunk(delta, &region.visible_hops(type_id, ts), &mut *f),
-        None => merge_chunk(delta, &[], &mut *f),
-    }
+    merge_chunk(
+        delta,
+        sealed.map_or_else(Vec::new, |region| region.visible_hops(type_id, ts)),
+        &mut *f,
+    );
 }
 
 /// OpenCypher: NULL ranks after NUMBER in ASC, so first in DESC.

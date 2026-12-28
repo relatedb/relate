@@ -22,8 +22,16 @@
 //! scalar reader, and the experiment copy under
 //! `testing/relate-datasets/src/codec` stays pinned as its reference.
 
-use super::bitpack::{bit_width, unzigzag, zigzag, BitReader, BitWriter};
+mod stream;
+
+#[cfg(test)]
+use relate_core::RelId;
+
+use super::bitpack::{bit_width, unzigzag, zigzag, BitWriter};
 use super::Hop;
+
+use stream::SectionCursor;
+pub(crate) use stream::{for_each_chunk_id, ChunkHopIter, ChunkStream};
 
 /// ts-gap block size.
 pub(crate) const TS_BLOCK: usize = 128;
@@ -82,7 +90,7 @@ pub(crate) fn encode_stream(hops: &[Hop], out: &mut Vec<u8>, widths: &mut impl W
     let mut bitmap = vec![0u8; hops.len().div_ceil(8)];
     for (i, hop) in hops.iter().enumerate() {
         if hop.ts.is_some() {
-            bitmap[i / 8] |= 1 << (i % 8);
+            set_ts_present(&mut bitmap, i);
         }
     }
     out.extend_from_slice(&bitmap);
@@ -180,6 +188,46 @@ fn split_head(bytes: &[u8], n: usize) -> (&[u8], usize, &[u8]) {
     (bitmap, present, rest)
 }
 
+/// Mark hop `i` as carrying a present `ts` in the presence bitmap.
+#[inline]
+fn set_ts_present(bitmap: &mut [u8], i: usize) {
+    bitmap[i / 8] |= 1 << (i % 8);
+}
+
+/// Whether hop `i` carries a present `ts` in the presence bitmap — the one
+/// bit test shared by `decode_stream` and `ChunkHopIter`.
+#[inline]
+fn ts_present(bitmap: &[u8], i: usize) -> bool {
+    (bitmap[i / 8] & (1 << (i % 8))) != 0
+}
+
+/// Decode one framed section's 8-byte raw head and advance `rest` past it —
+/// the single owner of the section-head framing and truncation error.
+#[inline]
+fn framed_head(rest: &mut &[u8]) -> i64 {
+    let (raw, tail) = rest
+        .split_first_chunk::<8>()
+        .expect("codec: truncated section head");
+    *rest = tail;
+    i64::from_le_bytes(*raw)
+}
+
+/// Read one packed block's width and slice from `rest`, advancing `rest`
+/// past it and returning `(width, packed_bytes, bytes_consumed)`.
+#[inline]
+fn take_block<'a>(
+    rest: &mut &'a [u8],
+    take: usize,
+    widths: &mut impl WidthReader,
+) -> (u32, &'a [u8], usize) {
+    let (width, skip) = widths.take(rest);
+    let packed_len = (take * width as usize).div_ceil(8);
+    let packed = &rest[skip..skip + packed_len];
+    let consumed = skip + packed_len;
+    *rest = &rest[consumed..];
+    (width, packed, consumed)
+}
+
 /// The gap from the previous (larger or equal) timestamp `prev` down to
 /// `ts`, as the unsigned value the bit-packer stores. Wrapping subtraction
 /// keeps an `i64::MAX..i64::MIN` span exact in `u64`; [`ts_from_gap`] is its
@@ -207,7 +255,7 @@ fn section_len(
     if count == 0 {
         return 0;
     }
-    *rest = &rest[8..];
+    let _ = framed_head(rest);
     8 + walk_section(rest, count - 1, block, widths, |_, _, _| {})
 }
 
@@ -228,11 +276,9 @@ fn walk_section<'a>(
     let mut remaining = count;
     while remaining > 0 {
         let take = remaining.min(block);
-        let (width, skip) = widths.take(rest);
-        let packed_len = (take * width as usize).div_ceil(8);
-        visit(width, &rest[skip..skip + packed_len], take);
-        consumed += skip + packed_len;
-        *rest = &rest[skip + packed_len..];
+        let (width, packed, step_bytes) = take_block(rest, take, widths);
+        visit(width, packed, take);
+        consumed += step_bytes;
         remaining -= take;
     }
     consumed
@@ -248,31 +294,22 @@ fn decode_section(
     widths: &mut impl WidthReader,
     step: impl Fn(i64, u64) -> i64,
 ) -> Vec<i64> {
-    let mut out = Vec::with_capacity(count);
-    if count > 0 {
-        // A stream holding `count` values always frames an 8-byte head; a
-        // truncated stream is the one failure, and it fails here.
-        let (raw, tail) = rest
-            .split_first_chunk::<8>()
-            .expect("codec: truncated section head");
-        *rest = tail;
-        let mut prev = i64::from_le_bytes(*raw);
-        out.push(prev);
-        walk_section(rest, count - 1, block, widths, |width, packed, take| {
-            let mut r = BitReader::new(packed);
-            for _ in 0..take {
-                prev = step(prev, r.read(width));
-                out.push(prev);
-            }
-        });
+    if count == 0 {
+        return Vec::new();
     }
+    let mut out = Vec::with_capacity(count);
+    let mut cursor = SectionCursor::new(rest, count, block);
+    while let Some(val) = cursor.next_val(widths, &step) {
+        out.push(val);
+    }
+    *rest = cursor.rest();
     out
 }
 
-/// Decode one chunk encoded by [`encode_chunk`], whose hop count `n` rides
-/// the arena entry; the hop stream comes back in the original chunk order.
-pub(crate) fn decode_chunk(bytes: &[u8], n: usize) -> Vec<Hop> {
-    decode_stream(bytes, n, &mut Inline)
+/// Decode one chunk encoded by [`encode_chunk`], whose hop count rides the
+/// arena entry; the hop stream comes back in the original chunk order.
+pub(crate) fn decode_chunk(stream: ChunkStream<'_>) -> Vec<Hop> {
+    decode_stream(stream.bytes, stream.hops, &mut Inline)
 }
 
 /// Decode one stream of `n` hops, reading each packed section's width
@@ -292,8 +329,7 @@ pub(crate) fn decode_stream(bytes: &[u8], n: usize, widths: &mut impl WidthReade
     ids.iter()
         .enumerate()
         .map(|(i, &id)| Hop {
-            ts: (bitmap[i / 8] & (1 << (i % 8)) != 0)
-                .then(|| next_ts.next().expect("codec: ts stream short")),
+            ts: ts_present(bitmap, i).then(|| next_ts.next().expect("codec: ts stream short")),
             id,
         })
         .collect()
@@ -305,8 +341,28 @@ mod tests {
 
     fn roundtrip(hops: &[Hop]) {
         let bytes = encode_chunk(hops);
-        assert_eq!(decode_chunk(&bytes, hops.len()), hops);
+        let exact = ChunkStream {
+            bytes: &bytes,
+            hops: hops.len(),
+        };
+        assert_eq!(decode_chunk(exact), hops);
         assert_eq!(stream_len(&bytes, hops.len()), bytes.len());
+
+        // Trailing bytes after the stream must be ignored without stream_len.
+        let mut padded = bytes.clone();
+        padded.extend_from_slice(&[0xFF; 16]);
+        let padded_stream = ChunkStream {
+            bytes: &padded,
+            hops: hops.len(),
+        };
+
+        let mut streamed_ids = Vec::new();
+        for_each_chunk_id(padded_stream, |id| streamed_ids.push(id));
+        let expected_ids: Vec<RelId> = hops.iter().map(|h| h.id).collect();
+        assert_eq!(streamed_ids, expected_ids);
+
+        let streamed_hops: Vec<Hop> = ChunkHopIter::new(padded_stream).collect();
+        assert_eq!(streamed_hops, hops);
     }
 
     #[test]

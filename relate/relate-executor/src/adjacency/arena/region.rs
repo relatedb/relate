@@ -28,9 +28,48 @@ impl ArenaReadGuard<'_> {
     }
 
     /// Decoded visible hops of `node`'s `type_id` sealed chunk at `ts`.
+    #[cfg(test)]
     #[inline]
     pub(crate) fn visible_hops(&self, node: NodeId, type_id: RelTypeId, ts: u64) -> Vec<Hop> {
         self.0.visible_hops(node, type_id, ts)
+    }
+
+    /// Stream visible `RelId`s of `node`'s `type_id` sealed chunk at `ts`
+    /// without decoding timestamps or allocating.
+    #[inline]
+    pub(crate) fn for_each_visible_hop_id(
+        &self,
+        node: NodeId,
+        type_id: RelTypeId,
+        ts: u64,
+        mut f: impl FnMut(RelId),
+    ) {
+        let Some(stream) = self.0.live_stream(node, type_id) else {
+            return;
+        };
+        let col = self.0.tombstones.get(node, type_id);
+        codec::for_each_chunk_id(stream, |id| {
+            if hop_visible(col, id, ts) {
+                f(id);
+            }
+        });
+    }
+
+    /// Zero-allocation streaming iterator over visible [`Hop`]s of `node`'s
+    /// `type_id` sealed chunk at `ts`, in `cmp_ts_desc` order.
+    #[inline]
+    pub(crate) fn visible_hop_iter(
+        &self,
+        node: NodeId,
+        type_id: RelTypeId,
+        ts: u64,
+    ) -> impl Iterator<Item = Hop> + '_ {
+        let col = self.0.tombstones.get(node, type_id);
+        self.0
+            .live_stream(node, type_id)
+            .into_iter()
+            .flat_map(codec::ChunkHopIter::new)
+            .filter(move |h| hop_visible(col, h.id, ts))
     }
 
     /// Visit every live (non-empty stream) sealed entry of `node` in arena
@@ -38,7 +77,7 @@ impl ArenaReadGuard<'_> {
     #[inline]
     pub(crate) fn for_each_live_entry(&self, node: NodeId, mut f: impl FnMut(RelTypeId, usize)) {
         for e in &self.0.entries[self.0.range_of(node)] {
-            if e.hops > 0 {
+            if e.has_stream() {
                 f(e.type_id, e.hops as usize);
             }
         }
@@ -86,12 +125,11 @@ impl SealedRegion<'_> {
     /// Every live (non-empty stream) entry's `(type_id, hop_count)` in arena
     /// order — excludes streamless tombstone-only entries (ADR-1046).
     pub(crate) fn live_entries(&self) -> Vec<(RelTypeId, usize)> {
-        let s = self.arena.read();
-        s.entries[s.range_of(self.node)]
-            .iter()
-            .filter(|e| e.hops > 0)
-            .map(|e| (e.type_id, e.hops as usize))
-            .collect()
+        let mut out = Vec::new();
+        self.arena
+            .read_guard()
+            .for_each_live_entry(self.node, |tid, hops| out.push((tid, hops)));
+        out
     }
 
     /// Non-allocating probe: whether any live (non-empty) sealed entry of this
@@ -157,14 +195,7 @@ impl SealedRegion<'_> {
 
     /// The hop stream `type_id` holds, decoded, tombstones unfiltered.
     pub(crate) fn decoded(&self, type_id: RelTypeId) -> Vec<Hop> {
-        let s = self.arena.read();
-        match s.entry_index(self.node, type_id) {
-            Some(i) => {
-                let e = s.entries[i];
-                codec::decode_chunk(s.stream_of(i), e.hops as usize)
-            }
-            None => Vec::new(),
-        }
+        self.arena.read().decoded(self.node, type_id)
     }
 
     /// The hop stream `type_id` holds, decoded and with the hops a tombstone

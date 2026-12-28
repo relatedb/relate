@@ -57,6 +57,19 @@ impl RelReadGuard<'_> {
             .get(&id)
             .and_then(|vers| visible_version(vers, ts).map(|v| (v.live.start, v.live.end)))
     }
+
+    /// Resolve `rid` to its visible peer from `node` in `dir` at snapshot `ts`.
+    #[inline]
+    pub(crate) fn peer_at(
+        &self,
+        rid: RelId,
+        node: NodeId,
+        dir: Direction,
+        ts: u64,
+    ) -> Option<NodeId> {
+        let (start, end) = self.rel_ends_at(rid, ts)?;
+        crate::store::hop_other(node, start, end, dir)
+    }
 }
 
 /// Compact bitmap over interned [`relate_names::LabelSetId`]s satisfying a
@@ -452,18 +465,16 @@ impl AdjReadGuards<'_> {
         mut emit: impl FnMut(RelId, NodeId),
     ) {
         let by_type = delta.get(&id).unwrap_or(&crate::adjacency::EMPTY_TYPED_ADJ);
-        let mut on_hop = |hop: crate::adjacency::Hop| {
-            if let Some((start, end)) = rels.rel_ends_at(hop.id, ts) {
-                if let Some(peer) = crate::store::hop_other(id, start, end, dir) {
-                    emit(hop.id, peer);
-                }
+        let mut on_hop = |rid: RelId| {
+            if let Some(peer) = rels.peer_at(rid, id, dir, ts) {
+                emit(rid, peer);
             }
         };
         match types.ids() {
-            None => by_type.for_each_hop_with_arena(sealed, id, ts, &mut on_hop),
+            None => by_type.for_each_hop_id_with_arena(sealed, id, ts, &mut on_hop),
             Some(type_ids) => {
                 for tid in type_ids {
-                    by_type.for_each_hop_of_with_arena(sealed, id, tid, ts, &mut on_hop);
+                    by_type.for_each_hop_id_of_with_arena(sealed, id, tid, ts, &mut on_hop);
                 }
             }
         }

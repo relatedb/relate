@@ -278,17 +278,35 @@ impl ArenaStore {
         codec::all_ts_present(&self.bytes[e.off as usize..], e.hops as usize)
     }
 
+    /// Live encoded chunk stream for `(node, type_id)`, or `None` when the
+    /// entry is absent or streamless.
+    #[inline]
+    fn live_stream(&self, node: NodeId, type_id: RelTypeId) -> Option<codec::ChunkStream<'_>> {
+        let i = self.entry_index(node, type_id)?;
+        let e = self.entries[i];
+        e.has_stream().then(|| codec::ChunkStream {
+            bytes: &self.bytes[e.off as usize..],
+            hops: e.hops as usize,
+        })
+    }
+
+    /// The hop stream `node`'s `type_id` holds, decoded, tombstones unfiltered.
+    fn decoded(&self, node: NodeId, type_id: RelTypeId) -> Vec<Hop> {
+        let Some(stream) = self.live_stream(node, type_id) else {
+            return Vec::new();
+        };
+        codec::decode_chunk(stream)
+    }
+
     /// The hop stream `node`'s `type_id` holds, decoded and with tombstones
     /// hidden at `ts` dropped.
     fn visible_hops(&self, node: NodeId, type_id: RelTypeId, ts: u64) -> Vec<Hop> {
-        let Some(i) = self.entry_index(node, type_id) else {
+        let Some(stream) = self.live_stream(node, type_id) else {
             return Vec::new();
         };
-        let e = self.entries[i];
-        let mut hops = codec::decode_chunk(self.stream_of(i), e.hops as usize);
-        if let Some(tombstones) = self.tombstones.get(node, type_id) {
-            hops.retain(|h| tombstones.get(&h.id).is_none_or(|t| t.xmax > ts));
-        }
+        let col = self.tombstones.get(node, type_id);
+        let mut hops = Vec::with_capacity(stream.hops);
+        hops.extend(codec::ChunkHopIter::new(stream).filter(|h| hop_visible(col, h.id, ts)));
         hops
     }
 
@@ -808,4 +826,4 @@ pub(crate) use bytes::{
 mod region;
 pub(crate) use region::{ArenaReadGuard, SealedRegion, TombstoneGrowth};
 mod tombstones;
-use tombstones::{any_dead_at, TombstoneColumn, TombstoneSideMap, TombstoneStamps};
+use tombstones::{any_dead_at, hop_visible, TombstoneColumn, TombstoneSideMap, TombstoneStamps};

@@ -89,13 +89,14 @@ pub(crate) use self::span_table::{span_stride, MAX_SPAN_TYPES};
 
 use std::ops::ControlFlow;
 
-/// Merge a delta chunk and a decoded sealed chunk in `cmp_ts_desc` order,
-/// resuming from `(delta_idx, sealed_idx)` and stopping early if `f` returns `ControlFlow::Break(())`.
-pub(crate) fn merge_chunk_from(
+/// Merge a delta chunk and a streaming sealed-hop iterator in `cmp_ts_desc`
+/// order, resuming from `delta_idx` and stopping early if `f` returns
+/// `ControlFlow::Break(())`. Both inputs must already be sorted in
+/// `cmp_ts_desc` order; on a tie the delta hop goes first.
+fn merge_chunk_from_iter(
     delta: Option<&DeltaChunk>,
-    sealed: &[Hop],
     delta_idx: &mut usize,
-    sealed_idx: &mut usize,
+    sealed: &mut std::iter::Peekable<impl Iterator<Item = Hop>>,
     mut f: impl FnMut(Hop) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
     // A missing delta chunk (a type whose hops all sealed away) is the
@@ -103,11 +104,13 @@ pub(crate) fn merge_chunk_from(
     // nothing.
     let (delta, delta_absent): (&[AdjHop], u32) =
         delta.map_or((&[], 0), |c| (&c.hops, c.absent_len()));
-    while *delta_idx < delta.len() && *sealed_idx < sealed.len() {
+    while *delta_idx < delta.len() {
+        let Some(&s_hop) = sealed.peek() else {
+            break;
+        };
         let d_hop = resolve(delta, delta_absent, *delta_idx);
-        let s_hop = sealed[*sealed_idx];
         if cmp_ts_desc(&s_hop, &d_hop) == Ordering::Less {
-            *sealed_idx += 1;
+            sealed.next();
             f(s_hop)?;
         } else {
             *delta_idx += 1;
@@ -119,22 +122,40 @@ pub(crate) fn merge_chunk_from(
         *delta_idx += 1;
         f(d_hop)?;
     }
-    while *sealed_idx < sealed.len() {
-        let s_hop = sealed[*sealed_idx];
-        *sealed_idx += 1;
+    for s_hop in sealed {
         f(s_hop)?;
     }
     ControlFlow::Continue(())
 }
 
+/// Merge a delta chunk and a decoded sealed chunk in `cmp_ts_desc` order,
+/// resuming from `(delta_idx, sealed_idx)` and stopping early if `f` returns `ControlFlow::Break(())`.
+pub(crate) fn merge_chunk_from(
+    delta: Option<&DeltaChunk>,
+    sealed: &[Hop],
+    delta_idx: &mut usize,
+    sealed_idx: &mut usize,
+    f: impl FnMut(Hop) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    let mut sealed_iter = sealed[*sealed_idx..].iter().copied().peekable();
+    let flow = merge_chunk_from_iter(delta, delta_idx, &mut sealed_iter, f);
+    *sealed_idx = sealed.len() - sealed_iter.len();
+    flow
+}
+
 /// Merge a delta chunk — its raw hop slice and presence boundary derived
 /// inside, so each hop resolves through [`resolve`] and the pair never
-/// travels split — and a decoded sealed chunk in `cmp_ts_desc` order. Both
+/// travels split — and a sealed hop stream in `cmp_ts_desc` order. Both
 /// inputs are already sorted; on a tie the delta hop goes first.
-pub(crate) fn merge_chunk(delta: Option<&DeltaChunk>, sealed: &[Hop], mut f: impl FnMut(Hop)) {
+#[inline]
+pub(crate) fn merge_chunk(
+    delta: Option<&DeltaChunk>,
+    sealed: impl IntoIterator<Item = Hop>,
+    mut f: impl FnMut(Hop),
+) {
     let mut delta_idx = 0;
-    let mut sealed_idx = 0;
-    let _ = merge_chunk_from(delta, sealed, &mut delta_idx, &mut sealed_idx, |hop| {
+    let mut sealed_iter = sealed.into_iter().peekable();
+    let _ = merge_chunk_from_iter(delta, &mut delta_idx, &mut sealed_iter, |hop| {
         f(hop);
         ControlFlow::Continue(())
     });
