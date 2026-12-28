@@ -31,6 +31,31 @@ path = "junit.xml"
 filter = "package(relate-bolt)"
 retries = 0
 
+# Gate tests run with no retry. A gate that fails and then passes on the
+# retry comes out green, labelled FLAKY in a summary nobody reads: the rule
+# is no flaky gates, and the Database crash model waits on wall-clock quiet
+# windows, where a retry would hide exactly the scheduling dependence the
+# gate exists to expose. The filter below is the one list of them; its rows
+# are the gates docs/testing/verification-gates.md tables.
+# A gate test that then shows a real flake gets its own ticket; it is never
+# added back to the retries.
+[[profile.default.overrides]]
+filter = '''
+    binary(constraint_validation) | binary(golden_stores) | binary(meter_oracle)
+    | binary(parity_http) | binary(parity_mcp) | binary(wal_state_machine_proptest)
+    | binary(native_os_faults) | binary(poll_gap_hub_reads) | binary(plan_work_fuzz)
+    | binary(recovery_crash_exhaustive) | binary(wal_crash)
+    | (binary(integration) & test(/^(durability_crash_model|golden_release_stores|parity_rust|safe_mode_matrix|schema_perturbation|identifier_round_trip|cap_)/))
+    | (package(relate) & test(/^(fsm_model_tests::handoff|tests::stack_caps)/))
+    | (package(relate-executor) & test(/(reported_write_stats|value_equality_laws)/))
+    | (package(relate-storage) & test(/golden_coverage/))
+    | (package(relate-ffi) & test(/parity_tests/))
+    | (package(relate-core) & test(/grammar_recognizer/))
+    | (package(relate-parser) & test(/recursion_inventory/))
+    | (package(relate-test-support) & test(/parity/))
+'''
+retries = 0
+
 # The weekly unchecked-invariants lane (ADR-0983, docs/testing/invariant-checks.md,
 # scripts/unchecked-invariants-lane.sh). Two retries: wall-clock band tests
 # (relate::nested_body_shapes) fail under the lane's own parallel load, and a

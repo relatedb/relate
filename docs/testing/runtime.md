@@ -258,7 +258,15 @@ Deliberately NOT switched:
 - **Doctests**: invisible to nextest; they keep stock `cargo test --doc`.
 
 Flake policy (`.config/nextest.toml`): `retries = 1` globally (reported as
-FLAKY, never silently green), **except** `package(relate-bolt)` at
+FLAKY), **except** the gate tests, which run with `retries = 0`: a gate that
+fails and passes on a retry would come out green with a label nobody reads,
+and a gate that waits on wall-clock windows (the Database crash model) is the
+case where a retry hides the dependence it exists to expose. The override's
+filter names them (crash model, WAL state machine, safe-mode and constraint
+matrices, meter oracle, parity, golden stores, cap and identifier tables,
+write stats, equality laws, recursion inventory); a gate test that then
+flakes gets its own ticket and is never added back to the retries. Also
+`package(relate-bolt)` at
 `retries = 0` — the bolt concurrency suite asserts on real socket
 deadlines, and a transparent retry could mask a determinism regression;
 stock `cargo test` gives those tests zero retries today, so `retries = 0`
