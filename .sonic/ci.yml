@@ -228,7 +228,7 @@ stages:
           # surfaces' crates (auth, serve, http, mcp) and the agent benchmark
           # add little compile beside it; the light shard never builds the
           # engine facade and runs ~6 minutes longer.
-          storage) crates=(relate-storage relate-cli relate-import relate-ffi relate-load relate-write-local relate-auth relate-serve relate-http relate-mcp relate-agentbench) ;;
+          storage) crates=(relate-storage relate-cli relate-import relate-ffi relate-load relate-write-local relate-auth relate-serve relate-http relate-mcp relate-agentbench relate-query-latency) ;;
           # The light mixed shard's load-balancing table
           # (docs/testing/runtime.md), one crate per line so every
           # rebalance or new-crate addition diffs as a single-line move.

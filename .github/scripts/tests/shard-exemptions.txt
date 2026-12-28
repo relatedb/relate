@@ -7,6 +7,5 @@ relate-bolt -> bolt driver smoke + language-clients lanes
 relate-codec-lab -> none: a measurement harness (store size, checkpoint and load times), never a shipped surface; built by the workspace clippy gate
 relate-datasets -> loadtest lanes (fraud/identity datasets)
 relate-python -> python package lanes (maturin build + wheel smokes)
-relate-query-latency -> query-latency ratchet lane
 relate-wasm -> WASM lane (browser build + site parity)
 xtask -> lint stage (cargo xtask check-guards)

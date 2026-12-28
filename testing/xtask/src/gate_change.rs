@@ -29,7 +29,10 @@ Options:
 
 Reports:
   ratchet lists   lines added to shape-allowlist, row_vec_allowlist,
-                  publish_closure, lint-baseline
+                  publish_closure, lint-baseline, vocabulary_allowlist,
+                  mutation-known-missed, unchecked-invariants-expected-failures,
+                  shard-exemptions; a finding id added to, or a count raised
+                  in, the zizmor baseline
   CI files        gate commands removed from `.sonic/ci.yml` and the
                   workflows, a changed `needs:` line, failure-swallowing
                   text (`continue-on-error`, `|| true`), an added `-A` lint
@@ -56,7 +59,16 @@ const LISTS: &[&str] = &[
     "testing/xtask/row_vec_allowlist.txt",
     "testing/xtask/publish_closure.txt",
     "testing/xtask/lint-baseline.txt",
+    "testing/xtask/vocabulary_allowlist.txt",
+    "scripts/mutation-known-missed.txt",
+    "scripts/unchecked-invariants-expected-failures.txt",
+    ".github/scripts/tests/shard-exemptions.txt",
 ];
+
+/// The zizmor baseline: a JSON list of accepted findings, each an `"id"` and a
+/// `"count"`. A new `"id"` line is a new accepted finding; a `"count"` that
+/// rises is more of an accepted finding.
+const ZIZMOR_BASELINE: &str = ".github/zizmor-baseline.json";
 
 /// Files that define what CI runs.
 fn is_ci_file(path: &str) -> bool {
@@ -203,6 +215,7 @@ fn allows_lint_on_command_line(t: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FileKind {
     RatchetList,
+    ZizmorBaseline,
     RustSource,
     CargoManifest,
     ClippyConfig,
@@ -214,6 +227,8 @@ enum FileKind {
 fn file_kind(path: &str) -> FileKind {
     if LISTS.contains(&path) {
         FileKind::RatchetList
+    } else if path == ZIZMOR_BASELINE {
+        FileKind::ZizmorBaseline
     } else if path.ends_with(".rs") {
         FileKind::RustSource
     } else if path.ends_with("Cargo.toml") {
@@ -351,6 +366,9 @@ fn kind_weakening(c: &ChangedLine, policy: &LintPolicy) -> Vec<&'static str> {
     }
     let one = match (kind, c.change) {
         (FileKind::RatchetList, Change::Added) => Some("entry added to a ratchet list"),
+        (FileKind::ZizmorBaseline, Change::Added) if t.starts_with("\"id\":") => {
+            Some("entry added to a ratchet list")
+        }
         (FileKind::RustSource, Change::Added) => waiver(t)
             .filter(|w| !(*w == Waiver::Allow && policy.allow_attributes_rejected))
             .map(Waiver::what),
@@ -369,15 +387,73 @@ fn kind_weakening(c: &ChangedLine, policy: &LintPolicy) -> Vec<&'static str> {
     one.into_iter().collect()
 }
 
+/// What a zizmor baseline line is: not a count, a count, or a `"count":` line
+/// whose value does not parse.
+enum CountLine {
+    NotCount,
+    Count(u64),
+    Unreadable,
+}
+
+fn count_line(line: &str) -> CountLine {
+    match line.trim().strip_prefix("\"count\":") {
+        None => CountLine::NotCount,
+        Some(value) => value
+            .trim()
+            .trim_end_matches(',')
+            .parse()
+            .map_or(CountLine::Unreadable, CountLine::Count),
+    }
+}
+
+/// The indices in `changed` of baseline `"count"` lines that raise a count.
+/// An added count is paired, in order, with the removed counts directly before
+/// it (the lines it replaces); any other changed line ends that run, so a count
+/// removed with its entry never excuses a raise elsewhere. An added count with
+/// nothing to replace, or one that does not parse, counts as raised.
+fn raised_baseline_counts(changed: &[ChangedLine]) -> Vec<usize> {
+    let mut raised = Vec::new();
+    let mut removed: std::collections::VecDeque<u64> = std::collections::VecDeque::new();
+    for (i, c) in changed.iter().enumerate() {
+        if file_kind(&c.path) != FileKind::ZizmorBaseline {
+            removed.clear();
+            continue;
+        }
+        match (count_line(&c.line), c.change) {
+            (CountLine::NotCount, _) => removed.clear(),
+            (CountLine::Unreadable, Change::Added) => {
+                removed.clear();
+                raised.push(i);
+            }
+            (CountLine::Unreadable, Change::Removed) => removed.clear(),
+            (CountLine::Count(n), Change::Removed) => removed.push_back(n),
+            (CountLine::Count(n), Change::Added) => {
+                if removed.pop_front().is_none_or(|old| n > old) {
+                    raised.push(i);
+                }
+            }
+        }
+    }
+    raised
+}
+
 /// The weakening lines among `changed`.
 fn findings(changed: &[ChangedLine], policy: &LintPolicy) -> Vec<Finding> {
     let mut out = Vec::new();
-    for c in changed {
+    let raised = raised_baseline_counts(changed);
+    for (i, c) in changed.iter().enumerate() {
         let expected = c
             .line
             .contains("EXPECTED_FAILURES")
             .then_some("EXPECTED_FAILURES touched");
-        for what in expected.into_iter().chain(kind_weakening(c, policy)) {
+        let count_raised = raised
+            .contains(&i)
+            .then_some("zizmor baseline count raised");
+        for what in expected
+            .into_iter()
+            .chain(count_raised)
+            .chain(kind_weakening(c, policy))
+        {
             out.push(Finding {
                 path: c.path.clone(),
                 what,
@@ -492,6 +568,94 @@ mod tests {
 
     fn kinds(diff: &str) -> Vec<&'static str> {
         whats(diff).into_iter().map(|(_, w)| w).collect()
+    }
+
+    /// Each list the guard watches reports a planted added entry, and a
+    /// planted removal (a shrink) reports nothing.
+    #[test]
+    fn a_planted_addition_to_each_watched_list_is_reported() {
+        assert_eq!(
+            LISTS.len(),
+            8,
+            "a watched list was dropped or added: extend this test"
+        );
+        for &path in LISTS {
+            let added = diff(&[(path, &[('+', "planted-entry some/file.rs 1 # reason")])]);
+            assert_eq!(
+                whats(&added),
+                [(path.to_string(), "entry added to a ratchet list")],
+                "{path}"
+            );
+            let shrunk = diff(&[(path, &[('-', "planted-entry some/file.rs 1 # reason")])]);
+            assert!(whats(&shrunk).is_empty(), "{path} shrink");
+            let comment = diff(&[(path, &[('+', "# a new comment line")])]);
+            assert!(whats(&comment).is_empty(), "{path} comment");
+        }
+    }
+
+    #[test]
+    fn a_count_raised_after_an_entry_was_removed_elsewhere_is_still_reported() {
+        let b = ZIZMOR_BASELINE;
+        let d = diff(&[(
+            b,
+            &[
+                ('-', "   \"id\": \"a|x|y\","),
+                ('-', "   \"count\": 5"),
+                ('-', "  },"),
+                ('-', "   \"count\": 1"),
+                ('+', "   \"count\": 3"),
+            ],
+        )]);
+        assert_eq!(whats(&d), [(b.to_string(), "zizmor baseline count raised")]);
+        let repaired = diff(&[(b, &[('-', "   \"count\": many")])]);
+        assert!(whats(&repaired).is_empty());
+        let unreadable = diff(&[(b, &[('+', "   \"count\": many")])]);
+        assert_eq!(
+            whats(&unreadable),
+            [(b.to_string(), "zizmor baseline count raised")]
+        );
+    }
+
+    #[test]
+    fn a_zizmor_baseline_id_added_or_count_raised_is_reported_and_a_lowered_count_is_not() {
+        let b = ZIZMOR_BASELINE;
+        let added = diff(&[(
+            b,
+            &[
+                ('+', "  {"),
+                (
+                    '+',
+                    "   \"id\": \"artipacked|.github/workflows/x.yml|jobs/a/steps/[0]\",",
+                ),
+                ('+', "   \"count\": 1"),
+                ('+', "  },"),
+            ],
+        )]);
+        assert_eq!(
+            whats(&added),
+            [
+                (b.to_string(), "entry added to a ratchet list"),
+                (b.to_string(), "zizmor baseline count raised"),
+            ]
+        );
+        let raised = diff(&[(b, &[('-', "   \"count\": 1"), ('+', "   \"count\": 2")])]);
+        assert_eq!(
+            whats(&raised),
+            [(b.to_string(), "zizmor baseline count raised")]
+        );
+        let lowered = diff(&[(b, &[('-', "   \"count\": 3"), ('+', "   \"count\": 2")])]);
+        assert!(whats(&lowered).is_empty());
+        let removed = diff(&[(
+            b,
+            &[
+                (
+                    '-',
+                    "   \"id\": \"artipacked|.github/workflows/x.yml|jobs/a/steps/[0]\",",
+                ),
+                ('-', "   \"count\": 1"),
+            ],
+        )]);
+        assert!(whats(&removed).is_empty());
     }
 
     #[test]

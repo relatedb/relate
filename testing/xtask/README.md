@@ -30,7 +30,7 @@ Usage: cargo xtask <COMMAND> [OPTIONS]
 | `check-vocabulary` | Check that no benchmark vocabulary (labels, relationship types, property keys of the datasets and benchmark queries) is a whole string literal in engine code beyond the shrink-only `vocabulary_allowlist.txt` (ADR-1010); `--list` prints the hits, `--write-seed` writes the first allowlist once |
 | `check-claims` | Check `docs/claims.md` against the repository: cited gates are rows of the gates table, cited ADRs exist with the printed status, cited test paths exist, every live gate is cited, every claim block and not-backed row is complete. |
 | `check-package` | Package the `relate` facade and build the extracted crate against the workspace |
-| `gate-change` | Advisory report of gate-weakening lines in the diff against the merge base (ADR-0977; also ignored tests, allowed lints, new `expect`s, lowered lint levels, clippy thresholds, `-A` flags, `deny.toml` exceptions); `--base REF`, never fails |
+| `gate-change` | Advisory report of gate-weakening lines in the diff against the merge base (ADR-0977; ratchet-list additions including the vocabulary allowlist, mutation known-missed, unchecked expected failures, shard exemptions and the zizmor baseline; also ignored tests, allowed lints, new `expect`s, lowered lint levels, clippy thresholds, `-A` flags, `deny.toml` exceptions); `--base REF`, never fails |
 | `dup` | Advisory report of new clones of 200+ tokens against the merge base; never fails (ADR-0965) |
 | `shape` | Code-shape gate: file-length ratchet and double public path (ADR-0958) |
 | `check-guards` | Run every repository guard from one table (`--list`, `--only NAME`, `--base REF`, `--tree-only`); none stops the others |
