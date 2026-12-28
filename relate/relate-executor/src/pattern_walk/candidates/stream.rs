@@ -5,6 +5,7 @@ use std::ops::ControlFlow;
 
 use relate_core::{NodeId, Result};
 
+use crate::eval::bytecode::BATCH_ROWS;
 use crate::overlay::ExecGraph;
 
 use super::seek::IdBounds;
@@ -33,6 +34,16 @@ impl CandidateStream {
             Self::LabelUnion(labels) => labels.is_empty(),
             Self::IdRange(bounds) | Self::LabelIdRange { bounds, .. } => bounds.is_empty(),
             Self::AllNodes => false,
+        }
+    }
+
+    /// How many rows the first morsel column should start with: an explicit
+    /// seed list is its own size, any scan is a full batch. A hint only: a
+    /// column that fills past it grows.
+    pub(crate) fn row_hint(&self) -> usize {
+        match self {
+            Self::Ids(ids) => ids.len().clamp(1, BATCH_ROWS),
+            _ => BATCH_ROWS,
         }
     }
 

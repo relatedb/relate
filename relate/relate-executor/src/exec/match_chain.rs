@@ -451,7 +451,7 @@ impl<'a> MatchChain<'a> {
                 Next::Terminal(Terminal::Fold(fold)) => {
                     break LandingKind::Folded(Box::new((*fold).into_parts().0))
                 }
-                Next::Terminal(Terminal::Sink(sink)) => break sink.finish().kind,
+                Next::Terminal(Terminal::Sink(sink)) => break sink.finish(graph)?.kind,
                 Next::Terminal(Terminal::Rows(collector)) => break collector.finish(),
             }
         };
@@ -587,7 +587,7 @@ impl<'a> MatchConsumer<'a> {
                 ))
             }
             MatchConsumer::Chain(chain) => chain.finish(graph),
-            MatchConsumer::Sink(sink) => Ok((None, sink.finish())),
+            MatchConsumer::Sink(sink) => Ok((None, sink.finish(graph)?)),
         }
     }
 }

@@ -56,18 +56,21 @@ pub(crate) struct MorselChunk {
 }
 
 impl MorselChunk {
-    /// Allocate a morsel chunk with capacity for `k` hops (k + 1 node slots, k rel slots).
-    fn with_hops_mode(k: usize, weighted: bool) -> Self {
+    /// Allocate a morsel chunk with capacity for `k` hops (k + 1 node slots, k rel slots),
+    /// each column starting at `rows` slots (at most [`BATCH_ROWS`]; a column that
+    /// fills past it grows, and keeps what it grew to across batches).
+    fn with_hops_mode(k: usize, weighted: bool, rows: usize) -> Self {
+        let rows = rows.min(BATCH_ROWS);
         let mut nodes = Vec::with_capacity(k + 1);
         for _ in 0..=k {
-            nodes.push(Vec::with_capacity(BATCH_ROWS));
+            nodes.push(Vec::with_capacity(rows));
         }
         let mut rels = Vec::with_capacity(k);
         for _ in 0..k {
-            rels.push(Vec::with_capacity(BATCH_ROWS));
+            rels.push(Vec::with_capacity(rows));
         }
         let weights = if weighted {
-            Vec::with_capacity(BATCH_ROWS)
+            Vec::with_capacity(rows)
         } else {
             Vec::new()
         };
@@ -550,6 +553,7 @@ impl<'a> PipelineRunner<'a> {
             chain.hops.len(),
             false,
             HopMemoPolicy::EveryHop,
+            BATCH_ROWS,
         )
     }
 
@@ -566,14 +570,30 @@ impl<'a> PipelineRunner<'a> {
         } else {
             HopMemoPolicy::EveryHop
         };
-        Self::new_window_inner(ctx, chain, 0, chain.hops.len(), false, policy)
+        Self::new_window_inner(
+            ctx,
+            chain,
+            0,
+            chain.hops.len(),
+            false,
+            policy,
+            starts.row_hint(),
+        )
     }
 
     /// Construct a pipeline runner using batched static-label checks without
     /// per-hop `NodeMemo` (used by hub-split parallel workers so large first-hop
     /// fan-outs avoid per-node memo lookups and atomic `MemoLive` contention).
     pub(crate) fn new_unmemoized(ctx: ExecCtx<'a>, chain: &'a Chain<'a>) -> Result<Self> {
-        Self::new_window_inner(ctx, chain, 0, chain.hops.len(), false, HopMemoPolicy::None)
+        Self::new_window_inner(
+            ctx,
+            chain,
+            0,
+            chain.hops.len(),
+            false,
+            HopMemoPolicy::None,
+            BATCH_ROWS,
+        )
     }
 
     /// Construct a pipeline runner over the first `prefix_hops` hops of
@@ -584,7 +604,15 @@ impl<'a> PipelineRunner<'a> {
         chain: &'a Chain<'a>,
         prefix_hops: usize,
     ) -> Result<Self> {
-        Self::new_window_inner(ctx, chain, 0, prefix_hops, false, HopMemoPolicy::EveryHop)
+        Self::new_window_inner(
+            ctx,
+            chain,
+            0,
+            prefix_hops,
+            false,
+            HopMemoPolicy::EveryHop,
+            BATCH_ROWS,
+        )
     }
 
     /// Construct a pipeline runner over `chain.hops[start_hop..start_hop + hop_count]`,
@@ -603,6 +631,7 @@ impl<'a> PipelineRunner<'a> {
             hop_count,
             weighted,
             HopMemoPolicy::EveryHop,
+            BATCH_ROWS,
         )
     }
 
@@ -613,6 +642,7 @@ impl<'a> PipelineRunner<'a> {
         hop_count: usize,
         weighted: bool,
         memo_policy: HopMemoPolicy,
+        row_hint: usize,
     ) -> Result<Self> {
         let k = hop_count;
         if k == 0
@@ -672,7 +702,7 @@ impl<'a> PipelineRunner<'a> {
         // Allocate reusable stage buffers (stages 0..=k), each sized to its exact stage width:
         let mut stage_chunks = Vec::with_capacity(k + 1);
         for stage in 0..=k {
-            stage_chunks.push(MorselChunk::with_hops_mode(stage, weighted));
+            stage_chunks.push(MorselChunk::with_hops_mode(stage, weighted, row_hint));
         }
 
         Ok(Self {
@@ -885,3 +915,35 @@ impl<'a> PipelineRunner<'a> {
 }
 
 pub(crate) use crate::exec::morsel_pipeline_count::try_fold_morsel_count;
+
+#[cfg(test)]
+mod chunk_sizing_tests {
+    use super::*;
+
+    fn capacities(chunk: &MorselChunk) -> Vec<usize> {
+        chunk
+            .nodes
+            .iter()
+            .chain(&chunk.rels)
+            .map(Vec::capacity)
+            .collect()
+    }
+
+    /// A pipeline seeded by a few ids starts its columns at the seed count,
+    /// not a full batch, and a scan keeps the full-batch start.
+    #[test]
+    fn a_small_seed_list_starts_small_columns_and_a_scan_starts_full_ones() {
+        use crate::pattern_walk::CandidateStream;
+
+        let seeds = CandidateStream::Ids(vec![1, 2, 3]);
+        assert_eq!(seeds.row_hint(), 3);
+        assert_eq!(CandidateStream::AllNodes.row_hint(), BATCH_ROWS);
+        let many = CandidateStream::Ids((0..5000).collect());
+        assert_eq!(many.row_hint(), BATCH_ROWS);
+
+        let small = MorselChunk::with_hops_mode(2, false, seeds.row_hint());
+        assert!(capacities(&small).iter().all(|&c| c < 64), "{small:?}");
+        let full = MorselChunk::with_hops_mode(2, false, BATCH_ROWS);
+        assert!(capacities(&full).iter().all(|&c| c >= BATCH_ROWS));
+    }
+}

@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use relate_core::{Error, Result, Value};
 use relate_ir::Clause;
 
-use crate::consumer::StreamSink;
-use crate::ctx::{ExecCtx, PartStrategies, QueryCtx};
+use crate::consumer::StreamOut;
+use crate::ctx::{ExecCtx, PartStrategies, QueryCtx, StreamHandle};
 use crate::graph::QueryStats;
 use crate::metrics::{ParkedRecord, PlanMetricsSite};
 use crate::overlay::ExecGraph;
@@ -48,13 +48,11 @@ use super::match_arm::exec_match_arm;
 use super::order::resolve_page_bounds;
 use super::procedures::{exec_call_clause, CallClauseOut, CallPipeline, CallSpec};
 use super::profile_tick::{finish_parked_feed, profile_tick, record_fused_clauses, ProfileTick};
-use super::project::{
-    classed, maps_each_row, project_rows, return_result, stream_terminal_return, stream_with,
-    TerminalProjection,
-};
+use super::project::{classed, project_rows, return_result, stream_with};
 use super::scope::{scope_names_before_call, ExecScope, Scope};
 use super::stats_short_circuit::stats_short_circuit;
 use super::stream::RowStream;
+use super::stream_terminal::{maps_each_row, stream_terminal_return, TerminalProjection};
 use super::unwind::unwind_feed;
 use super::QueryResult;
 
@@ -148,7 +146,7 @@ pub(crate) fn run_nested_clauses(
 /// whether the RETURN's input can take the per-batch form.
 pub(super) enum Terminal<'s, 'a> {
     Land,
-    Stream(&'s mut StreamSink<'a>),
+    Stream(&'s StreamOut<'s, 'a>),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -177,6 +175,17 @@ fn run_clauses_mode(
     // runs the part; a filter a closed `false` conjunct kills runs as
     // `WHERE false`. Judged once per part, ahead of every dispatch branch.
     let clauses = &*check_part_closed_conjuncts(ctx, clauses)?;
+    // ADR-1055: a streaming statement's `MATCH` feeding the terminal `RETURN`
+    // pushes its rows into the same hand-off the terminal delivers through.
+    let ctx = match (&terminal, clauses.last()) {
+        (Terminal::Stream(out), Some(last @ Clause::Return { .. })) => {
+            ctx.with_stream_out(StreamHandle {
+                out: *out,
+                terminal: last,
+            })
+        }
+        _ => ctx,
+    };
     if profile.is_none() {
         if let Some(result) = stats_short_circuit(ctx, clauses, &rows, scope)? {
             return Ok((Vec::new(), Some(result)));
@@ -692,7 +701,7 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                 let spec = ProjectionFields::of_projection(clause)?;
                 let part_scope = current_scope(&self.working, self.base_scope);
                 let carrier = match &mut self.terminal {
-                    Terminal::Stream(sink) => match carrier.into_streaming_or_project(
+                    Terminal::Stream(out) => match carrier.into_streaming_or_project(
                         StreamingProjection::TerminalReturn,
                         RowStream::is_held,
                         RowStream::held,
@@ -703,25 +712,27 @@ impl<'a> ClauseLoop<'a, '_, '_> {
                                 limit: None,
                                 ..spec
                             };
-                            self.last_result = Some(stream_terminal_return(
-                                ctx,
-                                stream,
-                                sink,
-                                &TerminalProjection {
-                                    class: classed(
-                                        graph,
-                                        &unpaged,
-                                        part_scope,
-                                        EmptyKeylessAgg::Identity,
-                                    )?,
-                                    page: resolve_page_bounds(
-                                        graph, ctx.params, spec.skip, spec.limit,
-                                    )?,
-                                    scope: part_scope,
-                                    clauses,
-                                },
-                                source,
-                            )?);
+                            self.last_result = Some(out.with(|sink| {
+                                stream_terminal_return(
+                                    ctx,
+                                    stream,
+                                    sink,
+                                    &TerminalProjection {
+                                        class: classed(
+                                            graph,
+                                            &unpaged,
+                                            part_scope,
+                                            EmptyKeylessAgg::Identity,
+                                        )?,
+                                        page: resolve_page_bounds(
+                                            graph, ctx.params, spec.skip, spec.limit,
+                                        )?,
+                                        scope: part_scope,
+                                        clauses,
+                                    },
+                                    source,
+                                )
+                            })?);
                             return Ok(ClauseCarrier::empty());
                         }
                         StreamOrProject::Project(carrier) => carrier,
@@ -819,7 +830,9 @@ fn downstream_has_limit(tail: &[Clause]) -> bool {
         {
             return true;
         }
-        if matches!(clause, Clause::With { .. }) && crate::exec::project::maps_each_row(&fields) {
+        if matches!(clause, Clause::With { .. })
+            && crate::exec::stream_terminal::maps_each_row(&fields)
+        {
             continue;
         }
         return false;

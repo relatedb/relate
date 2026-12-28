@@ -8,7 +8,7 @@ use relate_core::{Result, Value};
 use relate_ir::{Clause, ValueClause};
 use relate_planner::LogicalPlan;
 
-use crate::consumer::StreamSink;
+use crate::consumer::{StreamOut, StreamSink};
 use crate::ctx::{PartStrategies, QueryCtx};
 use crate::graph::QueryStats;
 use crate::metrics::PlanMetricsSite;
@@ -17,8 +17,8 @@ use crate::row::Row;
 
 use super::super::call::concluding_part_result;
 use super::super::classification::ProjectionFields;
-use super::super::project::streams_terminal;
 use super::super::scope::{ExecScope, Scope};
+use super::super::stream_terminal::streams_terminal;
 use super::super::QueryResult;
 use super::{run_clauses_mode, ClauseMode, Terminal};
 
@@ -132,6 +132,7 @@ pub(crate) fn execute_part_read_streamed(
         params,
         &mut rows,
     )?;
+    let out = StreamOut::new(sink);
     read_part(
         graph,
         part.clauses,
@@ -140,7 +141,7 @@ pub(crate) fn execute_part_read_streamed(
         qctx,
         None,
         Some(&scope),
-        Terminal::Stream(sink),
+        Terminal::Stream(&out),
         Some(part.strategies),
     )
 }
