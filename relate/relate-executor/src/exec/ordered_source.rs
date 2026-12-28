@@ -541,10 +541,14 @@ fn nullable_prefix(
     let mut ids = Vec::with_capacity(plan.limit);
     while ids.len() < plan.limit {
         graph.cancel_tick()?;
-        let Some(bucket) = graph.base().next_ordered_bucket_at(&mut walk).into_next()? else {
+        let need = plan.limit - ids.len();
+        let Some(bucket) = graph
+            .base()
+            .next_ordered_bucket_capped_at(&mut walk, need)
+            .into_next()?
+        else {
             return Ok(None);
         };
-        let need = plan.limit - ids.len();
         let take = bucket.len().min(need);
         ids.extend_from_slice(&bucket[..take]);
         crate::ctx::count_node_reads(take as u64);
@@ -573,7 +577,9 @@ pub(crate) fn ordered_start_source(
         return Ok(ids.map(StartSource::Ids));
     }
     if residual.conjuncts.is_empty() {
-        if let Some(ids) = nullable_prefix(params, graph, np, row, basis)? {
+        if let Some(ids) =
+            crate::ctx::phase_seek(|| nullable_prefix(params, graph, np, row, basis))?
+        {
             return Ok(Some(StartSource::Ids(ids)));
         }
     }

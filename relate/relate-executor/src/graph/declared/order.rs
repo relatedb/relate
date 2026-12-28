@@ -1,6 +1,6 @@
 //! RANGE index order keys and postings.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::ops::{Bound, ControlFlow};
 use std::sync::Arc;
 
@@ -117,6 +117,47 @@ impl Postings {
         match self {
             Postings::One(id) => Some(*id),
             Postings::Many(set) => set.iter().min().copied(),
+        }
+    }
+
+    /// Up to `cap` lowest ids strictly above `after`, sorted ascending, plus
+    /// whether more eligible ids remain in this bucket. Keeps allocation O(cap)
+    /// even for heavily tied buckets.
+    pub(super) fn copy_lowest_after(
+        &self,
+        after: Option<NodeId>,
+        cap: usize,
+    ) -> (Vec<NodeId>, bool) {
+        if cap == 0 {
+            return (Vec::new(), false);
+        }
+        match self {
+            Postings::One(id) => {
+                if after.is_none_or(|a| *id > a) {
+                    (vec![*id], false)
+                } else {
+                    (Vec::new(), false)
+                }
+            }
+            Postings::Many(set) => {
+                let mut heap = BinaryHeap::with_capacity(cap);
+                let mut has_more = false;
+                for id in set.iter().copied() {
+                    if after.is_some_and(|a| id <= a) {
+                        continue;
+                    }
+                    if heap.len() < cap {
+                        heap.push(id);
+                    } else if heap.peek().is_some_and(|&max| id < max) {
+                        heap.pop();
+                        heap.push(id);
+                        has_more = true;
+                    } else {
+                        has_more = true;
+                    }
+                }
+                (heap.into_sorted_vec(), has_more)
+            }
         }
     }
 

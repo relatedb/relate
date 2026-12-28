@@ -447,4 +447,57 @@ impl Graph {
             }
         })
     }
+
+    /// Up to `cap` live ids from the next non-empty bucket, ascending by id,
+    /// without copying or probing the full tied bucket when `cap` is smaller.
+    /// Keeps memory O(`cap`) even when a bucket holds millions of tied ids.
+    pub(crate) fn next_ordered_bucket_capped_at(
+        &self,
+        walk: &mut OrderedPostedWalk,
+        cap: usize,
+    ) -> WalkOutcome<Vec<NodeId>> {
+        if cap == 0 {
+            return WalkOutcome::Found(Vec::new());
+        }
+        let (pair, ts) = (walk.pair, walk.ts);
+        let stepped = self.advance_ordered_walk_by(
+            walk,
+            |postings| postings.copy_lowest_after(None, cap),
+            |key, (mut chunk, mut has_more)| {
+                let mut live = Vec::with_capacity(cap.min(chunk.len()));
+                loop {
+                    let last = chunk.last().copied();
+                    for id in chunk {
+                        if self.holds_key_at(id, pair, ts, key) {
+                            live.push(id);
+                            if live.len() >= cap {
+                                return Some(Ok(live));
+                            }
+                        }
+                    }
+                    if !has_more {
+                        return (!live.is_empty()).then_some(Ok(live));
+                    }
+                    let need = cap - live.len();
+                    let next =
+                        self.indexes.range_pairs.get(&pair).and_then(|st| {
+                            st.order.get(key).map(|p| p.copy_lowest_after(last, need))
+                        });
+                    let Some((next_chunk, next_more)) = next else {
+                        return Some(Err(()));
+                    };
+                    if next_chunk.is_empty() {
+                        return (!live.is_empty()).then_some(Ok(live));
+                    }
+                    chunk = next_chunk;
+                    has_more = next_more;
+                }
+            },
+        );
+        match stepped {
+            WalkOutcome::Found(Ok(ids)) => WalkOutcome::Found(ids),
+            WalkOutcome::Found(Err(())) | WalkOutcome::Gone => WalkOutcome::Gone,
+            WalkOutcome::Exhausted => WalkOutcome::Exhausted,
+        }
+    }
 }
