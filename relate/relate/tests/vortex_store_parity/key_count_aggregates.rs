@@ -11,31 +11,10 @@
 
 use std::collections::BTreeMap;
 
-use relate::{Connection, Database, OpenOptions};
+use relate::OpenOptions;
 
 use super::plan_shape::plan_operators;
-use super::whole_column_aggregates::seeded_statements;
-use super::{exclusive, store_on};
-
-/// The store's read counters.
-fn counters(db: &Database) -> relate_executor::VortexStoreCounters {
-    db.vortex_store_counters()
-        .expect("the store-on open carries a store")
-}
-
-/// One statement's rendered rows under `params`.
-fn rows_with(
-    conn: &mut Connection,
-    statement: &str,
-    params: &BTreeMap<String, relate::Value>,
-) -> Vec<Vec<String>> {
-    conn.query_with_params(statement, params.clone())
-        .unwrap_or_else(|error| panic!("query failed: {statement}: {error}"))
-        .rows
-        .into_iter()
-        .map(|row| row.iter().map(ToString::to_string).collect())
-        .collect()
-}
+use super::{counters, exclusive, rows_with, seeded_in_groups, store_on};
 
 /// 64 `:K` nodes in 8-row groups plus 16 `:M` nodes: `key` on `:K` rows but
 /// a seventh (and on no `:M` row), `grp` and `s` on `:K` only, `rare` on a
@@ -50,11 +29,6 @@ const SEED: [&str; 5] = [
      WHEN 1 THEN toString(i) ELSE toFloat(i) END})",
     "CREATE (:N {only: 1})",
 ];
-
-/// A fresh store opened with `options` over [`SEED`], in 8-row row groups.
-fn seeded(options: OpenOptions) -> (tempfile::TempDir, Database) {
-    relate_executor::with_column_group_rows(8, || seeded_statements(&SEED, options))
-}
 
 /// The key-count statements: the two node spellings, every aggregate kind
 /// over the count, a grouped fold, and the predicate perturbations (inline
@@ -108,8 +82,8 @@ fn statements() -> [(&'static str, BTreeMap<String, relate::Value>); 9] {
 #[test]
 fn key_count_aggregates_fold_and_match_store_off() {
     let _exclusive = exclusive();
-    let (_on_dir, on_db) = seeded(store_on());
-    let (_off_dir, off_db) = seeded(OpenOptions::default());
+    let (_on_dir, on_db) = seeded_in_groups(&SEED, store_on());
+    let (_off_dir, off_db) = seeded_in_groups(&SEED, OpenOptions::default());
     assert!(on_db.vortex_parts() >= 1, "the store-on side has a source");
     let mut on = on_db.connect().unwrap();
     let mut off = off_db.connect().unwrap();
@@ -207,10 +181,10 @@ fn key_count_aggregates_match_store_off_over_generated_data() {
         "MATCH (n:X) RETURN sum(size(keys(n))) + count(n.v) AS v",
     ];
     let (_off_dir, off_db) = relate_executor::with_column_group_rows(8, || {
-        seeded_statements(&MIXED, OpenOptions::default())
+        seeded_in_groups(&MIXED, OpenOptions::default())
     });
     let (_on_dir, on_db) =
-        relate_executor::with_column_group_rows(8, || seeded_statements(&MIXED, store_on()));
+        relate_executor::with_column_group_rows(8, || seeded_in_groups(&MIXED, store_on()));
     assert!(on_db.vortex_parts() >= 1, "the store-on side has a source");
     let mut off = off_db.connect().unwrap();
     let mut on = on_db.connect().unwrap();

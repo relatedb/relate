@@ -26,6 +26,8 @@ mod profile_counters;
 mod scan_shapes;
 #[path = "vortex_store_parity/whole_column_aggregates.rs"]
 mod whole_column_aggregates;
+use std::collections::BTreeMap;
+
 use relate::{Connection, Database, OpenOptions};
 use relate_model::EntityKind;
 use relate_test_support::rng::Rng;
@@ -56,6 +58,27 @@ fn rows(conn: &mut Connection, cypher: &str) -> Vec<Vec<String>> {
         .into_iter()
         .map(|row| row.iter().map(ToString::to_string).collect())
         .collect()
+}
+
+/// One statement's rendered rows under `params` — the same Display form as
+/// [`rows`].
+fn rows_with(
+    conn: &mut Connection,
+    statement: &str,
+    params: &BTreeMap<String, relate::Value>,
+) -> Vec<Vec<String>> {
+    conn.query_with_params(statement, params.clone())
+        .unwrap_or_else(|error| panic!("query failed: {statement}: {error}"))
+        .rows
+        .into_iter()
+        .map(|row| row.iter().map(ToString::to_string).collect())
+        .collect()
+}
+
+/// The store's read counters.
+fn counters(db: &Database) -> relate_executor::VortexStoreCounters {
+    db.vortex_store_counters()
+        .expect("the store-on open carries a store")
 }
 
 /// The probe shapes a store tier can change: a WHERE filter, a full RETURN
@@ -543,6 +566,30 @@ fn seeded_store(options: OpenOptions, seed: &str) -> (tempfile::TempDir, Databas
     }
     let db = Database::open_with(&uri, options).unwrap();
     (dir, db)
+}
+
+/// A fresh store opened with `options`, seeded by `statements` (run in
+/// order) and checkpointed: the reopen restores the checkpoint's parquet-wide
+/// part under the store tier. The temp dir owns the files — drop it last.
+fn seeded_statements(statements: &[&str], options: OpenOptions) -> (tempfile::TempDir, Database) {
+    let dir = tempfile::tempdir().unwrap();
+    let uri = dir.path().to_str().unwrap().to_string();
+    {
+        let db = Database::open_with(&uri, options.clone()).unwrap();
+        let mut conn = db.connect().unwrap();
+        for statement in statements {
+            conn.query(statement).unwrap();
+        }
+        db.checkpoint().unwrap();
+    }
+    let db = Database::open_with(&uri, options).unwrap();
+    (dir, db)
+}
+
+/// [`seeded_statements`] with the fixture sealed into 8-row row groups, so a
+/// small seed spans several groups.
+fn seeded_in_groups(statements: &[&str], options: OpenOptions) -> (tempfile::TempDir, Database) {
+    relate_executor::with_column_group_rows(8, || seeded_statements(statements, options))
 }
 
 /// 600 seeded predicates over Int, Float (NaN included), Utf8 and Bool keys,

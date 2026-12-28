@@ -11,24 +11,8 @@
 
 use relate::OpenOptions;
 
-use relate::Connection;
-
 use super::plan_shape::plan_operators;
-use super::{exclusive, rows, seeded_store, store_on};
-
-/// One statement's rendered rows under `params`.
-fn rows_with(
-    conn: &mut Connection,
-    statement: &str,
-    params: &std::collections::BTreeMap<String, relate::Value>,
-) -> Vec<Vec<String>> {
-    conn.query_with_params(statement, params.clone())
-        .unwrap_or_else(|error| panic!("query failed: {statement}: {error}"))
-        .rows
-        .into_iter()
-        .map(|row| row.iter().map(ToString::to_string).collect())
-        .collect()
-}
+use super::{exclusive, rows, rows_with, seeded_store, store_on};
 
 /// Enough rows that the 0-hop fold's parallel budget (50k work units)
 /// selects two or more workers.

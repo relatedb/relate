@@ -10,11 +10,10 @@
 
 use std::collections::BTreeMap;
 
-use relate::{Connection, Database, OpenOptions};
+use relate::OpenOptions;
 
 use super::plan_shape::plan_operators;
-use super::whole_column_aggregates::seeded_statements;
-use super::{exclusive, store_on};
+use super::{counters, exclusive, rows, seeded_in_groups, store_on};
 
 /// 64 `:Item` nodes in 8-row groups — `key` on all but a ninth, `grp` and
 /// `s` on all — plus 16 `:Other` nodes with a mixed-type `m`, so the scans
@@ -25,27 +24,6 @@ const SEED: [&str; 3] = [
     "UNWIND range(0, 15) AS i CREATE (:Other {m: CASE i % 3 WHEN 0 THEN i \
      WHEN 1 THEN toString(i) ELSE toFloat(i) END})",
 ];
-
-/// A fresh store opened with `options` over [`SEED`], in 8-row row groups.
-fn seeded(options: OpenOptions) -> (tempfile::TempDir, Database) {
-    relate_executor::with_column_group_rows(8, || seeded_statements(&SEED, options))
-}
-
-/// One statement's rendered rows.
-fn rows(conn: &mut Connection, statement: &str) -> Vec<Vec<String>> {
-    conn.query(statement)
-        .unwrap_or_else(|error| panic!("query failed: {statement}: {error}"))
-        .rows
-        .into_iter()
-        .map(|row| row.iter().map(ToString::to_string).collect())
-        .collect()
-}
-
-/// The store's read counters.
-fn counters(db: &Database) -> relate_executor::VortexStoreCounters {
-    db.vortex_store_counters()
-        .expect("the store-on open carries a store")
-}
 
 /// The order and scan shapes: the top-k `ORDER BY` spellings, the
 /// whole-node scan, a plain property projection and the grouped count over
@@ -90,8 +68,8 @@ const GROUPS: i64 = 11;
 fn order_and_scan_shapes_use_the_typed_columns_and_match_store_off() {
     let _exclusive = exclusive();
     for (statement, columns) in SHAPES {
-        let (_on_dir, on_db) = seeded(store_on());
-        let (_off_dir, off_db) = seeded(OpenOptions::default());
+        let (_on_dir, on_db) = seeded_in_groups(&SEED, store_on());
+        let (_off_dir, off_db) = seeded_in_groups(&SEED, OpenOptions::default());
         assert!(on_db.vortex_parts() >= 1, "the store-on side has a source");
         let mut on = on_db.connect().unwrap();
         let mut off = off_db.connect().unwrap();
