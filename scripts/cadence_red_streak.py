@@ -4,8 +4,10 @@
 A scheduled lane is nobody's PR, so a red one is easy to stop seeing: the
 `wasm-full` job was red for 18 days (73 of its last 80 runs) on its
 browser-smoke step, and the two wasm gate steps behind it were skipped every
-time. This reads the recent scheduled runs of every workflow that has a
-`schedule:` trigger and, per job:
+time. This reads the scheduled runs of every workflow that has a
+`schedule:` trigger, back far enough that each job has its STREAK verdicts (a
+nightly or weekly job has few among a workflow's runs: see MAX_AGE_DAYS), and,
+per job:
 
   * after STREAK consecutive reds it files one issue (or comments on the open
     one) naming the failing step, the first error lines of its log (the step
@@ -40,8 +42,10 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from itertools import chain
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 STREAK = 3
 # A workflow whose red must alert sooner than the cadence default. The hourly
@@ -70,7 +74,24 @@ ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-
 # The login the workflow token posts as: the only author whose markers count.
 AUTOMATION = ("github-actions", "app/github-actions")
 MARKER = re.compile(r"<!-- cadence-red-streak newest-run=(\d+) -->")
-LOOKBACK_RUNS = 12
+# History is read per job, not as a fixed count of runs: a nightly or weekly job
+# has one verdict per night or week among the workflow's several runs a day, so
+# the newest dozen runs held at most two verdicts of a nightly job and one of a
+# weekly one, never the STREAK needed (REL8-4473). The runs API is read a page
+# at a time, newest first, until every job of the newest run is settled (it has
+# its threshold's worth of verdicts, or a verdict that is not red) or the runs
+# are older than MAX_AGE_DAYS before the newest, or MAX_RUNS runs were read.
+RUNS_PAGE = 100
+# Three weekly verdicts span about 15 days, plus a missed week: five weeks.
+MAX_AGE_DAYS = 35
+# One `/jobs` read per run: the cap bounds the alert job's API calls (the repo
+# token's hourly budget) and its 10-minute timeout. Three weekly verdicts of a
+# workflow that runs four times a day sit about 57 runs back, so 100 holds
+# them; a job that never has a verdict (always skipped) costs the whole cap.
+MAX_RUNS = 100
+# The whole invocation's `/jobs` reads, across every workflow it judges.
+MAX_TOTAL_READS = 300
+NO_VERDICT = ("skipped", "cancelled", "")
 TITLE_PREFIX = "Cadence red streak"
 RED, GREEN = "failure", "success"
 Gh = Callable[[list[str]], str]
@@ -99,33 +120,108 @@ def threshold(workflow: str) -> int:
     return STREAK_BY_WORKFLOW.get(workflow, STREAK)
 
 
-def history(gh: Gh, repo: str, workflow: str, current_run: int | None = None) -> dict[str, list[JobRun]]:
-    """Each job's recent completed scheduled runs, newest first. `current_run`
-    is a run still in progress (the alert job runs inside the run it judges):
-    it is read first, its unfinished jobs carry no verdict."""
-    runs = json.loads(
-        gh(["api", f"repos/{repo}/actions/workflows/{workflow}/runs?event=schedule&status=completed&per_page={LOOKBACK_RUNS}"])
-    )["workflow_runs"]
-    if current_run is not None and all(r["id"] != current_run for r in runs):
-        runs = [json.loads(gh(["api", f"repos/{repo}/actions/runs/{current_run}"])), *runs]
+def completed_runs(gh: Gh, repo: str, workflow: str) -> Iterator[dict]:
+    """The workflow's completed scheduled runs, newest first, a page at a time
+    (the next page is requested only when the caller reads past this one)."""
+    page = 1
+    while True:
+        listed = json.loads(
+            gh(["api", f"repos/{repo}/actions/workflows/{workflow}/runs?event=schedule&status=completed&per_page={RUNS_PAGE}&page={page}"])
+        )["workflow_runs"]
+        yield from listed
+        if len(listed) < RUNS_PAGE:
+            return
+        page += 1
+
+
+def created(run: dict) -> datetime:
+    return datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
+
+
+def settled(runs: list[JobRun], need: int) -> bool:
+    """Nothing older can change the judgement: `need` verdicts, or one that is not red."""
+    verdicts = [r for r in runs if r.conclusion not in NO_VERDICT]
+    return len(verdicts) >= need or any(r.conclusion != RED for r in verdicts)
+
+
+@dataclass
+class Budget:
+    """The `/jobs` reads one invocation may still make, shared by every workflow it judges."""
+
+    left: int = MAX_TOTAL_READS
+
+
+class Blind(Exception):
+    """A window ended (read cap, shared budget or age bound) while a job that has
+    reds was still unsettled: it may be in a streak the alert cannot see. The
+    alert job fails rather than report a clean lane it could not read."""
+
+    def __init__(self, said: list[str], jobs: list[str]):
+        super().__init__("; ".join(jobs))
+        self.said = said
+        self.jobs = jobs
+
+
+def history(
+    gh: Gh, repo: str, workflow: str, current_run: int | None = None, budget: Budget | None = None
+) -> tuple[dict[str, list[JobRun]], list[str]]:
+    """Each job's recent completed scheduled runs, newest first, read back until
+    every job is settled (see MAX_AGE_DAYS). The jobs judged are the newest
+    run's: a job it no longer has is gone, whatever its old runs say.
+    `current_run` is a run still in progress (the alert job runs inside the run
+    it judges): it is read first, its unfinished jobs carry no verdict.
+    Returns the jobs and the names of those the window cut off while they had
+    reds and fewer than their threshold's verdicts (see Blind)."""
+    need = threshold(workflow)
+    budget = budget or Budget()
+    cut: str | None = None
+    runs: Iterator[dict] = completed_runs(gh, repo, workflow)
+    if current_run is not None:
+        runs = chain([json.loads(gh(["api", f"repos/{repo}/actions/runs/{current_run}"]))], (r for r in runs if r["id"] != current_run))
     jobs: dict[str, list[JobRun]] = {}
-    for run in runs:
+    newest_at: datetime | None = None
+    names: set[str] | None = None
+    for read, run in enumerate(runs):
+        at = created(run)
+        newest_at = newest_at or at
+        if read >= MAX_RUNS:
+            cut = f"the newest {MAX_RUNS} runs"
+        elif budget.left <= 0:
+            cut = f"the invocation's {MAX_TOTAL_READS} reads"
+        elif newest_at - at > timedelta(days=MAX_AGE_DAYS):
+            cut = f"{MAX_AGE_DAYS} days"
+        if cut:
+            break
+        budget.left -= 1
         listed = json.loads(gh(["api", f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"]))["jobs"]
+        names = names if names is not None else {job["name"] for job in listed}
         for job in listed:
+            if job["name"] not in names:
+                continue
             steps = job.get("steps", [])
             failing = next((s["name"] for s in steps if s.get("conclusion") == "failure"), "")
             skipped = tuple(s["name"] for s in steps if s.get("conclusion") == "skipped")
             jobs.setdefault(job["name"], []).append(
-                JobRun(run["id"], job.get("id", 0), job.get("conclusion") or "", job.get("html_url", ""), failing, skipped)
+                JobRun(run["id"], job["id"], job.get("conclusion") or "", job.get("html_url", ""), failing, skipped)
             )
-    return jobs
+        if all(settled(jobs.get(name, []), need) for name in names):
+            break
+    unsettled = [name for name in sorted(names or ()) if not settled(jobs.get(name, []), need)]
+    blind = [name for name in unsettled if any(r.conclusion == RED for r in jobs.get(name, []))] if cut else []
+    if cut:
+        print(
+            f"::{'error' if blind else 'notice'}::cadence_red_streak: {workflow} read {cut} without settling "
+            f"{len(unsettled)} job(s)" + (f"; with reds and too few verdicts: {', '.join(blind)}" if blind else ""),
+            file=sys.stderr,
+        )
+    return {name: jobs.get(name, []) for name in sorted(names or ())}, blind
 
 
 def streak(runs: list[JobRun]) -> list[JobRun]:
     """The leading consecutive reds, newest first; skipped and cancelled carry no verdict."""
     reds = []
     for run in runs:
-        if run.conclusion in ("skipped", "cancelled", ""):
+        if run.conclusion in NO_VERDICT:
             continue
         if run.conclusion != RED:
             break
@@ -135,7 +231,7 @@ def streak(runs: list[JobRun]) -> list[JobRun]:
 
 def is_green(runs: list[JobRun]) -> bool:
     """The newest run with a verdict is a success."""
-    return next((r.conclusion == GREEN for r in runs if r.conclusion not in ("skipped", "cancelled", "")), False)
+    return next((r.conclusion == GREEN for r in runs if r.conclusion not in NO_VERDICT), False)
 
 
 def gate_rows(skipped: tuple[str, ...], gates_md: str) -> list[str]:
@@ -244,11 +340,15 @@ def retire_unscheduled(gh: Gh, scheduled: list[str], only: str | None) -> list[s
 def alert(gh: Gh, repo: str, root: Path, only: str | None = None, current_run: int | None = None) -> list[str]:
     gates = (root / "docs/testing/verification-gates.md").read_text()
     said = []
+    blind: list[str] = []
+    budget = Budget()
     scheduled = scheduled_workflows(root)
     for workflow in scheduled:
         if only is not None and workflow != only:
             continue
-        for job, runs in sorted(history(gh, repo, workflow, current_run if workflow == only else None).items()):
+        found, cut_off = history(gh, repo, workflow, current_run if workflow == only else None, budget)
+        blind += [f"{workflow} / {name}" for name in cut_off]
+        for job, runs in sorted(found.items()):
             title = f"{TITLE_PREFIX}: {workflow} / {job}"
             reds = streak(runs)
             existing = open_issue(gh, title)
@@ -266,7 +366,10 @@ def alert(gh: Gh, repo: str, root: Path, only: str | None = None, current_run: i
             elif existing and is_green(runs):
                 gh(["issue", "close", existing, "--comment", f"Green again in run {runs[0].run_id}; closing."])
                 said.append(f"{title}: green; closed #{existing}")
-    return said + retire_unscheduled(gh, scheduled, only)
+    said += retire_unscheduled(gh, scheduled, only)
+    if blind:
+        raise Blind(said, blind)
+    return said
 
 
 def real_gh(args: list[str]) -> str:
@@ -286,7 +389,14 @@ def main() -> int:
     if not repo:
         print("cadence_red_streak: GITHUB_REPOSITORY is not set", file=sys.stderr)
         return 1
-    for line in alert(real_gh, repo, root, args.only, args.current_run) or ["no scheduled job is in a red streak"]:
+    try:
+        said = alert(real_gh, repo, root, args.only, args.current_run)
+    except Blind as blind:
+        for line in blind.said:
+            print(f"cadence_red_streak: {line}")
+        print(f"cadence_red_streak: could not read far enough back for: {', '.join(blind.jobs)}", file=sys.stderr)
+        return 1
+    for line in said or ["no scheduled job is in a red streak"]:
         print(f"cadence_red_streak: {line}")
     return 0
 

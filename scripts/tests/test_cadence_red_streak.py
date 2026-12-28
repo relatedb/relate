@@ -4,10 +4,12 @@ gets one issue (filed, then commented on), a green run closes it, skipped and
 cancelled runs carry no verdict, and the issue names the failing step and the
 gate rows behind it."""
 
+import io
 import json
 import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 
 from script_loader import ROOT, load
@@ -52,7 +54,7 @@ class FakeGh:
                 raise subprocess.CalledProcessError(1, args, stderr="gh: Not Found (HTTP 404)")
             return self.log
         if args[0] == "api" and "/workflows/" in args[1]:
-            runs = [{"id": 100 - i} for i in range(len(self.conclusions))]
+            runs = [{"id": 100 - i, "created_at": "2026-12-28T00:30:00Z"} for i in range(len(self.conclusions))]
             return json.dumps({"workflow_runs": runs})
         if args[0] == "api" and "/jobs" in args[1]:
             run_id = int(args[1].split("/runs/")[1].split("/")[0])
@@ -116,7 +118,7 @@ class FirstRedWorkflow(unittest.TestCase):
         class Gh(FakeGh):
             def __call__(self, args):
                 if args[0] == "api" and args[1].endswith("/runs/555"):
-                    return json.dumps({"id": 555})
+                    return json.dumps({"id": 555, "created_at": "2026-12-28T00:40:00Z"})
                 if args[0] == "api" and args[1].endswith("/runs/555/jobs?per_page=100"):
                     job = {"name": "CI gate", "id": 1, "conclusion": "failure", "html_url": "https://x/555", "steps": []}
                     return json.dumps({"jobs": [job]})
@@ -129,6 +131,198 @@ class FirstRedWorkflow(unittest.TestCase):
     def test_a_skipped_hourly_run_ends_no_streak_and_files_nothing(self):
         writes, said = self.run_ci(["skipped", "success"])
         self.assertEqual([w for w in writes if w[:2] == ["issue", "create"]], [])
+
+
+class SeededHistory(FakeGh):
+    """`gh` over a seeded schedule: runs listed newest first, paged as the runs
+    API pages them (`per_page`, `page`), each with its jobs. `jobs_of(index)`
+    gives the job rows of the run `index` runs back (0 = newest)."""
+
+    def __init__(self, runs, jobs_of):
+        super().__init__([])
+        self.runs = runs  # [(id, created_at)]
+        self.jobs_of = jobs_of
+        self.job_fetches = 0
+        self.run_pages = []
+
+    def __call__(self, args):
+        if args[0] == "api" and "/workflows/" in args[1]:
+            query = dict(kv.split("=") for kv in args[1].split("?")[1].split("&"))
+            per, page = int(query["per_page"]), int(query.get("page", "1"))
+            self.run_pages.append((per, page))
+            window = self.runs[(page - 1) * per : page * per]
+            return json.dumps({"workflow_runs": [{"id": i, "created_at": at} for i, at in window]})
+        if args[0] == "api" and "/jobs" in args[1]:
+            run_id = int(args[1].split("/runs/")[1].split("/")[0])
+            index = [i for i, _ in self.runs].index(run_id)
+            self.job_fetches += 1
+            return json.dumps({"jobs": self.jobs_of(index)})
+        return super().__call__(args)
+
+
+def job(name, conclusion, run_id):
+    steps = [{"name": "Measure", "conclusion": "failure" if conclusion == "failure" else "success"}]
+    return {"name": name, "id": 9000 + run_id, "conclusion": conclusion, "html_url": f"https://x/{run_id}", "steps": steps}
+
+
+def six_hourly(days, start="2026-12-28"):
+    """Four runs a day, newest first: 00:30, 18:17, 12:17, 06:17 ... like the cadence workflow's crons."""
+    from datetime import datetime, timedelta
+
+    now = datetime.fromisoformat(f"{start}T00:30:00")
+    return [(1000 - n, (now - timedelta(hours=6 * n)).strftime("%Y-%m-%dT%H:%M:%SZ")) for n in range(days * 4)]
+
+
+class SparseJobs(unittest.TestCase):
+    """A nightly or weekly job has one verdict per night or week, so the last
+    few runs of the workflow cannot hold STREAK of them: the history is read per
+    job, back until each job has its verdicts or the runs get too old."""
+
+    def alert_for(self, runs, jobs_of):
+        gh = SeededHistory(runs, jobs_of)
+        return gh, alert.alert(gh, "o/r", tree())
+
+    def test_a_nightly_job_red_three_nights_among_six_hourly_greens_files(self):
+        runs = six_hourly(6)
+
+        def jobs_of(index):
+            night = index % 4 == 0  # the 00:30 run is the nightly one
+            nightly = job("Nightly lane", "failure" if night and index <= 8 else ("success" if night else "skipped"), runs[index][0])
+            return [nightly, job("Six-hourly lane", "success", runs[index][0])]
+
+        gh, said = self.alert_for(runs, jobs_of)
+        self.assertEqual([w[3] for w in gh.writes if w[:2] == ["issue", "create"]], ["Cadence red streak: cad.yml / Nightly lane"])
+        self.assertTrue(any("Nightly lane: red 3 runs; filed" in line for line in said), said)
+
+    def test_a_nightly_job_red_two_nights_files_nothing(self):
+        runs = six_hourly(6)
+
+        def jobs_of(index):
+            night = index % 4 == 0
+            return [job("Nightly lane", ("failure" if index <= 4 else "success") if night else "skipped", runs[index][0])]
+
+        gh, _ = self.alert_for(runs, jobs_of)
+        self.assertEqual([w for w in gh.writes if w[:2] == ["issue", "create"]], [])
+
+    def test_a_weekly_job_red_three_weeks_files(self):
+        runs = six_hourly(28)  # four weeks of runs; the weekly lane runs at index % 28 == 0
+
+        def jobs_of(index):
+            weekly = index % 28 == 0
+            return [job("Weekly lane", ("failure" if index <= 56 else "success") if weekly else "skipped", runs[index][0])]
+
+        gh, said = self.alert_for(runs, jobs_of)
+        self.assertTrue(any("Weekly lane: red 3 runs; filed" in line for line in said), said)
+
+    def test_a_job_whose_newest_verdict_is_green_stops_the_search_at_once(self):
+        runs = six_hourly(20)
+        gh, said = self.alert_for(runs, lambda index: [job("Six-hourly lane", "success", runs[index][0])])
+        self.assertEqual(gh.job_fetches, 1)
+        self.assertEqual(said, [])
+
+    def test_the_search_stops_at_the_age_bound(self):
+        runs = six_hourly(100)  # 25 days... and a job that never has a verdict
+        gh, _ = self.alert_for(runs, lambda index: [job("Never lane", "skipped", runs[index][0])])
+        self.assertLessEqual(gh.job_fetches, len(runs))
+        self.assertLess(gh.job_fetches, 4 * alert.MAX_AGE_DAYS + 2)
+
+    def test_a_job_with_no_verdict_costs_at_most_the_read_cap_and_says_so(self):
+        """The alert job's API budget and its 10-minute timeout: 200 runs, a job that is always skipped."""
+        runs = six_hourly(50)
+        gh = SeededHistory(runs, lambda index: [job("Never lane", "skipped", runs[index][0])])
+        err = io.StringIO()
+        with redirect_stderr(err):
+            _, blind = alert.history(gh, "o/r", "w.yml")
+        self.assertEqual(gh.job_fetches, alert.MAX_RUNS)
+        self.assertIn("::notice::", err.getvalue())
+        self.assertIn("without settling 1 job(s)", err.getvalue())
+        self.assertEqual(blind, [], "a job with no red verdict at all hides no streak")
+
+    def daily(self, days):
+        from datetime import datetime, timedelta
+
+        now = datetime.fromisoformat("2026-12-28T00:30:00")
+        return [(1000 - n, (now - timedelta(days=n)).strftime("%Y-%m-%dT%H:%M:%SZ")) for n in range(days)]
+
+    def red_then_quiet(self, runs):
+        """One red verdict in the newest run, then only skipped runs: a streak the window may cut off."""
+        return SeededHistory(runs, lambda index: [job("Nightly lane", "failure" if index == 0 else "skipped", runs[index][0])])
+
+    def test_the_age_bound_that_cuts_off_a_red_job_is_reported_not_silent(self):
+        runs = self.daily(60)
+        gh = self.red_then_quiet(runs)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            _, blind = alert.history(gh, "o/r", "w.yml")
+        self.assertEqual(blind, ["Nightly lane"])
+        self.assertIn("::error::", err.getvalue())
+        self.assertIn(f"{alert.MAX_AGE_DAYS} days", err.getvalue())
+        self.assertLessEqual(gh.job_fetches, alert.MAX_AGE_DAYS + 1)
+
+    def test_the_read_cap_that_cuts_off_a_red_job_is_reported_the_same_way(self):
+        runs = six_hourly(50)
+        gh = self.red_then_quiet(runs)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            _, blind = alert.history(gh, "o/r", "w.yml")
+        self.assertEqual(blind, ["Nightly lane"])
+        self.assertIn(f"the newest {alert.MAX_RUNS} runs", err.getvalue())
+
+    def test_the_shared_budget_bounds_the_whole_invocation_and_reports_the_cut(self):
+        runs = six_hourly(10)
+        budget = alert.Budget(left=5)
+        err = io.StringIO()
+        spent = []
+        with redirect_stderr(err):
+            for name in ("a.yml", "b.yml", "c.yml"):
+                gh = self.red_then_quiet(runs)
+                _, blind = alert.history(gh, "o/r", name, budget=budget)
+                spent.append((gh.job_fetches, blind))
+        self.assertEqual(sum(n for n, _ in spent), 5)
+        self.assertEqual(spent[-1], (0, []), "an exhausted budget reads nothing more")
+        self.assertEqual(spent[0][1], ["Nightly lane"])
+        self.assertIn("reads", err.getvalue())
+
+    def test_a_blind_alert_fails_after_filing_what_it_could_see(self):
+        runs = self.daily(60)
+        gh = self.red_then_quiet(runs)
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaises(alert.Blind) as raised:
+                alert.alert(gh, "o/r", ROOT, only="background-cadences.yml")
+        self.assertEqual(raised.exception.jobs, ["background-cadences.yml / Nightly lane"])
+
+    def test_a_quiet_lane_reads_one_job_listing_per_workflow(self):
+        """12 hourly runs over every cadence workflow, all green: the planned reads are the workflows' count."""
+        runs = six_hourly(3)
+        total = 0
+        for name in alert.scheduled_workflows(ROOT):
+            gh = SeededHistory(runs, lambda index: [job("Lane", "success", runs[index][0])])
+            _, blind = alert.history(gh, "o/r", name)
+            self.assertEqual(blind, [])
+            total += gh.job_fetches
+        self.assertEqual(total, len(alert.scheduled_workflows(ROOT)))
+
+    def test_the_runs_api_is_paged_not_cut_at_a_fixed_count(self):
+        runs = six_hourly(40)  # 160 runs: more than one page
+        gh, _ = self.alert_for(runs, lambda index: [job("Never lane", "skipped", runs[index][0])])
+        self.assertTrue(any(page > 1 for _, page in gh.run_pages), gh.run_pages)
+
+    def test_a_job_the_newest_run_no_longer_has_is_not_judged(self):
+        runs = six_hourly(6)
+
+        def jobs_of(index):
+            old = job("Retired lane", "failure", runs[index][0])
+            return [old] if index >= 1 else []  # the newest run has no such job
+
+        gh, said = self.alert_for(runs, lambda index: jobs_of(index) + [job("Kept lane", "success", runs[index][0])])
+        self.assertEqual([w for w in gh.writes if w[:2] == ["issue", "create"]], [])
+
+    def test_the_first_red_workflow_still_files_on_one_red(self):
+        runs = six_hourly(3)
+        gh = SeededHistory(runs, lambda index: [job("CI gate", "failure" if index == 0 else "success", runs[index][0])])
+        said = alert.alert(gh, "o/r", hourly_tree(), only="ci.yml")
+        self.assertTrue(any("CI gate: red 1 runs; filed" in line for line in said), said)
+        self.assertEqual(gh.job_fetches, 1)
 
 
 class RedStreak(unittest.TestCase):
