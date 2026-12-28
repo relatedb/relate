@@ -99,7 +99,7 @@ python3 -c 'import yaml' >/dev/null 2>&1 && yaml_ok=1
 for t in test_pr_review_digest test_non_vortex_features test_check_shard_exemptions \
 	test_ci_sample_resources test_cadence_red_streak test_check_links \
 	test_check_fuzz_lock test_spec_harness_coverage test_spec_harness_gate \
-	test_spec_harness_ids test_spec_harness_baseline; do
+	test_spec_harness_ids test_spec_harness_baseline test_check_deny_expiry; do
 	gate "$t" python3 "scripts/tests/$t.py"
 done
 for t in test_ci_gate test_ci_main_lane test_cadence_gates test_workflow_timeouts test_workflow_remediation test_jepsen_workflows; do

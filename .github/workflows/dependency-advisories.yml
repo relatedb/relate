@@ -10,9 +10,13 @@ name: dependency advisories
 #
 # Four scanners, one triage home per finding, each in the tool's own config
 # and every ignore carrying a reason and an expiry:
-# - rust: cargo-deny against the RustSec database, over both Cargo locks
-#   (the workspace, and surfaces/relate-ffi/fuzz, its own workspace with its
-#   own lock). Triage lives in deny.toml.
+# - rust: cargo-deny against the RustSec database, over every Cargo lock the
+#   repository ships (the workspace, and the two fuzz crates, each its own
+#   workspace with its own lock: surfaces/relate-ffi/fuzz and
+#   relate/relate/fuzz). testing/relate-vortex-lab is not scanned: the
+#   experimental Vortex code is outside the gates until it is reworked.
+#   Triage lives in deny.toml; an ignore past its `# expiry:` date fails the
+#   run (scripts/check_deny_expiry.py), as osv-scanner's effectiveUntil does.
 # - osv: osv-scanner over every other lock file and manifest in the checkout
 #   (npm, NuGet, Go, and Maven resolved transitively), plus relate-python's
 #   optional extras pinned at scan time by scripts/resolve-python-extras.py.
@@ -64,7 +68,7 @@ jobs:
       fail-fast: false
       matrix:
         # The directory of each Cargo lock.
-        lock: [".", "surfaces/relate-ffi/fuzz"]
+        lock: [".", "surfaces/relate-ffi/fuzz", "relate/relate/fuzz"]
     steps:
       - name: Patch CVE-2026-111943 (eMudhra CA compromise)
         if: runner.os == 'Linux'
@@ -98,13 +102,25 @@ jobs:
       - name: Install the pinned cargo-deny
         run: bash scripts/install-cargo-deny.sh
 
-      # --config names the one policy file for both locks; the fuzz leg's
+      # --config names the one policy file for every lock; the fuzz legs'
       # advisory-not-detected warnings for root-only ignores are expected.
       - name: Scan the lock against the RustSec advisory database
         env:
           LOCK_DIR: ${{ matrix.lock }}
         run: |
           cargo deny --manifest-path "$LOCK_DIR/Cargo.toml" --config deny.toml check advisories || {
+            bash scripts/advisory_failure_block.sh rust
+            exit 1
+          }
+
+      # cargo-deny 0.20.x reads only `id` and `reason` on an ignore, so the
+      # expiry is a comment; this reads it. Once (the policy file is one), on
+      # the root leg, after the scan and whatever the scan did: an expired
+      # ignore must add a failure, never hide the scan's own verdict.
+      - name: Fail on an expired deny.toml ignore
+        if: always() && matrix.lock == '.'
+        run: |
+          python3 scripts/check_deny_expiry.py || {
             bash scripts/advisory_failure_block.sh rust
             exit 1
           }

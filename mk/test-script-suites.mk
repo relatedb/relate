@@ -111,6 +111,7 @@ test-loadtest-pair-inputs:
 ##   the review-scripts workflow beside test_ci_gate.py
 test-cadence-alert:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_cadence_red_streak.py
+	$(PYTHON) $(CURDIR)/scripts/tests/test_check_deny_expiry.py
 	$(PYTHON) $(CURDIR)/scripts/tests/test_ci_hourly_noop.py
 
 ## test-remediation: every gate script that can fail a PR ends its failure
